@@ -309,6 +309,8 @@ pub trait TimelineHost: Sized + 'static {
     fn subagents_awaited(&self, _session: &str) -> usize {
         0
     }
+    /// Short description of the work an explicit background wait is watching.
+    fn background_wait_detail(&self, _session: &str) -> Option<String> { None }
     fn session_revert(&self, _session: &str) -> Option<&str> {
         None
     }

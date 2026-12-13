@@ -24,13 +24,14 @@ pub mod resources;
 #[cfg(target_os = "windows")]
 mod win;
 
-pub use product::{DLL, EXE, HOMEPAGE, OPENCODE_SCHEME, PUBLISHER, Product, STABLE_ID, default_name, side_by_side};
+pub use product::{DEV_ID, DLL, EXE, HOMEPAGE, LOCAL_ID, OPENCODE_SCHEME, PUBLISHER, Product, STABLE_ID, default_name, side_by_side};
 #[cfg(target_os = "windows")]
 pub use win::{
     Identity, InstallLocation, LEGACY_READY_GRACE, RECEIPT, ReadyOwner, ReadySweepContext,
     StageReceipt, bundle_version, clear_stage_receipt, close_running, default_root, file_sha256,
     has_receipt, installed_by_setup, installed_root, is_superseded_version, other_installs,
     parse_ready_owner, process_gone, raw_command_line, read_stage_receipt, refresh, register,
+    registered_product_for_root,
     remove_dir, repair_scheme, running_under, settle_identity, should_retire_legacy_staged,
     should_retire_ready, stage_receipt_path, strip_prefix_ci, unregister, write_receipt,
     write_stage_receipt,

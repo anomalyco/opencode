@@ -101,9 +101,9 @@ impl Wakes {
 
 struct SubQueue {
     items: VecDeque<Incoming>,
-    /// Barrier generation of each queued item (strictly parallel to `items`), so multiple
-    /// barriers inside `items` (`P1 -> barrier -> P2 -> barrier -> P3`) are preserved exactly.
-    item_gens: VecDeque<u64>,
+    /// `(barrier_gen, heard_us)` of each queued item (strictly parallel to `items`), preserving
+    /// coalescing barriers and oldest-item arrival timestamps across all `Incoming` variants.
+    item_gens: VecDeque<(u64, u64)>,
     /// Monotonic barrier generation; incremented on every filtered-out barrier regardless of
     /// whether `items` is empty or non-empty.
     barrier_gen: u64,
@@ -134,28 +134,32 @@ impl SubQueue {
         self.current_gen_floor = self.items.len();
     }
 
-    fn push_coalesced(&mut self, m: Incoming, retired: &mut Vec<Incoming>) {
+    fn push_coalesced(&mut self, m: Incoming, heard_us: u64, retired: &mut Vec<Incoming>) {
         let floor = self.current_gen_floor;
         match try_coalesce_stream_event_from(&mut self.items, m, floor) {
             CoalesceOutcome::Coalesced(old) => retired.push(old),
             CoalesceOutcome::Unchanged(m) => {
                 self.items.push_back(m);
-                self.item_gens.push_back(self.barrier_gen);
+                self.item_gens.push_back((self.barrier_gen, heard_us));
             }
         }
     }
 
     fn pop_front(&mut self) -> Option<(u64, Incoming)> {
         let m = self.items.pop_front()?;
-        let item_gen = self.item_gens.pop_front().unwrap_or(self.barrier_gen);
+        let (item_gen, _) = self.item_gens.pop_front().unwrap_or((self.barrier_gen, 0));
         self.current_gen_floor = self.current_gen_floor.saturating_sub(1);
         Some((item_gen, m))
     }
 
     fn shrink_if_oversized(&mut self) {
-        if self.items.is_empty() && self.items.capacity() > SUB_QUEUE_SHRINK_TRIGGER {
-            self.items.shrink_to(SUB_QUEUE_SHRINK_FLOOR);
-            self.item_gens.shrink_to(SUB_QUEUE_SHRINK_FLOOR);
+        if self.items.is_empty() {
+            if self.items.capacity() > SUB_QUEUE_SHRINK_TRIGGER {
+                self.items.shrink_to(SUB_QUEUE_SHRINK_FLOOR);
+            }
+            if self.item_gens.capacity() > SUB_QUEUE_SHRINK_TRIGGER {
+                self.item_gens.shrink_to(SUB_QUEUE_SHRINK_FLOOR);
+            }
         }
     }
 }
@@ -258,6 +262,45 @@ impl EventReceiver {
         (drained, more)
     }
 
+    /// Discards every queued item, advancing the barrier generation so subsequent coalescing never
+    /// merges across the discard boundary, and drops retired items outside the queue lock.
+    pub fn clear(&self) {
+        let drained = {
+            let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+            q.barrier_gen = q.barrier_gen.wrapping_add(1);
+            q.current_gen_floor = 0;
+            q.dst_segment = None;
+            q.item_gens.clear();
+            let items = std::mem::take(&mut q.items);
+            q.shrink_if_oversized();
+            self.state.store(q.state_bits(), Ordering::Release);
+            items
+        };
+        drop(drained);
+    }
+
+    /// Queued item count and monotonic arrival time of the oldest queued item, if any.
+    pub fn pending_stats(&self) -> (usize, Option<Instant>) {
+        if !self.has_pending() {
+            return (0, None);
+        }
+        let q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        let len = q.items.len();
+        let oldest = q
+            .items
+            .front()
+            .and_then(|m| match m {
+                Incoming::Event { data, .. } => heard_at(data),
+                _ => None,
+            })
+            .or_else(|| {
+                q.item_gens
+                    .front()
+                    .and_then(|&(_, us)| EPOCH.get().map(|e| *e + Duration::from_micros(us)))
+            });
+        (len, oldest)
+    }
+
     /// Non-blocking approximate heap bytes retained by queued items (for export-time attribution).
     pub fn estimated_bytes_dedup(&self, seen: &mut HashSet<usize>) -> usize {
         let Ok(q) = self.queue.try_lock() else {
@@ -266,7 +309,7 @@ impl EventReceiver {
         q.items
             .capacity()
             .saturating_mul(std::mem::size_of::<Incoming>())
-            .saturating_add(q.item_gens.capacity().saturating_mul(std::mem::size_of::<u64>()))
+            .saturating_add(q.item_gens.capacity().saturating_mul(std::mem::size_of::<(u64, u64)>()))
             .saturating_add(q.items.iter().fold(0usize, |acc, m| acc.saturating_add(m.heap_bytes_dedup(seen))))
     }
 }
@@ -324,12 +367,12 @@ impl Sub {
         q.record_barrier();
     }
 
-    fn push_locked(q: &mut SubQueue, state: &AtomicU8, m: Incoming, retired: &mut Vec<Incoming>) {
-        q.push_coalesced(m, retired);
+    fn push_locked(q: &mut SubQueue, state: &AtomicU8, m: Incoming, heard_us: u64, retired: &mut Vec<Incoming>) {
+        q.push_coalesced(m, heard_us, retired);
         state.store(q.state_bits(), Ordering::Release);
     }
 
-    fn send_one_cloned(&self, m: &Incoming, retired: &mut Vec<Incoming>) -> SendOutcome {
+    fn send_one_cloned(&self, m: &Incoming, heard_us: u64, retired: &mut Vec<Incoming>) -> SendOutcome {
         if !self.wants(m) {
             if self.only.is_some() && is_coalesce_barrier(m) {
                 self.note_barrier();
@@ -343,11 +386,11 @@ impl Sub {
             retired.push(cloned);
             return SendOutcome::Closed;
         }
-        Self::push_locked(&mut q, &self.state, cloned, retired);
+        Self::push_locked(&mut q, &self.state, cloned, heard_us, retired);
         SendOutcome::Sent
     }
 
-    fn send_one_owned(&self, m: Incoming, retired: &mut Vec<Incoming>) -> SendOutcome {
+    fn send_one_owned(&self, m: Incoming, heard_us: u64, retired: &mut Vec<Incoming>) -> SendOutcome {
         if !self.wants(&m) {
             if self.only.is_some() && is_coalesce_barrier(&m) {
                 self.note_barrier();
@@ -361,11 +404,11 @@ impl Sub {
             retired.push(m);
             return SendOutcome::Closed;
         }
-        Self::push_locked(&mut q, &self.state, m, retired);
+        Self::push_locked(&mut q, &self.state, m, heard_us, retired);
         SendOutcome::Sent
     }
 
-    fn send_cloned(&self, batch: &VecDeque<Incoming>, any_barrier: bool, retired: &mut Vec<Incoming>) -> SendOutcome {
+    fn send_cloned(&self, batch: &VecDeque<Incoming>, any_barrier: bool, heard_us: u64, retired: &mut Vec<Incoming>) -> SendOutcome {
         if !batch.iter().any(|m| self.wants(m)) {
             if self.only.is_some() && any_barrier {
                 self.note_barrier();
@@ -381,7 +424,7 @@ impl Sub {
                 return SendOutcome::Closed;
             }
             for m in cloned {
-                Self::push_locked(&mut q, &self.state, m, retired);
+                Self::push_locked(&mut q, &self.state, m, heard_us, retired);
             }
             return SendOutcome::Sent;
         }
@@ -402,14 +445,14 @@ impl Sub {
         }
         for step in steps {
             match step {
-                Some(m) => Self::push_locked(&mut q, &self.state, m, retired),
+                Some(m) => Self::push_locked(&mut q, &self.state, m, heard_us, retired),
                 None => q.record_barrier(),
             }
         }
         SendOutcome::Sent
     }
 
-    fn send_owned(&self, batch: VecDeque<Incoming>, retired: &mut Vec<Incoming>) -> SendOutcome {
+    fn send_owned(&self, batch: VecDeque<Incoming>, heard_us: u64, retired: &mut Vec<Incoming>) -> SendOutcome {
         let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
         if q.rx_closed {
             drop(q);
@@ -419,7 +462,7 @@ impl Sub {
         let mut sent = false;
         for m in batch {
             if self.wants(&m) {
-                Self::push_locked(&mut q, &self.state, m, retired);
+                Self::push_locked(&mut q, &self.state, m, heard_us, retired);
                 sent = true;
             } else {
                 if self.only.is_some() && is_coalesce_barrier(&m) {
@@ -546,7 +589,7 @@ fn stamp_heard(m: &mut Incoming, heard: u64) {
 /// Non-blocking fan-out of one message across `subs`, moving ownership into the last subscriber
 /// that wants `m` (so filtered tail subscribers like `express` do not force the main subscriber to
 /// clone) while recording coalescing barriers on skipped filtered subscribers.
-fn deliver_one(subs: &mut Vec<Sub>, m: Incoming) -> (Wakes, Vec<Sub>, Vec<Incoming>) {
+fn deliver_one(subs: &mut Vec<Sub>, m: Incoming, heard_us: u64) -> (Wakes, Vec<Sub>, Vec<Incoming>) {
     let mut retired = Vec::new();
     let barrier = is_coalesce_barrier(&m);
     let Some(mut last_want) = subs.iter().rposition(|s| s.wants(&m)) else {
@@ -564,7 +607,7 @@ fn deliver_one(subs: &mut Vec<Sub>, m: Incoming) -> (Wakes, Vec<Sub>, Vec<Incomi
     let mut dead = Vec::new();
     let mut i = 0;
     while i < last_want {
-        match subs[i].send_one_cloned(&m, &mut retired) {
+        match subs[i].send_one_cloned(&m, heard_us, &mut retired) {
             SendOutcome::Sent => {
                 wakes.push(subs[i].wake.clone());
                 i += 1;
@@ -576,7 +619,7 @@ fn deliver_one(subs: &mut Vec<Sub>, m: Incoming) -> (Wakes, Vec<Sub>, Vec<Incomi
             }
         }
     }
-    let tail_start = match subs[last_want].send_one_owned(m, &mut retired) {
+    let tail_start = match subs[last_want].send_one_owned(m, heard_us, &mut retired) {
         SendOutcome::Sent => {
             wakes.push(subs[last_want].wake.clone());
             last_want + 1
@@ -603,6 +646,7 @@ fn deliver_batch(
     subs: &mut Vec<Sub>,
     batch: VecDeque<Incoming>,
     mut retired: Vec<Incoming>,
+    heard_us: u64,
 ) -> (Wakes, Vec<Sub>, Vec<Incoming>) {
     let any_barrier = batch.iter().any(is_coalesce_barrier);
     let Some(mut last_want) = subs.iter().rposition(|s| batch.iter().any(|m| s.wants(m))) else {
@@ -620,7 +664,7 @@ fn deliver_batch(
     let mut dead = Vec::new();
     let mut i = 0;
     while i < last_want {
-        match subs[i].send_cloned(&batch, any_barrier, &mut retired) {
+        match subs[i].send_cloned(&batch, any_barrier, heard_us, &mut retired) {
             SendOutcome::Sent => {
                 wakes.push(subs[i].wake.clone());
                 i += 1;
@@ -632,7 +676,7 @@ fn deliver_batch(
             }
         }
     }
-    let tail_start = match subs[last_want].send_owned(batch, &mut retired) {
+    let tail_start = match subs[last_want].send_owned(batch, heard_us, &mut retired) {
         SendOutcome::Sent => {
             wakes.push(subs[last_want].wake.clone());
             last_want + 1
@@ -670,7 +714,7 @@ fn flush_inbox(subs: &mut Vec<Sub>, inbox: &Receiver<Incoming>) -> (Wakes, Vec<S
     let heard = epoch.elapsed().as_micros() as u64;
     stamp_heard(&mut first, heard);
     match inbox.try_recv() {
-        Err(_) => deliver_one(subs, first),
+        Err(_) => deliver_one(subs, first, heard),
         Ok(second) => {
             let mut batch = VecDeque::with_capacity(4);
             let mut retired = Vec::new();
@@ -684,7 +728,7 @@ fn flush_inbox(subs: &mut Vec<Sub>, inbox: &Receiver<Incoming>) -> (Wakes, Vec<S
                     }
                 }
             }
-            deliver_batch(subs, batch, retired)
+            deliver_batch(subs, batch, retired, heard)
         }
     }
 }

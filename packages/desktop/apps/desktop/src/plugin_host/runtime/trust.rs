@@ -321,14 +321,18 @@ fn step_trust_inner(app: &mut App, i: usize, event: TrustEvent, broadcast: bool)
     let was_unknown = matches!(app.plugins.list[i].trust, Trust::Unknown { .. });
     let trust = std::mem::replace(&mut app.plugins.list[i].trust, Trust::NotNeeded);
     let (trust, effects) = trust.step(event);
-    let deferred_hash = match &trust {
-        Trust::Deferred { hash } if was_unknown => Some(hash.clone()),
+    let deferred = match &trust {
+        Trust::Deferred { hash } if was_unknown => Some((
+            hash.clone(),
+            app.plugins.list[i].tier,
+            app.plugins.list[i].origin.dir().map(std::path::Path::to_path_buf),
+        )),
         _ => None,
     };
     app.plugins.list[i].trust = trust;
     let id = app.plugins.list[i].manifest.id.clone();
-    if broadcast && deferred_hash.is_some() {
-        sync::broadcast_trust_deferred(app, &id, deferred_hash);
+    if broadcast && let Some((hash, tier, dir)) = deferred {
+        sync::broadcast_trust_deferred(app, &id, Some(hash), tier, dir);
     }
     for effect in effects {
         match effect {

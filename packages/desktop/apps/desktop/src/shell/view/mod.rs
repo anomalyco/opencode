@@ -238,6 +238,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
             crate::stories::page(s, p, st)
         }
         None if s.window.is_settings() => settings_window::shell(s, cx),
+        None if crate::servers::connect_screen::should_show(s) => crate::servers::connect_screen::view(s, p, cx),
         None => shell(s, cx, zoom),
     };
     inner = inner
@@ -520,7 +521,7 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     } else {
         panel_body.clip_corners([top_r, top_r, bot_r, bot_r])
     };
-    let panel_body = panel_body
+    let panel_body = draft_handoff(s, panel_body)
         .child(if s.settings_open() { settings_region(s, p, settings_sz) } else { match &*s.route {
             Route::Home => home_region(
                 s,

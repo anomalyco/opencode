@@ -130,6 +130,11 @@ impl<'a> Call<'a> {
     pub fn is_script_error(&self) -> bool {
         self.name == "execute" && self.summary().script_error
     }
+
+    // Interrupted calls keep their own row (opencode#68000).
+    fn shows_error_card(&self) -> bool {
+        *self.status == ToolStatus::Error && (self.name != "execute" || self.is_script_error()) && !self.is_stopped()
+    }
 }
 
 /// What the rows of one group share.
@@ -214,11 +219,8 @@ impl Display {
 pub fn default_open<S: TimelineHost>(s: &S, c: &Call) -> bool {
     let d = s.timeline_detail();
     let category = crate::detail::tool_category(c.name);
-    let is_failed = crate::activity::rules::failed_summary(c.name, c.status, c.summary());
-    if d.placement(category) == crate::detail::Placement::Hidden && is_failed {
-        return true;
-    }
-    category == crate::detail::Category::Shell && c.name != "execute" && d.expanded(category)
+    (d.placement(category) == crate::detail::Placement::Hidden && crate::activity::rules::failed_summary(c.name, c.status, c.summary()))
+        || (category == crate::detail::Category::Shell && c.name != "execute" && d.expanded(category))
 }
 
 /// Whether `status` is still under way in a turn that is `live`.
@@ -243,11 +245,11 @@ pub fn sub_key(id: &str, part: impl std::fmt::Display) -> String {
 pub fn shows_body_with<S: TimelineHost>(s: &S, cx: Ctx, c: &Call, after_changes: bool) -> bool {
     let is_shell_msg = c.summary().shell_message;
     let cx = if is_shell_msg { Ctx { live: true, ..cx } } else { cx };
-    let script_error = c.is_script_error();
-    if *c.status == ToolStatus::Error && (script_error || c.name != "execute") && !c.is_stopped() {
+    if c.shows_error_card() {
         return crate::disclosure::is_open(s, &key(c.id), default_open(s, c));
     }
     match c.name {
+        "wait" => Display::of(s, cx, c, true).open(),
         "shell" if is_shell_msg => {
             let (st, exit) = (c.summary().meta_status(), c.summary().exit());
             let has_err = matches!(st, Some("timeout" | "killed"))
@@ -255,10 +257,8 @@ pub fn shows_body_with<S: TimelineHost>(s: &S, cx: Ctx, c: &Call, after_changes:
             has_err || console::current_output_len(s, c) > log::INLINE || Display::of(s, cx, c, true).open()
         }
         "shell" | "bash" => console::current_output_len(s, c) > log::INLINE || Display::of(s, cx, c, true).open(),
-        "execute" if s.full_codemode(cx.session) && !s.flatten_code_mode() => {
-            execute::shows_flat_body(&as_flat_execute(c), after_changes)
-        }
-        "execute" => false,
+        "execute" => s.full_codemode(cx.session) && !s.flatten_code_mode()
+            && execute::shows_flat_body(&as_flat_execute(c), after_changes),
         "edit" | "multiedit" | "write" | "patch" | "apply_patch" => files::draws_card(c),
         "websearch" => {
             let opens = !busy(c.status, cx.live)
@@ -290,13 +290,11 @@ pub fn view_with<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, after_chang
     let is_shell_msg = c.summary().shell_message;
     let cx = if is_shell_msg { Ctx { live: true, ..cx } } else { cx };
     let build = || {
-        // A call stopped by the user or interrupted by a sibling error renders as its own tool row
-        // rather than a failure card (`ToolDisplay`'s `stopped`, `opencode#68000`).
-        let script_error = c.is_script_error();
-        if *c.status == ToolStatus::Error && (script_error || c.name != "execute") && !c.is_stopped() {
+        if c.shows_error_card() {
             return error::card(s, p, cx.session, c);
         }
         match c.name {
+            "wait" => console::job_result(s, p, cx, c),
             "shell" if is_shell_msg => shell_message(s, p, cx, c),
             "shell" | "bash" => console::shell(s, p, cx, c),
             // Under `full_codemode`, keep scripts as one flat Execute block (`tool-display.tsx:84,102`,

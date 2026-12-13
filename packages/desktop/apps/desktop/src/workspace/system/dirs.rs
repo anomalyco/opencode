@@ -55,7 +55,11 @@ fn release_id() -> &'static str {
 }
 
 fn pr_id() -> String {
-    match option_env!("OPENCODE_RUNE_BUNDLE_ID").and_then(|id| id.strip_prefix("anomaly.opencode-rune.pr.")) {
+    let pr = option_env!("OPENCODE_RUNE_BUNDLE_ID").and_then(|id| {
+        id.strip_prefix("ai.opencode.desktop.pr.")
+            .or_else(|| id.strip_prefix("anomaly.opencode-rune.pr."))
+    });
+    match pr {
         Some(n) if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) => format!("{APP_ID}.pr-{n}"),
         // Stable and beta are apps of their own beside dev's (`win_install::side_by_side`), each
         // with its own `userData` as OpenCode Desktop's channels have; dev keeps `rune-opencode`.
@@ -105,8 +109,8 @@ pub fn motion_log() -> Option<PathBuf> {
 }
 
 /// Where the updater downloads a release and keeps its records: the team bundle's caches on
-/// macOS (the folder it always had; stable's and beta's bundles their own), the app's cache folder
-/// elsewhere.
+/// macOS (`ai.opencode.desktop` on stable, `ai.opencode.desktop.dev` on dev, beta its own), the
+/// app's cache folder elsewhere.
 pub fn updates() -> Option<PathBuf> {
     let app = app()?;
     #[cfg(target_os = "macos")]

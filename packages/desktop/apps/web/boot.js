@@ -1,72 +1,371 @@
-import {
-  applyInitialAppearance,
-  createOfflineController,
-  createStatusController,
-  installPanicRecovery,
-} from './boot-ui.js';
-import { createSwController, isWasmMismatchError } from './boot-sw.js';
-import {
-  authOf,
-  decodeAuthToken,
-  extractHashAuth,
-  hostOf,
-  isBlockedHttp,
-  isRetryableReason,
-  isSameOrigin,
-  normalizeServerBase,
-  serverKey,
-} from './boot-pairing.js';
-import {
-  DECLINED_KEY,
-  NOTICE_KEY,
-  SERVER_KEY,
-  authHinted,
-  clearPendingCandidate,
-  createAuthRuntime,
-  forgetRememberedServer,
-  keep,
-  promoteVerifiedToken,
-  readJson,
-  readKeptSync,
-  remembered,
-  revokeRejectedCredential,
-  signInKind,
-  writeJson,
-} from './boot-auth.js';
+// Single strict-CSP boot module for OpenCode Web (Rune):
+// 1. Trailing-slash mount normalization & immediate URL credential stripping (before any storage/UI/locale work).
+// 2. Guarded storage access (works in-memory when localStorage/sessionStorage are disabled).
+// 3. Single validated server target shared with Rust (`app.start(server, token)`).
+// 4. Explicit candidate vs verified credential state machine (zero cookies; preserves working saved tokens).
+// 5. Frame-0 `oc-2` theme/skeleton sync, Tier-0 prefetches (`window.opencodeStarted`), streaming Wasm + warming,
+//    quiet SW registration + one-shot `LinkError` self-heal, and `runepanic` recovery.
 
-// Every URL in the page is relative to the page, so it runs wherever it's mounted (`/rune/` behind
-// a proxy that strips it). Redirect bare mount paths synchronously at top-of-module before kicking
-// off any Wasm, module, locale, or API fetches on the doomed pre-redirect document.
+/* bounded-response-reader */
+const readBoundedBody = typeof boundedBody === 'function' ? boundedBody : async function (response, url, maxBytes) {
+  if (response.type === 'opaqueredirect') {
+    return { status: 302, headers: [], body: new Uint8Array(0), type: 'opaqueredirect', redirected: true, exceeded: false, limit: 0, length: null };
+  }
+  const path = new URL(url, location.href).pathname;
+  const message = /\/api\/session\/[^/]+\/message(?:\/|$)/.test(path);
+  const single = message && (/[?&]limit=1(?:&|$)/.test(url) || /\/api\/session\/[^/]+\/message\/[^/?]+$/.test(path));
+  const explicit = typeof maxBytes === 'number' && Number.isFinite(maxBytes) && maxBytes >= 0 ? Math.floor(maxBytes) : null;
+  const defaultLimit = single ? 64 << 20 : message ? 32 << 20 : 64 << 20;
+  const limit = response.status >= 300 ? 65536 : explicit !== null ? explicit : defaultLimit;
+  const rawLength = response.headers.get('content-length');
+  const parsedLength = rawLength !== null && rawLength.trim() !== '' ? Number(rawLength) : NaN;
+  const length = Number.isFinite(parsedLength) && parsedLength >= 0 ? parsedLength : null;
+  const declaredOver = response.status < 300 && length !== null && length > limit;
+  const budget = response.status >= 300 ? limit : declaredOver ? (message ? 8192 : 0) : limit + 1;
+  const chunks = [];
+  let size = 0;
+  let truncated = declaredOver;
+  if (response.body) {
+    const reader = response.body.getReader();
+    try {
+      while (size < budget) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const n = Math.min(budget - size, value.length);
+        chunks.push(n === value.length ? value : value.slice(0, n));
+        size += n;
+      }
+      if (size === budget) {
+        if (response.status < 300 && !declaredOver && size > limit) truncated = true;
+        await reader.cancel();
+      }
+    } finally { reader.releaseLock(); }
+  }
+  const exceeded = response.status < 300 && (declaredOver || truncated || size > limit);
+  const body = new Uint8Array(size);
+  let pos = 0;
+  for (const chunk of chunks) { body.set(chunk, pos); pos += chunk.length; }
+  return { status: response.status, headers: [...response.headers], body, type: response.type ?? 'default', redirected: !!response.redirected, exceeded, limit, length };
+};
+
+// Normalize bare mount paths (`/rune` -> `/rune/`) and legacy slashless SPA routes
+// (`/settings` -> `/?settings=`, `/server/local/session/ses_...` -> `/?session=ses_...`)
+// before kicking off any fetches.
+const mountPath = new URL('.', import.meta.url).pathname;
 const needsSlash = !/\/$|\.html$/.test(location.pathname);
-if (needsSlash) location.replace(`${location.pathname}/${location.search}${location.hash}`);
+if (needsSlash) {
+  if (location.pathname !== mountPath && location.pathname.startsWith(mountPath)) {
+    const relPath = location.pathname.slice(mountPath.length).replace(/^\/+|\/+$/g, '');
+    const nextParams = new URLSearchParams(location.search);
+    const sessionMatch = relPath.match(/(?:^|\/)session\/(ses_[A-Za-z0-9_-]+)(?:\/|$)/);
+    if (sessionMatch && !nextParams.has('session')) {
+      nextParams.set('session', sessionMatch[1]);
+    } else if ((relPath === 'settings' || relPath.startsWith('settings/')) && !nextParams.has('settings')) {
+      nextParams.set('settings', '');
+    }
+    const qs = nextParams.toString();
+    location.replace(`${mountPath}${qs ? `?${qs}` : ''}${location.hash}`);
+  } else {
+    location.replace(`${location.pathname}/${location.search}${location.hash}`);
+  }
+}
 
 const PAGE = JSON.parse(document.querySelector('#page')?.textContent ?? '{}');
 const isPlayground = PAGE.playground === true;
 let messages = PAGE.en ?? {};
-const say = (key, vars = {}) => (messages[key] ?? PAGE.en?.[key] ?? key).replace(/\{\{(\w+)\}\}/g, (_, name) => vars[name] ?? '');
+const say = (key, vars = {}) => (messages[key] ?? PAGE.en?.[key] ?? key).replace(/\{\{(\w+)\}\}/g, (_, n) => vars[n] ?? '');
 const statusEl = document.querySelector('#status');
 const skeletonEl = document.querySelector('#shell-skeleton');
 const params = new URLSearchParams(location.search);
-
-if (!needsSlash) applyInitialAppearance(params, isPlayground);
-
-// Check JSPI before fetching `app_bg.wasm` so unsupported browsers never waste bandwidth on a
-// module they cannot run.
 const hasJspi = typeof WebAssembly === 'object' && typeof WebAssembly.Suspending === 'function';
+// Capture the controller at boot start so mismatch recovery can detect a replacement worker
+// that another tab began activating while this page was loading.
+const bootController = !needsSlash && navigator.serviceWorker ? (navigator.serviceWorker.controller ?? null) : null;
 
-function localeId() {
+function decodeAuthToken(raw) {
+  if (raw === null) return null;
+  try {
+    const norm = raw.trim().replace(/ /g, '+').replace(/-/g, '+').replace(/_/g, '/');
+    const pad = norm.padEnd(norm.length + (4 - norm.length % 4) % 4, '=');
+    const decoded = new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(atob(pad), c => c.charCodeAt(0)));
+    const colon = decoded.indexOf(':');
+    return colon >= 0 ? decoded.slice(colon + 1) : raw;
+  } catch { return raw; }
+}
+
+// Strip URL credentials FIRST — before any storage access, theme sync, or locale fetches —
+// including in playground mode (where extracted credentials are discarded).
+function extractUrlAuth() {
+  const rawHash = location.hash;
+  const body = rawHash.startsWith('#') ? rawHash.slice(1) : '';
+  const hashParams = new URLSearchParams(body);
+  const pairCode = hashParams.get('pair')?.trim() || null;
+  const hashToken = hashParams.get('token')?.trim() || null;
+  const hashStripped = hashParams.has('pair') || hashParams.has('token');
+  const cleanHash = hashStripped
+    ? (() => {
+        const kept = body.split('&').filter(part => {
+          if (!part) return false;
+          const rawKey = part.includes('=') ? part.slice(0, part.indexOf('=')) : part;
+          let k = rawKey;
+          try { k = decodeURIComponent(rawKey.replace(/\+/g, ' ')); } catch {}
+          return k !== 'pair' && k !== 'token';
+        });
+        return kept.length ? `#${kept.join('&')}` : '';
+      })()
+    : rawHash;
+  const queryPassword = params.get('password')?.trim() || null;
+  const queryAuthToken = decodeAuthToken(params.get('auth_token'))?.trim() || null;
+  const queryStripped = params.has('password') || params.has('auth_token');
+  if (queryStripped) { params.delete('password'); params.delete('auth_token'); }
+  if (hashStripped || queryStripped) {
+    const qs = params.toString();
+    try { history.replaceState(null, '', `${location.pathname}${qs ? `?${qs}` : ''}${cleanHash}`); } catch {}
+  }
+  return isPlayground
+    ? { pairCode: null, directToken: null }
+    : { pairCode, directToken: hashToken ?? queryAuthToken ?? queryPassword };
+}
+const initialUrlAuth = needsSlash ? { pairCode: null, directToken: null } : extractUrlAuth();
+
+const SIGNIN_KEY = 'opencode-rune.signin';
+const SESSION_TOKEN_KEY = 'opencode-rune.session-token';
+const WASM_MISMATCH_KEY = 'opencode-rune.wasm-mismatch-reload';
+const LEGACY_SW_CACHE_RE = /^rune-v2-[0-9a-f]{12}$/;
+const REDEEM_TIMEOUT_MS = 10000;
+const REDEEM_MAX_BYTES = 65536;
+const VALID_PAIR_CODE = /^[A-Za-z0-9_-]+$/;
+const THEME_COLORS = { light: '#fafafa', dark: '#080808' };
+const THEME_KEYS = new Set([
+  'opencode.global.dat:rune.settings',
+  'opencode.global.dat:theme',
+  'opencode.global.dat:settings.v3',
+  'opencode-color-scheme',
+]);
+
+// Guarded storage access: never throws when browser storage is disabled (e.g. strict privacy /
+// sandboxed iframes); falls back cleanly to in-memory startup.
+function safeStorage(kind) {
+  try { return window[kind] ?? null; } catch { return null; }
+}
+function safeGetItem(kind, key) {
+  try { return safeStorage(kind)?.getItem(key) ?? null; } catch { return null; }
+}
+function safeSetItem(kind, key, value) {
+  try { safeStorage(kind)?.setItem(key, value); return true; } catch { return false; }
+}
+function safeRemoveItem(kind, key) {
+  try { safeStorage(kind)?.removeItem(key); } catch {}
+}
+const readJson = (kind, key, fallback) => {
+  try {
+    const raw = safeGetItem(kind, key);
+    return raw ? (JSON.parse(raw) ?? fallback) : fallback;
+  } catch { return fallback; }
+};
+const writeJson = (kind, key, value) => {
+  if (value && Object.keys(value).length) safeSetItem(kind, key, JSON.stringify(value));
+  else safeRemoveItem(kind, key);
+};
+
+const parseUrl = (input, base) => { try { return base === undefined ? new URL(input) : new URL(input, base); } catch { return null; } };
+const normalizeBase = at => (at ?? '').trim().replace(/\/+$/, '');
+const normalizeServerBase = raw => {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || /\s/.test(trimmed)) return null;
+  const parsed = parseUrl(trimmed);
+  if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) return null;
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) return null;
+  return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
+};
+const serverKey = at => normalizeServerBase(at) ?? normalizeBase(at);
+const isRootKey = key => { const u = parseUrl(key); return !!u && (u.pathname === '' || u.pathname === '/'); };
+const loopback = host => ['localhost', '127.0.0.1', '[::1]'].includes(host);
+const isBlockedHttp = base => location.protocol === 'https:' && /^http:\/\//i.test(base) && !loopback(parseUrl(base)?.hostname ?? '');
+const authOf = pw => pw?.trim() ? `Basic ${btoa(String.fromCharCode(...new TextEncoder().encode(`opencode:${pw.trim()}`)))}` : '';
+
+// Single server target resolution shared by boot and Rust: reject malformed or conflicting
+// explicit `?server=` values instead of silently falling back to the mount base.
+function resolvePageServer() {
+  if (isPlayground) return { kind: 'playground', url: null, explicit: false };
+  const rawServers = params.getAll('server');
+  if (rawServers.length > 0) {
+    let resolved = null;
+    for (const raw of rawServers) {
+      const normalized = normalizeServerBase(raw);
+      if (!normalized || (resolved !== null && resolved !== normalized)) {
+        return { kind: 'invalid', url: null, explicit: true };
+      }
+      resolved = normalized;
+    }
+    return { kind: 'ok', url: resolved, explicit: true };
+  }
+  const mountBase = new URL('./', location.href).href.replace(/\/+$/, '');
+  return { kind: 'ok', url: mountBase, explicit: false };
+}
+
+// ── Explicit Frame-0 & live `oc-2` theme state machine ───────────────────────────────────────
+function normalizeScheme(v) {
+  if (typeof v !== 'string') return null;
+  const s = v.trim().toLowerCase();
+  return s === 'light' || s === 'dark' || s === 'system' ? s : null;
+}
+function readStoredScheme() {
+  for (const key of THEME_KEYS) {
+    try {
+      const raw = safeGetItem('localStorage', key);
+      if (raw === null) continue;
+      const direct = normalizeScheme(raw);
+      if (direct) return direct;
+      const parsed = JSON.parse(raw);
+      if (typeof parsed === 'string') { const s = normalizeScheme(parsed); if (s) return s; continue; }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+      const s = normalizeScheme(parsed.appearance) ?? normalizeScheme(parsed.colorScheme)
+        ?? normalizeScheme(parsed.scheme) ?? normalizeScheme(parsed.mode)
+        ?? normalizeScheme(parsed.appearance?.colorScheme) ?? normalizeScheme(parsed.appearance?.scheme);
+      if (s) return s;
+    } catch {}
+  }
+  return null;
+}
+function stepTheme(state, event) {
+  const resolve = (mode, dark) => (mode === 'system' ? (dark ? 'dark' : 'light') : mode);
+  if (event.type === 'init') {
+    const mode = event.query ?? event.stored ?? 'system';
+    return { state: { mode, effective: resolve(mode, event.systemDark), lastStored: event.stored }, writeAttr: true, writeMeta: true };
+  }
+  if (event.type === 'storage') {
+    if (event.stored === state.lastStored) return { state, writeAttr: false, writeMeta: false };
+    const mode = event.query ?? event.stored ?? 'system';
+    const effective = resolve(mode, event.systemDark);
+    const changed = mode !== state.mode || effective !== state.effective;
+    return { state: { mode, effective, lastStored: event.stored }, writeAttr: changed, writeMeta: changed };
+  }
+  if (event.type === 'media') {
+    if (state.mode !== 'system') return { state, writeAttr: false, writeMeta: false };
+    return { state: { ...state, effective: event.systemDark ? 'dark' : 'light' }, writeAttr: true, writeMeta: true };
+  }
+  if (event.type === 'attr') {
+    const explicit = event.value === 'light' || event.value === 'dark' ? event.value : null;
+    if (explicit) {
+      return { state: { ...state, mode: explicit, effective: explicit }, writeAttr: false, writeMeta: true };
+    }
+    return { state: { ...state, mode: 'system', effective: event.systemDark ? 'dark' : 'light' }, writeAttr: true, writeMeta: true };
+  }
+  return { state, writeAttr: false, writeMeta: false };
+}
+function applyInitialAppearance() {
+  const root = document.documentElement;
+  const qTheme = params.get('theme');
+  const queryTheme = qTheme === 'light' || qTheme === 'dark' ? qTheme : null;
+  const sidebarClosed = params.get('sidebar-closed');
+  const forcedClosed = sidebarClosed !== null && sidebarClosed !== '0' && sidebarClosed !== 'false';
+  const queryLayout = params.get('tab-layout');
+  let sidebarOpen = false;
+  let sidebarWidth = null;
+  let mobileTitlebar = 'top';
+  let storedScheme = null;
+
+  if (isPlayground) {
+    sidebarOpen = !forcedClosed && (queryLayout === 'vertical' || queryLayout === 'inbox');
+  } else {
+    const runeSettings = readJson('localStorage', 'opencode.global.dat:rune.settings', null);
+    const settingsV3 = readJson('localStorage', 'opencode.global.dat:settings.v3', null);
+    const layout = readJson('localStorage', 'opencode.global.dat:layout', null);
+    storedScheme = readStoredScheme();
+    const navObj = settingsV3?.navigation ?? runeSettings?.newNavigation;
+    const tabLayout = queryLayout ?? settingsV3?.appearance?.tabLayout ?? runeSettings?.tabLayout;
+    const hasSidebar = navObj?.enabled === true
+      ? !(navObj?.mode === 'tabs' && navObj?.tabPosition === 'top')
+      : (tabLayout === 'vertical' || tabLayout === 'inbox');
+    const storedOpen = typeof layout?.sidebar?.opened === 'boolean' ? layout.sidebar.opened
+      : typeof settingsV3?.appearance?.sidebarOpen === 'boolean' ? settingsV3.appearance.sidebarOpen
+      : typeof runeSettings?.sidebar_open === 'boolean' ? runeSettings.sidebar_open : true;
+    sidebarOpen = hasSidebar && !forcedClosed && storedOpen;
+    if (typeof layout?.tabsSidebarWidth === 'number' && Number.isFinite(layout.tabsSidebarWidth) && layout.tabsSidebarWidth >= 136 && layout.tabsSidebarWidth <= 640) {
+      sidebarWidth = Math.round(layout.tabsSidebarWidth);
+    }
+    if ((settingsV3?.general?.mobileTitlebarPosition ?? runeSettings?.mobileTitlebarPosition) === 'bottom') {
+      mobileTitlebar = 'bottom';
+    }
+  }
+
+  let themeState = { mode: 'system', effective: 'light', lastStored: null };
+  const darkMedia = typeof matchMedia === 'function' ? matchMedia('(prefers-color-scheme: dark)') : null;
+  const dispatchTheme = event => {
+    const { state, writeAttr, writeMeta } = stepTheme(themeState, event);
+    themeState = state;
+    if (writeAttr && root.dataset.scheme !== state.effective) root.dataset.scheme = state.effective;
+    if (writeMeta) {
+      const color = THEME_COLORS[state.effective] ?? THEME_COLORS.light;
+      for (const meta of document.querySelectorAll('meta[name="theme-color"]')) {
+        let c = color;
+        if (state.mode === 'system') {
+          const m = meta.getAttribute('media') ?? '';
+          if (m.includes('dark')) c = THEME_COLORS.dark;
+          else if (m.includes('light')) c = THEME_COLORS.light;
+        }
+        if (meta.getAttribute('content') !== c) meta.setAttribute('content', c);
+      }
+    }
+  };
+  dispatchTheme({ type: 'init', query: queryTheme, stored: storedScheme, systemDark: !!darkMedia?.matches });
+  darkMedia?.addEventListener?.('change', () => dispatchTheme({ type: 'media', systemDark: darkMedia.matches }));
+  if (typeof MutationObserver === 'function') {
+    new MutationObserver(() => dispatchTheme({ type: 'attr', value: root.dataset.scheme ?? '', systemDark: !!darkMedia?.matches }))
+      .observe(root, { attributes: true, attributeFilter: ['data-scheme'] });
+  }
+  const ls = isPlayground ? null : safeStorage('localStorage');
+  if (ls) {
+    const onThemeStorage = () => dispatchTheme({ type: 'storage', query: queryTheme, stored: readStoredScheme(), systemDark: !!darkMedia?.matches });
+    window.addEventListener('storage', ev => { if (ev.key === null || THEME_KEYS.has(ev.key)) onThemeStorage(); });
+    try {
+      const proto = Storage.prototype;
+      for (const fn of ['setItem', 'removeItem', 'clear']) {
+        const orig = proto[fn];
+        if (typeof orig !== 'function') continue;
+        proto[fn] = function () {
+          const r = orig.apply(this, arguments);
+          if (this === ls && (fn === 'clear' || (typeof arguments[0] === 'string' && THEME_KEYS.has(arguments[0])))) {
+            try { onThemeStorage(); } catch {}
+          }
+          return r;
+        };
+      }
+    } catch {}
+  }
+  root.dataset.sidebar = sidebarOpen ? 'open' : 'closed';
+  if (sidebarOpen && sidebarWidth !== null) root.style.setProperty('--sk-side-w', `${sidebarWidth}px`);
+  root.dataset.mobileTitlebar = mobileTitlebar;
+}
+if (!needsSlash) applyInitialAppearance();
+
+// ── Explicit `#status` + `#shell-skeleton` state machine ─────────────────────────────────────
+let statusState = { kind: 'idle' };
+function setStatus(next) {
+  statusState = next;
+  if (next.kind === 'done') { skeletonEl?.remove(); statusEl?.remove(); return; }
+  if (skeletonEl) skeletonEl.hidden = next.kind !== 'loading';
+  if (!statusEl) return;
+  statusEl.dataset.kind = next.kind;
+  if (next.kind === 'idle') { statusEl.textContent = ''; return; }
+  if (next.kind === 'loading') { statusEl.textContent = localeState.kind === 'loading' ? '' : say('rune.web.loading'); return; }
+  statusEl.textContent = next.key ? (localeState.kind === 'loading' ? '' : say(next.key)) : (next.text ?? '');
+}
+
+// ── Explicit locale catalog state machine (`idle | loading | fallback | loaded`) ─────────────
+function detectLocale() {
   const tags = PAGE.locales ?? [];
   const known = id => typeof id === 'string' && (id === 'en' || tags.some(([k]) => k === id));
   const arg = params.get('language');
   if (known(arg)) return arg;
   if (!isPlayground) {
-    try {
-      const saved = JSON.parse(localStorage.getItem('opencode.global.dat:language') ?? 'null')?.locale;
-      if (known(saved)) return saved;
-    } catch {}
+    const saved = readJson('localStorage', 'opencode.global.dat:language', null)?.locale;
+    if (known(saved)) return saved;
   }
   for (const wanted of navigator.languages ?? [navigator.language]) {
-    const w = wanted.toLowerCase();
+    const w = String(wanted ?? '').toLowerCase();
     const exact = tags.find(([, tag]) => tag.toLowerCase() === w);
     if (exact) return exact[0];
     if (w.startsWith('zh')) return /hant|-tw|-hk|-mo/.test(w) ? 'zht' : 'zh';
@@ -75,521 +374,306 @@ function localeId() {
   }
   return 'en';
 }
-const initialLocale = needsSlash ? 'en' : localeId();
-
-// Explicit locale catalog state machine:
-// `idle | loading | fallback | retrying | loaded`.
-let localeState = { kind: 'idle', id: initialLocale, promise: Promise.resolve() };
-const isLocaleReady = () => localeState.kind === 'loaded' || localeState.kind === 'fallback' || localeState.kind === 'retrying';
-
-const { setStatus, refreshStatus } = createStatusController({
-  status: statusEl,
-  skeleton: skeletonEl,
-  say,
-  isLocaleReady,
-});
-
+let localeState = { kind: 'idle', id: needsSlash ? 'en' : detectLocale(), promise: Promise.resolve() };
 function stepLocale(state, event) {
-  switch (event.type) {
-    case 'start':
-      if (state.kind !== 'idle') return { state, effects: [] };
-      if (event.needsSlash) {
-        return { state: { kind: 'loaded', id: state.id, promise: event.donePromise }, effects: [] };
-      }
-      if (state.id === 'en') {
-        return {
-          state: { kind: 'loaded', id: state.id, promise: event.donePromise },
-          effects: [{ type: 'applyDocumentMeta', id: state.id }, { type: 'applyMessages' }, { type: 'refreshStatus' }],
-        };
-      }
-      return {
-        state: { kind: 'loading', id: state.id, promise: event.promise, resolve: event.resolve },
-        effects: [{ type: 'applyDocumentMeta', id: state.id }, { type: 'fetchCatalog', id: state.id }],
-      };
-    case 'fetchSucceeded':
-      if (state.kind !== 'loading' && state.kind !== 'retrying') return { state, effects: [] };
-      return {
-        state: { kind: 'loaded', id: state.id, promise: state.promise },
-        effects: [
-          { type: 'installCatalog', id: state.id, raw: event.raw, parsed: event.parsed },
-          { type: 'applyMessages' },
-          ...(state.kind === 'loading' ? [{ type: 'refreshStatus' }] : []),
-          { type: 'resolveWaiter', resolve: state.resolve },
-        ],
-      };
-    case 'fetchFailed':
-      if (state.kind !== 'loading' && state.kind !== 'retrying') return { state, effects: [] };
-      return {
-        state: { kind: 'fallback', id: state.id, promise: state.promise },
-        effects: [
-          ...(state.kind === 'loading' ? [{ type: 'applyMessages' }, { type: 'refreshStatus' }] : []),
-          { type: 'resolveWaiter', resolve: state.resolve },
-        ],
-      };
-    case 'retry':
-      if (state.kind !== 'fallback') return { state, effects: [] };
-      return {
-        state: { kind: 'retrying', id: state.id, promise: event.promise, resolve: event.resolve },
-        effects: [{ type: 'fetchCatalog', id: state.id }],
-      };
-    default:
-      return { state, effects: [] };
+  if (event.type === 'start' && state.kind === 'idle') {
+    if (needsSlash || state.id === 'en') {
+      return { state: { kind: 'loaded', id: state.id, promise: Promise.resolve() }, effects: needsSlash ? [] : ['meta', 'refresh'] };
+    }
+    return { state: { kind: 'loading', id: state.id, promise: event.promise, resolve: event.resolve }, effects: ['meta', 'fetch'] };
   }
+  if (event.type === 'ok' && state.kind === 'loading') {
+    return { state: { kind: 'loaded', id: state.id, promise: state.promise }, effects: [{ type: 'install', raw: event.raw, parsed: event.parsed }, 'refresh', { type: 'resolve', fn: state.resolve }] };
+  }
+  if (event.type === 'fail' && state.kind === 'loading') {
+    return { state: { kind: 'fallback', id: state.id, promise: state.promise }, effects: ['refresh', { type: 'resolve', fn: state.resolve }] };
+  }
+  return { state, effects: [] };
 }
-
 function dispatchLocale(event) {
   const { state, effects } = stepLocale(localeState, event);
   localeState = state;
-  for (const effect of effects) {
-    if (effect.type === 'applyDocumentMeta') {
-      const meta = (PAGE.locales ?? []).find(([k]) => k === effect.id);
-      document.documentElement.lang = meta?.[1] ?? effect.id;
+  for (const fx of effects) {
+    if (fx === 'meta') {
+      const meta = (PAGE.locales ?? []).find(([k]) => k === state.id);
+      document.documentElement.lang = meta?.[1] ?? state.id;
       document.documentElement.dir = meta?.[2] ? 'rtl' : 'ltr';
-    } else if (effect.type === 'installCatalog') {
-      window.opencodeInitialLocale = [effect.id, effect.raw];
-      messages = effect.parsed;
-    } else if (effect.type === 'applyMessages') {
-      for (const el of document.querySelectorAll('[data-say]')) el.textContent = say(el.dataset.say);
-    } else if (effect.type === 'refreshStatus') {
-      refreshStatus();
-    } else if (effect.type === 'resolveWaiter') {
-      effect.resolve?.();
-    } else if (effect.type === 'fetchCatalog') {
-      fetch(`i18n/${effect.id}.json`, { credentials: 'omit' })
-        .then(async response => {
-          if (!response.ok) { dispatchLocale({ type: 'fetchFailed' }); return; }
-          const raw = await response.text();
-          const parsed = JSON.parse(raw);
-          dispatchLocale({ type: 'fetchSucceeded', raw, parsed });
+    } else if (fx === 'refresh') {
+      if (statusState.kind === 'loading' || (statusState.kind === 'error' && statusState.key)) setStatus(statusState);
+    } else if (fx === 'fetch') {
+      fetch(`i18n/${state.id}.json`, { credentials: 'omit' })
+        .then(async r => {
+          if (!r.ok) { dispatchLocale({ type: 'fail' }); return; }
+          const raw = await r.text();
+          dispatchLocale({ type: 'ok', raw, parsed: JSON.parse(raw) });
         })
-        .catch(() => dispatchLocale({ type: 'fetchFailed' }));
+        .catch(() => dispatchLocale({ type: 'fail' }));
+    } else if (fx.type === 'install') {
+      window.opencodeInitialLocale = [state.id, fx.raw];
+      messages = fx.parsed;
+    } else if (fx.type === 'resolve') {
+      fx.fn?.();
     }
   }
 }
+let resolveLocale = null;
+dispatchLocale({ type: 'start', promise: new Promise(r => { resolveLocale = r; }), resolve: resolveLocale });
+if (!needsSlash) setStatus(hasJspi ? { kind: 'loading' } : { kind: 'error', key: 'rune.web.needsJspi' });
 
-let resolveInitialMessages = null;
-const initialMessagesPromise = new Promise(resolve => { resolveInitialMessages = resolve; });
-dispatchLocale({
-  type: 'start',
-  needsSlash,
-  donePromise: Promise.resolve(),
-  promise: initialMessagesPromise,
-  resolve: resolveInitialMessages,
-});
-const messagesReady = localeState.promise;
-
-if (!needsSlash) {
-  setStatus(hasJspi ? { kind: 'loading' } : { kind: 'error', key: 'rune.web.needsJspi', text: say('rune.web.needsJspi') });
-}
-
-function retryLocaleIfNeeded() {
-  if (localeState.kind !== 'fallback') return;
-  let resolveRetry = null;
-  const retryPromise = new Promise(resolve => { resolveRetry = resolve; });
-  dispatchLocale({ type: 'retry', promise: retryPromise, resolve: resolveRetry });
-}
-
-const stages = window.runeStages = [];
-const stage = (name, value = '') => {
-  const entry = { name, value: String(value).slice(0, 200), at: Math.round(performance.now()) };
-  stages.push(entry);
-  document.dispatchEvent(new CustomEvent('runestage', { detail: entry }));
-};
-if (!needsSlash && params.has('check')) import('./check.js').then(check => check.start({ say, ready: messagesReady })).catch(error => console.error(error));
-
-// Strip `#pair=<code>`, `#token=<tok>`, `?password=`, and `?auth_token=` immediately before
-// anything loads or `app.start()` runs so `browser_history.rs` never preserves secrets in the URL.
-const hashAuth = !needsSlash
-  ? extractHashAuth(location.hash)
-  : { pairCode: null, hashToken: null, cleanHash: location.hash, stripped: false };
-let pendingPairCode = hashAuth.pairCode;
-const rawPassword = params.get('password');
-const rawAuthToken = params.get('auth_token');
-const hasUrlCredential = hashAuth.hashToken !== null || rawPassword !== null || rawAuthToken !== null;
-const rawCredential = hashAuth.hashToken !== null
-  ? hashAuth.hashToken
-  : rawPassword !== null
-    ? rawPassword
-    : decodeAuthToken(rawAuthToken);
-let password = rawCredential?.trim() || null;
-if (!needsSlash && (rawPassword !== null || rawAuthToken !== null || hashAuth.stripped)) {
-  params.delete('password');
-  params.delete('auth_token');
-  const q = params.toString();
-  history.replaceState(null, '', location.pathname + (q ? `?${q}` : '') + hashAuth.cleanHash);
-}
-
-const wasmUrl = new URL(PAGE.build ? `app_bg.wasm?v=${PAGE.build}` : 'app_bg.wasm', import.meta.url);
-// Keep browser default credentials mode ('same-origin') to match `<link rel="preload" crossorigin>`
-// so the byte-0 Wasm preload is reused without a duplicate download.
-const download = url => fetch(url);
-const OFFLINE_RELOAD_KEY = 'opencode-rune.offline-module-reload';
-let noFrameTimer = null;
-
-function canReloadForPoisonedModule() {
-  if (!navigator.onLine) return false;
-  try { return !sessionStorage.getItem(OFFLINE_RELOAD_KEY); } catch { return false; }
-}
-function writePoisonedReloadGuard() {
-  try { sessionStorage.setItem(OFFLINE_RELOAD_KEY, '1'); return true; } catch { return false; }
-}
-function performPoisonedModuleReload() {
-  if (noFrameTimer !== null) { clearTimeout(noFrameTimer); noFrameTimer = null; }
-  location.reload();
-}
-function clearOfflineReloadGuard() {
-  try { sessionStorage.removeItem(OFFLINE_RELOAD_KEY); } catch {}
-}
-
-// Explicit Wasm load & offline recovery state machine:
-// `idle | retryingOffline | loading | loadingRetry | ready | failed(cause) | failedRetry(cause) | requestingPoisonedReload | reloading`.
-let wasmLoadSeq = 0;
-let wasmState = { kind: 'idle', appModule: null };
-const isLoadingWasm = state => state.kind === 'loading' || state.kind === 'loadingRetry';
-const isFailedWasm = state => state.kind === 'failed' || state.kind === 'failedRetry';
-function classifyWasmFailure({ stage: failStage, failedOnline, online, isMismatch }) {
-  const offline = !online || !failedOnline;
-  if (failStage === 'module' && offline) return 'offlinePoisoned';
-  if (offline) return 'offline';
-  if (isMismatch) return 'wasmMismatch';
-  return 'fatal';
-}
-function unpackWasmFailure(caught) {
-  if (caught && typeof caught === 'object' && 'error' in caught && 'stage' in caught) {
-    return { error: caught.error, stage: caught.stage, failedOnline: !!caught.online };
+// ── Zero-cookie explicit token storage & candidate/verified state machine ────────────────────
+const folder = location.pathname.replace(/[^/]*$/, '') || '/';
+function clearLegacyCookies() {
+  const secure = location.protocol === 'https:' ? '; Secure' : '';
+  for (const name of ['opencode-rune-signin', 'opencode-rune-server']) {
+    for (const path of new Set([folder, '/'])) {
+      try { document.cookie = `${name}=; Path=${path}; Max-Age=0; SameSite=Strict${secure}`; } catch {}
+    }
   }
-  return { error: caught, stage: 'init', failedOnline: navigator.onLine };
 }
-function stepWasmLoad(state, event) {
+function localKeys(at) {
+  const key = serverKey(at);
+  const keys = new Set([key, (at ?? '').trim(), normalizeBase(at)].filter(Boolean));
+  if (key && isRootKey(key)) {
+    const origin = parseUrl(at)?.origin;
+    if (origin) { keys.add(origin); keys.add(`${origin}/`); }
+  }
+  return [...keys];
+}
+function readStoredToken(at) {
+  const key = serverKey(at);
+  if (!key) return null;
+  const sess = readJson('sessionStorage', SESSION_TOKEN_KEY, {})[key];
+  if (typeof sess === 'string' && sess.trim()) return sess.trim();
+  const page = readJson('localStorage', SIGNIN_KEY, {});
+  for (const k of localKeys(at)) {
+    if (typeof page[k] === 'string' && page[k].trim()) return page[k].trim();
+  }
+  return null;
+}
+function saveStoredToken(at, token) {
+  const key = serverKey(at);
+  const val = typeof token === 'string' ? token.trim() : '';
+  if (!key || !val) return;
+  const sess = readJson('sessionStorage', SESSION_TOKEN_KEY, {});
+  sess[key] = val;
+  writeJson('sessionStorage', SESSION_TOKEN_KEY, sess);
+  const page = readJson('localStorage', SIGNIN_KEY, {});
+  for (const k of localKeys(at)) { if (k !== key) delete page[k]; }
+  page[key] = val;
+  writeJson('localStorage', SIGNIN_KEY, page);
+}
+function revokeMatchingToken(at, expectedAuth) {
+  const key = serverKey(at);
+  if (key && expectedAuth) {
+    const sess = readJson('sessionStorage', SESSION_TOKEN_KEY, {});
+    if (typeof sess[key] === 'string' && authOf(sess[key]) === expectedAuth) {
+      delete sess[key];
+      writeJson('sessionStorage', SESSION_TOKEN_KEY, sess);
+    }
+    const page = readJson('localStorage', SIGNIN_KEY, {});
+    let changed = false;
+    for (const k of localKeys(at)) {
+      if (typeof page[k] === 'string' && authOf(page[k]) === expectedAuth) { delete page[k]; changed = true; }
+    }
+    if (changed) writeJson('localStorage', SIGNIN_KEY, page);
+  }
+  clearLegacyCookies();
+}
+function forgetStoredToken(at) {
+  const key = serverKey(at);
+  if (key) {
+    const sess = readJson('sessionStorage', SESSION_TOKEN_KEY, {});
+    if (key in sess) { delete sess[key]; writeJson('sessionStorage', SESSION_TOKEN_KEY, sess); }
+    const page = readJson('localStorage', SIGNIN_KEY, {});
+    let changed = false;
+    for (const k of localKeys(at)) { if (k in page) { delete page[k]; changed = true; } }
+    if (changed) writeJson('localStorage', SIGNIN_KEY, page);
+  }
+  clearLegacyCookies();
+}
+
+// Explicit page credential state machine (`none | candidate | verified`):
+// Unverified URL/pair candidates stay in memory until the matching server confirms success,
+// preserving any existing verified saved sign-in on rejection or transport failure.
+function stepAuth(state, event) {
   switch (event.type) {
-    case 'startEager': {
-      if (state.kind !== 'idle') return { state, effects: [] };
-      const next = {
-        kind: 'loading',
-        attemptId: event.attemptId,
-        appModule: state.appModule ?? null,
-        moduleStatus: 'pending',
-        compiled: null,
-        ready: null,
-      };
-      return { state: next, effects: [{ type: 'startLoad', attemptId: event.attemptId, appModule: next.appModule }] };
-    }
-    case 'ensureBootLoad': {
-      if (isLoadingWasm(state) || state.kind === 'ready' || state.kind === 'reloading' || state.kind === 'requestingPoisonedReload') {
-        return { state, effects: [] };
+    case 'init': {
+      const server = serverKey(event.server);
+      const token = typeof event.token === 'string' ? event.token.trim() : '';
+      if (!server || !token) return { state: { kind: 'none', server }, effects: [] };
+      const authHeader = authOf(token);
+      if (event.verified) {
+        return { state: { kind: 'verified', server, token, authHeader }, effects: [] };
       }
-      if (isFailedWasm(state)) {
-        if (state.cause === 'offlinePoisoned' && event.online && event.canReloadPoisoned) {
-          return {
-            state: {
-              kind: 'requestingPoisonedReload',
-              origin: 'ensureBoot',
-              attemptId: event.attemptId,
-              appModule: state.appModule ?? null,
-              error: state.error,
-              failedKind: state.kind,
-            },
-            effects: [{ type: 'writePoisonedReloadGuard' }],
-          };
-        }
-        if (state.cause === 'wasmMismatch') {
-          return {
-            state,
-            effects: [event.online && !event.isPlayground
-              ? { type: 'recoverWasmMismatch', error: state.error }
-              : { type: 'showFatalError', error: state.error }],
-          };
-        }
-        if (event.online) {
-          const next = {
-            kind: 'loadingRetry',
-            attemptId: event.attemptId,
-            appModule: state.appModule ?? null,
-            moduleStatus: 'pending',
-            compiled: null,
-            ready: null,
-          };
-          return { state: next, effects: [{ type: 'startLoad', attemptId: event.attemptId, appModule: next.appModule }] };
-        }
-        return { state, effects: [{ type: 'showOffline', error: state.error }] };
-      }
-      const next = {
-        kind: state.kind === 'retryingOffline' ? 'loadingRetry' : 'loading',
-        attemptId: event.attemptId,
-        appModule: state.appModule ?? null,
-        moduleStatus: 'pending',
-        compiled: null,
-        ready: null,
-      };
-      return { state: next, effects: [{ type: 'startLoad', attemptId: event.attemptId, appModule: next.appModule }] };
+      return { state: { kind: 'candidate', server, token, authHeader }, effects: [] };
     }
-    case 'attachPromises': {
-      if (!isLoadingWasm(state) || state.attemptId !== event.attemptId) return { state, effects: [] };
-      return { state: { ...state, compiled: event.compiled, ready: event.ready }, effects: [] };
-    }
-    case 'loadSettledOk': {
-      if (!isLoadingWasm(state) || state.attemptId !== event.attemptId) return { state, effects: [] };
-      return {
-        state: { kind: 'ready', attemptId: state.attemptId, appModule: event.appModule, compiled: state.compiled, ready: state.ready },
-        effects: [{ type: 'clearOfflineReloadGuard' }],
-      };
-    }
-    case 'loadSettledErr': {
-      if (!isLoadingWasm(state) || state.attemptId !== event.attemptId) return { state, effects: [] };
-      const effectiveStage = state.moduleStatus === 'offlineFailed' ? 'module' : event.stage;
-      const cause = classifyWasmFailure({ ...event, stage: effectiveStage });
-      const kind = state.kind === 'loadingRetry' ? 'failedRetry' : 'failed';
-      return {
-        state: { kind, attemptId: state.attemptId, appModule: state.appModule ?? null, error: event.error, cause },
-        effects: [],
-      };
-    }
-    case 'moduleImportFailed': {
-      if (isLoadingWasm(state) && state.attemptId === event.attemptId && !event.online) {
-        return { state: { ...state, moduleStatus: 'offlineFailed' }, effects: [] };
-      }
-      if (isFailedWasm(state) && state.attemptId === event.attemptId && state.cause === 'offline' && !event.online) {
-        return { state: { ...state, cause: 'offlinePoisoned' }, effects: [] };
+    case 'confirmed': {
+      const server = serverKey(event.server);
+      const authHeader = typeof event.authHeader === 'string' ? event.authHeader : '';
+      if (state.kind === 'candidate' && state.server === server && state.authHeader === authHeader) {
+        return {
+          state: { kind: 'verified', server, token: state.token, authHeader },
+          effects: [{ type: 'persist', server, token: state.token }],
+        };
       }
       return { state, effects: [] };
     }
-    case 'bootLoadFailed': {
-      if (state.kind === 'reloading' || state.kind === 'requestingPoisonedReload') return { state, effects: [] };
-      if ('attemptId' in state && state.attemptId !== event.attemptId) {
-        return { state, effects: [] };
+    case 'setVerified': {
+      const server = serverKey(event.server);
+      const token = typeof event.token === 'string' ? event.token.trim() : '';
+      if (!server || !token) return { state, effects: [] };
+      const effects = [{ type: 'persist', server, token }];
+      if (server === state.server) {
+        return { state: { kind: 'verified', server, token, authHeader: authOf(token) }, effects };
       }
-      const isRetry = state.kind === 'loadingRetry' || state.kind === 'failedRetry';
-      const effectiveStage = isLoadingWasm(state) && state.moduleStatus === 'offlineFailed' ? 'module' : event.stage;
-      const cause = isFailedWasm(state)
-        ? (!event.online && state.cause === 'fatal' ? 'offline' : state.cause)
-        : classifyWasmFailure({ ...event, stage: effectiveStage });
-      const appModule = state.appModule ?? null;
-      const nextFailedKind = isRetry ? 'failedRetry' : 'failed';
-      if (cause === 'offlinePoisoned' && event.online && event.canReloadPoisoned) {
-        return {
-          state: {
-            kind: 'requestingPoisonedReload',
-            origin: 'bootFailed',
-            attemptId: event.attemptId,
-            appModule,
-            error: event.error,
-            failedKind: nextFailedKind,
-          },
-          effects: [{ type: 'writePoisonedReloadGuard' }],
-        };
-      }
-      if ((cause === 'offline' || cause === 'offlinePoisoned') && event.online && !isRetry) {
-        return {
-          state: { kind: 'retryingOffline', appModule },
-          effects: [{ type: 'retryOfflineBoot' }],
-        };
-      }
-      if (cause === 'offline' || cause === 'offlinePoisoned') {
-        return {
-          state: { kind: nextFailedKind, attemptId: event.attemptId, appModule, error: event.error, cause },
-          effects: [{ type: 'showOffline', error: event.error }],
-        };
-      }
-      if (cause === 'wasmMismatch' && event.online && !event.isPlayground) {
-        return {
-          state: { kind: nextFailedKind, attemptId: event.attemptId, appModule, error: event.error, cause },
-          effects: [{ type: 'recoverWasmMismatch', error: event.error }],
-        };
-      }
-      return {
-        state: { kind: nextFailedKind, attemptId: event.attemptId, appModule, error: event.error, cause },
-        effects: [{ type: 'showFatalError', error: event.error }],
-      };
+      return { state, effects };
     }
-    case 'retryFromOffline': {
-      if (isFailedWasm(state) && state.cause === 'offlinePoisoned' && event.online && event.canReloadPoisoned) {
+    case 'rejected': {
+      const server = serverKey(event.server);
+      const authHeader = typeof event.authHeader === 'string' ? event.authHeader : '';
+      if (!server || server !== state.server) return { state, effects: [] };
+      if (state.kind === 'candidate' && state.authHeader === authHeader) {
+        // Candidate was never written to storage: drop it and preserve any existing verified token.
+        return { state: { kind: 'none', server }, effects: [{ type: 'clearFirstReads' }, { type: 'clearLegacyCookies' }] };
+      }
+      if (state.kind === 'verified' && state.authHeader === authHeader) {
         return {
-          state: {
-            kind: 'requestingPoisonedReload',
-            origin: 'retryFromOffline',
-            attemptId: state.attemptId,
-            appModule: state.appModule ?? null,
-            error: state.error,
-            failedKind: state.kind,
-          },
-          effects: [{ type: 'writePoisonedReloadGuard' }],
+          state: { kind: 'none', server },
+          effects: [{ type: 'clearFirstReads' }, { type: 'revokeMatching', server, authHeader }],
         };
       }
-      return {
-        state: { kind: 'idle', appModule: state.appModule ?? null },
-        effects: [{ type: 'retryBoot' }],
-      };
+      return { state, effects: [] };
     }
-    case 'poisonedReloadGuardResult': {
-      if (state.kind !== 'requestingPoisonedReload') return { state, effects: [] };
-      if (event.written) {
-        return { state: { kind: 'reloading' }, effects: [{ type: 'reloadForPoisonedModule' }] };
-      }
-      // Guard write failed (for example sessionStorage quota); never enter reloading.
-      // Continue a bounded load retry or restore an actionable offline error state.
-      if (state.origin === 'ensureBoot') {
-        const next = {
-          kind: 'loadingRetry',
-          attemptId: state.attemptId,
-          appModule: state.appModule ?? null,
-          moduleStatus: 'pending',
-          compiled: null,
-          ready: null,
-        };
-        return { state: next, effects: [{ type: 'startLoad', attemptId: state.attemptId, appModule: next.appModule }] };
-      }
-      if (state.origin === 'bootFailed') {
-        if (state.failedKind === 'failed') {
-          return {
-            state: { kind: 'retryingOffline', appModule: state.appModule ?? null },
-            effects: [{ type: 'retryOfflineBoot' }],
-          };
-        }
-        return {
-          state: { kind: 'failedRetry', attemptId: state.attemptId, appModule: state.appModule ?? null, error: state.error, cause: 'offlinePoisoned' },
-          effects: [{ type: 'showOffline', error: state.error }],
-        };
-      }
+    case 'signOut':
       return {
-        state: { kind: 'idle', appModule: state.appModule ?? null },
-        effects: [{ type: 'retryBoot' }],
+        state: { kind: 'none', server: state.server },
+        effects: [{ type: 'clearFirstReads' }, { type: 'forgetAll', server: state.server }],
       };
-    }
     default:
       return { state, effects: [] };
   }
 }
 
-function startWasmPromises(attemptId, cachedAppModule) {
-  const fetched = download(wasmUrl);
-  const appModule = cachedAppModule
-    ? Promise.resolve(cachedAppModule)
-    : import('./app.js').catch(error => {
-        throw { stage: 'module', online: navigator.onLine, error };
-      });
-  appModule.catch(() => {
-    dispatchWasmLoad({ type: 'moduleImportFailed', attemptId, online: navigator.onLine });
-  });
-  const compiled = (typeof WebAssembly.compileStreaming === 'function'
-    ? WebAssembly.compileStreaming(fetched).catch(error => {
-        if (!navigator.onLine) throw { stage: 'wasm', online: false, error };
-        return download(wasmUrl);
-      })
-    : fetched
-  ).catch(error => {
-    if (error && typeof error === 'object' && 'stage' in error) throw error;
-    throw { stage: 'wasm', online: navigator.onLine, error };
-  });
-  const ready = Promise.all([appModule, compiled])
-    .then(async ([app, mod]) => {
-      const wasm = await app.default({ module_or_path: mod });
-      globalThis.__runeWasm = wasm;
-      return { app, wasm };
-    })
-    .catch(caught => {
-      if (caught && typeof caught === 'object' && 'stage' in caught) throw caught;
-      throw { stage: 'init', online: navigator.onLine, error: caught };
+async function redeemPairingCode(base, code) {
+  const cleanBase = normalizeBase(base);
+  const cleanCode = (code ?? '').trim();
+  if (!cleanBase || !VALID_PAIR_CODE.test(cleanCode)) return { kind: 'notServer' };
+  if (isBlockedHttp(cleanBase)) return { kind: 'insecure' };
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), REDEEM_TIMEOUT_MS);
+  try {
+    const url = `${cleanBase}/auth/connect/${encodeURIComponent(cleanCode)}`;
+    const r = await fetch(url, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      credentials: 'omit',
+      cache: 'no-store',
+      redirect: 'manual',
+      signal: ctrl.signal,
     });
-  ready.then(
-    ({ app }) => {
-      dispatchWasmLoad({ type: 'loadSettledOk', attemptId, appModule: app });
-    },
-    (caught) => {
-      const failure = unpackWasmFailure(caught);
-      dispatchWasmLoad({
-        type: 'loadSettledErr',
-        attemptId,
-        error: failure.error,
-        stage: failure.stage,
-        failedOnline: failure.failedOnline,
-        online: navigator.onLine,
-        isMismatch: isWasmMismatchError(failure.error),
-      });
-    },
-  );
-  return { attemptId, compiled, ready };
-}
-
-function dispatchWasmLoad(event) {
-  const { state, effects } = stepWasmLoad(wasmState, event);
-  wasmState = state;
-  const out = [];
-  for (const effect of effects) {
-    if (effect.type === 'startLoad') {
-      const { compiled, ready } = startWasmPromises(effect.attemptId, effect.appModule);
-      dispatchWasmLoad({ type: 'attachPromises', attemptId: effect.attemptId, compiled, ready });
-      out.push(effect);
-    } else if (effect.type === 'writePoisonedReloadGuard') {
-      const written = writePoisonedReloadGuard();
-      out.push(...dispatchWasmLoad({ type: 'poisonedReloadGuardResult', written }));
-    } else if (effect.type === 'clearOfflineReloadGuard') {
-      clearOfflineReloadGuard();
-      out.push(effect);
-    } else if (effect.type === 'reloadForPoisonedModule') {
-      performPoisonedModuleReload();
-      out.push(effect);
-    } else {
-      out.push(effect);
-    }
+    if (r.type === 'opaqueredirect' || (r.status >= 300 && r.status < 400)) return { kind: 'notServer' };
+    if (r.status === 401 || r.status === 410) return { kind: 'expired' };
+    if (r.status === 403) return { kind: 'forbidden' };
+    if (r.status === 408 || r.status === 429 || (r.status >= 500 && r.status < 600)) return { kind: 'retryable' };
+    if (!r.ok) return { kind: 'notServer' };
+    const ct = r.headers.get('content-type') ?? '';
+    if (ct && !/\bjson\b/i.test(ct)) return { kind: 'notServer' };
+    const done = await readBoundedBody(r, url, REDEEM_MAX_BYTES);
+    if (done.exceeded) return { kind: 'notServer' };
+    let parsed = null;
+    try { parsed = JSON.parse(new TextDecoder().decode(done.body)); } catch {}
+    const token = (typeof parsed?.token === 'string' ? parsed.token : typeof parsed?.data?.token === 'string' ? parsed.data.token : '').trim();
+    return token ? { kind: 'ok', token } : { kind: 'notServer' };
+  } catch {
+    return { kind: 'unreachable' };
+  } finally {
+    clearTimeout(timer);
   }
-  return out;
-}
-if (!needsSlash && hasJspi) {
-  dispatchWasmLoad({ type: 'startEager', attemptId: ++wasmLoadSeq });
 }
 
-const cores = navigator.hardwareConcurrency ?? 2;
-const warming = !needsSlash && hasJspi && !!navigator.userAgentData && !(navigator.deviceMemory < 4) && cores >= 4;
-const warmWorkerCount = warming ? Math.min(3, Math.max(1, (cores >> 1) - 1)) : 0;
-const warmer = warming ? new URL('warm.js', import.meta.url) : null;
-const spawnWarmer = () => { if (!warmer) return null; try { return new Worker(warmer, { name: 'warm' }); } catch { return null; } };
-const initialLanes = warmWorkerCount > 0 ? Array.from({ length: warmWorkerCount }, spawnWarmer).filter(Boolean) : [];
-let warmState = initialLanes.length > 0 ? { kind: 'active', workers: new Set(initialLanes), timers: new Set() } : { kind: 'idle' };
+// ── Tier-0 prefetches (`window.opencodeStarted`) ─────────────────────────────────────────────
+let firstReadControllers = [];
+function clearFirstReads() {
+  for (const c of firstReadControllers) c.abort();
+  firstReadControllers = [];
+  delete window.opencodeStarted;
+}
+function startFirstReads(base, token) {
+  const key = serverKey(base);
+  if (!key || isBlockedHttp(key)) return;
+  clearFirstReads();
+  const auth = authOf(token);
+  const paths = ['/api/project', '/api/session?parentID=null&archived=false&order=desc&limit=500', '/api/session/active'];
+  const rawSid = (params.get('session')?.trim() ?? '').replace(/^@session:/, '');
+  const sessionPath = /^ses_[A-Za-z0-9_-]+$/.test(rawSid) ? `/api/session/${encodeURIComponent(rawSid)}/message?limit=12&order=desc` : null;
+  if (sessionPath) paths.push(sessionPath);
+  const map = new Map();
+  for (const path of paths) {
+    const url = key + path;
+    const headers = auth ? { Authorization: auth } : {};
+    if (path === sessionPath) headers['X-OpenCode-Capabilities'] = 'experimental-media-uri';
+    const controller = new AbortController();
+    firstReadControllers.push(controller);
+    const entry = { auth, controller, promise: null, done: undefined };
+    entry.promise = fetch(url, { headers, credentials: 'omit', cache: 'no-store', redirect: 'manual', signal: controller.signal }).then(async r => {
+      const isRedirect = r.type === 'opaqueredirect' || (r.status >= 300 && r.status < 400);
+      if ((isRedirect || r.status === 401 || r.status === 403) && window.opencodeStarted === map) {
+        map.delete(url);
+        throw new Error(isRedirect ? `redirected: ${r.status || 302}` : `http status: ${r.status}`);
+      }
+      entry.done = await readBoundedBody(r, url);
+      return entry.done;
+    });
+    entry.promise.catch(() => { if (window.opencodeStarted === map) map.delete(url); });
+    map.set(url, entry);
+  }
+  window.opencodeStarted = map;
+}
 
+// ── Streaming Wasm + desktop worker warming ──────────────────────────────────────────────────
+const buildSuffix = PAGE.build ? `?v=${encodeURIComponent(PAGE.build)}` : '';
+const wasmUrl = `app_bg.wasm${buildSuffix}`;
+const appUrl = new URL(`app.js${buildSuffix}`, import.meta.url).href;
+let warmState = { kind: 'idle' };
 function stopWarming() {
   if (warmState.kind !== 'active') { warmState = { kind: 'stopped' }; return; }
-  const { workers, timers } = warmState;
+  for (const t of warmState.timers) clearInterval(t);
+  for (const w of warmState.workers) { w.onmessage = null; w.onerror = null; w.terminate(); }
   warmState = { kind: 'stopped' };
-  for (const timer of timers) clearInterval(timer);
-  timers.clear();
-  for (const worker of workers) { worker.onmessage = null; worker.onerror = null; worker.terminate(); }
-  workers.clear();
 }
-if (warmState.kind === 'active' && isLoadingWasm(wasmState) && wasmState.compiled) {
-  const laneCount = initialLanes.length;
-  wasmState.compiled.then((compiled) => {
+function startWarming(compiledPromise) {
+  const cores = navigator.hardwareConcurrency ?? 2;
+  const enabled = !needsSlash && hasJspi && !!navigator.userAgentData && !(navigator.deviceMemory < 4) && cores >= 4;
+  if (!enabled) return;
+  const count = Math.min(3, Math.max(1, (cores >> 1) - 1));
+  const warmerUrl = new URL(`warm.js${buildSuffix}`, import.meta.url);
+  const spawn = () => { try { return new Worker(warmerUrl, { name: 'warm' }); } catch { return null; } };
+  const lanes = Array.from({ length: count }, spawn).filter(Boolean);
+  if (!lanes.length) return;
+  warmState = { kind: 'active', workers: new Set(lanes), timers: new Set() };
+  compiledPromise.then(compiled => {
     if (warmState.kind !== 'active') return;
     if (!(compiled instanceof WebAssembly.Module) || !WebAssembly.Module.customSections(compiled, 'rune.warm').length) {
       stopWarming();
       return;
     }
+    const state = warmState;
     const run = (worker, lane, after = -1) => {
-      if (warmState.kind !== 'active') { worker.terminate(); return; }
-      const state = warmState;
+      if (warmState !== state) { worker.terminate(); return; }
       let at = after;
       let heard = performance.now();
       const finish = () => {
-        clearInterval(watch);
-        state.timers.delete(watch);
-        worker.onmessage = null;
-        worker.onerror = null;
-        worker.terminate();
-        state.workers.delete(worker);
+        clearInterval(watch); state.timers.delete(watch);
+        worker.onmessage = null; worker.onerror = null; worker.terminate(); state.workers.delete(worker);
         if (warmState === state && state.workers.size === 0) warmState = { kind: 'stopped' };
       };
       const watch = setInterval(() => {
         if (warmState !== state) { clearInterval(watch); return; }
         if (performance.now() - heard < 1000) return;
-        clearInterval(watch);
-        state.timers.delete(watch);
-        worker.onmessage = null;
-        worker.onerror = null;
-        worker.terminate();
-        state.workers.delete(worker);
-        const next = spawnWarmer();
+        finish();
+        const next = spawn();
         if (next && warmState === state) { state.workers.add(next); run(next, lane, at + 32); }
         else if (next) next.terminate();
-        else if (warmState === state && state.workers.size === 0) warmState = { kind: 'stopped' };
       }, 250);
       state.timers.add(watch);
       worker.onmessage = ({ data }) => {
@@ -599,653 +683,732 @@ if (warmState.kind === 'active' && isLoadingWasm(wasmState) && wasmState.compile
         finish();
       };
       worker.onerror = () => finish();
-      worker.postMessage({ module: compiled, lane, count: laneCount, after });
+      worker.postMessage({ module: compiled, lane, count: lanes.length, after });
     };
-    initialLanes.forEach((worker, lane) => run(worker, lane));
+    lanes.forEach((w, lane) => run(w, lane));
   }, () => stopWarming());
 }
 
-let hostedByServer = false;
-let diagSupported = true;
-function postDiag(payload) {
-  if (!diagSupported || hostedByServer) return Promise.resolve(false);
-  return fetch('diag', {
-    method: 'POST',
-    credentials: 'omit',
-    headers: { 'content-type': 'application/json' },
-    keepalive: true,
-    body: JSON.stringify(payload),
-  }).then(response => {
-    if (response.status === 404 || response.status === 405) { diagSupported = false; return false; }
-    return response.ok;
-  }).catch(() => false);
-}
-const unstarted = (stageName, words) => postDiag({ stage: stageName, source: String(words ?? '').slice(0, 300), ua: navigator.userAgent, standalone: matchMedia('(display-mode: standalone)').matches || navigator.standalone === true });
+// ── Quiet SW registration & one-shot JS/Wasm mismatch recovery ───────────────────────────────
+const SW_CHECK_SPACING_MS = 60_000;
+const SW_CHECK_INTERVAL_MS = 10 * 60_000;
+const SW_APPLY_TIMEOUT_MS = 10_000;
+const SW_ACTIVATE_TIMEOUT_MS = 3_000;
 
-const sw = createSwController({ needsSlash, isPlayground, build: PAGE.build, stage });
-const offlineBox = document.querySelector('#offline');
-const offline = createOfflineController({
-  offlineBox,
-  offlineRetryBtn: document.querySelector('#offline-retry'),
-  setStatus,
-  onRetry: () => {
-    const effects = dispatchWasmLoad({ type: 'retryFromOffline', online: navigator.onLine, canReloadPoisoned: canReloadForPoisonedModule() });
-    if (effects.some(e => e.type === 'reloadForPoisonedModule')) return;
-    retryLocaleIfNeeded();
-    boot();
-  },
-});
-
-const OPTIMISTIC_SKIP_KEY = 'opencode-rune.optimistic-skip';
-const OPTIMISTIC_REJECT_KEY = 'opencode-rune.optimistic-reject';
-function canWriteOptimisticSkip() {
-  try {
-    if (sessionStorage.getItem(OPTIMISTIC_SKIP_KEY) === '1') return false;
-    const probeKey = `${OPTIMISTIC_SKIP_KEY}.probe`;
-    sessionStorage.setItem(probeKey, '1');
-    const ok = sessionStorage.getItem(probeKey) === '1';
-    sessionStorage.removeItem(probeKey);
-    return ok;
-  } catch { return false; }
-}
-function markOptimisticSkip(rejection = null) {
-  try {
-    sessionStorage.setItem(OPTIMISTIC_SKIP_KEY, '1');
-    if (rejection) sessionStorage.setItem(OPTIMISTIC_REJECT_KEY, JSON.stringify(rejection));
-    else sessionStorage.removeItem(OPTIMISTIC_REJECT_KEY);
-    return sessionStorage.getItem(OPTIMISTIC_SKIP_KEY) === '1';
-  } catch { return false; }
-}
-function clearOptimisticSkip() {
-  try { sessionStorage.removeItem(OPTIMISTIC_SKIP_KEY); sessionStorage.removeItem(OPTIMISTIC_REJECT_KEY); } catch {}
-}
-function takeOptimisticRejection() {
-  try {
-    const raw = sessionStorage.getItem(OPTIMISTIC_REJECT_KEY);
-    if (!raw) return null;
-    sessionStorage.removeItem(OPTIMISTIC_REJECT_KEY);
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' && typeof parsed.at === 'string' && typeof parsed.kind === 'string' ? parsed : null;
-  } catch { return null; }
-}
-const hasCachedProfileState = () => {
-  try {
-    return localStorage.getItem('opencode.global.dat:rune.settings') !== null
-      || localStorage.getItem('opencode.global.dat:settings.v3') !== null
-      || localStorage.getItem('opencode.global.dat:layout') !== null;
-  } catch { return false; }
-};
-
-// Explicit boot/verification phase state machine (single source of truth; attempt identity and
-// cancellation live directly inside the active state):
-// `idle | probing | optimisticPending | optimisticRunning | readyVerified | readyUnverified | rejected | signedOut`.
-let bootPhase = { kind: 'idle' };
-let bootSeq = 0;
-let verifySeq = 0;
-
-function isActiveVerification(state, verifyId) {
-  return (state.kind === 'probing' || state.kind === 'optimisticPending' || state.kind === 'optimisticRunning')
-    && state.verifyId === verifyId;
-}
-
-function stepBootPhase(state, event) {
-  if (state.kind === 'signedOut') {
-    const effects = event.controller ? [{ type: 'abort', controller: event.controller }] : [];
-    return { state, effects, action: 'signedOut' };
-  }
-  const abortPrevious = () => (state.controller ? [{ type: 'abort', controller: state.controller }] : []);
-  switch (event.type) {
-    case 'signOut':
-      return { state: { kind: 'signedOut' }, effects: abortPrevious(), action: 'signedOut' };
-    case 'beginProbe':
-      return {
-        state: { kind: 'probing', verifyId: event.verifyId, server: serverKey(event.server), controller: event.controller },
-        effects: abortPrevious(),
-        action: 'none',
-      };
-    case 'beginOptimistic':
-      return {
-        state: {
-          kind: 'optimisticPending',
-          verifyId: event.verifyId,
-          at: event.at,
-          server: serverKey(event.at),
-          given: event.given,
-          authHeader: authOf(event.given),
-          restoreUrl: event.restoreUrl,
-          controller: event.controller,
-        },
-        effects: abortPrevious(),
-        action: 'none',
-      };
-    case 'prepareConnect':
-      return {
-        state: {
-          kind: event.verified ? 'readyVerified' : 'readyUnverified',
-          server: serverKey(event.server),
-          authHeader: event.authHeader ?? '',
-        },
-        effects: abortPrevious(),
-        action: 'none',
-      };
-    case 'startApp':
-      if (state.kind === 'rejected') return { state, effects: [], action: 'abortBoot' };
-      if (state.kind === 'optimisticPending') {
-        return { state: { ...state, kind: 'optimisticRunning' }, effects: [], action: 'startOptimisticApp' };
-      }
-      if (state.kind === 'readyVerified') return { state, effects: [], action: 'startVerifiedApp' };
-      if (state.kind === 'readyUnverified') return { state, effects: [], action: 'startUnverifiedApp' };
-      if (state.kind === 'idle') return { state, effects: [], action: 'startPlaygroundApp' };
-      return { state, effects: [], action: 'abortBoot' };
-    case 'verifyOk':
-      if (!isActiveVerification(state, event.verifyId)) return { state, effects: [], action: 'ignore' };
-      return {
-        state: { kind: 'readyVerified', server: serverKey(event.server ?? state.server), authHeader: event.authHeader ?? state.authHeader ?? '' },
-        effects: [{ type: 'clearSkip' }],
-        action: 'verified',
-      };
-    case 'verifyUnreachable':
-      if (!isActiveVerification(state, event.verifyId)) return { state, effects: [], action: 'ignore' };
-      return {
-        state: { kind: 'readyUnverified', server: state.server, authHeader: authOf(event.given) },
-        effects: [],
-        action: 'unverified',
-      };
-    case 'probeFinished':
-      if (state.kind === 'probing' && state.verifyId === event.verifyId) {
-        return { state: { kind: 'idle' }, effects: [], action: 'none' };
-      }
-      return { state, effects: [], action: 'none' };
-    case 'probeRejected':
-      if (state.kind === 'rejected') return { state, effects: [], action: 'ignore' };
-      if ((state.kind === 'probing' || state.kind === 'optimisticPending' || state.kind === 'optimisticRunning') && state.verifyId !== event.verifyId) {
-        return { state, effects: [], action: 'ignore' };
-      }
-      return state.kind === 'optimisticRunning'
-        ? { state: { kind: 'rejected', server: state.server, authHeader: state.authHeader, source: 'probe' }, effects: [], action: 'reloadForAuth' }
-        : { state: { kind: 'rejected', server: state.server ?? '', authHeader: state.authHeader ?? '', source: 'probe' }, effects: [], action: 'abortBoot' };
-    case 'runtimeAuthRejected': {
-      const matches = (
-        state.kind === 'optimisticPending'
-        || state.kind === 'optimisticRunning'
-        || state.kind === 'readyVerified'
-        || state.kind === 'readyUnverified'
-      ) && state.server === serverKey(event.server) && state.authHeader === event.authHeader;
-      if (!matches) return { state, effects: [], action: 'ignore' };
-      const effects = abortPrevious();
-      if (state.kind === 'optimisticPending' || state.kind === 'optimisticRunning') {
-        effects.push({ type: 'markSkip' });
-      }
-      return {
-        state: { kind: 'rejected', server: state.server, authHeader: state.authHeader, source: 'runtime' },
-        effects,
-        action: 'rejected',
-      };
-    }
-    default:
-      return { state, effects: [], action: 'none' };
-  }
-}
-
-function dispatchBootPhase(event) {
-  const { state, effects, action } = stepBootPhase(bootPhase, event);
-  bootPhase = state;
-  for (const effect of effects) {
-    if (effect.type === 'abort') effect.controller.abort();
-    else if (effect.type === 'clearSkip') clearOptimisticSkip();
-    else if (effect.type === 'markSkip') markOptimisticSkip();
-  }
-  return action;
-}
-
-let signIn = 'none';
-const queryServer = params.get('server');
-const rememberedServer = isPlayground ? null : remembered();
-let server = isPlayground ? null : (queryServer ?? rememberedServer);
-
-const getBootTarget = () => (
-  bootPhase.kind === 'probing'
-  || bootPhase.kind === 'optimisticPending'
-  || bootPhase.kind === 'optimisticRunning'
-  || bootPhase.kind === 'readyVerified'
-  || bootPhase.kind === 'readyUnverified'
-    ? (bootPhase.server || null)
-    : null
-);
-
-const auth = createAuthRuntime({
-  params,
-  say,
-  messagesReady,
-  setStatus,
-  stage,
-  postDiag,
-  getServer: () => server,
-  setServer: v => { server = v; },
-  getBootTarget,
-  getPassword: () => password,
-  setHostedByServer: v => { hostedByServer = v; },
-  isHostedByServer: () => hostedByServer,
-  onConnect: (next, tok, nextSignIn, answered) => {
-    password = tok;
-    signIn = nextSignIn;
-    connect(next, answered);
-  },
-  onAuthRejected: (rejectedServer, rejectedAuthHeader) => {
-    verifySeq += 1;
-    dispatchBootPhase({ type: 'runtimeAuthRejected', server: rejectedServer, authHeader: rejectedAuthHeader });
-  },
-  onSignOut: () => {
-    bootSeq += 1;
-    verifySeq += 1;
-    dispatchBootPhase({ type: 'signOut' });
-  },
-});
-
-installPanicRecovery({
-  isPlayground,
-  stopWarming,
-  clearFirstReads: auth.clearFirstReads,
-  clearOffline: () => offline.dispatch({ type: 'clear' }),
-  stage,
-  unstarted,
-});
-
-async function boot() {
-  if (bootPhase.kind === 'signedOut') return;
-  const seq = ++bootSeq;
-  stage(isPlayground ? 'playground' : 'signedin', isPlayground ? 'preview' : signIn);
-  setStatus({ kind: 'loading' });
-  const clearNoFrameTimer = () => {
-    if (noFrameTimer !== null) { clearTimeout(noFrameTimer); noFrameTimer = null; }
-  };
-  const abortPendingBoot = () => {
-    document.removeEventListener('runepresent', clearNoFrameTimer);
-    clearNoFrameTimer();
-  };
-  document.addEventListener('runepresent', clearNoFrameTimer, { once: true });
-  clearNoFrameTimer();
-  if (!isPlayground) {
-    noFrameTimer = setTimeout(() => { noFrameTimer = null; unstarted('no-frame-45s', statusEl?.textContent ?? ''); }, 45000);
-    if (bootPhase.kind === 'optimisticPending') { try { auth.startFirstReads(bootPhase.at, bootPhase.given); } catch {} }
-    else if (bootPhase.kind === 'readyVerified') { try { auth.startFirstReads(); } catch {} }
-    else auth.clearFirstReads();
-  }
-  const failBootWithError = (error) => {
-    abortPendingBoot();
-    stopWarming();
-    auth.clearFirstReads();
-    const text = error instanceof Error ? error.message : String(error);
-    offline.dispatch({ type: 'clear' });
-    setStatus({ kind: 'error', text });
-    if (!isPlayground) { sw.ensureServiceWorkerWatched({ update: true }); unstarted('start-error', text); }
-    stage('error', text);
-    console.error(error);
-  };
-  const applyWasmBootEffects = async (effects) => {
-    for (const effect of effects) {
-      if (effect.type === 'reloadForPoisonedModule') { abortPendingBoot(); return true; }
-      if (effect.type === 'retryOfflineBoot') { abortPendingBoot(); retryLocaleIfNeeded(); boot(); return true; }
-      if (effect.type === 'showOffline') {
-        abortPendingBoot();
-        stopWarming();
-        auth.clearFirstReads();
-        offline.dispatch({ type: 'fail', onOnline: () => offline.dispatch({ type: 'retry' }) });
-        stage('offline', effect.error instanceof Error ? effect.error.message : String(effect.error));
-        return true;
-      }
-      if (effect.type === 'recoverWasmMismatch') {
-        if (await sw.recoverFromWasmMismatch(effect.error)) { abortPendingBoot(); return true; }
-        if (seq !== bootSeq || bootPhase.kind === 'rejected' || bootPhase.kind === 'signedOut') { abortPendingBoot(); return true; }
-        failBootWithError(effect.error);
-        return true;
-      }
-      if (effect.type === 'showFatalError') {
-        failBootWithError(effect.error);
-        return true;
-      }
-    }
-    return false;
-  };
-  if (!hasJspi) {
-    await messagesReady;
-    if (seq !== bootSeq || bootPhase.kind === 'rejected' || bootPhase.kind === 'signedOut') { abortPendingBoot(); return; }
-    failBootWithError(new Error(say('rune.web.needsJspi')));
-    return;
-  }
-  const loadEffects = dispatchWasmLoad({
-    type: 'ensureBootLoad',
-    attemptId: ++wasmLoadSeq,
-    online: navigator.onLine,
-    canReloadPoisoned: canReloadForPoisonedModule(),
-    isPlayground,
-  });
-  if (wasmState.kind === 'reloading') { abortPendingBoot(); return; }
-  if (await applyWasmBootEffects(loadEffects)) return;
-  if (!isLoadingWasm(wasmState) && wasmState.kind !== 'ready') { abortPendingBoot(); return; }
-  const loadAttempt = { attemptId: wasmState.attemptId, ready: wasmState.ready };
-  let app = null;
-  try {
-    ({ app } = await loadAttempt.ready);
-  } catch (caught) {
-    abortPendingBoot();
-    if (seq !== bootSeq || bootPhase.kind === 'rejected' || bootPhase.kind === 'signedOut') return;
-    const failure = unpackWasmFailure(caught);
-    const effects = dispatchWasmLoad({
-      type: 'bootLoadFailed',
-      attemptId: loadAttempt.attemptId,
-      error: failure.error,
-      stage: failure.stage,
-      failedOnline: failure.failedOnline,
-      online: navigator.onLine,
-      isMismatch: isWasmMismatchError(failure.error),
-      canReloadPoisoned: canReloadForPoisonedModule(),
-      isPlayground,
-    });
-    if (await applyWasmBootEffects(effects)) return;
-    failBootWithError(failure.error);
-    return;
-  }
-  if (seq !== bootSeq || bootPhase.kind === 'rejected' || bootPhase.kind === 'signedOut') { abortPendingBoot(); return; }
-  try {
-    stage('compiled');
-    await localeState.promise;
-    if (seq !== bootSeq || bootPhase.kind === 'rejected' || bootPhase.kind === 'signedOut') { abortPendingBoot(); return; }
-    const startAction = dispatchBootPhase({ type: 'startApp' });
-    if (startAction === 'abortBoot' || startAction === 'signedOut') { abortPendingBoot(); return; }
-    const optimisticAt = startAction === 'startOptimisticApp' ? bootPhase.at : null;
-    const startPassword = startAction === 'startOptimisticApp' ? bootPhase.given : password;
-    if (startAction === 'startOptimisticApp') {
-      server = bootPhase.at;
-      params.set('server', bootPhase.at);
-      history.replaceState(null, '', `${location.pathname}?${params}${location.hash}`);
-    }
-    stopWarming();
-    const declined = readJson(DECLINED_KEY, []).map(serverKey);
-    const offer = !isPlayground && startAction === 'startVerifiedApp' && signIn === 'offer' && !declined.includes(serverKey(server)) ? { server: serverKey(server), password } : null;
-    document.addEventListener('runepresent', () => {
-      if (noFrameTimer !== null) { clearTimeout(noFrameTimer); noFrameTimer = null; }
-      stopWarming();
-      sw.clearWasmMismatchReloadGuard();
-      if (bootPhase.kind === 'readyVerified' || bootPhase.kind === 'idle') clearOptimisticSkip();
-      offline.dispatch({ type: 'clear' });
-      offlineBox?.remove();
-      setStatus({ kind: 'done' });
-      if (isPlayground) {
-        document.querySelector('#connect')?.remove();
-        document.querySelector('#stay')?.remove();
-        document.querySelector('#notice')?.remove();
-        sw.updateBar?.remove();
-        return;
-      }
-      const notice = () => {
-        const box = document.querySelector('#notice');
-        if (!box) return;
-        if (hostedByServer || (optimisticAt && isSameOrigin(optimisticAt))) { box.remove(); return; }
-        try { if (localStorage.getItem(NOTICE_KEY)) { box.remove(); return; } } catch {}
-        box.style.display = 'block';
-        box.querySelector('button').onclick = () => {
-          box.remove();
-          try { localStorage.setItem(NOTICE_KEY, '1'); } catch {}
-        };
-      };
-      navigator.serviceWorker?.register('sw.js', { scope: './' })
-        .then(sw.watchServiceWorkerRegistration)
-        .catch(() => {});
-      if (!offer || bootPhase.kind === 'rejected' || bootPhase.kind === 'signedOut') { notice(); return; }
-      const box = document.querySelector('#stay');
-      document.querySelector('#stay-body').textContent = say('rune.web.stay.body', { server: offer.server });
-      box.style.display = 'block';
-      document.querySelector('#stay-yes').onclick = async () => {
-        box.remove();
-        await keep(offer.server, offer.password);
-        notice();
-      };
-      document.querySelector('#stay-no').onclick = () => {
-        box.remove();
-        writeJson(DECLINED_KEY, [...readJson(DECLINED_KEY, []), offer.server]);
-        notice();
-      };
-    }, { once: true });
-    if (!isPlayground) auth.setActiveSession(server, startPassword);
-    app.start(isPlayground ? undefined : (startPassword ?? undefined));
-    auth.releaseFirstReads();
-    password = null;
-  } catch (caught) {
-    abortPendingBoot();
-    if (seq !== bootSeq || bootPhase.kind === 'rejected' || bootPhase.kind === 'signedOut') return;
-    failBootWithError(caught);
-  }
-}
-
-function connect(next, answered) {
-  if (bootPhase.kind === 'signedOut') return;
-  const canonical = serverKey(next);
-  verifySeq += 1;
-  const action = dispatchBootPhase({ type: 'prepareConnect', server: canonical, authHeader: authOf(password), verified: !!answered });
-  if (action === 'signedOut') return;
-  server = canonical;
-  if (isSameOrigin(canonical)) hostedByServer = true;
-  params.set('server', canonical);
-  history.replaceState(null, '', `${location.pathname}?${params}${location.hash}`);
-  if (answered) {
-    clearPendingCandidate(canonical);
-    try { localStorage.setItem(SERVER_KEY, canonical); } catch {}
-  } else {
-    auth.clearFirstReads();
-  }
-  boot();
-}
-
-async function probeSameOrigin({ fallback = true } = {}) {
-  if (bootPhase.kind === 'signedOut') return false;
-  const origin = location.origin;
-  if (!origin || origin === 'null') { if (fallback) auth.ask(null, null, 'no server'); return false; }
-  const verifyId = ++verifySeq;
-  const controller = new AbortController();
-  if (dispatchBootPhase({ type: 'beginProbe', verifyId, server: origin, controller }) === 'signedOut') return false;
-  const { result, given, kept, fromSilent, nextPassword } = await auth.knockWithStoredAuth(origin, { signal: controller.signal });
-  if (!isActiveVerification(bootPhase, verifyId) || result.answer === 'aborted') return false;
-  if (result.answer === 'ok') {
-    hostedByServer = true;
-    password = nextPassword;
-    if (password) promoteVerifiedToken(origin, password);
-    signIn = signInKind(origin, password, { fromSilent });
-    connect(origin, true);
+function isWasmMismatch(err, phase = 'start') {
+  if (typeof WebAssembly === 'object' && typeof WebAssembly.LinkError === 'function' && err instanceof WebAssembly.LinkError) return true;
+  const name = err && typeof err === 'object' ? String(err.name ?? '') : '';
+  if (name === 'LinkError' || name === 'BuildMismatchError') return true;
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  if (
+    /import function .* must be callable|function import requires a callable|import object field .* is not a function|WebAssembly\.instantiate(?:Streaming)?\(\): Import #|incompatible import type|does not provide an export named|failed to fetch dynamically imported module|error loading dynamically imported module|importing a module script failed|expected a javascript(?:-or-wasm)? module script/i.test(msg)
+  ) {
     return true;
   }
-  if (result.answer === 'password') {
-    dispatchBootPhase({ type: 'probeRejected', verifyId });
-    hostedByServer = true;
-    server = serverKey(origin);
-    if (given) auth.report('open', origin, given, kept ? 'kept' : 'address');
-    await revokeRejectedCredential(origin, authOf(given));
-    auth.ask(origin, given ? () => auth.refused(origin, given) : () => say('rune.web.connect.needsPassword'), given ? (kept ? 'kept password refused' : 'password in the address refused') : 'needs a password');
+  if (phase === 'module' && name === 'SyntaxError' && !/\bJSON\b/i.test(msg)) return true;
+  if ((phase === 'module' || phase === 'wasm') && (err instanceof TypeError || name === 'TypeError') && /\bis not a function\b/i.test(msg)) {
     return true;
   }
-  dispatchBootPhase({ type: 'probeFinished', verifyId });
-  if (fallback) auth.ask(null, null, 'no server');
   return false;
 }
 
-function canOptimisticBoot(at, { keptSync }) {
-  const key = serverKey(at);
-  return !isPlayground && !!key && !isBlockedHttp(key) && key === serverKey(remembered())
-    && hasCachedProfileState() && (keptSync !== null || !authHinted(key)) && canWriteOptimisticSkip();
-}
-function reloadWithOptimisticFallback(restoreUrl, rejection = null) {
-  if (bootPhase.kind === 'signedOut') return false;
-  if (!markOptimisticSkip(rejection)) return false;
-  if (restoreUrl) history.replaceState(null, '', restoreUrl);
-  location.reload();
-  return true;
+function queryWorkerBuild(worker, timeoutMs = 1_000) {
+  if (!worker || worker.state === 'redundant') return Promise.resolve(null);
+  return new Promise(resolve => {
+    let settled = false;
+    const done = value => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(value);
+    };
+    const timer = setTimeout(() => done(null), timeoutMs);
+    try {
+      const channel = new MessageChannel();
+      channel.port1.onmessage = ev => done(typeof ev.data?.build === 'string' && ev.data.build ? ev.data.build : null);
+      worker.postMessage({ type: 'GET_BUILD' }, [channel.port2]);
+    } catch {
+      done(null);
+    }
+  });
 }
 
-async function open(at, { fromRemembered = false } = {}) {
-  if (bootPhase.kind === 'signedOut') return;
-  const canonical = serverKey(at);
-  const verifyId = ++verifySeq;
-  const verifyController = new AbortController();
-  const keptSync = readKeptSync(canonical);
-  const optimistic = canOptimisticBoot(canonical, { keptSync });
-  const optimisticGiven = keptSync;
-  const restoreUrl = `${location.pathname}${location.search}${location.hash}`;
-  if (optimistic) {
-    if (dispatchBootPhase({ type: 'beginOptimistic', verifyId, at: canonical, given: optimisticGiven, restoreUrl, controller: verifyController }) === 'signedOut') return;
-    boot();
+async function isReplacementWorker(worker) {
+  if (!worker || worker.state === 'redundant') return false;
+  if (bootController && worker !== bootController) return true;
+  if (worker.state === 'activating') return true;
+  if (PAGE.build) {
+    const build = await queryWorkerBuild(worker);
+    if (build && build !== PAGE.build) return true;
+  }
+  return false;
+}
+
+async function isConfirmedBrokenWorker(worker) {
+  if (!worker || worker.state === 'redundant' || worker.state === 'activating') return false;
+  if (bootController && worker !== bootController) return false;
+  if (PAGE.build) {
+    const build = await queryWorkerBuild(worker);
+    if (worker.state === 'redundant' || worker.state === 'activating') return false;
+    if (build && build !== PAGE.build) return false;
+    if (build === PAGE.build) return true;
+  }
+  return worker.state !== 'redundant' && worker.state !== 'activating' && !!bootController && worker === bootController;
+}
+
+function waitForWorkerState(worker, targetStates, timeoutMs) {
+  if (!worker) return Promise.resolve('missing');
+  if (targetStates.includes(worker.state)) return Promise.resolve('reached');
+  if (worker.state === 'redundant') return Promise.resolve('redundant');
+  return new Promise(resolve => {
+    let settled = false;
+    const done = outcome => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      worker.removeEventListener('statechange', onState);
+      resolve(outcome);
+    };
+    const onState = () => {
+      if (targetStates.includes(worker.state)) done('reached');
+      else if (worker.state === 'redundant') done('redundant');
+    };
+    const timer = setTimeout(() => done('timeout'), timeoutMs);
+    worker.addEventListener('statechange', onState);
+    onState();
+  });
+}
+
+function waitForActivation(worker, timeoutMs) {
+  const sw = navigator.serviceWorker;
+  if (!sw || !worker) return Promise.resolve('missing');
+  const ready = () => worker.state === 'activated' && sw.controller === worker;
+  if (ready()) return Promise.resolve('activated');
+  if (worker.state === 'redundant') return Promise.resolve('redundant');
+  return new Promise(resolve => {
+    let settled = false;
+    const done = outcome => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      worker.removeEventListener('statechange', check);
+      sw.removeEventListener('controllerchange', check);
+      resolve(outcome);
+    };
+    const check = () => {
+      if (ready()) done('activated');
+      else if (worker.state === 'redundant') done('redundant');
+    };
+    const timer = setTimeout(() => done('timeout'), timeoutMs);
+    worker.addEventListener('statechange', check);
+    sw.addEventListener('controllerchange', check);
+    check();
+  });
+}
+
+async function activateReplacementForRecovery(worker, cleanupBrokenCache) {
+  const sw = navigator.serviceWorker;
+  if (!sw || !worker) return false;
+  await cleanupBrokenCache();
+  if (worker.state === 'installed') {
+    const activation = waitForActivation(worker, SW_APPLY_TIMEOUT_MS);
+    try { worker.postMessage({ type: 'SKIP_WAITING' }); } catch { return false; }
+    const outcome = await activation;
+    if (outcome === 'activated') {
+      location.reload();
+      return true;
+    }
   } else {
-    if (dispatchBootPhase({ type: 'beginProbe', verifyId, server: canonical, controller: verifyController }) === 'signedOut') return;
-  }
-  const { result, given, kept, fromSilent, nextPassword } = await auth.knockWithStoredAuth(canonical, { recoverOnUnreachable: true, signal: verifyController.signal });
-  if (!isActiveVerification(bootPhase, verifyId) || result.answer === 'aborted') return;
-  if (isSameOrigin(canonical) && (result.answer === 'ok' || result.answer === 'password')) hostedByServer = true;
-  if (result.answer === 'password') {
-    const action = dispatchBootPhase({ type: 'probeRejected', verifyId });
-    if (action === 'ignore' || action === 'signedOut') return;
-    if (given) auth.report('open', canonical, given, kept ? 'kept' : 'address');
-    await revokeRejectedCredential(canonical, authOf(given));
-    const why = given ? (kept ? 'kept password refused' : 'password in the address refused') : 'needs a password';
-    if (action === 'reloadForAuth') {
-      const rejection = { kind: 'password', at: canonical, why, refusedCount: given ? [...given.trim()].length : null };
-      if (reloadWithOptimisticFallback(restoreUrl, rejection)) return;
+    const outcome = await waitForActivation(worker, SW_APPLY_TIMEOUT_MS);
+    if (outcome === 'activated') {
+      location.reload();
+      return true;
     }
-    auth.ask(canonical, given ? () => auth.refused(canonical, given) : () => say('rune.web.connect.needsPassword'), why);
-    return;
   }
-  if (result.answer === 'notServer' || result.answer === 'insecure') {
-    const action = dispatchBootPhase({ type: 'probeRejected', verifyId });
-    if (action === 'ignore' || action === 'signedOut') return;
-    forgetRememberedServer(canonical);
-    if (action === 'reloadForAuth') {
-      const rejection = { kind: result.answer, at: canonical, why: result.answer };
-      if (reloadWithOptimisticFallback(restoreUrl, rejection)) return;
+  // Honor activation outcome: only reload if a replacement worker is confirmed both activated
+  // and controlling; if it is still activating on a slow device, wait for it instead of reloading early.
+  const current = sw.controller ?? null;
+  if (current && (await isReplacementWorker(current))) {
+    if (current.state === 'activated') {
+      location.reload();
+      return true;
     }
-    auth.ask(canonical, () => auth.problem(result.answer), result.answer);
-    return;
-  }
-  if (fromRemembered && isRetryableReason(result.answer) && !isSameOrigin(canonical)) {
-    if (optimistic && bootPhase.kind === 'optimisticRunning') {
-      const origin = location.origin;
-      if (origin && origin !== 'null') {
-        const probe = await auth.knockWithStoredAuth(origin, { signal: verifyController.signal });
-        if (!isActiveVerification(bootPhase, verifyId) || probe.result.answer === 'aborted') return;
-        if (probe.result.answer === 'ok') {
-          try { localStorage.setItem(SERVER_KEY, origin); } catch {}
-          if (probe.nextPassword) promoteVerifiedToken(origin, probe.nextPassword);
-          const nextParams = new URLSearchParams(params);
-          nextParams.set('server', origin);
-          if (reloadWithOptimisticFallback(`${location.pathname}?${nextParams}${location.hash}`)) return;
-        }
-        if (probe.result.answer === 'password') {
-          if (probe.given) auth.report('open', origin, probe.given, probe.kept ? 'kept' : 'address');
-          await revokeRejectedCredential(origin, authOf(probe.given));
-          forgetRememberedServer(canonical);
-          const why = probe.given ? (probe.kept ? 'kept password refused' : 'password in the address refused') : 'needs a password';
-          const rejection = { kind: 'password', at: origin, why, refusedCount: probe.given ? [...probe.given.trim()].length : null };
-          if (reloadWithOptimisticFallback(restoreUrl, rejection)) return;
-        }
-      }
-    } else {
-      if (optimistic) dispatchBootPhase({ type: 'probeRejected', verifyId });
-      if (await probeSameOrigin({ fallback: false })) return;
-      if (bootPhase.kind === 'signedOut' || (bootPhase.kind === 'rejected' && bootPhase.source === 'runtime')) return;
-      if (optimistic) {
-        password = nextPassword;
-        signIn = 'none';
-        connect(canonical, false);
-        return;
+    if (current.state === 'activating') {
+      const waited = await waitForActivation(current, SW_APPLY_TIMEOUT_MS);
+      if (waited === 'activated') {
+        location.reload();
+        return true;
       }
     }
   }
-  const verified = result.answer === 'ok';
-  if (optimistic) {
-    if (!isActiveVerification(bootPhase, verifyId)) return;
-    const authChanged = authOf(nextPassword) !== authOf(optimisticGiven);
-    if (authChanged && bootPhase.kind === 'optimisticRunning') {
-      if (kept && !nextPassword) await revokeRejectedCredential(canonical, authOf(kept));
-      if (nextPassword && verified) promoteVerifiedToken(canonical, nextPassword);
-      if (reloadWithOptimisticFallback(restoreUrl)) return;
-    }
-    password = nextPassword;
-    if (password && verified) promoteVerifiedToken(canonical, password);
-    signIn = verified ? signInKind(canonical, password, { fromSilent }) : 'none';
-    if (verified) {
-      clearPendingCandidate(canonical);
-      try { localStorage.setItem(SERVER_KEY, canonical); } catch {}
-      if (authChanged) { try { auth.startFirstReads(canonical, nextPassword); } catch {} }
-    }
-    if (bootPhase.kind === 'optimisticPending') {
-      server = canonical;
-      params.set('server', canonical);
-      history.replaceState(null, '', `${location.pathname}?${params}${location.hash}`);
-    }
-    if (verified) {
-      dispatchBootPhase({ type: 'verifyOk', verifyId, server: canonical, authHeader: authOf(nextPassword) });
-    } else {
-      dispatchBootPhase({ type: 'verifyUnreachable', verifyId, given: nextPassword });
-    }
-    return;
-  }
-  password = nextPassword;
-  if (password && verified) promoteVerifiedToken(canonical, password);
-  signIn = verified ? signInKind(canonical, password, { fromSilent }) : 'none';
-  connect(canonical, verified);
+  return false;
 }
 
-function showOptimisticRejection(rejection) {
-  if (rejection.kind === 'password') {
-    const err = typeof rejection.refusedCount === 'number'
-      ? () => say('rune.web.connect.refused', { host: hostOf(rejection.at), count: String(rejection.refusedCount) })
-      : () => say('rune.web.connect.needsPassword');
-    auth.ask(rejection.at, err, rejection.why || 'needs a password');
-    return;
+async function recoverWasmMismatch(err, phase, onFatalError) {
+  const sw = navigator.serviceWorker;
+  if (isPlayground || !navigator.onLine || !isWasmMismatch(err, phase) || !sw) return false;
+  const reg = await sw.getRegistration('./').catch(() => null);
+  if (!reg && !sw.controller) return false;
+  if (safeGetItem('sessionStorage', WASM_MISMATCH_KEY) === '1') return false;
+  if (!safeSetItem('sessionStorage', WASM_MISMATCH_KEY, '1')) return false;
+  const scope = new URL('./', location.href);
+  const scopePart = encodeURIComponent(scope.pathname);
+  const prefix = `rune-v2:${scopePart}:`;
+  const stagePrefix = `rune-v2-stage:${scopePart}:`;
+  const workboxLegacy = `workbox-precache-v2-${scope.href}`;
+  const isLegacy = name =>
+    LEGACY_SW_CACHE_RE.test(name) || name === workboxLegacy || name.startsWith(`${workboxLegacy}-`);
+  const brokenCaches = new Set(PAGE.build ? [`${prefix}${PAGE.build}`, `${stagePrefix}${PAGE.build}`] : []);
+  const cleanupBrokenCache = async () => {
+    for (const name of await caches.keys()) {
+      if (brokenCaches.has(name) || isLegacy(name)) await caches.delete(name).catch(() => {});
+    }
+  };
+  const observePendingInstall = pending => {
+    setStatus({ kind: 'loading' });
+    const finishPending = () => {
+      if (pending.state === 'installed' || pending.state === 'activated') {
+        pending.removeEventListener('statechange', finishPending);
+        activateReplacementForRecovery(pending, cleanupBrokenCache).then(reloaded => {
+          if (!reloaded) {
+            safeRemoveItem('sessionStorage', WASM_MISMATCH_KEY);
+            onFatalError?.(err);
+          }
+        });
+      } else if (pending.state === 'redundant') {
+        pending.removeEventListener('statechange', finishPending);
+        safeRemoveItem('sessionStorage', WASM_MISMATCH_KEY);
+        onFatalError?.(err);
+      }
+    };
+    pending.addEventListener('statechange', finishPending);
+    finishPending();
+  };
+  try {
+    // Check first whether another tab has already started activating or switched to a replacement
+    // worker while this tab was loading the old build.
+    const existingReplacement =
+      sw.controller && (await isReplacementWorker(sw.controller))
+        ? sw.controller
+        : reg?.active && (await isReplacementWorker(reg.active))
+          ? reg.active
+          : null;
+    if (existingReplacement) {
+      const reloaded = await activateReplacementForRecovery(existingReplacement, cleanupBrokenCache);
+      if (reloaded) return true;
+      safeRemoveItem('sessionStorage', WASM_MISMATCH_KEY);
+      return false;
+    }
+
+    await reg?.update().catch(() => {});
+    const installing = reg?.installing ?? null;
+    if (installing) {
+      const outcome = await waitForWorkerState(installing, ['installed', 'activated'], SW_APPLY_TIMEOUT_MS);
+      if (outcome === 'timeout' && (installing.state === 'installing' || installing.state === 'activating')) {
+        // Slow Wasm download in progress: preserve registration and staged cache, and observe
+        // the pending worker to completion instead of destroying the repair build.
+        observePendingInstall(installing);
+        return true;
+      }
+    }
+    const waiting = reg?.waiting ?? null;
+    if (waiting) {
+      const reloaded = await activateReplacementForRecovery(waiting, cleanupBrokenCache);
+      if (reloaded) return true;
+      safeRemoveItem('sessionStorage', WASM_MISMATCH_KEY);
+      return false;
+    }
+    const postUpdateReplacement =
+      sw.controller && (await isReplacementWorker(sw.controller))
+        ? sw.controller
+        : reg?.active && (await isReplacementWorker(reg.active))
+          ? reg.active
+          : null;
+    if (postUpdateReplacement) {
+      const reloaded = await activateReplacementForRecovery(postUpdateReplacement, cleanupBrokenCache);
+      if (reloaded) return true;
+      safeRemoveItem('sessionStorage', WASM_MISMATCH_KEY);
+      return false;
+    }
+    if (reg?.installing) {
+      observePendingInstall(reg.installing);
+      return true;
+    }
+    const reconcileReplacement = async regCandidate => {
+      if (regCandidate?.waiting) {
+        const reloaded = await activateReplacementForRecovery(regCandidate.waiting, async () => {});
+        if (reloaded) return true;
+        safeRemoveItem('sessionStorage', WASM_MISMATCH_KEY);
+        return false;
+      }
+      if (regCandidate?.installing) {
+        observePendingInstall(regCandidate.installing);
+        return true;
+      }
+      const replacement =
+        sw.controller && (await isReplacementWorker(sw.controller))
+          ? sw.controller
+          : regCandidate?.active && (await isReplacementWorker(regCandidate.active))
+            ? regCandidate.active
+            : null;
+      if (replacement) {
+        const reloaded = await activateReplacementForRecovery(replacement, async () => {});
+        if (reloaded) return true;
+        safeRemoveItem('sessionStorage', WASM_MISMATCH_KEY);
+        return false;
+      }
+      return null;
+    };
+    // No replacement found yet: remove only the confirmed broken build's caches, then recheck
+    // registration and controller identity after async cleanup before unregistering anything.
+    await cleanupBrokenCache();
+    const freshReg = await sw.getRegistration('./').catch(() => null);
+    if (!freshReg && !sw.controller) {
+      location.reload();
+      return true;
+    }
+    const initialReconciled = await reconcileReplacement(freshReg);
+    if (initialReconciled !== null) return initialReconciled;
+    if (freshReg) {
+      // Capture candidate active worker and controller BEFORE awaiting `GET_BUILD`, then
+      // synchronously recheck that the exact same non-redundant worker is still active,
+      // controller is unchanged, and no installing/waiting replacement appeared immediately
+      // before calling `unregister()`. Otherwise reconcile the replacement instead.
+      const candidateActive = freshReg.active ?? null;
+      const candidateController = sw.controller ?? null;
+      const canConfirmCandidate =
+        !!candidateActive &&
+        candidateActive.state !== 'redundant' &&
+        candidateActive.state !== 'activating' &&
+        (!candidateController || candidateController === candidateActive) &&
+        !freshReg.installing &&
+        !freshReg.waiting;
+      const confirmedBroken = canConfirmCandidate
+        ? await isConfirmedBrokenWorker(candidateActive)
+        : false;
+      if (
+        confirmedBroken &&
+        candidateActive.state !== 'redundant' &&
+        candidateActive.state !== 'activating' &&
+        freshReg.active === candidateActive &&
+        (sw.controller ?? null) === candidateController &&
+        !freshReg.installing &&
+        !freshReg.waiting
+      ) {
+        await freshReg.unregister().catch(() => {});
+        location.reload();
+        return true;
+      }
+      const latestReg = await sw.getRegistration('./').catch(() => null);
+      if (!latestReg && !sw.controller) {
+        location.reload();
+        return true;
+      }
+      const postConfirmReconciled = await reconcileReplacement(latestReg);
+      if (postConfirmReconciled !== null) return postConfirmReconciled;
+    }
+    safeRemoveItem('sessionStorage', WASM_MISMATCH_KEY);
+    return false;
+  } catch {
+    safeRemoveItem('sessionStorage', WASM_MISMATCH_KEY);
+    return false;
   }
-  auth.ask(rejection.at, () => auth.problem(rejection.kind), rejection.why || rejection.kind);
 }
 
-// Explicit target resolution for URL/fragment credentials: binds strictly to a validated `?server=`
-// or, when absent, `location.origin` — never `remembered()` or a cross-origin fallback.
-const resolveExplicitTarget = () => (
-  queryServer
-    ? normalizeServerBase(queryServer)
-    : (location.origin && location.origin !== 'null' ? location.origin : null)
-);
+// Explicit service-worker update machine (`idle | ready | applying | activating | reloading`,
+// matching `packages/gui-plugins/src/updater/web-driver.ts` & `web-machine.ts`): keeps upgrades
+// waiting until the user clicks Reload in the in-app `oc-2` toast/pill, and reloads ONLY when
+// the replacing worker is confirmed both `state === 'activated'` and `sw.controller === worker`.
+let swUpdateState = { kind: 'idle' };
+let swApplyTimer = null;
+let watchSwWorker = null;
+let reconcileSwUpdate = null;
+function publishSwUpdateState(kind) {
+  window.opencodeWebUpdateState = kind === 'activating' || kind === 'reloading' ? 'applying' : kind;
+  window.dispatchEvent(new CustomEvent('opencodewebupdate', { detail: { state: window.opencodeWebUpdateState } }));
+}
+function stepSwUpdate(state, event) {
+  if (state.kind === 'reloading') return { state, effects: [] };
+  switch (event.type) {
+    case 'waiting':
+      if (!event.worker || state.kind === 'applying' || state.kind === 'activating') return { state, effects: [] };
+      if (state.kind === 'ready' && state.worker === event.worker) return { state, effects: [] };
+      return { state: { kind: 'ready', worker: event.worker }, effects: [{ type: 'publish', kind: 'ready' }] };
+    case 'redundant':
+      if ((state.kind === 'ready' || state.kind === 'applying' || state.kind === 'activating') && state.worker === event.worker) {
+        return {
+          state: { kind: 'idle' },
+          effects: [{ type: 'clearTimer' }, { type: 'publish', kind: 'idle' }, { type: 'reconcile', target: null }],
+        };
+      }
+      return { state, effects: [] };
+    case 'apply':
+      if (state.kind !== 'ready') return { state, effects: [] };
+      if (state.worker.state === 'activated' && event.controller === state.worker) {
+        return {
+          state: { kind: 'reloading' },
+          effects: [{ type: 'clearTimer' }, { type: 'publish', kind: 'applying' }, { type: 'reload' }],
+        };
+      }
+      if (state.worker.state === 'redundant') {
+        return {
+          state: { kind: 'idle' },
+          effects: [{ type: 'clearTimer' }, { type: 'publish', kind: 'idle' }, { type: 'reconcile', target: null }],
+        };
+      }
+      if (event.controller === state.worker) {
+        return {
+          state: { kind: 'activating', worker: state.worker },
+          effects: [
+            { type: 'publish', kind: 'applying' },
+            { type: 'armTimer', ms: SW_ACTIVATE_TIMEOUT_MS },
+            { type: 'watchWorker', worker: state.worker },
+          ],
+        };
+      }
+      return {
+        state: { kind: 'applying', worker: state.worker },
+        effects: [
+          { type: 'publish', kind: 'applying' },
+          { type: 'armTimer', ms: SW_APPLY_TIMEOUT_MS },
+          { type: 'watchWorker', worker: state.worker },
+          { type: 'skipWaiting', worker: state.worker },
+        ],
+      };
+    case 'controllerchange':
+      if (state.kind !== 'applying' && state.kind !== 'activating' && !event.replaced) return { state, effects: [] };
+      if (!event.controller || event.controller.state === 'redundant') {
+        return {
+          state: { kind: 'idle' },
+          effects: [{ type: 'clearTimer' }, { type: 'publish', kind: 'idle' }, { type: 'reconcile', target: null }],
+        };
+      }
+      if (event.controller.state === 'activated') {
+        return {
+          state: { kind: 'reloading' },
+          effects: [{ type: 'clearTimer' }, { type: 'publish', kind: 'applying' }, { type: 'reload' }],
+        };
+      }
+      return {
+        state: { kind: 'activating', worker: event.controller },
+        effects: [
+          { type: 'publish', kind: 'applying' },
+          { type: 'armTimer', ms: SW_ACTIVATE_TIMEOUT_MS },
+          { type: 'watchWorker', worker: event.controller },
+        ],
+      };
+    case 'activated':
+      if (
+        (state.kind === 'activating' || state.kind === 'applying') &&
+        state.worker === event.worker &&
+        event.controller === event.worker
+      ) {
+        return { state: { kind: 'reloading' }, effects: [{ type: 'clearTimer' }, { type: 'reload' }] };
+      }
+      return { state, effects: [] };
+    case 'applyTimeout':
+      if (state.kind === 'applying' || state.kind === 'activating') {
+        return { state, effects: [{ type: 'reconcile', target: state.worker }] };
+      }
+      return { state, effects: [] };
+    case 'reconciled': {
+      const controller = event.controller ?? null;
+      const isReplacement = !!controller && (controller === event.target || event.controllerReplaced);
+      if (isReplacement && controller.state === 'activated') {
+        return {
+          state: { kind: 'reloading' },
+          effects: [{ type: 'clearTimer' }, { type: 'publish', kind: 'applying' }, { type: 'reload' }],
+        };
+      }
+      if (isReplacement && (controller.state === 'activating' || controller.state === 'installed')) {
+        return {
+          state: { kind: 'activating', worker: controller },
+          effects: [
+            { type: 'publish', kind: 'applying' },
+            { type: 'armTimer', ms: SW_ACTIVATE_TIMEOUT_MS },
+            { type: 'watchWorker', worker: controller },
+          ],
+        };
+      }
+      if (event.waiting && controller) {
+        return {
+          state: { kind: 'ready', worker: event.waiting },
+          effects: [
+            { type: 'clearTimer' },
+            { type: 'publish', kind: 'ready' },
+            { type: 'watchWorker', worker: event.waiting },
+          ],
+        };
+      }
+      const nextEffects = [{ type: 'clearTimer' }, { type: 'publish', kind: 'idle' }];
+      if (event.installing) nextEffects.push({ type: 'watchWorker', worker: event.installing });
+      return { state: { kind: 'idle' }, effects: nextEffects };
+    }
+    default:
+      return { state, effects: [] };
+  }
+}
+function dispatchSwUpdate(event) {
+  const { state, effects } = stepSwUpdate(swUpdateState, event);
+  swUpdateState = state;
+  for (const fx of effects) {
+    if (fx.type === 'publish') publishSwUpdateState(fx.kind);
+    else if (fx.type === 'clearTimer') { if (swApplyTimer !== null) { clearTimeout(swApplyTimer); swApplyTimer = null; } }
+    else if (fx.type === 'armTimer') {
+      if (swApplyTimer !== null) clearTimeout(swApplyTimer);
+      if (swUpdateState.kind !== 'reloading') {
+        swApplyTimer = setTimeout(() => { swApplyTimer = null; dispatchSwUpdate({ type: 'applyTimeout' }); }, fx.ms);
+      }
+    } else if (fx.type === 'watchWorker') {
+      watchSwWorker?.(fx.worker);
+    } else if (fx.type === 'reconcile') {
+      reconcileSwUpdate?.(fx.target ?? null);
+    } else if (fx.type === 'skipWaiting') {
+      try { fx.worker.postMessage({ type: 'SKIP_WAITING' }); } catch { reconcileSwUpdate?.(fx.worker); return; }
+    } else if (fx.type === 'reload') {
+      location.reload();
+    }
+  }
+}
+function registerWebSw() {
+  if (isPlayground || !navigator.serviceWorker) return;
+  const sw = navigator.serviceWorker;
+  let initialController = sw.controller ?? null;
+  let activeController = initialController;
+  const tracked = new WeakSet();
+  const reportBuild = controller => {
+    if (controller && PAGE.build) {
+      try { controller.postMessage({ type: 'CLIENT_BUILD', build: PAGE.build }); } catch {}
+    }
+  };
+  reportBuild(activeController);
+  window.opencodeWebUpdateState = 'idle';
+  window.opencodeApplyWebUpdate = () => dispatchSwUpdate({ type: 'apply', controller: sw.controller ?? null });
+  const watchWorker = worker => {
+    if (!worker || tracked.has(worker)) return;
+    tracked.add(worker);
+    const onState = () => {
+      if (worker.state === 'installed' && sw.controller) dispatchSwUpdate({ type: 'waiting', worker });
+      else if (worker.state === 'activated') dispatchSwUpdate({ type: 'activated', worker, controller: sw.controller ?? null });
+      else if (worker.state === 'redundant') dispatchSwUpdate({ type: 'redundant', worker });
+    };
+    worker.addEventListener('statechange', onState);
+    onState();
+  };
+  watchSwWorker = watchWorker;
+  reconcileSwUpdate = target => {
+    sw.getRegistration('./')
+      .catch(() => null)
+      .then(reg => {
+        const controller = sw.controller ?? null;
+        const controllerReplaced = initialController !== null && controller !== null && controller !== initialController;
+        dispatchSwUpdate({
+          type: 'reconciled',
+          target,
+          controller,
+          controllerReplaced,
+          waiting: reg?.waiting ?? null,
+          installing: reg?.installing ?? null,
+        });
+      });
+  };
+  sw.addEventListener('controllerchange', () => {
+    const prev = activeController;
+    const next = sw.controller ?? null;
+    activeController = next;
+    if (initialController === null && next !== null && swUpdateState.kind !== 'applying' && swUpdateState.kind !== 'activating') {
+      initialController = next;
+    }
+    const replaced = prev !== null && next !== null && next !== prev;
+    // Report `PAGE.build` only on initial first-install claim; never post the outgoing build ID
+    // to an activating replacement worker right before reloading.
+    if (prev === null && next !== null && swUpdateState.kind !== 'applying' && swUpdateState.kind !== 'activating') {
+      reportBuild(next);
+    }
+    dispatchSwUpdate({ type: 'controllerchange', controller: next, replaced });
+  });
+  sw.register('sw.js', { scope: './', updateViaCache: 'none' })
+    .then(reg => {
+      reportBuild(sw.controller ?? reg.active);
+      if (reg.waiting && sw.controller) { watchWorker(reg.waiting); dispatchSwUpdate({ type: 'waiting', worker: reg.waiting }); }
+      if (reg.installing) watchWorker(reg.installing);
+      reg.addEventListener('updatefound', () => watchWorker(reg.installing));
+      let lastCheck = Date.now();
+      const checkForUpdate = () => {
+        if (!navigator.onLine) return;
+        const now = Date.now();
+        if (now - lastCheck < SW_CHECK_SPACING_MS) return;
+        lastCheck = now;
+        reg.update().catch(() => {});
+      };
+      document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkForUpdate(); });
+      window.addEventListener('online', checkForUpdate);
+      setInterval(() => { if (document.visibilityState === 'visible') checkForUpdate(); }, SW_CHECK_INTERVAL_MS);
+    })
+    .catch(() => {});
+}
 
+// ── Explicit `runepanic` recovery overlay (`oc-2` styling, zero `#009fff`) ───────────────────
+let panicState = { kind: 'idle' };
+window.addEventListener('runepanic', event => {
+  event.preventDefault();
+  if (panicState.kind === 'shown') return;
+  panicState = { kind: 'shown' };
+  stopWarming();
+  clearFirstReads();
+  for (const el of document.querySelectorAll('canvas[data-rune-canvas]')) el.remove();
+  if (skeletonEl) skeletonEl.hidden = true;
+  if (statusEl) statusEl.hidden = true;
+  const message = typeof event.detail?.message === 'string' && event.detail.message.trim()
+    ? event.detail.message.trim().slice(0, 300)
+    : 'An unexpected error interrupted this tab.';
+  const overlay = document.createElement('div');
+  overlay.id = 'panic-recovery';
+  overlay.setAttribute('role', 'alertdialog');
+  overlay.setAttribute('aria-modal', 'true');
+  overlay.style.cssText = 'position:fixed;inset:0;z-index:20;box-sizing:border-box;display:grid;place-items:center;padding:24px;background:var(--bg-deep);touch-action:manipulation;';
+  const card = document.createElement('div');
+  card.className = 'panic-card';
+  const heading = document.createElement('h2');
+  heading.textContent = 'OpenCode ran into a problem';
+  heading.style.cssText = 'margin:0 0 8px;font-size:14px;font-weight:600;color:var(--fg);';
+  const body = document.createElement('p');
+  body.textContent = 'Reload this tab to continue. Unsaved changes from the last few seconds may need to be re-entered.';
+  body.style.cssText = 'margin:0 0 10px;font-size:13px;line-height:19px;color:var(--fg-muted);';
+  const pre = document.createElement('pre');
+  pre.textContent = message;
+  pre.style.cssText = 'margin:0 0 14px;padding:8px 10px;font:11px/16px ui-monospace,monospace;white-space:pre-wrap;word-break:break-word;border:1px solid var(--border);border-radius:6px;background:var(--bg-deep);color:var(--fg-muted);max-height:120px;overflow:auto;';
+  const actions = document.createElement('div');
+  actions.style.cssText = 'display:flex;justify-content:flex-end;gap:8px;';
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'panic-btn';
+  btn.textContent = 'Reload';
+  btn.onclick = () => location.reload();
+  actions.append(btn);
+  card.append(heading, body, pre, actions);
+  overlay.append(card);
+  document.body.append(overlay);
+  btn.focus();
+});
+
+// ── Main boot sequence ───────────────────────────────────────────────────────────────────────
 if (!needsSlash) {
-  const optimisticRejection = !isPlayground ? takeOptimisticRejection() : null;
-  if (!hasJspi) {
-    messagesReady.then(() => {
-      const text = say('rune.web.needsJspi');
-      setStatus({ kind: 'error', key: 'rune.web.needsJspi', text });
-      if (!isPlayground) unstarted('start-error', text);
-      stage('error', text);
-    });
-  } else if (isPlayground) {
-    boot();
-  } else if (pendingPairCode) {
-    const pairCode = pendingPairCode;
-    pendingPairCode = null;
-    auth.redeemHashPair(resolveExplicitTarget(), pairCode);
-  } else if (hasUrlCredential) {
-    const tokenTarget = resolveExplicitTarget();
-    const urlToken = password;
-    password = null;
-    if (!tokenTarget) {
-      auth.ask(null, queryServer ? () => auth.problem('notServer') : null, 'credential link missing server');
-    } else if (urlToken) {
-      auth.verifyUrlCandidate(tokenTarget, urlToken);
-    } else {
-      open(tokenTarget, { fromRemembered: false });
+  const target = resolvePageServer();
+  const pageServer = target.kind === 'ok' ? target.url : null;
+  let authState = { kind: 'none', server: pageServer ? serverKey(pageServer) : '' };
+  const dispatchAuth = event => {
+    const { state, effects } = stepAuth(authState, event);
+    authState = state;
+    for (const fx of effects) {
+      if (fx.type === 'persist') saveStoredToken(fx.server, fx.token);
+      else if (fx.type === 'clearFirstReads') clearFirstReads();
+      else if (fx.type === 'clearLegacyCookies') clearLegacyCookies();
+      else if (fx.type === 'revokeMatching') revokeMatchingToken(fx.server, fx.authHeader);
+      else if (fx.type === 'forgetAll') { if (fx.server) forgetStoredToken(fx.server); else clearLegacyCookies(); }
     }
-  } else if (auth.resumePendingCandidate(queryServer)) {
-    // Resumed an outstanding unverified pairing or URL candidate through `stepConnect`.
-  } else if (optimisticRejection) {
-    showOptimisticRejection(optimisticRejection);
-  } else if (queryServer) {
-    open(queryServer, { fromRemembered: false });
-  } else if (rememberedServer) {
-    open(rememberedServer, { fromRemembered: true });
-  } else {
-    probeSameOrigin();
+  };
+
+  if (!isPlayground && target.kind === 'ok') {
+    window.opencodeSetPageToken = (base, token) => dispatchAuth({ type: 'setVerified', server: base, token });
+    window.opencodeAuthConfirmed = (base, confirmedAuth) => dispatchAuth({ type: 'confirmed', server: base, authHeader: confirmedAuth });
+    window.opencodeAuthRejected = (rejectedBase, rejectedAuth) => dispatchAuth({ type: 'rejected', server: rejectedBase, authHeader: rejectedAuth });
+    window.opencodeSignOut = () => {
+      dispatchAuth({ type: 'signOut' });
+      const nextUrl = new URL(folder, location.origin);
+      const next = new URLSearchParams(location.search);
+      next.delete('password');
+      next.delete('auth_token');
+      next.delete('settings');
+      if (target.explicit && pageServer) next.set('server', pageServer);
+      else next.delete('server');
+      nextUrl.search = next.toString();
+      location.replace(nextUrl.href);
+    };
   }
+
+  (async () => {
+    if (!hasJspi) {
+      await localeState.promise;
+      setStatus({ kind: 'error', key: 'rune.web.needsJspi' });
+      return;
+    }
+    if (target.kind === 'invalid') {
+      await localeState.promise;
+      setStatus({ kind: 'error', key: 'server.connect.address.invalid' });
+      return;
+    }
+
+    const appPromise = import(appUrl);
+    appPromise.catch(() => {});
+    const checkWasmResponse = response => {
+      if (response.headers.get('x-opencode-build-mismatch') === '1') {
+        const err = new Error(`Build version mismatch while fetching ${wasmUrl} (${response.status})`);
+        err.name = 'BuildMismatchError';
+        throw err;
+      }
+      return response;
+    };
+    const fetchedWasm = fetch(wasmUrl).then(checkWasmResponse);
+    const compiledWasm = typeof WebAssembly.compileStreaming === 'function'
+      ? WebAssembly.compileStreaming(fetchedWasm).catch(err => {
+          if (err && typeof err === 'object' && err.name === 'BuildMismatchError') throw err;
+          return fetch(wasmUrl).then(checkWasmResponse);
+        })
+      : fetchedWasm;
+    compiledWasm.catch(() => {});
+    startWarming(compiledWasm);
+
+    let token = null;
+    if (!isPlayground && pageServer) {
+      const stored = readStoredToken(pageServer);
+      let candidate = null;
+      if (initialUrlAuth.pairCode) {
+        const redeemed = await redeemPairingCode(pageServer, initialUrlAuth.pairCode);
+        if (redeemed.kind === 'ok') {
+          candidate = redeemed.token;
+        } else {
+          window.opencodeInitialPairError = redeemed.kind;
+        }
+      } else if (initialUrlAuth.directToken) {
+        candidate = initialUrlAuth.directToken;
+      }
+      if (candidate && authOf(candidate) !== authOf(stored)) {
+        token = candidate;
+        dispatchAuth({ type: 'init', server: pageServer, token, verified: false });
+      } else if (stored) {
+        token = stored;
+        dispatchAuth({ type: 'init', server: pageServer, token, verified: true });
+      } else {
+        dispatchAuth({ type: 'init', server: pageServer, token: null, verified: false });
+      }
+      startFirstReads(pageServer, token);
+    }
+
+    const showBootError = error => {
+      setStatus({ kind: 'error', text: error instanceof Error ? error.message : String(error) });
+      console.error(error);
+    };
+    let bootPhase = 'module';
+    try {
+      const [app, mod] = await Promise.all([appPromise, compiledWasm, localeState.promise]);
+      bootPhase = 'wasm';
+      const wasm = await app.default({ module_or_path: mod });
+      globalThis.__runeWasm = wasm;
+      stopWarming();
+      document.addEventListener('runepresent', () => {
+        stopWarming();
+        safeRemoveItem('sessionStorage', WASM_MISMATCH_KEY);
+        setStatus({ kind: 'done' });
+        registerWebSw();
+      }, { once: true });
+      bootPhase = 'start';
+      await app.start(pageServer ?? undefined, token ?? undefined);
+    } catch (error) {
+      stopWarming();
+      clearFirstReads();
+      if (await recoverWasmMismatch(error, bootPhase, showBootError)) return;
+      showBootError(error);
+    }
+  })();
 }

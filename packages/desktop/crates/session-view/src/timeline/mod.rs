@@ -118,6 +118,7 @@ pub struct TurnRow {
 pub struct TurnTailDetail {
     pub run: Box<str>,
     pub tail: f32,
+    pub prompt_lead: rhythm::PromptLead,
     pub busy: bool,
 }
 

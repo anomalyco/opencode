@@ -4,7 +4,8 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::{EXE, OPENCODE_SCHEME, Product};
+use crate::product::LEGACY_RUNE_ID;
+use crate::{DEV_ID, EXE, LOCAL_ID, OPENCODE_SCHEME, Product};
 
 mod electron;
 pub(crate) mod folders;
@@ -42,6 +43,19 @@ pub fn installed_root(p: &Product) -> Option<PathBuf> {
     registry::entry_root(p.id())
 }
 
+/// Resolves the effective registered `Product` owning `root`: returns `p` when `p` is registered
+/// at `root`, or the legacy `OpenCode (Rune)` product when an updated `DEV_ID` binary runs from a
+/// coexisting or un-adopted legacy Rune install at `root`.
+pub fn registered_product_for_root(p: &Product, root: &Path) -> Option<Product> {
+    if installed_root(p).as_deref().is_some_and(|r| same_path(r, root)) {
+        return Some(p.clone());
+    }
+    if p.id() == DEV_ID && registry::entry_root(LEGACY_RUNE_ID).as_deref().is_some_and(|r| same_path(r, root)) {
+        return Some(legacy_rune_product(p.version()));
+    }
+    None
+}
+
 /// Only builds with a separate scheme give up a legacy claim to `opencode://`.
 fn hand_back_legacy_scheme(p: &Product) -> Option<String> {
     if p.scheme().eq_ignore_ascii_case(OPENCODE_SCHEME) {
@@ -76,14 +90,91 @@ pub fn register(p: &Product, root: &Path, desktop_shortcut: bool) -> Result<Vec<
     Ok(done)
 }
 
-/// After an update put a new version in `root`: its version and size in Apps & features, its
-/// notification identity, its existing Start menu / Desktop shortcuts' `ToastActivatorCLSID`,
-/// and `opencode://` handed back if an earlier build took it. Does nothing when `root` isn't
-/// `p`'s registered install (a portable copy, a development build).
-pub fn refresh(p: &Product, root: &Path) -> Result<Vec<String>, String> {
-    if !installed_root(p).is_some_and(|r| same_path(&r, root)) {
-        return Ok(Vec::new());
+fn legacy_rune_product(version: &str) -> Product {
+    Product::from_build(Some("OpenCode (Rune)"), Some(LEGACY_RUNE_ID), Some("dev"), Some("opencode-rune"), version)
+}
+
+/// Ownership state of `root` during post-update `refresh`.
+enum RefreshOwner {
+    /// `p` is already registered at `root` (normal in-place refresh).
+    RegisteredHere,
+    /// `p` is `DEV_ID`, legacy `anomaly.opencode-rune` owns `root`, and no other live `DEV_ID`
+    /// install owns the official Dev identity elsewhere (safe one-time adoption).
+    AdoptLegacyRune,
+    /// `p` is `DEV_ID`, legacy `anomaly.opencode-rune` owns `root`, AND a separate live `DEV_ID`
+    /// install already owns `ai.opencode.desktop.dev` at another path — refresh the legacy
+    /// registration in place so neither copy is displaced or orphaned.
+    CoexistWithLegacyRune,
+    /// Portable copy or unregistered development build.
+    Unregistered,
+}
+
+fn classify_refresh_owner(p: &Product, root: &Path) -> RefreshOwner {
+    let dev_root = installed_root(p);
+    if dev_root.as_deref().is_some_and(|r| same_path(r, root)) {
+        return RefreshOwner::RegisteredHere;
     }
+    if p.id() == DEV_ID && registry::entry_root(LEGACY_RUNE_ID).is_some_and(|r| same_path(&r, root)) {
+        let other_live_rune_dev = dev_root
+            .as_deref()
+            .is_some_and(|r| r.is_absolute() && r.join(EXE).is_file());
+        let live_electron_dev = electron::ChannelSpec::for_id(DEV_ID).is_some_and(|spec| {
+            electron::find_electron_root(spec, default_root(p).as_deref(), None)
+                .is_some_and(|r| !same_path(&r, root) || r.join(spec.exe).is_file())
+        });
+        return if other_live_rune_dev || live_electron_dev {
+            RefreshOwner::CoexistWithLegacyRune
+        } else {
+            RefreshOwner::AdoptLegacyRune
+        };
+    }
+    RefreshOwner::Unregistered
+}
+
+/// Retires a legacy `OpenCode (Rune)` (`anomaly.opencode-rune`) registration at `root` after
+/// `OpenCode Dev` (`ai.opencode.desktop.dev`) has already been registered for that install folder:
+/// retargets taskbar pins in place to `p`, then removes the old Start menu/Desktop shortcuts,
+/// uninstall entry, `opencode-rune://` scheme, and notification identity.
+pub(super) fn retire_legacy_rune(p: &Product, root: &Path) -> Vec<String> {
+    let mut done = Vec::new();
+    let legacy = legacy_rune_product("");
+    let exe = root.join(EXE);
+    if exe.is_file()
+        && let Some(dir) = folders::taskbar_pins()
+        && let Ok(entries) = std::fs::read_dir(&dir)
+    {
+        let clsid = p.toast_activator();
+        let workdir = folders::profile().unwrap_or_else(|| root.to_path_buf());
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("lnk"))
+                && shortcut::target_of(&path).is_some_and(|t| same_path(&t, &exe))
+                && let Err(e) = shortcut::create(&path, &exe, p.id(), Some(clsid.as_str()), p.name(), &workdir)
+            {
+                done.push(format!("legacy migration warning: {e}"));
+            }
+        }
+    }
+    for link in [folders::programs(), folders::desktop()]
+        .into_iter()
+        .flatten()
+        .map(|dir| dir.join(link_name(&legacy)))
+    {
+        if shortcut::target_of(&link).is_some_and(|t| same_path(&t, &exe)) && std::fs::remove_file(&link).is_ok() {
+            done.push(format!("removed {}", link.display()));
+        }
+    }
+    done.extend(registry::remove_entry(&legacy));
+    done.extend(registry::remove_scheme_if_ours(legacy.scheme(), root));
+    done.extend(registry::remove_identity(&legacy));
+    if clear_notifications(&legacy) {
+        done.push(format!("cleared {}'s notifications from the notification center", legacy.id()));
+    }
+    folders::associations_changed();
+    done
+}
+
+fn refresh_registered(p: &Product, root: &Path) -> Result<Vec<String>, String> {
     registry::write_entry(p, root, size_kb(root))?;
     registry::write_identity(p, root)?;
     let exe = root.join(EXE);
@@ -106,6 +197,35 @@ pub fn refresh(p: &Product, root: &Path) -> Result<Vec<String>, String> {
         folders::associations_changed();
     }
     Ok(done)
+}
+
+/// After an update put a new version in `root`: its version and size in Apps & features, its
+/// notification identity, its existing Start menu / Desktop shortcuts' `ToastActivatorCLSID`,
+/// and `opencode://` handed back if an earlier build took it. Migrates an existing legacy
+/// `OpenCode (Rune)` dev install at `root` to `OpenCode Dev` only when no other live
+/// `OpenCode Dev` install owns the identity, keeping the legacy registration intact until the
+/// replacement registration succeeds. Does nothing for unregistered copies.
+pub fn refresh(p: &Product, root: &Path) -> Result<Vec<String>, String> {
+    match classify_refresh_owner(p, root) {
+        RefreshOwner::RegisteredHere => refresh_registered(p, root),
+        RefreshOwner::AdoptLegacyRune => {
+            let exe = root.join(EXE);
+            let legacy = legacy_rune_product(p.version());
+            let had_desktop_link = folders::desktop()
+                .map(|dir| dir.join(link_name(&legacy)))
+                .is_some_and(|link| shortcut::target_of(&link).is_some_and(|t| same_path(&t, &exe)));
+            // Write the new `OpenCode Dev` registration first (distinct keys and shortcut names);
+            // only retire the legacy `OpenCode (Rune)` registration once replacement succeeds.
+            let mut done = register(p, root, had_desktop_link)?;
+            done.extend(retire_legacy_rune(p, root));
+            Ok(done)
+        }
+        RefreshOwner::CoexistWithLegacyRune => {
+            let legacy = legacy_rune_product(p.version());
+            refresh_registered(&legacy, root)
+        }
+        RefreshOwner::Unregistered => Ok(Vec::new()),
+    }
 }
 
 /// Where a running copy stands: the registered install (`root` is its folder), which the setup
@@ -171,7 +291,12 @@ pub fn unregister(p: &Product, root: &Path) -> Vec<String> {
         }
     }
     done.extend(registry::remove_entry(p));
-    done.extend(registry::remove_scheme_if_ours(p.scheme(), root));
+    let removed_scheme = registry::remove_scheme_if_ours(p.scheme(), root);
+    let restore_opencode = removed_scheme.is_some() && p.scheme().eq_ignore_ascii_case(OPENCODE_SCHEME);
+    done.extend(removed_scheme);
+    if restore_opencode {
+        done.extend(registry::restore_opencode_if_missing());
+    }
     done.extend(hand_back_legacy_scheme(p));
     done.extend(registry::remove_identity(p));
     if clear_notifications(p) {
@@ -241,7 +366,11 @@ pub fn remove_dir(dir: &Path) -> bool {
 }
 
 fn link_name(p: &Product) -> String {
-    format!("{}.lnk", p.name())
+    if p.id() == LOCAL_ID {
+        format!("{} (Local).lnk", p.name())
+    } else {
+        format!("{}.lnk", p.name())
+    }
 }
 
 /// What the install takes on disk, for Apps & features.

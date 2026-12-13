@@ -44,37 +44,43 @@ impl Ask {
     }
 }
 
+/// Builds an actionable toast [`Ask`] from an already-parsed [`Pending`] request.
+pub(crate) fn ask_from_pending(pending: &Pending) -> Ask {
+    match pending {
+        Pending::Permission { id, action, resources, .. } => {
+            let what = if resources.is_empty() {
+                action.clone()
+            } else {
+                format!("{action}: {}", resources.join(", "))
+            };
+            Ask::Permission { request: id.clone(), what: clip(&what) }
+        }
+        Pending::Form { id, secret: Some(_), .. } => Ask::Form { request: id.clone() },
+        Pending::Form { id, title, fields, .. } => {
+            let [f] = fields.as_slice() else {
+                return Ask::Form { request: id.clone() };
+            };
+            let choice = match f.kind {
+                FieldKind::Boolean => Choice::Boolean,
+                FieldKind::Text if f.options.is_empty() => Choice::Text,
+                FieldKind::Text if f.options.len() + usize::from(f.custom) <= OPTIONS => Choice::Options {
+                    options: f.options.iter().map(|o| (o.value.clone(), o.label.clone())).collect(),
+                    own: f.custom,
+                },
+                _ => return Ask::Form { request: id.clone() },
+            };
+            // The question itself, else its field's name, else the form's.
+            let title = [&f.description, &f.title, title].into_iter().find(|t| !t.is_empty()).cloned().unwrap_or_default();
+            Ask::Question { request: id.clone(), title: clip(&title), field: f.key.clone(), choice }
+        }
+    }
+}
+
 /// The ask a `permission.asked` or `form.created` event carries.
 pub fn ask(ty: &str, data: &Value) -> Option<Ask> {
     match ty {
-        "permission.asked" => match opencode_kit::model::parse_permission(data)? {
-            Pending::Permission { id, action, resources, .. } => {
-                let what = if resources.is_empty() { action } else { format!("{action}: {}", resources.join(", ")) };
-                Some(Ask::Permission { request: id, what: clip(&what) })
-            }
-            Pending::Form { .. } => None,
-        },
-        "form.created" => match opencode_kit::model::parse_form(data)? {
-            Pending::Form { id, secret: Some(_), .. } => Some(Ask::Form { request: id }),
-            Pending::Form { id, title, fields, .. } => {
-                let [f] = fields.as_slice() else {
-                    return Some(Ask::Form { request: id });
-                };
-                let choice = match f.kind {
-                    FieldKind::Boolean => Choice::Boolean,
-                    FieldKind::Text if f.options.is_empty() => Choice::Text,
-                    FieldKind::Text if f.options.len() + usize::from(f.custom) <= OPTIONS => Choice::Options {
-                        options: f.options.iter().map(|o| (o.value.clone(), o.label.clone())).collect(),
-                        own: f.custom,
-                    },
-                    _ => return Some(Ask::Form { request: id }),
-                };
-                // The question itself, else its field's name, else the form's.
-                let title = [&f.description, &f.title, &title].into_iter().find(|t| !t.is_empty()).cloned().unwrap_or_default();
-                Some(Ask::Question { request: id, title: clip(&title), field: f.key.clone(), choice })
-            }
-            Pending::Permission { .. } => None,
-        },
+        "permission.asked" => Some(ask_from_pending(&opencode_kit::model::parse_permission(data)?)),
+        "form.created" => Some(ask_from_pending(&opencode_kit::model::parse_form(data)?)),
         _ => None,
     }
 }

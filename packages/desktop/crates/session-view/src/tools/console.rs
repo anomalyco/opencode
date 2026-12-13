@@ -19,6 +19,20 @@ use crate::style::{INSTANT, TOOL_CODE, readable};
 /// Desktop caps a console, a call's input and an error at 240 px and scrolls the rest.
 pub const MAX_H: f32 = 240.0;
 
+/// A claimed job has no follow-up notice. Keep its result one click away without
+/// expanding or decompressing the output when the row is folded.
+pub fn job_result<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
+    let d = Display::of(s, cx, c, true);
+    let failed = c.summary().wait_output() == opencode_kit::model::WaitOutput::FailedResult;
+    let t = Trigger {
+        title: opencode_i18n::t!("rune.session.jobResult").into(),
+        tag: failed.then(|| (opencode_i18n::t!("ui.toolErrorCard.failed").to_owned(), true)),
+        ..Default::default()
+    };
+    let line = trigger(s, p, cx, c, d, t, Press::Toggle(super::key(c.id)), None);
+    disclosure(s, line, d, || body(console(s, p, cx.session, c.id, None, &output(c)), false, GAP))
+}
+
 /// A shell call: "Shell" and its command on one line; open, the console. It opens while it
 /// runs, its output streaming in.
 pub fn shell<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {

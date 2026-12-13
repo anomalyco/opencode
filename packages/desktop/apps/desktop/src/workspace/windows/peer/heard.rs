@@ -156,3 +156,139 @@ pub fn heard(
     }
     (out, more)
 }
+/// Separate shared-stream vs window-local queue counts and oldest timestamps so one minimized
+/// window's aged `Member::heard` never forces a server-wide discard on visible sibling windows.
+#[derive(Clone, Copy, Default)]
+pub struct StreamPendingStats {
+    pub shared_len: usize,
+    pub shared_oldest: Option<rune::time::Instant>,
+    pub member_len: usize,
+    pub member_oldest: Option<rune::time::Instant>,
+}
+
+/// Queued stream stats for the active server without draining or mutating any queue.
+pub fn pending_stream_stats(s: &App) -> StreamPendingStats {
+    let link = rune::Tracked::untracked(&s.store);
+    let Some(peer) = &link.peer else {
+        return StreamPendingStats::default();
+    };
+    let (ev_len, ev_oldest) = peer.stream.events.pending_stats();
+    let (pending_len, pending_oldest) = {
+        let pending = peer.stream.pending.borrow();
+        let oldest = pending.front().and_then(|m| match m {
+            Incoming::Event { data, .. } => opencode_kit::client::heard_at(data),
+            _ => None,
+        });
+        (pending.len(), oldest)
+    };
+    let (member_len, member_oldest) = {
+        let members = peer.members.borrow();
+        members
+            .iter()
+            .find(|m| m.token == link.token)
+            .map_or((0, None), |m| {
+                let oldest = m.heard.front().and_then(|h| match &**h {
+                    Heard::Event(e) => opencode_kit::client::heard_at(&e.data),
+                    Heard::Message(_) => None,
+                });
+                (m.heard.len(), oldest)
+            })
+    };
+    StreamPendingStats {
+        shared_len: ev_len.saturating_add(pending_len),
+        shared_oldest: [pending_oldest, ev_oldest].into_iter().flatten().min(),
+        member_len,
+        member_oldest,
+    }
+}
+
+
+/// Server-wide gap discard: clears `peer.stream.events`, `peer.stream.pending`, and every
+/// `Member::heard`, marks sibling members `View::Stale` + `resync_owed = true`, and invokes their
+/// wakers outside all borrows so every window on this server resyncs instead of replaying backlog.
+pub fn discard_server_backlog(s: &App) -> bool {
+    let link = rune::Tracked::untracked(&s.store);
+    let Some(peer) = &link.peer else {
+        return false;
+    };
+    let token = link.token;
+    peer.stream.events.clear();
+    let dropped_pending = {
+        let mut pending = peer.stream.pending.borrow_mut();
+        let taken = std::mem::take(&mut *pending);
+        if pending.capacity() > 128 {
+            pending.shrink_to(16);
+        }
+        taken
+    };
+    if !dropped_pending.is_empty() {
+        opencode_ui::drop_off_ui(dropped_pending);
+    }
+    let mut dropped_heard: Vec<Rc<Heard>> = Vec::new();
+    let wakes: Vec<_> = {
+        let mut members = peer.members.borrow_mut();
+        let mut wakes = Vec::new();
+        for m in members.iter_mut() {
+            if !m.heard.is_empty() {
+                dropped_heard.extend(m.heard.drain(..));
+                if m.heard.capacity() > 64 {
+                    m.heard.shrink_to(16);
+                }
+            }
+            if m.token == token {
+                m.resync_owed = false;
+            } else {
+                m.view = super::View::Stale;
+                m.resync_owed = true;
+                if let Some(w) = &m.wake {
+                    wakes.push(w.clone());
+                }
+            }
+        }
+        wakes
+    };
+    drop(dropped_heard);
+    for w in wakes {
+        w();
+    }
+    true
+}
+
+/// Window-local gap discard: clears only this window's `Member::heard`, leaving shared peer
+/// queues and visible sibling windows untouched.
+pub fn discard_member_backlog(s: &App) -> bool {
+    let link = rune::Tracked::untracked(&s.store);
+    let Some(peer) = &link.peer else {
+        return false;
+    };
+    let token = link.token;
+    let dropped = {
+        let mut members = peer.members.borrow_mut();
+        let Some(m) = members.iter_mut().find(|m| m.token == token) else {
+            return false;
+        };
+        m.resync_owed = false;
+        let taken = std::mem::take(&mut m.heard);
+        if m.heard.capacity() > 64 {
+            m.heard.shrink_to(16);
+        }
+        taken
+    };
+    drop(dropped);
+    true
+}
+
+/// Takes and clears whether a sibling window triggered a server-wide resync that this window still
+/// needs to reflect in its local view (`resync_view`, drip/jump settle).
+pub fn take_resync_owed(s: &App) -> bool {
+    let link = rune::Tracked::untracked(&s.store);
+    let Some(peer) = &link.peer else {
+        return false;
+    };
+    let token = link.token;
+    peer.members
+        .borrow_mut()
+        .iter_mut()
+        .find(|m| m.token == token)
+        .is_some_and(|m| std::mem::take(&mut m.resync_owed))
+}

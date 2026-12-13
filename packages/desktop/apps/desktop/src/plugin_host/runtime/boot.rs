@@ -426,6 +426,7 @@ fn start_one_later(app: &mut App, tx: &mut Tx) {
     if !app.plugins.boot.later().is_empty() {
         app.later(Box::new(start_one_later));
     } else {
+        super::poll_state::mark_dirty(app);
         crate::purge_free_pages_soft();
     }
 }
@@ -438,6 +439,7 @@ fn spawn_read_folders(app: &mut App) {
             adopt(app, found);
             folders_read(app);
             app.plugins.boot.step(BootEvent::FoldersLoaded);
+            super::poll_state::mark_dirty(app);
             tx.instant();
         }));
     });
@@ -657,11 +659,19 @@ pub(super) fn adopt_one(
     if existing.is_some() && replaces.is_none() && !shadows {
         return;
     }
-    let trust = Trust::at_launch(
+    let mut trust = Trust::at_launch(
         found.tier.needs_trust(),
         found.hash.as_deref().unwrap_or_default(),
         app.plugins.trusted.get(&id),
     );
+    if matches!(
+        &trust,
+        Trust::Unknown { hash }
+            if super::lifecycle::sync::is_trust_deferred(&id, found.tier, found.origin.dir(), hash)
+    ) {
+        let (deferred, _) = trust.step(crate::plugin_host::TrustEvent::Later);
+        trust = deferred;
+    }
     let first = if let Some(e) = found.error {
         LifeEvent::Refuse(e)
     } else if shadows || id == "opencode" {
@@ -709,18 +719,36 @@ pub(super) fn adopt_one(
     }
 }
 
+/// Rebuilds the folder hot-reload watcher keyed by `plugin_id` over only the live non-refused
+/// non-package owner of each plugin ID (`Tier::Package` directories—including failed reads—are
+/// watched by the coordinator's resync-only watcher in `runtime::sidecar`).
+pub(super) fn refresh_watcher(app: &mut App) {
+    if !(crate::flag("--plugin-hot") || (cfg!(debug_assertions) && !crate::headless())) {
+        app.plugins.watcher = None;
+        return;
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut dirs = Vec::new();
+    for p in &app.plugins.list {
+        if matches!(p.life, Life::Refused(_)) {
+            continue;
+        }
+        if !seen.insert(p.manifest.id.as_str()) {
+            continue;
+        }
+        if p.tier == Tier::Package {
+            continue;
+        }
+        if let Some(dir) = p.origin.dir() {
+            dirs.push((p.manifest.id.clone(), dir.to_owned()));
+        }
+    }
+    app.plugins.watcher = hot::spawn(dirs, app.plugins.waker.clone());
+}
+
 /// Every plugin is in: save-to-reload watches their folders, and `--plugin-index` lists them.
 fn folders_read(app: &mut App) {
-    if crate::flag("--plugin-hot") || (cfg!(debug_assertions) && !crate::headless()) {
-        let dirs = app
-            .plugins
-            .list
-            .iter()
-            .enumerate()
-            .filter_map(|(i, p)| Some((i, p.origin.dir()?.to_owned())))
-            .collect();
-        app.plugins.watcher = hot::spawn(dirs, app.plugins.waker.clone());
-    }
+    refresh_watcher(app);
     if crate::flag("--plugin-index") {
         contrib::print_index(app);
     }

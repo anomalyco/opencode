@@ -9,17 +9,21 @@ pub const DLL: &str = "opencode-desktop.dll";
 /// the certificate's (`updater::windows::EXPECTED_PUBLISHER` in the app).
 pub const PUBLISHER: &str = "OpenCode";
 pub const HOMEPAGE: &str = "https://opencode.ai";
-/// The production scheme and app ID from `packages/desktop/electron-builder.config.ts`.
+/// The official scheme and channel app IDs from `packages/desktop/electron-builder.config.ts`.
 pub const OPENCODE_SCHEME: &str = "opencode";
 pub const STABLE_ID: &str = "ai.opencode.desktop";
-/// The id prefix for Rune builds other than production.
+pub const DEV_ID: &str = "ai.opencode.desktop.dev";
+pub const LOCAL_ID: &str = "ai.opencode.desktop.local";
+/// Internal single-instance lock namespace shared across upgrades for builds sharing the
+/// `rune-opencode*` data folders, independent of the public OS registration IDs above.
 pub(crate) const FAMILY: &str = "anomaly.opencode-rune";
+/// Pre-consolidation Windows Rune dev uninstall/registration ID, retained for migration.
+pub(crate) const LEGACY_RUNE_ID: &str = "anomaly.opencode-rune";
 
 /// The release channel `channel` names when it is an app of its own beside dev's: `stable` or
 /// `beta`, as OpenCode Desktop ships Dev, Beta and its production app side by side, each under
 /// its own name, AppUserModelID, scheme, install folder and data folder
-/// (`electron-builder.config.ts`). Dev keeps the family's own identity, so every dev install
-/// updates in place.
+/// (`electron-builder.config.ts`).
 pub fn side_by_side(channel: Option<&str>) -> Option<&'static str> {
     match channel {
         Some("stable") => Some("stable"),
@@ -28,14 +32,13 @@ pub fn side_by_side(channel: Option<&str>) -> Option<&'static str> {
     }
 }
 
-/// The name a build of `channel` shows when its title isn't set: `OpenCode (Rune)` for dev and
-/// local builds, `OpenCode` for stable (the production app), and the channel after the dev name
-/// for beta, so their Start menu entries and Apps & features entries differ from dev's.
+/// The name a build of `channel` shows when its title isn't set: `OpenCode` for stable,
+/// `OpenCode (Rune) Beta` for beta, and `OpenCode Dev` for dev and local builds.
 pub fn default_name(channel: Option<&str>) -> &'static str {
     match side_by_side(channel) {
         Some("stable") => "OpenCode",
         Some(_) => "OpenCode (Rune) Beta",
-        None => "OpenCode (Rune)",
+        None => "OpenCode Dev",
     }
 }
 
@@ -43,17 +46,25 @@ fn default_id(channel: Option<&str>) -> &'static str {
     match channel {
         Some("stable") => STABLE_ID,
         Some("beta") => "anomaly.opencode-rune.beta",
-        None | Some("" | "local") => "anomaly.opencode-rune.dev",
-        _ => FAMILY,
+        Some("dev") => DEV_ID,
+        _ => LOCAL_ID,
+    }
+}
+
+fn default_linux_id(channel: Option<&str>) -> &'static str {
+    match channel {
+        Some("stable") => STABLE_ID,
+        Some("dev") => DEV_ID,
+        Some("beta") => "opencode-rune",
+        _ => LOCAL_ID,
     }
 }
 
 fn default_scheme(channel: Option<&str>) -> &'static str {
     match channel {
-        Some("stable") => OPENCODE_SCHEME,
+        Some("stable" | "dev") => OPENCODE_SCHEME,
         Some("beta") => "opencode-rune-beta",
-        None | Some("" | "local") => "opencode-rune-dev",
-        _ => "opencode-rune",
+        _ => "opencode-local",
     }
 }
 
@@ -64,6 +75,7 @@ pub struct Product {
     name: String,
     folder: String,
     id: String,
+    linux_id: String,
     scheme: String,
     version: String,
 }
@@ -79,12 +91,15 @@ impl Product {
             v.filter(|v| !v.is_empty())
         }
         let name = set(title).unwrap_or_else(|| default_name(channel));
-        // Electron production installs under its app ID (packages/desktop/resources/windows/installer.nsh).
-        let folder = if channel == Some("stable") { STABLE_ID.to_owned() } else { folder_of(name) };
+        let id = set(bundle_id).unwrap_or_else(|| default_id(channel)).to_owned();
+        let linux_id = set(bundle_id).unwrap_or_else(|| default_linux_id(channel)).to_owned();
+        // Electron production and dev install under their app IDs (packages/desktop/resources/windows/installer.nsh).
+        let folder = if id == STABLE_ID || id == DEV_ID { id.clone() } else { folder_of(name) };
         Product {
             name: name.to_owned(),
             folder,
-            id: set(bundle_id).unwrap_or_else(|| default_id(channel)).to_owned(),
+            id,
+            linux_id,
             scheme: set(scheme).unwrap_or_else(|| default_scheme(channel)).to_ascii_lowercase(),
             version: version.to_owned(),
         }
@@ -98,6 +113,12 @@ impl Product {
     /// The AppUserModelID: the taskbar button, the toasts, and the uninstall entry's key.
     pub fn id(&self) -> &str {
         &self.id
+    }
+
+    /// The Linux desktop application ID (Wayland `app_id`, X11 `WM_CLASS`, `.desktop` stem, and
+    /// freedesktop notification `desktop-entry`), matching `apps/desktop/scripts/package-linux.sh`.
+    pub fn linux_id(&self) -> &str {
+        &self.linux_id
     }
 
     /// The app's own URL scheme: toast clicks (`<scheme>://notification/…`) and the app's links.
@@ -118,7 +139,9 @@ impl Product {
     /// taskbar button, jump list and toasts (and any registration a proof writes for them) are
     /// its own, never an install's or another run's.
     pub fn with_id(mut self, id: impl Into<String>) -> Product {
-        self.id = id.into();
+        let id = id.into();
+        self.linux_id = id.clone();
+        self.id = id;
         self
     }
 

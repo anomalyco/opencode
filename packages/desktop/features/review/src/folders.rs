@@ -7,7 +7,7 @@ use std::sync::Arc;
 use rune::Tx;
 use serde_json::Value;
 
-use crate::data::{ChangeList, insert_folder_nodes};
+use crate::data::{ChangeList, FULL_DIFF_CONTEXT, insert_folder_nodes};
 use crate::{ChangeMode, ReviewHost, ReviewJob, SessionReview};
 
 #[derive(Default)]
@@ -76,8 +76,9 @@ pub fn expand_folder(host: &mut dyn ReviewHost, sid: &str, path: &str, open: boo
     let dir = format!("{}{sep}{}", root.trim_end_matches(['/', '\\']), path.replace('/', sep));
     let mode_name = if mode == ChangeMode::Branch { "branch" } else { "working" };
     let url = format!(
-        "/api/vcs/diff?location%5Bdirectory%5D={}&mode={mode_name}&untracked=folders",
+        "/api/vcs/diff?location%5Bdirectory%5D={}&mode={mode_name}&untracked=folders&context={}",
         opencode_search::query::percent_encode(&dir),
+        FULL_DIFF_CONTEXT,
     );
     host.spawn_job(ReviewJob::ReadFolder {
         session_id: sid.to_owned(),

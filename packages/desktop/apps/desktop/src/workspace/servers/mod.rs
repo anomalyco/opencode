@@ -5,6 +5,7 @@
 //! keys them, one list every window shares: a server is added to the app, not switched to by a
 //! window. Add server and Edit server are [`dialog`], over [`machine`]; Remove… asks in [`remove`].
 
+pub mod connect_screen;
 pub mod dialog;
 mod half;
 pub mod health;
