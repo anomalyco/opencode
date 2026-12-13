@@ -376,10 +376,8 @@ fn status_row<S: TimelineHost>(
     let wipe = launch.filter(|_| s.smooth_timeline() && opencode_i18n::direction() != opencode_i18n::Direction::Rtl);
     // Sealed and live tails can share a run. Their drums must never share a reel.
     let drum = format!("{session}\0{turn_key}");
-    let mut word_el = crate::working::row(s, p, session, working, words, fades.map(|_| drum.as_str())).key("working");
-    if let Some(f) = wipe {
-        word_el = crate::working::reveal(s, f, words, word_el);
-    }
+    let word = crate::working::row(s, p, session, working, words, fades.map(|_| drum.as_str())).key("working");
+    let word_el = crate::working::reveal(s, wipe, words, word);
     let heading_text = heading.unwrap_or_default();
     let heading_el = crate::working::heading_row_edge(
         s, p, &drum, heading_text, 8.0, crate::working::HEADING_STAGGER, opencode_ui::roll::EDGE_X,

@@ -105,13 +105,16 @@ pub(super) fn pass_phase(t: f64, since: f64, period: f64) -> f32 {
 /// First pass of `StatusLane` (packages/session-ui/src/timeline-next/status-line.tsx).
 /// Uncover the letters at the speed of the highlight. The soft edge runs off the last
 /// glyph without consuming any of the space reserved for the heading or hint.
-pub(crate) fn reveal<S: TimelineHost>(s: &S, fades: &super::Fades, words: &str, word: El) -> El {
+pub(crate) fn reveal<S: TimelineHost>(s: &S, fades: Option<&super::Fades>, words: &str, word: El) -> El {
+    // Keep the reel mounted when its turn gives up the wipe. Reparenting it
+    // would fade a second copy of the same letters over the first.
+    let slot = rune::row().key("word-reveal").h(super::H).center_y().child(word);
+    let Some(fades) = fades else { return slot };
     let edge = opencode_ui::roll::EDGE_X;
     let band = band_of(s, words);
     let velocity = (band.x1 - band.x0) / band.period as f32;
     let secs = ((width(words) + edge) / velocity.abs()).min(0.48);
     // The drum already owns its vertical clip and negative edge margins.
-    let slot = rune::row().key("word-reveal").h(super::H).center_y().child(word);
     let mask = if velocity < 0.0 {
         slot.pl(edge).ml(-edge).origin(1.0, 0.5).clip_fade_x_edges(edge, 0.0)
     } else {
