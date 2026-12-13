@@ -3,12 +3,12 @@
 //!
 //! A reply is everything shown for one request, up to the next real input, with the continuations its agents and
 //! background jobs wake. Its thoughts, calls, agent receipts and per-message footers are hidden. Past replies read as
-//! prose with their breaks (errors, interruptions, compactions); only the newest has a [`Reply`], whose line
-//! [`Tail`] says under the transcript, in the prompt's column, a blank row above and below it.
+//! prose with their breaks (errors, interruptions, compactions); only the newest ends in a [`Spec::Reply`] row, whose
+//! line [`Tail`] says in the prose's column, a blank row above it.
 //! `session.details` reveals the hidden work in this view only ([`super::grouping::Settings::revealed`]): each run
 //! of it between visible rows is one open activity group, with its reads and instructions open inside and its
-//! thoughts folded unless thinking shows. Nothing in the transcript spins; the live line comes at once, and changes or
-//! goes only once what it says next held for a moment, so a gap between steps does not blink it.
+//! thoughts folded unless thinking shows. Nothing in the transcript spins but the live line, which comes at once, and
+//! changes or goes only once what it says next held for a moment, so a gap between steps does not blink it.
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -32,7 +32,7 @@ const SETTLE: f64 = 400.0;
 const HOLD: f64 = 400.0;
 const DEFER: f64 = 800.0;
 
-/// The newest reply, whose line [`Tail`] says.
+/// The row that ends the newest reply, whose line [`Tail`] says.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Reply {
     /// The input that started it, else its first loaded message.
@@ -111,11 +111,18 @@ struct Open {
     messages: Vec<MessageKey>,
     /// The hidden rows since the last one shown.
     hidden: Vec<Spec>,
+    /// Where the reply's last row goes: after its own rows, before what an aside put after them.
+    end: usize,
 }
 
 impl Open {
-    /// Drops the hidden rows before a visible one, or with `reveal` folds their work into one group. A group is
-    /// `completed` unless the reply still works on it.
+    /// Hidden work, not only footers, is among `hidden`.
+    fn worked(&self) -> bool {
+        self.hidden.iter().any(|spec| matches!(spec, Spec::Message(_) | Spec::Part { .. }))
+    }
+
+    /// Drops the hidden rows before a visible one, or with `reveal` folds their work into one group. The reply's last
+    /// row goes after the work they did. A group is `completed` unless the reply still works on it.
     fn flush(&mut self, out: &mut Vec<Spec>, index: Messages<'_>, reveal: bool, completed: bool) {
         let hidden = std::mem::take(&mut self.hidden);
         if !hidden.iter().any(|spec| matches!(spec, Spec::Message(_) | Spec::Part { .. })) {
@@ -133,30 +140,36 @@ impl Open {
             let children = nest(work, index);
             out.push(Spec::Group(Group { kind: Kind::Activity, children, size, completed, pending: Vec::new() }));
         }
+        self.end = out.len();
     }
 
-    /// Ends the session's newest reply, and returns it unless it has no answer. A past one keeps its interruption's or
-    /// error's own row as its only mark.
-    fn close(mut self, out: &mut Vec<Spec>, index: Messages<'_>, live: bool, reveal: bool) -> Option<Reply> {
+    /// Ends the session's newest reply in a [`Spec::Reply`] row, unless it has no answer. A past one keeps its
+    /// interruption's or error's own row as its only mark.
+    fn close(mut self, out: &mut Vec<Spec>, index: Messages<'_>, live: bool, reveal: bool) {
+        let mut end = self.end;
         // The closing line says an interruption that ended the reply; one its agents went on after keeps its row.
         if !live
             && self.hidden.is_empty()
+            && end == out.len()
             && let Some(Spec::Footer(key)) = out.last()
             && index.assistant(*key).is_some_and(interrupted)
         {
             out.pop();
+            end = out.len();
         }
         let answered = live || self.messages.iter().any(|key| index.assistant(*key).is_some());
+        let worked = self.worked();
         self.flush(out, index, reveal, !live);
         // Work without an answer (instructions read before the first prompt) has no closing line to belong to.
-        let start = self.start.or(self.messages.first().copied()).filter(|_| answered)?;
-        Some(Reply { start, messages: self.messages, live })
+        let Some(start) = self.start.or(self.messages.first().copied()).filter(|_| answered) else { return };
+        let end = if live || worked { out.len() } else { end };
+        out.insert(end.min(out.len()), Spec::Reply(Reply { start, messages: self.messages, live }));
     }
 }
 
-/// The quiet rows of `rows`, and the newest reply while `tail` says the rows reach the session's newest. `blocked`
-/// are the calls waiting on a permission request, which show; `live` says the session still works on the newest
-/// reply; with `reveal` each run of hidden work is a group in its place.
+/// The quiet rows of `rows`. `blocked` are the calls waiting on a permission request, which show; `live` says the
+/// session still works on the newest reply; `tail` says the rows reach the session's newest, whose reply alone ends
+/// in a [`Spec::Reply`]; with `reveal` each run of hidden work is a group in its place.
 pub fn project(
     rows: Vec<Spec>,
     index: Messages<'_>,
@@ -164,7 +177,7 @@ pub fn project(
     live: bool,
     tail: bool,
     reveal: bool,
-) -> (Vec<Spec>, Option<Reply>) {
+) -> Vec<Spec> {
     let mut out = Vec::with_capacity(rows.len());
     let mut open = Open::default();
     for spec in rows {
@@ -175,8 +188,8 @@ pub fn project(
                 Spec::Message(key) => Some(key),
                 _ => None,
             };
-            open = Open { start, ..Open::default() };
             out.push(spec);
+            open = Open { start, end: out.len(), ..Open::default() };
             continue;
         }
         if let Spec::Message(key) | Spec::Part { message: key, .. } | Spec::Footer(key) = &spec
@@ -198,7 +211,12 @@ pub fn project(
                     open.hidden.push(spec);
                 }
             }
-            Role::Shown | Role::Aside | Role::Input => {
+            Role::Shown => {
+                open.flush(&mut out, index, reveal, true);
+                out.push(spec);
+                open.end = out.len();
+            }
+            Role::Aside | Role::Input => {
                 open.flush(&mut out, index, reveal, true);
                 out.push(spec);
             }
@@ -206,10 +224,10 @@ pub fn project(
     }
     if !tail {
         open.flush(&mut out, index, reveal, true);
-        return (out, None);
+        return out;
     }
-    let reply = open.close(&mut out, index, live, reveal);
-    (out, reply)
+    open.close(&mut out, index, live, reveal);
+    out
 }
 
 /// How a call ended.
@@ -394,36 +412,29 @@ fn join(clauses: Vec<(String, Color, bool)>, separator: Color, room: usize) -> R
     out
 }
 
-/// The newest reply's line under the transcript, in the prompt's column: the live line while the session works on
-/// it, then its closing line.
+/// A reply's last row: the live line while the session works on it, then its closing line on the same row.
 pub struct Tail(Rc<Inner>);
 
 struct Inner {
     app: App,
-    /// The transcript's status row, with a blank row below it at Low verbosity.
+    /// The reply's row, whose blank row above comes and goes with the line.
     row: View,
-    /// The blank row under the transcript's rows, above the status row.
-    gap: View,
-    /// The blank rows around the line show.
-    spaced: Cell<bool>,
     line: View,
     /// The spinner and the text, which a click opens the session popup from while the line counts background work.
     hit: View,
-    /// The spinner's place over the prompt's scanner, shown while it spins.
+    /// The spinner's place in the prose's column, shown while it spins.
     slot: View,
     spinner: RefCell<Option<Spinner>>,
     text: Text,
-    /// What the line says, and since when.
+    /// What the row says, and since when.
     said: RefCell<Say>,
     since: Cell<f64>,
     /// What it says once that settled.
     next: RefCell<Option<Next>>,
     /// Shows the next once it settled.
     timer: Cell<Option<TimerId>>,
-    /// The reply the line is about, by the message that started it.
-    reply: Cell<Option<MessageKey>>,
     color: Cell<Color>,
-    /// The line's width, beside the scroll hints at its right.
+    /// The transcript's content width.
     width: Cell<usize>,
     painted: RefCell<Rich>,
     /// The popup's tab a click opens, while the line counts background work.
@@ -431,7 +442,7 @@ struct Inner {
     this: Weak<Inner>,
 }
 
-/// What the line says.
+/// What a reply's last row says.
 #[derive(Clone, PartialEq)]
 enum Say {
     Nothing,
@@ -443,27 +454,24 @@ enum Say {
 
 struct Next {
     say: Say,
-    /// When the line first had something else to say, and when it first had this to say.
+    /// When the row first had something else to say, and when it first had this to say.
     first: f64,
     seen: f64,
 }
 
 impl Tail {
-    /// The line at the left of the transcript's status `row`. At Low verbosity `gap`, under the transcript's rows, and
-    /// a blank row under `row` space it from the rows and the prompt.
-    pub fn new(tui: &Tui, row: &View, gap: &View) -> Self {
-        let app = &tui.app;
+    /// The last row of a reply, whose `row` it shows and hides.
+    pub fn new(cx: &Context<'_>, row: &View) -> Self {
+        let app = cx.app;
+        row.visible(false);
         let slot = View::new(app).row().width(2).shrink(0.0).visible(false);
         let text = Text::new(app, "").wrap(WrapMode::None).min_width(0);
         let hit = View::new(app).row().min_width(0).child(&slot).child(&text);
-        // The prompt's column: the live line's spinner over the prompt's scanner, the closing line's text in its place.
-        let line =
-            View::new(app).row().height(1).grow(1.0).basis(0).min_width(0).padding_edge(Edge::Left, 1).child(&hit);
+        // The prose's column: the live line's spinner in it and its text two cells on, the closing line's text in it.
+        let line = View::new(app).row().height(1).shrink(0.0).padding_edge(Edge::Left, 3).child(&hit);
         let inner = Rc::new_cyclic(|this| Inner {
             app: app.clone(),
             row: row.clone(),
-            gap: gap.clone(),
-            spaced: Cell::new(false),
             line,
             hit,
             slot,
@@ -473,21 +481,13 @@ impl Tail {
             since: Cell::new(0.0),
             next: RefCell::default(),
             timer: Cell::new(None),
-            reply: Cell::new(None),
-            color: Cell::new(tui.page().text.muted),
-            width: Cell::new(0),
+            color: Cell::new(cx.theme.text.muted),
+            width: Cell::new(cx.content_width()),
             painted: RefCell::default(),
             tab: Cell::new(None),
             this: this.clone(),
         });
-        // "Jump to latest" or the history hint takes room from the line.
-        inner.line.on_resize(bind!(inner, |inner, _, rect: &Rect| {
-            let width = rect.width.max(0.0) as usize;
-            if inner.width.replace(width) != width {
-                inner.draw();
-            }
-        }));
-        let (weak, tui) = (Rc::downgrade(&inner), tui.weak());
+        let (weak, tui) = (Rc::downgrade(&inner), cx.tui.weak());
         inner.hit.on_click(move |cx, _| {
             let Some(tab) = weak.upgrade().and_then(|inner| inner.tab.get()) else { return };
             if cx.app().selected_text().is_some_and(|text| !text.is_empty()) {
@@ -505,29 +505,17 @@ impl Tail {
         &self.0.line
     }
 
-    /// Says the live line while the session or its background works, else the newest `reply`'s closing line. The
-    /// line comes at once, and the live line changes and goes once that settled; the line goes at once for a new
-    /// reply, at another verbosity, and while the prompt's dock asks something, which also takes the blank rows around
-    /// it away.
-    pub fn update(&self, cx: &Context<'_>, reply: Option<&Reply>) {
+    /// Says the live line while the session or its background works on `reply`, else its closing line, and hides the
+    /// row, blank row above included, while there is nothing to say. The line comes at once, and the live line changes
+    /// and goes once that settled; it goes at once while the prompt's dock asks something.
+    pub fn update(&self, cx: &Context<'_>, reply: &Reply) {
         let inner = &self.0;
         inner.color.set(cx.theme.text.muted);
-        if inner.width.get() == 0 {
-            inner.width.set(cx.content_width());
-        }
-        let quiet = cx.groups.quiet();
-        let asks = quiet && asks(cx);
-        inner.space(quiet && !asks);
-        if !quiet || asks {
+        inner.width.set(cx.content_width());
+        if asks(cx) {
             return inner.show(Say::Nothing);
         }
-        // Short of the tail no reply is loaded, which leaves the live line as it is.
-        if let Some(reply) = reply
-            && inner.reply.replace(Some(reply.start)) != Some(reply.start)
-        {
-            inner.show(Say::Nothing);
-        }
-        if let Some(reply) = reply.filter(|reply| !reply.live) {
+        if !reply.live {
             let clauses = closing(cx, reply);
             return inner.want(if clauses.is_empty() { Say::Nothing } else { Say::Closing(clauses) });
         }
@@ -629,12 +617,8 @@ fn asks(cx: &Context<'_>) -> bool {
     subtree(state, cx.session).iter().any(asks)
 }
 
-/// What the running session does: `Thinking`, `Running command`, `Compacting`; `Thinking` short of the tail, whose
-/// newest messages are not loaded.
+/// What the running session does: `Thinking`, `Running command`, `Compacting`.
 fn action(cx: &Context<'_>) -> String {
-    if cx.state.has_newer_messages(cx.session) {
-        return "Thinking".to_owned();
-    }
     let messages = cx.lookup.visible;
     let compacting = messages
         .iter()
@@ -736,22 +720,13 @@ impl Inner {
         self.draw();
     }
 
-    /// Shows the blank row under the transcript's rows and the one under the line, or takes them away.
-    fn space(&self, spaced: bool) {
-        if self.spaced.replace(spaced) != spaced {
-            let rows = u16::from(spaced);
-            self.gap.height(rows);
-            self.row.margin_edge(Edge::Bottom, rows);
-        }
-    }
-
-    /// Paints what the line says, the live line after its spinner, in the room the line's left padding, the spinner
-    /// and a cell before the scroll hints leave.
+    /// Paints what the row says, the live line after its spinner, in the room the line's left padding and the spinner
+    /// leave, and shows the row, blank row above included, only while it says something.
     fn draw(&self) {
         let color = self.color.get();
         let said = self.said.borrow();
         let spins = matches!(*said, Say::Live(..));
-        let room = self.width.get().saturating_sub(if spins { 4 } else { 2 }).max(1);
+        let room = self.width.get().saturating_sub(if spins { 5 } else { 3 }).max(1);
         let (line, tab) = match &*said {
             Say::Nothing => (Rich::new(), None),
             Say::Closing(clauses) => (join(clauses.clone(), color, room), None),
@@ -760,7 +735,9 @@ impl Inner {
                 (join(clauses, color, room), *tab)
             }
         };
+        let shown = !matches!(*said, Say::Nothing);
         drop(said);
+        self.row.visible(shown);
         self.spin(spins.then_some(color));
         self.point(tab);
         self.paint(line);

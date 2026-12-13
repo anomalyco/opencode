@@ -1,6 +1,6 @@
 //! Scroll commands, history loading, and the jump-to-latest hint.
 
-use opencode_local::cli_config::{Grouping, Info, SubmitScroll, Verbosity};
+use opencode_local::cli_config::{Grouping, Info, SubmitScroll, Verbosity, Visibility};
 use opentui::input::MouseEventKind;
 
 use super::grouping::DEFAULT_VERBOSITY;
@@ -36,6 +36,20 @@ pub(super) struct Inner {
     resize: Cell<Option<HandlerId>>,
     /// The settings listener, until the controls drop.
     settings: RefCell<Option<Disposer>>,
+    /// The settings that lay the rows out, as the listener last read them.
+    arrangement: Cell<Arrangement>,
+}
+
+/// The settings that lay the rows out: grouping, verbosity and thinking.
+type Arrangement = (Option<Grouping>, Option<Verbosity>, Option<Visibility>);
+
+fn arrangement(info: &Info) -> Arrangement {
+    let session = info.session.as_ref();
+    (
+        session.and_then(|session| session.grouping),
+        session.and_then(|session| session.verbosity),
+        session.and_then(|session| session.thinking),
+    )
 }
 
 impl Controls {
@@ -67,6 +81,7 @@ impl Controls {
             layers: RefCell::default(),
             resize: Cell::new(None),
             settings: RefCell::default(),
+            arrangement: Cell::new(arrangement(&tui.settings.info())),
         });
         inner.install(tui);
         Self(inner)
@@ -134,8 +149,14 @@ impl Inner {
         self.configure(&tui.settings.info());
         let weak = self.this.clone();
         *self.settings.borrow_mut() = Some(tui.settings.subscribe(bind!(weak, |inner, tui| {
-            inner.configure(&tui.settings.info());
+            let info = tui.settings.info();
+            inner.configure(&info);
             inner.register(tui);
+            // Message navigation's slack was laid out for the rows another grouping, verbosity or thinking showed.
+            let rows = arrangement(&info);
+            if inner.arrangement.replace(rows) != rows {
+                inner.clear_navigation();
+            }
             // A verbosity that folds more can leave the rows shorter than the view. At the tail nothing is below them.
             if inner.transcript.at_end() {
                 return;
@@ -193,6 +214,7 @@ impl Inner {
             }
         }));
         self.transcript.on_placed(bind!(self.this, |inner| inner.update_away()));
+        self.transcript.on_regroup(bind!(self.this, |inner| inner.clear_navigation()));
         // A resize ends message navigation and drops its slack; the hint follows once the new size is laid out.
         self.resize.set(Some(tui.app.on_resize(bind!(self.this, |inner, cx, _, _| {
             inner.clear_navigation();
@@ -562,9 +584,9 @@ impl Inner {
     }
 
     /// One step of `restoreScrollPosition` after a layout: puts the anchor's row back at its distance
-    /// from the top, mounting newer rows or adding back the anchor's slack while the target is past the end. Rows
-    /// that shrank or a view that grew since can leave the target past the end still: the view then returns to the
-    /// bottom rather than show blank rows below the last one.
+    /// from the top, mounting newer rows or adding back the anchor's slack while the target is past the end. Only a
+    /// row aligned at or below the top had slack to add back. Rows that shrank or a view that grew since can leave the
+    /// target past the end still: the view then returns to the bottom rather than show blank rows below the last one.
     fn restore_step(&self, tui: &Tui, anchor: ScrollAnchor) {
         after_layout(
             &tui.app,
@@ -582,7 +604,7 @@ impl Inner {
                         return inner.restore_step(&tui, anchor);
                     }
                     let slack = super::navigation::slack(target, viewport, inner.rows_height());
-                    if slack <= anchor.slack && slack > inner.slack_height.get() {
+                    if anchor.screen_y >= 0.0 && slack <= anchor.slack && slack > inner.slack_height.get() {
                         inner.set_slack(slack);
                         return inner.restore_step(&tui, anchor);
                     }
