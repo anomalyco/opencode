@@ -14,6 +14,7 @@ pub mod attachments;
 mod delivery;
 mod dividers;
 pub(crate) mod group_hash;
+mod notice_hash;
 pub(crate) mod lru;
 pub mod parts;
 pub mod pose;
