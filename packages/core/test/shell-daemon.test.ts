@@ -105,6 +105,27 @@ describe("Shell on the process daemon", () => {
     }),
   )
 
+  it.live("asks the daemon to stop what a command leaves running only when the caller wants it", () =>
+    Effect.gen(function* () {
+      const env = yield* daemonShells()
+      yield* env.withShell(env.directory, (shell) =>
+        Effect.gen(function* () {
+          yield* shell.create({ shell: "/bin/sh", command: "kept" })
+          yield* shell.create({ shell: "/bin/sh", command: "reaped", reap: true })
+          const [kept, reaped] = env.created()
+          expect(kept).toMatchObject({ args: ["-c", "kept"] })
+          expect(kept).not.toHaveProperty("reap")
+          expect(reaped).toMatchObject({ args: ["-c", "reaped"] })
+          // The daemon's Windows job would also take what a command launched to stay, so it is never asked there.
+          if (process.platform === "win32") expect(reaped).not.toHaveProperty("reap")
+          else expect(reaped?.reap).toBe(true)
+          // The daemon keeps the request with the command: nothing about it is stored for the next server.
+          expect(reaped?.metadata).not.toHaveProperty("reap")
+          expect(env.spawned()).toBe(0)
+        }),
+      )
+    }),
+  )
   it.live("pages shell output at UTF-8 boundaries with byte cursors", () =>
     Effect.gen(function* () {
       const env = yield* daemonShells()

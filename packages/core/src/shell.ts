@@ -84,7 +84,10 @@ type CreateInput = Shell.CreateInput & {
   // (one waiting across a restart, or a suspended Code Mode call) still finds it.
   retain?: boolean
   // Once the command ends, stop whatever it left running in its process group. A Code Mode call has no background
-  // parameter, so nothing it starts is meant to outlive it. Local commands only, and not on Windows.
+  // parameter, so nothing it starts is meant to outlive it. Only the process daemon does this: it alone can signal
+  // the group before the exited leader is reaped, while the group's ID cannot have been reused. A command the server
+  // spawns itself, or one in another environment, keeps what it left running, and so does every command on Windows,
+  // where the daemon's job would also take what a command launched to stay.
   reap?: boolean
   // Where the working directory lives, and so where the command runs. The Location's own environment when unset.
   environment?: Environment.Interface
@@ -101,7 +104,6 @@ const Stored = Schema.Struct({
   timeoutDeadline: Schema.optional(Schema.Number),
   stopReason: Schema.optional(Schema.Literals(["timeout", "killed"])),
   retain: Schema.optional(Schema.Boolean),
-  reap: Schema.optional(Schema.Boolean),
 })
 type Stored = typeof Stored.Type
 const decodeStored = Schema.decodeUnknownOption(Stored)
@@ -126,7 +128,6 @@ type Run = {
   timeoutDeadline?: number
   stopReason?: StopReason
   retain?: boolean
-  reap?: boolean
   killed?: string
   done: Deferred.Deferred<Info, NotFoundError>
   timeoutFiber?: Fiber.Fiber<void>
@@ -280,22 +281,6 @@ export interface DaemonInterface {
   readonly handoffPrepared: () => boolean
 }
 
-// Stops what an ended command left running in its process group: SIGTERM, then SIGKILL once the grace passes. The
-// group's ID is its leader's PID and stays reserved while the group has members, so this reaches only them; signalling
-// an empty group fails, and then there is nothing to stop.
-const reapGroup = (pid: number, grace: Duration.Input) => {
-  const signal = (signal: NodeJS.Signals | 0) => Effect.try(() => process.kill(-pid, signal)).pipe(Effect.isSuccess)
-  const gone = signal(0).pipe(
-    Effect.repeat({ while: (alive) => alive, schedule: Schedule.spaced("20 millis") }),
-    Effect.timeoutOption(grace),
-  )
-  return Effect.gen(function* () {
-    if (!(yield* signal("SIGTERM")) || Option.isSome(yield* gone)) return
-    yield* signal("SIGKILL")
-    yield* gone
-  })
-}
-
 /** The process daemon's shell commands, owned by the server and grouped by Location. */
 export class Daemon extends Context.Service<Daemon, DaemonInterface>()("@opencode/Shell/Daemon") {}
 
@@ -321,9 +306,7 @@ const makeRunPool = <E, Extra = {}>(options: {
       }
     : undefined
 
-  const persisted = (
-    run: Pick<Run, "info" | "toolCall" | "timeoutDeadline" | "stopReason" | "retain" | "reap">,
-  ): Stored => ({
+  const persisted = (run: Pick<Run, "info" | "toolCall" | "timeoutDeadline" | "stopReason" | "retain">): Stored => ({
     id: run.info.id,
     command: run.info.command,
     shell: run.info.shell,
@@ -336,7 +319,6 @@ const makeRunPool = <E, Extra = {}>(options: {
     timeoutDeadline: run.timeoutDeadline,
     stopReason: run.stopReason,
     ...(run.retain === true ? { retain: true } : {}),
-    ...(run.reap === true ? { reap: true } : {}),
   })
 
   const store = (run: Run) =>
@@ -458,13 +440,6 @@ const makeRunPool = <E, Extra = {}>(options: {
   const attach = Effect.fnUntraced(function* (run: Run, duration: number | undefined) {
     run.wait = yield* options.fork(
       run.process.wait().pipe(
-        // Before the command reports its end, so a call that settles finds nothing of it still running. Only on an
-        // exit just observed: a lost process's PID may no longer be its own.
-        Effect.tap(() =>
-          run.reap && run.info.pid !== undefined
-            ? reapGroup(run.info.pid, options.stopGrace ?? STOP_GRACE)
-            : Effect.void,
-        ),
         Effect.map((exit) => {
           if (exit.killed !== undefined) run.killed = exit.killed
           return {
@@ -504,7 +479,6 @@ const makeRunPool = <E, Extra = {}>(options: {
       toolCall: input.toolCall,
       timeoutDeadline: !input.waited && input.timeout > 0 ? input.info.time.started + input.timeout : undefined,
       retain: input.retain,
-      reap: input.reap,
       done: Deferred.makeUnsafe<Info, NotFoundError>(),
     }
     return yield* Effect.uninterruptibleMask((restore) =>
@@ -568,7 +542,6 @@ const makeRunPool = <E, Extra = {}>(options: {
         timeoutDeadline: stored.timeoutDeadline,
         stopReason: stored.stopReason,
         retain: stored.retain,
-        reap: stored.reap,
         ...(pipe.lifecycle.status === "failed" && !stored.stopReason
           ? { killed: `Command was killed: ${pipe.lifecycle.message}` }
           : {}),
@@ -682,6 +655,7 @@ export const daemonNode = makeGlobalNode({
                 groupID: location.project.id,
                 outputPath: input.outputPath,
                 metadata: input.metadata,
+                reap: input.reap,
               })
               .pipe(Effect.map(wrapPipe)),
         })
@@ -1055,7 +1029,7 @@ const layer = () =>
           toolCall: input.toolCall,
           waited: input.waited === true,
           retain: input.retain,
-          // Both local hosts start the command as the leader of its own process group.
+          // Only the process daemon acts on it; a command spawned here keeps what it left running.
           reap: input.reap === true && target.local && process.platform !== "win32",
           outputPath: storagePath,
         }

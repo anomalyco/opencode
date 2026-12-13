@@ -262,6 +262,9 @@ const fakeDaemonLayer = AppNodeBuilder.build(nodes, [
   ),
 ])
 const fakeDaemonIt = testEffect(fakeDaemonLayer.pipe(Layer.provide(noFlagOverrides)))
+const fakeDaemonCodeModeIt = testEffect(
+  fakeDaemonLayer.pipe(Layer.provide(Layer.succeed(Flag.Overrides, "full_codemode"))),
+)
 const permissionIt = testEffect(
   AppNodeBuilder.build(LayerNode.group([nodes, PermissionSaved.node]), [
     SessionExecution.node.replace(executionNode),
@@ -1235,75 +1238,95 @@ describe("ShellTool", () => {
     }),
   )
 
-  // A Code Mode command leads its own process group, so a signal sent to the group fails once nothing is left in it.
-  // The descendant ignores SIGTERM and holds no output pipe, as a server a script left behind would.
-  const stubbornCommand =
-    "echo $$ > pid; (trap '' TERM; : > ready; exec sleep 60) >/dev/null 2>&1 & while [ ! -e ready ]; do sleep 0.02; done; wait"
+  // A command leads its own process group, so a signal sent to the group fails once nothing is left in it.
+  const leftRunning = "echo $$ > pid; sleep 60 >/dev/null 2>&1 &"
   const leaderPid = (directory: string) =>
     Effect.promise(() => Bun.file(path.join(directory, "pid")).text()).pipe(Effect.map(Number))
-  const reapTest = isWindows ? noCodeModeTimeoutIt.live.skip : noCodeModeTimeoutIt.live
+  // The request that created `command` on the fake daemon, once it has arrived there.
+  const createdPipe = (command: string) =>
+    Effect.sync(() =>
+      fake?.requests.find(
+        (request) =>
+          request.op === "create_pipe" && (request.metadata as { command?: string } | undefined)?.command === command,
+      ),
+    ).pipe(
+      Effect.repeat({ until: (request) => request !== undefined, schedule: Schedule.spaced("20 millis") }),
+      Effect.map((request) => request!),
+    )
 
-  reapTest("stops what a Code Mode shell command left running when it exits", () =>
+  const reapRequestTest = isWindows ? fakeDaemonCodeModeIt.live.skip : fakeDaemonCodeModeIt.live
+  reapRequestTest("asks the daemon to stop what a Code Mode shell command leaves running", () =>
     withTempDir((tmp) => {
       reset()
       return withSession(tmp.path, (registry) =>
         Effect.gen(function* () {
-          const result = yield* runScript(registry, "call-reap-exit", {
-            code: `return await tools.shell({ command: "echo $$ > pid; sleep 60 >/dev/null 2>&1 &" })`,
-          })
-          expect(result.status).toBe("completed")
-          expect(JSON.parse(result.output.output)).toMatchObject({ exitCode: 0 })
-          const pid = yield* leaderPid(tmp.path)
-          expect(pid).toBeGreaterThan(0)
-          expect(() => process.kill(-pid, 0)).toThrow()
+          const run = yield* runScript(registry, "call-reap-asked", {
+            code: `return await tools.shell({ command: "work-reaped" })`,
+          }).pipe(Effect.forkScoped)
+          const request = yield* createdPipe("work-reaped")
+          expect(request.reap).toBe(true)
+          // The daemon keeps the request with the command, so a server that takes the command back has nothing to redo.
+          expect(request.metadata).not.toHaveProperty("reap")
+          const info = yield* runningShell("work-reaped")
+          fake?.exit(fake.processes.find((item) => item.pipe?.output_path === info.file)!.id, 0)
+          expect((yield* Fiber.join(run)).status).toBe("completed")
+        }),
+      ).pipe(Effect.scoped)
+    }),
+  )
+
+  fakeDaemonIt.live("does not ask the daemon to stop what a direct shell command leaves running", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const jobs = yield* Job.Service
+          const settled = yield* executeTool(
+            registry,
+            call({ command: "work-kept", background: true }, "call-reap-not-asked"),
+          )
+          expect(yield* createdPipe("work-kept")).not.toHaveProperty("reap")
+          yield* jobs.cancel(ID.make(String(settled.metadata?.shellID)))
         }),
       )
     }),
   )
 
-  reapTest("stops what a Code Mode shell command left running when its timeout stops it", () =>
+  // The server reaps a command it spawned as soon as the command exits, and the ID of a process group nobody is left
+  // in can then go to another process. A signal sent to the group from here could reach that process, so the server
+  // sends none: only the daemon, which still holds the exited command, stops what it left running.
+  const spawnedTest = isWindows ? noCodeModeTimeoutIt.live.skip : noCodeModeTimeoutIt.live
+  spawnedTest("never signals the process group of a Code Mode shell command the server itself spawned", () =>
     withTempDir((tmp) => {
       reset()
       return withSession(tmp.path, (registry) =>
         Effect.gen(function* () {
-          const result = yield* runScript(registry, "call-reap-timeout", {
-            code: `return await tools.shell({ command: ${JSON.stringify(stubbornCommand)}, timeout: 500 })`,
+          const result = yield* runScript(registry, "call-reap-spawned", {
+            code: `return await tools.shell({ command: ${JSON.stringify(leftRunning)} })`,
           })
-          expect(result.output).toMatchObject({ error: true })
-          expect(result.output.output).toContain(
-            "was stopped at its 0.5-second timeout. If it needs longer, pass a larger timeout.\n\nIt printed nothing.",
-          )
+          expect(result.status).toBe("completed")
+          expect(JSON.parse(result.output.output)).toMatchObject({ exitCode: 0 })
           const pid = yield* leaderPid(tmp.path)
           expect(pid).toBeGreaterThan(0)
-          expect(() => process.kill(-pid, 0)).toThrow()
-        }),
-      ).pipe(Effect.provideService(Shell.StopGrace, Duration.millis(100)))
-    }),
-  )
-
-  reapTest("stops what a Code Mode shell command left running when its script is interrupted", () =>
-    withTempDir((tmp) => {
-      reset()
-      return withSession(tmp.path, (registry) =>
-        Effect.gen(function* () {
-          const run = yield* runScript(registry, "call-reap-interrupt", {
-            code: `return await tools.shell({ command: ${JSON.stringify(stubbornCommand)} })`,
-          }).pipe(Effect.forkScoped)
-          const info = yield* runningShell(stubbornCommand)
-          yield* Effect.promise(() => Bun.file(path.join(tmp.path, "ready")).exists()).pipe(
-            Effect.repeat({ until: (ready) => ready, schedule: Schedule.spaced("20 millis") }),
-          )
-          const pid = yield* leaderPid(tmp.path)
           expect(() => process.kill(-pid, 0)).not.toThrow()
-          yield* Fiber.interrupt(run)
-          const exited = yield* Shell.Service.use((shell) => shell.wait(info.id)).pipe(Effect.timeout("5 seconds"))
-          expect(exited.status).toBe("killed")
-          expect(() => process.kill(-pid, 0)).toThrow()
+          process.kill(-pid, "SIGKILL")
         }),
-      ).pipe(Effect.scoped, Effect.provideService(Shell.StopGrace, Duration.millis(100)))
+      )
     }),
   )
 
+  // The features of the real daemon this test's server started, from its registration.
+  const daemonFeatures = Effect.gen(function* () {
+    const root = path.join((yield* Global.Service).state, "pty")
+    // No registration when the binary could not run and the server spawned the command itself.
+    return yield* Effect.tryPromise(async () => {
+      const [registration] = await Array.fromAsync(new Bun.Glob("*/service.json").scan({ cwd: root, absolute: true }))
+      return registration ? ((await Bun.file(registration).json()) as { features: string[] }).features : []
+    }).pipe(Effect.orElseSucceed((): string[] => []))
+  })
+
+  // A daemon without the `reap` feature ignores the request, and so does the server's own spawner when no daemon
+  // runs: the command's processes are then left as a direct call's are.
   const daemonReapTest = isWindows ? daemonCodeModeIt.live.skip : daemonCodeModeIt.live
   daemonReapTest("stops what a Code Mode shell command left running when it exits (daemon)", () =>
     withTempDir((tmp) => {
@@ -1311,16 +1334,24 @@ describe("ShellTool", () => {
       return withSession(tmp.path, (registry) =>
         Effect.gen(function* () {
           const result = yield* runScript(registry, "call-reap-exit-daemon", {
-            code: `return await tools.shell({ command: "echo $$ > pid; sleep 60 >/dev/null 2>&1 &" })`,
+            code: `return await tools.shell({ command: ${JSON.stringify(leftRunning)} })`,
           })
           expect(result.status).toBe("completed")
+          expect(JSON.parse(result.output.output)).toMatchObject({ exitCode: 0 })
           const pid = yield* leaderPid(tmp.path)
           expect(pid).toBeGreaterThan(0)
-          expect(() => process.kill(-pid, 0)).toThrow()
+          if ((yield* daemonFeatures).includes("reap")) {
+            // Stopped before the call settled: nothing is left in the group.
+            expect(() => process.kill(-pid, 0)).toThrow()
+            return
+          }
+          expect(() => process.kill(-pid, 0)).not.toThrow()
+          process.kill(-pid, "SIGKILL")
         }),
       )
     }),
   )
+
   const directTest = isWindows ? it.live.skip : it.live
   directTest("leaves what a direct shell command left running alone when it exits", () =>
     withTempDir((tmp) => {

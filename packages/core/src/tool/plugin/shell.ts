@@ -76,10 +76,13 @@ const description = (shell?: string, codeMode = false, codeModeTimeout = false) 
           codeModeTimeout
             ? "A command still running after its timeout is stopped and the call throws."
             : "Commands run until they exit, unless a timeout is passed: it stops the command and the call throws.",
-          // Windows has no process group to stop once the command itself has exited.
+          // Only the process daemon stops them, so not a command the server spawned or one in another environment,
+          // and never on Windows, where its job would also take what a command launched to stay.
           ...(process.platform === "win32"
             ? []
-            : ["Nothing a command starts outlives the call: processes it leaves running are stopped when it ends."]),
+            : [
+                "Nothing a command starts is meant to outlive the call: processes it leaves running may be stopped when it ends.",
+              ]),
         ]
       : [
           "Commands still running after their timeout move to the background.",
@@ -630,7 +633,7 @@ export const Plugin = {
                   ...(background ? { background: true } : {}),
                 },
                 waited: timeoutBackgrounds,
-                // A script has no way to say a command's processes should outlive its call, so none do.
+                // A script has no way to say a command's processes should outlive its call, so none are meant to.
                 reap: context.codemode === true,
                 // With full_codemode the call waits for the result, possibly in a later server after a restart.
                 ...(flags.current().full_codemode.enabled ? { retain: true } : {}),

@@ -118,6 +118,11 @@ export type CreatePipeInput = {
   /** Absolute; truncated on open, symlinks refused. */
   readonly outputPath: string
   readonly metadata: Metadata
+  /**
+   * Stop whatever the command left running once it exits. The daemon does it before it reaps the command, while the
+   * process group's ID cannot have been reused. A daemon without the `reap` feature ignores it.
+   */
+  readonly reap?: boolean
 }
 
 export interface Interface {
@@ -439,6 +444,7 @@ const makeLayer = (options: Options = {}) =>
               group_id: input.groupID,
               output_path: input.outputPath,
               metadata: input.metadata,
+              ...(input.reap === true ? { reap: true } : {}),
             },
             true,
           )
