@@ -7,8 +7,8 @@
 //! [`Tail`] says under the transcript, in the prompt's column, a blank row above and below it.
 //! `session.details` reveals the hidden work in this view only ([`super::grouping::Settings::revealed`]): each run
 //! of it between visible rows is one open activity group, with its reads and instructions open inside and its
-//! thoughts folded unless thinking shows. Nothing in the transcript spins; the live line comes, changes and goes only
-//! once what it says held for a moment, so a blip shows only in the prompt's scanner.
+//! thoughts folded unless thinking shows. Nothing in the transcript spins; the live line comes at once, and changes or
+//! goes only once what it says next held for a moment, so a gap between steps does not blink it.
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -26,8 +26,8 @@ use super::messages::list::{Context, Messages, Spec};
 use crate::prelude::*;
 use crate::subagents::{Busy, cut, subtree, width};
 
-/// The live line comes, changes or goes once what it says next held this long, and holds what it says at least
-/// [`HOLD`]; a change that keeps changing shows [`DEFER`] after it began.
+/// The live line changes or goes once what it says next held this long, and holds what it says at least [`HOLD`]; a
+/// change that keeps changing shows [`DEFER`] after it began.
 const SETTLE: f64 = 400.0;
 const HOLD: f64 = 400.0;
 const DEFER: f64 = 800.0;
@@ -506,8 +506,9 @@ impl Tail {
     }
 
     /// Says the live line while the session or its background works, else the newest `reply`'s closing line. The
-    /// live line comes, changes and goes once that settled; the line goes at once for a new reply, at another
-    /// verbosity, and while the prompt's dock asks something, which also takes the blank rows around it away.
+    /// line comes at once, and the live line changes and goes once that settled; the line goes at once for a new
+    /// reply, at another verbosity, and while the prompt's dock asks something, which also takes the blank rows around
+    /// it away.
     pub fn update(&self, cx: &Context<'_>, reply: Option<&Reply>) {
         let inner = &self.0;
         inner.color.set(cx.theme.text.muted);
@@ -678,10 +679,10 @@ fn action(cx: &Context<'_>) -> String {
 }
 
 impl Inner {
-    /// Shows `say` at once where neither it nor what the line says is the live line, else once it settled.
+    /// Shows `say` at once unless the line is live, else once it settled.
     fn want(&self, say: Say) {
         let said = self.said.borrow();
-        if *said == say || !matches!(*said, Say::Live(..)) && !matches!(say, Say::Live(..)) {
+        if *said == say || !matches!(*said, Say::Live(..)) {
             drop(said);
             return self.show(say);
         }
@@ -697,17 +698,13 @@ impl Inner {
         self.settle();
     }
 
-    /// Shows the next once it settled, else looks again when it will have: the live line once it was there for
-    /// [`SETTLE`], and a change to it or its end once the change held as long, or kept changing for [`DEFER`], and
-    /// what the line says held for [`HOLD`].
+    /// Shows the next once it settled, else looks again when it will have: a change to the live line or its end once
+    /// the change held for [`SETTLE`], or kept changing for [`DEFER`], and the line held what it says for [`HOLD`].
     fn settle(&self) {
         let due = {
             let next = self.next.borrow();
             let Some(next) = next.as_ref() else { return };
-            match *self.said.borrow() {
-                Say::Live(..) => (next.seen + SETTLE).min(next.first + DEFER).max(self.since.get() + HOLD),
-                _ => next.first + SETTLE,
-            }
+            (next.seen + SETTLE).min(next.first + DEFER).max(self.since.get() + HOLD)
         };
         let wait = due - errors::now();
         if wait <= 0.0 {
