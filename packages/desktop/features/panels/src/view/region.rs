@@ -505,7 +505,9 @@ pub fn side_region<H: PanelsHost + 'static>(
             card = card.child(body);
         }
         if !col_open {
-            card = card.inert();
+            // Detach the closing/closed side card from `A11yTree` so Review diff rows and
+            // `TextRun`s do not slide through UIA during `CLOSE_FADE` (matching `sidebar.rs`).
+            card = card.inert().a11y_hidden();
         }
         if !shown {
             // Completely shut at rest: skip painting the card and its raised shadow so nothing

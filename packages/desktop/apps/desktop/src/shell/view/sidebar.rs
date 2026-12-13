@@ -183,10 +183,18 @@ pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
             .box_shadow(Shadow { x: if rtl { -1.0 } else { 1.0 }, blur: 4.0, color: tint(p.shadow), ..Shadow::default() })
             .box_shadow(Shadow { color: tint(p.floating[2].color), ..p.floating[2] });
     }
-    // Out of sight it's out of reach: no Tab stops past the window's edge, nothing a reader
-    // reads as on screen (Desktop's `guardClosingFocus` hides the closed panel the same way).
-    if away && !peek_shown {
-        inner = inner.inert().a11y_hidden();
+    // Out of sight it's out of reach: no Tab stops past the window's edge and nothing in
+    // `A11yTree` (matching Desktop's `guardClosingFocus`). A leaving peek (`away && peek_shown`)
+    // is still visibly sliding out over the panel, so keep pointer shielding intact and apply
+    // only `.a11y_hidden()` rather than `.inert()`. `contents_region` stays mounted inside
+    // `sidebar-inner` while closed so Rune preserves sidebar scrollers' `ScrollState` across
+    // close/reopen, `SIDEBAR_SPRING` close slides never clip (target layout width snaps
+    // immediately), and hover-peek slides out the single cached layer without remounting rows.
+    if away {
+        inner = inner.a11y_hidden();
+        if !peek_shown {
+            inner = inner.inert();
+        }
     }
     let mut aside = aside.w(if open { w } else { 0.0 } + GAP_ROOM);
     if open && dragging {

@@ -252,7 +252,7 @@ pub fn bottom_dock<H: PanelsHost + 'static>(
         side.live_size.bottom_dock_h.snap(h + 16.0);
         outer = outer.live_height(&side.live_size.bottom_dock_h);
     }
-    Some(if open { outer } else { outer.inert() })
+    Some(if open { outer } else { outer.inert().a11y_hidden() })
 }
 
 fn on_bottom_resize_drag(host: &mut dyn PanelsHost, h: f32, max_h: f32, d: &Drag, tx: &mut Tx) {
