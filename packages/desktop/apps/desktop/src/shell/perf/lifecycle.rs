@@ -119,6 +119,7 @@ pub fn apply_control(app: &mut App, control: Control, tx: &mut Tx) {
                 reclaim: None,
                 origin: None,
             };
+            slot.pose_telemetry.freeze_empty();
         }
         let out = if visible {
             slot.state.poll_with_clock(&mut shared.feed, now, clock, true)

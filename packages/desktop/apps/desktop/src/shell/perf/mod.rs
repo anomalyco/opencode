@@ -449,7 +449,11 @@ impl WindowPerf {
         self.frozen_allocator = None;
         self.captured_maintenance = CapturedMaintenance::Live;
         self.frozen_residency = None;
-        self.pose_telemetry.clear_frozen();
+        if self.state.is_visible() {
+            self.pose_telemetry.reset_live();
+        } else {
+            self.pose_telemetry.stop_capture();
+        }
         self.timeline_veto.clear_frozen();
     }
 
@@ -528,6 +532,9 @@ impl WindowPerf {
             shared.sync_lease_state();
             out
         });
+        if !self.state.is_frozen() {
+            self.pose_telemetry.begin_capture();
+        }
         let changed = self.apply_outcome(outcome, tx);
         self.sync_plugin_live(true);
         changed
@@ -588,6 +595,7 @@ impl WindowPerf {
         self.mode = PanelMode::Closed;
         self.reset_poll_clock(None);
         self.clear_frozen();
+        self.pose_telemetry.stop_capture();
         self.state.observer().set_waker(None);
         process::with_feed(|shared| {
             self.state.close();
