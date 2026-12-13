@@ -15,17 +15,28 @@
   makeDesktopItem,
   darwin,
   alsa-lib,
+  at-spi2-core,
+  cairo,
+  cups,
   dbus,
   fontconfig,
   libGL,
+  libdrm,
+  libgbm,
   libx11,
   libxcb,
+  libxcomposite,
   libxcursor,
+  libxdamage,
   libxext,
+  libxfixes,
   libxi,
   libxkbcommon,
   libxrandr,
+  nspr,
+  nss,
   openssl,
+  pango,
   vulkan-loader,
   wayland,
   opencode,
@@ -145,6 +156,25 @@ let
     openssl
     vulkan-loader
     wayland
+  ];
+
+  # Extra shared libraries required by the optional runtime-downloaded CEF browser engine and
+  # Office preview engine (matching apps/desktop/scripts/package-linux.sh). Because both engines
+  # are downloaded at runtime as FHS glibc executables, stock NixOS needs `programs.nix-ld` with
+  # `programs.nix-ld.libraries = pkgs.opencode-desktop.passthru.nixLdLibraries;` to launch them.
+  linuxEngineLibs = [
+    stdenv.cc.cc.lib
+    at-spi2-core
+    cairo
+    cups
+    libdrm
+    libgbm
+    libxcomposite
+    libxdamage
+    libxfixes
+    nspr
+    nss
+    pango
   ];
 in
 rustPlatform.buildRustPackage (finalAttrs: {
@@ -279,8 +309,20 @@ rustPlatform.buildRustPackage (finalAttrs: {
     patchelf --add-rpath "${lib.makeLibraryPath linuxRuntimeLibs}" "$out/bin/opencode-desktop"
   '';
 
+  passthru = lib.optionalAttrs stdenv.hostPlatform.isLinux {
+    # Libraries for NixOS `programs.nix-ld.libraries` to support the optional runtime-downloaded
+    # browser (CEF) and Office preview sidecar engines.
+    nixLdLibraries = linuxRuntimeLibs ++ linuxEngineLibs;
+  };
+
   meta = {
     description = "OpenCode Desktop App";
+    longDescription = ''
+      Native Rust/Rune OpenCode Desktop application with bundled OpenCode CLI sidecar and
+      embedded Ghostty VT terminal. On stock NixOS, the optional runtime-downloaded Chromium/CEF
+      browser pane and Office preview engines require `programs.nix-ld.enable = true` with
+      `programs.nix-ld.libraries = pkgs.opencode-desktop.passthru.nixLdLibraries`.
+    '';
     mainProgram = "opencode-desktop";
     inherit (opencode.meta) homepage license platforms;
   };
