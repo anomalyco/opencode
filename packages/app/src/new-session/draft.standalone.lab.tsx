@@ -26,7 +26,7 @@ const worktrees = {
   "no project": "main",
 }
 
-type DraftArgs = { location: keyof typeof worktrees; prompt: string; firstRun: boolean; goOnboarding: boolean }
+type DraftArgs = { location: keyof typeof worktrees; prompt: string }
 
 const projects = LAB_PROJECTS.map((project) => ({
   ...project,
@@ -190,10 +190,10 @@ export default {
   title: "App/New Session/Draft landing",
   id: "app-new-session-draft",
   parameters: { layout: "fullscreen" },
-  args: { location: "main", prompt: "", firstRun: false, goOnboarding: false },
+  args: { location: "main", prompt: "" },
   argTypes: { location: { control: "select", options: Object.keys(worktrees) }, prompt: { control: "text" } },
   render: (args: DraftArgs) => (
-    <DialogLabRuntime firstRun={args.firstRun} flags={args.goOnboarding ? ["go_onboarding"] : []}>
+    <DialogLabRuntime>
       <DraftLab {...args} />
     </DialogLabRuntime>
   ),
@@ -212,6 +212,3 @@ export const CheckoutLoading = { args: { location: "checkout loading" } }
 export const DetachedHead = { args: { location: "detached HEAD" } }
 
 export const NoProject = { args: { location: "no project" } }
-
-/** Nothing connected yet: how to run models, offered under the composer with Go onboarding on. */
-export const FirstRunChoice = { args: { firstRun: true, goOnboarding: true } }
