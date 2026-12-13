@@ -165,6 +165,20 @@ describe("MCP config", () => {
       yield* place.mcp.callTool({ server: "fixture", name: "echo" })
     }),
   )
+
+  it.live("never connects a server that arrives in the same config change as a policy denying it", () =>
+    Effect.gen(function* () {
+      const server = yield* serve({ era: "modern" })
+      const place = yield* (yield* world).open({})
+      yield* place.configure({
+        servers: { fixture: remote(server.url) },
+        policies: [{ action: "mcp.use", resource: "*", effect: "deny" }],
+      })
+      yield* Effect.sleep("300 millis")
+      expect(yield* place.mcp.servers()).toEqual([])
+      expect(server.seen.methods).toEqual([])
+    }),
+  )
 })
 
 describe("MCP lifecycle races", () => {
