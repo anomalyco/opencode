@@ -222,7 +222,12 @@ pub(super) fn lane_state<S: TimelineHost>(
     };
     let compacting = state.status() == Some(LiveActivity::Working) && live_compaction(t, s.session_revert(session));
     let working = state.status().is_some() && !thought_row && !compacting;
-    let heading = (working && thinking).then(|| s.working_state().steady.borrow().heading(session).map(str::to_owned)).flatten();
+    let heading = match state.status() {
+        Some(activity @ (LiveActivity::Thinking | LiveActivity::WaitingBackground)) if working => {
+            s.working_state().steady.borrow().heading(session, activity).map(str::to_owned)
+        }
+        _ => None,
+    };
     let retry = (state.status() == Some(LiveActivity::Retrying))
         .then(|| crate::run_state::open_retry(t, s.session_revert(session)).map(|r| crate::turn_errors::retry_copy_for(s, r)))
         .flatten();

@@ -3,7 +3,7 @@
 //! keeping its own busy, stopped and blocking predicates, so they never disagree. A stopped run
 //! can't show Move to background, and a finished one can't show Working.
 
-use opencode_kit::model::{Message, Part, Retry, ToolStatus, Transcript};
+use opencode_kit::model::{Message, NoticeKind, Part, Retry, ToolStatus, Transcript};
 
 use crate::TimelineHost;
 use crate::working::Waiting;
@@ -37,6 +37,8 @@ pub enum LiveActivity {
     WaitingShell,
     /// The step's last call is a running Code Mode script the run can move to the background.
     WaitingScript,
+    /// The agent explicitly paused for a background job to finish.
+    WaitingBackground,
     /// The run waits on its foreground subagents: the step's last calls, or those still
     /// running once the session's own run is over. A `background: true` launch never counts.
     WaitingSubagents { count: usize },
@@ -56,6 +58,7 @@ impl LiveActivity {
             LiveActivity::Thinking => opencode_i18n::t!("ui.sessionTurn.status.thinking"),
             LiveActivity::WaitingUser(Waiting::Approval) => opencode_i18n::t!("session.timeline.status.waitingApproval"),
             LiveActivity::WaitingUser(Waiting::Answer) => opencode_i18n::t!("session.timeline.status.waitingAnswer"),
+            LiveActivity::WaitingBackground => opencode_i18n::t!("rune.session.status.waitingBackground"),
             LiveActivity::WaitingShell => opencode_i18n::t!("session.timeline.status.waitingShell"),
             LiveActivity::WaitingSubagents { count: 1 } => opencode_i18n::t!("rune.session.status.waitingSubagent"),
             LiveActivity::WaitingSubagents { count: 2.. } => opencode_i18n::t!("rune.session.status.waitingSubagents"),
@@ -227,9 +230,14 @@ fn activity<S: TimelineHost>(s: &S, session: &str) -> LiveActivity {
     // The call the turn's last step ends on while it runs, and how many foreground subagents
     // run there: a foreground subagent holds its turn as a shell command does. A subagent
     // launched with `background: true` returns at once and never holds it.
+    // Ownership ends on a new prompt, idle notice, error or abort. Incidental
+    // notices (e.g. switching models) don't interrupt the running call.
+    if !s.is_session_executing(session) { return LiveActivity::Working; }
     let step = s.with_transcript(session, |t| {
         let visible = &t.messages[..t.visible_len(revert)];
-        let Some(Message::Assistant(a)) = visible.iter().rev().find(|m| matches!(m, Message::Assistant(_))) else { return None };
+        let last = visible.iter().rev().find(|m| !matches!(m, Message::Notice(n) if n.kind != NoticeKind::Idle));
+        let Some(Message::Assistant(a)) = last else { return None };
+        if a.completed.is_some() || a.has_error() { return None; }
         // Match `timelineStatus` (`packages/session-ui/src/timeline-next/status.ts:31-38`, `opencode#67350`):
         // report `WaitingShell` if any active tool part is a shell or a running `execute` with an active inner shell.
         if a.parts.iter().any(is_waiting_shell) {
@@ -241,6 +249,7 @@ fn activity<S: TimelineHost>(s: &S, session: &str) -> LiveActivity {
     }).flatten();
     match step {
         Some((Call::Shell, _)) => LiveActivity::WaitingShell,
+        Some((Call::Wait, _)) => LiveActivity::WaitingBackground,
         Some((Call::Script, _)) => LiveActivity::WaitingScript,
         Some((Call::Subagent, count)) => LiveActivity::WaitingSubagents { count },
         Some((Call::Other, _)) | None => LiveActivity::Working,
@@ -251,6 +260,7 @@ fn activity<S: TimelineHost>(s: &S, session: &str) -> LiveActivity {
 enum Call {
     Shell,
     Script,
+    Wait,
     Subagent,
     Other,
 }
@@ -277,6 +287,7 @@ fn running(p: &Part) -> Option<Call> {
     let sum = t.payload.summary();
     Some(match crate::activity::rules::current_name(&t.name) {
         "shell" => Call::Shell,
+        "wait" => Call::Wait,
         "subagent" if sum.input.input_background == Some(true) => return None,
         "subagent" => Call::Subagent,
         "execute" if sum.meta_background == Some(true) => Call::Script,
