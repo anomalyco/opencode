@@ -1,4 +1,5 @@
 import type { UsageLimitsInfo } from "@opencode/client/promise"
+import { firstAllowedGoModel } from "@opencode/util/go-models"
 import { goURL } from "@/providers/console-url"
 import { isFreeModel } from "@/providers/models/free"
 import type { GoArm } from "./arm"
@@ -573,21 +574,12 @@ function checkoutURL(state: Extract<GoMachineState, { readonly type: "checkout" 
   })
 }
 
-/**
- * Go models Console serves only to workspaces whose privacy settings allow Global regions ("Allow models hosted in
- * China"), which a new workspace has off: inference answers one with `Account.RegionUnavailable`. The client is told
- * neither a workspace's regions nor a model's, so auto-selection leaves these to the model picker instead.
- * This mirrors Console's `globalRegionDefaults` (`anomalyco/opencode-console`,
- * `packages/schema/src/model-compliance.ts`), which a live registry entry can override, so keep it in sync when a Go
- * model starts or stops needing Global regions.
- */
-const GLOBAL_REGION_MODELS: ReadonlySet<string> = new Set(["deepseek-v4-pro", "deepseek-v4-flash", "deepseek-flash"])
-
 function firstGoModel(models: readonly GoCatalogModel[]) {
-  return models.find(
-    (model) =>
-      model.provider.id === GO_PROVIDER && model.status !== "deprecated" && !GLOBAL_REGION_MODELS.has(model.id),
-  )
+  return firstAllowedGoModel(models, (model) => ({
+    providerID: model.provider.id,
+    modelID: model.id,
+    status: model.status,
+  }))
 }
 
 function workspaceOf(info: UsageLimitsInfo): GoWorkspace {
