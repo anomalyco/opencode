@@ -62,6 +62,7 @@ with zipfile.ZipFile(archive, "r") as zf:
             name != prefix
             and not name.startswith(prefix)
             and name != "__MACOSX/"
+            and name != "__MACOSX/._" + root_app
             and not name.startswith("__MACOSX/" + prefix)
         ):
             raise SystemExit(f"unexpected zip entry outside {root_app}: {name!r}")

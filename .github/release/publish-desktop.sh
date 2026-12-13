@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # publish-desktop.sh <macos_arm64_dir> <macos_x64_dir> <windows_dir> <linux_x64_dir> <linux_arm64_dir> [<patches_dir>]:
-# Uploads all 20 canonical Rune desktop archives plus verified .ocpatch deltas to opencode.ai/files
+# Uploads all 20 canonical Rune desktop archives (plus optional stable .AppImage.zsync and verified
+# .ocpatch deltas) to write-once digest-qualified R2 keys (opencode.ai/files/bin/$OPENCODE_VERSION/<sha256>/<name>)
 # and atomically registers the dual-format desktop update record on opencode.ai/update:
 #   - metadata.targets:   20 Rune targets (with verified patches[] merged)
-#   - metadata.files:     20 canonical opencode-desktop-* filenames (services/site) + 20 Rune target-slug aliases
+#   - metadata.files:     20 canonical opencode-desktop-* filenames (services/site) + optional .zsync + 20 Rune target-slug aliases
 #   - metadata.manifests: desktop.yml, desktop-mac.yml, desktop-linux.yml, desktop-linux-arm64.yml
 #                         (served by services/update as latest*.yml for electron-updater transition, zero .blockmap)
 #   - metadata.history:   up to K=4 prior Rune desktop releases for ocpatch-v1 delta generation
@@ -58,6 +59,14 @@ all_full=(
   "$linux_arm64_zst" "$linux_arm64_appimage" "$linux_arm64_deb" "$linux_arm64_rpm"
 )
 
+for zsync_file in \
+  "$linux_x64/opencode-desktop-linux-x86_64.AppImage.zsync" \
+  "$linux_arm64/opencode-desktop-linux-arm64.AppImage.zsync"; do
+  if [ -s "$zsync_file" ]; then
+    all_full+=("$zsync_file")
+  fi
+done
+
 # Optional verified ocpatch-v1 delta files
 patches_manifest_json='{}'
 patch_files=()
@@ -71,24 +80,24 @@ if [ -n "$patches_dir" ] && [ -f "$patches_dir/patches-manifest.json" ]; then
   done < <(jq -r '.[] | .[] | .file' "$patches_dir/patches-manifest.json" | sort -u)
 fi
 
-# Upload full archives (and any verified .ocpatch files) to opencode.ai/files/bin/$OPENCODE_VERSION/
-uploaded_full=$(upload_files "${all_full[@]}")
+# Upload full archives and verified .ocpatch files to write-once digest-qualified R2 keys
+uploaded_full=$(upload_files_content_addressed "bin/$OPENCODE_VERSION" "${all_full[@]}")
+uploaded_patches='{}'
 if [ "${#patch_files[@]}" -gt 0 ]; then
-  upload_files "${patch_files[@]}" > /dev/null
+  uploaded_patches=$(upload_files_content_addressed "bin/$OPENCODE_VERSION" "${patch_files[@]}")
 fi
 
-# Build all 20 Rune metadata.targets, attaching verified patches[] with full R2 URLs.
-base_url="https://opencode.ai/files/bin/$OPENCODE_VERSION"
+# Build all 20 Rune metadata.targets, attaching verified patches[] with content-addressed R2 URLs.
 targets=$(jq -n \
-  --arg base "$base_url" \
   --argjson f "$uploaded_full" \
+  --argjson pf "$uploaded_patches" \
   --argjson pm "$patches_manifest_json" '
   def with_patches($target; $entry):
     (($pm[$target] // []) | map({
       from_sha256: .from_sha256,
       from_version: .from_version,
       format: .format,
-      url: ($base + "/" + .file),
+      url: ($pf[.file].url // error("missing uploaded url for patch " + .file)),
       size: .size,
       sha256: .sha256
     })) as $p
@@ -123,11 +132,15 @@ files_with_aliases=$(jq -n --argjson f "$uploaded_full" --argjson t "$targets" '
   $f + ($t | with_entries(.value |= {url: .url, sha256: .sha256, size: .size}))
 ')
 
-# Build electron-updater manifests (keyed as desktop*.yml for services/update, zero .blockmap).
+# Build electron-updater manifests (keyed as desktop*.yml for services/update, zero .blockmap),
+# reading exact content-addressed URLs from the returned $uploaded_full map.
 release_date=$(date -u +%Y-%m-%dT%H:%M:%S.000Z)
 feed() {
   for file in "$@"; do
-    jq -n --arg url "$base_url/$(basename "$file")" \
+    local name url
+    name=$(basename "$file")
+    url=$(jq -er --arg n "$name" '.[$n].url' <<< "$uploaded_full")
+    jq -n --arg url "$url" \
       --arg sha512 "$(openssl dgst -sha512 -binary "$file" | base64 | tr -d '\n')" \
       --argjson size "$(size "$file")" \
       '{url: $url, sha512: $sha512, size: $size}'

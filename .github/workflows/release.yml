@@ -85,6 +85,7 @@ jobs:
       release: ${{ steps.plan.outputs.release }}
       desktop_recovery: ${{ steps.plan.outputs.desktop_recovery }}
       tag_ref: ${{ steps.plan.outputs.tag_ref }}
+      tag_sha: ${{ steps.plan.outputs.tag_sha }}
       need_verify: ${{ steps.plan.outputs.need_verify }}
       desktop_channel: ${{ steps.plan.outputs.desktop_channel }}
       desktop_profile: ${{ steps.plan.outputs.desktop_profile }}
@@ -143,7 +144,7 @@ jobs:
   # tagged v<version>. Desktop recovery resolves the existing v<version> tag without re-tagging.
   tag:
     needs: [plan, verify]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.verify.result == 'success' || needs.verify.result == 'skipped') }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.plan.outputs.need_verify == 'true' && needs.verify.result == 'success' || needs.plan.outputs.need_verify != 'true' && (needs.verify.result == 'success' || needs.verify.result == 'skipped')) }}
     runs-on: ubuntu-24.04
     environment: ${{ needs.plan.outputs.channel == 'latest' && needs.plan.outputs.desktop_recovery != 'true' && needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
     permissions:
@@ -181,16 +182,21 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ${{ steps.aws.outputs.aws-secret-access-key }}
           AWS_SESSION_TOKEN: ${{ steps.aws.outputs.aws-session-token }}
           OPENCODE_RELEASE_NOTES: ${{ inputs.release_notes }}
-      - name: Check out existing release tag (desktop recovery)
+      - name: Check out resolved release commit (desktop recovery)
         if: needs.plan.outputs.desktop_recovery == 'true'
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
-          ref: ${{ needs.plan.outputs.tag_ref }}
+          ref: ${{ needs.plan.outputs.tag_sha }}
           persist-credentials: false
       - id: recovery-sha
-        name: Record existing tag SHA
+        name: Verify and record resolved tag SHA
         if: needs.plan.outputs.desktop_recovery == 'true'
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        env:
+          EXPECTED_SHA: ${{ needs.plan.outputs.tag_sha }}
+        run: |
+          actual=$(git rev-parse HEAD)
+          [ "$actual" = "$EXPECTED_SHA" ] || { echo "::error::Checked-out recovery SHA $actual != planned $EXPECTED_SHA" >&2; exit 1; }
+          echo "sha=$actual" >> "$GITHUB_OUTPUT"
 
   # ---- CLI & Node Build: repository code; no environment, secrets or id-token ----------------------------------
 
@@ -1557,7 +1563,7 @@ jobs:
                       raise SystemExit(f"unsafe zip entry path: {name!r}")
                   if (info.external_attr >> 16) & 0o170000 == 0o120000:
                       raise SystemExit(f"symlink zip entry: {name!r}")
-                  if name != prefix and not name.startswith(prefix) and name != "__MACOSX/" and not name.startswith("__MACOSX/" + prefix):
+                  if name != prefix and not name.startswith(prefix) and name != "__MACOSX/" and name != "__MACOSX/._Chromium Embedded Framework.framework" and not name.startswith("__MACOSX/" + prefix):
                       raise SystemExit(f"unexpected zip entry outside framework: {name!r}")
           PY
           /usr/bin/ditto -x -k --norsrc "$cef_zip" "$combo/cef"
@@ -1577,7 +1583,7 @@ jobs:
                       raise SystemExit(f"unsafe wrapper zip entry path: {name!r}")
                   if (info.external_attr >> 16) & 0o170000 == 0o120000:
                       raise SystemExit(f"symlink wrapper zip entry: {name!r}")
-                  if name != prefix and not name.startswith(prefix) and name != "__MACOSX/" and not name.startswith("__MACOSX/" + prefix):
+                  if name != prefix and not name.startswith(prefix) and name != "__MACOSX/" and name != "__MACOSX/._OpenCode Browser Engine.app" and not name.startswith("__MACOSX/" + prefix):
                       raise SystemExit(f"unexpected wrapper zip entry outside app: {name!r}")
           PY
           /usr/bin/ditto -x -k --norsrc "$wrapper_unsigned" "$combo/app"
@@ -1805,10 +1811,11 @@ jobs:
           fi
 
   publish-browser-engine:
-    needs: [plan, tag, build-cef-linux, sign-cef-macos, verify-cef-macos, sign-cef-windows, verify-cef-windows, build-engine-linux, sign-engine-macos, verify-engine-macos, sign-engine-windows, verify-engine-windows]
+    needs: [plan, tag, verify, build-cef-linux, sign-cef-macos, verify-cef-macos, sign-cef-windows, verify-cef-windows, build-engine-linux, sign-engine-macos, verify-engine-macos, sign-engine-windows, verify-engine-windows]
     if: >-
       ${{ !cancelled()
       && needs.plan.outputs.build_browser_engine == 'true'
+      && (needs.plan.outputs.dry_run == 'true' || needs.verify.result == 'success')
       && (needs.plan.outputs.build_cef != 'true' || (
            needs.build-cef-linux.result == 'success'
         && needs.sign-cef-macos.result == 'success'
@@ -2211,10 +2218,11 @@ jobs:
           "$app/Contents/MacOS/opencode-office-engine" --self-check
 
   publish-office-engine:
-    needs: [plan, tag, build-office-linux, sign-office-macos, verify-office-macos, sign-office-windows, verify-office-windows]
+    needs: [plan, tag, verify, build-office-linux, sign-office-macos, verify-office-macos, sign-office-windows, verify-office-windows]
     if: >-
       ${{ !cancelled()
       && needs.plan.outputs.build_office_engine == 'true'
+      && (needs.plan.outputs.dry_run == 'true' || needs.verify.result == 'success')
       && needs.build-office-linux.result == 'success'
       && needs.sign-office-macos.result == 'success'
       && needs.sign-office-windows.result == 'success'
@@ -2921,6 +2929,7 @@ jobs:
       - name: Verify live browser engine index and Linux pins
         env:
           CEF_VERSION: ${{ needs.plan.outputs.cef_version }}
+          DESKTOP_RECOVERY: ${{ needs.plan.outputs.desktop_recovery }}
           ENGINE_RELEASE_VERSION: ${{ needs.plan.outputs.engine_release_version }}
           EXPECTED_LINUX_X64_SHA256: ${{ needs.plan.outputs.build_browser_engine == 'true' && needs.build-engine-linux.outputs.sha256-x64 || needs.plan.outputs.browser_linux_x64_sha256 }}
           PINNED_LINUX_X64_SHA256: ${{ needs.plan.outputs.desktop == 'true' && needs.build-desktop-linux.outputs.linux-x64-engine-sha256 || (needs.plan.outputs.build_browser_engine == 'true' && needs.build-engine-linux.outputs.sha256-x64 || needs.plan.outputs.browser_linux_x64_sha256) }}
@@ -2945,8 +2954,11 @@ jobs:
             check_pin CEF_LINUX_ARM64_SHA256 "$EXPECTED_CEF_LINUX_ARM64_SHA256" "$PINNED_CEF_LINUX_ARM64_SHA256"
             cef_args+=(--cef-linux-x64-sha256 "$PINNED_CEF_LINUX_X64_SHA256" --cef-linux-arm64-sha256 "$PINNED_CEF_LINUX_ARM64_SHA256")
           fi
+          hist_args=()
+          if [ "${DESKTOP_RECOVERY:-false}" = true ]; then hist_args=(--allow-history); fi
           bash .github/release/check-browser-engine.sh \
             --assert-published \
+            "${hist_args[@]}" \
             --version "$ENGINE_RELEASE_VERSION" \
             --cef-version "$CEF_VERSION" \
             --linux-x64-sha256 "$PINNED_LINUX_X64_SHA256" \
@@ -2975,6 +2987,7 @@ jobs:
           persist-credentials: false
       - name: Verify live office engine index and Linux pins
         env:
+          DESKTOP_RECOVERY: ${{ needs.plan.outputs.desktop_recovery }}
           OFFICE_RELEASE_VERSION: ${{ needs.plan.outputs.office_release_version }}
           EXPECTED_LINUX_X64_SHA256: ${{ needs.plan.outputs.build_office_engine == 'true' && needs.build-office-linux.outputs.sha256-x64 || needs.plan.outputs.office_linux_x64_sha256 }}
           PINNED_LINUX_X64_SHA256: ${{ needs.plan.outputs.desktop == 'true' && needs.build-desktop-linux.outputs.linux-x64-office-sha256 || (needs.plan.outputs.build_office_engine == 'true' && needs.build-office-linux.outputs.sha256-x64 || needs.plan.outputs.office_linux_x64_sha256) }}
@@ -2989,8 +3002,11 @@ jobs:
           }
           check_pin OFFICE_LINUX_X64_SHA256 "$EXPECTED_LINUX_X64_SHA256" "$PINNED_LINUX_X64_SHA256"
           check_pin OFFICE_LINUX_ARM64_SHA256 "$EXPECTED_LINUX_ARM64_SHA256" "$PINNED_LINUX_ARM64_SHA256"
+          hist_args=()
+          if [ "${DESKTOP_RECOVERY:-false}" = true ]; then hist_args=(--allow-history); fi
           bash .github/release/check-office-engine.sh \
             --assert-published \
+            "${hist_args[@]}" \
             --version "$OFFICE_RELEASE_VERSION" \
             --linux-x64-sha256 "$PINNED_LINUX_X64_SHA256" \
             --linux-arm64-sha256 "$PINNED_LINUX_ARM64_SHA256" \
@@ -3357,19 +3373,20 @@ jobs:
     needs: [plan, build-npm, sign-macos, sign-windows, sign-desktop-macos, sign-desktop-windows-setup, build-desktop-linux, publish-cli, publish-desktop, verify]
     if: >-
       ${{ !cancelled()
-      && needs.plan.outputs.release == 'true'
-      && (needs.verify.result == 'success' || needs.verify.result == 'skipped')
-      && needs.sign-macos.result == 'success'
-      && needs.sign-windows.result == 'success'
-      && needs.publish-cli.result == 'success' }}
+      && (needs.verify.result == 'success' || (needs.plan.outputs.need_verify != 'true' && needs.verify.result == 'skipped'))
+      && ((needs.plan.outputs.release == 'true' && needs.sign-macos.result == 'success' && needs.sign-windows.result == 'success' && needs.publish-cli.result == 'success')
+          || (needs.plan.outputs.desktop_recovery == 'true' && needs.publish-desktop.result == 'success')) }}
     runs-on: ubuntu-24.04
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
     permissions:
       contents: write
     env: *env
+    outputs:
+      finalized: ${{ steps.publish.outputs.finalized }}
     steps:
       - *checkout-release
       - name: Download CLI archives
+        if: needs.plan.outputs.desktop_recovery != 'true'
         uses: ./.github/release/download
         with:
           pattern: "{build-archives,sign-macos,sign-windows}"
@@ -3413,20 +3430,41 @@ jobs:
             build-desktop-linux-arm64=${{ needs.build-desktop-linux.outputs.digest-arm64 }}
           require-digests: "true"
           folder: linux
-      - name: Publish
+      - id: publish
+        name: Publish
         run: |
-          dirs=("$RUNNER_TEMP"/cli/*)
+          dirs=()
+          leave_draft=false
+          recovery_attach=false
+          desktop_ready=false
           if [ "$DESKTOP_PUBLISHED" = true ] && [ "$OK_MACOS" = success ] && [ "$OK_WINDOWS" = success ] && [ "$OK_LINUX" = success ]; then
-            dirs+=("$RUNNER_TEMP"/macos/* "$RUNNER_TEMP"/windows/* "$RUNNER_TEMP"/linux/*)
-          elif [ "$DESKTOP_PLANNED" = true ]; then
-            echo "::warning::Desktop assets were not all verified for GitHub release (published=$DESKTOP_PUBLISHED macos=$OK_MACOS windows=$OK_WINDOWS linux=$OK_LINUX); publishing CLI GitHub release so npm/CLI is not stranded." >&2
-            echo "Warning: Desktop assets were omitted from v$OPENCODE_VERSION (published=$DESKTOP_PUBLISHED, macos=$OK_MACOS, windows=$OK_WINDOWS, linux=$OK_LINUX); use mode=desktop-recovery to republish desktop to opencode.ai/update if needed." >> "$GITHUB_STEP_SUMMARY"
+            desktop_ready=true
           fi
-          bash .github/release/publish-github-release.sh "${dirs[@]}"
+          if [ "$DESKTOP_RECOVERY" = true ]; then
+            [ "$desktop_ready" = true ] || { echo "::error::Desktop recovery requires all desktop artifacts to download and verify." >&2; exit 1; }
+            dirs=("$RUNNER_TEMP"/macos/* "$RUNNER_TEMP"/windows/* "$RUNNER_TEMP"/linux/*)
+            recovery_attach=true
+          else
+            dirs=("$RUNNER_TEMP"/cli/*)
+            if [ "$desktop_ready" = true ]; then
+              dirs+=("$RUNNER_TEMP"/macos/* "$RUNNER_TEMP"/windows/* "$RUNNER_TEMP"/linux/*)
+            elif [ "$DESKTOP_PLANNED" = true ]; then
+              leave_draft=true
+              echo "::warning::Desktop assets were not complete (published=$DESKTOP_PUBLISHED macos=$OK_MACOS windows=$OK_WINDOWS linux=$OK_LINUX); uploading CLI assets to draft GitHub release v$OPENCODE_VERSION without finalizing immutable release." >&2
+              echo "Warning: GitHub release v$OPENCODE_VERSION was left as a draft with CLI assets uploaded so mode=desktop-recovery can attach desktop assets and finalize it." >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+          OPENCODE_LEAVE_DRAFT="$leave_draft" OPENCODE_RECOVERY_ATTACH="$recovery_attach" bash .github/release/publish-github-release.sh "${dirs[@]}"
+          if [ "$leave_draft" = true ]; then
+            echo "finalized=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "finalized=true" >> "$GITHUB_OUTPUT"
+          fi
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           OPENCODE_RELEASE_NOTES: ${{ inputs.release_notes }}
+          DESKTOP_RECOVERY: ${{ needs.plan.outputs.desktop_recovery }}
           DESKTOP_PLANNED: ${{ needs.plan.outputs.desktop }}
           DESKTOP_PUBLISHED: ${{ needs.plan.outputs.desktop == 'true' && needs.publish-desktop.result == 'success' }}
           OK_MACOS: ${{ steps.dl-desktop-macos.outcome }}
@@ -3435,7 +3473,7 @@ jobs:
 
   publish-discord:
     needs: [plan, publish-github-release, verify]
-    if: ${{ !cancelled() && needs.plan.outputs.release == 'true' && needs.publish-github-release.result == 'success' && (needs.verify.result == 'success' || needs.verify.result == 'skipped') }}
+    if: ${{ !cancelled() && (needs.plan.outputs.release == 'true' || needs.plan.outputs.desktop_recovery == 'true') && needs.publish-github-release.result == 'success' && needs.publish-github-release.outputs.finalized == 'true' && (needs.verify.result == 'success' || (needs.plan.outputs.need_verify != 'true' && needs.verify.result == 'skipped')) }}
     runs-on: ubuntu-24.04
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
     permissions:

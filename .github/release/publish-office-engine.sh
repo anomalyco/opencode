@@ -76,7 +76,26 @@ if [ "$has_live" = true ]; then
     | reduce .[] as $item ([]; if any(.[]; .version == $item.version) then . else . + [$item] end)
     | .[0:16]
   ' "$live")
-  revoked=$(jq 'if (.metadata.revoked_versions | type) == "array" then .metadata.revoked_versions else null end' "$live")
+  revoked=$(jq -e '
+    def norm_ver:
+      if type != "string" then ""
+      elif test("^[0-9]+\\.[0-9]+\\.[0-9]+[.-][0-9]+$") then sub("^(?<c>[0-9]+\\.[0-9]+\\.[0-9]+)[.-](?<r>[0-9]+)$"; "\(.c)-\(.r)")
+      else .
+      end;
+    def valid_rev_slot($obj; $key):
+      if ($obj | has($key)) then ($obj[$key] | type == "array") and ($obj[$key] | all(type == "string")) else true end;
+    if (valid_rev_slot(.metadata; "revoked_versions")
+        and valid_rev_slot(.metadata; "revokedVersions")
+        and valid_rev_slot(.; "revoked_versions")
+        and valid_rev_slot(.; "revokedVersions")) then
+      ((.metadata.revoked_versions // [])
+       + (.metadata.revokedVersions // [])
+       + (.revoked_versions // [])
+       + (.revokedVersions // []))
+      | map(norm_ver) | unique
+      | if length > 0 then . else null end
+    else error("malformed revocation list") end
+  ' "$live") || die "Live index has malformed revocation metadata"
 fi
 
 metadata=$(jq -n \

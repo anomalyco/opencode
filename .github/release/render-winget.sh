@@ -41,6 +41,6 @@ manifests Anomaly.OpenCode.Desktop "OpenCode" "The open source AI coding agent a
   "InstallerType: exe" "Scope: user" "InstallerSwitches:" "  Silent: --silent" "  SilentWithProgress: --silent" \
   "UpgradeBehavior: install" "ProductCode: ai.opencode.desktop" \
   "Protocols:" "- opencode" "Installers:" \
-  "- Architecture: x64" "  InstallerUrl: $base/opencode-desktop-win-x64.exe" "  InstallerSha256: $(sum "$desktop/opencode-desktop-win-x64.exe")" \
-  "- Architecture: arm64" "  InstallerUrl: $base/opencode-desktop-win-arm64.exe" "  InstallerSha256: $(sum "$desktop/opencode-desktop-win-arm64.exe")"
+  "- Architecture: x64" "  InstallerUrl: $base/$(sha256 "$desktop/opencode-desktop-win-x64.exe" | cut -c1-64)/opencode-desktop-win-x64.exe" "  InstallerSha256: $(sum "$desktop/opencode-desktop-win-x64.exe")" \
+  "- Architecture: arm64" "  InstallerUrl: $base/$(sha256 "$desktop/opencode-desktop-win-arm64.exe" | cut -c1-64)/opencode-desktop-win-arm64.exe" "  InstallerSha256: $(sum "$desktop/opencode-desktop-win-arm64.exe")"
 tail -n +1 "$out"/*/*

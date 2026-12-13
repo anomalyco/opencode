@@ -2,27 +2,14 @@
 # check-browser-engine.sh: validates the published browser engine index at
 # https://opencode.ai/update/api/latest/browser-engine/opencode.
 #
-# The manifest atomically carries 18 targets inside metadata.targets: 6 CEF runtimes (*-cef),
-# 6 lightweight wrappers (*-wrapper), and 6 real signed legacy combined targets (<os>-<arch>).
+# Note: queries the public opencode.ai/update endpoint (channel_rollout.duration_hours on `latest`
+# must remain 0 until services/update exposes a rollout-exempt sidecar/active read endpoint).
 #
-# Modes:
-#   --plan-state --version <cef-rev> [--cef-version <cef>]
-#       Prints complete=true|false, mode=split|legacy|none, cef_complete=true|false,
-#       linux_x64_sha256=..., linux_arm64_sha256=..., cef_linux_x64_sha256=..., and
-#       cef_linux_arm64_sha256=... Treats HTTP 404 as complete=false.
-#   --assert-not-complete --version <cef-rev> [--cef-version <cef>]
-#       Fails if <cef-rev> already has all 18 split+combined or 6 legacy targets in the live index.
-#       Treats HTTP 404 as not complete.
-#   --assert-published --version <cef-rev> [--cef-version <cef>]
-#       --linux-x64-sha256 <64-hex> --linux-arm64-sha256 <64-hex>
-#       [--cef-linux-x64-sha256 <64-hex> --cef-linux-arm64-sha256 <64-hex>]
-#       [--source-rs <path>]
-#       Polls up to 15x5s (75s) to absorb Cloudflare Worker's 60s per-isolate D1 read cache,
-#       verifies all required targets are reachable (HEAD HTTP 200 + matching Content-Length),
-#       verifies Linux sha256 pins match, and audits --source-rs defaults.
-#
-# Testing only: --index-url http://127.0.0.1:<port>/... overrides the hardcoded URL strictly for
-# loopback fixtures; release.yml never passes --index-url.
+# Revocation parity with crates/browser-pane/src/source.rs:
+# - Validates both `revoked_versions` and `revokedVersions` (on metadata and root); fails closed if
+#   any present slot is not an array of strings.
+# - Normalizes `X.Y.Z.R` and `X.Y.Z-R` equivalently so revoked versions are excluded from active,
+#   history, and CEF reuse checks.
 . "$(dirname "$0")/lib.sh"
 
 readonly DEFAULT_INDEX_URL="https://opencode.ai/update/api/latest/browser-engine/opencode"
@@ -46,6 +33,7 @@ linux_arm64_sha256_set=false
 cef_linux_x64_sha256=""
 cef_linux_arm64_sha256=""
 source_rs=""
+allow_history=false
 index_url="$DEFAULT_INDEX_URL"
 poll_attempts="${OPENCODE_ENGINE_POLL_ATTEMPTS:-15}"
 poll_sleep="${OPENCODE_ENGINE_POLL_SLEEP:-5}"
@@ -55,6 +43,10 @@ while [ $# -gt 0 ]; do
     --plan-state | --assert-not-complete | --assert-published)
       [ -z "$mode" ] || die "Specify only one mode."
       mode=$1
+      shift
+      ;;
+    --allow-history)
+      allow_history=true
       shift
       ;;
     --version)
@@ -110,9 +102,7 @@ while [ $# -gt 0 ]; do
       esac
       shift 2
       ;;
-    *)
-      die "Unknown argument: $1"
-      ;;
+    *) die "Unknown argument: $1" ;;
   esac
 done
 
@@ -134,6 +124,72 @@ fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
+# Shared jq library for version normalization (X.Y.Z.R == X.Y.Z-R) and fail-closed revocation parsing.
+readonly JQ_REVOCATION_LIB='
+  def norm_ver:
+    if type != "string" then ""
+    elif test("^[0-9]+\\.[0-9]+\\.[0-9]+[.-][0-9]+$") then sub("^(?<c>[0-9]+\\.[0-9]+\\.[0-9]+)[.-](?<r>[0-9]+)$"; "\(.c)-\(.r)")
+    else .
+    end;
+  def valid_rev_slot($obj; $key):
+    if ($obj | has($key)) then
+      ($obj[$key] | type == "array") and ($obj[$key] | all(type == "string"))
+    else true end;
+  def revoked_set:
+    if (valid_rev_slot(.metadata; "revoked_versions")
+        and valid_rev_slot(.metadata; "revokedVersions")
+        and valid_rev_slot(.; "revoked_versions")
+        and valid_rev_slot(.; "revokedVersions")) then
+      ((.metadata.revoked_versions // [])
+       + (.metadata.revokedVersions // [])
+       + (.revoked_versions // [])
+       + (.revokedVersions // []))
+      | map(norm_ver) | unique
+    else error("malformed revocation list") end;
+  def is_revoked($rset; $v):
+    ($v | norm_ver) as $nv | any($rset[]; . == $nv);
+  def valid_target($targets; $t):
+    ($targets[$t]) as $e
+    | ($e | type == "object")
+    and ($e.url | type == "string") and ($e.url | length > 0)
+    and ($e.size | type == "number") and ($e.size > 0) and ($e.size == ($e.size | floor))
+    and ($e.sha256 | type == "string") and ($e.sha256 | test("^[0-9a-f]{64}$"));
+  def valid_cef($targets; $t; $cef):
+    valid_target($targets; $t) and ($targets[$t].url | contains("OpenCode-Browser-CEF-" + $cef + "-"));
+  def has_all_cef($targets; $cef):
+    valid_cef($targets; "windows-x64-cef"; $cef)
+    and valid_cef($targets; "windows-arm64-cef"; $cef)
+    and valid_cef($targets; "macos-arm64-cef"; $cef)
+    and valid_cef($targets; "macos-x64-cef"; $cef)
+    and valid_cef($targets; "linux-x64-cef"; $cef)
+    and valid_cef($targets; "linux-arm64-cef"; $cef);
+  def has_all_wrapper($targets):
+    valid_target($targets; "windows-x64-wrapper")
+    and valid_target($targets; "windows-arm64-wrapper")
+    and valid_target($targets; "macos-arm64-wrapper")
+    and valid_target($targets; "macos-x64-wrapper")
+    and valid_target($targets; "linux-x64-wrapper")
+    and valid_target($targets; "linux-arm64-wrapper");
+  def has_all_combined($targets):
+    valid_target($targets; "windows-x64")
+    and valid_target($targets; "windows-arm64")
+    and valid_target($targets; "macos-arm64")
+    and valid_target($targets; "macos-x64")
+    and valid_target($targets; "linux-x64")
+    and valid_target($targets; "linux-arm64");
+'
+
+validate_index_json() {
+  local file=$1
+  jq -e "$JQ_REVOCATION_LIB"'
+    type == "object"
+    and (.version | type == "string")
+    and (.metadata | type == "object")
+    and (.metadata.targets | type == "object")
+    and ((revoked_set | type) == "array")
+  ' "$file" > /dev/null
+}
+
 fetch_index() {
   local allow_404=$1 out="$work/index.json" status
   status=$(curl -sS --retry 3 --connect-timeout 15 --max-time 30 -w '%{http_code}' "$index_url" -o "$out") ||
@@ -143,25 +199,68 @@ fetch_index() {
     return 0
   fi
   [ "$status" = 200 ] || die "Browser engine index $index_url answered HTTP $status."
-  jq -e 'type == "object" and (.version | type == "string") and (.metadata | type == "object") and (.metadata.targets | type == "object")' "$out" > /dev/null ||
-    die "Browser engine index $index_url is not valid opencode.ai/update JSON."
+  validate_index_json "$out" ||
+    die "Browser engine index $index_url is not valid opencode.ai/update JSON or has malformed revocations."
   printf '%s' "$out"
 }
 
+find_non_revoked_entry() {
+  local file=$1 want_ver=$2 include_history=$3
+  [ -n "$file" ] || return 1
+  jq -c --arg v "$want_ver" --argjson hist "$include_history" "$JQ_REVOCATION_LIB"'
+    revoked_set as $rset
+    | (if $hist then [{version: .version, targets: .metadata.targets}] + (.metadata.history // [])
+       else [{version: .version, targets: .metadata.targets}] end)
+    | map(select(
+        (.version | type == "string")
+        and ((.version | norm_ver) == ($v | norm_ver))
+        and (is_revoked($rset; .version) | not)
+        and (.targets | type == "object")
+      ))
+    | .[0] // empty
+  ' "$file"
+}
+
+find_cef_entry_for() {
+  local file=$1 want_cef=$2
+  [ -n "$file" ] || return 1
+  jq -c --arg cef "$want_cef" "$JQ_REVOCATION_LIB"'
+    revoked_set as $rset
+    | ([{version: .version, targets: .metadata.targets}] + (.metadata.history // []))
+    | map(select(
+        (.version | type == "string")
+        and ((.version | norm_ver) | startswith($cef + "-"))
+        and (is_revoked($rset; .version) | not)
+        and (.targets | type == "object")
+        and has_all_cef(.targets; $cef)
+      ))
+    | .[0] // empty
+  ' "$file"
+}
+
+version_exists_anywhere() {
+  local file=$1 want_ver=$2
+  [ -n "$file" ] || return 1
+  jq -e --arg v "$want_ver" "$JQ_REVOCATION_LIB"'
+    (.version | norm_ver) == ($v | norm_ver)
+    or any((.metadata.history // [])[]; ((.version // "") | norm_ver) == ($v | norm_ver))
+  ' "$file" > /dev/null
+}
+
 fetch_index_for_publish() {
-  local out="$work/index.json" attempt status live_ver
+  local out="$work/index.json" attempt status entry
   for ((attempt = 1; attempt <= poll_attempts; attempt++)); do
     status=$(curl -sS --connect-timeout 15 --max-time 30 -w '%{http_code}' "$index_url" -o "$out") || status="000"
     if [ "$status" = 200 ]; then
-      if jq -e 'type == "object" and (.version | type == "string") and (.metadata | type == "object") and (.metadata.targets | type == "object")' "$out" > /dev/null 2>&1; then
-        live_ver=$(jq -r '.version' "$out")
-        if [ "$live_ver" = "$version" ]; then
+      if validate_index_json "$out" 2>/dev/null; then
+        entry=$(find_non_revoked_entry "$out" "$version" "$allow_history" || true)
+        if [ -n "$entry" ]; then
           printf '%s' "$out"
           return 0
         fi
-        echo "check-browser-engine: attempt $attempt/$poll_attempts: live version '$live_ver' != '$version' (waiting for D1 cache TTL)..." >&2
+        echo "check-browser-engine: attempt $attempt/$poll_attempts: non-revoked '$version' not yet served (waiting for D1 cache TTL)..." >&2
       else
-        die "Browser engine index $index_url returned invalid JSON."
+        die "Browser engine index $index_url returned invalid JSON or malformed revocations."
       fi
     elif [ "$status" = 404 ]; then
       echo "check-browser-engine: attempt $attempt/$poll_attempts: HTTP 404 (waiting for D1 cache TTL)..." >&2
@@ -172,80 +271,7 @@ fetch_index_for_publish() {
       sleep "$poll_sleep"
     fi
   done
-  if [ "$status" = 200 ]; then
-    live_ver=$(jq -r '.version // ""' "$out" 2>/dev/null || true)
-    die "Browser engine index $index_url still serves '$live_ver' after ${poll_attempts} attempts, expected '$version'."
-  fi
-  die "Browser engine index $index_url answered HTTP $status after ${poll_attempts} attempts."
-}
-
-target_valid() {
-  local file=$1 target=$2
-  [ -n "$file" ] || return 1
-  jq -e --arg t "$target" '
-    .metadata.targets[$t] as $entry
-    | ($entry | type == "object")
-    and ($entry.url | type == "string") and ($entry.url | length > 0)
-    and ($entry.size | type == "number") and ($entry.size > 0) and ($entry.size == ($entry.size | floor))
-    and ($entry.sha256 | type == "string") and ($entry.sha256 | test("^[0-9a-f]{64}$"))
-  ' "$file" > /dev/null
-}
-
-# Finds the newest non-revoked release object ({version, targets}) in [live] + metadata.history
-# whose version matches <cef>-* and carries all 6 valid *-cef targets for <cef>.
-find_cef_entry_for() {
-  local file=$1 want_cef=$2
-  [ -n "$file" ] || return 1
-  jq -c --arg cef "$want_cef" '
-    def valid_cef($targets; $t; $cef):
-      ($targets[$t]) as $e
-      | ($e | type == "object")
-      and ($e.url | type == "string") and ($e.url | contains("OpenCode-Browser-CEF-" + $cef + "-"))
-      and ($e.size | type == "number") and ($e.size > 0) and ($e.size == ($e.size | floor))
-      and ($e.sha256 | type == "string") and ($e.sha256 | test("^[0-9a-f]{64}$"));
-    ((.metadata.revoked_versions // []) + (.metadata.revokedVersions // [])) as $revoked
-    | ([{version: .version, targets: .metadata.targets}] + (.metadata.history // []))
-    | map(select(
-        (.version | type == "string")
-        and (.version | startswith($cef + "-"))
-        and ((.version as $v | any($revoked[]; . == $v)) | not)
-        and (.targets | type == "object")
-        and valid_cef(.targets; "windows-x64-cef"; $cef)
-        and valid_cef(.targets; "windows-arm64-cef"; $cef)
-        and valid_cef(.targets; "macos-arm64-cef"; $cef)
-        and valid_cef(.targets; "macos-x64-cef"; $cef)
-        and valid_cef(.targets; "linux-x64-cef"; $cef)
-        and valid_cef(.targets; "linux-arm64-cef"; $cef)
-      ))
-    | .[0] // empty
-  ' "$file"
-}
-
-cef_targets_complete_for() {
-  local file=$1 want_cef=$2 found
-  found=$(find_cef_entry_for "$file" "$want_cef") || return 1
-  [ -n "$found" ]
-}
-
-version_in_index_or_history() {
-  local file=$1 want_ver=$2
-  [ -n "$file" ] || return 1
-  jq -e --arg v "$want_ver" '
-    .version == $v or any((.metadata.history // [])[]; (.version // "") == $v)
-  ' "$file" > /dev/null
-}
-
-targets_complete() {
-  local file=$1 expected_ver=$2
-  shift 2
-  [ -n "$file" ] || return 1
-  local live_version target
-  live_version=$(jq -r '.version' "$file")
-  [ "$live_version" = "$expected_ver" ] || return 1
-  for target in "$@"; do
-    target_valid "$file" "$target" || return 1
-  done
-  return 0
+  die "Browser engine index $index_url did not serve non-revoked '$version' after ${poll_attempts} attempts (last HTTP $status)."
 }
 
 resolve_url() {
@@ -263,15 +289,15 @@ resolve_url() {
   esac
 }
 
-verify_targets_reachable() {
-  local base_url=$1 file=$2
+verify_entry_targets_reachable() {
+  local base_url=$1 entry_json=$2
   shift 2
   local target rel_url expected_size resolved headers actual_size
   for target in "$@"; do
-    target_valid "$file" "$target" ||
-      die "Index $base_url lacks a valid '$target' target."
-    rel_url=$(jq -r --arg t "$target" '.metadata.targets[$t].url' "$file")
-    expected_size=$(jq -r --arg t "$target" '.metadata.targets[$t].size' "$file")
+    jq -e --arg t "$target" "$JQ_REVOCATION_LIB"' valid_target(.targets; $t)' <<< "$entry_json" > /dev/null ||
+      die "Index $base_url entry lacks a valid '$target' target."
+    rel_url=$(jq -r --arg t "$target" '.targets[$t].url' <<< "$entry_json")
+    expected_size=$(jq -r --arg t "$target" '.targets[$t].size' <<< "$entry_json")
     resolved=$(resolve_url "$base_url" "$rel_url")
     headers="$work/head-$target.txt"
     curl -fsSI --location --retry 3 --connect-timeout 15 --max-time 30 "$resolved" -o "$headers" ||
@@ -293,18 +319,13 @@ check_source_rs() {
     -v debug_loopback="http://127.0.0.1:47981/index.json" \
     '
     BEGIN {
-      cfg = ""
-      release_source = ""
-      in_target = 0
+      cfg = ""; release_source = ""; in_target = 0; err = ""
       has_win = 0; has_mac_arm64 = 0; has_mac_x64 = 0; has_linux_x64 = 0; has_linux_arm64 = 0
       has_win_trust = 0; has_mac_arm64_trust = 0; has_mac_x64_trust = 0
       has_t_win_x64 = 0; has_t_win_arm64 = 0; has_t_mac_arm64 = 0; has_t_mac_x64 = 0; has_t_linux_x64 = 0; has_t_linux_arm64 = 0
-      err = ""
     }
     {
-      line = $0
-      sub(/\r$/, "", line)
-      gsub(/^[[:space:]]+|[[:space:]]+$/, "", line)
+      line = $0; sub(/\r$/, "", line); gsub(/^[[:space:]]+|[[:space:]]+$/, "", line)
       if (line == "" || line ~ /^\/\//) next
       if (in_target) {
         if (line ~ /"windows-x64"/) has_t_win_x64 = 1
@@ -316,30 +337,15 @@ check_source_rs() {
         if (line ~ /^};$/) in_target = 0
         next
       }
-      if (line ~ /^const[[:space:]]+TARGET[[:space:]]*:[[:space:]]*&str[[:space:]]*=/) {
-        in_target = 1; cfg = ""; next
-      }
-      if (line ~ /^#\[cfg\(/) {
-        cfg = line; next
-      }
+      if (line ~ /^const[[:space:]]+TARGET[[:space:]]*:[[:space:]]*&str[[:space:]]*=/) { in_target = 1; cfg = ""; next }
+      if (line ~ /^#\[cfg\(/) { cfg = line; next }
       if (line ~ /^(pub[[:space:]]+)?const[[:space:]]+[A-Z0-9_]*SOURCE[[:space:]]*:[[:space:]]*&str[[:space:]]*=[[:space:]]*/) {
-        name = line
-        sub(/^(pub[[:space:]]+)?const[[:space:]]+/, "", name)
-        sub(/[[:space:]]*:.*/, "", name)
-        rhs = line
-        sub(/^[^=]*=[[:space:]]*/, "", rhs)
-        sub(/[[:space:]]*;[[:space:]]*$/, "", rhs)
-        if (name == "SOURCE" && rhs == "match option_env!(\"OPENCODE_BROWSER_ENGINE_SOURCE\") {") {
-          cfg = ""; next
-        }
-        if (rhs ~ /^".*"$/) {
-          val = substr(rhs, 2, length(rhs) - 2)
-        } else if (rhs == "RELEASE_SOURCE" && release_source != "") {
-          val = release_source
-        } else {
-          err = err "unsupported SOURCE expression for " name ": " rhs "\n"
-          cfg = ""; next
-        }
+        name = line; sub(/^(pub[[:space:]]+)?const[[:space:]]+/, "", name); sub(/[[:space:]]*:.*/, "", name)
+        rhs = line; sub(/^[^=]*=[[:space:]]*/, "", rhs); sub(/[[:space:]]*;[[:space:]]*$/, "", rhs)
+        if (name == "SOURCE" && rhs == "match option_env!(\"OPENCODE_BROWSER_ENGINE_SOURCE\") {") { cfg = ""; next }
+        if (rhs ~ /^".*"$/) val = substr(rhs, 2, length(rhs) - 2)
+        else if (rhs == "RELEASE_SOURCE" && release_source != "") val = release_source
+        else { err = err "unsupported SOURCE expression for " name ": " rhs "\n"; cfg = ""; next }
         if (name == "RELEASE_SOURCE") {
           if (val != expected) err = err "RELEASE_SOURCE is \"" val "\", expected \"" expected "\"\n"
           else release_source = val
@@ -353,22 +359,17 @@ check_source_rs() {
         if (name == "DEV_SOURCE") {
           if (cfg == "#[cfg(all(windows, not(debug_assertions)))]" && val == expected) has_win = 1
           else if ((cfg == "#[cfg(target_os = \"macos\")]" || cfg == "#[cfg(all(target_os = \"macos\", any(target_arch = \"aarch64\", target_arch = \"x86_64\")))]") && val == expected) { has_mac_arm64 = 1; has_mac_x64 = 1 }
-          else if (cfg == "#[cfg(all(target_os = \"macos\", target_arch = \"aarch64\"))]" && val == expected) has_mac_arm64 = 1
-          else if (cfg == "#[cfg(all(target_os = \"macos\", target_arch = \"x86_64\"))]" && val == expected) has_mac_x64 = 1
-          else if ((cfg == "#[cfg(target_os = \"linux\")]" || cfg == "#[cfg(all(target_os = \"linux\", any(target_arch = \"x86_64\", target_arch = \"aarch64\")))]") && val == expected) { has_linux_x64 = 1; has_linux_arm64 = 1 }
           else if (cfg == "#[cfg(all(target_os = \"linux\", target_arch = \"x86_64\"))]" && val == expected) has_linux_x64 = 1
           else if (cfg == "#[cfg(all(target_os = \"linux\", target_arch = \"aarch64\"))]" && val == expected) has_linux_arm64 = 1
         }
         cfg = ""; next
       }
       if (line ~ /^(pub[[:space:]]+)?const[[:space:]]+DEV_TRUST[[:space:]]*:[[:space:]]*&str[[:space:]]*=[[:space:]]*".*";$/) {
-        rhs = line
-        sub(/^[^=]*=[[:space:]]*"/, "", rhs)
-        sub(/";$/, "", rhs)
+        rhs = line; sub(/^[^=]*=[[:space:]]*"/, "", rhs); sub(/";$/, "", rhs)
         if (cfg == "#[cfg(all(windows, not(debug_assertions)))]") {
           if (rhs == win_trust) has_win_trust = 1
           else err = err "windows release DEV_TRUST is \"" rhs "\", expected \"" win_trust "\"\n"
-        } else if (cfg == "#[cfg(target_os = \"macos\")]" || cfg == "#[cfg(all(target_os = \"macos\", any(target_arch = \"aarch64\", target_arch = \"x86_64\")))]") {
+        } else if (cfg == "#[cfg(target_os = \"macos\")]") {
           if (rhs == mac_trust) { has_mac_arm64_trust = 1; has_mac_x64_trust = 1 }
           else err = err "macos DEV_TRUST is \"" rhs "\", expected \"" mac_trust "\"\n"
         }
@@ -391,10 +392,7 @@ check_source_rs() {
       if (!has_t_mac_x64) err = err "TARGET missing macos-x64\n"
       if (!has_t_linux_x64) err = err "TARGET missing linux-x64\n"
       if (!has_t_linux_arm64) err = err "TARGET missing linux-arm64\n"
-      if (err != "") {
-        printf "%s", err > "/dev/stderr"
-        exit 1
-      }
+      if (err != "") { printf "%s", err > "/dev/stderr"; exit 1 }
     }
     ' "$file" || die "$file does not configure the required release engine defaults for all six targets."
 }
@@ -414,20 +412,31 @@ case "$mode" in
       cef_complete=true
     fi
 
-    if [ "$cef_complete" = true ] && targets_complete "$index_file" "$version" "${WRAPPER_TARGETS[@]}" "${ENGINE_TARGETS[@]}"; then
-      linux_x64_hash=$(jq -r '.metadata.targets["linux-x64-wrapper"].sha256' "$index_file")
-      linux_arm64_hash=$(jq -r '.metadata.targets["linux-arm64-wrapper"].sha256' "$index_file")
+    in_history=false
+    matched_entry=$(find_non_revoked_entry "$index_file" "$version" false || true)
+    if [ -z "$matched_entry" ]; then
+      matched_entry=$(find_non_revoked_entry "$index_file" "$version" true || true)
+      [ -z "$matched_entry" ] || in_history=true
+    fi
+
+    if [ -n "$matched_entry" ] && jq -e --arg cef "$cef_version" "$JQ_REVOCATION_LIB"' has_all_cef(.targets; $cef) and has_all_wrapper(.targets) and has_all_combined(.targets)' <<< "$matched_entry" > /dev/null; then
+      linux_x64_hash=$(jq -r '.targets["linux-x64-wrapper"].sha256' <<< "$matched_entry")
+      linux_arm64_hash=$(jq -r '.targets["linux-arm64-wrapper"].sha256' <<< "$matched_entry")
+      entry_cef_x64=$(jq -r '.targets["linux-x64-cef"].sha256' <<< "$matched_entry")
+      entry_cef_arm64=$(jq -r '.targets["linux-arm64-cef"].sha256' <<< "$matched_entry")
       echo "complete=true"
+      echo "in_history=$in_history"
       echo "mode=split"
       echo "cef_complete=true"
       echo "linux_x64_sha256=$linux_x64_hash"
       echo "linux_arm64_sha256=$linux_arm64_hash"
-      echo "cef_linux_x64_sha256=$cef_x64"
-      echo "cef_linux_arm64_sha256=$cef_arm64"
-    elif targets_complete "$index_file" "$version" "${ENGINE_TARGETS[@]}"; then
-      linux_x64_hash=$(jq -r '.metadata.targets["linux-x64"].sha256' "$index_file")
-      linux_arm64_hash=$(jq -r '.metadata.targets["linux-arm64"].sha256' "$index_file")
+      echo "cef_linux_x64_sha256=$entry_cef_x64"
+      echo "cef_linux_arm64_sha256=$entry_cef_arm64"
+    elif [ -n "$matched_entry" ] && jq -e "$JQ_REVOCATION_LIB"' has_all_combined(.targets)' <<< "$matched_entry" > /dev/null; then
+      linux_x64_hash=$(jq -r '.targets["linux-x64"].sha256' <<< "$matched_entry")
+      linux_arm64_hash=$(jq -r '.targets["linux-arm64"].sha256' <<< "$matched_entry")
       echo "complete=true"
+      echo "in_history=$in_history"
       echo "mode=legacy"
       echo "cef_complete=$cef_complete"
       echo "linux_x64_sha256=$linux_x64_hash"
@@ -435,7 +444,11 @@ case "$mode" in
       echo "cef_linux_x64_sha256=$cef_x64"
       echo "cef_linux_arm64_sha256=$cef_arm64"
     else
+      if version_exists_anywhere "$index_file" "$version"; then
+        in_history=true
+      fi
       echo "complete=false"
+      echo "in_history=$in_history"
       echo "mode=none"
       echo "cef_complete=$cef_complete"
       echo "linux_x64_sha256="
@@ -447,7 +460,7 @@ case "$mode" in
 
   --assert-not-complete)
     index_file=$(fetch_index true)
-    if version_in_index_or_history "$index_file" "$version"; then
+    if version_exists_anywhere "$index_file" "$version"; then
       die "Browser engine $version already exists in $index_url (live or history); bump ENGINE_REVISION to publish a new engine."
     fi
     echo "ok - $index_url does not yet have browser engine $version"
@@ -458,36 +471,35 @@ case "$mode" in
       check_source_rs "$source_rs"
     fi
     index_file=$(fetch_index_for_publish)
-    live_version=$(jq -r '.version' "$index_file")
-    [ "$live_version" = "$version" ] ||
-      die "Browser engine index $index_url serves '$live_version', expected '$version'."
+    entry=$(find_non_revoked_entry "$index_file" "$version" "$allow_history" || true)
+    [ -n "$entry" ] || die "Browser engine index $index_url does not serve non-revoked '$version'."
 
     if [ -n "$cef_linux_x64_sha256" ]; then
-      cef_targets_complete_for "$index_file" "$cef_version" ||
-        die "Browser engine index $index_url lacks valid *-cef targets for CEF $cef_version."
-      verify_targets_reachable "$index_url" "$index_file" "${CEF_TARGETS[@]}" "${WRAPPER_TARGETS[@]}" "${ENGINE_TARGETS[@]}"
-      live_cef_x64=$(jq -r '.metadata.targets["linux-x64-cef"].sha256' "$index_file")
+      jq -e --arg cef "$cef_version" "$JQ_REVOCATION_LIB"' has_all_cef(.targets; $cef)' <<< "$entry" > /dev/null ||
+        die "Browser engine $version lacks valid *-cef targets for CEF $cef_version."
+      verify_entry_targets_reachable "$index_url" "$entry" "${CEF_TARGETS[@]}" "${WRAPPER_TARGETS[@]}" "${ENGINE_TARGETS[@]}"
+      live_cef_x64=$(jq -r '.targets["linux-x64-cef"].sha256' <<< "$entry")
       [ "$live_cef_x64" = "$cef_linux_x64_sha256" ] ||
         die "Published linux-x64-cef sha256 '$live_cef_x64' does not match Linux x64 app pin '$cef_linux_x64_sha256'."
-      live_cef_arm64=$(jq -r '.metadata.targets["linux-arm64-cef"].sha256' "$index_file")
+      live_cef_arm64=$(jq -r '.targets["linux-arm64-cef"].sha256' <<< "$entry")
       [ "$live_cef_arm64" = "$cef_linux_arm64_sha256" ] ||
         die "Published linux-arm64-cef sha256 '$live_cef_arm64' does not match Linux arm64 app pin '$cef_linux_arm64_sha256'."
-      live_linux_x64=$(jq -r '.metadata.targets["linux-x64-wrapper"].sha256' "$index_file")
+      live_linux_x64=$(jq -r '.targets["linux-x64-wrapper"].sha256' <<< "$entry")
       [ "$live_linux_x64" = "$linux_x64_sha256" ] ||
         die "Published linux-x64-wrapper sha256 '$live_linux_x64' does not match Linux x64 app pin '$linux_x64_sha256'."
-      live_linux_arm64=$(jq -r '.metadata.targets["linux-arm64-wrapper"].sha256' "$index_file")
+      live_linux_arm64=$(jq -r '.targets["linux-arm64-wrapper"].sha256' <<< "$entry")
       [ "$live_linux_arm64" = "$linux_arm64_sha256" ] ||
         die "Published linux-arm64-wrapper sha256 '$live_linux_arm64' does not match Linux arm64 app pin '$linux_arm64_sha256'."
-      echo "ok - atomic dual release verified: $index_url serves $version (18 targets: 6 *-cef + 6 *-wrapper + 6 combined + 4 Linux pins matched)"
+      echo "ok - atomic dual release verified: $index_url serves non-revoked $version (18 targets + 4 Linux pins matched)"
     else
-      verify_targets_reachable "$index_url" "$index_file" "${ENGINE_TARGETS[@]}"
-      live_linux_x64=$(jq -r '.metadata.targets["linux-x64"].sha256' "$index_file")
+      verify_entry_targets_reachable "$index_url" "$entry" "${ENGINE_TARGETS[@]}"
+      live_linux_x64=$(jq -r '.targets["linux-x64"].sha256' <<< "$entry")
       [ "$live_linux_x64" = "$linux_x64_sha256" ] ||
         die "Published linux-x64 sha256 '$live_linux_x64' does not match Linux x64 app pin '$linux_x64_sha256'."
-      live_linux_arm64=$(jq -r '.metadata.targets["linux-arm64"].sha256' "$index_file")
+      live_linux_arm64=$(jq -r '.targets["linux-arm64"].sha256' <<< "$entry")
       [ "$live_linux_arm64" = "$linux_arm64_sha256" ] ||
         die "Published linux-arm64 sha256 '$live_linux_arm64' does not match Linux arm64 app pin '$linux_arm64_sha256'."
-      echo "ok - legacy combined release verified: $index_url serves $version (${#ENGINE_TARGETS[@]} targets + 2 Linux pins matched)"
+      echo "ok - legacy combined release verified: $index_url serves non-revoked $version (${#ENGINE_TARGETS[@]} targets + 2 Linux pins matched)"
     fi
     ;;
 esac

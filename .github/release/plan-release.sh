@@ -9,16 +9,16 @@
 #     -> latest   x.y.z              npm tag latest, desktop + any missing sidecar engines; notes + verify required
 #   releaser dispatch on dev with mode=engines-only (notes required)
 #     -> dev      0.0.0-dev-<run>    builds, verifies, and publishes new sidecar engine revision to latest; verify required
-#   releaser dispatch on dev with mode=desktop-recovery + version=x.y.z
-#     -> latest   x.y.z              rebuilds & publishes desktop only from existing tag v<x.y.z> (no npm/tag mutation)
+#   releaser dispatch on dev with mode=desktop-recovery + version=x.y.z + notes
+#     -> latest   x.y.z              rebuilds & publishes desktop from existing tag v<x.y.z> (no npm/tag mutation,
+#                                    no sidecar promotion, verifies tag's own engine pins, requires verify gate)
 #   push or dispatch on beta
 #     -> beta     0.0.0-beta-<run>   no-op
 #   pull_request
 #     -> pr       0.0.0-pr-<run>     everything, dry run
 #
 # Every latest publication (CLI, desktop, sidecar engines, desktop-recovery) requires an allowlisted
-# releaser via workflow_dispatch on refs/heads/dev. Plain dev runs and schedules never promote sidecars
-# to latest and never let sidecar outages block CLI/Node builds.
+# releaser, non-blank reviewed release notes, and the verify release gate.
 . "$(dirname "$0")/lib.sh"
 
 require_releaser() {
@@ -29,6 +29,9 @@ require_releaser() {
     die "$actor is not allowed to start $reason"
   fi
 }
+
+UPDATE_BASE_URL=${OPENCODE_UPDATE_BASE_URL:-https://opencode.ai/update}
+UPDATE_BASE_URL=${UPDATE_BASE_URL%/}
 
 # Normalize neutral interactive choice defaults ("none" for bump, "default" for staging_percentage, "release" for mode).
 bump_input=${INPUT_BUMP:-}
@@ -79,6 +82,7 @@ node=false
 release=false
 desktop_recovery=false
 tag_ref=""
+tag_sha=""
 need_verify=false
 desktop_channel=dev
 desktop_profile=release-thin
@@ -111,6 +115,7 @@ emit_outputs() {
     echo "release=$release"
     echo "desktop_recovery=$desktop_recovery"
     echo "tag_ref=$tag_ref"
+    echo "tag_sha=$tag_sha"
     echo "need_verify=$need_verify"
     echo "desktop_channel=$desktop_channel"
     echo "desktop_profile=$desktop_profile"
@@ -132,6 +137,14 @@ emit_outputs() {
   } | tee -a "${GITHUB_OUTPUT:?Missing GITHUB_OUTPUT}"
 }
 
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+browser_lock="packages/desktop/apps/browser-engine/Cargo.lock"
+browser_installer="packages/desktop/crates/browser-pane/src/installer.rs"
+office_lock="packages/desktop/apps/office-engine/Cargo.lock"
+office_installer="packages/desktop/features/office/src/engine/installer.rs"
+
 # Mode 1: engines-only production promotion on dev (releasers only + non-blank release_notes + verify gate).
 if [ "$mode_input" = engines-only ]; then
   [ "$versioned" = false ] && [ -z "$staging_input" ] ||
@@ -144,23 +157,81 @@ if [ "$mode_input" = engines-only ]; then
   version="0.0.0-dev-$GITHUB_RUN_NUMBER"
   if [ "${GITHUB_RUN_ATTEMPT:-1}" != 1 ]; then version="$version.$GITHUB_RUN_ATTEMPT"; fi
 
-# Mode 2: desktop-recovery for an already-tagged v<version> stable release (no npm republish, no re-tag).
+# Mode 2: desktop-recovery for the active latest CLI release whose desktop assets failed.
+# Requires releaser, non-blank release_notes, verify gate, exact tag resolution, live CLI match,
+# missing desktop targets for that version, and pre-published engine dependencies (never promotes engines).
 elif [ "$mode_input" = desktop-recovery ]; then
   [ -z "$bump_input" ] || die "mode=desktop-recovery requires explicit version, not bump"
   [ -n "$version_input" ] || die "mode=desktop-recovery requires version (e.g. 2.6.0)"
+  [ -n "${INPUT_RELEASE_NOTES//[[:space:]]/}" ] ||
+    die "mode=desktop-recovery requires non-blank reviewed release_notes"
   if ! [[ "$version_input" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || [[ "$version_input" == 0.0.0-* ]]; then
     die "Invalid recovery version: $version_input"
   fi
   require_releaser "Desktop recovery releases"
-  tag_ref="refs/tags/v$version_input"
-  if [ "${OPENCODE_SKIP_TAG_CHECK:-false}" != true ]; then
-    gh api "repos/${GITHUB_REPOSITORY:?Missing GITHUB_REPOSITORY}/git/ref/tags/v$version_input" > /dev/null 2>&1 ||
-      die "Tag v$version_input does not exist; mode=desktop-recovery can only recover an already-tagged stable release"
+
+  # 1. Verify this version matches the current active latest CLI and does not already have live Rune desktop targets.
+  cli_live="$work/cli-live.json"
+  cli_status=$(curl -sS --retry 3 --connect-timeout 15 --max-time 30 -w '%{http_code}' \
+    "$UPDATE_BASE_URL/api/latest/cli/opencode" -o "$cli_live" || echo "000")
+  [ "$cli_status" = 200 ] || die "Could not verify active latest CLI on $UPDATE_BASE_URL (HTTP $cli_status)."
+  live_cli_ver=$(jq -r '.version // ""' "$cli_live" 2>/dev/null || true)
+  [ "$live_cli_ver" = "$version_input" ] ||
+    die "Desktop recovery is only allowed for the current active latest CLI release (live CLI is '$live_cli_ver', requested '$version_input'); refusing to reactivate an older version."
+
+  desktop_live="$work/desktop-live.json"
+  desktop_status=$(curl -sS --retry 3 --connect-timeout 15 --max-time 30 -w '%{http_code}' \
+    "$UPDATE_BASE_URL/api/latest/desktop/opencode" -o "$desktop_live" || echo "000")
+  if [ "$desktop_status" = 200 ]; then
+    live_desktop_ver=$(jq -r '.version // ""' "$desktop_live" 2>/dev/null || true)
+    has_targets=$(jq -r 'if (.metadata.targets | type) == "object" then "true" else "false" end' "$desktop_live" 2>/dev/null || echo "false")
+    if [ "$live_desktop_ver" = "$version_input" ] && [ "$has_targets" = true ]; then
+      die "Desktop $version_input is already live on $UPDATE_BASE_URL with Rune targets; ship a new version instead of overwriting an existing desktop release."
+    fi
+  elif [ "$desktop_status" != 404 ]; then
+    die "Could not check current latest desktop release on $UPDATE_BASE_URL (HTTP $desktop_status)."
   fi
+
+  # 2. Resolve tag v<version> to one immutable commit SHA and read its 4 sidecar version files as data.
+  tag_ref="refs/tags/v$version_input"
+  if [ -n "${OPENCODE_RECOVERY_TAG_DIR:-}" ]; then
+    tag_sha="${GITHUB_SHA:-0000000000000000000000000000000000000000}"
+    browser_lock="$OPENCODE_RECOVERY_TAG_DIR/packages/desktop/apps/browser-engine/Cargo.lock"
+    browser_installer="$OPENCODE_RECOVERY_TAG_DIR/packages/desktop/crates/browser-pane/src/installer.rs"
+    office_lock="$OPENCODE_RECOVERY_TAG_DIR/packages/desktop/apps/office-engine/Cargo.lock"
+    office_installer="$OPENCODE_RECOVERY_TAG_DIR/packages/desktop/features/office/src/engine/installer.rs"
+  else
+    ref_json=$(gh api "repos/${GITHUB_REPOSITORY:?Missing GITHUB_REPOSITORY}/git/ref/tags/v$version_input" 2>/dev/null) ||
+      die "Tag v$version_input does not exist; mode=desktop-recovery can only recover an already-tagged stable release."
+    obj_type=$(jq -er '.object.type' <<< "$ref_json")
+    obj_sha=$(jq -er '.object.sha' <<< "$ref_json")
+    if [ "$obj_type" = tag ]; then
+      tag_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$obj_sha" --jq '.object.sha')
+    else
+      tag_sha=$obj_sha
+    fi
+    [[ "$tag_sha" =~ ^[0-9a-f]{40}$ ]] || die "Could not resolve tag v$version_input to a commit SHA (got '$tag_sha')."
+    mkdir -p "$work/tag"
+    fetch_tag_file() {
+      local rel=$1 dst=$2
+      gh api "repos/$GITHUB_REPOSITORY/contents/$rel?ref=$tag_sha" --jq '.content' | tr -d '\n\r' | base64 -d > "$dst" ||
+        die "Could not fetch $rel at tag v$version_input ($tag_sha)."
+    }
+    browser_lock="$work/tag/browser-Cargo.lock"
+    browser_installer="$work/tag/browser-installer.rs"
+    office_lock="$work/tag/office-Cargo.lock"
+    office_installer="$work/tag/office-installer.rs"
+    fetch_tag_file "packages/desktop/apps/browser-engine/Cargo.lock" "$browser_lock"
+    fetch_tag_file "packages/desktop/crates/browser-pane/src/installer.rs" "$browser_installer"
+    fetch_tag_file "packages/desktop/apps/office-engine/Cargo.lock" "$office_lock"
+    fetch_tag_file "packages/desktop/features/office/src/engine/installer.rs" "$office_installer"
+  fi
+
   channel=latest
   version=$version_input
   desktop_recovery=true
   desktop=true
+  need_verify=true
   desktop_channel=stable
   desktop_profile=release
   desktop_symbols=1
@@ -230,9 +301,6 @@ else
   esac
 fi
 
-# Sidecar engine check.
-# - On dev/pr: sidecar errors or unpublished engines disable ONLY desktop so CLI + Node ship unblocked.
-# - On latest / engines-only / desktop-recovery: fail hard before tagging/publishing anything!
 disable_desktop_keep_cli() {
   local msg=$1
   echo "::warning::$msg" >&2
@@ -252,17 +320,13 @@ disable_desktop_keep_cli() {
   office_linux_arm64_sha256=""
 }
 
+# Only explicit versioned releases (not recovery), mode=engines-only, and PR dry runs may promote sidecars.
 can_promote_engines=false
-if [ "$channel" = latest ] || [ "$mode_input" = engines-only ] || [ "$dry_run" = true ]; then
+if { [ "$channel" = latest ] && [ "$desktop_recovery" != true ]; } || [ "$mode_input" = engines-only ] || [ "$dry_run" = true ]; then
   can_promote_engines=true
 fi
 
 if [ "$desktop" = true ] || [ "$mode_input" = engines-only ]; then
-  browser_lock="packages/desktop/apps/browser-engine/Cargo.lock"
-  browser_installer="packages/desktop/crates/browser-pane/src/installer.rs"
-  office_lock="packages/desktop/apps/office-engine/Cargo.lock"
-  office_installer="packages/desktop/features/office/src/engine/installer.rs"
-
   sidecar_ok=true
   sidecar_err=""
   if [ ! -f "$browser_lock" ] || [ ! -f "$browser_installer" ] || [ ! -f "$office_lock" ] || [ ! -f "$office_installer" ]; then
@@ -320,6 +384,7 @@ if [ "$desktop" = true ] || [ "$mode_input" = engines-only ]; then
     disable_desktop_keep_cli "$sidecar_err Disabling desktop for this $channel run so CLI/Node continue unblocked."
   else
     browser_complete=$(sed -n 's/^complete=//p' <<< "$browser_state")
+    browser_in_history=$(sed -n 's/^in_history=//p' <<< "$browser_state")
     browser_mode=$(sed -n 's/^mode=//p' <<< "$browser_state")
     cef_complete=$(sed -n 's/^cef_complete=//p' <<< "$browser_state")
     live_browser_x64=$(sed -n 's/^linux_x64_sha256=//p' <<< "$browser_state")
@@ -328,51 +393,67 @@ if [ "$desktop" = true ] || [ "$mode_input" = engines-only ]; then
     live_cef_arm64=$(sed -n 's/^cef_linux_arm64_sha256=//p' <<< "$browser_state")
 
     office_complete=$(sed -n 's/^complete=//p' <<< "$office_state")
+    office_in_history=$(sed -n 's/^in_history=//p' <<< "$office_state")
     live_office_x64=$(sed -n 's/^linux_x64_sha256=//p' <<< "$office_state")
     live_office_arm64=$(sed -n 's/^linux_arm64_sha256=//p' <<< "$office_state")
 
-    if [ "$browser_complete" = false ]; then
-      build_browser_engine=true
-      if [ "$cef_complete" = false ]; then
-        build_cef=true
+    # Fail fast before building/signing if a requested version already exists in history/live but is revoked/incomplete.
+    if [ "$browser_complete" = false ] && [ "$browser_in_history" = true ]; then
+      if [ "$channel" = latest ] || [ "$mode_input" = engines-only ]; then
+        die "Browser engine $engine_release_version already exists in live/history (revoked or incomplete); bump ENGINE_REVISION instead of republishing."
+      fi
+      disable_desktop_keep_cli "Browser engine $engine_release_version is revoked/incomplete in history; skipping desktop on $channel."
+    elif [ "$office_complete" = false ] && [ "$office_in_history" = true ]; then
+      if [ "$channel" = latest ] || [ "$mode_input" = engines-only ]; then
+        die "Office engine $office_release_version already exists in live/history (revoked or incomplete); bump OFFICE_ENGINE_REVISION instead of republishing."
+      fi
+      disable_desktop_keep_cli "Office engine $office_release_version is revoked/incomplete in history; skipping desktop on $channel."
+    else
+      if [ "$browser_complete" = false ]; then
+        build_browser_engine=true
+        if [ "$cef_complete" = false ]; then
+          build_cef=true
+        else
+          cef_linux_x64_sha256=$live_cef_x64
+          cef_linux_arm64_sha256=$live_cef_arm64
+        fi
       else
-        cef_linux_x64_sha256=$live_cef_x64
-        cef_linux_arm64_sha256=$live_cef_arm64
+        browser_linux_x64_sha256=$live_browser_x64
+        browser_linux_arm64_sha256=$live_browser_arm64
+        if [ "$browser_mode" = split ]; then
+          cef_linux_x64_sha256=$live_cef_x64
+          cef_linux_arm64_sha256=$live_cef_arm64
+        fi
       fi
-    else
-      browser_linux_x64_sha256=$live_browser_x64
-      browser_linux_arm64_sha256=$live_browser_arm64
-      if [ "$browser_mode" = split ]; then
-        cef_linux_x64_sha256=$live_cef_x64
-        cef_linux_arm64_sha256=$live_cef_arm64
+
+      if [ "$office_complete" = false ]; then
+        build_office_engine=true
+      else
+        office_linux_x64_sha256=$live_office_x64
+        office_linux_arm64_sha256=$live_office_arm64
       fi
-    fi
 
-    if [ "$office_complete" = false ]; then
-      build_office_engine=true
-    else
-      office_linux_x64_sha256=$live_office_x64
-      office_linux_arm64_sha256=$live_office_arm64
-    fi
-
-    if [ "$mode_input" = engines-only ] && [ "$build_browser_engine" = false ] && [ "$build_office_engine" = false ]; then
-      die "Both browser-engine ($engine_release_version) and office-engine ($office_release_version) are already published on opencode.ai/update; bump ENGINE_REVISION or OFFICE_ENGINE_REVISION to publish a new engine."
-    fi
-
-    # Plain dev runs (schedule or manual dev dispatch) NEVER promote sidecar engines to latest.
-    # If an engine revision isn't live yet, skip desktop on dev so CLI + Node continue unblocked.
-    if [ "$can_promote_engines" != true ] && { [ "$build_browser_engine" = true ] || [ "$build_office_engine" = true ]; }; then
-      disable_desktop_keep_cli "Sidecar engine(s) not yet published on opencode.ai/update (browser=$engine_release_version complete=$browser_complete, office=$office_release_version complete=$office_complete). Skipping desktop on $channel run so CLI/Node ship unblocked; a releaser must dispatch release.yml on dev with mode=engines-only and reviewed release_notes to promote the new engine(s)."
-    fi
-
-    if [ "$desktop" = true ]; then
-      if [ "$build_browser_engine" = false ]; then
-        [[ "$browser_linux_x64_sha256" =~ ^[0-9a-f]{64}$ ]] || die "Missing valid browser linux-x64 sha256."
-        [[ "$browser_linux_arm64_sha256" =~ ^[0-9a-f]{64}$ ]] || die "Missing valid browser linux-arm64 sha256."
+      if [ "$mode_input" = engines-only ] && [ "$build_browser_engine" = false ] && [ "$build_office_engine" = false ]; then
+        die "Both browser-engine ($engine_release_version) and office-engine ($office_release_version) are already published on opencode.ai/update; bump ENGINE_REVISION or OFFICE_ENGINE_REVISION to publish a new engine."
       fi
-      if [ "$build_office_engine" = false ]; then
-        [[ "$office_linux_x64_sha256" =~ ^[0-9a-f]{64}$ ]] || die "Missing valid office linux-x64 sha256."
-        [[ "$office_linux_arm64_sha256" =~ ^[0-9a-f]{64}$ ]] || die "Missing valid office linux-arm64 sha256."
+
+      if [ "$desktop_recovery" = true ] && { [ "$build_browser_engine" = true ] || [ "$build_office_engine" = true ]; }; then
+        die "Desktop recovery cannot promote missing sidecar engines (browser=$engine_release_version complete=$browser_complete, office=$office_release_version complete=$office_complete); promote them first with mode=engines-only."
+      fi
+
+      if [ "$can_promote_engines" != true ] && { [ "$build_browser_engine" = true ] || [ "$build_office_engine" = true ]; }; then
+        disable_desktop_keep_cli "Sidecar engine(s) not yet published on opencode.ai/update (browser=$engine_release_version complete=$browser_complete, office=$office_release_version complete=$office_complete). Skipping desktop on $channel run so CLI/Node ship unblocked; a releaser must dispatch release.yml on dev with mode=engines-only and reviewed release_notes to promote the new engine(s)."
+      fi
+
+      if [ "$desktop" = true ]; then
+        if [ "$build_browser_engine" = false ]; then
+          [[ "$browser_linux_x64_sha256" =~ ^[0-9a-f]{64}$ ]] || die "Missing valid browser linux-x64 sha256."
+          [[ "$browser_linux_arm64_sha256" =~ ^[0-9a-f]{64}$ ]] || die "Missing valid browser linux-arm64 sha256."
+        fi
+        if [ "$build_office_engine" = false ]; then
+          [[ "$office_linux_x64_sha256" =~ ^[0-9a-f]{64}$ ]] || die "Missing valid office linux-x64 sha256."
+          [[ "$office_linux_arm64_sha256" =~ ^[0-9a-f]{64}$ ]] || die "Missing valid office linux-arm64 sha256."
+        fi
       fi
     fi
   fi
