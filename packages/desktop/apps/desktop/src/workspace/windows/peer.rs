@@ -260,7 +260,7 @@ impl Link {
         use crate::tick::ParkedReadiness as R;
         self.with_vault_data(|d| {
             let unsent = Tracked::untracked(&d.unsent);
-            let stops = Tracked::untracked(&d.stops).parked_readiness(now_ms, now_inst, Tracked::untracked(&d.running), Tracked::untracked(&d.inboxes), Tracked::untracked(&d.transcripts));
+            let stops = Tracked::untracked(&d.stops).parked_readiness(now_ms, now_inst);
             let outbox = match unsent.parked_readiness(server_base, now) {
                 crate::send_failed::OutboxReadiness::Idle => R::Idle,
                 crate::send_failed::OutboxReadiness::ReadyNow => R::ReadyNow,

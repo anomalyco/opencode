@@ -20,11 +20,11 @@ pub(super) fn running_shells_stamp(s: &App, shown: &str) -> (bool, u64) {
         for j in tr.running() {
             if let opencode_kit::model::JobKind::Shell { shell_id, .. } = &j.kind
                 && (j.session_id == shown || s.descends(&j.session_id, shown))
-                && !shells.running().iter().any(|sh| sh.id == *shell_id)
             {
-                live_ids.push(shell_id.as_str());
+                // Job ownership can change while the same shell remains listed.
+                if !live_ids.contains(&shell_id.as_str()) { live_ids.push(shell_id.as_str()); }
                 let mut h = DefaultHasher::new();
-                shell_id.hash(&mut h);
+                ("job", shell_id).hash(&mut h);
                 sum = sum.wrapping_add(h.finish());
             }
         }
@@ -141,6 +141,14 @@ pub(crate) fn session_chrome_stamp(s: &App, id: &str) -> u64 {
     stamp
 }
 
+fn child_activity(s: &App, id: &str) -> (u64, bool, Option<i64>) {
+    use crate::agent_rows::AgentRowsHost;
+    let rows = s.kernel.slots.untracked(&crate::agent_rows::AGENT_ROWS);
+    let job = s.child_job_running(id);
+    let clock = if job || rows.is_child_running(id) { rows.polled_ms() } else { None };
+    (rows.child_stamp(id), job, clock)
+}
+
 /// Narrow stamp of descendant subagent `SessionInfo` fields read by `AgentRowsHost::session_info`
 /// and subagent rows (`title`, `agent`, `revert`, `outcome_str`, `busy`, `idle`, `created`,
 /// `updated`) for `shown`. Caches descendant indices per `(sessions_cell_id, lineage, shown)` so
@@ -187,12 +195,11 @@ pub(super) fn subagent_children_stamp(s: &App, shown: &str, lineage: (u64, u64))
         if kids.is_empty() {
             return 0;
         }
-        let agent_rows = s.kernel.slots.untracked(&crate::agent_rows::AGENT_ROWS);
         let mut h = std::hash::DefaultHasher::new();
         kids.len().hash(&mut h);
         for &i in kids {
             if let Some(info) = sessions.get(i) {
-                (info.id.as_str(), &*info.title, info.agent.as_str(), info.revert(), info.outcome_str(), info.busy, info.idle, info.created, info.updated, agent_rows.child_stamp(&info.id), agent_rows.is_child_running(&info.id).then(|| agent_rows.polled_ms())).hash(&mut h);
+                (info.id.as_str(), &*info.title, info.agent.as_str(), info.revert(), info.outcome_str(), info.busy, info.idle, info.created, info.updated, child_activity(s, &info.id)).hash(&mut h);
             }
         }
         h.finish()
@@ -264,8 +271,7 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
         }
     }
     fn hash_ref(s: &App, sid: &str, h: &mut std::hash::DefaultHasher) {
-        let agent_rows = s.kernel.slots.untracked(&crate::agent_rows::AGENT_ROWS);
-        (sid, crate::session_state::is_missing(s, sid), agent_rows.child_stamp(sid), agent_rows.is_child_running(sid).then(|| agent_rows.polled_ms())).hash(h);
+        (sid, crate::session_state::is_missing(s, sid), child_activity(s, sid)).hash(h);
         if let Some(i) = s.session_untracked(sid) {
             (true, &*i.title, i.agent.as_str(), i.revert(), i.archived(), i.outcome_str(), (i.busy, i.idle, i.created, i.updated, i.directory.as_str(), i.project.as_str())).hash(h);
         } else { false.hash(h); }
@@ -450,7 +456,8 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
         };
         if overflow {
             let mut h = std::hash::DefaultHasher::new();
-            (true, crate::session_cost::sessions_structural_version(s), rune::Tracked::version(&s.services.session_states)).hash(&mut h);
+            (true, crate::session_cost::sessions_structural_version(s), rune::Tracked::version(&s.services.session_states),
+                s.kernel.slots.version(&crate::agent_rows::AGENT_ROWS), s.kernel.slots.version(&crate::subagents::SHELLS)).hash(&mut h);
             return h.finish();
         }
         if ids_ref.is_empty() && inbox_ids.is_empty() {

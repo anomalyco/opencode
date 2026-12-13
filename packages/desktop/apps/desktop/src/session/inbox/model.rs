@@ -35,6 +35,8 @@ pub enum InboxStatus {
     Input,
     /// Something in the family runs.
     Working,
+    /// Parked ordinary prompts. No execution or second clock.
+    Queued(usize),
     /// It finished, failed, and nobody has looked yet.
     Failed,
     /// It finished and nobody has looked yet.
@@ -171,12 +173,12 @@ impl App {
             InboxStatus::Input
         } else if self.family_busy(root) {
             InboxStatus::Working
-        } else if !session.unread() && !crate::session_menu::unread::manual(self, crate::servers::runtime::active(self), root) {
-            InboxStatus::Ready
-        } else if session.outcome_str() == Some("failed") {
-            InboxStatus::Failed
+        } else if session.unread() || crate::session_menu::unread::manual(self, crate::servers::runtime::active(self), root) {
+            if session.outcome_str() == Some("failed") { InboxStatus::Failed } else { InboxStatus::Done }
+        } else if let count @ 1.. = self.family_queued(root) {
+            InboxStatus::Queued(count)
         } else {
-            InboxStatus::Done
+            InboxStatus::Ready
         };
         // A waiting session ages from the request it shows, not from one auto-accept answers.
         let since = match status {

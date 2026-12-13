@@ -74,9 +74,12 @@ pub fn event(host: &mut dyn SubagentsHost, ty: &str, data: &Value) -> bool {
         return false;
     }
     let Some(info) = parse_job_updated(data) else { return false };
+    // The terminal job update may be the only evidence of exit after an abort.
+    let retired = !info.is_running() && matches!(&info.kind, opencode_kit::model::JobKind::Shell { shell_id, .. }
+        if crate::shells::retire(host, shell_id));
     let changes = tracker(host).map_or_else(|| info.is_running(), |t| t.would_change(&info));
     if !changes {
-        return false;
+        return retired;
     }
     let terminal = (!info.is_running() && info.is_codemode()).then(|| {
         let status = match info.status {

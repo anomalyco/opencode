@@ -342,12 +342,7 @@ pub(super) fn subagent_waiting(app: &App, child: &str) -> bool {
 pub(super) fn shell_running(app: &App, shell: &str) -> bool {
     let shells = app.kernel.slots.untracked(&crate::subagents::SHELLS);
     shells.running().iter().any(|sh| sh.id == shell)
-        || shells
-            .jobs
-            .get(opencode_feature_subagents::SubagentsHost::server_scope(app))
-            .into_iter()
-            .flat_map(opencode_kit::model::JobTracker::running)
-            .any(|j| matches!(&j.kind, opencode_kit::model::JobKind::Shell { shell_id, .. } if shell_id == shell))
+        || session_view::TimelineHost::shell_job_running(app, shell)
 }
 
 #[inline]

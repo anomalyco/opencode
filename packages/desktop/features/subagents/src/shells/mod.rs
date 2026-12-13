@@ -7,6 +7,9 @@
 
 mod bytes;
 mod capsule;
+mod ownership;
+pub use ownership::job_running;
+pub(crate) use ownership::retire;
 pub mod follow;
 pub mod tail;
 pub mod view;
@@ -140,7 +143,7 @@ pub struct Shells {
 }
 
 type WorkStampVersions = ((u64, u64, u64), bool, u64, u64, (u64, u64), Option<u64>);
-type FollowStampVersions = ((u64, u64, u64), u64, (u64, u64), (u64, u64), Option<u64>);
+type FollowStampVersions = ((u64, u64, u64), u64, u64, (u64, u64), (u64, u64), Option<u64>);
 struct CachedStamp<V> { versions: V, scope: String, session: Option<String> }
 struct FollowSynced { ver: u64, shown: Vec<(String, String, bool)> }
 
@@ -226,6 +229,7 @@ pub fn running_for<'a>(host: &'a dyn SubagentsHost, id: &str) -> Vec<&'a Shell> 
             sh.session == id
                 && !held.iter().any(|(sid, cmd)| *sid == Some(sh.id.as_str()) || (!cmd.is_empty() && *cmd == sh.command))
                 && !by_script(sh)
+                && (moved.contains(sh.id.as_str()) || !ownership::orphan(host, sh))
         })
         .collect();
     out.sort_by(|a, b| (a.started, &a.id).cmp(&(b.started, &b.id)));
@@ -320,11 +324,7 @@ pub fn event(host: &mut dyn SubagentsHost, ty: &str, data: &Value) -> bool {
         }
         "shell.exited" | "shell.deleted" => {
             let Some(id) = data["id"].as_str() else { return false };
-            if !host.shells().running.iter().any(|r| r.id == id) {
-                return false;
-            }
-            host.shells_mut().running.retain(|r| r.id != id);
-            true
+            retire(host, id)
         }
         _ => false,
     }
@@ -489,7 +489,7 @@ fn work_stamp_parts(host: &dyn SubagentsHost) -> Option<WorkStampVersions> {
 fn follow_stamp_parts(host: &dyn SubagentsHost) -> Option<FollowStampVersions> {
     let (sv, iv, ov) = (host.shells_version()?, host.session_infos_version()?, host.shell_console_open_version()?);
     let tv = match host.active_session_id() { Some(s) => Some(host.transcript_tools_version(s)?), None => None };
-    Some((host.host_cache_id(), sv, iv, ov, tv))
+    Some((host.host_cache_id(), sv, host.running_sessions_version()?, iv, ov, tv))
 }
 
 fn stamp_matches<V: PartialEq>(host: &dyn SubagentsHost, slot: fn(&Shells) -> &RefCell<Option<CachedStamp<V>>>, versions: Option<V>) -> bool {
@@ -600,7 +600,6 @@ fn followed(host: &dyn SubagentsHost) -> Vec<(String, String, bool)> {
     let Some(id) = host.active_session_id() else { return Vec::new() };
     let Some(t) = host.transcript(id) else { return Vec::new() };
     let directory = host.session_info(id).map_or("", |i| i.directory.as_str());
-    let running = |shell: &str| host.shells().running.iter().any(|r| r.id == shell);
     let scan_into = |from: usize, out: &mut Vec<(usize, usize)>| {
         for (mi, m) in t.messages.iter().enumerate().skip(from) {
             let Some(a) = assistant_step(m) else { continue };
@@ -615,9 +614,10 @@ fn followed(host: &dyn SubagentsHost) -> Vec<(String, String, bool)> {
     let resolve = |calls: &[(usize, usize)]| -> Vec<(String, String, bool)> {
         if calls.is_empty() { return Vec::new(); }
         calls.iter().filter_map(|&(mi, pi)| match assistant_step(t.messages.get(mi)?)?.parts.get(pi)? {
-            Part::Tool(t) => {
-                let call = session_view::tools::Call::from_payload(&t.id, &t.name, &t.status, &t.payload);
-                let (shell, live) = session_view::tools::shell_follow(&call, running)?;
+            Part::Tool(tool) => {
+                let call = session_view::tools::Call::from_payload(&tool.id, &tool.name, &tool.status, &tool.payload);
+                let note = matches!(t.messages[mi], Message::Note { .. });
+                let (shell, live) = session_view::tools::shell_follow(&call, |sh| ownership::activity(host, id, &call, sh, note).live())?;
                 host.is_shell_console_open(&call).then(|| (shell.to_owned(), directory.to_owned(), live))
             }
             _ => None,
@@ -674,6 +674,7 @@ fn run_follow(host: &mut dyn SubagentsHost, effects: Vec<follow::Effect>) {
         match e.effect {
             TailEffect::Wait { attempt, ms } => host.shells_mut().timers.push((now + ms, Due::FollowWait { id: e.id, generation: e.generation, attempt })),
             TailEffect::Read { attempt, cursor } => {
+                host.shells_mut().timers.retain(|(_, d)| !matches!(d, Due::FollowWait { id, .. } if *id == e.id));
                 send_request(
                     host,
                     SubagentRequest::ReadFollowOutput { id: e.id, directory: e.directory, generation: e.generation, attempt, cursor },

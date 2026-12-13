@@ -213,7 +213,7 @@ pub(crate) fn auto_focus_composer(tx: &Tx) -> bool {
 
 fn clamp_zoom(z: f32) -> f32 { z.clamp(shortcuts::ZOOM_MIN, shortcuts::ZOOM_MAX) }
 
-fn inbox_active(i: &Inbox) -> bool { i.steering().next().is_some() || i.compaction.is_some() }
+fn inbox_active(i: &Inbox) -> bool { stop::resuming(i) }
 
 /// As in Desktop: the server's image for a project or its letter, never a file found in its
 /// folder (a repo may hold another app's icon, `~/code` every app's).
@@ -680,7 +680,7 @@ impl App {
     /// child sub-agents so completed historical turns never re-enter live step mode when a new
     /// prompt or steer is queued.
     pub fn session_executing(&self, id: &str) -> bool {
-        if self.stops.pending(id) || self.stops.has(id) { return false; }
+        if self.stops.has(id) { return false; }
         self.running.contains(id)
             || (self.active_unsynced()
                 && matches!(
@@ -691,7 +691,7 @@ impl App {
 
     fn last_settled_message<'a>(&self, t: &'a Transcript) -> Option<&'a Message> {
         t.messages.iter().rev().find(|m| {
-            !matches!(m, Message::Notice(_))
+            !matches!(m, Message::Notice(n) if !matches!(n.kind, opencode_kit::model::NoticeKind::Idle))
                 && !matches!(
                     self.unsent.state(m.id()),
                     Some(send_failed::State::Waiting | send_failed::State::Unconfirmed | send_failed::State::Failed),
@@ -709,20 +709,21 @@ impl App {
         }
     }
 
-    /// Whether session `id` itself is busy: running on the server, waiting on queued/steered
+    /// Whether session `id` itself is busy: running on the server, waiting on steered
     /// prompts or pending compaction in its inbox, starting a fresh session, or — before
     /// `/api/session/active` has synced on a cold open/reconnect (or in fixture mode) — holding
     /// an unsettled turn in its transcript.
     pub fn session_busy(&self, id: &str) -> bool {
         if self.stops.pending(id) { return false; }
         if self.running.contains(id) || self.inbox_busy(id) || self.queue.starts.has(id) { return true; }
-        if self.stops.has(id) { return false; }
+        if self.stops.confirmed(id) { return false; }
         if self.active_unsynced() {
             return Tracked::untracked(&self.transcripts).get(id).is_some_and(|t| self.transcript_unsettled(t));
         }
         // Keep optimistic busy for a freshly submitted prompt before `session.execution.started`
         // arrives, while never treating an idle server session's uncompleted assistant turn as busy.
-        matches!(self.last_settled_for(id), Some(Message::User { .. }))
+        matches!(self.last_settled_for(id), Some(Message::User { id, .. })
+            if matches!(self.unsent.state(id), Some(send_failed::State::Sending | send_failed::State::Accepted)))
     }
 
     /// Whether `id` or any descendant sub-agent is busy (running, waiting on inbox/compaction

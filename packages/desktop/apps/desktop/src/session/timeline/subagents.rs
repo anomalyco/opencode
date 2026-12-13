@@ -372,6 +372,12 @@ impl SubagentsHost for App {
 }
 
 impl App {
+    /// Timeline memos stamp only the jobs referenced by the displayed session.
+    pub(crate) fn running_jobs_untracked(&self) -> impl Iterator<Item = &opencode_kit::model::JobInfo> {
+        self.kernel.slots.untracked(&SHELLS).jobs.get(SubagentsHost::server_scope(self))
+            .into_iter().flat_map(opencode_kit::model::JobTracker::running)
+    }
+
     /// Whether `id` is `ancestor` or a session below it.
     pub fn descends(&self, id: &str, ancestor: &str) -> bool {
         descends(self, id, ancestor)

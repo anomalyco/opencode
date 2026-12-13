@@ -81,7 +81,6 @@ pub(in crate::shell::view) fn bar(s: &App, p: &Pal) -> Option<El> {
     if let Some(alt) = alternate {
         bar = bar.child(control(p, "alternate", alt.label()).radius(12.0).px(16.0).fill(p.layer1)
             .on_press(|s: &mut App, tx: &mut Tx| {
-                session_view::composer::record_send_click(s);
                 s.submit(true, tx);
             }).child(text(alt.label()).font(LABEL).color(p.text)));
     }
@@ -92,13 +91,14 @@ pub(in crate::shell::view) fn bar(s: &App, p: &Pal) -> Option<El> {
     let mark = icon(if stop { &ic::STOP } else if shell { &ic::ARROW_UNDO_DOWN } else { &ic::ARROW_UP }, 16.0).color(ink);
     let submit = if stop { submit.child(mark).child(text(action.label()).font(LABEL).color(ink)) }
         else { submit.child(text(action.label()).font(LABEL).color(ink)).child(mark) };
+    let surface = session_view::composer::submit_id(s, "touch-submit");
     Some(bar.child(if sendable || stop {
         submit.on_press(move |s: &mut App, tx: &mut Tx| {
             if stop {
-                session_view::composer::stop_from_click(s, tx);
+                session_view::composer::stop_from_click(s, surface, tx);
             } else {
-                session_view::composer::record_send_click(s);
                 s.send(tx);
+                session_view::composer::record_send_click(s, surface, tx);
             }
         })
     } else {

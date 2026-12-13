@@ -9,7 +9,7 @@
 
 use opencode_kit::client::{Ticket, TicketKind, Write};
 use opencode_kit::model::{Message, NoticeKind, Part};
-use opencode_runtime::machines::take_back::{Effect, Event, Prompt};
+use opencode_runtime::machines::take_back::{Effect, Event, Owner, State};
 use rune::machine::Attempt;
 use serde_json::Value;
 
@@ -38,42 +38,66 @@ pub fn unanswered(messages: &[Message]) -> Option<(&str, std::borrow::Cow<'_, st
     (!answered).then(|| (id.as_str(), text.as_cow()))
 }
 
-/// Stop was asked for in `session`: it takes the prompt back only from an empty composer with
-/// nothing queued or pending, since a draft or a waiting prompt means the user has moved on
-/// (`adapter.ts:61-64`).
-pub fn stopped(host: &mut dyn RewindHost, session: &str) {
-    let waiting = host.inbox(session).is_some_and(|i| !i.items.is_empty() || i.compaction.is_some());
-    let clear = !waiting && host.capture_draft(session).is_empty();
-    step(host, session, Event::Stopped { clear });
-    // The fixture and the storybook answer as a server whose run the stop interrupted.
+// Close the edit race in packages/app/src/session/revert.ts:takeBack. A parked
+// composer or an in-progress IME/shell edit no longer belongs to this Stop.
+fn clear_revision(host: &dyn RewindHost, session: &str) -> Option<u64> {
+    if host.rewind().busy(session)
+        || host.inbox(session).is_some_and(|i| !i.items.is_empty() || i.compaction.is_some() || i.waiting_notices().next().is_some())
+    {
+        return None;
+    }
+    host.clear_draft_revision(session)
+}
+
+pub fn stopped(host: &mut dyn RewindHost, session: &str, attempt: Attempt) {
+    forget(host, session);
+    let Some(revision) = clear_revision(host, session) else { return };
+    let Some(t) = host.transcript(session) else { return };
+    let Some((id, _)) = unanswered(&t.messages) else { return };
+    let previous = t.messages.iter().rev().skip_while(|m| m.id() != id).nth(1).map(|m| m.id().to_owned());
+    let owner = Owner {
+        server: host.rewind_server().to_owned(), session: session.to_owned(),
+        message: id.to_owned(), previous, revision, attempt,
+    };
+    host.rewind_mut().taking.push(TakeBack { owner, state: State::Armed });
     if host.is_simulated() {
-        step(host, session, Event::Acknowledged { interrupted: true });
+        acknowledged(host, session, attempt, true);
     }
 }
 
-/// The server answered `session`'s interrupt.
-pub fn acknowledged(host: &mut dyn RewindHost, session: &str, interrupted: bool) {
-    if host.rewind().taking.contains_key(session) {
-        step(host, session, Event::Acknowledged { interrupted });
+fn find(host: &dyn RewindHost, session: &str, attempt: Option<Attempt>) -> Option<usize> {
+    host.rewind().taking.iter().rposition(|tb| {
+        tb.owner.session == session && tb.owner.server == host.rewind_server()
+            && match attempt {
+                Some(a) => tb.owner.attempt == a,
+                None => !matches!(tb.state, State::HistoryOnly(_)),
+            }
+    })
+}
+
+pub fn acknowledged(host: &mut dyn RewindHost, session: &str, attempt: Attempt, interrupted: bool) {
+    if let Some(i) = find(host, session, Some(attempt)) {
+        step(host, i, Event::Acknowledged { interrupted });
     }
 }
 
-/// `session`'s run ended.
 pub fn run_ended(host: &mut dyn RewindHost, session: &str) {
-    if !host.rewind().taking.contains_key(session) {
-        return;
+    if let Some(i) = find(host, session, None) {
+        step(host, i, Event::RunEnded);
     }
-    let found = host.transcript(session).and_then(|t| unanswered(&t.messages)).map(|(id, text)| (id.to_owned(), text.into_owned()));
-    let unanswered = found.map(|(message, text)| {
-        let draft = draft_from_message(host, &message, &text);
-        Prompt { message, draft }
-    });
-    step(host, session, Event::RunEnded { unanswered });
 }
 
-/// `Incoming::Settled` for a take-back's ticket.
 pub fn settled(host: &mut dyn RewindHost, session: &str, attempt: u32, ok: bool) {
-    step(host, session, Event::Settled { attempt: Attempt(attempt), ok });
+    let Some(i) = find(host, session, Some(Attempt(attempt))) else { return };
+    let owner = &host.rewind().taking[i].owner;
+    // Either transport can win: the prompt is still present, or the commit event
+    // already cut the transcript exactly at the captured boundary.
+    let owned = ok && clear_revision(host, session) == Some(owner.revision)
+        && host.transcript(session).is_some_and(|t| {
+            unanswered(&t.messages).is_some_and(|(id, _)| id == owner.message)
+                || t.messages.last().map(Message::id) == owner.previous.as_deref()
+        });
+    step(host, i, Event::Settled { ok, owned });
 }
 
 /// Window in which a refused step loaded from history is still fresh enough to restore its prompt
@@ -184,21 +208,35 @@ pub fn recall_recent_limit(host: &mut dyn RewindHost, session: &str) -> bool {
 
 /// A prompt went to `session`, a run started in it, or its stop failed: nothing is taken back.
 pub fn forget(host: &mut dyn RewindHost, session: &str) {
-    if host.rewind().taking.contains_key(session) {
-        step(host, session, Event::Forgotten);
+    if let Some(i) = find(host, session, None) {
+        step(host, i, Event::Forgotten);
     }
 }
 
-fn step(host: &mut dyn RewindHost, session: &str, event: Event<SavedDraft>) {
-    let effects = host.rewind_mut().taking.entry(session.to_owned()).or_default().step(event);
+fn step(host: &mut dyn RewindHost, i: usize, event: Event<SavedDraft>) {
+    let machine = &mut host.rewind_mut().taking[i];
+    let session = machine.owner.session.clone();
+    let effects = machine.step(event);
+    if matches!(machine.state, State::Idle) {
+        host.rewind_mut().taking.swap_remove(i);
+    }
     for effect in effects {
         match effect {
-            Effect::Commit { attempt, message } => commit(host, session, attempt, message),
-            // `revert.ts` `restore`: the prompt replaces the draft.
-            Effect::Restore { prompt } => {
-                host.exit_shell();
-                host.apply_draft(session, prompt.draft);
+            Effect::Check => {
+                let owner = &host.rewind().taking[i].owner;
+                let draft = host.transcript(&owner.session)
+                    .and_then(|t| unanswered(&t.messages))
+                    .filter(|(id, _)| *id == owner.message && clear_revision(host, &owner.session) == Some(owner.revision))
+                    .map(|(id, text)| draft_from_message(host, id, &text));
+                step(host, i, draft.map_or(Event::Forgotten, Event::Validated));
             }
+            Effect::Commit => {
+                let owner = &host.rewind().taking[i].owner;
+                let (attempt, message) = (owner.attempt, owner.message.clone());
+                commit(host, &session, attempt, message);
+            }
+            Effect::Restore(draft) => host.apply_draft(&session, draft),
+            Effect::Remember(draft) => host.remember_prompt(&session, draft),
         }
     }
 }
@@ -212,11 +250,11 @@ fn commit(host: &mut dyn RewindHost, session: &str, attempt: Attempt, message: S
         {
             t.messages.truncate(at);
         }
-        return step(host, session, Event::Settled { attempt, ok: true });
+        return settled(host, session, attempt.0, true);
     }
     let ticket = Ticket { kind: TicketKind::TakeBack, session: session.to_owned(), attempt: attempt.0 };
     let write = Write::TakeBack { session: session.to_owned(), message };
     if !host.send_write(Write::Tracked { ticket, write: Box::new(write) }) {
-        step(host, session, Event::Settled { attempt, ok: false });
+        settled(host, session, attempt.0, false);
     }
 }

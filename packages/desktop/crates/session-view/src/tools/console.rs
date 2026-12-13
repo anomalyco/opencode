@@ -101,7 +101,7 @@ fn outcome(c: &Call) -> Option<(String, bool)> {
 /// The shell a shell call's console reads its output from, and whether it reads it again each
 /// second, as Desktop's `run-machine.ts` decides: a call the model is still writing, or whose
 /// result carries the shell's final output (`completed`, `exited`, `timeout`, `killed`), reads
-/// nothing; one running, or whose shell the server still lists as running (`running`), polls;
+/// nothing; only a call with a live owner (as resolved by the host) polls;
 /// any other reads once. None for a call with no shell.
 pub fn follow<'a>(c: &Call<'a>, running: impl Fn(&str) -> bool) -> Option<(&'a str, bool)> {
     let sum = c.summary();
@@ -110,7 +110,7 @@ pub fn follow<'a>(c: &Call<'a>, running: impl Fn(&str) -> bool) -> Option<(&'a s
     if saved || *c.status == opencode_kit::model::ToolStatus::Pending {
         return None;
     }
-    Some((id, *c.status == opencode_kit::model::ToolStatus::Running || running(id)))
+    Some((id, running(id)))
 }
 
 /// Whether shell call `c`'s console shows: Desktop reads a shell's output only while its

@@ -98,16 +98,17 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
         // `tabIndex={mode === "normal" ? undefined : -1}` (`editor.tsx:1546-1569`).
         if live {
             let b = if s.composer_shell_mode() { b.tab_index(-1) } else { b };
+            let surface = super::submit_id(s, scope);
             b.help(label).help_above().on_press(move |s: &mut S, tx: &mut rune::Tx| {
                 if stop {
-                    stop_from_click(s, tx);
+                    stop_from_click(s, surface, tx);
                 } else {
-                    record_send_click(s);
                     if s.composer_shift_held() {
                         s.composer_send_in_place(tx);
                     } else {
                         s.composer_send(tx);
                     }
+                    record_send_click(s, surface, tx);
                 }
             })
         } else {

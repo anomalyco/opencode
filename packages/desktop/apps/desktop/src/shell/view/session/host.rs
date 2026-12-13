@@ -105,13 +105,7 @@ impl session_view::TimelineHost for App {
         self.kernel.slots.untracked(&crate::subagents::SHELLS).follow.version()
     }
     fn running_job(&self, job_id: &str) -> Option<opencode_kit::model::JobInfo> {
-        self.kernel
-            .slots
-            .untracked(&crate::subagents::SHELLS)
-            .jobs
-            .get(opencode_feature_subagents::SubagentsHost::server_scope(self))
-            .and_then(|tracker| tracker.running().find(|j| j.id == job_id))
-            .cloned()
+        self.running_jobs_untracked().find(|j| j.id == job_id).cloned()
     }
     fn turn_diffs(&self) -> bool {
         self.settings.turn_diffs
@@ -435,6 +429,11 @@ impl session_view::TimelineHost for App {
     }
     fn subagent_waiting(&self, child: &str) -> bool {
         state::subagent_waiting(self, child)
+    }
+    fn shell_job_running(&self, shell: &str) -> bool {
+        self.running_jobs_untracked().any(|j| {
+            matches!(&j.kind, opencode_kit::model::JobKind::Shell { shell_id, .. } if shell_id == shell)
+        })
     }
     fn shell_running(&self, shell: &str) -> bool {
         state::shell_running(self, shell)

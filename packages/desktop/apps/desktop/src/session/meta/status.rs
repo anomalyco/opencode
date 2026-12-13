@@ -76,7 +76,7 @@ impl App {
     /// permission request waiting on approval (`sessionBusy` when `root` is false).
     fn own_busy(&self, id: &str) -> bool {
         self.running.contains(id)
-            || self.inboxes.get(id).is_some_and(|inbox| !inbox.items.is_empty() || inbox.compaction.is_some())
+            || self.inbox_busy(id)
             || self.pending.iter().any(|p| matches!(p, Pending::Permission { .. }) && p.session() == id)
     }
 
@@ -84,8 +84,13 @@ impl App {
     /// or holds a live permission request waiting on approval (`sessionBusy`).
     pub fn family_busy(&self, root: &str) -> bool {
         self.has_live_family(root)
-            || self.inboxes.iter().any(|(id, inbox)| (!inbox.items.is_empty() || inbox.compaction.is_some()) && self.root_of(id) == root)
+            || self.inboxes.iter().any(|(id, inbox)| crate::stop::resuming(inbox) && self.root_of(id) == root)
             || self.pending.iter().any(|p| matches!(p, Pending::Permission { .. }) && self.root_of(p.session()) == root)
+    }
+
+    /// Ordinary queued prompts stay parked after interrupt (packages/core/src/session/execution.ts).
+    pub(crate) fn family_queued(&self, root: &str) -> usize {
+        self.inboxes.iter().filter(|(id, _)| self.root_of(id) == root).map(|(_, i)| i.queued().count()).sum()
     }
 
     /// Current server activity, excluding historical busy times and queued but inactive work.

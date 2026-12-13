@@ -76,7 +76,7 @@ impl App {
                 .then_with(|| a.session.id.cmp(&b.session.id))
         });
         let mut settled: Vec<(usize, Entry<'_>)> = active()
-            .filter(|e| matches!(e.status, InboxStatus::Done | InboxStatus::Failed | InboxStatus::Ready) && cutoff::passes(e.session, e.since, cutoff::for_server(self, e.server)))
+            .filter(|e| matches!(e.status, InboxStatus::Done | InboxStatus::Failed | InboxStatus::Ready | InboxStatus::Queued(_)) && cutoff::passes(e.session, e.since, cutoff::for_server(self, e.server)))
             .enumerate()
             .collect();
         fn settled_cmp((ia, a): &(usize, Entry<'_>), (ib, b): &(usize, Entry<'_>)) -> std::cmp::Ordering {

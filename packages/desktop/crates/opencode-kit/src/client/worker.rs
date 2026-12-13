@@ -515,8 +515,8 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
                                 })
                         }
                         Write::Interrupt(session) => server.stop(&session).map(|interrupted| {
-                            if let Some(interrupted) = interrupted {
-                                inbox_tx.send(Incoming::InterruptAcknowledged { session, interrupted }).ok();
+                            if let (Some(interrupted), Some(ticket)) = (interrupted, &ticket) {
+                                inbox_tx.send(Incoming::InterruptAcknowledged { session, attempt: ticket.attempt, interrupted }).ok();
                             }
                         }),
                         Write::Create { directory, text } => server.create_session(&directory).and_then(|info| {

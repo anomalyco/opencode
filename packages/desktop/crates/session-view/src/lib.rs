@@ -498,6 +498,8 @@ pub trait TimelineHost: Sized + 'static {
     fn shell_running(&self, _shell: &str) -> bool {
         false
     }
+    /// A live job owns this shell independently of its launching call.
+    fn shell_job_running(&self, _shell: &str) -> bool { false }
     fn prefetch_subagent(&self, _child: &str) {}
     fn open_subagent(&mut self, _parent: &str, _child: &str, _title: &str, _agent: &str, _tx: &mut Tx) {}
     /// Whether a session mention's badge in a prompt opens that session ([`open_session`]).

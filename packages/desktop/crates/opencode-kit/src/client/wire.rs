@@ -144,7 +144,7 @@ pub enum Incoming {
     /// Every worktree, and those of them OpenCode made (`managed`).
     Worktrees { project: String, directories: Vec<String>, managed: Vec<String> },
     Branches { directory: String, search: String, result: Result<Vec<String>, WireError> },
-    InterruptAcknowledged { session: String, interrupted: bool },
+    InterruptAcknowledged { session: String, attempt: u32, interrupted: bool },
     WorktreeCreated { project: String },
     RequestReplied(String),
     /// Outcome of saving an environment secret and replying to its `env-secret` form.

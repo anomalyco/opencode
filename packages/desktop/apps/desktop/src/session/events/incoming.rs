@@ -303,6 +303,15 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             let sid = info.id.clone();
             let promoted = Tracked::untracked(&s.queue.starts).has(&sid) && s.promote_start(&sid, Some(info.clone()), tx);
             if !promoted && info.busy.is_some() && Tracked::untracked(&s.queue.starts).has_promoted_rollback(&sid) { s.confirm_start_turn(&sid); }
+            // The interrupted run's Info read may land after its successor starts.
+            if Tracked::untracked(&s.running).contains(sid.as_str())
+                && let Some(old) = s.session_untracked(&sid)
+                && old.busy.is_some() && old.busy >= info.busy && old.busy >= info.idle
+            {
+                info.busy = old.busy;
+                info.idle = old.idle;
+                info.set_outcome(old.outcome_str());
+            }
             if rune::Tracked::untracked(&s.recent_page).would_record_info(&info) {
                 s.recent_page.record_info(&info);
             }
@@ -496,9 +505,8 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
         },
         Incoming::Worktrees { project, directories, managed } => s.worktrees_listed(project, directories, managed),
         Incoming::Branches { directory, search, result } => return s.branches_listed(&directory, &search, result.ok()),
-        Incoming::InterruptAcknowledged { session, interrupted } => {
-            if !interrupted { stop::confirmed(s, &session); }
-            crate::rewind::take_back::acknowledged(s, &session, interrupted);
+        Incoming::InterruptAcknowledged { session, attempt, interrupted } => {
+            stop::acknowledged(s, &session, attempt, interrupted);
         }
         Incoming::WorktreeCreated { project } => s.worktree_updated(&project),
         Incoming::RequestReplied(id) => s.reply_answered(&id, Ok(())),

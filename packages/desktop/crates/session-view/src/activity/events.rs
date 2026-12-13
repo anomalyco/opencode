@@ -57,6 +57,8 @@ pub struct Event {
     pub failed: bool,
     /// True while the originating tool call itself is still executing (`ToolStatus::Running`).
     pub running: bool,
+    /// Only an unresolved shell needs its exact owning call at draw time.
+    pub shell_call: Option<Box<str>>,
     /// What opening the row lists: a subagent's task or a shell's command.
     pub title: Option<String>,
     pub agent: Option<String>,
@@ -127,6 +129,7 @@ fn sanitize_error_line(line: &str) -> Option<String> {
 /// What a subagent or background shell call says happened (`toolEvent`), without expanding raw
 /// JSON payloads into `serde_json::Value`.
 pub fn tool_event_summary(
+    id: &str,
     name: &str,
     status: &ToolStatus,
     summary: &opencode_kit::model::ToolSummary,
@@ -155,6 +158,7 @@ pub fn tool_event_summary(
         kind,
         failed,
         running,
+        shell_call: (running && !subagent).then(|| id.into()),
         title: non_empty(if subagent { summary.input.description() } else { summary.input.command() })
             .or_else(|| subagent.then(|| summary.title(name)).filter(|t| !t.is_empty())),
         agent: if subagent { summary.agent_non_empty().map(str::to_owned) } else { None },
@@ -163,6 +167,9 @@ pub fn tool_event_summary(
         shell: if subagent { None } else { non_empty(summary.shell_id()) },
         count: summary.repeat_count(),
     };
+    if !subagent && matches!(summary.meta_status(), Some("exited" | "completed" | "killed" | "timeout" | "cancelled")) && !errored {
+        return Some(item(Verb::Ran, false));
+    }
     if *status == ToolStatus::Running {
         return Some(item(if follow_up { Verb::Updated } else { Verb::Started }, false));
     }
@@ -197,6 +204,7 @@ pub fn notice_event(n: &Notice) -> Option<Event> {
         kind: if f.subagent { Kind::Subagent } else { Kind::Shell },
         failed,
         running: false,
+        shell_call: None,
         title: f.data.clone().filter(|t| !t.is_empty()),
         agent: f.agent.clone(),
         session: f.child.as_deref().filter(|id| !id.is_empty()).map(|id| EventSession::Confirmed(id.to_owned())),

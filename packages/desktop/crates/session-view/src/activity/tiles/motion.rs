@@ -352,7 +352,7 @@ pub(super) fn corner_badge(
         TileState::Updated if opts.status == TileStatus::CheckPip && kind == TileKind::Subagent => {
             Some(pip_wrap(icon(&UPDATE_RING, PIP).key("upd-ring").color(p.icon).opacity(0.78)))
         }
-        TileState::Stopped if opts.status == TileStatus::CheckPip && matches!(kind, TileKind::Subagent | TileKind::Script) => {
+        TileState::Stopped if opts.status == TileStatus::CheckPip => {
             let sq = el().key("stop-sq").size(5.0, 5.0).radius(1.1).fill(p.icon_muted);
             Some((Cutout::Stop, badge_wrap(top, PIP_CENTER, 5.0, sq)))
         }

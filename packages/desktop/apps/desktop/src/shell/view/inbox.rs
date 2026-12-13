@@ -565,6 +565,9 @@ fn card(
         let mut end = row().key("end").gap(6.0).center_y();
         match e.status {
             InboxStatus::Ready => {}
+            InboxStatus::Queued(count) => {
+                end = end.child(text(opencode_i18n::plural!("session.queue.count", count)).key("queued").font(AGE).color(p.muted));
+            }
             InboxStatus::Working => end = end.child(activity_ring(p)),
             status => {
                 use session_view::style::{DOT, Dot, status_dot};

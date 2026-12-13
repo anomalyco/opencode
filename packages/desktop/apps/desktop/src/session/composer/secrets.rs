@@ -164,6 +164,22 @@ pub(crate) fn open_rotate(s: &mut App, secret: AttachedSecret, tx: &mut Tx) {
     tx.focus_when_shown(focus_key, tx.focus_visible());
 }
 
+/// Fingerprint only the active scope's draft and chip references. An open bar
+/// reserves the composer even before typing; never read the secret value.
+pub(crate) fn hash_payload(s: &App, h: &mut std::hash::DefaultHasher) -> bool {
+    use std::hash::Hash;
+    let key = scope_key(s);
+    let store = s.kernel.slots.untracked(&COMPOSER_SECRETS);
+    let draft = store.draft(&key);
+    let chips = store.attached(&key);
+    draft.map(|bar| (&bar.name.text, bar.scope.as_str(), &bar.project_id)).hash(h);
+    chips.len().hash(h);
+    for chip in chips {
+        (&chip.name, chip.scope.as_str(), &chip.project_id).hash(h);
+    }
+    draft.is_some() || !chips.is_empty()
+}
+
 pub(crate) fn has_open_draft(s: &App) -> bool {
     let key = scope_key(s);
     s.kernel.slots.get(&COMPOSER_SECRETS).draft(&key).is_some()

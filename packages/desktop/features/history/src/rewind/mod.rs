@@ -81,7 +81,7 @@ pub struct RewindState {
     /// Each session's rewinds, undos and redos (`machine.rs`).
     sessions: HashMap<String, SessionRevert>,
     /// Each session's prompt on its way back after a Stop (`take_back.rs`).
-    taking: HashMap<String, take_back::TakeBack>,
+    taking: Vec<take_back::TakeBack>,
     /// Failed step keys (`{session_id}:{assistant_id}:{created_ms}`) whose prompt was already
     /// recalled on a limit/Go refusal.
     recalled: HashSet<String>,
@@ -92,7 +92,7 @@ impl RewindState {
     pub fn busy(&self, session: &str) -> bool { self.sessions.get(session).is_some_and(SessionRevert::running) }
     /// True while a stop-induced prompt take-back is active for `session`.
     pub fn taking_back(&self, session: &str) -> bool {
-        self.taking.get(session).is_some_and(|tb| !matches!(tb.state, opencode_runtime::machines::take_back::State::Idle))
+        self.taking.iter().any(|tb| tb.owner.session == session)
     }
     pub fn menu_is(&self, session: &str, message_id: &str) -> bool {
         self.menu.as_ref().is_some_and(|(s, m)| s == session && m == message_id)
@@ -111,6 +111,10 @@ pub trait RewindHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn transcript_mut(&mut self, session: &str) -> Option<&mut Transcript>;
     fn inbox(&self, session: &str) -> Option<&Inbox>;
     fn inbox_mut(&mut self, session: &str) -> Option<&mut Inbox>;
+    fn rewind_server(&self) -> &str;
+    /// Content fingerprint of an empty, restorable composer, including transient payloads.
+    fn clear_draft_revision(&self, session: &str) -> Option<u64>;
+    fn remember_prompt(&mut self, session: &str, draft: SavedDraft);
     fn capture_draft(&self, session: &str) -> SavedDraft;
     fn apply_draft(&mut self, session: &str, draft: SavedDraft);
     fn exit_shell(&mut self) {}

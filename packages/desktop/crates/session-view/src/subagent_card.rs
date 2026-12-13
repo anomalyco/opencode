@@ -10,6 +10,7 @@ use opencode_kit::model::ToolStatus;
 pub enum State {
     Running,
     Done,
+    Stopped,
     Failed,
     /// A later call to the same agent took over while this one's work was under way.
     Steered,
@@ -44,6 +45,7 @@ impl Run {
     pub fn line(&self) -> String {
         match self.state {
             State::Running => self.steps.last().cloned().unwrap_or_else(|| opencode_i18n::t!("rune.subagent.starting").to_owned()),
+            State::Stopped => opencode_i18n::t!("ui.timeline.event.stopped").to_owned(),
             State::Done => self.result.clone().unwrap_or_else(|| opencode_i18n::t!("session.child.status.succeeded").to_owned()),
             State::Failed => self.error.clone().unwrap_or_else(|| opencode_i18n::t!("session.child.status.failed").to_owned()),
             State::Steered => opencode_i18n::t!("rune.subagent.steered").to_owned(),

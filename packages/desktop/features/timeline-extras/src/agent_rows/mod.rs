@@ -7,7 +7,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 
-use opencode_kit::model::{Assistant, Message, Part, SessionInfo, ToolStatus, Transcript};
+use opencode_kit::model::{Assistant, Message, Part, SessionInfo, Transcript};
 use rune::{Tx, WakeKey};
 use serde_json::Value;
 
@@ -34,6 +34,8 @@ pub trait AgentRowsHost: opencode_kernel::AppEnv {
     fn transcript(&self, id: &str) -> Option<&Transcript>;
     /// Set of currently running session IDs.
     fn running_sessions(&self) -> &HashSet<String>;
+    fn child_job_running(&self, child: &str) -> bool;
+    fn child_job_of(&self, parent: &str) -> Option<&str>;
     /// Whether the active session page (timeline + subagent bar) is currently visible on screen.
     fn session_view_visible(&self) -> bool {
         true
@@ -49,6 +51,7 @@ pub trait AgentRowsHost: opencode_kernel::AppEnv {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum RunOutcome {
     Succeeded,
+    Interrupted,
     Failed { error: Option<String> },
 }
 
@@ -59,7 +62,7 @@ impl RunOutcome {
 
     fn error(&self) -> Option<&str> {
         match self {
-            Self::Succeeded => None,
+            Self::Succeeded | Self::Interrupted => None,
             Self::Failed { error } => error.as_deref(),
         }
     }
@@ -190,8 +193,8 @@ impl Live {
             steps.map(|l| (l.list.len(), l.dropped, l.dropped_at, l.list.back().map(|(at, s)| (*at, s.as_str())))),
             began.copied(),
             run.map(|r| match r {
-                LiveRun::Running { started_at } => (1u8, *started_at, false, None),
-                LiveRun::Ended { ended_at, outcome } => (2u8, *ended_at, outcome.is_failed(), outcome.error()),
+                LiveRun::Running { started_at } => (*started_at, None, None),
+                LiveRun::Ended { ended_at, outcome } => (*ended_at, Some(std::mem::discriminant(outcome)), outcome.error()),
             }),
             ends.map(|e| (e.len(), e.back().copied())),
         )
@@ -357,6 +360,8 @@ pub fn note_agent(host: &mut dyn AgentRowsHost, ty: &str, data: &Value, sid: &st
         "session.execution.succeeded" | "session.execution.failed" | "session.execution.interrupted" => {
             let outcome = if ty == "session.execution.succeeded" {
                 RunOutcome::Succeeded
+            } else if ty == "session.execution.interrupted" {
+                RunOutcome::Interrupted
             } else {
                 let error = data["error"]["message"].as_str().or(data["error"].as_str()).map(str::to_owned);
                 RunOutcome::Failed { error }
@@ -388,48 +393,7 @@ pub fn forget_agent_steps(host: &mut dyn AgentRowsHost, child: &str) {
     }
 }
 
-/// How call `call` in `parent`, which started `child` or sent it more work, is going: only
-/// its own share of the child's work when other calls name the same child (`calls.rs`).
-pub fn agent_run(host: &dyn AgentRowsHost, parent: &str, call: &str, child: Option<&str>, status: &ToolStatus) -> Run {
-    let window = child.and_then(|c| calls::window(host, parent, call, c));
-    if let (Some(c), Some(w)) = (child, &window)
-        && let Some(next) = &w.next
-    {
-        return calls::earlier_run(host, c, w, next, status);
-    }
-    let from = window.and_then(|w| w.from);
-    let info = child.and_then(|c| host.session_info(c));
-    let running = *status == ToolStatus::Running || child.is_some_and(|c| subtree_running(host, c));
-    let ended = child.and_then(|c| host.agent_rows().ended_run(c)).filter(|_| !running);
-    // A call to an agent that had finished, before its new run starts.
-    let waking = ended.is_some_and(|(at, _)| from.is_some_and(|f| at < f));
-    let (running, ended) = (running || waking, ended.filter(|_| !waking));
-    let failed = *status == ToolStatus::Error
-        || ended.is_some_and(|(_, o)| o.is_failed())
-        || info.and_then(|i| i.outcome_str()) == Some("failed");
-    let state = if running { State::Running } else if failed { State::Failed } else { State::Done };
-    // Its steps start with its own call or the child's latest run, whichever came later.
-    let began = child.and_then(|c| host.agent_rows().began.get(c).copied());
-    let since = from.max(began);
-    let (steps, taken) = match child.and_then(|c| steps_in(host, c, since, None)).filter(|s| !s.0.is_empty()) {
-        Some(s) => s,
-        None => (child.and_then(|c| last_tool(host, c, from)).into_iter().collect(), 0),
-    };
-    let ms = info.filter(|i| i.created > 0).map(|i| {
-        let start = i.created.max(from.unwrap_or(0));
-        if running {
-            return run_clock(host) - run_started(host, &i.id, None).max(start);
-        }
-        let end = match ended {
-            Some((at, _)) => at,
-            None => i.idle.unwrap_or(i.updated).max(i.created),
-        };
-        end - start
-    });
-    let result = (state == State::Done).then(|| child.and_then(|c| answer(host, c, from, None))).flatten();
-    let error = (state == State::Failed).then(|| ended.and_then(|(_, o)| o.error()).and_then(first_line)).flatten();
-    Run { state, steps, taken, ms, result, error }
-}
+pub use calls::agent_run;
 
 /// When `child`'s current run started, as Desktop dates it (`session/requests/background.ts`):
 /// the latest call to it (`call`, when it began running), else the child's creation. A long
@@ -507,7 +471,11 @@ pub fn poll(host: &mut dyn AgentRowsHost, tx: &mut Tx) -> bool {
     }
     let visible = host.session_view_visible();
     let active_sid = visible.then(|| host.active_session_id()).flatten();
-    if host.running_sessions().is_empty() || active_sid.is_none() {
+    let Some(active_sid) = active_sid.filter(|id| {
+        !host.running_sessions().is_empty()
+            || ((host.agent_rows().observed_sec.get().is_some() || host.agent_rows().polled.is_some())
+                && host.child_job_of(id).is_some())
+    }) else {
         let rows = host.agent_rows();
         if rows.poll_cache.borrow().is_some() {
             *rows.poll_cache.borrow_mut() = None;
@@ -520,8 +488,7 @@ pub fn poll(host: &mut dyn AgentRowsHost, tx: &mut Tx) -> bool {
         }
         disarm_clock(host, tx);
         return false;
-    }
-    let active_sid = active_sid.unwrap();
+    };
     let poll_stamp = host.poll_stamp();
     // O(1) steady-state fast exits before calling `host.now_ms()` (`SystemTime::now()`),
     // allocating strings, or walking 32-deep session ancestor chains:
@@ -543,7 +510,7 @@ pub fn poll(host: &mut dyn AgentRowsHost, tx: &mut Tx) -> bool {
                     && now_clock.is_finite()
                     && now_clock >= armed_at
                     && now_clock + 1e-6 < due_clock
-                    && running.contains(witness.as_str()) =>
+                    && (running.contains(witness.as_str()) || host.child_job_running(witness)) =>
                 {
                     let prev_sec = rows.polled.map(|ms| ms.div_euclid(1000));
                     let obs = rows.observed_sec.get();
@@ -792,5 +759,9 @@ fn find_shown_running_subagent<'a>(host: &'a dyn AgentRowsHost, active_id: &str)
             return (Some(r.as_str()), all_loaded);
         }
     }
-    (None, all_loaded)
+    // A detached job can outlive both executions. A foreground call can also
+    // acquire its child ID before the child's execution.started is delivered.
+    let job = host.child_job_of(active_id);
+    let parent = host.running_sessions().get(active_id).map(String::as_str);
+    (job.or(parent), all_loaded)
 }

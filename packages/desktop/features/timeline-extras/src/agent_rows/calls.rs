@@ -37,16 +37,78 @@ pub fn calls_to<'a>(host: &'a dyn AgentRowsHost, parent: &str, child: &str) -> V
     out
 }
 
-/// Call `call`'s window of `child`'s work, or None when it is the child's only call.
+/// Call `call`'s window of `child`'s work, including the first call.
 pub fn window(host: &dyn AgentRowsHost, parent: &str, call: &str, child: &str) -> Option<Window> {
     let calls = calls_to(host, parent, child);
-    if calls.len() < 2 {
-        return None;
-    }
     let k = calls.iter().position(|c| c.0 == call)?;
     let created = host.session_info(child).map(|i| i.created).filter(|c| *c > 0);
     let from = if k == 0 { calls[0].1.or(created) } else { calls[k].1 };
     Some(Window { from, next: calls.get(k + 1).map(|c| c.1) })
+}
+
+/// How call `call` in `parent`, which started `child` or sent it more work, is going: only
+/// its own share of the child's work when other calls name the same child (`calls.rs`).
+pub fn agent_run(host: &dyn AgentRowsHost, parent: &str, call: &str, child: Option<&str>, status: &ToolStatus) -> Run {
+    use super::{first_line, last_tool, run_clock, run_started};
+    let window = child.and_then(|c| window(host, parent, call, c));
+    if let (Some(c), Some(w)) = (child, &window)
+        && let Some(next) = &w.next
+    {
+        return earlier_run(host, c, w, next, status);
+    }
+    let from = window.and_then(|w| w.from);
+    let info = child.and_then(|c| host.session_info(c));
+    // A recorded end belongs to this call unless a newer call woke the same child.
+    // Raw Running is only a claim on the foreground step, not a second owner.
+    let ended = child.and_then(|c| host.agent_rows().ended_run(c));
+    let waking = ended.is_some_and(|(at, _)| from.is_some_and(|start| at < start));
+    let ended = ended.filter(|_| !waking);
+    let last_idle = info.and_then(|i| i.idle.get()).filter(|at| {
+        from.is_some_and(|start| *at >= start) && info.and_then(|i| i.busy.get()).is_none_or(|busy| busy <= *at)
+    });
+    let foreground = *status == ToolStatus::Running && host.running_sessions().contains(parent)
+        && host.transcript(parent).is_some_and(|t| session_view::tools::owns_call(t, call));
+    // A live child outranks the launching call's end, even if its parent was interrupted.
+    let detached = child.is_some_and(|c| host.child_job_running(c) || super::subtree_running(host, c));
+    let terminal = ended.is_some() || last_idle.is_some() || *status == ToolStatus::Error;
+    let activity = session_view::tools::CallActivity::resolve(foreground || waking, detached, !detached && terminal);
+    let running = activity.live();
+    let outcome = ended.map(|(_, o)| o);
+    let state = if running {
+        State::Running
+    } else if matches!(outcome, Some(super::RunOutcome::Interrupted))
+        || (last_idle.is_some() && info.and_then(|i| i.outcome_str()) == Some("interrupted"))
+        || (*status == ToolStatus::Running && activity == session_view::tools::CallActivity::Orphan)
+    {
+        State::Stopped
+    } else if *status == ToolStatus::Error || outcome.is_some_and(super::RunOutcome::is_failed)
+        || (outcome.is_none() && info.and_then(|i| i.outcome_str()) == Some("failed"))
+    {
+        State::Failed
+    } else {
+        State::Done
+    };
+    // Its steps start with its own call or the child's latest run, whichever came later.
+    let began = child.and_then(|c| host.agent_rows().began.get(c).copied());
+    let since = from.max(began);
+    let (steps, taken) = match child.and_then(|c| steps_in(host, c, since, None)).filter(|s| !s.0.is_empty()) {
+        Some(s) => s,
+        None => (child.and_then(|c| last_tool(host, c, from)).into_iter().collect(), 0),
+    };
+    let ms = info.filter(|i| i.created > 0).map(|i| {
+        let start = i.created.max(from.unwrap_or(0));
+        if running {
+            return run_clock(host) - run_started(host, &i.id, None).max(start);
+        }
+        let end = match ended {
+            Some((at, _)) => at,
+            None => i.idle.unwrap_or(i.updated).max(i.created),
+        };
+        (end - start).max(0)
+    });
+    let result = (state == State::Done).then(|| child.and_then(|c| answer(host, c, from, None))).flatten();
+    let error = (state == State::Failed).then(|| ended.and_then(|(_, o)| o.error()).and_then(first_line)).flatten();
+    Run { state, steps, taken, ms, result, error }
 }
 
 /// The run of a call a later one followed: done or failed when the child ended before the

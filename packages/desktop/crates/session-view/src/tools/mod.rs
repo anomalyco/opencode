@@ -43,6 +43,8 @@ use crate::palette::Pal;
 use crate::style::{HOVER_FADE, INSTANT, TOOL_CODE, UI, arrow, readable};
 
 pub(crate) use console::{MAX_H as CONSOLE_MAX_H, current_output, current_output_len, script_console};
+mod activity;
+pub use activity::{CallActivity, owns_call};
 pub use console::{console_open, follow as shell_follow};
 pub use details::{is_open as details_open, on_key as details_key, overlay as details_overlay};
 pub use files::{draws_card as file_draws_card, group as file_group, is_file_tool, shut_files};
