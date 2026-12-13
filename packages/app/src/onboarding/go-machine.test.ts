@@ -500,6 +500,54 @@ describe("activation and model selection", () => {
     ])
   })
 
+  test("the first Go model is skipped when only workspaces allowing Global regions can use it", () => {
+    const result = transitionGoMachine(atActivating(), {
+      type: "modelsSynced",
+      at: 31_000,
+      models: [
+        model("opencode-go", "deepseek-v4-pro"),
+        model("opencode-go", "deepseek-v4.1-flash"),
+        model("opencode-go", "kimi-k3"),
+      ],
+    })
+
+    expect(stateOf(result)).toMatchObject({
+      type: "active",
+      model: { providerID: "opencode-go", modelID: "deepseek-v4.1-flash" },
+      needsModelChoice: false,
+    })
+    expect(result.effects).toEqual([
+      { type: "selectModel", model: { providerID: "opencode-go", modelID: "deepseek-v4.1-flash" } },
+    ])
+  })
+
+  test("a Go selection activation skips is kept, so a workspace that allows Global regions keeps using it", () => {
+    const result = transitionGoMachine(atActivating(), {
+      type: "modelsSynced",
+      at: 31_000,
+      models: [model("opencode-go", "deepseek-v4-pro"), model("opencode-go", "deepseek-v4.1-flash")],
+      selection: { providerID: "opencode-go", modelID: "deepseek-v4-pro" },
+    })
+
+    expect(stateOf(result)).toMatchObject({
+      type: "active",
+      model: { providerID: "opencode-go", modelID: "deepseek-v4-pro" },
+    })
+    expect(result.effects).toEqual([])
+  })
+
+  test("a catalog whose Go models all need Global regions offers the picker instead of selecting one", () => {
+    const result = transitionGoMachine(atActivating(), {
+      type: "modelsSynced",
+      at: 31_000,
+      models: [model("opencode-go", "deepseek-v4-pro"), model("opencode-go", "deepseek-v4-flash")],
+    })
+
+    expect(stateOf(result)).toMatchObject({ type: "active", needsModelChoice: true })
+    expect(stateOf(result)).not.toHaveProperty("model")
+    expect(result.effects).toEqual([])
+  })
+
   test("a free current selection is replaced", () => {
     const result = transitionGoMachine(atActivating(), {
       type: "modelsSynced",
@@ -606,6 +654,22 @@ describe("selectGoModel", () => {
         undefined,
       ),
     ).toEqual({ providerID: "opencode-go", modelID: "new" })
+  })
+
+  test("never picks a Go model that needs Global regions", () => {
+    expect(selectGoModel([model("opencode-go", "deepseek-v4-pro")], undefined)).toBeUndefined()
+    expect(
+      selectGoModel(
+        [model("opencode-go", "deepseek-v4-pro"), model("opencode-go", "kimi-k3")],
+        undefined,
+      ),
+    ).toEqual({ providerID: "opencode-go", modelID: "kimi-k3" })
+    expect(
+      selectGoModel(
+        [freeModel, model("opencode-go", "deepseek-v4-pro"), model("opencode-go", "kimi-k3")],
+        { providerID: "opencode", modelID: "big-pickle" },
+      ),
+    ).toEqual({ providerID: "opencode-go", modelID: "kimi-k3" })
   })
 
   test("keeps a current selection it cannot prove is free", () => {
