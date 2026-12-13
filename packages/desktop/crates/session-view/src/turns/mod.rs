@@ -574,9 +574,9 @@ pub(crate) fn fold_turn<'a>(
                     let sum = payload.summary();
                     let rule = rules::rule_summary(name, sum);
                     if rule.hidden { continue; }
-                    if name != "wait" && rules::stopped_summary(status, sum) && sum.input.empty_input {
+                    if rules::stopped_summary(status, sum) && sum.input.empty_input {
                         // Reserve the original slot even when its first call no longer paints.
-                        if acc.key.is_none() && !rule.alone && rule.category != Category::Subagents
+                        if acc.key.is_none() && name != "wait" && !rule.alone && rule.category != Category::Subagents
                             && detail.placement(rule.category) == Placement::Grouped
                         {
                             let loc = Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Direct };
