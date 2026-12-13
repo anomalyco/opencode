@@ -38,21 +38,13 @@ struct SideWriteGuard {
 }
 
 impl SideWriteGuard {
-    fn commit(mut self) {
-        self.done = true;
-        self.committed.store(self.seq, Ordering::Release);
-    }
-
-    fn superseded(mut self) {
-        self.done = true;
-    }
+    fn commit(mut self) { self.done = true; self.committed.store(self.seq, Ordering::Release); }
+    fn superseded(mut self) { self.done = true; }
 }
 
 impl Drop for SideWriteGuard {
     fn drop(&mut self) {
-        if !self.done && self.seq_arc.load(Ordering::Acquire) == self.seq {
-            self.aborted.store(self.seq, Ordering::Release);
-        }
+        if !self.done && self.seq_arc.load(Ordering::Acquire) == self.seq { self.aborted.store(self.seq, Ordering::Release); }
     }
 }
 
@@ -166,6 +158,7 @@ struct SidePersistCache {
     rest: SideWriteTrack,
     preview_liveness: Cell<Option<[u64; 9]>>,
     clean_tick: Cell<Option<CleanPersistTick>>,
+    prev_focused: Cell<bool>,
     async_in_flight: Arc<AtomicUsize>,
     async_outcome_gen: Arc<AtomicU64>,
 }
@@ -284,6 +277,7 @@ impl RestoreHost for App {
             side: slots.version(&crate::panels::SIDE),
             browser: rune::Tracked::version(&self.workspace_panes.browser),
             restore: slots.version(&RESTORE),
+            parked_drafts: slots.untracked(&RESTORE).parked_drafts_version(),
             add_menu: slots.version(&crate::add_menu::ADD_MENU),
             quote: slots.version(&crate::quote::QUOTE),
             home_state: slots.version(&crate::projects::HOME_STATE),
@@ -657,18 +651,14 @@ impl App {
     fn flush_launch_saved(&mut self) {
         crate::launch::save_first_screen(self);
         let (had_side, had_rest) = self.kernel.slots.untracked(&SIDE_PERSIST).cancel_async_writes();
-        if had_side {
-            persist::clear_written_window_key(self, "side");
-        }
-        if had_rest {
-            persist::clear_written_window_key(self, "side.rest");
-        }
+        if had_side { persist::clear_written_window_key(self, "side"); }
+        if had_rest { persist::clear_written_window_key(self, "side.rest"); }
         self.kernel.slots.untracked(&RESTORE).invalidate_cached_stamps();
     }
 
-    pub fn restore_ui(&mut self, doc: &WindowDoc, server: &str) { restore_ui(self, doc, server); }
+    pub fn restore_ui(&mut self, doc: &WindowDoc, server: &str) { restore_ui(self, doc, server); self.kernel.slots.untracked(&RESTORE).note_parked_drafts_changed(); }
     pub fn tell_storage_notice(&mut self) -> bool { tell_storage_notice(self) }
-    pub fn hydrate_restore(&mut self) -> bool { !self.window.is_settings() && hydrate_restore(self) }
+    pub fn hydrate_restore(&mut self) -> bool { let c = !self.window.is_settings() && hydrate_restore(self); if c { self.kernel.slots.untracked(&RESTORE).note_parked_drafts_changed(); } c }
     pub fn resume_settings_page(&mut self) { resume_settings_page(self); }
 
     pub fn save_on_close(&mut self) {
@@ -688,10 +678,22 @@ impl App {
         save_on_quit(self);
     }
 
-    pub(crate) fn show_draft(&mut self) -> bool { show_draft(self) }
+    pub(crate) fn show_draft(&mut self) -> bool {
+        let flush = !self.stage_active() && self.persists() && { let r = self.kernel.slots.untracked(&RESTORE); r.shown != draft_key(&self.route) && r.has_pending_draft_debounce() };
+        if flush { persist::flush_pending_active_draft(self); }
+        let changed = show_draft(self);
+        if changed { self.kernel.slots.untracked(&RESTORE).note_parked_drafts_changed(); }
+        changed
+    }
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn draft_documents(&self) -> HashMap<String, String> { draft_documents(self) }
-    pub(crate) fn draft_document_of(&self, k: &str) -> Option<String> { draft_document_of(self, k) }
+    pub(crate) fn flush_pending_draft(&mut self) {
+        if self.persists() && self.kernel.slots.untracked(&RESTORE).has_pending_draft_debounce() { persist::flush_pending_active_draft(self); }
+    }
+    pub(crate) fn draft_document_of(&self, k: &str) -> Option<String> {
+        if self.persists() && let Some((doc, draft)) = persist::prepare_shown_draft_for_handoff(self) { crate::storage::set_doc(&doc, Some(draft)); }
+        draft_document_of(self, k)
+    }
     pub fn poll_restore(&mut self, now: bool) {
         self.kernel.slots.untracked(&SIDE_PERSIST).clean_tick.set(None);
         if !self.window.is_settings() { persist::poll_restore_side(self, now); }
@@ -699,7 +701,7 @@ impl App {
     pub(crate) fn composer_holds(&self, key: &str) -> bool { composer_holds(self, key) }
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn draft_parked(&self, key: &str) -> Option<Parked> { draft_parked(self, key) }
-    pub(crate) fn park_draft(&mut self, key: String, text: String, parked: Parked) { park_draft(self, key, text, parked); }
+    pub(crate) fn park_draft(&mut self, key: String, text: String, parked: Parked) { park_draft(self, key, text, parked); self.kernel.slots.untracked(&RESTORE).note_parked_drafts_changed(); }
     pub(crate) fn draft_has_content(&self, key: &str) -> bool { draft_has_content(self, key) }
     pub(crate) fn has_pending_draft_blobs(&self) -> bool {
         let Some(key) = draft_key(&self.route) else { return false };
@@ -710,28 +712,26 @@ impl App {
         self.kernel.slots.untracked(&RESTORE).has_any_draft_blobs(&key)
     }
     pub(crate) fn cancel_draft_blobs(&mut self, key: &str) {
-        if self.kernel.slots.untracked(&RESTORE).has_any_draft_blobs(key) {
-            self.kernel.slots.get_mut(&RESTORE).cancel_draft_blobs(key);
-        }
+        if self.kernel.slots.untracked(&RESTORE).has_any_draft_blobs(key) { self.kernel.slots.get_mut(&RESTORE).cancel_draft_blobs(key); }
     }
     pub(crate) fn cancel_pending_draft_blobs(&mut self, key: &str) {
-        if self.kernel.slots.untracked(&RESTORE).has_pending_draft_blobs(key) {
-            self.kernel.slots.get_mut(&RESTORE).cancel_pending_draft_blobs(key);
-        }
+        if self.kernel.slots.untracked(&RESTORE).has_pending_draft_blobs(key) { self.kernel.slots.get_mut(&RESTORE).cancel_pending_draft_blobs(key); }
     }
     pub(crate) fn promote_draft_blobs(&mut self, from: &str, to: &str) {
-        if self.kernel.slots.untracked(&RESTORE).has_any_draft_blobs(from) {
-            self.kernel.slots.get_mut(&RESTORE).promote_draft_blobs(from, to);
-        }
+        if self.kernel.slots.untracked(&RESTORE).has_any_draft_blobs(from) { self.kernel.slots.get_mut(&RESTORE).promote_draft_blobs(from, to); }
     }
     pub(crate) fn retry_unhydrated_draft_blobs(&mut self, key: &str, mark_retried: bool) -> bool {
-        if !self.kernel.slots.untracked(&RESTORE).has_retryable_unhydrated_blobs(key) {
-            return false;
-        }
-        retry_unhydrated_draft_files(self, key, mark_retried)
+        if !self.kernel.slots.untracked(&RESTORE).has_retryable_unhydrated_blobs(key) { return false; }
+        let retried = retry_unhydrated_draft_files(self, key, mark_retried);
+        if retried { self.kernel.slots.untracked(&RESTORE).note_parked_drafts_changed(); }
+        retried
     }
-    pub(crate) fn park_shown_draft(&mut self) { park_shown_draft(self); }
-    pub(crate) fn drop_shown_draft(&mut self) { drop_shown_draft(self); }
+    pub(crate) fn park_shown_draft(&mut self) {
+        if self.persists() && self.kernel.slots.untracked(&RESTORE).has_pending_draft_debounce() { persist::flush_pending_active_draft(self); }
+        park_shown_draft(self);
+        self.kernel.slots.untracked(&RESTORE).note_parked_drafts_changed();
+    }
+    pub(crate) fn drop_shown_draft(&mut self) { self.kernel.slots.untracked(&RESTORE).reset_draft_debounce(); drop_shown_draft(self); self.kernel.slots.untracked(&RESTORE).note_parked_drafts_changed(); }
     pub(crate) fn land_upload(&mut self, server: &ServerKey, key: Option<&str>, r: PathAttachment) { land_upload(self, server, key, r); }
     pub(crate) fn land_place(&mut self, id: &str, tx: &mut Tx) -> bool { land_place(self, id, tx) }
     pub(crate) fn poll_places(&mut self, now: f64, tx: &mut Tx) -> bool { poll_places(self, now, tx) }
@@ -747,7 +747,7 @@ impl Feature<App> for RestoreFeature {
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
         use crate::tick::stage;
-        builder.register_slot(&RESTORE).register_slot(&KEPT_PLACES).register_slot(&SIDE_PERSIST);
+        builder.register_slot(&RESTORE).register_slot(&crate::view::COMPOSER_EDITOR_REGION).register_slot(&KEPT_PLACES).register_slot(&SIDE_PERSIST);
         builder.schedule(stage::INGEST_HYDRATE, "restore.places", |s, now, tx| s.poll_places(now, tx));
         // Precaution: both `restore.places` and `restore.undo` write to restore state and storage.
         builder.schedule(stage::INGEST_HYDRATE, "restore.undo", |s, now, tx| { s.poll_undo(now, tx); false }).after("restore.places");
@@ -763,7 +763,9 @@ impl Feature<App> for RestoreFeature {
             changed |= crate::crash_notice::poll(s);
             let cache = s.kernel.slots.untracked(&SIDE_PERSIST);
             let r = s.kernel.slots.untracked(&RESTORE);
-            if !changed
+            let focused = rune::Tracked::untracked(&s.window).focused;
+            let blur_flush = !is_settings && cache.prev_focused.replace(focused) && !focused && r.has_pending_draft_debounce();
+            if !changed && !blur_flush
                 && let Some(c) = cache.clean_tick.get()
                 && c.is_settings == is_settings && now.is_finite() && now < c.next_due_clock
                 && c.tracked_epoch == rune::tracked::current_mutation_epoch()
@@ -773,6 +775,7 @@ impl Feature<App> for RestoreFeature {
                 && (is_settings || r.hydrated()) && !persist::has_pending_restore_blobs(r)
             { return false; }
             let outcome_before = cache.async_outcome_gen.load(Ordering::Acquire);
+            if blur_flush { s.kernel.slots.untracked(&SIDE_PERSIST).clean_tick.set(None); persist::poll_restore_side(s, false); }
             { let _guard = InPersistTickGuard::enter(); changed |= persist::poll_persist_tick_side(s, now, tx, is_settings); }
             let cache = s.kernel.slots.untracked(&SIDE_PERSIST);
             let next_clean = (!changed && !cache.has_async_work(outcome_before))

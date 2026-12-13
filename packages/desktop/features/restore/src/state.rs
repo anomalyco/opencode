@@ -17,9 +17,10 @@ pub(crate) use digest::{Digest, Written, digest_str, digest_value};
 mod draft_text;
 
 pub(crate) use debounce::{
-    PersistDebounce, PersistDebounceEffect, PersistDebounceEvent, PreviewDebounceEffect,
-    PreviewDebounceEvent, PreviewRouteDebounce, RouteDraftDebounce, RouteDraftDebounceEffect,
-    RouteDraftDebounceEvent,
+    DRAFT_PERSIST_WAKE_KEY, DraftPersistDebounce, DraftPersistDebounceEffect,
+    DraftPersistDebounceEvent, PersistDebounce, PersistDebounceEffect, PersistDebounceEvent,
+    PreviewDebounceEffect, PreviewDebounceEvent, PreviewRouteDebounce, RouteDraftDebounce,
+    RouteDraftDebounceEffect, RouteDraftDebounceEvent,
 };
 pub use draft_text::DraftText;
 pub(crate) use draft_text::{
@@ -259,6 +260,7 @@ pub struct RestoreVersions {
     pub side: u64,
     pub browser: u64,
     pub restore: u64,
+    pub parked_drafts: u64,
     pub add_menu: u64,
     pub quote: u64,
     pub home_state: u64,
@@ -329,8 +331,13 @@ pub struct Restore {
     /// Last seen monotonic version tuple from `RestoreHost::restore_versions` (`Cell` so recording
     /// post-write versions never bumps the `RESTORE` tracked slot).
     pub(crate) versions: Cell<Option<RestoreVersions>>,
+    /// Monotonic revision bumped strictly when `drafts`, `parked`, or `blobs` mutate (`Cell`),
+    /// decoupling `full_drafts_changed` from unrelated `RESTORE` bumps during single-tab typing.
+    pub(crate) parked_drafts_rev: Cell<u64>,
     /// Debounce phase for per-frame scheduled `restore.persist` ticks (`Cell`: zero slot bumps).
     pub(crate) debounce: Cell<PersistDebounce>,
+    /// Debounce phase coalescing active-composer draft journaling (`Cell`: zero slot bumps).
+    pub(crate) draft_debounce: Cell<DraftPersistDebounce>,
     /// Debounce phase coalescing route-driven draft stamps during rapid tab switching (`Cell`).
     pub(crate) route_draft_debounce: Cell<RouteDraftDebounce>,
     /// Last observed `route` version in `flush_drafts_immediate` (`Cell`), independent of
@@ -412,6 +419,31 @@ impl Restore {
             .and_then(DraftText::first_nonblank_line)
     }
 
+    /// Monotonic version of parked drafts, parked parts, and blob tracking (excluding unrelated
+    /// `RESTORE` slot bumps such as undo saves, copies, previews, or inbox disclosures).
+    #[inline]
+    pub fn parked_drafts_version(&self) -> u64 {
+        self.parked_drafts_rev.get().wrapping_add(self.blobs.revision)
+    }
+
+    /// Marks parked draft / blob maps as mutated without bumping the tracked `RESTORE` slot.
+    #[inline]
+    pub fn note_parked_drafts_changed(&self) {
+        self.parked_drafts_rev.set(self.parked_drafts_rev.get().wrapping_add(1));
+    }
+
+    /// Whether active-composer draft journaling is waiting on its trailing debounce deadline.
+    #[inline]
+    pub fn has_pending_draft_debounce(&self) -> bool {
+        self.draft_debounce.get().is_pending()
+    }
+
+    /// Clears any pending active-composer draft debounce (used when discarding the shown draft).
+    #[inline]
+    pub fn reset_draft_debounce(&self) {
+        DraftPersistDebounce::reset(&self.draft_debounce);
+    }
+
     /// Replaces parked draft text for `key` (removing blank entries).
     pub fn set_draft_text(&mut self, key: String, text: String) {
         if text.trim().is_empty() {
@@ -419,6 +451,7 @@ impl Restore {
         } else {
             self.drafts.insert(key, DraftText::live(text));
         }
+        self.note_parked_drafts_changed();
     }
 
     /// Removes in-memory draft text, parked parts, parked editor, and pending/unhydrated blob
@@ -428,6 +461,7 @@ impl Restore {
         self.parked.remove(key);
         self.edits.remove(key);
         self.blobs.clear_draft(key);
+        self.note_parked_drafts_changed();
     }
 
     /// Whether draft `key` has in-flight SQLite attachment blob reads (guards Send/Queue/Steer).
@@ -452,12 +486,20 @@ impl Restore {
 
     /// Cancels in-flight and retained unhydrated blob tracking for `key` (on discard/promote/tear).
     pub fn cancel_draft_blobs(&mut self, key: &str) -> bool {
-        self.blobs.clear_draft(key)
+        let changed = self.blobs.clear_draft(key);
+        if changed {
+            self.note_parked_drafts_changed();
+        }
+        changed
     }
 
     /// Cancels only in-flight blob reads for `key`, preserving any retained `unhydrated` stubs.
     pub fn cancel_pending_draft_blobs(&mut self, key: &str) -> bool {
-        self.blobs.clear_pending(key)
+        let changed = self.blobs.clear_pending(key);
+        if changed {
+            self.note_parked_drafts_changed();
+        }
+        changed
     }
 
     /// Cancels in-flight reads on `from` and transfers any retained `unhydrated` stubs to `to`
@@ -467,6 +509,7 @@ impl Restore {
         if from != to {
             self.blobs.move_unhydrated(from, to);
         }
+        self.note_parked_drafts_changed();
     }
 
     pub(crate) fn has_collection_slack(&self) -> bool {
@@ -504,6 +547,7 @@ impl Restore {
         self.stamp.set(None);
         self.versions.set(None);
         self.debounce.set(PersistDebounce::Clean);
+        self.draft_debounce.set(DraftPersistDebounce::Clean);
         self.route_draft_debounce.set(RouteDraftDebounce::Clean);
         self.last_seen_route.set(None);
         self.preview_debounce.set(PreviewRouteDebounce::Unseen);

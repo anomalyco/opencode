@@ -14,12 +14,26 @@ pub(super) mod touch;
 pub(super) use dock::composer_dock;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use dock::composer_in;
+pub(crate) use dock::COMPOSER_EDITOR_REGION;
 pub(super) use dock::{
     composer, composer_dock_hash, composer_dock_with, composer_launch_token, selected_model_badge,
 };
 
 // ---------------------------------------------------------------------------------------------
 // Composer and status bar
+
+fn composer_on_change_guards(s: &App) -> (u64, u64, u64, u64, u64, u64, u64) {
+    let slots = &s.kernel.slots;
+    (
+        dock::dictation_stamp(s),
+        crate::plugin_host::services::composer_state::ghost_version(s),
+        slots.version(&crate::tab_hints::TAB_HINTS),
+        slots.version(&crate::add_menu::ADD_MENU),
+        slots.version(&crate::quote::QUOTE),
+        slots.version(&crate::suggestions::SUGGEST),
+        rune::Tracked::version(s.composer_ext.attach.queue_tracked()),
+    )
+}
 
 fn composer_attachment_pairs(app: &App) -> Vec<(String, String)> {
     app.composer_ext
@@ -394,7 +408,7 @@ impl ComposerHost for App {
         self.kernel.slots.get(&crate::suggestions::SUGGEST).state.held_height()
     }
     fn composer_on_change(&mut self, tx: &mut Tx) {
-        tx.follow_edge();
+        let before = composer_on_change_guards(self);
         crate::dictation::dismiss_error(self);
         crate::plugin_host::services::composer_state::on_composer_edit(self);
         crate::tab_hints::cancel(self, tx);
@@ -408,10 +422,21 @@ impl ComposerHost for App {
         {
             // The + button and the pickers fade out over 200 ms (`editor.tsx:178-182`).
             tx.animated();
+            tx.follow_edge();
             return;
         }
         crate::quote::typed(self, tx);
         self.suggest_input(tx);
+        if !self.composer_docked_actions()
+            && composer_on_change_guards(self) == before
+            && !self.kernel.slots.untracked(&crate::suggestions::SUGGEST).state.is_open()
+            && let Some(slot) = self.kernel.slots.try_untracked(&dock::COMPOSER_EDITOR_REGION)
+            && slot.last_chrome_stamp.get() == Some(dock::composer_chrome_stamp_hash(self))
+            && let Some(token) = slot.region.mount_token()
+        {
+            tx.retained_only(token);
+            tx.request_poll();
+        }
     }
     fn composer_set_hovered(&mut self, hovered: bool) {
         if self.composer_ext.pickers.composer_hovered != hovered {

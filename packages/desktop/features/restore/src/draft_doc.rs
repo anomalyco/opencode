@@ -166,12 +166,9 @@ impl Blobs {
 
     /// Removes and returns retained unhydrated `(slot, meta)` stubs for `key` (when parking).
     pub(crate) fn take_unhydrated(&mut self, key: &str) -> Vec<(usize, DehydratedFile)> {
-        self.unhydrated
-            .remove(key)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|s| (s.slot, s.meta))
-            .collect()
+        let taken: Vec<_> = self.unhydrated.remove(key).unwrap_or_default().into_iter().map(|s| (s.slot, s.meta)).collect();
+        if !taken.is_empty() { self.revision += 1; }
+        taken
     }
 
     fn take_unhydrated_where(
@@ -185,6 +182,7 @@ impl Blobs {
             if pred(stub.kind) { taken.push((stub.slot, stub.meta)); } else { keep.push(stub); }
         }
         if keep.is_empty() { self.unhydrated.remove(key); } else { *list = keep; }
+        if !taken.is_empty() { self.revision += 1; }
         taken
     }
 
@@ -204,6 +202,7 @@ impl Blobs {
             && !stubs.is_empty()
         {
             self.unhydrated.entry(to.to_owned()).or_default().extend(stubs);
+            self.revision += 1;
         }
     }
 
@@ -215,13 +214,17 @@ impl Blobs {
     /// Cancels only in-flight reads for `key`, preserving any retained `unhydrated` stubs so
     /// Send after an exhausted retry never silently wipes durable attachment metadata.
     pub(crate) fn clear_pending(&mut self, key: &str) -> bool {
-        self.pending.remove(key).is_some()
+        let changed = self.pending.remove(key).is_some();
+        if changed { self.revision += 1; }
+        changed
     }
 
     /// Cancels in-flight reads and clears retained unhydrated stubs for `key` (on discard,
     /// promote, or tab tear) so late arrivals never resurrect a cleared draft.
     pub(crate) fn clear_draft(&mut self, key: &str) -> bool {
-        self.pending.remove(key).is_some() | self.unhydrated.remove(key).is_some()
+        let changed = self.pending.remove(key).is_some() | self.unhydrated.remove(key).is_some();
+        if changed { self.revision += 1; }
+        changed
     }
 
     pub(crate) fn has_trimmable(&self) -> bool {
@@ -581,6 +584,7 @@ fn dispatch_blob_reads(
                 kind: UnhydratedKind::ReadMiss { retried },
             }),
         );
+        blobs.revision += 1;
         (blobs.arrived.clone(), blobs.has_arrived.clone())
     };
     let wake = host.waker();
@@ -632,9 +636,11 @@ pub fn retry_unhydrated_draft_files(
 }
 
 fn park_dehydrated_at(host: &mut dyn RestoreHost, draft: String, slot: usize, meta: DehydratedFile) {
-    let files = &mut host.restore_mut().parked.entry(draft).or_default().files;
+    let r = host.restore_mut();
+    let files = &mut r.parked.entry(draft).or_default().files;
     let idx = slot.min(files.len());
     files.insert(idx, ParkedFile::Dehydrated(meta));
+    r.note_parked_drafts_changed();
 }
 
 /// Every poll: drafts' new files go to be stored (and hashed) off the UI thread, and what the
@@ -655,7 +661,7 @@ pub fn poll_draft_files(host: &mut dyn RestoreHost) -> bool {
         for bytes in fresh {
             let (arrived, has_arrived) = {
                 let blobs = &mut host.restore_mut().blobs;
-                blobs.asked.insert(address(&bytes));
+                if blobs.asked.insert(address(&bytes)) { blobs.revision += 1; }
                 (blobs.arrived.clone(), blobs.has_arrived.clone())
             };
             let wake = wake.clone();

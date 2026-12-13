@@ -5,6 +5,105 @@ use std::cell::Cell;
 
 use super::RestoreVersions;
 
+/// Trailing quiet delay before active-composer draft edits run `sync_active_draft`
+/// (`encode_shown_draft` + mmap journal + `Storage::set_doc`).
+pub(crate) const DRAFT_PERSIST_SETTLE_SECS: f64 = 0.20;
+/// Maximum delay from the first unpersisted composer edit during continuous typing.
+pub(crate) const DRAFT_PERSIST_MAX_WAIT_SECS: f64 = 1.0;
+/// Keyed timer wake for [`DraftPersistDebounce`] so repeated keystrokes update one wake slot.
+pub(crate) const DRAFT_PERSIST_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x7273_745f_6472_6674);
+
+/// Explicit trailing debounce state machine coalescing active-composer draft journaling
+/// while keeping route switches, submits, blur/hide, close, quit, and `pagehide` immediate.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum DraftPersistDebounce {
+    #[default]
+    Clean,
+    Pending {
+        seen_composer: (u64, u64, u64, u64),
+        first_dirty: f64,
+        due: f64,
+        wake_armed: f64,
+    },
+}
+
+pub(crate) enum DraftPersistDebounceEvent {
+    Dirty { composer: (u64, u64, u64, u64), now: f64 },
+    Flushed,
+}
+
+pub(crate) enum DraftPersistDebounceEffect {
+    Skip,
+    WakeAt(f64),
+    FlushNow,
+}
+
+impl DraftPersistDebounce {
+    pub(crate) fn is_pending(self) -> bool {
+        matches!(self, Self::Pending { .. })
+    }
+
+    pub(crate) fn reset(cell: &Cell<Self>) {
+        let mut d = cell.get();
+        let _ = d.step(DraftPersistDebounceEvent::Flushed);
+        cell.set(d);
+    }
+
+    pub(crate) fn step(&mut self, event: DraftPersistDebounceEvent) -> DraftPersistDebounceEffect {
+        match (*self, event) {
+            (_, DraftPersistDebounceEvent::Flushed) => {
+                *self = Self::Clean;
+                DraftPersistDebounceEffect::Skip
+            }
+            (_, DraftPersistDebounceEvent::Dirty { now, .. }) if !now.is_finite() => {
+                *self = Self::Clean;
+                DraftPersistDebounceEffect::FlushNow
+            }
+            (Self::Clean, DraftPersistDebounceEvent::Dirty { composer, now }) => {
+                let due = now + DRAFT_PERSIST_SETTLE_SECS;
+                *self = Self::Pending {
+                    seen_composer: composer,
+                    first_dirty: now,
+                    due,
+                    wake_armed: due,
+                };
+                DraftPersistDebounceEffect::WakeAt(due)
+            }
+            (
+                Self::Pending { seen_composer, first_dirty, due, wake_armed },
+                DraftPersistDebounceEvent::Dirty { composer, now },
+            ) => {
+                let origin = first_dirty.min(now);
+                let next_due = if composer == seen_composer && now >= first_dirty {
+                    due
+                } else {
+                    (now + DRAFT_PERSIST_SETTLE_SECS).min(origin + DRAFT_PERSIST_MAX_WAIT_SECS)
+                };
+                if now + 1e-6 >= next_due {
+                    *self = Self::Clean;
+                    DraftPersistDebounceEffect::FlushNow
+                } else if wake_armed > now + 1e-6 && wake_armed <= next_due + 1e-6 {
+                    *self = Self::Pending {
+                        seen_composer: composer,
+                        first_dirty: origin,
+                        due: next_due,
+                        wake_armed,
+                    };
+                    DraftPersistDebounceEffect::Skip
+                } else {
+                    *self = Self::Pending {
+                        seen_composer: composer,
+                        first_dirty: origin,
+                        due: next_due,
+                        wake_armed: next_due,
+                    };
+                    DraftPersistDebounceEffect::WakeAt(next_due)
+                }
+            }
+        }
+    }
+}
+
 /// Trailing quiet delay before route-switch-driven draft reconciliation runs `drafts_stamp`
 /// and `sync_all_drafts` during rapid tab switching (`Alt+Down`).
 pub(crate) const ROUTE_DRAFT_SETTLE_SECS: f64 = 0.25;

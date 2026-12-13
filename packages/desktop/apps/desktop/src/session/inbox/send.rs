@@ -129,6 +129,9 @@ impl App {
         if self.hold_submit(mode) { return; }
         if crate::dictation::submit_mode(self, mode, tx) { return; }
         if self.kernel.slots.get(&crate::add_menu::ADD_MENU).shell() {
+            if clear_draft {
+                self.flush_pending_draft();
+            }
             return self.submit_shell(alternate, tx);
         }
         if matches!(mode, SubmitMode::Default | SubmitMode::InPlace) && self.retry_restored() {
@@ -198,6 +201,12 @@ impl App {
                 );
                 return;
             }
+        }
+        // Flush any debounced draft before taking path/context attachments out of the composer
+        // so submit hand-off (`hand_off_doc`) journals the complete draft (text + attachments +
+        // paths + context + quotes) if the process crashes before the outbox row commits.
+        if clear_draft {
+            self.flush_pending_draft();
         }
         // Commands take no path attachments or quotes; they wait in the composer for the next prompt.
         let mut refs = if command.is_none() { std::mem::take(&mut self.composer_ext.attach.paths) } else { Vec::new() };

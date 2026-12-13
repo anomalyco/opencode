@@ -6,7 +6,7 @@ use opencode_kit::servers::TabKey;
 use opencode_runtime::composer_mode::Mode;
 
 use crate::draft_stamp::drafts_stamp;
-use crate::state::{ActiveDraftKey, digest_str};
+use crate::state::{ActiveDraftKey, DraftPersistDebounce, digest_str};
 use crate::{RestoreHost, RestoreRoute, doc, draft_doc, parked, undo};
 
 fn encode_shown_draft(host: &dyn RestoreHost, k: &str) -> Option<String> {
@@ -148,6 +148,58 @@ pub(super) fn sync_active_draft(host: &mut dyn RestoreHost, key_ver: (u64, u64, 
         }
         None => {}
     }
+}
+
+/// Immediately flushes any pending debounced active-composer draft before a route switch
+/// (`show_draft` / `park_shown_draft`) swaps the composer out, guaranteeing 0 ms draft loss.
+pub fn flush_pending_active_draft(host: &mut dyn RestoreHost) {
+    if !host.restore().draft_debounce.get().is_pending() {
+        return;
+    }
+    DraftPersistDebounce::reset(&host.restore().draft_debounce);
+    if !host.persists() {
+        return;
+    }
+    let Some(v) = host.restore_versions() else { return };
+    sync_active_draft(host, (v.tabs, v.route, v.checkout));
+    let after = host.restore_versions().unwrap_or(v);
+    let r = host.restore();
+    if let Some(mut prev) = r.versions.get() {
+        (prev.composer, prev.attach, prev.quote, prev.add_menu) =
+            (after.composer, after.attach, after.quote, after.add_menu);
+        r.versions.set(Some(prev));
+    }
+}
+
+/// Prepares the shown draft right before submit hand-off (`hand_off_doc`):
+/// - If active-composer draft journaling is still debounced, returns `Some((doc_key, draft_json))`
+///   so storage journals the latest text before `hand_off_doc` captures its revision.
+/// - Always removes `encoded` from `written.drafts` (and clears `drafts_stamp`) because
+///   `hand_off_doc` immediately deletes the SQLite row, so re-pasting or re-typing an identical
+///   draft after submit still writes it back instead of hitting a stale digest.
+pub fn prepare_shown_draft_for_handoff(host: &dyn RestoreHost) -> Option<(String, String)> {
+    let r = host.restore();
+    let was_pending = r.draft_debounce.get().is_pending();
+    DraftPersistDebounce::reset(&r.draft_debounce);
+    let window_id = host.window_id();
+    if window_id.is_empty() {
+        return None;
+    }
+    let k = r.shown.as_deref()?;
+    let tab = draft_tab_key(host, k);
+    let encoded = tab.encode();
+    let to_journal = if was_pending {
+        encode_shown_draft(host, k).and_then(|draft| {
+            let digest = digest_str(&draft);
+            (r.written.borrow().drafts.get(&encoded) != Some(&digest))
+                .then(|| (opencode_storage::draft_document(window_id, &encoded), draft))
+        })
+    } else {
+        None
+    };
+    r.written.borrow_mut().drafts.remove(&encoded);
+    r.drafts_stamp.set(None);
+    to_journal
 }
 
 pub(super) fn sync_all_drafts_stamped(host: &mut dyn RestoreHost, force: bool) {
