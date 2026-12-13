@@ -26,8 +26,10 @@ import { isSidebarSessionActivity, mergeSidebarSessions } from "./sidebar-sessio
 import type { TabStripLeading, TabStripSection } from "./tab-strip"
 import { SidebarViewMenu } from "./sidebar-view-menu"
 import {
+  failedSidebarServers,
   SIDEBAR_GROUPINGS,
   SIDEBAR_ORDERINGS,
+  sidebarNoMatch,
   sidebarView,
   type SidebarFilterKind,
   type SidebarFilters,
@@ -727,7 +729,20 @@ export function SidebarCustomized(props: {
 
   const anyUnread = () => visibleRows().some(isUnread)
 
-  const filterCount = () => local.filters.status.length + local.filters.server.length + local.filters.project.length
+  // A server whose session list failed has no rows; say so, or the empty list reads as a filter mismatch.
+  const failedServers = createMemo(() => {
+    const entries = connected().map((conn, index) => ({
+      conn,
+      server: ServerConnection.key(conn),
+      failed: !!recentQueries[index]?.isError,
+      retry: () => void recentQueries[index]?.refetch(),
+    }))
+    const failed = new Set(failedSidebarServers(entries, local.filters))
+
+    return entries
+      .filter((entry) => failed.has(entry.server))
+      .map((entry) => ({ server: entry.server, label: servers.label(entry.conn), retry: entry.retry }))
+  })
 
   return (
     <div class="flex min-h-0 flex-1 flex-col [app-region:no-drag]">
@@ -765,7 +780,23 @@ export function SidebarCustomized(props: {
           tabFooter,
           tabLabel,
         })}
-        <Show when={filterCount() > 0 && !visibleRows().some((row) => !row.active)}>
+        <For each={failedServers()}>
+          {(failed) => (
+            <div class="px-2 py-2 text-12-regular text-v2-text-text-faint">
+              {language.t("sidebar.view.loadFailed", { server: failed.label })}{" "}
+              <button type="button" class="underline hover:text-v2-text-text-base" onClick={failed.retry}>
+                {language.t("common.retry")}
+              </button>
+            </div>
+          )}
+        </For>
+        <Show
+          when={sidebarNoMatch({
+            filters: local.filters,
+            anyRow: visibleRows().some((row) => !row.active),
+            failed: failedServers().map((entry) => entry.server),
+          })}
+        >
           <div class="px-2 py-2 text-12-regular text-v2-text-text-faint">
             {language.t("sidebar.view.noMatch")}{" "}
             <button
