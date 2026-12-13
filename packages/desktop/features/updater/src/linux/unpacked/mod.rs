@@ -26,9 +26,8 @@ use serde::{Deserialize, Serialize};
 
 use super::appimage;
 use super::clone::{LinuxCloner, sanitize_file_mode};
-use super::detect::PACKAGE;
+use super::detect::{LINUX_CHANNEL, LinuxChannel, PACKAGE, RECEIPT_CHANNEL};
 use super::dirfd::{self, VerifiedDir};
-use crate::feed;
 
 mod xdg;
 
@@ -41,8 +40,29 @@ pub const INSTALL_RECEIPT_NAME: &str = "install.json";
 pub const INSTALL_SCHEMA: u32 = 1;
 pub const UNPACKED_SUBDIR: &str = "unpacked";
 
-pub(super) const APP_NAME: &str = if feed::STABLE { "OpenCode" } else { "OpenCode Dev" };
-pub(super) const WM_CLASS: &str = if feed::STABLE { "ai.opencode.desktop" } else { "ai.opencode.desktop.dev" };
+const fn non_empty_or(env: Option<&'static str>, fallback: &'static str) -> &'static str {
+    match env {
+        Some(s) => {
+            if s.is_empty() { fallback } else { s }
+        }
+        None => fallback,
+    }
+}
+
+const DEFAULT_APP_NAME: &str = match LINUX_CHANNEL {
+    LinuxChannel::Stable => "OpenCode",
+    LinuxChannel::Dev | LinuxChannel::Local => "OpenCode Dev",
+    LinuxChannel::Beta => "OpenCode (Rune) Beta",
+};
+const DEFAULT_WM_CLASS: &str = match LINUX_CHANNEL {
+    LinuxChannel::Stable => "ai.opencode.desktop",
+    LinuxChannel::Dev => "ai.opencode.desktop.dev",
+    LinuxChannel::Beta => "opencode-rune",
+    LinuxChannel::Local => "ai.opencode.desktop.local",
+};
+
+pub(super) const APP_NAME: &str = non_empty_or(option_env!("OPENCODE_RUNE_APP_NAME"), DEFAULT_APP_NAME);
+pub(super) const WM_CLASS: &str = non_empty_or(option_env!("OPENCODE_RUNE_BUNDLE_ID"), DEFAULT_WM_CLASS);
 pub(super) const ICON_SIZES: &[u32] = &[16, 22, 24, 32, 48, 64, 128, 256, 512];
 pub(super) static INSTALL_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -88,7 +108,7 @@ pub fn write_install_receipt(root: &Path, receipt: &InstallReceipt) -> Result<()
 pub fn carry_install_receipt(installed_root: &Path, staged_unpacked: &Path) -> Result<(), String> {
     let receipt = read_install_receipt(installed_root).unwrap_or_else(|| InstallReceipt {
         schema: INSTALL_SCHEMA,
-        channel: feed::CHANNEL.to_owned(),
+        channel: RECEIPT_CHANNEL.to_owned(),
         installed_at: now_unix_secs(),
         xdg_registered: false,
         installed_icons: Vec::new(),
@@ -222,7 +242,10 @@ pub fn detect_unpacked(exe: &Path) -> Option<(PathBuf, (u64, u64))> {
     if is_forbidden_prefix(&root) {
         return None;
     }
-    read_install_receipt(&root)?;
+    let receipt = read_install_receipt(&root)?;
+    if receipt.channel != RECEIPT_CHANNEL {
+        return None;
+    }
     match check_writable(&root) {
         Ok(parent_id) => Some((root, parent_id)),
         Err(why) => {
@@ -438,6 +461,13 @@ pub fn install_linux(
                         prefix.display()
                     ));
                 };
+                if prev.channel != RECEIPT_CHANNEL {
+                    return Err(format!(
+                        "refusing to overwrite {} install at {} with a {RECEIPT_CHANNEL} build",
+                        prev.channel,
+                        prefix.display()
+                    ));
+                }
                 prev_installed_icons = prev.installed_icons;
             }
             true
@@ -537,7 +567,7 @@ pub fn install_linux(
 
         let receipt = InstallReceipt {
             schema: INSTALL_SCHEMA,
-            channel: feed::CHANNEL.to_owned(),
+            channel: RECEIPT_CHANNEL.to_owned(),
             installed_at: now_unix_secs(),
             xdg_registered: false,
             installed_icons: prev_installed_icons.clone(),
@@ -601,7 +631,7 @@ pub fn install_linux(
         let outcome = refresh_xdg_registration(&prefix, &prev_installed_icons)?;
         let final_receipt = InstallReceipt {
             schema: INSTALL_SCHEMA,
-            channel: feed::CHANNEL.to_owned(),
+            channel: RECEIPT_CHANNEL.to_owned(),
             installed_at: now_unix_secs(),
             xdg_registered: outcome.xdg_registered,
             installed_icons: outcome.installed_icons,
@@ -640,6 +670,13 @@ pub fn uninstall_linux(prefix_override: Option<&Path>) -> Result<(), String> {
             prefix.display()
         ));
     };
+    if receipt.channel != RECEIPT_CHANNEL {
+        return Err(format!(
+            "refusing to uninstall {} install at {} using a {RECEIPT_CHANNEL} build",
+            receipt.channel,
+            prefix.display()
+        ));
+    }
 
     xdg::remove_local_bin_symlink(&prefix);
     xdg::remove_xdg_registration(&prefix, &receipt);

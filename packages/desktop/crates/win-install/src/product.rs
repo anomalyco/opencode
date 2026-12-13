@@ -14,33 +14,38 @@ pub const OPENCODE_SCHEME: &str = "opencode";
 pub const STABLE_ID: &str = "ai.opencode.desktop";
 pub const DEV_ID: &str = "ai.opencode.desktop.dev";
 pub const LOCAL_ID: &str = "ai.opencode.desktop.local";
-/// The current app ID family namespace.
-pub(crate) const FAMILY: &str = "ai.opencode.desktop";
-/// The pre-consolidation Rune app ID prefix, retained for migrating existing Windows installs.
-pub(crate) const LEGACY_FAMILY: &str = "anomaly.opencode-rune";
+/// Internal single-instance lock namespace shared across upgrades for builds sharing the
+/// `rune-opencode*` data folders, independent of the public OS registration IDs above.
+pub(crate) const FAMILY: &str = "anomaly.opencode-rune";
+/// Pre-consolidation Windows Rune dev uninstall/registration ID, retained for migration.
+pub(crate) const LEGACY_RUNE_ID: &str = "anomaly.opencode-rune";
 
-/// The release channel `channel` names when it is a side-by-side production app beside dev's:
-/// `stable` (`OpenCode`) lives side by side with `dev` (`OpenCode Dev`), each under its own
-/// name, AppUserModelID, install folder and data folder (`electron-builder.config.ts`).
+/// The release channel `channel` names when it is an app of its own beside dev's: `stable` or
+/// `beta`, as OpenCode Desktop ships Dev, Beta and its production app side by side, each under
+/// its own name, AppUserModelID, scheme, install folder and data folder
+/// (`electron-builder.config.ts`).
 pub fn side_by_side(channel: Option<&str>) -> Option<&'static str> {
     match channel {
         Some("stable") => Some("stable"),
+        Some("beta") => Some("beta"),
         _ => None,
     }
 }
 
-/// The name a build of `channel` shows when its title isn't set: `OpenCode` for stable and
-/// `OpenCode Dev` for dev and local builds.
+/// The name a build of `channel` shows when its title isn't set: `OpenCode` for stable,
+/// `OpenCode (Rune) Beta` for beta, and `OpenCode Dev` for dev and local builds.
 pub fn default_name(channel: Option<&str>) -> &'static str {
     match side_by_side(channel) {
         Some("stable") => "OpenCode",
-        _ => "OpenCode Dev",
+        Some(_) => "OpenCode (Rune) Beta",
+        None => "OpenCode Dev",
     }
 }
 
 fn default_id(channel: Option<&str>) -> &'static str {
     match channel {
         Some("stable") => STABLE_ID,
+        Some("beta") => "anomaly.opencode-rune.beta",
         Some("dev") => DEV_ID,
         _ => LOCAL_ID,
     }
@@ -49,6 +54,7 @@ fn default_id(channel: Option<&str>) -> &'static str {
 fn default_scheme(channel: Option<&str>) -> &'static str {
     match channel {
         Some("stable" | "dev") => OPENCODE_SCHEME,
+        Some("beta") => "opencode-rune-beta",
         _ => "opencode-local",
     }
 }

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use windows_registry::CURRENT_USER;
 
-use crate::product::LEGACY_FAMILY;
+use crate::product::LEGACY_RUNE_ID;
 use crate::{DEV_ID, EXE, HOMEPAGE, OPENCODE_SCHEME, PUBLISHER, Product, STABLE_ID};
 use super::scheme::same_path;
 
@@ -49,7 +49,7 @@ pub fn write_entry(p: &Product, root: &Path, size_kb: u32) -> Result<(), String>
 fn in_family(name: &str) -> bool {
     name == STABLE_ID
         || name.strip_prefix("ai.opencode.desktop.").is_some_and(|rest| !rest.is_empty())
-        || name.strip_prefix(LEGACY_FAMILY).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+        || name.strip_prefix(LEGACY_RUNE_ID).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
 }
 
 /// The uninstall entry keys for other builds installed for the user.

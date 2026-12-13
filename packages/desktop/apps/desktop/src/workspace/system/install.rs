@@ -331,8 +331,8 @@ fn data_free(exe: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// The data folder an installed build keeps (`dirs::app`), from its id: a pull request's build
-/// and stable keep their own, dev (and a local build) `rune-opencode`; every build
+/// The data folder an installed build keeps (`dirs::app`), from its id: a pull request's build,
+/// stable and beta their own, dev (and a local build) `rune-opencode`; every build
 /// `rune-opencode` under this run's `RUNE_DIRS_ROOT`.
 fn folder_of(id: &str) -> String {
     if crate::dirs::rooted() {
@@ -340,6 +340,9 @@ fn folder_of(id: &str) -> String {
     }
     if id == win_install::STABLE_ID || id == "anomaly.opencode-rune.stable" {
         return "rune-opencode.stable".to_owned();
+    }
+    if id == "anomaly.opencode-rune.beta" {
+        return "rune-opencode.beta".to_owned();
     }
     if let Some(n) = id
         .strip_prefix("ai.opencode.desktop.pr.")

@@ -20,6 +20,11 @@ case "$channel" in
     default_id=ai.opencode.desktop.dev
     default_scheme=opencode
     ;;
+  beta)
+    default_name="OpenCode (Rune) Beta"
+    default_id=anomaly.opencode-rune.beta
+    default_scheme=opencode-rune-beta
+    ;;
   *)
     default_name="OpenCode Dev"
     default_id=ai.opencode.desktop.local

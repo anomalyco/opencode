@@ -467,7 +467,7 @@ fn is_positive_gui_exe(exe: &Path, canonical_dest: Option<&Path>) -> bool {
     if canonical_dest.is_some_and(|d| d == path) {
         return true;
     }
-    if matches!(base, "opencode-desktop" | "opencode-dev" | "opencode-rune") {
+    if matches!(base, "opencode-desktop" | "opencode-dev" | "opencode-dev-local" | "opencode-rune") {
         return true;
     }
     // Stable AppImage bundles its GUI binary at `<APPDIR>/usr/bin/opencode` inside `/tmp/.mount_*`

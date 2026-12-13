@@ -163,6 +163,7 @@ fn filename_stem(now_ms: i64) -> String {
 fn build_meta(app: &App, slot: &WindowPerf) -> ExportMeta {
     let channel = match crate::updater::build_channel() {
         "stable" | "prod" | "latest" => "prod",
+        "beta" => "beta",
         "dev" => "dev",
         _ => "local",
     };
@@ -197,7 +198,7 @@ fn build_meta(app: &App, slot: &WindowPerf) -> ExportMeta {
     let server_count = u16::try_from(crate::servers::runtime::listed().len()).unwrap_or(u16::MAX);
 
     ExportMeta {
-        app: if channel == "prod" { "opencode" } else { "opencode-dev" },
+        app: match channel { "prod" => "opencode", "beta" => "opencode-rune", _ => "opencode-dev" },
         app_version: crate::updater::build_version(),
         channel,
         os: std::env::consts::OS,

@@ -34,6 +34,7 @@ pub fn url_scheme() -> String {
     }
     match option_env!("OPENCODE_RUNE_BUILD_CHANNEL") {
         Some("stable" | "dev") => "opencode".to_owned(),
+        Some("beta") => "opencode-rune-beta".to_owned(),
         _ => "opencode-local".to_owned(),
     }
 }

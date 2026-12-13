@@ -6,33 +6,58 @@ use std::path::{Component, Path, PathBuf, Prefix};
 use std::time::Duration;
 
 use super::{default_root, electron, folders, installed_root, process, registry, scheme::same_path};
-use crate::product::LEGACY_FAMILY;
+use crate::product::LEGACY_RUNE_ID;
 use crate::{DEV_ID, EXE, Product, STABLE_ID};
 
-/// The destination plus any replaced Electron executable or adopted legacy Rune install, captured
-/// before the swap removes or updates them.
+/// Mutually exclusive installation and migration mode resolved before closing or swapping.
+#[derive(Clone)]
+enum InstallMode {
+    /// Side-by-side channel (beta, PR, or local) that never replaces an Electron per-user install.
+    SideBySide,
+    /// Official channel (`OpenCode` or `OpenCode Dev`) installing fresh or updating in place with
+    /// no Electron install or legacy Rune registration to migrate.
+    Official { spec: electron::ChannelSpec },
+    /// Official channel replacing an existing Electron install (`OpenCode.exe` or `OpenCode Dev.exe`).
+    ReplaceElectron { spec: electron::ChannelSpec, old_root: PathBuf },
+    /// Official `OpenCode Dev` adopting an existing legacy `OpenCode (Rune)` install in place.
+    AdoptLegacyRune { spec: electron::ChannelSpec },
+}
+
+/// The destination plus the mutually exclusive migration mode resolved before closing or swapping.
 #[derive(Clone)]
 pub struct InstallLocation {
     root: PathBuf,
-    spec: Option<electron::ChannelSpec>,
-    electron: Option<PathBuf>,
-    legacy_rune: Option<PathBuf>,
+    mode: InstallMode,
 }
 
 impl InstallLocation {
     /// `None` means Electron launched a queued update after the user uninstalled the app.
     pub fn resolve(p: &Product, dir: Option<&Path>, updated: bool) -> Result<Option<Self>, String> {
-        let spec = electron::ChannelSpec::for_id(p.id());
-        let replaces_electron = spec.is_some();
         let default = default_root(p);
-        let registered = (replaces_electron || updated)
-            .then(|| installed_root(p))
-            .flatten()
+        let Some(spec) = electron::ChannelSpec::for_id(p.id()) else {
+            let registered = updated
+                .then(|| installed_root(p))
+                .flatten()
+                .filter(|root| root.is_absolute() && root.join(EXE).is_file());
+            let target = if updated {
+                dir.or(registered.as_deref())
+                    .or_else(|| default.as_deref().filter(|root| root.join(EXE).is_file()))
+            } else {
+                dir.or(default.as_deref())
+            };
+            let Some(target) = target else {
+                return if updated { Ok(None) } else { Err("no folder to install in".into()) };
+            };
+            let resolved = checked_path(target)?;
+            let mode = InstallMode::SideBySide;
+            validate_location(p, &resolved, &mode)?;
+            return Ok(Some(Self { root: target.to_owned(), mode }));
+        };
+        let registered = installed_root(p)
             .filter(|root| root.is_absolute() && root.join(EXE).is_file());
-        let electron = spec.and_then(|spec| electron::find_electron_root(spec, default.as_deref(), dir));
-        // Existing Windows `OpenCode (Rune)` dev installs adopt into `OpenCode Dev` cleanly.
+        let electron = electron::find_electron_root(spec, default.as_deref(), dir);
         let legacy_rune = (p.id() == DEV_ID && registered.is_none() && electron.is_none())
-            .then(|| registry::entry_root(LEGACY_FAMILY))
+            .then(|| registry::entry_root(LEGACY_RUNE_ID))
             .flatten()
             .filter(|root| root.is_absolute() && root.join(EXE).is_file());
         let existing = registered.as_deref().or(electron.as_deref()).or(legacy_rune.as_deref());
@@ -46,76 +71,43 @@ impl InstallLocation {
             return if updated { Ok(None) } else { Err("no folder to install in".into()) };
         };
         let mut root = checked_path(target)?;
-        let Some(spec) = spec else {
-            if root.ancestors().any(electron::is_shared) {
-                return Err("Cannot install into the shared Electron directory.".into());
-            }
-            if owned_by_other_channel(p, &root) {
-                return Err(format!("{} belongs to another OpenCode install.", root.display()));
-            }
-            return Ok(Some(Self {
-                root: target.to_owned(),
-                spec: None,
-                electron: None,
-                legacy_rune: None,
-            }));
-        };
         if electron::is_shared(&root) {
             root = checked_path(default.as_deref().ok_or("no per-user programs folder")?)?;
         }
-        let electron = electron.as_deref().map(checked_path).transpose()?;
-        let legacy_rune = legacy_rune.filter(|old| same_path(old, &root));
-        if root.ancestors().any(electron::is_shared)
-            || electron
-                .as_deref()
-                .is_some_and(|old| !same_path(old, &root) && (inside(old, &root) || inside(&root, old)))
-        {
-            return Err("The destination overlaps another OpenCode install.".into());
-        }
-        if owned_by_other_channel(p, &root) {
-            return Err(format!("{} belongs to another OpenCode install.", root.display()));
-        }
-        check_channel_contents(spec, &root)?;
-        Ok(Some(Self { root, spec: Some(spec), electron, legacy_rune }))
+        let mode = if let Some(old) = electron {
+            InstallMode::ReplaceElectron { spec, old_root: checked_path(&old)? }
+        } else if legacy_rune.as_deref().is_some_and(|old| same_path(old, &root)) {
+            InstallMode::AdoptLegacyRune { spec }
+        } else {
+            InstallMode::Official { spec }
+        };
+        validate_location(p, &root, &mode)?;
+        Ok(Some(Self { root, mode }))
     }
 
     /// Re-check path safety and channel ownership under `setup.lock` before closing or swapping,
     /// in case another channel installed or the folder changed while the wizard was open.
     pub fn revalidate(&self, p: &Product) -> Result<(), String> {
         let root = checked_path(&self.root)?;
-        let Some(spec) = electron::ChannelSpec::for_id(p.id()) else {
-            if root.ancestors().any(electron::is_shared) {
-                return Err("Cannot install into the shared Electron directory.".into());
-            }
-            if owned_by_other_channel(p, &root) {
-                return Err(format!("{} belongs to another OpenCode install.", root.display()));
-            }
-            return Ok(());
-        };
-        let electron = self.electron.as_deref().map(checked_path).transpose()?;
-        if root.ancestors().any(electron::is_shared)
-            || electron
-                .as_deref()
-                .is_some_and(|old| !same_path(old, &root) && (inside(old, &root) || inside(&root, old)))
-        {
-            return Err("The destination overlaps another OpenCode install.".into());
-        }
-        if owned_by_other_channel(p, &root) {
-            return Err(format!("{} belongs to another OpenCode install.", root.display()));
-        }
-        check_channel_contents(spec, &root)
+        validate_location(p, &root, &self.mode)
     }
 
     pub fn root(&self) -> &Path {
         &self.root
     }
 
+    /// Whether the swap must write `install.json` atomically before retiring the previous install.
+    pub fn atomic_receipt(&self) -> bool {
+        !matches!(self.mode, InstallMode::SideBySide)
+    }
+
     fn old_exe(&self) -> Option<PathBuf> {
-        let spec = self.spec?;
-        self.electron
-            .as_ref()
-            .filter(|old| !same_path(old, &self.root))
-            .map(|old| old.join(spec.exe))
+        match &self.mode {
+            InstallMode::ReplaceElectron { spec, old_root } if !same_path(old_root, &self.root) => {
+                Some(old_root.join(spec.exe))
+            }
+            _ => None,
+        }
     }
 
     pub fn running(&self) -> bool {
@@ -128,15 +120,48 @@ impl InstallLocation {
 
     /// Called only after the setup wrote the receipt and Windows registration.
     pub fn finish(&self, p: &Product, desktop_written: bool, log: &dyn Fn(&str)) -> Result<(), String> {
-        if let Some(spec) = electron::ChannelSpec::for_id(p.id()) {
-            electron::finish(spec, p, &self.root, self.electron.as_deref(), desktop_written, log)?;
-        }
-        if let Some(legacy_root) = self.legacy_rune.as_deref() {
-            for line in super::retire_legacy_rune(p, legacy_root) {
-                log(&line);
+        match &self.mode {
+            InstallMode::SideBySide => Ok(()),
+            InstallMode::Official { spec } => {
+                electron::finish(*spec, p, &self.root, None, desktop_written, log)
+            }
+            InstallMode::ReplaceElectron { spec, old_root } => {
+                electron::finish(*spec, p, &self.root, Some(old_root.as_path()), desktop_written, log)
+            }
+            InstallMode::AdoptLegacyRune { spec } => {
+                electron::finish(*spec, p, &self.root, None, desktop_written, log)?;
+                for line in super::retire_legacy_rune(p, &self.root) {
+                    log(&line);
+                }
+                Ok(())
             }
         }
-        Ok(())
+    }
+}
+
+fn validate_location(p: &Product, root: &Path, mode: &InstallMode) -> Result<(), String> {
+    if root.ancestors().any(electron::is_shared) {
+        return Err(if matches!(mode, InstallMode::SideBySide) {
+            "Cannot install into the shared Electron directory.".into()
+        } else {
+            "The destination overlaps another OpenCode install.".into()
+        });
+    }
+    if let InstallMode::ReplaceElectron { old_root, .. } = mode {
+        let old = checked_path(old_root)?;
+        if !same_path(&old, root) && (inside(&old, root) || inside(root, &old)) {
+            return Err("The destination overlaps another OpenCode install.".into());
+        }
+    }
+    let allow_legacy_rune = matches!(mode, InstallMode::AdoptLegacyRune { .. });
+    if owned_by_other_channel(p, root, allow_legacy_rune) {
+        return Err(format!("{} belongs to another OpenCode install.", root.display()));
+    }
+    match mode {
+        InstallMode::SideBySide => Ok(()),
+        InstallMode::Official { spec }
+        | InstallMode::ReplaceElectron { spec, .. }
+        | InstallMode::AdoptLegacyRune { spec } => check_channel_contents(*spec, root),
     }
 }
 
@@ -168,10 +193,9 @@ fn check_channel_contents(spec: electron::ChannelSpec, root: &Path) -> Result<()
 
 /// Refuse installing into or overlapping another channel's live install
 /// (including another channel's live Electron install).
-fn owned_by_other_channel(p: &Product, root: &Path) -> bool {
+fn owned_by_other_channel(p: &Product, root: &Path, allow_legacy_rune: bool) -> bool {
     let other_rune = registry::other_entries(p).into_iter().any(|id| {
-        // `DEV_ID` upgrades legacy `anomaly.opencode-rune` installs in place.
-        if p.id() == DEV_ID && id == LEGACY_FAMILY {
+        if allow_legacy_rune && id == LEGACY_RUNE_ID {
             return false;
         }
         let Some(loc) = registry::entry_root(&id) else {

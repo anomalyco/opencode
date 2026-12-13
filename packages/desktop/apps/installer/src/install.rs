@@ -217,7 +217,7 @@ pub fn install(p: &Product, location: &InstallLocation, desktop_shortcut: bool, 
         }
         return Err(format!("{} is still running. Close it and try again.", p.name()));
     }
-    let replaces_electron = matches!(p.id(), win_install::STABLE_ID | win_install::DEV_ID);
+    let replaces_electron = location.atomic_receipt();
     let (preloaded, unpacked_app) = match prepared {
         Prepared::Preloaded(stage) => (swap(root, Source::Preloaded(stage), replaces_electron, log)?, None),
         Prepared::Unpacked(app) => (false, Some(app)),

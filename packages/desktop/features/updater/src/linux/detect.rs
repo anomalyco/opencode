@@ -10,9 +10,45 @@ use super::{appimage, dirfd, unpacked};
 use crate::engine::Engine;
 use crate::feed;
 
-/// What the `.deb` and `.rpm` install as (`apps/desktop/scripts/package-linux.sh`).
-pub(super) const PACKAGE: &str = if feed::STABLE { "opencode" } else { "opencode-dev" };
-const PACKAGED_EXE: &str = if feed::STABLE { "/usr/bin/opencode" } else { "/usr/bin/opencode-dev" };
+/// Compile-time Linux packaging channel, matching `apps/desktop/scripts/package-linux.sh`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LinuxChannel {
+    Stable,
+    Dev,
+    Beta,
+    Local,
+}
+
+pub(super) const LINUX_CHANNEL: LinuxChannel = match option_env!("OPENCODE_RUNE_BUILD_CHANNEL") {
+    Some(ch) => match ch.as_bytes() {
+        b"stable" => LinuxChannel::Stable,
+        b"dev" => LinuxChannel::Dev,
+        b"beta" => LinuxChannel::Beta,
+        _ => LinuxChannel::Local,
+    },
+    None => LinuxChannel::Local,
+};
+
+/// What the `.deb`, `.rpm`, and unpacked user install name themselves (`apps/desktop/scripts/package-linux.sh`).
+pub(super) const PACKAGE: &str = match LINUX_CHANNEL {
+    LinuxChannel::Stable => "opencode",
+    LinuxChannel::Dev => "opencode-dev",
+    LinuxChannel::Beta => "opencode-rune",
+    LinuxChannel::Local => "opencode-dev-local",
+};
+const PACKAGED_EXE: &str = match LINUX_CHANNEL {
+    LinuxChannel::Stable => "/usr/bin/opencode",
+    LinuxChannel::Dev => "/usr/bin/opencode-dev",
+    LinuxChannel::Beta => "/usr/bin/opencode-rune",
+    LinuxChannel::Local => "/usr/bin/opencode-dev-local",
+};
+/// Channel ownership tag persisted in `install.json` so local and channel installs never overwrite each other.
+pub(super) const RECEIPT_CHANNEL: &str = match LINUX_CHANNEL {
+    LinuxChannel::Stable => "stable",
+    LinuxChannel::Dev => "dev",
+    LinuxChannel::Beta => "beta",
+    LinuxChannel::Local => "local",
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InstallKind {

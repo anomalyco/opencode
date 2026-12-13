@@ -61,9 +61,10 @@ fn pr_id() -> String {
     });
     match pr {
         Some(n) if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) => format!("{APP_ID}.pr-{n}"),
-        // Stable keeps its own data folder beside dev (`win_install::side_by_side`); dev keeps `rune-opencode`.
+        // Stable and beta are apps of their own beside dev's (`win_install::side_by_side`), each
+        // with its own `userData` as OpenCode Desktop's channels have; dev keeps `rune-opencode`.
         _ => match option_env!("OPENCODE_RUNE_BUILD_CHANNEL") {
-            Some("stable") => format!("{APP_ID}.stable"),
+            Some(c @ ("stable" | "beta")) => format!("{APP_ID}.{c}"),
             _ => APP_ID.to_owned(),
         },
     }
@@ -108,12 +109,18 @@ pub fn motion_log() -> Option<PathBuf> {
 }
 
 /// Where the updater downloads a release and keeps its records: the team bundle's caches on
-/// macOS (`ai.opencode.desktop` on stable, `ai.opencode.desktop.dev` on dev), the app's cache
-/// folder elsewhere.
+/// macOS (`ai.opencode.desktop` on stable, `ai.opencode.desktop.dev` on dev, beta its own), the
+/// app's cache folder elsewhere.
 pub fn updates() -> Option<PathBuf> {
     let app = app()?;
     #[cfg(target_os = "macos")]
-    let cache = app.sibling(opencode_feature_updater::mac::TEAM_BUNDLE_ID).cache().join("Updates");
+    let cache = {
+        let bundle = match option_env!("OPENCODE_RUNE_BUILD_CHANNEL") {
+            Some("beta") => "anomaly.opencode-rune.beta",
+            _ => opencode_feature_updater::mac::TEAM_BUNDLE_ID,
+        };
+        app.sibling(bundle).cache().join("Updates")
+    };
     #[cfg(not(target_os = "macos"))]
     let cache = app.cache().join("Updates");
     Some(cache)
@@ -121,7 +128,8 @@ pub fn updates() -> Option<PathBuf> {
 
 /// OpenCode Desktop's Electron `userData` folders in deterministic channel priority order
 /// (`packages/desktop/src/main/identity.ts:12-31`):
-/// - `stable` release: strictly production (`ai.opencode.desktop`) — never cross-imports dev.
+/// - `stable` release: strictly production (`ai.opencode.desktop`) — never cross-imports beta/dev.
+/// - `beta` release: strictly Beta (`ai.opencode.desktop.beta`).
 /// - `dev` / PR / debug / `RUNE_DIRS_ROOT`: Dev first (`ai.opencode.desktop.dev`), falling back
 ///   to production (`ai.opencode.desktop`) only when Dev is confirmed absent (also matches
 ///   `perf/launch.bench.ts`, which places its fixture under `config/ai.opencode.desktop`).
@@ -132,6 +140,7 @@ pub fn official() -> Vec<PathBuf> {
     } else {
         match option_env!("OPENCODE_RUNE_BUILD_CHANNEL") {
             Some("stable") => &["ai.opencode.desktop"],
+            Some("beta") => &["ai.opencode.desktop.beta"],
             _ => &["ai.opencode.desktop.dev", "ai.opencode.desktop"],
         }
     };

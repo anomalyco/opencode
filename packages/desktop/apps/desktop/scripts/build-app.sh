@@ -64,6 +64,12 @@ case "$OPENCODE_RUNE_BUILD_CHANNEL" in
     DEFAULT_URL_SCHEME=opencode
     ICON_DIR=$ROOT/apps/desktop/assets/icon-dev
     ;;
+  beta)
+    PRODUCT_NAME="OpenCode (Rune) Beta"
+    DEFAULT_BUNDLE_ID=anomaly.opencode-rune.beta
+    DEFAULT_URL_SCHEME=opencode-rune-beta
+    ICON_DIR=$ROOT/apps/desktop/assets
+    ;;
   *)
     PRODUCT_NAME="OpenCode Dev"
     DEFAULT_BUNDLE_ID=ai.opencode.desktop.local
