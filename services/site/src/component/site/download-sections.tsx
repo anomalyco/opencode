@@ -357,8 +357,16 @@ export function ProductDownload(props: { slug: PageSlug }) {
         </Show>
         <Show when={details().more}>
           {(more) => (
-            <a href={more().href} data-slot="more">
+            <a
+              href={more().href}
+              target={more().external ? "_blank" : undefined}
+              rel={more().external ? "noopener" : undefined}
+              data-slot="more"
+            >
               {more().label}
+              <Show when={more().external}>
+                <NewTab />
+              </Show>
             </a>
           )}
         </Show>
