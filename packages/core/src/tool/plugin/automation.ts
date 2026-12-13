@@ -17,6 +17,8 @@ import type { SessionSchema } from "../../session/schema.js"
 export const View = Schema.Struct({
   id: Automation.ID,
   name: Schema.String,
+  /** The Session that created this automation, if any. */
+  sessionID: Session.ID.pipe(optional),
   trigger: Automation.Trigger,
   tz: Schema.String,
   status: Automation.Status,
@@ -210,6 +212,7 @@ function summary(view: View) {
   const action = actionSummary(view.action)
   return [
     `${view.id} "${view.name}": ${trigger} (${view.tz})`,
+    view.sessionID && `created by ${view.sessionID}`,
     view.status,
     view.nextDueAt && `next ${view.nextDueAt}`,
     view.expires && `expires ${view.expires}`,
@@ -275,6 +278,7 @@ function toView(info: Automation.Info): View {
   return {
     id: info.id,
     name: info.name,
+    sessionID: info.sessionID,
     trigger: info.trigger,
     tz: info.tz,
     action: info.action,
