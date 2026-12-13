@@ -148,19 +148,17 @@ writeFileSync(join(out, "index.html"), html)
 writeFileSync(join(out, "boot.js"), bootJs)
 writeFileSync(join(out, "warm.js"), warmJs)
 
-// Compute exact SHA-256 digests for every build-coupled shell/Wasm entry so `sw.js` verifies
-// every response before writing it into Cache Storage (preventing mixed-version installs or
-// pathname-routed cache-miss refills during rolling deploys).
+// Compute exact SHA-256 digests strictly for build-coupled JS and Wasm artifacts so `sw.js`
+// verifies every script/Wasm response before writing it into Cache Storage (preventing
+// mixed-version installs or pathname-routed cache-miss refills during rolling deploys) while
+// allowing reverse proxies and CDNs to transform `index.html` (verified by build marker + `?v=`).
 const sha256Hex = (data) => createHash("sha256").update(data).digest("hex")
 const digests = {
-  "": sha256Hex(Buffer.from(html, "utf8")),
   "boot.js": sha256Hex(Buffer.from(bootJs, "utf8")),
   "warm.js": sha256Hex(Buffer.from(warmJs, "utf8")),
   "app.js": sha256Hex(Buffer.from(stampedAppJs, "utf8")),
   "app_bg.wasm": sha256Hex(wasm),
 }
-const manifestPath = join(out, "manifest.webmanifest")
-if (existsSync(manifestPath)) digests["manifest.webmanifest"] = sha256Hex(readFileSync(manifestPath))
 for (const snippet of snippets) {
   digests[snippet] = sha256Hex(readFileSync(join(out, snippet)))
 }

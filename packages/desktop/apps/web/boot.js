@@ -745,15 +745,15 @@ async function isReplacementWorker(worker) {
 }
 
 async function isConfirmedBrokenWorker(worker) {
-  if (!worker || worker.state === 'redundant') return true;
-  if (worker.state === 'activating') return false;
+  if (!worker || worker.state === 'redundant' || worker.state === 'activating') return false;
   if (bootController && worker !== bootController) return false;
   if (PAGE.build) {
     const build = await queryWorkerBuild(worker);
+    if (worker.state === 'redundant' || worker.state === 'activating') return false;
     if (build && build !== PAGE.build) return false;
     if (build === PAGE.build) return true;
   }
-  return !!bootController && worker === bootController;
+  return worker.state !== 'redundant' && worker.state !== 'activating' && !!bootController && worker === bootController;
 }
 
 function waitForWorkerState(worker, targetStates, timeoutMs) {
@@ -934,40 +934,78 @@ async function recoverWasmMismatch(err, phase, onFatalError) {
       observePendingInstall(reg.installing);
       return true;
     }
+    const reconcileReplacement = async regCandidate => {
+      if (regCandidate?.waiting) {
+        const reloaded = await activateReplacementForRecovery(regCandidate.waiting, async () => {});
+        if (reloaded) return true;
+        safeRemoveItem('sessionStorage', WASM_MISMATCH_KEY);
+        return false;
+      }
+      if (regCandidate?.installing) {
+        observePendingInstall(regCandidate.installing);
+        return true;
+      }
+      const replacement =
+        sw.controller && (await isReplacementWorker(sw.controller))
+          ? sw.controller
+          : regCandidate?.active && (await isReplacementWorker(regCandidate.active))
+            ? regCandidate.active
+            : null;
+      if (replacement) {
+        const reloaded = await activateReplacementForRecovery(replacement, async () => {});
+        if (reloaded) return true;
+        safeRemoveItem('sessionStorage', WASM_MISMATCH_KEY);
+        return false;
+      }
+      return null;
+    };
     // No replacement found yet: remove only the confirmed broken build's caches, then recheck
     // registration and controller identity after async cleanup before unregistering anything.
     await cleanupBrokenCache();
     const freshReg = await sw.getRegistration('./').catch(() => null);
-    if (freshReg?.waiting) {
-      const reloaded = await activateReplacementForRecovery(freshReg.waiting, async () => {});
-      if (reloaded) return true;
-      safeRemoveItem('sessionStorage', WASM_MISMATCH_KEY);
-      return false;
-    }
-    if (freshReg?.installing) {
-      observePendingInstall(freshReg.installing);
-      return true;
-    }
-    const freshReplacement =
-      sw.controller && (await isReplacementWorker(sw.controller))
-        ? sw.controller
-        : freshReg?.active && (await isReplacementWorker(freshReg.active))
-          ? freshReg.active
-          : null;
-    if (freshReplacement) {
-      const reloaded = await activateReplacementForRecovery(freshReplacement, async () => {});
-      if (reloaded) return true;
-      safeRemoveItem('sessionStorage', WASM_MISMATCH_KEY);
-      return false;
-    }
     if (!freshReg && !sw.controller) {
       location.reload();
       return true;
     }
-    if (freshReg && !freshReg.installing && !freshReg.waiting && (!freshReg.active || (await isConfirmedBrokenWorker(freshReg.active)))) {
-      await freshReg.unregister().catch(() => {});
-      location.reload();
-      return true;
+    const initialReconciled = await reconcileReplacement(freshReg);
+    if (initialReconciled !== null) return initialReconciled;
+    if (freshReg) {
+      // Capture candidate active worker and controller BEFORE awaiting `GET_BUILD`, then
+      // synchronously recheck that the exact same non-redundant worker is still active,
+      // controller is unchanged, and no installing/waiting replacement appeared immediately
+      // before calling `unregister()`. Otherwise reconcile the replacement instead.
+      const candidateActive = freshReg.active ?? null;
+      const candidateController = sw.controller ?? null;
+      const canConfirmCandidate =
+        !!candidateActive &&
+        candidateActive.state !== 'redundant' &&
+        candidateActive.state !== 'activating' &&
+        (!candidateController || candidateController === candidateActive) &&
+        !freshReg.installing &&
+        !freshReg.waiting;
+      const confirmedBroken = canConfirmCandidate
+        ? await isConfirmedBrokenWorker(candidateActive)
+        : false;
+      if (
+        confirmedBroken &&
+        candidateActive.state !== 'redundant' &&
+        candidateActive.state !== 'activating' &&
+        freshReg.active === candidateActive &&
+        (sw.controller ?? null) === candidateController &&
+        !freshReg.installing &&
+        !freshReg.waiting
+      ) {
+        await freshReg.unregister().catch(() => {});
+        location.reload();
+        return true;
+      }
+      const latestReg = await sw.getRegistration('./').catch(() => null);
+      if (!latestReg && !sw.controller) {
+        location.reload();
+        return true;
+      }
+      const postConfirmReconciled = await reconcileReplacement(latestReg);
+      if (postConfirmReconciled !== null) return postConfirmReconciled;
     }
     safeRemoveItem('sessionStorage', WASM_MISMATCH_KEY);
     return false;

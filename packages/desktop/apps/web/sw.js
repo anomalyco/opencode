@@ -6,7 +6,10 @@
 const BUILD = '__BUILD__';
 // Fetched when the worker installs: what the first frame needs.
 const SHELL = __SHELL__;
-// Exact SHA-256 hex digests for every build-coupled file in `SHELL` plus `app_bg.wasm`.
+// Exact SHA-256 hex digests for every build-coupled JS and Wasm file (`boot.js`, `warm.js`,
+// `app.js`, `snippets/*.js`, and `app_bg.wasm`). `index.html` is verified via its embedded
+// `"build":"<BUILD>"` marker and `?v=<BUILD>` shell references so reverse proxies/CDNs that
+// inject beacons or minify HTML never break SW install.
 const DIGESTS = __DIGESTS__;
 // Kept the first time the page asks for one: fonts, icons, catalogs, dictionaries, sounds,
 // lazy math/syntax/mermaid/themes/about assets, and Wasm.
@@ -64,15 +67,60 @@ async function verifyAndWrapResponse(digestPath, response) {
   const buffer = await response.arrayBuffer();
   const actual = await sha256Hex(buffer);
   if (actual !== expected) {
-    throw new Error(`digest mismatch for ${digestPath || 'index.html'}: expected ${expected.slice(0, 12)}, got ${actual.slice(0, 12)}`);
+    throw new Error(`digest mismatch for ${digestPath}: expected ${expected.slice(0, 12)}, got ${actual.slice(0, 12)}`);
   }
   const headers = new Headers(response.headers);
   headers.delete('content-encoding');
   headers.set('content-length', String(buffer.byteLength));
-  if (digestPath === '' && !headers.has('content-type')) {
+  return new Response(buffer, { status: response.status, statusText: response.statusText, headers });
+}
+
+async function verifyAndWrapIndexResponse(response) {
+  const ct = (response.headers.get('content-type') ?? '').toLowerCase();
+  if (ct && !ct.includes('text/html')) {
+    throw new Error(`unexpected index.html content-type: ${ct}`);
+  }
+  const html = await response.text();
+  // Verify the embedded `"build":"<BUILD>"` page marker and matching `?v=<BUILD>` shell asset
+  // references rather than an exact byte-for-byte SHA-256 hash so reverse proxies/CDNs that
+  // inject analytics beacons or minify HTML do not break SW installation.
+  const pageMatch = html.match(/<script\b[^>]*\sid=(?:"page"|'page'|page(?=\s|>))[^>]*>([\s\S]*?)<\/script>/i);
+  if (!pageMatch) {
+    throw new Error('index.html is missing the embedded page metadata script');
+  }
+  let pageBuild = null;
+  try {
+    pageBuild = JSON.parse(pageMatch[1])?.build ?? null;
+  } catch {
+    throw new Error('index.html has invalid embedded page JSON');
+  }
+  if (pageBuild !== BUILD) {
+    throw new Error(`index.html build mismatch: expected ${BUILD}, got ${pageBuild ?? 'missing'}`);
+  }
+  const requiredRefs = [
+    `boot.js?v=${BUILD}`,
+    `app.js?v=${BUILD}`,
+    `app_bg.wasm?v=${BUILD}`,
+    ...SHELL.filter(path => path.startsWith('snippets/')).map(path => `${path}?v=${BUILD}`),
+  ];
+  for (const ref of requiredRefs) {
+    if (!html.includes(ref)) {
+      throw new Error(`index.html missing build-pinned reference: ${ref}`);
+    }
+  }
+  for (const [, ver] of html.matchAll(/(?:boot\.js|app\.js|app_bg\.wasm|snippets\/[^"'?\s<>]+\.js)\?v=([^"'&\s<>]+)/g)) {
+    if (ver !== BUILD) {
+      throw new Error(`index.html shell reference mismatch: expected ${BUILD}, got ${ver}`);
+    }
+  }
+  const bytes = new TextEncoder().encode(html);
+  const headers = new Headers(response.headers);
+  headers.delete('content-encoding');
+  headers.set('content-length', String(bytes.byteLength));
+  if (!headers.has('content-type')) {
     headers.set('content-type', 'text/html; charset=utf-8');
   }
-  return new Response(buffer, { status: response.status, statusText: response.statusText, headers });
+  return new Response(bytes, { status: response.status, statusText: response.statusText, headers });
 }
 
 async function hasCompleteMarker(cacheName, expectedBuild = BUILD) {
@@ -115,7 +163,7 @@ async function fetchVerifiedIndex(isUpgrade) {
   const attempt = async (bust, cacheMode) => {
     const response = await fetch(assetFetchUrl('', bust), { cache: cacheMode, credentials: 'omit' });
     if (!response.ok) throw new Error(`install fetch failed (${response.status}): index`);
-    return verifyAndWrapResponse('', response);
+    return verifyAndWrapIndexResponse(response);
   };
   try {
     return await attempt(isUpgrade, isUpgrade ? 'reload' : 'no-cache');
@@ -141,7 +189,11 @@ async function pruneOldBuildCaches(fromActivate = false) {
   // If multiple window clients exist and none have reported yet (during initial activate), wait
   // to prune the single most recent prior cache until tabs report their active build.
   const keepRecentPrior = windows.length > 1 && clientBuilds.size < windows.length;
-  const canPruneUnknownStages = fromActivate && !self.registration.installing && !self.registration.waiting;
+  // Protect ALL other-build stage caches (both deferred prior stages and unknown stages) whenever
+  // a replacement worker is installing or waiting so a multi-tab `B -> C -> B` rollback cannot
+  // prune B's waiting stage cache when the last tab reports C.
+  const hasPendingWorker = !!(self.registration.installing || self.registration.waiting);
+  const canPruneUnknownStages = fromActivate && !hasPendingWorker;
   const priorBuilds = [];
   for (const name of await caches.keys()) {
     if (isLegacyCacheName(name)) {
@@ -149,7 +201,7 @@ async function pruneOldBuildCaches(fromActivate = false) {
     } else if (name.startsWith(PREFIX) && name !== CACHE) {
       priorBuilds.push(name);
     } else if (name.startsWith(STAGE_PREFIX) && name !== STAGE_CACHE) {
-      if (canPruneUnknownStages || deferredPriorStageCaches.has(name)) {
+      if (canPruneUnknownStages || (!hasPendingWorker && deferredPriorStageCaches.has(name))) {
         priorBuilds.push(name);
       }
     }
@@ -161,7 +213,7 @@ async function pruneOldBuildCaches(fromActivate = false) {
       if (fromActivate && isStage) deferredPriorStageCaches.add(name);
       continue;
     }
-    if (isStage && !deferredPriorStageCaches.has(name) && (self.registration.installing || self.registration.waiting)) {
+    if (isStage && (self.registration.installing || self.registration.waiting)) {
       continue;
     }
     await caches.delete(name);
@@ -355,9 +407,11 @@ self.addEventListener('fetch', event => {
           : request;
     const response = await fetch(fetchTarget, { cache: 'no-cache', credentials: 'omit' });
     if (!response.ok) return response;
-    if (DIGESTS[digestPath]) {
+    if (isIndex || DIGESTS[digestPath]) {
       try {
-        const verified = await verifyAndWrapResponse(digestPath, response);
+        const verified = isIndex
+          ? await verifyAndWrapIndexResponse(response)
+          : await verifyAndWrapResponse(digestPath, response);
         const copy = verified.clone();
         writePromise = cache.put(key, copy).catch(() => {});
         return verified;
