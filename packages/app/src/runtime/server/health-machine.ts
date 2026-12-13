@@ -4,6 +4,10 @@ import type { ServerConnection } from "./registry"
 
 export const SERVER_HEALTH_POLL_MS = 10_000
 
+// Consecutive `unreachable` probes skip up to 5 poll ticks (60s wait after a 30s timeout = 90s cycle)
+// so an offline host cannot accumulate aborted Chromium CORS preflights faster than TCP SYN timeouts drain them.
+const maxUnreachableCooldown = 5
+
 /** The answer of one `/api/info` probe. */
 export type ServerProbeResult =
   | { readonly type: "healthy"; readonly version?: string; readonly hostname?: string }
@@ -49,12 +53,15 @@ export type ServerHealthSlot =
       readonly endpoint: Endpoint
       readonly result: ServerProbeResult
       readonly attempt: number
+      readonly failures: number
+      readonly cooldown: number
     }
   | {
       readonly type: "refreshing"
       readonly endpoint: Endpoint
       readonly result: ServerProbeResult
       readonly attempt: number
+      readonly failures: number
     }
 
 /** A `retry` caller, waiting for each server's probe from at least the given attempt. */
@@ -243,16 +250,37 @@ function listed(slot: ServerHealthSlot | undefined, input: ServerHealthInput): S
 
 // A probe still in flight keeps running: a server slower than the poll interval still gets its answer.
 function polled(state: ServerHealthState): ServerHealthTransition {
-  const due = [...state.entries].flatMap(([key, slot]) =>
-    slot.type === "settled" ? [{ key, next: { ...slot, type: "refreshing" as const, attempt: slot.attempt + 1 } }] : [],
+  const updates = [...state.entries].flatMap(
+    ([key, slot]): Array<{
+      readonly key: ServerConnection.Key
+      readonly next: ServerHealthSlot
+      readonly effect?: ServerHealthEffect
+    }> => {
+      if (slot.type !== "settled") return []
+
+      if (slot.cooldown > 0) return [{ key, next: { ...slot, cooldown: slot.cooldown - 1 } }]
+
+      const next = {
+        type: "refreshing" as const,
+        endpoint: slot.endpoint,
+        result: slot.result,
+        attempt: slot.attempt + 1,
+        failures: slot.failures,
+      }
+
+      return [{ key, next, effect: probe(key, next) }]
+    },
   )
 
-  if (!due.length) return { state, effects: [] }
+  if (!updates.length) return { state, effects: [] }
 
   const entries = new Map(state.entries)
-  due.forEach((item) => entries.set(item.key, item.next))
+  updates.forEach((item) => entries.set(item.key, item.next))
 
-  return { state: { entries, waiters: state.waiters }, effects: due.map((item) => probe(item.key, item.next)) }
+  return {
+    state: { entries, waiters: state.waiters },
+    effects: updates.flatMap((item) => (item.effect ? [item.effect] : [])),
+  }
 }
 
 // A retry replaces any probe in flight, so one that hangs cannot hold the caller.
@@ -263,7 +291,13 @@ function retried(state: ServerHealthState, resolve: () => void): ServerHealthTra
     const next: ServerHealthSlot =
       slot.type === "checking"
         ? { ...slot, attempt: slot.attempt + 1 }
-        : { ...slot, type: "refreshing", attempt: slot.attempt + 1 }
+        : {
+            type: "refreshing",
+            endpoint: slot.endpoint,
+            result: slot.result,
+            attempt: slot.attempt + 1,
+            failures: 0,
+          }
 
     return [{ key, next }]
   })
@@ -298,6 +332,8 @@ function answered(
   if (!slot || (slot.type !== "checking" && slot.type !== "refreshing") || slot.attempt !== event.attempt)
     return { state, effects: [] }
 
+  const failures = event.result.type === "unreachable" ? (slot.type === "refreshing" ? slot.failures : 0) + 1 : 0
+
   return settle(
     state,
     new Map(state.entries).set(event.key, {
@@ -305,9 +341,15 @@ function answered(
       endpoint: slot.endpoint,
       result: event.result,
       attempt: slot.attempt,
+      failures,
+      cooldown: failures > 0 ? unreachableCooldown(failures) : 0,
     }),
     [{ type: "notify.probe", probe: { key: event.key, auth: slot.endpoint.auth, result: event.result } }],
   )
+}
+
+function unreachableCooldown(failures: number) {
+  return Math.min(2 ** Math.min(failures - 1, 4) - 1, maxUnreachableCooldown)
 }
 
 /** Applies new entries: starts or stops the poll and resolves the `retry` callers whose probes all answered. */

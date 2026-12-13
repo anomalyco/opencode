@@ -201,3 +201,92 @@ test("a reconnect does not ask the volatile event stream to replay", async () =>
     ctx.dispose()
   }
 })
+
+test("failed reconnect attempts back off up to 60 seconds and wake immediately on resync", async () => {
+  jest.useFakeTimers()
+  const attempts: number[] = []
+  const api = OpenCode.make({
+    baseUrl: "http://opencode.local",
+    fetch: async () => {
+      attempts.push(Date.now())
+      throw new TypeError("Failed to fetch")
+    },
+  })
+  const ctx = createRoot((dispose) => ({
+    dispose,
+    connection: createClientConnection(api, {
+      flushInterval: 0,
+      onEvent: () => undefined,
+    }),
+  }))
+  try {
+    await until(
+      () => ctx.connection.internal.history().filter((item) => item.data.status === "disconnected").length === 1,
+    )
+    for (let count = 2; count <= 9; count++) {
+      jest.advanceTimersToNextTimer()
+      await until(
+        () => ctx.connection.internal.history().filter((item) => item.data.status === "disconnected").length === count,
+      )
+    }
+    expect(attempts.slice(1).map((at, index) => at - attempts[index])).toEqual([
+      1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 60_000, 60_000,
+    ])
+    expect(ctx.connection.status()).toBe("reconnecting")
+
+    // Resync ends the active 60s pause immediately without advancing fake timers.
+    ctx.connection.internal.resync("Network connection restored")
+    await until(() => attempts.length === 10)
+    expect(attempts.at(-1)).toBe(attempts.at(-2))
+  } finally {
+    ctx.dispose()
+  }
+})
+
+test("reconnect backoff resets after a connection stays open", async () => {
+  jest.useFakeTimers()
+  const fake = server()
+  const ctx = createRoot((dispose) => ({
+    dispose,
+    connection: createClientConnection(fake.api, {
+      idleTimeout: 60_000,
+      flushInterval: 0,
+      onEvent: () => undefined,
+    }),
+  }))
+  try {
+    await until(() => fake.streams.length === 1)
+    fake.streams[0].close()
+    await until(
+      () => ctx.connection.internal.history().filter((item) => item.data.status === "disconnected").length === 1,
+    )
+    jest.advanceTimersByTime(1_000)
+    await until(() => fake.streams.length === 2)
+
+    fake.streams[1].close()
+    await until(
+      () => ctx.connection.internal.history().filter((item) => item.data.status === "disconnected").length === 2,
+    )
+    jest.advanceTimersByTime(1_999)
+    await turn()
+    expect(fake.streams).toHaveLength(2)
+    jest.advanceTimersByTime(1)
+    await until(() => fake.streams.length === 3)
+
+    // Hold the stream open for at least reconnectDelay, then drop it: next wait resets to 1s.
+    fake.streams[2].write(`data: ${JSON.stringify(connected)}\n\n`)
+    await until(() => ctx.connection.status() === "connected")
+    jest.advanceTimersByTime(1_000)
+    fake.streams[2].close()
+    await until(
+      () => ctx.connection.internal.history().filter((item) => item.data.status === "disconnected").length === 3,
+    )
+    jest.advanceTimersByTime(999)
+    await turn()
+    expect(fake.streams).toHaveLength(3)
+    jest.advanceTimersByTime(1)
+    await until(() => fake.streams.length === 4)
+  } finally {
+    ctx.dispose()
+  }
+})
