@@ -23,7 +23,7 @@ pub(crate) const READY_REFRESH_RELEASE: Duration = Duration::from_secs(60 * 60);
 
 /// Build release channel governing the background ready-refresh cooldown.
 ///
-/// Distinct from `feed::feed_channel()`, which maps every non-stable build onto the `dev` feed:
+/// Distinct from legacy `anoma.ly/release` feed routing, which maps non-stable builds onto `dev`:
 /// only actual `dev` builds use the 6-hour cooldown, while `beta`, `stable`, and other channels
 /// keep the 1-hour refresh cadence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

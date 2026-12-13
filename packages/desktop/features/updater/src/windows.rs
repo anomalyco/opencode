@@ -121,7 +121,8 @@ pub fn platform(exe: &Path, version: &str, build_channel: &str, updates: PathBuf
     }
     let _ = receipt::at(&root);
     sweep::sweep(&root, &updates, version, None);
-    let facts = Facts { version: version.to_owned(), channel: feed::feed_channel(), service, updates };
+    let channel = feed::feed_channel_for(&service, build_channel);
+    let facts = Facts { version: version.to_owned(), channel, service, updates };
     let args = rune::tooling::without_relaunch_drops(std::env::args_os().skip(1).collect());
     Some(Windows { engine: Engine::new(facts), version: version.to_owned(), root, trust, owned, staged: Mutex::new(None), args })
 }

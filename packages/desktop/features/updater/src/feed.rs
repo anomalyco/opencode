@@ -71,11 +71,48 @@ pub(crate) const STABLE: bool = match option_env!("OPENCODE_RUNE_BUILD_CHANNEL")
     Some(channel) => matches!(channel.as_bytes(), b"stable"),
     None => false,
 };
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) const CHANNEL: &str = if STABLE { "stable" } else { "dev" };
 
-/// The feed channel this build follows.
+/// The service base URL this build follows (honoring debug feed overrides).
+pub(crate) fn active_service_url() -> String {
+    #[cfg(windows)]
+    {
+        debug_feed().unwrap_or_else(|| WINDOWS_SERVICE_URL.to_owned())
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        debug_release_url().unwrap_or_else(|| DEFAULT_SERVICE_URL.to_owned())
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        DEFAULT_SERVICE_URL.to_owned()
+    }
+}
+
+/// Resolves the feed channel from the build channel and target service URL.
+///
+/// Legacy `anoma.ly/release` publishes only `stable` and `dev`, so non-stable builds map to
+/// `"dev"`. Unified `opencode.ai/update` feeds also serve `"beta"`, so `"beta"` is preserved
+/// end-to-end across manifest requests, external download links, User-Agent, and validation.
+pub fn feed_channel_for(service_base: &str, build_channel: &str) -> String {
+    match (super::protocol::feed_protocol(service_base), build_channel) {
+        (_, "stable") => "stable".to_owned(),
+        (super::protocol::FeedProtocol::OpenCodeUpdate, "beta") => "beta".to_owned(),
+        _ => "dev".to_owned(),
+    }
+}
+
+/// The feed channel this build follows for its active service URL.
 pub fn feed_channel() -> String {
-    CHANNEL.to_owned()
+    let service = active_service_url();
+    let build_ch = super::build_channel();
+    let effective = if build_ch == "local" {
+        option_env!("OPENCODE_RUNE_BUILD_CHANNEL").filter(|s| !s.is_empty()).unwrap_or(build_ch)
+    } else {
+        build_ch
+    };
+    feed_channel_for(&service, effective)
 }
 
 pub fn initial_delay() -> Duration {
@@ -125,28 +162,35 @@ pub fn env(name: &str) -> Option<String> {
     std::env::var(name).ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
 }
 
-/// True for an `http://` URL whose authority targets loopback (`127.0.0.1`, `localhost`, `[::1]`)
-/// with no userinfo.
-pub fn loopback(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix("http://") else {
-        return false;
+/// Extracts `(host, path)` from an `http(s)://` URL with no userinfo, rejecting malformed IPv6
+/// brackets and empty hosts.
+pub(crate) fn url_host_and_path(url: &str) -> Option<(&str, &str)> {
+    let (_, rest) = url.split_once("://")?;
+    let without_qf = rest.split(['?', '#']).next().unwrap_or_default();
+    let (authority, path) = match without_qf.find('/') {
+        Some(idx) => (&without_qf[..idx], &without_qf[idx..]),
+        None => (without_qf, ""),
     };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     if authority.contains('@') {
-        return false;
+        return None;
     }
     let host = if let Some(after) = authority.strip_prefix('[') {
-        let Some((h, tail)) = after.split_once(']') else {
-            return false;
-        };
+        let (h, tail) = after.split_once(']')?;
         if !tail.is_empty() && !tail.starts_with(':') {
-            return false;
+            return None;
         }
         h
     } else {
         authority.split(':').next().unwrap_or_default()
     };
-    matches!(host, "127.0.0.1" | "localhost" | "::1")
+    (!host.is_empty()).then_some((host, path))
+}
+
+/// True for an `http://` URL whose authority targets loopback (`127.0.0.1`, `localhost`, `[::1]`)
+/// with no userinfo.
+pub fn loopback(url: &str) -> bool {
+    url.starts_with("http://")
+        && url_host_and_path(url).is_some_and(|(host, _)| matches!(host, "127.0.0.1" | "localhost" | "::1"))
 }
 
 /// True when `url` is permitted for update manifest or payload fetches: `https://` everywhere,

@@ -3689,6 +3689,7 @@ dependencies = [
  "update-delta",
  "ureq",
  "ureq-web",
+ "url",
  "win-install",
  "windows-registry",
  "windows-sys 0.61.2",

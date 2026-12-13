@@ -2,9 +2,11 @@
 //! decide (`protocol::decide`), and stream the chosen archive or delta patch while hashing and
 //! reporting progress. Runs on the updater's worker thread.
 //!
-//! Every request names itself `User-Agent: opencode/<channel>/<version>` and nothing else about
-//! the install (no query string, no install id), and the manifest is revalidated with
-//! `If-None-Match` and the last `ETag` (`release:docs/protocol.md`, "URLs").
+//! Every request names itself `User-Agent: opencode/<channel>/<version>/desktop` with no install
+//! id (legacy `anoma.ly/release` requests carry no query string per `release:docs/protocol.md`,
+//! "URLs"; unified `opencode.ai/update` manifest and direct download URLs append
+//! `?current=<version>` so the live Worker honors `minimum` stepping without altering the desktop
+//! `User-Agent`), and the manifest is revalidated with `If-None-Match` and the last `ETag`.
 
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -179,10 +181,14 @@ impl Engine {
         }
     }
 
-    /// `<app>/<channel>/<version>`: the app, the channel this build was published on and its
-    /// version, e.g. `opencode/dev/0.0.0-dev-171`.
+    /// `<app>/<channel>/<version>/desktop`: the app, the wire channel (`latest` for stable on
+    /// `opencode.ai/update`, otherwise `self.facts.channel`), its version, and the desktop client
+    /// tag (e.g. `opencode/dev/0.0.0-dev-171/desktop` or `opencode/latest/1.2.3/desktop`), kept
+    /// verbatim for Electron/release-analytics compatibility while unified `opencode.ai/update`
+    /// requests also pass `?current=<version>` for `minimum`-version stepping.
     fn user_agent(&self) -> String {
-        format!("{}/{}/{}", protocol::APP_NAME, self.facts.channel, self.facts.version)
+        let channel = protocol::wire_channel(&self.facts.service, &self.facts.channel);
+        format!("{}/{}/{}/{}", protocol::APP_NAME, channel, self.facts.version, protocol::UPDATE_NAME)
     }
 
     /// The manifest's text: fresh, or the cached one when the service answers 304.
@@ -326,7 +332,7 @@ impl Engine {
 
     /// [`Engine::check`] selecting the first present target in `target_names`.
     pub fn check_targets(&self, target_names: &[&str]) -> Result<Option<Found>, String> {
-        let url = protocol::manifest_url(&self.facts.service, &self.facts.channel);
+        let url = protocol::manifest_url(&self.facts.service, &self.facts.channel, Some(&self.facts.version));
         let fail = |why: &str| -> String {
             eprintln!("updater: check failed ({url}): {why}");
             opencode_i18n::t!("rune.updater.checkFailed").into()
@@ -423,8 +429,11 @@ impl Engine {
     }
 
     /// Direct download URL for `target_slug` on this engine's feed and channel.
+    ///
+    /// On unified `opencode.ai/update` feeds, includes `?current=<version>` so external browser
+    /// downloads (which do not send the updater's `User-Agent`) still honor `minimum` stepping.
     pub fn artifact_url(&self, target_slug: &str) -> String {
-        format!("{}/{}/{}/{}/{target_slug}", self.facts.service.trim_end_matches('/'), protocol::APP_NAME, protocol::ARTIFACT_NAME, self.facts.channel)
+        protocol::artifact_url(&self.facts.service, &self.facts.channel, target_slug, Some(&self.facts.version))
     }
 
     /// Validates an external update URL and records it for the harness; `Ok(None)` if recorded.

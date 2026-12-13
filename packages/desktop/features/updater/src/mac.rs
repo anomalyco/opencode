@@ -92,7 +92,7 @@ fn target_volume_stage_dir(app: &Path) -> Option<PathBuf> {
 }
 
 /// The updater for the running bundle, when it's a team build; `None` keeps it off.
-pub fn platform(exe: &Path, updates: PathBuf) -> Option<Mac> {
+pub fn platform(exe: &Path, build_channel: &str, updates: PathBuf) -> Option<Mac> {
     let exe = exe.canonicalize().ok()?;
     let app = bundle_root_from_exe(&exe)?;
     let exe_rel = exe.strip_prefix(&app).ok()?.to_path_buf();
@@ -117,7 +117,8 @@ pub fn platform(exe: &Path, updates: PathBuf) -> Option<Mac> {
     }
     sweep_swap_leftovers(&app);
     sync_installed_receipt(&updates, &exe, &app.join(&exe_rel));
-    let facts = Facts { version: bundle.version.clone(), channel: feed::feed_channel(), service, updates };
+    let channel = feed::feed_channel_for(&service, build_channel);
+    let facts = Facts { version: bundle.version.clone(), channel, service, updates };
     Some(Mac::new(facts, bundle, exe_rel, check_team, check_gatekeeper))
 }
 

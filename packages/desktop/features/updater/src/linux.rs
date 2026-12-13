@@ -109,9 +109,10 @@ pub fn platform(exe: &Path, version: &str, build_channel: &str, updates: PathBuf
         InstallKind::AppImageExternal | InstallKind::Deb | InstallKind::Rpm => {}
     }
 
+    let channel = feed::feed_channel_for(&service, build_channel);
     let facts = Facts {
         version: version.to_owned(),
-        channel: feed::feed_channel(),
+        channel,
         service,
         updates,
     };

@@ -11,9 +11,11 @@ use super::scheme::same_path;
 /// The receipt's file name in the install root.
 pub const RECEIPT: &str = "install.json";
 /// The release this install follows: `https://anoma.ly/release/opencode/desktop-rune/<channel>.json`
-/// (`features/updater/src/protocol.rs` `APP_NAME`, `ARTIFACT_NAME`; `feed.rs` `CHANNEL`).
+/// or `https://opencode.ai/update/api/<channel>/desktop/opencode`
+/// (`features/updater/src/protocol.rs` `APP_NAME`, `ARTIFACT_NAME`, `UPDATE_NAME`; `feed.rs` `CHANNEL`).
 const APP: &str = "opencode";
 const ARTIFACT: &str = "desktop-rune";
+const LEGACY_AND_UNIFIED_ARTIFACTS: &[&str] = &[ARTIFACT, "desktop"];
 const CHANNEL: &str = match option_env!("OPENCODE_RUNE_BUILD_CHANNEL") {
     Some(channel) if matches!(channel.as_bytes(), b"stable") => "stable",
     _ => "dev",
@@ -37,7 +39,7 @@ pub fn has_receipt(root: &Path) -> bool {
     let Ok(receipt) = serde_json::from_slice::<serde_json::Value>(&bytes) else { return false };
     let field = |name: &str| receipt.get(name).and_then(serde_json::Value::as_str);
     field("app") == Some(APP)
-        && field("artifact") == Some(ARTIFACT)
+        && field("artifact").is_some_and(|a| LEGACY_AND_UNIFIED_ARTIFACTS.contains(&a))
         && field("channel") == Some(CHANNEL)
         && field("method") == Some("direct")
         && field("root").is_some_and(|r| same_path(Path::new(r), root))
