@@ -9,6 +9,8 @@ import { Keybind } from "@opencode/ui/keybind"
 import { Slash } from "@opencode/ui/slash"
 import { Tooltip } from "@opencode/ui/tooltip"
 import { ComposerEditor } from "./editor/editor"
+import { DictationControl } from "@/dictation/button"
+import { createDictation } from "@/dictation/context"
 import { DialogSelectModel, ModelSelectorDrawer } from "@/providers/models/select-dialog"
 import { DialogSelectModelUnpaid } from "@/providers/models/unpaid"
 import { ModelPresetControl } from "@/providers/models/preset-menu"
@@ -55,6 +57,7 @@ export function Composer(props: {
 
   const settings = useSettings()
   const mobile = createMediaQuery("(max-width: 767px)")
+  const dictation = createDictation({ controller: props.model })
 
   // The preset menu (Settings › Experimental) stands in for the model dialog on wider screens, once the catalog has
   // loaded and for accounts that can choose a model.
@@ -102,6 +105,7 @@ export function Composer(props: {
         queueFirstLabel={language.t("session.queue.first")}
         exitShellKeybind={[formatKeybind("esc", language.t)]}
         suggestionBoundary={props.suggestionBoundary}
+        dictationControl={<DictationControl dictation={dictation} />}
         secrets={envSecrets() ? composerSecrets.attached(secretScope()) : undefined}
         secretLabel={language.t("settings.secrets.action.add")}
         onAddSecret={envSecrets() ? () => composerSecrets.open(secretScope()) : undefined}
