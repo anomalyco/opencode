@@ -188,7 +188,7 @@ rustPlatform.buildRustPackage (finalAttrs: {
   cargoLock = {
     lockFile = ../packages/desktop/Cargo.lock;
     outputHashes = {
-      "naga-30.0.1" = "sha256-tofUpKNqVK0MH+gSPLFwQtZ6aWPjYmcJKLptPr7jIDY=";
+      "naga-30.0.1" = "sha256-9hJWYdccPxw334JpV2pejEC1fPVzDytw9toq+KA0UDY=";
       "psychoscript-0.8.0" = "sha256-Q+hMdgZ77mO/0xut/t3k3DB2UGg6GwvSInlZ/NQwB0c=";
     };
   };
