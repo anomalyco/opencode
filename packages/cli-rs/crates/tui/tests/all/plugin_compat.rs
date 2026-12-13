@@ -564,7 +564,7 @@ fn a_dialog_set_right_after_sizes_and_centers_the_dialog() {
     let (pipe, log) = probe(config);
     let (app, tui) = (&pipe.harness.app, &pipe.harness.tui);
     let presented = || (tui.dialogs.size(), tui.dialogs.centered());
-    let xlarge = (opencode_ui::dialog::DialogSize::XLarge, true);
+    let xlarge = (opencode_tui_ui::dialog::DialogSize::XLarge, true);
     tui.keymap.dispatch("v2probe.centered", None);
     pipe.harness.wait_for("Turn 1");
     assert_eq!(presented(), xlarge);

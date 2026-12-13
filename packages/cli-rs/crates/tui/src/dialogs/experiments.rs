@@ -1,7 +1,7 @@
 //! Opt-in feature settings.
 
 use opencode_local::flag::Source;
-use opencode_ui::select::select;
+use opencode_tui_ui::select::select;
 
 use super::settings::{self, set_path};
 

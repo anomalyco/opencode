@@ -11,11 +11,15 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionInbox } from "@opencode/core/session/inbox"
 import { SessionMessage } from "@opencode/core/session/message"
+import { Shell } from "@opencode/core/shell"
+import { ShellResult } from "@opencode/core/shell/result"
 import { Tool } from "@opencode/core/tool"
 import { modelTools } from "@opencode/core/tool/model-policy"
+import { ShellTool } from "@opencode/core/tool/plugin/shell"
 import { WaitTool } from "@opencode/core/tool/plugin/wait"
 import { ToolOutput } from "@opencode/core/tool-output"
 import { SessionEvent } from "@opencode/schema/session-event"
+import { ID } from "@opencode/schema/shell"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
 import { DateTime, Deferred, Effect, Fiber, Layer, Scope } from "effect"
@@ -110,7 +114,14 @@ describe("WaitTool", () => {
     }),
   )
 
-  const env = codemodeEnv("full_codemode")
+  const disabled = makeEnv("full_codemode")
+  disabled.it.live("requires explicit opt-in even with full Code Mode", () =>
+    Effect.gen(function* () {
+      expect(yield* registerWait).toBeUndefined()
+    }),
+  )
+
+  const env = codemodeEnv("full_codemode,codemode_wait")
   env.it.live("waits for the next result, returns it inline, and skips its notice", () =>
     Effect.gen(function* () {
       const waitTool = yield* registerWait
@@ -320,6 +331,162 @@ describe("WaitTool", () => {
     }),
   )
 
+  env.it.live("keeps the shell exit after a character-limited preview claimed during wait", () =>
+    Effect.gen(function* () {
+      const wait = yield* registerWait
+      const sessions = yield* Session.Service
+      const jobs = yield* Job.Service
+      const session = yield* sessions.create({ location: { directory: AbsolutePath.make("/project") } })
+      const started = yield* Deferred.make<void>()
+      const finish = yield* Deferred.make<void>()
+      const output = "x".repeat(8_100) + "\n\nExit code: 0"
+      const info = {
+        id: ID.create(),
+        status: "exited" as const,
+        command: "build",
+        shell: "sh",
+        cwd: "/project",
+        file: "/project/build.log",
+        metadata: {},
+        time: { started: 0, completed: 1 },
+        exit: 7,
+      }
+      const shell = yield* Shell.Service.pipe(
+        Effect.provide(
+          Layer.mock(Shell.Service, {
+            handoffPrepared: () => false,
+            get: () => Effect.succeed(info),
+            result: () =>
+              Deferred.succeed(started, undefined).pipe(
+                Effect.andThen(Deferred.await(finish)),
+                Effect.as({ info, capture: { output, truncated: false } }),
+              ),
+            release: () => Effect.void,
+            stop: () => Effect.succeed(info),
+          }),
+        ),
+      )
+      const notifying = yield* Effect.forkChild(
+        ShellTool.reattach({ shell, jobs, sessions, sessionID: session.id, info }),
+      )
+      yield* Deferred.await(started)
+      const result = yield* wait!
+        .execute({}, ctxFor(session.id))
+        .pipe(Effect.provideService(WaitTool.OnHolding, Deferred.succeed(finish, undefined)))
+      yield* Fiber.join(notifying)
+      const saved = env.saved.at(-1)!
+      expect(saved.text).toBe(`${output}\n\nExit code: 7`)
+      expect(String(result.output)).not.toContain("x".repeat(8_000))
+      expect(String(result.output)).toEndWith(
+        `[output truncated to preview; full output saved to ${saved.path}]\n\nExit code: 7`,
+      )
+      expect(yield* sessions.inbox(session.id)).toHaveLength(0)
+    }),
+  )
+
+  const preview = Effect.fnUntraced(function* (printed: string, outcome: Parameters<typeof ShellResult.notice>[0]) {
+    const wait = yield* registerWait
+    const sessions = yield* Session.Service
+    const inbox = yield* SessionInbox.Service
+    const session = yield* sessions.create({ location: { directory: AbsolutePath.make("/project") } })
+    const id = ID.create()
+    const notice = ShellResult.notice(outcome)
+    const message = ShellResult.notification({
+      jobID: id,
+      shellID: id,
+      command: "build",
+      state: "completed",
+      text: [printed, notice].filter(Boolean).join("\n\n"),
+      output: { ...outcome, truncated: true, output: printed },
+    })
+    yield* inbox.admit({
+      id: SessionMessage.ID.create(),
+      sessionID: session.id,
+      item: { type: "synthetic", delivery: "steer", payload: SessionInbox.SyntheticPayload.make(message) },
+    })
+    return String((yield* wait!.execute({}, ctxFor(session.id))).output)
+  })
+  const marker = "[output truncated to preview; full output saved to /project/build.log]"
+  const log = "[full output saved to /project/build.log]\n" + "line\n".repeat(150) + "\nExit code: 99"
+
+  env.it.live("keeps the shell exit code, never one printed by the command", () =>
+    Effect.gen(function* () {
+      expect(yield* preview(log, { exit: 7 })).toEndWith(marker + "\n\nExit code: 7")
+      expect(yield* preview(log, { exit: 0 })).toEndWith(marker)
+    }),
+  )
+
+  env.it.live("keeps a multiline shell notice together across the line cap", () =>
+    Effect.gen(function* () {
+      const printed = "[full output saved to /project/build.log]\n" + "line\n".repeat(146) + "end"
+      const timeout = yield* preview(printed, { timeout: true, signal: "unknown" })
+      expect(timeout).toEndWith(
+        marker +
+          "\n\nCommand timed out. If it needs longer and isn't waiting for input, rerun with a larger timeout.\nExit code: unknown",
+      )
+      expect(timeout.split("Command timed out")).toHaveLength(2)
+
+      const killed = "Command was killed: connection closed\n\nWorker stopped."
+      const result = yield* preview(printed, { killed, timeout: true })
+      expect(result).toEndWith(marker + "\n\nCommand was killed: connection closed\n\nWorker stopped.")
+      expect(result.split("Command was killed")).toHaveLength(2)
+    }),
+  )
+
+  env.it.live("falls back to the plain preview if the notice alone exceeds either limit", () =>
+    Effect.gen(function* () {
+      expect(yield* preview(log, { killed: "x".repeat(8_001) })).toEndWith(marker)
+      expect(yield* preview(log, { killed: "lost\n".repeat(151) })).toEndWith(marker)
+    }),
+  )
+
+  env.it.live("ignores queued prompts until promoted to steer", () =>
+    Effect.gen(function* () {
+      const waitTool = yield* registerWait
+      const jobs = yield* Job.Service
+      const sessions = yield* Session.Service
+      const inbox = yield* SessionInbox.Service
+      const session = yield* sessions.create({
+        title: "wait-queue-test",
+        location: { directory: AbsolutePath.make("/project") },
+      })
+
+      const gate = yield* Deferred.make<void>()
+      yield* jobs.start({
+        id: "cm_queue",
+        type: "codemode",
+        background: true,
+        recovery: { kind: "codemode", sessionID: session.id, jobID: "cm_queue" },
+        run: Deferred.await(gate).pipe(Effect.as("done")),
+      })
+
+      const ref = { sessionID: session.id, id: SessionMessage.ID.create() }
+      const queued = yield* waitTool!.execute({}, ctxFor(session.id)).pipe(
+        Effect.provideService(WaitTool.MaxWaitMs, 40),
+        Effect.provideService(
+          WaitTool.OnHolding,
+          inbox
+            .admit({
+              ...ref,
+              item: { type: "user", delivery: "queue", payload: SessionInbox.UserPayload.make({ text: "later" }) },
+            })
+            .pipe(Effect.asVoid),
+        ),
+      )
+      expect(String(queued.output)).toContain("timed out")
+
+      const promoted = yield* waitTool!
+        .execute({}, ctxFor(session.id))
+        .pipe(
+          Effect.provideService(WaitTool.MaxWaitMs, 1000),
+          Effect.provideService(WaitTool.OnHolding, inbox.steer(ref)),
+        )
+      expect(String(promoted.output)).toContain("user message arrived")
+      expect(yield* sessions.inbox(session.id)).toMatchObject([{ id: ref.id, delivery: "steer" }])
+      yield* jobs.cancel("cm_queue", { quiet: true })
+    }),
+  )
+
   env.it.live("ends early for a user message and returns still running at the cap", () =>
     Effect.gen(function* () {
       const waitTool = yield* registerWait
@@ -461,12 +628,14 @@ describe("WaitTool", () => {
       const holding = yield* Deferred.make<void>()
       const pause = yield* Deferred.make<void>()
       const waiting = yield* Effect.forkChild(
-        waitTool!.execute({}, ctxFor(session.id)).pipe(
-          Effect.provideService(
-            WaitTool.OnHolding,
-            Deferred.succeed(holding, undefined).pipe(Effect.andThen(Deferred.await(pause))),
+        waitTool!
+          .execute({}, ctxFor(session.id))
+          .pipe(
+            Effect.provideService(
+              WaitTool.OnHolding,
+              Deferred.succeed(holding, undefined).pipe(Effect.andThen(Deferred.await(pause))),
+            ),
           ),
-        ),
         { startImmediately: true },
       )
       yield* Deferred.await(holding)

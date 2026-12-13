@@ -329,6 +329,192 @@ describe("OpenAI Responses route", () => {
       ])
     }),
   )
+  it.effect("sends persistent reasoning without effort and adds the hosted clock", () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({
+          model,
+          prompt: "Plan the season.",
+          tools: [
+            ToolDefinition.make({
+              name: "lookup",
+              description: "Look up a team.",
+              inputSchema: { type: "object", properties: { team: { type: "string" } } },
+            }),
+          ],
+          native: {
+            reasoningEffort: "high",
+            reasoningSummary: "auto",
+            truncation: "disabled",
+            experimental: { persistentReasoning: { deadline: "24h" } },
+          },
+        }),
+      )
+
+      expect(prepared.body.reasoning).toEqual({
+        summary: "auto",
+        experimental: { persistent: { deadline: "24h" } },
+      })
+      expect(prepared.body).not.toHaveProperty("experimental")
+      expect(prepared.body.truncation).toBe("disabled")
+      expect(prepared.body.tools).toEqual([
+        {
+          type: "function",
+          name: "lookup",
+          description: "Look up a team.",
+          parameters: { type: "object", properties: { team: { type: "string" } } },
+          strict: false,
+        },
+        { type: "clock" },
+      ])
+    }),
+  )
+
+  it.effect("rejects persistent reasoning with automatic truncation", () =>
+    Effect.gen(function* () {
+      const error = yield* compileRequest(
+        ai.request({
+          model,
+          prompt: "Plan the season.",
+          native: { truncation: "auto", experimental: { persistentReasoning: { deadline: "24h" } } },
+        }),
+      ).pipe(Effect.flip)
+
+      expect(error.message).toContain('persistent reasoning requires truncation: "disabled"')
+    }),
+  )
+
+  it.effect("keeps persistent reasoning items and replays them unchanged while it stays on", () =>
+    Effect.gen(function* () {
+      const items = [
+        { type: "reasoning_deadline", id: "rd_1", deadline: "2026-12-12T23:46:17.96Z", reason: "activated" },
+        { type: "reasoning_deadline", id: "rd_2", deadline: "2026-12-12T23:46:17.96Z" },
+        { type: "current_time_reminder", id: "ctr_1", current_time: "2026-12-11T23:46:18.10Z" },
+        { type: "clock_call", id: "cc_1", call_id: "call_1" },
+        { type: "clock_call_output", id: "cco_1", call_id: "call_1", output: "2026-12-11T23:46:20.40Z" },
+      ]
+      const native = { experimental: { persistentReasoning: { deadline: "24h" } } }
+      const question = Message.user("What time is it?")
+      const response = yield* generateResponse(ai.request({ model, messages: [question], native })).pipe(
+        Effect.provide(
+          fixedResponse(
+            sseEvents(
+              ...items.flatMap((item) => [
+                { type: "response.output_item.added", item },
+                { type: "response.output_item.done", item },
+              ]),
+              {
+                type: "response.output_item.done",
+                item: {
+                  type: "message",
+                  id: "msg_1",
+                  role: "assistant",
+                  status: "completed",
+                  phase: "final_answer",
+                  content: [{ type: "output_text", text: "23:46 UTC." }],
+                },
+              },
+              { type: "response.completed", response: { usage: { input_tokens: 5, output_tokens: 1 } } },
+            ),
+          ),
+        ),
+      )
+
+      expect(response.events.filter((event) => event.type === "tool-call")).toMatchObject([
+        {
+          id: "rd_1",
+          name: "reasoning_deadline",
+          providerExecuted: true,
+          input: { deadline: "2026-12-12T23:46:17.96Z", reason: "activated" },
+        },
+        {
+          id: "rd_2",
+          name: "reasoning_deadline",
+          providerExecuted: true,
+          input: { deadline: "2026-12-12T23:46:17.96Z" },
+        },
+        {
+          id: "ctr_1",
+          name: "current_time_reminder",
+          providerExecuted: true,
+          input: { current_time: "2026-12-11T23:46:18.10Z" },
+        },
+        { id: "cc_1", name: "clock", providerExecuted: true, input: { call_id: "call_1" } },
+        { id: "cco_1", name: "clock", providerExecuted: true, input: { call_id: "call_1" } },
+      ])
+      expect(response.events.filter((event) => event.type === "tool-call")[1]?.input).not.toHaveProperty("reason")
+      expect(response.events.filter((event) => event.type === "tool-result").map((event) => event.result)).toEqual(
+        items.map((value) => ({ type: "json", value })),
+      )
+
+      const answer = {
+        type: "message",
+        id: "msg_1",
+        role: "assistant",
+        status: "completed",
+        content: [{ type: "output_text", text: "23:46 UTC." }],
+        phase: "final_answer",
+      }
+      const followUp = (native?: Record<string, unknown>) =>
+        compileRequest(ai.request({ model, messages: [question, response.message, Message.user("And now?")], native }))
+      const persistent = yield* followUp(native)
+      expect(persistent.body.input).toEqual([
+        { type: "message", role: "user", content: [{ type: "input_text", text: "What time is it?" }] },
+        ...items,
+        answer,
+        { type: "message", role: "user", content: [{ type: "input_text", text: "And now?" }] },
+      ])
+
+      // OpenAI treats a history with timing items as persistent, so turning it off drops them.
+      const standard = yield* followUp()
+      expect(standard.body.input).toEqual([
+        { type: "message", role: "user", content: [{ type: "input_text", text: "What time is it?" }] },
+        answer,
+        { type: "message", role: "user", content: [{ type: "input_text", text: "And now?" }] },
+      ])
+      expect(standard.body.tools).toBeUndefined()
+    }),
+  )
+
+  it.effect("maps reasoning_deadline_exceeded to stop and keeps the raw reason", () =>
+    Effect.gen(function* () {
+      const response = yield* generateResponse(
+        ai.request({
+          model,
+          prompt: "Keep working.",
+          native: { experimental: { persistentReasoning: { deadline: "24h" } } },
+        }),
+      ).pipe(
+        Effect.provide(
+          fixedResponse(
+            sseEvents(
+              {
+                type: "response.output_item.done",
+                item: {
+                  type: "message",
+                  id: "msg_1",
+                  role: "assistant",
+                  status: "completed",
+                  content: [{ type: "output_text", text: "Progress so far." }],
+                },
+              },
+              {
+                type: "response.incomplete",
+                response: {
+                  incomplete_details: { reason: "reasoning_deadline_exceeded" },
+                  usage: { input_tokens: 5, output_tokens: 3 },
+                },
+              },
+            ),
+          ),
+        ),
+      )
+
+      const finish = response.events.find((event) => event.type === "finish")
+      expect(finish).toMatchObject({ reason: "stop", raw: "reasoning_deadline_exceeded" })
+    }),
+  )
+
   it.effect("lowers tool namespaces without flattening leaf names", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
@@ -1983,12 +2169,12 @@ describe("OpenAI Responses route", () => {
 
       expect(expectToolOutput(prepared.body).output).toEqual([
         { type: "input_text", text: "Image read successfully" },
-        { type: "input_image", image_url: "data:image/png;base64,AAECAw==" },
+        { type: "input_image", image_url: "data:image/png;base64,AAECAw==", detail: "auto" },
       ])
     }),
   )
 
-  it.effect("lowers single-image tool-result content as structured input_image array", () =>
+  it.effect("defaults tool-result image detail to auto without native metadata", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
@@ -2006,7 +2192,7 @@ describe("OpenAI Responses route", () => {
       )
 
       expect(expectToolOutput(prepared.body).output).toEqual([
-        { type: "input_image", image_url: "data:image/png;base64,AAECAw==" },
+        { type: "input_image", image_url: "data:image/png;base64,AAECAw==", detail: "auto" },
       ])
     }),
   )
@@ -2148,7 +2334,7 @@ describe("OpenAI Responses route", () => {
       )
 
       expect(expectToolOutput(prepared.body).output).toEqual([
-        { type: "input_image", image_url: "https://example.com/image.png" },
+        { type: "input_image", image_url: "https://example.com/image.png", detail: "auto" },
         { type: "input_file", file_url: "https://example.com/report.pdf" },
       ])
     }),
@@ -2338,7 +2524,7 @@ describe("OpenAI Responses route", () => {
           call_id: "call_mixed",
           output: [
             { type: "input_text", text: "clip.wav" },
-            { type: "input_image", image_url: "data:image/png;base64,AAECAw==" },
+            { type: "input_image", image_url: "data:image/png;base64,AAECAw==", detail: "auto" },
           ],
         },
         {
@@ -2359,13 +2545,13 @@ describe("OpenAI Responses route", () => {
       const meta = Meta.meta({ apiKey: "test" }).model("muse-spark-1.3")
       expect(
         (yield* compileRequest(ai.request({ model: meta, messages }))).body.input.at(-1),
-        "Meta's own API moves the generic path's audio file parts",
+        "Meta's own API moves native audio parts",
       ).toMatchObject({
         type: "message",
         role: "user",
         content: [
-          { type: "input_file", file_data: "data:audio/wav;base64,UklGRg==" },
-          { type: "input_file", file_data: "data:audio/mpeg;base64,SUQz" },
+          { type: "input_audio", audio_url: "data:audio/wav;base64,UklGRg==" },
+          { type: "input_audio", audio_url: "data:audio/mpeg;base64,SUQz" },
         ],
       })
 
@@ -2411,7 +2597,7 @@ describe("OpenAI Responses route", () => {
             role: "user",
             content: [
               { type: "input_text", text: "What is shown here?" },
-              { type: "input_image", image_url: "data:image/png;base64,AAECAw==" },
+              { type: "input_image", image_url: "data:image/png;base64,AAECAw==", detail: "auto" },
             ],
           },
           {
@@ -4457,7 +4643,11 @@ describe("OpenAI Responses route", () => {
       expect(prepared.body.store).toBe(false)
       expect(prepared.body.input).toEqual([
         { type: "message", role: "user", content: [{ type: "input_text", text: "Generate a black triangle." }] },
-        { type: "message", role: "user", content: [{ type: "input_image", image_url: "data:image/png;base64,AQID" }] },
+        {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_image", image_url: "data:image/png;base64,AQID", detail: "auto" }],
+        },
         { type: "message", role: "user", content: [{ type: "input_text", text: "Make it blue." }] },
       ])
     }),
@@ -4494,7 +4684,11 @@ describe("OpenAI Responses route", () => {
       )
 
       expect(prepared.body.input).toEqual([
-        { type: "message", role: "user", content: [{ type: "input_image", image_url: "data:image/png;base64,AQID" }] },
+        {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_image", image_url: "data:image/png;base64,AQID", detail: "auto" }],
+        },
       ])
     }),
   )
@@ -5256,7 +5450,11 @@ describe("OpenAI Responses route", () => {
       expect(prepared.body.input).toMatchObject([
         { type: "message", role: "user" },
         { type: "message", role: "assistant", content: [{ type: "output_text", text: "Here it is." }] },
-        { type: "message", role: "user", content: [{ type: "input_image", image_url: "data:image/png;base64,AQID" }] },
+        {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_image", image_url: "data:image/png;base64,AQID", detail: "auto" }],
+        },
         { type: "message", role: "user" },
       ])
     }),
@@ -5305,14 +5503,14 @@ describe("OpenAI Responses route", () => {
           {
             type: "message",
             role: "user",
-            content: [{ type: "input_image", image_url: "data:image/png;base64,AQID" }],
+            content: [{ type: "input_image", image_url: "data:image/png;base64,AQID", detail: "auto" }],
           },
         ],
         [
           {
             type: "message",
             role: "user",
-            content: [{ type: "input_image", image_url: "data:image/png;base64,AQID" }],
+            content: [{ type: "input_image", image_url: "data:image/png;base64,AQID", detail: "auto" }],
           },
         ],
       ])
@@ -5461,7 +5659,7 @@ describe("OpenAI Responses route", () => {
           type: "message",
           role: "user",
           content: [
-            { type: "input_image", image_url: "data:image/png;base64,AAECAw==" },
+            { type: "input_image", image_url: "data:image/png;base64,AAECAw==", detail: "auto" },
             {
               type: "input_file",
               filename: "report.pdf",
@@ -5552,7 +5750,7 @@ describe("OpenAI Responses route", () => {
           type: "message",
           role: "user",
           content: [
-            { type: "input_image", image_url: "https://example.com/image.png" },
+            { type: "input_image", image_url: "https://example.com/image.png", detail: "auto" },
             { type: "input_file", file_url: "https://example.com/report.pdf" },
           ],
         },

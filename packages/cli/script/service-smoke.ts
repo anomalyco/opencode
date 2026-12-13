@@ -19,7 +19,7 @@ const binary = path.join(
 if (!(await Bun.file(binary).exists())) throw new Error(`Missing compiled CLI in ${directory}`)
 
 const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "opencode-service-smoke-")))
-const env = {
+const env: Record<string, string | undefined> = {
   ...process.env,
   HOME: root,
   USERPROFILE: root,
@@ -30,6 +30,8 @@ const env = {
   XDG_DATA_HOME: path.join(root, "data"),
   XDG_STATE_HOME: path.join(root, "state"),
 }
+// Smoke tests must verify the binary's embedded web archive, never a staged OPENCODE_WEB_DIR on disk.
+delete env.OPENCODE_WEB_DIR
 const processes: Array<ReturnType<typeof Bun.spawn>> = []
 const errors: Array<Promise<string>> = []
 let failure: unknown
@@ -126,16 +128,53 @@ async function waitForRegistration() {
   throw new Error("Compiled service did not publish registration")
 }
 
-// Reads the web UI from the binary's embedded archive: the shell, and the entry script it names.
+// Reads the Rune Web UI from the binary's embedded archive: the HTML shell, entry module script (boot.js),
+// wasm-bindgen JS glue (app.js), and Wasm binary (app_bg.wasm), checking ETag revalidation and MIME types.
 async function verifyWebUi(url: string) {
   const shell = await fetch(url, { signal: AbortSignal.timeout(5_000) })
   const html = await shell.text()
   if (shell.status !== 200 || !html.includes("<html")) throw new Error("Compiled service did not serve the web UI")
-  const script = html.match(/<script[^>]*\bsrc="(\/_assets\/[^"]+\.js)"/)?.[1]
+  if (shell.headers.get("cache-control") !== "no-cache" || !shell.headers.get("etag"))
+    throw new Error("Compiled web UI shell is missing no-cache/ETag headers")
+  const script = html.match(/<script\b[^>]*\bsrc="([^"]+\.js)"/i)?.[1]
   if (!script) throw new Error("Compiled web UI names no entry script")
-  const entry = await fetch(new URL(script, url), { signal: AbortSignal.timeout(5_000) })
-  if (entry.status !== 200 || (await entry.text()).length === 0)
+  const entryUrl = new URL(script, url)
+  const entry = await fetch(entryUrl, { signal: AbortSignal.timeout(5_000) })
+  const entryEtag = entry.headers.get("etag")
+  if (
+    entry.status !== 200 ||
+    !(entry.headers.get("content-type") ?? "").includes("javascript") ||
+    entry.headers.get("cache-control") !== "no-cache" ||
+    !entryEtag ||
+    (await entry.text()).length === 0
+  )
     throw new Error(`Compiled service did not serve ${script}`)
+  const revalidated = await fetch(entryUrl, {
+    headers: { "if-none-match": entryEtag },
+    signal: AbortSignal.timeout(5_000),
+  })
+  if (revalidated.status !== 304) throw new Error(`Compiled service did not revalidate ${script} with 304`)
+
+  const appJs = await fetch(new URL("app.js", url), { signal: AbortSignal.timeout(5_000) })
+  if (
+    appJs.status !== 200 ||
+    !(appJs.headers.get("content-type") ?? "").includes("javascript") ||
+    (await appJs.text()).length === 0
+  )
+    throw new Error("Compiled service did not serve app.js")
+
+  const wasm = await fetch(new URL("app_bg.wasm", url), { signal: AbortSignal.timeout(5_000) })
+  const wasmBytes = new Uint8Array(await wasm.arrayBuffer())
+  if (
+    wasm.status !== 200 ||
+    !(wasm.headers.get("content-type") ?? "").includes("application/wasm") ||
+    wasmBytes.length < 4 ||
+    wasmBytes[0] !== 0x00 ||
+    wasmBytes[1] !== 0x61 ||
+    wasmBytes[2] !== 0x73 ||
+    wasmBytes[3] !== 0x6d
+  )
+    throw new Error("Compiled service did not serve a valid app_bg.wasm")
 }
 
 // Bun once bundled the WebSocket server away, so every upgrade failed only in the compiled binary.

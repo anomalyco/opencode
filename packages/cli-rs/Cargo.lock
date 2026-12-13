@@ -1179,7 +1179,7 @@ dependencies = [
  "opencode-service",
  "opencode-store",
  "opencode-tui",
- "opencode-ui",
+ "opencode-tui-ui",
  "opencode-util",
  "opentui",
  "regex",
@@ -1214,7 +1214,7 @@ dependencies = [
  "opencode-parity",
  "opencode-plugin",
  "opencode-plugin-abi",
- "opencode-ui",
+ "opencode-tui-ui",
  "opentui",
  "serde_json",
  "unicode-segmentation",
@@ -1247,7 +1247,7 @@ dependencies = [
  "opencode-parity",
  "opencode-plugin",
  "opencode-plugin-abi",
- "opencode-ui",
+ "opencode-tui-ui",
  "opentui",
  "regex",
  "serde_json",
@@ -1265,7 +1265,7 @@ dependencies = [
  "opencode-api",
  "opencode-local",
  "opencode-store",
- "opencode-ui",
+ "opencode-tui-ui",
  "opencode-util",
  "opentui",
  "rustix",
@@ -1293,7 +1293,7 @@ dependencies = [
  "log",
  "opencode-api-types",
  "opencode-plugin-abi",
- "opencode-ui",
+ "opencode-tui-ui",
  "opencode-util",
  "opentui",
  "oxc_allocator",
@@ -1378,7 +1378,7 @@ dependencies = [
  "opencode-plugin",
  "opencode-plugin-abi",
  "opencode-store",
- "opencode-ui",
+ "opencode-tui-ui",
  "opencode-util",
  "opentui",
  "rand",
@@ -1394,7 +1394,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "opencode-ui"
+name = "opencode-tui-ui"
 version = "0.1.0"
 dependencies = [
  "base64",

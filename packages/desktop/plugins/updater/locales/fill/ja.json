@@ -1,0 +1,10 @@
+{
+  "action.reload": "再読み込みして更新",
+  "action.reloading": "再読み込み中…",
+  "web.ready.message": "OpenCode の新しいバージョンの準備ができました。再読み込みすると、開いているすべてのウインドウで使用できます。",
+  "web.ready.title": "アップデートの準備完了",
+  "web.reload": "再読み込み",
+  "web.reset.action": "サーバーから再読み込み",
+  "web.reset.description": "保存されたアプリのコピーを消去し、サーバーの現在のバージョンを読み込みます",
+  "web.reset.title": "サーバーから再読み込み"
+}

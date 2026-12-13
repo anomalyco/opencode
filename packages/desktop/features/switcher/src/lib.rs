@@ -1,0 +1,488 @@
+//! ⌘K, ⇧⌘P, ⌘P, ⇧⌘F, ⌘O and ⇧⌘O — Desktop's "Search everything" command/file/session palette
+//! (`shell/commands/{dialog,palette,search}.ts(x)`), shared root-session search index, and
+//! project/worktree/branch location switcher (`new-session/location/dialog.tsx`).
+//!
+//! All crate entrypoints operate on non-generic `&dyn SwitcherHost` / `&mut dyn SwitcherHost`
+//! (and `&dyn ProjectSwitcherHost` / `&mut dyn ProjectSwitcherHost` in [`project`]), keeping
+//! thin `H: Host + 'static` generic wrappers strictly at `rune::El` view callback boundaries.
+
+#![forbid(unsafe_code)]
+
+mod actions;
+mod band;
+mod bytes;
+mod entries;
+mod order;
+pub mod poll;
+pub mod project;
+mod quick_open;
+mod search;
+pub mod search_index;
+pub mod servers;
+mod session_index;
+pub mod shown;
+mod unarchive;
+pub mod view;
+
+use std::cell::RefCell;
+use std::sync::Arc;
+
+use opencode_kit::client::Server;
+use opencode_kit::model::{Project, SessionInfo};
+use opencode_kit::servers::ServerKey;
+use opencode_search::fulltext::{Kind as FullTextKind, Snippet};
+use opencode_search::query::{Highlight, HighlightEvent};
+use opencode_ui::keymap::Bind;
+use opencode_ui::palette::Pal;
+use rune::machine::Seq;
+use rune::{Chord, Cx, Direction, El, KeyEvent, Latest, RetainedRegion, TextEdit, Tx, Waker};
+
+pub use actions::{close, key, nav, open, open_archived_search, open_command_search, open_file_search, open_mode, open_session_search, open_with_tx, run_action};
+pub(crate) use actions::{nav_or_shortcut, prefetch, row_drag, row_key, row_pointer_move, unhide_and_close};
+pub use entries::{
+    ARCHIVED_SEARCH_ID, Action, COMMAND_SEARCH_ID, COMMON, COMMON_VIEW, Entry, HOME_COMMON, MATCHES, Move, RECENT, RECENT_SESSIONS, active, entries, matches, merged_roots, merged_roots_for, move_for, project_label,
+    rank, target,
+};
+pub use poll::{fetch_live_find, poll};
+pub use project::{ProjectSwitcher, ProjectSwitcherHost};
+pub use quick_open::{RECENT_PROJECTS, open_quick_open};
+pub use search_index::{
+    Scope, SessionSearch, find_sessions, is_building as session_search_building, poll as poll_session_search, rest as rest_session_search, search_session,
+};
+pub use servers::{RemoteSeed, SharedRemoteSeed};
+pub use session_index::parse_session_id;
+pub use unarchive::{restore_replied, unarchive};
+pub use view::{dialog, highlighted, relative_time, snippet_line, snippet_line_parts, view};
+
+/// Overlay stack identifier for the command/file/session switcher (`opencode_kernel::OverlayStack`).
+pub const OVERLAY_ID: &str = "dialog.switcher";
+/// Overlay stack identifier for the project/worktree/branch switcher (`opencode_kernel::OverlayStack`).
+pub const PROJECT_OVERLAY_ID: &str = "dialog.project_switcher";
+
+/// `SESSION_RESTORE_TIMEOUT_MS`: how long the dialog waits for a restore before it gives
+/// control back (the request itself keeps running).
+pub const RESTORE_TIMEOUT: f64 = 15.0;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SwitcherMode {
+    #[default]
+    All,
+    /// Search sessions (`DialogSessionSearch`): every server's sessions, and once something is
+    /// typed its archived ones too, dimmed (`shell/commands/session-search.tsx:28-42`).
+    Sessions,
+    /// Search commands: commands only.
+    Commands,
+    /// The Inbox's Archived button: archived sessions, each restored as it opens
+    /// (`DialogSessionSearch archived`).
+    Archived,
+    /// ⌘O: session search with projects ahead of its sessions (`DialogSessionSearch projects`).
+    QuickOpen,
+}
+
+/// One command offered by the host catalog to the palette.
+#[derive(Clone, Debug)]
+pub struct PaletteCommand {
+    pub id: &'static str,
+    pub title: String,
+    pub description: String,
+    pub hint: Option<Bind>,
+    pub chord: Option<Chord>,
+    pub featured: bool,
+}
+
+/// One settings search entry offered by the host (non-entity, non-shortcut).
+#[derive(Clone, Debug)]
+pub struct PaletteSetting {
+    pub id: String,
+    pub title: String,
+    /// Where the setting lives (e.g. `"Preferences / General"`, `"Appearance"`).
+    pub where_: String,
+}
+
+/// One full-text search hit supplied by the host for the palette surface.
+#[derive(Clone, Debug)]
+pub struct FullTextRow {
+    pub session: String,
+    pub kind: FullTextKind,
+    /// The message id that matched, when it belongs to the session transcript.
+    pub message: Option<String>,
+    pub snippet: Snippet,
+    /// Additional matching rows in the same session omitted from the display.
+    pub more: usize,
+    /// Fallback session metadata when the session is absent from the loaded root list.
+    pub fallback: Option<SessionInfo>,
+}
+
+/// A session's activity/attention/unread indicators for palette rows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct SessionMarks {
+    pub attention: bool,
+    pub busy: bool,
+    pub unread: bool,
+}
+
+/// Object-safe host boundary for the command/file/session palette and shared session search index.
+pub trait SwitcherHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + opencode_kernel::AppOverlays {
+    fn switcher(&self) -> &Switcher;
+    fn switcher_mut(&mut self) -> &mut Switcher;
+    fn session_search(&self) -> &SessionSearch;
+    fn session_search_mut(&mut self) -> &mut SessionSearch;
+
+    // Sessions & projects
+    fn sessions(&self) -> &[SessionInfo];
+    fn session(&self, id: &str) -> Option<&SessionInfo>;
+    /// Effective recency timestamp for ordering/bucketing `session` (`recent_page.active_ms`).
+    fn session_active_ms(&self, session: &SessionInfo) -> i64 { session.active_ms() }
+    fn push_session(&mut self, session: SessionInfo);
+    fn project(&self, id: &str) -> Option<&Project>;
+    fn project_for_session(&self, session: &SessionInfo) -> Option<&Project>;
+    /// This client's used projects, most recently active first, and the server's others.
+    fn listed_projects(&self) -> (Vec<&Project>, Vec<&Project>) { (Vec::new(), Vec::new()) }
+    /// Tracked `(id, version)` pair for the host's sessions list.
+    fn sessions_version(&self) -> (u64, u64);
+    /// Tracked `(id, version)` pair for the host's projects list.
+    fn projects_version(&self) -> (u64, u64);
+
+    // Active route, clock & layout
+    fn is_home(&self) -> bool;
+    /// Whether `id` is the session currently displayed in the active route.
+    fn is_session_open(&self, id: &str) -> bool;
+    /// Whether `id` is open as a tab (`server == None` checks the active server).
+    fn is_tab_open(&self, server: Option<&ServerKey>, id: &str) -> bool;
+    fn settings_open(&self) -> bool { false }
+    fn is_stage(&self) -> bool { false }
+    fn home_search_active(&self) -> bool { false }
+    fn view_runs(&self) -> u64 { 2 }
+    /// Shared peer waker for multi-window session index builds (defaults to [`opencode_kernel::AppEnv::waker`]).
+    fn peer_waker(&self) -> Option<Waker> { self.waker() }
+    fn narrow_width(&self) -> f32 { 0.0 }
+
+    // Live server & multi-server
+    fn live_server(&self) -> Option<Server>;
+    fn active_server(&self) -> ServerKey { ServerKey::sidecar() }
+    fn server_label(&self, key: &ServerKey) -> String { key.as_str().to_owned() }
+    fn server_health_failed(&self, _key: &ServerKey) -> bool { false }
+    /// Snapshots of other visible servers when opening cross-server Sessions or Archived search.
+    fn remote_server_seeds(&mut self, _archived: bool) -> Vec<RemoteSeed> { Vec::new() }
+    /// Shared zero-clone snapshots of other visible servers when opening cross-server search.
+    /// `include_used_projects` is true only for Quick Open (`⌘O`).
+    fn shared_remote_server_seeds(&mut self, archived: bool, _include_used_projects: bool) -> Vec<SharedRemoteSeed> {
+        self.remote_server_seeds(archived).into_iter().map(SharedRemoteSeed::from).collect()
+    }
+    fn switch_server(&mut self, _server: &ServerKey) {}
+    /// Dispatches an unarchive write for `id`; returns `true` when sent to a live server.
+    fn unarchive_session(&mut self, _id: String) -> bool { false }
+    /// Lists archived session `id` on `server` again at once, as the Inbox's Unarchive does (a
+    /// refusal files it back); whether its write went.
+    fn unarchive_row(&mut self, _server: &ServerKey, _id: &str) -> bool { false }
+    fn unarchive_session_locally(&mut self, _id: &str) {}
+
+    // Commands & settings
+    fn palette_commands(&self) -> Vec<PaletteCommand> { Vec::new() }
+    /// Shared cached catalog snapshot of [`Self::palette_commands`].
+    fn palette_commands_arc(&self) -> Arc<[PaletteCommand]> { Arc::from(self.palette_commands()) }
+    /// Monotonic revision covering host-side palette inputs (commands, keymap overrides, open
+    /// tabs, workspace files, side panel tabs, settings, full-text hits, active route/server).
+    /// Returning `None` disables cross-call caching of ranked palette rows.
+    fn palette_data_rev(&self) -> Option<u64> { None }
+    fn run_command(&mut self, id: &'static str, tx: &mut Tx);
+    /// Non-entity, non-shortcut settings search entries matching `query`.
+    fn palette_settings(&self, _query: &str) -> Vec<PaletteSetting> { Vec::new() }
+    fn reveal_setting(&mut self, _id: &str, _tx: &mut Tx) {}
+
+    // Workspace files
+    /// Active tab key and all open side-panel tab keys for `session_id`.
+    fn side_tab_keys(&self, _session_id: &str) -> Option<(Option<&str>, &[String])> { None }
+    fn local_workspace_files(&self, _session_id: &str, _query: &str, _limit: usize) -> Vec<String> { Vec::new() }
+    /// Fixture-mode extra files (`find_files`) and optional simulated latency in ms (`find_ms`).
+    fn fixture_find(&self) -> Option<(Vec<String>, Option<f64>)> { None }
+    fn ensure_workspace_files(&mut self, _session_id: &str) {}
+    fn open_workspace_file(&mut self, _path: &str, _preview: bool, _line: Option<u32>, _tx: &mut Tx) {}
+
+    // Full-text search
+    fn palette_fulltext_rows(&self) -> Vec<FullTextRow> { Vec::new() }
+    fn palette_indexing_history(&self) -> bool { false }
+
+    // Lifecycle, overlays, focus & actions
+    /// Prepares the shell before opening the switcher (wakes dormant command plugins, closes
+    /// conflicting pickers/menus/project switcher, blurs inputs) and returns whether composer
+    /// focus should be restored when dismissed.
+    fn before_switcher_open(&mut self) -> bool { false }
+    /// Restores (or clears) composer focus after closing the switcher.
+    fn after_switcher_close(&mut self, _restore_composer: bool) {}
+    fn prefetch_session(&self, _id: &str) {}
+    /// Opens session `id`, optionally opening Find at `(query, message_id)`.
+    fn open_session(&mut self, id: &str, find: Option<(&str, &str)>, tx: &mut Tx);
+    /// Starts a new session draft in `directory` on `server`, touching the project as used.
+    fn open_project(&mut self, _server: &ServerKey, _directory: &str, _tx: &mut Tx) {}
+    /// Opens a restored archived session via the Inbox path.
+    fn open_inbox_session(&mut self, id: &str, tx: &mut Tx) { self.open_session(id, None, tx); }
+    fn handle_shortcut(&mut self, _ev: &KeyEvent, _tx: &mut Tx) -> bool { false }
+    fn is_session_hidden(&self, _server: &ServerKey, _id: &str) -> bool { false }
+    fn unhide_session(&mut self, _server: &ServerKey, _id: &str) {}
+
+    // Session row visuals
+    fn session_marks(&self, _id: &str) -> SessionMarks { SessionMarks::default() }
+    fn session_avatar(&self, p: &Pal, project: Option<&Project>, name: &str, open: bool, unread: bool) -> El;
+    /// Memo invalidation token for session avatars (icon finish, icon cache version, projects version).
+    fn avatar_memo_version(&self) -> u64 { 0 }
+}
+
+/// Window palette sync hook used by isolated [`RetainedRegion`] builders in [`view`].
+pub trait SwitcherPalette: SwitcherHost + Sized + 'static {
+    fn with_retained_palette<R>(&self, cx: &Cx<Self>, f: impl FnOnce(&Pal) -> R) -> R {
+        let p = opencode_ui::palette::pal(cx.system_dark());
+        f(&p)
+    }
+}
+
+/// The session search's pick (`SessionSearchState`): an archived session restores before it opens.
+#[derive(Clone, Debug, Default)]
+pub(crate) enum Restore {
+    #[default]
+    Idle,
+    /// Waiting for the server to unarchive `session` before opening it, carrying any fallback
+    /// `SessionInfo` fetched into `loaded` so closing/shrinking `loaded` never loses it.
+    Restoring { session: String, due: f64, fallback: Option<Box<SessionInfo>> },
+    /// Dialog closed or timed out while an unarchive request for `session` was still in flight;
+    /// retains only that single fallback `SessionInfo` until `restore_replied` lands without
+    /// keeping `Switcher::needs_poll()` active.
+    Detached { session: String, fallback: Box<SessionInfo> },
+}
+
+/// A source's answer to the request that carried `attempt`; `Err` when it failed.
+pub(crate) struct Reply<T> {
+    pub attempt: rune::machine::Attempt,
+    pub items: Result<Vec<T>, ()>,
+}
+
+/// Command/file/session palette modal lifecycle (`open` + `restore_composer` + `pointer`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum SwitcherPhase {
+    #[default]
+    Closed,
+    Open {
+        restore_composer: bool,
+        /// The pointer's last point on a row: only a pointer that moved takes a row
+        /// (`onMouseMove`'s movement check).
+        pointer: Option<[f32; 2]>,
+    },
+    /// Closed while synchronously dispatching a picked command (`Action::Command`), carrying
+    /// whether the composer had focus before the palette opened so dialogs or palette modes
+    /// launched by that command hand focus back on dismiss (`packages/app/src/shell/commands/palette.ts:210-219`,
+    /// `packages/ui/src/context/dialog-machine.ts:20-27,167-181,229-253`,
+    /// `packages/ui/src/context/dialog.tsx:126-133,246-247,258-287`).
+    Dispatching {
+        restore_composer: bool,
+    },
+}
+
+#[derive(Default)]
+pub struct Switcher {
+    pub phase: SwitcherPhase,
+    pub mode: SwitcherMode,
+    pub search: TextEdit,
+    /// The lit row: the first until the keys or the pointer choose one, and the first again
+    /// for each new query (`SearchList`).
+    pub(crate) active: Highlight,
+    /// Sessions the server found while this was open, kept for later keystrokes
+    /// (`SessionSourceState.loaded`).
+    pub loaded: Vec<SessionInfo>,
+    /// Which rows the dialog builds (`band`).
+    pub(crate) band: band::Band,
+    pub(crate) order: RefCell<order::Order>,
+    pub(crate) seq: Seq,
+    /// The server's sessions for the query, and the folder's files (`file.searchFiles`), each a
+    /// source machine (`search.rs`).
+    pub(crate) sessions: search::Source<()>,
+    pub(crate) files: search::Source<String>,
+    pub(crate) fetch: Latest<Reply<SessionInfo>>,
+    pub(crate) files_fetch: Latest<Reply<String>>,
+    /// The fixture's answer to the file query and when it lands (its `find_ms`, as a server's).
+    pub(crate) fixture_find: Option<(f64, Reply<String>)>,
+    /// What the list shows while its searches run (`shown.rs`).
+    pub(crate) shown: shown::Shown,
+    pub(crate) restore: Restore,
+    /// The other servers' session sources while it searches sessions (`servers.rs`).
+    pub(crate) remotes: Vec<servers::Remote>,
+    /// The session last prefetched since it opened ([`prefetch`]).
+    pub(crate) prefetched: RefCell<Option<String>>,
+    /// Monotonic revision bumped whenever `loaded` merges server hits or searches reset.
+    pub(crate) loaded_rev: u64,
+    /// Monotonic revision bumped whenever `files` settles (answer, error, timeout) or searches reset.
+    pub(crate) files_settled_rev: u64,
+    /// Cached ranked and presented entries keyed on `(query, mode, data_rev / versions)` so
+    /// `poll` and `view::dialog` share one ranking pass per frame.
+    pub(crate) matches_cache: RefCell<entries::MatchesCache>,
+    /// Cached full-text rows keyed on `host.palette_data_rev()` so `session_matches`, `dialog`,
+    /// and every `build_section_rows` retained region share one `Arc<[FullTextRow]>`.
+    pub(crate) fulltext_cache: RefCell<Option<(u64, Arc<[FullTextRow]>)>>,
+    /// Per-section isolated retained boundaries for switcher rows (sticky headings stay outside).
+    pub(crate) section_regions: [RetainedRegion; 6],
+}
+
+impl Switcher {
+    pub fn is_open(&self) -> bool {
+        matches!(self.phase, SwitcherPhase::Open { .. })
+    }
+
+    /// True when the switcher is open or has a pending fixture find or active archive-restore timer.
+    pub fn needs_poll(&self) -> bool {
+        self.is_open()
+            || self.fixture_find.is_some()
+            || matches!(self.restore, Restore::Restoring { .. })
+    }
+
+    pub fn set_waker(&mut self, waker: Waker) {
+        self.fetch = Latest::new(waker.clone());
+        self.files_fetch = Latest::new(waker);
+    }
+
+    /// The keys highlight row `key`.
+    pub fn activate(&mut self, key: String) {
+        self.active.set(key);
+    }
+
+    /// The pointer moved on row `key` to `at`, in window points (`SearchList`'s `onMouseMove`):
+    /// only a moving pointer takes the row, so rows the keys, the wheel or late results carry
+    /// under a still one leave the highlight alone. True when the highlight changed.
+    pub fn point(&mut self, key: &str, at: [f32; 2]) -> bool {
+        let SwitcherPhase::Open { pointer, .. } = &mut self.phase else {
+            return false;
+        };
+        if pointer.replace(at) == Some(at) || self.active.pointed(key) {
+            return false;
+        }
+        self.active.step(HighlightEvent::Pointer(key.to_owned()));
+        true
+    }
+
+    /// The field's text changed: the list starts again from its first row.
+    pub fn query_changed(&mut self) {
+        self.active.step(HighlightEvent::QueryChanged);
+    }
+
+    pub fn query(&self) -> &str {
+        self.search.text.trim()
+    }
+
+    pub fn restore_composer(&self) -> bool {
+        match self.phase {
+            SwitcherPhase::Open { restore_composer, .. } | SwitcherPhase::Dispatching { restore_composer } => restore_composer,
+            SwitcherPhase::Closed => false,
+        }
+    }
+
+    pub fn loaded(&self) -> &[SessionInfo] {
+        &self.loaded
+    }
+
+    /// The typed query's session search failed (`selectPaletteSearchFailed`).
+    pub(crate) fn failed_now(&self) -> bool {
+        self.sessions.failed() && self.sessions.query() == Some(self.query())
+    }
+
+    fn reset_searches(&mut self) {
+        self.fetch.cancel();
+        self.files_fetch.cancel();
+        self.fixture_find = None;
+        self.sessions = search::Source::default();
+        self.files = search::Source::default();
+        self.loaded_rev = self.loaded_rev.wrapping_add(1);
+        self.files_settled_rev = self.files_settled_rev.wrapping_add(1);
+        self.matches_cache.get_mut().clear();
+        *self.fulltext_cache.get_mut() = None;
+        self.restore = match std::mem::take(&mut self.restore) {
+            Restore::Restoring { session, fallback: Some(fallback), .. }
+            | Restore::Detached { session, fallback } => Restore::Detached { session, fallback },
+            Restore::Idle | Restore::Restoring { fallback: None, .. } => Restore::Idle,
+        };
+    }
+}
+
+/// Percent-encodes a query parameter's value.
+pub fn encode(s: &str) -> String {
+    opencode_search::query::percent_encode(s)
+}
+
+// --- Shared pure display/path helpers ---
+
+pub(crate) fn ui_direction() -> Direction {
+    match opencode_i18n::direction() {
+        opencode_i18n::Direction::Ltr => Direction::Ltr,
+        opencode_i18n::Direction::Rtl => Direction::Rtl,
+    }
+}
+
+pub(crate) fn title_of(s: &SessionInfo) -> String {
+    opencode_ui::style::single_line_title(&s.title, opencode_i18n::t!("rune.session.untitled")).into_owned()
+}
+
+pub(crate) fn project_or_dir(project: Option<&Project>, dir: &str) -> String {
+    project.map(|p| p.name.clone()).unwrap_or_else(|| opencode_kit::path::basename(dir).to_owned())
+}
+
+pub(crate) fn clean_dir(raw: &str) -> String {
+    opencode_kit::path::trim(raw.trim()).to_owned()
+}
+
+pub(crate) fn folder_name(dir: &str) -> String {
+    Some(opencode_kit::path::basename(dir)).filter(|n| !n.is_empty()).unwrap_or(dir).to_owned()
+}
+
+pub(crate) fn is_automation(title: &str) -> bool {
+    title.starts_with("flow:")
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn step_list_nav<T>(
+    rows: &[T],
+    lit: Option<&str>,
+    mv: Move,
+    scroll_id: &str,
+    row_prefix: &str,
+    key_of: impl Fn(&T) -> &str,
+    section_of: impl Fn(&T) -> &str,
+    tx: &mut Tx,
+) -> Option<(usize, String)> {
+    let from = rows.iter().position(|r| Some(key_of(r)) == lit).unwrap_or(0);
+    let sections: Vec<&str> = rows.iter().map(section_of).collect();
+    let i = target(&sections, from, mv)?;
+    let key = key_of(&rows[i]).to_owned();
+    tx.instant();
+    if i == 0 {
+        tx.scroll_to_y(scroll_id, 0.0);
+    } else {
+        tx.scroll_into_view_in(scroll_id, format!("{row_prefix}{key}"));
+    }
+    Some((i, key))
+}
+
+pub(crate) fn search_fold() -> rune_kit::search::Fold {
+    rune_kit::search::Fold::for_language(opencode_i18n::locale().tag())
+}
+
+fn empty_fulltext() -> Arc<[FullTextRow]> {
+    static EMPTY: std::sync::OnceLock<Arc<[FullTextRow]>> = std::sync::OnceLock::new();
+    Arc::clone(EMPTY.get_or_init(|| Arc::from(Vec::new())))
+}
+
+/// Returns the current palette full-text rows shared via `Arc<[FullTextRow]>`, cached per
+/// `host.palette_data_rev()` and short-circuited to an empty slice when `q` is blank.
+pub(crate) fn fulltext_rows_cached(host: &dyn SwitcherHost, q: &str) -> Arc<[FullTextRow]> {
+    if q.trim().is_empty() {
+        return empty_fulltext();
+    }
+    let Some(rev) = host.palette_data_rev() else {
+        return Arc::from(host.palette_fulltext_rows());
+    };
+    let sw = host.switcher();
+    if let Some((cached_rev, rows)) = sw.fulltext_cache.borrow().as_ref()
+        && *cached_rev == rev
+    {
+        return Arc::clone(rows);
+    }
+    let built: Arc<[FullTextRow]> = Arc::from(host.palette_fulltext_rows());
+    *sw.fulltext_cache.borrow_mut() = Some((rev, Arc::clone(&built)));
+    built
+}

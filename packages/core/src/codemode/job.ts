@@ -323,9 +323,12 @@ export const make = Effect.fnUntraced(function* (
           scope,
           repl,
         })
-        const text = options?.background
-          ? `Script ${id} started in the background. Do other work meanwhile, or call \`wait\` when you have nothing else to do; don't poll or run it again.`
-          : `Script ${id} is still running after ${waited(options?.timeout)} and moved to the background. Do other work meanwhile, or call \`wait\` to block until it finishes and get its result; don't poll, sleep, or run it again.`
+        const status = options?.background
+          ? `Script ${id} started in the background.`
+          : `Script ${id} is still running after ${waited(options?.timeout)} and moved to the background.`
+        const text = (yield* flags.enabled("codemode_wait"))
+          ? `${status} Do other work meanwhile, or call \`wait\` when you have nothing else to do; don't poll, sleep, or run it again.`
+          : `${status} You'll be notified when it finishes. Don't poll, sleep, or run it again.`
         return {
           content: [{ type: "text" as const, text }],
           output: { output: text, toolCalls: [], files: [] },

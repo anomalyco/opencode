@@ -775,7 +775,7 @@ mod model {
     fn observe(app: &TestApp, tui: &Tui) -> Observation {
         let screen = app.text();
         let commands = tui.keymap.commands();
-        let count = |found: &dyn Fn(&opencode_ui::keymap::CommandView) -> bool| {
+        let count = |found: &dyn Fn(&opencode_tui_ui::keymap::CommandView) -> bool| {
             commands.iter().filter(|command| found(command)).count()
         };
         let prompt = tui.textarea.borrow().as_ref().map(Widget::id);

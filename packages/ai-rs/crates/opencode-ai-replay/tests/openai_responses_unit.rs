@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use opencode_ai::providers::openai::{
-    self, AllowedTools, ImageGenerationOptions, OpenAiResponsesOptions, ReasoningContext,
-    ReasoningMode, ServiceTier, StreamOptions, TextVerbosity, Truncation,
+    self, AllowedTools, ImageGenerationOptions, OpenAiResponsesOptions, PersistentReasoning,
+    ReasoningContext, ReasoningMode, ServiceTier, StreamOptions, TextVerbosity, Truncation,
 };
 use opencode_ai::providers::openai_compatible;
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
@@ -847,6 +847,224 @@ async fn keeps_hosted_video_read_items_and_replays_them_unchanged() {
         ])
         .collect();
     assert_eq!(compiled.body["input"], Value::Array(expected));
+}
+// =============================================================================
+// openai-responses.test.ts (persistent reasoning)
+// =============================================================================
+
+fn persistent() -> OpenAiResponsesOptions {
+    OpenAiResponsesOptions::default().persistent_reasoning(PersistentReasoning::new("24h"))
+}
+
+#[test]
+fn sends_persistent_reasoning_without_effort_and_adds_the_hosted_clock() {
+    let client = Client::builder().build().unwrap();
+    let model = openai_model("gpt-4.1-mini");
+    let lookup = ToolDefinition::new(
+        "lookup",
+        "Look up a team.",
+        schema_obj(json!({ "type": "object", "properties": { "team": { "type": "string" } } })),
+    );
+    let compiled = client
+        .compile_request(
+            &Request::prompt(model.clone(), "Plan the season.")
+                .tools([lookup])
+                .provider_options(
+                    persistent()
+                        .reasoning_effort(ReasoningEffort::High)
+                        .reasoning_summary("auto")
+                        .truncation(Truncation::Disabled),
+                ),
+        )
+        .unwrap();
+    assert_eq!(
+        compiled.body["reasoning"],
+        json!({ "summary": "auto", "experimental": { "persistent": { "deadline": "24h" } } })
+    );
+    assert!(compiled.body.get("experimental").is_none());
+    assert_eq!(compiled.body["truncation"], "disabled");
+    assert_eq!(
+        compiled.body["tools"],
+        json!([
+            {
+                "type": "function",
+                "name": "lookup",
+                "description": "Look up a team.",
+                "parameters": { "type": "object", "properties": { "team": { "type": "string" } } },
+                "strict": false
+            },
+            { "type": "clock" }
+        ])
+    );
+
+    let err = client
+        .compile_request(
+            &Request::prompt(model, "Plan the season.")
+                .provider_options(persistent().truncation(Truncation::Auto)),
+        )
+        .unwrap_err();
+    assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
+    assert!(
+        err.message()
+            .contains("persistent reasoning requires truncation: \"disabled\"")
+    );
+}
+
+#[tokio::test]
+async fn keeps_persistent_reasoning_items_and_replays_them_unchanged_while_it_stays_on() {
+    let items = vec![
+        json!({ "type": "reasoning_deadline", "id": "rd_1", "deadline": "2026-12-12T23:46:17.96Z", "reason": "activated" }),
+        json!({ "type": "reasoning_deadline", "id": "rd_2", "deadline": "2026-12-12T23:46:17.96Z" }),
+        json!({ "type": "current_time_reminder", "id": "ctr_1", "current_time": "2026-12-11T23:46:18.10Z" }),
+        json!({ "type": "clock_call", "id": "cc_1", "call_id": "call_1" }),
+        json!({ "type": "clock_call_output", "id": "cco_1", "call_id": "call_1", "output": "2026-12-11T23:46:20.40Z" }),
+    ];
+    let message = json!({
+        "type": "message",
+        "id": "msg_1",
+        "role": "assistant",
+        "status": "completed",
+        "phase": "final_answer",
+        "content": [{ "type": "output_text", "text": "23:46 UTC." }]
+    });
+    let events = items
+        .iter()
+        .flat_map(|item| {
+            [
+                json!({ "type": "response.output_item.added", "item": item }),
+                json!({ "type": "response.output_item.done", "item": item }),
+            ]
+        })
+        .chain([
+            json!({ "type": "response.output_item.done", "item": message }),
+            json!({
+                "type": "response.completed",
+                "response": { "usage": { "input_tokens": 5, "output_tokens": 1 } }
+            }),
+        ])
+        .collect();
+    let model = openai_model("gpt-4.1-mini");
+    let response = client_sse(events)
+        .generate(
+            Request::messages(model.clone(), [Message::user("What time is it?")])
+                .provider_options(persistent()),
+        )
+        .await
+        .unwrap();
+
+    let calls: Vec<_> = response
+        .message
+        .content
+        .iter()
+        .filter_map(|part| match part {
+            AssistantContentPart::ToolCall(call) => {
+                Some((call.id.as_str(), call.name.as_str(), &call.input))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        calls,
+        vec![
+            (
+                "rd_1",
+                "reasoning_deadline",
+                &json!({ "deadline": "2026-12-12T23:46:17.96Z", "reason": "activated" })
+            ),
+            (
+                "rd_2",
+                "reasoning_deadline",
+                &json!({ "deadline": "2026-12-12T23:46:17.96Z" })
+            ),
+            (
+                "ctr_1",
+                "current_time_reminder",
+                &json!({ "current_time": "2026-12-11T23:46:18.10Z" })
+            ),
+            ("cc_1", "clock", &json!({ "call_id": "call_1" })),
+            ("cco_1", "clock", &json!({ "call_id": "call_1" })),
+        ]
+    );
+    let results: Vec<_> = response
+        .message
+        .content
+        .iter()
+        .filter_map(|part| match part {
+            AssistantContentPart::ToolResult(ToolResultPart {
+                result: ToolResultValue::Json { value },
+                provider_executed: Some(true),
+                ..
+            }) => Some(value.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(results, items);
+
+    let answer = json!({
+        "type": "message",
+        "id": "msg_1",
+        "role": "assistant",
+        "status": "completed",
+        "content": [{ "type": "output_text", "text": "23:46 UTC." }],
+        "phase": "final_answer"
+    });
+    let question = json!({ "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "What time is it?" }] });
+    let and_now = json!({ "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "And now?" }] });
+    let follow_up = Request::messages(
+        model,
+        [
+            Message::user("What time is it?"),
+            Message::assistant(response.message),
+            Message::user("And now?"),
+        ],
+    );
+    let client = Client::builder().build().unwrap();
+    let on = client
+        .compile_request(&follow_up.clone().provider_options(persistent()))
+        .unwrap();
+    let expected: Vec<Value> = [question.clone()]
+        .into_iter()
+        .chain(items)
+        .chain([answer.clone(), and_now.clone()])
+        .collect();
+    assert_eq!(on.body["input"], Value::Array(expected));
+
+    // OpenAI treats a history with timing items as persistent, so turning it off drops them.
+    let off = client.compile_request(&follow_up).unwrap();
+    assert_eq!(off.body["input"], json!([question, answer, and_now]));
+    assert!(off.body.get("tools").is_none());
+}
+
+#[tokio::test]
+async fn maps_reasoning_deadline_exceeded_to_stop_and_keeps_raw_reason() {
+    let model = openai_model("gpt-4.1-mini");
+    let response = client_sse(vec![
+        json!({
+            "type": "response.output_item.done",
+            "item": {
+                "type": "message",
+                "id": "msg_1",
+                "role": "assistant",
+                "status": "completed",
+                "content": [{ "type": "output_text", "text": "Progress so far." }]
+            }
+        }),
+        json!({
+            "type": "response.incomplete",
+            "response": {
+                "incomplete_details": { "reason": "reasoning_deadline_exceeded" },
+                "usage": { "input_tokens": 5, "output_tokens": 3 }
+            }
+        }),
+    ])
+    .generate(Request::prompt(model, "Keep working.").provider_options(persistent()))
+    .await
+    .unwrap();
+    assert_eq!(response.finish.reason, FinishReason::Stop);
+    assert_eq!(
+        response.finish.raw.as_deref(),
+        Some("reasoning_deadline_exceeded")
+    );
 }
 // =============================================================================
 // openai-compatible-responses.test.ts (Copilot item IDs, content filters, billing)

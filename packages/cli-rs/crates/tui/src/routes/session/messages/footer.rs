@@ -4,7 +4,7 @@ use opencode_api::generated::{
     ModelRef, SessionMessageAssistant, SessionMessageAssistantContentItem, SessionMessageAssistantFinish,
 };
 use opencode_store::MessageKey;
-use opencode_ui::locale::{duration, titlecase};
+use opencode_tui_ui::locale::{duration, titlecase};
 
 use super::errors::StepError;
 use super::list::{Context, Switch};

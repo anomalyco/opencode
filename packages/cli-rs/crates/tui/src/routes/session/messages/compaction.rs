@@ -1,7 +1,7 @@
 //! Transcript rows for running, queued, and completed compactions.
 
 use opencode_api::generated::{SessionMessageCompaction, TokenUsageInfo};
-use opencode_ui::motion::Spinner;
+use opencode_tui_ui::motion::Spinner;
 use opentui::widget::Markdown;
 
 use super::super::find::FindPartId;
@@ -42,7 +42,7 @@ enum Status {
 impl Compaction {
     pub fn new(cx: &Context<'_>) -> Self {
         let (left, label, right) = rule(cx);
-        let markdown = opencode_ui::markdown::view(cx.app, cx.theme, cx.syntax, cx.renderers, cx.conceal, true);
+        let markdown = opencode_tui_ui::markdown::view(cx.app, cx.theme, cx.syntax, cx.renderers, cx.conceal, true);
         let links = session_links::attach(cx.tui, &markdown, cx.renderers);
         let body =
             View::new(cx.app).padding_edge(Edge::Top, 1).padding_edge(Edge::Left, 3).visible(false).child(&markdown);
@@ -67,8 +67,8 @@ impl Compaction {
     }
 
     pub fn restyle(&self, cx: &Context<'_>) {
-        let colors = opencode_ui::markdown::view_colors(cx.theme, cx.syntax);
-        opencode_ui::markdown::restyle(&self.markdown, cx.theme, colors, cx.syntax);
+        let colors = opencode_tui_ui::markdown::view_colors(cx.theme, cx.syntax);
+        opencode_tui_ui::markdown::restyle(&self.markdown, cx.theme, colors, cx.syntax);
         self.stale.set(true);
     }
 

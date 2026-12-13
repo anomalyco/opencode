@@ -14,6 +14,7 @@ import { SessionSchema } from "../../session/schema.js"
 import { SubagentDepth } from "../../session/subagent-depth.js"
 import { SubagentJob } from "../../session/subagent-job.js"
 import { Flag } from "../../flag.js"
+import { waitOffered } from "../wait-guidance.js"
 
 export const name = "subagent"
 
@@ -81,7 +82,7 @@ export const Plugin = {
         editor.add({
           name,
           options: { codemode: false },
-          description: description(flags.current().full_codemode.enabled),
+          description: description(waitOffered(flags)),
           input: Input,
           output: Output,
           execute: (input, context) =>
@@ -146,7 +147,12 @@ export const Plugin = {
                 )
               }
 
-              const model = override ?? agent.model ?? parent.model
+              // A subagent is an independent conversation; don't implicitly inherit persistent reasoning.
+              const inherited =
+                parent.model?.providerID === "openai" && parent.model.variant === "persistent"
+                  ? Model.Ref.make({ id: parent.model.id, providerID: parent.model.providerID })
+                  : parent.model
+              const model = override ?? agent.model ?? inherited
               const child =
                 existing ??
                 (yield* sessions
@@ -199,7 +205,7 @@ export const Plugin = {
                 description: input.description,
               }
               yield* subagents.start(recovery)
-              return backgroundResult(child.id, flags.current().full_codemode.enabled)
+              return backgroundResult(child.id, waitOffered(flags))
             }).pipe(
               Effect.map((output) => ({
                 output,
