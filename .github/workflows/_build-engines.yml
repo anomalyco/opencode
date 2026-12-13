@@ -6,6 +6,9 @@ on:
       sha:
         required: true
         type: string
+      channel:
+        required: true
+        type: string
       browser_engine:
         required: true
         type: boolean
@@ -46,6 +49,7 @@ permissions:
 
 env:
   CARGO_INCREMENTAL: "0"
+  OPENCODE_CHANNEL: ${{ inputs.channel }}
 
 jobs:
   build:

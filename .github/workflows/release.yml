@@ -444,15 +444,18 @@ jobs:
           persist-credentials: false
       - id: plan
         name: Plan sidecar engines
+        env:
+          OPENCODE_CHANNEL: ${{ needs.plan.outputs.channel }}
         run: bash .github/release/engine-feed.sh --plan-all | tee -a "$GITHUB_OUTPUT"
 
   build-engines:
-    needs: [plan-engines, tag]
+    needs: [plan, plan-engines, tag]
     if: ${{ !cancelled() && !failure() && needs.tag.result == 'success' && (needs.plan-engines.outputs.browser_engine == 'true' || needs.plan-engines.outputs.office_engine == 'true') }}
     permissions: { contents: read }
     uses: ./.github/workflows/_build-engines.yml
     with:
       sha: ${{ needs.tag.outputs.sha }}
+      channel: ${{ needs.plan.outputs.channel }}
       browser_engine: ${{ needs.plan-engines.outputs.browser_engine == 'true' }}
       browser_cef: ${{ needs.plan-engines.outputs.browser_cef == 'true' }}
       cef_version: ${{ needs.plan-engines.outputs.cef_version }}
@@ -621,6 +624,7 @@ jobs:
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
     permissions: { contents: read, id-token: write }
     env: &engine-env
+      OPENCODE_CHANNEL: ${{ needs.plan.outputs.channel }}
       OPENCODE_DRY_RUN: ${{ needs.plan.outputs.dry_run }}
       AZURE_SIGN_FILTER: exe,dll
       BROWSER_ENGINE: ${{ needs.plan-engines.outputs.browser_engine }}
@@ -795,7 +799,7 @@ jobs:
     needs: [plan, verify, sign-macos, sign-windows, build-docker, publish-cli, publish-docker, plan-engines, build-engines, sign-engines-macos, sign-engines-windows, verify-engines]
     if: ${{ !cancelled() && !failure() && (needs.plan.outputs.cli != 'true' || needs.publish-cli.result == 'success') && (needs.plan.outputs.release != 'true' || needs.publish-docker.result == 'success') && needs.build-engines.result == 'success' && needs.sign-engines-macos.result == 'success' && needs.sign-engines-windows.result == 'success' && (needs.verify-engines.result == 'success' || needs.verify-engines.result == 'skipped') }}
     concurrency:
-      group: release-engines
+      group: release-engines-${{ needs.plan.outputs.channel }}
       cancel-in-progress: false
     runs-on: ubuntu-24.04
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}

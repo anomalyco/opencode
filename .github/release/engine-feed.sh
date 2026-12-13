@@ -1,13 +1,18 @@
 #!/usr/bin/env bash
-# engine-feed.sh: plans, resolves CEF, and publishes sidecar engine manifests on opencode.ai/update (channel=dev).
+# engine-feed.sh: plans, resolves CEF, and publishes channel-scoped sidecar engine manifests on opencode.ai/update.
 #   engine-feed.sh --plan <browser|office>
 #   engine-feed.sh --plan-all
 #   engine-feed.sh --resolve-cef <platform>-cef --cef-version <X.Y.Z> [--download <dest>]
 #   engine-feed.sh --publish <browser|office> <artifacts-dir>
 . "$(dirname "$0")/lib.sh"
 
-readonly BROWSER_INDEX_URL="${OPENCODE_BROWSER_ENGINE_INDEX_URL:-https://opencode.ai/update/api/dev/browser-engine/opencode}"
-readonly OFFICE_INDEX_URL="${OPENCODE_OFFICE_ENGINE_INDEX_URL:-https://opencode.ai/update/api/dev/office-engine/opencode}"
+case "${OPENCODE_CHANNEL:-dev}" in
+  latest) readonly ENGINE_CHANNEL="latest" ;;
+  dev|pr) readonly ENGINE_CHANNEL="dev" ;;
+  *) die "Unsupported sidecar engine channel '${OPENCODE_CHANNEL:-}'" ;;
+esac
+readonly BROWSER_INDEX_URL="${OPENCODE_BROWSER_ENGINE_INDEX_URL:-https://opencode.ai/update/api/${ENGINE_CHANNEL}/browser-engine/opencode}"
+readonly OFFICE_INDEX_URL="${OPENCODE_OFFICE_ENGINE_INDEX_URL:-https://opencode.ai/update/api/${ENGINE_CHANNEL}/office-engine/opencode}"
 readonly ARCH_TARGETS=(windows-x64 windows-arm64 macos-arm64 macos-x64 linux-x64 linux-arm64)
 readonly ARCH_JSON=$(printf '%s\n' "${ARCH_TARGETS[@]}" | jq -R . | jq -cs .)
 
@@ -275,8 +280,8 @@ cmd_publish() {
     fi
   done
 
-  # Use a run-scoped immutable R2 path prefix so re-runs never overwrite cached immutable objects.
-  r2_prefix="$release_ver${GITHUB_RUN_ID:+-$GITHUB_RUN_ID${GITHUB_RUN_ATTEMPT:+-$GITHUB_RUN_ATTEMPT}}"
+  # Use a channel- and run-scoped immutable R2 path prefix so channels and re-runs never collide.
+  r2_prefix="$ENGINE_CHANNEL-$release_ver${GITHUB_RUN_ID:+-$GITHUB_RUN_ID${GITHUB_RUN_ATTEMPT:+-$GITHUB_RUN_ATTEMPT}}"
   files=$(OPENCODE_VERSION="$r2_prefix" upload_files "${archives[@]}")
   targets=$(printf '%s\n' "${map_pairs[@]}" | jq -Rn --argjson files "$files" '
     [inputs | select(length > 0) | split("=") | {(.[0]): ($files[.[1]] // error("missing uploaded file " + .[1]))}] | add
@@ -305,7 +310,7 @@ cmd_publish() {
   metadata=$(jq -n --arg notes_url "https://github.com/anomalyco/opencode" \
     --argjson targets "$targets" --argjson history "$history" --argjson revoked "$revoked" \
     '{notes_url: $notes_url, targets: $targets, history: $history, revoked_versions: $revoked}')
-  OPENCODE_CHANNEL=dev OPENCODE_VERSION="$release_ver" publish_update "$artifact_name" opencode "$metadata"
+  OPENCODE_CHANNEL="$ENGINE_CHANNEL" OPENCODE_VERSION="$release_ver" publish_update "$artifact_name" opencode "$metadata"
 }
 
 case "${1:-}" in
