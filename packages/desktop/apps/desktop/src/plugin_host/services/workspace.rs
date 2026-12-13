@@ -387,7 +387,7 @@ fn write_confined_atomic(root: &str, path: &str, bytes: &[u8], create_dirs: bool
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
-    {
+    if existing_perms.is_some() {
         use std::os::unix::fs::OpenOptionsExt as _;
         opts.mode(0o600);
     }
