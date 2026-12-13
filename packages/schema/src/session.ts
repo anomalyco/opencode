@@ -32,6 +32,11 @@ export interface Info extends Schema.Schema.Type<typeof Info> {}
 export const Info = Schema.Struct({
   id: ID,
   parentID: ID.pipe(optional),
+  /**
+   * Experimental: the session that started this one as an independent session (not a subagent), such as with
+   * `opencode.session.create`. Unlike `parentID`, it doesn't nest the session, stop it with its origin or limit its depth.
+   */
+  originID: ID.pipe(optional),
   fork: Schema.Struct({
     sessionID: ID,
     boundary: ForkBoundary,
@@ -87,6 +92,9 @@ const ListFilterFields = {
   ])
     .annotate({ description: "Filter by parent session. Use null to return only root sessions." })
     .pipe(Schema.optional),
+  originID: ID.annotate({
+    description: "Experimental: return only the independent sessions this session started.",
+  }).pipe(Schema.optional),
   archived: Schema.Literals(["true", "false"])
     .pipe(
       Schema.decodeTo(Schema.Boolean, {

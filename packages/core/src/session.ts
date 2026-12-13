@@ -104,7 +104,15 @@ type CreateBaseInput = {
   cwd?: Environment.Place
 }
 type CreateInput = CreateBaseInput &
-  ({ location: Location.Ref; parentID?: never } | { parentID: SessionSchema.ID; location?: never })
+  (
+    | {
+        location: Location.Ref
+        parentID?: never
+        /** Experimental: the session starting this independent one. */
+        originID?: SessionSchema.ID
+      }
+    | { parentID: SessionSchema.ID; location?: never; originID?: never }
+  )
 
 type CompactInput = Parameters<Session.Handle["compact"]>[0] & { sessionID: SessionSchema.ID }
 
@@ -340,6 +348,7 @@ const layer = Layer.effect(
               version: app.version,
               projectID: project.id,
               parentID: input.parentID,
+              originID: input.originID,
               location,
               subpath: RelativePath.make(path.relative(project.directory, location.directory).replaceAll("\\", "/")),
               title: input.title,

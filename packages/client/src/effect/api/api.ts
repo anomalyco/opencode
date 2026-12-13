@@ -139,6 +139,7 @@ export type SessionListInput = {
   readonly order?: "asc" | "desc" | undefined
   readonly search?: string | undefined
   readonly parentID?: Session.ID | null | undefined
+  readonly originID?: Session.ID | undefined
   readonly archived?: boolean | undefined
   readonly directory?: AbsolutePath | undefined
   readonly project?: Project.ID | undefined
@@ -657,6 +658,7 @@ export type ExperimentalSessionLogOutput =
             readonly location: { readonly directory: AbsolutePath; readonly workspaceID?: Workspace.ID | undefined }
             readonly subpath?: RelativePath | undefined
             readonly parentID?: Session.ID | undefined
+            readonly originID?: Session.ID | undefined
             readonly slug: string
             readonly title?: string | undefined
             readonly agent?: Agent.ID | undefined

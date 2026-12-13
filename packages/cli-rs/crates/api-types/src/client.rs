@@ -113,6 +113,9 @@ pub fn session_list(input: &SessionListInput) -> Call<SessionListOutput> {
     if let Some(value) = &input.parent_id {
         call.query("parentID", value);
     }
+    if let Some(value) = &input.origin_id {
+        call.query("originID", value);
+    }
     if let Some(value) = &input.archived {
         call.query("archived", value);
     }
@@ -2584,6 +2587,7 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
                 order: field(input, "order")?,
                 search: field(input, "search")?,
                 parent_id: field(input, "parentID")?,
+                origin_id: field(input, "originID")?,
                 archived: field(input, "archived")?,
                 directory: field(input, "directory")?,
                 project: field(input, "project")?,

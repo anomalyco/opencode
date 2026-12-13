@@ -1,0 +1,8 @@
+#:schema ../plugin.schema.json
+id = "related"
+name = "Related sessions"
+version = "0.1.0"
+contract = "1.6"
+description = "Experimental: the session header's links to the session that started this one and the sessions it started, for sessions started with opencode.session.create rather than as subagents"
+entry = "init.js"
+channels = ["local", "dev"]
