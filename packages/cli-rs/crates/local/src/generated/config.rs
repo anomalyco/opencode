@@ -95,6 +95,7 @@ pub const KEYBIND_NAMES: &[&str] = &[
     "session.child.next",
     "session.child.previous",
     "session.parent",
+    "session.side.back",
     "session.pin.toggle",
     "session.quick_switch.1",
     "session.quick_switch.2",
