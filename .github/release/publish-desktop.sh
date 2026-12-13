@@ -20,6 +20,21 @@ trap 'rm -rf "$work"' EXIT
 
 cmd_set_staging() {
   [ "$OPENCODE_CHANNEL" = latest ] || die "--set-staging is only allowed on OPENCODE_CHANNEL=latest"
+  if [ -n "${OPENCODE_STAGING_ENDPOINT:-}" ]; then
+    local body token status resp="$work/staging-resp.json"
+    body=$(jq -n --arg channel latest --arg name desktop --arg distribution opencode --arg version "$OPENCODE_VERSION" --argjson rollout_percent "$rollout_percent" \
+      '{channel: $channel, name: $name, distribution: $distribution, version: $version, rollout_percent: $rollout_percent}')
+    echo "$body" | jq .
+    if dry_run; then return 0; fi
+    token=$(curl -fsS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://update.opencode.ai" | jq -er .value)
+    status=$(curl -sS -o "$resp" -w '%{http_code}' -X POST "$OPENCODE_STAGING_ENDPOINT" -H "Authorization: Bearer $token" -H "Content-Type: application/json" --data "$body")
+    [ "$status" -ge 200 ] && [ "$status" -lt 300 ] || die "Conditional staging endpoint returned HTTP $status: $(cat "$resp" 2>/dev/null)"
+    jq -e '.updated == 1' "$resp" > /dev/null || die "Conditional staging endpoint did not update exactly one active row: $(cat "$resp" 2>/dev/null)"
+    return 0
+  fi
+  if [ "${OPENCODE_ALLOW_UNCONDITIONAL_STAGING:-false}" != true ]; then
+    die "set-staging requires an uncached conditional staging endpoint (vars.OPENCODE_STAGING_ENDPOINT) in services/update so cached public reads cannot reactivate an older release; adjust rollout via /update/admin until deployed"
+  fi
   local live="$work/live.json" status live_ver updated deadline=$(($(date +%s) + ${OPENCODE_STAGING_WAIT_SECONDS:-70}))
   while :; do
     status=$(fetch_url "$feed_url" "$live")
@@ -94,14 +109,11 @@ cmd_publish() {
   local f
   for f in "${all_files[@]}"; do test -s "$f" || die "Missing desktop release file: $f"; done
 
-  # Fetch prior feed via shared fail-closed validator (rejects malformed HTTP 200 and inactive rollout-fallback rows).
+  # Fetch prior feed via shared fail-closed validator (rejects rollout-hidden 404, malformed 200, inactive fallback, and revoked target version).
   local live="$work/live.json" feed_kind history='[]' revoked='[]'
-  feed_kind=$(read_desktop_feed "$feed_url" "$live")
+  feed_kind=$(read_desktop_feed "$feed_url" "$live" "$wire_channel" "$OPENCODE_VERSION")
   if [ "$feed_kind" != empty ]; then
     revoked=$(jq -c '[(.metadata.revoked_versions // []), (.metadata.revokedVersions // []), (.revoked_versions // []), (.revokedVersions // [])] | add | unique' "$live")
-    if jq -e --arg v "$OPENCODE_VERSION" 'index($v) != null' <<< "$revoked" > /dev/null; then
-      die "Refusing to publish revoked desktop version $OPENCODE_VERSION"
-    fi
   fi
   if [ "$feed_kind" = rune ]; then
     history=$(jq -c --arg cur "$OPENCODE_VERSION" '

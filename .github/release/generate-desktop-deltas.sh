@@ -68,11 +68,18 @@ verify_tree() {
 }
 
 feed_json="$work/feed.json"
-feed_kind=$(read_desktop_feed "$feed_url" "$feed_json")
+feed_kind=$(read_desktop_feed "$feed_url" "$feed_json" "$wire_channel" "$OPENCODE_VERSION")
 if [ "$feed_kind" != rune ]; then
   echo "deltas: no prior Rune targets on $feed_url (feed=$feed_kind); skipping delta generation" >&2
   exit 0
 fi
+
+total_budget=${DELTA_DEADLINE_SECS:-900}
+deadline=$(($(date +%s) + total_budget))
+run_bounded() {
+  local sec=$1; shift
+  if command -v timeout > /dev/null 2>&1; then timeout "$sec" "$@"; else "$@"; fi
+}
 
 priors=$(jq -c --arg cur "$OPENCODE_VERSION" --argjson k "$history_k" '
   ([(.metadata.revoked_versions // []), (.metadata.revokedVersions // []), (.revoked_versions // []), (.revokedVersions // [])] | add) as $rev
@@ -104,14 +111,20 @@ for spec in "${target_specs[@]}"; do
   seen_shas=" $to_sha "
 
   while IFS=$'\t' read -r from_ver from_url from_size from_sha; do
+    rem=$((deadline - $(date +%s)))
+    if [ "$rem" -le 15 ]; then
+      echo "::warning::deltas: reached total time budget (${total_budget}s); keeping verified patches" >&2
+      break 2
+    fi
     [ -n "$from_ver" ] || continue
     [[ "$from_sha" =~ ^[0-9a-f]{64}$ && "$from_size" =~ ^[1-9][0-9]*$ && "$from_url" =~ $url_re ]] || continue
     case "$seen_shas" in *" $from_sha "*) continue ;; esac
     seen_shas+="$from_sha "
 
+    dl_cap=$((rem < 90 ? rem : 90))
     old_arc="$work/old.tar.zst"
-    if ! curl -fsSL --retry 3 --connect-timeout 15 --max-time 300 -o "$old_arc" "$from_url"; then
-      echo "::warning::deltas: failed to download $key base $from_ver ($from_url); skipping" >&2; continue
+    if ! curl -fsSL --retry 1 --connect-timeout 15 --max-time "$dl_cap" -o "$old_arc" "$from_url"; then
+      echo "::warning::deltas: failed/timed out downloading $key base $from_ver ($from_url); skipping" >&2; rm -f "$old_arc"; continue
     fi
     if [ "$(size "$old_arc")" != "$from_size" ] || [ "$(sha256 "$old_arc" | cut -c1-64)" != "$from_sha" ]; then
       echo "::warning::deltas: checksum/size mismatch for $key base $from_ver; skipping" >&2; rm -f "$old_arc"; continue
@@ -119,19 +132,27 @@ for spec in "${target_specs[@]}"; do
     old_root=$(unpack_zst "$key" "$old_arc" "$work/old-$key") || { rm -f "$old_arc"; continue; }
     rm -f "$old_arc"
 
+    rem=$((deadline - $(date +%s)))
+    if [ "$rem" -le 15 ]; then
+      echo "::warning::deltas: reached total time budget (${total_budget}s) before diff; keeping verified patches" >&2
+      rm -rf "$work/old-$key"; break 2
+    fi
+    step_cap=$((rem < 180 ? rem : 180))
     patch="$work/patch.ocpatch"
     verify_dir="$work/verify-$key"
     rm -rf "$patch" "$verify_dir"
-    if ! RAYON_NUM_THREADS=2 "$delta_bin" diff "$old_root" "$new_root" "$patch" \
+    if ! RAYON_NUM_THREADS=2 run_bounded "$step_cap" "$delta_bin" diff "$old_root" "$new_root" "$patch" \
         --format ocpatch-v1 --from-sha256 "$from_sha" --to-sha256 "$to_sha" --level 19 --zstd-threads 2 --partitions 1; then
-      echo "::warning::deltas: diff failed for $key ($from_ver -> $OPENCODE_VERSION); skipping" >&2; continue
+      echo "::warning::deltas: diff failed/timed out for $key ($from_ver -> $OPENCODE_VERSION); skipping" >&2; rm -rf "$patch" "$work/old-$key"; continue
     fi
     psize=$(size "$patch")
     psha=$(sha256 "$patch" | cut -c1-64)
     if [ "$psize" -le 0 ] || [ $((psize * 100)) -ge $((to_size * max_percent)) ] || [ "$psha" = "$to_sha" ] || [ "$psha" = "$from_sha" ]; then
       echo "deltas: discarding $key ($from_ver -> $OPENCODE_VERSION): size=$psize/$to_size" >&2; rm -f "$patch"; continue
     fi
-    if ! "$delta_bin" apply "$old_root" "$patch" "$verify_dir" --expect-from-sha256 "$from_sha" --expect-to-sha256 "$to_sha" \
+    rem=$((deadline - $(date +%s)))
+    step_cap=$((rem < 120 ? (rem > 10 ? rem : 10) : 120))
+    if ! run_bounded "$step_cap" "$delta_bin" apply "$old_root" "$patch" "$verify_dir" --expect-from-sha256 "$from_sha" --expect-to-sha256 "$to_sha" \
         || ! verify_tree "$new_root" "$verify_dir"; then
       echo "::warning::deltas: self-verify failed for $key ($from_ver -> $OPENCODE_VERSION); discarding" >&2; rm -rf "$patch" "$verify_dir"; continue
     fi

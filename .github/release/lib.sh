@@ -60,25 +60,43 @@ fetch_url() {
   done
 }
 
-# Validates the live desktop feed at <url>, writes the body to <out>, and prints 'empty', 'electron', or 'rune'.
-# Fails closed on non-200/404 status, malformed JSON, inactive rollout-fallback rows (.active == false),
-# malformed revoked_versions, non-object metadata.targets, or unexpected HTTP 200 envelopes.
+# Validates the live desktop feed at <url> for <channel> and <target-version>, writes the body to <out>,
+# and prints 'empty', 'electron', or 'rune'. Fails closed on rollout-hidden 404 (unless explicitly opted in
+# for first-ever channel bootstrap), non-200 status, malformed JSON, wrong row identity, inactive rollout
+# fallback (.active == false), malformed revoked_versions, revoked target version, or malformed targets/history.
 read_desktop_feed() {
-  local url=$1 out=$2 status
+  local url=$1 out=$2 expected_ch=$3 target_ver=$4 status
   status=$(fetch_url "$url" "$out")
-  if [ "$status" = 404 ]; then printf 'empty'; return 0; fi
+  if [ "$status" = 404 ]; then
+    if [ "${OPENCODE_ALLOW_EMPTY_DESKTOP_FEED:-false}" = true ] || dry_run; then
+      printf 'empty'; return 0
+    fi
+    die "Live desktop feed $url returned HTTP 404 (may be rollout-hidden; set OPENCODE_ALLOW_EMPTY_DESKTOP_FEED=true only for first-ever channel bootstrap)"
+  fi
   [ "$status" = 200 ] || die "Live desktop feed $url returned HTTP $status"
-  jq -e 'type == "object" and (.version | type == "string") and (.metadata | type == "object")' "$out" > /dev/null 2>&1 ||
-    die "Malformed HTTP 200 JSON from live desktop feed $url"
+  jq -e --arg ch "$expected_ch" '
+    type == "object" and (.version | type == "string") and (.metadata | type == "object")
+    and (if has("channel") then .channel == $ch else true end)
+    and (if has("name") then .name == "desktop" else true end)
+    and (if has("distribution") then .distribution == "opencode" else true end)
+  ' "$out" > /dev/null 2>&1 || die "Malformed or mismatched HTTP 200 JSON from live desktop feed $url"
   jq -e 'if has("active") then .active == true else true end' "$out" > /dev/null ||
     die "Live desktop feed $url returned an inactive rollout-fallback row (.active != true)"
   jq -e '
     def slot_ok($o; $k): ($o | has($k) | not) or (($o[$k] | type == "array") and ($o[$k] | all(type == "string")));
     slot_ok(.metadata; "revoked_versions") and slot_ok(.metadata; "revokedVersions") and slot_ok(.; "revoked_versions") and slot_ok(.; "revokedVersions")
   ' "$out" > /dev/null || die "Malformed revoked_versions in live desktop feed $url"
+  if jq -e --arg v "$target_ver" '[(.metadata.revoked_versions // []), (.metadata.revokedVersions // []), (.revoked_versions // []), (.revokedVersions // [])] | add | index($v) != null' "$out" > /dev/null; then
+    die "Refusing to build/publish revoked desktop version $target_ver"
+  fi
   if jq -e '.metadata | has("targets")' "$out" > /dev/null; then
-    jq -e '.metadata.targets | type == "object"' "$out" > /dev/null ||
-      die "Malformed metadata.targets in live desktop feed $url"
+    jq -e '
+      def obj_map: type == "object" and all(.[]; type == "object");
+      (.metadata.targets | obj_map)
+      and ((.metadata | has("history") | not)
+           or ((.metadata.history | type == "array")
+               and all(.metadata.history[]; type == "object" and (.version | type == "string") and (.targets | obj_map))))
+    ' "$out" > /dev/null || die "Malformed metadata.targets or metadata.history in live desktop feed $url"
     printf 'rune'
   else
     jq -e '(.metadata.files | type == "object") and (.metadata.manifests | type == "object")' "$out" > /dev/null ||

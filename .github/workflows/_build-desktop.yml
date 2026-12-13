@@ -102,6 +102,10 @@ on:
         value: ${{ jobs.build.outputs.digest_windows_arm64 }}
       digest_update_delta:
         value: ${{ jobs.build.outputs.digest_update_delta }}
+      linux_pins_x64:
+        value: ${{ jobs.build.outputs.linux_pins_x64 }}
+      linux_pins_arm64:
+        value: ${{ jobs.build.outputs.linux_pins_arm64 }}
       digest_pack_windows_x64:
         value: ${{ jobs.pack-windows.outputs.digest_x64 }}
       digest_pack_windows_arm64:
@@ -141,6 +145,8 @@ jobs:
       digest_windows_x64: ${{ steps.digest.outputs.digest_windows_x64 }}
       digest_windows_arm64: ${{ steps.digest.outputs.digest_windows_arm64 }}
       digest_update_delta: ${{ steps.digest.outputs.digest_update_delta }}
+      linux_pins_x64: ${{ steps.digest.outputs.linux_pins_x64 }}
+      linux_pins_arm64: ${{ steps.digest.outputs.linux_pins_arm64 }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
@@ -229,6 +235,7 @@ jobs:
           apps/desktop/scripts/set-crate-version.sh "$PWD" "$OPENCODE_RUNE_VERSION"
           cargo build --locked -p opencode-desktop --profile "$PROFILE"
           mkdir -p "$RUNNER_TEMP/raw" "$RUNNER_TEMP/out"
+          jq -n --arg w "$b_sha" --arg c "$c_sha" --arg o "$o_sha" '{browser_wrapper_sha256: $w, browser_cef_sha256: $c, office_sha256: $o}' > "$RUNNER_TEMP/out/linux-engine-pins.json"
           OPENCODE_RUNE_MAX_GLIBC=2.31 OPENCODE_LINUX_REQUIRE_ZST=1 \
             OPENCODE_RUNE_CLI_BIN="$RUNNER_TEMP/in/build-cli/$CLI_DIR/bin/opencode" \
             bash apps/desktop/scripts/package-linux.sh "target/$PROFILE/opencode-desktop" "$RUNNER_TEMP/raw"
@@ -305,6 +312,10 @@ jobs:
         shell: bash
         run: |
           echo "digest_${{ matrix.os }}_${{ matrix.arch }}=${{ steps.upload.outputs.digest }}" >> "$GITHUB_OUTPUT"
+          if [ "${{ matrix.os }}" = linux ]; then
+            pins=$(jq -r '[.browser_wrapper_sha256, .browser_cef_sha256, .office_sha256] | join(":")' "$RUNNER_TEMP/out/linux-engine-pins.json")
+            echo "linux_pins_${{ matrix.arch }}=$pins" >> "$GITHUB_OUTPUT"
+          fi
           if [ "${{ matrix.target }}" = linux-x64 ]; then
             echo "digest_update_delta=${{ steps.upload-delta.outputs.digest }}" >> "$GITHUB_OUTPUT"
           fi
@@ -466,13 +477,21 @@ jobs:
             build-desktop-linux-x64=${{ inputs.linux_x64_digest }}
             build-desktop-linux-arm64=${{ inputs.linux_arm64_digest }}
           require-digests: "true"
-      - name: Generate and self-verify ocpatch-v1 deltas
+      - name: Verify Linux engine pins and generate self-verified ocpatch-v1 deltas
         shell: bash
         env:
           IN_DIR: ${{ runner.temp }}/in
           OUT_DIR: ${{ runner.temp }}/out
           UPDATE_DELTA_BIN: ${{ runner.temp }}/in/build-update-delta/update-delta
+          OPENCODE_DRY_RUN: ${{ inputs.dry_run }}
+          BUILD_BROWSER: ${{ inputs.browser_engine }}
+          BUILD_CEF: ${{ inputs.browser_cef }}
+          BUILD_OFFICE: ${{ inputs.office_engine }}
+          CEF_VERSION: ${{ inputs.cef_version }}
+          BROWSER_RELEASE_VERSION: ${{ inputs.browser_release_version }}
+          OFFICE_RELEASE_VERSION: ${{ inputs.office_release_version }}
         run: |
+          bash .github/release/engine-feed.sh --verify-linux-pins "$IN_DIR/build-desktop-linux-x64/linux-engine-pins.json" "$IN_DIR/build-desktop-linux-arm64/linux-engine-pins.json"
           command -v zstd > /dev/null || { sudo apt-get update && sudo apt-get install -y --no-install-recommends zstd; }
           chmod +x "$UPDATE_DELTA_BIN"
           bash .github/release/generate-desktop-deltas.sh

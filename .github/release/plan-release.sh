@@ -5,7 +5,7 @@
 #
 #   schedule or dispatch on dev                        -> dev      0.0.0-dev-<run>   npm tag dev, desktop
 #   dispatch on dev with bump/version + release_notes  -> latest   x.y.z             npm tag latest, desktop, releasers only
-#   dispatch on dev with version + staging_percentage  -> latest   x.y.z             set_staging=true (5s dial, no builds)
+#   dispatch on dev with version + staging_percentage  -> latest   x.y.z             set_staging=true (no builds; requires conditional staging authority)
 #   push or dispatch on beta                           -> beta     0.0.0-beta-<run>  disabled (no desktop)
 #   pull_request or dispatch with dry_run=true         -> pr       0.0.0-pr-<run>    everything, dry run (no release env)
 #
