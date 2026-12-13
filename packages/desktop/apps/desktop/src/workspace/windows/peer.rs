@@ -75,6 +75,9 @@ struct Stream {
     events: EventReceiver,
     /// Events drained and coalesced from `events` awaiting `apply_shared` within frame budgets.
     pending: RefCell<VecDeque<Incoming>>,
+    /// Unpolled delivery batches transferred from `events` into `pending` that have not yet
+    /// finished applying (`0` once `pending` drains empty or is discarded).
+    pending_unpolled: Cell<u64>,
 }
 
 /// One server's shared data and stream, held by its windows.
@@ -584,7 +587,7 @@ pub fn join(s: &mut App, wake: Option<rune::Waker>) {
             };
             let peer = Rc::new(ServerPeer {
                 vault: RefCell::new(vault),
-                stream: Stream { hub, events, pending: RefCell::default() },
+                stream: Stream { hub, events, pending: RefCell::default(), pending_unpolled: Cell::new(0) },
                 members: RefCell::default(),
                 wakers,
                 #[cfg(not(target_arch = "wasm32"))] browser_rpc_ver: Cell::new(0),

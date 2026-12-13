@@ -13,7 +13,7 @@ use opencode_kit::model::{OptTimestamp, Pending, Project, SessionInfo};
 use opencode_kit::servers::ServerKey;
 use rune::{Tracked, Tx, WakeKey};
 
-use self::machine::{Effect, Event, Obstruction, PowerKind, ResumeProbe, ServerSync, TimeoutWake};
+use self::machine::{Effect, Event, LockMask, Obstruction, PowerKind, ResumeProbe};
 use super::batch::{STREAM_BACKLOG, phase_stats, take_phase};
 use crate::{App, Route, windows};
 
@@ -135,20 +135,37 @@ pub(crate) fn alerts_held(s: &App) -> bool {
     slot.catch_up.borrow().alerts_held(key)
 }
 
-/// Advances the idle frame clock anchor when `!background`; returns `true` iff a `>= 5 s`
-/// wall-clock jump occurred so the caller skips the fast exit and runs [`before_poll`].
+/// Advances the idle frame clock anchor via [`machine::step`] when `!background`; returns `true`
+/// iff a `>= 5 s` wall-clock jump occurred so the caller skips the fast exit and runs [`before_poll`].
 pub(super) fn check_idle_frame_clock(s: &mut App) -> bool {
     let bounded = !crate::headless() || crate::harness_writes();
     if !s.live() || !bounded {
         return false;
     }
     let mono_secs = *s.clock;
-    let slot = s.kernel.slots.get_or_default_untracked(&STREAM_BACKLOG);
-    if !slot.catch_up.borrow().needs_clock_sample(mono_secs) {
+    let needs_sample = s
+        .kernel
+        .slots
+        .get_or_default_untracked(&STREAM_BACKLOG)
+        .catch_up
+        .borrow()
+        .needs_clock_sample(mono_secs);
+    if !needs_sample {
         return false;
     }
     let wall_ms = crate::wall_ms();
-    slot.catch_up.borrow_mut().advance_clock_if_no_jump(mono_secs, wall_ms)
+    let jumped = s
+        .kernel
+        .slots
+        .get_or_default_untracked(&STREAM_BACKLOG)
+        .catch_up
+        .borrow()
+        .clock_would_jump(mono_secs, wall_ms);
+    if jumped {
+        return true;
+    }
+    dispatch_event(s, None, Event::ClockSampled { mono_secs, wall_ms });
+    false
 }
 
 fn with_target_server<R>(s: &mut App, key: &ServerKey, f: impl FnOnce(&mut App) -> R) -> Option<R> {
@@ -157,8 +174,7 @@ fn with_target_server<R>(s: &mut App, key: &ServerKey, f: impl FnOnce(&mut App) 
 
 fn all_server_keys(s: &App) -> Vec<ServerKey> {
     let active = crate::servers::runtime::active(s).clone();
-    let mut keys = Vec::with_capacity(s.checkout.keys_untracked_ref().len() + 1);
-    keys.push(active.clone());
+    let mut keys = vec![active.clone()];
     for key in s.checkout.keys_untracked_ref() {
         if *key != active {
             keys.push(key.clone());
@@ -171,20 +187,28 @@ fn boot_synced(s: &mut App, key: &ServerKey) -> bool {
     if !s.live() {
         return false;
     }
-    let synced_now = Tracked::untracked(&s.stops).active_sync.synced();
-    let mut cu = s.kernel.slots.get_or_default_untracked(&STREAM_BACKLOG).catch_up.borrow_mut();
-    if synced_now {
-        cu.ever_synced.insert(key.clone());
+    if Tracked::untracked(&s.stops).active_sync.synced() {
+        let already = s
+            .kernel
+            .slots
+            .try_untracked(&STREAM_BACKLOG)
+            .is_some_and(|slot| slot.catch_up.borrow().is_ever_synced(key));
+        if !already {
+            dispatch_event(s, None, Event::BootSynced { server: key.clone() });
+        }
         return true;
     }
-    cu.ever_synced.contains(key)
+    s.kernel
+        .slots
+        .try_untracked(&STREAM_BACKLOG)
+        .is_some_and(|slot| slot.catch_up.borrow().is_ever_synced(key))
 }
 
 fn has_server_entry(s: &App, key: &ServerKey) -> bool {
     s.kernel
         .slots
         .try_untracked(&STREAM_BACKLOG)
-        .is_some_and(|slot| slot.catch_up.borrow().servers.contains_key(key))
+        .is_some_and(|slot| slot.catch_up.borrow().has_server_entry(key))
 }
 
 fn drop_phase(s: &App, key: &ServerKey) {
@@ -242,14 +266,7 @@ fn arm_all_baselines(s: &mut App, drop_phases: bool) {
                 return;
             }
             let baseline = GapBaseline::capture(s);
-            s.kernel
-                .slots
-                .get_or_default_untracked(&STREAM_BACKLOG)
-                .catch_up
-                .borrow_mut()
-                .servers
-                .entry(key.clone())
-                .or_insert(ServerSync::Armed { baseline });
+            dispatch_event(s, None, Event::BaselineArmed { server: key.clone(), baseline });
         });
     }
 }
@@ -351,7 +368,7 @@ fn kick_candidate_pending_reads(s: &mut App, server: &ServerKey) -> bool {
 
 fn reconcile_alerts(s: &mut App, server: &ServerKey, mut baseline: GapBaseline, pending_min_epoch: Option<u64>) {
     let pending_epoch = pending_min_epoch.unwrap_or(baseline.captured_pending_epoch);
-    let _ = with_target_server(s, server, |s| {
+    let sound = with_target_server(s, server, |s| {
         let srv = crate::servers::runtime::active(s).clone();
         let new_reqs: Vec<Pending> = {
             let reads = Tracked::untracked(&s.request_reads);
@@ -410,15 +427,12 @@ fn reconcile_alerts(s: &mut App, server: &ServerKey, mut baseline: GapBaseline, 
         cands.extend(new_sessions.iter().map(|(sid, failed, stamp)| {
             crate::sounds::ResyncSoundKind::Session { sid, failed: *failed, stamp: *stamp }
         }));
-        if let Some((prio, clip)) = crate::sounds::pick_resync_alert(s, &cands).map(|(p, c)| (p, c.to_owned())) {
-            s.kernel
-                .slots
-                .get_or_default_untracked(&STREAM_BACKLOG)
-                .catch_up
-                .borrow_mut()
-                .queue_sound(prio, clip);
-        }
-    });
+        crate::sounds::pick_resync_alert(s, &cands).map(|(p, c)| (p, c.to_owned()))
+    })
+    .flatten();
+    if let Some((prio, clip)) = sound {
+        dispatch_event(s, None, Event::SoundQueued { prio, clip });
+    }
     baseline.clear_and_shrink();
 }
 
@@ -455,12 +469,12 @@ fn execute_effects(s: &mut App, mut tx: Option<&mut Tx>, effects: Vec<Effect<Gap
             Effect::ReconcileAlerts { server, baseline, pending_min_epoch } => {
                 reconcile_alerts(s, &server, baseline, pending_min_epoch);
             }
+            Effect::PlaySound(clip) => crate::sounds::play(&clip),
             Effect::ArmTimeoutWake { delay } => {
                 if let Some(tx) = tx.as_deref_mut() {
                     tx.wake_after_key(RESYNC_TIMEOUT_WAKE_KEY, delay);
                 } else {
-                    s.kernel.slots.get_or_default_untracked(&STREAM_BACKLOG).catch_up.borrow_mut().timeout_wake =
-                        TimeoutWake::Idle;
+                    dispatch_event(s, None, Event::TimeoutWakeDeferred);
                     if let Some(w) = Tracked::untracked(&s.waker).as_ref() {
                         w();
                     }
@@ -490,8 +504,10 @@ pub(crate) fn on_power(s: &mut App, event: rune::PowerEvent, tx: &mut Tx) {
     let kind = match event {
         rune::PowerEvent::WillSleep => PowerKind::WillSleep,
         rune::PowerEvent::DidWake { .. } => PowerKind::DidWake,
-        rune::PowerEvent::ScreenLocked | rune::PowerEvent::SessionInactive => PowerKind::ScreenLocked,
-        rune::PowerEvent::ScreenUnlocked | rune::PowerEvent::SessionActive => PowerKind::ScreenUnlocked,
+        rune::PowerEvent::ScreenLocked => PowerKind::Lock { flag: LockMask::SCREEN_LOCKED, active: true },
+        rune::PowerEvent::ScreenUnlocked => PowerKind::Lock { flag: LockMask::SCREEN_LOCKED, active: false },
+        rune::PowerEvent::SessionInactive => PowerKind::Lock { flag: LockMask::SESSION_INACTIVE, active: true },
+        rune::PowerEvent::SessionActive => PowerKind::Lock { flag: LockMask::SESSION_INACTIVE, active: false },
         _ => return,
     };
     let probes = if s
@@ -575,9 +591,12 @@ pub(super) fn before_poll(s: &mut App, key: &ServerKey, background: bool, tx: &m
 
 pub(super) fn snapshot_resident_meta(s: &App) -> Vec<ResidentMeta> {
     let key = crate::servers::runtime::active(s);
-    if !s.kernel.slots.try_untracked(&STREAM_BACKLOG).is_some_and(|slot| {
-        matches!(slot.catch_up.borrow().servers.get(key), Some(ServerSync::Resyncing { .. }))
-    }) {
+    if !s
+        .kernel
+        .slots
+        .try_untracked(&STREAM_BACKLOG)
+        .is_some_and(|slot| slot.catch_up.borrow().is_resyncing(key))
+    {
         return Vec::new();
     }
     let open = match &*Tracked::untracked(&s.route) {
@@ -629,14 +648,10 @@ pub(super) fn on_pending_landed(s: &mut App, epoch: u64, tx: &mut Tx) {
 /// Plays at most one highest-priority reconciled sound clip accumulated across all servers that
 /// settled during the current poll tick.
 pub(crate) fn flush_resync_sound(s: &mut App) {
-    let clip = s
-        .kernel
-        .slots
-        .try_untracked(&STREAM_BACKLOG)
-        .and_then(|slot| slot.catch_up.borrow_mut().take_sound());
-    if let Some(clip) = clip {
-        crate::sounds::play(&clip);
+    if s.kernel.slots.try_untracked(&STREAM_BACKLOG).is_none() {
+        return;
     }
+    dispatch_event(s, None, Event::FlushSound);
 }
 
 /// Applies one `/permission` (`is_form = false`) or `/form` (`is_form = true`) snapshot at `epoch`.

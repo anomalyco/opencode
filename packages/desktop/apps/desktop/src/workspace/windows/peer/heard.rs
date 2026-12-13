@@ -63,11 +63,14 @@ pub fn heard(
     let mut more = false;
 
     // Drain events in bounded chunks with coalescing so lock holds stay short while 10 Hz
-    // tool-progress snapshots collapse immediately instead of backing up.
+    // tool-progress snapshots collapse immediately instead of backing up. Carry any batch count
+    // cleared on `events` into `pending_unpolled` until `pending` actually drains empty.
     let mut dropped = Vec::new();
     {
+        let pre_batches = peer.stream.events.unpolled_batches();
         let mut pending = peer.stream.pending.borrow_mut();
         let mut drained_total = 0usize;
+        let mut emptied_events = false;
         loop {
             let chunk = if bounded {
                 DRAIN_CHUNK.min(max_raw_drain.saturating_sub(drained_total))
@@ -80,6 +83,9 @@ pub fn heard(
             }
             let (n, has_more) = peer.stream.events.drain_coalesced_into(&mut pending, chunk, &mut dropped);
             drained_total += n;
+            if n > 0 && !has_more {
+                emptied_events = true;
+            }
             if !has_more || n == 0 {
                 break;
             }
@@ -87,6 +93,12 @@ pub fn heard(
                 more = true;
                 break;
             }
+        }
+        if drained_total > 0 && !pending.is_empty() && emptied_events {
+            let carried = pre_batches.max(1);
+            peer.stream
+                .pending_unpolled
+                .set(peer.stream.pending_unpolled.get().saturating_add(carried));
         }
     }
     if dropped.iter().any(|m| {
@@ -117,8 +129,11 @@ pub fn heard(
             let next = {
                 let mut pending = peer.stream.pending.borrow_mut();
                 let item = pending.pop_front();
-                if pending.is_empty() && pending.capacity() > PENDING_SHRINK_TRIGGER {
-                    pending.shrink_to(PENDING_SHRINK_FLOOR);
+                if pending.is_empty() {
+                    peer.stream.pending_unpolled.set(0);
+                    if pending.capacity() > PENDING_SHRINK_TRIGGER {
+                        pending.shrink_to(PENDING_SHRINK_FLOOR);
+                    }
                 }
                 item
             };
@@ -164,7 +179,11 @@ pub fn heard(
             drained
         }).unwrap_or_default()
     };
-    if !peer.stream.pending.borrow().is_empty() || peer.stream.events.has_pending() {
+    let pending_empty = peer.stream.pending.borrow().is_empty();
+    if pending_empty {
+        peer.stream.pending_unpolled.set(0);
+    }
+    if !pending_empty || peer.stream.events.has_pending() {
         more = true;
     }
     (out, more)
@@ -184,7 +203,11 @@ pub fn stream_gap_stats(s: &App) -> StreamGapStats {
     let Some(peer) = &link.peer else {
         return StreamGapStats::default();
     };
-    let shared_unpolled = peer.stream.events.unpolled_batches();
+    let shared_unpolled = peer
+        .stream
+        .events
+        .unpolled_batches()
+        .saturating_add(peer.stream.pending_unpolled.get());
     let member_unpolled = peer
         .members
         .borrow()
@@ -205,6 +228,7 @@ pub fn discard_server_backlog(s: &App) -> bool {
     };
     let token = link.token;
     peer.stream.events.clear();
+    peer.stream.pending_unpolled.set(0);
     let dropped_pending = {
         let mut pending = peer.stream.pending.borrow_mut();
         let taken = std::mem::take(&mut *pending);

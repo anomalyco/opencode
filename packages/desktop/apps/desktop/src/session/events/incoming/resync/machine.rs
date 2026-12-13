@@ -2,7 +2,7 @@
 //!
 //! Holds zero `&mut App` / `&mut Tx` dependencies and zero state-encoding booleans: every lifecycle
 //! invariant lives in typed enums (`Mode`, `ResyncStage`, `ServerSync`, `PendingSound`, `TimeoutWake`)
-//! stepped via [`step`] into explicit [`Effect`] values executed by [`super`].
+//! and every mutation of [`State`] is enforced by the compiler to flow strictly through [`step`].
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -34,9 +34,30 @@ impl Obstruction {
     }
 }
 
+/// Separate screen-lock and console-session-inactivity bitflags so `SessionActive` can never
+/// release held alerts while `ScreenLocked` is still active (and vice versa).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct LockMask(u8);
+
+impl LockMask {
+    pub(super) const NONE: Self = Self(0);
+    pub(super) const SCREEN_LOCKED: u8 = 1;
+    pub(super) const SESSION_INACTIVE: u8 = 2;
+
+    #[inline]
+    pub(super) const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    #[inline]
+    pub(super) const fn with(self, flag: u8, active: bool) -> Self {
+        Self(if active { self.0 | flag } else { self.0 & !flag })
+    }
+}
+
 /// Monotonic vs wall-clock anchor for detecting sleep/VM freezes when the OS emits no `PowerEvent`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) enum ClockAnchor {
+enum ClockAnchor {
     #[default]
     Unseeded,
     Seeded {
@@ -57,20 +78,13 @@ impl ClockAnchor {
     }
 }
 
-/// Whether the screen/session was locked when entering sleep so `DidWake` preserves the lock.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum LockState {
-    Unlocked,
-    Locked,
-}
-
 /// Top-level window/system catch-up mode.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Mode {
+enum Mode {
     Live { clock: ClockAnchor },
     Obstructed { obstruction: Obstruction, clock: ClockAnchor },
-    Locked { obstruction: Obstruction },
-    Sleeping { obstruction: Obstruction, locked: LockState },
+    Locked { obstruction: Obstruction, locks: LockMask },
+    Sleeping { obstruction: Obstruction, locks: LockMask },
 }
 
 impl Default for Mode {
@@ -85,7 +99,7 @@ impl Mode {
         match self {
             Self::Live { .. } => Obstruction::NONE,
             Self::Obstructed { obstruction, .. }
-            | Self::Locked { obstruction }
+            | Self::Locked { obstruction, .. }
             | Self::Sleeping { obstruction, .. } => obstruction,
         }
     }
@@ -102,7 +116,7 @@ impl Mode {
 
 /// Which shared-index replies a resyncing server is still waiting for (`epoch > min_sync_epoch`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum IndexWait {
+enum IndexWait {
     Both,
     NeedActive,
     NeedSessions,
@@ -110,13 +124,13 @@ pub(super) enum IndexWait {
 
 /// Per-server resync progression: shared index first, then candidate `Request::Pending` reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ResyncStage {
+enum ResyncStage {
     Index { min_sync_epoch: u64, wait: IndexWait },
     PendingReads,
 }
 
 /// Per-server baseline and resync lifecycle.
-pub(super) enum ServerSync<B> {
+enum ServerSync<B> {
     Armed {
         baseline: B,
     },
@@ -134,7 +148,7 @@ pub(super) enum ServerSync<B> {
 
 /// Highest-priority reconciled sound clip queued for end-of-tick flush.
 #[derive(Default)]
-pub(super) enum PendingSound {
+enum PendingSound {
     #[default]
     Quiet,
     Queued {
@@ -145,14 +159,14 @@ pub(super) enum PendingSound {
 
 /// Keyed timer wake guarding [`RESYNC_SETTLE_TIMEOUT`] across active and parked resyncing servers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum TimeoutWake {
+enum TimeoutWake {
     #[default]
     Idle,
     Armed { due: rune::time::Instant },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum PollAction {
+pub(in crate::session::events::incoming) enum PollAction {
     Normal,
     SkipHeard,
 }
@@ -161,8 +175,7 @@ pub(super) enum PollAction {
 pub(super) enum PowerKind {
     WillSleep,
     DidWake,
-    ScreenLocked,
-    ScreenUnlocked,
+    Lock { flag: u8, active: bool },
 }
 
 /// Clock-free backlog probe for one server on obstruction/lock resume.
@@ -175,6 +188,23 @@ pub(super) struct ResumeProbe {
 }
 
 pub(super) enum Event<B> {
+    BootSynced {
+        server: ServerKey,
+    },
+    BaselineArmed {
+        server: ServerKey,
+        baseline: B,
+    },
+    ClockSampled {
+        mono_secs: f64,
+        wall_ms: i64,
+    },
+    SoundQueued {
+        prio: crate::sounds::ResyncSoundPriority,
+        clip: String,
+    },
+    FlushSound,
+    TimeoutWakeDeferred,
     Power {
         kind: PowerKind,
         mono_secs: f64,
@@ -238,6 +268,7 @@ pub(super) enum Effect<B> {
         baseline: B,
         pending_min_epoch: Option<u64>,
     },
+    PlaySound(String),
     ArmTimeoutWake {
         delay: Duration,
     },
@@ -245,12 +276,13 @@ pub(super) enum Effect<B> {
     SkipHeard,
 }
 
-pub(super) struct State<B> {
-    pub(super) mode: Mode,
-    pub(super) ever_synced: HashSet<ServerKey>,
-    pub(super) servers: HashMap<ServerKey, ServerSync<B>>,
-    pub(super) pending_sound: PendingSound,
-    pub(super) timeout_wake: TimeoutWake,
+/// Private-field catch-up state; all mutations flow exclusively through [`step`].
+pub(in crate::session::events::incoming) struct State<B> {
+    mode: Mode,
+    ever_synced: HashSet<ServerKey>,
+    servers: HashMap<ServerKey, ServerSync<B>>,
+    pending_sound: PendingSound,
+    timeout_wake: TimeoutWake,
 }
 
 impl<B> Default for State<B> {
@@ -267,6 +299,14 @@ impl<B> Default for State<B> {
 
 impl<B> State<B> {
     #[inline]
+    pub(in crate::session::events::incoming) fn needs_poll(&self) -> bool {
+        matches!(self.mode, Mode::Sleeping { .. })
+            || !matches!(self.pending_sound, PendingSound::Quiet)
+            || !matches!(self.timeout_wake, TimeoutWake::Idle)
+            || self.servers.values().any(|st| matches!(st, ServerSync::Resyncing { .. }))
+    }
+
+    #[inline]
     pub(super) fn is_sleeping(&self) -> bool {
         matches!(self.mode, Mode::Sleeping { .. })
     }
@@ -281,11 +321,18 @@ impl<B> State<B> {
     }
 
     #[inline]
-    pub(super) fn needs_poll(&self) -> bool {
-        matches!(self.mode, Mode::Sleeping { .. })
-            || !matches!(self.pending_sound, PendingSound::Quiet)
-            || !matches!(self.timeout_wake, TimeoutWake::Idle)
-            || self.servers.values().any(|st| matches!(st, ServerSync::Resyncing { .. }))
+    pub(super) fn is_ever_synced(&self, server: &ServerKey) -> bool {
+        self.ever_synced.contains(server)
+    }
+
+    #[inline]
+    pub(super) fn is_resyncing(&self, server: &ServerKey) -> bool {
+        matches!(self.servers.get(server), Some(ServerSync::Resyncing { .. }))
+    }
+
+    #[inline]
+    pub(super) fn has_server_entry(&self, server: &ServerKey) -> bool {
+        self.servers.contains_key(server)
     }
 
     #[inline]
@@ -295,10 +342,14 @@ impl<B> State<B> {
 
     #[inline]
     pub(super) fn would_unlock(&self, kind: PowerKind) -> bool {
-        kind == PowerKind::ScreenUnlocked && matches!(self.mode, Mode::Locked { .. })
+        matches!(
+            (self.mode, kind),
+            (Mode::Locked { locks, .. }, PowerKind::Lock { flag, active: false })
+                if locks.with(flag, false).is_empty()
+        )
     }
 
-    /// Checks whether `mono_secs` needs a fresh wall-clock sample on an idle active-server poll.
+    /// True when an idle active-server poll should sample `wall_ms` against `ClockAnchor`.
     #[inline]
     pub(super) fn needs_clock_sample(&self, mono_secs: f64) -> bool {
         match self.mode {
@@ -310,31 +361,12 @@ impl<B> State<B> {
         }
     }
 
-    /// Updates `ClockAnchor` in place when no wall-clock jump occurred; returns `true` (leaving
-    /// `ClockAnchor` untouched) when a `>= 5 s` jump requires full `BeforePoll` handling.
-    pub(super) fn advance_clock_if_no_jump(&mut self, mono_secs: f64, wall_ms: i64) -> bool {
-        let clock = match &mut self.mode {
-            Mode::Live { clock } | Mode::Obstructed { clock, .. } => clock,
-            Mode::Locked { .. } | Mode::Sleeping { .. } => return false,
-        };
-        if clock.jumped(mono_secs, wall_ms) {
-            return true;
-        }
-        *clock = ClockAnchor::Seeded { mono_secs, wall_ms };
-        false
-    }
-
-    pub(super) fn queue_sound(&mut self, prio: crate::sounds::ResyncSoundPriority, clip: String) {
-        match &self.pending_sound {
-            PendingSound::Queued { prio: cur, .. } if prio <= *cur => {}
-            _ => self.pending_sound = PendingSound::Queued { prio, clip },
-        }
-    }
-
-    pub(super) fn take_sound(&mut self) -> Option<String> {
-        match std::mem::take(&mut self.pending_sound) {
-            PendingSound::Quiet => None,
-            PendingSound::Queued { clip, .. } => Some(clip),
+    /// Pure read-only check whether `(mono_secs, wall_ms)` crosses `WALL_JUMP_MS`.
+    #[inline]
+    pub(super) fn clock_would_jump(&self, mono_secs: f64, wall_ms: i64) -> bool {
+        match self.mode {
+            Mode::Live { clock } | Mode::Obstructed { clock, .. } => clock.jumped(mono_secs, wall_ms),
+            Mode::Locked { .. } | Mode::Sleeping { .. } => false,
         }
     }
 }
@@ -390,6 +422,21 @@ fn settle_server<B>(state: &mut State<B>, server: &ServerKey, effects: &mut Vec<
     }
 }
 
+/// Drops `ServerSync::Armed` baselines captured while alerts were NOT held (e.g. `Obstructed`),
+/// preserving any in-flight `Resyncing` or `SettledWhileLocked` entries whose alerts were held.
+fn drop_unheld_armed_baselines<B>(state: &mut State<B>, effects: &mut Vec<Effect<B>>) {
+    let armed_keys: Vec<ServerKey> = state
+        .servers
+        .iter()
+        .filter_map(|(k, v)| matches!(v, ServerSync::Armed { .. }).then(|| k.clone()))
+        .collect();
+    for key in armed_keys {
+        if let Some(ServerSync::Armed { baseline }) = state.servers.remove(&key) {
+            effects.push(Effect::DropArmedBaseline(baseline));
+        }
+    }
+}
+
 fn convert_all_to_armed<B>(state: &mut State<B>) {
     let entries = std::mem::take(&mut state.servers);
     for (key, sync) in entries {
@@ -406,51 +453,59 @@ fn convert_all_to_armed<B>(state: &mut State<B>) {
 pub(super) fn step<B>(state: &mut State<B>, event: Event<B>) -> Vec<Effect<B>> {
     let mut effects = Vec::new();
     match event {
-        Event::Power { kind, mono_secs, wall_ms, probes, now } => match kind {
-            PowerKind::ScreenLocked => match state.mode {
-                Mode::Live { .. } => {
-                    state.mode = Mode::Locked { obstruction: Obstruction::NONE };
-                    effects.push(Effect::ArmAllBaselines);
-                }
-                Mode::Obstructed { obstruction, .. } => {
-                    state.mode = Mode::Locked { obstruction };
-                    effects.push(Effect::ArmAllBaselines);
-                }
-                Mode::Locked { .. } => {}
-                Mode::Sleeping { obstruction, .. } => {
-                    state.mode = Mode::Sleeping { obstruction, locked: LockState::Locked };
-                }
-            },
-            PowerKind::WillSleep => match state.mode {
-                Mode::Sleeping { .. } => {}
-                Mode::Live { .. } | Mode::Obstructed { .. } => {
-                    state.mode = Mode::Sleeping { obstruction: state.mode.obstruction(), locked: LockState::Unlocked };
-                    convert_all_to_armed(state);
-                    sync_timeout_wake(state, &mut effects, now);
-                    effects.push(Effect::SuspendAllForSleep);
-                }
-                Mode::Locked { obstruction } => {
-                    state.mode = Mode::Sleeping { obstruction, locked: LockState::Locked };
-                    convert_all_to_armed(state);
-                    sync_timeout_wake(state, &mut effects, now);
-                    effects.push(Effect::SuspendAllForSleep);
-                }
-            },
-            PowerKind::DidWake => {
-                let clock = ClockAnchor::Seeded { mono_secs, wall_ms };
-                state.mode = match state.mode {
-                    Mode::Sleeping { obstruction, locked: LockState::Locked } | Mode::Locked { obstruction } => {
-                        Mode::Locked { obstruction }
-                    }
-                    Mode::Sleeping { obstruction, locked: LockState::Unlocked }
-                    | Mode::Obstructed { obstruction, .. } => Mode::from_obstruction(obstruction, clock),
-                    Mode::Live { .. } => Mode::Live { clock },
-                };
-                effects.push(Effect::WakeNativeStreams);
-                effects.push(Effect::DiscardAndResyncAllServers);
+        Event::BootSynced { server } => {
+            state.ever_synced.insert(server);
+        }
+        Event::BaselineArmed { server, baseline } => {
+            if state.servers.contains_key(&server) {
+                effects.push(Effect::DropArmedBaseline(baseline));
+            } else {
+                state.servers.insert(server, ServerSync::Armed { baseline });
             }
-            PowerKind::ScreenUnlocked => match state.mode {
-                Mode::Locked { obstruction } => {
+        }
+        Event::ClockSampled { mono_secs, wall_ms } => {
+            if let Mode::Live { clock } | Mode::Obstructed { clock, .. } = &mut state.mode
+                && !clock.jumped(mono_secs, wall_ms)
+            {
+                *clock = ClockAnchor::Seeded { mono_secs, wall_ms };
+            }
+        }
+        Event::SoundQueued { prio, clip } => match &state.pending_sound {
+            PendingSound::Queued { prio: cur, .. } if prio <= *cur => {}
+            _ => state.pending_sound = PendingSound::Queued { prio, clip },
+        },
+        Event::FlushSound => {
+            if let PendingSound::Queued { clip, .. } = std::mem::take(&mut state.pending_sound) {
+                effects.push(Effect::PlaySound(clip));
+            }
+        }
+        Event::TimeoutWakeDeferred => {
+            state.timeout_wake = TimeoutWake::Idle;
+        }
+        Event::Power { kind, mono_secs, wall_ms, probes, now } => match kind {
+            PowerKind::Lock { flag, active: true } => match state.mode {
+                Mode::Live { .. } | Mode::Obstructed { .. } => {
+                    let obstruction = state.mode.obstruction();
+                    state.mode = Mode::Locked { obstruction, locks: LockMask::NONE.with(flag, true) };
+                    // Discard any hide/obstructed baseline (alerts were live while obstructed) so
+                    // runs that already notified while hidden never alert again on unlock.
+                    drop_unheld_armed_baselines(state, &mut effects);
+                    effects.push(Effect::ArmAllBaselines);
+                }
+                Mode::Locked { obstruction, locks } => {
+                    state.mode = Mode::Locked { obstruction, locks: locks.with(flag, true) };
+                }
+                Mode::Sleeping { obstruction, locks } => {
+                    state.mode = Mode::Sleeping { obstruction, locks: locks.with(flag, true) };
+                }
+            },
+            PowerKind::Lock { flag, active: false } => match state.mode {
+                Mode::Locked { obstruction, locks } => {
+                    let next_locks = locks.with(flag, false);
+                    if !next_locks.is_empty() {
+                        state.mode = Mode::Locked { obstruction, locks: next_locks };
+                        return effects;
+                    }
                     state.mode = Mode::from_obstruction(obstruction, ClockAnchor::Seeded { mono_secs, wall_ms });
                     let settled_keys: Vec<ServerKey> = state
                         .servers
@@ -505,11 +560,49 @@ pub(super) fn step<B>(state: &mut State<B>, event: Event<B>) -> Vec<Effect<B>> {
                     }
                     sync_timeout_wake(state, &mut effects, now);
                 }
-                Mode::Sleeping { obstruction, locked: LockState::Locked } => {
-                    state.mode = Mode::Sleeping { obstruction, locked: LockState::Unlocked };
+                Mode::Sleeping { obstruction, locks } => {
+                    state.mode = Mode::Sleeping { obstruction, locks: locks.with(flag, false) };
                 }
-                Mode::Sleeping { .. } | Mode::Live { .. } | Mode::Obstructed { .. } => {}
+                Mode::Live { .. } | Mode::Obstructed { .. } => {}
             },
+            PowerKind::WillSleep => match state.mode {
+                Mode::Sleeping { .. } => {}
+                Mode::Live { .. } | Mode::Obstructed { .. } => {
+                    let obstruction = state.mode.obstruction();
+                    state.mode = Mode::Sleeping { obstruction, locks: LockMask::NONE };
+                    // Drop unheld hide/obstructed baselines before preserving in-flight resyncs
+                    // so runs that already alerted live while hidden never alert again on wake.
+                    drop_unheld_armed_baselines(state, &mut effects);
+                    convert_all_to_armed(state);
+                    sync_timeout_wake(state, &mut effects, now);
+                    effects.push(Effect::SuspendAllForSleep);
+                }
+                Mode::Locked { obstruction, locks } => {
+                    state.mode = Mode::Sleeping { obstruction, locks };
+                    convert_all_to_armed(state);
+                    sync_timeout_wake(state, &mut effects, now);
+                    effects.push(Effect::SuspendAllForSleep);
+                }
+            },
+            PowerKind::DidWake => {
+                if matches!(state.mode, Mode::Live { .. } | Mode::Obstructed { .. }) {
+                    drop_unheld_armed_baselines(state, &mut effects);
+                }
+                let clock = ClockAnchor::Seeded { mono_secs, wall_ms };
+                state.mode = match state.mode {
+                    Mode::Sleeping { obstruction, locks } | Mode::Locked { obstruction, locks }
+                        if !locks.is_empty() =>
+                    {
+                        Mode::Locked { obstruction, locks }
+                    }
+                    Mode::Sleeping { obstruction, .. }
+                    | Mode::Locked { obstruction, .. }
+                    | Mode::Obstructed { obstruction, .. } => Mode::from_obstruction(obstruction, clock),
+                    Mode::Live { .. } => Mode::Live { clock },
+                };
+                effects.push(Effect::WakeNativeStreams);
+                effects.push(Effect::DiscardAndResyncAllServers);
+            }
         },
         Event::Obstruction { flag, active, probes } => {
             let next = state.mode.obstruction().with(flag, active);
@@ -546,11 +639,11 @@ pub(super) fn step<B>(state: &mut State<B>, event: Event<B>) -> Vec<Effect<B>> {
                         }
                     }
                 }
-                Mode::Locked { .. } => {
-                    state.mode = Mode::Locked { obstruction: next };
+                Mode::Locked { locks, .. } => {
+                    state.mode = Mode::Locked { obstruction: next, locks };
                 }
-                Mode::Sleeping { locked, .. } => {
-                    state.mode = Mode::Sleeping { obstruction: next, locked };
+                Mode::Sleeping { locks, .. } => {
+                    state.mode = Mode::Sleeping { obstruction: next, locks };
                 }
             }
         }
@@ -570,6 +663,7 @@ pub(super) fn step<B>(state: &mut State<B>, event: Event<B>) -> Vec<Effect<B>> {
                 let jumped = clock.jumped(mono_secs, wall_ms);
                 *clock = ClockAnchor::Seeded { mono_secs, wall_ms };
                 if jumped {
+                    drop_unheld_armed_baselines(state, &mut effects);
                     effects.push(Effect::WakeNativeStreams);
                     effects.push(Effect::DiscardAndResyncAllServers);
                     effects.push(Effect::SkipHeard);

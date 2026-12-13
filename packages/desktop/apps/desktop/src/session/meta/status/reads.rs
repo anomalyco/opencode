@@ -167,13 +167,18 @@ impl RequestReads {
         !self.sessions.is_empty() && self.is_key_read_or_active(&(id.to_owned(), None))
     }
 
-    /// True while any permission/form read is actively in flight or queued behind the pacer
-    /// (excluding `Retry` backoff and `BgPacer::Pause` so transient HTTP errors never block
-    /// post-gap resync settlement).
+    /// True while any permission/form read is actively in flight, queued behind the pacer, or
+    /// awaiting retry backoff (bounded by `RESYNC_SETTLE_TIMEOUT` so transient failures do not
+    /// settle reconciliation before a retry can restore a pending request).
     pub(crate) fn has_active_reads(&self) -> bool {
         matches!(self.pacer, BgPacer::InFlight(_))
             || self.sessions.values().any(|s| {
-                matches!(s, SessionRead::InFlight { .. } | SessionRead::Queued { .. })
+                matches!(
+                    s,
+                    SessionRead::InFlight { .. }
+                        | SessionRead::Queued { .. }
+                        | SessionRead::Retry { .. }
+                )
             })
     }
 
