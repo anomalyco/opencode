@@ -1179,8 +1179,9 @@ interface SlotMap {
 
 ### Menu items
 
-`MenuItem` adds an entry to the side panel's **+** menu (`"session.panel"`), the **Add server** menu (`"server.add"`),
-or each server's row menu in Settings (`"server.row"`).
+`MenuItem` adds an entry to the side panel's **+** menu (`"session.panel"`), a session row's context menu on Home and
+in the sidebar (`"session.row"`), the **Add server** menu (`"server.add"`), or each server's row menu in Settings
+(`"server.row"`).
 
 ```ts
 import { MenuItem } from "@opencode/plugin/gui"
@@ -1203,6 +1204,8 @@ ctx.add(MenuItem, (): MenuItem => {
 ```
 
 - `order` sorts the items in ascending order. It defaults to `0`.
+- A `session.row` item's `run` receives the session row as `server`, `sessionID`, `title`, `directory`, and `running`.
+  `when` and `enabled` take the same input.
 - A `server.row` item's `run` receives the row's server key. `when` lists the item only on some rows, and `enabled`
   shows it disabled on others.
 
@@ -1222,7 +1225,7 @@ item is `primary`, the host shows a **New tab** view that lists the launchers.
 #### Reference
 
 ```ts
-type MenuItem = SessionPanelMenuItem | ServerAddMenuItem | ServerRowMenuItem
+type MenuItem = SessionPanelMenuItem | SessionRowMenuItem | ServerAddMenuItem | ServerRowMenuItem
 
 interface SessionPanelMenuItem {
   menu: "session.panel"
@@ -1235,6 +1238,24 @@ interface SessionPanelMenuItem {
   opened?: boolean
   primary?: true
   run(): void
+}
+
+interface SessionRowMenuItem {
+  menu: "session.row"
+  id: string
+  title: string
+  order?: number
+  when?(session: SessionRowInput): boolean
+  enabled?(session: SessionRowInput): boolean
+  run(session: SessionRowInput): void
+}
+
+interface SessionRowInput {
+  server: string
+  sessionID: string
+  title: string | undefined
+  directory: string | undefined
+  running: boolean
 }
 
 interface ServerAddMenuItem {

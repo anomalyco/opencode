@@ -27,6 +27,7 @@ import { sessionTreeIDs } from "@/session/requests/session-request-tree"
 import { useSessionTitleRegenerator } from "@/session/commands/regenerate-title"
 import { SessionCopyMenu } from "@/session/session-copy-menu"
 import { SessionReadMenuItem } from "@/session/session-read-menu-item"
+import { SessionRowMenuSection, sessionIsRunning } from "@/runtime/plugin/session-row-menu"
 import { errorMessage } from "@/shell/layout/helpers"
 import { sessionStatus, useSessionTabAvatarState } from "@/shell/layout/project-avatar-state"
 import { projectSettingsKey, useSettings } from "@/settings/model"
@@ -1355,6 +1356,15 @@ export function RecentSessionTab(props: RecentSessionTabProps & { dragging?: boo
 
   const menu = (rename: () => void) => (
     <>
+      <SessionRowMenuSection
+        input={() => ({
+          server: server(),
+          sessionID: item().session.id,
+          title: item().session.title,
+          directory: item().session.location.directory,
+          running: sessionIsRunning(item().session.time),
+        })}
+      />
       <Menu.Item
         disabled={titleRegenerator.regenerating({ server: server(), sessionID: item().session.id })}
         onSelect={rename}

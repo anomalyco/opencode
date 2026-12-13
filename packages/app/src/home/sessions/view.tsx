@@ -31,6 +31,7 @@ import { showToast } from "@/shell/notifications/toast"
 import { sessionLabel } from "@/session/title"
 import { SessionCopyMenu } from "@/session/session-copy-menu"
 import { SessionReadMenuItem } from "@/session/session-read-menu-item"
+import { SessionRowMenuSection, sessionIsRunning } from "@/runtime/plugin/session-row-menu"
 import { shouldOpenSessionInBackground } from "./open"
 import { createAltHold } from "./alt-hold"
 import "./view.css"
@@ -914,6 +915,15 @@ function HomeSessionRow(
             // closing the menu restores focus to the row instead.
             onCloseAutoFocus={(event) => event.preventDefault()}
           >
+            <SessionRowMenuSection
+              input={() => ({
+                server: props.server,
+                sessionID: props.record.session.id,
+                title: props.record.session.title,
+                directory: props.record.session.location.directory,
+                running: sessionIsRunning(props.record.session.time),
+              })}
+            />
             <Menu.Item onSelect={() => props.onOpenSession(props.record.session)}>
               {props.language.t("common.open")}
             </Menu.Item>

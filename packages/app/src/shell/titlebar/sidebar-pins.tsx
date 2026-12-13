@@ -20,6 +20,7 @@ import { useSessionTitleRegenerator } from "@/session/commands/regenerate-title"
 import { sessionTreeIDs } from "@/session/requests/session-request-tree"
 import { SessionCopyMenu } from "@/session/session-copy-menu"
 import { SessionReadMenuItem } from "@/session/session-read-menu-item"
+import { SessionRowMenuSection, sessionIsRunning } from "@/runtime/plugin/session-row-menu"
 import { errorMessage } from "@/shell/layout/helpers"
 import { useSessionTabAvatarState } from "@/shell/layout/project-avatar-state"
 import { showToast } from "@/shell/notifications/toast"
@@ -410,6 +411,15 @@ export function PinnedSessionRow(props: {
 
   const menu = (rename: () => void) => (
     <>
+      <SessionRowMenuSection
+        input={() => ({
+          server: props.item.server,
+          sessionID: props.item.session.id,
+          title: props.item.session.title,
+          directory: props.item.session.location.directory,
+          running: sessionIsRunning(props.item.session.time),
+        })}
+      />
       <Menu.Item disabled={titleRegenerator.regenerating(exportTarget())} onSelect={rename}>
         {language.t("common.rename")}
       </Menu.Item>

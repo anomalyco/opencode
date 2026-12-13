@@ -17,6 +17,14 @@ export const menus: Plugin.Setup<typeof Fixture> = (ctx) => {
     enabled: () => true,
     run: (server) => void server.length,
   })
+  ctx.add(MenuItem, {
+    menu: "session.row",
+    id: "move",
+    title: "Move",
+    when: (session) => session.running,
+    enabled: (session) => !!session.directory,
+    run: (session) => void session.sessionID,
+  })
   ctx.add(MenuItem, (): MenuItem | undefined =>
     Math.random() > 0.5 ? { menu: "server.add", id: "add", title: "Add", run() {} } : undefined,
   )
@@ -27,6 +35,8 @@ export const menus: Plugin.Setup<typeof Fixture> = (ctx) => {
   ctx.add(MenuItem, { menu: "session.panel", id: "open", title: "Open", when: () => true, run() {} })
   // @ts-expect-error a server row shows no keybind
   ctx.add(MenuItem, { menu: "server.row", id: "connect", title: "Connect", keybind: "file.open", run() {} })
+  // @ts-expect-error a session row shows no keybind
+  ctx.add(MenuItem, { menu: "session.row", id: "move", title: "Move", keybind: "file.open", run() {} })
   // @ts-expect-error only a server row's `run` receives a server key
   ctx.add(MenuItem, { menu: "server.add", id: "add", title: "Add", run: (server: string) => void server })
 

@@ -37,6 +37,7 @@ import { createSessionExporter } from "@/session/commands/export-session"
 import { useSessionTitleRegenerator } from "@/session/commands/regenerate-title"
 import { SessionCopyMenu } from "@/session/session-copy-menu"
 import { SessionReadMenuItem } from "@/session/session-read-menu-item"
+import { SessionRowMenuSection, sessionIsRunning } from "@/runtime/plugin/session-row-menu"
 import { RenameDialog } from "./project-session-row"
 import {
   isSidebarSelectionModifier,
@@ -945,6 +946,15 @@ export function InboxSessionMenuItems(props: {
 
   return (
     <>
+      <SessionRowMenuSection
+        input={() => ({
+          server: props.server,
+          sessionID: props.session.id,
+          title: props.session.title,
+          directory: props.session.location.directory,
+          running: sessionIsRunning(props.session.time),
+        })}
+      />
       <Menu.Item disabled={titleRegenerator.regenerating(target())} onSelect={props.onRename}>
         {language.t("common.rename")}
       </Menu.Item>

@@ -21,6 +21,7 @@ import { createSessionRenamer } from "@/session/commands/rename-session"
 import { useSessionTitleRegenerator } from "@/session/commands/regenerate-title"
 import { SessionCopyMenu } from "@/session/session-copy-menu"
 import { SessionReadMenuItem } from "@/session/session-read-menu-item"
+import { SessionRowMenuSection, sessionIsRunning } from "@/runtime/plugin/session-row-menu"
 import { notifySessionTabsRemoved } from "./session-events"
 import {
   createSessionRenameDialogState,
@@ -241,6 +242,15 @@ export function ProjectSessionRow(props: {
             when={sidebarSelection?.isBulkMenu(selectionKey())}
             fallback={
               <>
+                <SessionRowMenuSection
+                  input={() => ({
+                    server: props.server,
+                    sessionID: props.session.id,
+                    title: props.session.title,
+                    directory: props.session.location.directory,
+                    running: sessionIsRunning(props.session.time),
+                  })}
+                />
                 <Show when={props.menuItems}>
                   {(items) => (
                     <>

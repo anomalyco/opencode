@@ -156,15 +156,42 @@ export interface ServerRowMenuItem extends MenuItemBase {
   run(server: string): void
 }
 
+/** The session a `session.row` item acts on. */
+export interface SessionRowInput {
+  /** The session's server key. */
+  readonly server: string
+  readonly sessionID: string
+  /** The session's title, undefined while it has none. */
+  readonly title: string | undefined
+  /** The session's working directory, undefined while its location is unknown. */
+  readonly directory: string | undefined
+  /** The session's agent is running. */
+  readonly running: boolean
+}
+
+/** An item of a session row's context menu, on Home and in the sidebar. */
+export interface SessionRowMenuItem extends MenuItemBase {
+  /** The host menu: `session.row`. */
+  readonly menu: "session.row"
+  /** Lists the item only for sessions where it returns true. Omit it to list the item on every row. */
+  readonly when?: (session: SessionRowInput) => boolean
+  /** Shows the item disabled while it returns false. Omit it to keep the item enabled. */
+  readonly enabled?: (session: SessionRowInput) => boolean
+  /** Runs the item. */
+  run(session: SessionRowInput): void
+}
+
 /**
  * An item of a host menu, by `menu`. Each menu takes only its own fields, so a field the menu ignores fails to compile.
  * - `session.panel`: the + menu before the side panel tabs; shows `icon`, `keybind` and `description`, `primary`
  *   makes the item the new tab action, and launcher lists skip `opened` items. `Layout.side.menu` lists the items for a launcher of your own.
+ * - `session.row`: the context menu of a session row on Home and in the sidebar; `when` and `enabled` filter it per
+ *   session, and `run` receives the session.
  * - `server.add`: the Add server menu.
  * - `server.row`: the menu of each server row in Settings; `when` and `enabled` filter it per row, and `run` receives
  *   the row's server key.
  */
-export type MenuItem = SessionPanelMenuItem | ServerAddMenuItem | ServerRowMenuItem
+export type MenuItem = SessionPanelMenuItem | SessionRowMenuItem | ServerAddMenuItem | ServerRowMenuItem
 
 /**
  * A tab a side `Panel` lists in the session's strip. Return the same object while it is unchanged, also across a
