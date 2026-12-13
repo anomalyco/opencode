@@ -77,9 +77,11 @@ impl App {
                     &face.id,
                 );
                 tx.motion(opencode_ui::roll::SLIDE);
-                let gate = session_view::TimelineHost::working_state(self)
-                    .fades
-                    .launch(&face.id);
+                let fades = &session_view::TimelineHost::working_state(self).fades;
+                let gate = fades.launch(&face.id);
+                if face.face.ends_with("/attachments") {
+                    fades.deliver_files(&face.id, crate::queue::QueueHost::time_scale(self));
+                }
                 tx.launch_gated(key, face.face.clone(), gate);
                 Some(face.row.clone())
             } else {

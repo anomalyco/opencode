@@ -8,13 +8,13 @@ use std::borrow::Cow;
 use std::path::Path;
 
 use opencode_kit::model::{self, Attachment, Message, Part};
-use rune::{El, FileDialogOptions, SurfaceFit, Tx, col, el, icon, row};
+use rune::{El, FileDialogOptions, SurfaceFit, Tx, col, el, icon, row, text};
 
 use crate::TimelineHost;
 use crate::composer::attachments::{card, path_card, secret_card, type_label};
 use crate::images::{Fetched, OUTLINE_PHOTO, Strip, opens};
 use crate::palette::Pal;
-use crate::style::BUBBLE_MAX;
+use crate::style::{BUBBLE_MAX, UI};
 
 /// All image states share one footprint (OpenCode 26f2522e60, `message-part.css`, `message-content.tsx`).
 const THUMB: (f32, f32) = (132.0, 88.0);
@@ -34,16 +34,37 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, id: &str) -> Option<El> {
         return None;
     }
     let mut items = row().key("attachments").w_frac(0.82).max_w(BUBBLE_MAX).gap(8.0).flex_wrap().justify_end().items_start();
+    let fades = &s.working_state().fades;
+    let delivery = fades.delivery.borrow();
+    // Rune lowers the gate when it captures a real source, before building
+    // this row. A missing tray row or a later scroll-in gets ordinary cards.
+    let flight = delivery.as_deref().filter(|d| {
+        d.prompt.as_ref() == id && fades.launched(id) && fades.pending_gate.get() == 0.0
+            && secrets.is_empty() && !s.reduced_motion()
+    });
+    let mut count = flight.map(|_| refs.len() + files.len());
+    let mut arrive = |card: El| {
+        let Some(d) = flight else { return card };
+        let card = card.transition(rune::Transition::none()).live_opacity(&d.cards);
+        let Some(n) = count.take() else { return card };
+        // Same localized line as queue/view/row.rs. Pin it to the first title's
+        // inset, after the actual card: launch_gated anchors on the first text.
+        let label = text(opencode_i18n::plural!("session.queue.attachments", n))
+            .font(UI).color(p.text).absolute(8.0, 8.0).truncate_fade()
+            .inert().a11y_hidden().transition(rune::Transition::none())
+            .live_opacity(&d.count).live_blur(&d.soften);
+        col().transition(rune::Transition::none()).child(card).child(label)
+    };
     // Attached write-only environment secrets show first (`message-content.tsx:539-548`).
     for (i, sec) in secrets.iter().enumerate() {
         items = items.child(secret_card(p, &sec.name, sec.scope, false).key(format!("secret-{i}")));
     }
     // A file or folder named by path shows as its card, its path on hover; the server reads it.
     for (i, r) in refs.iter().enumerate() {
-        items = items.child(path_card(p, r).key(format!("ref-{i}")).help(r.path.clone()));
+        items = items.child(arrive(path_card(p, r)).key(format!("ref-{i}")).help(r.path.clone()));
     }
     for (i, f) in files.iter().enumerate() {
-        items = items.child(if f.is_image() { thumb(s, p, id, &files, i) } else { file_card::<S>(p, i, f) });
+        items = items.child(if f.is_image() { thumb(s, p, id, &files, i) } else { file_card::<S>(p, i, f, &mut arrive) });
     }
     Some(row().w_full().justify_end().child(items))
 }
@@ -91,11 +112,11 @@ fn thumb<S: TimelineHost>(s: &S, p: &Pal, message: &str, files: &std::sync::Arc<
 
 /// Anything else: its card, titled by its file name with its type under it, that shows the
 /// file where it is, or saves it when it has no path here (`region.tsx` `openAttachment`).
-fn file_card<S: TimelineHost>(p: &Pal, i: usize, f: &Attachment) -> El {
+fn file_card<S: TimelineHost>(p: &Pal, i: usize, f: &Attachment, arrive: &mut dyn FnMut(El) -> El) -> El {
     let name = opencode_kit::path::basename(&f.name).to_owned();
     let label = if f.mime == "application/pdf" { "PDF".to_owned() } else { type_label(&f.name) };
     let file = f.clone();
-    card(p, &name, label)
+    arrive(card(p, &name, label))
         .key(format!("file-{i}"))
         .role("button")
         .focusable(true)
