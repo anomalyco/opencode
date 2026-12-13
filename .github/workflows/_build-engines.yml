@@ -50,7 +50,6 @@ env:
 jobs:
   build:
     strategy:
-      fail-fast: false
       matrix:
         include:
           - { target: linux-x64, os: linux, arch: x64, host: blacksmith-4vcpu-ubuntu-2404 }

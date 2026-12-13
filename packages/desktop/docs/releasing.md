@@ -4,7 +4,7 @@ OpenCode (Rune) lives in `packages/desktop` inside `anomalyco/opencode`.
 
 In `anomalyco/opencode` today:
 - `.github/workflows/check-desktop.yml` runs the Rune guardrails on pull requests and pushes touching `packages/desktop`.
-- `.github/workflows/release.yml` (dispatch inputs: `bump`, `version`, `release_notes`) builds `packages/desktop/apps/web` (`build-web`) for the embedded WebGPU browser bundle, and runs automated sidecar engine builds, signing, verification, and publishing (`plan-engines` -> `_build-engines.yml` -> `sign-engines-*` -> `verify-engines` -> `publish-engines`) on scheduled and unversioned `dev` dispatches. Automated Rune desktop packaging, signing, and delta generation remain **paused** (`desktop=false`) while the unified desktop release pipeline lands in a follow-up PR.
+- `.github/workflows/release.yml` (dispatch inputs: `bump`, `version`, `release_notes`) builds `packages/desktop/apps/web` (`build-web`) for the embedded WebGPU browser bundle, and runs automated sidecar engine builds, signing, verification, and publishing (`plan-engines` -> `_build-engines.yml` -> `sign-engines-*` -> `verify-engines` -> `publish-engines`) all-or-nothing alongside `dev` and `latest` releases. Automated Rune desktop packaging, signing, and delta generation remain **paused** (`desktop=false`) while the unified desktop release pipeline lands in a follow-up PR.
 
 Already-published desktop `dev` builds remain served from `https://anoma.ly/release` (app `opencode`, artifact `desktop-rune`: `opencode/desktop-rune/<channel>`), while sidecar engines publish to `https://opencode.ai/update` (`channel=dev`). The desktop sections below document the target desktop release design and client-side update/verification behavior that the desktop binary enforces today.
 
@@ -71,7 +71,7 @@ The desktop starts without CEF and downloads the embedded browser engine on firs
 
 An engine release version is `<cef>-<ENGINE_REVISION>` (`crates/browser-pane/src/installer.rs`), and the paired CEF runtime version is `<cef>` (`apps/browser-engine/Cargo.lock`).
 
-- An engine change under `apps/browser-engine/` that must reach users bumps `ENGINE_REVISION` in `crates/browser-pane/src/installer.rs`. On scheduled and unversioned `dev` dispatches, `plan-engines` (`.github/release/engine-feed.sh --plan-all`) separates CEF runtime builds (only when the live `dev` feed lacks non-revoked `*-cef` targets for `<cef>`) from wrapper builds (when the live `dev` feed lacks `<cef>-<revision>`), skips already-complete versions, and refuses to build or activate revoked versions.
+- An engine change under `apps/browser-engine/` that must reach users bumps `ENGINE_REVISION` in `crates/browser-pane/src/installer.rs`. On `dev` and `latest` releases, `plan-engines` (`.github/release/engine-feed.sh --plan-all`) separates CEF runtime builds (only when the live `dev` feed lacks non-revoked `*-cef` targets for `<cef>`) from wrapper builds (when the live `dev` feed lacks `<cef>-<revision>`), skips already-complete versions, and refuses to build or activate revoked versions.
 - **Higher CEF build at the same revision (`installer.rs`, `prefetch.rs`, `sidecar.rs`):** installed Windows and macOS apps check the index once per run after the first tab opens, download and install the newer engine beside the running one for the next start, and retain the newest version per revision. Installed Linux apps pin a single archive SHA-256 (`source.rs`); when the active entry has a newer hash at the same revision, `source.rs` falls back to `metadata.history` on `Fault::Untrusted(Distrust::Rule)` so older pinned Linux installs still resolve their matching non-revoked build.
 - **Bumped `ENGINE_REVISION` (for example, 2 to 3):** apps require exact revision equality (`version.revision == ENGINE_REVISION`); fresh installs of an older app fall back to the newest non-revoked matching entry in `metadata.history` and report `Fault::Incompatible` only when none exists.
 
@@ -81,7 +81,7 @@ CEF is Magnetite's prebuilt proprietary-codec build. Bump it with `apps/browser-
 
 ### Testing a local browser engine index
 
-`.github/workflows/release.yml` plans and publishes sidecar engines automatically on scheduled `dev` runs and unversioned `dev` dispatches (never on versioned `latest` CLI releases). To test a locally built or downloaded engine bundle (`index.json`, `.tar.zst`, and `SHA256SUMS`) against a debug desktop build, point the client at the local index:
+`.github/workflows/release.yml` plans and publishes sidecar engines automatically on `dev` and `latest` releases (all-or-nothing with the CLI release). To test a locally built or downloaded engine bundle (`index.json`, `.tar.zst`, and `SHA256SUMS`) against a debug desktop build, point the client at the local index:
 
 ```sh
 OPENCODE_BROWSER_ENGINE_SOURCE=file:$PWD/index.json OPENCODE_BROWSER_ENGINE_TRUST=local cargo run -p opencode-desktop
@@ -102,7 +102,7 @@ The desktop starts without BetterOffice or Vello and downloads the standalone `o
 An office engine release version is `<betteroffice>-<OFFICE_ENGINE_REVISION>` (`apps/office-engine/Cargo.lock` `betteroffice-opc` version + `OFFICE_ENGINE_REVISION` in `features/office/src/engine/installer.rs`), installed into `co.anomaly.opencode/office-engine/<version>/`.
 
 - Desktop updates never redownload the office engine as long as `OFFICE_ENGINE_REVISION` and the pinned BetterOffice version stay unchanged.
-- On scheduled and unversioned `dev` dispatches, `plan-engines` builds and publishes `office-engine` to `https://opencode.ai/update/api/dev/office-engine/opencode` only when the live `dev` feed lacks the current `<betteroffice>-<revision>`, preserving up to 16 prior entries in `metadata.history` (with `Distrust::Rule` fallback for SHA-256-pinned Linux builds) and refusing revoked versions.
+- On `dev` and `latest` releases, `plan-engines` builds and publishes `office-engine` to `https://opencode.ai/update/api/dev/office-engine/opencode` only when the live `dev` feed lacks the current `<betteroffice>-<revision>`, preserving up to 16 prior entries in `metadata.history` (with `Distrust::Rule` fallback for SHA-256-pinned Linux builds) and refusing revoked versions.
 
 ## Security boundary
 

@@ -101,8 +101,8 @@ jobs:
   # A versioned release builds from a commit with its versions and changelog on the dispatched dev commit,
   # tagged v<version>. Runs git only. Waits for verify, so a stable release is tagged only after the gate passes.
   tag:
-    needs: [plan, verify]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.verify.result == 'success' || needs.verify.result == 'skipped') }}
+    needs: [plan, verify, plan-engines]
+    if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && (needs.verify.result == 'success' || needs.verify.result == 'skipped') && (needs.plan-engines.result == 'success' || needs.plan-engines.result == 'skipped') }}
     runs-on: ubuntu-24.04
     # Stable tags are pushed with the release deploy key, the only non-releasers actor the v* tag ruleset admits.
     environment: ${{ needs.plan.outputs.channel == 'latest' && needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
@@ -414,11 +414,10 @@ jobs:
           name: build-docker
           path: dist/docker
 
-  # Plans sidecar engines independently from the CLI release plan so engine feed outages never block CLI releases.
-  # Live triggers are scheduled and unversioned dev dispatches (serialized under one concurrency group); the pr branch is dormant while release.yml has no pull_request trigger.
+  # Plans sidecar engines on dev and latest releases (all-or-nothing with the rest of the release).
   plan-engines:
     needs: [plan]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.plan.outputs.channel == 'dev' || needs.plan.outputs.channel == 'pr') }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.channel != 'beta' }}
     runs-on: ubuntu-24.04
     permissions: { contents: read }
     outputs:
@@ -449,7 +448,7 @@ jobs:
 
   build-engines:
     needs: [plan-engines, tag]
-    if: ${{ !cancelled() && needs.tag.result == 'success' && (needs.plan-engines.outputs.browser_engine == 'true' || needs.plan-engines.outputs.office_engine == 'true') }}
+    if: ${{ !cancelled() && !failure() && needs.tag.result == 'success' && (needs.plan-engines.outputs.browser_engine == 'true' || needs.plan-engines.outputs.office_engine == 'true') }}
     permissions: { contents: read }
     uses: ./.github/workflows/_build-engines.yml
     with:
@@ -616,7 +615,6 @@ jobs:
     needs: [plan, plan-engines, build-engines]
     if: ${{ !cancelled() && !failure() && needs.build-engines.result == 'success' }}
     strategy:
-      fail-fast: false
       matrix: { arch: [arm64, x64] }
     runs-on: macos-26
     timeout-minutes: 90
@@ -694,7 +692,6 @@ jobs:
     needs: [plan, plan-engines, sign-engines-macos, sign-engines-windows]
     if: ${{ !cancelled() && !failure() && needs.plan.outputs.dry_run != 'true' && needs.sign-engines-macos.result == 'success' && needs.sign-engines-windows.result == 'success' }}
     strategy:
-      fail-fast: false
       matrix:
         include:
           - { os: macos, host: blacksmith-6vcpu-macos-26, art: sign-engines-macos-arm64 }
@@ -718,7 +715,7 @@ jobs:
 
   # Build provenance for the npm tarballs and Linux archives. No secrets; id-token only for Sigstore.
   publish-attestations:
-    needs: [plan, build-npm, verify]
+    needs: [plan, build-npm, verify, plan-engines, build-engines, sign-engines-macos, sign-engines-windows, verify-engines]
     if: ${{ !cancelled() && !failure() && needs.plan.outputs.cli == 'true' && needs.plan.outputs.dry_run != 'true' }}
     runs-on: ubuntu-24.04
     permissions:
@@ -739,7 +736,7 @@ jobs:
             ${{ runner.temp }}/in/build-archives/opencode*
 
   publish-npm:
-    needs: [plan, sign-macos, sign-windows, publish-attestations, verify]
+    needs: [plan, sign-macos, sign-windows, publish-attestations, verify, plan-engines, build-engines, sign-engines-macos, sign-engines-windows, verify-engines]
     if: ${{ !cancelled() && !failure() && needs.plan.outputs.cli == 'true' }}
     runs-on: ubuntu-24.04
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
@@ -795,8 +792,8 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ steps.cloudflare-token.outputs.token }}
 
   publish-engines:
-    needs: [plan, plan-engines, build-engines, sign-engines-macos, sign-engines-windows, verify-engines]
-    if: ${{ !cancelled() && !failure() && needs.build-engines.result == 'success' && needs.sign-engines-macos.result == 'success' && needs.sign-engines-windows.result == 'success' && (needs.verify-engines.result == 'success' || needs.verify-engines.result == 'skipped') }}
+    needs: [plan, verify, sign-macos, sign-windows, build-docker, plan-engines, build-engines, sign-engines-macos, sign-engines-windows, verify-engines]
+    if: ${{ !cancelled() && !failure() && (needs.plan.outputs.cli != 'true' || (needs.sign-macos.result == 'success' && needs.sign-windows.result == 'success')) && (needs.plan.outputs.release != 'true' || needs.build-docker.result == 'success') && needs.build-engines.result == 'success' && needs.sign-engines-macos.result == 'success' && needs.sign-engines-windows.result == 'success' && (needs.verify-engines.result == 'success' || needs.verify-engines.result == 'skipped') }}
     runs-on: ubuntu-24.04
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
     permissions: { contents: read, id-token: write }
@@ -826,7 +823,7 @@ jobs:
           fi
 
   publish-docker:
-    needs: [plan, build-docker, verify]
+    needs: [plan, build-docker, sign-macos, sign-windows, verify, plan-engines, build-engines, sign-engines-macos, sign-engines-windows, verify-engines]
     if: ${{ !cancelled() && !failure() && needs.plan.outputs.release == 'true' }}
     runs-on: ubuntu-24.04
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
@@ -881,7 +878,7 @@ jobs:
         run: bash .github/release/with-secrets.sh AUR_KEY=shared/AUR_SSH_KEY -- bash .github/release/publish-aur.sh "$RUNNER_TEMP/in/build-npm"
 
   publish-github-release:
-    needs: [plan, sign-macos, sign-windows, publish-cli, verify]
+    needs: [plan, sign-macos, sign-windows, publish-cli, publish-engines, verify]
     if: ${{ !cancelled() && !failure() && needs.plan.outputs.release == 'true' }}
     runs-on: ubuntu-24.04
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
@@ -924,7 +921,7 @@ jobs:
 
   # Brings the release commit back to dev. Pushing to dev is blocked by rulesets, so it opens a PR.
   publish-version-pr:
-    needs: [plan, tag, publish-npm, publish-cli, publish-github-release, verify]
+    needs: [plan, tag, publish-npm, publish-cli, publish-engines, publish-github-release, verify]
     if: ${{ !cancelled() && !failure() && needs.plan.outputs.channel == 'latest' }}
     runs-on: ubuntu-24.04
     permissions:
