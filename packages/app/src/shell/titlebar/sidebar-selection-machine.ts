@@ -116,3 +116,32 @@ export function selectSidebarSelectionKeys(state: SidebarSelectionState) {
 export function selectSidebarSelected(state: SidebarSelectionState, key: string) {
   return state.status === "selected" && state.keys.includes(key)
 }
+
+/**
+ * Deleting a session also deletes its subagents, so a target whose ancestor is selected too is dropped. Deleting both
+ * races the server's cascade: whichever request comes second fails, and a failed cascade leaves siblings behind.
+ */
+export function selectSidebarDeleteRoots<T extends SidebarDeleteTarget>(
+  targets: readonly T[],
+  parentID: (server: T["server"], sessionID: string) => string | undefined,
+) {
+  const selected = new Set(targets.map((target) => `${target.server}\u0000${target.session.id}`))
+
+  return targets.filter((target) => {
+    const seen = new Set<string>()
+    let current = target.session.parentID
+
+    while (current !== undefined && !seen.has(current)) {
+      if (selected.has(`${target.server}\u0000${current}`)) return false
+      seen.add(current)
+      current = parentID(target.server, current)
+    }
+
+    return true
+  })
+}
+
+type SidebarDeleteTarget = {
+  readonly server: string
+  readonly session: { readonly id: string; readonly parentID?: string }
+}

@@ -113,11 +113,13 @@ export function TabNavItem(
   const sidebarSelection = useSidebarSelection()
   const actions = "onClose" in props ? props : undefined
 
-  createEffect(() => {
-    if (props.orientation !== "vertical" || !sidebarSelection) return
-    const key = props.selection?.key
+  // Callers build `selection` from reactive row data; register again only when the key changes.
+  const selectionKey = createMemo(() => (props.orientation === "vertical" ? props.selection?.key : undefined))
 
-    if (!key) return
+  createEffect(() => {
+    const key = selectionKey()
+
+    if (!sidebarSelection || !key) return
 
     onCleanup(
       sidebarSelection.register(
@@ -491,7 +493,9 @@ export function TabNavItem(
       data-avatar={props.hideAvatar ? "hidden" : undefined}
       class="group relative flex h-7 w-full min-w-0 select-none flex-row items-center gap-1.5 overflow-hidden whitespace-nowrap rounded-[6px] px-1.5 [container-type:inline-size]"
       classList={{ invisible: props.hidden }}
-      data-sidebar-select-key={sidebarSelection && props.orientation === "vertical" ? props.selection?.key : undefined}
+      data-sidebar-select-key={
+        sidebarSelection?.enabled() && props.orientation === "vertical" ? props.selection?.key : undefined
+      }
       data-selected={multiSelected() ? "true" : undefined}
       data-active={props.active}
       data-status={status()}
@@ -537,7 +541,7 @@ export function TabNavItem(
         }}
         onMouseDown={(event) => {
           // Navigate on mousedown to shave the press-release delay off tab switches.
-          if (event.button !== 0 || (sidebarSelection && isMacContextClick(event))) return
+          if (event.button !== 0 || (sidebarSelection?.enabled() && isMacContextClick(event))) return
 
           if (editing()) return
 
@@ -823,11 +827,12 @@ export function DraftTabItem(
 
   const [menu, setMenu] = createStore({ open: false })
 
-  createEffect(() => {
-    if (props.orientation !== "vertical" || !sidebarSelection) return
-    const key = props.selection?.key
+  const selectionKey = createMemo(() => (props.orientation === "vertical" ? props.selection?.key : undefined))
 
-    if (!key) return
+  createEffect(() => {
+    const key = selectionKey()
+
+    if (!sidebarSelection || !key) return
 
     onCleanup(
       sidebarSelection.register({
@@ -855,7 +860,9 @@ export function DraftTabItem(
         }}
         data-titlebar-tab
         data-slot="titlebar-tab-item"
-        data-sidebar-select-key={sidebarSelection && props.orientation === "vertical" ? props.selection?.key : undefined}
+        data-sidebar-select-key={
+          sidebarSelection?.enabled() && props.orientation === "vertical" ? props.selection?.key : undefined
+        }
         data-selected={multiSelected() ? "true" : undefined}
         data-orientation={props.orientation ?? "horizontal"}
         data-active={props.active}
@@ -891,7 +898,7 @@ export function DraftTabItem(
           }}
           onMouseDown={(event) => {
             // Navigate on mousedown to shave the press-release delay off tab switches.
-            if (event.button !== 0 || (sidebarSelection && isMacContextClick(event))) return
+            if (event.button !== 0 || (sidebarSelection?.enabled() && isMacContextClick(event))) return
 
             if (
               props.orientation === "vertical" &&

@@ -495,19 +495,20 @@ function DetailedRow(props: {
           as="button"
           type="button"
           data-slot="navigation-row-link"
-          data-sidebar-select-key={sidebarSelection ? selectionKey() : undefined}
+          data-sidebar-select-key={sidebarSelection?.enabled() ? selectionKey() : undefined}
           data-selected={multiSelected() ? "true" : undefined}
           aria-current={props.row.selected ? "page" : undefined}
           data-status={props.row.status}
           data-state={props.row.selected ? "active" : undefined}
           class="group flex w-full min-w-0 shrink-0 rounded-[6px] text-start hover:bg-v2-overlay-simple-overlay-hover focus-visible:-outline-offset-2 data-[state=active]:bg-v2-overlay-simple-overlay-pressed"
           classList={{
-            "select-none": !!sidebarSelection,
+            "select-none": !!sidebarSelection?.enabled(),
             "opacity-50 hover:opacity-100 focus-visible:opacity-100": props.row.archived && !props.row.selected,
           }}
           onContextMenu={() => sidebarSelection?.prepareContextMenu(selectionKey())}
           onMouseDown={(event: MouseEvent) => {
-            if (event.button === 0 && sidebarSelection && isSidebarSelectionModifier(event)) event.preventDefault()
+            if (event.button === 0 && sidebarSelection?.enabled() && isSidebarSelectionModifier(event))
+              event.preventDefault()
           }}
           onClick={(event: MouseEvent) => {
             if (sidebarSelection?.handleClick(selectionKey(), event)) return

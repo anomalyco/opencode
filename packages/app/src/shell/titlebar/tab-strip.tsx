@@ -913,7 +913,7 @@ export function TitlebarTabStrip(props: {
       classList={{ "flex-row items-center": !vertical(), "flex-col items-stretch": vertical() }}
       ref={listRef}
       onPointerDown={(event) => {
-        if (sidebarSelection && isSidebarSelectionModifier(event)) return
+        if (sidebarSelection?.enabled() && isSidebarSelectionModifier(event)) return
         customDrag()?.onPointerDown(event, listRef, scrollRef)
       }}
     >
@@ -1032,7 +1032,7 @@ export function TitlebarTabStrip(props: {
                     ? [new PointerActivationConstraints.Distance({ value: 8 })]
                     : [new PointerActivationConstraints.Distance({ value: 4 })],
                 preventActivation: (event) =>
-                  (vertical() && !!sidebarSelection && isSidebarSelectionModifier(event)) ||
+                  (vertical() && !!sidebarSelection?.enabled() && isSidebarSelectionModifier(event)) ||
                   (event.target instanceof Element &&
                     !!event.target.closest(
                       '[data-slot="tab-close"], [data-group-menu-trigger], [contenteditable="true"], [contenteditable="plaintext-only"]',

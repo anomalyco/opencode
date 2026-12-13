@@ -35,6 +35,7 @@ import { tabKey, useTabs, type Tab } from "@/shell/tabs/tabs"
 import { notifySessionTabsRemoved } from "./session-events"
 import {
   INITIAL_SIDEBAR_SELECTION_STATE,
+  selectSidebarDeleteRoots,
   selectSidebarSelected,
   selectSidebarSelectionActive,
   selectSidebarSelectionKeys,
@@ -125,6 +126,7 @@ type SidebarSelectionSummary = {
 }
 
 export type SidebarSelectionContextValue = {
+  readonly enabled: Accessor<boolean>
   readonly register: (item: SidebarSelectableItem) => () => void
   readonly active: Accessor<boolean>
   readonly count: Accessor<number>
@@ -192,16 +194,8 @@ export function createSidebarMultiSelectEnabled() {
   return () => contexts().some((ctx) => ctx.data.location.flag("sidebar_multi_select"))
 }
 
-/** Rows find no selection context while the flag is off, so the sidebar behaves as it does without multi-select. */
+/** Toggling `enabled` never remounts the rows; while it is off they behave as they do without multi-select. */
 export function SidebarSelectionProvider(props: ParentProps<{ mode: string; enabled: boolean }>) {
-  return (
-    <Show when={props.enabled} fallback={<div class="flex min-h-0 flex-1 flex-col gap-1">{props.children}</div>}>
-      <EnabledSidebarSelectionProvider mode={props.mode}>{props.children}</EnabledSidebarSelectionProvider>
-    </Show>
-  )
-}
-
-function EnabledSidebarSelectionProvider(props: ParentProps<{ mode: string }>) {
   const global = useGlobal()
   const language = useLanguage()
   const settings = useSettings()
@@ -245,6 +239,7 @@ function EnabledSidebarSelectionProvider(props: ParentProps<{ mode: string }>) {
   }
 
   createEffect(on(() => props.mode, clear, { defer: true }))
+  createEffect(on(() => props.enabled, clear, { defer: true }))
 
   createEffect(() => {
     if (!selectSidebarSelectionActive(state())) return
@@ -315,7 +310,7 @@ function EnabledSidebarSelectionProvider(props: ParentProps<{ mode: string }>) {
   }
 
   const handlePointerDown = (key: string, event: MouseEvent) => {
-    if (event.button !== 0) return false
+    if (!props.enabled || event.button !== 0) return false
 
     if (!isSidebarSelectionModifier(event)) return false
     event.preventDefault()
@@ -326,7 +321,7 @@ function EnabledSidebarSelectionProvider(props: ParentProps<{ mode: string }>) {
   }
 
   const handleClick = (key: string, event: MouseEvent) => {
-    if (!isSidebarSelectionModifier(event)) return false
+    if (!props.enabled || !isSidebarSelectionModifier(event)) return false
     event.preventDefault()
     event.stopPropagation()
     applyModifierSelect(key, event)
@@ -672,8 +667,13 @@ function EnabledSidebarSelectionProvider(props: ParentProps<{ mode: string }>) {
   const deleteTargets = (targets: readonly SelectedSessionTarget[]) => {
     clear()
 
+    const roots = selectSidebarDeleteRoots(
+      targets,
+      (server, sessionID) => global.serverCtx(server)?.data.session.get(sessionID)?.parentID,
+    )
+
     void Promise.allSettled(
-      targets.map(async (target) => {
+      roots.map(async (target) => {
         const custom = target.items.map((item) => item.remove?.()).find((fn) => fn !== undefined)
 
         if (custom) {
@@ -723,6 +723,7 @@ function EnabledSidebarSelectionProvider(props: ParentProps<{ mode: string }>) {
   }
 
   const value: SidebarSelectionContextValue = {
+    enabled: () => props.enabled,
     register,
     active: () => selectSidebarSelectionActive(state()),
     count: () => summary().count,
