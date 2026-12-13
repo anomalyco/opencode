@@ -138,6 +138,7 @@ type OpenAIChatUserContent =
   | OpenAIChatTextContent
   | { readonly type: "image_url"; readonly image_url: { readonly url: string } }
   | { readonly type: "video_url"; readonly video_url: { readonly url: string } }
+  | { readonly type: "input_audio"; readonly input_audio: { readonly data: string; readonly format: string } }
   | { readonly type: "file"; readonly file: { readonly filename: string; readonly file_data: string } }
 
 export type OpenAIChatMessage =
@@ -331,6 +332,7 @@ export interface ParserState {
 // OpenAI Chat wire format. Keep provider quirks here instead of leaking native
 // fields into `LLMRequest`.
 interface LoweringOptions {
+  readonly audioData?: "base64" | "data-url"
   readonly cacheControl?: (cache: CacheHint | undefined) => OpenAIChatCacheControl | undefined
   readonly toolCallID?: (id: string) => string
   /** Project provider-specific fields from the exact source, even when other messages are dropped during lowering. */
@@ -410,7 +412,12 @@ const lowerToolCall = (part: ToolCallPart, options: MessageLoweringOptions): Ope
   }
 }
 
-const lowerMedia = Effect.fnUntraced(function* (part: MediaPart) {
+const lowerMedia = Effect.fnUntraced(function* (part: MediaPart, options: LoweringOptions) {
+  if (part.media.kind === "audio") {
+    const media = yield* ProviderShared.requireInlineMedia("OpenAI Chat", part.media)
+    const data = options.audioData === "data-url" ? media.dataUrl : media.base64
+    return { type: "input_audio" as const, input_audio: { data, format: audioFormat(media.mediaType) } }
+  }
   // Chat Completions accepts PDFs, and no other documents, as inline `file` parts; file URLs are not supported.
   if (part.media.mediaType.toLowerCase() === "application/pdf")
     return {
@@ -427,6 +434,14 @@ const lowerMedia = Effect.fnUntraced(function* (part: MediaPart) {
   if (part.media.kind === "video") return { type: "video_url" as const, video_url: { url } }
   return { type: "image_url" as const, image_url: { url } }
 })
+
+// Chat uses format names, not MIME types. Compatible hosts accept additional formats beyond WAV and MP3.
+const audioFormat = (mime: string) => {
+  const subtype = mime.slice("audio/".length).split(";", 1)[0].trim().replace(/^x-/, "")
+  if (subtype === "mpeg") return "mp3"
+  if (subtype === "wave" || subtype === "vnd.wave") return "wav"
+  return subtype
+}
 
 const reasoningField = (part: ReasoningPart, metadataKey: string) => {
   const field = part.native?.[metadataKey]?.reasoningField
@@ -465,7 +480,7 @@ const lowerUserMessage = Effect.fnUntraced(function* (message: UserMessage, opti
       continue
     }
     if (part.type === "media") {
-      content.push(yield* lowerMedia(part))
+      content.push(yield* lowerMedia(part, options))
       continue
     }
   }
@@ -559,7 +574,9 @@ const lowerToolMessages = Effect.fnUntraced(function* (message: ToolMessage, opt
       toolMessage(options.toolCallID?.(part.id) ?? part.id, text.join("\n"), options.cacheControl?.(part.cache)),
     )
     const files = content.filter((item) => item.type === "file")
-    attachments.push(...(yield* Effect.forEach(files, (item) => lowerMedia(ProviderShared.toolFileMedia(item)))))
+    attachments.push(
+      ...(yield* Effect.forEach(files, (item) => lowerMedia(ProviderShared.toolFileMedia(item), options))),
+    )
   }
   return { messages, attachments }
 })
