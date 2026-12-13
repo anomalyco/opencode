@@ -35,7 +35,10 @@ pub fn carrier(dir: &Path) -> Option<Carrier> {
         return None;
     }
     let text = std::fs::read_to_string(&manifest).unwrap_or_default();
-    if manifest_value(&text, "contract").is_some_and(|contract| contract.split('.').next() == Some("1")) {
+    let desktop = manifest_value(&text, "contract")
+        .and_then(|contract| contract.strip_prefix("1."))
+        .is_some_and(|minor| !minor.is_empty() && minor.bytes().all(|byte| byte.is_ascii_digit()));
+    if desktop {
         return None;
     }
     if let Some(entry) = manifest_value(&text, "entry") {
@@ -50,10 +53,14 @@ pub fn carrier(dir: &Path) -> Option<Carrier> {
     Some(Carrier::Script)
 }
 
-/// The top-level string `key` of a manifest: the lines before its first table.
+/// The top-level string `key` of a manifest, from the lines before its first table: a `"…"` or `'…'` string that only
+/// a comment may follow. A string with an escaped quote reads as none, which neither key the carrier reads needs.
 fn manifest_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     for line in text.lines() {
         let line = line.trim();
+        if line.starts_with('#') {
+            continue;
+        }
         if line.starts_with('[') {
             return None;
         }
@@ -61,8 +68,12 @@ fn manifest_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
         if name.trim() != key {
             continue;
         }
-        let value = value.trim();
-        return ['"', '\''].iter().find_map(|quote| value.strip_prefix(*quote)?.strip_suffix(*quote));
+        let value = value.trim_start();
+        let quote = value.chars().next().filter(|first| matches!(first, '"' | '\''))?;
+        let body = &value[1..];
+        let end = body.find(quote)?;
+        let rest = body[end + 1..].trim_start();
+        return (rest.is_empty() || rest.starts_with('#')).then_some(&body[..end]);
     }
     None
 }

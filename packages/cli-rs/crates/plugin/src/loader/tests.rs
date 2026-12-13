@@ -1208,6 +1208,10 @@ fn the_loader_picks_carrier_by_entry_extension_and_script_wins_without_entry() {
         &[("plugin.toml", "id = \"x\"\n[t]\ncontract = \"1.0\"\n"), ("init.js", "")],
         Some(Carrier::Script),
     );
+    check("commented", &[("plugin.toml", "contract = \"1.20\" # desktop\n"), ("init.js", "")], None);
+    check("spoof", &[("plugin.toml", "entry = \"a.js\" # \"b.luau\"\n"), ("init.luau", "")], Some(Carrier::Script));
+    check("bare-1", &[("plugin.toml", "contract = \"1\"\n"), ("init.js", "")], Some(Carrier::Script));
+    check("bad-1", &[("plugin.toml", "contract = \"1.bad\"\n"), ("init.js", "")], Some(Carrier::Script));
 }
 
 #[cfg(script)]
