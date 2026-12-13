@@ -5,9 +5,9 @@
   "upstream_head": "3310abff2ae33ecab384d84908421c4d73010434",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "2e354d1404",
-  "post_1114_commit_count": 1887,
-  "post_1114_in_ledger": 588,
+  "rune_desktop_head": "fcf0ea6767",
+  "post_1114_commit_count": 1888,
+  "post_1114_in_ledger": 589,
   "post_1114_skipped": 1299,
   "post_1114_skipped_breakdown": {
     "test-only": 118,
@@ -18,9 +18,9 @@
     "server-core-ai-codemode-internal": 760
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 609,
+  "total_ledger_rows": 610,
   "status_counts": {
-    "have it": 427,
+    "have it": 428,
     "not applicable": 175,
     "differs on purpose": 1,
     "partly": 2,
@@ -16940,6 +16940,54 @@
       "depends_on": "UP-570",
       "risks": "none",
       "workstream": "N/A"
+    },
+    {
+      "id": "UP-589",
+      "window": "post-1120",
+      "pr": 70541,
+      "sha": "e388cf49f5",
+      "title": "chore(app): revert the Desktop Go onboarding work",
+      "merged": "2026-12-13",
+      "packages": [
+        "app",
+        "cli-rs",
+        "client",
+        "core",
+        "protocol",
+        "schema",
+        "server",
+        "tui"
+      ],
+      "main_files": [
+        "packages/app/src/onboarding/*.{ts,tsx}",
+        "packages/app/src/new-session/view.tsx",
+        "packages/app/src/providers/connect/{controller.ts,dialog.tsx}",
+        "packages/app/src/settings/providers/providers.tsx",
+        "packages/app/src/session/composer/{free-limit-panel,go-limit-tray}.tsx",
+        "packages/app/src/runtime/i18n/*.ts",
+        "packages/client/src/solid/data.ts"
+      ],
+      "summary": "Reverts the Desktop Go onboarding dialog, driver, state machine, first-run model choice card, A/B install bucketing, remote kill switch handling, Go onboarding and non-English Go usage meter translations, and Use balance Go limit tray wording across all 63 desktop locales.",
+      "size": "L",
+      "status": "have it",
+      "rune_files": [
+        "features/connect/src/go_onboarding/*",
+        "features/connect/src/{lib,run,catalog,view}.rs",
+        "features/settings/src/{host,pages/providers}.rs",
+        "apps/desktop/src/dialogs/{connect,settings/mod,settings/stories}.rs",
+        "apps/desktop/src/shell/view/{draft,home,home/first_run,home/tip}.rs",
+        "apps/desktop/src/session/{composer/free_limit,meta/flags,meta/go_arm,meta/mod}.rs",
+        "apps/desktop/src/workspace/{system/deep_links/{mod,parse},windows/{mod,open}}.rs",
+        "apps/desktop/src/{kernel,lib}.rs",
+        "crates/opencode-i18n/locales/official/*.json",
+        "crates/opencode-kit/src/model/go_refusal.rs",
+        "crates/opencode-ui/src/go_meter.rs"
+      ],
+      "status_evidence": "Ported in #4034 (fcf0ea6767): cleanly reverts #4017 (2e354d1404), #3968 (4dd80d6d63), #3965 (aa8a93ad90), #3963 (ff5a1e7742), #3964 (1d4220b091), #3960 (531f9b04ef), and #3955 (01a64dc780), deleting features/connect/src/go_onboarding/*, apps/desktop/src/shell/view/home/first_run.rs, and apps/desktop/src/session/meta/go_arm.rs; removing the Go onboarding dialog, driver, deep-link/focus hooks, first-run card, priced OpenCode Go tagline, A/B bucketing, remote kill switch, experimental.models-dev.killed SSE flag invalidation, and preview scenes; removing all 50 Go onboarding keys across 63 crates/opencode-i18n/locales/official/*.json catalogs and 6 non-English Go usage meter keys across 62 catalogs (retaining en.json); and restoring session.goLimit.extraUsage to Turn on Extra Usage across all 63 catalogs. Server, core, schema, protocol, TUI, cli-rs, SolidJS Components Lab, and JS/Playwright test hunks are N/A on Rune desktop.",
+      "depends_on": "UP-570, UP-571, UP-572, UP-573, UP-574, UP-575, UP-576, UP-577, UP-578, UP-579, UP-580, UP-581, UP-588",
+      "risks": "none",
+      "workstream": "N/A",
+      "rune_pr": "#4034"
     }
   ],
   "browser_security_review": {
