@@ -3,6 +3,7 @@ export * as PluginHooks from "./hooks.js"
 import type { AISDKHooks } from "@opencode/plugin/effect/aisdk"
 import type { SessionHooks, SessionRequestMessage } from "@opencode/plugin/effect/session"
 import type { ShellHooks } from "@opencode/plugin/effect/shell"
+import type { TaskHooks } from "@opencode/plugin/effect/task"
 import type { ToolFailures, ToolHooks } from "@opencode/plugin/effect/tool"
 import type { ModelHookOptions } from "@opencode/plugin/effect/registration"
 import type { PermissionHooks } from "@opencode/plugin/effect/permission"
@@ -18,6 +19,7 @@ export interface Domains {
   readonly permission: PermissionHooks
   readonly push: PushHooks
   readonly shell: ShellHooks
+  readonly task: TaskHooks
   readonly tool: ToolHooks
 }
 
@@ -30,6 +32,7 @@ interface Failures extends Record<keyof Domains, unknown> {
   readonly permission: NoFailures<PermissionHooks>
   readonly push: NoFailures<PushHooks>
   readonly shell: NoFailures<ShellHooks>
+  readonly task: NoFailures<TaskHooks>
   readonly tool: ToolFailures
 }
 

@@ -541,6 +541,9 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
     shell: {
       hook: (name, callback) => hooks.register("shell", name, callback),
     },
+    task: {
+      hook: (name, callback) => hooks.register("task", name, callback),
+    },
     tool: {
       transform: tools.transform,
       reload: tools.reload,

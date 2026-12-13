@@ -5,6 +5,7 @@ import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Database } from "@opencode/core/database/database"
 import { Location } from "@opencode/core/location"
 import { AbsolutePath } from "@opencode/core/schema"
+import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Session } from "@opencode/core/session"
 import type { SessionSchema } from "@opencode/core/session/schema"
 import { Tool } from "@opencode/core/tool"
@@ -19,7 +20,7 @@ const projectID = "prj_task_tool_test" as Task.Info["projectID"]
 
 const it = testEffect(
   Layer.mergeAll(
-    AppNodeBuilder.build(LayerNode.group([Tool.node, Task.node, Database.node]), [
+    AppNodeBuilder.build(LayerNode.group([Tool.node, Task.node, Database.node, PluginHooks.node]), [
       ...toolNodeReplacements(),
       Location.node.replace(Location.boundNode({ directory: AbsolutePath.make("/project") })),
     ]),
@@ -82,6 +83,58 @@ describe("TaskTools", () => {
 
       const missing = yield* call(registry, "task_get", { id: "task_nope" })
       expect(missing.status).toBe("error")
+    }),
+  )
+
+  it.effect("fires task.created and task.completed hooks around the ledger", () =>
+    Effect.gen(function* () {
+      const registry = yield* setup()
+      const hookService = yield* PluginHooks.Service
+      const events: Array<{ event: "created" | "completed"; status: string }> = []
+      yield* hookService.register("task", "created", (payload) =>
+        Effect.sync(() => {
+          events.push({ event: "created", status: payload.task.status })
+        }),
+      )
+      yield* hookService.register("task", "completed", (payload) =>
+        Effect.sync(() => {
+          events.push({ event: "completed", status: payload.task.status })
+        }),
+      )
+
+      const created = yield* call(registry, "task_create", { subject: "Hooked task" })
+      const id = (created.output as Task.Info).id
+      expect(events).toEqual([{ event: "created", status: "pending" }])
+
+      const updated = yield* call(registry, "task_update", { id, status: "completed" })
+      expect((updated.content?.[0] as { text: string }).text).toBe(
+        "Task completed. Call task.list now to find your next available task.",
+      )
+      expect(events).toEqual([
+        { event: "created", status: "pending" },
+        { event: "completed", status: "completed" },
+      ])
+
+      // Reopening fires nothing; completing again fires completed again.
+      yield* call(registry, "task_update", { id, status: "in_progress" })
+      expect(events).toHaveLength(2)
+      yield* call(registry, "task_update", { id, status: "completed" })
+      expect(events).toHaveLength(3)
+      expect(events[2]).toEqual({ event: "completed", status: "completed" })
+    }),
+  )
+
+  it.effect("rejects statuses outside the pending/in_progress/completed vocabulary", () =>
+    Effect.gen(function* () {
+      const registry = yield* setup()
+      const created = yield* call(registry, "task_create", { subject: "Vocabulary", status: "cancelled" })
+      expect(created.status).toBe("error")
+      const fresh = yield* call(registry, "task_create", { subject: "Vocabulary" })
+      const id = (fresh.output as Task.Info).id
+      const updated = yield* call(registry, "task_update", { id, status: "cancelled" })
+      expect(updated.status).toBe("error")
+      const listed = yield* call(registry, "task_list", { status: "in_progress" })
+      expect((listed.output as { tasks: ReadonlyArray<Task.Info> }).tasks).toHaveLength(0)
     }),
   )
 })

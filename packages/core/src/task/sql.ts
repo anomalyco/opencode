@@ -3,7 +3,7 @@ import type { ProjectID } from "@opencode/schema/project-id"
 import type { SessionSchema } from "../session/schema.js"
 import { Timestamps } from "../database/schema.sql.js"
 
-export const TaskStatuses = ["pending", "in_progress", "completed", "cancelled"] as const
+export const TaskStatuses = ["pending", "in_progress", "completed"] as const
 export type Status = (typeof TaskStatuses)[number]
 
 /** The shared per-project task ledger. */

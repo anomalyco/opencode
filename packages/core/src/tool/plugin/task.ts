@@ -4,6 +4,7 @@ import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { Effect, Schema } from "effect"
 import { Permission } from "../../permission.js"
+import { PluginHooks } from "../../plugin/hooks.js"
 import { Session } from "../../session.js"
 import { Task } from "../../task.js"
 import { Tool } from "../../tool.js"
@@ -19,7 +20,9 @@ const CreateInput = Schema.Struct({
     description: "One-line summary of the task.",
   }),
   description: Schema.optionalKey(Schema.String).annotate({ description: "Longer description. Omit if not needed." }),
-  status: Schema.optionalKey(Task.Status).annotate({ description: "Initial status. Defaults to pending." }),
+  status: Schema.optionalKey(Task.Status).annotate({
+    description: "Initial status (pending, in_progress or completed). Defaults to pending.",
+  }),
 })
 
 const GetInput = Schema.Struct({
@@ -39,7 +42,10 @@ const UpdateInput = Schema.Struct({
     description: "New one-line summary. Omitted fields stay unchanged.",
   }),
   description: Schema.optionalKey(Schema.String).annotate({ description: "New longer description." }),
-  status: Schema.optionalKey(Task.Status).annotate({ description: "New status." }),
+  status: Schema.optionalKey(Task.Status).annotate({
+    description:
+      "New status (pending, in_progress or completed). Mark a task completed immediately once it is fully done — never batch completions; when blocked, keep it in_progress and create a task describing the blocker.",
+  }),
   owner: Schema.optionalKey(Schema.String).annotate({
     description: "Session id that claimed the task, for hand-offs between agents.",
   }),
@@ -49,12 +55,21 @@ const failure = (message: string, error?: unknown) => new ToolFailure({ message,
 
 const summary = (task: Task.Info) => `${task.id} [${task.status}] ${task.subject}`
 
+/** The hook payload for a task event: the task as saved, plus the calling session's context. */
+const event = (context: CallContext, task: Task.Info) => ({
+  task,
+  sessionID: context.sessionID,
+  agent: context.agent,
+  messageID: context.messageID,
+})
+
 export const Plugin = {
   id: "opencode.tool.task",
   effect: Effect.fn("TaskTools.Plugin")(function* (ctx: Context) {
     const sessions = yield* Session.Service
     const tasks = yield* Task.Service
     const permission = yield* Permission.Service
+    const hooks = yield* PluginHooks.Service
 
     /** The project the calling session belongs to; tasks are scoped to it. */
     const projectFor = (context: CallContext) =>
@@ -75,7 +90,7 @@ export const Plugin = {
         editor.namespace({
           name: namespace,
           description:
-            "A shared task ledger for the project. Tasks are visible to every session, subagent and automation in the project, so work can be coordinated and handed off across agents instead of living in one session's todo list.",
+            "A shared task ledger for the project. Tasks are visible to every session, subagent and automation in the project, so work can be coordinated and handed off across agents instead of living in one session's todo list. Statuses are pending, in_progress and completed: keep exactly one task in_progress at a time, mark a task complete immediately once it is fully done, and when blocked keep it in_progress and create a task describing the blocker.",
         })
         editor.add({
           name: "create",
@@ -94,6 +109,9 @@ export const Plugin = {
                 description: input.description,
                 status: input.status,
               })
+              yield* hooks.trigger("task", "created", event(context, task))
+              if (task.status === "completed")
+                yield* hooks.trigger("task", "completed", event(context, task))
               return {
                 output: task,
                 content: `Created task ${summary(task)}`,
@@ -143,6 +161,9 @@ export const Plugin = {
             Effect.gen(function* () {
               yield* assert(context)
               const projectID = yield* projectFor(context)
+              const before = yield* tasks
+                .get({ id: input.id, projectID })
+                .pipe(Effect.mapError((error) => failure(error.message, error)))
               const task = yield* tasks
                 .update({
                   id: input.id,
@@ -153,9 +174,13 @@ export const Plugin = {
                   owner: input.owner as SessionSchema.ID | undefined,
                 })
                 .pipe(Effect.mapError((error) => failure(error.message, error)))
+              const completed = task.status === "completed" && before.status !== "completed"
+              if (completed) yield* hooks.trigger("task", "completed", event(context, task))
               return {
                 output: task,
-                content: `Updated task ${summary(task)}`,
+                content: completed
+                  ? "Task completed. Call task.list now to find your next available task."
+                  : `Updated task ${summary(task)}`,
                 metadata: { task },
               }
             }),

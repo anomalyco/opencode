@@ -750,6 +750,10 @@ export function fromPromise(plugin: Plugin) {
             hook: (name, callback) =>
               register(host.shell.hook(name, (event) => Effect.promise(() => Promise.resolve(callback(event))))),
           },
+          task: {
+            hook: (name, callback) =>
+              register(host.task.hook(name, (event) => Effect.promise(() => Promise.resolve(callback(event))))),
+          },
         }
 
         yield* Effect.acquireRelease(
