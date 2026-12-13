@@ -19,23 +19,12 @@ const KEY: &str = "app-menu";
 /// The menu's width (`.desktop-app-menu`).
 const W: f32 = 160.0;
 
-/// Help › Share feedback and Report a bug. Unlike Desktop (`packages/app/src/shell/commands/desktop-menu.ts`),
-/// a dev build sends them to this repo; stable's go to `anomalyco/opencode`, where Desktop's do (its
-/// `template=` names use `_`, but the repo's templates are `feature-request.yml` and `bug-report.yml`).
-const STABLE: bool = match option_env!("OPENCODE_RUNE_BUILD_CHANNEL") {
-    Some(channel) => matches!(channel.as_bytes(), b"stable"),
-    None => false,
-};
-pub(crate) const FEEDBACK_URL: &str = if STABLE {
-    "https://github.com/anomalyco/opencode/issues/new?template=feature-request.yml"
-} else {
-    "https://github.com/anomalyco/opencode-rune/issues/new?labels=enhancement"
-};
-pub(crate) const BUG_URL: &str = if STABLE {
-    "https://github.com/anomalyco/opencode/issues/new?template=bug-report.yml"
-} else {
-    "https://github.com/anomalyco/opencode-rune/issues/new?labels=bug"
-};
+/// Help › Share feedback and Report a bug (`packages/app/src/shell/commands/desktop-menu.ts`,
+/// pointing at `anomalyco/opencode`'s `feature-request.yml` and `bug-report.yml` templates).
+pub(crate) const FEEDBACK_URL: &str =
+    "https://github.com/anomalyco/opencode/issues/new?template=feature-request.yml";
+pub(crate) const BUG_URL: &str =
+    "https://github.com/anomalyco/opencode/issues/new?template=bug-report.yml";
 
 /// What an item does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
