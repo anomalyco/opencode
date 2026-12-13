@@ -189,8 +189,14 @@ export interface Interface {
   readonly block: (input: BlockInput) => Effect.Effect<BlockResult | undefined>
   readonly background: (id: string) => Effect.Effect<Info | undefined>
   readonly backgroundAll: (input: BackgroundAllInput) => Effect.Effect<Info[]>
-  /** With `quiet`, no completion notice follows and the job's outbox row is removed. */
-  readonly cancel: (id: string, options?: { readonly quiet?: boolean }) => Effect.Effect<Info | undefined>
+  /**
+   * With `quiet`, no completion notice follows and the job's outbox row is removed. `generation` ignores the
+   * cancel when the id now belongs to a different job.
+   */
+  readonly cancel: (
+    id: string,
+    options?: { readonly quiet?: boolean; readonly generation?: number },
+  ) => Effect.Effect<Info | undefined>
   /** With `quiet`, like a quiet `cancel` for each job: none of them sends a notice. */
   readonly cancelSession: (sessionID: SessionSchema.ID, options?: { readonly quiet?: boolean }) => Effect.Effect<Info[]>
   readonly pendingBackground: Effect.Effect<readonly Background[]>
@@ -632,14 +638,18 @@ export const make = Effect.gen(function* () {
   // "caller" saves a cancelled outbox row for its notice, "quiet" leaves no row and no entry because the caller
   // reports the cancel itself, and "teardown" (cancelSession) only stops the work.
   // Uninterruptible: once the entry says cancelled, the rest must run, or waiters hang and the work keeps going.
-  const cancelInternal = Effect.fnUntraced(function* (id: string, mode: "caller" | "quiet" | "teardown") {
+  const cancelInternal = Effect.fnUntraced(function* (
+    id: string,
+    mode: "caller" | "quiet" | "teardown",
+    generation?: number,
+  ) {
     const quiet = mode === "quiet"
     const completed_at = yield* Clock.currentTimeMillis
     const result = yield* SynchronizedRef.modifyEffect(
       state.jobs,
       Effect.fnUntraced(function* (jobs): Effect.fn.Return<readonly [FinishResult, Map<string, Active>]> {
         const job = jobs.get(id)
-        if (!job) return [{}, jobs]
+        if (!job || (generation !== undefined && job.generation !== generation)) return [{}, jobs]
         if (job.info.status !== "running") return [{ info: snapshot(job), generation: job.scope }, jobs]
         // Settling work is already reporting its outcome, so a quiet cancel can't keep it from notifying.
         if (quiet && job.settling) return [{ info: snapshot(job) }, jobs]
@@ -690,7 +700,7 @@ export const make = Effect.gen(function* () {
   }, Effect.uninterruptible)
 
   const cancel: Interface["cancel"] = Effect.fn("Job.cancel")((id, options) =>
-    cancelInternal(id, options?.quiet ? "quiet" : "caller"),
+    cancelInternal(id, options?.quiet ? "quiet" : "caller", options?.generation),
   )
 
   const cancelSession: Interface["cancelSession"] = Effect.fn("Job.cancelSession")(function* (sessionID, options) {
@@ -822,7 +832,9 @@ export const make = Effect.gen(function* () {
                 continue
               }
               if (job.collectors === 1) released.push(deferred)
-              const take = Exit.isSuccess(exit) && job.info.status !== "running" && !job.delivered
+              // A quiet cancel is reported by its caller. Its entry stays only until cleanup finishes, and must
+              // not also be claimed as a finished result by a wait.
+              const take = Exit.isSuccess(exit) && job.info.status !== "running" && !job.info.quiet && !job.delivered
               if (take) claimed.push(snapshot(job))
               next.set(id, {
                 ...job,
