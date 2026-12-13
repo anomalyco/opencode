@@ -43,11 +43,16 @@ jobs:
             changed=""
           fi
 
-          if printf '%s\n' "$changed" | grep -Eq '^(flake\.(nix|lock)|nix/(desktop|node_modules|opencode)\.nix|nix/hashes\.json|\.github/workflows/check-nix\.yml|packages/desktop/Cargo\.lock|packages/desktop/crates/terminal/build_support\.rs)$'; then
+          # Cargo.lock and terminal/build_support.rs bumps are updated asynchronously on dev by bot-nix-hashes.yml
+          # (just like bun.lock), so only Nix / hashes.json / Nix workflow edits run the full sandboxed desktop build.
+          if printf '%s\n' "$changed" | grep -Eq '^(flake\.(nix|lock)|nix/.*|\.github/nix-hashes/.*|\.github/workflows/(check-nix|bot-nix-hashes)\.yml)$'; then
             echo "build_desktop=true" >> "$GITHUB_OUTPUT"
           else
             echo "build_desktop=false" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Validate nix/hashes.json schema
+        run: bash .github/nix-hashes/validate.sh nix/hashes.json
 
       - name: Setup Nix
         uses: nixbuild/nix-quick-install-action@2c9db80fb984ceb1bcaa77cdda3fdf8cfba92035 # v34
@@ -98,6 +103,23 @@ jobs:
               exit 1
             fi
           done
+
+          echo ""
+          echo "=== Evaluating FOD updaters (x86_64-linux) ==="
+          nix eval ".#packages.x86_64-linux.node_modules_updater.drvPath" --raw >/dev/null
+          UPDATERS=".#packages.x86_64-linux.desktop.passthru.updaters"
+          PINNED_HEX="$(nix eval "${UPDATERS}.pinnedArchiveSha256" --json | jq -r '.ghosttyVtTarball')"
+          nix hash convert --hash-algo sha256 --from base16 --to sri "$PINNED_HEX" >/dev/null
+          nix eval "${UPDATERS}.ghosttyVtTarball.drvPath" --raw >/dev/null
+          nix eval "${UPDATERS}.ghosttyVtZigCache.drvPath" --raw >/dev/null
+          for sys in $SYSTEMS; do
+            nix eval "${UPDATERS}.zig.${sys}.drvPath" --raw >/dev/null
+          done
+          CARGO_KEYS="$(nix eval "${UPDATERS}.cargoGitMeta" --json | jq -r '.[].key')"
+          for key in $CARGO_KEYS; do
+            nix eval "${UPDATERS}.cargoGit.${key}.drvPath" --raw >/dev/null
+          done
+          echo "updaters: ✓"
 
           echo ""
           echo "=== All evaluations passed ==="
