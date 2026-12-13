@@ -18,15 +18,15 @@ const LINKS: usize = 10;
 fn column_layout<S: TimelineHost, R: Copy + PartialEq + 'static>(
     s: &S,
     session: &str,
-    map: impl Fn(f32) -> R + 'static,
+    map: impl Fn(f32) -> R + Copy + 'static,
 ) -> (f32, Option<R>) {
     let max_w = crate::style::content_w().max(0.0);
     let sides = crate::style::sides();
     let pred = move |r: [f32; 4]| map((r[2] - sides).clamp(0.0, max_w));
-    let hit = match s.timeline_frame() {
+    let hit = rune::memo::layout_with("timeline-area", pred).or_else(|| match s.timeline_frame() {
         Some(frame) => rune::memo::layout_with(frame, pred),
         None => rune::memo::layout_with(&format!("scroll-{session}"), pred),
-    };
+    });
     (max_w, hit)
 }
 

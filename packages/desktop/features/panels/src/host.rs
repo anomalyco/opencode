@@ -69,6 +69,10 @@ pub trait PanelsHost: opencode_kernel::AppEnv {
     fn sidebar_resizing(&self) -> bool {
         false
     }
+    /// Clears any active docked-sidebar transcript width hold; returns `true` if a hold was active.
+    fn clear_sidebar_width_hold(&mut self) -> bool {
+        false
+    }
     /// Whether an active drag affecting `pane` should commit on 32 pt bucket boundaries (either a
     /// mounted plugin subscribes to `Dep::SideWidth` or `pane` shows a panel tab whose
     /// `props.width`/`props.height` breakpoints or terminal PTY grid update on 32 pt spans). All
