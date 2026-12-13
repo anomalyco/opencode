@@ -66,7 +66,7 @@ pub fn shell<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
     }
     // Open, the console starts the small gap under the trigger's line, which ends 6 above the
     // trigger's foot (`timeline-next.css:395-402`, `:486-494`).
-    let line = trigger(s, p, cx, c, d, t, Press::Toggle(super::key(c.id)), None);
+    let (line, decorated) = super::trigger_line(s, p, cx, c, d, t, Press::Toggle(super::key(c.id)), None);
     if command.is_empty() {
         return disclosure(s, line, d, || {
             body(console(s, p, cx.session, c.id, None, &current_output(s, c)), false, GAP)
@@ -75,7 +75,10 @@ pub fn shell<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
     // Keep the command's path through the viewport even when folded. Only the open
     // or closing card needs output, scrolling, copy buttons or a ring.
     let out = if d.mounted() { current_output(s, c) } else { Cow::Borrowed("") };
-    let card = console(s, p, cx.session, c.id, Some((command, d)), &out);
+    // A virtual log owns a full-width list, so give it an explicit width
+    // when the closing clip narrows. Plain text can stretch inside the clip.
+    let measure_slot = decorated || (d.shutting && exceeds_inline_console(command));
+    let card = console(s, p, cx.session, c.id, Some((command, d, measure_slot)), &out);
     let slot = crate::disclosure::body_slot(crate::disclosure::reveal(s.knobs(), body(card, false, GAP)), !d.open());
     // The moving viewport crosses the trigger. Keep the trigger clickable for a reversal.
     col().w_full().hover_group_focus().hover_motion(INSTANT, INSTANT).child(line.paint_order(1)).child(slot)
@@ -96,59 +99,82 @@ struct CommandFold {
 }
 
 impl CommandFold {
-    fn new<S: TimelineHost>(s: &S, id: &str, display: Display) -> Self {
+    fn new<S: TimelineHost>(s: &S, id: &str, display: Display, measure_slot: bool) -> Self {
         let motion = if crate::disclosure::springing(s) { crate::disclosure::fold(s.knobs()).into() } else { INSTANT };
         if display.open() { return Self { dx: 0.0, dy: 0.0, width: None, motion, display }; }
         let ring = crate::scroller::border_width(RING);
-        // Unscrolled horizontal layout only. The slot accounts for translated titles,
-        // badges and optional actions without depending on the moving command.
-        let tool = format!("tool-{id}");
-        let slot = rune::memo::layout_in_with(&tool, "command-slot", |r| (r[0], r[2]));
-        let left = rune::memo::layout_with(&tool, |r| r[0]);
-        let start = slot.zip(left).map_or_else(
+        // Ordinary folded rows must not subscribe to their own layout: doing so
+        // rebuilds each virtual row once more as it comes into view.
+        let slot = if measure_slot || display.busy() {
+            let tool = format!("tool-{id}");
+            let rect = rune::memo::layout_in_with(&tool, "command-slot", |r| (r[0], r[2]));
+            rect.zip(rune::memo::layout_with(&tool, |r| r[0]))
+        } else { None };
+        let start = slot.map_or_else(
             || rune::text::measure(opencode_i18n::t!("ui.tool.shell"), &[], crate::style::UI, None).0 + 6.0,
             |((x, _), origin)| x - origin,
         );
         let top = (28.0 - TOOL_CODE.line_px()) * 0.5 + crate::style::baseline_shift(crate::style::UI, TOOL_CODE);
         let dx = start - ring - PAD_X;
         let dy = top - (28.0 + GAP + ring + PAD_Y);
-        Self { dx, dy, width: slot.map(|(_, w)| w), motion, display }
+        Self { dx, dy, width: slot.map(|((_, w), _)| w), motion, display }
     }
 
     fn words<S: TimelineHost>(self, p: &Pal, id: &str, cmd: &str) -> El {
+        let virtualized = exceeds_inline_console(cmd);
         let wrapped = || {
-            if exceeds_inline_console(cmd) {
+            if virtualized {
                 log::visible::<S>(p, cmd, TOOL_CODE, p.text, false, TOOL_CODE.line_px())
             } else {
                 text(cmd.to_owned()).font(TOOL_CODE).color(p.text).wrap_anywhere()
             }
         };
-        // The section owns the wrapping width. A tag or action narrows only the
-        // trigger's clip; the same first line stays under it, including hard breaks.
-        let area_key = format!("command-area-{id}");
-        let mut ink = wrapped().key("ink").w_full().shrink_by(0.0).transition(rune::Transition::none());
-        if !self.display.open() && let Some(w) = rune::memo::layout_with(&area_key, |r| r[2]) {
-            ink = ink.w(w);
-        }
-        let mut area = col().key(area_key).w_full();
-        // Reflow the clip, not the text. Its first baseline stays put as the lower
-        // lines are exposed. The height probe keeps the result still on the way back.
-        let mut clip = col().key("command-clip").clip_soft(0.0).reflow_motion(self.motion);
-        if !self.display.open() {
-            clip = clip.h(TOOL_CODE.line_px());
-            clip = if let Some(w) = self.width {
-                clip.w(w)
-            } else {
-                clip.w_full().pr((self.dx + 22.0 - PAD_X - crate::scroller::border_width(RING)).max(0.0))
-            };
-            if self.display.shutting {
-                area = area.child(wrapped().key("measure").w_full().inert().a11y_hidden().opacity(0.0).transition(rune::Transition::none()));
-                clip = clip.absolute(0.0, 0.0);
-            }
+        let ink = if self.display.mounted() {
+            wrapped()
         } else {
+            // Preserve whitespace and the first soft break. Even Wide fits far
+            // fewer than 256 mono cells. Only shorten a printable ASCII prefix;
+            // otherwise keep the first line up to the log's own chunk boundary.
+            let end = if virtualized { cmd.floor_char_boundary(VIRTUAL_CHUNK_BYTES.min(cmd.len())) } else { cmd.len() };
+            let line = cmd[..end].split('\n').next().unwrap_or_default();
+            let head = line.get(..256)
+                .filter(|s| s.bytes().all(|b| b.is_ascii_graphic() || b == b' '))
+                .unwrap_or(line);
+            let first = text(head.to_owned()).font(TOOL_CODE).color(p.text).wrap_anywhere();
+            // Keep the first log row's path without mounting a nested virtual list.
+            if virtualized { col().child(first.key("0").w_full()) } else { first }
+        };
+        let mut ink = ink.key("ink").shrink_by(0.0).transition(rune::Transition::none());
+        let area_key = format!("command-area-{id}");
+        let mut area = col().w_full();
+        let mut clip = col().key("command-clip").clip_soft(0.0).reflow_motion(self.motion);
+        if self.display.open() {
             clip = clip.w_full();
+            ink = ink.w_full();
+        } else {
+            clip = clip.h(TOOL_CODE.line_px());
+            if let Some(w) = self.width && let Some(width) = rune::memo::layout_with(&area_key, |r| r[2]) {
+                clip = clip.w(w);
+                ink = ink.w(width);
+            } else {
+                // Reserve the arrow and gap outside the clip. Give that width
+                // back to the ink so it wraps at the open section's width.
+                let trim = (self.dx + 22.0 - PAD_X - crate::scroller::border_width(RING)).max(0.0);
+                clip = clip.self_stretch().mr(trim);
+                ink = ink.self_stretch().mr(-trim);
+            }
+            if self.display.shutting {
+                // Keep the result at its natural position while the clip closes.
+                area = area.child(wrapped().key("measure").w_full().inert().a11y_hidden().opacity(0.0).transition(rune::Transition::none()));
+                clip = clip.pin(Some(0.0), Some(0.0), Some(0.0), None);
+                if virtualized {
+                    // The console is no longer scrollable. Resolve the log's
+                    // visible rows from the top, not from the outer timeline.
+                    clip = clip.scroll(rune::ScrollSpec { stick_bottom: false });
+                }
+            }
         }
-        area.child(self.shift(clip, self.dx, self.dy).child(readable(p, ink)))
+        area.key(area_key).child(self.shift(clip, self.dx, self.dy).child(readable(p, ink)))
     }
 
     fn shift(self, node: El, dx: f32, dy: f32) -> El {
@@ -500,10 +526,10 @@ fn highlighted_code<S: TimelineHost>(p: &Pal, raw: &str, lang: &'static str, lim
 /// result, each with a copy button, scrolling together inside one region capped at [`MAX_H`]
 /// (`bash-scroll`, no scroll bar). The ring stays whole round all four corners, the scroll
 /// viewport clipped concentrically inside it.
-pub fn console<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, command: Option<(&str, Display)>, out: &str) -> El {
+pub fn console<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, command: Option<(&str, Display, bool)>, out: &str) -> El {
     let mut stack = col().key("bash-body").w_full();
-    let fold = command.map(|(_, d)| CommandFold::new(s, id, d));
-    if let (Some((cmd, _)), Some(f)) = (command, fold) {
+    let fold = command.map(|(_, d, measure_slot)| CommandFold::new(s, id, d, measure_slot));
+    if let (Some((cmd, ..)), Some(f)) = (command, fold) {
         let words = f.words::<S>(p, id, cmd);
         let section = if f.display.mounted() {
             let (sess, cid) = (session.to_owned(), id.to_owned());

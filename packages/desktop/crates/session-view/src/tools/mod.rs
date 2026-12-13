@@ -448,6 +448,12 @@ pub enum Press {
 // Public tool trigger builder kept stable for callers across apps and features.
 #[allow(clippy::too_many_arguments)]
 pub fn trigger<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, d: Display, t: Trigger, press: Press, action: Option<El>) -> El {
+    trigger_line(s, p, cx, c, d, t, press, action).0
+}
+
+/// Also report whether a tag, repeat count or action takes space beside the command.
+#[allow(clippy::too_many_arguments)]
+fn trigger_line<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, d: Display, t: Trigger, press: Press, action: Option<El>) -> (El, bool) {
     let id = format!("tool-{}", c.id);
     let gap = if t.compact { 6.0 } else { 8.0 };
     // A row reads like a group's label (`timeline-next.css`, rows in an opened group): the tool
@@ -487,12 +493,12 @@ pub fn trigger<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, d: Display, t
         let dot = el().key("dot").size(6.0, 6.0).center().child(el().size(2.25, 2.25).radius(1.125).fill(p.icon_muted));
         words = words.child(dot).child(text(m).key("matches").font(UI).color(p.muted));
     }
+    let badge = codemode::repeat_badge(p, c.summary().repeat_count());
+    let decorated = t.tag.is_some() || badge.is_some();
     if let Some((label, danger)) = t.tag {
         words = words.child(crate::activity::tag(p, &label, danger));
     }
-    if let Some(badge) = codemode::repeat_badge(p, c.summary().repeat_count()) {
-        words = words.child(badge);
-    }
+    if let Some(badge) = badge { words = words.child(badge); }
     let mut button = row().key(id.clone()).h(28.0).gap(if t.compact { 6.0 } else { 0.0 }).center_y().shrink().min_w(0.0).frame_motion(INSTANT);
     // packages/session-ui/src/timeline-next/tools/shell.tsx moves the command into
     // the open console. Unlike basic-tool.css's content-sized trigger, keep its
@@ -536,7 +542,9 @@ pub fn trigger<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, d: Display, t
     let code_act = source_execute_code_action(s, p, cx.session, c);
     let host = s.tool_row_action(p, cx.session, c);
     let actions: Vec<El> = action.into_iter().chain(code_act).chain(host).collect();
-    action_line(row().key("line").w_full().h(28.0).gap(2.0).center_y(), button, actions)
+    let line = row().key("line").w_full().h(28.0).gap(2.0).center_y();
+    let decorated = decorated || !actions.is_empty();
+    (action_line(line, button, actions), decorated)
 }
 
 pub(crate) fn as_flat_execute<'a>(c: &'a Call<'a>) -> Call<'a> {
