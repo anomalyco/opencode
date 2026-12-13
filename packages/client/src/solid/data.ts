@@ -1159,6 +1159,10 @@ export function createData(config: CreateDataInput) {
             existing.agent = event.data.agent
             existing.model = event.data.model
             existing.credentialID = event.data.credentialID
+            if (event.data.experimental?.system)
+              existing.experimental = {
+                system: [...(existing.experimental?.system ?? []), ...event.data.experimental.system],
+              }
             existing.retry = undefined
             existing.error = undefined
             existing.finish = undefined
@@ -1182,6 +1186,7 @@ export function createData(config: CreateDataInput) {
             agent: event.data.agent,
             model: event.data.model,
             credentialID: event.data.credentialID,
+            experimental: event.data.experimental,
             metadata: event.metadata,
             content: [],
             snapshot: event.data.snapshot ? { start: event.data.snapshot } : undefined,

@@ -1359,6 +1359,20 @@ pub struct SessionMessageAssistantTime {
     pub completed: Option<f64>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionMessageStepSystem {
+    pub key: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<IndexMap<String, serde_json::Value>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionMessageAssistantExperimental {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system: Option<Vec<SessionMessageStepSystem>>,
+}
+
 string_type!(CredentialID, "`Credential.ID`");
 
 /// `Session.Message.Native`
@@ -1645,6 +1659,8 @@ pub struct SessionMessageAssistant {
     pub metadata: Option<IndexMap<String, serde_json::Value>>,
     pub time: SessionMessageAssistantTime,
     pub r#type: tag::Assistant,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experimental: Option<SessionMessageAssistantExperimental>,
     pub agent: AgentID,
     pub model: ModelRef,
     #[serde(rename = "credentialID", default, skip_serializing_if = "Option::is_none")]
@@ -4149,6 +4165,8 @@ pub struct SessionStepStartedData {
     pub model: ModelRef,
     #[serde(rename = "credentialID", default, skip_serializing_if = "Option::is_none")]
     pub credential_id: Option<CredentialID>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experimental: Option<SessionMessageAssistantExperimental>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<SnapshotID>,
     pub started: i64,
@@ -14673,6 +14691,8 @@ pub struct ConfigEntryDocumentInfoExperimental {
     pub all_flags: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub todo: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_system: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media_blob: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -206,6 +206,19 @@ export interface SessionIdle {
   readonly background: ReadonlyArray<SessionIdleBackground>
 }
 
+/** Runs after input delivery, before a primary model request. */
+export interface SessionStep {
+  readonly sessionID: Session.ID
+  readonly parentID?: Session.ID
+  readonly model: Model.Ref
+  /** New work entering from idle, never a steer, retry or restart continuation. */
+  readonly wake: boolean
+  /** Last matching contribution, including across a compaction. */
+  readonly previous: (key: string) => Promise<{ item: SessionMessage.StepSystem; visible: boolean } | undefined>
+  /** Appended after input and replayed before this assistant. Only text reaches the model. */
+  readonly system: Array<SessionMessage.StepSystem>
+}
+
 export interface SessionHooks {
   readonly fork: { readonly sessionID: Session.ID }
   readonly prompt: SessionPrompt
@@ -221,6 +234,7 @@ export interface SessionHooks {
   readonly "experimental.ws.send": SessionWebSocketSend
   readonly "experimental.ws.receive": SessionWebSocketReceive
   readonly retry: SessionRetry
+  readonly "experimental.step": SessionStep
   readonly "experimental.idle": SessionIdle
 }
 

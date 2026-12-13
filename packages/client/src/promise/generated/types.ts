@@ -106,6 +106,8 @@ export type SessionInboxCompactionPayload = {}
 
 export type ShellID = string
 
+export type SessionMessageStepSystem = { key: string; text: string; metadata?: { [x: string]: JsonValue } }
+
 export type CredentialID = string
 
 export type SessionMessageNative = { [x: string]: JsonValue }
@@ -1796,6 +1798,7 @@ export type SessionStepStarted = {
     agent: AgentID
     model: ModelRef
     credentialID?: CredentialID
+    experimental?: { system?: Array<SessionMessageStepSystem> }
     snapshot?: SnapshotID
     started: number
   }
@@ -3099,6 +3102,7 @@ export type ConfigEntry =
           codemode_vm?: boolean
           all_flags?: boolean
           todo?: boolean
+          step_system?: boolean
           media_blob?: boolean
           artifacts?: boolean
           console_watches?: boolean
@@ -3312,6 +3316,7 @@ export type SessionMessageAssistant = {
   metadata?: { [x: string]: JsonValue }
   time: { created: number; firstToken?: number; streamed?: number; completed?: number }
   type: "assistant"
+  experimental?: { system?: Array<SessionMessageStepSystem> }
   agent: AgentID
   model: ModelRef
   credentialID?: CredentialID

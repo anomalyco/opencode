@@ -90,6 +90,40 @@ const replayable = (message: SessionMessage.Info, boundary: Boundary) =>
     sameCredential(message.credentialID, boundary.credentialID) &&
     decodesWindow(message.native.messages))
 
+/** Look outside the loaded window only when a checkpoint hid the previous contribution. */
+export const previousSystem = Effect.fnUntraced(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  messages: readonly SessionMessage.Info[],
+  key: string,
+) {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]
+    if (message.type !== "assistant") continue
+    const item = message.experimental?.system?.findLast((entry) => entry.key === key)
+    if (item) return { item, visible: true }
+  }
+  if (messages[0]?.type !== "compaction") return
+  const row = yield* db
+    .select()
+    .from(SessionMessageTable)
+    .where(
+      and(
+        eq(SessionMessageTable.session_id, sessionID),
+        eq(SessionMessageTable.type, "assistant"),
+        sql`exists (select 1 from json_each(${SessionMessageTable.data}, '$.experimental.system') where json_extract(value, '$.key') = ${key})`,
+      ),
+    )
+    .orderBy(desc(SessionMessageTable.seq))
+    .limit(1)
+    .get()
+    .pipe(Effect.orDie)
+  if (!row) return
+  const message = decodeMessageRowSync(row)
+  const item = message.type === "assistant" && message.experimental?.system?.findLast((entry) => entry.key === key)
+  if (item) return { item, visible: false }
+})
+
 const latestCompaction = Effect.fnUntraced(function* (
   db: DatabaseService,
   sessionID: SessionSchema.ID,

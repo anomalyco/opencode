@@ -226,6 +226,11 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent): Effe
               draft.agent = event.data.agent
               draft.model = castDraft(event.data.model)
               draft.credentialID = event.data.credentialID
+              // A retry before output reuses the assistant. Its request still contains earlier contributions.
+              if (event.data.experimental?.system)
+                draft.experimental = {
+                  system: castDraft([...(draft.experimental?.system ?? []), ...event.data.experimental.system]),
+                }
               draft.retry = undefined
               draft.error = undefined
               draft.finish = undefined
@@ -260,6 +265,7 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent): Effe
             agent: event.data.agent,
             model: event.data.model,
             credentialID: event.data.credentialID,
+            experimental: event.data.experimental,
             metadata: event.metadata,
             time: { created: DateTime.makeUnsafe(event.data.started) },
             content: [],

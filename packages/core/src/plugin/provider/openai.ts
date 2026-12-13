@@ -1,8 +1,8 @@
 import { Message } from "@opencode/ai/effect"
 import type { IntegrationOAuthMethodRegistration } from "@opencode/plugin/effect/integration"
 import { define } from "@opencode/plugin/effect/plugin"
-import type { SessionRequest } from "@opencode/plugin/effect/session"
-import { Context, Deferred, Effect, Exit, Option, Schema, Semaphore } from "effect"
+import type { SessionRequest, SessionStep } from "@opencode/plugin/effect/session"
+import { Clock, Context, Deferred, Effect, Exit, Option, Schema, Semaphore } from "effect"
 import type { Server } from "node:http"
 import { App } from "../../app.js"
 import { Credential } from "../../credential.js"
@@ -270,6 +270,28 @@ function persistentInstructions(event: SessionRequest) {
   if (active) event.messages.unshift(Message.system(persistent))
 }
 
+const timing = Schema.Struct({ at: Schema.Number, deadline: Schema.Number })
+const day = 24 * 60 * 60 * 1000
+const persistentClock = Effect.fnUntraced(function* (event: SessionStep) {
+  if (event.parentID || event.model.id !== "gpt-6.3-astra" || event.model.variant !== "persistent") return
+  const key = "openai.persistent"
+  const previous = yield* Effect.promise(() => event.previous(key))
+  const last = Schema.decodeUnknownOption(timing)(previous?.item.metadata).pipe(Option.getOrUndefined)
+  const at = yield* Clock.currentTimeMillis
+  const renew = !last || (event.wake && at >= last.deadline - day / 2)
+  const restore = renew || !previous?.visible
+  if (!restore && at - last.at < 1000) return
+  const deadline = renew ? at + day : last.deadline
+  const now = `Current UTC time: ${new Date(at).toISOString()}`
+  event.system.push({
+    key,
+    text: restore
+      ? `${now}\nAdvisory deadline: ${new Date(deadline).toISOString()}. Finish earlier when the task is complete. Respect the user's time limits.`
+      : now,
+    metadata: { at, deadline },
+  })
+})
+
 export const OpenAIPlugin = define({
   id: "opencode.provider.openai",
   effect: Effect.fn(function* (ctx) {
@@ -379,6 +401,7 @@ export const OpenAIPlugin = define({
         }),
       { providerID: Provider.ID.openai },
     )
+    yield* ctx.session.hook("experimental.step", persistentClock, { providerID: Provider.ID.openai })
     yield* ctx.session.hook("context", (event) => Effect.sync(() => persistentInstructions(event)), {
       providerID: Provider.ID.openai,
     })

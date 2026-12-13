@@ -48,6 +48,7 @@ interface Input {
   readonly assistantMessageID: SessionMessage.ID
   readonly agent: Agent.ID
   readonly model: SessionRunnerModel.Resolved
+  readonly system?: ReadonlyArray<SessionMessage.StepSystem>
   readonly prepared: Omit<SessionModelRequest.Prepared, "event">
   /** Set when this attempt runs because an earlier one in the step scheduled a retry. */
   readonly retryAttempt?: number
@@ -103,6 +104,7 @@ export const make = Effect.gen(function* () {
       model: input.model.ref,
       credentialID: input.model.credentialID,
       metadataKey,
+      system: input.system,
       pendingSnapshot: Fiber.join(pendingStartSnapshot),
       started,
     })

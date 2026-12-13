@@ -29,6 +29,7 @@ type Input = {
   readonly metadataKey: string
   /** The start snapshot, awaited before `Step.Started` so its capture can overlap the provider request. */
   readonly pendingSnapshot?: Effect.Effect<Snapshot.ID | undefined>
+  readonly system?: ReadonlyArray<SessionMessage.StepSystem>
   readonly started: number
   readonly assistantMessageID: SessionMessage.ID
 }
@@ -148,6 +149,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
       assistantMessageID,
       snapshot,
       started: input.started,
+      ...(input.system?.length ? { experimental: { system: input.system } } : {}),
     })
     return assistantMessageID
   })

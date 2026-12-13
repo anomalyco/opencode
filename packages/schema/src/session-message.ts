@@ -222,10 +222,20 @@ export const AssistantRetry = Schema.Struct({
   error: SessionError.Error,
 }).annotate({ identifier: "Session.Message.Assistant.Retry" })
 
+export interface StepSystem extends Schema.Schema.Type<typeof StepSystem> {}
+export const StepSystem = Schema.Struct({
+  key: Schema.String,
+  text: Schema.String,
+  metadata: Schema.Record(Schema.String, Schema.Json).pipe(optional),
+}).annotate({ identifier: "Session.Message.StepSystem" })
+
 export interface Assistant extends Schema.Schema.Type<typeof Assistant> {}
 export const Assistant = Schema.Struct({
   ...Base,
   type: Schema.tag("assistant"),
+  experimental: Schema.Struct({
+    system: Schema.Array(StepSystem).pipe(optional),
+  }).pipe(optional),
   agent: Agent.ID,
   model: Model.Ref,
   /** The stored credential that served the step. Unset for an environment key or an identity token. */

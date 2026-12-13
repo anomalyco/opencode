@@ -818,6 +818,9 @@ impl State {
             existing.agent = data.agent.clone();
             existing.model = data.model.clone();
             existing.credential_id = data.credential_id.clone();
+            if let Some(system) = data.experimental.as_ref().and_then(|value| value.system.as_ref()) {
+                existing.experimental.get_or_insert_default().system.get_or_insert_default().extend_from_slice(system);
+            }
             existing.retry = None;
             existing.error = None;
             existing.finish = None;
@@ -840,6 +843,7 @@ impl State {
             agent: data.agent.clone(),
             model: data.model.clone(),
             credential_id: data.credential_id.clone(),
+            experimental: data.experimental.clone(),
             metadata: event.metadata.clone(),
             time: SessionMessageAssistantTime { created: started, ..Default::default() },
             ..Default::default()

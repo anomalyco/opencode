@@ -5,6 +5,8 @@ import { Message } from "@opencode/ai/effect"
 import { openai } from "@opencode/ai/providers/openai"
 import { describe, expect } from "bun:test"
 import { Context, DateTime, Effect } from "effect"
+import { TestClock } from "effect/testing"
+import type { SessionStep } from "@opencode/plugin/effect/session"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
 import { Location } from "@opencode/core/location"
@@ -453,6 +455,47 @@ describe("OpenAIPlugin", () => {
       expect(prepared.options.http).toBeUndefined()
       expect(defaulted.options.webSocket).toBeUndefined()
       expect(disabled.options.webSocket).toBeUndefined()
+    }),
+  )
+
+  it.effect("times only root Persistent steps and renews the deadline on a wake after twelve hours", () =>
+    Effect.gen(function* () {
+      yield* addPlugin()
+      const hooks = yield* PluginHooks.Service
+      const sessionID = Session.ID.make("ses_clock")
+      const model = Model.Ref.make({
+        providerID: Provider.ID.openai,
+        id: Model.ID.make("gpt-6.3-astra"),
+        variant: Model.VariantID.make("persistent"),
+      })
+      const step = (input: Partial<SessionStep> = {}) =>
+        hooks
+          .trigger("session", "experimental.step", {
+            sessionID,
+            model,
+            wake: false,
+            previous: async () => undefined,
+            system: [],
+            ...input,
+          })
+          .pipe(Effect.map((event) => event.system))
+      expect(yield* step({ parentID: sessionID })).toEqual([])
+      expect(yield* step({ model: { ...model, variant: Model.VariantID.make("high") } })).toEqual([])
+      expect(yield* step({ model: { ...model, id: Model.ID.make("gpt-6.2-astra") } })).toEqual([])
+      const first = required((yield* step({ wake: true }))[0])
+      expect(first.text).toContain("1970-01-02T00:00:00.000Z")
+      const previous = async () => ({ item: first, visible: true })
+      yield* TestClock.adjust("999 millis")
+      expect(yield* step({ previous })).toEqual([])
+      yield* TestClock.adjust("1 millis")
+      expect(yield* step({ previous })).toMatchObject([{ text: "Current UTC time: 1970-01-01T00:00:01.000Z" }])
+      yield* TestClock.adjust("43198 seconds")
+      expect((yield* step({ previous, wake: true }))[0]?.text).not.toContain("deadline")
+      yield* TestClock.adjust("1 second")
+      expect((yield* step({ previous }))[0]?.text).not.toContain("deadline")
+      const restored = yield* step({ previous: async () => ({ item: first, visible: false }) })
+      expect(restored[0]?.text).toContain("1970-01-02T00:00:00.000Z")
+      expect((yield* step({ previous, wake: true }))[0]?.text).toContain("1970-01-02T12:00:00.000Z")
     }),
   )
 

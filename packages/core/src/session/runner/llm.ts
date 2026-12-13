@@ -229,7 +229,11 @@ const layer = Layer.effect(
                       onlyIfMissing: true,
                     })
                   if (promoted > 0) step = 1
-                  return { _tag: "Ready" as const, context: yield* loadContext(selected) }
+                  return {
+                    _tag: "Ready" as const,
+                    context: yield* loadContext(selected),
+                    wake: promoted > 0 && at._tag === "Fresh",
+                  }
                 }),
               )
               if (ready) return ready
@@ -241,7 +245,7 @@ const layer = Layer.effect(
       while (true) {
         const next = yield* advanceToStep()
         if (next._tag !== "Ready") return next
-        const continuing = yield* runStep(next.context, step, input.interruption, input.stopReason)
+        const continuing = yield* runStep(next.context, step, next.wake, input.interruption, input.stopReason)
         step++
         at = continuing ? { _tag: "Continue", step } : { _tag: "BetweenTurns" }
         entering = false
@@ -277,6 +281,7 @@ const layer = Layer.effect(
     const runStep = Effect.fn("SessionRunner.runStep")(function* (
       first: SessionContext.Loaded,
       step: number,
+      wake: boolean,
       interruption: DrainInput["interruption"],
       stopReason: DrainInput["stopReason"],
     ) {
@@ -320,6 +325,23 @@ const layer = Layer.effect(
           messages: loaded.messages,
           attachmentPaths: loaded.attachmentPaths,
         })
+        const system: SessionMessage.StepSystem[] = []
+        if (
+          (yield* hooks.has("session", "experimental.step", loaded.model.ref.providerID)) &&
+          (yield* flags.enabled("step_system"))
+        ) {
+          const run = Effect.runPromiseWith(yield* Effect.context())
+          yield* hooks.trigger("session", "experimental.step", {
+            sessionID,
+            parentID: loaded.session.parentID,
+            model: loaded.model.ref,
+            wake,
+            previous: (key) => run(SessionHistory.previousSystem(db, sessionID, loaded.messages, key)),
+            system,
+          })
+          wake = false
+          for (const item of system) transcript.messages.push(Message.system(item.text))
+        }
         const prepared = yield* context.request
           .primary({
             session: loaded.session,
@@ -364,6 +386,7 @@ const layer = Layer.effect(
             assistantMessageID,
             agent: loaded.agent.id,
             model: loaded.model,
+            system,
             prepared: {
               ...prepared,
               // A tool call can arrive during a reload; its permission check reads the session's agent.

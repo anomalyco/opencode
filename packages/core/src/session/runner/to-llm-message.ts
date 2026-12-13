@@ -392,7 +392,10 @@ function toLLMMessage(
         }),
       ]
     case "assistant":
-      return assistant(message, model, metadataKey, credentialID)
+      return [
+        ...(message.experimental?.system?.map((item) => Message.system(item.text)) ?? []),
+        ...assistant(message, model, metadataKey, credentialID),
+      ]
     case "compaction": {
       if (message.status !== "completed") return []
       const lists = [
