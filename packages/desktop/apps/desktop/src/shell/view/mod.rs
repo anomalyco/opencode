@@ -238,6 +238,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
             crate::stories::page(s, p, st)
         }
         None if s.window.is_settings() => settings_window::shell(s, cx),
+        None if crate::servers::connect_screen::should_show(s) => crate::servers::connect_screen::view(s, p, cx),
         None => shell(s, cx, zoom),
     };
     inner = inner

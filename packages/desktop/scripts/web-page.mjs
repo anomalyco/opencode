@@ -1,10 +1,10 @@
 // Writes the page (index.html), its external CSP scripts (boot.js, warm.js) and its
 // service worker (sw.js) into a built web folder:
 // - the page gets the build's id and the English messages it shows before the module is in
-//   (the `rune.web.*` keys and the shared ones it uses), with the catalog's locales, so it picks
-//   the user's language as the app does and fetches that locale's `i18n/<id>.json` (the module
-//   reads the same file a moment later);
-// - boot-pairing.js gets the shared bounded response reader (`crates/ureq-web/src/body.js`);
+//   (the `rune.web.*` keys), with the catalog's locales, so it picks the user's language as the
+//   app does and fetches that locale's `i18n/<id>.json` (the module reads the same file a moment
+//   later);
+// - boot.js gets the shared bounded response reader (`crates/ureq-web/src/body.js`);
 // - the worker gets the build's id and the files the first frame needs.
 // Usage: node (or bun) scripts/web-page.mjs <built folder> [--playground]
 import { createHash } from "node:crypto"
@@ -17,7 +17,7 @@ const playground = process.argv.includes("--playground")
 if (!out) throw new Error("usage: node scripts/web-page.mjs <built folder> [--playground]")
 const root = fileURLToPath(new URL("..", import.meta.url))
 const locales = join(root, "crates", "opencode-i18n", "locales")
-const SHARED = ["common.connect", "common.ok", "server.connect.link.expired"]
+const SHARED = []
 const PAGE_MARKER = '<script id="page" type="application/json">{}</script>'
 const PRELOAD_MARKER = "<!-- modulepreload -->"
 const WASM_PRELOAD_MARKER = "<!-- wasm-preload -->"
@@ -59,19 +59,16 @@ if (!htmlTemplate.includes(WASM_PRELOAD_MARKER)) {
 }
 const warmJs = readFileSync(join(root, "apps", "web", "warm.js"), "utf8")
 const swTemplate = readFileSync(join(root, "apps", "web", "sw.js"), "utf8")
-const bootJs = readFileSync(join(root, "apps", "web", "boot.js"), "utf8")
-const bootUiJs = readFileSync(join(root, "apps", "web", "boot-ui.js"), "utf8")
-const bootSwJs = readFileSync(join(root, "apps", "web", "boot-sw.js"), "utf8")
-const bootAuthJs = readFileSync(join(root, "apps", "web", "boot-auth.js"), "utf8")
-const bootPairingTemplate = readFileSync(join(root, "apps", "web", "boot-pairing.js"), "utf8")
-if (!bootPairingTemplate.includes(BODY_MARKER)) {
-  throw new Error("apps/web/boot-pairing.js is missing the bounded-response-reader placeholder")
+const bootTemplate = readFileSync(join(root, "apps", "web", "boot.js"), "utf8")
+if (!bootTemplate.includes(BODY_MARKER)) {
+  throw new Error("apps/web/boot.js is missing the bounded-response-reader placeholder")
 }
 const bodyJs = readFileSync(join(root, "crates", "ureq-web", "src", "body.js"), "utf8")
-const bootPairingJs = bootPairingTemplate.replace(BODY_MARKER, () => bodyJs)
+  .replace(/\bexport\s+(?=(?:async\s+)?function\b)/g, "")
+const bootJs = bootTemplate.replace(BODY_MARKER, () => bodyJs)
 
 // Hash the Wasm binary together with generated JS bindings (`app.js`, `snippets/**/*.js`),
-// the boot modules, the shell templates, WOFF2 fonts, and lazy Rune Wasm/math assets so
+// the boot module, the shell templates, WOFF2 fonts, and lazy Rune Wasm/math assets so
 // service-worker cache versions stay atomic across updates.
 const hasher = createHash("sha256")
   .update(wasm)
@@ -81,14 +78,6 @@ const hasher = createHash("sha256")
   .update(htmlTemplate)
   .update("\0boot.js\0")
   .update(bootJs)
-  .update("\0boot-ui.js\0")
-  .update(bootUiJs)
-  .update("\0boot-sw.js\0")
-  .update(bootSwJs)
-  .update("\0boot-pairing.js\0")
-  .update(bootPairingJs)
-  .update("\0boot-auth.js\0")
-  .update(bootAuthJs)
   .update("\0warm.js\0")
   .update(warmJs)
   .update("\0sw.js\0")
@@ -98,7 +87,6 @@ for (const snippet of snippets) {
 }
 for (const asset of [
   "manifest.webmanifest",
-  "check.js",
   "highlights.wasm",
   "mermaid.wasm",
   "spell.wasm",
@@ -143,22 +131,14 @@ const html = (preloads ? htmlTemplate.replace(PRELOAD_MARKER, () => preloads) : 
   .replace(PAGE_MARKER, () => `<script id="page" type="application/json">${json}</script>`)
 writeFileSync(join(out, "index.html"), html)
 writeFileSync(join(out, "boot.js"), bootJs)
-writeFileSync(join(out, "boot-ui.js"), bootUiJs)
-writeFileSync(join(out, "boot-sw.js"), bootSwJs)
-writeFileSync(join(out, "boot-pairing.js"), bootPairingJs)
-writeFileSync(join(out, "boot-auth.js"), bootAuthJs)
 writeFileSync(join(out, "warm.js"), warmJs)
 
 // Keep SHELL minimal: `sw.js` caches `SHELL` and `app_bg.wasm?v=<build>` atomically during install
-// (reusing the browser's byte-0 preload HTTP cache for Wasm), while heavy lazy assets (`check.js`,
-// `icons/*`, `fonts/*`, `i18n/*`, `spell/*`, `sounds/*`) stay cached on demand.
+// (reusing the browser's byte-0 preload HTTP cache for Wasm), while heavy lazy assets (`icons/*`,
+// `fonts/*`, `i18n/*`, `spell/*`, `sounds/*`) stay cached on demand.
 const shell = [
   "",
   "boot.js",
-  "boot-ui.js",
-  "boot-sw.js",
-  "boot-pairing.js",
-  "boot-auth.js",
   "warm.js",
   "app.js",
   "manifest.webmanifest",

@@ -4,8 +4,7 @@
 // again; the wasm with its own type so the browser compiles it as it streams in; Brotli-compressed
 // where the build left a copy (a release).
 // With a log file, each request is a JSON line (time, method, path, status, user agent, and the
-// names of the query's keys: never a value, since the address can carry a password), and the
-// page's `POST diag` (what a refused sign-in looked like, no password) is logged beside them.
+// names of the query's keys: never a value, since the address can carry a password).
 // Usage: bun scripts/web-serve.ts <folder> <port> [<log file>]
 import { appendFileSync, statSync } from "node:fs"
 import { resolve, sep } from "node:path"
@@ -69,8 +68,6 @@ function matchesIfNoneMatch(header: string | null, etag: string): boolean {
   }
   return false
 }
-// What a diagnostic may say, and nothing else: no password, no hash of one.
-const DIAG = { host: "string", status: "number", length: "number", tidied: "boolean", source: "string", ua: "string", standalone: "boolean", bodyTag: "string", challenge: "boolean", bare: "string", stage: "string" } as const
 
 const log = (entry: Record<string, unknown>) => {
   if (!logFile) return
@@ -93,7 +90,6 @@ console.log(`http://127.0.0.1:${port}/`)
 
 async function answer(request: Request, url: URL) {
   const path = url.pathname
-  if (request.method === "POST" && (path === "/diag" || path.endsWith("/diag"))) return diag(request)
   let decoded: string
   try {
     decoded = decodeURIComponent(path)
@@ -103,7 +99,7 @@ async function answer(request: Request, url: URL) {
   const target = resolve(root, "." + decoded)
   if (target !== root && !target.startsWith(root + sep)) return new Response("forbidden", { status: 403 })
   // Redirect bare directory/mount paths without a trailing slash (`/rune` -> `/rune/`) before
-  // serving HTML so relative assets (`slash.js`, `boot.js`) resolve inside the mount under strict CSP.
+  // serving HTML so relative assets (`boot.js`) resolve inside the mount under strict CSP.
   if (!path.endsWith("/")) {
     try {
       if (statSync(target).isDirectory()) {
@@ -133,24 +129,4 @@ async function answer(request: Request, url: URL) {
   if (request.method === "HEAD") return new Response(null, { headers: { ...headers, "content-length": String(chosen.size) } })
   // A release precompresses Wasm, JS, HTML, manifest, locales, fonts, and dictionaries as `.br` sidecars.
   return new Response(chosen, { headers })
-}
-
-async function diag(request: Request) {
-  const text = await request.text()
-  if (text.length > 8192) return new Response(null, { status: 413 })
-  const sent = (() => { try { return JSON.parse(text) as Record<string, unknown> } catch { return {} } })()
-  // The phone check (`check.js`): its code, then one line per measurement, each an item's name,
-  // its state and what it measured, as short strings.
-  if (typeof sent.check === "string" && /^[A-Z0-9]{4,8}$/.test(sent.check) && Array.isArray(sent.items)) {
-    const from = request.headers.get("x-forwarded-for") ?? ""
-    for (const entry of sent.items.slice(0, 32) as Record<string, unknown>[]) {
-      if (typeof entry?.item !== "string" || !/^[a-z]{2,16}$/.test(entry.item)) continue
-      const state = ["ok", "fail", "none"].includes(String(entry.state)) ? String(entry.state) : "none"
-      log({ kind: "diag", from, check: sent.check, partial: sent.partial === true, item: entry.item, state, value: typeof entry.value === "string" ? entry.value.slice(0, 300) : "" })
-    }
-    return new Response(null, { status: 204 })
-  }
-  const kept = Object.fromEntries(Object.entries(DIAG).flatMap(([key, type]) => (typeof sent[key] === type ? [[key, typeof sent[key] === "string" ? String(sent[key]).slice(0, 300) : sent[key]]] : [])))
-  log({ kind: "diag", from: request.headers.get("x-forwarded-for") ?? "", ...kept })
-  return new Response(null, { status: 204 })
 }

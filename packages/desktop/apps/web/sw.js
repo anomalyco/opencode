@@ -7,8 +7,8 @@ const BUILD = '__BUILD__';
 // Fetched when the worker installs: what the first frame needs.
 const SHELL = __SHELL__;
 // Kept the first time the page asks for one: fonts, icons, catalogs, dictionaries, sounds,
-// lazy math/syntax/mermaid/themes/about assets, diagnostic check (`check.js`), and Wasm.
-const LATER = /^(?:(?:fonts|i18n|spell|sounds|icons|snippets)\/|math\/.*\.deflate$|assets\/anomaly-brush\.svg\.body$|themes\.json$|THIRD_PARTY_NOTICES\.md$|check\.js$|highlights\.wasm$|mermaid\.wasm$|spell\.wasm$|app_bg\.wasm$)/;
+// lazy math/syntax/mermaid/themes/about assets, and Wasm.
+const LATER = /^(?:(?:fonts|i18n|spell|sounds|icons|snippets)\/|math\/.*\.deflate$|assets\/anomaly-brush\.svg\.body$|themes\.json$|THIRD_PARTY_NOTICES\.md$|highlights\.wasm$|mermaid\.wasm$|spell\.wasm$|app_bg\.wasm$)/;
 const scope = new URL(self.registration.scope);
 const WASM_KEY = new URL('app_bg.wasm', scope);
 const WASM_URL = new URL(`app_bg.wasm?v=${BUILD}`, scope);

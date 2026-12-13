@@ -120,12 +120,11 @@ pub fn playground_mode() -> bool {
     true
 }
 
-/// The page calls this once the module is in, with the server's password if it has one. A JSPI
-/// export, so the app's background work runs on fibers that wait on the network without holding
-/// the page (`rune::task`). The password lives only in the kit's memory, which sends it as the
-/// `Authorization` header: nothing stores or logs it.
+/// The page calls this once the module is in, with the resolved page server base URL (same-origin
+/// mount base or explicit `?server=`) and optional token/password. A JSPI export, so background
+/// work runs on fibers without holding the page (`rune::task`).
 #[wasm_bindgen(jspi)]
-pub fn start(password: Option<String>) {
+pub fn start(server: Option<String>, password: Option<String>) {
     rune::task::start_runners();
     let pointer = initial_pointer();
     opencode_ui::style::set_pointer(pointer & 1 != 0, pointer & 2 != 0);
@@ -135,11 +134,18 @@ pub fn start(password: Option<String>) {
     rune::spell::set_web_dictionaries(&["en-US"]);
     CACHED_DPR.set(device_scale());
     // The page's arguments first: the storage and the app's spec read them.
-    let (args, open_settings) = page_args();
+    let (mut args, open_settings) = page_args();
+    #[cfg(not(feature = "playground"))]
+    if let Some(srv) = server.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        && !args.iter().any(|a| a == "--server")
+    {
+        args.push("--server".into());
+        args.push(srv.to_owned());
+    }
     rune::tooling::set_extra_args(args.clone());
     #[cfg(feature = "playground")]
     {
-        let _ = password;
+        let _ = (server, password);
         preview::init(preview::parse_target());
         web_api::init_features();
         let cpu_only = cpu_only || web_api::launch_cpu_only();
