@@ -1,6 +1,6 @@
 # perf: the launch bench
 
-`launch.bench.ts` measures the app's launch with [strobe](https://github.com/anomalyco/strobe) from the process's spawn. The app profile it launches is `opencode-rune` in `strobe.json` at the repository's root.
+`launch.bench.ts` measures the app's launch with [strobe](https://github.com/anomalyco/strobe) from the process's spawn. The app profile it launches is `opencode-rune` in `packages/desktop/strobe.json` (the `packages/desktop` workspace root).
 
 ## Run it
 

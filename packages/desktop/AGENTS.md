@@ -1,6 +1,6 @@
-# OpenCode (Rune) (`opencode-rune`)
+# OpenCode (Rune) (`packages/desktop`)
 
-`anomalyco/opencode-rune` houses **OpenCode (Rune)** (`apps/desktop`, `apps/web`, `apps/installer`) and the shared Rust crates (`crates/*`) that any Rune app can embed by git dependency.
+`packages/desktop` in `anomalyco/opencode` houses **OpenCode (Rune)** (`apps/desktop`, `apps/web`, `apps/installer`) and the shared Rust crates (`crates/*`) that any Rune app can embed by git dependency (`git = "https://github.com/anomalyco/opencode"`). All paths below are relative to `packages/desktop/`, and all Cargo and `scripts/*` commands run with `packages/desktop` as the working directory.
 
 ## Layout (Progressive Disclosure)
 
@@ -14,14 +14,14 @@ Start at the top and go deeper only when a feature needs lower-level control. Se
   - `apps/web` (`opencode-web`): thin `wasm32`/WebGPU browser entrypoint depending directly on `opencode-desktop` with zero duplicated `features/*` dependencies.
   - `apps/installer` (`opencode-rune-setup`): Windows per-user setup bootstrapper.
   - `apps/desktop-thin` + `apps/desktop-library`: a packaged Windows build is a thin `opencode-desktop.exe` that loads the app from `opencode-desktop.dll` beside it (`apps/installer/scripts/package.ps1`); `cargo run` and the other platforms build the one-file exe of `apps/desktop`.
-  - `apps/browser-engine` (`opencode-browser-engine`): standalone out-of-process CEF sidecar bundle, excluded from the Cargo workspace in root `Cargo.toml`.
-  - `apps/office-engine` (`opencode-office-engine`): standalone lazy-downloaded BetterOffice + Vello sidecar binary (using `crates/office-preview` and `crates/office-protocol`), excluded from the Cargo workspace in root `Cargo.toml`.
+  - `apps/browser-engine` (`opencode-browser-engine`): standalone out-of-process CEF sidecar bundle, excluded from the Cargo workspace in workspace root `Cargo.toml` (`packages/desktop/Cargo.toml`).
+  - `apps/office-engine` (`opencode-office-engine`): standalone lazy-downloaded BetterOffice + Vello sidecar binary (using `crates/office-preview` and `crates/office-protocol`), excluded from the Cargo workspace in workspace root `Cargo.toml` (`packages/desktop/Cargo.toml`).
 
-Rune comes from `anomalyco/rune` as a git dependency pinned in the root `Cargo.toml`. Keep every `anomalyco/rune` dependency and patch on the same rev (enforced by `scripts/arch-check.sh`); pin only revs on Rune's `dev` branch and land upstream fixes in `anomalyco/rune` first (convention).
+Rune comes from `anomalyco/rune` as a git dependency pinned in the workspace root `Cargo.toml` (`packages/desktop/Cargo.toml`). Keep every `anomalyco/rune` dependency and patch on the same rev (enforced by `scripts/arch-check.sh`); pin only revs on Rune's `dev` branch and land upstream fixes in `anomalyco/rune` first (convention).
 
 ## No tests
 
-Application code only. This repo has no automated tests of any kind, and none get added back (Hona and Kit, Nov 10: "Application code is truth, tests are a poor replica"):
+Application code only. This workspace (`packages/desktop`) has no automated tests of any kind, and none get added back (Hona and Kit, Nov 10: "Application code is truth, tests are a poor replica"):
 
 - No unit tests, `#[test]` or `#[cfg(test)]` code, `tests.rs` / `*_tests.rs` files, mocks, fuzzers, golden or snapshot files, motion audits, test benchmarks or CI test steps.
 - Don't spend time writing, fixing or running tests. Verify a change by building and running the app (`--fixture`, a story, or live).
@@ -47,10 +47,11 @@ Application code only. This repo has no automated tests of any kind, and none ge
 
 ## Official app
 
-The official OpenCode desktop app (`https://github.com/anomalyco/opencode`, mostly `packages/app`, `packages/ui`, and `packages/desktop`) is the reference for behaviour.
+`packages/desktop` is now the OpenCode desktop and WebGPU browser client in `anomalyco/opencode`, replacing the former SolidJS/Electron `packages/app`, `packages/gui-plugins`, `packages/session-ui`, and legacy `packages/desktop` (while shared web tokens, icons, and UI primitives remain in `packages/ui`).
 
-- **Match it:** when behaviour here differs from it, or a change here would alter what a user sees, read the official source, match it, and cite the file in a comment (e.g. `packages/app/...`).
-- **Don't copy bugs:** keep a difference only where the official behaviour is plainly a bug; use judgement and say so in a comment at the site.
+- **Match shared conventions:** when behaviour or styling intersects with shared web tokens/icons or established OpenCode UX, check `packages/ui` and existing Rune behaviour first.
+- **Historical parity citations:** existing source comments and `scripts/cursor-allow.txt` entries cite `packages/ui/...` and pre-`#70567` `packages/app/...` / `packages/gui-plugins/...` paths for behaviour and cursor justification; keep those citations intact when maintaining `scripts/cursor-allow.txt`.
+- **Don't copy bugs:** keep a difference from historical web/Electron behaviour where the old behaviour was plainly a bug, and document why at the site.
 
 ## Explicit state machines
 
