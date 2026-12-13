@@ -503,7 +503,7 @@ export class App {
         let index = 0
         yield* hooks.register("session", "experimental.step", (event) =>
           Effect.sync(() => {
-            event.system.push({ key: "test.clock", text: `Step context: ${index++}` })
+            event.system.push({ text: `Step context: ${index++}` })
           }),
         )
         const pluginHost = host({

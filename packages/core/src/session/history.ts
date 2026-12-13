@@ -93,7 +93,6 @@ const replayable = (message: SessionMessage.Info, boundary: Boundary) =>
 const isSystem = Schema.is(
   Schema.Array(
     Schema.Struct({
-      key: Schema.String,
       text: Schema.String,
       metadata: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
     }),
@@ -106,34 +105,6 @@ export function stepSystem(message: SessionMessage.Info, model: Model.Ref) {
   const system = message.metadata?.stepSystem
   return isSystem(system) ? system : []
 }
-
-/** Only consulted when compaction removed a contribution from the loaded window. */
-export const compactedSystem = Effect.fnUntraced(function* (
-  db: DatabaseService,
-  sessionID: SessionSchema.ID,
-  model: Model.Ref,
-  key: string,
-) {
-  const row = yield* db
-    .select()
-    .from(SessionMessageTable)
-    .where(
-      and(
-        eq(SessionMessageTable.session_id, sessionID),
-        eq(SessionMessageTable.type, "assistant"),
-        sql`json_extract(${SessionMessageTable.data}, '$.model.providerID') = ${model.providerID}`,
-        sql`json_extract(${SessionMessageTable.data}, '$.model.id') = ${model.id}`,
-        sql`exists (select 1 from json_each(${SessionMessageTable.data}, '$.metadata.stepSystem') where json_extract(value, '$.key') = ${key})`,
-      ),
-    )
-    .orderBy(desc(SessionMessageTable.seq))
-    .limit(1)
-    .get()
-    .pipe(Effect.orDie)
-  if (!row) return
-  const item = stepSystem(decodeMessageRowSync(row), model).findLast((entry) => entry.key === key)
-  if (item) return { item, visible: false }
-})
 
 const latestCompaction = Effect.fnUntraced(function* (
   db: DatabaseService,

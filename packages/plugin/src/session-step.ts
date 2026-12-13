@@ -3,8 +3,6 @@ import type { Session } from "@opencode/schema/session"
 import type { Schema } from "effect"
 
 export interface SessionStepItem {
-  /** A stable, plugin-qualified name. */
-  readonly key: string
   readonly text: string
   /** Stored with the assistant, never sent to the model. */
   readonly metadata?: Record<string, Schema.Json>
@@ -17,11 +15,8 @@ export interface SessionStep {
   readonly model: Model.Ref
   /** New work entering from idle or the queue, not an in-flight steer. */
   readonly wake: boolean
-  /** Latest contribution for this model and key. Set compacted to also search behind the current window. */
-  readonly previous: (
-    key: string,
-    options?: { compacted?: boolean },
-  ) => Promise<{ item: SessionStepItem; visible: boolean } | undefined>
+  /** Prior step additions in this model's current context, oldest first. */
+  readonly history: readonly SessionStepItem[]
   /** Appended after input and replayed before this assistant. Only text reaches the model. */
   readonly system: Array<SessionStepItem>
 }

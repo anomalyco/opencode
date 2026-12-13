@@ -251,29 +251,27 @@ Before finishing, consider what you would do if the user said “keep going”. 
 const day = 86_400_000
 const persistentStep = Effect.fnUntraced(function* (event: SessionStep) {
   if (event.model.id !== "gpt-6.3-astra" || event.parentID) return
-  const key = "openai.persistent"
-  const active = event.model.variant === "persistent"
-  const previous = yield* Effect.promise(() => event.previous(key, { compacted: active && !event.wake }))
-  const deadline = previous?.item.metadata?.deadline
-  if (!active) {
+  const last = (key: string) => event.history.findLast((item) => item.metadata?.[key] !== undefined)?.metadata?.[key]
+  const deadline = last("openai.deadline")
+  if (event.model.variant !== "persistent") {
     if (typeof deadline === "number")
-      event.system.push({ key, text: "Persistent mode is disabled. Its instructions and deadline no longer apply." })
+      event.system.push({
+        text: "Persistent mode is disabled. Its instructions and deadline no longer apply.",
+        metadata: { "openai.deadline": null },
+      })
     return
   }
 
   const at = yield* Clock.currentTimeMillis
-  const activate = typeof deadline !== "number" || !previous?.visible
-  const renew = typeof deadline !== "number" || event.wake || at >= deadline - day / 2
-  if (activate || renew) {
-    const until = renew ? at + day : deadline
+  const activate = typeof deadline !== "number"
+  if (activate || event.wake || at >= deadline - day / 2) {
+    const until = at + day
     const text = `Advisory deadline: ${new Date(until).toISOString()}. Respect earlier user limits.`
-    event.system.push({ key, text: activate ? persistent + "\n" + text : text, metadata: { deadline: until } })
+    event.system.push({ text: activate ? persistent + "\n" + text : text, metadata: { "openai.deadline": until } })
   }
-  const clock = "openai.clock"
-  const last = yield* Effect.promise(() => event.previous(clock))
-  const tick = last?.item.metadata?.at
+  const tick = last("openai.clock")
   if (activate || typeof tick !== "number" || at - tick >= 1000)
-    event.system.push({ key: clock, text: `Current UTC time: ${new Date(at).toISOString()}`, metadata: { at } })
+    event.system.push({ text: `Current UTC time: ${new Date(at).toISOString()}`, metadata: { "openai.clock": at } })
 })
 
 export const OpenAIPlugin = define({

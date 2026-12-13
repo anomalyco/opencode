@@ -341,18 +341,12 @@ const layer = Layer.effect(
           attachmentPaths: loaded.attachmentPaths,
         })
         if (!contribution && (yield* hooks.has("session", "experimental.step", loaded.model.ref.providerID))) {
-          const run = Effect.runPromiseWith(yield* Effect.context())
           const event = yield* hooks.trigger("session", "experimental.step", {
             sessionID,
             parentID: loaded.session.parentID,
             model: loaded.model.ref,
             wake,
-            previous: async (key, options) => {
-              const item = transcript.previous.get(key)
-              if (item) return { item, visible: true }
-              if (options?.compacted && loaded.messages[0]?.type === "compaction")
-                return run(SessionHistory.compactedSystem(db, sessionID, model, key))
-            },
+            history: transcript.history,
             system: [],
           })
           contribution = event.system

@@ -124,9 +124,9 @@ export const baseTranscript = (input: {
   readonly attachmentPaths?: AttachmentPaths
 }) => {
   const metadataKey = input.model.model.api.metadataKey ?? input.model.model.provider
-  const previous = new Map<string, SessionStepItem>()
+  const history: SessionStepItem[] = []
   return {
-    previous,
+    history,
     metadataKey,
     system: [
       SystemPart.make(
@@ -153,7 +153,7 @@ export const baseTranscript = (input: {
       )
       if (input.primary && message.metadata?.stepSystem) {
         const prior = SessionHistory.stepSystem(message, input.model.ref)
-        for (const item of prior) previous.set(item.key, item)
+        history.push(...prior)
         if (prior.length) return [...prior.map((item) => Message.system(item.text)), ...items]
       }
       return items

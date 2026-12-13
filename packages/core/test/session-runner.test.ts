@@ -1224,20 +1224,19 @@ describe("SessionRunnerLLM", () => {
   })
 
   scenario(
-    "replays step system text after input through a steer and recovers metadata across compaction",
+    "replays step system text after input through a steer and resets visible history on compaction",
     function* (s) {
       const hooks = yield* PluginHooks.Service
       const wakes: boolean[] = []
       yield* hooks.register("session", "experimental.step", (event) =>
-        Effect.gen(function* () {
-          const previous = yield* Effect.promise(() => event.previous("test", { compacted: true }))
+        Effect.sync(() => {
+          const previous = event.history.at(-1)
           wakes.push(event.wake)
           event.system.push({
-            key: "test",
-            text: previous ? (previous.visible ? "continued" : "restored") : "initial",
+            text: previous ? "continued" : "initial",
             metadata: { marker: "private-marker" },
           })
-          if (previous) expect(previous.item.metadata).toEqual({ marker: "private-marker" })
+          if (previous) expect(previous.metadata).toEqual({ marker: "private-marker" })
         }),
       )
       yield* s.admit("Start")
@@ -1259,7 +1258,7 @@ describe("SessionRunnerLLM", () => {
       yield* s.session.compact({ sessionID })
       yield* s.runPrompt("Next")
       expect(systemTexts(s.requests[2])).not.toContain("continued")
-      expect(s.requests[3].messages.at(-1)).toEqual(Message.system("restored"))
+      expect(s.requests[3].messages.at(-1)).toEqual(Message.system("initial"))
       expect(JSON.stringify(s.requests)).not.toContain("private-marker")
       expect(wakes).toEqual([true, false, true])
       expect(yield* s.inbox).toEqual([])
@@ -1270,7 +1269,7 @@ describe("SessionRunnerLLM", () => {
     const hooks = yield* PluginHooks.Service
     yield* hooks.register("session", "experimental.step", (event) =>
       Effect.sync(() => {
-        event.system.push({ key: "test", text: "only for " + event.model.id })
+        event.system.push({ text: "only for " + event.model.id })
       }),
     )
     yield* s.llm.push(Stream.fail(rateLimited(5000)), TestLLM.text("ok", "retry"), TestLLM.text("again", "after"))
@@ -1295,9 +1294,8 @@ describe("SessionRunnerLLM", () => {
     yield* PluginPromise.fromPromise({
       id: "test.step",
       async setup(ctx) {
-        await ctx.session.hook("experimental.step", async (event) => {
-          const previous = await event.previous("test")
-          event.system.push({ key: "test", text: previous ? "next" : "start" })
+        await ctx.session.hook("experimental.step", (event) => {
+          event.system.push({ text: event.history.length ? "next" : "start" })
         })
       },
     }).effect(

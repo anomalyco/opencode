@@ -473,7 +473,7 @@ describe("OpenAIPlugin", () => {
             sessionID,
             model,
             wake: false,
-            previous: async () => undefined,
+            history: [],
             system: [],
             ...input,
           })
@@ -484,29 +484,26 @@ describe("OpenAIPlugin", () => {
       const start = yield* step({ wake: true })
       const first = required(start[0])
       expect(first.text).toContain("1970-01-02T00:00:00.000Z")
-      const previous = async (key: string) => ({
-        item: required(start.find((item) => item.key === key)),
-        visible: true,
-      })
+      const history = start
       expect(first.text).toContain("<persistent_mode>")
       const high = { ...model, variant: Model.VariantID.make("high") }
-      const off = required((yield* step({ model: high, previous }))[0])
+      const off = required((yield* step({ model: high, history }))[0])
       expect(off.text).toContain("disabled")
-      const disabled = async () => ({ item: off, visible: true })
-      expect(yield* step({ model: high, previous: disabled })).toEqual([])
-      expect((yield* step({ previous: disabled }))[0]?.text).toContain("<persistent_mode>")
+      const disabled = [...history, off]
+      expect(yield* step({ model: high, history: disabled })).toEqual([])
+      expect((yield* step({ history: disabled }))[0]?.text).toContain("<persistent_mode>")
       yield* TestClock.adjust("999 millis")
-      expect(yield* step({ previous })).toEqual([])
+      expect(yield* step({ history })).toEqual([])
       yield* TestClock.adjust("1 millis")
-      expect(yield* step({ previous })).toMatchObject([{ text: "Current UTC time: 1970-01-01T00:00:01.000Z" }])
-      const restored = yield* step({ previous: async () => ({ item: first, visible: false }) })
+      expect(yield* step({ history })).toMatchObject([{ text: "Current UTC time: 1970-01-01T00:00:01.000Z" }])
+      const restored = yield* step({ history: [] })
       expect(restored[0]?.text).toContain("<persistent_mode>")
-      expect(restored[0]?.text).toContain("1970-01-02T00:00:00.000Z")
-      expect((yield* step({ previous, wake: true }))[0]?.text).toContain("1970-01-02T00:00:01.000Z")
+      expect(restored[0]?.text).toContain("1970-01-02T00:00:01.000Z")
+      expect((yield* step({ history, wake: true }))[0]?.text).toContain("1970-01-02T00:00:01.000Z")
       yield* TestClock.adjust("43198 seconds")
-      expect((yield* step({ previous }))[0]?.text).not.toContain("deadline")
+      expect((yield* step({ history }))[0]?.text).not.toContain("deadline")
       yield* TestClock.adjust("1 second")
-      expect((yield* step({ previous }))[0]?.text).toContain("1970-01-02T12:00:00.000Z")
+      expect((yield* step({ history }))[0]?.text).toContain("1970-01-02T12:00:00.000Z")
     }),
   )
 
