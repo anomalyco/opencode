@@ -156,25 +156,35 @@ trap 'rm -rf "$work"' EXIT
 # Shared jq library for Rust-exact 4-part numeric version normalization (Version::parse parity)
 # and fail-closed revocation parsing across both snake_case and camelCase slots.
 readonly JQ_REVOCATION_LIB='
-  def norm_ver:
-    if type != "string" then ""
+  def parse_u32:
+    if (type == "string") and test("\\A\\+?[0-9]+\\z") then
+      sub("\\A\\+"; "")
+      | sub("\\A0+(?=[0-9])"; "")
+      | if length <= 10 then
+          tonumber | if (. >= 0 and . <= 4294967295) then . else null end
+        else null end
+    else null end;
+  def parse_ver:
+    if type != "string" then null
     else
-      (gsub("^\\s+|\\s+$"; "")) as $s
-      | if ($s | test("^[0-9]+[.-][0-9]+[.-][0-9]+[.-][0-9]+$")) then
-          ($s | split("[.-]"; "") | map(tonumber))
-          | "\(.[0]).\(.[1]).\(.[2])-\(.[3])"
-        else $s
-        end
+      (gsub("\\A\\s+|\\s+\\z"; "") | split("[.-]"; "")) as $parts
+      | if ($parts | length) == 4 then
+          ($parts | map(parse_u32)) as $nums
+          | if ($nums | all(. != null)) then $nums else null end
+        else null end
     end;
+  def norm_ver:
+    parse_ver | if . == null then null else "\(.[0]).\(.[1]).\(.[2])-\(.[3])" end;
+  def ver_cef_prefix:
+    parse_ver | if . == null then null else "\(.[0]).\(.[1]).\(.[2])" end;
   def norm_cef:
-    if type != "string" then ""
+    if type != "string" then null
     else
-      (gsub("^\\s+|\\s+$"; "")) as $s
-      | if ($s | test("^[0-9]+\\.[0-9]+\\.[0-9]+$")) then
-          ($s | split(".") | map(tonumber))
-          | "\(.[0]).\(.[1]).\(.[2])"
-        else $s
-        end
+      (gsub("\\A\\s+|\\s+\\z"; "") | split(".")) as $parts
+      | if ($parts | length) == 3 then
+          ($parts | map(parse_u32)) as $nums
+          | if ($nums | all(. != null)) then "\($nums[0]).\($nums[1]).\($nums[2])" else null end
+        else null end
     end;
   def valid_rev_slot($obj; $key):
     if ($obj | has($key)) then
@@ -189,10 +199,10 @@ readonly JQ_REVOCATION_LIB='
        + (.metadata.revokedVersions // [])
        + (.revoked_versions // [])
        + (.revokedVersions // []))
-      | map(norm_ver) | unique
+      | map(norm_ver) | map(select(. != null)) | unique
     else error("malformed revocation list") end;
   def is_revoked($rset; $v):
-    ($v | norm_ver) as $nv | any($rset[]; . == $nv);
+    ($v | norm_ver) as $nv | ($nv != null) and any($rset[]; . == $nv);
   def valid_target($targets; $t):
     ($targets[$t]) as $e
     | ($e | type == "object")
@@ -254,15 +264,19 @@ find_non_revoked_entry() {
   [ -n "$file" ] || return 1
   jq -c --arg v "$want_ver" --argjson hist "$include_history" "$JQ_REVOCATION_LIB"'
     revoked_set as $rset
-    | (if $hist then [{version: .version, targets: .metadata.targets}] + (.metadata.history // [])
-       else [{version: .version, targets: .metadata.targets}] end)
-    | map(select(
-        (.version | type == "string")
-        and ((.version | norm_ver) == ($v | norm_ver))
-        and (is_revoked($rset; .version) | not)
-        and (.targets | type == "object")
-      ))
-    | .[0] // empty
+    | ($v | norm_ver) as $wv
+    | if $wv == null then empty
+      else
+        (if $hist then [{version: .version, targets: .metadata.targets}] + (.metadata.history // [])
+         else [{version: .version, targets: .metadata.targets}] end)
+        | map(select(
+            (.version | type == "string")
+            and ((.version | norm_ver) == $wv)
+            and (is_revoked($rset; .version) | not)
+            and (.targets | type == "object")
+          ))
+        | .[0] // empty
+      end
   ' "$file"
 }
 
@@ -272,15 +286,18 @@ find_cef_entry_for() {
   jq -c --arg cef "$want_cef" "$JQ_REVOCATION_LIB"'
     revoked_set as $rset
     | ($cef | norm_cef) as $ncef
-    | ([{version: .version, targets: .metadata.targets}] + (.metadata.history // []))
-    | map(select(
-        (.version | type == "string")
-        and ((.version | norm_ver) | startswith($ncef + "-"))
-        and (is_revoked($rset; .version) | not)
-        and (.targets | type == "object")
-        and has_all_cef(.targets; $cef)
-      ))
-    | .[0] // empty
+    | if $ncef == null then empty
+      else
+        ([{version: .version, targets: .metadata.targets}] + (.metadata.history // []))
+        | map(select(
+            (.version | type == "string")
+            and ((.version | ver_cef_prefix) == $ncef)
+            and (is_revoked($rset; .version) | not)
+            and (.targets | type == "object")
+            and has_all_cef(.targets; $cef)
+          ))
+        | .[0] // empty
+      end
   ' "$file"
 }
 
@@ -289,9 +306,12 @@ version_exists_anywhere() {
   [ -n "$file" ] || return 1
   jq -e --arg v "$want_ver" "$JQ_REVOCATION_LIB"'
     revoked_set as $rset
-    | is_revoked($rset; $v)
-    or ((.version | norm_ver) == ($v | norm_ver))
-    or any((.metadata.history // [])[]; ((.version // "") | norm_ver) == ($v | norm_ver))
+    | ($v | norm_ver) as $wv
+    | ($wv != null) and (
+        is_revoked($rset; $v)
+        or ((.version | norm_ver) == $wv)
+        or any((.metadata.history // [])[]; ((.version // "") | norm_ver) == $wv)
+      )
   ' "$file" > /dev/null
 }
 

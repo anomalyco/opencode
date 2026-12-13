@@ -5,10 +5,12 @@
 # Immutable releases lock assets once published, so assets go to a draft first:
 # - OPENCODE_LEAVE_DRAFT=true: uploads the 12 CLI archives + SHA256SUMS and leaves v<version> in
 #   draft so a follow-up mode=desktop-recovery run can attach missing desktop assets before finalizing.
-# - OPENCODE_RECOVERY_ATTACH=true: attaches desktop assets to an existing draft v<version> (or
-#   creates the draft if 404, never mutating an already-finalized release), backfills & SHA-256-verifies
-#   any missing CLI archives from latest/cli/opencode, rebuilds & validates combined SHA256SUMS across
-#   all 12 CLI + 20 desktop assets, and finalizes the release (--draft=false --latest=true).
+# - OPENCODE_RECOVERY_ATTACH=true: inspects v<version> with contents: write (refusing if already
+#   finalized isDraft=false, or attaching/creating a draft if draft or 404), verifies all 12 draft
+#   CLI archives against live latest/cli/opencode metadata.files (state=="uploaded", exact size, and
+#   matching sha256; downloading/hashing any asset lacking API digest and backfilling any missing,
+#   corrupt, or mismatched CLI archive), rebuilds & validates combined SHA256SUMS strictly from
+#   verified digests across all 12 CLI + 20 desktop assets, and finalizes (--draft=false --latest=true).
 # - OPENCODE_FETCH_PUBLISHED_DESKTOP=true (with OPENCODE_RECOVERY_ATTACH=true): attach-only recovery
 #   that downloads and SHA-256-verifies all 20 published desktop archives (+ optional .AppImage.zsync)
 #   directly from latest/desktop/opencode metadata.files without rebuilding or re-POSTing.
@@ -124,7 +126,7 @@ download_verified_from_metadata() {
 }
 
 validate_sums_file() {
-  local sums_file=$1 expect_desktop=$2 dupes name
+  local sums_file=$1 expect_desktop=$2 names dupes name
   [ -s "$sums_file" ] || die "Generated SHA256SUMS is empty."
   # Every line must be `<64-hex>  <basename>` with no self-entry for SHA256SUMS.
   while IFS= read -r line; do
@@ -132,14 +134,15 @@ validate_sums_file() {
     name=${line:66}
     [ "$name" != SHA256SUMS ] || die "SHA256SUMS must never hash itself."
   done < "$sums_file"
-  dupes=$(awk '{print $2}' "$sums_file" | LC_ALL=C sort | uniq -d)
+  names=$(awk '{print $2}' "$sums_file")
+  dupes=$(printf '%s\n' "$names" | LC_ALL=C sort | uniq -d)
   [ -z "$dupes" ] || die "Duplicate entries in SHA256SUMS: $dupes"
   for name in "${EXPECTED_CLI_ASSETS[@]}"; do
-    grep -Fq "  $name" "$sums_file" || die "SHA256SUMS is missing expected CLI archive '$name'."
+    grep -Fxq "$name" <<< "$names" || die "SHA256SUMS is missing expected CLI archive '$name'."
   done
   if [ "$expect_desktop" = true ]; then
     for name in "${EXPECTED_DESKTOP_ASSETS[@]}"; do
-      grep -Fq "  $name" "$sums_file" || die "SHA256SUMS is missing expected desktop archive '$name'."
+      grep -Fxq "$name" <<< "$names" || die "SHA256SUMS is missing expected desktop archive '$name'."
     done
   fi
 }
@@ -151,6 +154,23 @@ expect_desktop=${OPENCODE_EXPECT_DESKTOP:-false}
 
 if [ "${OPENCODE_RECOVERY_ATTACH:-false}" = true ]; then
   expect_desktop=true
+
+  # Inspect v<version> FIRST (with contents: write) so an already-finalized release fails fast
+  # before downloading any desktop or CLI recovery assets.
+  rel_json="$work/release.json"
+  if ! dry_run; then
+    rel_err="$work/release.err"
+    if gh release view "$tag" --json isDraft,assets > "$rel_json" 2> "$rel_err"; then
+      is_draft=$(jq -r '.isDraft // ""' "$rel_json")
+      [ "$is_draft" = true ] ||
+        die "GitHub release $tag is not a draft (isDraft='$is_draft'); cannot attach recovery desktop assets to an already-finalized immutable release."
+      release_exists=true
+    elif grep -qi 'release not found' "$rel_err"; then
+      release_exists=false
+    else
+      die "Could not inspect GitHub release $tag: $(cat "$rel_err")"
+    fi
+  fi
 
   # Attach-only recovery: download and SHA-256-verify all 20 published desktop archives (+ optional .zsync).
   if [ "${OPENCODE_FETCH_PUBLISHED_DESKTOP:-false}" = true ]; then
@@ -172,60 +192,78 @@ if [ "${OPENCODE_RECOVERY_ATTACH:-false}" = true ]; then
     done
   fi
 
-  existing_names=""
-  if ! dry_run; then
-    rel_json="$work/release.json"
-    rel_err="$work/release.err"
-    if gh release view "$tag" --json isDraft,assets > "$rel_json" 2> "$rel_err"; then
-      is_draft=$(jq -r '.isDraft // ""' "$rel_json")
-      [ "$is_draft" = true ] ||
-        die "GitHub release $tag is not a draft (isDraft='$is_draft'); cannot attach recovery desktop assets to an already-finalized immutable release."
-      release_exists=true
-      existing_names=$(jq -r '.assets[].name' "$rel_json")
-    elif grep -qi 'release not found' "$rel_err"; then
-      release_exists=false
-    else
-      die "Could not inspect GitHub release $tag: $(cat "$rel_err")"
-    fi
-  fi
+  # Always verify all 12 CLI assets against authoritative live latest/cli/opencode metadata.files.
+  # Never trust an unverified draft SHA256SUMS file: require state == "uploaded", exact byte size,
+  # and matching sha256 (downloading & hashing any draft asset lacking an API digest), or backfill
+  # missing/corrupt/mismatched assets from latest/cli/opencode.
+  cli_meta="$work/cli-live.json"
+  c_status=$(curl -sS --retry 3 --connect-timeout 15 --max-time 30 -w '%{http_code}' \
+    "$UPDATE_BASE_URL/api/latest/cli/opencode" -o "$cli_meta") ||
+    die "Could not fetch published CLI metadata from $UPDATE_BASE_URL to verify draft CLI assets."
+  [ "$c_status" = 200 ] || die "Published CLI metadata answered HTTP $c_status."
+  live_cli_ver=$(jq -r '.version // ""' "$cli_meta")
+  [ "$live_cli_ver" = "$OPENCODE_VERSION" ] ||
+    die "Published latest CLI version '$live_cli_ver' != expected '$OPENCODE_VERSION'; refusing to verify/backfill mismatched CLI archives."
 
-  existing_cli_sums="$work/existing-cli.sums"
-  : > "$existing_cli_sums"
-  if [ "$release_exists" = true ] && grep -Fxq 'SHA256SUMS' <<< "$existing_names"; then
-    mkdir -p "$work/existing"
-    gh release download "$tag" --pattern 'SHA256SUMS' --dir "$work/existing" ||
-      die "Failed to download existing SHA256SUMS from draft release $tag."
-    [ -s "$work/existing/SHA256SUMS" ] || die "Downloaded SHA256SUMS from draft release $tag is empty."
-    grep -Ev '  (opencode-desktop-|SHA256SUMS$)' "$work/existing/SHA256SUMS" > "$existing_cli_sums" || true
-  fi
-
-  missing_cli=()
   for name in "${EXPECTED_CLI_ASSETS[@]}"; do
+    cli_entry=$(jq -c --arg n "$name" '.metadata.files[$n] // empty' "$cli_meta")
+    [ -n "$cli_entry" ] || die "Published cli metadata for $OPENCODE_VERSION lacks '$name'."
+    expected_sha=$(jq -er '.sha256' <<< "$cli_entry")
+    expected_size=$(jq -er '.size' <<< "$cli_entry")
+    [[ "$expected_sha" =~ ^[0-9a-f]{64}$ ]] || die "Invalid cli sha256 '$expected_sha' for $name."
+    [[ "$expected_size" =~ ^[1-9][0-9]*$ ]] || die "Invalid cli size '$expected_size' for $name."
+
     if [ -f "$assets/$name" ]; then
+      local_size=$(size "$assets/$name")
+      [ "$local_size" = "$expected_size" ] ||
+        die "Staged CLI asset $name size $local_size != published $expected_size."
+      local_sha=$(sha256 "$assets/$name" | cut -c1-64)
+      [ "$local_sha" = "$expected_sha" ] ||
+        die "Staged CLI asset $name sha256 '$local_sha' != published '$expected_sha'."
       continue
     fi
-    if [ "$release_exists" = true ] && grep -Fxq "$name" <<< "$existing_names" &&
-       grep -Eq "^[0-9a-f]{64}  ${name//./\\.}$" "$existing_cli_sums"; then
-      grep -E "^[0-9a-f]{64}  ${name//./\\.}$" "$existing_cli_sums" | head -n1 >> "$preserved_cli_sums"
+
+    verified=false
+    if [ "$release_exists" = true ]; then
+      asset_json=$(jq -c --arg n "$name" '
+        [(.assets // [])[] | select(.name == $n)]
+        | if length == 1 then .[0] else empty end
+      ' "$rel_json")
+      if [ -n "$asset_json" ]; then
+        asset_state=$(jq -r '.state // ""' <<< "$asset_json")
+        asset_size=$(jq -r '.size // ""' <<< "$asset_json")
+        asset_digest=$(jq -r '.digest // ""' <<< "$asset_json")
+        if [ "$asset_state" = uploaded ] && [ "$asset_size" = "$expected_size" ]; then
+          if [[ "$asset_digest" =~ ^sha256:([0-9a-fA-F]{64})$ ]]; then
+            digest_hex=$(printf '%s' "${BASH_REMATCH[1]}" | tr A-F a-f)
+            if [ "$digest_hex" = "$expected_sha" ]; then
+              verified=true
+            fi
+          else
+            verify_dir="$work/verify-draft"
+            rm -rf "$verify_dir"
+            mkdir -p "$verify_dir"
+            if gh release download "$tag" --pattern "$name" --dir "$verify_dir" --clobber 2>/dev/null &&
+               [ -f "$verify_dir/$name" ]; then
+              dl_size=$(size "$verify_dir/$name")
+              dl_sha=$(sha256 "$verify_dir/$name" | cut -c1-64)
+              if [ "$dl_size" = "$expected_size" ] && [ "$dl_sha" = "$expected_sha" ]; then
+                verified=true
+              fi
+            fi
+            rm -rf "$verify_dir"
+          fi
+        fi
+      fi
+    fi
+
+    if [ "$verified" = true ]; then
+      printf '%s  %s\n' "$expected_sha" "$name" >> "$preserved_cli_sums"
     else
-      missing_cli+=("$name")
+      echo "Backfilling missing or unverified CLI asset $name from published $OPENCODE_VERSION metadata..." >&2
+      download_verified_from_metadata "$cli_meta" "$name" cli
     fi
   done
-
-  if [ "${#missing_cli[@]}" -gt 0 ]; then
-    cli_meta="$work/cli-live.json"
-    c_status=$(curl -sS --retry 3 --connect-timeout 15 --max-time 30 -w '%{http_code}' \
-      "$UPDATE_BASE_URL/api/latest/cli/opencode" -o "$cli_meta") ||
-      die "Could not fetch published CLI metadata from $UPDATE_BASE_URL to backfill missing CLI assets."
-    [ "$c_status" = 200 ] || die "Published CLI metadata answered HTTP $c_status."
-    live_cli_ver=$(jq -r '.version // ""' "$cli_meta")
-    [ "$live_cli_ver" = "$OPENCODE_VERSION" ] ||
-      die "Published latest CLI version '$live_cli_ver' != expected '$OPENCODE_VERSION'; refusing to backfill mismatched CLI archives."
-    for name in "${missing_cli[@]}"; do
-      echo "Backfilling missing CLI asset $name from published $OPENCODE_VERSION metadata..." >&2
-      download_verified_from_metadata "$cli_meta" "$name" cli
-    done
-  fi
 else
   if ls "$assets"/opencode-desktop-* > /dev/null 2>&1; then
     expect_desktop=true

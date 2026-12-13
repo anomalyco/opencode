@@ -95,25 +95,35 @@ if [ "$BUILD_CEF" = true ]; then
 else
   [ "$has_live" = true ] || die "BUILD_CEF=false requires an existing browser-engine index with *-cef targets."
   cef_entry=$(jq -c --arg cef "$CEF_VERSION" '
-    def norm_ver:
-      if type != "string" then ""
+    def parse_u32:
+      if (type == "string") and test("\\A\\+?[0-9]+\\z") then
+        sub("\\A\\+"; "")
+        | sub("\\A0+(?=[0-9])"; "")
+        | if length <= 10 then
+            tonumber | if (. >= 0 and . <= 4294967295) then . else null end
+          else null end
+      else null end;
+    def parse_ver:
+      if type != "string" then null
       else
-        (gsub("^\\s+|\\s+$"; "")) as $s
-        | if ($s | test("^[0-9]+[.-][0-9]+[.-][0-9]+[.-][0-9]+$")) then
-            ($s | split("[.-]"; "") | map(tonumber))
-            | "\(.[0]).\(.[1]).\(.[2])-\(.[3])"
-          else $s
-          end
+        (gsub("\\A\\s+|\\s+\\z"; "") | split("[.-]"; "")) as $parts
+        | if ($parts | length) == 4 then
+            ($parts | map(parse_u32)) as $nums
+            | if ($nums | all(. != null)) then $nums else null end
+          else null end
       end;
+    def norm_ver:
+      parse_ver | if . == null then null else "\(.[0]).\(.[1]).\(.[2])-\(.[3])" end;
+    def ver_cef_prefix:
+      parse_ver | if . == null then null else "\(.[0]).\(.[1]).\(.[2])" end;
     def norm_cef:
-      if type != "string" then ""
+      if type != "string" then null
       else
-        (gsub("^\\s+|\\s+$"; "")) as $s
-        | if ($s | test("^[0-9]+\\.[0-9]+\\.[0-9]+$")) then
-            ($s | split(".") | map(tonumber))
-            | "\(.[0]).\(.[1]).\(.[2])"
-          else $s
-          end
+        (gsub("\\A\\s+|\\s+\\z"; "") | split(".")) as $parts
+        | if ($parts | length) == 3 then
+            ($parts | map(parse_u32)) as $nums
+            | if ($nums | all(. != null)) then "\($nums[0]).\($nums[1]).\($nums[2])" else null end
+          else null end
       end;
     def valid_rev_slot($obj; $key):
       if ($obj | has($key)) then ($obj[$key] | type == "array") and ($obj[$key] | all(type == "string")) else true end;
@@ -129,22 +139,25 @@ else
         and valid_rev_slot(.; "revokedVersions")) | not then
       error("malformed revocation list")
     else
-      ((.metadata.revoked_versions // []) + (.metadata.revokedVersions // []) + (.revoked_versions // []) + (.revokedVersions // []) | map(norm_ver)) as $revoked
+      ((.metadata.revoked_versions // []) + (.metadata.revokedVersions // []) + (.revoked_versions // []) + (.revokedVersions // []) | map(norm_ver) | map(select(. != null)) | unique) as $revoked
       | ($cef | norm_cef) as $ncef
-      | ([{version: .version, targets: .metadata.targets}] + (.metadata.history // []))
-      | map(select(
-          (.version | type == "string")
-          and ((.version | norm_ver) | startswith($ncef + "-"))
-          and (((.version | norm_ver) as $v | any($revoked[]; . == $v)) | not)
-          and (.targets | type == "object")
-          and valid_cef(.targets; "windows-x64-cef"; $cef)
-          and valid_cef(.targets; "windows-arm64-cef"; $cef)
-          and valid_cef(.targets; "macos-arm64-cef"; $cef)
-          and valid_cef(.targets; "macos-x64-cef"; $cef)
-          and valid_cef(.targets; "linux-x64-cef"; $cef)
-          and valid_cef(.targets; "linux-arm64-cef"; $cef)
-        ))
-      | .[0] // empty
+      | if $ncef == null then empty
+        else
+          ([{version: .version, targets: .metadata.targets}] + (.metadata.history // []))
+          | map(select(
+              (.version | type == "string")
+              and ((.version | ver_cef_prefix) == $ncef)
+              and (((.version | norm_ver) as $v | ($v != null) and any($revoked[]; . == $v)) | not)
+              and (.targets | type == "object")
+              and valid_cef(.targets; "windows-x64-cef"; $cef)
+              and valid_cef(.targets; "windows-arm64-cef"; $cef)
+              and valid_cef(.targets; "macos-arm64-cef"; $cef)
+              and valid_cef(.targets; "macos-x64-cef"; $cef)
+              and valid_cef(.targets; "linux-x64-cef"; $cef)
+              and valid_cef(.targets; "linux-arm64-cef"; $cef)
+            ))
+          | .[0] // empty
+        end
     end
   ' "$live") || die "Live index has malformed revocation metadata."
   [ -n "$cef_entry" ] || die "Neither active release nor metadata.history carries valid *-cef targets for CEF $CEF_VERSION."
@@ -187,33 +200,55 @@ history='[]'
 revoked='[]'
 if [ "$has_live" = true ]; then
   history=$(jq --arg cur "$ENGINE_RELEASE_VERSION" '
-    def norm_ver:
-      if type != "string" then ""
+    def parse_u32:
+      if (type == "string") and test("\\A\\+?[0-9]+\\z") then
+        sub("\\A\\+"; "")
+        | sub("\\A0+(?=[0-9])"; "")
+        | if length <= 10 then
+            tonumber | if (. >= 0 and . <= 4294967295) then . else null end
+          else null end
+      else null end;
+    def parse_ver:
+      if type != "string" then null
       else
-        (gsub("^\\s+|\\s+$"; "")) as $s
-        | if ($s | test("^[0-9]+[.-][0-9]+[.-][0-9]+[.-][0-9]+$")) then
-            ($s | split("[.-]"; "") | map(tonumber))
-            | "\(.[0]).\(.[1]).\(.[2])-\(.[3])"
-          else $s
-          end
+        (gsub("\\A\\s+|\\s+\\z"; "") | split("[.-]"; "")) as $parts
+        | if ($parts | length) == 4 then
+            ($parts | map(parse_u32)) as $nums
+            | if ($nums | all(. != null)) then $nums else null end
+          else null end
       end;
+    def norm_ver:
+      parse_ver | if . == null then null else "\(.[0]).\(.[1]).\(.[2])-\(.[3])" end;
     ($cur | norm_ver) as $ncur
     | ([{version: .version, targets: .metadata.targets}] + (.metadata.history // []))
-    | map(select((.version | type == "string") and ((.version | norm_ver) != $ncur) and (.targets | type == "object")))
+    | map(select(
+        (.version | type == "string")
+        and ((.version | norm_ver) as $nv | ($nv != null) and ($nv != $ncur))
+        and (.targets | type == "object")
+      ))
     | reduce .[] as $item ([]; if any(.[]; (.version | norm_ver) == ($item.version | norm_ver)) then . else . + [$item] end)
     | .[0:16]
   ' "$live")
   revoked=$(jq -e '
-    def norm_ver:
-      if type != "string" then ""
+    def parse_u32:
+      if (type == "string") and test("\\A\\+?[0-9]+\\z") then
+        sub("\\A\\+"; "")
+        | sub("\\A0+(?=[0-9])"; "")
+        | if length <= 10 then
+            tonumber | if (. >= 0 and . <= 4294967295) then . else null end
+          else null end
+      else null end;
+    def parse_ver:
+      if type != "string" then null
       else
-        (gsub("^\\s+|\\s+$"; "")) as $s
-        | if ($s | test("^[0-9]+[.-][0-9]+[.-][0-9]+[.-][0-9]+$")) then
-            ($s | split("[.-]"; "") | map(tonumber))
-            | "\(.[0]).\(.[1]).\(.[2])-\(.[3])"
-          else $s
-          end
+        (gsub("\\A\\s+|\\s+\\z"; "") | split("[.-]"; "")) as $parts
+        | if ($parts | length) == 4 then
+            ($parts | map(parse_u32)) as $nums
+            | if ($nums | all(. != null)) then $nums else null end
+          else null end
       end;
+    def norm_ver:
+      parse_ver | if . == null then null else "\(.[0]).\(.[1]).\(.[2])-\(.[3])" end;
     def valid_rev_slot($obj; $key):
       if ($obj | has($key)) then ($obj[$key] | type == "array") and ($obj[$key] | all(type == "string")) else true end;
     if (valid_rev_slot(.metadata; "revoked_versions")
@@ -224,7 +259,7 @@ if [ "$has_live" = true ]; then
        + (.metadata.revokedVersions // [])
        + (.revoked_versions // [])
        + (.revokedVersions // []))
-      | map(norm_ver) | unique
+      | map(norm_ver) | map(select(. != null)) | unique
     else error("malformed revocation list") end
   ' "$live") || die "Live index has malformed revocation metadata"
 fi

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# set-staging.sh: updates ONLY stagingPercentage across all 4 desktop*.yml manifests on live
-# latest/desktop/opencode for an already-published version, preserving all other metadata fields
-# untouched and re-publishing via POST /api/publish (ON CONFLICT DO UPDATE).
+# set-staging.sh: updates stagingPercentage across all 4 desktop*.yml manifests on live
+# latest/desktop/opencode for an already-published version, preserving all other caller-supplied
+# metadata fields untouched and re-publishing via POST /api/publish (ON CONFLICT DO UPDATE, which
+# refreshes metadata.github from OIDC claims; Worker isolate read cache propagates within 60s TTL).
 . "$(dirname "$0")/lib.sh"
 
 : "${OPENCODE_VERSION:?Missing OPENCODE_VERSION}"

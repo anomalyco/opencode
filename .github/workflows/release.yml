@@ -44,7 +44,7 @@ on:
         options: [default, "0", "5", "25", "50", "100"]
         default: default
       mode:
-        description: "release (default), engines-only (promote sidecars to latest), desktop-recovery (rebuild or attach desktop for existing tag v<version>), or set-staging (5s live stagingPercentage dial)"
+        description: "release (default), engines-only (promote sidecars to latest), desktop-recovery (rebuild or attach desktop for existing tag v<version>), or set-staging (live stagingPercentage dial; ~60s cache TTL)"
         required: false
         type: choice
         options: [release, engines-only, desktop-recovery, set-staging]
@@ -3306,13 +3306,13 @@ jobs:
   # ---- Release Tail Jobs (stable latest releases) --------------------------------------------------------------
 
   publish-winget:
-    needs: [plan, sign-windows, sign-desktop-windows-setup, publish-cli, publish-desktop, verify]
+    needs: [plan, sign-windows, sign-desktop-windows-setup, publish-cli, publish-desktop, publish-github-release, verify]
     if: >-
       ${{ !cancelled()
       && (needs.verify.result == 'success' || (needs.plan.outputs.need_verify != 'true' && needs.verify.result == 'skipped'))
       && ((needs.plan.outputs.release == 'true' && needs.plan.outputs.desktop == 'true' && needs.publish-cli.result == 'success' && needs.publish-desktop.result == 'success')
           || (needs.plan.outputs.desktop_recovery == 'true' && needs.plan.outputs.desktop_attach_only != 'true' && needs.publish-desktop.result == 'success')
-          || needs.plan.outputs.desktop_attach_only == 'true') }}
+          || (needs.plan.outputs.desktop_attach_only == 'true' && needs.publish-github-release.result == 'success')) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read

@@ -12,12 +12,14 @@
 #   releaser dispatch on dev with mode=desktop-recovery + version=x.y.z + notes
 #     -> latest   x.y.z              rebuilds & publishes desktop from existing tag v<x.y.z> (no npm/tag mutation,
 #                                    no sidecar promotion, verifies tag's own engine pins, requires verify gate);
-#                                    if latest desktop ALREADY equals x.y.z AND a draft v<x.y.z> GitHub release exists,
-#                                    enters attach-only recovery (desktop_attach_only=true) to verify & attach published
-#                                    desktop files from metadata.files and finalize without rebuilding or re-POSTing.
+#                                    if latest CLI and latest desktop BOTH already equal x.y.z (with valid metadata.files),
+#                                    enters attach-only recovery (desktop_attach_only=true) without relying on plan's
+#                                    contents: read token seeing Draft releases; publish-github-release (contents: write)
+#                                    enforces draft-or-missing on v<x.y.z>, verifies & attaches files, and finalizes.
 #   releaser dispatch on dev with mode=set-staging + version=x.y.z + staging_percentage=0|5|25|50|100
-#     -> latest   x.y.z              updates ONLY stagingPercentage across all 4 desktop*.yml manifests on live
-#                                    latest/desktop/opencode (releasers only, ~5s, no build, no services/update edit)
+#     -> latest   x.y.z              updates stagingPercentage across all 4 desktop*.yml manifests on live
+#                                    latest/desktop/opencode (releasers only, no build, no services/update edit;
+#                                    propagates within 60s cache TTL; POST /api/publish refreshes metadata.github)
 #   push or dispatch on beta
 #     -> beta     0.0.0-beta-<run>   no-op
 #   pull_request
@@ -196,42 +198,27 @@ elif [ "$mode_input" = desktop-recovery ]; then
     live_desktop_ver=$(jq -r '.version // ""' "$desktop_live" 2>/dev/null || true)
     has_targets=$(jq -r 'if (.metadata.targets | type) == "object" then "true" else "false" end' "$desktop_live" 2>/dev/null || echo "false")
     if [ "$live_desktop_ver" = "$version_input" ] && [ "$has_targets" = true ]; then
-      # If desktop is already live for this version AND GitHub release v<version> is still a draft,
-      # enter attach-only recovery (verify & attach published files from metadata.files without rebuilding).
-      gh_is_draft=""
-      if [ -n "${OPENCODE_RECOVERY_GH_DRAFT:-}" ]; then
-        gh_is_draft=$OPENCODE_RECOVERY_GH_DRAFT
-      else
-        gh_err="$work/gh-err.txt"
-        if gh_is_draft=$(gh release view "v$version_input" --repo "${GITHUB_REPOSITORY:?Missing GITHUB_REPOSITORY}" --json isDraft --jq .isDraft 2>"$gh_err"); then
-          :
-        elif grep -qi 'release not found' "$gh_err"; then
-          gh_is_draft=missing
-        else
-          die "Could not inspect GitHub release v$version_input: $(cat "$gh_err")"
-        fi
-      fi
-      if [ "$gh_is_draft" = true ]; then
-        [ -z "$staging_input" ] || die "Desktop $version_input is already live on $UPDATE_BASE_URL; run attach-only desktop-recovery without staging_percentage, then use mode=set-staging to adjust rollout."
-        jq -e '
-          (.metadata.files | type == "object")
-          and (.metadata.files as $f
-               | ["opencode-desktop-mac-arm64.zip","opencode-desktop-mac-arm64.tar.zst","opencode-desktop-mac-arm64.dmg",
-                  "opencode-desktop-mac-x64.zip","opencode-desktop-mac-x64.tar.zst","opencode-desktop-mac-x64.dmg",
-                  "opencode-desktop-win-x64.zip","opencode-desktop-win-x64.tar.zst","opencode-desktop-win-x64.exe",
-                  "opencode-desktop-win-arm64.zip","opencode-desktop-win-arm64.tar.zst","opencode-desktop-win-arm64.exe",
-                  "opencode-desktop-linux-x86_64.tar.zst","opencode-desktop-linux-x86_64.AppImage","opencode-desktop-linux-amd64.deb","opencode-desktop-linux-x86_64.rpm",
-                  "opencode-desktop-linux-arm64.tar.zst","opencode-desktop-linux-arm64.AppImage","opencode-desktop-linux-arm64.deb","opencode-desktop-linux-aarch64.rpm"]
-               | all(. as $k | ($f[$k] | type == "object")
-                     and ($f[$k].url | type == "string") and ($f[$k].url | length > 0)
-                     and ($f[$k].sha256 | type == "string") and ($f[$k].sha256 | test("^[0-9a-f]{64}$"))
-                     and ($f[$k].size | type == "number") and ($f[$k].size > 0)))
-        ' "$desktop_live" > /dev/null ||
-          die "Live desktop $version_input metadata.files is incomplete; cannot enter attach-only recovery."
-        desktop_attach_only=true
-      else
-        die "Desktop $version_input is already live on $UPDATE_BASE_URL with Rune targets and GitHub release v$version_input is not a draft (isDraft='$gh_is_draft'); ship a new version instead of overwriting an existing desktop release."
-      fi
+      # Active latest CLI and latest desktop BOTH already match this version on opencode.ai/update.
+      # Plan attach-only recovery without inspecting v<version> here: plan only holds contents: read,
+      # which cannot see GitHub Draft releases. publish-github-release (contents: write) inspects
+      # v<version>, refuses if already finalized (isDraft == false), or attaches/backfills/creates-draft.
+      [ -z "$staging_input" ] || die "Desktop $version_input is already live on $UPDATE_BASE_URL; run attach-only desktop-recovery without staging_percentage, then use mode=set-staging to adjust rollout."
+      jq -e '
+        (.metadata.files | type == "object")
+        and (.metadata.files as $f
+             | ["opencode-desktop-mac-arm64.zip","opencode-desktop-mac-arm64.tar.zst","opencode-desktop-mac-arm64.dmg",
+                "opencode-desktop-mac-x64.zip","opencode-desktop-mac-x64.tar.zst","opencode-desktop-mac-x64.dmg",
+                "opencode-desktop-win-x64.zip","opencode-desktop-win-x64.tar.zst","opencode-desktop-win-x64.exe",
+                "opencode-desktop-win-arm64.zip","opencode-desktop-win-arm64.tar.zst","opencode-desktop-win-arm64.exe",
+                "opencode-desktop-linux-x86_64.tar.zst","opencode-desktop-linux-x86_64.AppImage","opencode-desktop-linux-amd64.deb","opencode-desktop-linux-x86_64.rpm",
+                "opencode-desktop-linux-arm64.tar.zst","opencode-desktop-linux-arm64.AppImage","opencode-desktop-linux-arm64.deb","opencode-desktop-linux-aarch64.rpm"]
+             | all(. as $k | ($f[$k] | type == "object")
+                   and ($f[$k].url | type == "string") and ($f[$k].url | length > 0)
+                   and ($f[$k].sha256 | type == "string") and ($f[$k].sha256 | test("^[0-9a-f]{64}$"))
+                   and ($f[$k].size | type == "number") and ($f[$k].size > 0) and ($f[$k].size == ($f[$k].size | floor))))
+      ' "$desktop_live" > /dev/null ||
+        die "Live desktop $version_input metadata.files is incomplete; cannot enter attach-only recovery."
+      desktop_attach_only=true
     fi
   elif [ "$desktop_status" != 404 ]; then
     die "Could not check current latest desktop release on $UPDATE_BASE_URL (HTTP $desktop_status)."

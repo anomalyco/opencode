@@ -101,10 +101,21 @@ if [ "$from_published" = true ]; then
   fetch_published_component cli "$work/cli.json"
   fetch_published_component desktop "$work/desktop.json"
 
-  IFS=$'\t' read -r cli_x64_url cli_x64_sha <<< "$(read_published_entry "$work/cli.json" "opencode-windows-x64-baseline.zip")"
-  IFS=$'\t' read -r cli_arm64_url cli_arm64_sha <<< "$(read_published_entry "$work/cli.json" "opencode-windows-arm64.zip")"
-  IFS=$'\t' read -r desk_x64_url desk_x64_sha <<< "$(read_published_entry "$work/desktop.json" "opencode-desktop-win-x64.exe")"
-  IFS=$'\t' read -r desk_arm64_url desk_arm64_sha <<< "$(read_published_entry "$work/desktop.json" "opencode-desktop-win-arm64.exe")"
+  cli_x64_entry=$(read_published_entry "$work/cli.json" "opencode-windows-x64-baseline.zip")
+  IFS=$'\t' read -r cli_x64_url cli_x64_sha <<< "$cli_x64_entry"
+  [ -n "$cli_x64_url" ] && [ -n "$cli_x64_sha" ] || die "Empty published entry for opencode-windows-x64-baseline.zip."
+
+  cli_arm64_entry=$(read_published_entry "$work/cli.json" "opencode-windows-arm64.zip")
+  IFS=$'\t' read -r cli_arm64_url cli_arm64_sha <<< "$cli_arm64_entry"
+  [ -n "$cli_arm64_url" ] && [ -n "$cli_arm64_sha" ] || die "Empty published entry for opencode-windows-arm64.zip."
+
+  desk_x64_entry=$(read_published_entry "$work/desktop.json" "opencode-desktop-win-x64.exe")
+  IFS=$'\t' read -r desk_x64_url desk_x64_sha <<< "$desk_x64_entry"
+  [ -n "$desk_x64_url" ] && [ -n "$desk_x64_sha" ] || die "Empty published entry for opencode-desktop-win-x64.exe."
+
+  desk_arm64_entry=$(read_published_entry "$work/desktop.json" "opencode-desktop-win-arm64.exe")
+  IFS=$'\t' read -r desk_arm64_url desk_arm64_sha <<< "$desk_arm64_entry"
+  [ -n "$desk_arm64_url" ] && [ -n "$desk_arm64_sha" ] || die "Empty published entry for opencode-desktop-win-arm64.exe."
 else
   base="https://opencode.ai/files/bin/$OPENCODE_VERSION"
   cli_x64_url="$base/opencode-windows-x64-baseline.zip"
