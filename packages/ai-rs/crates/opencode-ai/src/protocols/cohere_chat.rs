@@ -31,7 +31,6 @@ use crate::transport::sse::{SseOptions, SseStream};
 const ADAPTER: &str = "cohere-chat";
 pub const DEFAULT_BASE_URL: &str = "https://api.cohere.com/v2";
 pub const PATH: &str = "/chat";
-pub const NATIVE_KEYS: &[&str] = &["thinking"];
 
 const KNOWN_EVENT_TYPES: &[&str] = &[
     "message-start",
@@ -62,10 +61,6 @@ impl LanguageProtocol for CohereChatProtocol {
 
     fn path(&self) -> &'static str {
         PATH
-    }
-
-    fn native_keys(&self) -> &'static [&'static str] {
-        NATIVE_KEYS
     }
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {

@@ -20,28 +20,6 @@ use crate::transport::ExecutedResponse;
 
 pub(crate) const DEFAULT_BASE_URL: &str = "https://api.groq.com/openai/v1";
 
-const GROQ_NATIVE_KEYS: &[&str] = &[
-    "store",
-    "metadata",
-    "safetyIdentifier",
-    "streamOptions",
-    "topLogprobs",
-    "reasoningEffort",
-    "reasoningSummary",
-    "include",
-    "textVerbosity",
-    "serviceTier",
-    "truncation",
-    "allowedTools",
-    "maxToolCalls",
-    "parallelToolCalls",
-    "contextManagement",
-    "reasoningMode",
-    "reasoningContext",
-    "includeReasoning",
-    "user",
-];
-
 /// Typed options for Groq Chat Completions requests.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[non_exhaustive]
@@ -142,10 +120,6 @@ impl LanguageProtocol for GroqChatProtocol {
 
     fn path(&self) -> &'static str {
         "/chat/completions"
-    }
-
-    fn native_keys(&self) -> &'static [&'static str] {
-        GROQ_NATIVE_KEYS
     }
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {

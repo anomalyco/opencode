@@ -111,11 +111,22 @@ const NativeTransportFailure = Schema.Struct({
 })
 const decodeNativeTransportFailure = Schema.decodeUnknownOption(NativeTransportFailure)
 
+/** An error and the causes it wraps, outermost first (bounded at 5 hops). */
+export const causeChain = (error: unknown, depth = 0): ReadonlyArray<unknown> =>
+  depth < 5 && typeof error === "object" && error !== null && "cause" in error && error.cause !== undefined
+    ? [error, ...causeChain(error.cause, depth + 1)]
+    : [error]
+
 // An error and the errors it wraps, outermost first: wrappers such as undici's "fetch failed" carry the code on their
 // cause.
-const failureChain = (error: unknown, depth = 0): ReadonlyArray<typeof NativeTransportFailure.Type> => {
-  const failure = depth > 4 ? undefined : Option.getOrUndefined(decodeNativeTransportFailure(error))
-  return failure ? [failure, ...failureChain(failure.cause, depth + 1)] : []
+const failureChain = (error: unknown): ReadonlyArray<typeof NativeTransportFailure.Type> => {
+  const out: Array<typeof NativeTransportFailure.Type> = []
+  for (const item of causeChain(error)) {
+    const failure = Option.getOrUndefined(decodeNativeTransportFailure(item))
+    if (failure === undefined) break
+    out.push(failure)
+  }
+  return out
 }
 
 // The error's code, else its direct cause's, else the error itself.
@@ -264,3 +275,6 @@ export const responseText = (response: HttpClientResponse.HttpClientResponse): E
       httpError({ error, request: response.request, operation: "read", http: responseHttp(response) }),
     ),
   )
+
+export const incompleteStreamError = (message = "The provider response ended unexpectedly.") =>
+  new AIError({ reason: new AIError.Provider({ message, problem: "incomplete-stream" }) })

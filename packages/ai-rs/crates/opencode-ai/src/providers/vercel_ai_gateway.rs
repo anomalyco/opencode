@@ -27,75 +27,6 @@ use crate::schema::request::Request;
 
 pub(crate) const DEFAULT_BASE_URL: &str = "https://ai-gateway.vercel.sh/v1";
 
-const MESSAGES_NATIVE_KEYS: &[&str] = &[
-    "contextManagement",
-    "thinking",
-    "effort",
-    "service_tier",
-    "serviceTier",
-    "speed",
-    "metadata",
-    "container",
-    "inference_geo",
-    "inferenceGeo",
-    "cache_control",
-    "cacheControl",
-    "output_config",
-    "outputConfig",
-    "gateway",
-    "upstream",
-    "reasoningEffort",
-    "cacheTTL",
-    "cacheAnchorItems",
-];
-
-const RESPONSES_NATIVE_KEYS: &[&str] = &[
-    "store",
-    "metadata",
-    "safetyIdentifier",
-    "streamOptions",
-    "topLogprobs",
-    "reasoningEffort",
-    "reasoningSummary",
-    "include",
-    "textVerbosity",
-    "serviceTier",
-    "truncation",
-    "allowedTools",
-    "maxToolCalls",
-    "parallelToolCalls",
-    "gateway",
-    "upstream",
-    "thinking",
-    "cacheTTL",
-    "cacheAnchorItems",
-];
-
-const CHAT_NATIVE_KEYS: &[&str] = &[
-    "store",
-    "metadata",
-    "safetyIdentifier",
-    "streamOptions",
-    "topLogprobs",
-    "reasoningEffort",
-    "reasoningSummary",
-    "include",
-    "textVerbosity",
-    "serviceTier",
-    "truncation",
-    "allowedTools",
-    "maxToolCalls",
-    "parallelToolCalls",
-    "contextManagement",
-    "reasoningMode",
-    "reasoningContext",
-    "gateway",
-    "upstream",
-    "thinking",
-    "cacheTTL",
-    "cacheAnchorItems",
-];
-
 #[derive(Clone, Copy)]
 enum GatewayApiKind {
     Messages,
@@ -268,7 +199,6 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
         Arc::new(GatewayProtocol::new(
             "vercel-ai-gateway-messages",
             Arc::new(anthropic_messages::AnthropicMessagesProtocol),
-            MESSAGES_NATIVE_KEYS,
             |req| prepare_gateway(GatewayApiKind::Messages, req),
         )),
     )
@@ -292,7 +222,6 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
         Arc::new(GatewayProtocol::new(
             "vercel-ai-gateway-responses",
             Arc::new(open_responses::OpenResponsesProtocol),
-            RESPONSES_NATIVE_KEYS,
             |req| prepare_gateway(GatewayApiKind::Responses, req),
         )),
     )
@@ -306,7 +235,6 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
         Arc::new(GatewayProtocol::new(
             "vercel-ai-gateway-chat",
             Arc::new(openai_chat::OpenAiChatProtocol),
-            CHAT_NATIVE_KEYS,
             |req| prepare_gateway(GatewayApiKind::Chat, req),
         )),
     )

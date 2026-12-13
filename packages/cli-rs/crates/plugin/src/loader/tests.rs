@@ -4,9 +4,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use opencode_ui::dialog::DialogKeymap;
-use opencode_ui::keymap::{Keybinds, Options};
-use opencode_ui::theme::{Catalog, Theme, ThemeMode};
+use opencode_tui_ui::dialog::DialogKeymap;
+use opencode_tui_ui::keymap::{Keybinds, Options};
+use opencode_tui_ui::theme::{Catalog, Theme, ThemeMode};
 use opentui::prelude::*;
 use opentui::testing::TestApp;
 
@@ -1372,10 +1372,10 @@ pub(crate) mod script_loader_tests {
 /// `text` as the transcript draws Markdown: in the host's theme, with the registry's fence renderers.
 pub(crate) fn fence_view(host: &dyn Host, registry: &crate::Registry, text: &str) -> opentui::widget::Markdown {
     let theme = host.theme();
-    let syntax = opencode_ui::code::syntax_theme(&theme);
+    let syntax = opencode_tui_ui::code::syntax_theme(&theme);
     let renderers = registry.code_blocks({
         let theme = theme.clone();
         Rc::new(move || theme.clone())
     });
-    opencode_ui::markdown::view(host.app(), &theme, &syntax, &renderers, true, false).set_markdown(text)
+    opencode_tui_ui::markdown::view(host.app(), &theme, &syntax, &renderers, true, false).set_markdown(text)
 }

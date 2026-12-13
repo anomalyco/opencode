@@ -265,9 +265,27 @@ impl CloudflareAiGateway {
             "cloudflare-ai-gateway serves messages",
         )
     }
-}
 
-impl_provider_decision!(CloudflareAiGateway);
+    /// Build a Cloudflare AI Gateway decision model (fails with `ProviderConfiguration` when
+    /// neither `account_id` nor a compatible `base_url` was configured).
+    #[cfg(feature = "decision")]
+    pub fn decision(
+        &self,
+        model_id: impl Into<crate::schema::ids::ModelId>,
+    ) -> crate::error::Result<Model> {
+        self.inner.try_decision(model_id)
+    }
+
+    /// Build a Cloudflare AI Gateway decision model with explicit API selection and/or overrides.
+    #[cfg(feature = "decision")]
+    pub fn decision_with(
+        &self,
+        model_id: impl Into<crate::schema::ids::ModelId>,
+        definition: ModelDefinition,
+    ) -> crate::error::Result<Model> {
+        self.inner.try_decision_with(model_id, definition)
+    }
+}
 
 impl AsRef<Provider> for CloudflareAiGateway {
     fn as_ref(&self) -> &Provider {
@@ -394,5 +412,23 @@ fn build_gateway_provider(config: CloudflareAiGatewayConfig) -> Provider {
     match config.gateway_api_key {
         Some(key) => built.api_key(key),
         None => built,
+    }
+}
+
+#[cfg(all(test, feature = "decision"))]
+mod tests {
+    use super::*;
+    use crate::error::AiErrorReason;
+
+    #[test]
+    fn cloudflare_ai_gateway_decision_without_account_does_not_panic() {
+        let err = CloudflareAiGateway::builder()
+            .build()
+            .decision("@cf/meta/llama-guard-3-8b")
+            .unwrap_err();
+        assert!(matches!(
+            err.reason(),
+            AiErrorReason::ProviderConfiguration { .. }
+        ));
     }
 }

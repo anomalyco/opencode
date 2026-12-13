@@ -10,6 +10,7 @@ import { AutomationTable } from "@opencode/core/automation/sql"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Environment } from "@opencode/core/environment/index"
+import { Environments } from "@opencode/core/environments"
 import { Flag } from "@opencode/core/flag"
 import { Image } from "@opencode/core/image"
 import { Instance } from "@opencode/core/instance/service"
@@ -319,6 +320,10 @@ const automationLayer = AppNodeBuilder.build(
     Bus.node.replace(Bus.configured({ persist: true })),
     SessionExecution.node.replace(execution),
     LocationServiceMap.node.replace(locations),
+    // Virtual directories have nothing to check on disk.
+    Environments.node.replace(
+      Layer.mock(Environments.Service, { availability: () => Effect.succeed({ _tag: "Cold" }) }),
+    ),
   ],
 )
 const it = testEffect(automationLayer)
@@ -2140,7 +2145,9 @@ describe("Automation", () => {
             sessionID,
             name: "note",
             trigger: every("1 minute"),
-            action: code(["// @input: note <<'EOF'", body, "EOF", "return { state: inputs.note }"].join("\n")),
+            action: code(
+              ["// @input: note <<'EOF'", body, "EOF", "return { state: { sessionID, note: inputs.note } }"].join("\n"),
+            ),
           },
           invocation,
         )
@@ -2150,7 +2157,10 @@ describe("Automation", () => {
         yield* TestClock.adjust("1 minute")
         yield* automations.tick
         expect(asked).toHaveLength(1)
-        expect(yield* automations.get(automation.id)).toMatchObject({ lastOutcome: "fired", state: body })
+        expect(yield* automations.get(automation.id)).toMatchObject({
+          lastOutcome: "fired",
+          state: { sessionID, note: body },
+        })
         expect(slack.posts).toEqual([])
       }),
     )
@@ -2409,7 +2419,8 @@ describe("Automation", () => {
         const automations = yield* setup()
         const sessions = yield* Session.Service
         agentRules = [...agentRules, { action: "subagent", resource: "helper", effect: "ask" }]
-        const nested = yield* sessions.create({ parentID: sessionID })
+        const middle = yield* sessions.create({ parentID: sessionID })
+        const nested = yield* sessions.create({ parentID: middle.id })
         const targets: Schema.Json[] = [
           { session: otherID },
           { subagent: "internal" },
@@ -2466,7 +2477,7 @@ describe("Automation", () => {
             runCount: 1,
             state: "before",
           })
-        expect((yield* automations.get(deep.id)).lastOutput).toBe("Subagent depth limit reached (1)")
+        expect((yield* automations.get(deep.id)).lastOutput).toBe("Subagent depth limit reached (2)")
         expect((yield* automations.get(blocked.id)).lastOutput).toBe(
           "Cannot start subagent helper: Permission denied: subagent",
         )
@@ -2483,7 +2494,7 @@ describe("Automation", () => {
         expect(wakes.toSorted()).toEqual(
           [sessionID, sessionID, sessionID, sessionID, sessionID, nested.id, denied.id].toSorted(),
         )
-        expect((yield* sessions.list({ parentID: sessionID })).data.map((session) => session.id)).toEqual([nested.id])
+        expect((yield* sessions.list({ parentID: sessionID })).data.map((session) => session.id)).toEqual([middle.id])
         expect((yield* sessions.list({ parentID: nested.id })).data).toEqual([])
         expect((yield* sessions.list({ parentID: denied.id })).data).toEqual([])
       }),

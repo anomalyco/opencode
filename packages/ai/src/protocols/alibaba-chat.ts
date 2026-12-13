@@ -1,6 +1,5 @@
 import { Effect, Schema } from "effect"
 import { Api } from "../api.js"
-import { Framing } from "../route/framing.js"
 import { Protocol } from "../route/protocol.js"
 import type { LanguageModelCompatibility, Capabilities } from "../schema/index.js"
 import { OpenAIChat } from "./openai-chat.js"
@@ -85,7 +84,7 @@ export const api = Api.http({
   kind: "language",
   protocol,
   path: OpenAIChat.PATH,
-  framing: Framing.sse,
+  framing: OpenAIChat.framing,
   capabilities: (modelID) =>
     modelID.toLowerCase().startsWith("qwen") ? { ...capabilities, cache: { explicit: QWEN } } : capabilities,
 })

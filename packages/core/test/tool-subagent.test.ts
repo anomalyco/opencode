@@ -12,6 +12,7 @@ import { Global } from "@opencode/util/global"
 import { makeGlobalNode, makeLocationNode } from "@opencode/util/effect/app-node"
 import { Database } from "@opencode/core/database/database"
 import { Bus } from "@opencode/core/bus"
+import { Flag } from "@opencode/core/flag"
 import { Config } from "@opencode/core/config"
 import { Location } from "@opencode/core/location"
 import { Model } from "@opencode/core/model"
@@ -127,6 +128,7 @@ const subagentPluginSupervisor = makeLocationNode({
   deps: [
     Agent.node,
     Config.node,
+    Flag.node,
     Model.node,
     Permission.node,
     Session.node,
@@ -346,10 +348,13 @@ describe("SubagentTool", () => {
     ),
   )
 
-  it.live("prevents subagents from launching subagents by default", () =>
+  it.live("refuses subagents beyond the configured depth", () =>
     tmpdirScoped().pipe(
       Effect.flatMap((dir) =>
         Effect.gen(function* () {
+          yield* Effect.promise(() =>
+            Bun.write(path.join(dir.path, "opencode.json"), JSON.stringify({ experimental: { subagent_depth: 1 } })),
+          )
           const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
           const sessions = yield* Session.Service
           const root = yield* sessions.create({ location })
@@ -382,32 +387,31 @@ describe("SubagentTool", () => {
     ),
   )
 
-  it.live("allows nested subagents up to the configured depth", () =>
+  it.live("allows two levels of subagents by default", () =>
     tmpdirScoped().pipe(
       Effect.flatMap((dir) =>
         Effect.gen(function* () {
-          yield* Effect.promise(() =>
-            Bun.write(path.join(dir.path, "opencode.json"), JSON.stringify({ experimental: { subagent_depth: 2 } })),
-          )
           const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
           const sessions = yield* Session.Service
           const root = yield* sessions.create({ location })
           const parent = yield* sessions.create({ parentID: root.id, title: "parent", model: parentModel })
+          const deepest = yield* sessions.create({ parentID: parent.id, title: "deepest", model: parentModel })
           yield* withSubagent(parent.location)
           const locations = yield* LocationServiceMap.Service
           const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
+          const launch = (sessionID: Session.ID) =>
+            executeTool(registry, {
+              sessionID,
+              ...toolIdentity,
+              call: {
+                type: "tool-call",
+                id: `call-nested-subagent-${sessionID}`,
+                name: SubagentTool.name,
+                input: { agent: "reviewer", description: "nested", prompt: "nested review" },
+              },
+            })
 
-          const settled = yield* executeTool(registry, {
-            sessionID: parent.id,
-            ...toolIdentity,
-            call: {
-              type: "tool-call",
-              id: "call-configured-nested-subagent",
-              name: SubagentTool.name,
-              input: { agent: "reviewer", description: "nested", prompt: "should run" },
-            },
-          })
-
+          const settled = yield* launch(parent.id)
           expect(settled).toMatchObject({
             status: "completed",
             output: { status: "running" },
@@ -419,6 +423,58 @@ describe("SubagentTool", () => {
             status: "running",
           })
           expect((yield* sessions.get(outputSessionID(settled.metadata))).parentID).toBe(parent.id)
+
+          expect(yield* launch(deepest.id)).toEqual({
+            status: "error",
+            error: {
+              type: "tool.execution",
+              message: expect.stringContaining("Subagent depth limit reached (2)"),
+            },
+          })
+          expect((yield* sessions.list({ parentID: deepest.id })).data).toHaveLength(0)
+        }),
+      ),
+    ),
+  )
+
+  productionIt.live("lets a general subagent start one more level of subagents", () =>
+    tmpdirScoped().pipe(
+      Effect.flatMap((dir) =>
+        Effect.gen(function* () {
+          const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
+          const sessions = yield* Session.Service
+          const agent = Agent.ID.make("general")
+          const root = yield* sessions.create({ location, model: parentModel })
+          const child = yield* sessions.create({ parentID: root.id, agent, model: parentModel })
+          const grandchild = yield* sessions.create({ parentID: child.id, agent, model: parentModel })
+          yield* withSubagent(root.location)
+          const locations = yield* LocationServiceMap.Service
+          const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(root.location)))
+          const launch = (sessionID: Session.ID) =>
+            executeTool(registry, {
+              sessionID,
+              ...toolIdentity,
+              agent,
+              call: {
+                type: "tool-call",
+                id: `call-general-subagent-${sessionID}`,
+                name: SubagentTool.name,
+                input: { agent: "general", description: "nested", prompt: "nested work" },
+              },
+            })
+
+          const settled = yield* launch(child.id)
+          expect(settled).toMatchObject({ status: "completed", metadata: { status: "running" } })
+          expect((yield* sessions.get(outputSessionID(settled.metadata))).parentID).toBe(child.id)
+
+          expect(yield* launch(grandchild.id)).toEqual({
+            status: "error",
+            error: {
+              type: "tool.execution",
+              message: expect.stringContaining("Subagent depth limit reached (2)"),
+            },
+          })
+          expect((yield* sessions.list({ parentID: grandchild.id })).data).toHaveLength(0)
         }),
       ),
     ),
@@ -1047,5 +1103,78 @@ describe("SubagentJob cancellation", () => {
       expect(interrupts).toEqual([cancelChild])
       expect(claimed.has(shutdownChild)).toBe(true)
     }),
+  )
+
+  completionIt.live("strips the inherited persistent variant for OpenAI subagents while preserving ordinary variants", () =>
+    tmpdirScoped().pipe(
+      Effect.flatMap((dir) =>
+        Effect.gen(function* () {
+          const sessions = yield* Session.Service
+          const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
+          const persistentParent = yield* sessions.create({
+            location,
+            model: Model.Ref.make({
+              providerID: Provider.ID.openai,
+              id: Model.ID.make("gpt-6.3-astra"),
+              variant: Model.VariantID.make("persistent"),
+            }),
+            title: "Persistent parent",
+          })
+          const highParent = yield* sessions.create({
+            location,
+            model: Model.Ref.make({
+              providerID: Provider.ID.openai,
+              id: Model.ID.make("gpt-6.3-astra"),
+              variant: Model.VariantID.make("high"),
+            }),
+            title: "High parent",
+          })
+          yield* withSubagent(location)
+          const locations = yield* LocationServiceMap.Service
+          const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(location)))
+          const snapshot = yield* registry.snapshot()
+
+          const fromPersistent = yield* snapshot.execute({
+            sessionID: persistentParent.id,
+            agent: Agent.defaultID,
+            messageID: SessionMessage.ID.create(),
+            call: {
+              type: "tool-call",
+              id: "call-sub-persistent",
+              name: SubagentTool.name,
+              input: { agent: "fallback", description: "sub from persistent", prompt: "review" },
+            },
+          })
+          const persistentChild = yield* sessions.get(outputSessionID(fromPersistent.metadata))
+          expect(persistentChild.model).toEqual(
+            Model.Ref.make({
+              providerID: Provider.ID.openai,
+              id: Model.ID.make("gpt-6.3-astra"),
+              variant: Model.VariantID.make("default"),
+            }),
+          )
+
+          const fromHigh = yield* snapshot.execute({
+            sessionID: highParent.id,
+            agent: Agent.defaultID,
+            messageID: SessionMessage.ID.create(),
+            call: {
+              type: "tool-call",
+              id: "call-sub-high",
+              name: SubagentTool.name,
+              input: { agent: "fallback", description: "sub from high", prompt: "review" },
+            },
+          })
+          const highChild = yield* sessions.get(outputSessionID(fromHigh.metadata))
+          expect(highChild.model).toEqual(
+            Model.Ref.make({
+              providerID: Provider.ID.openai,
+              id: Model.ID.make("gpt-6.3-astra"),
+              variant: Model.VariantID.make("high"),
+            }),
+          )
+        }),
+      ),
+    ),
   )
 })

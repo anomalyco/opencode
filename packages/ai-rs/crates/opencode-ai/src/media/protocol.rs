@@ -27,11 +27,6 @@ use crate::schema::options::{HttpOptions, NativeMetadata, NativeOptions, deep_me
 use crate::secret::Secret;
 use crate::transport::{BoxFuture, ExecutedResponse, HttpMiddleware, HttpRequest};
 
-/// Cap on read-retry backoff for queued `status` and `result` GET calls (30 seconds).
-pub const READ_RETRY_MAX_DELAY: Duration = Duration::from_secs(30);
-/// Maximum retries for transient `status`/`result` GET failures.
-pub const READ_RETRY_MAX_ATTEMPTS: usize = 8;
-
 /// Kind of media route.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaProtocolKind {
@@ -50,49 +45,23 @@ pub enum MediaMode {
 /// Wire body produced by a media protocol's request encoder.
 #[derive(Debug, Clone)]
 pub enum MediaBody {
-    Json {
-        value: Map<String, Value>,
-        query: Vec<(String, String)>,
-    },
+    Json(Map<String, Value>),
     Multipart(MultipartForm),
-    #[allow(dead_code)]
-    Binary {
-        value: Bytes,
-        content_type: String,
-        query: Vec<(String, String)>,
-    },
 }
 
 impl MediaBody {
     pub fn json(value: Map<String, Value>) -> Self {
-        Self::Json {
-            value,
-            query: Vec::new(),
-        }
-    }
-
-    #[allow(dead_code)]
-    pub fn json_with_query(value: Map<String, Value>, query: Vec<(String, String)>) -> Self {
-        Self::Json { value, query }
+        Self::Json(value)
     }
 
     pub fn multipart(form: MultipartForm) -> Self {
         Self::Multipart(form)
     }
 
-    #[allow(dead_code)]
-    pub fn binary(value: impl Into<Bytes>, content_type: impl Into<String>) -> Self {
-        Self::Binary {
-            value: value.into(),
-            content_type: content_type.into(),
-            query: Vec::new(),
-        }
-    }
-
     pub fn json_object(&self) -> Option<&Map<String, Value>> {
         match self {
-            Self::Json { value, .. } => Some(value),
-            _ => None,
+            Self::Json(value) => Some(value),
+            Self::Multipart(_) => None,
         }
     }
 }
@@ -178,18 +147,6 @@ impl MediaIdentity {
                 .with_source(err)
         })?;
         Ok((output, value))
-    }
-
-    /// Deserialize a single JSON stream frame, retaining the raw frame on `reason.body`.
-    #[allow(dead_code)]
-    pub fn decode_frame<T: DeserializeOwned>(&self, frame: &str) -> Result<T> {
-        serde_json::from_str::<T>(frame).map_err(|err| {
-            self.frame_error(
-                format!("{} sent an invalid stream event", self.name),
-                Some(frame.to_owned()),
-            )
-            .with_source(err)
-        })
     }
 }
 
@@ -375,7 +332,7 @@ impl PollContext {
     /// Resolve download credentials for `url` if and only if `url` shares origin with this route's `base_url`.
     ///
     /// Credentials and scoped call middleware never leave the provider's origin.
-    pub fn credentials(&self, url: &str) -> Result<DownloadCredentials> {
+    pub async fn credentials(&self, url: &str) -> Result<DownloadCredentials> {
         let (Ok(base), Ok(target)) = (url::Url::parse(&self.base_url), url::Url::parse(url)) else {
             return Ok(DownloadCredentials::default());
         };
@@ -386,10 +343,11 @@ impl PollContext {
         for (k, v) in &self.exchange_headers {
             req.set_header(k.clone(), v.clone());
         }
-        if let Some((k, v)) = self
+        for (k, v) in self
             .model
             .auth()
-            .resolve(self.model.provider(), self.api_key.as_ref())?
+            .resolve_async(self.model.provider(), self.api_key.as_ref())
+            .await?
         {
             req.set_header(k, v);
         }
@@ -417,7 +375,6 @@ impl PollContext {
 /// Wire protocol implemented by image APIs.
 #[cfg(feature = "image")]
 pub trait ImageRouteProtocol: Send + Sync {
-    #[allow(dead_code)]
     fn id(&self) -> &'static str;
     fn kind(&self) -> MediaProtocolKind;
 
@@ -514,7 +471,6 @@ pub trait ImageRouteProtocol: Send + Sync {
 /// Wire protocol implemented by video APIs.
 #[cfg(feature = "video")]
 pub trait VideoRouteProtocol: Send + Sync {
-    #[allow(dead_code)]
     fn id(&self) -> &'static str;
     fn kind(&self) -> MediaProtocolKind;
 
@@ -627,26 +583,18 @@ pub(crate) async fn submit_media_body(
     path: &str,
     body: &MediaBody,
 ) -> Result<ExecutedResponse> {
-    let url = build_media_url(&exchange.base_url, path, body, &exchange.query)?;
+    let url = build_media_url(&exchange.base_url, path, &exchange.query)?;
     let mut req = HttpRequest::new("POST", url.clone());
     for (k, v) in &exchange.headers {
         req.set_header(k.clone(), v.clone());
     }
     match body {
-        MediaBody::Json { value, .. } => {
+        MediaBody::Json(value) => {
             let bytes = serde_json::to_vec(value).map_err(|err| {
                 AiError::invalid_request(format!("Failed to serialize request body: {err}"))
             })?;
             req.set_header("content-type", "application/json");
             req.body = Some(Bytes::from(bytes));
-        }
-        MediaBody::Binary {
-            value,
-            content_type,
-            ..
-        } => {
-            req.set_header("content-type", content_type.clone());
-            req.body = Some(value.clone());
         }
         MediaBody::Multipart(form) => {
             // Remove any caller-supplied content-type so the multipart boundary is authoritative.
@@ -656,9 +604,10 @@ pub(crate) async fn submit_media_body(
             req.body = Some(bytes);
         }
     }
-    if let Some((k, v)) = model
+    for (k, v) in model
         .auth()
-        .resolve(model.provider(), exchange.api_key.as_ref())?
+        .resolve_async(model.provider(), exchange.api_key.as_ref())
+        .await?
     {
         req.set_header(k, v);
     }
@@ -685,9 +634,10 @@ pub(crate) async fn call_followup(
     for (k, v) in &exchange.headers {
         req.set_header(k.clone(), v.clone());
     }
-    if let Some((k, v)) = model
+    for (k, v) in model
         .auth()
-        .resolve(model.provider(), exchange.api_key.as_ref())?
+        .resolve_async(model.provider(), exchange.api_key.as_ref())
+        .await?
     {
         req.set_header(k, v);
     }
@@ -711,30 +661,10 @@ pub(crate) async fn call_get_with_retry(
     exchange: &ResolvedExchange,
     path: &str,
 ) -> Result<ExecutedResponse> {
-    let mut attempt = 0usize;
-    loop {
-        match call_followup(client, model, exchange, "GET", path).await {
-            Ok(resp) => return Ok(resp),
-            Err(err) if err.is_retryable() && attempt < READ_RETRY_MAX_ATTEMPTS => {
-                let exp_secs = 1u64.checked_shl(attempt as u32).unwrap_or(30).min(30);
-                let base_delay = Duration::from_secs(exp_secs).min(READ_RETRY_MAX_DELAY);
-                let delay = match err.reason() {
-                    AiErrorReason::RateLimit {
-                        retry_after: Some(d),
-                        ..
-                    }
-                    | AiErrorReason::Provider {
-                        retry_after: Some(d),
-                        ..
-                    } => base_delay.max(*d).min(READ_RETRY_MAX_DELAY),
-                    _ => base_delay,
-                };
-                attempt += 1;
-                client.clock().sleep(delay).await;
-            }
-            Err(err) => return Err(err),
-        }
-    }
+    crate::media::job::retry_read(client.clock(), || {
+        call_followup(client, model, exchange, "GET", path)
+    })
+    .await
 }
 
 pub(crate) fn make_poll_context(
@@ -757,7 +687,6 @@ pub(crate) fn make_poll_context(
 fn build_media_url(
     base_url: &str,
     path: &str,
-    body: &MediaBody,
     extra_query: &BTreeMap<String, String>,
 ) -> Result<String> {
     let base_trimmed = base_url.trim_end_matches('/');
@@ -770,19 +699,6 @@ fn build_media_url(
     let mut parsed = url::Url::parse(&combined).map_err(|err| {
         AiError::invalid_request(format!("Invalid request URL `{combined}`: {err}"))
     })?;
-
-    let body_query = match body {
-        MediaBody::Json { query, .. } | MediaBody::Binary { query, .. } => Some(query.as_slice()),
-        MediaBody::Multipart(_) => None,
-    };
-    if let Some(items) = body_query
-        && !items.is_empty()
-    {
-        let mut pairs = parsed.query_pairs_mut();
-        for (k, v) in items {
-            pairs.append_pair(k, v);
-        }
-    }
     if !extra_query.is_empty() {
         apply_query_overrides(&mut parsed, extra_query);
     }
@@ -1125,25 +1041,6 @@ pub fn total_tokens(
         return None;
     }
     Some(input.unwrap_or(0).saturating_add(output.unwrap_or(0)))
-}
-
-/// Helper for merging JSON objects while skipping `Value::Null` entries unless explicitly preserved.
-#[allow(dead_code)]
-pub fn merge_defined(
-    base: Map<String, Value>,
-    overlay: Option<&Map<String, Value>>,
-) -> Map<String, Value> {
-    let mut out = base;
-    if let Some(ov) = overlay {
-        let mut clean = Map::new();
-        for (k, v) in ov {
-            if !v.is_null() {
-                clean.insert(k.clone(), v.clone());
-            }
-        }
-        deep_merge_json(&mut out, clean);
-    }
-    out
 }
 
 /// Build an `Unsupported` error when a job verb is called on a non-queued route.

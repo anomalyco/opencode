@@ -58,11 +58,12 @@ if [ "$channel" = latest ]; then
 fi
 
 # What each channel builds and publishes.
+# Desktop builds are paused (desktop=false) after removing Electron until the unified Rune desktop release workflow lands.
 case "$channel" in
-  latest) npm_tag=latest cli=true desktop=true node=false release=true ;;
-  dev) npm_tag=dev cli=true desktop=true node=true release=false ;;
-  beta) npm_tag="" cli=false desktop=true node=false release=false ;;
-  pr) npm_tag=pr cli=true desktop=true node=true release=true ;;
+  latest) npm_tag=latest cli=true desktop=false node=false release=true ;;
+  dev) npm_tag=dev cli=true desktop=false node=true release=false ;;
+  beta) npm_tag="" cli=false desktop=false node=false release=false ;;
+  pr) npm_tag=pr cli=true desktop=false node=true release=true ;;
 esac
 dry_run=false
 if [ "$channel" = pr ]; then dry_run=true; fi

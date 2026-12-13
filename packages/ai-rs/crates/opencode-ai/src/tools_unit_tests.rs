@@ -763,9 +763,6 @@ fn plan_tool_updates_all_combinations() {
         fn path(&self) -> &'static str {
             "/test"
         }
-        fn native_keys(&self) -> &'static [&'static str] {
-            &[]
-        }
         fn tool_update_kinds(&self) -> &'static [ToolUpdateKind] {
             ALL_UPDATES
         }
@@ -828,9 +825,6 @@ fn plan_tool_updates_counts_namespace_redefinition_as_remove() {
         }
         fn path(&self) -> &'static str {
             "/test"
-        }
-        fn native_keys(&self) -> &'static [&'static str] {
-            &[]
         }
         fn tool_update_kinds(&self) -> &'static [ToolUpdateKind] {
             ALL_UPDATES

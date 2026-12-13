@@ -8,7 +8,7 @@ use std::sync::Arc;
 use opencode_api::generated::V2Event;
 use opencode_local::cli_config::{Info, Markdown as MarkdownMode, Session as SessionConfig, Tabs, TabsMode};
 use opencode_tui::Deps;
-use opencode_ui::markdown::{CodeBlockKind, CodeBlockRenderers, MarkdownParser, ShownBlock};
+use opencode_tui_ui::markdown::{CodeBlockKind, CodeBlockRenderers, MarkdownParser, ShownBlock};
 use opentui::style::Color;
 use serde_json::{Value, json};
 
@@ -346,7 +346,7 @@ fn parser_count(
 ) -> Option<usize> {
     let pattern = opencode_tui::routes::session::find::find_pattern(query);
     let mut parser = MarkdownParser::new(h.app.app()).unwrap();
-    let syntax = opencode_ui::code::syntax_theme(&h.tui.page());
+    let syntax = opencode_tui_ui::code::syntax_theme(&h.tui.page());
     let parsed = parser.parse(h.app.app(), source.trim(), renderers, conceal, &syntax, |spans, icx| {
         opencode_tui::features::session_links::transform_readonly(&h.tui, spans, icx)
     });

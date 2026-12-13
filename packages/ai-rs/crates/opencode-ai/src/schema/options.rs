@@ -267,9 +267,9 @@ pub(crate) fn format_cache_ttl(duration: Duration) -> String {
         return format!("{}ms", duration.as_millis());
     }
     let secs = duration.as_secs();
-    if secs > 0 && secs % 3600 == 0 {
+    if secs > 0 && secs.is_multiple_of(3600) {
         format!("{}h", secs / 3600)
-    } else if secs > 0 && secs % 60 == 0 {
+    } else if secs > 0 && secs.is_multiple_of(60) {
         format!("{}m", secs / 60)
     } else {
         format!("{secs}s")
@@ -381,12 +381,19 @@ impl CacheHint {
     }
 
     /// Format `self.ttl` as the canonical wire TTL string, when set.
+    #[cfg(any(
+        test,
+        proto_anthropic_messages,
+        proto_openai_chat,
+        feature = "amazon-bedrock"
+    ))]
     pub(crate) fn ttl_wire(&self) -> Option<String> {
         self.ttl.map(format_cache_ttl)
     }
 }
 
 /// Check whether `value` matches the models.dev cache TTL grammar (`^\d+(ms|s|m|h|d)$`).
+#[cfg(any(test, proto_anthropic_messages))]
 pub(crate) fn is_valid_cache_ttl(value: &str) -> bool {
     let suffix_len = if value.ends_with("ms") {
         2
@@ -634,7 +641,7 @@ impl ClientTls {
 }
 
 /// HTTP transport overrides shared across providers, models, and requests.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 #[non_exhaustive]
 pub struct HttpOptions {
     /// HTTP headers associated with the request or response.
@@ -652,6 +659,19 @@ pub struct HttpOptions {
     pub encoding: Option<RequestEncoding>,
     /// TLS.
     pub tls: Option<ClientTls>,
+}
+
+impl std::fmt::Debug for HttpOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpOptions")
+            .field("headers", &crate::secret::RedactedHeaders(&self.headers))
+            .field("query", &crate::secret::RedactedQuery(&self.query))
+            .field("timeout", &self.timeout)
+            .field("body", &self.body)
+            .field("encoding", &self.encoding)
+            .field("tls", &self.tls)
+            .finish()
+    }
 }
 
 impl HttpOptions {

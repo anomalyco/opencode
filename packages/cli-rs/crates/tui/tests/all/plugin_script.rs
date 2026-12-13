@@ -136,7 +136,8 @@ export default define((setup) => {
     let sources = Sources::from_files([("plugin.toml", "id = \"test.ask\""), ("init.js", init)]);
     let h = home(define(&sources, None).unwrap().0);
     frames(&h);
-    let options = opencode_ui::dialog::DialogOptions::new(opencode_ui::dialog::DialogSize::Medium).key("host.approval");
+    let options =
+        opencode_tui_ui::dialog::DialogOptions::new(opencode_tui_ui::dialog::DialogSize::Medium).key("host.approval");
     h.tui.dialogs.replace(|cx| opentui::prelude::View::new(&cx.app), None, options);
     _ = h.tui.keymap.dispatch("ask", None);
     h.wait_for("answer=undefined");

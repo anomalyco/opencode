@@ -415,14 +415,15 @@ function route(
     if (!protocol || !api) return undefined
     return { protocol, ...(api.base_url ? { baseURL: api.base_url } : {}) }
   }
-  // A transcription model names the transcription protocol of its `transcriptions` API
-  // (`protocols/openai-transcription`), which isn't a provider package: it's kept for the model's caller to load.
+  // A transcription model runs through its `transcriptions` API's entrypoint (`providers/<P>/transcriptions`), and is
+  // skipped when this build can't load one.
   if (model.type === "transcription") {
-    const api = apis.find(([protocol, entry]) => protocol === "transcriptions" && entry.sdk?.opencodeai)?.[1]
-    if (!api?.sdk?.opencodeai) return undefined
+    const [, api, opencodeai] =
+      apis.find(([protocol, , opencodeai]) => protocol === "transcriptions" && opencodeai) ?? []
+    if (!api || !opencodeai) return undefined
     return {
       protocol: "transcriptions",
-      package: api.sdk.opencodeai,
+      package: opencodeai,
       ...(api.base_url ? { baseURL: api.base_url } : {}),
     }
   }
@@ -648,7 +649,11 @@ function withPromotions(cases: readonly DateCase[]): DateCase[] {
   })
 }
 
-const nextDay = (day: string) => new Date(Date.parse(`${day}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10)
+// models.dev dates are unvalidated strings: one that isn't a day, or whose next day is past the last Date, has none.
+const nextDay = (day: string) => {
+  const next = new Date(Date.parse(`${day}T00:00:00Z`) + 86_400_000)
+  return Number.isNaN(next.getTime()) ? undefined : next.toISOString().slice(0, 10)
+}
 
 // A model's own price for a while ("half price until December"). Its price here stays the base price, as it always
 // has; the promotion says what models.dev charges against it, and until when.
@@ -1018,6 +1023,8 @@ export const layer = (options?: Options) =>
 
       const source = options?.url || defaultSource
       const fetch = options?.fetch ?? true
+      const background = fetch && !process.argv.includes("--get-yargs-completions")
+      const scope = yield* Effect.scope
       const useKV = !options?.file
       const userAgent = App.useragent(app)
       const key = cacheKey(source)
@@ -1055,10 +1062,18 @@ export const layer = (options?: Options) =>
 
       const loadFromCache = Effect.fnUntraced(function* () {
         if (!useKV) return
-        const value = yield* kv.get(key)
-        if (value === undefined) return
+        const value = yield* kv.get(key, { onInvalid: null })
         const cached = Schema.decodeUnknownOption(Cache)(value)
-        if (Option.isNone(cached) || cached.value.version !== app.version) {
+        if (Option.isNone(cached)) {
+          const meta = yield* kv.get(metaKey)
+          if (value === undefined && meta === undefined) return
+          yield* evictCache()
+          // Startup refresh may already have trusted this metadata. Repair while serving the bundled snapshot.
+          if (meta !== undefined && background && options?.snapshot !== false)
+            yield* refresh(true).pipe(Effect.forkIn(scope))
+          return
+        }
+        if (cached.value.version !== app.version) {
           yield* evictCache()
           return
         }
@@ -1163,7 +1178,7 @@ export const layer = (options?: Options) =>
       const get = (speeds = false, promotions = false) =>
         cached.pipe(Effect.map((snapshots) => view(snapshots, speeds, promotions)))
 
-      const refresh = Effect.fn("ModelsDev.refresh")(function* (force = false) {
+      const refresh: Interface["refresh"] = Effect.fn("ModelsDev.refresh")(function* (force = false) {
         yield* lock
           .withPermit(
             Effect.gen(function* () {
@@ -1214,8 +1229,7 @@ export const layer = (options?: Options) =>
           )
       })
 
-      if (fetch && !process.argv.includes("--get-yargs-completions"))
-        yield* Effect.forkScoped(refresh().pipe(Effect.repeat(Schedule.spaced(ttl)), Effect.ignore))
+      if (background) yield* Effect.forkScoped(refresh().pipe(Effect.repeat(Schedule.spaced(ttl)), Effect.ignore))
 
       return Service.of({ get, refresh })
     }),

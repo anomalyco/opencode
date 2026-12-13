@@ -47,26 +47,6 @@ use crate::transport::sse::{SseOptions, SseStream};
 const ADAPTER: &str = "openai-chat";
 const RESERVED_REASONING_FIELDS: &[&str] = &["role", "content", "refusal", "tool_calls"];
 
-pub const NATIVE_KEYS: &[&str] = &[
-    "store",
-    "metadata",
-    "safetyIdentifier",
-    "streamOptions",
-    "topLogprobs",
-    "reasoningEffort",
-    "reasoningSummary",
-    "include",
-    "textVerbosity",
-    "serviceTier",
-    "truncation",
-    "allowedTools",
-    "maxToolCalls",
-    "parallelToolCalls",
-    "contextManagement",
-    "reasoningMode",
-    "reasoningContext",
-];
-
 /// Hook transforming a lowered assistant message JSON object for a Chat dialect.
 pub type AssistantTransform<'a> =
     &'a dyn Fn(&AssistantMessage, Map<String, Value>) -> Map<String, Value>;
@@ -387,10 +367,6 @@ impl LanguageProtocol for OpenAiChatProtocol {
 
     fn path(&self) -> &'static str {
         "/chat/completions"
-    }
-
-    fn native_keys(&self) -> &'static [&'static str] {
-        NATIVE_KEYS
     }
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
@@ -2073,6 +2049,7 @@ impl ParserState {
         }
     }
 
+    #[cfg(feature = "venice")]
     pub fn latest_tool_index(&self) -> Option<usize> {
         self.latest_tool_index
     }

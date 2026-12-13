@@ -1,0 +1,447 @@
+//! Safe headless `libghostty-vt` emulator (`VtCore`): lifecycle, VT byte feeding, resize reflow,
+//! and scrollback. Selection lives in `selection.rs`; input encoding in `input.rs`; render
+//! extraction in `render_extract.rs`; raw C FFI ownership lives inside private `ghostty`.
+
+#![forbid(unsafe_code)]
+
+use std::collections::VecDeque;
+use std::sync::Arc;
+
+use crate::compress::StepOutcome;
+use crate::ffi::{GHOSTTY_MODE_COLOR_SCHEME_REPORT, GhosttyMode, GhosttySizeReportSize};
+use crate::ghostty::encode::{KeyEncoder, MouseEncoder};
+use crate::ghostty::render::RenderScratch;
+use crate::ghostty::{self, CallbackState, OwnedTerminal, TerminalString};
+use crate::theme::TerminalTheme;
+use crate::types::{GridPoint, ScrollOp, TerminalRow, VtEvent};
+
+/// Standard `libghostty-vt` page size (`Page.layout(std_capacity).total_size` = 392 KiB).
+const GHOSTTY_STD_PAGE_BYTES: usize = 392 * 1024;
+
+/// Explicit cache-validity state since the previous [`VtCore::snapshot`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SnapshotDirty {
+    /// Only viewport scrolling may have moved rows since the last snapshot; cached rows stay valid.
+    Clean,
+    /// Terminal output, theme, resize, selection, or search changed since the last snapshot.
+    Dirty,
+}
+
+/// Computes `GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES` to retain ~`scrollback_lines` (official
+/// OpenCode: `scrollback: 10_000` in `packages/gui-plugins/src/terminal/terminal.tsx`) at the
+/// terminal's column width instead of a flat 2,048 B/line ceiling (~20 MiB even at 80-120 cols).
+///
+/// Ghostty packs each `Row` header and each `Cell` into 8 bytes (`src/terminal/page.zig`). Clamping
+/// width to `80..=240` avoids pruning history during narrow splits while capping extreme widths at
+/// ~20 MiB. Two standard pages of slack cover the active-boundary partial page and Ghostty's
+/// `page_size + item_size > max_bytes` pruning rule (`PageList.zig`).
+fn scrollback_max_bytes(scrollback_lines: usize, cols: u16, rows: u16) -> usize {
+    if scrollback_lines == 0 {
+        return 0;
+    }
+    let clamped_cols = usize::from(cols.clamp(80, 240));
+    let row_bytes = 8 + 8 * clamped_cols;
+    let total_rows = scrollback_lines.saturating_add(usize::from(rows.max(1)));
+    let grid_bytes = total_rows.saturating_mul(row_bytes);
+    grid_bytes
+        .saturating_add(grid_bytes / 24)
+        .saturating_add(GHOSTTY_STD_PAGE_BYTES * 2)
+}
+
+pub struct VtCore {
+    // Field declaration order preserves child-before-parent teardown automatically on drop or
+    // partial-init unwind: encoders and render scratch free first, then `OwnedTerminal` frees its
+    // `search`, its `term`, and finally its pinned `CallbackState` box.
+    pub(crate) mouse: MouseEncoder,
+    pub(crate) key: KeyEncoder,
+    pub(crate) render: RenderScratch,
+    pub(crate) term: OwnedTerminal,
+    pub(crate) theme: TerminalTheme,
+    pub(crate) title: String,
+    pub(crate) pwd: String,
+    pub(crate) has_selection: bool,
+    pub(crate) snapshot_dirty: SnapshotDirty,
+    pub(crate) row_cache: rune_core::HashMap<u128, Arc<TerminalRow>>,
+    pub(crate) row_lru: VecDeque<u128>,
+    pub(crate) last_viewport_rows: Vec<Arc<TerminalRow>>,
+    /// Reusable UTF-8 spill buffer for multi-codepoint grapheme clusters (> 15 B).
+    pub(crate) grapheme_overflow: Vec<u8>,
+    /// Finished commands, from the shell's OSC 133 marks (`marks.rs`).
+    pub(crate) marks: crate::marks::Marks,
+    /// Configured scrollback target in physical lines (`TerminalConfig::scrollback_lines`).
+    scrollback_lines: usize,
+    /// Last `GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES` value applied to `self.term`.
+    scrollback_max_bytes: usize,
+    /// Bytes fed so far: a program's output, a restored screen, a clear.
+    pub(crate) written: u64,
+    /// True when `row_cache`, `title`, or `pwd` changed since `worker_cache_bytes` was last synced.
+    pub(crate) cache_bytes_dirty: bool,
+}
+
+impl VtCore {
+    pub fn new(
+        cols: u16,
+        rows: u16,
+        scrollback_lines: usize,
+        theme: TerminalTheme,
+    ) -> Result<Self, String> {
+        let (cols, rows) = (cols.max(1), rows.max(1));
+        // Scrollback is capped by bytes only (no line cap): a line cap makes Ghostty free and
+        // zero a page each time the oldest one ages out, which was 59% of feeding plain output
+        // (69 MB/s against 306 MB/s with the byte cap alone); the byte cap reuses the page.
+        // Scaled to the terminal's column width instead of flat 2,048 B/line so 80-120 col
+        // panes retain ~10k lines (packages/gui-plugins/src/terminal/terminal.tsx) at 7-10 MiB
+        // rather than 20 MiB (20-30k lines).
+        let max_bytes = scrollback_max_bytes(scrollback_lines, cols, rows);
+        let term = OwnedTerminal::new(cols, rows, theme.dark, max_bytes)?;
+        let render = RenderScratch::new()?;
+        let key = KeyEncoder::new()?;
+        let mouse = MouseEncoder::new()?;
+
+        let mut core = Self {
+            mouse,
+            key,
+            render,
+            term,
+            theme: theme.clone(),
+            title: String::new(),
+            pwd: String::new(),
+            has_selection: false,
+            snapshot_dirty: SnapshotDirty::Dirty,
+            row_cache: rune_core::HashMap::default(),
+            row_lru: VecDeque::new(),
+            last_viewport_rows: Vec::new(),
+            grapheme_overflow: Vec::new(),
+            marks: Default::default(),
+            scrollback_lines,
+            scrollback_max_bytes: max_bytes,
+            written: 0,
+            cache_bytes_dirty: false,
+        };
+        core.apply_theme_colors(&theme);
+        Ok(core)
+    }
+
+    pub(crate) fn cb(&self) -> &CallbackState {
+        self.term.cb()
+    }
+
+    pub(crate) fn cb_mut(&mut self) -> &mut CallbackState {
+        self.term.cb_mut()
+    }
+
+    fn apply_theme_colors(&mut self, theme: &TerminalTheme) {
+        let palette = theme.full_palette_ffi();
+        self.term.apply_theme_colors(
+            theme.fg.to_ffi(),
+            theme.bg.to_ffi(),
+            theme.cursor.to_ffi(),
+            &palette,
+        );
+    }
+
+    pub fn set_theme(&mut self, theme: TerminalTheme) {
+        let scheme_changed = self.theme.dark != theme.dark;
+        self.cb_mut().dark_scheme = theme.dark;
+        self.apply_theme_colors(&theme);
+        self.theme = theme;
+        self.snapshot_dirty = SnapshotDirty::Dirty;
+        self.row_cache.clear();
+        self.row_lru.clear();
+        self.cache_bytes_dirty = true;
+        if scheme_changed
+            && self.mode_enabled(GHOSTTY_MODE_COLOR_SCHEME_REPORT)
+            && let Some(report) = self.color_scheme_report()
+        {
+            self.cb_mut().pty_writes.extend_from_slice(&report);
+        }
+    }
+
+    pub fn color_scheme_report(&self) -> Option<Vec<u8>> {
+        ghostty::color_scheme_report(self.theme.dark)
+    }
+
+    /// Feeds a program's output, stopping at each OSC 133 mark to note it where the cursor is.
+    pub fn feed(&mut self, bytes: &[u8]) {
+        self.written += bytes.len() as u64;
+        let mut rest = bytes;
+        while let Some((end, body)) = self.marks.next(rest) {
+            self.feed_vt(&rest[..end]);
+            let prompt_row = if body.first() == Some(&b'A') {
+                self.cursor_row_id()
+            } else {
+                None
+            };
+            if self.marks.step(&body, prompt_row) {
+                self.cache_bytes_dirty = true;
+            }
+            rest = &rest[end..];
+        }
+        self.feed_vt(rest);
+    }
+
+    /// The emulator's id for the row the cursor is on, while it's in view.
+    #[cold]
+    #[inline(never)]
+    fn cursor_row_id(&mut self) -> Option<u128> {
+        let mut frame = self.render.update(&self.term);
+        let cursor = frame.cursor();
+        if !cursor.viewport_has_value {
+            return None;
+        }
+        let target = u32::from(cursor.viewport_y);
+        let mut rows = frame.rows_iter();
+        let mut row_idx = 0u32;
+        while let Some(row) = rows.next_row() {
+            if row_idx == target {
+                return Some(row.id_and_dirty().0);
+            }
+            row_idx = row_idx.saturating_add(1);
+        }
+        None
+    }
+
+    #[inline]
+    fn feed_vt(&mut self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        self.term.vt_write(bytes);
+        self.snapshot_dirty = SnapshotDirty::Dirty;
+        let cb = self.cb_mut();
+        let title_dirty = std::mem::take(&mut cb.title_dirty);
+        let pwd_dirty = std::mem::take(&mut cb.pwd_dirty);
+        if title_dirty || pwd_dirty {
+            self.sync_dirty_strings_cold(title_dirty, pwd_dirty);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn sync_dirty_strings_cold(&mut self, title_dirty: bool, pwd_dirty: bool) {
+        if title_dirty {
+            self.title = self.term.query_string(TerminalString::Title);
+            self.cache_bytes_dirty = true;
+            let title = self.title.clone();
+            self.cb_mut().events.push(VtEvent::TitleChanged(title));
+        }
+        if pwd_dirty {
+            self.pwd = self.term.query_string(TerminalString::Pwd);
+            self.cache_bytes_dirty = true;
+            let pwd = self.pwd.clone();
+            self.cb_mut().events.push(VtEvent::PwdChanged(pwd));
+        }
+    }
+
+    pub fn take_pty_writes(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.cb_mut().pty_writes)
+    }
+
+    pub fn take_events(&mut self) -> Vec<VtEvent> {
+        std::mem::take(&mut self.cb_mut().events)
+    }
+
+    pub fn render_held(&self) -> bool {
+        self.cb().render_held
+    }
+
+    pub fn clear_render_hold(&mut self) {
+        self.cb_mut().render_held = false;
+    }
+
+    pub fn resize(&mut self, cols: u16, rows: u16, cell_w_px: u32, cell_h_px: u32) {
+        let (cols, rows, cw, ch) = (cols.max(1), rows.max(1), cell_w_px.max(1), cell_h_px.max(1));
+        self.cb_mut().size = GhosttySizeReportSize {
+            rows,
+            columns: cols,
+            cell_width: cw,
+            cell_height: ch,
+        };
+        let new_max = scrollback_max_bytes(self.scrollback_lines, cols, rows);
+        // Monotonic high-water: raise before reflow on widen, never lower on narrow so a transient
+        // split-pane drag cannot permanently prune soft-wrapped lines (idle LZ4 compression keeps
+        // cold pages shrunk regardless of width).
+        if new_max > self.scrollback_max_bytes {
+            self.scrollback_max_bytes = new_max;
+            self.term.set_scrollback_max_bytes(new_max);
+        }
+        self.term.resize(cols, rows, cw, ch);
+        self.snapshot_dirty = SnapshotDirty::Dirty;
+        self.row_cache.clear();
+        self.row_lru.clear();
+        self.cache_bytes_dirty = true;
+    }
+
+    /// Opaque activity token bumped by `libghostty-vt` when scrollback compression work changes.
+    pub(crate) fn compression_activity(&self) -> u64 {
+        self.term.compression_activity()
+    }
+
+    /// Performs one bounded incremental LZ4 compression step on cold off-screen scrollback pages.
+    pub(crate) fn compress_incremental(&mut self) -> StepOutcome {
+        self.term.compress_incremental()
+    }
+
+    /// Row IDs currently visible in the viewport (used to preserve surviving screen marks on ED 3).
+    #[cold]
+    #[inline(never)]
+    fn viewport_row_ids(&mut self) -> Vec<u128> {
+        let mut frame = self.render.update(&self.term);
+        let mut rows = frame.rows_iter();
+        let mut ids = Vec::new();
+        while let Some(row) = rows.next_row() {
+            ids.push(row.id_and_dirty().0);
+        }
+        ids
+    }
+
+    /// Clears scrollback (`ED 3`), and when on the primary screen resets the high-water byte cap
+    /// back to the current pane size and drops cleared scrollback OSC 133 marks while preserving
+    /// the in-flight prompt and surviving visible screen marks.
+    pub(crate) fn clear_scrollback(&mut self) {
+        let alt_screen = self.term.is_alt_screen();
+        self.feed(b"\x1b[3J");
+        if !alt_screen {
+            let size = self.cb().size;
+            let target = scrollback_max_bytes(self.scrollback_lines, size.columns, size.rows);
+            if target != self.scrollback_max_bytes {
+                self.scrollback_max_bytes = target;
+                self.term.set_scrollback_max_bytes(target);
+            }
+            if !self.marks.is_empty() {
+                let visible_ids = self.viewport_row_ids();
+                self.marks.clear_history(&visible_ids);
+            }
+        }
+        self.trim_row_cache();
+    }
+
+    /// Whether off-screen `row_cache`, an idle search handle, or empty callback scratch queues
+    /// hold reclaimable state.
+    pub(crate) fn has_cached_rows(&self) -> bool {
+        let cb = self.cb();
+        !self.row_cache.is_empty()
+            || !self.row_lru.is_empty()
+            || self.term.has_idle_search()
+            || (cb.pty_writes.is_empty() && cb.pty_writes.capacity() > 0)
+            || (cb.events.is_empty() && cb.events.capacity() > 0)
+    }
+
+    /// Releases off-screen cached `TerminalRow`s, idle `GhosttySearch` handles, and empty scratch
+    /// buffers while keeping `last_viewport_rows` intact so tab switches and live redraws stay instant.
+    pub(crate) fn trim_row_cache(&mut self) {
+        if !self.row_cache.is_empty() || self.row_cache.capacity() > 0 {
+            self.row_cache.clear();
+            self.row_cache.shrink_to(0);
+        }
+        if !self.row_lru.is_empty() || self.row_lru.capacity() > 0 {
+            self.row_lru.clear();
+            self.row_lru.shrink_to(0);
+        }
+        if !self.grapheme_overflow.is_empty() || self.grapheme_overflow.capacity() > 0 {
+            self.grapheme_overflow.clear();
+            self.grapheme_overflow.shrink_to(0);
+        }
+        if self.last_viewport_rows.capacity() > self.last_viewport_rows.len().saturating_mul(2) {
+            self.last_viewport_rows.shrink_to_fit();
+        }
+        self.term.release_idle_search();
+        self.cb_mut().trim_idle();
+        self.cache_bytes_dirty = true;
+    }
+
+    /// Publishes updated off-screen cache bytes to `shared` only when cache state changed.
+    pub(crate) fn sync_cache_bytes(&mut self, shared: &crate::pty::SharedState) {
+        if std::mem::take(&mut self.cache_bytes_dirty) {
+            shared
+                .worker_cache_bytes
+                .store(self.cached_row_bytes(), std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// Approximate off-screen heap bytes held by `VtCore`'s row cache and metadata strings,
+    /// excluding rows already shared with `last_viewport_rows` (counted by `TerminalSnapshot`).
+    pub(crate) fn cached_row_bytes(&self) -> usize {
+        let mut total = self
+            .title
+            .capacity()
+            .saturating_add(self.pwd.capacity())
+            .saturating_add(self.marks.estimated_bytes())
+            .saturating_add(self.cb().estimated_bytes());
+        total = total.saturating_add(
+            self.row_cache
+                .capacity()
+                .saturating_mul(std::mem::size_of::<(u128, Arc<TerminalRow>)>() + 8),
+        );
+        total = total.saturating_add(self.row_lru.capacity().saturating_mul(std::mem::size_of::<u128>()));
+        total = total
+            .saturating_add(
+                self.last_viewport_rows
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<Arc<TerminalRow>>()),
+            )
+            .saturating_add(self.grapheme_overflow.capacity());
+        for row in self.row_cache.values() {
+            if !self.last_viewport_rows.iter().any(|v| Arc::ptr_eq(v, row)) {
+                total = total.saturating_add(row.estimated_bytes());
+            }
+        }
+        total
+    }
+
+    pub fn scroll(&mut self, op: ScrollOp) {
+        self.term.scroll_viewport(op);
+    }
+
+    pub fn hyperlink_at(&self, col: u16, row: u16) -> Option<String> {
+        self.term
+            .grid_ref(GridPoint::Viewport { col, row })?
+            .hyperlink_uri()
+    }
+
+    pub fn mode_enabled(&self, mode: GhosttyMode) -> bool {
+        self.term.mode_enabled(mode)
+    }
+}
+
+impl crate::TerminalSession {
+    /// Approximate retained heap bytes for this session's `Arc<SharedState>`, published snapshot,
+    /// off-screen worker row cache, queued events, and selection/status strings (strictly
+    /// non-blocking via `try_lock`).
+    pub fn estimated_bytes(&self) -> usize {
+        use std::sync::atomic::Ordering;
+        let snap = self
+            .shared
+            .snapshot
+            .try_lock()
+            .map(|guard| Arc::clone(&*guard))
+            .map_or(0, |s| s.estimated_bytes());
+        let worker = self.shared.worker_cache_bytes.load(Ordering::Relaxed);
+        let selected = self
+            .shared
+            .selected_text
+            .try_lock()
+            .map_or(0, |g| g.as_ref().map_or(0, String::capacity));
+        let status = self.shared.status.try_lock().map_or(0, |g| match &*g {
+            crate::SessionStatus::Failed(msg) => msg.capacity(),
+            _ => 0,
+        });
+        let events = self.shared.events.try_lock().map_or(0, |evs| {
+            let items = evs.capacity().saturating_mul(std::mem::size_of::<VtEvent>());
+            let strings = evs
+                .iter()
+                .map(|e| match e {
+                    VtEvent::TitleChanged(s) | VtEvent::PwdChanged(s) => s.capacity(),
+                    VtEvent::Bell | VtEvent::RenderHold(_) => 0,
+                })
+                .fold(0usize, usize::saturating_add);
+            items.saturating_add(strings)
+        });
+        std::mem::size_of::<crate::pty::SharedState>()
+            .saturating_add(snap)
+            .saturating_add(worker)
+            .saturating_add(selected)
+            .saturating_add(status)
+            .saturating_add(events)
+    }
+}

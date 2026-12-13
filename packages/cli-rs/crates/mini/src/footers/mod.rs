@@ -15,7 +15,7 @@ use opencode_api::generated::{
     SessionMessageGetInput,
 };
 use opencode_local::cli_config::Visibility;
-use opencode_ui::keymap::{KeymapLayer, TuiCommand};
+use opencode_tui_ui::keymap::{KeymapLayer, TuiCommand};
 use opentui::input::KeyEvent;
 use opentui::keymap::{Condition, Disposer};
 
@@ -976,7 +976,7 @@ impl Inner {
                 let cwd = std::env::current_dir().unwrap_or_default();
                 let home = self.home.clone();
                 let format =
-                    move |path: &str| opencode_ui::path::format(path, directory.as_deref(), &cwd, home.as_deref());
+                    move |path: &str| opencode_tui_ui::path::format(path, directory.as_deref(), &cwd, home.as_deref());
                 let info = permission::info(request, &format, self.mono);
                 let painted = permission::paint(
                     &self.app,
@@ -1639,8 +1639,9 @@ impl Inner {
         }
         let unsupported = form::unsupported(&info).is_some();
         let confirm = form::confirm(&info, &current);
-        let editing =
-            !unsupported && !confirm && (opencode_ui::form::textual(form::current(&info, &current)) || current.editing);
+        let editing = !unsupported
+            && !confirm
+            && (opencode_tui_ui::form::textual(form::current(&info, &current)) || current.editing);
         if editing {
             if name != "return" {
                 return false;
@@ -1678,8 +1679,8 @@ impl Inner {
                     let problem = match &field {
                         Some(field @ opencode_api::generated::FormField::External(_)) => (current.answer(field)
                             != Some(&opencode_api::generated::FormValue::Bool(true)))
-                        .then(|| format!("Acknowledge {}", opencode_ui::form::label(field))),
-                        Some(field) => opencode_ui::form::validate(field, current.answer(field)),
+                        .then(|| format!("Acknowledge {}", opencode_tui_ui::form::label(field))),
+                        Some(field) => opencode_tui_ui::form::validate(field, current.answer(field)),
                         None => None,
                     };
                     if let Some(problem) = problem {
@@ -1708,8 +1709,8 @@ impl Inner {
                 self.choose(&info, current, selected);
             }
             digit => {
-                let total = opencode_ui::form::rows(field.as_ref()).len()
-                    + usize::from(opencode_ui::form::custom(field.as_ref()));
+                let total = opencode_tui_ui::form::rows(field.as_ref()).len()
+                    + usize::from(opencode_tui_ui::form::custom(field.as_ref()));
                 let Some(number) = digit.parse::<usize>().ok().filter(|number| (1..=total.min(9)).contains(number))
                 else {
                     return false;
@@ -1860,8 +1861,8 @@ fn form_client(target: &Target, form: &FormInfo) -> Client {
 
 /// `openUrl`: a form's URL is not trusted to name a web link, so anything else fails before a process starts.
 fn open_url(url: &str) -> bool {
-    let Ok(url) = opencode_ui::open::web_url(url) else { return false };
-    opencode_ui::open::command(&url)
+    let Ok(url) = opencode_tui_ui::open::web_url(url) else { return false };
+    opencode_tui_ui::open::command(&url)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

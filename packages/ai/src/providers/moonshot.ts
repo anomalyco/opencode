@@ -5,7 +5,6 @@ import { OpenResponses } from "../protocols/open-responses.js"
 import { ProviderShared } from "../protocols/shared.js"
 import { Provider } from "../provider.js"
 import { Protocol } from "../route/protocol.js"
-import { HttpTransport } from "../route/transport/http.js"
 import type { LLMRequest } from "../schema/index.js"
 
 export type ReasoningEffort = "low" | "high" | "max" | (string & {})
@@ -54,11 +53,7 @@ export const moonshot = Provider.make({
         compatibility: { maxTokensField: "max_tokens", sanitizer: "moonshot", reasoningField: "reasoning_content" },
         capabilities: { tools: { strict: false }, cache: { affinity: true } },
       }),
-      {
-        ...AnthropicMessages.api,
-        headers: undefined,
-        transport: HttpTransport.httpJson({ framing: AnthropicMessages.framing }),
-      }.with<MessagesOptionsInput>({
+      AnthropicMessages.compatibleApi({ headers: undefined }).with<MessagesOptionsInput>({
         baseURL: "https://api.moonshot.ai/anthropic/v1",
         compatibility: { requireSignature: false, sanitizer: "moonshot" },
       }),

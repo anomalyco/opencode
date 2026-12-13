@@ -186,6 +186,7 @@ export const OpencodePlugin = define<
   | Config.Service
   | Flag.Service
   | InstructionDiscovery.Service
+  | ProviderRefresh.Service
   | SharedCache.Service
   | Skill.Service
   | Scope.Scope
@@ -556,6 +557,18 @@ export const OpencodePlugin = define<
             ),
           ),
         )
+
+    // Usage limits ask for a reload when Console starts reporting Go for the workspace, since the config fetched before
+    // the subscription still lacks its provider. A config that already lists Go needs nothing.
+    const refreshRequests = yield* ProviderRefresh.Service
+    yield* refreshRequests.register(
+      "opencode",
+      Effect.suspend(() =>
+        snapshot.remote?.providers?.["opencode-go"] === undefined
+          ? refreshGoActive().pipe(Effect.asVoid)
+          : Effect.void,
+      ),
+    )
 
     // Console inference rejects a missing SSO sign-in with a generic 401/403. Re-check the Console config, which
     // reports the reason, and replace the response with instructions when the connection needs the user.

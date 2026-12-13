@@ -133,7 +133,7 @@ impl Clone for AssetRuntime {
 }
 
 /// Serializable source of a [`MediaAsset`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 #[non_exhaustive]
 pub enum MediaSource {
@@ -160,6 +160,24 @@ pub enum MediaSource {
         /// Unique identifier.
         id: String,
     },
+}
+
+impl fmt::Debug for MediaSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Bytes { data } => f.debug_struct("Bytes").field("data", data).finish(),
+            Self::Base64 { data } => f.debug_struct("Base64").field("data", data).finish(),
+            Self::Url { url } => f
+                .debug_struct("Url")
+                .field("url", &crate::secret::RedactedUrl(url))
+                .finish(),
+            Self::Ref { provider, id } => f
+                .debug_struct("Ref")
+                .field("provider", provider)
+                .field("id", id)
+                .finish(),
+        }
+    }
 }
 
 /// Shared asset representation across messages, tool results, and media modalities.
@@ -266,6 +284,7 @@ impl MediaAsset {
     }
 
     /// Build a URL asset with optional media type and optional epoch-millisecond expiry.
+    #[cfg(any(feature = "image", feature = "video"))]
     pub(crate) fn url_opt(
         url: impl Into<String>,
         media_type: Option<&str>,
@@ -326,7 +345,7 @@ impl MediaAsset {
         }
     }
 
-    #[cfg(feature = "transcription")]
+    #[cfg(any(feature = "transcription", feature = "openai-responses"))]
     pub(crate) fn provider_ref_id(&self, provider: &str) -> Option<&str> {
         match &self.source {
             MediaSource::Ref {
@@ -498,6 +517,7 @@ impl MediaAsset {
 
     /// Whether this asset is valid as an image input: either `kind == Image`, or a `Url`/`Ref`
     /// whose media type was not explicitly stated (left for the provider to check).
+    #[cfg(feature = "video")]
     pub(crate) fn is_valid_image(&self) -> bool {
         self.kind() == MediaKind::Image
             || (matches!(
@@ -562,6 +582,7 @@ impl MediaAsset {
     }
 
     /// Return a `data:<mediaType>;base64,...` URL for inline sources, or the raw URL for `Url` sources.
+    #[cfg(any(test, fuzzing, any_language_protocol, feature = "transcription"))]
     pub(crate) fn wire_url(&self) -> Option<String> {
         if let Some(inline) = self.inline() {
             return Some(inline.data_url);
@@ -585,6 +606,7 @@ impl MediaAsset {
     }
 
     /// Decode base64 bytes synchronously for inline sources (`Bytes` or `Base64`).
+    #[cfg(any(fuzzing, feature = "image", feature = "video"))]
     pub(crate) fn decode_inline_bytes(&self) -> Result<Option<Bytes>> {
         match &self.source {
             MediaSource::Bytes { data } => Ok(Some(data.clone())),
@@ -632,6 +654,13 @@ impl MediaAsset {
     }
 
     /// Build a `MediaAsset` from a tool-result file entry, letting `mime` override any data-URL prefix.
+    #[cfg(any(
+        test,
+        fuzzing,
+        proto_openai_chat,
+        proto_open_responses,
+        feature = "mistral"
+    ))]
     pub(crate) fn from_tool_file(
         uri: Option<&str>,
         data: Option<&str>,
@@ -782,6 +811,7 @@ const EXTENSIONS: &[(&str, &str)] = &[
     ("csv", "text/csv"),
 ];
 
+#[cfg(any_queued_media)]
 const EXTENSION_ALIASES: &[(&str, &str)] = &[
     ("audio/mp3", "mp3"),
     ("audio/m4a", "m4a"),
@@ -810,10 +840,7 @@ pub(crate) fn file_media_type(bytes: &[u8], path: &str) -> Option<&'static str> 
 }
 
 /// File extension for a MIME type.
-#[cfg_attr(
-    not(any(feature = "image", feature = "video", feature = "transcription")),
-    allow(dead_code)
-)]
+#[cfg(any_queued_media)]
 pub(crate) fn media_type_extension(media_type: &str) -> Option<&'static str> {
     let base = media_type.split(';').next()?.trim().to_ascii_lowercase();
     if let Some((_, ext)) = EXTENSION_ALIASES.iter().find(|(m, _)| *m == base) {

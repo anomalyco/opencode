@@ -25,27 +25,6 @@ pub use crate::protocols::minimax_images::MiniMaxImageOptions;
 pub use crate::protocols::minimax_video::MiniMaxVideoOptions;
 pub use crate::schema::provider_options::MiniMaxChatOptions;
 
-const CHAT_NATIVE_KEYS: &[&str] = &[
-    // Inherited OpenAI Chat keys
-    "store",
-    "reasoningEffort",
-    "reasoningSummary",
-    "textVerbosity",
-    "serviceTier",
-    "parallelToolCalls",
-    "metadata",
-    "safetyIdentifier",
-    "include",
-    "previousResponseId",
-    "promptCacheRetention",
-    "contextManagement",
-    "reasoningMode",
-    "reasoningContext",
-    // MiniMax Chat keys
-    "thinking",
-    "reasoningSplit",
-];
-
 struct ParsedMiniMaxChatOptions<'a> {
     thinking_type: Option<&'a str>,
     reasoning_split: bool,
@@ -78,10 +57,6 @@ impl LanguageProtocol for MiniMaxChatProtocol {
 
     fn path(&self) -> &'static str {
         "/chat/completions"
-    }
-
-    fn native_keys(&self) -> &'static [&'static str] {
-        CHAT_NATIVE_KEYS
     }
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {

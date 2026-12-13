@@ -744,7 +744,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "opencode-ai"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64",
  "bytes",
@@ -768,7 +768,7 @@ dependencies = [
 
 [[package]]
 name = "opencode-ai-bench"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytes",
  "divan",
@@ -781,7 +781,7 @@ dependencies = [
 
 [[package]]
 name = "opencode-ai-replay"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64",
  "bytes",
@@ -1361,7 +1361,7 @@ dependencies = [
 [[package]]
 name = "tear-pbt"
 version = "0.1.0"
-source = "git+https://github.com/anomalyco/tear?branch=dev#0ec1fd441f5b0ab795ccaf195c20804da3d31a1a"
+source = "git+https://github.com/anomalyco/tear?rev=0ec1fd441f5b0ab795ccaf195c20804da3d31a1a#0ec1fd441f5b0ab795ccaf195c20804da3d31a1a"
 dependencies = [
  "serde_json",
  "tear-pbt-core",
@@ -1371,7 +1371,7 @@ dependencies = [
 [[package]]
 name = "tear-pbt-core"
 version = "0.1.0"
-source = "git+https://github.com/anomalyco/tear?branch=dev#0ec1fd441f5b0ab795ccaf195c20804da3d31a1a"
+source = "git+https://github.com/anomalyco/tear?rev=0ec1fd441f5b0ab795ccaf195c20804da3d31a1a#0ec1fd441f5b0ab795ccaf195c20804da3d31a1a"
 dependencies = [
  "serde",
  "serde_json",
@@ -1380,7 +1380,7 @@ dependencies = [
 [[package]]
 name = "tear-pbt-macros"
 version = "0.1.0"
-source = "git+https://github.com/anomalyco/tear?branch=dev#0ec1fd441f5b0ab795ccaf195c20804da3d31a1a"
+source = "git+https://github.com/anomalyco/tear?rev=0ec1fd441f5b0ab795ccaf195c20804da3d31a1a#0ec1fd441f5b0ab795ccaf195c20804da3d31a1a"
 dependencies = [
  "proc-macro2",
  "quote",

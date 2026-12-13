@@ -7,7 +7,6 @@ import { OpenResponses } from "../protocols/open-responses.js"
 import { ProviderShared } from "../protocols/shared.js"
 import { Provider } from "../provider.js"
 import { Protocol } from "../route/protocol.js"
-import { HttpTransport } from "../route/transport/http.js"
 import type { LLMRequest } from "../schema/index.js"
 
 export type MessagesOptionsInput = {
@@ -56,10 +55,7 @@ export const minimax = ({ baseURL, ...settings }: Provider.Settings<MessagesOpti
     auth: Provider.apiKey("MINIMAX_API_KEY"),
     apis: {
       language: [
-        {
-          ...AnthropicMessages.api,
-          transport: HttpTransport.httpJson({ framing: AnthropicMessages.framing }),
-        }.with<MessagesOptionsInput>({
+        AnthropicMessages.compatibleApi().with<MessagesOptionsInput>({
           baseURL: baseURL ?? "https://api.minimax.io/anthropic/v1",
           compatibility: { requireSignature: false },
         }),

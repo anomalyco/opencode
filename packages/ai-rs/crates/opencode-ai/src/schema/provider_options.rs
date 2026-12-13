@@ -310,6 +310,13 @@ pub struct VeniceOptions {
         skip_serializing_if = "Option::is_none"
     )]
     pub venice_parameters: Option<Value>,
+    /// Wire option `prompt_cache_key`.
+    #[serde(
+        rename = "promptCacheKey",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub prompt_cache_key: Option<String>,
     /// Wire option `prompt_cache_retention`.
     #[serde(
         rename = "promptCacheRetention",
@@ -401,6 +408,12 @@ impl VeniceOptions {
     /// Set `venice_parameters`.
     pub fn venice_parameters(mut self, params: Value) -> Self {
         self.venice_parameters = Some(params);
+        self
+    }
+
+    /// Set `prompt_cache_key`.
+    pub fn prompt_cache_key(mut self, key: impl Into<String>) -> Self {
+        self.prompt_cache_key = Some(key.into());
         self
     }
 

@@ -121,7 +121,7 @@ pub fn header_plan_credits(value: Option<&str>) -> Option<Usage> {
         .trim()
         .parse::<f64>()
         .ok()
-        .filter(|v| v.is_finite())?;
+        .filter(|v| v.is_finite() && *v >= 0.0)?;
     Some(Usage {
         experimental: Some(ExperimentalUsage {
             plan_credits: Some(amount),

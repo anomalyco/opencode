@@ -21808,6 +21808,9 @@
               "full_codemode": {
                 "type": "boolean"
               },
+              "codemode_wait": {
+                "type": "boolean"
+              },
               "codemode_repl": {
                 "type": "boolean"
               },
@@ -22238,6 +22241,9 @@
           },
           "package": {
             "type": "string"
+          },
+          "realtime": {
+            "$ref": "#/components/schemas/Model.Realtime"
           },
           "settings": {
             "$ref": "#/components/schemas/Config.Model.Settings"
@@ -25614,6 +25620,9 @@
           },
           "time": {
             "$ref": "#/components/schemas/Job.Time"
+          },
+          "progress": {
+            "$ref": "#/components/schemas/Job.Progress"
           }
         },
         "required": ["kind", "id", "sessionID", "status", "time"],
@@ -25640,6 +25649,9 @@
           },
           "time": {
             "$ref": "#/components/schemas/Job.Time"
+          },
+          "progress": {
+            "$ref": "#/components/schemas/Job.Progress"
           },
           "path": {
             "type": "string"
@@ -25674,6 +25686,39 @@
         "type": "string",
         "enum": ["shell", "subagent", "image", "video", "codemode"]
       },
+      "Job.Progress": {
+        "type": "object",
+        "properties": {
+          "progress": {
+            "type": "number",
+            "description": "Completed units of work (0..1 fraction when total is omitted, or progress/total when total is set)"
+          },
+          "total": {
+            "type": "number",
+            "description": "Total units of work, matching MCP progress notifications when known"
+          },
+          "message": {
+            "type": "string",
+            "description": "Human-readable status label for the current step"
+          },
+          "phase": {
+            "type": "string",
+            "description": "Coarse phase identifier such as rendering, refining, or finalizing"
+          },
+          "etaSeconds": {
+            "type": "number",
+            "description": "Estimated seconds remaining until completion"
+          },
+          "previews": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Preview URLs or URIs produced while the job is running"
+          }
+        },
+        "additionalProperties": false
+      },
       "Job.Shell": {
         "type": "object",
         "properties": {
@@ -25695,6 +25740,9 @@
           },
           "time": {
             "$ref": "#/components/schemas/Job.Time"
+          },
+          "progress": {
+            "$ref": "#/components/schemas/Job.Progress"
           },
           "shellID": {
             "type": "string"
@@ -25731,6 +25779,9 @@
           },
           "time": {
             "$ref": "#/components/schemas/Job.Time"
+          },
+          "progress": {
+            "$ref": "#/components/schemas/Job.Progress"
           },
           "childSessionID": {
             "$ref": "#/components/schemas/Session.ID"
@@ -25780,6 +25831,9 @@
           },
           "time": {
             "$ref": "#/components/schemas/Job.Time"
+          },
+          "progress": {
+            "$ref": "#/components/schemas/Job.Progress"
           },
           "path": {
             "type": "string"
@@ -26802,6 +26856,9 @@
           "package": {
             "type": "string"
           },
+          "realtime": {
+            "$ref": "#/components/schemas/Model.Realtime"
+          },
           "settings": {
             "$ref": "#/components/schemas/Model.Settings"
           },
@@ -26916,6 +26973,30 @@
         },
         "required": ["factor", "until"],
         "additionalProperties": false
+      },
+      "Model.Realtime": {
+        "type": "object",
+        "properties": {
+          "protocol": {
+            "type": "string"
+          },
+          "transports": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": ["webrtc", "websocket"]
+            }
+          },
+          "auth": {
+            "$ref": "#/components/schemas/Model.RealtimeAuth"
+          }
+        },
+        "required": ["protocol"],
+        "additionalProperties": false
+      },
+      "Model.RealtimeAuth": {
+        "type": "string",
+        "enum": ["ephemeral", "none", "direct"]
       },
       "Model.ReasoningField": {
         "anyOf": [

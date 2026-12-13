@@ -32,7 +32,7 @@ export interface Connector {
 const MAX_FRAME_BYTES = 16 * 1024 * 1024
 const OVERSIZED_BODY_PREFIX = 2000
 const IDLE_TIMEOUT = Duration.minutes(30)
-const transportError = (
+export const transportError = (
   message: string,
   input: {
     readonly operation: TransportOperation
@@ -58,7 +58,7 @@ const transportError = (
     }),
   })
 
-const annotateTransportError = (
+export const annotateTransportError = (
   error: AIError,
   input: { readonly phase: AIError.Network["phase"]; readonly delivery: AIError.Network["delivery"] },
 ) =>

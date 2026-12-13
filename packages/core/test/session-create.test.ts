@@ -35,6 +35,7 @@ import { SessionTable } from "@opencode/core/session/sql"
 import { SessionStore } from "@opencode/core/session/store"
 import { SessionTransfer } from "@opencode/core/session/transfer"
 import { Workspace } from "@opencode/core/workspace"
+import { Environments } from "@opencode/core/environments"
 import { Expected } from "./lib/session-message"
 import { testEffect } from "./lib/effect"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
@@ -64,6 +65,10 @@ const it = testEffect(
       Project.node.replace(globalProjectNode),
       LocationServiceMap.node.replace(promptLocationNode),
       SessionExecution.node.replace(SessionExecution.noopLayer),
+      // Virtual directories have nothing to check on disk.
+      Environments.node.replace(
+        Layer.mock(Environments.Service, { availability: () => Effect.succeed({ _tag: "Cold" }) }),
+      ),
     ],
   ),
 )
@@ -550,14 +555,30 @@ describe("Session.create", () => {
     }),
   )
 
-  it.effect("inherits location from an existing parent when omitted", () =>
-    Effect.gen(function* () {
-      const session = yield* Session.Service
-      const parent = yield* session.create({ location })
-      const child = yield* session.create({ parentID: parent.id, title: "child" })
+  liveIt.live("inherits location from an existing parent, and refuses once its folder is gone", () =>
+    withTmp((directory) =>
+      Effect.gen(function* () {
+        const main = AbsolutePath.make(path.join(directory, "repo"))
+        const worktree = AbsolutePath.make(path.join(directory, "worktree"))
+        yield* Effect.promise(async () => {
+          await initGit(main)
+          await $`git commit --allow-empty -qm root`.cwd(main).quiet()
+          await $`git worktree add -q ${worktree}`.cwd(main).quiet()
+        })
+        const session = yield* Session.Service
+        const ref = Location.Ref.make({ directory: worktree })
+        const parent = yield* session.create({ location: ref })
+        const child = yield* session.create({ parentID: parent.id, title: "child" })
 
-      expect(child).toMatchObject({ parentID: parent.id, location })
-    }),
+        expect(child).toMatchObject({ parentID: parent.id, location: ref })
+
+        // Removed outside opencode, so the parent still points at it.
+        yield* Effect.promise(() => fs.rm(worktree, { recursive: true, force: true }))
+        expect(yield* Effect.flip(session.create({ parentID: parent.id, title: "orphan" }))).toEqual(
+          new Session.FolderNotFoundError({ directory: worktree }),
+        )
+      }),
+    ),
   )
 
   it.effect("rejects child creation when the parent does not exist", () =>

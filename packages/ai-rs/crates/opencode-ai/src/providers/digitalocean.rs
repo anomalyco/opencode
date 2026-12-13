@@ -31,10 +31,6 @@ impl LanguageProtocol for DigitalOceanChatProtocol {
         "/chat/completions"
     }
 
-    fn native_keys(&self) -> &'static [&'static str] {
-        openai_chat::NATIVE_KEYS
-    }
-
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
         openai_chat::encode_request_with_hooks(
             request,
