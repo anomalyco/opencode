@@ -14,6 +14,8 @@ pub(crate) struct OutputFacts {
     pub(crate) has_urls: bool,
     /// Matches the server's backgrounded `execute` placeholder (`Script <job_id> is still running;`).
     pub(crate) is_bg_placeholder: bool,
+    pub(crate) wait_status_only: bool,
+    pub(crate) job_error: bool,
     /// Number of `\n`-delimited lines in the cleaned, trimmed output (`0` when absent or omitted).
     pub(crate) clean_output_lines: u32,
     /// Non-zero structural hash of `## [title](url)` websearch result URLs (`0` when none).
@@ -44,9 +46,30 @@ pub(crate) fn scan_output_facts(
         has_clean_output,
         has_urls,
         is_bg_placeholder,
+        wait_status_only: wait_status_only(trimmed),
+        job_error: trimmed.starts_with("Job ") && trimmed.split("\n\n").any(|part| {
+            let Some((head, _)) = part.strip_prefix("Job ").and_then(|job| job.split_once("):\n")) else { return false };
+            !head.contains('\n') && head.split_once(" (").is_some_and(|(_, status)| status == "error" || status.starts_with("error, took "))
+        }),
         clean_output_lines,
         sources_hash,
     }
+}
+
+// `wait` consumes claimed results instead of sending a separate background notice
+// (packages/core/src/tool/plugin/wait.ts). Only discard known bookkeeping sections.
+// A worker may prepare the output before it knows the tool name.
+fn wait_status_only(text: &str) -> bool {
+    if !text.starts_with(['J', 'W', 'N', 'S']) { return false; }
+    text.split("\n\n").all(|part| {
+        if let Some(list) = part.strip_prefix("Still running:\n") {
+            return list.lines().all(|line| line.starts_with("- "));
+        }
+        !part.contains('\n') && (matches!(part,
+            "No background jobs are currently running." | "Wait ended early because a user message arrived.")
+            || (part.starts_with("Wait timed out after ") && part.ends_with(" with no jobs finished."))
+            || (part.starts_with("Job ") && part.ends_with("): its result arrives as a <background-result> message.")))
+    })
 }
 
 fn is_bg_placeholder_str(job_id: &str, trimmed: &str) -> bool {

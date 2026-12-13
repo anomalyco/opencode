@@ -248,6 +248,7 @@ pub fn shows_body_with<S: TimelineHost>(s: &S, cx: Ctx, c: &Call, after_changes:
         return crate::disclosure::is_open(s, &key(c.id), default_open(s, c));
     }
     match c.name {
+        "wait" => Display::of(s, cx, c, true).open(),
         "shell" if is_shell_msg => {
             let (st, exit) = (c.summary().meta_status(), c.summary().exit());
             let has_err = matches!(st, Some("timeout" | "killed"))
@@ -297,6 +298,7 @@ pub fn view_with<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, after_chang
             return error::card(s, p, cx.session, c);
         }
         match c.name {
+            "wait" => console::job_result(s, p, cx, c),
             "shell" if is_shell_msg => shell_message(s, p, cx, c),
             "shell" | "bash" => console::shell(s, p, cx, c),
             // Under `full_codemode`, keep scripts as one flat Execute block (`tool-display.tsx:84,102`,

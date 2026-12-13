@@ -279,8 +279,8 @@ impl<'a, 'd> GroupAccum<'a, 'd> {
             return;
         }
         match placement {
-            Placement::Hidden => {}
-            Placement::Grouped if rule.layout != rules::Layout::Event || !failed => {
+            Placement::Hidden if t.name != "wait" || !failed => {}
+            Placement::Grouped if t.name != "wait" && (rule.layout != rules::Layout::Event || !failed) => {
                 self.push_grouped(|| format!("c-{id}"), step, loc);
             }
             _ if rule.layout == rules::Layout::Event => {
@@ -580,10 +580,9 @@ pub(crate) fn fold_turn<'a>(
                         continue;
                     }
                     ends_on_thought = false;
-                    // A wait is a pause, not a new action every time the server's wait window
-                    // expires (packages/core/src/tool/plugin/wait.ts). The status lane owns it;
-                    // keep actual failures in the transcript and the preceding thought settled.
-                    if name == "wait" && !rules::failed_summary(name, status, sum) { continue; }
+                    // The status lane owns pauses. Claimed jobs deliver their only result here.
+                    if name == "wait" && !rules::failed_summary(name, status, sum)
+                        && !(*status == ToolStatus::Completed && sum.wait_has_result()) { continue; }
                     if rule.alone {
                         let loc = Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Direct };
                         if rule.name == "request_secret" {

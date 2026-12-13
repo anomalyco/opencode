@@ -220,6 +220,7 @@ pub fn failed_summary(name: &str, status: &ToolStatus, summary: &opencode_kit::m
     match (name, status) {
         (_, ToolStatus::Error) => true,
         ("execute", _) => summary.meta_error == Some(true) || summary.execute_has_error_call(),
+        ("wait", ToolStatus::Completed) => summary.job_error(),
         ("shell", ToolStatus::Completed) => summary.timeout || summary.exit().is_some_and(|e| e != 0),
         _ => false,
     }
