@@ -784,6 +784,7 @@ pub(crate) fn quit_last() {
     }
     rune::marks::mark(if browser_pane::installer::quit_wait() { "browser.engine.closed" } else { "browser.engine.open" });
     crate::updater::finish_quit();
+    crate::background_notice::finish_relaunch_on_quit();
     rune::marks::mark("quit.update_handed_off");
     trace::finish(crate::windows::opened());
     write_profile();

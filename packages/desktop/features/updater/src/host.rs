@@ -41,6 +41,10 @@ thread_local! {
 
 static INSTALL_ON_QUIT_ACTIVE: AtomicBool = AtomicBool::new(false);
 static HANDOFF_QUIT: AtomicBool = AtomicBool::new(false);
+#[cfg(target_os = "macos")]
+static RELAUNCH_ON_QUIT: AtomicBool = AtomicBool::new(false);
+#[cfg(target_os = "macos")]
+static QUIT_INSTALL_HANDED_OFF: AtomicBool = AtomicBool::new(false);
 static QUIT_INSTALL: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
 static HANDOFF_CONSENT: AtomicU8 = AtomicU8::new(HandoffConsent::Idle as u8);
 
@@ -139,6 +143,30 @@ pub fn supports_install_on_quit(s: &dyn UpdaterHost) -> bool {
 
 pub fn handoff_quit() -> bool {
     HANDOFF_QUIT.load(Ordering::Acquire)
+}
+
+/// Records whether an upcoming passive install-on-quit should relaunch the app after swapping the
+/// macOS `.app` bundle so the update supervisor handles both the swap and the restart in place.
+#[cfg(target_os = "macos")]
+pub fn set_relaunch_on_quit(enabled: bool) {
+    RELAUNCH_ON_QUIT.store(enabled, Ordering::Release);
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn take_relaunch_on_quit() -> bool {
+    RELAUNCH_ON_QUIT.swap(false, Ordering::AcqRel)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn mark_quit_install_handed_off() {
+    QUIT_INSTALL_HANDED_OFF.store(true, Ordering::Release);
+}
+
+/// True once passive install-on-quit handed off to the macOS update supervisor during teardown, so
+/// the caller must not spawn a separate restart helper that would race the bundle swap.
+#[cfg(target_os = "macos")]
+pub fn quit_install_handed_off() -> bool {
+    QUIT_INSTALL_HANDED_OFF.load(Ordering::Acquire)
 }
 
 pub fn finish_quit() {
