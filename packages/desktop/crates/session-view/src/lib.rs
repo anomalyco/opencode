@@ -595,11 +595,12 @@ pub trait TimelineHost: Sized + 'static {
     }
     /// What sits beside the status line in a turn's lane, 8 after its words and centred on it
     /// (OpenCode (Rune)'s "Move to background" hint).
-    fn turn_tail_extra(&self, _p: &palette::Pal, _session: &str, _lane: bool) -> Option<El> {
+    fn turn_tail_extra(&self, _p: &palette::Pal, _session: &str, _turn: &str) -> Option<El> {
         None
     }
-    fn turn_tail_extra_version(&self, _session: &str) -> u64 {
-        0
+    /// The owning prompt id and stamp, including while the extra fades on a sealed turn.
+    fn turn_tail_extra_version(&self, _session: &str) -> Option<(&str, u64)> {
+        None
     }
     /// Extra elements rendered beneath an assistant turn's footer (`session.message.footer`).
     fn message_footer(&self, _p: &palette::Pal, _info: &timeline::MessageFooterInfo<'_>) -> Vec<El> {

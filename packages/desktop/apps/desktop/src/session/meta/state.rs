@@ -478,7 +478,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
 /// out or incompatible panel, and an unreachable one whose info it hadn't listed.
 pub fn view(s: &App, id: &str) -> View {
     let key = crate::servers::runtime::active(s);
-    let resolution = s.services.session_states.get(&server(s), id);
+    let resolution = s.services.session_states.get(key.as_str(), id);
     if resolution == Some(Resolution::NotFound) {
         return View::NotFound;
     }

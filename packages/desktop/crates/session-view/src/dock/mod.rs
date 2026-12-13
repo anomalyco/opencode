@@ -85,6 +85,10 @@ pub trait DockHost: ComposerHost {
     fn dock_refocus(&self) -> bool {
         true
     }
+    /// The answer field gets first refusal on recording shortcuts, before Escape blurs it.
+    fn dock_dictation_key(&mut self, _ev: &KeyEvent, _tx: &mut Tx) -> bool {
+        false
+    }
     /// A key the typed answer's field doesn't take, for the app's shortcuts.
     fn dock_shortcut(&mut self, _ev: &KeyEvent, _tx: &mut Tx) -> bool {
         false

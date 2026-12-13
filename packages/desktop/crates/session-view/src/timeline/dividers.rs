@@ -165,7 +165,7 @@ pub(super) fn stack_at(t: &Transcript, out: &mut [RowSpec], at: std::ops::Range<
         // The `Gap` row above holds the room over the divider's words (`Over::Above`), except an
         // active `TurnTail` whose height stays untouched while `Over::Tail` spaces the divider.
         let over = match prev {
-            Some(RowContent::TurnTail { .. } | RowContent::TurnFooter { reply: None, interrupted: true, .. }) => Over::Tail,
+            Some(RowContent::TurnTail { .. } | RowContent::TurnFooter { reply: None, .. }) => Over::Tail,
             Some(_) => Over::Above,
             None if has_gap => Over::Above,
             None => Over::Own,
@@ -212,7 +212,7 @@ fn kind(t: &Transcript, c: &RowContent) -> Kind {
         },
         RowContent::CompactionQueued(_) | RowContent::TurnDivider(_) => Kind::Divider,
         RowContent::User { .. } | RowContent::Pending { .. } => Kind::Prompt,
-        RowContent::UserImages { .. } | RowContent::TurnTail { .. } | RowContent::TurnFooter { reply: None, interrupted: true, .. } => Kind::Roomy,
+        RowContent::UserImages { .. } | RowContent::TurnTail { .. } | RowContent::TurnFooter { reply: None, .. } => Kind::Roomy,
         _ => Kind::Other,
     }
 }

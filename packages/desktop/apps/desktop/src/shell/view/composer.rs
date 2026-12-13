@@ -123,8 +123,14 @@ impl session_view::dock::DockHost for App {
     fn dock_refocus(&self) -> bool {
         self.subagent_page().is_none()
     }
+    fn dock_dictation_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        // A pending sequence owns its next stroke even if that stroke is plain text.
+        crate::keys::field_overlay_key(self, ev, tx)
+            || crate::key_sequence::field_key(self, ev, tx)
+            || crate::dictation::key(self, ev, tx)
+    }
     fn dock_shortcut(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        self.shortcut(ev, tx)
+        self.shortcut_without_dictation(ev, tx)
     }
 }
 
@@ -465,6 +471,9 @@ impl ComposerHost for App {
 impl App {
     fn composer_on_key_inner(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         crate::tab_hints::key_down(self, ev, tx);
+        if crate::keys::field_overlay_key(self, ev, tx) {
+            return true;
+        }
         // editor.tsx:343, 387-395: on touch, Return writes a line and Mod+Return submits (never stops).
         if ev.key == Key::Enter && self.composer_docked_actions() && !self.composer.is_composing() {
             if ev.mods.cmd || ev.mods.ctrl {
@@ -475,18 +484,12 @@ impl App {
             }
             return true;
         }
-        // A plugin's popover or dialog over the page takes Escape though the composer has the
-        // keys (session details opens without taking focus), and the new-session page's location
-        // keys work from its composer, as Desktop matches command keys on the document.
-        if crate::popup::key(self, ev, tx)
-            || crate::plugin_host::popover_key(self, ev, tx)
-            || crate::plugin_host::dialog_key(self, ev, tx)
-            || self.fork_key(ev, tx)
-            || self.jump_key(ev, tx)
-            || self.suggest_key(ev, tx)
+        if self.suggest_key(ev, tx)
+            || crate::escape::secret(self, ev, tx)
+            // Match the window handler: cancel recording before shell exit, edit cancel or Stop.
+            || (ev.key == Key::Escape && crate::dictation::is_active(self) && crate::dictation::key(self, ev, tx))
             || self.add_key(ev, tx)
             || self.draft_location_key(ev, tx)
-            || crate::knobs::open_key(self, ev, tx)
             || crate::subagents::reply::esc(self, ev, tx)
             || self.queue_edit_key(ev, tx)
             || crate::stop::key(self, ev, tx)
@@ -494,10 +497,6 @@ impl App {
             return true;
         }
         if ev.key == Key::Escape && !self.route_busy() && crate::status_toast::key(self, ev, tx) {
-            return true;
-        }
-        // A recording takes Escape before the page's layers: it throws the dictation away.
-        if ev.key == Key::Escape && crate::dictation::is_active(self) && crate::dictation::key(self, ev, tx) {
             return true;
         }
         // Escape closes the topmost layer and the caret stays put: a contenteditable keeps focus
@@ -535,7 +534,7 @@ impl App {
             }
             return true;
         }
-        if self.shortcut(ev, tx) || self.picker_key(ev, tx) || self.history_key(ev, tx) {
+        if self.shortcut(ev, tx) || (self.pickers().open().is_none() && self.picker_key(ev, tx)) || self.history_key(ev, tx) {
             return true;
         }
         #[cfg(not(target_arch = "wasm32"))]

@@ -111,6 +111,7 @@ mod imp {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+#[path = "sync"]
 mod imp {
     use std::cell::RefCell;
     use std::collections::{BTreeMap, BTreeSet};
@@ -118,7 +119,6 @@ mod imp {
 
     use rune::{AppHandle, Tx};
 
-    #[path = "../sync/apply.rs"]
     mod apply;
     use self::apply::{apply_settled_state, stop_plugin_in_window};
     use super::super::reap;
