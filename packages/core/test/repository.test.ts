@@ -58,13 +58,45 @@ describe("Repository", () => {
     )
   })
 
-  test("rejects unsafe remote references and branches with typed errors", () => {
+  test("rejects unsafe remote references with typed errors", () => {
     expect(() => Repository.parseRemote("not-a-repo")).toThrow(Repository.InvalidReferenceError)
     expect(() => Repository.parseRemote("git@github.com:../../../etc/passwd")).toThrow(Repository.InvalidReferenceError)
-    expect(() => Repository.validateBranch("feature/docs.v1")).not.toThrow()
-    expect(() => Repository.validateBranch("-bad")).toThrow(Repository.InvalidBranchError)
-    expect(() => Repository.validateBranch("bad..branch")).toThrow(Repository.InvalidBranchError)
-    expect(() => Repository.validateBranch("bad branch")).toThrow(Repository.InvalidBranchError)
+  })
+
+  // These lists match `git check-ref-format --branch` on git 2.56.
+  test.each(["topic", "feature/x", "feature/docs.v1", "a./b", "@", "foo.lock.bar", "функция/тест"])(
+    "accepts the git branch name %s",
+    (branch) => {
+      expect(() => Repository.validateBranch(branch)).not.toThrow()
+    },
+  )
+
+  test.each([
+    "topic/",
+    "topic.",
+    "topic//child",
+    "topic.lock",
+    "/topic",
+    "a/b.lock/c",
+    "topic.lock/x",
+    ".hidden",
+    "a/.b",
+    "a..b",
+    "a@{b}",
+    "@{-1}",
+    "a b",
+    "a~b",
+    "a^b",
+    "a:b",
+    "a?b",
+    "a*b",
+    "a[b",
+    "a\\b",
+    "-bad",
+    "x.lock/",
+    "foo.",
+  ])("rejects the git-invalid branch name %s", (branch) => {
+    expect(() => Repository.validateBranch(branch)).toThrow(Repository.InvalidBranchError)
   })
 
   test.each([
