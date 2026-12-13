@@ -332,12 +332,12 @@ pub(super) fn step_map(
             timers.on_replace(prev.as_ref().and_then(Disclosure::due), None);
             fx
         }
-        Event::OpenTail { session, until, skip } => {
+        Event::OpenTail { session, until, skip, end } => {
             let sid: Arc<str> = Arc::from(session);
             scope.note_key(owner.or(Some(session)), key, false);
             let prev = map.insert(
                 key.to_owned(),
-                Disclosure::OpeningTail { session: Arc::clone(&sid), until, skip },
+                Disclosure::OpeningTail { session: Arc::clone(&sid), until, skip, end },
             );
             timers.on_replace(prev.as_ref().and_then(Disclosure::due), Some(until));
             let mut fx = clear_replaced(prev, scope, Some(session), key, false);
@@ -362,11 +362,11 @@ pub(super) fn step_map(
             fx
         }
         Event::Fold { until, default_open } => {
-            let skip = match map.get(key) {
-                Some(Disclosure::OpeningTail { skip, .. } | Disclosure::Shutting { skip, .. }) => *skip,
-                _ => 0,
+            let (skip, end) = match map.get(key) {
+                Some(Disclosure::OpeningTail { skip, end, .. } | Disclosure::Shutting { skip, end, .. }) => (*skip, *end),
+                _ => (0, 0),
             };
-            let prev = map.insert(key.to_owned(), Disclosure::Shutting { until, default_open, skip });
+            let prev = map.insert(key.to_owned(), Disclosure::Shutting { until, default_open, skip, end });
             let mut fx = clear_replaced(prev.clone(), scope, owner, key, false);
             scope.note_key(owner, key, false);
             timers.on_replace(prev.as_ref().and_then(Disclosure::due), Some(until));
@@ -380,11 +380,11 @@ pub(super) fn step_map(
             let mut next_due: Option<f64> = None;
             map.retain(|k, d| {
                 let keep = match d {
-                    Disclosure::OpeningTail { session, until, skip } if *until <= now + 1e-9 => {
-                        let (session, rise, skip) = (Arc::clone(session), until.to_bits(), *skip);
+                    Disclosure::OpeningTail { session, until, skip, end } if *until <= now + 1e-9 => {
+                        let (session, rise, skip, end) = (Arc::clone(session), until.to_bits(), *skip, *end);
                         changed.push((k.clone(), false));
                         if skip > 0 {
-                            *d = Disclosure::SettlingTail { session: Arc::clone(&session), until: now + 1e-3 };
+                            *d = Disclosure::SettlingTail { session: Arc::clone(&session), until: now + 1e-3, end };
                             effects.push(Effect::SettleTail { session, group: k.clone(), rise });
                         } else {
                             *d = Disclosure::Open;
@@ -392,7 +392,7 @@ pub(super) fn step_map(
                         }
                         true
                     }
-                    Disclosure::SettlingTail { session, until } if *until <= now + 1e-9 => {
+                    Disclosure::SettlingTail { session, until, .. } if *until <= now + 1e-9 => {
                         let session = Arc::clone(session);
                         *d = Disclosure::Open;
                         changed.push((k.clone(), false));

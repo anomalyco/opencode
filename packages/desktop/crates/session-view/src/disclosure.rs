@@ -52,17 +52,17 @@ pub const GROUP: Group = Group::new("Tool groups", "tool-groups", &[FOLD_SPEED, 
 pub enum Disclosure {
     /// `status: "open"`, touched.
     Open,
-    /// Staged tall-group open at the pinned end on `session`: mounts `items[skip..]` while rising,
-    /// then settles via [`Disclosure::SettlingTail`] to [`Disclosure::Open`].
-    OpeningTail { session: Arc<str>, until: f64, skip: usize },
-    /// One-commit tracked settle after [`Disclosure::OpeningTail`]: prepends withheld rows inside
-    /// `rows` with `El::instant_changes()`, then transitions to [`Disclosure::Open`].
-    SettlingTail { session: Arc<str>, until: f64 },
+    /// Staged tall-group open at the pinned end on `session`: mounts frozen `items[skip..end]`
+    /// while rising, then settles via [`Disclosure::SettlingTail`] to [`Disclosure::Open`].
+    OpeningTail { session: Arc<str>, until: f64, skip: usize, end: usize },
+    /// One-commit tracked settle after [`Disclosure::OpeningTail`]: prepends withheld `0..end`
+    /// rows inside `rows` with `El::instant_changes()`, then transitions to [`Disclosure::Open`].
+    SettlingTail { session: Arc<str>, until: f64, end: usize },
     /// `status: "closed"`, touched: shut where its default shows it open.
     Shut,
-    /// Springing shut under the row's clip until `until` (preserving any staged `skip` on mid-rise
-    /// reversal), then following `default_open`.
-    Shutting { until: f64, default_open: bool, skip: usize },
+    /// Springing shut under the row's clip until `until` (preserving any staged `skip..end` on
+    /// mid-rise reversal), then following `default_open`.
+    Shutting { until: f64, default_open: bool, skip: usize, end: usize },
 }
 
 impl Disclosure {
@@ -88,9 +88,9 @@ impl Disclosure {
 pub enum Event<'a> {
     /// The reader opened it.
     Open,
-    /// A tall group opens at the pinned end on `session`: rise trailing rows (`items[skip..]`)
-    /// until `until`, then settle to full [`Disclosure::Open`].
-    OpenTail { session: &'a str, until: f64, skip: usize },
+    /// A tall group opens at the pinned end on `session`: rise frozen trailing rows
+    /// (`items[skip..end]`) until `until`, then settle to full [`Disclosure::Open`].
+    OpenTail { session: &'a str, until: f64, skip: usize, end: usize },
     /// The reader shut it; `default_open` is what it shows untouched.
     Shut { default_open: bool },
     /// A fold shuts: it springs shut until `until`.
@@ -175,28 +175,28 @@ impl Disclosures {
     /// Whether the reader opened `key`.
     pub fn contains(&self, key: &str) -> bool { self.0.get(key).is_some_and(Disclosure::open) }
 
-    /// Leading row count withheld while `key` is rising (or reversing shut from) its trailing page.
-    pub fn opening_tail_skip(&self, key: &str) -> Option<usize> {
+    /// Frozen slice `(skip, end)` mounted while `key` is rising (or reversing shut from) its tail.
+    pub fn opening_tail_range(&self, key: &str) -> Option<(usize, usize)> {
         match self.0.get(key) {
-            Some(Disclosure::OpeningTail { skip, .. }) => Some(*skip),
-            Some(Disclosure::Shutting { skip, .. }) if *skip > 0 => Some(*skip),
+            Some(Disclosure::OpeningTail { skip, end, .. }) => Some((*skip, *end)),
+            Some(Disclosure::Shutting { skip, end, .. }) if *skip > 0 => Some((*skip, *end)),
             _ => None,
         }
     }
-
+    /// Leading row count withheld while `key` is rising (or reversing shut from) its trailing page.
+    pub fn opening_tail_skip(&self, key: &str) -> Option<usize> { self.opening_tail_range(key).map(|(skip, _)| skip) }
     /// Rise deadline for `key` while in [`Disclosure::OpeningTail`] with a withheld prefix.
     pub(crate) fn opening_tail_until(&self, key: &str) -> Option<f64> {
-        match self.0.get(key) {
-            Some(Disclosure::OpeningTail { until, skip, .. }) if *skip > 0 => Some(*until),
-            _ => None,
-        }
+        match self.0.get(key) { Some(Disclosure::OpeningTail { until, skip, .. }) if *skip > 0 => Some(*until), _ => None }
     }
-
+    /// Frozen exclusive upper bound while `key` is settling its withheld prefix (`0..end`).
+    #[inline]
+    pub fn settling_tail_end(&self, key: &str) -> Option<usize> {
+        match self.0.get(key) { Some(Disclosure::SettlingTail { end, .. }) => Some(*end), _ => None }
+    }
     /// True on the tracked settle commit immediately following [`Disclosure::OpeningTail`].
     #[inline]
-    pub fn is_settling_tail(&self, key: &str) -> bool {
-        matches!(self.0.get(key), Some(Disclosure::SettlingTail { .. }))
-    }
+    pub fn is_settling_tail(&self, key: &str) -> bool { self.settling_tail_end(key).is_some() }
 
     /// Whether any timed disclosure has reached its deadline at `now` (O(1) when none/cached).
     #[inline]
@@ -727,23 +727,23 @@ pub fn toggle_group_with<S: TimelineHost>(key: String, hint: f32) -> impl Fn(&mu
     }
 }
 
-/// Opens or shuts a virtualized tool group on the fold spring, evaluating `tail_skip(s, vh)`
+/// Opens or shuts a virtualized tool group on the fold spring, evaluating `tail_range(s, vh)`
 /// lazily inside the press only when opening a closed, non-shutting group at the pinned end.
 pub(crate) fn press_group_lazy<S: TimelineHost>(
-    s: &mut S, tx: &mut Tx, session: Option<&str>, key: &str, hint: f32, tail_skip: impl FnOnce(&S, f32) -> Option<usize>,
+    s: &mut S, tx: &mut Tx, session: Option<&str>, key: &str, hint: f32, tail_range: impl FnOnce(&S, f32) -> Option<(usize, usize)>,
 ) {
     let open = s.expanded().contains(key);
     if springing(s) && !open {
-        let skip = if is_shutting(s, key) {
-            s.expanded().opening_tail_skip(key)
+        let range = if is_shutting(s, key) {
+            s.expanded().opening_tail_range(key)
         } else {
-            pinned_end_viewport(s).and_then(|vh| tail_skip(s, vh))
+            pinned_end_viewport(s).and_then(|vh| tail_range(s, vh))
         };
         let owner = session.map(str::to_owned).or_else(|| s.active_session_id().map(str::to_owned));
-        if let (Some(skip), Some(sid)) = (skip.filter(|&n| n > 0), owner.as_deref()) {
+        if let (Some((skip, end)), Some(sid)) = (range.filter(|&(n, _)| n > 0), owner.as_deref()) {
             let now = s.clock();
             let until = now + open_tail_secs(s.knobs());
-            let fx = s.expanded_mut().step_for(Some(sid), key, Event::OpenTail { session: sid, until, skip });
+            let fx = s.expanded_mut().step_for(Some(sid), key, Event::OpenTail { session: sid, until, skip, end });
             apply_effects(s, Some(tx), Some(now), fx);
             // Land the sticky header's opaque `bg_base` fill immediately so rising steps never bleed.
             tx.color_motion(Spring::NONE);
@@ -756,7 +756,7 @@ pub(crate) fn press_group_lazy<S: TimelineHost>(
 /// [`toggle_group_with`] for a virtualized tool group of `rows` planned items.
 pub fn toggle_group_rows<S: TimelineHost>(key: String, hint: f32, rows: usize) -> impl Fn(&mut S, &mut Tx) + 'static {
     move |s: &mut S, tx: &mut Tx| {
-        press_group_lazy(s, tx, None, &key, hint, |_, vh| tail_skip_by(vh, rows, |_| TAIL_ROW_H));
+        press_group_lazy(s, tx, None, &key, hint, |_, vh| tail_skip_by(vh, rows, |_| TAIL_ROW_H).map(|skip| (skip, rows)));
     }
 }
 

@@ -10,6 +10,7 @@ use crate::App;
 use crate::stories::{Trigger, replay, sid};
 
 #[path = "tool_group/drip.rs"] mod tool_group_drip;
+#[path = "tool_group/explored_stream.rs"] mod explored_stream;
 
 pub const KEYS: &[Trigger] = &[
     replay(open),
@@ -498,6 +499,7 @@ rune_register::register!(crate::stories::scenes::SCENE_LIST: crate::stories::sce
     ("codemode-script-cards", codemode_script_cards_scene),
     ("codemode-waiting-shell", codemode_waiting_shell_scene),
     ("codemode-flattened-experiment", codemode_flattened_experiment_scene),
+    ("explored-stream-expand", explored_stream::scene),
 ]);
 
 fn codemode_flattened_scene(s: &mut App) {

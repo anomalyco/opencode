@@ -142,7 +142,8 @@ fn animates_transcript(ty: &str) -> bool {
         || ty.starts_with("session.compaction.")
         || matches!(
             ty,
-            "session.text.delta" | "session.reasoning.delta" | "session.reasoning.started" | "session.reasoning.ended"
+            "session.text.started" | "session.text.delta" | "session.text.ended"
+                | "session.reasoning.started" | "session.reasoning.delta" | "session.reasoning.ended"
                 | "session.tool.input.started" | "session.tool.called" | "session.tool.progress" | "session.tool.success" | "session.tool.failed"
                 | "session.shell.started" | "session.shell.ended" | "session.step.failed"
         )
