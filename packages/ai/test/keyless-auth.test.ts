@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { ai, Message } from "../src/index.js"
+import { AmazonBedrock } from "../src/providers/amazon-bedrock.js"
 import { Anthropic } from "../src/providers/anthropic.js"
 import { Azure } from "../src/providers/azure.js"
 import { GoogleVertex } from "../src/providers/google-vertex.js"
@@ -86,6 +87,25 @@ describe("apiKey: false", () => {
     expect(Message.text(response.message)).toBe("ok")
     expect(lastHeaders().get("x-api-key")).toBeNull()
     expect(lastHeaders().get("authorization")).toBeNull()
+  })
+
+  test("Amazon Bedrock leaves the caller's Authorization header and does not sign", async () => {
+    const previous = process.env.AWS_BEARER_TOKEN_BEDROCK
+    process.env.AWS_BEARER_TOKEN_BEDROCK = "ambient"
+    try {
+      const model = AmazonBedrock.amazonBedrock({
+        apiKey: false,
+        baseURL: `http://127.0.0.1:${server.port}`,
+        region: "us-west-2",
+        headers: { authorization: "Bearer identity-token" },
+      }).model("anthropic.claude-local")
+      await ai.generate({ model, prompt: "hi" }).catch(() => undefined)
+      expect(lastHeaders().get("authorization")).toBe("Bearer identity-token")
+      expect(lastHeaders().get("x-amz-date")).toBeNull()
+    } finally {
+      if (previous === undefined) delete process.env.AWS_BEARER_TOKEN_BEDROCK
+      else process.env.AWS_BEARER_TOKEN_BEDROCK = previous
+    }
   })
 })
 

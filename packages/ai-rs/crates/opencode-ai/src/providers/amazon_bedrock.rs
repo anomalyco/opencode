@@ -16,7 +16,7 @@ use crate::protocols::anthropic_messages::{self, AnthropicMessagesProtocol, clau
 use crate::protocols::bedrock_converse;
 use crate::protocols::openai_chat;
 use crate::protocols::shared::{openai_default_options, openai_responses_default_options};
-use crate::provider::Provider;
+use crate::provider::{AuthSource, Provider};
 use crate::schema::events::EventStream;
 use crate::schema::options::{
     ExplicitCacheCapability, HttpOptions, NativeOptions, TimeoutConfig, ToolUpdateKind,
@@ -161,6 +161,7 @@ impl AmazonBedrock {
 #[derive(Default)]
 pub struct AmazonBedrockBuilder {
     api_key: Option<Secret>,
+    no_auth: bool,
     auth_mode: AwsAuthMode,
     base_url: Option<String>,
     credentials: Option<AwsCredentialSource>,
@@ -179,6 +180,13 @@ impl AmazonBedrockBuilder {
         if !secret.expose().is_empty() {
             self.api_key = Some(secret);
         }
+        self
+    }
+
+    /// Send no credential: no bearer token and no SigV4 signature, leaving `authorization` to the
+    /// caller's headers (for example a gateway's bearer token).
+    pub fn no_auth(mut self) -> Self {
+        self.no_auth = true;
         self
     }
 
@@ -248,6 +256,7 @@ impl AmazonBedrockBuilder {
             ));
         }
         if self.auth_mode == AwsAuthMode::Bearer
+            && !self.no_auth
             && resolve_bearer_token(self.api_key.as_ref(), None, self.auth_mode).is_none()
         {
             return Err(AiError::new(
@@ -275,20 +284,26 @@ impl AmazonBedrockBuilder {
                 profile: self.profile,
             });
 
-        let converse_auth = bedrock_auth(
-            self.api_key.clone(),
-            cred_source.clone(),
-            region.clone(),
-            "bedrock",
-            self.auth_mode,
-        );
-        let mantle_auth = bedrock_auth(
-            self.api_key,
-            cred_source,
-            region.clone(),
-            "bedrock-mantle",
-            self.auth_mode,
-        );
+        let (converse_auth, mantle_auth) = if self.no_auth {
+            (AuthSource::None, AuthSource::None)
+        } else {
+            (
+                bedrock_auth(
+                    self.api_key.clone(),
+                    cred_source.clone(),
+                    region.clone(),
+                    "bedrock",
+                    self.auth_mode,
+                ),
+                bedrock_auth(
+                    self.api_key,
+                    cred_source,
+                    region.clone(),
+                    "bedrock-mantle",
+                    self.auth_mode,
+                ),
+            )
+        };
 
         let converse_url = self
             .base_url
