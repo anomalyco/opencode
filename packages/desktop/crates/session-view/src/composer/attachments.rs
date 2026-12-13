@@ -601,7 +601,7 @@ pub(crate) fn card_slot() -> El {
 fn card_ink(p: &Pal, title: &str, subtitle: El) -> El {
     card_slot()
         .key("card")
-        .child(text(title.to_owned()).key("title").font(CARD_TITLE).color(p.text).truncate_fade().w_full())
+        .child(text(title.to_owned()).font(CARD_TITLE).color(p.text).truncate_fade().w_full())
         .child(subtitle)
 }
 

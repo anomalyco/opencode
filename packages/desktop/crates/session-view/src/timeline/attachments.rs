@@ -41,7 +41,7 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, id: &str) -> Option<El> {
     {
         let working = s.working_state();
         if let Some(d) = working.fades.file_delivery(id, working.poll_clock()) {
-            // Keep file-0/title first for launch_gated and keep the same button,
+            // Keep the title first for launch_gated and keep the same button,
             // hover target and text paths after landing. Only the count leaves.
             let label = text(opencode_i18n::plural!("session.queue.attachments", 1))
                 .key("delivery-count").font(UI).color(p.text).w_full().truncate_fade()
