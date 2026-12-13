@@ -11,7 +11,7 @@ use crate::shell::perf::SlotEdge;
 
 /// Whether a global right-edge slot (`PerfPanel` or a running `window.right` plugin) currently
 /// narrows `window-main`, so `shell()` keeps `window-main` measured before any side panel mounts.
-pub(crate) fn has_right_edge(s: &App) -> bool {
+pub(super) fn has_right_edge(s: &App) -> bool {
     crate::shell::perf::active_edge(s) == Some(SlotEdge::Right)
         || crate::plugin_host::has_running_slot(s, SlotName::WindowRight)
 }

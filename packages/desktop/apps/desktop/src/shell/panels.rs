@@ -138,10 +138,6 @@ impl PanelsHost for App {
         dragging
     }
 
-    fn clear_sidebar_width_hold(&mut self) -> bool {
-        App::clear_sidebar_width_hold(self)
-    }
-
     fn needs_drag_bucket_commits(&self, pane: SessionPane) -> bool {
         crate::plugin_host::ui::panels::needs_drag_bucket_commits(self, pane)
     }

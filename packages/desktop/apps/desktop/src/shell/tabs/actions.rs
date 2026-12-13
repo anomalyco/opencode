@@ -454,11 +454,8 @@ impl App {
         // below runs once on the incoming server instead of duplicating `on_tab_switched`.
         crate::servers::runtime::switch(self, &tab.server);
         if !tab.is_draft() {
-            self.open_mode(&tab.id, mode, tx);
-            let _ = self.sync_sidebar_width_hold();
-            return;
+            return self.open_mode(&tab.id, mode, tx);
         }
-        let _ = self.clear_sidebar_width_hold();
         self.close_settings();
         self.close_picker(false);
         *self.opening = None;

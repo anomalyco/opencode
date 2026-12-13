@@ -587,19 +587,13 @@ pub(super) fn resize_handle(s: &App, w: f32) -> El {
             match d.phase {
                 Phase::Down => {
                     s.kernel.slots.untracked(&SIDEBAR_LIVE).drag.set(next_state);
-                    let cleared_hold = s.clear_sidebar_width_hold();
-                    if !drag_changed && !cleared_hold {
-                        return tx.live_only();
-                    }
-                    if drag_changed {
-                        *s.gestures.sidebar_drag = next_drag;
-                    }
+                    if !drag_changed { return tx.live_only(); }
+                    *s.gestures.sidebar_drag = next_drag;
                     tx.instant();
                 }
                 Phase::Move => {
-                    let cleared_hold = s.clear_sidebar_width_hold();
                     let next_w = effects.live();
-                    if !drag_changed && !cleared_hold && next_w.is_none() {
+                    if !drag_changed && next_w.is_none() {
                         return tx.live_only();
                     }
                     let width = next_w.or_else(|| next_state.current_value()).unwrap_or(stored_w);
@@ -654,7 +648,7 @@ pub(super) fn resize_handle(s: &App, w: f32) -> El {
                                 crate::panels::SessionPane::Bottom,
                             ) && crate::panels::width::drag_bucket_crossed(&side.bottom_drag_w, pane_w));
                     }
-                    if need_commit || cleared_hold { tx.instant(); } else { tx.live_only(); }
+                    if need_commit { tx.instant(); } else { tx.live_only(); }
                 }
                 Phase::Up => {
                     s.kernel.slots.untracked(&SIDEBAR_LIVE).drag.set(next_state);
