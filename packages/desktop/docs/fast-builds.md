@@ -43,7 +43,7 @@ Dev dependencies compile at `opt-level = 2` with `debug = false` (`opt-level = 1
 
 ## 3. Profile matrix
 
-All profiles defined in the root `Cargo.toml`:
+All profiles defined in `packages/desktop/Cargo.toml`:
 
 | Profile | Key settings | Peak RAM (`rustc`) | Clean build | Use case / scripts |
 | --- | --- | --- | --- | --- |
@@ -56,7 +56,7 @@ All profiles defined in the root `Cargo.toml`:
 
 ## 4. Shared build caching, fast linkers, and disk cleanup
 
-Configure `sccache` and non-Windows linker overrides in your **user** `~/.cargo/config.toml` or environment - do **not** clobber the repo's `.cargo/config.toml` (it pins `git-fetch-with-cli`, Windows `+crt-static` + bundled `rust-lld`, WASM `getrandom_backend="wasm_js"` + `+simd128`, and `LIBSQLITE3_FLAGS`).
+Configure `sccache` and non-Windows linker overrides in your **user** `~/.cargo/config.toml` or environment - do **not** clobber `packages/desktop/.cargo/config.toml` (it pins `git-fetch-with-cli`, Windows `+crt-static` + bundled `rust-lld`, WASM `getrandom_backend="wasm_js"` + `+simd128`, and `LIBSQLITE3_FLAGS`).
 
 ### Shared `sccache` (Windows / macOS / Linux)
 
@@ -87,7 +87,7 @@ Add the matching target block to **`~/.cargo/config.toml`**:
 
 | OS | Linker | Install | `~/.cargo/config.toml` |
 | --- | --- | --- | --- |
-| **Windows** | `rust-lld` | Bundled with Rust (zero install; enabled by default in `.cargo/config.toml`) | Already configured in repo `.cargo/config.toml` |
+| **Windows** | `rust-lld` | Bundled with Rust (zero install; enabled by default in `.cargo/config.toml`) | Already configured in `packages/desktop/.cargo/config.toml` |
 | **Linux** | `lld` or `wild` | `sudo apt install lld clang` or `cargo install --locked wild-linker` | `[target.'cfg(target_os = "linux")']`<br>`rustflags = ["-C", "link-arg=-fuse-ld=lld"]` |
 | **macOS** | `ld_prime` (default) / `lld` | Built into Xcode 15+ (`brew install lld` optional) | Default is fast; optional `[target.'cfg(target_os = "macos")']`<br>`rustflags = ["-C", "link-arg=-fuse-ld=lld"]` |
 

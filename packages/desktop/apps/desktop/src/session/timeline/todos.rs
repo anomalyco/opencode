@@ -32,6 +32,10 @@ impl TodosHost for App {
         self.own_transcript_summary_version(id)
     }
 
+    fn transcript_summary_changed_from(&self, id: &str, since: u64) -> Option<usize> {
+        App::transcript_summary_changed_from(self, id, since)
+    }
+
     fn transcript_changed_from(&self, id: &str, since: u64) -> Option<usize> {
         App::transcript_changed_from(self, id, since)
     }
@@ -182,6 +186,13 @@ impl Feature<App> for TimelineExtrasFeature {
             )
             .after("escape.find"),
         );
+        builder
+            .add_rest("timeline_extras.todos", |s, keep| {
+                opencode_feature_timeline_extras::todos::rest(s, keep);
+            })
+            .add_close("timeline_extras.todos", |s| {
+                opencode_feature_timeline_extras::todos::close(s);
+            });
         builder.schedule(crate::tick::stage::DERIVE_TIMELINE, "timeline_extras.todos", sync);
         builder.schedule(
             crate::tick::stage::DERIVE_TIMELINE,

@@ -245,6 +245,11 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn visibility_stamp(&self) -> Option<u64> {
         None
     }
+    /// Whether background route side effects are currently deferred for the active route so
+    /// `poll_files` skips off-screen session housekeeping while a tab switch settles.
+    fn is_route_side_effects_armed(&self) -> bool {
+        false
+    }
     /// Whether the side panel region is currently open.
     fn side_open(&self) -> bool {
         false

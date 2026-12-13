@@ -7,7 +7,7 @@
 //! prompt whose top is scrolled above the timeline holds the toggle where it was pressed instead.
 //!
 //! Opened, Show less never scrolls out under the composer: while the prompt runs on below the
-//! timeline its toggle holds just above the composer's fade (`pin_inset`), on a band of the
+//! timeline its toggle holds just above the activity row (`jump::prompt_clearance`), on a band of the
 //! bubble's colour, and lands back on the bubble's own bottom edge as that scrolls up to it.
 
 use rune::{Color, El, Tx, col, el, icon, row, text};
@@ -461,7 +461,7 @@ fn fade_scrim<S: TimelineHost>(
 /// A prompt's words and whether they have a toggle (past [`OVER`] lines).
 /// `quotes`: the bubble holds quote cards. `surface`: the bubble's composited opaque background.
 #[allow(clippy::too_many_arguments)]
-pub fn view<S: TimelineHost>(s: &S, p: &Pal, id: &str, shown: &str, words: El, fold: Fold, quotes: bool, surface: Color, bottom_pad: f32) -> (El, bool) {
+pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, shown: &str, words: El, fold: Fold, quotes: bool, surface: Color, bottom_pad: f32) -> (El, bool) {
     if !s.fold_user_messages() {
         return (words, false);
     }
@@ -504,7 +504,7 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, id: &str, shown: &str, words: El, f
         .child(backing(surface).key("fold-backing").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
         .child(toggle::<S>(p, id, open, fold.past));
     if open || shutting {
-        let inset = pin_inset(s);
+        let inset = crate::jump::prompt_clearance(s, session);
         // One sticky transform: the skirt starts at the band's bottom even on the very
         // first point of travel. Only the veil fades; the mask must stay opaque.
         let skirt = backing(surface)
@@ -519,12 +519,6 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, id: &str, shown: &str, words: El, f
     // is already eight lines tall and would cut off the riding band).
     let body = col().child(clip).child(band);
     (if shutting { body } else { body.clip_y() }, true)
-}
-
-/// Reserve the tallest crowded overlay even during Jump's entrance and exit. Reading
-/// its live visibility here would also move the toggle under the reader's pointer.
-pub fn pin_inset<S: TimelineHost>(s: &S) -> f32 {
-    crate::jump::fade(s, crate::jump::lane(true)).max(crate::jump::styles::overlay_clearance())
 }
 
 /// A hit target behind the toggle, above covered links and inline quote buttons.

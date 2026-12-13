@@ -1,4 +1,4 @@
-# OpenCode plugin API reference (contract 1.19)
+# OpenCode plugin API reference (contract 1.20)
 
 > Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit. For a walkthrough, read [Writing a plugin](writing-a-plugin.md).
 
@@ -6,7 +6,7 @@ Contents: [Versioning](#versioning) · [Modules and globals](#modules-and-global
 
 ## Versioning
 
-Contract versions are `MAJOR.MINOR`. This is contract `1.19`.
+Contract versions are `MAJOR.MINOR`. This is contract `1.20`.
 
 - A plugin names the contract it targets in plugin.toml: `contract = "1.0"`.
 - Minor versions (1.1, 1.2, …) only add: new optional properties on `ui.*` nodes and specs, new semantic tokens (each with a 1.0 fallback token), new services, methods, signals, contribution kinds and enum values. A plugin that targets 1.0 runs unchanged on every 1.x host.
@@ -65,6 +65,7 @@ What a plugin half's setup function receives.
 | `id` | `string` | The plugin's id. |
 | `half` | `Half` | Which half this is. |
 | `contract` | `string` | The contract version the host implements, such as `"1.0"`. |
+| `options` | `Readonly<Record<string, unknown>>` | Read-only user-configured options for this plugin from `opencode.json` or package configuration. |
 | `CreateSignal` | `<T extends unknown[] = []>() => ScriptSignal<T>` | A signal this plugin fires itself. |
 | `CreateEditor` | `(initial?: string) => Editor` | A host-owned text field's content. The n-th editor a setup creates is the same field after a hot reload. |
 | `BindHotState` | `(save: () => any, load: (state: any) => void) => void` | Carries plain data across a hot reload: the host calls `save` on the old code and `load` on the new. |
@@ -98,6 +99,7 @@ What a plugin half's setup function receives.
 | `id` | `string` | The plugin's id. |
 | `half` | `Half` | Which half this is. |
 | `contract` | `string` | The contract version the host implements, such as `"1.0"`. |
+| `options` | `Readonly<Record<string, unknown>>` | Read-only user-configured options for this plugin from `opencode.json` or package configuration. |
 | `CreateSignal` | `<T extends unknown[] = []>() => ScriptSignal<T>` | A signal this plugin fires itself. |
 | `BindHotState` | `(save: () => any, load: (state: any) => void) => void` | Carries plain data across a hot reload: the host calls `save` on the old code and `load` on the new. |
 | `services` | `AppServices` | Lazy host services map for destructuring (`const { Server, I18n } = ctx.services`). |
@@ -1808,6 +1810,25 @@ Which native GPU vector chart `ui.perfChart` renders from the window's live perf
 | `"stageRing"` | Hollow stage attribution donut ring with 1.5° radial kerf cuts. Since 1.19. |
 | `"memorySpark"` | Process memory area sparkline with dashed peak line, rest-reclaim tick, dashed heap live line and endpoint dot. Since 1.19. |
 | `"memorySparkMini"` | Compact process memory area sparkline for the vertical tape strip. Since 1.19. |
+
+### Capability
+
+A privileged host capability a plugin requests in `plugin.toml` (`capabilities = [...]`). Third-party and package plugins are default-deny and must declare every privileged capability they use.
+
+| Value | Meaning |
+|---|---|
+| `"process"` | Spawn local processes and listen for askpass prompts (`Process`, `Askpass`). Since 1.20. |
+| `"network"` | Make outbound HTTP and WebSocket connections (`Http`, `WebSocket`). Since 1.20. |
+| `"workspace-write"` | Write, rename, delete, download, or open workspace files externally (`Workspace.WriteFileAsync`, `CreateDirAsync`, `DeleteFileAsync`, `RenameFileAsync`, `SaveDownloadAsync`, `SaveFileAsAsync`, `OpenIn`). Since 1.20. |
+| `"terminal"` | Create, attach to, and control workspace terminals (`Terminal`). Since 1.20. |
+| `"server-write"` | Send mutating requests to OpenCode servers (`Server.RequestAsync` non-GET/HEAD, `Server.PairAsync`, `Server.RpcAsync`, `Composer.SendAttachment`). Since 1.20. |
+| `"servers"` | Register server sources and switch connected servers (`ctx.AddServerSource`, `Servers.Connect`). Since 1.20. |
+| `"secrets"` | Read, write, and delete credentials in the OS keychain (`Secrets`). Since 1.20. |
+| `"embeds"` | Create and control embedded web views and browser tabs (`Embeds`, `Browser`, `Contracts.Use("browser")`). Since 1.20. |
+| `"windows"` | Register and control auxiliary plugin windows (`ctx.AddWindow`, `Windows`). Since 1.20. |
+| `"microphone"` | Capture audio from the system microphone (`Audio.StartCaptureAsync`). Since 1.20. |
+| `"clipboard-read"` | Read content from the system clipboard (`System.ClipboardImageAsync`). Since 1.20. |
+| `"power"` | Prevent the display or system from sleeping (`Power`). Since 1.20. |
 
 ## Types
 
@@ -5365,6 +5386,7 @@ plugin.toml: a plugin folder's manifest. Editors validate it with `plugins/plugi
 | `app` | `string` | no | The app half's module, such as `"app.js"`. Omit it for a plugin with no app half. |
 | `os` | array of [`Platform`](#platform) | no | The platforms it runs on. Omit it for all. |
 | `channels` | array of [`Channel`](#channel) | no | The app channels it loads in. Omit it for all. |
+| `capabilities` | array of [`Capability`](#capability) | no | Privileged host capabilities this plugin requests. Third-party and package plugins are default-deny and must declare every privileged capability they call. |
 | `authors` | `string[]` | no | Its authors. |
 | `homepage` | `string` | no | Its homepage. |
 | `license` | `string` | no | An SPDX license expression. |

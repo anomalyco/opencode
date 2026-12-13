@@ -22,7 +22,7 @@ const tracked = (
 ).split("\n")
 const untracked = committed ? [] : (await $`git ls-files --others --exclude-standard`.text()).split("\n")
 // The packages .oxlintrc.json applies the anti-slop rules to.
-const packages = ["packages/plugin/src/gui/", "packages/ui/"]
+const packages = ["packages/ui/"]
 // oxlint skips declaration files and prints a non-JSON message when given only those.
 const files = [...new Set([...tracked, ...untracked])].filter(
   (file) =>

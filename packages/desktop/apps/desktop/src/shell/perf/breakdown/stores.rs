@@ -1,6 +1,6 @@
 //! Export-time heap byte attribution for desktop stores, HTTP/TLS pools, and rewind recording
 //! (`app.diag.rewind`, `app.restore`, `app.catalog`, `app.switcher`, `app.mentions`,
-//! `app.search`, `app.add_menu`, `app.subagents.shells`, `app.panels.side`,
+//! `app.search`, `app.add_menu`, `app.subagents.shells`, `app.todos.plan_cache`, `app.panels.side`,
 //! `app.panels.root_cache`, `app.browser.rpc_reconcile_scratch`, `app.net_trust.pools`,
 //! `app.servers.http_agents`, `app.servers.snaps`, `app.session.flags`, `app.session.meta`,
 //! `app.timeline.fx`, and `app.composer.attachments`).
@@ -53,6 +53,7 @@ pub(super) fn collect(
     if let Some(shells) = app.kernel.slots.try_untracked(&crate::subagents::SHELLS) {
         push("app.subagents.shells", shells.heap_bytes());
     }
+    push("app.todos.plan_cache", crate::todos::plan_cache_bytes());
     if let Some(side) = app.kernel.slots.try_untracked(&crate::panels::SIDE) {
         push("app.panels.side", side_panel_bytes(side));
     }

@@ -168,20 +168,21 @@ const scan = Effect.fn("ConfigPluginSource.scan")(function* (
       const entrypoints: Host.Entrypoints = directory
         ? yield* Effect.sync(() => Host.resolve({ directory: operation.target }))
         : { server: pathToFileURL(operation.target).href }
-      // A directory without a server part still lists for its GUI part. A TUI-only directory stays the TUI's own.
-      const entrypoint = entrypoints.server ?? entrypoints.gui
-      if (!entrypoint) return []
-      if (directory) {
+      // A directory without a server part still lists for its GUI part (including legacy or invalid declarations so
+      // PluginModule can emit warnings and preserve any TUI part). A TUI-only directory stays the TUI's own.
+      const hasGui = entrypoints.gui !== undefined || entrypoints.guiError !== undefined
+      if (!entrypoints.server && !hasGui) return []
+      if (directory && entrypoints.server) {
         const root = yield* fs.resolve(operation.target)
-        const resolved = yield* fs.resolve(fileURLToPath(entrypoint))
+        const resolved = yield* fs.resolve(fileURLToPath(entrypoints.server))
         if (!FSUtil.contains(root, resolved)) return []
       }
-      // The `./gui-experimental` bundle is left out: its content keys the GUI's own revision, so rebuilding it reloads
+      // The `./gui-experimental` manifest is left out: its content keys the GUI's own revision, so editing it reloads
       // the GUI without restarting this and every later server plugin.
       const times = yield* Effect.forEach(
         [
-          ...Object.entries(entrypoints).flatMap(([kind, entry]) =>
-            kind === "gui" || entry === undefined ? [] : [fileURLToPath(entry)],
+          ...[entrypoints.server, entrypoints.tui, entrypoints.rpc].flatMap((entry) =>
+            entry === undefined ? [] : [fileURLToPath(entry)],
           ),
           path.join(directory ? operation.target : path.dirname(operation.target), "package.json"),
         ],

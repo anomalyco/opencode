@@ -369,7 +369,8 @@ impl Transcript {
     /// How many messages show under a staged revert at `boundary`: those before `boundary`'s place
     /// in the transcript (`O(1)` via incremental index, `opencode#68219`).
     pub fn visible_len(&self, boundary: Option<&str>) -> usize {
-        self.index.with_synced(&self.messages, self.structural_rev, |idx| idx.visible_len(&self.messages, boundary))
+        let Some(b) = boundary else { return self.messages.len() };
+        self.index.with_synced(&self.messages, self.structural_rev, |idx| idx.visible_len(&self.messages, Some(b)))
     }
 
     /// Whether event `ty` is handled by [`Transcript::apply`] / [`Transcript::apply_caught_from`].

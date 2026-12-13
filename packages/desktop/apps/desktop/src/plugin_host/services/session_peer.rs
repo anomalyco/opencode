@@ -322,7 +322,7 @@ pub(crate) fn all_sessions_version(app: &App) -> u64 {
 
 struct ServersHost {
     window: bool,
-    plugin: Rc<str>,
+    half: Rc<crate::plugin_host::plugin::Half>,
 }
 
 impl servers_binding::Service for ServersHost {
@@ -384,7 +384,8 @@ impl servers_binding::Service for ServersHost {
     }
 
     fn connect(&self, _ctx: &mut HostCtx<'_>, key: String) -> JsResult<()> {
-        cx::ask(&self.plugin, cx::Request::RunCommand { id: format!("server:{key}"), input: None });
+        self.half.require(spec::Capability::Servers, "Servers.Connect")?;
+        cx::ask(&self.half.id, cx::Request::RunCommand { id: format!("server:{key}"), input: None });
         Ok(())
     }
 
@@ -402,7 +403,7 @@ pub(super) fn build_servers(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> J
         ctx,
         obj,
         spec_half(vmx.half.kind),
-        Rc::new(ServersHost { window, plugin: vmx.half.id.clone() }),
+        Rc::new(ServersHost { window, half: vmx.half.clone() }),
     )?;
     lazy_signals(ctx, vmx, obj, servers_binding::SERVICE, servers_binding::SIGNALS)
 }

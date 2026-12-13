@@ -1,10 +1,10 @@
 # Architecture
 
-`anomalyco/opencode-rune` uses **progressive disclosure** in its folder layout so contributors and agents can ship features without navigating core internals.
+`packages/desktop` (OpenCode Rune inside `anomalyco/opencode`) uses **progressive disclosure** in its folder layout so contributors and agents can ship features without navigating core internals. All paths below are relative to `packages/desktop/`.
 
 ## 1. Progressive-Disclosure Layout
 
-Start at the top and go deeper only when a feature needs lower-level control. Every workspace member in the root `Cargo.toml` (plus the excluded `apps/browser-engine` sidecar) is listed once below.
+Start at the top and go deeper only when a feature needs lower-level control. Every workspace member in the workspace root `Cargo.toml` (`packages/desktop/Cargo.toml`, plus the excluded `apps/browser-engine`, `apps/office-engine`, and `crates/office-preview` manifests) is listed once below.
 
 ### Tier 1: `plugins/`
 
@@ -97,7 +97,7 @@ Host shells, installer, and sidecar binary.
 | `apps/installer` | `opencode-rune-setup` | Windows per-user setup bootstrapper |
 | `apps/desktop-thin` | `opencode-desktop-thin` | The exe of a packaged Windows build (`opencode-desktop.exe` in an install): loads the app from the library beside it. Windows Defender checks a new exe before its first process exists at 30-36 ms per MiB, and a library not at all |
 | `apps/desktop-library` | `opencode-desktop-library` | `opencode-desktop` as a library (`opencode-desktop.dll` in an install): `apps/desktop/src/main.rs` with an export in place of `main`. Empty off Windows |
-| `apps/browser-engine` | `opencode-browser-engine` | Standalone out-of-process CEF sidecar bundle (`OpenCode Browser Engine`), excluded from the Cargo workspace in root `Cargo.toml` |
+| `apps/browser-engine` | `opencode-browser-engine` | Standalone out-of-process CEF sidecar bundle (`OpenCode Browser Engine`), excluded from the Cargo workspace in workspace root `Cargo.toml` (`packages/desktop/Cargo.toml`) |
 
 Inside `apps/desktop/src/`:
 
@@ -143,7 +143,7 @@ scripts/new-feature.sh feature <id> [Title]   # Lane B: creates features/<id>/{C
 ```
 
 - **Lane A (`plugin`):** ready to run immediately with `scripts/dev-fast.sh` (or `pwsh scripts/dev-fast.ps1`); no Rust edits required.
-- **Lane B (`feature`):** generates `opencode-feature-<id>` with `#![forbid(unsafe_code)]`, an explicit state machine (`<Pascal>Phase` / `<Pascal>Event` / `<Pascal>Effect` + `step`), a tracked `StateSlots` state struct, an object-safe `<Pascal>Host: AppEnv + AppFeedback + AppOverlays` trait returning `&<Pascal>State` / `&mut <Pascal>State`, and a non-generic `poll(&mut dyn <Pascal>Host, &mut Tx) -> bool`; generates the desktop adapter `apps/desktop/src/surfaces/<snake>.rs` declaring a `static <UPPER>: Slot<<Pascal>State> = Slot::new();`, implementing `<Pascal>Host` via `self.kernel.slots.get(&<UPPER>)` / `get_mut(&<UPPER>)`, and registering `builder.register_slot(&<UPPER>)` in `Feature<App>::register`; and wires `"features/<id>"` into root `Cargo.toml`, `opencode-feature-<id>` into `apps/desktop/Cargo.toml`, `pub mod <snake>;` into `apps/desktop/src/surfaces/mod.rs`, `<snake>` into `apps/desktop/src/exports.rs`, and `b.with_feature(&crate::surfaces::<snake>::<Pascal>Feature);` into `apps/desktop/src/kernel.rs::build()` (never duplicating `features/*` deps in `apps/web/Cargo.toml`). Move the adapter to `dialogs/`, `session/`, `shell/`, or `workspace/` if it belongs in another domain folder.
+- **Lane B (`feature`):** generates `opencode-feature-<id>` with `#![forbid(unsafe_code)]`, an explicit state machine (`<Pascal>Phase` / `<Pascal>Event` / `<Pascal>Effect` + `step`), a tracked `StateSlots` state struct, an object-safe `<Pascal>Host: AppEnv + AppFeedback + AppOverlays` trait returning `&<Pascal>State` / `&mut <Pascal>State`, and a non-generic `poll(&mut dyn <Pascal>Host, &mut Tx) -> bool`; generates the desktop adapter `apps/desktop/src/surfaces/<snake>.rs` declaring a `static <UPPER>: Slot<<Pascal>State> = Slot::new();`, implementing `<Pascal>Host` via `self.kernel.slots.get(&<UPPER>)` / `get_mut(&<UPPER>)`, and registering `builder.register_slot(&<UPPER>)` in `Feature<App>::register`; and wires `"features/<id>"` into workspace root `Cargo.toml` (`packages/desktop/Cargo.toml`), `opencode-feature-<id>` into `apps/desktop/Cargo.toml`, `pub mod <snake>;` into `apps/desktop/src/surfaces/mod.rs`, `<snake>` into `apps/desktop/src/exports.rs`, and `b.with_feature(&crate::surfaces::<snake>::<Pascal>Feature);` into `apps/desktop/src/kernel.rs::build()` (never duplicating `features/*` deps in `apps/web/Cargo.toml`). Move the adapter to `dialogs/`, `session/`, `shell/`, or `workspace/` if it belongs in another domain folder.
 
 ## 3. Where New Code Goes ("Which file do I touch?")
 
@@ -298,7 +298,7 @@ pwsh scripts/guardrails.ps1   # Windows PowerShell
 8. **Hard `<= 800`-line cap (Rule 8):** every tracked `.rs` file in `apps/desktop/`, `features/`, and hand-written workspace `crates/` (excluding `crates/opencode-plugin-spec/src/generated/` and `crates/browser-pane/`) is hard-capped at `<= 800` lines.
 9. **Pure feature crate `#![forbid(unsafe_code)]` (Rule 9):** every `features/*/src/lib.rs` must declare `#![forbid(unsafe_code)]` (outside comments) outside the explicit FFI/GPU allowlist (`egg`, `office`, `open-in`, `updater`), and allowlist entries are validated against disk.
 10. **No `use crate::*;` wildcards (Rule 10):** zero `use crate::*;` (including `pub use crate::*;`) imports in `apps/desktop/src/` (outside comments/strings).
-11. **Structural workspace invariants (Rule 11):** `features/<id>` package names must equal `opencode-feature-<id>`; every tracked `{apps,crates,features}/*/Cargo.toml` except `apps/browser-engine/Cargo.toml` must be a workspace member; every `anomalyco/rune` dependency and patch in root `Cargo.toml` must pin the same `rev`; and every `.js` source inside a built-in `plugins/<id>/` directory with `plugin.toml` must use CommonJS (`require` / `module.exports`), not ESM `import`/`export`.
+11. **Structural workspace invariants (Rule 11):** `features/<id>` package names must equal `opencode-feature-<id>`; every tracked `{apps,crates,features}/*/Cargo.toml` outside `EXCLUDED_MANIFESTS` in `scripts/guardrails/arch-check.mjs` (`apps/browser-engine/Cargo.toml`, `apps/office-engine/Cargo.toml`, `crates/office-preview/Cargo.toml`) must be a workspace member; every `anomalyco/rune` dependency and patch in workspace root `Cargo.toml` (`packages/desktop/Cargo.toml`) must pin the same `rev`; and every `.js` source inside a built-in `plugins/<id>/` directory with `plugin.toml` must use CommonJS (`require` / `module.exports`), not ESM `import`/`export`.
 
 ### Other cheap guardrail scripts (included in `scripts/guardrails.sh`)
 
@@ -313,7 +313,7 @@ pwsh scripts/guardrails.ps1   # Windows PowerShell
 
 ### Slow / compile checks (run separately)
 
-- **`scripts/clippy.sh`:** runs `cargo clippy --no-deps --all-targets -- -D warnings` over the workspace and over each feature set that compiles code the default build does not (`opencode-desktop` with `--no-default-features --features knobs` and with `--features alloc-sites`, `session-view --features open-bench`, `browser-pane` with `--no-default-features` and with `--features faults`, `win-install --features resources`). The lints it enforces are the `[workspace.lints]` tables in the root `Cargo.toml` plus `clippy.toml` (`disallowed-methods` pointing feature/UI code at `opencode_platform` and `opencode_kernel::AppEnv`). Extra arguments pass through to cargo.
+- **`scripts/clippy.sh`:** runs `cargo clippy --no-deps --all-targets -- -D warnings` over the workspace and over each feature set that compiles code the default build does not (`opencode-desktop` with `--no-default-features --features knobs` and with `--features alloc-sites`, `session-view --features open-bench`, `browser-pane` with `--no-default-features` and with `--features faults`, `win-install --features resources`). The lints it enforces are the `[workspace.lints]` tables in the workspace root `Cargo.toml` (`packages/desktop/Cargo.toml`) plus `clippy.toml` (`disallowed-methods` pointing feature/UI code at `opencode_platform` and `opencode_kernel::AppEnv`). Extra arguments pass through to cargo.
 - **`cargo check -p session-view --examples`:** keeps `session-view`'s standalone embedder examples building.
 - **`pwsh scripts/web.ps1 -Check`:** runs `cargo check -p opencode-web --lib --target wasm32-unknown-unknown` and `bun scripts/web-clock.ts` (verifies `std::time::Instant` and `SystemTime::now` do not enter the browser build).
 
