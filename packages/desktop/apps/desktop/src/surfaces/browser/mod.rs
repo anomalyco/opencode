@@ -493,6 +493,7 @@ mod native {
         /// A press on page `id`: the keyboard is in its pane now, as a click inside Desktop's side
         /// region makes it, so ⌘W, ⌘L and ⌘T act on the browser rather than the session's tab.
         pub fn focus_browser_page(&mut self, id: u64) {
+            super::rpc::on_user_selected_tab(self, id);
             self.workspace_panes.browser.host.close_extension_popup();
             let Some(sid) = self.browser_tab_session(id).map(|owner| self.panel_root(owner).to_owned()) else { return };
             let key = panel_key(PLUGIN, &id.to_string());

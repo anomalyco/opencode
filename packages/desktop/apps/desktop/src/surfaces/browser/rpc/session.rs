@@ -132,7 +132,7 @@ pub(super) struct SessionAttachment {
     pub cpu_started: FxHashMap<u64, CpuRecording>,
     pub heap_chunks: FxHashMap<u64, (String, bool)>,
     pub download_origins: FxHashMap<(u64, String), Vec<String>>,
-    pub pending_close_tabs: Vec<u64>,
+    pub pending_close_tabs: Vec<super::agent_tabs::PendingCloseTab>,
     pub pending_previews: super::pending_previews::PendingPreviews,
     pub agent_tab_id: Option<String>,
     pub active_commands: Vec<ActiveCommand>,
@@ -223,6 +223,14 @@ impl SessionAttachment {
         let cmds = std::mem::take(&mut self.active_commands);
         for mut cmd in cmds {
             cmd.cancel_cleanup(self, app, None);
+        }
+        if !self.pending_close_tabs.is_empty() {
+            let sid = self.session_id.clone();
+            for item in std::mem::take(&mut self.pending_close_tabs) {
+                super::agent_tabs::close_failed_open_if_eligible(
+                    app, &sid, self.frames.get(&item.host_id), &item, Some("disposed"), None,
+                );
+            }
         }
         if let Some(rec) = self.trace_recording.take()
             && rec.auto_stopped.is_none()

@@ -18,7 +18,7 @@ use super::session::SessionAttachment;
 use super::{BROWSER_RPC, BrowserRpcState, apply_batch_effects};
 use crate::App;
 
-pub(super) use candidates::{inbox_has_work, keep_subagents, subagent_busy_or_unsynced, unopened};
+pub(super) use candidates::{inbox_has_work, is_child_session_on, keep_subagents, subagent_busy_or_unsynced, unopened};
 
 type Key = (ServerKey, String);
 
@@ -411,6 +411,7 @@ pub(super) fn deactivate_if_active(app: &mut App) -> bool {
             || st.idle_sweep.get() != super::idle_prune::IdleSweepState::Idle
             || st.reconcile_stamp.get().is_some()
             || st.tabs_sync_stamp.get().is_some()
+            || st.agent_tabs.has_deferred()
     };
     if !needs_clear {
         return false;
@@ -457,6 +458,7 @@ pub(super) fn deactivate_if_active(app: &mut App) -> bool {
     for (mut old, _) in disposed {
         old.dispose_cleanup(app);
     }
+    app.kernel.slots.get_mut(&BROWSER_RPC).agent_tabs.clear_deferred();
     super::suppression::sync_mcp_suppression(app);
     super::tunnel::sync_remote_tunnels(app);
     let st = app.kernel.slots.untracked(&BROWSER_RPC);

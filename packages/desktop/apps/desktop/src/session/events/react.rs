@@ -169,7 +169,7 @@ impl App {
         self.react_with(e, None)
     }
 
-    fn react_with(&mut self, e: &StreamEvent, tx: Option<&mut Tx>) -> bool {
+    fn react_with(&mut self, e: &StreamEvent, mut tx: Option<&mut Tx>) -> bool {
         let (ty, data, done) = (e.ty.as_str(), e.data.as_ref(), &e.done);
         let sid = data["sessionID"].as_str().unwrap_or("");
         if let Some(raw) = e.raw_progress.as_deref() {
@@ -386,6 +386,29 @@ impl App {
             "session.created" | "session.moved" | "session.deleted" if !sid.is_empty() => {
                 let srv = servers::runtime::active(self).clone();
                 crate::surfaces::browser::rpc::on_session_lifecycle(self, &srv, ty, sid);
+                if ty == "session.deleted"
+                    && let Some(parent) = done.deleted_parent.as_deref()
+                {
+                    changed |= crate::surfaces::browser::rpc::on_descendant_removed(
+                        self,
+                        &srv,
+                        parent,
+                        tx.as_deref_mut(),
+                    );
+                }
+            }
+            "session.execution.started" if !sid.is_empty() => {
+                let srv = servers::runtime::active(self).clone();
+                crate::surfaces::browser::rpc::on_execution_started(self, &srv, sid);
+            }
+            t if is_execution_ended(t) && !is_shutdown_interrupt(ty, data) && !sid.is_empty() => {
+                let srv = servers::runtime::active(self).clone();
+                changed |= crate::surfaces::browser::rpc::on_execution_ended(
+                    self,
+                    &srv,
+                    sid,
+                    tx.as_deref_mut(),
+                );
             }
             "location.shutdown" => {
                 if let Some(dir) = data["eventLocation"]["directory"]

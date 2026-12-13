@@ -4,6 +4,7 @@
 //! Lives in `StateSlots` (`BROWSER_RPC`, zero fields on `struct App`), wakes zero plugin VMs, and
 //! keeps every session's tab namespace (`tab_<uuid>`) isolated by construction.
 
+mod agent_tabs;
 mod comes_back;
 mod effects;
 mod exec;
@@ -36,6 +37,7 @@ use opencode_kit::servers::ServerKey;
 use rune::{Tx, Waker, time::Instant};
 use serde_json::Value;
 
+pub use self::agent_tabs::{note_agent_opened_tab, on_descendant_removed, on_execution_ended, on_execution_started, on_user_selected_tab};
 pub use self::comes_back::{on_browser_plugin_changed, on_location_shutdown, person_came};
 use self::effects::apply_batch_effects;
 /// True when `browser.poll` ingested CDP events, dropped events, or advanced the renderer epoch
@@ -164,6 +166,7 @@ pub struct BrowserRpcState {
     pub(super) active_trace_host: Option<u64>,
     router: router::EventRouter,
     holds: hold::RpcHoldManager,
+    pub(super) agent_tabs: agent_tabs::AgentTabTracker,
     wake: std::cell::Cell<hold::RpcWake>,
     idle_sweep: std::cell::Cell<idle_prune::IdleSweepState>,
     reconcile_stamp: std::cell::Cell<Option<stamp::ReconcileStamp>>,
@@ -194,7 +197,7 @@ impl Default for BrowserRpcState {
             tunnels: Default::default(), worker_tx, worker_rx, held_worker_msg: None,
             reconcile_scratch: Default::default(), waker: None,
             next_diag_scope: 1, ref_counter: 0, last_renderer_epoch: 0, active_trace_host: None,
-            router: Default::default(), holds: Default::default(),
+            router: Default::default(), holds: Default::default(), agent_tabs: Default::default(),
             wake: std::cell::Cell::new(hold::RpcWake::Idle),
             idle_sweep: std::cell::Cell::new(idle_prune::IdleSweepState::Idle),
             reconcile_stamp: Default::default(), tabs_sync_stamp: Default::default(),
@@ -388,11 +391,13 @@ pub fn on_session_lifecycle(app: &mut App, server_key: &ServerKey, ty: &str, ses
             st.preserved_wire_tabs.contains_key(&key)
                 || st.preserved_captures.contains_key(&key)
                 || st.routed_sessions.contains(&key)
+                || st.agent_tabs.is_deferred(&key)
         };
         if has_cold {
             let st = app.kernel.slots.get_mut(&BROWSER_RPC);
             st.routed_sessions.remove(&key);
             st.preserved_wire_tabs.remove(&key);
+            st.agent_tabs.unmark_deferred(&key);
             if let Some(old) = st.preserved_captures.remove(&key) {
                 session::offload_preserved(old);
             }
@@ -525,8 +530,10 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     let tabs_stamp = stamp::tabs_sync_stamp(app, pre.rpc_ver);
     let tabs_synced_before = app.kernel.slots.untracked(&BROWSER_RPC).tabs_sync_stamp.get() == Some(tabs_stamp);
     if fetched_commands.is_empty() {
-        let st = app.kernel.slots.untracked(&BROWSER_RPC);
-        if let Some(earliest) = stamp::step4_quiet(app, st, now, pre.rpc_ver, tabs_stamp) {
+        let quiet_earliest = stamp::step4_quiet(app, app.kernel.slots.untracked(&BROWSER_RPC), now, pre.rpc_ver, tabs_stamp);
+        if let Some(earliest) = quiet_earliest {
+            if agent_tabs::drain_deferred_if_due(app, tx) { rpc_mutated = true; let _ = reconcile_sessions(app, now); }
+            let st = app.kernel.slots.untracked(&BROWSER_RPC);
             let digest_changed = rpc_mutated && st.sync_ui_tracked();
             let ui_dirty = digest_changed
                 || rune::Tracked::version(&st.ui_tracked) != pre_ui_ver
@@ -589,14 +596,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         if !att.bootstrap_frame_reqs.is_empty() && att.drain_bootstrap_frames(app) {
             min_wake(&mut earliest_wake, now + std::time::Duration::from_millis(25));
         }
-        // Cleanly close any cancelled `close_on_fail` tabs queued during SSE `on_control_event`
-        // (eliminating ghost tabs in `session_tabs` and side-panel UI).
-        if !att.pending_close_tabs.is_empty() {
-            let sid = att.session_id.clone();
-            for hid in std::mem::take(&mut att.pending_close_tabs) { app.close_browser_tab_for_session(&sid, hid, tx); }
-            ui_changed = true;
-            att_mutated = true;
-        }
+        if agent_tabs::drain_pending_close_tabs(att, app, tx) { ui_changed = true; att_mutated = true; }
         if !att.active_commands.is_empty() {
             let (dialog_mutated, cmd_wake) = exec::poll_commands(att, app, now, &mut ref_counter, waker.clone(), tx);
             ui_changed |= dialog_mutated;
@@ -675,6 +675,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         st.polling = false;
         std::mem::take(&mut st.reconcile_deferred)
     };
+    if agent_tabs::drain_deferred_if_due(app, tx) { ui_changed = true; released_pin = true; }
     if deferred {
         comes_back::on_browser_plugin_changed(app);
     } else if released_pin {

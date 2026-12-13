@@ -303,7 +303,10 @@ fn preserve_live_sessions(app: &App, active_srv: &ServerKey, open_dirs: &mut BTr
     let inbox_layout = Tracked::untracked(&app.layout).motion.target() == crate::layout_state::TabLayout::Inbox;
     let starts = Tracked::untracked(&app.queue.starts);
     for (key, att) in &st.sessions {
-        if open_dirs.contains_key(key) || att.location.directory.is_empty() {
+        if open_dirs.contains_key(key)
+            || att.location.directory.is_empty()
+            || comes_back::is_child_session_on(app, &key.0, &key.1, active_srv)
+        {
             continue;
         }
         if starts.has(&key.1) && !st.created_starts.contains(key) {
@@ -416,7 +419,7 @@ pub(super) fn reconcile_sessions(app: &mut App, now: Instant) -> bool {
         let st = app.kernel.slots.untracked(&BROWSER_RPC);
         scratch.open_dirs.clear();
         let mut insert_tab = |key: &Key| {
-            if scratch.open_dirs.contains_key(key) { return; }
+            if scratch.open_dirs.contains_key(key) || comes_back::is_child_session_on(app, &key.0, &key.1, active_srv) { return; }
             if let Some(t) = tabs.iter().find(|t| !t.is_draft() && t.server == key.0 && t.id == key.1 && !pending_create(&t.server, &t.id)) {
                 let mut dir = String::new();
                 if update_tab_dir(app, active_srv, parked_unchanged, key, t, &mut dir) {
@@ -439,7 +442,7 @@ pub(super) fn reconcile_sessions(app: &mut App, now: Instant) -> bool {
         let mut tab_idx_by_key: FxHashMap<(&ServerKey, &str), usize> =
             FxHashMap::with_capacity_and_hasher(tabs.len(), Default::default());
         for (i, t) in tabs.iter().enumerate() {
-            if !t.is_draft() && !pending_create(&t.server, &t.id) {
+            if !t.is_draft() && !pending_create(&t.server, &t.id) && !comes_back::is_child_session_on(app, &t.server, &t.id, active_srv) {
                 tab_idx_by_key.insert((&t.server, t.id.as_str()), i);
             }
         }
@@ -449,7 +452,7 @@ pub(super) fn reconcile_sessions(app: &mut App, now: Instant) -> bool {
         });
         let probe = scratch.probe_key.get_or_insert_with(|| (active_srv.clone(), String::new()));
         for t in tabs.iter() {
-            if t.is_draft() || pending_create(&t.server, &t.id) { continue; }
+            if t.is_draft() || pending_create(&t.server, &t.id) || comes_back::is_child_session_on(app, &t.server, &t.id, active_srv) { continue; }
             if probe.0 != t.server { probe.0.clone_from(&t.server); }
             probe.1.clear();
             probe.1.push_str(&t.id);
@@ -464,6 +467,7 @@ pub(super) fn reconcile_sessions(app: &mut App, now: Instant) -> bool {
     let mut defer_routed = false;
     if let Route::Session { server: rk, id } = &*app.route
         && !pending_create(rk, id)
+        && !comes_back::is_child_session_on(app, rk, id, active_srv)
     {
         let key = (rk.clone(), id.clone());
         let already_active = app.kernel.slots.untracked(&BROWSER_RPC).sessions.get(&key).is_some_and(|att| {
@@ -491,10 +495,12 @@ pub(super) fn reconcile_sessions(app: &mut App, now: Instant) -> bool {
         comes_back::keep_subagents(app, &mut scratch.open_dirs);
     }
     preserve_live_sessions(app, active_srv, &mut scratch.open_dirs);
+    scratch.open_dirs.retain(|k, _| !comes_back::is_child_session_on(app, &k.0, &k.1, active_srv));
     if routed_now.is_none()
         && !defer_routed
         && let Route::Session { server: rk, id } = &*app.route
         && !pending_create(rk, id)
+        && !comes_back::is_child_session_on(app, rk, id, active_srv)
     {
         let key = (rk.clone(), id.clone());
         if scratch.open_dirs.contains_key(&key) { routed_now = Some(key); }
@@ -525,7 +531,7 @@ pub(super) fn reconcile_sessions(app: &mut App, now: Instant) -> bool {
         let screen_changed = st.on_screen.as_ref() != routed_now.as_ref();
         let routed_changed = routed_now.as_ref().is_some_and(|k| !st.routed_sessions.contains(k))
             || !unopened.is_empty()
-            || st.routed_sessions.iter().any(|k| !scratch.open_dirs.contains_key(k) && !has_open_tab(k));
+            || st.routed_sessions.iter().any(|k| comes_back::is_child_session_on(app, &k.0, &k.1, active_srv) || (!scratch.open_dirs.contains_key(k) && !has_open_tab(k)));
         let stale_preserved = (!st.preserved_wire_tabs.is_empty()
             && comes_back::has_stale_preserved_wire_tabs(st, browser))
             || (!st.preserved_captures.is_empty()
@@ -567,14 +573,24 @@ pub(super) fn reconcile_sessions(app: &mut App, now: Instant) -> bool {
     let mut pending_effects = Vec::new();
     let mut disposed = Vec::new();
     if needs_mut {
+        let child_routed: Vec<Key> = app
+            .kernel
+            .slots
+            .untracked(&BROWSER_RPC)
+            .routed_sessions
+            .iter()
+            .filter(|k| comes_back::is_child_session_on(app, &k.0, &k.1, active_srv))
+            .cloned()
+            .collect();
         let browser = Tracked::untracked(&app.workspace_panes.browser);
         let tabs_ref = Tracked::untracked(&app.tabs);
         let st = app.kernel.slots.get_mut(&BROWSER_RPC);
         let came = comes_back::came_on_screen(st, routed_now.as_ref());
         st.routed_sessions.extend(routed_now.into_iter().chain(unopened));
         st.routed_sessions.retain(|k| {
-            scratch.open_dirs.contains_key(k)
-                || tabs_ref.iter().any(|t| !t.is_draft() && t.server == k.0 && t.id == k.1)
+            !child_routed.contains(k)
+                && (scratch.open_dirs.contains_key(k)
+                    || tabs_ref.iter().any(|t| !t.is_draft() && t.server == k.0 && t.id == k.1))
         });
         comes_back::prune_preserved_wire_tabs(st, browser);
         super::session::prune_preserved(&mut st.preserved_captures, browser);
@@ -761,6 +777,7 @@ pub fn dispose_all(app: &mut App) {
         st.on_screen = None;
         st.created_starts.clear();
         st.router.clear();
+        st.agent_tabs.clear();
         for (_, mut old) in std::mem::take(&mut st.sessions) {
             let _ = old.attach.step(AttachEvent::Dispose, now);
             disposed.push(old);

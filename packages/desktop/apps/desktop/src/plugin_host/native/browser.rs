@@ -336,7 +336,12 @@ fn open(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResul
                 }
                 refused
             } else if let Some(driver) = driver {
-                s.open_new_controlled_browser_tab_for_session(sid_ref, url, target_pane, steal_focus, driver)
+                let is_agent = matches!(driver, browser_pane::TabDriver::Agent);
+                let id = s.open_new_controlled_browser_tab_for_session(sid_ref, url, target_pane, steal_focus, driver);
+                if is_agent {
+                    crate::surfaces::browser::rpc::note_agent_opened_tab(s, id);
+                }
+                id
             } else {
                 s.open_new_browser_tab_for_session(sid_ref, url, target_pane, steal_focus)
             }

@@ -13,7 +13,7 @@ pub(super) mod profile;
 mod profile_analyze;
 pub(super) mod read;
 mod same_doc;
-mod settle;
+pub(super) mod settle;
 pub(super) mod snapshot;
 mod target_url;
 pub(super) mod wake;
@@ -111,13 +111,15 @@ impl ExecPhase {
             Self::Inspect(st) | Self::VerifyFrames(st) => cancel_cdp_pending(app, &mut st.pending),
             Self::WaitLoad(st) => {
                 app.workspace_panes.browser.host.stop(st.host_id);
-                if st.close_on_fail {
+                if let Some(item) = st.pending_close_tab() {
                     if let Some(tx) = tx {
-                        app.close_browser_tab_for_session(&att.session_id, st.host_id, tx);
+                        let sid = att.session_id.clone();
+                        super::agent_tabs::close_failed_open_if_eligible(
+                            app, &sid, att.frames.get(&st.host_id), &item, Some("cancelled"), Some(tx),
+                        );
                     } else {
-                        // Queue full session+UI close for the next `poll` tick so `session_tabs`
-                        // and the side-panel tab never leak a ghost entry.
-                        att.pending_close_tabs.push(st.host_id);
+                        // Queue full session+UI close for the next `poll` tick or `dispose_cleanup`.
+                        att.pending_close_tabs.push(item);
                     }
                 }
             }

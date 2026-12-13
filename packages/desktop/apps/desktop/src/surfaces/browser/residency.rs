@@ -55,7 +55,7 @@ fn has_idle_tab_blockers(browser: &super::BrowserPane, t: &browser_pane::Browser
 /// True when `tab_id` is currently selected in an open pane (`Side`, `Split`, `Bottom`) of the
 /// active panel session (including while temporarily covered by Settings, narrow layout, or OS
 /// window occlusion/minimization) so its Frame-0 snapshot must remain retained across occlusion.
-fn is_selected_in_open_pane(app: &App, browser: &super::BrowserPane, tab_id: u64) -> bool {
+pub(super) fn is_selected_in_open_pane(app: &App, browser: &super::BrowserPane, tab_id: u64) -> bool {
     let (side_open, bottom_open) = (app.side_open(), app.bottom_open());
     if !side_open && !bottom_open {
         return false;
