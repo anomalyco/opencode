@@ -51,8 +51,14 @@
     ]).desktop,
 }:
 let
-  flattenRust =
-    path: " " + lib.replaceStrings [ "\n" "\r" ] [ " " " " ] (builtins.readFile path);
+  stripRustLineComments =
+    text:
+    lib.concatStringsSep " " (
+      builtins.filter (
+        line: builtins.match "[[:space:]]*//.*" line == null
+      ) (lib.splitString "\n" (lib.replaceStrings [ "\r" ] [ "" ] text))
+    );
+  flattenRust = path: " " + stripRustLineComments (builtins.readFile path);
   terminalBuildSupport = flattenRust ../packages/desktop/crates/terminal/build_support.rs;
   terminalBuildRs = flattenRust ../packages/desktop/crates/terminal/build.rs;
 
@@ -75,6 +81,7 @@ let
 
   ghosttyVersion = extractRustConst "GHOSTTY_VERSION" terminalBuildSupport;
   ghosttyTarballUrl = extractRustConst "GHOSTTY_TARBALL_URL" terminalBuildSupport;
+  ghosttyTarballSha256 = extractRustConst "GHOSTTY_TARBALL_SHA256" terminalBuildSupport;
   zigVersion = extractRustConst "ZIG_VERSION" terminalBuildSupport;
   aroccGithub = extractRustConstOpt "AROCC_GITHUB" terminalBuildRs;
 
@@ -92,6 +99,17 @@ let
     "aarch64-linux" = "zig-aarch64-linux-${zigVersion}.tar.xz";
     "aarch64-darwin" = "zig-aarch64-macos-${zigVersion}.tar.xz";
   };
+
+  extractZigSha256 =
+    name:
+    let
+      escapedName = lib.escapeRegex name;
+      m = builtins.match ".*url:[[:space:]]*\"[^\"]*/${escapedName}\",[[:space:]]*sha256:[[:space:]]*\"([0-9a-f]{64})\".*" terminalBuildSupport;
+    in
+    if m == null then
+      throw "nix/desktop.nix: failed to parse Zig sha256 for `${name}` from packages/desktop/crates/terminal/build_support.rs"
+    else
+      builtins.head m;
 
   # Official download first, followed by community mirrors from crates/terminal/build_support.rs.
   zigMirrors = name: [
@@ -223,7 +241,18 @@ let
   gitPackages = builtins.filter (
     pkg: lib.hasPrefix "git+" (pkg.source or "")
   ) (cargoLockData.package or [ ]);
-  gitPackageGroups = builtins.attrValues (builtins.groupBy (pkg: pkg.source) gitPackages);
+
+  # Match nixpkgs importCargoLock's `namesGitShas` (builtins.listToAttrs keeps the first entry on collision).
+  namesGitShas = builtins.listToAttrs (
+    map (pkg: {
+      name = "${pkg.name}-${pkg.version}";
+      value = extractGitRev pkg.source;
+    }) gitPackages
+  );
+
+  # Group by commit SHA (matching nixpkgs importCargoLock's `gitShaOutputHash`) so equivalent URL
+  # spellings (?branch= vs ?rev=, .git vs no .git) deduplicate and multiple revisions of the same repo work.
+  gitPackageGroups = builtins.attrValues (builtins.groupBy (pkg: extractGitRev pkg.source) gitPackages);
 
   cargoGitSpecs = lib.imap0 (
     idx: group:
@@ -232,12 +261,21 @@ let
       rawUrl = extractRawGitUrl first.source;
       repoUrl = normalizeGitUrl first.source;
       gitRev = extractGitRev first.source;
+      id = "${repoUrl}#${gitRev}";
+      matchingPkgs = builtins.filter (
+        pkg: (namesGitShas."${pkg.name}-${pkg.version}" or null) == gitRev
+      ) group;
+      representative =
+        if matchingPkgs != [ ] then
+          builtins.head matchingPkgs
+        else
+          throw "nix/desktop.nix: every crate in ${id} shares a name-version with another git revision in packages/desktop/Cargo.lock";
     in
     {
       key = toString idx;
-      nameVer = "${first.name}-${first.version}";
-      inherit repoUrl;
+      inherit id repoUrl;
       rev = gitRev;
+      nameVer = "${representative.name}-${representative.version}";
       updater = fetchgit {
         url = rawUrl;
         rev = gitRev;
@@ -247,24 +285,25 @@ let
     }
   ) gitPackageGroups;
 
-  uniqueCargoGitUrls = lib.unique (map (s: s.repoUrl) cargoGitSpecs);
-  cargoOutputHashes =
-    if builtins.length uniqueCargoGitUrls != builtins.length cargoGitSpecs then
-      throw "nix/desktop.nix: packages/desktop/Cargo.lock pins multiple revisions of the same git repository"
-    else
-      builtins.listToAttrs (
-        map (s: {
-          name = s.nameVer;
-          value = (desktopHashes.cargoGit or { }).${s.repoUrl} or lib.fakeHash;
-        }) cargoGitSpecs
-      );
+  cargoOutputHashes = builtins.listToAttrs (
+    map (s: {
+      name = s.nameVer;
+      value = (desktopHashes.cargoGit or { }).${s.id} or lib.fakeHash;
+    }) cargoGitSpecs
+  );
 
-  # Lightweight FOD updaters (with lib.fakeHash) used by bot-nix-hashes.yml.
+  # Lightweight FOD updater metadata and derivations used by bot-nix-hashes.yml.
+  # Archive hashes (Ghostty tarball and Zig toolchains) are derived from build_support.rs's checked-in
+  # SHA-256 pins and verified against upstream downloads; Git sources and ghosttyVtZigCache are discovered via fakeHash.
   updaters = {
-    ghosttyVtTarball = mkGhosttyVtTarball lib.fakeHash;
+    pinnedArchiveSha256 = {
+      ghosttyVtTarball = ghosttyTarballSha256;
+      zig = builtins.mapAttrs (_: name: extractZigSha256 name) zigArchiveNames;
+    };
+    inherit ghosttyVtTarball;
+    zig = builtins.mapAttrs (sys: _: mkZigArchive sys (desktopHashes.zig.${sys} or lib.fakeHash)) zigArchiveNames;
     ghosttyVtZigCache = mkGhosttyVtZigCache lib.fakeHash;
-    zig = builtins.mapAttrs (sys: _: mkZigArchive sys lib.fakeHash) zigArchiveNames;
-    cargoGitMeta = map (s: { inherit (s) key repoUrl rev; }) cargoGitSpecs;
+    cargoGitMeta = map (s: { inherit (s) key id repoUrl rev; }) cargoGitSpecs;
     cargoGit = builtins.listToAttrs (
       map (s: {
         name = s.key;

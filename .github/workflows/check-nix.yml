@@ -108,6 +108,8 @@ jobs:
           echo "=== Evaluating FOD updaters (x86_64-linux) ==="
           nix eval ".#packages.x86_64-linux.node_modules_updater.drvPath" --raw >/dev/null
           UPDATERS=".#packages.x86_64-linux.desktop.passthru.updaters"
+          PINNED_HEX="$(nix eval "${UPDATERS}.pinnedArchiveSha256" --json | jq -r '.ghosttyVtTarball')"
+          nix hash convert --hash-algo sha256 --from base16 --to sri "$PINNED_HEX" >/dev/null
           nix eval "${UPDATERS}.ghosttyVtTarball.drvPath" --raw >/dev/null
           nix eval "${UPDATERS}.ghosttyVtZigCache.drvPath" --raw >/dev/null
           for sys in $SYSTEMS; do

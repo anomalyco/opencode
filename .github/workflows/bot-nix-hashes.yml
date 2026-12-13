@@ -134,7 +134,7 @@ jobs:
             for ((attempt = 1; attempt <= max_attempts; attempt++)); do
               : > "$BUILD_LOG"
               nix build "$attr" --no-link 2>&1 | tee "$BUILD_LOG" >&2 || true
-              hash="$(grep -oP 'got:\s*\Ksha256-[A-Za-z0-9+/]{43}=' "$BUILD_LOG" | tail -n1 || true)"
+              hash="$(grep -oP 'got:\s*\Ksha256-[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=' "$BUILD_LOG" | tail -n1 || true)"
               [ -n "$hash" ] && break
               if [ "$attempt" -lt "$max_attempts" ]; then
                 echo "::warning::Attempt ${attempt}/${max_attempts} produced no hash for ${attr}; retrying in $((attempt * 10))s" >&2
@@ -153,28 +153,31 @@ jobs:
 
           CARGO_GIT_META="$(nix eval "${UPDATERS}.cargoGitMeta" --json)"
           CARGO_GIT_JSON='{}'
-          while IFS=$'\t' read -r KEY REPO_URL REV; do
+          while IFS=$'\t' read -r KEY ID; do
             [ -n "$KEY" ] || continue
-            echo "Computing cargoGit hash for ${REPO_URL} @ ${REV}..."
+            echo "Computing cargoGit hash for ${ID}..."
             H="$(compute_fod_hash "${UPDATERS}.cargoGit.${KEY}")"
             echo "  -> ${H}"
-            CARGO_GIT_JSON="$(printf '%s\n' "$CARGO_GIT_JSON" | jq --arg url "$REPO_URL" --arg h "$H" '.[$url] = $h')"
-          done < <(printf '%s\n' "$CARGO_GIT_META" | jq -r '.[] | [.key, .repoUrl, .rev] | @tsv')
+            CARGO_GIT_JSON="$(printf '%s\n' "$CARGO_GIT_JSON" | jq --arg id "$ID" --arg h "$H" '.[$id] = $h')"
+          done < <(printf '%s\n' "$CARGO_GIT_META" | jq -r '.[] | [.key, .id] | @tsv')
 
-          echo "Computing ghosttyVtTarball hash..."
-          GHOSTTY_TARBALL_HASH="$(compute_fod_hash "${UPDATERS}.ghosttyVtTarball")"
-          echo "  -> ${GHOSTTY_TARBALL_HASH}"
+          # Derive Ghostty and Zig archive SRI hashes strictly from the checked-in SHA-256 pins in
+          # packages/desktop/crates/terminal/build_support.rs (never trusting unverified mirror bytes).
+          PINNED_ARCHIVES="$(nix eval "${UPDATERS}.pinnedArchiveSha256" --json)"
+          GHOSTTY_TARBALL_HEX="$(printf '%s\n' "$PINNED_ARCHIVES" | jq -r '.ghosttyVtTarball')"
+          GHOSTTY_TARBALL_HASH="$(nix hash convert --hash-algo sha256 --from base16 --to sri "$GHOSTTY_TARBALL_HEX")"
+          echo "ghosttyVtTarball (pinned in build_support.rs): ${GHOSTTY_TARBALL_HASH}"
 
           ZIG_JSON='{}'
           for SYS in x86_64-linux aarch64-linux aarch64-darwin; do
-            echo "Computing zig hash for ${SYS}..."
-            H="$(compute_fod_hash "${UPDATERS}.zig.${SYS}")"
-            echo "  -> ${H}"
+            ZIG_HEX="$(printf '%s\n' "$PINNED_ARCHIVES" | jq -r --arg sys "$SYS" '.zig[$sys]')"
+            H="$(nix hash convert --hash-algo sha256 --from base16 --to sri "$ZIG_HEX")"
+            echo "zig.${SYS} (pinned in build_support.rs): ${H}"
             ZIG_JSON="$(printf '%s\n' "$ZIG_JSON" | jq --arg sys "$SYS" --arg h "$H" '.[$sys] = $h')"
           done
 
-          # Seed working-tree nix/hashes.json with fresh leaf hashes before building ghosttyVtZigCache,
-          # since ghosttyVtZigCache takes ghosttyVtTarball and zigToolchain as inputs.
+          # Seed working-tree nix/hashes.json with fresh leaf hashes before verifying archive downloads
+          # and computing ghosttyVtZigCache, since ghosttyVtZigCache takes ghosttyVtTarball and zigToolchain as inputs.
           jq -S \
             --argjson cargoGit "$CARGO_GIT_JSON" \
             --arg ghosttyVtTarball "$GHOSTTY_TARBALL_HASH" \
@@ -184,6 +187,12 @@ jobs:
              | .desktop.zig = $zig' \
             nix/hashes.json > nix/hashes.json.tmp
           mv nix/hashes.json.tmp nix/hashes.json
+
+          echo "Verifying archive downloads match build_support.rs SHA-256 pins..."
+          nix build "${UPDATERS}.ghosttyVtTarball" --no-link
+          for SYS in x86_64-linux aarch64-linux aarch64-darwin; do
+            nix build "${UPDATERS}.zig.${SYS}" --no-link
+          done
 
           echo "Computing ghosttyVtZigCache hash..."
           GHOSTTY_ZIG_CACHE_HASH="$(compute_fod_hash "${UPDATERS}.ghosttyVtZigCache")"

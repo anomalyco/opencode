@@ -18,13 +18,13 @@ if [ ! -f "$file" ] || [ -L "$file" ]; then fail "not a regular file"; fi
 jq -se 'length == 1' "$file" > /dev/null 2>&1 || fail "not a single JSON value"
 jq -e --argjson systems "$SYSTEMS" '
   def sri:
-    type == "string" and test("\\Asha256-[A-Za-z0-9+/]{43}=\\z");
+    type == "string" and test("\\Asha256-[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=\\z");
   def sys_hashes:
     type == "object" and keys == $systems and all(.[]; sri);
-  def repo_url:
+  def cargo_git_key:
     type == "string"
-    and test("\\Ahttps://[A-Za-z0-9.-]+(/[A-Za-z0-9_.-]+)+\\z")
-    and (endswith(".git") | not)
+    and test("\\Ahttps://[A-Za-z0-9.-]+(/[A-Za-z0-9_.-]+)+#[0-9a-f]{40}\\z")
+    and (contains(".git#") | not)
     and (contains("..") | not);
 
   type == "object"
@@ -37,7 +37,7 @@ jq -e --argjson systems "$SYSTEMS" '
   and (.desktop.zig | sys_hashes)
   and (.desktop.cargoGit | type == "object")
   and (.desktop.cargoGit | length >= 1 and length <= 16)
-  and (.desktop.cargoGit | to_entries | all(.[]; (.key | repo_url) and (.value | sri)))
+  and (.desktop.cargoGit | to_entries | all(.[]; (.key | cargo_git_key) and (.value | sri)))
 ' "$file" > /dev/null || fail "invalid nix/hashes.json schema"
 # The canonical form rules out duplicate keys and anything else jq would drop on parse.
 jq -S . "$file" | cmp -s - "$file" || fail "not formatted as jq -S . prints it"
