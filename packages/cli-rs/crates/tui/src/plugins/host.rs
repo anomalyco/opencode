@@ -773,6 +773,8 @@ pub struct Reads {
     server: RefCell<(Option<Location>, Vec<PluginInfo>)>,
     /// What the last change batch changed, for the plugins.
     batch: RefCell<abi::Changed>,
+    /// The sessions whose transcript the reader scrolled up from its last row, where Quiet's live line is.
+    away: RefCell<std::collections::HashSet<String>>,
     pub(super) panel: RefCell<Option<super::panel::Live>>,
     /// The plugin dialog surface on screen, which one of the same key changes in place.
     pub(super) surface: RefCell<Option<Rc<super::panel::Body>>>,
@@ -1104,9 +1106,15 @@ impl abi::Read for Reader<'_> {
         // same scan.
         const QUIET: &str = super::prompt_footer::QUIET;
         if name == QUIET {
-            let verbosity = self.tui.settings.info().session.and_then(|session| session.verbosity);
-            let verbosity = verbosity.unwrap_or(crate::routes::session::grouping::DEFAULT_VERBOSITY);
-            return Some(Value::Bool(verbosity == opencode_local::cli_config::Verbosity::Low));
+            return Some(Value::Bool(quiet(self.tui)));
+        }
+        // Whether the reader scrolled a session's transcript up from Quiet's live line, `session.away.<id>`, where the
+        // footer shows its pill again. Only the built-ins get it.
+        if let Some(id) = name.strip_prefix(super::prompt_footer::AWAY) {
+            if self.built_in.is_none() {
+                return None;
+            }
+            return Some(Value::Bool(self.tui.reads.away.borrow().contains(id)));
         }
         // A session's background work, `session.busy.<id>` as `[agents, scripts, shells]`, counted as Quiet's live line
         // counts it. Only the built-ins get it.
@@ -1256,6 +1264,24 @@ pub(super) fn fallback_shown(tui: &Tui) -> bool {
 /// session tabs, once the current event is handled.
 pub fn local_changed(tui: &Tui) {
     tui.reads.changed(tui);
+}
+
+/// Records whether the reader scrolled `session`'s transcript up from its last row, where Quiet's live line is, and in
+/// Quiet tells the footer, which shows the pill of the background work meanwhile.
+pub fn scrolled_away(tui: &Tui, session: &SessionID, away: bool) {
+    let mut sessions = tui.reads.away.borrow_mut();
+    let changed = if away { sessions.insert(session.0.clone()) } else { sessions.remove(&session.0) };
+    drop(sessions);
+    if changed && quiet(tui) {
+        local_changed(tui);
+    }
+}
+
+/// Low verbosity, whose live line counts the background work the prompt footer then leaves out.
+fn quiet(tui: &Tui) -> bool {
+    let verbosity = tui.settings.info().session.and_then(|session| session.verbosity);
+    verbosity.unwrap_or(crate::routes::session::grouping::DEFAULT_VERBOSITY)
+        == opencode_local::cli_config::Verbosity::Low
 }
 
 fn status(status: opencode_store::SessionStatus) -> abi::SessionStatus {

@@ -917,6 +917,15 @@ impl Transcript {
         self.0.model.borrow().at_end()
     }
 
+    /// Fades Quiet's live line in, as the reader scrolls back down to it.
+    pub fn fade_in_line(&self) {
+        for row in self.0.rows.borrow().values() {
+            if let Body::Tail(tail) = &row.body {
+                tail.fade_in();
+            }
+        }
+    }
+
     /// Whether the first line shows an open group's header, which [`Self::collapse_group`] closes.
     pub fn collapsible(&self) -> bool {
         self.0.stuck.row().is_some()

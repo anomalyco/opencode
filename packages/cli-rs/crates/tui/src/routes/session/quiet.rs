@@ -8,16 +8,20 @@
 //! `session.details` reveals the hidden work in this view only ([`super::grouping::Settings::revealed`]): each run
 //! of it between visible rows is one open activity group, with its reads and instructions open inside and its
 //! thoughts folded unless thinking shows. Nothing in the transcript spins but the live line, which comes at once, and
-//! changes or goes only once what it says next held for a moment, so a gap between steps does not blink it.
+//! changes or goes only once what it says next held for a moment, so a gap between steps does not blink it. While the
+//! reader scrolls it out of view, the prompt footer's pill counts the background work in its place; as they come back,
+//! the pill fades out over [`HANDOFF`] and the line fades in.
 
 use std::collections::{BTreeSet, HashSet};
+use std::time::Instant;
 
 use opencode_api::generated::{
     SessionMessageAssistant, SessionMessageAssistantContentItem, SessionMessageAssistantReasoning,
     SessionMessageAssistantTool, SessionMessageAssistantToolState, SessionMessageCompaction, SessionMessageSynthetic,
 };
 use opencode_store::{MessageKey, SessionStatus};
-use opencode_tui_ui::motion::Spinner;
+use opencode_tui_ui::motion::{Spinner, clamp, smootherstep};
+use opencode_tui_ui::theme::tint;
 use opencode_tui_ui::tool_info::{SubagentInput, ToolInput, ToolKind, tool_metadata};
 
 use super::grouping::{Group, Kind, instruction_paths, nest};
@@ -31,6 +35,14 @@ use crate::subagents::{Busy, cut, subtree, width};
 const SETTLE: f64 = 400.0;
 const HOLD: f64 = 400.0;
 const DEFER: f64 = 800.0;
+/// How long the live line and the prompt footer's pill take to fade as the reader scrolls the line out of view and
+/// back.
+pub(crate) const HANDOFF: Duration = Duration::from_millis(200);
+
+/// How far a fade that started at `start` has come by `now`, eased, from 0 to 1.
+pub(crate) fn handed(start: Instant, now: Instant) -> f64 {
+    smootherstep(clamp(now.saturating_duration_since(start).as_secs_f64() / HANDOFF.as_secs_f64()))
+}
 
 /// The row that ends the newest reply, whose line [`Tail`] says.
 #[derive(Clone, Debug, PartialEq)]
@@ -434,6 +446,10 @@ struct Inner {
     /// Shows the next once it settled.
     timer: Cell<Option<TimerId>>,
     color: Cell<Color>,
+    /// The page the line fades in from.
+    backdrop: Cell<Color>,
+    /// When the line began to fade in, until it shows in full.
+    fade: Cell<Option<Instant>>,
     /// The transcript's content width.
     width: Cell<usize>,
     painted: RefCell<Rich>,
@@ -482,6 +498,8 @@ impl Tail {
             next: RefCell::default(),
             timer: Cell::new(None),
             color: Cell::new(cx.theme.text.muted),
+            backdrop: Cell::new(cx.theme.background.base),
+            fade: Cell::new(None),
             width: Cell::new(cx.content_width()),
             painted: RefCell::default(),
             tab: Cell::new(None),
@@ -511,6 +529,7 @@ impl Tail {
     pub fn update(&self, cx: &Context<'_>, reply: &Reply) {
         let inner = &self.0;
         inner.color.set(cx.theme.text.muted);
+        inner.backdrop.set(cx.theme.background.base);
         inner.width.set(cx.content_width());
         if asks(cx) {
             return inner.show(Say::Nothing);
@@ -521,6 +540,29 @@ impl Tail {
         }
         let running = cx.state.status(cx.session) == SessionStatus::Running;
         inner.want(live(running.then(|| action(cx)), Busy::read(cx.state, cx.session)));
+    }
+
+    /// Fades the live line in from the page over [`HANDOFF`], as the reader scrolls back down to it and the footer's
+    /// pill fades out. Any other line, or with animations off the live one too, shows at once.
+    pub fn fade_in(&self) {
+        let inner = &self.0;
+        if !matches!(*inner.said.borrow(), Say::Live(..)) || !opencode_tui_ui::motion::running() {
+            return;
+        }
+        let fading = inner.fade.replace(Some(inner.app.now())).is_some();
+        inner.draw();
+        if fading {
+            return;
+        }
+        // Each frame until it shows in full; then no frame more.
+        inner.app.animate(bind!(inner.this, |inner, cx, _| {
+            let done = inner.fade.get().is_none_or(|start| handed(start, cx.app().now()) >= 1.0);
+            if done {
+                inner.fade.set(None);
+            }
+            inner.draw();
+            !done
+        }));
     }
 }
 
@@ -721,15 +763,21 @@ impl Inner {
     }
 
     /// Paints what the row says, the live line after its spinner, in the room the line's left padding and the spinner
-    /// leave, and shows the row, blank row above included, only while it says something.
+    /// leave, and shows the row, blank row above included, only while it says something. While the line fades in, its
+    /// colors are mixed into the page by how far it has come.
     fn draw(&self) {
-        let color = self.color.get();
+        let level = self.fade.get().map_or(1.0, |start| handed(start, self.app.now()));
+        let fade = |color: Color| if level < 1.0 { tint(self.backdrop.get(), color, level) } else { color };
+        let color = fade(self.color.get());
         let said = self.said.borrow();
         let spins = matches!(*said, Say::Live(..));
         let room = self.width.get().saturating_sub(if spins { 5 } else { 3 }).max(1);
         let (line, tab) = match &*said {
             Say::Nothing => (Rich::new(), None),
-            Say::Closing(clauses) => (join(clauses.clone(), color, room), None),
+            Say::Closing(clauses) => {
+                let clauses = clauses.iter().map(|(text, shade, keep)| (text.clone(), fade(*shade), *keep)).collect();
+                (join(clauses, color, room), None)
+            }
             Say::Live(clauses, tab) => {
                 let clauses = clauses.iter().map(|(text, keep)| (text.clone(), color, *keep)).collect();
                 (join(clauses, color, room), *tab)

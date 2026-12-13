@@ -28,6 +28,8 @@ pub(super) struct Inner {
     /// Counts `session.first`'s jumps, so the page read of one that ended ends no later one.
     jumps: Cell<u64>,
     away: Cell<bool>,
+    /// The transcript's last row, where Quiet's live line is, is out of the view ([`Inner::line_away`]).
+    line_away: Cell<bool>,
     scrollbar: Cell<bool>,
     /// Do not overwrite the saved position until restoration finishes.
     restored: Cell<bool>,
@@ -76,6 +78,7 @@ impl Controls {
             first_jump: Cell::new(false),
             jumps: Cell::new(0),
             away: Cell::new(false),
+            line_away: Cell::new(false),
             scrollbar: Cell::new(false),
             restored: Cell::new(false),
             layers: RefCell::default(),
@@ -131,6 +134,9 @@ impl Drop for Inner {
     fn drop(&mut self) {
         if let Some(tui) = self.tui.upgrade() {
             self.save_anchor(&tui, self.is_away());
+            if let (true, Some(session)) = (self.line_away.get(), self.transcript.session()) {
+                crate::plugins::host::scrolled_away(&tui, &session, false);
+            }
             dispose(&tui, std::mem::take(&mut *self.layers.borrow_mut()));
             if let Some(id) = self.resize.take() {
                 tui.app.remove_handler(id);
@@ -579,6 +585,7 @@ impl Inner {
         }
         self.transcript.to_tail(tui);
         self.away.set(false);
+        self.hand_off(false);
         self.latest.visible(false);
         self.save_anchor(tui, false);
     }
@@ -676,6 +683,7 @@ impl Inner {
     pub(super) fn update_away(&self) {
         let away = self.is_away();
         self.away.set(away);
+        self.hand_off(self.line_away());
         self.latest.visible(away && !self.first_jump.get());
         if !away && !self.transcript.resizing() {
             self.transcript.scroll().sticky(true);
@@ -683,6 +691,28 @@ impl Inner {
         if let Some(tui) = self.tui.upgrade() {
             self.save_anchor(&tui, away);
         }
+    }
+
+    /// As the transcript's last row leaves the view or comes back, Quiet's live line and the prompt footer's pill hand
+    /// the count of the background work to each other: the footer shows the pill while the reader is away, and the line
+    /// fades in as they come back. Before the reader's place is restored, the line shows at once.
+    fn hand_off(&self, away: bool) {
+        if self.line_away.replace(away) == away {
+            return;
+        }
+        if let (Some(tui), Some(session)) = (self.tui.upgrade(), self.transcript.session()) {
+            crate::plugins::host::scrolled_away(&tui, &session, away);
+        }
+        if !away && self.restored.get() {
+            self.transcript.fade_in_line();
+        }
+    }
+
+    /// Whether the transcript's last row, where Quiet's live line is, is out of the view: the reader scrolled up from
+    /// it, or the window stops short of it. Message navigation's slack below the rows leaves it in view.
+    fn line_away(&self) -> bool {
+        let (_, top) = self.transcript.scroll().scroll_position();
+        !self.transcript.at_end() || top < (self.rows_height() - self.height()).max(0.0).floor()
     }
 
     fn is_away(&self) -> bool {
