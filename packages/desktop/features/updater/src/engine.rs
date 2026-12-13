@@ -8,15 +8,15 @@
 
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use sha2::{Digest as _, Sha256};
 
 use super::feed;
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 use super::platform::{Report, StagePhase};
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 use super::protocol::{ArchiveFormat, Patch};
 use super::protocol::{self, Decision, Target};
 
@@ -51,7 +51,7 @@ impl Found {
 
 /// A verified already-staged bundle that can serve as a delta patch base ahead of the running
 /// install (chaining sequential dev releases without re-patching from an older base).
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 #[derive(Clone, Copy, Debug)]
 pub struct DeltaBase<'a> {
     pub sha256: &'a str,
@@ -62,7 +62,7 @@ pub struct DeltaBase<'a> {
 /// Streaming HTTP body reader that enforces an exact byte bound, hashes every byte with SHA-256,
 /// and reports download progress directly into a downstream patcher or archive unpacker with zero
 /// temporary archive file on disk.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 struct VerifiedBodyReader<'a, R> {
     inner: R,
     expected_size: u64,
@@ -73,7 +73,7 @@ struct VerifiedBodyReader<'a, R> {
     progress: &'a dyn Fn(u64, u64),
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 impl<'a, R: std::io::Read> VerifiedBodyReader<'a, R> {
     fn new(inner: R, expected_size: u64, expected_sha256: &'a str, label: &'static str, progress: &'a dyn Fn(u64, u64)) -> Self {
         progress(0, expected_size);
@@ -102,7 +102,7 @@ impl<'a, R: std::io::Read> VerifiedBodyReader<'a, R> {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 impl<R: std::io::Read> std::io::Read for VerifiedBodyReader<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let n = self.inner.read(buf)?;
@@ -127,6 +127,18 @@ pub struct Engine {
     rollout_bucket: u8,
     found: Mutex<Option<Found>>,
     cache: Mutex<ManifestCache>,
+    /// Warm HTTP keep-alive agent trusting OS + compiled-in roots (`https_only(true)`), initialized
+    /// lazily on first HTTPS request and capped at 1 idle socket (1/host) so back-to-back
+    /// `fetch_manifest` -> `open_stream`/`fetch_blob` pairs reuse a warm TCP/TLS 1.3 connection.
+    agent: OnceLock<ureq::Agent>,
+    /// Lazy fallback agent trusting compiled-in roots alone (`https_only(true)`, capped at 1 idle
+    /// socket), initialized only when the system certificate store refuses the update server.
+    builtin_agent: OnceLock<ureq::Agent>,
+    /// Debug-only warm keep-alive agent for loopback `http://` test feeds (`https_only(false)`,
+    /// `max_redirects(0)`, `proxy(None)`, capped at 1 idle socket so loopback requests never
+    /// redirect or proxy off-host).
+    #[cfg(debug_assertions)]
+    loopback_agent: OnceLock<ureq::Agent>,
 }
 
 /// The last manifest the service sent and its `ETag`, sent back as `If-None-Match` so an
@@ -155,7 +167,16 @@ fn manifest_timeout() -> Duration {
 impl Engine {
     pub fn new(facts: Facts) -> Self {
         let rollout_bucket = load_or_create_rollout_bucket();
-        Engine { facts, rollout_bucket, found: Mutex::new(None), cache: Mutex::new(ManifestCache::default()) }
+        Engine {
+            facts,
+            rollout_bucket,
+            found: Mutex::new(None),
+            cache: Mutex::new(ManifestCache::default()),
+            agent: OnceLock::new(),
+            builtin_agent: OnceLock::new(),
+            #[cfg(debug_assertions)]
+            loopback_agent: OnceLock::new(),
+        }
     }
 
     /// `<app>/<channel>/<version>`: the app, the channel this build was published on and its
@@ -180,12 +201,14 @@ impl Engine {
             }
         };
         drop(retired_cache);
-        let mut resp = Self::call(manifest_timeout(), feed::requires_https(url), |agent| {
-            let mut request = agent.get(url).header("User-Agent", &self.user_agent()).header("Accept", "application/json");
+        let timeout = manifest_timeout();
+        let user_agent = self.user_agent();
+        let mut resp = self.call(feed::requires_https(url), |agent| {
+            let mut request = agent.get(url).header("User-Agent", &user_agent).header("Accept", "application/json");
             if let Some(etag) = etag_header.as_deref() {
                 request = request.header("If-None-Match", etag);
             }
-            request.call()
+            request.config().timeout_global(Some(timeout)).build().call()
         })
         .map_err(|e| e.to_string())?;
         match resp.status().as_u16() {
@@ -218,37 +241,67 @@ impl Engine {
     /// app, the one every build before `net_trust` checked with alone. An update check must never
     /// fail where the build before it passed: a build that can't verify its feed could never fetch
     /// the build that repairs it.
-    fn call<T>(timeout: Duration, https_only: bool, send: impl Fn(ureq::Agent) -> Result<T, ureq::Error>) -> Result<T, ureq::Error> {
-        match send(Self::agent(timeout, https_only, false)) {
+    fn call<T>(&self, https_only: bool, send: impl Fn(&ureq::Agent) -> Result<T, ureq::Error>) -> Result<T, ureq::Error> {
+        match send(self.agent(https_only, false)) {
             Err(e) if net_trust::is_certificate_refusal(&e) => {
                 eprintln!("updater: the system's certificate check refused the update server ({e}); trying the built-in root list");
-                send(Self::agent(timeout, https_only, true))
+                send(self.agent(https_only, true))
             }
             other => other,
         }
     }
 
-    fn agent(timeout: Duration, https_only: bool, builtin: bool) -> ureq::Agent {
-        let base = if builtin {
-            net_trust::builtin_agent_config()
+    fn agent(&self, https_only: bool, builtin: bool) -> &ureq::Agent {
+        #[cfg(debug_assertions)]
+        if !https_only {
+            return self.loopback_agent.get_or_init(|| {
+                let cfg = net_trust::with_external_buffers(net_trust::agent_config())
+                    .http_status_as_error(false)
+                    .https_only(false)
+                    .max_redirects(0)
+                    .proxy(None);
+                #[cfg(not(target_arch = "wasm32"))]
+                let cfg = cfg.max_idle_connections(1).max_idle_connections_per_host(1);
+                net_trust::build_agent(cfg.build())
+            });
+        }
+        #[cfg(not(debug_assertions))]
+        let _ = https_only;
+        if builtin {
+            self.builtin_agent.get_or_init(|| {
+                let cfg = net_trust::with_external_buffers(net_trust::builtin_agent_config())
+                    .http_status_as_error(false)
+                    .https_only(true);
+                #[cfg(not(target_arch = "wasm32"))]
+                let cfg = cfg.max_idle_connections(1).max_idle_connections_per_host(1);
+                net_trust::build_agent(cfg.build())
+            })
         } else {
-            net_trust::with_external_buffers(net_trust::agent_config())
-        };
-        net_trust::build_agent(
-            base.timeout_global(Some(timeout))
-                .http_status_as_error(false)
-                .https_only(https_only)
-                .build(),
-        )
+            self.agent.get_or_init(|| {
+                let cfg = net_trust::with_external_buffers(net_trust::agent_config())
+                    .http_status_as_error(false)
+                    .https_only(true);
+                #[cfg(not(target_arch = "wasm32"))]
+                let cfg = cfg.max_idle_connections(1).max_idle_connections_per_host(1);
+                net_trust::build_agent(cfg.build())
+            })
+        }
     }
 
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     fn open_stream(&self, url: &str, label: &str) -> Result<ureq::http::Response<ureq::Body>, String> {
         if !feed::allowed_update_url(url) {
             return Err("refusing insecure download URL".into());
         }
-        let resp = Self::call(DOWNLOAD_TIMEOUT, feed::requires_https(url), |agent| {
-            agent.get(url).header("User-Agent", &self.user_agent()).call()
+        let user_agent = self.user_agent();
+        let resp = self.call(feed::requires_https(url), |agent| {
+            agent
+                .get(url)
+                .header("User-Agent", &user_agent)
+                .config()
+                .timeout_global(Some(DOWNLOAD_TIMEOUT))
+                .build()
+                .call()
         })
         .map_err(|e| format!("{label} download failed: {e}"))?;
         let code = resp.status().as_u16();
@@ -326,7 +379,7 @@ impl Engine {
     }
 
     /// Selects a matching binary delta patch for `target` against the currently running install.
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     pub fn matching_patch(&self, target: &Target) -> Option<Patch> {
         let installed = read_installed_sha(&self.facts.version);
         target.select_patch(installed.as_deref(), &self.facts.version).cloned()
@@ -348,7 +401,7 @@ impl Engine {
 
     /// Stages `found`: verified staged-base `ocpatch-v1` delta -> running-install delta ->
     /// primary full archive -> legacy `.zip` fallback.
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     pub fn stage_found<T>(
         &self,
         found: &Found,
@@ -387,7 +440,7 @@ impl Engine {
     /// Streams `patch` directly from HTTP through [`VerifiedBodyReader`] into
     /// [`update_delta::apply_patch_reader_with`] (zero temp `.ocpatch` on disk), verifies exact
     /// size & SHA-256 before `verify(out_dir)` runs, and logs delta and copy-on-write statistics.
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     #[allow(clippy::too_many_arguments)]
     pub fn download_and_apply_delta(
         &self,
@@ -449,7 +502,7 @@ impl Engine {
     /// Streams `.tar.zst` archives directly from HTTP into `dirs.1` through [`VerifiedBodyReader`]
     /// (zero temp archive on disk) or falls back to disk-buffered `update.zip` for legacy `.zip`
     /// targets; `report` hears download/unpack progress (the caller reports its own verification).
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     pub fn download_and_unpack_archive(
         &self,
         version: &str,
@@ -505,8 +558,17 @@ impl Engine {
         if !feed::allowed_update_url(url) {
             return Err("refusing insecure download URL".into());
         }
-        let mut resp = Self::call(DOWNLOAD_TIMEOUT, feed::requires_https(url), |agent| agent.get(url).header("User-Agent", &self.user_agent()).call())
-            .map_err(|e| format!("{label} download failed: {e}"))?;
+        let user_agent = self.user_agent();
+        let mut resp = self.call(feed::requires_https(url), |agent| {
+            agent
+                .get(url)
+                .header("User-Agent", &user_agent)
+                .config()
+                .timeout_global(Some(DOWNLOAD_TIMEOUT))
+                .build()
+                .call()
+        })
+        .map_err(|e| format!("{label} download failed: {e}"))?;
         let code = resp.status().as_u16();
         if !(200..300).contains(&code) {
             return Err(format!("{label} download returned HTTP {code}"));

@@ -45,7 +45,7 @@ pub fn confirm(title: &str, message: &str, primary: &str, cancel: &str) -> bool 
 
 /// Runs `bin` with `args` and every standard stream null; `None` when it can't start.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn status(bin: &str, args: &[&str]) -> Option<std::process::ExitStatus> {
+fn status(bin: &std::path::Path, args: &[&str]) -> Option<std::process::ExitStatus> {
     use std::process::{Command, Stdio};
     Command::new(bin).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().ok()
 }
@@ -119,7 +119,7 @@ mod mac {
     pub(super) fn alert(kind: Kind, title: &str, message: &str) {
         let style = match kind { Kind::Info => "informational", Kind::Error => "critical" };
         let script = format!("on run argv\ndisplay alert (item 1 of argv) message (item 2 of argv) as {style}\nend run");
-        super::status(OSASCRIPT, &["-e", &script, "--", title, message]);
+        super::status(std::path::Path::new(OSASCRIPT), &["-e", &script, "--", title, message]);
     }
 
     pub(super) fn confirm(title: &str, message: &str, primary: &str, cancel: &str) -> bool {
@@ -131,15 +131,59 @@ mod mac {
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use std::path::Path;
+    use std::fs;
+    use std::os::unix::fs::MetadataExt as _;
+    use std::path::{Component, Path, PathBuf};
 
     use super::{Kind, status};
 
-    const ZENITY: &[&str] = &["/usr/bin/zenity", "/bin/zenity"];
-    const KDIALOG: &[&str] = &["/usr/bin/kdialog", "/bin/kdialog"];
+    /// Fixed system binary directories probed ahead of `PATH`, covering FHS distros alongside
+    /// NixOS (`/run/current-system/sw/bin`) and Guix (`/run/current-system/profile/bin`).
+    const SYSTEM_BIN_DIRS: &[&str] = &[
+        "/usr/bin",
+        "/bin",
+        "/run/current-system/sw/bin",
+        "/run/current-system/profile/bin",
+    ];
 
-    fn system_bin(candidates: &[&'static str]) -> Option<&'static str> {
-        candidates.iter().copied().find(|p| Path::new(p).is_file())
+    fn is_safe_bin_dir(dir: &Path) -> bool {
+        if !dir.is_absolute() || dir.components().any(|c| matches!(c, Component::ParentDir)) {
+            return false;
+        }
+        fs::metadata(dir).is_ok_and(|meta| meta.is_dir() && (meta.mode() & 0o002 == 0))
+    }
+
+    fn is_executable_file(path: &Path) -> bool {
+        fs::metadata(path).is_ok_and(|meta| {
+            meta.is_file() && (meta.mode() & 0o111 != 0) && (meta.mode() & 0o002 == 0)
+        })
+    }
+
+    /// Resolves `name` across trusted system directories and absolute, non-world-writable `PATH`
+    /// directories so dialogs work on NixOS, Guix, and custom-prefix Linux installs without
+    /// trusting relative or world-writable directories.
+    fn find_dialog_bin(name: &str) -> Option<PathBuf> {
+        for &dir_str in SYSTEM_BIN_DIRS {
+            let dir = Path::new(dir_str);
+            if !is_safe_bin_dir(dir) {
+                continue;
+            }
+            let candidate = dir.join(name);
+            if is_executable_file(&candidate) {
+                return Some(candidate);
+            }
+        }
+        let path_env = std::env::var_os("PATH")?;
+        for dir in std::env::split_paths(&path_env) {
+            if SYSTEM_BIN_DIRS.iter().any(|&sys| dir == Path::new(sys)) || !is_safe_bin_dir(&dir) {
+                continue;
+            }
+            let candidate = dir.join(name);
+            if is_executable_file(&candidate) {
+                return Some(candidate);
+            }
+        }
+        None
     }
 
     /// Escapes Qt rich-text / HTML metacharacters so `kdialog` never renders markup in `message`.
@@ -164,22 +208,32 @@ mod linux {
             Kind::Info => ("--info", "--msgbox"),
             Kind::Error => ("--error", "--error"),
         };
-        if let Some(zenity) = system_bin(ZENITY) && status(zenity, &[flag, "--title", title, "--text", message, "--no-markup"]).is_some() {
+        if let Some(zenity) = find_dialog_bin("zenity")
+            && status(&zenity, &[flag, "--title", title, "--text", message, "--no-markup"]).is_some()
+        {
             return;
         }
-        if let Some(kdialog) = system_bin(KDIALOG) {
-            status(kdialog, &["--title", title, kflag, &escape_qt_html(message)]);
+        if let Some(kdialog) = find_dialog_bin("kdialog") {
+            status(&kdialog, &["--title", title, kflag, &escape_qt_html(message)]);
         }
     }
 
     pub(super) fn confirm(title: &str, message: &str, primary: &str, cancel: &str) -> bool {
-        if let Some(zenity) = system_bin(ZENITY)
-            && let Some(st) = status(zenity, &["--question", "--title", title, "--text", message, "--no-markup", "--ok-label", primary, "--cancel-label", cancel])
+        if let Some(zenity) = find_dialog_bin("zenity")
+            && let Some(st) = status(
+                &zenity,
+                &["--question", "--title", title, "--text", message, "--no-markup", "--ok-label", primary, "--cancel-label", cancel],
+            )
         {
             return st.success();
         }
-        system_bin(KDIALOG)
-            .and_then(|kdialog| status(kdialog, &["--title", title, "--yesno", &escape_qt_html(message), "--yes-label", primary, "--no-label", cancel]))
+        find_dialog_bin("kdialog")
+            .and_then(|kdialog| {
+                status(
+                    &kdialog,
+                    &["--title", title, "--yesno", &escape_qt_html(message), "--yes-label", primary, "--no-label", cancel],
+                )
+            })
             .is_some_and(|s| s.success())
     }
 }

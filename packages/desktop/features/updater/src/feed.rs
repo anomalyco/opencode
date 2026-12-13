@@ -46,9 +46,10 @@ pub fn target_name() -> &'static str {
     }
 }
 
-/// Preferred in-app update target keys in priority order: `.tar.zst` first on macOS and
-/// Windows, falling back to the legacy `.zip` target when a manifest does not publish a `-zst`
-/// entry. Linux uses format-specific external targets via `Engine::check_target`.
+/// Preferred in-app update target keys in priority order: `.tar.zst` first on macOS,
+/// Windows, and Linux, falling back to the legacy target when a manifest does not publish a `-zst`
+/// entry. Format-specific Linux installs (AppImage, `.deb`, `.rpm`) select their target via
+/// `Engine::check_target` / `Engine::check_targets`.
 pub fn preferred_targets() -> &'static [&'static str] {
     if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         &["macos-arm64-zst", super::protocol::TARGET_MACOS_ARM64]
@@ -59,9 +60,9 @@ pub fn preferred_targets() -> &'static [&'static str] {
     } else if cfg!(windows) {
         &["windows-x64-zst", "windows-x64"]
     } else if cfg!(target_arch = "aarch64") {
-        &["linux-arm64"]
+        &["linux-arm64-zst", "linux-arm64"]
     } else {
-        &["linux-x64"]
+        &["linux-x64-zst", "linux-x64"]
     }
 }
 

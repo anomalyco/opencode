@@ -11,7 +11,7 @@ fn fail(args: std::fmt::Arguments<'_>) -> String {
     std::fmt::format(args)
 }
 
-#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows", target_os = "linux")), allow(dead_code))]
 pub const DEFAULT_SERVICE_URL: &str = "https://anoma.ly/release";
 pub const APP_NAME: &str = "opencode";
 pub const ARTIFACT_NAME: &str = "desktop-rune";
@@ -53,7 +53,7 @@ impl Target {
     /// `from_version`. Safety never depends on this hint: every patched file is SHA-256 verified
     /// and the reconstructed bundle passes full OS code-signature and version verification,
     /// falling back to the full archive on any mismatch.
-    #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "macos", target_os = "windows", target_os = "linux")), allow(dead_code))]
     pub fn select_patch(&self, installed_sha256: Option<&str>, running_version: &str) -> Option<&Patch> {
         let eligible = |p: &&Patch| p.format == PATCH_FORMAT_OCPATCH_V1 && p.size > 0 && p.size < self.size;
         if let Some(sha) = installed_sha256.filter(|s| !s.is_empty())
