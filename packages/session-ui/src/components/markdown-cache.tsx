@@ -1,5 +1,5 @@
 import { checksum } from "@opencode/util/encode"
-import { parseSmallMarkdown } from "@opencode/ui/context/marked-base"
+import { parseSmallMarkdown, type MarkdownDialect } from "@opencode/ui/context/marked-base"
 import DOMPurify from "dompurify"
 import {
   INITIAL_MARKDOWN_CACHE_STATE,
@@ -363,29 +363,34 @@ export function enableMarkdownAppLinks(source: ParentNode) {
   })
 }
 
-export function getCachedMarkdown(key: string) {
-  return cache.get(key)
+function dialectKey(key: string, dialect: MarkdownDialect | undefined) {
+  return `${dialect ?? "standard"}:${key}`
 }
 
-export function touchCachedMarkdown(key: string, value: MarkdownCacheEntry) {
-  remember(key, value)
-  dispatch({ type: "cache.touched", key, src: value.src ?? value.raw })
+export function getCachedMarkdown(key: string, dialect?: MarkdownDialect) {
+  return cache.get(dialectKey(key, dialect))
 }
 
-export async function preloadMarkdown(text: string, cacheKey: string, signal?: AbortSignal) {
+export function touchCachedMarkdown(key: string, value: MarkdownCacheEntry, dialect?: MarkdownDialect) {
+  const id = dialectKey(key, dialect)
+  remember(id, value)
+  dispatch({ type: "cache.touched", key: id, src: value.src ?? value.raw })
+}
+
+export async function preloadMarkdown(text: string, cacheKey: string, signal?: AbortSignal, dialect?: MarkdownDialect) {
   if (signal?.aborted) throw markdownWorkerDisposed
   const block = { raw: text, src: text }
   const key = `${cacheKey}:0:full`
 
-  if (getReadyMarkdown(block, key)) return
-  await renderCachedMarkdown(block, key, signal)
+  if (getReadyMarkdown(block, key, dialect)) return
+  await renderCachedMarkdown(block, key, signal, dialect)
 }
 
-export function getReadyMarkdown(block: { raw: string; src: string }, key?: string) {
-  const cached = key ? getCachedMarkdown(key) : undefined
+export function getReadyMarkdown(block: { raw: string; src: string }, key?: string, dialect?: MarkdownDialect) {
+  const cached = key ? getCachedMarkdown(key, dialect) : undefined
 
   if (key && cached && (cached.src ?? cached.raw) === block.src) {
-    touchCachedMarkdown(key, cached)
+    touchCachedMarkdown(key, cached, dialect)
 
     return cached
   }
@@ -393,13 +398,13 @@ export function getReadyMarkdown(block: { raw: string; src: string }, key?: stri
   if (!purifier.isSupported) return
 
   try {
-    const html = parseSmallMarkdown(block.src)
+    const html = parseSmallMarkdown(block.src, dialect)
 
     if (html === undefined) return
     const hash = checksum(block.src)
     const result = { raw: block.raw, src: block.src, hash: hash ?? "", html: sanitizeMarkdown(html) }
 
-    if (key && hash) touchCachedMarkdown(key, result)
+    if (key && hash) touchCachedMarkdown(key, result, dialect)
 
     return result
   } catch {
@@ -413,14 +418,15 @@ export function renderCachedMarkdown(
   block: { raw: string; src: string },
   key?: string,
   signal?: AbortSignal,
+  dialect?: MarkdownDialect,
 ): Promise<MarkdownCacheEntry> {
   if (signal?.aborted) return Promise.reject(markdownWorkerDisposed)
 
-  if (!key) return renderUnkeyed(block, signal)
-  const cached = getCachedMarkdown(key)
+  if (!key) return renderUnkeyed(block, signal, dialect)
+  const cached = getCachedMarkdown(key, dialect)
 
   if (cached && (cached.src ?? cached.raw) === block.src) {
-    touchCachedMarkdown(key, cached)
+    touchCachedMarkdown(key, cached, dialect)
 
     return Promise.resolve(cached)
   }
@@ -430,28 +436,42 @@ export function renderCachedMarkdown(
     const cancel = () => dispatch({ type: "consumer.aborted", consumerId })
     signal?.addEventListener("abort", cancel, { once: true })
     waiters.set(consumerId, { resolve, reject, signal, cancel })
-    dispatch({ type: "render.requested", consumerId, key, raw: block.raw, src: block.src })
+    dispatch({
+      type: "render.requested",
+      consumerId,
+      key: dialectKey(key, dialect),
+      raw: block.raw,
+      src: block.src,
+      dialect,
+    })
   })
 }
 
-function renderUnkeyed(block: { raw: string; src: string }, signal: AbortSignal | undefined) {
+function renderUnkeyed(
+  block: { raw: string; src: string },
+  signal: AbortSignal | undefined,
+  dialect: MarkdownDialect | undefined,
+) {
   return new Promise<MarkdownCacheEntry>((resolve, reject) => {
     const cancel = () => abortParseMarkdown(id)
     signal?.addEventListener("abort", cancel, { once: true })
 
-    const id = startParseMarkdown(block.src, {
-      resolve: (html) => {
-        signal?.removeEventListener("abort", cancel)
-        const event = parsed(0, block.raw, block.src, html)
+    const id = startParseMarkdown(
+      { text: block.src, dialect },
+      {
+        resolve: (html) => {
+          signal?.removeEventListener("abort", cancel)
+          const event = parsed(0, block.raw, block.src, html)
 
-        if (event.type === "parse.succeeded") return resolve(event.entry)
-        reject(event.error)
+          if (event.type === "parse.succeeded") return resolve(event.entry)
+          reject(event.error)
+        },
+        reject: (error) => {
+          signal?.removeEventListener("abort", cancel)
+          reject(error)
+        },
       },
-      reject: (error) => {
-        signal?.removeEventListener("abort", cancel)
-        reject(error)
-      },
-    })
+    )
   })
 }
 
@@ -486,18 +506,21 @@ function perform(effect: MarkdownCacheEffect) {
   if (effect.type === "start-parse") {
     let settled = false
 
-    const id = startParseMarkdown(effect.src, {
-      resolve: (html) => {
-        settled = true
-        workerIds.delete(effect.jobId)
-        dispatch(parsed(effect.jobId, effect.raw, effect.src, html))
+    const id = startParseMarkdown(
+      { text: effect.src, dialect: effect.dialect },
+      {
+        resolve: (html) => {
+          settled = true
+          workerIds.delete(effect.jobId)
+          dispatch(parsed(effect.jobId, effect.raw, effect.src, html))
+        },
+        reject: (error) => {
+          settled = true
+          workerIds.delete(effect.jobId)
+          dispatch({ type: "parse.failed", jobId: effect.jobId, error })
+        },
       },
-      reject: (error) => {
-        settled = true
-        workerIds.delete(effect.jobId)
-        dispatch({ type: "parse.failed", jobId: effect.jobId, error })
-      },
-    })
+    )
 
     if (!settled) workerIds.set(effect.jobId, id)
 

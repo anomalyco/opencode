@@ -1,4 +1,5 @@
 import { useI18n } from "@opencode/ui/context/i18n"
+import type { MarkdownDialect } from "@opencode/ui/context/marked-base"
 import { abort } from "@opencode/util/abort"
 import { checksum } from "@opencode/util/encode"
 import {
@@ -853,6 +854,7 @@ function initialResult(
   projection: Projection,
   owner: string,
   deferUntilReady: boolean | undefined,
+  dialect: MarkdownDialect | undefined,
 ): RenderResult {
   if (!text) return { text, blocks: [], ready: true }
   const base = key ?? checksum(text)
@@ -861,11 +863,13 @@ function initialResult(
     const blocks = projection.blocks.flatMap((block, index) => {
       if (block.mode === "code") return []
       const cacheKey = `${base}:${index}:${block.mode}`
-      const cached = block.mode === "full" ? getReadyMarkdown(block, cacheKey) : getCachedMarkdown(cacheKey)
+
+      const cached =
+        block.mode === "full" ? getReadyMarkdown(block, cacheKey, dialect) : getCachedMarkdown(cacheKey, dialect)
 
       if (cached?.raw !== block.raw) return []
 
-      if (block.mode !== "full") touchCachedMarkdown(cacheKey, cached)
+      if (block.mode !== "full") touchCachedMarkdown(cacheKey, cached, dialect)
 
       return [{ key: `${owner}:${cacheKey}`, mode: block.mode, ...cached }]
     })
@@ -899,6 +903,7 @@ export function Markdown(
     text: string
     cacheKey?: string
     streaming?: boolean
+    dialect?: MarkdownDialect
     deferUntilReady?: boolean
     /** Show the media the text names in inline code, as the media experiment places it. Only a reply does. */
     media?: boolean
@@ -910,6 +915,7 @@ export function Markdown(
     "text",
     "cacheKey",
     "streaming",
+    "dialect",
     "deferUntilReady",
     "media",
     "class",
@@ -928,7 +934,11 @@ export function Markdown(
   const completedCode = new Map<string, Extract<RenderedBlock, { mode: "code" }>>()
   const settledMarkdown = new Map<string, Exclude<RenderedBlock, { mode: "code" }>>()
   let renderedBlocks: RenderedBlock[] = []
-  let lastRender: { base: string | undefined; blocks: Block[]; rendered: RenderedBlock[] } | undefined
+
+  let lastRender:
+    | { base: string | undefined; dialect: MarkdownDialect | undefined; blocks: Block[]; rendered: RenderedBlock[] }
+    | undefined
+
   let appliedLabels: CodeLabels | undefined
   // The code block languages the blocks were decorated for; false before the first run.
   let decoratedMatch: MarkdownCodeBlockMatch | undefined | false = false
@@ -1017,22 +1027,33 @@ export function Markdown(
       local.streaming ? pendingProjection(local.text) : completedProjection(local.text),
       owner,
       local.deferUntilReady,
+      local.dialect,
     ),
+    dialect: local.dialect,
     live: !!local.streaming,
   }
 
   const [html] = createResource(
     () => {
+      const dialect = local.dialect
+
       if (isServer)
         return {
           text: local.text,
           key: local.cacheKey,
           mode: "static" as const,
           projection: pendingProjection(local.text),
+          dialect,
         }
 
       if (mode() === "static")
-        return { text: local.text, key: local.cacheKey, mode: mode(), projection: completedProjection(local.text) }
+        return {
+          text: local.text,
+          key: local.cacheKey,
+          mode: mode(),
+          projection: completedProjection(local.text),
+          dialect,
+        }
       const value = projection.latest
 
       if (value.text !== local.text || value.live !== (mode() === "streaming")) return
@@ -1042,6 +1063,7 @@ export function Markdown(
         key: local.cacheKey,
         mode: mode(),
         projection: value,
+        dialect,
       }
     },
     (src): RenderResult | Promise<RenderResult> => {
@@ -1065,13 +1087,15 @@ export function Markdown(
 
       if (!src.text) return { text: src.text, blocks: [], ready: true, live } satisfies RenderResult
 
-      if (src.mode === "static" && initial.ready && initial.text === src.text) return initial
+      if (src.mode === "static" && initial.ready && initial.text === src.text && initial.dialect === src.dialect)
+        return initial
 
       const base = src.key ?? (src.mode === "static" ? checksum(src.text) : undefined)
+      const blockOwner = src.dialect === "cjk-strong" ? `${owner}:cjk-strong` : owner
 
       const render = async (block: Block, index: number): Promise<RenderedBlock> => {
         const key = base ? `${base}:${index}:${block.mode}` : undefined
-        const blockKey = markdownBlockKey(owner, src.key, index, block.mode)
+        const blockKey = markdownBlockKey(blockOwner, src.key, index, block.mode)
 
         if (block.mode === "code") {
           const cached = completedCode.get(blockKey)
@@ -1098,17 +1122,17 @@ export function Markdown(
 
           if (settled && (settled.src ?? settled.raw) === block.src) {
             if (key) {
-              const cached = getCachedMarkdown(key)
+              const cached = getCachedMarkdown(key, src.dialect)
 
-              if (cached) touchCachedMarkdown(key, cached)
+              if (cached) touchCachedMarkdown(key, cached, src.dialect)
             }
 
             return settled
           }
         }
 
-        const ready = block.mode === "full" ? getReadyMarkdown(block, key) : undefined
-        const entry = ready ?? (await renderCachedMarkdown(block, key, lifetime.signal))
+        const ready = block.mode === "full" ? getReadyMarkdown(block, key, src.dialect) : undefined
+        const entry = ready ?? (await renderCachedMarkdown(block, key, lifetime.signal, src.dialect))
 
         if (block.mode === "full") {
           const settled = {
@@ -1131,7 +1155,7 @@ export function Markdown(
 
       // The worker keeps an unchanged block as the same object, so the block the last render made from it is reused.
       // Rendering every block of the answer again on each delta cost a promise and two key strings per block.
-      const previous = lastRender?.base === base ? lastRender : undefined
+      const previous = lastRender?.base === base && lastRender?.dialect === src.dialect ? lastRender : undefined
 
       const queued = src.projection.blocks.map((block, index) =>
         previous?.blocks[index] === block ? previous.rendered[index]! : render(block, index),
@@ -1145,7 +1169,7 @@ export function Markdown(
         .then((done) => {
           const resolved = new Map(done)
           const blocks = queued.map((item, index) => (item instanceof Promise ? resolved.get(index)! : item))
-          lastRender = { base, blocks: src.projection.blocks, rendered: blocks }
+          lastRender = { base, dialect: src.dialect, blocks: src.projection.blocks, rendered: blocks }
 
           return { text: src.text, blocks, ready: true, live } satisfies RenderResult
         })

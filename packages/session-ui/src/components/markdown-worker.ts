@@ -159,9 +159,12 @@ export function createMarkdownWorkerClient(spawn: () => MarkdownWorkerPort) {
   }
 
   // Callers that cancel by id need no AbortController, listener or promise per parse.
-  const startParse = (text: string, settle: Settle<MarkdownHTML>) => {
+  const startParse = (
+    source: Pick<Extract<MarkdownWorkerRequest, { type: "parse" }>, "text" | "dialect">,
+    settle: Settle<MarkdownHTML>,
+  ) => {
     const id = state.issued + 1
-    request({ type: "parse.requested", text }, { kind: "parse", resolve: settle.resolve, reject: settle.reject })
+    request({ type: "parse.requested", ...source }, { kind: "parse", resolve: settle.resolve, reject: settle.reject })
 
     return id
   }
@@ -178,7 +181,7 @@ export function createMarkdownWorkerClient(spawn: () => MarkdownWorkerPort) {
 
       return new Promise<MarkdownHTML>((resolve, reject) => {
         if (!signal) {
-          startParse(text, { resolve, reject })
+          startParse({ text }, { resolve, reject })
 
           return
         }
@@ -186,16 +189,19 @@ export function createMarkdownWorkerClient(spawn: () => MarkdownWorkerPort) {
         const abort = () => abortParse(id)
         signal.addEventListener("abort", abort, { once: true })
 
-        const id = startParse(text, {
-          resolve: (html) => {
-            signal.removeEventListener("abort", abort)
-            resolve(html)
+        const id = startParse(
+          { text },
+          {
+            resolve: (html) => {
+              signal.removeEventListener("abort", abort)
+              resolve(html)
+            },
+            reject: (error) => {
+              signal.removeEventListener("abort", abort)
+              reject(error)
+            },
           },
-          reject: (error) => {
-            signal.removeEventListener("abort", abort)
-            reject(error)
-          },
-        })
+        )
       })
     },
 

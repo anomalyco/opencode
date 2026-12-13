@@ -18,6 +18,7 @@ import { createMediaQuery } from "@solid-primitives/media"
 import { useData } from "../context"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { useI18n } from "@opencode/ui/context/i18n"
+import type { MarkdownDialect } from "@opencode/ui/context/marked-base"
 import { Markdown } from "../components/markdown"
 import { linkSegments } from "../components/link-segments"
 import { LinkedText } from "../components/linked-text"
@@ -257,7 +258,13 @@ function createPacedValue(getValue: () => string, live?: () => boolean) {
   return value
 }
 
-export function PacedMarkdown(props: { text: string; cacheKey: string; streaming: boolean; media?: boolean }) {
+export function PacedMarkdown(props: {
+  text: string
+  cacheKey: string
+  streaming: boolean
+  media?: boolean
+  dialect?: MarkdownDialect
+}) {
   const value = createPacedValue(
     () => props.text,
     () => props.streaming,
@@ -269,6 +276,7 @@ export function PacedMarkdown(props: { text: string; cacheKey: string; streaming
         text={value()}
         cacheKey={props.cacheKey}
         streaming={props.streaming}
+        dialect={props.dialect}
         media={props.media}
         deferUntilReady
       />
@@ -1240,6 +1248,7 @@ export function AssistantTextContent(props: {
             text={props.text}
             cacheKey={props.id}
             streaming={props.message.time.completed === undefined}
+            dialect="cjk-strong"
             media
           />
         </div>
