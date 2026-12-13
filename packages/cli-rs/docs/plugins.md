@@ -170,8 +170,7 @@ and it speaks the contract directly.
 
 - **The entry** is `init.js`; `entry = "lib/main.js"` in `plugin.toml` names another file of the plugin.
 - **`plugin.toml`** is flat `key = "string"` lines: `id`, which it must have, and `name`, `version`, `description`,
-  `contract` (a 2.x) and `entry`. A `plugin.toml` with a 1.x `contract` is the desktop app's `./gui-experimental`
-  manifest: its directory is not a script plugin, and loads as a TypeScript plugin from its TUI module, if any.
+  `contract` (a 2.x) and `entry`.
 - **What loads** is `plugin.toml` and every `.js` file of the directory, at most 1 MiB in all and 8 directories
   deep. Declaration files (`.d.ts`) and hidden entries are skipped, and a link out of the directory is refused. The
   files are read once for each build; nothing is read from the disk after that.
@@ -532,6 +531,9 @@ Targets merge by local path; a later entry replaces an earlier one in its place.
 - a shared library, or a directory with `plugin.so` (`plugin.dylib`, `plugin.dll`): none, it is listed as skipped;
 - a directory with `plugin.toml`: a script plugin (`init.js`, or `entry` in `plugin.toml`);
 - any other directory, and an npm package: the JS host.
+
+A `plugin.toml` with a 1.x `contract` is the desktop app's `./gui-experimental` manifest, not a script plugin's: its
+directory goes to the JS host, which loads its TUI module if it has one.
 
 An npm spec (`name`, `name@1.2.3`, a range, a tag, `@scope/name`, a git spec) resolves to the package the TypeScript
 client installed in its cache. The client installs nothing: a spec missing from the cache is skipped with a hint to
