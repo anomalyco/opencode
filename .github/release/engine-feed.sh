@@ -4,7 +4,7 @@
 #   engine-feed.sh --plan-all
 #   engine-feed.sh --resolve-cef <platform>-cef --cef-version <X.Y.Z> [--download <dest>]
 #   engine-feed.sh --publish <browser|office> <artifacts-dir>
-#   engine-feed.sh --revoke <browser|office> <version>
+#   engine-feed.sh --revoke <browser|office> <version> [version...]
 . "$(dirname "$0")/lib.sh"
 
 case "${OPENCODE_CHANNEL:-dev}" in
@@ -14,6 +14,7 @@ case "${OPENCODE_CHANNEL:-dev}" in
 esac
 readonly BROWSER_INDEX_URL="${OPENCODE_BROWSER_ENGINE_INDEX_URL:-https://opencode.ai/update/api/${ENGINE_CHANNEL}/browser-engine/opencode}"
 readonly OFFICE_INDEX_URL="${OPENCODE_OFFICE_ENGINE_INDEX_URL:-https://opencode.ai/update/api/${ENGINE_CHANNEL}/office-engine/opencode}"
+readonly CHANNEL_INDEX_URL="${OPENCODE_CHANNEL_INDEX_URL:-https://opencode.ai/update/api/${ENGINE_CHANNEL}}"
 readonly ARCH_TARGETS=(windows-x64 windows-arm64 macos-arm64 macos-x64 linux-x64 linux-arm64)
 readonly ARCH_JSON=$(printf '%s\n' "${ARCH_TARGETS[@]}" | jq -R . | jq -cs .)
 # services/update caches D1 lookups per Worker isolate for 60s (readTtl = 60_000). Wait 65s under the per-channel
@@ -144,12 +145,38 @@ assert_authoritative_envelope() {
     die "Live $artifact_name feed ($url) is missing authoritative active=true state; refusing to mutate manifest."
 }
 
+# Fails closed if the channel listing reveals an active staged rollout (any returned artifact with active=false).
+assert_channel_not_rolling_out() {
+  local target_url=$1 ch_idx="$work/channel.json" ch_status
+  # Stay offline during loopback tests unless OPENCODE_CHANNEL_INDEX_URL is explicitly supplied.
+  if [[ "$target_url" == http://127.0.0.1:* ]] && [ -z "${OPENCODE_CHANNEL_INDEX_URL:-}" ]; then
+    return 0
+  fi
+  ch_status=$(fetch_index "$CHANNEL_INDEX_URL" "$ch_idx")
+  if [ "$ch_status" = 404 ]; then return 0; fi
+  [ "$ch_status" = 200 ] || die "Channel rollout check failed ($CHANNEL_INDEX_URL returned HTTP $ch_status)"
+  if jq -e '(.artifacts // []) | any(.active == false)' "$ch_idx" > /dev/null; then
+    die "Channel '$ENGINE_CHANNEL' has an active staged rollout ($CHANNEL_INDEX_URL returned an inactive fallback row). Set rollout duration to 0 hours in https://opencode.ai/update/admin, wait 60s for the isolate cache to expire, and retry."
+  fi
+}
+
 # Confirms after cache expiry that the live feed serves the expected active version and retains every expected revocation.
+# Distinguishes a committed-but-rollout-hidden write (HTTP 404 or active=false after HTTP 2xx /api/publish) from a failed
+# write or content mismatch: revocations always fail closed if rollout hides them; normal publishes emit a warning instead
+# of aborting downstream release steps after CLI, Docker, and the engine row have already committed.
 verify_published_feed() {
-  local artifact_name=$1 url=$2 expected_ver=$3 expected_revoked=$4 verify_idx="$work/verify.json" v_status
+  local mode=$1 artifact_name=$2 url=$3 expected_ver=$4 expected_revoked=$5 verify_idx="$work/verify.json" v_status
   if dry_run; then return 0; fi
   wait_feed_cache "before verifying $artifact_name on $ENGINE_CHANNEL"
   v_status=$(fetch_index "$url" "$verify_idx")
+  if [ "$v_status" = 404 ] || { [ "$v_status" = 200 ] && jq -e '.active == false' "$verify_idx" > /dev/null 2>&1; }; then
+    local msg="COMMITTED BUT NOT YET VISIBLE: POST /api/publish committed $artifact_name $expected_ver on '$ENGINE_CHANNEL', but live lookup ($url) returned HTTP $v_status (rollout-gated/inactive) after ${FEED_CACHE_WAIT}s. Set rollout duration to 0 hours in https://opencode.ai/update/admin and verify the live feed after 60s."
+    if [ "$mode" = revoke ]; then
+      die "$msg"
+    fi
+    echo "::warning::$msg" >&2
+    return 0
+  fi
   [ "$v_status" = 200 ] || die "Post-publish verification failed for $artifact_name ($url returned HTTP $v_status)"
   assert_authoritative_envelope "$artifact_name" "$url" "$verify_idx"
   jq -e --arg want_ver "$expected_ver" --argjson want_rev "$expected_revoked" "$JQ_VER_LIB"'
@@ -158,6 +185,7 @@ verify_published_feed() {
          | (($want_rev - $live_rev) | length) == 0)
   ' "$verify_idx" > /dev/null ||
     die "Post-publish verification mismatch for $artifact_name on $ENGINE_CHANNEL: expected active=$expected_ver with revoked=$expected_revoked, got active=$(jq -r '.version' "$verify_idx") with revoked=$(jq -c "$JQ_VER_LIB"'[revoked_raw[] | (norm_ver // .)] | unique' "$verify_idx")"
+  echo "Verified live $artifact_name on $ENGINE_CHANNEL: active=true version=$expected_ver revoked=$expected_revoked" >&2
 }
 
 cmd_plan() {
@@ -178,8 +206,14 @@ cmd_plan() {
       ;;
     *) die "Usage: engine-feed.sh --plan <browser|office>" ;;
   esac
+  local artifact_name
+  [ "$kind" = browser ] && artifact_name=browser-engine || artifact_name=office-engine
+  assert_channel_not_rolling_out "$url"
   status=$(fetch_index "$url" "$idx")
   if [ "$status" = 404 ]; then
+    if ! dry_run && [ "${OPENCODE_ALLOW_INIT_ENGINE_FEED:-false}" != true ]; then
+      die "Live $artifact_name feed ($url) returned HTTP 404. Because staged rollouts can also hide an existing row as 404, refusing to initialize an empty feed automatically. Verify in https://opencode.ai/update/admin that channel '$ENGINE_CHANNEL' has rollout duration = 0 hours and no existing $artifact_name row, then dispatch release.yml with init_engine_feed=true (OPENCODE_ALLOW_INIT_ENGINE_FEED=true) to bootstrap."
+    fi
     echo "build=true"
     [ "$kind" != browser ] || { echo "build_cef=true"; echo "cef_version=$cef_version"; }
     echo "version=$version"
@@ -187,7 +221,7 @@ cmd_plan() {
     return
   fi
   [ "$status" = 200 ] || die "Engine index $url returned HTTP $status"
-  jq -e "$JQ_VER_LIB valid_envelope" "$idx" > /dev/null || die "Invalid engine index JSON from $url"
+  assert_authoritative_envelope "$artifact_name" "$url" "$idx"
   check_not_revoked "$kind" "$release_version" "$idx"
 
   if [ "$kind" = browser ]; then
@@ -286,6 +320,7 @@ cmd_publish() {
   esac
 
   wait_feed_cache "before reading $artifact_name on $ENGINE_CHANNEL"
+  assert_channel_not_rolling_out "$url"
   status=$(fetch_index "$url" "$idx")
   if [ "$status" = 200 ]; then
     assert_authoritative_envelope "$artifact_name" "$url" "$idx"
@@ -311,7 +346,11 @@ cmd_publish() {
     revoked=$(jq -e "$JQ_VER_LIB"'
       (if valid_rev_slots then . else error("invalid revoked_versions") end) | [revoked_raw[] | (norm_ver // .)] | unique
     ' "$idx") || die "Failed to extract revoked_versions from $url"
-  elif [ "$status" != 404 ]; then
+  elif [ "$status" = 404 ]; then
+    if ! dry_run && [ "${OPENCODE_ALLOW_INIT_ENGINE_FEED:-false}" != true ]; then
+      die "Live $artifact_name feed ($url) returned HTTP 404. Because staged rollouts can also hide an existing row as 404, refusing to initialize empty history/revoked_versions automatically. Verify in https://opencode.ai/update/admin that channel '$ENGINE_CHANNEL' has rollout duration = 0 hours and no existing $artifact_name row, then dispatch release.yml with init_engine_feed=true (OPENCODE_ALLOW_INIT_ENGINE_FEED=true) for an intentional first-time bootstrap."
+    fi
+  else
     die "Live index $url returned HTTP $status"
   fi
 
@@ -364,28 +403,35 @@ cmd_publish() {
     --argjson targets "$targets" --argjson history "$history" --argjson revoked "$revoked" \
     '{notes_url: $notes_url, targets: $targets, history: $history, revoked_versions: $revoked}')
   OPENCODE_CHANNEL="$ENGINE_CHANNEL" OPENCODE_VERSION="$release_ver" publish_update "$artifact_name" opencode "$metadata"
-  verify_published_feed "$artifact_name" "$url" "$release_ver" "$revoked"
+  verify_published_feed publish "$artifact_name" "$url" "$release_ver" "$revoked"
 }
 
 cmd_revoke() {
-  local kind=${1:-} raw_ver=${2:-} url artifact_name idx="$work/index.json" status revoke_ver payload target_ver metadata expected_revoked
-  [ -n "$raw_ver" ] || die "Usage: engine-feed.sh --revoke <browser|office> <version>"
+  local kind=${1:-} url artifact_name idx="$work/index.json" status raw_ver norm_one rev_json payload target_ver metadata expected_revoked
+  shift || true
+  [ $# -ge 1 ] || die "Usage: engine-feed.sh --revoke <browser|office> <version> [version...]"
   case "$kind" in
     browser) url=$BROWSER_INDEX_URL artifact_name=browser-engine ;;
     office) url=$OFFICE_INDEX_URL artifact_name=office-engine ;;
-    *) die "Usage: engine-feed.sh --revoke <browser|office> <version>" ;;
+    *) die "Usage: engine-feed.sh --revoke <browser|office> <version> [version...]" ;;
   esac
 
-  revoke_ver=$(jq -er --arg v "$raw_ver" "$JQ_VER_LIB"'$v | norm_ver | select(. != null)' <<< 'null' | tr -d '\r') ||
-    die "Invalid engine version '$raw_ver' for --revoke"
+  local -a revoke_vers=()
+  for raw_ver in "$@"; do
+    norm_one=$(jq -er --arg v "$raw_ver" "$JQ_VER_LIB"'$v | norm_ver | select(. != null)' <<< 'null' | tr -d '\r') ||
+      die "Invalid engine version '$raw_ver' for --revoke"
+    revoke_vers+=("$norm_one")
+  done
+  rev_json=$(printf '%s\n' "${revoke_vers[@]}" | jq -R . | jq -cs 'unique')
 
   wait_feed_cache "before reading $artifact_name on $ENGINE_CHANNEL"
+  assert_channel_not_rolling_out "$url"
   status=$(fetch_index "$url" "$idx")
   [ "$status" = 200 ] || die "Could not fetch live $artifact_name feed $url for revoke (HTTP $status)"
   assert_authoritative_envelope "$artifact_name" "$url" "$idx"
 
-  payload=$(jq -e --arg rev "$revoke_ver" --arg kind "$kind" "$JQ_VER_LIB"'
-    ([revoked_raw[] | (norm_ver // .)] + [$rev] | unique) as $rraw
+  payload=$(jq -e --argjson revs "$rev_json" --arg kind "$kind" "$JQ_VER_LIB"'
+    ([revoked_raw[] | (norm_ver // .)] + $revs | unique) as $rraw
     | ([$rraw[] | norm_ver | select(. != null)] | unique) as $rnorm
     | ((.metadata.history // []) | if type == "array" then map(select(type == "object" and (.version | type == "string") and (.targets | type == "object"))) else [] end) as $hist
     | (.metadata.notes_url // "https://github.com/anomalyco/opencode") as $notes_url
@@ -429,13 +475,13 @@ cmd_revoke() {
           }
         }
       end
-  ' "$idx") || die "Failed to compute revoked manifest for $artifact_name $revoke_ver"
+  ' "$idx") || die "Failed to compute revoked manifest for $artifact_name ${revoke_vers[*]}"
 
   target_ver=$(jq -er '.version' <<< "$payload" | tr -d '\r')
   metadata=$(jq -c '.metadata' <<< "$payload")
   expected_revoked=$(jq -c '.metadata.revoked_versions' <<< "$payload")
   OPENCODE_CHANNEL="$ENGINE_CHANNEL" OPENCODE_VERSION="$target_ver" publish_update "$artifact_name" opencode "$metadata"
-  verify_published_feed "$artifact_name" "$url" "$target_ver" "$expected_revoked"
+  verify_published_feed revoke "$artifact_name" "$url" "$target_ver" "$expected_revoked"
 }
 
 case "${1:-}" in
@@ -444,5 +490,5 @@ case "${1:-}" in
   --resolve-cef) shift; cmd_resolve_cef "$@" ;;
   --publish) shift; cmd_publish "$@" ;;
   --revoke) shift; cmd_revoke "$@" ;;
-  *) die "Usage: engine-feed.sh --plan <browser|office> | --plan-all | --resolve-cef <target> --cef-version <X.Y.Z> [--download <path>] | --publish <browser|office> <dir> | --revoke <browser|office> <version>" ;;
+  *) die "Usage: engine-feed.sh --plan <browser|office> | --plan-all | --resolve-cef <target> --cef-version <X.Y.Z> [--download <path>] | --publish <browser|office> <dir> | --revoke <browser|office> <version> [version...]" ;;
 esac

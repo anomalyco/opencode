@@ -1,5 +1,5 @@
 name: release
-run-name: "${{ inputs.revoke_engine != '' && format('revoke-engine {0}', inputs.revoke_engine) || format('release {0}{1}', inputs.bump, inputs.version) }}"
+run-name: "${{ inputs.revoke_engine && format('revoke-engine {0}', inputs.revoke_engine) || format('release {0}{1}', inputs.bump, inputs.version) }}"
 
 # Builds are separated from signing and publishing.
 # - build-* jobs run repository code (`bun run build`, `bun run pack`) with no environment, secrets or id-token.
@@ -35,12 +35,20 @@ on:
         required: false
         type: string
       revoke_engine:
-        description: "Kill switch: revoke a sidecar engine (<dev|latest>:<browser|office>:<version>, e.g. dev:browser:158.0.7-60)"
+        description: "Kill switch: revoke sidecar engine version(s) (<dev|latest>:<browser|office>:<ver>[,<ver>...], e.g. dev:browser:158.0.7-60)"
         required: false
         type: string
+        default: ""
+      init_engine_feed:
+        description: "Bootstrap: allow creating a missing sidecar engine feed (HTTP 404) with empty history/revocations (requires rollout duration = 0h)"
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.revoke_engine != '' && 'revoke-engine' || (inputs.bump || inputs.version) && 'release' || 'build' }}
+  # Give each revoke dispatch its own workflow-level group so dev/latest revokes never block each other or builds;
+  # job-level concurrency on publish-engines and revoke-engine serializes writes per channel.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.revoke_engine && format('revoke-engine-{0}', github.run_id) || (inputs.bump || inputs.version) && 'release' || 'build' }}
   # Beta ships only the newest commit to the team. A cancelled beta run can leave unreferenced files in R2, but only
   # publish-desktop records a release, in one request.
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref_name == 'beta' }}
@@ -54,7 +62,7 @@ defaults:
 
 jobs:
   plan:
-    if: github.repository == 'anomalyco/opencode' && inputs.revoke_engine == ''
+    if: github.repository == 'anomalyco/opencode' && !inputs.revoke_engine
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -437,6 +445,8 @@ jobs:
         name: Plan sidecar engines
         env:
           OPENCODE_CHANNEL: ${{ needs.plan.outputs.channel }}
+          OPENCODE_DRY_RUN: ${{ needs.plan.outputs.dry_run }}
+          OPENCODE_ALLOW_INIT_ENGINE_FEED: ${{ inputs.init_engine_feed }}
         run: bash .github/release/engine-feed.sh --plan-all | tee -a "$GITHUB_OUTPUT"
 
   build-engines:
@@ -617,6 +627,7 @@ jobs:
     env: &engine-env
       OPENCODE_CHANNEL: ${{ needs.plan.outputs.channel }}
       OPENCODE_DRY_RUN: ${{ needs.plan.outputs.dry_run }}
+      OPENCODE_ALLOW_INIT_ENGINE_FEED: ${{ inputs.init_engine_feed }}
       AZURE_SIGN_FILTER: exe,dll
       BROWSER_ENGINE: ${{ needs.plan-engines.outputs.browser_engine }}
       BROWSER_CEF: ${{ needs.plan-engines.outputs.browser_cef }}
@@ -826,9 +837,9 @@ jobs:
             bash .github/release/engine-feed.sh --publish office "$RUNNER_TEMP/in"
           fi
 
-  # Emergency kill switch: revokes a bad sidecar engine version on dev or latest without running any builds.
+  # Emergency kill switch: revokes one or more bad sidecar engine versions on dev or latest without running any builds.
   revoke-engine:
-    if: github.repository == 'anomalyco/opencode' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev' && inputs.revoke_engine != ''
+    if: github.repository == 'anomalyco/opencode' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev' && inputs.revoke_engine
     concurrency:
       group: release-engines-${{ startsWith(inputs.revoke_engine, 'latest:') && 'latest' || 'dev' }}
       cancel-in-progress: false
@@ -854,14 +865,14 @@ jobs:
             echo "::error::Do not combine revoke_engine with bump or version" >&2
             exit 1
           fi
-          if ! [[ "$REVOKE_ENGINE" =~ ^(dev|latest):(browser|office):([0-9]+\.[0-9]+\.[0-9]+-[0-9]+)$ ]]; then
-            echo "::error::Invalid revoke_engine '$REVOKE_ENGINE'; expected <dev|latest>:<browser|office>:<X.Y.Z-R>" >&2
+          if ! [[ "$REVOKE_ENGINE" =~ ^(dev|latest):(browser|office):([0-9]+\.[0-9]+\.[0-9]+-[0-9]+(,[0-9]+\.[0-9]+\.[0-9]+-[0-9]+)*)$ ]]; then
+            echo "::error::Invalid revoke_engine '$REVOKE_ENGINE'; expected <dev|latest>:<browser|office>:<X.Y.Z-R>[,<X.Y.Z-R>...]" >&2
             exit 1
           fi
           channel=${BASH_REMATCH[1]}
           kind=${BASH_REMATCH[2]}
-          ver=${BASH_REMATCH[3]}
-          OPENCODE_CHANNEL="$channel" bash .github/release/engine-feed.sh --revoke "$kind" "$ver"
+          IFS=, read -r -a vers <<< "${BASH_REMATCH[3]}"
+          OPENCODE_CHANNEL="$channel" bash .github/release/engine-feed.sh --revoke "$kind" "${vers[@]}"
 
   publish-docker:
     needs: [plan, build-docker, sign-macos, sign-windows, verify, plan-engines, build-engines, sign-engines-macos, sign-engines-windows, verify-engines]
