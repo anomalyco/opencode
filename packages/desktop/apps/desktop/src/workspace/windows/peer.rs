@@ -33,7 +33,7 @@ use rune::Tracked;
 mod heard;
 mod vault;
 
-pub use heard::{StreamPendingStats, discard_member_backlog, discard_server_backlog, heard, pending_stream_stats, take_resync_owed};
+pub use heard::{discard_member_backlog, discard_server_backlog, heard, stream_gap_stats, take_resync_owed};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use vault::browser_rpc_ver;
@@ -56,6 +56,8 @@ struct Member {
     wake: Option<rune::Waker>,
     /// Stream events applied to the copy that it hasn't reacted to yet, in order.
     heard: VecDeque<Rc<Heard>>,
+    /// Sibling fan-out batches accumulated in `heard` since this member last drained empty.
+    unpolled_batches: u64,
     view: View,
     resync_owed: bool,
     /// Whether this window's plugins (or fixture recorder) currently listen for
@@ -73,6 +75,9 @@ struct Stream {
     events: EventReceiver,
     /// Events drained and coalesced from `events` awaiting `apply_shared` within frame budgets.
     pending: RefCell<VecDeque<Incoming>>,
+    /// Unpolled delivery batches transferred from `events` into `pending` that have not yet
+    /// finished applying (`0` once `pending` drains empty or is discarded).
+    pending_unpolled: Cell<u64>,
 }
 
 /// One server's shared data and stream, held by its windows.
@@ -435,6 +440,7 @@ fn push_member(
         token,
         wake,
         heard: VecDeque::new(),
+        unpolled_batches: 0,
         view: View::Current,
         resync_owed: false,
         wants_tool_progress_meta,
@@ -581,7 +587,7 @@ pub fn join(s: &mut App, wake: Option<rune::Waker>) {
             };
             let peer = Rc::new(ServerPeer {
                 vault: RefCell::new(vault),
-                stream: Stream { hub, events, pending: RefCell::default() },
+                stream: Stream { hub, events, pending: RefCell::default(), pending_unpolled: Cell::new(0) },
                 members: RefCell::default(),
                 wakers,
                 #[cfg(not(target_arch = "wasm32"))] browser_rpc_ver: Cell::new(0),
