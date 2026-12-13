@@ -342,12 +342,21 @@ pub fn first_frame(app: &mut App) -> bool {
     later
 }
 
+/// Both first-frame boot and the last macOS window can start a plugin before its window half.
+pub(super) fn start_deferred_app_half(app: &App, found: &sources::Found, entry: &str) {
+    let catalogs = found.origin.own_catalogs();
+    let folder = super::lifecycle::plugin_folder(&found.origin, &found.manifest.id);
+    let sources = found.origin.own_scripts(&folder, entry);
+    let opts = std::sync::Arc::new(found.options.clone().unwrap_or_else(|| serde_json::Value::Object(Default::default())));
+    app_half::ensure(app, found.tier, &found.manifest, catalogs, &found.origin, sources, None, opts, found.provenance.clone());
+}
+
 /// Advances deferred post-first-frame boot by one piece: starts the front plugin's `app_half`
 /// first when needed, otherwise pops and adopts the front plugin (putting newly-recorded bundled
 /// built-ins straight to sleep and persisting partial records immediately on `wasm32`).
 fn step_one_later(app: &mut App, tx: &mut Tx) {
     let Some(first) = app.plugins.boot.later().first() else { return };
-    if let Some(entry) = first.manifest.app.clone()
+    if let Some(entry) = first.manifest.app.as_deref()
         && first.error.is_none()
         && runs_here(&first.manifest)
         && !app.plugins.disabled.contains(&first.manifest.id)
@@ -362,13 +371,8 @@ fn step_one_later(app: &mut App, tx: &mut Tx) {
         && !app_half::runs(&first.manifest.id)
         && stores::answers_for(&first.manifest.id)
     {
-        let (manifest, catalogs) = (first.manifest.clone(), first.origin.own_catalogs());
-        first_screen::migrate_pairing_keep_screen_active(app, &manifest.id);
-        let folder = super::lifecycle::plugin_folder(&first.origin, &manifest.id);
-        let sources = first.origin.own_scripts(&folder, &entry);
-        let opts = std::sync::Arc::new(first.options.clone().unwrap_or_else(|| serde_json::Value::Object(Default::default())));
-        let prov = first.provenance.clone();
-        app_half::ensure(app, first.tier, &manifest, catalogs, &first.origin, sources, None, opts, prov);
+        first_screen::migrate_pairing_keep_screen_active(app, &first.manifest.id);
+        start_deferred_app_half(app, first, entry);
         tx.instant();
         return;
     }
