@@ -267,11 +267,18 @@ impl EngineManager {
                     v.width_pt > 1.0 && v.height_pt > 1.0
                 };
                 let accepted = crate::handlers::seen_macos_tab_accepted_frame(tab_id);
+                let load_settled = t.context_ready.load(Ordering::Acquire)
+                    && !t.deferred_initial.load(Ordering::Acquire)
+                    && {
+                        let s = t.snap.lock().unwrap();
+                        !s.loading && s.load_error.as_deref() != Some("page_crashed")
+                    };
                 let visible_accel = !t.is_popup
                     && t.awake.load(Ordering::Acquire)
                     && t.render_mode == TabRenderMode::Visible
                     && has_layout_rect
-                    && crate::handlers::seen_macos_tab_attempted_accel_frame(tab_id)
+                    && (crate::handlers::seen_macos_tab_attempted_accel_frame(tab_id)
+                        || load_settled)
                     && !accepted;
                 match t.accel_watchdog.poll(now, visible_accel, generation, accepted) {
                     WatchdogEffect::None => {}
