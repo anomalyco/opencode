@@ -354,6 +354,10 @@ fn cancel_stale(host: &mut dyn DictationHost) -> bool {
     true
 }
 
+fn owner_covered(host: &dyn DictationHost) -> bool {
+    host.dictation().target().is_some_and(|owner| host.dictation_target().as_ref() != Some(owner))
+}
+
 fn press(host: &mut dyn DictationHost, now: f64, hold: Option<HoldKey>) -> bool {
     if host.dictation().active() {
         return run(host, Event::Stop { now });
@@ -476,9 +480,7 @@ pub fn submit(host: &mut dyn DictationHost, kind: SubmitKind, tx: &mut Tx) -> bo
     }
     // A submit routed through a cover must neither arm a hidden prompt nor fall
     // through to the ordinary send path. A send already latched stays latched.
-    if let Some(owner) = host.dictation().target()
-        && host.dictation_target().as_ref() != Some(owner)
-    {
+    if owner_covered(host) {
         return true;
     }
     // Send collapses an active status line (Preparing… to the finishing one, or a failure
@@ -530,11 +532,18 @@ fn matches_hold_release(hold: HoldKey, ev: &KeyEvent, tx: &Tx) -> bool {
     probe.matches_tx(ev, tx)
 }
 
-/// ⇧⌘M (or the rebound Dictate shortcut) starts or finishes; while a recording is on, Esc throws
-/// it away.
+/// ⇧⌘M (or the rebound Dictate shortcut) starts or finishes. Only the owner takes Esc.
 pub fn key(host: &mut dyn DictationHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if cancel_stale(host) {
         sync_wake(host.dictation(), tx.clock(), tx);
+    }
+    if ev.key == Key::Escape && host.dictation().active() {
+        // A covering question gets its own Escape, even if Dictate is bound to it.
+        if owner_covered(host) { return false; }
+        tx.follow_edge();
+        cancel(host);
+        sync_wake(host.dictation(), tx.clock(), tx);
+        return true;
     }
     if let Some(hold_key) = host.dictate_bind_key(ev, tx) {
         if !tx.key_repeat() {
@@ -544,12 +553,6 @@ pub fn key(host: &mut dyn DictationHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
             sync_wake(host.dictation(), now, tx);
             return took;
         }
-        return true;
-    }
-    if ev.key == Key::Escape && host.dictation().active() {
-        tx.follow_edge();
-        cancel(host);
-        sync_wake(host.dictation(), tx.clock(), tx);
         return true;
     }
     false
@@ -674,7 +677,7 @@ pub fn poll(host: &mut dyn DictationHost, now: f64, tx: &mut Tx) -> bool {
 /// One deadline per continuous cover. A brief interruption keeps the mic and its hold intact.
 fn cover(host: &mut dyn DictationHost, now: f64) -> bool {
     let Some(rec) = host.dictation().rec() else { return false };
-    let hidden = host.dictation_target().as_ref() != Some(rec.target.as_ref());
+    let hidden = owner_covered(host);
     if hidden && rec.covered_until.is_some_and(|end| now >= end) {
         return run(host, Event::Stop { now });
     }

@@ -327,6 +327,10 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
             changed |= crate::plugin_host::ui::titlebar_pill::on_window_focus(s, focused, tx);
             if !changed && rune::tracked::current_mutation_epoch() == epoch_before && crate::plugin_host::epoch() == plugin_before {
                 tx.live_only();
+                // A live-only focus change skips the usual poll. Ready has no timer of its own.
+                if focused && was_blurred && crate::dictation::is_active(s) {
+                    tx.request_poll();
+                }
             }
         })
         // A resize across the breakpoint reaches the drawers in the frame it lands.
