@@ -332,7 +332,7 @@ const startJob = Effect.fnUntraced(function* (
       Effect.tap((output) => Deferred.succeed(settled, output)),
       Effect.map((output) => {
         // A wait can claim the job before notify sends the same outcome to the inbox.
-        Object.assign(metadata, ShellResult.metadata(output))
+        Object.assign(metadata, ShellResult.backgroundMetadata(output))
         return resultMessages(output, false, input.timeout?.()).join("\n\n")
       }),
       // Interrupting the job (its registry closing) stops the command too, unless the server is handing this daemon

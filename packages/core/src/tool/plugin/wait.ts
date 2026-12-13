@@ -62,22 +62,24 @@ const extractBackgroundBody = (text: string): string => {
   return match ? (match[1] ?? "") : text
 }
 
-// Only the producer knows whether it appended a notice. A successful command can print "Exit code: 1".
-const hasShellNotice = (meta?: Record<string, unknown>) =>
-  meta?.timeout === true || typeof meta?.signal === "string" || (typeof meta?.exit === "number" && meta.exit !== 0)
+const shellOutputLength = (kind: unknown, meta?: Record<string, unknown>) =>
+  kind === "shell" && typeof meta?.outputLength === "number" ? meta.outputLength : undefined
 
 const capInlineOutput = Effect.fnUntraced(function* (
   toolOutput: ToolOutput.Interface,
   text: string,
-  shellNotice = false,
+  outputLength?: number,
 ) {
   const lines = text.split("\n")
   if (lines.length <= INLINE_MAX_LINES && text.length <= INLINE_MAX_CHARS) return text
-  // Keep the final paragraph intact, including the timeout explanation, within the preview budget.
-  const start = shellNotice ? text.lastIndexOf("\n\n") : -1
-  const notice = start < 0 ? "" : text.slice(start)
+  // Keep the shell's whole notice after the marker. If the notice itself is
+  // oversized (a daemon error can span many paragraphs), cap the body as usual.
+  const tail = outputLength !== undefined && text.startsWith("\n\n", outputLength) ? text.slice(outputLength) : ""
+  const extra = tail.split("\n").length - 1
+  const keep = tail.length <= INLINE_MAX_CHARS && extra < INLINE_MAX_LINES
+  const notice = keep ? tail : ""
   const preview = lines
-    .slice(0, INLINE_MAX_LINES - (notice.split("\n").length - 1))
+    .slice(0, INLINE_MAX_LINES - (keep ? extra : 0))
     .join("\n")
     .slice(0, INLINE_MAX_CHARS - notice.length)
   const existingPath = /full output saved to ([^\s\]\)]+)/i.exec(text)?.[1]
@@ -105,7 +107,7 @@ type FinishedEntry = {
   readonly status: string
   readonly durationMs?: number
   readonly body?: string
-  readonly shellNotice?: boolean
+  readonly outputLength?: number
 }
 
 export const Plugin = {
@@ -206,7 +208,7 @@ export const Plugin = {
                       id: jobID,
                       status: typeof meta?.state === "string" ? meta.state : "completed",
                       body: extractBackgroundBody(item.payload.text),
-                      shellNotice: meta?.source === "shell" && hasShellNotice(meta),
+                      outputLength: shellOutputLength(meta?.source, meta),
                     })
                   }
                 }
@@ -243,7 +245,7 @@ export const Plugin = {
                     durationMs:
                       info.completed_at !== undefined ? Math.max(0, info.completed_at - info.started_at) : undefined,
                     body: info.output ?? info.error ?? "",
-                    shellNotice: info.type === "shell" && hasShellNotice(info.metadata),
+                    outputLength: shellOutputLength(info.type, info.metadata),
                   })
                 }
 
@@ -289,7 +291,7 @@ const render = Effect.fnUntraced(function* (input: {
   for (const entry of input.finished) {
     const duration = entry.durationMs !== undefined ? `, took ${formatElapsed(entry.durationMs)}` : ""
     const body = entry.body?.trim()
-      ? yield* capInlineOutput(input.toolOutput, entry.body, entry.shellNotice)
+      ? yield* capInlineOutput(input.toolOutput, entry.body, entry.outputLength)
       : "(no output)"
     sections.push(`Job ${entry.id} (${entry.status}${duration}):\n${body}`)
   }

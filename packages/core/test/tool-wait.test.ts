@@ -391,10 +391,18 @@ describe("WaitTool", () => {
       const inbox = yield* SessionInbox.Service
       const session = yield* sessions.create({ location: { directory: AbsolutePath.make("/project") } })
       // One line over the cap: the timeout's first line would already be in the preview.
-      for (const outcome of [{ timeout: true, signal: "SIGTERM" }, { signal: "unknown" }, { exit: 0 }]) {
+      for (const outcome of [
+        { timeout: true, signal: "SIGTERM" },
+        { signal: "unknown" },
+        { killed: "Command was killed: connection closed\n\nWorker stopped." },
+        { timeout: true, killed: "x".repeat(8_001) },
+        { timeout: true, killed: "lost\n".repeat(151) },
+        { exit: 0 },
+      ]) {
         const id = ID.create()
         const notice = ShellResult.notice(outcome, 2_000)
-        const lines = 147 - (notice ? notice.split("\n").length + 1 : 0)
+        const oversized = outcome.timeout && outcome.killed !== undefined
+        const lines = oversized ? 151 : 147 - (notice ? notice.split("\n").length + 1 : 0)
         const output = {
           ...outcome,
           truncated: true,
@@ -415,9 +423,10 @@ describe("WaitTool", () => {
         })
         const result = String((yield* wait!.execute({}, ctxFor(session.id))).output)
         expect(result).toEndWith(
-          `[output truncated to preview; full output saved to /project/build.log]${notice ? "\n\n" + notice : ""}`,
+          `[output truncated to preview; full output saved to /project/build.log]${notice && !oversized ? "\n\n" + notice : ""}`,
         )
-        expect(result.split("Command timed out")).toHaveLength(outcome.timeout ? 2 : 1)
+        expect(result.split("Command timed out")).toHaveLength(outcome.timeout && !outcome.killed ? 2 : 1)
+        expect(result).not.toContain("x".repeat(8_001))
       }
     }),
   )
