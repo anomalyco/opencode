@@ -283,7 +283,6 @@
   "rune.web.loading": "Carregant…",
   "rune.web.needsJspi": "Actualitzeu el navegador per utilitzar OpenCode: Chrome o Edge 137, Firefox 153, Safari 27 o posterior. A l'iPhone i l'iPad, tots els navegadors necessiten iOS 27.",
   "rune.web.signOut": "Tanca la sessió",
-  "rune.web.stay.body": "Aquest navegador desa la teva contrasenya de {{server}} en aquest dispositiu, i una app de la pantalla d'inici que hi afegeixis des d'aquí també la rep, així que s'obre sense demanar-la. Qualsevol que pugui fer servir aquest dispositiu desbloquejat la pot fer servir. Tanca la sessió, a Configuració › Servidor, l'elimina.",
   "rune.web.stay.no": "Ara no",
   "rune.web.stay.title": "Vols mantenir la sessió iniciada en aquest dispositiu?",
   "rune.web.stay.yes": "Mantén la sessió",

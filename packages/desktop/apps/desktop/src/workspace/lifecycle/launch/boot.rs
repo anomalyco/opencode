@@ -519,7 +519,7 @@ pub(super) fn spawn_probe_waking(s: &App, beta_tabs: bool, fallback_fixture: boo
     // next frame, the first one usually, is Home with its sessions: as task work it'd wait for the
     // page's next turn, after that frame.
     #[cfg(target_arch = "wasm32")]
-    let now = server.gets_in(&TIER0_READS);
+    let now = !discover_local && server.gets_in(&TIER0_READS);
     #[cfg(not(target_arch = "wasm32"))]
     let now = false;
     // The session the window restores, when it's the app's own server's: its newest page is

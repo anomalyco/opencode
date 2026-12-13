@@ -1,7 +1,7 @@
 [package]
 name = "ureq-web"
 version = "0.0.1"
-description = "The part of ureq's blocking API the app uses, in a browser: a fetch its rune::task work waits on, or a synchronous XMLHttpRequest"
+description = "The part of ureq's blocking API the app uses, in a browser: a credentials-omitted fetch its rune::task work waits on"
 edition.workspace = true
 license.workspace = true
 publish = false
@@ -12,7 +12,7 @@ js-sys = "0.3"
 # Its fibers, where a request waits on its fetch.
 rune-core.workspace = true
 wasm-bindgen = "0.2"
-web-sys = { version = "0.3", features = ["AbortController", "AbortSignal", "Headers", "Request", "RequestCache", "RequestInit", "RequestRedirect", "Response", "ResponseType", "Window", "XmlHttpRequest"] }
+web-sys = { version = "0.3", features = ["AbortController", "AbortSignal", "Headers", "Request", "RequestCache", "RequestCredentials", "RequestInit", "RequestRedirect", "Response", "ResponseType", "Window"] }
 
 [lints]
 workspace = true

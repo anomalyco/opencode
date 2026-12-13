@@ -135,6 +135,10 @@ impl Server {
         let header = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
         let (status, content_type, location) = (resp.status().as_u16(), header("content-type").unwrap_or_default(), header("location"));
         let retry_after = Answer::parse_retry_after(resp.headers());
+        #[cfg(target_arch = "wasm32")]
+        if matches!(status, 401 | 403) {
+            super::web::handle_auth_status(self, status, path == "/api/info");
+        }
         // An error's body is only its explanation: a little of it is enough.
         let length = header("content-length").and_then(|s| s.parse::<u64>().ok());
         let has_content_encoding = header("content-encoding").is_some();

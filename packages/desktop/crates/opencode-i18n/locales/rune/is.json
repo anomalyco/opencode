@@ -283,7 +283,6 @@
   "rune.web.loading": "Hleður…",
   "rune.web.needsJspi": "Uppfærðu vafrann þinn til að nota OpenCode: Chrome eða Edge 137, Firefox 153, Safari 27 eða nýrra. Á iPhone og iPad þarf hver vafri iOS 27.",
   "rune.web.signOut": "Skrá út",
-  "rune.web.stay.body": "Þessi vafri geymir lykilorðið þitt fyrir {{server}} á þessu tæki, og heimaskjásforrit sem þú bætir við héðan fær það líka, svo það opnast án þess að spyrja. Hver sem getur notað tækið ólæst getur notað það. Útskráning, í Stillingum › Netþjónn, fjarlægir það.",
   "rune.web.stay.no": "Ekki núna",
   "rune.web.stay.title": "Vera áfram innskráð(ur) á þessu tæki?",
   "rune.web.stay.yes": "Vera áfram innskráð(ur)",

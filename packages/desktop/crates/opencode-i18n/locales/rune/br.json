@@ -283,7 +283,6 @@
   "rune.web.loading": "Carregando…",
   "rune.web.needsJspi": "Atualize seu navegador para usar o OpenCode: Chrome ou Edge 137, Firefox 153, Safari 27 ou mais recente. No iPhone e no iPad, todo navegador precisa do iOS 27.",
   "rune.web.signOut": "Sair",
-  "rune.web.stay.body": "Este navegador guarda sua senha de {{server}} neste dispositivo, e um app da Tela de Início que você adicionar daqui também a recebe, então ele abre sem pedi-la. Qualquer pessoa que use este dispositivo desbloqueado pode usá-la. Sair, em Configurações › Servidor, a remove.",
   "rune.web.stay.no": "Agora não",
   "rune.web.stay.title": "Continuar conectado neste dispositivo?",
   "rune.web.stay.yes": "Continuar conectado",

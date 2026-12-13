@@ -283,7 +283,6 @@
   "rune.web.loading": "Laster…",
   "rune.web.needsJspi": "Oppdater nettleseren din for å bruke OpenCode: Chrome eller Edge 137, Firefox 153, Safari 27 eller nyere. På iPhone og iPad krever alle nettlesere iOS 27.",
   "rune.web.signOut": "Logg av",
-  "rune.web.stay.body": "Denne nettleseren lagrer passordet ditt for {{server}} på denne enheten, og en Hjem-skjerm-app du legger til herfra, får det også, så appen åpnes uten å spørre. Alle som kan bruke enheten ulåst, kan bruke det. Logg av under Innstillinger › Server fjerner det.",
   "rune.web.stay.no": "Ikke nå",
   "rune.web.stay.title": "Forbli pålogget på denne enheten?",
   "rune.web.stay.yes": "Forbli pålogget",

@@ -283,7 +283,6 @@
   "rune.web.loading": "በመጫን ላይ…",
   "rune.web.needsJspi": "OpenCode ለመጠቀም አሳሽዎን ያዘምኑ፦ Chrome ወይም Edge 137፣ Firefox 153፣ Safari 27 ወይም አዲስ። በ iPhone እና iPad ላይ እያንዳንዱ አሳሽ iOS 27 ያስፈልገዋል።",
   "rune.web.signOut": "ውጣ",
-  "rune.web.stay.body": "ይህ አሳሽ ለ{{server}} የይለፍ ቃልዎን በዚህ መሣሪያ ላይ ያስቀምጣል፣ ከዚህ ወደ መነሻ ማያ ገጽ የሚያክሉት መተግበሪያም ያገኘዋል፣ ስለዚህ መተግበሪያው ሳይጠይቅ ይከፈታል። ይህን መሣሪያ ተከፍቶ መጠቀም የሚችል ማንኛውም ሰው ሊጠቀምበት ይችላል። በቅንብሮች › አገልጋይ ውስጥ ውጣ ያስወግደዋል።",
   "rune.web.stay.no": "አሁን አይደለም",
   "rune.web.stay.title": "በዚህ መሣሪያ ላይ እንደገቡ ይቆዩ?",
   "rune.web.stay.yes": "እንደገቡ ይቆዩ",

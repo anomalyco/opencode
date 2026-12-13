@@ -283,7 +283,6 @@
   "rune.web.loading": "Wird geladen…",
   "rune.web.needsJspi": "Aktualisieren Sie Ihren Browser, um OpenCode zu verwenden: Chrome oder Edge 137, Firefox 153, Safari 27 oder neuer. Auf iPhone und iPad benötigt jeder Browser iOS 27.",
   "rune.web.signOut": "Abmelden",
-  "rune.web.stay.body": "Dieser Browser speichert dein Passwort für {{server}} auf diesem Gerät, und eine App, die du von hier zum Home-Bildschirm hinzufügst, erhält es auch, sodass sie sich ohne Nachfrage öffnet. Jeder, der dieses Gerät entsperrt nutzen kann, kann es verwenden. Abmelden unter Einstellungen › Server entfernt es.",
   "rune.web.stay.no": "Nicht jetzt",
   "rune.web.stay.title": "Auf diesem Gerät angemeldet bleiben?",
   "rune.web.stay.yes": "Angemeldet bleiben",

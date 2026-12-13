@@ -96,7 +96,7 @@ export function start({ say, ready }) {
     status = 'sending'; render();
     const items = [...results].map(([item, r]) => ({ item, state: r.state, value: r.value }));
     try {
-      const response = await fetch('diag', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ check: code, items }), keepalive: true });
+      const response = await fetch('diag', { method: 'POST', credentials: 'omit', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ check: code, items }), keepalive: true });
       if (response.status === 404 || response.status === 405) diagSupported = false;
       if (!response.ok) throw new Error(String(response.status));
       sent = true; status = 'sent';
@@ -196,7 +196,7 @@ export function start({ say, ready }) {
   const reached = [];
   const post = (items, partial = true) => {
     if (!diagSupported) return;
-    fetch('diag', { method: 'POST', headers: { 'content-type': 'application/json' }, keepalive: true, body: JSON.stringify({ check: code, partial, items }) })
+    fetch('diag', { method: 'POST', credentials: 'omit', headers: { 'content-type': 'application/json' }, keepalive: true, body: JSON.stringify({ check: code, partial, items }) })
       .then(r => { if (r.status === 404 || r.status === 405) diagSupported = false; })
       .catch(() => {});
   };

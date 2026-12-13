@@ -1,9 +1,10 @@
-//! The part of ureq's API the app and its crates use, over a page's `fetch` or synchronous
-//! `XMLHttpRequest`, so the same request code runs natively and in a browser (a file names it
-//! `ureq` on the web: `#[cfg(target_arch = "wasm32")] use ureq_web as ureq;`). The app requests
-//! from `rune_core::task` work: a `fetch` the work waits on without holding the page, honoring
-//! global timeouts via `AbortController`. The synchronous `XMLHttpRequest` fallback outside task
-//! work has no time limit, and the whole body arrives before the call returns.
+//! The part of ureq's API the app and its crates use, over a page's `fetch` with
+//! `RequestCredentials::Omit`, so the same request code runs natively and in a browser (a file
+//! names it `ureq` on the web: `#[cfg(target_arch = "wasm32")] use ureq_web as ureq;`). The app
+//! requests from `rune_core::task` work: a `fetch` the work waits on without holding the page,
+//! honoring global timeouts via `AbortController`, or adopts an already-settled prefetch outside
+//! task work. Synchronous `XMLHttpRequest` is intentionally absent so same-origin browser cookies
+//! are never attached.
 
 #![cfg(target_arch = "wasm32")]
 #![forbid(unsafe_code)]
@@ -408,9 +409,9 @@ impl BodyConfig<'_> {
 const CONN_FAILED: &str = "connection failed: the browser couldn't reach the server";
 
 /// Makes an HTTP request, returning the status code, lowercased response headers, and body bytes,
-/// or why the browser couldn't ask (no server, or CORS refuses this page's origin). From task
-/// work (`rune_core::task` fibers) it's a `fetch` the work waits on while the page draws and takes
-/// input; anywhere else a synchronous `XMLHttpRequest` holds the page until the answer comes.
+/// or why the browser couldn't ask (no server, or CORS refuses this page's origin). Runs on a
+/// waitable `rune_core::task` fiber via `fetch` with `credentials: 'omit'`, or synchronously
+/// adopts an already-settled prefetch outside task work.
 pub fn request_with_headers(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>) -> Result<(u16, Vec<(String, String)>, Vec<u8>), String> {
     let raw = request_with_timeout(method, url, headers, body, FetchOpts::default()).map_err(|e| match e {
         Error::Io(msg) => msg,
@@ -423,27 +424,12 @@ pub fn request_with_headers(method: &str, url: &str, headers: &[(&str, &str)], b
 }
 
 fn request_with_timeout(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>, opts: FetchOpts) -> Result<RawAnswer, Error> {
-    let failed = |_| Error::Io(CONN_FAILED.to_owned());
     if let Some(answer) = fetch(method, url, headers, body, opts) {
         return answer;
     }
-    // A synchronous XHR cannot stop at a body budget. File and transcript reads must run
-    // on the fetching task (or take an already-finished prefetch), never block a UI handler.
-    let path = url.split('?').next().unwrap_or(url);
-    if path.contains("/api/fs/read/") || path.contains("/api/session/") && path.contains("/message") {
-        return Err(Error::Io("response requires a streamed read".into()));
-    }
-    let xhr = send(method, url, headers, body).map_err(failed)?;
-    let status = xhr.status().map_err(failed)?;
-    if status == 0 {
-        return Err(failed(JsValue::NULL));
-    }
-    let raw = xhr.get_all_response_headers().unwrap_or_default();
-    let list = raw.lines().filter_map(|l| l.split_once(':')).map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_owned())).collect();
-    let bytes = body_bytes(&xhr);
-    let requested = effective_limit(url, opts.max_body_bytes);
-    let exceeded = (!method.eq_ignore_ascii_case("HEAD") && status < 300 && bytes.len() as u64 > requested).then_some(requested);
-    Ok(RawAnswer { status, headers: list, bytes, exceeded })
+    // Never fall back to synchronous `XMLHttpRequest`: browsers attach same-origin cookies to XHR
+    // even with `withCredentials = false`, violating explicit token-only auth.
+    Err(Error::Io("network request requires a waitable task or settled prefetch".to_owned()))
 }
 
 /// A GET [`start_get`] began, for the next GET of `url` with `auth` from task work to take up.
@@ -642,6 +628,7 @@ fn take_started(url: &str, headers: &[(&str, &str)], can_wait: bool, requested_l
 fn build(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>, signal: Option<&web_sys::AbortSignal>, manual_redirect: bool) -> Result<web_sys::Request, JsValue> {
     let init = web_sys::RequestInit::new();
     init.set_method(method);
+    init.set_credentials(web_sys::RequestCredentials::Omit);
     if manual_redirect {
         init.set_redirect(web_sys::RequestRedirect::Manual);
     }
@@ -743,7 +730,7 @@ fn fetch(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>,
         drop(in_flight);
         return Some(waited.map(|done| parse_answer(&done, opts.manual_redirect, method, requested_limit)));
     }
-    // Outside task work nothing can wait: the fetch, and the XMLHttpRequest after it, would go out.
+    // Outside a waitable task only already-settled prefetches (handled above) can complete synchronously.
     if !can_wait { return None; }
     if opts.timeout.is_some_and(|d| d.is_zero()) { return Some(Err(Error::Timeout(Timeout))); }
     let window = web_sys::window()?;
@@ -766,24 +753,4 @@ fn fetch(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>,
         Err(_) if abort.signal().aborted() => Some(Err(Error::Timeout(Timeout))),
         Err(_) => Some(Err(Error::Io(CONN_FAILED.to_owned()))),
     }
-}
-
-fn send(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>) -> Result<web_sys::XmlHttpRequest, JsValue> {
-    let xhr = web_sys::XmlHttpRequest::new()?;
-    xhr.open_with_async(method, url, false)?;
-    // A synchronous page request can't ask for bytes; this charset hands each byte back as a char.
-    xhr.override_mime_type("text/plain; charset=x-user-defined")?;
-    for (name, value) in headers {
-        xhr.set_request_header(name, value)?;
-    }
-    match body {
-        Some(bytes) => xhr.send_with_opt_u8_array(Some(bytes))?,
-        None => xhr.send()?,
-    }
-    Ok(xhr)
-}
-
-fn body_bytes(xhr: &web_sys::XmlHttpRequest) -> Vec<u8> {
-    let text = xhr.response_text().ok().flatten().unwrap_or_default();
-    text.chars().map(|c| (c as u32 & 0xff) as u8).collect()
 }

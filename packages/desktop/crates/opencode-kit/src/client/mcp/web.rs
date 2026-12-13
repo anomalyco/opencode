@@ -706,6 +706,7 @@ async fn fetch_ticket(server: &Server, options: &ClientMcpOptions, control: &Rc<
     params.push(format!("name={}", encode_component(&options.name)));
     let init = web_sys::RequestInit::new();
     init.set_method("POST");
+    init.set_credentials(web_sys::RequestCredentials::Omit);
     init.set_signal(Some(&guard.abort.signal()));
     let headers = web_sys::Headers::new().map_err(|_| Ticket::Failed)?;
     headers.set("x-opencode-ticket", "1").ok();
@@ -737,6 +738,9 @@ async fn fetch_ticket(server: &Server, options: &ClientMcpOptions, control: &Rc<
         return Err(Ticket::Unsupported);
     }
     if !response.ok() {
+        if matches!(status, 401 | 403) {
+            crate::client::web::handle_auth_status(server, status, false);
+        }
         // Leave `guard.finished = false` so `Drop` aborts the unread error body immediately.
         return Err(Ticket::Failed);
     }

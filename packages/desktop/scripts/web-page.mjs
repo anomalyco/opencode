@@ -4,7 +4,7 @@
 //   (the `rune.web.*` keys and the shared ones it uses), with the catalog's locales, so it picks
 //   the user's language as the app does and fetches that locale's `i18n/<id>.json` (the module
 //   reads the same file a moment later);
-// - boot.js gets the shared bounded response reader (`crates/ureq-web/src/body.js`);
+// - boot-pairing.js gets the shared bounded response reader (`crates/ureq-web/src/body.js`);
 // - the worker gets the build's id and the files the first frame needs.
 // Usage: node (or bun) scripts/web-page.mjs <built folder> [--playground]
 import { createHash } from "node:crypto"
@@ -17,7 +17,7 @@ const playground = process.argv.includes("--playground")
 if (!out) throw new Error("usage: node scripts/web-page.mjs <built folder> [--playground]")
 const root = fileURLToPath(new URL("..", import.meta.url))
 const locales = join(root, "crates", "opencode-i18n", "locales")
-const SHARED = ["common.connect", "common.ok"]
+const SHARED = ["common.connect", "common.ok", "server.connect.link.expired"]
 const PAGE_MARKER = '<script id="page" type="application/json">{}</script>'
 const PRELOAD_MARKER = "<!-- modulepreload -->"
 const WASM_PRELOAD_MARKER = "<!-- wasm-preload -->"
@@ -59,15 +59,19 @@ if (!htmlTemplate.includes(WASM_PRELOAD_MARKER)) {
 }
 const warmJs = readFileSync(join(root, "apps", "web", "warm.js"), "utf8")
 const swTemplate = readFileSync(join(root, "apps", "web", "sw.js"), "utf8")
-const bootTemplate = readFileSync(join(root, "apps", "web", "boot.js"), "utf8")
-if (!bootTemplate.includes(BODY_MARKER)) {
-  throw new Error("apps/web/boot.js is missing the bounded-response-reader placeholder")
+const bootJs = readFileSync(join(root, "apps", "web", "boot.js"), "utf8")
+const bootUiJs = readFileSync(join(root, "apps", "web", "boot-ui.js"), "utf8")
+const bootSwJs = readFileSync(join(root, "apps", "web", "boot-sw.js"), "utf8")
+const bootAuthJs = readFileSync(join(root, "apps", "web", "boot-auth.js"), "utf8")
+const bootPairingTemplate = readFileSync(join(root, "apps", "web", "boot-pairing.js"), "utf8")
+if (!bootPairingTemplate.includes(BODY_MARKER)) {
+  throw new Error("apps/web/boot-pairing.js is missing the bounded-response-reader placeholder")
 }
 const bodyJs = readFileSync(join(root, "crates", "ureq-web", "src", "body.js"), "utf8")
-const bootJs = bootTemplate.replace(BODY_MARKER, () => bodyJs)
+const bootPairingJs = bootPairingTemplate.replace(BODY_MARKER, () => bodyJs)
 
 // Hash the Wasm binary together with generated JS bindings (`app.js`, `snippets/**/*.js`),
-// `boot.js`, the shell templates, WOFF2 fonts, and lazy Rune Wasm/math assets so
+// the boot modules, the shell templates, WOFF2 fonts, and lazy Rune Wasm/math assets so
 // service-worker cache versions stay atomic across updates.
 const hasher = createHash("sha256")
   .update(wasm)
@@ -77,6 +81,14 @@ const hasher = createHash("sha256")
   .update(htmlTemplate)
   .update("\0boot.js\0")
   .update(bootJs)
+  .update("\0boot-ui.js\0")
+  .update(bootUiJs)
+  .update("\0boot-sw.js\0")
+  .update(bootSwJs)
+  .update("\0boot-pairing.js\0")
+  .update(bootPairingJs)
+  .update("\0boot-auth.js\0")
+  .update(bootAuthJs)
   .update("\0warm.js\0")
   .update(warmJs)
   .update("\0sw.js\0")
@@ -131,6 +143,10 @@ const html = (preloads ? htmlTemplate.replace(PRELOAD_MARKER, () => preloads) : 
   .replace(PAGE_MARKER, () => `<script id="page" type="application/json">${json}</script>`)
 writeFileSync(join(out, "index.html"), html)
 writeFileSync(join(out, "boot.js"), bootJs)
+writeFileSync(join(out, "boot-ui.js"), bootUiJs)
+writeFileSync(join(out, "boot-sw.js"), bootSwJs)
+writeFileSync(join(out, "boot-pairing.js"), bootPairingJs)
+writeFileSync(join(out, "boot-auth.js"), bootAuthJs)
 writeFileSync(join(out, "warm.js"), warmJs)
 
 // Keep SHELL minimal: `sw.js` caches `SHELL` and `app_bg.wasm?v=<build>` atomically during install
@@ -139,6 +155,10 @@ writeFileSync(join(out, "warm.js"), warmJs)
 const shell = [
   "",
   "boot.js",
+  "boot-ui.js",
+  "boot-sw.js",
+  "boot-pairing.js",
+  "boot-auth.js",
   "warm.js",
   "app.js",
   "manifest.webmanifest",

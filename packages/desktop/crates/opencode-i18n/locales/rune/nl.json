@@ -283,7 +283,6 @@
   "rune.web.loading": "Laden…",
   "rune.web.needsJspi": "Werk je browser bij om OpenCode te gebruiken: Chrome of Edge 137, Firefox 153, Safari 27 of nieuwer. Op iPhone en iPad heeft elke browser iOS 27 nodig.",
   "rune.web.signOut": "Uitloggen",
-  "rune.web.stay.body": "Deze browser bewaart je wachtwoord voor {{server}} op dit apparaat, en een beginscherm-app die je hiervandaan toevoegt krijgt het ook, zodat die opent zonder te vragen. Iedereen die dit apparaat ontgrendeld kan gebruiken, kan het gebruiken. Uitloggen, in Instellingen › Server, verwijdert het.",
   "rune.web.stay.no": "Niet nu",
   "rune.web.stay.title": "Ingelogd blijven op dit apparaat?",
   "rune.web.stay.yes": "Ingelogd blijven",

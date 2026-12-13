@@ -65,7 +65,7 @@ self.addEventListener('install', event => {
       ...[...new Set(SHELL)].map(async path => {
         const url = new URL(path, scope);
         if (await cache.match(url)) return;
-        const response = await fetch(url, { cache: 'no-cache' });
+        const response = await fetch(url, { cache: 'no-cache', credentials: 'omit' });
         if (!response.ok) throw new Error(`install fetch failed (${response.status}): ${path}`);
         await cache.put(url, response);
       }),

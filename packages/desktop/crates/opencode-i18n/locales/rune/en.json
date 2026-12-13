@@ -561,7 +561,7 @@
   "rune.web.loading": "Loading…",
   "rune.web.needsJspi": "Update your browser to use OpenCode: Chrome or Edge 137, Firefox 153, Safari 27 or newer. On iPhone and iPad every browser needs iOS 27.",
   "rune.web.signOut": "Sign out",
-  "rune.web.stay.body": "This browser keeps your password for {{server}} on this device, and a Home Screen app you add from here gets it too, so the app opens without asking for it. Anyone who can use this device unlocked can use it. Sign out, in Settings › Server, removes it.",
+  "rune.web.stay.body": "This browser keeps your sign-in token for {{server}} in local storage on this device so future visits open without asking again. Anyone who can use this device unlocked can use it. Sign out, in Settings › Server, removes it.",
   "rune.web.stay.no": "Not now",
   "rune.web.stay.title": "Stay signed in on this device?",
   "rune.web.stay.yes": "Stay signed in",

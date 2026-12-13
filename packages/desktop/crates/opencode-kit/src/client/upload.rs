@@ -142,6 +142,8 @@ impl Server {
             return Err(UploadError::Redirected(status));
         }
         if matches!(status, 401 | 403) {
+            #[cfg(target_arch = "wasm32")]
+            super::web::handle_auth_status(self, status, false);
             return Err(UploadError::Unauthorized(status));
         }
         if !(200..300).contains(&status) {
