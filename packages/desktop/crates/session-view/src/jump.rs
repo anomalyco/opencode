@@ -46,8 +46,8 @@ pub fn chip_height() -> f32 { if crate::style::hover_none() { 44.0 } else { CHIP
 /// The room the pills take over the composer: their lane while any shows.
 pub fn lane(pills: bool) -> f32 { if pills { chip_height() + GAP } else { 0.0 } }
 
-/// The timeline's fade over the composer (p248): transparent at the composer's top edge, under
-/// the pills' `lane`, and whole the "Composer fade" knob above them, linear in between.
+/// Resting clearance for the last row. While reading history the text can
+/// slide behind the floating buttons, right down to the composer.
 pub fn fade<S: TimelineHost>(s: &S, lane: f32) -> f32 { lane + s.knobs().get(&crate::knobs::COMPOSER_FADE) }
 
 /// Where each session's timeline stands against its end.
@@ -443,24 +443,15 @@ fn at_end<S: TimelineHost>(id: &str) -> impl Fn(&mut S, bool) -> bool + 'static 
     }
 }
 
-/// The button as it stands: semi-opaque `bg-base` at 92% (`p.frost`), raised, with a soft
-/// `bg-base` halo under it (`0 2px 8px`).
-///
-/// Official OpenCode (`packages/app/src/session/timeline/virtualizer.tsx:1194`) also applies
-/// `backdrop-blur-[2px]` over the 92% `bg-base` fill (`8%` peek-through across `32×28 pt`). We
-/// intentionally omit `.backdrop_blur(2.0)` here: in Rune it flips
-/// `CAMetalLayer.framebufferOnly = NO` (`COPY_SRC`), disabling Apple Silicon AFBC lossless
-/// compression across all swap-chain drawables and allocating Metal's AGX blit pool
-/// (`+42–135 MiB`; `+35–85 MiB` on 5K while scrolled up), plus a per-frame backdrop copy/blur
-/// pass on every platform for an almost imperceptible blur under a 92%-opaque pill.
+/// The default arrow shares the activity capsule's surface and height.
 pub fn face(p: &Pal, radius: f32) -> El {
     styles::face_today(p, radius)
 }
 
-const fn fixed_jump_width(style: styles::JumpStyle) -> Option<f32> {
+fn fixed_jump_width(style: styles::JumpStyle) -> Option<f32> {
     match style {
-        styles::JumpStyle::Today
-        | styles::JumpStyle::OpaqueCircle
+        styles::JumpStyle::Today => Some(chip_height()),
+        styles::JumpStyle::OpaqueCircle
         | styles::JumpStyle::FrostedCircle => Some(32.0),
         styles::JumpStyle::SoftDome => Some(30.0),
         styles::JumpStyle::SlimSquircle => Some(28.0),
@@ -541,11 +532,10 @@ pub fn timeline_scroll_with_top<S: TimelineHost>(
     p: &Pal,
     id: &str,
     scroll: El,
-    has_pills: bool,
+    _has_pills: bool,
     top: f32,
 ) -> El {
-    let clear = lane(has_pills) + pills_lift(s, id, has_pills);
-    let edge = fade(s, clear);
+    let edge = s.knobs().get(&crate::knobs::COMPOSER_FADE);
     let mut scroll = scroll
         .on_far_from_bottom_if(THRESHOLD, s.timeline_frame(), far::<S>(id))
         .on_at_bottom_if(at_end::<S>(id));
@@ -578,18 +568,15 @@ pub fn timeline_scroll_with_top<S: TimelineHost>(
             .inert()
             .a11y_hidden()
     });
-    // `packages/app/src/index.css` session-timeline-scroll: solid through the pills, then a 20 pt
-    // smoothstep fade (0.16 / 0.50 / 0.84 / 1.0) into transparent.
+    // The floating controls cover only their own footprints. The fade ends
+    // at the composer, independent of which controls are currently visible.
     let bottom_fade = (edge > 0.0).then(|| {
-        let t0 = (clear / edge).clamp(0.0, 1.0);
-        let span = 1.0 - t0;
         let bg = p.bg_base;
         let stops = [
             (0.0, bg),
-            (t0, bg),
-            (t0 + 0.25 * span, bg.alpha(0.84)),
-            (t0 + 0.50 * span, bg.alpha(0.50)),
-            (t0 + 0.75 * span, bg.alpha(0.16)),
+            (0.25, bg.alpha(0.84)),
+            (0.50, bg.alpha(0.50)),
+            (0.75, bg.alpha(0.16)),
             (1.0, bg.alpha(0.0)),
         ];
         el().key("timeline-bottom-fade")
@@ -680,8 +667,7 @@ pub fn over_scroll_counted<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fad
     let align = s.lane_align();
     let pills_key = format!("activity-pills-{id}");
 
-    // A pill's height whatever shows, so the 28 pt button sits where it does beside the 32 pt
-    // capsule and doesn't move 2 pt when one comes or goes.
+    // Keep the button on one centre line even as activity comes and goes.
     let mut activity = row().key("activity-lane").w_full().max_w(crate::style::dock_w()).min_h(chip_height()).center_y();
     if !quiet {
         activity = activity.animate_layout().animated_changes().motion(opencode_ui::roll::SLIDE);

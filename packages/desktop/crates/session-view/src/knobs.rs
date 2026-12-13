@@ -30,7 +30,7 @@ pub const JUMP_STYLE: Knob = Knob::choice(
 .label("Style")
 .about("Surface and shape of Jump to latest")
 .hints(&[
-    "Semi-transparent 32×28 squircle, matching today's default",
+    "Square arrow aligned with the activity capsule",
     "28 pt composer-matched pill with muted arrow and Latest",
     "32×32 solid floating disc with crisp down arrow",
     "30×30 top-lit monochrome dome with subtle glaze",
@@ -48,9 +48,8 @@ pub const JUMP_PLACE: Knob = Knob::choice("Jump to latest", &["Right", "Centre"]
     .label("Position")
     .about("Where Jump to latest sits over composer")
     .hints(&["At the composer's trailing end", "Centred above the composer"]);
-/// How far above the composer, and above the pills over it, the timeline fades out into the
-/// composer's top edge (p248).
-pub const COMPOSER_FADE: Knob = Knob::new("Composer fade", 0.0, 48.0, 20.0).step(1.0).about("Timeline fade reach above composer and pills");
+/// Distance the timeline fades over the composer's top edge.
+pub const COMPOSER_FADE: Knob = Knob::new("Composer fade", 0.0, 48.0, 20.0).step(1.0).about("Timeline fade above the composer");
 
 /// A message from another client glows as it lands: a quick rise, then a fast decay with a
 /// slower tail (half-lives in seconds), faded to nothing between "Glow fades at" and its length.

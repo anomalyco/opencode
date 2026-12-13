@@ -1,7 +1,7 @@
 //! Nine `Jump to latest` button styles (`0`..=`8`) and their bottom-edge placement over the
 //! timeline and composer (`⌥⇧⌘K › Jump to latest › Style`).
 //!
-//! Default `0` (`Today`) is pixel-identical to `dev` and mounts zero `backdrop_blur` surfaces so
+//! Default `0` (`Today`) shares the activity capsule's surface without `backdrop_blur` so
 //! `CAMetalLayer.framebufferOnly` and Apple Silicon AFBC compression stay active. Choice `8`
 //! (`Frosted circle`) is strictly opt-in and attaches `.backdrop_blur` only while visible on GPU
 //! canvases outside forced-colors mode.
@@ -34,7 +34,7 @@ pub(super) fn crowded_lift() -> f32 { super::lane(true) + 8.0 }
 
 /// Highest occupied point above the composer, including the detached tab's raised pills.
 pub(crate) fn overlay_clearance() -> f32 {
-    let floating = crowded_lift().max(LIFT_DEFAULT) + DISC;
+    let floating = crowded_lift().max(LIFT_DEFAULT) + DISC.max(super::chip_height());
     let rim = TAB_DETACHED_LIFT + TAB_H + 6.0 + super::chip_height();
     floating.max(rim)
 }
@@ -43,7 +43,7 @@ pub(crate) fn overlay_clearance() -> f32 {
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum JumpStyle {
-    /// `0`: Current `32×28` `92%`-opaque `p.frost` squircle (`dev` default).
+    /// `0`: A square, the activity capsule's height, on the same centre line.
     #[default]
     Today = 0,
     /// `1`: `28 pt` composer-matched pill sharing every surface/border/shadow/hover token and the
@@ -109,7 +109,8 @@ fn capsule_band_lift(height: f32) -> f32 {
 
 pub fn placement(style: JumpStyle) -> Placement {
     match style {
-        JumpStyle::Today | JumpStyle::OpaqueCircle | JumpStyle::SoftDome | JumpStyle::SlimSquircle | JumpStyle::FrostedCircle => {
+        JumpStyle::Today => Placement::Floating { lift: super::GAP },
+        JumpStyle::OpaqueCircle | JumpStyle::SoftDome | JumpStyle::SlimSquircle | JumpStyle::FrostedCircle => {
             Placement::Floating { lift: LIFT_DEFAULT }
         }
         JumpStyle::SubagentsPill | JumpStyle::LatestPill => Placement::Floating { lift: capsule_band_lift(28.0) },
@@ -223,18 +224,16 @@ pub fn face_styled(
     }
 }
 
-/// `0`: `Today` — pixel-identical to `dev`'s `jump::face`.
+/// Keep the arrow clear of the last line at rest and legible over scrolling text.
 pub fn face_today(p: &Pal, radius: f32) -> El {
-    // `w-8 h-7 rounded-lg` (`packages/app/src/session/timeline/virtualizer.tsx:1194`).
-    // Bottom shadow first: CSS paints its first shadow on top (`Elevate::elevate`).
-    attach_button(el(), p, false)
-        .size(32.0, 28.0)
+    let side = super::chip_height();
+    let button = attach_button(el(), p, false)
+        .size(side, side)
         .radius(radius)
         .center()
-        .fill(p.frost)
-        .shadow(2.0, 8.0, p.bg_base)
-        .elevate(p.raised)
-        .child(icon(&ARROW_DOWN_LEGACY, 16.0).color(p.text))
+        .fill(surface_fill(p))
+        .child(icon(&ARROW_DOWN_LEGACY, 16.0).color(p.text));
+    forced_or(button, p, |el| el.elevate(p.raised))
 }
 
 /// `1`: `Subagents pill` — matches every surface, radius, `0.5 pt` hairline ring, raised shadow,
