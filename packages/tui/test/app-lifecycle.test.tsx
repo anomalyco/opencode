@@ -2160,7 +2160,25 @@ test("free usage limit Subscribe handles mid-auth/mid-sync Escape, sync failure,
     capabilities: { input: ["text"], output: ["text"], reasoning: false, toolCall: true, attachment: false },
     limit: { context: 200_000, output: 8_192 },
     variants: [],
+    experimental: { featuredRank: 2 },
     time: { released: 2 },
+  }
+  // Console lists this newer zero-priced Go model first, and features a contributor model the workspace may not train
+  // on, so only the featured rank the workspace can use makes the upsell pick GLM-5 Go.
+  const freeGoModel = {
+    ...goModel,
+    id: "muse-ember-1.1-free",
+    name: "Muse Ember Free",
+    cost: [{ input: 0, output: 0, cache: { read: 0, write: 0 } }],
+    experimental: {},
+    time: { released: 4 },
+  }
+  const contributorGoModel = {
+    ...goModel,
+    id: "muse-spark-contributor",
+    name: "Muse Spark Contributor",
+    experimental: { featuredRank: 1, unavailable: ["training"] },
+    time: { released: 3 },
   }
   const error = {
     type: "provider.free-limit",
@@ -2206,7 +2224,7 @@ test("free usage limit Subscribe handles mid-auth/mid-sync Escape, sync failure,
         onModelSyncRequest?.()
         await modelSyncGate
         if (failModelSync) return json({ message: "Model catalog sync failed" }, { status: 500 })
-        return json({ location, data: goEntitled ? [goModel, freeModel] : [freeModel] })
+        return json({ location, data: goEntitled ? [freeGoModel, contributorGoModel, goModel, freeModel] : [freeModel] })
       }
       if (url.pathname === "/api/integration") {
         await catalogGate

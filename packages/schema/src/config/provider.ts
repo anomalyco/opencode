@@ -2,7 +2,18 @@ export * as ConfigProvider from "./provider.js"
 
 import { Schema, Struct } from "effect"
 import { Money } from "../money.js"
-import { Capabilities, Compatibility, Family, ID, Model, Realtime, Type, VariantID } from "../model.js"
+import {
+  Capabilities,
+  Compatibility,
+  Family,
+  FeaturedRank,
+  ID,
+  Model,
+  Realtime,
+  Type,
+  Unavailable,
+  VariantID,
+} from "../model.js"
 import { ProviderCompatibility } from "../model-compatibility.js"
 import { Provider } from "../provider.js"
 import { optional } from "../schema.js"
@@ -109,6 +120,10 @@ class ModelConfig extends Schema.Class<ModelConfig>("Config.Model")({
   cost: Schema.Union([Cost, Cost.pipe(Schema.Array)]).pipe(optional),
   disabled: Schema.Boolean.pipe(optional),
   limit: Limit.pipe(optional),
+  // Console-only Go hints: older clients drop the keys they don't know, and a client that reads them orders its Go
+  // auto-selection by `featuredRank` and skips a model `unavailable` names a reason for.
+  featuredRank: FeaturedRank.pipe(optional),
+  unavailable: Unavailable.pipe(optional),
 }) {}
 
 export class Info extends Schema.Class<Info>("Config.Provider")({

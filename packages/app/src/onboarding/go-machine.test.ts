@@ -75,13 +75,20 @@ function atActivating(at = 30_000) {
 function model(
   providerID: string,
   id: string,
-  input: { status?: string; inputCost?: number } = {},
+  input: {
+    status?: string
+    inputCost?: number
+    featuredRank?: number
+    unavailable?: readonly ("region" | "training")[]
+  } = {},
 ): GoCatalogModel {
   return {
     id,
     provider: { id: providerID },
     status: input.status ?? "active",
     cost: { input: input.inputCost ?? 10 },
+    featuredRank: input.featuredRank,
+    unavailable: input.unavailable,
   }
 }
 
@@ -546,6 +553,48 @@ describe("activation and model selection", () => {
     expect(stateOf(result)).toMatchObject({ type: "active", needsModelChoice: true })
     expect(stateOf(result)).not.toHaveProperty("model")
     expect(result.effects).toEqual([])
+  })
+
+  test("the featured Go model is selected over a newer free Go model in catalog order", () => {
+    const result = transitionGoMachine(atActivating(), {
+      type: "modelsSynced",
+      at: 31_000,
+      models: [
+        model("opencode-go", "muse-ember-1.1-free", { inputCost: 0 }),
+        model("opencode-go", "glm-5.3", { featuredRank: 2 }),
+        model("opencode-go", "kimi-k3", { featuredRank: 1 }),
+      ],
+    })
+
+    expect(stateOf(result)).toMatchObject({
+      type: "active",
+      model: { providerID: "opencode-go", modelID: "kimi-k3" },
+      needsModelChoice: false,
+    })
+    expect(result.effects).toEqual([
+      { type: "selectModel", model: { providerID: "opencode-go", modelID: "kimi-k3" } },
+    ])
+  })
+
+  test("a featured Go model the workspace cannot use is skipped for the next rank", () => {
+    const result = transitionGoMachine(atActivating(), {
+      type: "modelsSynced",
+      at: 31_000,
+      models: [
+        model("opencode-go", "contributor-go", { featuredRank: 1, unavailable: ["training"] }),
+        model("opencode-go", "deepseek-v4-pro", { featuredRank: 2, unavailable: ["region"] }),
+        model("opencode-go", "glm-5.3", { featuredRank: 3 }),
+      ],
+    })
+
+    expect(stateOf(result)).toMatchObject({
+      type: "active",
+      model: { providerID: "opencode-go", modelID: "glm-5.3" },
+      needsModelChoice: false,
+    })
+    expect(result.effects).toEqual([
+      { type: "selectModel", model: { providerID: "opencode-go", modelID: "glm-5.3" } },
+    ])
   })
 
   test("a free current selection is replaced", () => {

@@ -489,6 +489,8 @@ describe("OpencodePlugin", () => {
                         modelID: "api-model",
                         name: "Remote Model",
                         family: "remote",
+                        featuredRank: 2,
+                        unavailable: ["training"],
                         capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
                         settings: {
                           apiKey: "model-secret",
@@ -584,6 +586,7 @@ describe("OpencodePlugin", () => {
             name: "Remote Model",
             family: "remote",
             capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
+            experimental: { featuredRank: 2, unavailable: ["training"] },
             cost: [{ input: 1, output: 2, cache: { read: 0.1, write: 0 } }],
             limit: { context: 1000, output: 100 },
             package: "@opencode/ai/providers/openai-compatible",

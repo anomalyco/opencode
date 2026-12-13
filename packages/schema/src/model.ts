@@ -1,7 +1,7 @@
 export * as Model from "./model.js"
 
 import { Schema, Struct } from "effect"
-import { optional, statics } from "./schema.js"
+import { optional, PositiveInt, statics } from "./schema.js"
 import { Provider } from "./provider.js"
 import { Compatibility, MaxTokensField, MediaInput, ReasoningField } from "./model-compatibility.js"
 import { Money } from "./money.js"
@@ -154,6 +154,17 @@ export const Speed = Schema.Struct({
 }).annotate({ identifier: "Model.Speed" })
 
 /**
+ * Console's 1-based place among the Go models it features, in the registry's own order. Absent on a Go model it does
+ * not feature, and on every model of a Console too old to send it.
+ */
+export const FeaturedRank = PositiveInt
+export type FeaturedRank = typeof FeaturedRank.Type
+
+/** A reason Console's gateway would refuse a Go model to this workspace right now. */
+export const Unavailable = Schema.Array(Schema.Literals(["region", "training"]))
+export type Unavailable = typeof Unavailable.Type
+
+/**
  * Set on a model priced below its regular price for a while, as models.dev lists it ("half price until March"). Clients
  * show it as an offer.
  */
@@ -180,8 +191,16 @@ export const Info = Schema.Struct({
   ...Overlays,
   capabilities: Capabilities,
   variants: Schema.Array(Variant),
-  /** Experimental: may change without compatibility guarantees. */
-  experimental: Schema.Struct({ speed: Speed.pipe(optional), promotion: Promotion.pipe(optional) }).pipe(optional),
+  /**
+   * Experimental: may change without compatibility guarantees. `featuredRank` and `unavailable` are Console's Go hints,
+   * so onboarding can pick the model Go features for the workspace instead of merely its newest model.
+   */
+  experimental: Schema.Struct({
+    speed: Speed.pipe(optional),
+    promotion: Promotion.pipe(optional),
+    featuredRank: FeaturedRank.pipe(optional),
+    unavailable: Unavailable.pipe(optional),
+  }).pipe(optional),
   time: Schema.Struct({
     released: Schema.Finite,
   }),

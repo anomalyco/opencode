@@ -2832,7 +2832,12 @@ export type ModelInfo = {
   body?: { [x: string]: any }
   capabilities: ModelCapabilities
   variants: Array<ModelVariant>
-  experimental?: { speed?: ModelSpeed; promotion?: ModelPromotion }
+  experimental?: {
+    speed?: ModelSpeed
+    promotion?: ModelPromotion
+    featuredRank?: number
+    unavailable?: Array<"region" | "training">
+  }
   time: { released: number }
   cost: Array<ModelCost>
   status: "alpha" | "beta" | "deprecated" | "active"
@@ -3079,6 +3084,8 @@ export type ConfigEntry =
                     }>
                 disabled?: boolean
                 limit?: { context?: number; input?: number; output?: number }
+                featuredRank?: number
+                unavailable?: Array<"region" | "training">
               }
             }
           }

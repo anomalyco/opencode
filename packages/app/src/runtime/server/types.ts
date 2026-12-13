@@ -107,6 +107,10 @@ type Model = {
   speed?: { base: string; id: string; faster: boolean }
   /** Set while the model costs less than its regular price: the share of it (0 is free), until the day it ends. */
   promotion?: { factor: number; until: string }
+  /** Console's 1-based place among the Go models it features; absent when Console sends no hints. */
+  featuredRank?: number
+  /** Reasons Console's gateway would refuse this Go model to the workspace now. */
+  unavailable?: ("region" | "training")[]
 }
 
 export type Provider = {

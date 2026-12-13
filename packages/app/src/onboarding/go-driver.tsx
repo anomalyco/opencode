@@ -71,6 +71,8 @@ export function createGoOnboarding(options: { directory?: string; selection?: Mo
           name: model.name,
           provider: { id: model.providerID },
           status: model.status,
+          featuredRank: model.experimental?.featuredRank,
+          unavailable: model.experimental?.unavailable,
         })),
   )
 

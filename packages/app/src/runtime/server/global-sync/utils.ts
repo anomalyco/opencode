@@ -122,6 +122,8 @@ export function normalizeProviderList(
       variants: Object.fromEntries(model.variants.map((variant) => [variant.id, variant.settings ?? {}])),
       speed: model.experimental?.speed,
       promotion: model.experimental?.promotion,
+      featuredRank: model.experimental?.featuredRank,
+      unavailable: model.experimental?.unavailable,
     }
   }
 

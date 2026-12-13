@@ -42,6 +42,10 @@ export type GoCatalogModel = {
   readonly provider: { readonly id: string }
   readonly status?: string
   readonly cost?: { readonly input: number }
+  /** Console's 1-based place among featured Go models, in the registry's own order. */
+  readonly featuredRank?: number
+  /** Reasons Console's gateway would refuse this model to the workspace now; absent on an old Console. */
+  readonly unavailable?: readonly ("region" | "training")[]
 }
 
 export type GoMachineContext = {
@@ -167,9 +171,10 @@ export function goPollDelay(state: GoMachineState) {
 }
 
 /**
- * The model activation selects itself: the first non-deprecated Go model in catalog order that a workspace with the
- * default privacy regions can use, but only when the current selection is unset or a free model. A BYOK or configured
- * model is never replaced, and neither is a Go model the workspace already uses.
+ * The model activation selects itself: the lowest-ranked Go model Console features that a workspace with the default
+ * privacy regions can use (falling back to the first usable Go model in catalog order), but only when the current
+ * selection is unset or a free model. A BYOK or configured model is never replaced, and neither is a Go model the
+ * workspace already uses.
  */
 export function selectGoModel(
   models: readonly GoCatalogModel[],
@@ -579,6 +584,8 @@ function firstGoModel(models: readonly GoCatalogModel[]) {
     providerID: model.provider.id,
     modelID: model.id,
     status: model.status,
+    featuredRank: model.featuredRank,
+    unavailable: model.unavailable,
   }))
 }
 

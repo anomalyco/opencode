@@ -233,6 +233,8 @@ function DialogGoUpsellConnect(props: { canContinue?: () => boolean; onSubscribe
       providerID: item.providerID,
       modelID: item.id,
       status: item.status,
+      featuredRank: item.experimental?.featuredRank,
+      unavailable: item.experimental?.unavailable,
     }))
     if (goModel) {
       local.model.set({ providerID: goModel.providerID, modelID: goModel.id }, { recent: true })

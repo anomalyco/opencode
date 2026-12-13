@@ -1581,6 +1581,8 @@ declare module "opencode:plugin" {
       input?: number
       output?: number
     }
+    featuredRank?: number
+    unavailable?: Array<"region" | "training">
   }
 
   export type ConfigModelReasoning = {
@@ -2741,6 +2743,8 @@ declare module "opencode:plugin" {
     experimental?: {
       speed?: ModelSpeed
       promotion?: ModelPromotion
+      featuredRank?: number
+      unavailable?: Array<"region" | "training">
     }
     time: {
       released: number
