@@ -1662,7 +1662,7 @@ describe("CodeMode typed arrays", () => {
       output: Schema.Unknown,
       execute: (input) => Effect.succeed(input),
     })
-    const runtime = CodeMode.make({ tools: { echo }, arrayBuffers: "preserve" })
+    const runtime = CodeMode.make({ tools: { echo } })
     for (const [expr, expected] of [
       ["new ArrayBuffer(2)", "An ArrayBuffer cannot cross to a tool"],
       ["new Uint8Array([1, 2])", "A Uint8Array cannot cross to a tool"],

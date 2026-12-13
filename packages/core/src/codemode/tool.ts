@@ -1267,7 +1267,6 @@ function runtime(inventory: Inventory) {
   const cached = runtimes.get(inventory)
   if (cached) return cached
   const created = CodeMode.make({
-    arrayBuffers: "preserve",
     tools: inventoryTools(inventory),
     unlisted: unlisted(inventory),
     extensions,
@@ -1305,7 +1304,6 @@ export const check = (
     cancel: nested.cancel,
   }
   return CodeMode.make({
-    arrayBuffers: "preserve",
     tools: inventoryTools(inventory),
     extensions,
     hooks: runHooks,

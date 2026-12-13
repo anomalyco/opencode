@@ -167,8 +167,6 @@ export type Options<
   hooks?: ToolRuntime.Hooks<Environment<Provided, Extensions, Unlisted>>
   /** Host functions and values exposed as globals, also importable by Node module name; see `Extension.make`. */
   extensions?: Extensions
-  /** Copy ArrayBuffers to and from extensions as Uint8Arrays (default) or preserve their type. */
-  readonly arrayBuffers?: Language.Translate["arrayBuffers"]
   /** Resource limits enforced on each execution. Time counts active time only, across every resume of a run. */
   limits?: ExecutionLimits
 }
@@ -366,7 +364,7 @@ export function make<
       // psychoscript's maximum; real JSON such as accessibility trees nests past its default of 32.
       limits: { timeoutMs: limits.timeoutMs, maxOutputBytes: limits.maxOutputBytes, maxValueDepth: 256 },
       // Tool arguments are checked separately for JSON compatibility.
-      translate: { functions: "drop", promises: "await", arrayBuffers: options.arrayBuffers },
+      translate: { functions: "drop", promises: "await", arrayBuffers: "preserve" },
       // Sessions get a real `globalThis`: a name nothing declares reads and writes its own properties, as in a script.
       globalObject: globalObject ? { name: "globalThis" } : undefined,
     }) as unknown as Language.Runtime<R>
