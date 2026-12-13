@@ -1,88 +1,154 @@
 #!/usr/bin/env bash
-# sign-desktop-macos.sh <out dir> <app tarball>...: signs each unsigned .app inside-out with hardened runtime,
-# notarizes them in one submission, staples them, and only then builds opencode-desktop-mac-<arch>.{zip,dmg,app.tar.gz}
-# from the stapled apps. Dry runs sign ad-hoc and skip notarization. Dev and beta trade larger files for faster
-# packaging (zip and dmg at zlib level 1) and skip the .app.tar.gz, which only the retired Tauri updater feed read.
-# Notarization reads APPLE_NOTARY_KEY (the .p8 contents), APPLE_NOTARY_KEY_ID and APPLE_NOTARY_ISSUER_ID.
+# sign-desktop-macos.sh <unsigned.app.zip> <out dir> <arch>: signs OpenCode.app (latest) or
+# OpenCode Dev.app (dev/pr) inside-out with Developer ID identity from build.keychain (hardened
+# runtime, secure timestamp, desktop-cli.plist on bundled opencode-cli, desktop.plist on the app),
+# notarizes and staples it, then writes canonical release artifacts:
+#   opencode-desktop-mac-<arch>.tar.zst  (preferred auto-updater archive, xattrs stripped)
+#   opencode-desktop-mac-<arch>.zip      (Electron/legacy auto-updater archive)
+#   opencode-desktop-mac-<arch>.dmg      (APFS ULFO DMG with /Applications link; signed, notarized, stapled)
+# Dry runs sign ad-hoc and skip notarization and stapling.
 . "$(dirname "$0")/lib.sh"
 
-out=$1
-shift
+input=${1:?Usage: sign-desktop-macos.sh <unsigned.app.zip> <out dir> <arch>}
+out=${2:?Usage: sign-desktop-macos.sh <unsigned.app.zip> <out dir> <arch>}
+arch=${3:?Usage: sign-desktop-macos.sh <unsigned.app.zip> <out dir> <arch>}
+
+[[ "$arch" = arm64 || "$arch" = x64 ]] || die "Unsupported macOS desktop architecture: $arch"
+expected_cpu=$([ "$arch" = arm64 ] && echo arm64 || echo x86_64)
+
+case "${OPENCODE_CHANNEL:?Missing OPENCODE_CHANNEL}" in
+  latest)
+    app_name="OpenCode"
+    bundle_id="ai.opencode.desktop"
+    ;;
+  dev | pr)
+    app_name="OpenCode Dev"
+    bundle_id="ai.opencode.desktop.dev"
+    ;;
+  *)
+    die "Unsupported OPENCODE_CHANNEL for macOS desktop signing: $OPENCODE_CHANNEL"
+    ;;
+esac
+
+command -v zstd > /dev/null || die "zstd is required to create opencode-desktop-mac-$arch.tar.zst."
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
 mkdir -p "$out"
-apps=$(mktemp -d)
-identity=- timestamp=--timestamp=none
-zip_level=() dmg_level=() preview=false
-case "$OPENCODE_CHANNEL" in dev | beta) preview=true ;; esac
-if [ "$preview" = true ]; then zip_level=(--zlibCompressionLevel 1) dmg_level=(-imagekey zlib-level=1); fi
+
+zip="$out/opencode-desktop-mac-$arch.zip"
+tar_zst="$out/opencode-desktop-mac-$arch.tar.zst"
+dmg="$out/opencode-desktop-mac-$arch.dmg"
+
+/usr/bin/ditto -x -k "$input" "$work/unpacked"
+app="$work/unpacked/$app_name.app"
+if [ ! -d "$app" ] || [ -L "$app" ] || [ "$(find "$work/unpacked" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" != 1 ]; then
+  die "The macOS build archive must hold exactly $app_name.app."
+fi
+[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")" = "$bundle_id" ] ||
+  die "$app_name.app has the wrong bundle identifier (expected $bundle_id)."
+[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$OPENCODE_VERSION" ] ||
+  die "$app_name.app is not version $OPENCODE_VERSION."
+
+# Strict Mach-O allowlist: only the main executable, optional bundled opencode-cli, and direct
+# Contents/Frameworks/*.dylib layers. Any unexpected Mach-O aborts the release.
+found=$(cd "$app" && find . -type f -exec sh -c 'file -b "$1" | grep -q Mach-O && printf "%s\n" "${1#./}"' _ {} \; | LC_ALL=C sort)
+grep -Fxq Contents/MacOS/opencode-desktop <<< "$found" || die "$app_name.app has no Contents/MacOS/opencode-desktop."
+dylibs=()
+bundled_cli=""
+unexpected=""
+while IFS= read -r path; do
+  case "$path" in
+    Contents/MacOS/opencode-desktop) ;;
+    Contents/Resources/opencode-cli) bundled_cli="$path" ;;
+    Contents/Frameworks/*.dylib)
+      if [ "${path#Contents/Frameworks/}" = "${path##*/}" ]; then dylibs+=("$path"); else unexpected+=" $path"; fi
+      ;;
+    *) unexpected+=" $path" ;;
+  esac
+done <<< "$found"
+[ -z "$unexpected" ] || die "Unexpected Mach-O code in $app_name.app:$unexpected"
+
+while IFS= read -r rel; do
+  actual_cpu=$(lipo -archs "$app/$rel")
+  [ "$actual_cpu" = "$expected_cpu" ] ||
+    die "$rel has Mach-O architecture '$actual_cpu', expected '$expected_cpu' for macos-$arch."
+done <<< "$found"
+
+identity=-
+sign_args=(--timestamp=none)
+notary_key=""
 if ! dry_run; then
   identity=$(security find-identity -v -p codesigning build.keychain | sed -n 's/.*"\(Developer ID Application:.*\)"/\1/p' | head -n 1)
-  [ -n "$identity" ] || die "Developer ID Application identity not found"
-  timestamp=--timestamp
+  [ -n "$identity" ] || die "Developer ID Application identity not found in build.keychain."
+  [ -n "${APPLE_NOTARY_KEY_ID:-}" ] || die "APPLE_NOTARY_KEY_ID is required to notarize macOS desktop."
+  [ -n "${APPLE_NOTARY_ISSUER_ID:-}" ] || die "APPLE_NOTARY_ISSUER_ID is required to notarize macOS desktop."
+  [ -n "${APPLE_NOTARY_KEY:-}" ] || die "APPLE_NOTARY_KEY is required to notarize macOS desktop."
+  notary_key="$work/notary.p8"
+  (umask 077 && printf '%s\n' "$APPLE_NOTARY_KEY" > "$notary_key")
+  sign_args=(--timestamp --keychain build.keychain)
 fi
+
 sign() {
-  codesign --force "$timestamp" --options runtime --entitlements "$2" --sign "$identity" "$1"
-}
-bundle() {
-  find "$apps/$1" -mindepth 1 -maxdepth 1 -name '*.app' -type d
+  codesign --force --options runtime "${sign_args[@]}" --sign "$identity" "$@"
 }
 
-for tarball in "$@"; do
-  arch=$(basename "$tarball" .app.tar)
-  arch=${arch#opencode-desktop-mac-}
-  [ "$arch" = arm64 ] || [ "$arch" = x64 ] || die "Unexpected app tarball: $tarball"
-  mkdir -p "$apps/$arch"
-  tar -xf "$tarball" -C "$apps/$arch"
-  if [ "$(find "$apps/$arch" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" != 1 ] || [ -z "$(bundle "$arch")" ]; then
-    die "Expected exactly one .app bundle in $tarball"
-  fi
-  app=$(bundle "$arch")
-
-  # Every nested Mach-O file and bundle, deepest first, then the app itself.
-  list=$(mktemp)
-  {
-    find "$app/Contents" -type f -print0 | while IFS= read -r -d '' file; do
-      case "$(file -b --mime-type "$file")" in application/x-mach-binary*) printf '%s\n' "$file" ;; esac
-    done
-    find "$app/Contents" -type d \( -name '*.app' -o -name '*.framework' \) -print
-  } | awk -F/ '{ print NF "\t" $0 }' | sort -t "$(printf '\t')" -k1,1nr | cut -f2- > "$list"
-  echo "Signing $(wc -l < "$list" | tr -d ' ') items in $app"
-  while IFS= read -r item; do
-    if [ "$item" = "$app/Contents/Resources/opencode-cli" ]; then
-      # The bundled Bun CLI loads bun-pty's native library; Electron and its helpers do not need this exception.
-      sign "$item" "$release_dir/entitlements/desktop-cli.plist"
-    else
-      sign "$item" "$release_dir/entitlements/desktop.plist"
+notarize() {
+  if dry_run; then return 0; fi
+  local archive=$1 out_json="$work/notary.json" id status
+  xcrun notarytool submit "$archive" \
+    --key "$notary_key" \
+    --key-id "$APPLE_NOTARY_KEY_ID" \
+    --issuer "$APPLE_NOTARY_ISSUER_ID" \
+    --wait \
+    --timeout 45m \
+    --output-format json > "$out_json"
+  cat "$out_json"
+  id=$(jq -r '.id // empty' "$out_json")
+  status=$(jq -r '.status // empty' "$out_json")
+  if [ "$status" != Accepted ]; then
+    if [ -n "$id" ]; then
+      xcrun notarytool log "$id" \
+        --key "$notary_key" \
+        --key-id "$APPLE_NOTARY_KEY_ID" \
+        --issuer "$APPLE_NOTARY_ISSUER_ID" >&2 || true
     fi
-  done < "$list"
-  sign "$app" "$release_dir/entitlements/desktop.plist"
-  codesign --verify --deep --strict --verbose=2 "$app"
+    die "Apple notarization was not Accepted (status='$status', id='$id')."
+  fi
+}
+
+# Inside out: every dylib first (no entitlements), then bundled Bun CLI (allow-jit +
+# disable-library-validation for bun-pty), then the app itself (audio-input).
+for lib in ${dylibs[@]+"${dylibs[@]}"}; do
+  sign "$app/$lib"
 done
+if [ -n "$bundled_cli" ]; then
+  sign --entitlements "$release_dir/entitlements/desktop-cli.plist" "$app/$bundled_cli"
+fi
+sign --entitlements "$release_dir/entitlements/desktop.plist" "$app"
+codesign --verify --deep --strict --verbose=2 "$app"
 
 if ! dry_run; then
-  key=$(mktemp)
-  printf '%s\n' "$APPLE_NOTARY_KEY" > "$key"
-  ditto -c -k --sequesterRsrc "$apps" "$apps.zip"
-  xcrun notarytool submit "$apps.zip" --key "$key" --key-id "$APPLE_NOTARY_KEY_ID" --issuer "$APPLE_NOTARY_ISSUER_ID" \
-    --wait --timeout 60m --output-format json > "$apps.json"
-  rm -f "$key"
-  cat "$apps.json"
-  [ "$(jq -r .status "$apps.json")" = Accepted ] || die "Notarization was not accepted"
+  /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$app" "$work/notarize.zip"
+  notarize "$work/notarize.zip"
+  xcrun stapler staple "$app"
+  xcrun stapler validate "$app"
 fi
 
-for dir in "$apps"/*; do
-  arch=$(basename "$dir")
-  app=$(bundle "$arch")
-  name=$(basename "$app")
-  if ! dry_run; then
-    xcrun stapler staple "$app"
-    xcrun stapler validate "$app"
-    spctl --assess --type execute --verbose=2 "$app"
-  fi
-  ditto -c -k ${zip_level[@]+"${zip_level[@]}"} --sequesterRsrc --keepParent "$app" "$out/opencode-desktop-mac-$arch.zip"
-  staging=$(mktemp -d)
-  ditto "$app" "$staging/$name"
-  ln -s /Applications "$staging/Applications"
-  hdiutil create -volname "${name%.app}" -srcfolder "$staging" -fs HFS+ -format UDZO ${dmg_level[@]+"${dmg_level[@]}"} -ov "$out/opencode-desktop-mac-$arch.dmg"
-  if [ "$preview" = true ]; then continue; fi
-  COPYFILE_DISABLE=1 tar --no-mac-metadata -czf "$out/opencode-desktop-mac-$arch.app.tar.gz" -C "$dir" "$name"
-done
+rm -f "$zip" "$tar_zst" "$dmg"
+/usr/bin/ditto -c -k --sequesterRsrc --keepParent "$app" "$zip"
+# Strip macOS extended attributes / AppleDouble ._ files so codesign --verify --deep --strict
+# and xcrun stapler validate stay identical across .tar.zst, .zip, and .dmg.
+COPYFILE_DISABLE=1 /usr/bin/tar --format paxr --no-xattrs --no-mac-metadata -C "$work/unpacked" -cf - "$app_name.app" | zstd -T0 -19 -q -o "$tar_zst"
+
+mkdir "$work/staging"
+/usr/bin/ditto "$app" "$work/staging/$app_name.app"
+ln -s /Applications "$work/staging/Applications"
+hdiutil create -quiet -fs APFS -format ULFO -volname "$app_name" -srcfolder "$work/staging" "$dmg"
+if ! dry_run; then
+  codesign --force --timestamp --keychain build.keychain --sign "$identity" "$dmg"
+  notarize "$dmg"
+  xcrun stapler staple "$dmg"
+  xcrun stapler validate "$dmg"
+fi
+ls -lh "$out"

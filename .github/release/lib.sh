@@ -44,8 +44,18 @@ size() {
   wc -c < "$1" | tr -d ' '
 }
 
-# Uploads files to opencode.ai/files/bin/<version>/ and prints the update-server file map.
-upload_files() {
+# Uploads files to opencode.ai/files/<prefix>/<name> and prints the update-server file map:
+# upload_files_at <r2 prefix> <file>...
+upload_files_at() {
+  local prefix=$1
+  shift
+  prefix=${prefix#/}
+  prefix=${prefix%/}
+  [ -n "$prefix" ] || die "Missing R2 upload prefix"
+  if [ "$#" -eq 0 ]; then
+    printf '{}\n'
+    return 0
+  fi
   local credentials=false
   for file in "$@"; do
     test -s "$file" || die "Missing release file: $file"
@@ -53,40 +63,52 @@ upload_files() {
     name=$(basename "$file")
     case "$name" in
       *.tar.gz) type=application/gzip ;;
+      *.tar.zst) type=application/zstd ;;
       *.zip) type=application/zip ;;
       *) type=application/octet-stream ;;
     esac
     if dry_run; then
-      echo "dry-run upload: bin/$OPENCODE_VERSION/$name" >&2
+      echo "dry-run upload: $prefix/$name" >&2
     else
       if [ "$credentials" = false ]; then
         r2_credentials
         credentials=true
       fi
-      upload_file "$file" "$name" "$type" || die "Upload failed: $name"
+      upload_file_at "$file" "$prefix/$name" "$type" "$name" || die "Upload failed: $prefix/$name"
     fi
-    jq -n --arg name "$name" --arg url "https://opencode.ai/files/bin/$OPENCODE_VERSION/$name" \
+    jq -n --arg name "$name" --arg url "https://opencode.ai/files/$prefix/$name" \
       --arg sha256 "$(sha256 "$file" | cut -c1-64)" --argjson size "$(size "$file")" \
       '{($name): {url: $url, sha256: $sha256, size: $size}}'
   done | jq -s 'add'
 }
 
-# Uploads one file to R2 and confirms the stored object has the local size: upload_file <file> <name> <type>.
+# Uploads files to opencode.ai/files/bin/<version>/ and prints the update-server file map.
+upload_files() {
+  upload_files_at "bin/$OPENCODE_VERSION" "$@"
+}
+
+# Uploads one file to R2 at an explicit key and confirms the stored object has the local size:
+# upload_file_at <file> <r2 key> <type> <download name>.
 # R2 intermittently rejects CompleteMultipartUpload with InvalidPart, so failed uploads are retried.
-upload_file() {
-  local key="bin/$OPENCODE_VERSION/$2" endpoint="https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com" attempt
+upload_file_at() {
+  local key=$2 endpoint="https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com" attempt
   for attempt in 1 2 3; do
     if aws s3 cp "$1" "s3://opencode-production-files/$key" --only-show-errors --endpoint-url "$endpoint" \
-      --content-type "$3" --content-disposition "attachment; filename=\"$2\"" \
+      --content-type "$3" --content-disposition "attachment; filename=\"$4\"" \
       --cache-control "public, max-age=31536000, immutable" >&2 &&
       [ "$(aws s3api head-object --bucket opencode-production-files --key "$key" --endpoint-url "$endpoint" \
         --query ContentLength --output text)" = "$(size "$1")" ]; then
       return
     fi
-    echo "::warning::Upload attempt $attempt failed: $2" >&2
+    echo "::warning::Upload attempt $attempt failed: $key" >&2
     sleep $((attempt * 5))
   done
   return 1
+}
+
+# Backwards-compatible wrapper for bin/$OPENCODE_VERSION/<name>: upload_file <file> <name> <type>.
+upload_file() {
+  upload_file_at "$1" "bin/$OPENCODE_VERSION/$2" "$3" "$2"
 }
 
 # R2 accepts the API token ID as the access key and SHA-256(token) as the secret.

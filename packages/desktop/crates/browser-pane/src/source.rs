@@ -51,7 +51,7 @@ pub const CEF_TRUST: &str = match option_env!("OPENCODE_BROWSER_CEF_TRUST") {
 };
 
 #[cfg(any(all(windows, not(debug_assertions)), target_os = "macos", all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
-const RELEASE_SOURCE: &str = "https://anoma.ly/release/opencode-rune/browser-engine/stable.json";
+const RELEASE_SOURCE: &str = "https://opencode.ai/update/api/latest/browser-engine/opencode";
 
 /// Windows, a debug build: `bun apps/browser-engine/scripts/serve.ts` serves a local package here.
 #[cfg(all(windows, debug_assertions))]

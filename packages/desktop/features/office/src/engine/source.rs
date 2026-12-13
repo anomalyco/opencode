@@ -44,7 +44,7 @@ pub const TRUST: &str = match option_env!("OPENCODE_OFFICE_ENGINE_TRUST") {
 };
 
 #[cfg(any(all(windows, not(debug_assertions)), target_os = "macos", all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
-const RELEASE_SOURCE: &str = "https://anoma.ly/release/opencode-rune/office-engine/stable.json";
+const RELEASE_SOURCE: &str = "https://opencode.ai/update/api/latest/office-engine/opencode";
 
 #[cfg(all(windows, debug_assertions))]
 const DEV_SOURCE: &str = "http://127.0.0.1:47982/index.json";

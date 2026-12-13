@@ -51,6 +51,7 @@ param(
     [string] $Target = '',
     [string] $Cargo = 'cargo',
     [string] $Package = 'opencode-desktop',
+    [ValidateSet('', 'release', 'release-thin')] [string] $CargoProfile = '',
     [string] $Features = '',
     [switch] $StaleProfileOk,
     [switch] $NoPgo,
@@ -63,6 +64,13 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path
 $hostTriple = ((rustc -vV | Select-String '^host: ').Line -replace '^host: ', '').Trim()
 $triple = if ($Target) { $Target } else { $hostTriple }
+$resolvedCargoProfile = if ($CargoProfile) {
+    $CargoProfile
+} elseif ($env:OPENCODE_RUNE_PROFILE -eq 'release-thin') {
+    'release-thin'
+} else {
+    'release'
+}
 
 $profileOverride = if ($PgoProfile) { $PgoProfile } elseif ($env:OPENCODE_RUNE_PGO_PROFILE) { $env:OPENCODE_RUNE_PGO_PROFILE } else { '' }
 $stampOverride = if ($PgoStamp) { $PgoStamp } elseif ($env:OPENCODE_RUNE_PGO_STAMP) { $env:OPENCODE_RUNE_PGO_STAMP } else { '' }
@@ -99,14 +107,15 @@ if ($profileOverride) {
         $stamp = [IO.Path]::ChangeExtension($profdata, '.txt')
     }
 } else {
-    $profdata = Join-Path $root "apps/desktop/pgo/$triple.profdata"
+    $profStem = if ($resolvedCargoProfile -eq 'release-thin') { "$triple-release-thin" } else { $triple }
+    $profdata = Join-Path $root "apps/desktop/pgo/$profStem.profdata"
     $stamp = if ($stampOverride) {
         if (-not (Test-Path -LiteralPath $stampOverride -PathType Leaf)) {
             throw "PGO stamp not found: $stampOverride"
         }
         (Resolve-Path -LiteralPath $stampOverride).Path
     } else {
-        Join-Path $root "apps/desktop/pgo/$triple.txt"
+        Join-Path $root "apps/desktop/pgo/$profStem.txt"
     }
 }
 
@@ -335,8 +344,8 @@ try {
     $parts = $Cargo -split ' '
     $targetArgs = @('--target', $triple)
     $featureArgs = if ($Features) { @('--features', $Features) } else { @() }
-    & $parts[0] @($parts | Select-Object -Skip 1) build --release -p $Package @targetArgs @featureArgs
-    if ($LASTEXITCODE -ne 0) { throw "cargo build --release failed" }
+    & $parts[0] @($parts | Select-Object -Skip 1) build --locked --profile $resolvedCargoProfile -p $Package @targetArgs @featureArgs
+    if ($LASTEXITCODE -ne 0) { throw "cargo build --profile $resolvedCargoProfile failed" }
 } finally {
     [Environment]::SetEnvironmentVariable($name, $before)
 }

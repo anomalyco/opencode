@@ -8,7 +8,6 @@ use rune_update::config::{
     DEFAULT_CHECK_INTERVAL, DEFAULT_INITIAL_DELAY, DEFAULT_MANIFEST_TIMEOUT,
     UpdaterConfig as RuneUpdaterConfig,
 };
-use rune_update::feed::anomaly::DEFAULT_SERVICE_URL;
 use rune_update::feed::{AnomalyFeed, AnomalyProtocol, Feed, allowed_update_url, is_loopback_http};
 use rune_update::hooks::{ExternalOpen, ProfileLease, UpdateHooks};
 use rune_update::model::BuildChannel;
@@ -23,6 +22,8 @@ pub const TEAM_BUNDLE_ID: &str = match option_env!("OPENCODE_RUNE_BUILD_CHANNEL"
     Some(ch) if matches!(ch.as_bytes(), b"beta") => "anomaly.opencode-rune.beta",
     _ => "ai.opencode.desktop.dev",
 };
+
+pub(crate) const OPENCODE_UPDATE_SERVICE_URL: &str = "https://opencode.ai/update";
 
 const MAC_SIGNING_TEAM: &str = "5NZ4Q7NXJ4";
 pub(crate) const LEGACY_ENV_PREFIX: &str = "OPENCODE_UPDATE";
@@ -93,7 +94,7 @@ pub(crate) fn harness_opt_in() -> bool {
 }
 
 pub(crate) fn active_service_url() -> String {
-    debug_feed().unwrap_or_else(|| DEFAULT_SERVICE_URL.to_owned())
+    debug_feed().unwrap_or_else(|| OPENCODE_UPDATE_SERVICE_URL.to_owned())
 }
 
 fn is_unified_service(service_base: &str) -> bool {

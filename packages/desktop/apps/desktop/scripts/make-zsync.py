@@ -648,7 +648,7 @@ def self_test() -> None:
         elf_path = os.path.join(tmp, "runtime")
         with open(elf_path, "wb") as f:
             f.write(_build_synthetic_elf64(128))
-        info = "gh-releases-zsync|anomalyco|opencode-rune|latest|OpenCode-Rune-*-linux-x64.AppImage.zsync"
+        info = "gh-releases-zsync|anomalyco|opencode|latest|opencode-desktop-linux-x86_64.AppImage.zsync"
         off, size = embed_update_info(elf_path, info)
         assert size == 128
         with open(elf_path, "rb") as f:

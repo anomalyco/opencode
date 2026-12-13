@@ -1,5 +1,5 @@
 name: Download release artifacts
-description: Downloads artifacts into $RUNNER_TEMP/in/<name> and verifies each against its SHA256SUMS.
+description: Downloads artifacts into $RUNNER_TEMP/<folder>/<name> and verifies each against its SHA256SUMS.
 inputs:
   pattern:
     description: Artifact name pattern
@@ -12,15 +12,20 @@ inputs:
     description: Require every artifact to match a reported digest (deploy jobs set this)
     required: false
     default: "false"
+  folder:
+    description: Folder under $RUNNER_TEMP to download into (isolates multiple download steps in one job)
+    required: false
+    default: in
 runs:
   using: composite
   steps:
     - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
       with:
         pattern: ${{ inputs.pattern }}
-        path: ${{ runner.temp }}/in
+        path: ${{ runner.temp }}/${{ inputs.folder }}
     - shell: bash
-      run: bash "${GITHUB_ACTION_PATH//\\//}/../verify-artifacts.sh" "$RUNNER_TEMP/in"
+      run: bash "${GITHUB_ACTION_PATH//\\//}/../verify-artifacts.sh" "$RUNNER_TEMP/$DOWNLOAD_FOLDER"
       env:
+        DOWNLOAD_FOLDER: ${{ inputs.folder }}
         OPENCODE_DIGESTS: ${{ inputs.digests }}
         OPENCODE_REQUIRE_DIGESTS: ${{ inputs.require-digests }}

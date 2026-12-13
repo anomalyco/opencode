@@ -51,11 +51,14 @@ esac
 
 machine=$(uname -m)
 case $machine in
-  x86_64) arch=x64 deb_arch=amd64 runtime_asset_id=326011592 runtime_sha=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d ;;
-  aarch64) arch=arm64 deb_arch=arm64 runtime_asset_id=326011362 runtime_sha=00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444 ;;
+  x86_64) arch=x64 deb_arch=amd64 appimage_arch=x86_64 rpm_arch=x86_64 zst_arch=x86_64 runtime_asset_id=326011592 runtime_sha=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d ;;
+  aarch64) arch=arm64 deb_arch=arm64 appimage_arch=arm64 rpm_arch=aarch64 zst_arch=arm64 runtime_asset_id=326011362 runtime_sha=00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444 ;;
   *) echo "Unsupported machine: $machine" >&2; exit 1 ;;
 esac
-stem="$out/OpenCode-Rune-$version-linux-$arch"
+appimage_out="$out/opencode-desktop-linux-$appimage_arch.AppImage"
+deb_out="$out/opencode-desktop-linux-$deb_arch.deb"
+rpm_out="$out/opencode-desktop-linux-$rpm_arch.rpm"
+zst_out="$out/opencode-desktop-linux-$zst_arch.tar.zst"
 work=$(mktemp -d "$out/.package.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 script_dir=$(cd "$(dirname "$0")" && pwd)
@@ -298,13 +301,13 @@ fetch_appimage_runtime() {
 
 fetch_appimage_runtime "$work/runtime"
 echo "$runtime_sha  $work/runtime" | sha256sum --check --status
-# Embed AppImage update information for dev builds (published to GitHub Releases as `latest`) so
-# AppImageUpdate and Gear Lever can discover and delta-update to newer dev AppImages. PR, branch,
-# and local builds skip it so they never point at the dev release stream.
+# Embed AppImage update information for stable builds (published to GitHub Releases as `latest`)
+# so AppImageUpdate and Gear Lever can discover and delta-update to newer AppImages. Dev, PR,
+# branch, and local builds skip it so they never point at the stable release stream.
 appimage_update_info=""
-if [[ $OPENCODE_RUNE_BUILD_CHANNEL == dev ]]; then
+if [[ $OPENCODE_RUNE_BUILD_CHANNEL == stable ]]; then
   command -v python3 >/dev/null 2>&1 || { echo "package-linux: python3 not found" >&2; exit 1; }
-  appimage_update_info="gh-releases-zsync|anomalyco|opencode-rune|latest|OpenCode-Rune-*-linux-$arch.AppImage.zsync"
+  appimage_update_info="gh-releases-zsync|anomalyco|opencode|latest|opencode-desktop-linux-$appimage_arch.AppImage.zsync"
   python3 "$script_dir/make-zsync.py" embed-update-info "$work/runtime" "$appimage_update_info"
 fi
 mkdir "$work/AppDir"
@@ -337,20 +340,20 @@ ln -s "usr/$desktop" "$work/AppDir/$wm_class.desktop"
 } > "$work/squashfs.sort"
 # Pinned type2-runtime 20251108 links libzstd statically into squashfuse 0.5.2.
 mksquashfs "$work/AppDir" "$work/app.squashfs" -root-owned -noappend -sort "$work/squashfs.sort" -comp zstd -Xcompression-level 19 -no-progress
-cat "$work/runtime" "$work/app.squashfs" > "$stem.AppImage"
-chmod +x "$stem.AppImage"
-[[ $(cd "$work" && "$stem.AppImage" --appimage-extract-and-run --version) == "$expected" ]]
+cat "$work/runtime" "$work/app.squashfs" > "$appimage_out"
+chmod +x "$appimage_out"
+[[ $(cd "$work" && "$appimage_out" --appimage-extract-and-run --version) == "$expected" ]]
 if [[ -n $appimage_update_info ]]; then
-  [[ $("$stem.AppImage" --appimage-updateinformation) == "$appimage_update_info" ]]
+  [[ $("$appimage_out" --appimage-updateinformation) == "$appimage_update_info" ]]
   if command -v zsyncmake >/dev/null 2>&1; then
-    zsyncmake -u "$(basename "$stem").AppImage" -o "$stem.AppImage.zsync" "$stem.AppImage"
+    zsyncmake -u "$(basename "$appimage_out")" -o "$appimage_out.zsync" "$appimage_out"
   else
     python3 "$script_dir/make-zsync.py" generate \
-      --url "$(basename "$stem").AppImage" \
-      --output "$stem.AppImage.zsync" \
-      "$stem.AppImage"
+      --url "$(basename "$appimage_out")" \
+      --output "$appimage_out.zsync" \
+      "$appimage_out"
   fi
-  python3 "$script_dir/make-zsync.py" verify "$stem.AppImage" "$stem.AppImage.zsync"
+  python3 "$script_dir/make-zsync.py" verify "$appimage_out" "$appimage_out.zsync"
 fi
 
 # Deterministic .tar.zst preserving the $root/usr tree (bin/$slug, share/$slug/opencode-cli,
@@ -358,8 +361,8 @@ fi
 # deltas. Uses strict POSIX ustar + zstd -19 (8 MiB window) matching crates/tar-zst.
 if command -v zstd >/dev/null 2>&1; then
   LC_ALL=C tar --format=ustar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@${SOURCE_DATE_EPOCH:-0}" \
-    -C "$root/usr" -cf - bin share | zstd -f -T0 -19 -q -o "$stem.tar.zst"
-  tar_listing=$(zstd -dc "$stem.tar.zst" | tar --numeric-owner -tvf -)
+    -C "$root/usr" -cf - bin share | zstd -f -T0 -19 -q -o "$zst_out"
+  tar_listing=$(zstd -dc "$zst_out" | tar --numeric-owner -tvf -)
   grep -Eq "^-rwxr-xr-x 0/0 .* bin/$slug\$" <<< "$tar_listing"
   grep -Eq "^-rw-r--r-- 0/0 .* $desktop\$" <<< "$tar_listing"
   for size in 16 22 24 32 48 64 128 256 512; do
@@ -372,7 +375,7 @@ elif [ "${OPENCODE_LINUX_REQUIRE_ZST:-0}" = "1" ]; then
   echo "package-linux: zstd not found; required because OPENCODE_LINUX_REQUIRE_ZST=1" >&2
   exit 1
 else
-  echo "warning: zstd CLI not found; skipping $stem.tar.zst" >&2
+  echo "warning: zstd CLI not found; skipping $zst_out" >&2
 fi
 # Tilde sorts prereleases before stable; the run number stays numeric for upgrades.
 # deb and rpm versions can't carry '-': 0.0.0-dev-484 is 0.0.0~dev.484, 0.0.0-pr-12-3 is 0.0.0~pr.12.3.
@@ -467,18 +470,18 @@ fi
 # Keep __strip a no-op: opencode-cli is a Bun single-file executable whose payload sits at EOF.
 # Use multi-threaded zstd level 19 payload (RPM 4.14+: Fedora 31+, RHEL 8+, openSUSE, Ubuntu 20.04+).
 rpmbuild -bb --define "_topdir $work/rpm" --define 'debug_package %{nil}' --define '__strip /bin/true' --define '_binary_payload w19T0.zstdio' "$work/app.spec"
-cp "$work/rpm/RPMS/$machine/"*.rpm "$stem.rpm"
-[[ $(rpm -qp --qf '%{PAYLOADCOMPRESSOR}' "$stem.rpm") == zstd ]]
-rpm -qp --list "$stem.rpm" | grep -Fx "/usr/bin/$slug"
+cp "$work/rpm/RPMS/$machine/"*.rpm "$rpm_out"
+[[ $(rpm -qp --qf '%{PAYLOADCOMPRESSOR}' "$rpm_out") == zstd ]]
+rpm -qp --list "$rpm_out" | grep -Fx "/usr/bin/$slug"
 for size in 16 22 24 32 48 64 128 256 512; do
-  rpm -qp --list "$stem.rpm" | grep -Fx "/usr/$icon_dir/${size}x${size}/apps/$slug.png"
+  rpm -qp --list "$rpm_out" | grep -Fx "/usr/$icon_dir/${size}x${size}/apps/$slug.png"
 done
 if [[ $OPENCODE_RUNE_BUILD_CHANNEL == stable ]]; then
-  rpm -qp --list "$stem.rpm" | grep -Fx "/usr/$compat_desktop"
+  rpm -qp --list "$rpm_out" | grep -Fx "/usr/$compat_desktop"
 fi
 if [[ -n $compat_relaunch_link ]]; then
-  rpm -qp --list "$stem.rpm" | grep -Fx "/$compat_relaunch_link"
-  rpm -qplv "$stem.rpm" | grep -Fq "/$compat_relaunch_link -> ../../usr/bin/$slug"
+  rpm -qp --list "$rpm_out" | grep -Fx "/$compat_relaunch_link"
+  rpm -qplv "$rpm_out" | grep -Fq "/$compat_relaunch_link -> ../../usr/bin/$slug"
 fi
 mkdir "$root/DEBIAN"
 cat > "$root/DEBIAN/control" <<EOF
@@ -550,20 +553,20 @@ EOF
 sed -i "s|@SLUG@|$slug|g" "$root/DEBIAN/postinst"
 chmod 0755 "$root/DEBIAN/postinst" "$root/DEBIAN/postrm"
 # Use xz (not zstd): Debian 12 ships dpkg 1.21.22 which rejects zstd-compressed .deb archives.
-dpkg-deb -Zxz --root-owner-group --build "$root" "$stem.deb"
-deb_members=$(ar t "$stem.deb")
+dpkg-deb -Zxz --root-owner-group --build "$root" "$deb_out"
+deb_members=$(ar t "$deb_out")
 [ -n "$deb_members" ] || {
-  echo "package-linux: ar t $stem.deb returned no archive members" >&2
+  echo "package-linux: ar t $deb_out returned no archive members" >&2
   exit 1
 }
 if printf '%s\n' "$deb_members" | grep -Eq '\.zst$'; then
-  echo "package-linux: $stem.deb unexpectedly contains a .zst member (breaks Debian 12 dpkg):" >&2
+  echo "package-linux: $deb_out unexpectedly contains a .zst member (breaks Debian 12 dpkg):" >&2
   printf '%s\n' "$deb_members" >&2
   exit 1
 fi
-dpkg-deb --extract "$stem.deb" "$work/installed"
+dpkg-deb --extract "$deb_out" "$work/installed"
 [[ $("$work/installed/usr/bin/$slug" --version) == "$expected" ]]
-[[ $(dpkg-deb --field "$stem.deb" Package) == "$slug" ]]
+[[ $(dpkg-deb --field "$deb_out" Package) == "$slug" ]]
 # The installed desktop file takes a link, matches the window's app_id/WM_CLASS, and ships hicolor icons.
 grep -Fxq "Exec=/usr/bin/$slug %u" "$work/installed/usr/$desktop"
 grep -Fxq "Icon=$slug" "$work/installed/usr/$desktop"

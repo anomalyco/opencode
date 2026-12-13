@@ -4,7 +4,9 @@
 // downloadCliToResources, copyCliToResources).
 //
 // Usage:
-//   node scripts/fetch-cli.mjs --target <target> --dest <dir> [--channel <ch>] [--version <ver>] [--wait-seconds <sec>]
+//   node scripts/fetch-cli.mjs --target <target> --dest <dir> [--local-dir <dir>] [--channel <ch>] [--version <ver>] [--wait-seconds <sec>]
+// When --local-dir (or OPENCODE_CLI_DIR) is set, stages directly from a prebuilt build-cli dist
+// directory (<local-dir>/cli-<target>/bin/<bin> + package.json) with zero network calls.
 // For a pinned version (--version or OPENCODE_CLI_VERSION), wait up to <sec> for npm publication
 // (OPENCODE_CLI_WAIT_SECONDS; default: 0).
 //
@@ -19,6 +21,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -45,6 +48,8 @@ function parseArgs(argv) {
     const k = argv[i];
     if (k.startsWith("--wait-seconds=")) {
       args["wait-seconds"] = k.slice("--wait-seconds=".length);
+    } else if (k.startsWith("--local-dir=")) {
+      args["local-dir"] = k.slice("--local-dir=".length);
     } else if (k === "--wait-seconds" && (i + 1 === argv.length || argv[i + 1].startsWith("--"))) {
       throw new Error("--wait-seconds requires a value");
     } else if (k.startsWith("--") && i + 1 < argv.length) {
@@ -197,18 +202,66 @@ function tarBinary() {
   return "tar";
 }
 
+function stageBinary(srcBin, version, spec, destDir) {
+  mkdirSync(destDir, { recursive: true });
+  const destName = spec.os === "win32" ? "opencode-cli.exe" : "opencode-cli";
+  const destBin = join(destDir, destName);
+  const destVer = join(destDir, "opencode-cli.version");
+  copyFileSync(srcBin, destBin);
+  if (spec.os !== "win32" && process.platform !== "win32") {
+    chmodSync(destBin, 0o755);
+  }
+  const size = statSync(destBin).size;
+  if (size === 0) {
+    throw new Error(`Bundled CLI is empty: ${destBin}`);
+  }
+  if (spec.os === "darwin" && process.platform === "darwin") {
+    const actualArch = execFileSync("lipo", ["-archs", destBin], { encoding: "utf8" }).trim();
+    if (actualArch !== spec.lipo) {
+      throw new Error(`Bundled CLI arch '${actualArch}', expected '${spec.lipo}'`);
+    }
+    execFileSync("codesign", ["--force", "--sign", "-", destBin], { stdio: "inherit" });
+  }
+  writeFileSync(destVer, `${version}\n`, "utf8");
+  console.error(`fetch-cli: staged ${destBin} (${version}, ${size} bytes)`);
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const target = args.target;
   const destDir = args.dest;
   if (!target || !destDir) {
-    console.error("Usage: fetch-cli.mjs --target <target> --dest <dir> [--channel <ch>] [--version <ver>] [--wait-seconds <sec>]");
+    console.error("Usage: fetch-cli.mjs --target <target> --dest <dir> [--local-dir <dir>] [--channel <ch>] [--version <ver>] [--wait-seconds <sec>]");
     process.exit(2);
   }
   const spec = CLI_BINARIES[target];
   if (!spec) {
     console.error(`Unsupported CLI target '${target}'. Expected one of: ${Object.keys(CLI_BINARIES).join(", ")}`);
     process.exit(2);
+  }
+
+  const localDir = (args["local-dir"] || process.env.OPENCODE_CLI_DIR || "").trim();
+  if (localDir) {
+    const pkgDir = spec.pkg.replace(/^@opencode\//, "");
+    const srcBin = join(localDir, pkgDir, "bin", spec.bin);
+    const srcPkg = join(localDir, pkgDir, "package.json");
+    if (!existsSync(srcBin)) {
+      throw new Error(`Missing prebuilt CLI binary at ${srcBin}`);
+    }
+    if (!existsSync(srcPkg)) {
+      throw new Error(`Missing prebuilt CLI package.json at ${srcPkg}`);
+    }
+    const parsed = JSON.parse(readFileSync(srcPkg, "utf8"));
+    const version = typeof parsed?.version === "string" ? parsed.version.trim() : "";
+    if (!version) {
+      throw new Error(`Invalid or empty version in ${srcPkg}`);
+    }
+    if (statSync(srcBin).size === 0) {
+      throw new Error(`Prebuilt CLI binary is empty: ${srcBin}`);
+    }
+    console.error(`fetch-cli: staging local ${spec.pkg}@${version} from ${localDir}`);
+    stageBinary(srcBin, version, spec, destDir);
+    return;
   }
 
   const versionSpec =
@@ -255,27 +308,7 @@ async function main() {
       throw new Error(`Missing expected binary ${extracted} in ${spec.pkg}@${version}`);
     }
 
-    mkdirSync(destDir, { recursive: true });
-    const destName = spec.os === "win32" ? "opencode-cli.exe" : "opencode-cli";
-    const destBin = join(destDir, destName);
-    const destVer = join(destDir, "opencode-cli.version");
-    copyFileSync(extracted, destBin);
-    if (spec.os !== "win32" && process.platform !== "win32") {
-      chmodSync(destBin, 0o755);
-    }
-    const size = statSync(destBin).size;
-    if (size === 0) {
-      throw new Error(`Bundled CLI is empty: ${destBin}`);
-    }
-    if (spec.os === "darwin" && process.platform === "darwin") {
-      const actualArch = execFileSync("lipo", ["-archs", destBin], { encoding: "utf8" }).trim();
-      if (actualArch !== spec.lipo) {
-        throw new Error(`Bundled CLI arch '${actualArch}', expected '${spec.lipo}'`);
-      }
-      execFileSync("codesign", ["--force", "--sign", "-", destBin], { stdio: "inherit" });
-    }
-    writeFileSync(destVer, `${version}\n`, "utf8");
-    console.error(`fetch-cli: staged ${destBin} (${version}, ${size} bytes)`);
+    stageBinary(extracted, version, spec, destDir);
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
