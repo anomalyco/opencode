@@ -521,8 +521,57 @@ fn unlink_node(tx: Option<&Transaction>, path: &Path, is_root: bool) -> io::Resu
     mark_delete(&h)
 }
 
+/// Handle-bound, reparse-point-safe single-file deletion.
+///
+/// Opens `path` with `FILE_FLAG_OPEN_REPARSE_POINT` and exclusive write/delete (`share = 0`) so
+/// mapped executables and DLLs fail fast, verifies on the open handle that it is a regular
+/// non-reparse file, clears read-only if needed, and marks it deleted via `FileDispositionInfo`.
+pub(super) fn remove_file_safe(path: &Path) -> io::Result<()> {
+    let h = match open_plain(path, GENERIC_WRITE | DELETE | FILE_READ_ATTRIBUTES, 0) {
+        Ok(h) => h,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            let attr_h = match open_plain(path, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES, 0) {
+                Ok(h) => h,
+                Err(e2) if e2.kind() == io::ErrorKind::NotFound => return Ok(()),
+                Err(_) => return Err(e),
+            };
+            let attrs = handle_attrs(&attr_h)?;
+            if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return Err(io::Error::other("not following an update reparse point"));
+            }
+            if attrs & FILE_ATTRIBUTE_DIRECTORY != 0 {
+                return Err(io::Error::other("expected a regular file, found a directory"));
+            }
+            if attrs & FILE_ATTRIBUTE_READONLY == 0 {
+                return Err(e);
+            }
+            clear_readonly(&attr_h, attrs)?;
+            drop(attr_h);
+            match open_plain(path, GENERIC_WRITE | DELETE | FILE_READ_ATTRIBUTES, 0) {
+                Ok(h) => h,
+                Err(e2) if e2.kind() == io::ErrorKind::NotFound => return Ok(()),
+                Err(e2) => return Err(e2),
+            }
+        }
+        Err(e) => return Err(e),
+    };
+    let attrs = handle_attrs(&h)?;
+    if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(io::Error::other("not following an update reparse point"));
+    }
+    if attrs & FILE_ATTRIBUTE_DIRECTORY != 0 {
+        return Err(io::Error::other("expected a regular file, found a directory"));
+    }
+    if attrs & FILE_ATTRIBUTE_READONLY != 0 {
+        clear_readonly(&h, attrs)?;
+    }
+    mark_delete(&h)
+}
+
 /// Identifies a verified bundle across a same-volume rename on NTFS, ReFS (128-bit `FileIdInfo`),
-/// and filesystems without stable file IDs (`exe_len` + `exe_sha256`).
+/// and filesystems without stable file IDs (`exe_len` + `exe_sha256`, plus companion `dll_len` +
+/// `dll_sha256` for packaged thin-launcher builds).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct BundleId {
     #[serde(default)]
@@ -531,46 +580,149 @@ pub(crate) struct BundleId {
     pub exe_len: u64,
     #[serde(default)]
     pub exe_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dll_len: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dll_sha256: Option<String>,
 }
 
 pub(crate) fn identify(dir: &Path) -> io::Result<BundleId> {
-    let exe = dir.join(super::EXE);
-    if fs::symlink_metadata(dir)?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-        return Err(io::Error::other("bundle directory is a reparse point"));
+    let dir_meta = fs::symlink_metadata(dir)?;
+    if dir_meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 || !dir_meta.is_dir() {
+        return Err(io::Error::other("bundle directory is missing or a reparse point"));
     }
+    let exe = dir.join(super::EXE);
     let meta = fs::symlink_metadata(&exe)?;
     if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 || !meta.is_file() {
         return Err(io::Error::other("bundle executable is missing or a reparse point"));
     }
     let (exe_len, exe_sha256) = hash_file(&exe)?;
-    let file_id = pair_file_id(dir, &exe);
-    Ok(BundleId { file_id, exe_len, exe_sha256 })
+    let dll = dir.join(super::DLL);
+    let (dll_path, dll_len, dll_sha256) = match fs::symlink_metadata(&dll) {
+        Ok(dll_meta) => {
+            if dll_meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 || !dll_meta.is_file() {
+                return Err(io::Error::other("bundle library is not a regular file or is a reparse point"));
+            }
+            let (len, sha) = hash_file(&dll)?;
+            (Some(dll.as_path()), Some(len), Some(sha))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (None, None, None),
+        Err(e) => return Err(e),
+    };
+    let file_id = bundle_file_id(dir, &exe, dll_path);
+    Ok(BundleId { file_id, exe_len, exe_sha256, dll_len, dll_sha256 })
 }
 
 pub(crate) fn matches_id(dir: &Path, expected: &BundleId) -> bool {
+    matches_id_inner(dir, expected, None)
+}
+
+/// Like [`matches_id`], but allows a legacy pre-DLL receipt (`dll_len == None && dll_sha256 == None`)
+/// to match a thin-launcher directory only when `opencode-desktop.dll`'s PE version positively
+/// equals `expected_version`.
+pub(crate) fn matches_id_for_version(dir: &Path, expected: &BundleId, expected_version: &str) -> bool {
+    matches_id_inner(dir, expected, Some(expected_version))
+}
+
+fn normalize_version(v: &str) -> &str {
+    let trimmed = v.trim();
+    trimmed.strip_prefix('v').unwrap_or(trimmed)
+}
+
+fn matches_id_inner(dir: &Path, expected: &BundleId, expected_version: Option<&str>) -> bool {
     let exe = dir.join(super::EXE);
     let Ok(dir_meta) = fs::symlink_metadata(dir) else { return false };
     let Ok(exe_meta) = fs::symlink_metadata(&exe) else { return false };
-    if (dir_meta.file_attributes() | exe_meta.file_attributes()) & FILE_ATTRIBUTE_REPARSE_POINT != 0 || !exe_meta.is_file() {
+    if (dir_meta.file_attributes() | exe_meta.file_attributes()) & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || !dir_meta.is_dir()
+        || !exe_meta.is_file()
+    {
         return false;
     }
     if expected.exe_len != 0 && exe_meta.len() != expected.exe_len {
         return false;
     }
-    if let Some(want) = &expected.file_id
-        && pair_file_id(dir, &exe).as_ref() == Some(want)
+    let dll = dir.join(super::DLL);
+    let dll_meta = match fs::symlink_metadata(&dll) {
+        Ok(m) => {
+            if m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 || !m.is_file() {
+                return false;
+            }
+            Some(m)
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(_) => return false,
+    };
+    let expects_dll = expected.dll_len.is_some() || expected.dll_sha256.is_some();
+    if expects_dll {
+        let Some(dm) = &dll_meta else { return false };
+        if let Some(want_len) = expected.dll_len
+            && dm.len() != want_len
+        {
+            return false;
+        }
+    }
+    // A legacy pre-DLL receipt cannot match a thin-launcher directory on `exe_sha256` or `dir/exe`
+    // alone because `/Brepro` thin launchers are byte-identical across releases: require the
+    // companion DLL's PE version to positively match `expected_version`.
+    let legacy_thin = !expects_dll && dll_meta.is_some();
+    let legacy_version_ok = || {
+        let Some(want_ver) = expected_version.map(normalize_version).filter(|v| !v.is_empty()) else {
+            return false;
+        };
+        win_install::bundle_version(dir).as_deref().map(normalize_version) == Some(want_ver)
+    };
+    if let Some(want) = &expected.file_id {
+        if !legacy_thin
+            && bundle_file_id(dir, &exe, dll_meta.is_some().then_some(dll.as_path())).as_ref() == Some(want)
+        {
+            return true;
+        }
+        if legacy_thin
+            && (bundle_file_id(dir, &exe, Some(dll.as_path())).as_ref() == Some(want)
+                || bundle_file_id(dir, &exe, None).as_ref() == Some(want))
+            && legacy_version_ok()
+        {
+            return true;
+        }
+    }
+    if expected.exe_sha256.is_empty()
+        || !hash_file(&exe).is_ok_and(|(len, sha)| len == expected.exe_len && sha == expected.exe_sha256)
     {
+        return false;
+    }
+    if legacy_thin {
+        return legacy_version_ok();
+    }
+    if !expects_dll {
         return true;
     }
-    !expected.exe_sha256.is_empty() && hash_file(&exe).is_ok_and(|(len, sha)| len == expected.exe_len && sha == expected.exe_sha256)
+    let Some(want_dll_len) = expected.dll_len else { return false };
+    let Some(want_dll_sha) = expected.dll_sha256.as_deref().filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    hash_file(&dll).is_ok_and(|(len, sha)| len == want_dll_len && sha == want_dll_sha)
 }
 
-fn pair_file_id(dir: &Path, exe: &Path) -> Option<String> {
-    Some(format!("{}/{}", file_id_128(dir)?, file_id_128(exe)?))
+fn bundle_file_id(dir: &Path, exe: &Path, dll: Option<&Path>) -> Option<String> {
+    let dir_id = file_id_128(dir)?;
+    let exe_id = file_id_128(exe)?;
+    match dll {
+        Some(dll) => Some(format!("{dir_id}/{exe_id}/{}", file_id_128(dll)?)),
+        None => Some(format!("{dir_id}/{exe_id}")),
+    }
 }
 
 pub(crate) fn current_file_id(dir: &Path) -> Option<String> {
-    pair_file_id(dir, &dir.join(super::EXE))
+    let exe = dir.join(super::EXE);
+    let dll = dir.join(super::DLL);
+    let dll_path = match fs::symlink_metadata(&dll) {
+        Ok(m) if m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 && m.is_file() => Some(dll.as_path()),
+        Ok(_) => return None,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(_) => return None,
+    };
+    bundle_file_id(dir, &exe, dll_path)
 }
 
 fn file_id_128(path: &Path) -> Option<String> {
@@ -591,7 +743,11 @@ fn file_id_128(path: &Path) -> Option<String> {
 }
 
 fn hash_file(path: &Path) -> io::Result<(u64, String)> {
-    let mut f = fs::File::open(path)?;
+    let mut f = fs::OpenOptions::new().read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path)?;
+    let meta = f.metadata()?;
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 || !meta.is_file() {
+        return Err(io::Error::other("bundle binary is not a regular file or is a reparse point"));
+    }
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     let mut total = 0u64;

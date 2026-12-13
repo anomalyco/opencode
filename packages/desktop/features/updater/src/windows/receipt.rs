@@ -100,14 +100,20 @@ pub(super) fn staged_dir_if_matches(root: &Path, version: &str, sha256: &str) ->
         return None;
     }
     let path = r.staged_path(root);
-    bundle::matches_id(&path, &r.bundle).then_some(path)
+    bundle::matches_id_for_version(&path, &r.bundle, &r.version).then_some(path)
 }
 
 pub(super) fn at(root: &Path) -> Option<Release> {
-    if let Some(mut r) = read(STAGE).filter(|r| bundle::matches_id(root, &r.bundle)) {
-        // Refresh `file_id` at `root` so even on filesystems (FAT32/exFAT) whose synthetic IDs
-        // move across a directory rename, later launches match `file_id` without re-hashing.
-        r.bundle.file_id = bundle::current_file_id(root);
+    if let Some(mut r) = read(STAGE).filter(|r| bundle::matches_id_for_version(root, &r.bundle, &r.version)) {
+        // Upgrade legacy pre-DLL receipts to full DLL identity on promotion; otherwise refresh
+        // `file_id` at `root` so even on filesystems (FAT32/exFAT) whose synthetic IDs move across
+        // a directory rename, later launches match `file_id` without re-hashing.
+        if r.bundle.dll_len.is_none() && r.bundle.dll_sha256.is_none() {
+            let Ok(full) = bundle::identify(root) else { return None };
+            r.bundle = full;
+        } else {
+            r.bundle.file_id = bundle::current_file_id(root);
+        }
         if let Ok(value) = serde_json::to_value(&r) {
             opencode_platform::storage::write_json(NAMESPACE, INSTALL, &value);
         }
@@ -118,7 +124,7 @@ pub(super) fn at(root: &Path) -> Option<Release> {
         }
         return Some(r);
     }
-    read(INSTALL).filter(|r| bundle::matches_id(root, &r.bundle))
+    read(INSTALL).filter(|r| bundle::matches_id_for_version(root, &r.bundle, &r.version))
 }
 
 fn write_apply_failure(path: &Path, version: &str, error: &str) -> std::io::Result<()> {

@@ -20,7 +20,7 @@ use windows::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, WAIT_OBJE
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
 use windows::core::HRESULT;
 
-use crate::EXE;
+use crate::{DLL, EXE};
 
 const REPARSE: u32 = 0x0400;
 
@@ -199,7 +199,9 @@ pub fn process_gone(pid: u32) -> bool {
     }
 }
 
-fn parse_comparable_version(v: &str) -> Option<([u32; 3], Option<(&str, u64)>)> {
+type ComparableVersion<'a> = ([u32; 3], Option<(&'a str, u64)>);
+
+fn parse_comparable_version(v: &str) -> Option<ComparableVersion<'_>> {
     let trimmed = v.trim();
     let v = trimmed.strip_prefix('v').unwrap_or(trimmed);
     let (core, pre) = match v.split_once('-') {
@@ -306,12 +308,25 @@ pub fn should_retire_legacy_staged(entry_name: &str, path: &Path, ctx: &ReadySwe
     version_superseded_in_ctx(&cand_ver, ctx)
 }
 
-/// Reads `ProductVersion` (falling back to `FileVersion`) from `dir\opencode-desktop.exe`'s PE
-/// version resource without executing the binary or following symlinks/reparse points.
+/// Reads `ProductVersion` (falling back to `FileVersion`) from `dir\opencode-desktop.dll` when
+/// present (packaged thin-launcher builds embed a frozen version in `opencode-desktop.exe` and
+/// the real release version in `opencode-desktop.dll`), falling back to `dir\opencode-desktop.exe`
+/// for single-exe builds without executing either binary or following symlinks/reparse points.
 pub fn bundle_version(dir: &Path) -> Option<String> {
     let dir_meta = std::fs::symlink_metadata(dir).ok()?;
     if is_reparse_or_symlink(&dir_meta) || !dir_meta.is_dir() {
         return None;
+    }
+    let dll = dir.join(DLL);
+    match std::fs::symlink_metadata(&dll) {
+        Ok(dll_meta) => {
+            if is_reparse_or_symlink(&dll_meta) || !dll_meta.is_file() {
+                return None;
+            }
+            return read_pe_version(&dll);
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(_) => return None,
     }
     let exe = dir.join(EXE);
     let exe_meta = std::fs::symlink_metadata(&exe).ok()?;
@@ -380,14 +395,16 @@ fn query_translations(data: &[u8]) -> Vec<(u16, u16)> {
     let Some(raw) = query_bytes(data, r"\VarFileInfo\Translation", 1) else {
         return Vec::new();
     };
-    raw.chunks_exact(4)
-        .map(|c| (u16::from_le_bytes([c[0], c[1]]), u16::from_le_bytes([c[2], c[3]])))
+    raw.as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&c| (u16::from_le_bytes([c[0], c[1]]), u16::from_le_bytes([c[2], c[3]])))
         .collect()
 }
 
 fn query_version_string(data: &[u8], sub_block: &str) -> Option<String> {
     let raw = query_bytes(data, sub_block, 2)?;
-    let units: Vec<u16> = raw.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    let units: Vec<u16> = raw.as_chunks::<2>().0.iter().map(|&c| u16::from_le_bytes(c)).collect();
     let nul = units.iter().position(|&u| u == 0).unwrap_or(units.len());
     let text = String::from_utf16(&units[..nul]).ok()?;
     let trimmed = text.trim();
