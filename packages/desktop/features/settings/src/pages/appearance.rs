@@ -10,7 +10,7 @@ use opencode_ui::terminal_font::{
 };
 use rune::{El, Family, Link, LinkPaint, Span, TextEdit, TextStyle, Tx, col, el, text};
 
-use super::{BODY, header, page, select, select_some, text_field, text_field_with_commit};
+use super::{BODY, font_suggest, header, page, select, select_some};
 use crate::host::SettingsHost;
 use crate::preferences::{self, ChoiceCurrent, ChoiceWrite, PreferenceKey, PreferencePage, PreferenceRow, RowDescription, map_options};
 use crate::types::{CODE_FONTS, Font, ReduceMotion, Renderer, RendererOverride, Scheme, TERMINAL_FONTS, TextRenderer, UI_FONTS, ZOOM_LEVELS};
@@ -89,6 +89,8 @@ pub struct Fields {
     pub ui: TextEdit,
     pub code: TextEdit,
     pub terminal: TextEdit,
+    /// The installed-font suggestion list (`font_suggest`), open under whichever field is typing.
+    pub suggest: font_suggest::State,
     terminal_edit: TerminalFontEdit,
 }
 
@@ -100,6 +102,7 @@ impl Fields {
             ui: named(&s.ui_font_name, UI_FONTS[s.ui_font.min(UI_FONTS.len() - 1)].name, s.ui_font == 0),
             code: named(&s.code_font_name, CODE_FONTS[s.code_font.min(CODE_FONTS.len() - 1)].name, s.code_font == 0),
             terminal: named(&s.terminal_font_name, TERMINAL_FONTS[s.terminal_font.min(TERMINAL_FONTS.len() - 1)], s.terminal_font == 3),
+            suggest: font_suggest::State::Closed,
             terminal_edit: TerminalFontEdit::Synced,
         }
     }
@@ -130,12 +133,14 @@ fn ui_changed(s: &mut dyn SettingsHost, tx: &mut Tx) {
     let typed = s.settings_pages().fonts.ui.text.trim().to_owned();
     let (index, custom) = resolve_bundled_font(&UI_FONTS, &typed);
     s.set_ui_font(index, custom, tx);
+    font_suggest::typed(s, font_suggest::Field::Ui, tx);
 }
 
 fn code_changed(s: &mut dyn SettingsHost, tx: &mut Tx) {
     let typed = s.settings_pages().fonts.code.text.trim().to_owned();
     let (index, custom) = resolve_bundled_font(&CODE_FONTS, &typed);
     s.set_code_font(index, custom, tx);
+    font_suggest::typed(s, font_suggest::Field::Code, tx);
 }
 
 fn terminal_target(typed: &str) -> (usize, &str) {
@@ -166,6 +171,7 @@ fn terminal_changed(s: &mut dyn SettingsHost, tx: &mut Tx) {
     if effect == TerminalFontEffect::Apply && !terminal_matches_saved(s.settings(), index, custom) {
         s.set_terminal_font(index, custom, tx);
     }
+    font_suggest::typed(s, font_suggest::Field::Terminal, tx);
 }
 
 fn take_pending_terminal_font(s: &mut dyn SettingsHost) -> Option<(usize, String)> {
@@ -303,7 +309,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
                 "settings-ui-font",
                 t!("settings.general.row.uiFont.title"),
                 t!("settings.general.row.uiFont.description"),
-                text_field::<H>(p, "settings-ui-font-input", t!("settings.general.row.uiFont.title"), UI_DEFAULT, &f.ui, face(Family::Sans), |st| &mut st.fonts.ui, ui_changed),
+                font_suggest::field::<H>(s, p, "settings-ui-font-input", t!("settings.general.row.uiFont.title"), UI_DEFAULT, &f.ui, face(Family::Sans), |st| &mut st.fonts.ui, ui_changed, None, font_suggest::Field::Ui),
             ),
         ),
         (
@@ -313,7 +319,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
                 "settings-code-font",
                 t!("settings.general.row.font.title"),
                 t!("settings.general.row.font.description"),
-                text_field::<H>(p, "settings-code-font-input", t!("settings.general.row.font.title"), CODE_DEFAULT, &f.code, face(Family::Mono), |st| &mut st.fonts.code, code_changed),
+                font_suggest::field::<H>(s, p, "settings-code-font-input", t!("settings.general.row.font.title"), CODE_DEFAULT, &f.code, face(Family::Mono), |st| &mut st.fonts.code, code_changed, None, font_suggest::Field::Code),
             ),
         ),
         (
@@ -323,17 +329,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
                 "settings-terminal-font",
                 t!("settings.general.row.terminalFont.title"),
                 t!("settings.general.row.terminalFont.description"),
-                text_field_with_commit::<H>(
-                    p,
-                    "settings-terminal-font-input",
-                    t!("settings.general.row.terminalFont.title"),
-                    TERMINAL_DEFAULT,
-                    &f.terminal,
-                    face(terminal_preview_family(st)),
-                    |st| &mut st.fonts.terminal,
-                    terminal_changed,
-                    terminal_commit,
-                ),
+                font_suggest::field::<H>(s, p, "settings-terminal-font-input", t!("settings.general.row.terminalFont.title"), TERMINAL_DEFAULT, &f.terminal, face(terminal_preview_family(st)), |st| &mut st.fonts.terminal, terminal_changed, Some(terminal_commit), font_suggest::Field::Terminal),
             ),
         ),
         (
