@@ -82,7 +82,7 @@ if [ "$BUILD_CEF" = true ]; then
   cef_linux_arm64="$cef_linux_dir/build-cef-linux-arm64/$cef_linux_arm64_name"
   check_linux_sha CEF_LINUX_X64_SHA256 "$cef_linux_x64_name" "$CEF_LINUX_X64_SHA256" "$cef_linux_dir/build-cef-linux-x64/SHA256SUMS"
   check_linux_sha CEF_LINUX_ARM64_SHA256 "$cef_linux_arm64_name" "$CEF_LINUX_ARM64_SHA256" "$cef_linux_dir/build-cef-linux-arm64/SHA256SUMS"
-  cef_files=$(upload_files_at "bin/browser-cef-$CEF_VERSION" \
+  cef_files=$(upload_files_content_addressed "bin/browser-cef-$CEF_VERSION" \
     "$cef_win_x64" "$cef_win_arm64" "$cef_mac_arm64" "$cef_mac_x64" "$cef_linux_x64" "$cef_linux_arm64")
   cef_targets=$(jq -n --arg ver "$CEF_VERSION" --argjson f "$cef_files" '{
     "windows-x64-cef":   $f["OpenCode-Browser-CEF-\($ver)-windows-x64.tar.zst"],
@@ -93,35 +93,46 @@ if [ "$BUILD_CEF" = true ]; then
     "linux-arm64-cef":   $f["OpenCode-Browser-CEF-\($ver)-linux-arm64.tar.zst"]
   }')
 else
-  [ "$has_live" = true ] || die "BUILD_CEF=false requires an existing live browser-engine index with *-cef targets."
-  live_ver=$(jq -er '.version' "$live")
-  [ "${live_ver%-*}" = "$CEF_VERSION" ] || die "Live browser-engine version '$live_ver' does not match CEF $CEF_VERSION."
-  for target in windows-x64-cef windows-arm64-cef macos-arm64-cef macos-x64-cef linux-x64-cef linux-arm64-cef; do
-    url=$(jq -er --arg t "$target" '.metadata.targets[$t].url' "$live")
-    sha=$(jq -er --arg t "$target" '.metadata.targets[$t].sha256' "$live")
-    file=$(basename "$url")
-    case "$file" in
-      "OpenCode-Browser-CEF-$CEF_VERSION-"*) ;;
-      *) die "Live $target file '$file' does not match CEF $CEF_VERSION." ;;
-    esac
-    if [ "$target" = linux-x64-cef ] && [ "$sha" != "$CEF_LINUX_X64_SHA256" ]; then
-      die "Live linux-x64-cef sha256 '$sha' != planned '$CEF_LINUX_X64_SHA256'."
-    fi
-    if [ "$target" = linux-arm64-cef ] && [ "$sha" != "$CEF_LINUX_ARM64_SHA256" ]; then
-      die "Live linux-arm64-cef sha256 '$sha' != planned '$CEF_LINUX_ARM64_SHA256'."
-    fi
-  done
+  [ "$has_live" = true ] || die "BUILD_CEF=false requires an existing browser-engine index with *-cef targets."
+  cef_entry=$(jq -c --arg cef "$CEF_VERSION" '
+    def valid_cef($targets; $t; $cef):
+      ($targets[$t]) as $e
+      | ($e | type == "object")
+      and ($e.url | type == "string") and ($e.url | contains("OpenCode-Browser-CEF-" + $cef + "-"))
+      and ($e.size | type == "number") and ($e.size > 0) and ($e.size == ($e.size | floor))
+      and ($e.sha256 | type == "string") and ($e.sha256 | test("^[0-9a-f]{64}$"));
+    ((.metadata.revoked_versions // []) + (.metadata.revokedVersions // [])) as $revoked
+    | ([{version: .version, targets: .metadata.targets}] + (.metadata.history // []))
+    | map(select(
+        (.version | type == "string")
+        and (.version | startswith($cef + "-"))
+        and ((.version as $v | any($revoked[]; . == $v)) | not)
+        and (.targets | type == "object")
+        and valid_cef(.targets; "windows-x64-cef"; $cef)
+        and valid_cef(.targets; "windows-arm64-cef"; $cef)
+        and valid_cef(.targets; "macos-arm64-cef"; $cef)
+        and valid_cef(.targets; "macos-x64-cef"; $cef)
+        and valid_cef(.targets; "linux-x64-cef"; $cef)
+        and valid_cef(.targets; "linux-arm64-cef"; $cef)
+      ))
+    | .[0] // empty
+  ' "$live")
+  [ -n "$cef_entry" ] || die "Neither active release nor metadata.history carries valid *-cef targets for CEF $CEF_VERSION."
+  live_cef_x64=$(jq -er '.targets["linux-x64-cef"].sha256' <<< "$cef_entry")
+  live_cef_arm64=$(jq -er '.targets["linux-arm64-cef"].sha256' <<< "$cef_entry")
+  [ "$live_cef_x64" = "$CEF_LINUX_X64_SHA256" ] || die "Existing linux-x64-cef sha256 '$live_cef_x64' != planned '$CEF_LINUX_X64_SHA256'."
+  [ "$live_cef_arm64" = "$CEF_LINUX_ARM64_SHA256" ] || die "Existing linux-arm64-cef sha256 '$live_cef_arm64' != planned '$CEF_LINUX_ARM64_SHA256'."
   cef_targets=$(jq '{
-    "windows-x64-cef":   .metadata.targets["windows-x64-cef"],
-    "windows-arm64-cef": .metadata.targets["windows-arm64-cef"],
-    "macos-arm64-cef":   .metadata.targets["macos-arm64-cef"],
-    "macos-x64-cef":     .metadata.targets["macos-x64-cef"],
-    "linux-x64-cef":     .metadata.targets["linux-x64-cef"],
-    "linux-arm64-cef":   .metadata.targets["linux-arm64-cef"]
-  }' "$live")
+    "windows-x64-cef":   .targets["windows-x64-cef"],
+    "windows-arm64-cef": .targets["windows-arm64-cef"],
+    "macos-arm64-cef":   .targets["macos-arm64-cef"],
+    "macos-x64-cef":     .targets["macos-x64-cef"],
+    "linux-x64-cef":     .targets["linux-x64-cef"],
+    "linux-arm64-cef":   .targets["linux-arm64-cef"]
+  }' <<< "$cef_entry")
 fi
 
-engine_files=$(upload_files_at "bin/browser-engine-$ENGINE_RELEASE_VERSION" \
+engine_files=$(upload_files_content_addressed "bin/browser-engine-$ENGINE_RELEASE_VERSION" \
   "$win_x64_wrap" "$win_arm64_wrap" "$mac_arm64_wrap" "$mac_x64_wrap" "$linux_x64_wrap" "$linux_arm64_wrap" \
   "$win_x64" "$win_arm64" "$mac_arm64" "$mac_x64" "$linux_x64" "$linux_arm64")
 

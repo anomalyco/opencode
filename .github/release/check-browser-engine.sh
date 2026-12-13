@@ -191,21 +191,48 @@ target_valid() {
   ' "$file" > /dev/null
 }
 
-cef_targets_complete_for() {
-  local file=$1 want_cef=$2 live_ver live_cef target rel_url
+# Finds the newest non-revoked release object ({version, targets}) in [live] + metadata.history
+# whose version matches <cef>-* and carries all 6 valid *-cef targets for <cef>.
+find_cef_entry_for() {
+  local file=$1 want_cef=$2
   [ -n "$file" ] || return 1
-  live_ver=$(jq -r '.version' "$file")
-  live_cef="${live_ver%-*}"
-  [ "$live_cef" = "$want_cef" ] || return 1
-  for target in "${CEF_TARGETS[@]}"; do
-    target_valid "$file" "$target" || return 1
-    rel_url=$(jq -r --arg t "$target" '.metadata.targets[$t].url' "$file")
-    case "$rel_url" in
-      *"OpenCode-Browser-CEF-$want_cef-"*) ;;
-      *) return 1 ;;
-    esac
-  done
-  return 0
+  jq -c --arg cef "$want_cef" '
+    def valid_cef($targets; $t; $cef):
+      ($targets[$t]) as $e
+      | ($e | type == "object")
+      and ($e.url | type == "string") and ($e.url | contains("OpenCode-Browser-CEF-" + $cef + "-"))
+      and ($e.size | type == "number") and ($e.size > 0) and ($e.size == ($e.size | floor))
+      and ($e.sha256 | type == "string") and ($e.sha256 | test("^[0-9a-f]{64}$"));
+    ((.metadata.revoked_versions // []) + (.metadata.revokedVersions // [])) as $revoked
+    | ([{version: .version, targets: .metadata.targets}] + (.metadata.history // []))
+    | map(select(
+        (.version | type == "string")
+        and (.version | startswith($cef + "-"))
+        and ((.version as $v | any($revoked[]; . == $v)) | not)
+        and (.targets | type == "object")
+        and valid_cef(.targets; "windows-x64-cef"; $cef)
+        and valid_cef(.targets; "windows-arm64-cef"; $cef)
+        and valid_cef(.targets; "macos-arm64-cef"; $cef)
+        and valid_cef(.targets; "macos-x64-cef"; $cef)
+        and valid_cef(.targets; "linux-x64-cef"; $cef)
+        and valid_cef(.targets; "linux-arm64-cef"; $cef)
+      ))
+    | .[0] // empty
+  ' "$file"
+}
+
+cef_targets_complete_for() {
+  local file=$1 want_cef=$2 found
+  found=$(find_cef_entry_for "$file" "$want_cef") || return 1
+  [ -n "$found" ]
+}
+
+version_in_index_or_history() {
+  local file=$1 want_ver=$2
+  [ -n "$file" ] || return 1
+  jq -e --arg v "$want_ver" '
+    .version == $v or any((.metadata.history // [])[]; (.version // "") == $v)
+  ' "$file" > /dev/null
 }
 
 targets_complete() {
@@ -378,9 +405,10 @@ case "$mode" in
     cef_complete=false
     cef_x64=""
     cef_arm64=""
-    if cef_targets_complete_for "$index_file" "$cef_version"; then
-      cef_x64=$(jq -r '.metadata.targets["linux-x64-cef"].sha256' "$index_file")
-      cef_arm64=$(jq -r '.metadata.targets["linux-arm64-cef"].sha256' "$index_file")
+    cef_entry=$(find_cef_entry_for "$index_file" "$cef_version" || true)
+    if [ -n "$cef_entry" ]; then
+      cef_x64=$(jq -r '.targets["linux-x64-cef"].sha256' <<< "$cef_entry")
+      cef_arm64=$(jq -r '.targets["linux-arm64-cef"].sha256' <<< "$cef_entry")
       [[ "$cef_x64" =~ ^[0-9a-f]{64}$ ]] || die "Invalid linux-x64-cef sha256 '$cef_x64' in $index_url."
       [[ "$cef_arm64" =~ ^[0-9a-f]{64}$ ]] || die "Invalid linux-arm64-cef sha256 '$cef_arm64' in $index_url."
       cef_complete=true
@@ -419,11 +447,10 @@ case "$mode" in
 
   --assert-not-complete)
     index_file=$(fetch_index true)
-    if (cef_targets_complete_for "$index_file" "$cef_version" && targets_complete "$index_file" "$version" "${WRAPPER_TARGETS[@]}" "${ENGINE_TARGETS[@]}") ||
-       (! cef_targets_complete_for "$index_file" "$cef_version" && targets_complete "$index_file" "$version" "${ENGINE_TARGETS[@]}"); then
-      die "Browser engine $version is already complete in $index_url; bump ENGINE_REVISION (or CEF in packages/desktop/apps/browser-engine/Cargo.lock) to publish a new engine."
+    if version_in_index_or_history "$index_file" "$version"; then
+      die "Browser engine $version already exists in $index_url (live or history); bump ENGINE_REVISION to publish a new engine."
     fi
-    echo "ok - $index_url does not yet have complete browser engine $version"
+    echo "ok - $index_url does not yet have browser engine $version"
     ;;
 
   --assert-published)

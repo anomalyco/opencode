@@ -60,7 +60,33 @@ entitlements="$release_dir/entitlements/browser-engine.plist"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-/usr/bin/ditto -x -k "$input" "$work/unpacked"
+expected_root=$([ "$component" = cef ] && echo "Chromium Embedded Framework.framework" || echo "OpenCode Browser Engine.app")
+python3 - "$input" "$expected_root" <<'PY' || die "Refusing unsafe macOS browser-engine archive: $input"
+import sys, zipfile
+
+archive, root_name = sys.argv[1], sys.argv[2]
+prefix = root_name + "/"
+with zipfile.ZipFile(archive, "r") as zf:
+    infos = zf.infolist()
+    if not infos:
+        raise SystemExit("empty zip archive")
+    for info in infos:
+        name = info.filename
+        if not name or name.startswith("/") or "\\" in name or ".." in name.split("/"):
+            raise SystemExit(f"unsafe zip entry path: {name!r}")
+        if (info.external_attr >> 16) & 0o170000 == 0o120000:
+            raise SystemExit(f"disallowed symlink zip entry: {name!r}")
+        if (
+            name != prefix
+            and not name.startswith(prefix)
+            and name != "__MACOSX/"
+            and not name.startswith("__MACOSX/" + prefix)
+        ):
+            raise SystemExit(f"unexpected zip entry outside {root_name}: {name!r}")
+PY
+
+/usr/bin/ditto -x -k --norsrc "$input" "$work/unpacked"
+rm -rf "$work/unpacked/__MACOSX"
 
 check_tree_safety() {
   local root_dir=$1
@@ -181,7 +207,7 @@ if [ "$component" = cef ]; then
   mkdir -p "$out"
   zip="$out/OpenCode-Browser-CEF-$CEF_VERSION-macos-$arch.zip"
   rm -f "$zip"
-  /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$fw" "$zip"
+  /usr/bin/ditto -c -k --norsrc --keepParent "$fw" "$zip"
   # Notarize the signed framework zip with Apple (flat non-versioned frameworks cannot be stapled).
   submit_notary "$zip"
   ls -lh "$zip"
@@ -280,7 +306,7 @@ sign --entitlements "$entitlements" "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
 
 if ! dry_run; then
-  /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$app" "$work/notarize.zip"
+  /usr/bin/ditto -c -k --norsrc --keepParent "$app" "$work/notarize.zip"
   submit_notary "$work/notarize.zip"
   xcrun stapler staple "$app"
   xcrun stapler validate "$app"
@@ -293,5 +319,5 @@ else
   zip="$out/OpenCode-Browser-Engine-$ENGINE_VERSION-macos-$arch.zip"
 fi
 rm -f "$zip"
-/usr/bin/ditto -c -k --sequesterRsrc --keepParent "$app" "$zip"
+/usr/bin/ditto -c -k --norsrc --keepParent "$app" "$zip"
 ls -lh "$zip"

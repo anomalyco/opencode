@@ -2,8 +2,8 @@
 # verify-artifacts.sh <dir>: checks every artifact downloaded into <dir>/<name> against its SHA256SUMS and that it
 # holds exactly the listed files. Artifacts made by sign jobs (sign-*) must also match the manifest digest their
 # job reported (OPENCODE_DIGESTS="name=digest ..."), so an artifact replaced after that job finished is rejected.
-# Deploy jobs set OPENCODE_REQUIRE_DIGESTS=true: every artifact must match a reported digest, because the digest
-# is what ties the bytes to the build job that made them.
+# When OPENCODE_REQUIRE_DIGESTS=true, every downloaded artifact must match a reported digest AND every declared
+# digest in OPENCODE_DIGESTS must be present and verified (so a missing artifact cannot silently pass).
 . "$(dirname "$0")/lib.sh"
 
 root=$(posix "$1")
@@ -21,6 +21,8 @@ if [ -f "$root/SHA256SUMS" ]; then
   mv "$staging" "$root/$name"
 fi
 shopt -s nullglob
+verified_names=" "
+verified_count=0
 for dir in "$root"/*/; do
   name=$(basename "$dir")
   digest=""
@@ -39,5 +41,23 @@ for dir in "$root"/*/; do
     diff <(find . -type f ! -name SHA256SUMS | sed 's|^\./||' | LC_ALL=C sort) <(cut -c67- SHA256SUMS | LC_ALL=C sort) ||
       die "Unexpected files in $name"
   )
+  verified_names="$verified_names$name "
+  verified_count=$((verified_count + 1))
   echo "verified $name${digest:+ ($digest)}"
 done
+
+if [ "${OPENCODE_REQUIRE_DIGESTS:-false}" = true ]; then
+  declared_count=0
+  for pair in ${OPENCODE_DIGESTS:-}; do
+    [ -n "$pair" ] || continue
+    declared_name=${pair%%=*}
+    declared_digest=${pair#*=}
+    [[ "$declared_digest" =~ ^[0-9a-f]{64}$ ]] || die "Invalid or empty expected digest for $declared_name"
+    case "$verified_names" in
+      *" $declared_name "*) ;;
+      *) die "Expected artifact '$declared_name' was not downloaded into $root" ;;
+    esac
+    declared_count=$((declared_count + 1))
+  done
+  [ "$declared_count" -gt 0 ] || [ "$verified_count" -gt 0 ] || die "No artifacts found in $root"
+fi

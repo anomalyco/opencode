@@ -58,11 +58,17 @@ with zipfile.ZipFile(archive, "r") as zf:
             raise SystemExit(f"unsafe zip entry path: {name!r}")
         if (info.external_attr >> 16) & 0o170000 == 0o120000:
             raise SystemExit(f"disallowed symlink zip entry: {name!r}")
-        if name != prefix and not name.startswith(prefix):
+        if (
+            name != prefix
+            and not name.startswith(prefix)
+            and name != "__MACOSX/"
+            and not name.startswith("__MACOSX/" + prefix)
+        ):
             raise SystemExit(f"unexpected zip entry outside {root_app}: {name!r}")
 PY
 
-/usr/bin/ditto -x -k "$input" "$work/unpacked"
+/usr/bin/ditto -x -k --norsrc "$input" "$work/unpacked"
+rm -rf "$work/unpacked/__MACOSX"
 app="$work/unpacked/$app_name.app"
 if [ ! -d "$app" ] || [ -L "$app" ] || [ "$(find "$work/unpacked" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" != 1 ]; then
   die "The macOS build archive must hold exactly $app_name.app."
@@ -156,14 +162,14 @@ sign --entitlements "$release_dir/entitlements/desktop.plist" "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
 
 if ! dry_run; then
-  /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$app" "$work/notarize.zip"
+  /usr/bin/ditto -c -k --norsrc --keepParent "$app" "$work/notarize.zip"
   notarize "$work/notarize.zip"
   xcrun stapler staple "$app"
   xcrun stapler validate "$app"
 fi
 
 rm -f "$zip" "$tar_zst" "$dmg"
-/usr/bin/ditto -c -k --sequesterRsrc --keepParent "$app" "$zip"
+/usr/bin/ditto -c -k --norsrc --keepParent "$app" "$zip"
 # Strip macOS extended attributes / AppleDouble ._ files so codesign --verify --deep --strict
 # and xcrun stapler validate stay identical across .tar.zst, .zip, and .dmg.
 COPYFILE_DISABLE=1 /usr/bin/tar --format paxr --no-xattrs --no-mac-metadata -C "$work/unpacked" -cf - "$app_name.app" | zstd -T0 -19 -q -o "$tar_zst"

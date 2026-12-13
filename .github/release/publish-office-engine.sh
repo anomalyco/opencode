@@ -55,7 +55,7 @@ if ! dry_run; then
   bash "$release_dir/check-office-engine.sh" "${check_args[@]}"
 fi
 
-office_files=$(upload_files_at "bin/office-engine-$OFFICE_RELEASE_VERSION" \
+office_files=$(upload_files_content_addressed "bin/office-engine-$OFFICE_RELEASE_VERSION" \
   "$win_x64" "$win_arm64" "$mac_arm64" "$mac_x64" "$linux_x64" "$linux_arm64")
 
 targets=$(jq -n --arg ver "$OFFICE_VERSION" --argjson f "$office_files" '{

@@ -278,10 +278,10 @@ case "$mode" in
 
   --assert-not-complete)
     index_file=$(fetch_index true)
-    if index_complete "$index_file"; then
-      die "Office engine $version is already complete in $index_url; bump OFFICE_ENGINE_REVISION or BetterOffice to publish a new engine."
+    if [ -n "$index_file" ] && jq -e --arg v "$version" '.version == $v or any((.metadata.history // [])[]; (.version // "") == $v)' "$index_file" > /dev/null; then
+      die "Office engine $version already exists in $index_url (live or history); bump OFFICE_ENGINE_REVISION to publish a new engine."
     fi
-    echo "ok - $index_url does not yet have complete office engine $version"
+    echo "ok - $index_url does not yet have office engine $version"
     ;;
 
   --assert-published)

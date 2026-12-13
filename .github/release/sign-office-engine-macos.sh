@@ -19,7 +19,32 @@ expected_cpu=$([ "$arch" = arm64 ] && echo arm64 || echo x86_64)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-/usr/bin/ditto -x -k "$input" "$work/unpacked"
+python3 - "$input" "OpenCode Office Engine.app" <<'PY' || die "Refusing unsafe macOS office-engine archive: $input"
+import sys, zipfile
+
+archive, root_name = sys.argv[1], sys.argv[2]
+prefix = root_name + "/"
+with zipfile.ZipFile(archive, "r") as zf:
+    infos = zf.infolist()
+    if not infos:
+        raise SystemExit("empty zip archive")
+    for info in infos:
+        name = info.filename
+        if not name or name.startswith("/") or "\\" in name or ".." in name.split("/"):
+            raise SystemExit(f"unsafe zip entry path: {name!r}")
+        if (info.external_attr >> 16) & 0o170000 == 0o120000:
+            raise SystemExit(f"disallowed symlink zip entry: {name!r}")
+        if (
+            name != prefix
+            and not name.startswith(prefix)
+            and name != "__MACOSX/"
+            and not name.startswith("__MACOSX/" + prefix)
+        ):
+            raise SystemExit(f"unexpected zip entry outside {root_name}: {name!r}")
+PY
+
+/usr/bin/ditto -x -k --norsrc "$input" "$work/unpacked"
+rm -rf "$work/unpacked/__MACOSX"
 app="$work/unpacked/OpenCode Office Engine.app"
 if [ ! -d "$app" ] || [ -L "$app" ] || [ "$(find "$work/unpacked" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" != 1 ]; then
   die "The macOS office engine build archive must hold exactly OpenCode Office Engine.app."
@@ -81,7 +106,7 @@ codesign --force --options runtime "${sign_args[@]}" --sign "$identity" "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
 
 if ! dry_run; then
-  /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$app" "$work/notarize.zip"
+  /usr/bin/ditto -c -k --norsrc --keepParent "$app" "$work/notarize.zip"
   xcrun notarytool submit "$work/notarize.zip" \
     --key "$notary_key" \
     --key-id "$APPLE_NOTARY_KEY_ID" \
@@ -97,5 +122,5 @@ fi
 mkdir -p "$out"
 zip="$out/OpenCode-Office-Engine-$OFFICE_VERSION-macos-$arch.zip"
 rm -f "$zip"
-/usr/bin/ditto -c -k --sequesterRsrc --keepParent "$app" "$zip"
+/usr/bin/ditto -c -k --norsrc --keepParent "$app" "$zip"
 ls -lh "$zip"

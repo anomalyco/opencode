@@ -82,6 +82,80 @@ upload_files_at() {
   done | jq -s 'add'
 }
 
+# Uploads files to write-once digest-qualified R2 keys opencode.ai/files/<prefix>/<sha256>/<name>
+# and prints the update-server file map keyed by <name>. Reuses an existing identical object
+# without overwriting, and fails hard if an existing object differs in size or stored sha256.
+upload_files_content_addressed() {
+  local prefix=$1
+  shift
+  prefix=${prefix#/}
+  prefix=${prefix%/}
+  [ -n "$prefix" ] || die "Missing R2 upload prefix"
+  if [ "$#" -eq 0 ]; then
+    printf '{}\n'
+    return 0
+  fi
+  local credentials=false
+  for file in "$@"; do
+    test -s "$file" || die "Missing release file: $file"
+    local name type file_sha file_size key
+    name=$(basename "$file")
+    file_sha=$(sha256 "$file" | cut -c1-64)
+    file_size=$(size "$file")
+    key="$prefix/$file_sha/$name"
+    case "$name" in
+      *.tar.gz) type=application/gzip ;;
+      *.tar.zst) type=application/zstd ;;
+      *.zip) type=application/zip ;;
+      *) type=application/octet-stream ;;
+    esac
+    if dry_run; then
+      echo "dry-run write-once upload: $key" >&2
+    else
+      if [ "$credentials" = false ]; then
+        r2_credentials
+        credentials=true
+      fi
+      upload_file_write_once "$file" "$key" "$type" "$name" "$file_sha" "$file_size" || die "Write-once upload failed: $key"
+    fi
+    jq -n --arg name "$name" --arg url "https://opencode.ai/files/$key" \
+      --arg sha256 "$file_sha" --argjson size "$file_size" \
+      '{($name): {url: $url, sha256: $sha256, size: $size}}'
+  done | jq -s 'add'
+}
+
+# Write-once upload to R2: reuses an existing object only when ContentLength (and sha256 metadata
+# if present) match exactly; refuses to overwrite conflicting bytes.
+upload_file_write_once() {
+  local file=$1 key=$2 type=$3 download_name=$4 expected_sha=$5 expected_size=$6
+  local endpoint="https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com" existing_json existing_size existing_sha attempt
+  if existing_json=$(aws s3api head-object --bucket opencode-production-files --key "$key" --endpoint-url "$endpoint" --output json 2>/dev/null); then
+    existing_size=$(jq -r '.ContentLength // ""' <<< "$existing_json")
+    existing_sha=$(jq -r '.Metadata.sha256 // ""' <<< "$existing_json")
+    if [ "$existing_size" != "$expected_size" ]; then
+      die "Refusing to overwrite immutable R2 object $key (existing size $existing_size != $expected_size)"
+    fi
+    if [ -n "$existing_sha" ] && [ "$existing_sha" != "$expected_sha" ]; then
+      die "Refusing to overwrite immutable R2 object $key (existing sha256 $existing_sha != $expected_sha)"
+    fi
+    echo "reusing existing immutable R2 object: $key ($expected_size bytes)" >&2
+    return 0
+  fi
+  for attempt in 1 2 3; do
+    if aws s3 cp "$file" "s3://opencode-production-files/$key" --only-show-errors --endpoint-url "$endpoint" \
+      --content-type "$type" --content-disposition "attachment; filename=\"$download_name\"" \
+      --cache-control "public, max-age=31536000, immutable" \
+      --metadata "sha256=$expected_sha" >&2 &&
+      [ "$(aws s3api head-object --bucket opencode-production-files --key "$key" --endpoint-url "$endpoint" \
+        --query ContentLength --output text)" = "$expected_size" ]; then
+      return 0
+    fi
+    echo "::warning::Upload attempt $attempt failed: $key" >&2
+    sleep $((attempt * 5))
+  done
+  return 1
+}
+
 # Uploads files to opencode.ai/files/bin/<version>/ and prints the update-server file map.
 upload_files() {
   upload_files_at "bin/$OPENCODE_VERSION" "$@"
