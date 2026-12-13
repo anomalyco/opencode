@@ -307,18 +307,30 @@ impl App {
     /// `PreviewTabBinding` for isolated preview/artifact tabs first. Fails closed without spawning
     /// a CEF browser when a remote/artifact preview's owning server is signed out or offline.
     pub fn wake_browser_tab(&mut self, tab_id: u64, focused: bool) -> bool {
-        let is_preview = self
+        let (is_preview, remote_grant) = self
             .workspace_panes
             .browser
             .host
             .tab(tab_id)
-            .is_some_and(|t| t.residency().is_hibernated() && t.preview_spec.is_some());
+            .filter(|t| t.residency().is_hibernated())
+            .map(|t| {
+                let is_preview = t.preview_spec.is_some();
+                let remote_url = (!t.prompts.agent_driven
+                    && matches!(t.context, ContextKind::RemoteServer { .. }))
+                .then(|| t.url.clone());
+                (is_preview, remote_url)
+            })
+            .unwrap_or((false, None));
         if is_preview {
             if !self.preview_server_ready_for_wake(tab_id) {
                 return false;
             }
             let sid = self.browser_tab_session(tab_id).map(str::to_owned);
             self.bind_preview_tab(tab_id, sid.as_deref());
+        }
+        if let Some(url) = remote_grant {
+            let sid = self.browser_tab_session(tab_id).map(str::to_owned);
+            super::rpc::grant_remote_navigation(self, sid.as_deref(), &url);
         }
         let woke = self.workspace_panes.browser.host.wake_tab(tab_id, focused);
         if !woke && is_preview {

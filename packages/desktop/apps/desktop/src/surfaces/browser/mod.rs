@@ -7,6 +7,7 @@
 //! omitted and this module exposes zero-sized no-op stubs.
 
 pub mod links;
+pub mod persist;
 #[cfg(not(target_arch = "wasm32"))]
 mod activity;
 #[cfg(not(target_arch = "wasm32"))]
@@ -205,6 +206,8 @@ mod native {
         /// `browser.proxy.required`, keyed by `tab_id -> "host:port"` so persistent engine refusals
         /// never loop while a fresh tunnel port still auto-recovers once.
         pub(crate) proxy_wake_tried: HashMap<u64, String>,
+        /// Saved tab ID -> rekeyed runtime tab ID while Stage B lazy favicons hydrate.
+        pub(crate) restored_id_map: HashMap<u64, u64>,
     }
 
     pub use super::keys::claims_app_shortcut;

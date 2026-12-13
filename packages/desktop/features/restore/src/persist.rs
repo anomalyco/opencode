@@ -21,8 +21,8 @@ use self::drafts::{drafts_now, sync_active_draft, sync_all_drafts, sync_all_draf
 pub use self::side::{RestoreSideHost, SIDE_REST_MAX_SESSIONS};
 pub(crate) use self::side::hot_side_hash;
 use self::side::{
-    clear_side_rest_cache, note_hot_versions, side_rest_json, sync_side_restore,
-    sync_side_restore_native,
+    clear_side_rest_cache, note_hot_versions, side_rest_json, sync_browser_tabs_restore,
+    sync_side_restore, sync_side_restore_native,
 };
 use crate::state::{
     Digest, PersistDebounce, PersistDebounceEffect, PersistDebounceEvent, PreviewRouteDebounce,
@@ -129,7 +129,7 @@ fn global_entries() -> [GlobalEntry; 6] {
 /// panels of sessions with a tab open here are `side` (in the boot record, the first frame
 /// draws them); up to `side::SIDE_REST_MAX_SESSIONS` other sessions' are `side.rest`, read after
 /// it, so neither row grows without bound (3,600 sessions made `side.rest` 1.2 MB).
-fn window_keys(host: &dyn RestoreHost) -> [(&'static str, Value); 6] {
+fn window_keys(host: &dyn RestoreHost) -> [(&'static str, Value); 9] {
     let tabs = host.tabs();
     let route = host.route();
     let hot = |k: &str| {
@@ -141,6 +141,9 @@ fn window_keys(host: &dyn RestoreHost) -> [(&'static str, Value); 6] {
         ("tabs.recent", tabs_recent_json(host)),
         ("side", host.side_json_where(&hot)),
         ("side.rest", side_rest_json(host, &|k| !hot(k))),
+        ("browser.tabs", host.browser_tabs_json_where(&hot)),
+        ("browser.tabs.rest", host.browser_tabs_json_where(&|k| !hot(k))),
+        ("browser.tabs.icons", host.browser_tabs_icons_json()),
         ("tabs.closed", tabs_closed_json(host)),
         ("rune.closedDrafts", host.closed_drafts_json()),
     ]
@@ -216,6 +219,7 @@ pub(crate) fn restore_stamp(host: &dyn RestoreHost) -> u64 {
         host.sidebar_view_stamp(),
     )
         .hash(&mut h);
+    host.browser_tabs_stamp().hash(&mut h);
     if let Some(expanded) = host.organize_expanded() {
         organize_expanded_sorted(expanded).hash(&mut h);
     }
@@ -358,7 +362,9 @@ fn poll_restore_versioned_after_side(
     host: &mut dyn RestoreHost,
     prev: Option<RestoreVersions>,
     v: RestoreVersions,
+    now: bool,
 ) {
+    sync_browser_tabs_restore(host, prev, v, now);
     // `unread_closed` only changes during `restore_ui` / `hydrate_restore`, both of which
     // invalidate `versions` to `None`.
     if v.hydrated && prev.is_none_or(|p| !p.hydrated || p.closed != v.closed) {
@@ -401,7 +407,7 @@ fn poll_restore_versioned(host: &mut dyn RestoreHost, v: RestoreVersions, now: b
         return;
     }
     sync_side_restore(host, prev, v, deferred, now);
-    poll_restore_versioned_after_side(host, prev, v);
+    poll_restore_versioned_after_side(host, prev, v, now);
 }
 
 fn poll_restore_versioned_side(host: &mut dyn RestoreSideHost, v: RestoreVersions, now: bool) {
@@ -413,7 +419,7 @@ fn poll_restore_versioned_side(host: &mut dyn RestoreSideHost, v: RestoreVersion
         return;
     }
     sync_side_restore_native(host, prev, v, force_side, now);
-    poll_restore_versioned_after_side(host.as_restore_host_mut(), prev, v);
+    poll_restore_versioned_after_side(host.as_restore_host_mut(), prev, v, now);
 }
 
 /// Journals typed composer draft edits and deletions immediately while layout/tab/side rows wait
@@ -721,7 +727,7 @@ fn poll_restore_mode(host: &mut dyn RestoreHost, now: bool) {
     for (key, value) in window_keys(host) {
         // The closed tabs and the other sessions' panels on disk aren't in memory until the
         // window is hydrated.
-        if is_hydrated || !matches!(key, "tabs.closed" | "rune.closedDrafts" | "side.rest") {
+        if is_hydrated || !matches!(key, "tabs.closed" | "rune.closedDrafts" | "side.rest" | "browser.tabs.rest" | "browser.tabs.icons") {
             save_window_if_changed(host, key, value);
         }
     }

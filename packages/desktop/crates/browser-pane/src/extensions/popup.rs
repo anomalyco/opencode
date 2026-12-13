@@ -164,6 +164,7 @@ impl BrowserHost {
                 self.clear_tab_ime(tab_id);
                 surface.clear();
                 self.surfaces.lock().unwrap_or_else(PoisonError::into_inner).remove(&tab_id);
+                crate::client::release_claimed_tab_id(tab_id);
                 self.send(HostMsg::CloseTab { tab_id });
                 if focus_engine && was_focused && let Some(owner) = about_tab.or(self.focused_tab) {
                     self.restore_active_tab_focus(owner);

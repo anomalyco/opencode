@@ -215,6 +215,7 @@ impl BrowserHost {
                 self.clear_tab_ime(tab_id);
                 let fatal_close = if let Some(pos) = self.tabs.iter().position(|t| t.id == tab_id) {
                     let removed = self.tabs.remove(pos);
+                    super::super::release_claimed_tab_id(tab_id);
                     removed.surface.clear();
                     self.surfaces.lock().unwrap_or_else(PoisonError::into_inner).remove(&tab_id);
                     self.extensions.filter_gate.cancel_tab(tab_id);

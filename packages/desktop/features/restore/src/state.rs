@@ -257,6 +257,7 @@ pub struct RestoreVersions {
     pub closed: u64,
     pub project_state: u64,
     pub side: u64,
+    pub browser: u64,
     pub restore: u64,
     pub add_menu: u64,
     pub quote: u64,
@@ -361,6 +362,10 @@ pub struct Restore {
     /// `true` when a scheduled poll deferred `side` / `side.rest` persistence during an active
     /// resize drag, cleared on the first flush after drag end/cancel or on `poll_restore_now`.
     pub(crate) side_deferred: Cell<bool>,
+    /// Last verified content stamps of persisted hot/cold browser tabs and favicons (`Cell`).
+    pub(crate) browser_hot_stamp: Cell<Option<u64>>,
+    pub(crate) browser_rest_stamp: Cell<Option<u64>>,
+    pub(crate) browser_icons_stamp: Cell<Option<u64>>,
     /// Last verified 128-bit canonical stamp of all non-empty drafts and their resolved tab keys
     /// (`None` before first full sync, after an active-draft write, or after invalidation).
     pub(crate) drafts_stamp: Cell<Option<(u64, u64)>>,
@@ -512,6 +517,9 @@ impl Restore {
         self.side_rest_stamp.set(None);
         self.side_rest_ver.set(None);
         self.side_deferred.set(false);
+        self.browser_hot_stamp.set(None);
+        self.browser_rest_stamp.set(None);
+        self.browser_icons_stamp.set(None);
         self.drafts_stamp.set(None);
     }
 

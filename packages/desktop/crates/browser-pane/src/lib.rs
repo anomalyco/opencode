@@ -70,7 +70,7 @@ mod trust;
 mod unpack;
 
 pub use address::{bare_url, resolve_address};
-pub use client::{BrowserHost, BrowserTab, CdpEvent};
+pub use client::{BrowserHost, BrowserTab, CdpEvent, RestoredTab};
 pub use surface::{EmbedKeyOutcome, SurfaceImeStamp};
 pub use extensions::{
     ExtensionLifecycleEvent, ExtensionOpenRequest, FILTER_READY_DEADLINE, FilterGateState,

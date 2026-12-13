@@ -70,13 +70,26 @@ impl BrowserHost {
             if let Some(banner) = preserved_notice {
                 t.prompts.blocked_guard = banner;
             }
+            let same_origin = !url_changed
+                || (snap.url == "about:blank" && t.residency.is_waking())
+                || super::residency::same_origin_url(&t.url, &snap.url);
+            let keep_title = snap.loading
+                && same_origin
+                && (snap.title.is_empty() || snap.title == "New tab")
+                && !t.title.is_empty()
+                && t.title != "New tab";
+            let resolved_title = if keep_title { t.title.clone() } else { snap.title };
             let (last_eng_fav, url_favs) = self.tab_favicons.entry(snap.tab_id).or_default();
             let engine_fav_changed = *last_eng_fav != snap.favicon;
             last_eng_fav.clone_from(&snap.favicon);
             let resolved_favicon = if engine_fav_changed {
                 snap.favicon
             } else if url_changed {
-                url_favs.get(&snap.url).cloned().or(snap.favicon)
+                url_favs
+                    .get(&snap.url)
+                    .cloned()
+                    .or(snap.favicon)
+                    .or_else(|| (snap.loading && same_origin).then(|| t.favicon.clone()).flatten())
             } else {
                 t.favicon.clone()
             };
@@ -86,7 +99,7 @@ impl BrowserHost {
                 cache_url_favicon(url_favs, &snap.url, resolved_favicon.as_ref());
             }
             let non_cursor_changed = url_changed
-                || t.title != snap.title
+                || t.title != resolved_title
                 || t.loading != snap.loading
                 || t.audible != snap.audible
                 || t.can_go_back != snap.can_go_back
@@ -124,7 +137,7 @@ impl BrowserHost {
                 t.find.step(FindEvent::DocumentChanged);
             }
             t.url = snap.url;
-            t.title = snap.title;
+            t.title = resolved_title;
             t.loading = snap.loading;
             t.audible = snap.audible;
             t.can_go_back = snap.can_go_back;
@@ -203,6 +216,7 @@ impl BrowserHost {
             last.clone_from(&snap.favicon);
             cache_url_favicon(map, &snap.url, snap.favicon.as_ref());
         }
+        super::note_claimed_tab_id(snap.tab_id);
         let residency = self.initial_residency(snap.tab_id);
         self.tabs.push(BrowserTab {
             id: snap.tab_id,

@@ -20,7 +20,7 @@ pub(crate) const DOC_CAP: usize = 64 * 1024;
 pub(crate) const PREVIEW_CAP: usize = 256 * 1024;
 /// Window keys the first frame doesn't draw from (closed tabs, migration leftovers): they load
 /// with the rest.
-pub(crate) const LAZY_KEYS: [&str; 4] = ["tabs.closed", "rune.closedDrafts", "legacy", "side.rest"];
+pub(crate) const LAZY_KEYS: [&str; 6] = ["tabs.closed", "rune.closedDrafts", "legacy", "side.rest", "browser.tabs.rest", "browser.tabs.icons"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]

@@ -71,6 +71,7 @@ impl BrowserHost {
         self.close_dmabuf_pool(id);
         if let Some(pos) = self.tabs.iter().position(|t| t.id == id) {
             let removed = self.tabs.remove(pos);
+            super::release_claimed_tab_id(id);
             removed.surface.clear();
             self.surfaces.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
             self.pending_opens.retain(|(tid, _)| *tid != id);

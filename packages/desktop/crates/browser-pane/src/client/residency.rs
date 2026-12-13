@@ -11,6 +11,30 @@ use crate::residency::{ExtensionWakeRequest, ResidencyEvent, step};
 use super::BrowserHost;
 use super::navigation::ReadyTabOpen;
 
+/// Persisted metadata for restoring a browser tab directly into `TabResidency::Hibernated`.
+#[derive(Clone, Debug)]
+pub struct RestoredTab {
+    pub url: String,
+    pub title: String,
+    pub favicon: Option<String>,
+    pub zoom: Option<f64>,
+    pub context: ContextKind,
+    pub agent_driven: bool,
+}
+
+pub(crate) fn same_origin_url(a: &str, b: &str) -> bool {
+    let norm = |raw: &str| -> Option<String> {
+        let mut origin = crate::policy::destination_origin(raw)?;
+        if origin.starts_with("http://") && origin.ends_with(":80") {
+            origin.truncate(origin.len() - 3);
+        } else if origin.starts_with("https://") && origin.ends_with(":443") {
+            origin.truncate(origin.len() - 4);
+        }
+        Some(origin)
+    };
+    norm(a).is_some_and(|oa| norm(b).as_deref() == Some(oa.as_str()))
+}
+
 impl BrowserHost {
     /// Whether the connected engine supports `FreezeTab`, `HibernateTab`, and `ExtensionWakeTab`.
     pub fn engine_tab_hibernation(&self) -> bool {
@@ -181,6 +205,73 @@ impl BrowserHost {
         true
     }
 
+    /// Tries to claim `preferred_id` process-wide for a restoring tab (Pass 1 of two-pass restore).
+    pub fn try_claim_restored_tab_id(&mut self, preferred_id: u64) -> Option<u64> {
+        if self.has_tab(preferred_id) {
+            return None;
+        }
+        let claimed = super::claim_preferred_tab_id(preferred_id)?;
+        self.next_tab_id = self.next_tab_id.max(claimed.saturating_add(1));
+        Some(claimed)
+    }
+
+    /// Allocates a fresh collision-free tab ID for a restoring tab whose preferred ID collided
+    /// (Pass 2 of two-pass restore, after all free preferred IDs in the batch are reserved).
+    pub fn alloc_restored_tab_id(&mut self) -> u64 {
+        self.alloc_tab_id()
+    }
+
+    /// Inserts a persisted web tab with an already-claimed `id` directly into
+    /// `TabResidency::Hibernated` without spawning a backing CEF browser until woken.
+    pub fn restore_hibernated_tab_with_id(&mut self, id: u64, init: RestoredTab) {
+        let surface = self.alloc_tab_surface_with_id(id, crate::frame::TabSurface::new());
+        let ((width_pt, height_pt), scale) = self.last_viewport;
+        let initial_zoom = init
+            .zoom
+            .filter(|z| z.is_finite() && (0.25..=5.0).contains(z))
+            .unwrap_or_else(|| if !init.context.is_isolated() { self.site_zoom.get(&init.url) } else { 1.0 });
+        let mut tab = crate::preview::new_tab(id, init.url, surface, (width_pt, height_pt), scale, init.context);
+        tab.title = init.title;
+        tab.favicon = init.favicon;
+        tab.zoom = initial_zoom;
+        tab.loading = false;
+        tab.has_engine_tab = false;
+        tab.engine_confirmed = false;
+        tab.prompts.agent_driven = init.agent_driven;
+        if init.agent_driven {
+            tab.prompts.driver = Some(crate::prompts::TabDriver::Agent);
+        }
+        tab.residency = crate::residency::TabResidency::Hibernated { since: Instant::now() };
+        tab.compact_hibernated();
+        self.tabs.push(tab);
+    }
+
+    /// Restores a single persisted web tab directly into `TabResidency::Hibernated`, claiming
+    /// `preferred_id` when unclaimed or allocating a fresh collision-free ID.
+    pub fn restore_hibernated_tab(&mut self, preferred_id: u64, init: RestoredTab) -> u64 {
+        let id = self.try_claim_restored_tab_id(preferred_id).unwrap_or_else(|| self.alloc_restored_tab_id());
+        self.restore_hibernated_tab_with_id(id, init);
+        id
+    }
+
+    /// Hydrates a lazy-loaded favicon onto a restored tab if it has not yet received a live icon.
+    pub fn set_hibernated_favicon(&mut self, tab_id: u64, favicon: String) -> bool {
+        if !favicon.starts_with("data:image/") {
+            return false;
+        }
+        let Some(t) = self.tab_mut(tab_id) else {
+            return false;
+        };
+        if t.favicon.is_some() {
+            return false;
+        }
+        t.favicon = Some(favicon);
+        if t.residency.is_hibernated() {
+            t.compact_hibernated();
+        }
+        true
+    }
+
     /// Wakes a hibernated `tab_id` at its preserved URL and context.
     pub fn wake_tab(&mut self, tab_id: u64, focused: bool) -> bool {
         let Some((url, context)) = self.tab(tab_id).and_then(|t| {
@@ -256,6 +347,10 @@ impl BrowserHost {
 
         let Some(open) = self.tab_mut(tab_id).map(|t| {
             if update_url {
+                if t.url != url && !same_origin_url(&t.url, &url) {
+                    t.title.clear();
+                    t.favicon = None;
+                }
                 t.url.clone_from(&url);
                 if t.url.capacity() > 4096 && t.url.len() < 512 {
                     t.url.shrink_to(512);

@@ -235,6 +235,13 @@ impl RestoreHost for App {
         fn active_queue_edit_stash(&self, session: &str) -> Option<(opencode_runtime::SavedDraft, Vec<ContextFile>, Mode)>;
         fn suggest_drop(&mut self);
         fn read_toward_place(&mut self, id: &str, tx: &mut Tx) -> bool;
+        fn restore_browser_tabs(&mut self, value: &Value) -> bool;
+        fn restore_browser_tabs_rest(&mut self, tabs: &Value, icons: &Value) -> bool;
+        fn browser_tabs_json_where(&self, pred: &dyn Fn(&str) -> bool) -> Value;
+        fn browser_tabs_stamp_where(&self, pred: &dyn Fn(&str) -> bool) -> Option<u64>;
+        fn browser_tabs_icons_json(&self) -> Value;
+        fn browser_tabs_icons_stamp(&self) -> Option<u64>;
+        fn browser_tabs_stamp(&self) -> u64;
         fn load_persisted_terminals(&mut self, server: &str);
     }
     crate::kernel::forward_stateless_to!(crate::storage =>
@@ -275,6 +282,7 @@ impl RestoreHost for App {
             closed: rune::Tracked::version(&self.gestures.closed),
             project_state: self.project_state.state_version(),
             side: slots.version(&crate::panels::SIDE),
+            browser: rune::Tracked::version(&self.workspace_panes.browser),
             restore: slots.version(&RESTORE),
             add_menu: slots.version(&crate::add_menu::ADD_MENU),
             quote: slots.version(&crate::quote::QUOTE),

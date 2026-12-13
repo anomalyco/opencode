@@ -301,3 +301,53 @@ pub(super) fn sync_side_restore_native(
     }
     host.restore().side_deferred.set(false);
 }
+
+/// Syncs hot (`browser.tabs`) and, once hydrated, cold (`browser.tabs.rest`) browser tabs plus
+/// lazy favicons (`browser.tabs.icons`), skipping JSON serialization whenever structural content
+/// stamps match. Never writes cold rows before hydration completes.
+pub(super) fn sync_browser_tabs_restore(
+    host: &mut dyn RestoreHost,
+    prev: Option<RestoreVersions>,
+    v: RestoreVersions,
+    now: bool,
+) {
+    let inputs_changed = prev.is_none_or(|p| {
+        p.browser != v.browser
+            || p.side != v.side
+            || p.tabs != v.tabs
+            || p.route != v.route
+            || p.hydrated != v.hydrated
+    });
+    if !now && !inputs_changed {
+        return;
+    }
+    let (tabs, route) = (host.tabs(), host.route());
+    let ids = hot_side_ids(&tabs, &route);
+    let is_hot = |k: &str| ids.binary_search(&k).is_ok();
+    let hot_stamp = host.browser_tabs_stamp_where(&is_hot);
+    if now || hot_stamp.is_none() || host.restore().browser_hot_stamp.get() != hot_stamp {
+        let val = host.browser_tabs_json_where(&is_hot);
+        save_window_if_changed(host, "browser.tabs", val);
+        host.restore().browser_hot_stamp.set(hot_stamp);
+    }
+    if v.hydrated {
+        let newly_hydrated = prev.is_none_or(|p| !p.hydrated);
+        let is_rest = |k: &str| !is_hot(k);
+        let rest_stamp = host.browser_tabs_stamp_where(&is_rest);
+        if now || newly_hydrated || rest_stamp.is_none() || host.restore().browser_rest_stamp.get() != rest_stamp {
+            let val = host.browser_tabs_json_where(&is_rest);
+            save_window_if_changed(host, "browser.tabs.rest", val);
+            host.restore().browser_rest_stamp.set(rest_stamp);
+        }
+        let icons_stamp = host.browser_tabs_icons_stamp();
+        if now || newly_hydrated || icons_stamp.is_none() || host.restore().browser_icons_stamp.get() != icons_stamp {
+            let val = host.browser_tabs_icons_json();
+            save_window_if_changed(host, "browser.tabs.icons", val);
+            host.restore().browser_icons_stamp.set(icons_stamp);
+        }
+    } else {
+        let r = host.restore();
+        r.browser_rest_stamp.set(None);
+        r.browser_icons_stamp.set(None);
+    }
+}

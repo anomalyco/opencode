@@ -47,10 +47,6 @@ let _refusal = null;
 function getRefusal() {
     return _refusal || (_refusal = require("./refusal.js"));
 }
-let _savedTabs = null;
-function getSavedTabs() {
-    return _savedTabs || (_savedTabs = require("./saved_tabs.js"));
-}
 let _site = null;
 function getSite() {
     return _site || (_site = require("./site.js"));
@@ -324,7 +320,6 @@ module.exports = plugin.defineWindow((ctx) => {
     const prefsStore = Store.Value("preferences", { links: true, agentPages: true, advanced: false, welcomed: false });
     const sitePermsStore = Store.Value("rune.sitePermissions", []);
     const extensionsStore = Store.Value("extensions", []);
-    const savedTabsStore = Store.Value("savedTabs", { sessions: [] });
     const extContract = Contracts.Use("browser.extensions");
     const profileContract = Contracts.Use("browser.profile");
 
@@ -976,43 +971,6 @@ module.exports = plugin.defineWindow((ctx) => {
                 rememberVisit(url, title, liveFav);
             }
         }
-        // Sync saved tabs for immediate restore & loading hold (`UP-100` `#65067`).
-        // Isolated tabs (`Preview`, `Artifact`, `Private`, `RemoteServer`) NEVER persist to disk.
-        const routed = Sessions.Routed();
-        if (routed != null) {
-            const st = getSavedTabs();
-            let curSaved = st.normalize(savedTabsStore.Get());
-            const reported = [];
-            for (const info of Browser.List(routed.id, [])) {
-                if (info.open && getHistory().recordable(info.url)) {
-                    const live = Browser.Get(info.id);
-                    const skip = live != null
-                        && (isPreviewTab(live) || (typeof live.IsPrivate === "function" && live.IsPrivate() === true));
-                    if (!skip) {
-                        reported.push({
-                            id: info.id,
-                            url: info.url,
-                            title: live != null ? live.Title() : info.title,
-                            loading: live != null ? live.Loading() : false,
-                        });
-                    }
-                }
-            }
-            const nextSaved = st.save(curSaved, routed.id, reported);
-            if (nextSaved != null) {
-                curSaved = nextSaved;
-                savedTabsStore.Set(curSaved);
-            }
-            if (!isPrivate && !previewTab) {
-                const fav = typeof tab.Favicon === "function" ? tab.Favicon() : null;
-                if (typeof fav === "string" && fav !== "") {
-                    const withIcon = st.saveIcon(curSaved, routed.id, id, fav);
-                    if (withIcon != null) {
-                        savedTabsStore.Set(withIcon);
-                    }
-                }
-            }
-        }
         refresh();
     });
 
@@ -1509,37 +1467,35 @@ module.exports = plugin.defineWindow((ctx) => {
         signIns: (view, tab, variant, width) => (signInOffer != null ? signInOffer(view, tab, variant, width) : null),
     };
 
-    // A tab's label: "New tab" for a blank or unnamed link-opened page, else live/saved title, else host/URL.
-    function label(sid, info) {
+    function usableTitle(title) {
+        return title != null && title !== "" && title !== "New tab" ? title : null;
+    }
+
+    // A tab's label: "New tab" for a blank or unnamed link-opened page, else live/restored title, else host/URL.
+    function label(info) {
         if (info.url === "") {
             return I18n.T("tab.new");
         }
-        const st = getSavedTabs();
-        const saved = st.find(st.normalize(savedTabsStore.Get()), sid, info.id);
         const live = Browser.Get(info.id);
-        if (live != null) {
-            if (typeof live.Unnamed === "function" && live.Unnamed() === true) {
-                return I18n.T("tab.new");
-            }
+        if (live != null && typeof live.Unnamed === "function" && live.Unnamed() === true) {
+            return I18n.T("tab.new");
         }
-        const held = st.tabTitle(info.url, info.title, live != null ? live.Loading() : true, saved);
-        if (held != null) {
-            return held;
+        const title = usableTitle(info.title);
+        if (title != null) {
+            return title;
         }
         const host = getHostDisplay().displayHost(info.url);
         return host !== "" ? host : info.url;
     }
 
-    function tabText(sid, tab) {
+    function tabText(tab) {
         const url = pageUrl(tab);
         if (url === "" || (typeof tab.Unnamed === "function" && tab.Unnamed() === true)) {
             return I18n.T("tab.new");
         }
-        const st = getSavedTabs();
-        const saved = st.find(st.normalize(savedTabsStore.Get()), sid, tab.Id);
-        const held = st.tabTitle(url, tab.Title(), tab.Loading(), saved);
-        if (held != null) {
-            return held;
+        const title = usableTitle(tab.Title());
+        if (title != null) {
+            return title;
         }
         const host = getHostDisplay().displayHost(url);
         return host !== "" ? host : url;
@@ -1555,7 +1511,7 @@ module.exports = plugin.defineWindow((ctx) => {
             const out = [];
             for (const info of Browser.List(sid, open)) {
                 if (info.open) {
-                    out.push({ instance: info.id, title: label(sid, info), icon: "globe", fallback: true });
+                    out.push({ instance: info.id, title: label(info), icon: "globe", fallback: true });
                 }
             }
             return out;
@@ -1566,13 +1522,10 @@ module.exports = plugin.defineWindow((ctx) => {
             if (tab == null) {
                 return null;
             }
-            const sid = props.sessionId || "";
-            const title = tabText(sid, tab);
+            const title = tabText(tab);
             const labelColor = props.active ? "text-chrome" : "text-muted";
             const liveFav = typeof tab.Favicon === "function" ? tab.Favicon() : null;
-            const st = getSavedTabs();
-            const saved = st.find(st.normalize(savedTabsStore.Get()), sid, id);
-            const fav = st.tabIcon(pageUrl(tab), liveFav, saved);
+            const fav = typeof liveFav === "string" && liveFav.startsWith("data:image/") ? liveFav : null;
             const iconNode = fav != null
                 ? ui.image({ src: fav, w: 16, h: 16 }, [
                     ui.icon("globe", { size: 16, color: labelColor }),
