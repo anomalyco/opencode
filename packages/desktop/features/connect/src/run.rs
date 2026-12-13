@@ -587,16 +587,15 @@ fn finish_refresh_connection(
     );
 }
 
-/// Recommended default model + variant applied right after signing in to a provider
-/// (`signInDefaults`, `packages/app/src/providers/connect/controller.ts:33,113-126`, `opencode#67447`).
-const SIGN_IN_DEFAULTS: &[(&str, &str, &str)] = &[("google-ai-plan", "gemini-2.5-pro", "high")];
+/// Providers whose first catalog model + recommended variant are auto-selected right after sign-in.
+const SIGN_IN_DEFAULT_PROVIDERS: &[(&str, &str)] = &[("google-ai-plan", "high")];
 
 fn sign_in_model(host: &dyn ConnectHost, provider: &str) -> Option<crate::dialog::ModelChoice> {
-    let &(_, model_id, preset_variant) = SIGN_IN_DEFAULTS.iter().find(|&&(p, _, _)| p == provider)?;
+    let &(_, preset_variant) = SIGN_IN_DEFAULT_PROVIDERS.iter().find(|&&(p, _)| p == provider)?;
     let model = crate::steps::connection_groups(host, provider)
         .into_iter()
         .flat_map(|(_, models)| models)
-        .find(|m| m.provider() == provider && m.id() == model_id)?;
+        .find(|m| m.provider() == provider)?;
     let variant = model.variants.iter().any(|v| v == preset_variant).then(|| preset_variant.to_owned());
     Some(crate::dialog::ModelChoice { key: model.key.into_string(), variant })
 }

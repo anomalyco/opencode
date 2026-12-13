@@ -62,43 +62,43 @@ fn catalog() -> (Value, Value) {
     const THREE: &[&str] = &["low", "high", "max"];
     const NONE: &[&str] = &[];
     // Claude Agent's models as its server lists them: under Claude Code's own ids, an alias
-    // ("fable") or a full id ("claude-fable-5"), with no family (`claude-agent/provider.ts`).
-    let agent_opus = model("opus", "claude-agent", "Opus 5.5", "", 0.0, FIVE);
-    let sol = model("gpt-6.2-sol", "opencode", "GPT-6.2 Sol", "gpt", 2.0, FIVE);
+    // ("haiku") or a full id ("claude-haiku-4-5"), with no family (`claude-agent/provider.ts`).
+    let agent_opus = model("opus", "claude-agent", "Opus 4.1", "", 0.0, FIVE);
+    let flagship = model("gpt-5", "opencode", "GPT-5", "gpt", 2.0, FIVE);
     let models = json!([
-        model("fable", "claude-agent", "Fable 5.2", "", 0.0, FIVE),
-        model("claude-fable-5", "claude-agent", "Fable 5", "", 0.0, FIVE),
+        model("haiku", "claude-agent", "Haiku 4.5", "", 0.0, FIVE),
+        model("claude-haiku-4-5", "claude-agent", "Haiku 4.5", "", 0.0, FIVE),
         agent_opus,
         at_speed(&agent_opus, "fast", true, 2.0),
-        model("sonnet", "claude-agent", "Sonnet 5.5", "", 0.0, FIVE),
-        model("claude-opus-5-5", "opencode", "Claude Opus 5.5", "claude-opus", 5.0, FIVE),
-        offered(model("gemini-4-neon", "opencode", "Gemini 4 Neon", "gemini", 2.5, &["low", "medium", "high"]), 0.5, "2027-01-01"),
-        sol,
-        at_speed(&sol, "flex", false, 0.5),
-        at_speed(&sol, "fast", true, 2.0),
-        offered(at_speed(&sol, "ultrafast", true, 6.0), 0.5, "2027-03-01"),
-        model("glm-5.3", "opencode", "GLM-5.3", "glm", 1.0, THREE),
-        model("glm-5.3-air", "opencode", "GLM-5.3 Air", "glm", 0.3, THREE),
-        model("deepseek-v4.1-flash", "opencode", "DeepSeek V4.1 Flash", "deepseek", 0.3, THREE),
-        model("deepseek-v4.1-flash-free", "opencode", "DeepSeek V4.1 Flash Free", "deepseek", 0.0, THREE),
+        model("sonnet", "claude-agent", "Sonnet 4.5", "", 0.0, FIVE),
+        model("claude-opus-4-1", "opencode", "Claude Opus 4.1", "claude-opus", 5.0, FIVE),
+        offered(model("gemini-2.5-pro", "opencode", "Gemini 2.5 Pro", "gemini", 2.5, &["low", "medium", "high"]), 0.5, "2027-01-01"),
+        flagship,
+        at_speed(&flagship, "flex", false, 0.5),
+        at_speed(&flagship, "fast", true, 2.0),
+        offered(at_speed(&flagship, "ultrafast", true, 6.0), 0.5, "2027-03-01"),
+        model("glm-4.5", "opencode", "GLM-4.5", "glm", 1.0, THREE),
+        model("glm-4.5-air", "opencode", "GLM-4.5 Air", "glm", 0.3, THREE),
+        model("deepseek-v3", "opencode", "DeepSeek V3", "deepseek", 0.3, THREE),
+        model("deepseek-v3-free", "opencode", "DeepSeek V3 Free", "deepseek", 0.0, THREE),
         model("big-pickle", "opencode", "Big Pickle", "pickle", 0.0, NONE),
         model("flint-1.1-free", "opencode", "Flint 1.1 Free", "flint", 0.0, NONE),
         model("nimbus-3-free", "opencode", "Nimbus 3 Free", "nimbus", 0.0, NONE),
         model("quartz-mini-free", "opencode", "Quartz Mini Free", "quartz", 0.0, NONE),
         model("ember-2-free", "opencode", "Ember 2 Free", "ember", 0.0, NONE),
         model("tundra-free", "opencode", "Tundra Free", "tundra", 0.0, NONE),
-        model("deepseek-v4.1-flash", "console-deepseek", "DeepSeek V4.1 Flash", "deepseek", 0.3, THREE),
-        model("deepseek-v4-pro", "console-deepseek", "DeepSeek V4 Pro", "deepseek", 1.0, THREE),
-        model("deepseek-v4p1-flash", "console-fireworks-ai", "DeepSeek V4.1 Flash", "deepseek", 0.3, THREE),
-        model("glm-5p3", "console-fireworks-ai", "GLM-5.3", "glm", 1.0, THREE),
-        model("glm-5p3-turbo", "console-fireworks-ai", "GLM-5.3 Turbo", "glm", 1.5, THREE),
+        model("deepseek-v3", "console-deepseek", "DeepSeek V3", "deepseek", 0.3, THREE),
+        model("deepseek-r1", "console-deepseek", "DeepSeek R1", "deepseek", 1.0, THREE),
+        model("deepseek-v3-0324", "console-fireworks-ai", "DeepSeek V3", "deepseek", 0.3, THREE),
+        model("glm-4p5", "console-fireworks-ai", "GLM-4.5", "glm", 1.0, THREE),
+        model("glm-4p5-turbo", "console-fireworks-ai", "GLM-4.5 Turbo", "glm", 1.5, THREE),
         // Its letters hold "glm" in order: a search for GLM used to list it among them.
-        model("gemini-2.5-flash", "console-google", "Gemini 2.5 Flash", "gemini", 2.0, &["low", "high"]),
-        model("glm-5.3", "console-manhattan-glm", "GLM-5.3", "glm", 1.0, THREE),
-        model("glm-5.3", "console-z-ai", "GLM-5.3", "glm", 1.0, THREE),
-        model("glm-5.4", "console-z-ai", "GLM-5.4", "glm", 1.2, THREE),
-        model("kimi-k3", "opencode-go", "Kimi K3", "kimi", 1.0, &["none", "high"]),
-        offered(model("glm-5.3", "opencode-go", "GLM-5.3", "glm", 1.0, &["none", "high"]), 0.0, "2026-12-14"),
+        model("gemini-2.5-flash-mini", "console-google", "Gemini 2.5 Flash Mini", "gemini", 2.0, &["low", "high"]),
+        model("glm-4.5", "console-manhattan-glm", "GLM-4.5", "glm", 1.0, THREE),
+        model("glm-4.5", "console-z-ai", "GLM-4.5", "glm", 1.0, THREE),
+        model("glm-4.6", "console-z-ai", "GLM-4.6", "glm", 1.2, THREE),
+        model("kimi-k2.5", "opencode-go", "Kimi K2.5", "kimi", 1.0, &["none", "high"]),
+        offered(model("glm-4.5", "opencode-go", "GLM-4.5", "glm", 1.0, &["none", "high"]), 0.0, "2026-12-14"),
     ]);
     let providers = json!([
         { "id": "claude-agent", "name": "Claude Agent" },
@@ -107,7 +107,7 @@ fn catalog() -> (Value, Value) {
         { "id": "console-deepseek", "name": "Anomaly / DeepSeek", "integrationID": "opencode" },
         { "id": "console-fireworks-ai", "name": "Anomaly / Fireworks AI", "integrationID": "opencode" },
         { "id": "console-google", "name": "Anomaly / Google", "integrationID": "opencode" },
-        { "id": "console-manhattan-glm", "name": "Anomaly / Manhattan GLM-5.3", "integrationID": "opencode" },
+        { "id": "console-manhattan-glm", "name": "Anomaly / Manhattan GLM-4.5", "integrationID": "opencode" },
         { "id": "console-z-ai", "name": "Anomaly / Z.AI", "integrationID": "opencode" },
     ]);
     (models, providers)
@@ -145,28 +145,28 @@ fn open_as(s: &mut App, _: &mut Play<App>, one_list: bool) {
     pk.prefs = Default::default();
     pk.presets_store = Default::default();
     let variant = *s.fixture_run.variant;
-    let fable = preset("claude-agent", "fable", "high");
-    let console_opus = preset("opencode", "claude-opus-5-5", "high");
+    let haiku = preset("claude-agent", "haiku", "high");
+    let console_opus = preset("opencode", "claude-opus-4-1", "high");
     let favorites: Vec<Preset> = match variant {
-        1 => vec![fable.clone()],
+        1 => vec![haiku.clone()],
         2 => Vec::new(),
         _ => vec![
-            fable.clone(),
+            haiku.clone(),
             Preset { speed: Some("fast".into()), ..preset("claude-agent", "opus", "high") },
             console_opus.clone(),
-            preset("opencode", "gemini-4-neon", "medium"),
-            preset("console-z-ai", "glm-5.4", "high"),
-            preset("opencode-go", "kimi-k3", "high"),
+            preset("opencode", "gemini-2.5-pro", "medium"),
+            preset("console-z-ai", "glm-4.6", "high"),
+            preset("opencode-go", "kimi-k2.5", "high"),
         ],
     };
     let pk = &mut s.composer_ext.pickers;
     pk.prefs.favorites = favorites.iter().map(Preset::key).collect();
     pk.presets_store.save(favorites);
     // The model in use: a favorite, or beside the favorites when it is not one.
-    apply_preset(s, if matches!(variant, 1 | 2) { &console_opus } else { &fable });
+    apply_preset(s, if matches!(variant, 1 | 2) { &console_opus } else { &haiku });
     // What was used before it, for the one list's Recent. A new user has used nothing else.
     if variant != 2 {
-        let used = ["claude-agent:sonnet", "opencode:gpt-6.2-sol", "console-z-ai:glm-5.3", "opencode-go:kimi-k3"];
+        let used = ["claude-agent:sonnet", "opencode:gpt-5", "console-z-ai:glm-4.5", "opencode-go:kimi-k2.5"];
         s.composer_ext.pickers.prefs.recent.extend(used.map(str::to_owned));
     }
     s.composer.focused = false;
@@ -187,7 +187,7 @@ fn open_as(s: &mut App, _: &mut Play<App>, one_list: bool) {
         10 => search(s, "discounted"),
         8 => {
             set_view(s, PresetView::All, &mut tx);
-            s.composer_ext.pickers.preset_menu.active = "model:opencode:gpt-6.2-sol".into();
+            s.composer_ext.pickers.preset_menu.active = "model:opencode:gpt-5".into();
             open_speeds(s, true);
         }
         _ => {}

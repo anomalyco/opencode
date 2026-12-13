@@ -42,18 +42,18 @@ fn open(s: &mut App, _: &mut Play<App>) {
     s.finish_stream();
     s.settings.show_agent = true;
     if s.fixture_run.variant == 1 {
-        for (kind, key) in [(Kind::Agent, "plan"), (Kind::Model, "openai:gpt-6-astra"), (Kind::Effort, "low")] {
+        for (kind, key) in [(Kind::Agent, "plan"), (Kind::Model, "openai:gpt-5"), (Kind::Effort, "low")] {
             s.open_picker(kind);
             s.choose_picker(key);
         }
         s.composer.focused = false;
     } else if s.fixture_run.variant == 2 {
         s.composer_ext.pickers.prefs = Default::default();
-        for key in ["google:gemini-4-argon", "openai:gpt-6-astra", "anthropic:claude-opus-5-5"] {
+        for key in ["google:gemini-2.5-pro", "openai:gpt-5", "anthropic:claude-opus-5-5"] {
             s.open_picker(Kind::Model);
             s.choose_picker(key);
         }
-        s.composer_ext.pickers.prefs.toggle_favorite("openai:gpt-6-astra");
+        s.composer_ext.pickers.prefs.toggle_favorite("openai:gpt-5");
         s.open_picker(Kind::Model);
     } else if s.fixture_run.variant == 3 {
         search(s, "gemiin");

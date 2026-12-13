@@ -13,7 +13,7 @@ use crate::App;
 use crate::pickers::Kind;
 use crate::stories::{Story, Trigger, replay};
 
-const CURRENT: &str = "opencode:claude-opus-5-5";
+const CURRENT: &str = "opencode:claude-opus-4-1";
 
 const KEYS: &[Trigger] = &[
     replay(open),
@@ -45,15 +45,15 @@ fn open(s: &mut App, _: &mut Play<App>) {
     let variant = *s.fixture_run.variant;
     let starred = variant >= 5;
     let mut models = serde_json::json!([
-        model("claude-opus-5-5", "opencode", "Claude Opus 5.5"),
-        model("claude-sonnet-5-5", "opencode", "Claude Sonnet 5.5"),
-        model("gpt-6.1-terra", "github-copilot", "GPT-6.1 Terra"),
-        model("gpt-6.1-terra", "openai", "GPT-6.1 Terra"),
-        model("gpt-6-astra", "openai", "GPT-6 Astra"),
-        model("gpt-6.1-terra", "console-openai-test", "GPT-6.1 Terra"),
-        model("kimi-k3.1-pro", "console-moonshot-ai", "Kimi K3.1 Pro"),
-        model("gemini-4-carbon", "console-google", "Gemini 4 Carbon"),
-        model("grok-5", "xai", "Grok 5"),
+        model("claude-opus-4-1", "opencode", "Claude Opus 4.1"),
+        model("claude-sonnet-4-5", "opencode", "Claude Sonnet 4.5"),
+        model("gpt-5", "github-copilot", "GPT-5"),
+        model("gpt-5", "openai", "GPT-5"),
+        model("gpt-5-mini", "openai", "GPT-5 Mini"),
+        model("gpt-5", "console-openai-test", "GPT-5"),
+        model("kimi-k2.5", "console-moonshot-ai", "Kimi K2.5"),
+        model("gemini-2.5-pro", "console-google", "Gemini 2.5 Pro"),
+        model("grok-4", "xai", "Grok 4"),
     ]);
     if starred && let Some(list) = models.as_array_mut() {
         list.extend([
@@ -81,9 +81,9 @@ fn open(s: &mut App, _: &mut Play<App>) {
     s.composer_ext.pickers.stage_effort(CURRENT, "xhigh");
     s.choose_picker(CURRENT);
     // `Vec::from` moves the owned array in; `.to_vec()` would clone each `String` once more.
-    s.composer_ext.pickers.prefs.recent = Vec::from(["console-openai-test:gpt-6.1-terra", "openai:gpt-6-astra", "xai:grok-5"].map(str::to_owned));
+    s.composer_ext.pickers.prefs.recent = Vec::from(["console-openai-test:gpt-5", "openai:gpt-5-mini", "xai:grok-4"].map(str::to_owned));
     if variant == 2 {
-        s.composer_ext.pickers.prefs.favorites = vec!["openai:gpt-6-astra".to_owned()];
+        s.composer_ext.pickers.prefs.favorites = vec!["openai:gpt-5-mini".to_owned()];
     }
     if starred {
         s.composer_ext.pickers.prefs.favorites = vec![STARRED.to_owned()];
@@ -92,7 +92,7 @@ fn open(s: &mut App, _: &mut Play<App>) {
     if variant == 3 {
         let label = opencode_i18n::t!("usage.budget.left", amount = opencode_i18n::usd(72.0, 2));
         let mut badges = std::collections::HashMap::with_capacity(2);
-        for id in ["opencode:claude-opus-5-5", "opencode:claude-sonnet-5-5"] {
+        for id in ["opencode:claude-opus-4-1", "opencode:claude-sonnet-4-5"] {
             badges.insert(id.to_owned(), (label.clone(), false, Some(72.0)));
         }
         s.plugins.set_model_badges("story", 0, badges);

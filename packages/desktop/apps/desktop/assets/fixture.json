@@ -104,10 +104,10 @@
    }
   },
   {
-   "id": "gpt-6-astra",
+   "id": "gpt-5",
    "provider": "openai",
    "group": "OpenAI",
-   "name": "GPT-6 Astra",
+   "name": "GPT-5",
    "variants": [
     "low",
     "medium",
@@ -118,10 +118,10 @@
    }
   },
   {
-   "id": "gemini-4-argon",
+   "id": "gemini-2.5-pro",
    "provider": "google",
    "group": "Google",
-   "name": "Gemini 4 Argon",
+   "name": "Gemini 2.5 Pro",
    "variants": [
     "low",
     "high"

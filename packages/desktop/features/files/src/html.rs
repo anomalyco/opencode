@@ -141,7 +141,7 @@ impl Page {
         Some(Arc::new(Page { runs, items, run_item, slab }))
     }
 
-    /// Returns `true` when this parsed static HTML preview belongs to the Astra-certified Phase 1
+    /// Returns `true` when this parsed static HTML preview belongs to the certified Phase 1
     /// `PoseOnly` vertical scroll subset: non-empty plain runs/rules with zero `<table>` items
     /// (excluding both rounded-clip tables and `> 4`-column nested horizontal `scroll_x` tables;
     /// `<script>`, `<img>`, `<svg>`, `<video>`, `<iframe>`, and `<form>` controls are already

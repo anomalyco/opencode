@@ -1,6 +1,6 @@
 //! The storybook's activity list with long rows (Composer › Activity list, long rows): six
-//! subagents across gateway and direct providers (`opencode/gemini-4-neon`,
-//! `console-acme/deepseek-v4.1-flash`, `claude-agent/opus`, `openai/gpt-6-astra`,
+//! subagents across gateway and direct providers (`opencode/gemini-2.5-pro`,
+//! `console-acme/deepseek-v3`, `claude-agent/opus`, `openai/gpt-5`,
 //! `opencode-go/kimi-k2.5`, plus an unnamed model fallback), one waiting on a permission and one
 //! whose step failed, a clickable background script, and two background shells, the list open over
 //! the composer. Subagent rows resolve their downstream model-maker logo, scripts and shells drill
@@ -31,10 +31,10 @@ pub const KEYS: &[Trigger] = &[
 
 /// Agent, provider, model id, variant, title, and how long ago it started.
 const TASKS: &[(&str, &str, &str, &str, &str, i64)] = &[
-    ("general", "opencode", "gemini-4-neon", "high", "Fix the parser's error recovery after an unclosed brace in nested match arms", 3_306_000),
-    ("explore", "console-acme", "deepseek-v4.1-flash", "", "Move the diff helpers into their own crate and delete the old walker module", 3_148_000),
+    ("general", "opencode", "gemini-2.5-pro", "high", "Fix the parser's error recovery after an unclosed brace in nested match arms", 3_306_000),
+    ("explore", "console-acme", "deepseek-v3", "", "Move the diff helpers into their own crate and delete the old walker module", 3_148_000),
     ("general", "claude-agent", "opus", "high", "Approved: also drop the legacy env override in this cleanup pass and update the docs", 3_061_000),
-    ("general", "openai", "gpt-6-astra", "high", "Vectorize the byte scanner with a 64-lane mask and keep a scalar fallback", 1_742_000),
+    ("general", "openai", "gpt-5", "high", "Vectorize the byte scanner with a 64-lane mask and keep a scalar fallback", 1_742_000),
     ("general", "opencode-go", "kimi-k2.5", "", "Replace the hand-rolled JSON concatenation with the streaming writer", 1_160_000),
     ("general", "", "", "", "Evict test-only fakes from production files in the terminal package", 762_000),
 ];
