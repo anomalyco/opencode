@@ -424,13 +424,18 @@ fn window(mut w: Window, frame: Option<Frame>) -> WindowSpec<App> {
             if !s.window.is_settings() {
                 crate::plugin_host::on_app_before_quit(Some(s));
                 crate::background_notice::on_quit(s);
-                // Before the state is saved: stop any in-flight engine download and shut down any
-                // live browser sidecar (bounded flush) so CEF exits immediately instead of lingering
-                // for `RECONNECT_GRACE`.
+                // Before the state is saved: stop any in-flight engine download and either detach
+                // cleanly on an update relaunch (keeping the sidecar alive through
+                // `RECONNECT_GRACE` so the replacement app reuses it) or shut down any live
+                // browser sidecar so CEF exits immediately on normal quit / install-on-quit.
                 #[cfg(not(target_arch = "wasm32"))]
                 {
                     browser_pane::installer::quit();
-                    s.workspace_panes.browser.host.shutdown_sidecar();
+                    if crate::updater::handoff_quit() && !crate::updater::installs_on_quit() {
+                        s.workspace_panes.browser.host.preserve_sidecar_for_relaunch();
+                    } else {
+                        s.workspace_panes.browser.host.shutdown_sidecar();
+                    }
                     if let Ok(mut h) = s.workspace_panes.browser.history.try_borrow_mut() {
                         *h = None;
                     }
@@ -454,7 +459,11 @@ fn window(mut w: Window, frame: Option<Frame>) -> WindowSpec<App> {
             }
             #[cfg(not(target_arch = "wasm32"))]
             if !s.window.is_settings() && (is_quit || !s.other_windows()) {
-                s.workspace_panes.browser.host.shutdown_sidecar();
+                if is_quit && crate::updater::handoff_quit() && !crate::updater::installs_on_quit() {
+                    s.workspace_panes.browser.host.preserve_sidecar_for_relaunch();
+                } else {
+                    s.workspace_panes.browser.host.shutdown_sidecar();
+                }
                 if let Ok(mut h) = s.workspace_panes.browser.history.try_borrow_mut() {
                     *h = None;
                 }

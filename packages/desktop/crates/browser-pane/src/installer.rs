@@ -619,12 +619,11 @@ pub fn try_socket_path() -> Result<PathBuf, &'static str> {
     let name = socket_name();
     #[cfg(target_os = "linux")]
     {
-        use std::os::unix::fs::DirBuilderExt;
-        // Dedicated private IPC dir; validate ownership and mode 0700 before use.
         let dir = dirs.cache().join("ipc");
-        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(|_| "Couldn't create the browser socket directory.")?;
+        create_private_dir(&dir).map_err(|_| "Couldn't create the browser socket directory.")?;
         let dir = dir.canonicalize().map_err(|_| "Couldn't resolve the browser socket directory.")?;
-        custom_socket(&dir.join(name)).map_err(|_| "The browser IPC directory must be owned by you with mode 0700 and have secure parent directories.")
+        let path = fit_socket(dir.join(name))?;
+        custom_socket(&path).map_err(|_| "The browser IPC directory must be owned by you with mode 0700 and have secure parent directories.")
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -633,35 +632,35 @@ pub fn try_socket_path() -> Result<PathBuf, &'static str> {
     }
 }
 
-/// Longest path `sun_path` accepts (104 bytes on macOS, 108 on Windows, with NUL).
-#[cfg(all(feature = "engine", not(target_os = "linux")))]
+/// Longest path `sun_path` accepts (104 bytes on macOS, 108 on Linux/Windows, with NUL).
+#[cfg(feature = "engine")]
 const SOCKET_PATH_MAX: usize = if cfg!(target_os = "macos") { 103 } else { 107 };
 /// Length of `/s-<16 hex>.sock` appended under the short socket temp dir.
-#[cfg(all(feature = "engine", not(target_os = "linux")))]
+#[cfg(feature = "engine")]
 const SHORT_SOCKET_LEAF: usize = 24;
 
 /// Returns `path` when it fits `sun_path`, else hashes it into a short private per-user temp dir.
-#[cfg(all(feature = "engine", not(target_os = "linux")))]
+#[cfg(feature = "engine")]
 fn fit_socket(path: PathBuf) -> Result<PathBuf, &'static str> {
     const ERR: &str = "Couldn't create the browser socket directory.";
-    if path.as_os_str().len() <= SOCKET_PATH_MAX {
-        return Ok(path);
-    }
+    if path.as_os_str().len() <= SOCKET_PATH_MAX { return Ok(path); }
     let hash = hex_sha256_prefix(path.as_os_str().as_encoded_bytes(), 8);
     let tmp = std::env::temp_dir();
+    #[cfg(target_os = "linux")]
+    let candidate = tmp.join(format!("opencode-browser-{}", user_id()));
+    #[cfg(not(target_os = "linux"))]
     let candidate = tmp.join("opencode-browser");
-    let dir = if candidate.as_os_str().len() + SHORT_SOCKET_LEAF <= SOCKET_PATH_MAX {
-        candidate
-    } else {
-        short_socket_dir(&tmp)
-    };
+    let dir = if candidate.as_os_str().len() + SHORT_SOCKET_LEAF <= SOCKET_PATH_MAX { candidate } else { short_socket_dir(&tmp) };
     create_private_dir(&dir).map_err(|_| ERR)?;
+    #[cfg(target_os = "linux")]
+    let dir = dir.canonicalize().unwrap_or(dir);
     let short = dir.join(format!("s-{hash}.sock"));
-    if short.as_os_str().len() > SOCKET_PATH_MAX {
-        return Err(ERR);
-    }
+    if short.as_os_str().len() > SOCKET_PATH_MAX { return Err(ERR); }
     Ok(short)
 }
+
+#[cfg(all(feature = "engine", target_os = "linux"))]
+fn short_socket_dir(_tmp: &Path) -> PathBuf { PathBuf::from(format!("/tmp/opencode-browser-{}", user_id())) }
 
 /// macOS fallback when `TMPDIR` is too long: system per-user temp dir via `confstr`.
 #[cfg(all(feature = "engine", target_os = "macos"))]
@@ -726,10 +725,11 @@ pub(crate) fn custom_socket(path: &Path) -> Result<PathBuf, &'static str> {
     Ok(path.to_owned())
 }
 
-/// Per-executable socket file name so each app installation runs its own sidecar.
+/// Per-executable, per-`ENGINE_REVISION` socket file name so each app installation runs its own
+/// sidecar and an update that bumps `ENGINE_REVISION` never reattaches to an older sidecar.
 #[cfg(feature = "engine")]
 pub fn socket_name_for(exe: &Path, uid: u32) -> String {
-    format!("browser-{uid}-{}.sock", exe_tag(exe))
+    format!("browser-r{ENGINE_REVISION}-{uid}-{}.sock", exe_tag(exe))
 }
 
 #[cfg(feature = "engine")]
@@ -752,14 +752,14 @@ pub(crate) fn exe_tag(exe: &Path) -> String {
     hex_sha256_prefix(exe.as_os_str().as_encoded_bytes(), 4)
 }
 
-#[cfg(all(feature = "engine", not(target_os = "linux")))]
+#[cfg(feature = "engine")]
 fn create_private_dir(dir: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
-    }
+    { use std::os::unix::fs::DirBuilderExt; std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?; }
+    #[cfg(not(unix))]
+    std::fs::create_dir_all(dir)?;
+    #[cfg(all(unix, not(target_os = "linux")))]
+    { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?; }
     Ok(())
 }
 

@@ -689,6 +689,32 @@ impl BrowserHost {
         }
     }
 
+    /// Closes this host's tabs and detaches from the running sidecar without shutting it down,
+    /// unlinking its socket, or signaling its process so an update relaunch can reuse the warm
+    /// engine during `RECONNECT_GRACE`.
+    pub fn preserve_sidecar_for_relaunch(&mut self) {
+        #[cfg(feature = "engine")]
+        let binding = {
+            let binding = self.mux_binding.lock().unwrap_or_else(PoisonError::into_inner).preserve_and_take();
+            if let Some(binding) = &binding {
+                binding.mark_preserved();
+            } else if let Ok(sock) = self.engine_socket() {
+                let profile = crate::profile::for_spawn(self.profile_dir.as_deref());
+                crate::transport::mark_sock_preserved(&sock, profile.as_deref());
+            }
+            binding
+        };
+        let effect = self.lock_shared().step(EngineEvent::PreserveForRelaunch);
+        self.close_extension_popup_inner(false, false);
+        self.preview_chunk_budget.reset_all();
+        #[cfg(feature = "engine")]
+        crate::transport::preserve_host_for_relaunch(binding, effect);
+        #[cfg(not(feature = "engine"))]
+        if let EngineEffect::PreserveForRelaunch { outbox } = effect {
+            drop(outbox);
+        }
+    }
+
     pub(crate) fn alloc_tab_id(&mut self) -> u64 {
         ids::alloc_next_tab_id(&mut self.next_tab_id)
     }

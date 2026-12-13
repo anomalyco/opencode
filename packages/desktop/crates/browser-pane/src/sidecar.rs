@@ -10,8 +10,8 @@ use crate::machine::{ConnectOrigin, EngineEffect, EngineEvent};
 use crate::prefetch::Mode;
 use crate::profile;
 use crate::transport::{
-    Link, MuxKey, UnixStream, connect_gate, has_live_session_for_sock, spawn_and_attach,
-    try_attach_existing, wire_stream,
+    AttachExisting, Link, MuxKey, UnixStream, connect_gate, has_live_session_for_sock,
+    is_sock_preserved, spawn_and_attach, try_attach_existing, wire_stream,
 };
 
 impl BrowserHost {
@@ -132,20 +132,37 @@ impl BrowserHost {
             .spawn(move || {
                 std::thread::sleep(hold);
                 if prepared.load(Ordering::Relaxed) == call && opened.load(Ordering::Relaxed) == tabs {
+                    if mux_binding.lock().unwrap_or_else(PoisonError::into_inner).is_preserved() {
+                        return;
+                    }
                     let effect = shared.lock().unwrap_or_else(PoisonError::into_inner).step(EngineEvent::Unprepare);
                     if let EngineEffect::Shutdown { outbox: Some(tx), sock: active_sock, .. } = effect {
-                        let binding = mux_binding.lock().unwrap_or_else(PoisonError::into_inner).take_bound();
+                        let (binding, preserved) = {
+                            let mut slot = mux_binding.lock().unwrap_or_else(PoisonError::into_inner);
+                            let preserved = slot.is_preserved();
+                            (slot.take_bound(), preserved)
+                        };
+                        if preserved {
+                            drop(tx);
+                            return;
+                        }
                         rune::marks::mark("browser.engine.unprepared");
                         if let Some(binding) = binding {
                             binding.detach_unprepare();
                             drop(tx);
                         } else {
-                            if let Some(sock) = active_sock.or(sock)
-                                && !has_live_session_for_sock(&sock, profile.as_deref())
-                            {
-                                std::fs::remove_file(sock).ok();
+                            let target = active_sock.or(sock);
+                            let target_preserved = target
+                                .as_deref()
+                                .is_some_and(|s| is_sock_preserved(s, profile.as_deref()));
+                            if !target_preserved {
+                                if let Some(sock) = target
+                                    && !has_live_session_for_sock(&sock, profile.as_deref())
+                                {
+                                    std::fs::remove_file(sock).ok();
+                                }
+                                tx.send(crate::protocol::HostMsg::Shutdown).ok();
                             }
-                            tx.send(crate::protocol::HostMsg::Shutdown).ok();
                         }
                     }
                 }
@@ -247,15 +264,19 @@ impl BrowserHost {
             }
             let gate = connect_gate(&link.mux_key);
             let connect_guard = gate.lock().unwrap_or_else(PoisonError::into_inner);
-            if !link.current() {
+            if !link.current() || is_sock_preserved(&sock, profile.as_deref()) {
                 return;
             }
-            if try_attach_existing(&link, start == Start::FreshForPage, &connect_guard) {
-                crate::engine_log::log(
-                    link.profile.as_deref(),
-                    &format!("gen={generation} attach-mux sock={}", sock.display()),
-                );
-                return;
+            match try_attach_existing(&link, start == Start::FreshForPage, &connect_guard) {
+                AttachExisting::Attached => {
+                    crate::engine_log::log(
+                        link.profile.as_deref(),
+                        &format!("gen={generation} attach-mux sock={}", sock.display()),
+                    );
+                    return;
+                }
+                AttachExisting::Preserved => return,
+                AttachExisting::Miss => {}
             }
             if start != Start::FreshForPage
                 && let Ok(stream) = UnixStream::connect(&sock)
@@ -264,7 +285,7 @@ impl BrowserHost {
                     link.profile.as_deref(),
                     &format!("gen={generation} attach-existing sock={}", sock.display()),
                 );
-                let _ = wire_stream(stream, None, &link, ConnectOrigin::Reused, None, None);
+                let _ = wire_stream(stream, None, &link, ConnectOrigin::Reused, None, None, &connect_guard);
                 return;
             }
             let Some(profile) = profile else {
@@ -307,7 +328,7 @@ impl BrowserHost {
                 }
             };
             rune::marks::mark("browser.engine.spawn");
-            spawn_and_attach(&engine, &sock, &profile, None, &link);
+            spawn_and_attach(&engine, &sock, &profile, None, &link, &connect_guard);
             drop(connect_guard);
             // Earlier versions this one replaces, now nothing starts them (for a page only: an
             // engine started ahead of one leaves the folder alone).

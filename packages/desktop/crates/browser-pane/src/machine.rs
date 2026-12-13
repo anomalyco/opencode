@@ -160,10 +160,14 @@ pub(crate) struct SharedEngine {
     pub(crate) idle_ready: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CloseMode { Shutdown, Preserve }
+
 pub(crate) enum EngineEvent {
     MockStatus(EngineStatus),
     Ready,
     Shutdown,
+    PreserveForRelaunch,
     #[cfg(feature = "engine")]
     BeginConnect,
     #[cfg(feature = "engine")]
@@ -211,6 +215,7 @@ pub(crate) enum EngineEffect {
         #[cfg(feature = "engine")] tx_done: Option<TxDone>,
         #[cfg(feature = "engine")] sidecar: Option<SidecarId>,
     },
+    PreserveForRelaunch { outbox: Option<Sender<HostMsg>> },
     #[cfg(feature = "engine")]
     Generation(u64),
     #[cfg(feature = "engine")]
@@ -363,7 +368,7 @@ impl SharedEngine {
         }
     }
 
-    fn shutdown_phase(&mut self) -> EngineEffect {
+    fn close_phase(&mut self, mode: CloseMode) -> EngineEffect {
         #[cfg(feature = "engine")]
         let prev_gen = self.generation;
         #[cfg(feature = "engine")]
@@ -377,12 +382,14 @@ impl SharedEngine {
             (None::<PathBuf>, false, None::<TxDone>, None::<SidecarId>);
         let (next_phase, outbox) = match prev {
             #[cfg(feature = "engine")]
-            EnginePhase::Connected { stage: LiveStage::Hung { .. }, sock, outbox, tx_done, sidecar: Some(sidecar), .. } => {
+            EnginePhase::Connected { stage: LiveStage::Hung { .. }, sock, outbox, tx_done, sidecar: Some(sidecar), .. }
+                if mode == CloseMode::Shutdown =>
+            {
                 (active_sock, active_done, active_sidecar) = (Some(sock.clone()), Some(tx_done), Some(sidecar));
                 (EnginePhase::HungDetached { spawn_gen: prev_gen, sidecar, sock }, Some(outbox))
             }
             #[cfg(feature = "engine")]
-            EnginePhase::Connected { stage: LiveStage::Hung { .. }, sock, outbox, tx_done, sidecar: None, .. } => {
+            EnginePhase::Connected { stage: LiveStage::Hung { .. }, sock, outbox, tx_done, .. } => {
                 (active_sock, active_done) = (Some(sock), Some(tx_done));
                 (EnginePhase::Disconnected(EngineStatus::Failed(crate::installer::Fault::Hung.into())), Some(outbox))
             }
@@ -411,6 +418,9 @@ impl SharedEngine {
             }
         };
         self.phase = next_phase;
+        if mode == CloseMode::Preserve {
+            return EngineEffect::PreserveForRelaunch { outbox };
+        }
         EngineEffect::Shutdown {
             outbox,
             #[cfg(feature = "engine")] sock: active_sock,
@@ -486,7 +496,8 @@ impl SharedEngine {
                 EnginePhase::RetryFresh | EnginePhase::HungDetached { .. } => EngineEffect::None,
                 EnginePhase::Disconnected(_) => EngineEffect::None,
             },
-            EngineEvent::Shutdown => self.shutdown_phase(),
+            EngineEvent::Shutdown => self.close_phase(CloseMode::Shutdown),
+            EngineEvent::PreserveForRelaunch => self.close_phase(CloseMode::Preserve),
             #[cfg(feature = "engine")]
             EngineEvent::BeginConnect => {
                 self.idle_ready = false;
@@ -513,7 +524,7 @@ impl SharedEngine {
             #[cfg(feature = "engine")]
             EngineEvent::Unprepare => {
                 if self.is_connected() {
-                    self.shutdown_phase()
+                    self.close_phase(CloseMode::Shutdown)
                 } else {
                     EngineEffect::None
                 }

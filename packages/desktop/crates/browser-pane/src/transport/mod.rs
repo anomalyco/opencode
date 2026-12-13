@@ -12,7 +12,7 @@ mod paint;
 mod proc;
 
 pub(crate) use cpu_slots::SharedCpuSlots;
-pub(crate) use mux::{MuxBinding, MuxBindingSlot, try_attach_existing};
+pub(crate) use mux::{AttachExisting, MuxBinding, MuxBindingSlot, try_attach_existing};
 pub(crate) use os_proc::SidecarId;
 pub(crate) use paint::{PaintEvent, paint_event};
 pub(crate) use proc::{kill_sidecar, spawn_and_attach, wait_exit_or_kill};
@@ -23,7 +23,8 @@ use std::io::BufReader;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError, Weak};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use rune::Waker;
@@ -114,10 +115,33 @@ pub(crate) fn shutdown_host(
     let target = sock.or_else(|| unlink_default.then_some(fallback_sock).flatten());
     if let Some(sock) = target
         && !has_live_session_for_sock(&sock, profile)
+        && !is_sock_preserved(&sock, profile)
     {
         std::fs::remove_file(sock).ok();
     }
     shutdown_raw_tx(outbox, tx_done, sidecar);
+}
+
+/// Marks the socket/session key as preserved for an update relaunch before advancing generation
+/// so concurrent hold timers or sibling detaches cannot shut down or unlink it.
+pub(crate) fn mark_sock_preserved(sock: &Path, profile: Option<&Path>) {
+    mux::mark_session_preserved(&MuxKey::new(sock, profile));
+}
+
+pub(crate) fn is_sock_preserved(sock: &Path, profile: Option<&Path>) -> bool {
+    mux::is_key_preserved(&MuxKey::new(sock, profile))
+}
+
+/// Completes `BrowserHost::preserve_sidecar_for_relaunch`, closing this host's tabs and detaching
+/// without sending `HostMsg::Shutdown`, unlinking the socket, or signaling the sidecar so the warm
+/// process enters `RECONNECT_GRACE` for the replacement app.
+pub(crate) fn preserve_host_for_relaunch(binding: Option<MuxBinding>, effect: EngineEffect) {
+    if let Some(binding) = binding {
+        binding.detach_preserve();
+    }
+    if let EngineEffect::PreserveForRelaunch { outbox: Some(tx) } = effect {
+        drop(tx);
+    }
 }
 
 pub(crate) fn has_live_session_for_sock(sock: &Path, profile: Option<&Path>) -> bool {
@@ -386,6 +410,7 @@ pub(crate) fn wire_stream(
     origin: ConnectOrigin,
     sidecar: Option<SidecarId>,
     spawned_pid: Option<u32>,
+    gate: &MutexGuard<'_, ()>,
 ) -> WireResult {
     #[cfg(windows)]
     let peer_process = cpu_slots::resolve_verified_peer_process(&stream, spawned_pid);
@@ -400,6 +425,7 @@ pub(crate) fn wire_stream(
         drop(stream);
         return WireResult::Stale;
     }
+    let shutdown_stream = stream.try_clone().ok();
 
     let (raw_tx, raw_rx) = mpsc::channel::<HostMsg>();
     let tx_done: TxDone = Arc::new((Mutex::new(TxState::Running), Condvar::new()));
@@ -466,12 +492,15 @@ pub(crate) fn wire_stream(
         peer_process,
     ));
 
+    let preserve_disconnect = Arc::new(AtomicBool::new(false));
     let session = mux::MuxSession::new(
         link, origin, raw_tx, tx_done.clone(), sidecar, shared_surfaces, cpu_slots.clone(),
         #[cfg(target_os = "linux")]
         pools.clone(),
+        shutdown_stream,
+        preserve_disconnect.clone(),
     );
-    if !matches!(session.attach_client(link, origin), mux::AttachOutcome::Attached) {
+    if !matches!(session.attach_client(link, origin, gate), mux::AttachOutcome::Attached) {
         #[cfg(target_os = "macos")]
         drop(mach_receiver);
         return WireResult::Stale;
@@ -504,7 +533,8 @@ pub(crate) fn wire_stream(
         let mut writer = stream;
         let mut batch: Vec<HostMsg> = Vec::with_capacity(TX_BATCH_INIT_CAP);
         let mut raw_buf: Vec<u8> = Vec::with_capacity(TX_BUF_CAP);
-        while let Ok(first) = raw_rx.recv() {
+        let mut pending_first: Option<HostMsg> = None;
+        while let Some(first) = pending_first.take().or_else(|| raw_rx.recv().ok()) {
             let mut is_shutdown = matches!(first, HostMsg::Shutdown);
             batch.push(first);
             while !is_shutdown && batch.len() < MAX_TX_BATCH {
@@ -562,13 +592,24 @@ pub(crate) fn wire_stream(
             raw_buf.clear();
             if raw_buf.capacity() > TX_SHRINK_ABOVE { raw_buf.shrink_to(TX_BUF_CAP); }
             if is_shutdown { tx_guard.shutdown_sent = true; break; }
+            if preserve_disconnect.load(Ordering::Acquire) {
+                match raw_rx.try_recv() {
+                    Ok(next) => pending_first = Some(next),
+                    Err(_) => {
+                        let _ = writer.shutdown(std::net::Shutdown::Both);
+                        break;
+                    }
+                }
+            }
         }
         #[cfg(unix)]
         tx_grant_fds.lock().unwrap_or_else(PoisonError::into_inner).clear();
         tx_session.reset_all_preview_budgets();
         asked.end();
     });
-    if tx_spawn.is_err() {
+    if tx_spawn.is_ok() {
+        session.mark_tx_started();
+    } else {
         signal_tx_done(&tx_done_err, TxState::Ended);
     }
 
