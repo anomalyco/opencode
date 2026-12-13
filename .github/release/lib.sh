@@ -53,6 +53,7 @@ upload_files() {
     name=$(basename "$file")
     case "$name" in
       *.tar.gz) type=application/gzip ;;
+      *.tar.zst) type=application/zstd ;;
       *.zip) type=application/zip ;;
       *) type=application/octet-stream ;;
     esac

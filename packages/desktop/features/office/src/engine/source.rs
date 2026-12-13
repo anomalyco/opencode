@@ -44,7 +44,12 @@ pub const TRUST: &str = match option_env!("OPENCODE_OFFICE_ENGINE_TRUST") {
 };
 
 #[cfg(any(all(windows, not(debug_assertions)), target_os = "macos", all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
-const RELEASE_SOURCE: &str = "https://anoma.ly/release/opencode-rune/office-engine/stable.json";
+const RELEASE_SOURCE: &str = match option_env!("OPENCODE_RUNE_BUILD_CHANNEL") {
+    Some(ch) if matches!(ch.as_bytes(), b"stable" | b"latest") => {
+        "https://opencode.ai/update/api/latest/office-engine/opencode"
+    }
+    _ => "https://opencode.ai/update/api/dev/office-engine/opencode",
+};
 
 #[cfg(all(windows, debug_assertions))]
 const DEV_SOURCE: &str = "http://127.0.0.1:47982/index.json";
@@ -182,7 +187,14 @@ pub(crate) fn latest() -> Result<Release, Fault> {
                 }
                 return Err(Fault::Incompatible { expected: OFFICE_ENGINE_REVISION, served: version });
             }
-            parse_release(metadata, version, &final_url, &trust)
+            match parse_release(metadata, version, &final_url, &trust) {
+                Ok(release) => Ok(release),
+                Err(Fault::Untrusted(Distrust::Rule)) => {
+                    find_compatible_in_metadata_history(metadata, &revoked, &final_url, &trust)
+                        .ok_or(Fault::Untrusted(Distrust::Rule))
+                }
+                Err(err) => Err(err),
+            }
         }
         Envelope::Legacy { release, version: raw_version } => {
             let version = Version::parse(raw_version).ok_or(Fault::NotPublished)?;

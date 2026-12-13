@@ -7,8 +7,8 @@ revision 60
 a3defc5f8cfad8908ac2e1962ed06586ca21e7ae apps/browser-engine/entitlements.plist
 e66825be2d63836b6663b78e09c3d7c26a94b9ce apps/browser-engine/scripts/bump-cef.sh
 fc5316f797979a98a2eeeebe7bbade28b4231c51 apps/browser-engine/scripts/install-local.sh
-2a4beec5cad4e8ab1bbaf81c804cc1f4872b3d04 apps/browser-engine/scripts/package-linux.sh
-c70cc0243cabff681588804ef769389a63cc23eb apps/browser-engine/scripts/package-release.sh
+7f7a68ac6d9809f51f73b90b42997ca39b6ec2e3 apps/browser-engine/scripts/package-linux.sh
+03048d1e243548f5e818ccc4fed9663dd8086704 apps/browser-engine/scripts/package-release.sh
 abcaa4ff81639599bc024691743d5d0539b3da73 apps/browser-engine/scripts/package-windows.ps1
 8aece42a321c1111250fd4792fe938853f8cca63 apps/browser-engine/scripts/serve.ts
 ca1eb1771d3fa17ab0fdf8c400ea1ac0abd3c81a apps/browser-engine/src/agent.rs
