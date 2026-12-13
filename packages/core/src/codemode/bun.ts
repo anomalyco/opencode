@@ -113,8 +113,8 @@ const file = (handle: Handle, type: string, size: number, lastModified: number) 
       ),
     ),
     bytes,
-    // The runtime has no ArrayBuffer: one crosses to a program as a Uint8Array.
-    arrayBuffer: later(() => read(handle)),
+    // A driver's view may cover only part of its backing buffer.
+    arrayBuffer: later(() => read(handle).pipe(Effect.map((bytes) => bytes.slice().buffer))),
     exists: later(() => exists(handle)),
     stat: later(() => stat(handle)),
     slice: (...args: ReadonlyArray<number | string | undefined>): unknown => {
@@ -295,7 +295,9 @@ const contents = (data: unknown) => {
 }
 
 const unwritable = () =>
-  new TypeError("Bun.write expects a string, a Uint8Array, a BunFile, or a Response as the data to write.")
+  new TypeError(
+    "Bun.write expects a string, a Uint8Array, an ArrayBuffer, a BunFile, or a Response as the data to write.",
+  )
 
 // A value from a program is a plain copy, so its functions are among its own entries.
 const method = (value: unknown, key: string) => {
@@ -340,8 +342,11 @@ const writer = (handle: Handle, options?: { readonly highWaterMark?: number }) =
     })
   return {
     write: (chunk: unknown) => {
-      const bytes = typeof chunk === "string" || chunk instanceof Uint8Array ? toBytes(chunk) : undefined
-      if (!bytes) throw new TypeError("A file writer takes a string or a Uint8Array.")
+      const bytes =
+        typeof chunk === "string" || chunk instanceof Uint8Array || chunk instanceof ArrayBuffer
+          ? toBytes(chunk)
+          : undefined
+      if (!bytes) throw new TypeError("A file writer takes a string, a Uint8Array, or an ArrayBuffer.")
       chunks.push(bytes)
       buffered += bytes.byteLength
       return buffered < (options?.highWaterMark ?? Infinity) ? bytes.byteLength : Effect.as(flush(), bytes.byteLength)

@@ -478,6 +478,21 @@ describe("values are converted at the boundary, never shared", () => {
     expect((await failure(`wide()`, target)).message).toContain("A Uint16Array cannot cross to the host as data")
   })
 
+  test("extensions can opt into ArrayBuffers in both directions", async () => {
+    const target = CodeMode.make({ arrayBuffers: "preserve", extensions: [extension] })
+    held.length = 0
+    expect(
+      await value(
+        `const buf = keep(new Uint8Array([1, 2]).buffer)
+         new DataView(buf).setUint8(0, 9)
+         return [buf instanceof ArrayBuffer, ...new Uint8Array(buf)]`,
+        target,
+      ),
+    ).toEqual([true, 9, 2])
+    expect(held[0]).toBeInstanceOf(ArrayBuffer)
+    expect(held[0]).toEqual(new Uint8Array([1, 2]).buffer)
+  })
+
   test("a __proto__ key never reaches the host object", async () => {
     held.length = 0
     await value(`keep({ __proto__: { polluted: true }, a: 1 })`)
@@ -551,7 +566,10 @@ describe("values are converted at the boundary, never shared", () => {
 
 describe("host values with overridden methods still cross as copies", () => {
   const returning = (sample: unknown) =>
-    CodeMode.make({ extensions: [Extension.make({ name: "odd", globals: { sample: () => sample } })] })
+    CodeMode.make({
+      arrayBuffers: "preserve",
+      extensions: [Extension.make({ name: "odd", globals: { sample: () => sample } })],
+    })
 
   // A host object whose own `toString` runs when converted to text, counting the conversions.
   const textual = () => {
@@ -602,7 +620,9 @@ describe("host values with overridden methods still cross as copies", () => {
     const host = new ArrayBuffer(4)
     new Uint8Array(host).set([5, 6])
     Object.defineProperty(host, "constructor", { value: { [Symbol.species]: () => kept } })
-    expect(await value(`const x = sample(); x[0] = 99; return [x[0], x[1]]`, returning(host))).toEqual([99, 6])
+    expect(await value(`const x = new Uint8Array(sample()); x[0] = 99; return [x[0], x[1]]`, returning(host))).toEqual([
+      99, 6,
+    ])
     expect([...new Uint8Array(kept)]).toEqual([0, 0, 0, 0])
     expect([...new Uint8Array(host)]).toEqual([5, 6, 0, 0])
   })
@@ -621,7 +641,7 @@ describe("host values with overridden methods still cross as copies", () => {
     const host = new ArrayBuffer(2)
     new Uint8Array(host).set([1, 2])
     Object.defineProperty(host, "slice", { value: () => host })
-    expect(await value(`const x = sample(); x[0] = 99; return x[0]`, returning(host))).toBe(99)
+    expect(await value(`const x = new Uint8Array(sample()); x[0] = 99; return x[0]`, returning(host))).toBe(99)
     expect([...new Uint8Array(host)]).toEqual([1, 2])
   })
 

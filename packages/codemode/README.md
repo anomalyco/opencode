@@ -111,7 +111,10 @@ global rejects its promise, and a synchronous global throws.
 Tool arguments cross into the host the way extension arguments do, as copies (plain data, `Date`, `Map`, `Set`, `URL`,
 `Headers`, errors), and Code Mode then turns them into JSON next to the tool's schema: a `Date` is its ISO string, a
 `Set` its items, a `URLSearchParams` its query string, an `Error` `{ name, message, ...own fields }`, and `Map` and
-`RegExp` values `{}`. A `Uint8Array` asks to be encoded as text first. A program's own `toJSON` is not called, but its
+`RegExp` values `{}`. Extensions exchange `ArrayBuffer`s as `Uint8Array` copies by default. Set `arrayBuffers: "preserve"`
+in `CodeMode.make` or `CodeMode.execute` to copy them as `ArrayBuffer`s in both directions, as OpenCode does for
+`Bun.file().arrayBuffer()` and `Response.arrayBuffer()`. Encode binary values as text or plain values before passing
+them to a tool. A program's own `toJSON` is not called, but its
 getters are: each runs once, before the host function does, and its value crosses as data; a property with only a setter
 is left out. A promise or function inside an argument fails the call: await it, or pass its data.
 
