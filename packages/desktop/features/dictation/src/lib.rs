@@ -35,7 +35,7 @@ use std::sync::{Arc, Mutex, OnceLock, mpsc};
 pub use hex_client::{Fix, Heard, Presence, Problem};
 use hex_client::Cmd;
 use rune::machine::{Attempt, Seq};
-use rune::{Chord, ChordKey, ChordMod, Key, KeyEvent, PhysicalKeyCode, TextEdit, Tx, Waker};
+use rune::{Chord, ChordKey, ChordMod, Key, KeyEvent, PhysicalKeyCode, TextEdit, Tx, WakeKey, Waker};
 
 use machine::{Effect, Event, Phase, Rec, step};
 pub use view::{status, toolbar};
@@ -61,6 +61,40 @@ pub(crate) const ERROR_TIMEOUT: f64 = 5.0;
 /// The fake's start when the storybook asks for a slow one.
 const FAKE_SLOW_START: f64 = 1.2;
 pub const FAKE_WORDS: &str = "keep the retry budget as it is and add a test for the reconnect";
+/// Even static wake key (`"dictpoll"`; `cold_pack.rs` reserves odd keys via `hash | 1`).
+const DICTATION_WAKE_KEY: WakeKey = WakeKey::new(0x6469_6374_706f_6c6c);
+
+/// Explicit state of this instance's keyed timer wake on `Tx`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum WakeState {
+    #[default]
+    Idle,
+    Armed(f64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum WakeEffect {
+    Keep,
+    Arm(f64),
+    Cancel,
+}
+
+fn step_wake(state: &mut WakeState, due: Option<f64>, now: f64) -> WakeEffect {
+    match (*state, due) {
+        (WakeState::Idle, None) => WakeEffect::Keep,
+        (WakeState::Armed(_), None) => {
+            *state = WakeState::Idle;
+            WakeEffect::Cancel
+        }
+        (WakeState::Armed(prev), Some(at)) if prev > now && prev.to_bits() == at.to_bits() => {
+            WakeEffect::Keep
+        }
+        (_, Some(at)) => {
+            *state = WakeState::Armed(at);
+            WakeEffect::Arm(at)
+        }
+    }
+}
 
 fn fake_stall() -> bool {
     static STALL: OnceLock<bool> = OnceLock::new();
@@ -144,6 +178,8 @@ pub struct Dictation {
     heard: Arc<Mutex<Vec<(Attempt, Heard)>>>,
     /// Shared window waker slot so a pre-frame-0 recording adopts the waker once ready.
     waker: Arc<OnceLock<Waker>>,
+    /// Keyed timer wake state (`Cell` so arming/cancelling never bumps `Tracked<Dictation>`).
+    wake: Cell<WakeState>,
     pub(crate) seq: Seq,
     /// Seconds the fake takes to start.
     pub(crate) prepare: f64,
@@ -161,6 +197,7 @@ impl Default for Dictation {
             phase: Phase::Idle,
             heard: Arc::default(),
             waker: Arc::default(),
+            wake: Cell::new(WakeState::Idle),
             seq: Seq::default(),
             prepare: 0.0,
             stall,
@@ -179,6 +216,7 @@ impl Dictation {
             phase: Phase::Idle,
             heard: Arc::default(),
             waker: Arc::default(),
+            wake: Cell::new(WakeState::Idle),
             seq: Seq::default(),
             prepare: 0.0,
             stall,
@@ -187,7 +225,11 @@ impl Dictation {
 
     /// The storybook's Hex, whatever the app runs on.
     pub fn fake() -> Dictation {
-        Self::with(Backend::Fake)
+        let d = Self::with(Backend::Fake);
+        // Replacing `*slot = Dictation::fake()` drops any prior `Dictation` in place; seeding a
+        // sentinel forces the next sync to replace or cancel `DICTATION_WAKE_KEY`.
+        d.wake.set(WakeState::Armed(f64::NAN));
+        d
     }
 
     fn rec(&self) -> Option<&Rec> {
@@ -214,10 +256,10 @@ impl Dictation {
         }
     }
 
-    /// True when dictation has an active recording, a visible error banner, or a Hex presence
-    /// update waiting to be applied.
+    /// True when dictation has an active recording, a visible error banner, an armed timer wake to
+    /// clear, or a Hex presence update waiting to be applied.
     pub fn needs_poll(&self) -> bool {
-        if self.active() || self.error().is_some() {
+        if self.active() || self.error().is_some() || matches!(self.wake.get(), WakeState::Armed(_)) {
             return true;
         }
         self.watching.get()
@@ -286,6 +328,7 @@ pub fn toggle(host: &mut dyn DictationHost, tx: &mut Tx) {
     tx.follow_edge();
     let now = tx.clock();
     run(host, Event::Toggle { now, hold: None }, Some(tx));
+    sync_wake(host.dictation(), now, tx);
 }
 
 /// Clears a failed dictation error back to idle; true when an error was present.
@@ -311,6 +354,7 @@ pub fn apply_fix(host: &mut dyn DictationHost, fix: Fix, tx: &mut Tx) {
         Fix::OpenHex => {
             if let Err(why) = hex_client::launch(&support, true) {
                 host.dictation_mut().fail(Problem { says: why, fix: None });
+                sync_wake(host.dictation(), tx.clock(), tx);
             }
         }
         Fix::MicSettings => hex_client::open_mic_settings(),
@@ -326,7 +370,7 @@ fn run(host: &mut dyn DictationHost, event: Event, tx: Option<&mut Tx>) -> (bool
             if host.dictation().waker.get().is_none()
                 && let Some(wake) = host.dictation_waker()
             {
-                let _ = host.dictation().waker.set(wake);
+                drop(host.dictation().waker.set(wake));
             }
             let d = host.dictation_mut();
             if let Some(Backend::Hex { file, support }) = d.backend.get() {
@@ -396,12 +440,13 @@ pub fn submit(host: &mut dyn DictationHost, kind: SubmitKind, tx: &mut Tx) -> bo
     // cleared) while the composer itself does not move, so this commit owns the edge: carry
     // any pinned timeline rows down with it. A real send still overrides with tx.instant().
     let collapsing = matches!(host.dictation().phase, Phase::Starting { .. } | Phase::Failed { .. });
+    let now = tx.clock();
     let took = if dismiss_error(host) {
         false
     } else {
-        let now = host.clock();
         run(host, Event::Submit { now, kind }, None).0
     };
+    sync_wake(host.dictation(), now, tx);
     if collapsing {
         tx.animated();
         tx.follow_edge();
@@ -448,12 +493,14 @@ pub fn key(host: &mut dyn DictationHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
             tx.follow_edge();
             let now = tx.clock();
             run(host, Event::Toggle { now, hold: Some(hold_key) }, Some(tx));
+            sync_wake(host.dictation(), now, tx);
         }
         return true;
     }
     if ev.key == Key::Escape && host.dictation().active() {
         tx.follow_edge();
         cancel(host);
+        sync_wake(host.dictation(), tx.clock(), tx);
         return true;
     }
     false
@@ -472,7 +519,53 @@ pub fn key_up(host: &mut dyn DictationHost, ev: &KeyEvent, tx: &mut Tx) -> bool 
     let now = tx.clock();
     tx.follow_edge();
     run(host, Event::Release { now }, Some(tx));
+    sync_wake(host.dictation(), now, tx);
     true
+}
+
+/// Next `tx.clock()` deadline required by `d.phase` after all due events for `now` have settled.
+fn next_wake(d: &Dictation, now: f64) -> Option<f64> {
+    // On time for the slow-start line, the fake's next step, the hung-finish limit, or transient
+    // error expiry; a Hex thread without a window waker yet is checked again soon.
+    let next = match &d.phase {
+        Phase::Idle | Phase::Failed { until: None, .. } => return None,
+        Phase::Failed { until: Some(t), .. } => *t,
+        Phase::Starting { rec, slow, .. } => {
+            let mut next = if rec.wakes() { f64::INFINITY } else { now + 0.1 };
+            if !*slow {
+                next = next.min(rec.since + PREPARING_AFTER);
+            }
+            if rec.is_fake() {
+                next = next.min(rec.since + d.prepare);
+            }
+            next
+        }
+        Phase::Listening { rec, .. } => {
+            if rec.wakes() {
+                return None;
+            }
+            now + 0.1
+        }
+        Phase::Finishing { rec, stopped, .. } => {
+            let mut next = if rec.wakes() { f64::INFINITY } else { now + 0.1 };
+            if rec.is_fake() && !d.stall {
+                next = next.min(*stopped + FAKE_TRANSCRIBE);
+            }
+            next.min(*stopped + FINISH_LIMIT)
+        }
+    };
+    next.is_finite().then(|| next.max(now + 0.001))
+}
+
+fn sync_wake(d: &Dictation, now: f64, tx: &mut Tx) {
+    let mut state = d.wake.get();
+    let effect = step_wake(&mut state, next_wake(d, now), now);
+    d.wake.set(state);
+    match effect {
+        WakeEffect::Keep => {}
+        WakeEffect::Arm(at) => tx.wake_at_key(DICTATION_WAKE_KEY, at),
+        WakeEffect::Cancel => tx.cancel_wake(DICTATION_WAKE_KEY),
+    }
 }
 
 /// Each frame: looks for Hex, follows Hex's thread, and puts Hex's words at the caret.
@@ -488,43 +581,42 @@ pub fn poll(host: &mut dyn DictationHost, now: f64, tx: &mut Tx) -> bool {
         }
     }
     if let Phase::Failed { until: Some(t), .. } = host.dictation().phase {
-        let mut dismissed = false;
-        if now + 1e-9 >= t {
-            dismissed = dismiss_error(host);
-        } else {
-            tx.wake_at(t.max(now + 0.001));
-        }
+        let dismissed = now + 1e-9 >= t && dismiss_error(host);
         if dismissed {
             tx.animated();
             tx.follow_edge();
         }
+        sync_wake(host.dictation(), now, tx);
         return presence_changed || dismissed;
     }
     if host.dictation().rec().is_none() {
+        sync_wake(host.dictation(), now, tx);
         return presence_changed;
     }
     if host.dictation().rec().is_some_and(Rec::needs_waker) {
         if host.dictation().waker.get().is_none()
             && let Some(wake) = host.dictation_waker()
         {
-            let _ = host.dictation().waker.set(wake);
+            drop(host.dictation().waker.set(wake));
         }
         if host.dictation().waker.get().is_some() {
             step(host.dictation_mut(), Event::WakerReady);
         }
     }
-    let (attempt, since, fake, starting, prepare, wakes, words_due, gives_up, mut heard) = {
+    let (attempt, since, fake, starting, prepare, words_due, mut heard) = {
         let d = host.dictation();
-        let Some(rec) = d.rec() else { return presence_changed };
-        let (attempt, since, fake, wakes) = (rec.attempt, rec.since, rec.is_fake(), rec.wakes());
-        let heard: Vec<Heard> = d
-            .heard
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+        let Some(rec) = d.rec() else {
+            sync_wake(d, now, tx);
+            return presence_changed;
+        };
+        let (attempt, since, fake) = (rec.attempt, rec.since, rec.is_fake());
+        let mut guard = d.heard.lock().unwrap_or_else(|e| e.into_inner());
+        let heard: Vec<Heard> = guard
             .drain(..)
             .filter(|(a, _)| *a == attempt)
             .map(|(_, h)| h)
             .collect();
+        drop(guard);
         let starting = matches!(d.phase, Phase::Starting { .. });
         // The fake answers on its own clock: ready after `prepare`, words `FAKE_TRANSCRIBE` after
         // the stop.
@@ -532,35 +624,13 @@ pub fn poll(host: &mut dyn DictationHost, now: f64, tx: &mut Tx) -> bool {
             Phase::Finishing { stopped, .. } if fake && !d.stall => Some(stopped + FAKE_TRANSCRIBE),
             _ => None,
         };
-        let gives_up = match &d.phase {
-            Phase::Finishing { stopped, .. } => Some(stopped + FINISH_LIMIT),
-            _ => None,
-        };
-        (attempt, since, fake, starting, d.prepare, wakes, words_due, gives_up, heard)
+        (attempt, since, fake, starting, d.prepare, words_due, heard)
     };
     if fake && starting && now - since >= prepare {
         heard.push(Heard::Ready);
     }
     if words_due.is_some_and(|t| now >= t) {
         heard.push(Heard::Words(fake_words().to_owned()));
-    }
-    // On time for the slow-start line and the fake's next step; a Hex thread that can't wake
-    // the window (a press before its first frame) is looked at again soon.
-    let mut next = if wakes { f64::INFINITY } else { now + 0.1 };
-    if starting {
-        next = next.min(since + PREPARING_AFTER);
-        if fake {
-            next = next.min(since + prepare);
-        }
-    }
-    if let Some(t) = words_due {
-        next = next.min(t);
-    }
-    if let Some(t) = gives_up {
-        next = next.min(t);
-    }
-    if next.is_finite() {
-        tx.wake_at(next.max(now + 0.001));
     }
     let mut phase_changed = false;
     let mut submitted = false;
@@ -574,9 +644,7 @@ pub fn poll(host: &mut dyn DictationHost, now: f64, tx: &mut Tx) -> bool {
         phase_changed |= took;
         submitted |= did_submit;
     }
-    if let Phase::Failed { until: Some(t), .. } = host.dictation().phase {
-        tx.wake_at(t.max(now + 0.001));
-    }
+    sync_wake(host.dictation(), now, tx);
     if phase_changed && !submitted {
         tx.animated();
         tx.follow_edge();
