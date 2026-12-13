@@ -254,7 +254,7 @@ export_var "CC_${target_lower}" "$out/zig-cc"
 export_var "CXX_${target_lower}" "$out/zig-c++"
 export_var "CXXSTDLIB_${target_lower}" "c++"
 export_var "ZIG" "$zig_bin"
-if [ "$mode" = "desktop" ] && [ "$zig_arch" = "x86_64" ]; then
+if [ "$mode" = "desktop" ]; then
   export_var "OPENCODE_RUNE_CC" "$out/zig-cc"
 else
   export_var "CARGO_TARGET_${target_upper}_LINKER" "$out/zig-cc"

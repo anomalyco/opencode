@@ -1,6 +1,6 @@
-//! Linux adapter for `launch::image_pages`: `dl_iterate_phdr` `PT_LOAD` discovery + `x86_64`
-//! `32 MiB` cold head, `128 KiB`-chunked `madvise(MADV_WILLNEED)`, per-thread `setpriority`, and
-//! `/proc/self/pagemap` working-set capture.
+//! Linux adapter for `launch::image_pages`: `dl_iterate_phdr` `PT_LOAD` discovery + `x86_64` /
+//! `aarch64` `32 MiB` cold head, `128 KiB`-chunked `madvise(MADV_WILLNEED)`, per-thread
+//! `setpriority`, and `/proc/self/pagemap` working-set capture.
 //!
 //! Windows' second step (`touch()`) is intentionally skipped on Linux: `MADV_POPULATE_READ`
 //! regressed warm launch time, and a fault on a cached page maps its neighbours too.
@@ -12,9 +12,9 @@ use std::os::unix::fs::{FileExt, MetadataExt};
 
 use super::{AWAY_SAMPLES, Image, Runs, SAMPLES, join, push_page};
 
-/// Hard cap on unprofiled first-launch cold prefetch on `x86_64` (32 MiB of executable segment
-/// head, matching `apps/desktop/pgo/startup-order-linux.txt`).
-#[cfg(target_arch = "x86_64")]
+/// Hard cap on unprofiled first-launch cold prefetch on `x86_64` and `aarch64` (32 MiB of
+/// executable segment head, matching `apps/desktop/pgo/startup-order-linux.txt`).
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 const MAX_COLD_BYTES: usize = 32 * 1024 * 1024;
 /// Runs at most this far apart are asked for as one `madvise(MADV_WILLNEED)` range (page cache
 /// only; does not store gap pages in `launch-pages.bin`).
@@ -48,9 +48,10 @@ pub(super) fn lower_priority() {
 
 pub(super) fn touch(_image: &Image, _runs: &[(u32, u32)], _config: &Config) {}
 
-/// First-launch cold prefetch range on `x86_64`: the head of executable `.text` capped at
-/// [`MAX_COLD_BYTES`], where `startup-order-linux.txt` packs startup functions contiguously.
-#[cfg(target_arch = "x86_64")]
+/// First-launch cold prefetch range on `x86_64` and `aarch64`: the head of executable `.text`
+/// capped at [`MAX_COLD_BYTES`], where `startup-order-linux.txt` packs startup functions
+/// contiguously.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 pub(super) fn cold_runs(image: &Image) -> Runs {
     let source = if image.exec.is_empty() { &image.sections } else { &image.exec };
     let mut out = Runs::new();
@@ -68,9 +69,9 @@ pub(super) fn cold_runs(image: &Image) -> Runs {
     out
 }
 
-/// Without link-order symbol packing (non-`x86_64`), startup pages span the entire image; ask for
-/// all readable non-writable segments into the page cache (zero process RSS cost).
-#[cfg(not(target_arch = "x86_64"))]
+/// Without link-order symbol packing (non-`x86_64`/`aarch64`), startup pages span the entire
+/// image; ask for all readable non-writable segments into the page cache (zero process RSS cost).
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 pub(super) fn cold_runs(image: &Image) -> Runs {
     image.sections.clone()
 }
@@ -115,7 +116,7 @@ pub(super) fn image() -> Option<Image> {
     // SAFETY: no pointers; the answer is a number.
     let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok().filter(|page| page.is_power_of_two())?;
     let end = found.loads.iter().map(|load| load.at + load.len).max()?;
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     let mut exec = Runs::new();
     let mut sections = Runs::new();
     for load in &found.loads {
@@ -123,7 +124,7 @@ pub(super) fn image() -> Option<Image> {
             continue;
         }
         let run = ((load.at / page) as u32, (load.at % page + load.len).div_ceil(page) as u32);
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         if load.flags & libc::PF_X != 0 {
             exec.push(run);
         }
@@ -136,7 +137,7 @@ pub(super) fn image() -> Option<Image> {
         stamp: (file.mtime() as u32) ^ (file.mtime_nsec() as u32).rotate_left(16),
         size: file.len() as u32,
         pages: u32::try_from(end.div_ceil(page)).ok()?,
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         exec,
         sections,
     })

@@ -109,7 +109,7 @@ pub(super) struct Image {
     pub(super) stamp: u32,
     pub(super) size: u32,
     pub(super) pages: u32,
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
     pub(super) exec: Runs,
     #[cfg(target_os = "macos")]
     pub(super) text: Runs,
@@ -140,10 +140,11 @@ enum Mode {
     All,
     /// Stored list unconditionally without probing (benchmark arm).
     Listed,
-    /// macOS update handoff already issued `F_RDADVISE` on `__TEXT` + `__DATA_CONST`: skip
-    /// pre-frame cold-page probing and `madvise(MADV_WILLNEED)`, going straight to
-    /// `WaitingFirstFrame` so `mincore` still snapshots Frame 1 for subsequent cold launches.
-    #[cfg(target_os = "macos")]
+    /// Update handoff already warmed the executable in the page cache (macOS `F_RDADVISE` on
+    /// `__TEXT` + `__DATA_CONST`, or Linux `OPENCODE_UPDATE_WARMED=1`): skip pre-frame cold-page
+    /// probing and `madvise(MADV_WILLNEED)`, going straight to `WaitingFirstFrame` so the OS
+    /// working-set query still snapshots Frame 1 for subsequent cold launches.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     WarmedCaptureOnly,
 }
 
@@ -198,7 +199,7 @@ fn step(state: &mut State, event: Event, image: &Image, can_touch: bool, can_sav
     match (std::mem::replace(state, State::Done), event) {
         (State::Init { mode, listed }, Event::Started) => {
             let wanted = match (&listed, mode) {
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
                 (_, Mode::WarmedCaptureOnly) => {
                     let (next, mut effects) = wait_or_done(listed, Vec::new(), can_save);
                     *state = next;
@@ -289,7 +290,13 @@ pub fn ask() {
             } else {
                 Mode::Auto
             }
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(target_os = "linux")]
+            if std::env::var_os("OPENCODE_UPDATE_WARMED").is_some_and(|v| v == "1") {
+                Mode::WarmedCaptureOnly
+            } else {
+                Mode::Auto
+            }
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
             {
                 Mode::Auto
             }
