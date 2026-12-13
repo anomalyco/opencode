@@ -1,353 +1,324 @@
 //! Resync-only recursive watcher over discovered package plugin directories.
 //!
-//! Tracks successfully registered watches separately from desired directories, watches an existing
-//! parent for missing or replaced directories, and re-registers recursive watches when a directory
-//! reappears or changes identity.
+//! Driven by an explicit, pure state machine in [`machine`] (`step(&mut WatcherState,
+//! WatcherEvent) -> Vec<WatcherEffect>`): all filesystem probing, `notify` watcher creation and
+//! watch/unwatch calls, registration status publication, and bounded-backoff retry timers run on
+//! the dedicated worker thread, never on the UI poll thread.
 
 #![forbid(unsafe_code)]
 
-#[cfg(not(target_arch = "wasm32"))]
-use std::collections::{BTreeMap, BTreeSet};
-#[cfg(not(target_arch = "wasm32"))]
-use std::path::Path;
 use std::path::PathBuf;
-#[cfg(not(target_arch = "wasm32"))]
-use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(not(target_arch = "wasm32"))]
-use std::sync::mpsc::{Sender, channel};
-#[cfg(not(target_arch = "wasm32"))]
-use std::sync::{Arc, Mutex};
-#[cfg(not(target_arch = "wasm32"))]
-use std::time::Duration;
 
 #[cfg(not(target_arch = "wasm32"))]
-use notify::{RecursiveMode, Watcher as _};
+mod machine;
 
 #[cfg(not(target_arch = "wasm32"))]
-use super::path_may_affect_snapshot;
-#[cfg(not(target_arch = "wasm32"))]
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct DirIdentity {
-    canonical: PathBuf,
-    #[cfg(unix)]
-    dev_ino: (u64, u64),
-    #[cfg(not(unix))]
-    created: Option<std::time::SystemTime>,
-}
+mod native {
+    use std::collections::VecDeque;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
-#[cfg(not(target_arch = "wasm32"))]
-fn dir_identity(dir: &Path) -> Option<DirIdentity> {
-    let meta = std::fs::metadata(dir).ok()?;
-    if !meta.is_dir() {
-        return None;
-    }
-    let canonical = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    #[cfg(unix)]
-    let dev_ino = {
-        use std::os::unix::fs::MetadataExt;
-        (meta.dev(), meta.ino())
+    use notify::{RecursiveMode, Watcher as _};
+    use rune::time::Instant;
+
+    use super::machine::{
+        DirIdentity, DirProbe, RegistrationStatus, WatchResult, WatcherEffect, WatcherEvent,
+        WatcherState, step,
     };
-    Some(DirIdentity {
-        canonical,
+
+    const DEBOUNCE_MS: u64 = 40;
+
+    fn dir_identity(dir: &Path) -> Option<DirIdentity> {
+        let meta = std::fs::metadata(dir).ok()?;
+        if !meta.is_dir() {
+            return None;
+        }
+        let canonical = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
         #[cfg(unix)]
-        dev_ino,
-        #[cfg(not(unix))]
-        created: meta.created().ok(),
-    })
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn nearest_existing_ancestor(dir: &Path) -> Option<PathBuf> {
-    let mut cur = dir.parent();
-    while let Some(anc) = cur {
-        if anc.is_dir() {
-            return Some(anc.to_path_buf());
-        }
-        cur = anc.parent();
-    }
-    None
-}
-
-/// Explicit per-directory watch registration state inside [`DirResyncWatcher`].
-#[cfg(not(target_arch = "wasm32"))]
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum DirWatchState {
-    /// Direct recursive watch is registered on `dir` with observed `identity`, plus a non-recursive
-    /// watch on `parent` (when present) to detect replacement or removal of `dir`.
-    Watched {
-        identity: DirIdentity,
-        parent: Option<PathBuf>,
-    },
-    /// Direct recursive watch is not registered (directory missing or watch registration failed);
-    /// `fallback_parent` is the nearest existing ancestor watched non-recursively.
-    AwaitingDir { fallback_parent: Option<PathBuf> },
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-enum WatchMsg {
-    FsEvent(notify::EventKind, Vec<PathBuf>),
-    Retry,
-    Stop,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-struct WatchRegistry {
-    desired: Vec<PathBuf>,
-    states: BTreeMap<PathBuf, DirWatchState>,
-    active_recursive: BTreeSet<PathBuf>,
-    active_parents: BTreeSet<PathBuf>,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl WatchRegistry {
-    fn new(mut desired: Vec<PathBuf>) -> Self {
-        desired.sort();
-        desired.dedup();
-        Self {
-            desired,
-            states: BTreeMap::new(),
-            active_recursive: BTreeSet::new(),
-            active_parents: BTreeSet::new(),
-        }
-    }
-
-    fn sync_dir(
-        &mut self,
-        dir: &Path,
-        watcher: &mut notify::RecommendedWatcher,
-        force_recheck: bool,
-        notify_dirty: bool,
-    ) -> bool {
-        let prev = self.states.get(dir).cloned();
-        match (prev, dir_identity(dir)) {
-            (Some(DirWatchState::Watched { identity, .. }), Some(next_id))
-                if identity == next_id && !force_recheck =>
-            {
-                let parent = dir.parent().filter(|p| p.is_dir()).map(Path::to_path_buf);
-                self.states.insert(
-                    dir.to_path_buf(),
-                    DirWatchState::Watched { identity, parent },
-                );
-                false
-            }
-            (prev, Some(next_id)) => {
-                if self.active_recursive.remove(dir) {
-                    watcher.unwatch(dir).ok();
-                }
-                if self.active_parents.remove(dir) {
-                    watcher.unwatch(dir).ok();
-                }
-                if watcher.watch(dir, RecursiveMode::Recursive).is_ok() {
-                    self.active_recursive.insert(dir.to_path_buf());
-                    let parent = dir.parent().filter(|p| p.is_dir()).map(Path::to_path_buf);
-                    self.states.insert(
-                        dir.to_path_buf(),
-                        DirWatchState::Watched {
-                            identity: next_id,
-                            parent,
-                        },
-                    );
-                    notify_dirty
-                } else {
-                    let fallback_parent = nearest_existing_ancestor(dir);
-                    let was_watched = matches!(prev, Some(DirWatchState::Watched { .. }));
-                    self.states.insert(
-                        dir.to_path_buf(),
-                        DirWatchState::AwaitingDir { fallback_parent },
-                    );
-                    notify_dirty && was_watched
-                }
-            }
-            (prev, None) => {
-                if self.active_recursive.remove(dir) {
-                    watcher.unwatch(dir).ok();
-                }
-                let fallback_parent = nearest_existing_ancestor(dir);
-                let was_watched = matches!(prev, Some(DirWatchState::Watched { .. }));
-                self.states.insert(
-                    dir.to_path_buf(),
-                    DirWatchState::AwaitingDir { fallback_parent },
-                );
-                notify_dirty && was_watched
-            }
-        }
-    }
-
-    fn sync_parents(&mut self, watcher: &mut notify::RecommendedWatcher) {
-        let mut want: BTreeSet<PathBuf> = BTreeSet::new();
-        for st in self.states.values() {
-            let p = match st {
-                DirWatchState::Watched { parent, .. } => parent.as_ref(),
-                DirWatchState::AwaitingDir { fallback_parent } => fallback_parent.as_ref(),
-            };
-            if let Some(p) = p
-                && !self.active_recursive.contains(p)
-            {
-                want.insert(p.clone());
-            }
-        }
-        let stale: Vec<PathBuf> = self
-            .active_parents
-            .iter()
-            .filter(|p| !want.contains(*p))
-            .cloned()
-            .collect();
-        for p in stale {
-            self.active_parents.remove(&p);
-            watcher.unwatch(&p).ok();
-        }
-        for p in want {
-            if !self.active_parents.contains(&p)
-                && watcher.watch(&p, RecursiveMode::NonRecursive).is_ok()
-            {
-                self.active_parents.insert(p);
-            }
-        }
-    }
-
-    fn publish(
-        &self,
-        registered: &Arc<Mutex<BTreeSet<PathBuf>>>,
-        all_registered: &Arc<AtomicBool>,
-    ) {
-        *registered.lock().unwrap_or_else(|e| e.into_inner()) = self.active_recursive.clone();
-        all_registered.store(
-            self.active_recursive.len() == self.desired.len(),
-            Ordering::Release,
-        );
-    }
-
-    fn sync_all(
-        &mut self,
-        watcher: &mut notify::RecommendedWatcher,
-        registered: &Arc<Mutex<BTreeSet<PathBuf>>>,
-        all_registered: &Arc<AtomicBool>,
-        notify_dirty: bool,
-    ) -> bool {
-        let mut dirty = false;
-        let dirs = self.desired.clone();
-        for dir in dirs {
-            dirty |= self.sync_dir(&dir, watcher, false, notify_dirty);
-        }
-        self.sync_parents(watcher);
-        self.publish(registered, all_registered);
-        dirty
-    }
-
-    fn retry_unwatched(
-        &mut self,
-        watcher: &mut notify::RecommendedWatcher,
-        registered: &Arc<Mutex<BTreeSet<PathBuf>>>,
-        all_registered: &Arc<AtomicBool>,
-    ) -> bool {
-        let mut dirty = false;
-        let dirs = self.desired.clone();
-        for dir in dirs {
-            if !self.active_recursive.contains(&dir) {
-                dirty |= self.sync_dir(&dir, watcher, false, true);
-            }
-        }
-        self.sync_parents(watcher);
-        self.publish(registered, all_registered);
-        dirty
-    }
-
-    fn any_path_relevant(&self, paths: &[PathBuf]) -> bool {
-        paths.iter().any(|p| {
-            self.desired.iter().any(|dir| {
-                if p.starts_with(dir) || dir.starts_with(p) {
-                    return true;
-                }
-                matches!(
-                    self.states.get(dir),
-                    Some(DirWatchState::Watched { identity, .. })
-                        if identity.canonical != *dir
-                            && (p.starts_with(&identity.canonical)
-                                || identity.canonical.starts_with(p))
-                )
-            })
+        let dev_ino = {
+            use std::os::unix::fs::MetadataExt;
+            (meta.dev(), meta.ino())
+        };
+        Some(DirIdentity {
+            canonical,
+            #[cfg(unix)]
+            dev_ino,
+            #[cfg(not(unix))]
+            created: meta.created().ok(),
         })
     }
 
-    fn handle_events(
-        &mut self,
-        batch: &[(notify::EventKind, Vec<PathBuf>)],
-        watcher: &mut notify::RecommendedWatcher,
-        registered: &Arc<Mutex<BTreeSet<PathBuf>>>,
-        all_registered: &Arc<AtomicBool>,
-    ) -> bool {
-        let mut dirty = false;
-        let mut structural_any = false;
-        let dirs = self.desired.clone();
-        for dir in dirs {
-            let canonical = match self.states.get(&dir) {
-                Some(DirWatchState::Watched { identity, .. }) if identity.canonical != dir => {
-                    Some(identity.canonical.clone())
-                }
-                _ => None,
-            };
-            let mut ancestor_or_self = false;
-            let mut force_recheck = false;
-            let mut content_changed = false;
-            for (kind, paths) in batch {
-                let structural = kind.is_create()
-                    || kind.is_remove()
-                    || matches!(
-                        kind,
-                        notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
-                            | notify::EventKind::Any
-                    );
-                for p in paths {
-                    if dir.starts_with(p)
-                        || canonical.as_ref().is_some_and(|c| c.starts_with(p))
-                    {
-                        ancestor_or_self = true;
-                        if structural
-                            && (*p == dir || canonical.as_deref() == Some(p.as_path()))
+    fn nearest_existing_ancestor(dir: &Path) -> Option<PathBuf> {
+        let mut cur = dir.parent();
+        while let Some(anc) = cur {
+            if anc.is_dir() {
+                return Some(anc.to_path_buf());
+            }
+            cur = anc.parent();
+        }
+        None
+    }
+
+    fn probe_dir(dir: &Path) -> DirProbe {
+        DirProbe {
+            dir: dir.to_path_buf(),
+            identity: dir_identity(dir),
+            parent: nearest_existing_ancestor(dir),
+        }
+    }
+
+    pub(super) enum WatchMsg {
+        FsEvent(notify::EventKind, Vec<PathBuf>),
+        Retry,
+        Stop,
+    }
+
+    struct WorkerIo {
+        watcher: Option<notify::RecommendedWatcher>,
+        fs_tx: Sender<WatchMsg>,
+        dirty: Arc<AtomicBool>,
+        status: Arc<Mutex<RegistrationStatus>>,
+        waker: Option<rune::Waker>,
+        retry_deadline: Option<Instant>,
+    }
+
+    impl WorkerIo {
+        fn new(
+            fs_tx: Sender<WatchMsg>,
+            dirty: Arc<AtomicBool>,
+            status: Arc<Mutex<RegistrationStatus>>,
+            waker: Option<rune::Waker>,
+        ) -> Self {
+            Self {
+                watcher: None,
+                fs_tx,
+                dirty,
+                status,
+                waker,
+                retry_deadline: None,
+            }
+        }
+
+        fn ensure_watcher(&mut self) -> Option<&mut notify::RecommendedWatcher> {
+            if self.watcher.is_none() {
+                let fs_tx = self.fs_tx.clone();
+                self.watcher =
+                    notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+                        let Ok(event) = event else { return };
+                        if !(event.kind.is_modify()
+                            || event.kind.is_create()
+                            || event.kind.is_remove()
+                            || matches!(event.kind, notify::EventKind::Any))
+                            || event.paths.is_empty()
                         {
-                            force_recheck = true;
+                            return;
+                        }
+                        fs_tx.send(WatchMsg::FsEvent(event.kind, event.paths)).ok();
+                    })
+                    .ok();
+            }
+            self.watcher.as_mut()
+        }
+
+        fn apply_watches(
+            &mut self,
+            unwatch: Vec<PathBuf>,
+            watch: Vec<PathBuf>,
+            mode: RecursiveMode,
+        ) -> (Vec<PathBuf>, Vec<WatchResult>) {
+            if let Some(w) = self.watcher.as_mut() {
+                for p in &unwatch {
+                    w.unwatch(p).ok();
+                }
+            }
+            let results = if let Some(w) = self.ensure_watcher() {
+                watch
+                    .into_iter()
+                    .map(|path| WatchResult {
+                        ok: w.watch(&path, mode).is_ok(),
+                        path,
+                    })
+                    .collect()
+            } else {
+                watch
+                    .into_iter()
+                    .map(|path| WatchResult { path, ok: false })
+                    .collect()
+            };
+            (unwatch, results)
+        }
+
+        fn execute(&mut self, effect: WatcherEffect) -> Option<WatcherEvent> {
+            match effect {
+                WatcherEffect::ProbeDirs(dirs) => Some(WatcherEvent::DirsProbed(
+                    dirs.iter().map(|d| probe_dir(d)).collect(),
+                )),
+                WatcherEffect::ApplyDirectWatches { unwatch, watch } => {
+                    let (unwatched, results) =
+                        self.apply_watches(unwatch, watch, RecursiveMode::Recursive);
+                    Some(WatcherEvent::DirectWatchesApplied { unwatched, results })
+                }
+                WatcherEffect::ApplyParentWatches { unwatch, watch } => {
+                    let (unwatched, results) =
+                        self.apply_watches(unwatch, watch, RecursiveMode::NonRecursive);
+                    Some(WatcherEvent::ParentWatchesApplied { unwatched, results })
+                }
+                WatcherEffect::PublishStatus(next) => {
+                    *self.status.lock().unwrap_or_else(|e| e.into_inner()) = next;
+                    None
+                }
+                WatcherEffect::ScheduleRetry { delay_ms } => {
+                    self.retry_deadline = Some(Instant::now() + Duration::from_millis(delay_ms));
+                    None
+                }
+                WatcherEffect::CancelRetryTimer => {
+                    self.retry_deadline = None;
+                    None
+                }
+                WatcherEffect::NotifyDirty => {
+                    self.dirty.store(true, Ordering::Release);
+                    if let Some(w) = &self.waker {
+                        w();
+                    }
+                    None
+                }
+            }
+        }
+    }
+
+    fn drive(state: &mut WatcherState, initial: WatcherEvent, io: &mut WorkerIo) {
+        let mut queue = VecDeque::new();
+        queue.push_back(initial);
+        while let Some(event) = queue.pop_front() {
+            for effect in step(state, event) {
+                if let Some(follow_up) = io.execute(effect) {
+                    queue.push_back(follow_up);
+                }
+            }
+        }
+    }
+
+    pub(super) struct WorkerHandle {
+        pub(super) cmd_tx: Sender<WatchMsg>,
+        pub(super) dirty: Arc<AtomicBool>,
+        pub(super) status: Arc<Mutex<RegistrationStatus>>,
+    }
+
+    pub(super) fn spawn_worker(
+        desired: Vec<PathBuf>,
+        waker: Option<rune::Waker>,
+    ) -> Option<WorkerHandle> {
+        let dirty = Arc::new(AtomicBool::new(false));
+        let status = Arc::new(Mutex::new(RegistrationStatus::default()));
+        let (tx, rx) = channel::<WatchMsg>();
+        let (fs_tx, flag, status_thread) = (tx.clone(), dirty.clone(), status.clone());
+        std::thread::Builder::new()
+            .name("pkg-dir-watch".to_owned())
+            .spawn(move || run_worker(desired, rx, fs_tx, flag, status_thread, waker))
+            .ok()?;
+        Some(WorkerHandle { cmd_tx: tx, dirty, status })
+    }
+
+    fn run_worker(
+        desired: Vec<PathBuf>,
+        rx: Receiver<WatchMsg>,
+        fs_tx: Sender<WatchMsg>,
+        dirty: Arc<AtomicBool>,
+        status: Arc<Mutex<RegistrationStatus>>,
+        waker: Option<rune::Waker>,
+    ) {
+        let mut state = WatcherState::Starting;
+        let mut io = WorkerIo::new(fs_tx, dirty, status, waker);
+        drive(&mut state, WatcherEvent::Start { desired }, &mut io);
+
+        while !matches!(state, WatcherState::Stopped) {
+            let msg = match io.retry_deadline {
+                None => match rx.recv() {
+                    Ok(msg) => msg,
+                    Err(_) => {
+                        drive(&mut state, WatcherEvent::Stop, &mut io);
+                        break;
+                    }
+                },
+                Some(deadline) => {
+                    let wait = deadline.saturating_duration_since(Instant::now());
+                    if wait.is_zero() {
+                        io.retry_deadline = None;
+                        drive(&mut state, WatcherEvent::RetryTimerFired, &mut io);
+                        continue;
+                    }
+                    match rx.recv_timeout(wait) {
+                        Ok(msg) => msg,
+                        Err(RecvTimeoutError::Timeout) => {
+                            io.retry_deadline = None;
+                            drive(&mut state, WatcherEvent::RetryTimerFired, &mut io);
+                            continue;
+                        }
+                        Err(RecvTimeoutError::Disconnected) => {
+                            drive(&mut state, WatcherEvent::Stop, &mut io);
+                            break;
                         }
                     }
-                    let inside_logical =
-                        *p != dir && p.starts_with(&dir) && path_may_affect_snapshot(&dir, p);
-                    let inside_canonical = canonical.as_ref().is_some_and(|c| {
-                        p != c && p.starts_with(c) && path_may_affect_snapshot(c, p)
-                    });
-                    if inside_logical || inside_canonical {
-                        content_changed = true;
+                }
+            };
+            match msg {
+                WatchMsg::Stop => {
+                    drive(&mut state, WatcherEvent::Stop, &mut io);
+                    break;
+                }
+                WatchMsg::Retry => drive(&mut state, WatcherEvent::RetryRequested, &mut io),
+                WatchMsg::FsEvent(kind, paths) => {
+                    if !state.any_path_relevant(&paths) {
+                        continue;
+                    }
+                    let mut batch = vec![(kind, paths)];
+                    let (mut stopped, mut saw_retry) = (false, false);
+                    let debounce_end = Instant::now() + Duration::from_millis(DEBOUNCE_MS);
+                    loop {
+                        let rem = debounce_end.saturating_duration_since(Instant::now());
+                        if rem.is_zero() {
+                            break;
+                        }
+                        match rx.recv_timeout(rem) {
+                            Ok(WatchMsg::Stop) | Err(RecvTimeoutError::Disconnected) => {
+                                stopped = true;
+                                break;
+                            }
+                            Ok(WatchMsg::Retry) => saw_retry = true,
+                            Ok(WatchMsg::FsEvent(k, ps)) if state.any_path_relevant(&ps) => {
+                                batch.push((k, ps));
+                            }
+                            Ok(WatchMsg::FsEvent(..)) => {}
+                            Err(RecvTimeoutError::Timeout) => break,
+                        }
+                    }
+                    if stopped {
+                        drive(&mut state, WatcherEvent::Stop, &mut io);
+                        break;
+                    }
+                    drive(&mut state, WatcherEvent::FsEventBatch(batch), &mut io);
+                    if saw_retry {
+                        drive(&mut state, WatcherEvent::RetryRequested, &mut io);
                     }
                 }
             }
-            if ancestor_or_self {
-                structural_any = true;
-                dirty |= self.sync_dir(&dir, watcher, force_recheck, true);
-            }
-            if content_changed {
-                dirty = true;
-            }
         }
-        if structural_any {
-            self.sync_parents(watcher);
-            self.publish(registered, all_registered);
-        }
-        dirty
     }
 }
 
 /// Resync-only recursive watcher over discovered package plugin directories (including folders
-/// whose previous read failed, were missing, or were atomically replaced). Tracks successfully
-/// registered watches separately from desired directories, watches existing parents for missing or
-/// replaced directories, and re-registers recursive watches when directories reappear or change
-/// identity.
+/// whose previous read failed, were missing, or were atomically replaced). All probing, watch
+/// registration, and bounded-backoff retries execute off the UI thread.
 pub struct DirResyncWatcher {
     #[cfg(not(target_arch = "wasm32"))]
-    cmd_tx: Sender<WatchMsg>,
+    cmd_tx: std::sync::mpsc::Sender<native::WatchMsg>,
     #[cfg(not(target_arch = "wasm32"))]
-    dirty: Arc<AtomicBool>,
+    dirty: std::sync::Arc<std::sync::atomic::AtomicBool>,
     #[cfg(not(target_arch = "wasm32"))]
-    all_registered: Arc<AtomicBool>,
-    #[cfg(not(target_arch = "wasm32"))]
-    registered_dirs: Arc<Mutex<BTreeSet<PathBuf>>>,
+    status: std::sync::Arc<std::sync::Mutex<machine::RegistrationStatus>>,
     #[cfg(target_arch = "wasm32")]
     _private: (),
 }
@@ -355,178 +326,83 @@ pub struct DirResyncWatcher {
 #[cfg(not(target_arch = "wasm32"))]
 impl Drop for DirResyncWatcher {
     fn drop(&mut self) {
-        self.cmd_tx.send(WatchMsg::Stop).ok();
+        self.cmd_tx.send(native::WatchMsg::Stop).ok();
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl DirResyncWatcher {
-    /// Watches `dirs` for filesystem changes affecting snapshots, invoking `waker` after a brief
-    /// debounce whenever any relevant path changes or a missing/replaced directory is reconciled.
+    /// Spawns the off-thread watcher for `dirs` without probing or registering watches on the
+    /// calling thread.
     pub fn spawn(dirs: Vec<PathBuf>, waker: Option<rune::Waker>) -> Option<Self> {
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = (dirs, waker);
-            None
+        if dirs.is_empty() {
+            return None;
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            if dirs.is_empty() {
-                return None;
-            }
-            let dirty = Arc::new(AtomicBool::new(false));
-            let all_registered = Arc::new(AtomicBool::new(false));
-            let registered_dirs = Arc::new(Mutex::new(BTreeSet::new()));
-            let (tx, rx) = channel::<WatchMsg>();
-            let fs_tx = tx.clone();
-            let mut watcher =
-                notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-                    let Ok(event) = event else { return };
-                    if !(event.kind.is_modify()
-                        || event.kind.is_create()
-                        || event.kind.is_remove()
-                        || matches!(event.kind, notify::EventKind::Any))
-                        || event.paths.is_empty()
-                    {
-                        return;
-                    }
-                    fs_tx.send(WatchMsg::FsEvent(event.kind, event.paths)).ok();
-                })
-                .ok()?;
-            let mut registry = WatchRegistry::new(dirs);
-            registry.sync_all(&mut watcher, &registered_dirs, &all_registered, false);
-            let flag = dirty.clone();
-            let reg_thread = registered_dirs.clone();
-            let all_thread = all_registered.clone();
-            std::thread::Builder::new()
-                .name("pkg-dir-watch".to_owned())
-                .spawn(move || {
-                    while let Ok(msg) = rx.recv() {
-                        match msg {
-                            WatchMsg::Stop => break,
-                            WatchMsg::Retry => {
-                                if registry.retry_unwatched(&mut watcher, &reg_thread, &all_thread) {
-                                    flag.store(true, Ordering::Release);
-                                    if let Some(w) = &waker {
-                                        w();
-                                    }
-                                }
-                            }
-                            WatchMsg::FsEvent(kind, paths) => {
-                                if !registry.any_path_relevant(&paths) {
-                                    continue;
-                                }
-                                let mut batch = vec![(kind, paths)];
-                                let mut stopped = false;
-                                let mut retry = false;
-                                while let Ok(more) = rx.recv_timeout(Duration::from_millis(40)) {
-                                    match more {
-                                        WatchMsg::Stop => {
-                                            stopped = true;
-                                            break;
-                                        }
-                                        WatchMsg::Retry => retry = true,
-                                        WatchMsg::FsEvent(k, ps) => {
-                                            if registry.any_path_relevant(&ps) {
-                                                batch.push((k, ps));
-                                            }
-                                        }
-                                    }
-                                }
-                                if stopped {
-                                    break;
-                                }
-                                let mut changed = registry.handle_events(
-                                    &batch,
-                                    &mut watcher,
-                                    &reg_thread,
-                                    &all_thread,
-                                );
-                                if retry {
-                                    changed |= registry.retry_unwatched(
-                                        &mut watcher,
-                                        &reg_thread,
-                                        &all_thread,
-                                    );
-                                }
-                                if changed {
-                                    flag.store(true, Ordering::Release);
-                                    if let Some(w) = &waker {
-                                        w();
-                                    }
-                                }
-                            }
-                        }
-                    }
-                })
-                .ok()?;
-            Some(Self {
-                cmd_tx: tx,
-                dirty,
-                all_registered,
-                registered_dirs,
-            })
-        }
+        let handle = native::spawn_worker(dirs, waker)?;
+        Some(Self {
+            cmd_tx: handle.cmd_tx,
+            dirty: handle.dirty,
+            status: handle.status,
+        })
     }
 
-    /// True when every desired directory currently has a live recursive watch registered.
+    /// True when the watcher has settled with all required watches live (direct recursive watches
+    /// for existing directories and parent/fallback non-recursive watches).
     pub fn all_registered(&self) -> bool {
-        #[cfg(target_arch = "wasm32")]
-        {
-            true
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.all_registered.load(Ordering::Acquire)
-        }
+        self.status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .all_registered
     }
 
-    /// Snapshot of desired directories that currently have a live recursive watch registered.
+    /// Snapshot of desired directories that currently have a live direct recursive watch.
     pub fn registered_dirs(&self) -> Vec<PathBuf> {
-        #[cfg(target_arch = "wasm32")]
-        {
-            Vec::new()
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.registered_dirs
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .iter()
-                .cloned()
-                .collect()
-        }
+        self.status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .registered_dirs
+            .iter()
+            .cloned()
+            .collect()
     }
 
-    /// Requests an off-thread retry for any desired directory that does not yet have a live
-    /// recursive watch registered.
+    /// Requests an off-thread retry for any desired directory with incomplete watch coverage.
     pub fn retry_unwatched(&self) {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.cmd_tx.send(WatchMsg::Retry).ok();
-        }
+        self.cmd_tx.send(native::WatchMsg::Retry).ok();
     }
 
     /// Lock-free check for whether any watched package directory changed since the last `take_dirty`.
     pub fn has_dirty(&self) -> bool {
-        #[cfg(target_arch = "wasm32")]
-        {
-            false
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.dirty.load(Ordering::Acquire)
-        }
+        self.dirty.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Consumes and returns the dirty flag.
     pub fn take_dirty(&self) -> bool {
-        #[cfg(target_arch = "wasm32")]
-        {
-            false
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.dirty.swap(false, Ordering::AcqRel)
-        }
+        self.dirty.swap(false, std::sync::atomic::Ordering::AcqRel)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl DirResyncWatcher {
+    pub fn spawn(_dirs: Vec<PathBuf>, _waker: Option<rune::Waker>) -> Option<Self> {
+        None
+    }
+
+    pub fn all_registered(&self) -> bool {
+        true
+    }
+
+    pub fn registered_dirs(&self) -> Vec<PathBuf> {
+        Vec::new()
+    }
+
+    pub fn retry_unwatched(&self) {}
+
+    pub fn has_dirty(&self) -> bool {
+        false
+    }
+
+    pub fn take_dirty(&self) -> bool {
+        false
     }
 }

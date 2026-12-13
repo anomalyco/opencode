@@ -380,15 +380,20 @@ mod imp {
                             entries,
                         })
                     });
+                    let applied_diff = effects
+                        .iter()
+                        .any(|e| matches!(e, SidecarGuiEffect::ApplyDiff(_)));
                     changed |= run_effects(app, effects, Some(fetched_map), tx);
-                    let waker = app.plugins.waker.clone();
-                    COORD.with_borrow_mut(|c| {
-                        if !c.desired_watch_dirs.is_empty()
-                            && c.dir_watcher.as_ref().is_none_or(|w| !w.all_registered())
-                        {
-                            sync_package_dir_watcher(c, waker);
-                        }
-                    });
+                    if !applied_diff {
+                        let waker = app.plugins.waker.clone();
+                        COORD.with_borrow_mut(|c| {
+                            if !c.desired_watch_dirs.is_empty()
+                                && c.dir_watcher.as_ref().is_none_or(|w| !w.all_registered())
+                            {
+                                sync_package_dir_watcher(c, waker);
+                            }
+                        });
+                    }
                 }
                 FetchOutcome::Unsupported {
                     attempt,
