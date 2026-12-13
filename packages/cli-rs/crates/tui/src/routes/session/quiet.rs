@@ -378,6 +378,8 @@ pub struct Tail(Rc<Inner>);
 struct Inner {
     app: App,
     line: View,
+    /// The spinner and the text, which a click opens the agents from while the line waits for them.
+    hit: View,
     /// The spinner's place while the line is live, before the text.
     slot: View,
     spinner: RefCell<Option<Spinner>>,
@@ -387,13 +389,28 @@ struct Inner {
     tick: Cell<Option<TimerId>>,
     settle: Cell<Option<TimerId>>,
     painted: RefCell<Rich>,
+    /// The line shows the clickable pointer.
+    pointing: Cell<bool>,
     this: Weak<Inner>,
 }
 
+/// What the live line says, and whether it waits for the session's agents.
+#[derive(Clone, PartialEq)]
+struct Status {
+    text: String,
+    agents: bool,
+}
+
+impl Status {
+    fn says(text: &str) -> (Self, Option<f64>) {
+        (Self { text: text.to_owned(), agents: false }, None)
+    }
+}
+
 struct Live {
-    status: String,
+    status: Status,
     /// What the line says next, once it held for [`SETTLE`].
-    next: Option<(String, f64)>,
+    next: Option<(Status, f64)>,
     since: f64,
     started: f64,
     color: Color,
@@ -404,11 +421,13 @@ impl Tail {
     pub fn new(cx: &Context<'_>) -> Self {
         let app = cx.app;
         let slot = View::new(app).row().width(2).shrink(0.0).margin_edge(Edge::Left, 1);
-        let text = Text::new(app, "").wrap(WrapMode::None).grow(1.0).basis(Length::Auto).min_width(0);
-        let line = View::new(app).row().height(1).shrink(0.0).child(&slot).child(&text);
-        Self(Rc::new_cyclic(|this| Inner {
+        let text = Text::new(app, "").wrap(WrapMode::None).min_width(0);
+        let hit = View::new(app).row().min_width(0).child(&slot).child(&text);
+        let line = View::new(app).row().height(1).shrink(0.0).child(&hit);
+        let inner = Rc::new_cyclic(|this| Inner {
             app: app.clone(),
             line,
+            hit,
             slot,
             spinner: RefCell::default(),
             text,
@@ -416,8 +435,21 @@ impl Tail {
             tick: Cell::new(None),
             settle: Cell::new(None),
             painted: RefCell::default(),
+            pointing: Cell::new(false),
             this: this.clone(),
-        }))
+        });
+        let (weak, tui) = (Rc::downgrade(&inner), cx.tui.weak());
+        inner.hit.on_click(move |cx, _| {
+            let waiting = weak.upgrade().is_some_and(|inner| inner.waits_for_agents());
+            if !waiting || cx.app().selected_text().is_some_and(|text| !text.is_empty()) {
+                return;
+            }
+            // The agents, as `↓` opens them.
+            cx.defer(bind!(tui, |tui, _| {
+                tui.keymap.dispatch("session.child.first", Some("subagents"));
+            }));
+        });
+        Self(inner)
     }
 
     pub fn root(&self) -> &View {
@@ -479,16 +511,17 @@ fn created(message: &SessionMessageInfo) -> f64 {
 }
 
 /// What the session does now, and when that began where the reply's start does not say it.
-fn status(cx: &Context<'_>) -> (String, Option<f64>) {
+fn status(cx: &Context<'_>) -> (Status, Option<f64>) {
     if !cx.state.permissions(cx.session.as_str()).is_empty() {
-        return ("Waiting for permission".to_owned(), None);
+        return Status::says("Waiting for permission");
     }
     if !cx.state.forms(cx.session.as_str(), None).is_empty() {
-        return ("Waiting for your answer".to_owned(), None);
+        return Status::says("Waiting for your answer");
     }
     if cx.state.status(cx.session) != SessionStatus::Running {
         let agents = Family::read(cx.state, cx.session).active_children(cx.state, cx.session.as_str());
-        return (format!("Waiting for {}", plural(agents.max(1), "agent")), None);
+        let text = format!("Waiting for {}", plural(agents.max(1), "agent"));
+        return (Status { text, agents: true }, None);
     }
     let messages = cx.lookup.visible;
     let compaction = messages.iter().rev().take(8).find_map(|message| match message {
@@ -496,15 +529,15 @@ fn status(cx: &Context<'_>) -> (String, Option<f64>) {
         _ => None,
     });
     if compaction.is_some() {
-        return ("Compacting".to_owned(), compaction);
+        return (Status { text: "Compacting".to_owned(), agents: false }, compaction);
     }
     let last = messages.iter().rev().find_map(|message| match message {
         SessionMessageInfo::Assistant(assistant) => Some(assistant),
         _ => None,
     });
-    let Some(last) = last.filter(|last| last.time.completed.is_none()) else { return ("Thinking".to_owned(), None) };
+    let Some(last) = last.filter(|last| last.time.completed.is_none()) else { return Status::says("Thinking") };
     if last.retry.is_some() {
-        return ("Waiting to retry".to_owned(), None);
+        return Status::says("Waiting to retry");
     }
     let running: Vec<&SessionMessageAssistantTool> = last
         .content
@@ -530,15 +563,15 @@ fn status(cx: &Context<'_>) -> (String, Option<f64>) {
             ToolKind::Subagent => "Starting agent",
             ToolKind::Question => "Waiting for your answer",
             ToolKind::Skill => "Loading skill",
-            _ => return (format!("Running {}", cut(&tool.name, 24)), None),
+            _ => return Status::says(&format!("Running {}", cut(&tool.name, 24))),
         },
     };
-    (label.to_owned(), None)
+    Status::says(label)
 }
 
 impl Inner {
     /// Shows the live line, with `status` once it settles.
-    fn run(&self, status: String, started: f64, color: Color, room: usize) {
+    fn run(&self, status: Status, started: f64, color: Color, room: usize) {
         let now = errors::now();
         self.line.visible(true);
         if let Some(spinner) = &*self.spinner.borrow() {
@@ -593,16 +626,30 @@ impl Inner {
                 }
             }
         }
-        let clauses = vec![(live.status.clone(), live.color, true), (clock(now - live.started), live.color, false)];
-        let line = join(clauses, live.color, live.room.max(1));
+        let clauses =
+            vec![(live.status.text.clone(), live.color, true), (clock(now - live.started), live.color, false)];
+        let (line, agents) = (join(clauses, live.color, live.room.max(1)), live.status.agents);
         drop(slot);
+        self.point(agents);
         self.paint(line);
+    }
+
+    fn waits_for_agents(&self) -> bool {
+        self.live.borrow().as_ref().is_some_and(|live| live.status.agents)
+    }
+
+    /// The clickable pointer over the line while it waits for agents.
+    fn point(&self, agents: bool) {
+        if self.pointing.replace(agents) != agents {
+            self.hit.mouse_pointer(if agents { MousePointer::POINTER } else { MousePointer::DEFAULT });
+        }
     }
 
     /// Ends the live line, whose row the footer takes.
     fn rest(&self) {
         self.stop();
         self.live.take();
+        self.point(false);
         if let Some(spinner) = self.spinner.take() {
             spinner.detach();
         }
