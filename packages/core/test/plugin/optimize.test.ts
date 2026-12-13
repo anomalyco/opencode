@@ -19,6 +19,7 @@ import PROMPT_META_EMBER from "../../src/plugin/system-prompt/meta-ember.txt"
 import PROMPT_KIMI from "../../src/plugin/system-prompt/kimi.txt"
 import PROMPT_GPT from "../../src/plugin/system-prompt/gpt.txt"
 import PROMPT_GPT_6_2 from "../../src/plugin/system-prompt/gpt-6.2.txt"
+import PROMPT_GPT_6_3_ASTRA from "../../src/plugin/system-prompt/gpt-6.3-astra.txt"
 import PROMPT_ASTRA from "../../src/plugin/system-prompt/gpt-astra.txt"
 import PROMPT_TRINITY from "../../src/plugin/system-prompt/trinity.txt"
 import PROMPT_ANTHROPIC from "../../src/plugin/system-prompt/anthropic.txt"
@@ -72,6 +73,11 @@ describe("OptimizePlugin", () => {
           "gpt-6-2-sol",
           "openai-gpt-62-sol",
           "gpt-6.2-astra",
+          "gpt-6.3-astra",
+          "gpt-6-3-astra",
+          "openai-gpt-63-astra",
+          "gpt-6.3-astra-fast",
+          "gpt-astra-latest",
           "gpt-sol-latest",
           "gpt-latest",
           "gpt-6.3-sol",
@@ -110,6 +116,11 @@ describe("OptimizePlugin", () => {
         ["gpt-6-2-sol", PROMPT_GPT_6_2],
         ["openai-gpt-62-sol", PROMPT_GPT_6_2],
         ["gpt-6.2-astra", PROMPT_GPT_6_2],
+        ["gpt-6.3-astra", PROMPT_GPT_6_3_ASTRA],
+        ["gpt-6-3-astra", PROMPT_GPT_6_3_ASTRA],
+        ["openai-gpt-63-astra", PROMPT_GPT_6_3_ASTRA],
+        ["gpt-6.3-astra-fast", PROMPT_GPT_6_3_ASTRA],
+        ["gpt-astra-latest", PROMPT_GPT_6_3_ASTRA],
         ["gpt-sol-latest", PROMPT_GPT_6_2],
         ["gpt-latest", PROMPT_GPT_6_2],
         ["gpt-6.3-sol", PROMPT_GPT],

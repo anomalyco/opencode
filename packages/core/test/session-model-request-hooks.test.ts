@@ -18,6 +18,7 @@ import { Context, DateTime, Effect } from "effect"
 import PROMPT_ANTHROPIC from "../src/plugin/system-prompt/anthropic.txt"
 import PROMPT_GPT from "../src/plugin/system-prompt/gpt.txt"
 import PROMPT_GPT_6_2 from "../src/plugin/system-prompt/gpt-6.2.txt"
+import PROMPT_GPT_6_3_ASTRA from "../src/plugin/system-prompt/gpt-6.3-astra.txt"
 import PROMPT_ASTRA from "../src/plugin/system-prompt/gpt-astra.txt"
 import PROMPT_META from "../src/plugin/system-prompt/meta.txt"
 import PROMPT_KIMI from "../src/plugin/system-prompt/kimi.txt"
@@ -460,6 +461,7 @@ describe("SessionModelRequest Code Mode parallel guidance", () => {
   for (const [name, mode, template] of [
     ["gpt", "override", PROMPT_GPT],
     ["gpt-6.2", "override", PROMPT_GPT_6_2],
+    ["gpt-6.3-astra", "override", PROMPT_GPT_6_3_ASTRA],
     ["gpt-astra", "override", PROMPT_ASTRA],
     ["anthropic", "append", PROMPT_ANTHROPIC],
     ["meta", "append", PROMPT_META],
