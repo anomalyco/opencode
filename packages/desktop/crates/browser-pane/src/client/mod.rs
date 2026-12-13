@@ -375,6 +375,7 @@ pub struct BrowserHost {
     pub(crate) tab_favicons: HashMap<u64, (Option<String>, HashMap<String, String>)>,
     /// Extension wake requests (`EngineMsg::ExtensionWakeTab`) drained by desktop's `poll_browser`.
     pub(crate) pending_ext_wakes: VecDeque<crate::residency::ExtensionWakeRequest>,
+    pub(crate) suppressed_keys: HashSet<input::SuppressedKey>,
 }
 
 impl Default for BrowserHost {
@@ -462,6 +463,7 @@ impl BrowserHost {
             extensions: Default::default(),
             tab_favicons: HashMap::new(),
             pending_ext_wakes: VecDeque::new(),
+            suppressed_keys: HashSet::new(),
         }
     }
 
@@ -780,17 +782,13 @@ impl Drop for BrowserHost {
 
 #[cfg(not(feature = "engine"))]
 impl BrowserHost {
-    pub(crate) fn initial_status() -> EngineStatus {
-        EngineStatus::Unsupported
-    }
+    pub(crate) fn initial_status() -> EngineStatus { EngineStatus::Unsupported }
 
     /// No engine runs on this platform yet: tabs stay mock-only and the status stays as it is.
     pub fn start_install(&mut self) {}
 
     /// No engine to respawn without the `engine` feature.
-    pub fn recover_transient_fault(&mut self) -> bool {
-        false
-    }
+    pub fn recover_transient_fault(&mut self) -> bool { false }
 
     pub(crate) fn ensure_connected(&mut self) {}
 

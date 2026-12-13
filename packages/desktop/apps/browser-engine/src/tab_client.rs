@@ -404,14 +404,7 @@ wrap_client! {
                 }
                 return 1;
             }
-            if crate::selection::handle_browser_reply(
-                bridge.tab_id,
-                Some(frame),
-                &msg_name,
-                Some(msg),
-                &bridge.selection,
-                &bridge.out_tx,
-            ) {
+            if crate::selection::handle_browser_reply(Some(frame), &msg_name, Some(msg), bridge) {
                 return 1;
             }
             0

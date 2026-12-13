@@ -1,10 +1,10 @@
 //! Native CEF renderer-DOM selection copy/cut without CDP (`#4091`).
 //!
-//! Tracks the browser's live selection text and password/`-webkit-text-security` redaction via
-//! `RenderHandler::on_text_selection_changed`, and performs host-bridged copy/cut through a
-//! targeted `CefProcessMessage` + `CefDOMVisitor` round-trip to the focused frame.
+//! Tracks the browser's live selection text, sequence number, and password/`-webkit-text-security`
+//! redaction via `RenderHandler::on_text_selection_changed`, and performs browser-authenticated
+//! host-bridged copy/cut through a targeted `CefProcessMessage` + `CefDOMVisitor` round-trip.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use cef::rc::Rc as _;
 use cef::{
@@ -17,18 +17,31 @@ use serde_json::json;
 
 use crate::engine::ManagedTab;
 use crate::output::Output;
-use crate::wire::EngineMsg;
+use crate::tab_client::TabNativeBridge;
+use crate::wire::{EngineMsg, TabSnapshot};
 
 pub(crate) const MAX_COPIED_TEXT_BYTES: usize = 4 * 1024 * 1024;
 
 const MSG_COPY_SELECTION: &str = "opencode.copy_selection";
 const MSG_COPY_SELECTION_RESULT: &str = "opencode.copy_selection_result";
 const MAX_DOM_ANCESTOR_DEPTH: usize = 64;
+const MAX_REQUEST_ID_CHARS: usize = 20;
+
+#[derive(Clone)]
+pub(crate) struct PendingCopyRequest {
+    pub request_id: u64,
+    pub cut: bool,
+    pub frame_id: String,
+    pub selection_seq: u64,
+}
 
 #[derive(Default)]
 pub(crate) struct TabSelectionState {
     pub text: String,
     pub redacted: bool,
+    pub seq: u64,
+    pub next_request_id: u64,
+    pub pending: Option<PendingCopyRequest>,
 }
 
 pub(crate) fn truncate_utf8_prefix(s: &str, max_bytes: usize) -> &str {
@@ -40,6 +53,21 @@ pub(crate) fn truncate_utf8_prefix(s: &str, max_bytes: usize) -> &str {
         end -= 1;
     }
     &s[..end]
+}
+
+fn emit_copy_diagnostic(tab_id: u64, snap: &Mutex<TabSnapshot>, cause: &'static str, cut: bool, out_tx: &Output) {
+    let url = snap.lock().unwrap().url.clone();
+    let origin = crate::diagnostics::log_origin(&url);
+    let _ = out_tx.send(EngineMsg::PageDiagnostic {
+        tab_id,
+        level: "warn".into(),
+        event: "browser copy selection diagnostic".into(),
+        fields: json!({
+            "cause": cause,
+            "cut": cut,
+            "origin": origin,
+        }),
+    });
 }
 
 fn has_attr(node: &Domnode, attr: &str) -> bool {
@@ -100,9 +128,10 @@ fn can_cut_document(doc: &Domdocument, focused: Option<&Domnode>) -> bool {
 
 fn send_copy_selection_result(
     frame: &Frame,
-    cut: bool,
+    request_id: &str,
     is_password: bool,
     can_cut: bool,
+    truncated: bool,
     bytes: Option<&[u8]>,
 ) {
     let Some(mut msg) = cef::process_message_create(Some(&CefString::from(MSG_COPY_SELECTION_RESULT)))
@@ -112,15 +141,16 @@ fn send_copy_selection_result(
     let Some(args) = msg.argument_list() else {
         return;
     };
-    args.set_bool(0, i32::from(cut));
+    args.set_string(0, Some(&CefString::from(request_id)));
     args.set_bool(1, i32::from(is_password));
     args.set_bool(2, i32::from(can_cut));
+    args.set_bool(3, i32::from(truncated));
     if let Some(data) = bytes.filter(|b| !b.is_empty())
         && let Some(mut bin) = cef::binary_value_create(Some(data))
     {
-        args.set_binary(3, Some(&mut bin));
+        args.set_binary(4, Some(&mut bin));
     } else {
-        args.set_null(3);
+        args.set_null(4);
     }
     frame.send_process_message(ProcessId::BROWSER, Some(&mut msg));
 }
@@ -128,13 +158,13 @@ fn send_copy_selection_result(
 wrap_domvisitor! {
     struct CopySelectionVisitor {
         frame: Frame,
-        cut: bool,
+        request_id: String,
     }
 
     impl Domvisitor {
         fn visit(&self, document: Option<&mut Domdocument>) {
             let Some(doc) = document else {
-                send_copy_selection_result(&self.frame, self.cut, false, false, None);
+                send_copy_selection_result(&self.frame, &self.request_id, false, false, false, None);
                 return;
             };
             let focused = doc.focused_node();
@@ -143,7 +173,7 @@ wrap_domvisitor! {
                     && n.form_control_element_type() == DomFormControlType::INPUT_PASSWORD
             });
             if is_password {
-                send_copy_selection_result(&self.frame, self.cut, true, false, None);
+                send_copy_selection_result(&self.frame, &self.request_id, true, false, false, None);
                 return;
             }
             let can_cut = can_cut_document(doc, focused.as_ref());
@@ -152,49 +182,58 @@ wrap_domvisitor! {
             } else {
                 String::new()
             };
+            let truncated = raw.len() > MAX_COPIED_TEXT_BYTES;
             let bounded = truncate_utf8_prefix(&raw, MAX_COPIED_TEXT_BYTES);
             let bytes = (!bounded.is_empty()).then_some(bounded.as_bytes());
-            send_copy_selection_result(&self.frame, self.cut, false, can_cut, bytes);
+            send_copy_selection_result(&self.frame, &self.request_id, false, can_cut, truncated, bytes);
         }
     }
 }
 
 pub(crate) fn start_copy_selection(tab_id: u64, t: &ManagedTab, cut: bool, out_tx: &Output) {
-    let (cached_text, redacted) = {
-        let state = t.selection.lock().unwrap();
-        (state.text.clone(), state.redacted)
-    };
-    if redacted {
-        return;
-    }
     let frame = t
         .browser
         .focused_frame()
         .or_else(|| t.browser.main_frame())
         .filter(|f| f.is_valid() != 0);
-    if let Some(frame) = frame
-        && let Some(mut msg) = cef::process_message_create(Some(&CefString::from(MSG_COPY_SELECTION)))
-        && let Some(args) = msg.argument_list()
-    {
-        args.set_bool(0, i32::from(cut));
-        frame.send_process_message(ProcessId::RENDERER, Some(&mut msg));
-        return;
+    if let Some(frame) = frame {
+        let frame_id = CefString::from(&frame.identifier()).to_string();
+        if !frame_id.is_empty()
+            && let Some(mut msg) = cef::process_message_create(Some(&CefString::from(MSG_COPY_SELECTION)))
+            && let Some(args) = msg.argument_list()
+        {
+            let (request_id, superseded) = {
+                let mut state = t.selection.lock().unwrap();
+                let id = state.next_request_id.wrapping_add(1);
+                state.next_request_id = id;
+                let prev = state.pending.replace(PendingCopyRequest {
+                    request_id: id,
+                    cut,
+                    frame_id,
+                    selection_seq: state.seq,
+                });
+                (id, prev.is_some())
+            };
+            if superseded {
+                emit_copy_diagnostic(tab_id, &t.snap, "superseded-request", cut, out_tx);
+            }
+            let id_str = request_id.to_string();
+            args.set_string(0, Some(&CefString::from(id_str.as_str())));
+            frame.send_process_message(ProcessId::RENDERER, Some(&mut msg));
+            return;
+        }
     }
-    if !cut && !cached_text.is_empty() {
-        let _ = out_tx.send(EngineMsg::CopiedText { tab_id, text: cached_text });
+    let (cached_text, redacted) = {
+        let state = t.selection.lock().unwrap();
+        (state.text.clone(), state.redacted)
+    };
+    if !cut && !redacted && !cached_text.is_empty() {
+        if out_tx.send(EngineMsg::CopiedText { tab_id, text: cached_text }).is_err() {
+            emit_copy_diagnostic(tab_id, &t.snap, "host-send-failed", cut, out_tx);
+        }
     } else {
-        let url = t.snap.lock().unwrap().url.clone();
-        let origin = crate::diagnostics::log_origin(&url);
-        let _ = out_tx.send(EngineMsg::PageDiagnostic {
-            tab_id,
-            level: "warn".into(),
-            event: "browser copy selection skipped".into(),
-            fields: json!({
-                "cause": "no-live-frame",
-                "cut": cut,
-                "origin": origin,
-            }),
-        });
+        let cause = if redacted { "redacted-fallback" } else { "no-live-frame" };
+        emit_copy_diagnostic(tab_id, &t.snap, cause, cut, out_tx);
     }
 }
 
@@ -209,48 +248,93 @@ pub(crate) fn handle_renderer_msg(
     let Some(frame) = frame else {
         return true;
     };
-    let cut = msg
-        .and_then(|m| m.argument_list())
-        .is_some_and(|args| args.size() > 0 && args.get_type(0) == ValueType::BOOL && args.bool(0) != 0);
-    let mut visitor = CopySelectionVisitor::new(frame.clone(), cut);
+    let Some(request_id) = msg.and_then(|m| m.argument_list()).and_then(|args| {
+        if args.size() == 0 || args.get_type(0) != ValueType::STRING {
+            return None;
+        }
+        let raw = args.string(0);
+        let id = crate::notification_gate::decode_bounded_cef_string(&raw, MAX_REQUEST_ID_CHARS);
+        (!id.is_empty()).then_some(id)
+    }) else {
+        return true;
+    };
+    let mut visitor = CopySelectionVisitor::new(frame.clone(), request_id);
     frame.visit_dom(Some(&mut visitor));
     true
 }
 
 pub(crate) fn handle_browser_reply(
-    tab_id: u64,
     frame: Option<&Frame>,
     name: &CefStringUserfree,
     msg: Option<&mut ProcessMessage>,
-    selection: &Arc<Mutex<TabSelectionState>>,
-    out_tx: &Output,
+    bridge: &TabNativeBridge,
 ) -> bool {
     if !crate::notification_gate::cef_string_eq_ascii(name, MSG_COPY_SELECTION_RESULT) {
         return false;
     }
-    let Some(args) = msg.and_then(|m| m.argument_list()) else {
+    let Some(frame) = frame else {
+        emit_copy_diagnostic(bridge.tab_id, &bridge.snap, "reply-missing-frame", false, &bridge.out_tx);
         return true;
     };
-    if args.size() < 4
-        || args.get_type(0) != ValueType::BOOL
+    let Some(args) = msg.and_then(|m| m.argument_list()) else {
+        emit_copy_diagnostic(bridge.tab_id, &bridge.snap, "malformed-reply-args", false, &bridge.out_tx);
+        return true;
+    };
+    if args.size() < 5
+        || args.get_type(0) != ValueType::STRING
         || args.get_type(1) != ValueType::BOOL
         || args.get_type(2) != ValueType::BOOL
+        || args.get_type(3) != ValueType::BOOL
     {
+        emit_copy_diagnostic(bridge.tab_id, &bridge.snap, "malformed-reply-args", false, &bridge.out_tx);
         return true;
     }
-    let cut = args.bool(0) != 0;
+    let raw_id = args.string(0);
+    let id_str = crate::notification_gate::decode_bounded_cef_string(&raw_id, MAX_REQUEST_ID_CHARS);
+    let Ok(request_id) = id_str.parse::<u64>() else {
+        emit_copy_diagnostic(bridge.tab_id, &bridge.snap, "malformed-reply-id", false, &bridge.out_tx);
+        return true;
+    };
     let is_password = args.bool(1) != 0;
     let can_cut = args.bool(2) != 0;
-    let dom_text = match args.get_type(3) {
+    let truncated = args.bool(3) != 0;
+    let frame_id = CefString::from(&frame.identifier()).to_string();
+    let matched = {
+        let mut state = bridge.selection.lock().unwrap();
+        let is_match = state
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.request_id == request_id && p.frame_id == frame_id);
+        if is_match {
+            let pending = state.pending.take();
+            pending.map(|p| (p, state.text.clone(), state.redacted, state.seq))
+        } else {
+            None
+        }
+    };
+    let Some((pending, cached_text, redacted, current_seq)) = matched else {
+        emit_copy_diagnostic(
+            bridge.tab_id,
+            &bridge.snap,
+            "unsolicited-or-mismatched-reply",
+            false,
+            &bridge.out_tx,
+        );
+        return true;
+    };
+    let cut = pending.cut;
+    let dom_text = match args.get_type(4) {
         ValueType::NULL => String::new(),
         ValueType::BINARY => {
-            let Some(bin) = args.binary(3) else {
+            let Some(bin) = args.binary(4) else {
+                emit_copy_diagnostic(bridge.tab_id, &bridge.snap, "malformed-reply-binary", cut, &bridge.out_tx);
                 return true;
             };
             let size = bin.size();
             if size == 0 {
                 String::new()
             } else if size > MAX_COPIED_TEXT_BYTES {
+                emit_copy_diagnostic(bridge.tab_id, &bridge.snap, "oversized-reply-binary", cut, &bridge.out_tx);
                 return true;
             } else {
                 let mut buf = vec![0u8; size];
@@ -258,25 +342,64 @@ pub(crate) fn handle_browser_reply(
                 buf.truncate(read.min(size));
                 match String::from_utf8(buf) {
                     Ok(s) => s,
-                    Err(_) => return true,
+                    Err(_) => {
+                        emit_copy_diagnostic(bridge.tab_id, &bridge.snap, "invalid-reply-utf8", cut, &bridge.out_tx);
+                        return true;
+                    }
                 }
             }
         }
-        _ => return true,
+        _ => {
+            emit_copy_diagnostic(bridge.tab_id, &bridge.snap, "malformed-reply-binary", cut, &bridge.out_tx);
+            return true;
+        }
     };
-    let (cached_text, redacted) = {
-        let state = selection.lock().unwrap();
-        (state.text.clone(), state.redacted)
-    };
-    if is_password || redacted {
+    if is_password {
+        emit_copy_diagnostic(bridge.tab_id, &bridge.snap, "password-blocked", cut, &bridge.out_tx);
         return true;
     }
-    let text = if !dom_text.is_empty() { dom_text } else { cached_text };
-    if !text.is_empty() && (!cut || can_cut) {
-        let _ = out_tx.send(EngineMsg::CopiedText { tab_id, text });
-        if cut && let Some(f) = frame.filter(|f| f.is_valid() != 0) {
-            f.del();
+    if cut {
+        if dom_text.is_empty() {
+            emit_copy_diagnostic(bridge.tab_id, &bridge.snap, "empty-cut-selection", true, &bridge.out_tx);
+            return true;
         }
+        if truncated {
+            emit_copy_diagnostic(bridge.tab_id, &bridge.snap, "cut-truncated-refused", true, &bridge.out_tx);
+            return true;
+        }
+        if !can_cut {
+            emit_copy_diagnostic(bridge.tab_id, &bridge.snap, "cut-not-editable", true, &bridge.out_tx);
+            return true;
+        }
+        if current_seq != pending.selection_seq {
+            emit_copy_diagnostic(bridge.tab_id, &bridge.snap, "cut-selection-stale", true, &bridge.out_tx);
+            return true;
+        }
+        if frame.is_valid() == 0 {
+            emit_copy_diagnostic(bridge.tab_id, &bridge.snap, "cut-frame-invalid", true, &bridge.out_tx);
+            return true;
+        }
+        if bridge.out_tx.send(EngineMsg::CopiedText { tab_id: bridge.tab_id, text: dom_text }).is_ok() {
+            frame.del();
+        } else {
+            emit_copy_diagnostic(bridge.tab_id, &bridge.snap, "host-send-failed", true, &bridge.out_tx);
+        }
+        return true;
+    }
+    if !dom_text.is_empty() {
+        if truncated {
+            emit_copy_diagnostic(bridge.tab_id, &bridge.snap, "copy-truncated", false, &bridge.out_tx);
+        }
+        if bridge.out_tx.send(EngineMsg::CopiedText { tab_id: bridge.tab_id, text: dom_text }).is_err() {
+            emit_copy_diagnostic(bridge.tab_id, &bridge.snap, "host-send-failed", false, &bridge.out_tx);
+        }
+    } else if !redacted && !cached_text.is_empty() {
+        if bridge.out_tx.send(EngineMsg::CopiedText { tab_id: bridge.tab_id, text: cached_text }).is_err() {
+            emit_copy_diagnostic(bridge.tab_id, &bridge.snap, "host-send-failed", false, &bridge.out_tx);
+        }
+    } else {
+        let cause = if redacted { "redacted-fallback" } else { "empty-selection" };
+        emit_copy_diagnostic(bridge.tab_id, &bridge.snap, cause, false, &bridge.out_tx);
     }
     true
 }

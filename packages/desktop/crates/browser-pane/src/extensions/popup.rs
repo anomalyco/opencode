@@ -210,6 +210,9 @@ impl BrowserHost {
     }
 
     pub fn set_popup_focused(&mut self, focused: bool) {
+        if !focused {
+            self.clear_suppressed_keys();
+        }
         if self.popup_tab_id().is_none() {
             if matches!(self.extensions.popup_focus, PopupFocus::Opening { .. } | PopupFocus::Focused) {
                 self.extensions.popup_focus = PopupFocus::Idle;

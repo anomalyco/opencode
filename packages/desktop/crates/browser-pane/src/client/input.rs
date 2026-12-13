@@ -19,6 +19,29 @@ fn host_is_wayland() -> bool {
     })
 }
 
+/// Normalized key identity for swallowing matching key-ups after an intercepted shortcut key-down,
+/// even if the user releases modifier keys (`Ctrl`/`Cmd`/`Shift`) before releasing the main key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum SuppressedKey {
+    Char(char),
+    Insert,
+    Delete,
+}
+
+fn suppressed_key_for(key: &Key) -> Option<SuppressedKey> {
+    match key {
+        Key::Command(c) => Some(SuppressedKey::Char(c.to_ascii_lowercase())),
+        Key::Text(s) => {
+            let mut chars = s.chars();
+            let ch = chars.next()?;
+            chars.next().is_none().then_some(SuppressedKey::Char(ch.to_ascii_lowercase()))
+        }
+        Key::Insert => Some(SuppressedKey::Insert),
+        Key::Delete => Some(SuppressedKey::Delete),
+        _ => None,
+    }
+}
+
 /// Result of forwarding a keyboard event to a browser tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum KeyForward {
@@ -77,9 +100,25 @@ impl BrowserHost {
         }
     }
 
+    pub(crate) fn clear_suppressed_keys(&mut self) {
+        self.suppressed_keys.clear();
+    }
+
+    fn record_suppressed_key(&mut self, key: &Key) {
+        if let Some(sk) = suppressed_key_for(key) {
+            self.suppressed_keys.insert(sk);
+        }
+    }
+
     pub(crate) fn forward_key(&mut self, tab_id: u64, ev: &KeyEvent, down: bool) -> KeyForward {
         if self.tab(tab_id).is_some_and(|t| t.prompts.has_blocking_modal()) {
             return KeyForward::Ignored;
+        }
+        if !down
+            && let Some(sk) = suppressed_key_for(&ev.key)
+            && self.suppressed_keys.remove(&sk)
+        {
+            return KeyForward::Forwarded;
         }
         if ev.key == Key::Escape
             && !(ev.mods.ctrl || ev.mods.cmd || ev.mods.alt || ev.mods.shift)
@@ -113,6 +152,7 @@ impl BrowserHost {
                 && !ev.mods.logo
             {
                 if down {
+                    self.record_suppressed_key(&ev.key);
                     self.send(HostMsg::CopySelection { tab_id, cut: true });
                 }
                 return KeyForward::Forwarded;
@@ -124,6 +164,7 @@ impl BrowserHost {
                 && !ev.mods.logo
             {
                 if down {
+                    self.record_suppressed_key(&ev.key);
                     self.send(HostMsg::CopySelection { tab_id, cut: false });
                 }
                 return KeyForward::Forwarded;
@@ -135,25 +176,37 @@ impl BrowserHost {
                 && !ev.mods.alt
                 && !ev.mods.logo
             {
-                return if down { KeyForward::PasteHost } else { KeyForward::Forwarded };
+                if down {
+                    self.record_suppressed_key(&ev.key);
+                    return KeyForward::PasteHost;
+                }
+                return KeyForward::Forwarded;
             }
             if let Key::Command(c) = ev.key
                 && no_extra_mods
             {
-                match c {
+                match c.to_ascii_lowercase() {
                     'c' if !ev.mods.shift => {
                         if down {
+                            self.record_suppressed_key(&ev.key);
                             self.send(HostMsg::CopySelection { tab_id, cut: false });
                         }
                         return KeyForward::Forwarded;
                     }
                     'x' if !ev.mods.shift => {
                         if down {
+                            self.record_suppressed_key(&ev.key);
                             self.send(HostMsg::CopySelection { tab_id, cut: true });
                         }
                         return KeyForward::Forwarded;
                     }
-                    'v' => return if down { KeyForward::PasteHost } else { KeyForward::Forwarded },
+                    'v' => {
+                        if down {
+                            self.record_suppressed_key(&ev.key);
+                            return KeyForward::PasteHost;
+                        }
+                        return KeyForward::Forwarded;
+                    }
                     _ => {}
                 }
             }
@@ -161,8 +214,10 @@ impl BrowserHost {
         if let Key::Command(c) = ev.key
             && no_extra_mods
         {
-            if c == 'r' {
+            let lc = c.to_ascii_lowercase();
+            if lc == 'r' {
                 if down {
+                    self.record_suppressed_key(&ev.key);
                     if ev.mods.shift {
                         self.reload_ignore_cache(tab_id);
                     } else {
@@ -172,7 +227,7 @@ impl BrowserHost {
                 }
                 return KeyForward::Forwarded;
             }
-            let cmd = match c {
+            let cmd = match lc {
                 'a' if !ev.mods.shift => Some("select_all"),
                 'c' if !ev.mods.shift => Some("copy"),
                 'v' if ev.mods.shift && self.caps.host_clipboard() => Some("paste_plain"),
@@ -184,6 +239,7 @@ impl BrowserHost {
             };
             if let Some(cmd) = cmd {
                 if down {
+                    self.record_suppressed_key(&ev.key);
                     self.send(HostMsg::EditCmd { tab_id, cmd: cmd.into() });
                 }
                 return KeyForward::Forwarded;

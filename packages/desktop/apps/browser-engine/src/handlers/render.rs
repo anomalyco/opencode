@@ -519,6 +519,7 @@ wrap_render_handler! {
             let mut state = selection.lock().unwrap();
             state.text = text;
             state.redacted = redacted;
+            state.seq = state.seq.wrapping_add(1);
         }
     }
 }
