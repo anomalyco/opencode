@@ -395,7 +395,18 @@ fn timeline_inner<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcri
             else { m.insert_or_evict(lru::OwnedSessionKey(lookup.0, t.session.clone()), ()); }
         });
     }
-    let fade_floor = parts::fade_floor(s, &specs, lane);
+    let eager = EAGER_ROWS.get();
+    // Where it's drawn, for its place when it shows again (`recall`).
+    let marks = s.ends().recall.marks(id);
+    marks.set_header(sticky);
+    let more_above = s.more_above(id);
+    let nested = t.is_none() && s.partial_output(id).is_some();
+    let has_inline_header = header.is_some();
+    // Record the scrollport's structure for the fast-scroll probe and composer launches.
+    let mut facts = crate::recall::ScrollFacts::timeline(top > 0.0 || has_inline_header, has_inline_header, t.map(|_| eager), nested, more_above);
+    if lane > 0.0 { facts.0 |= crate::recall::ScrollFacts::ACTIVITY_LANE; }
+    marks.set_scroll_facts(facts);
+    let fade_floor = parts::fade_floor(s, id, &specs, lane);
     let scroll_key = format!("scroll-{id}");
     let shared_focus_key: std::rc::Rc<str> = std::rc::Rc::from(scroll_key.as_str());
     let select_key = std::rc::Rc::clone(&shared_focus_key);
@@ -416,10 +427,6 @@ fn timeline_inner<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcri
         // Rows stack on whole points, as Desktop's virtualizer rounds each row's measured
         // height and places it at the running total (`virtualizer.tsx:362,370,1081`).
         .whole_rows().growth(GrowthSpec { spring: growth_spring, edge: e });
-    let eager = EAGER_ROWS.get();
-    // Where it's drawn, for its place when it shows again (`recall`).
-    let marks = s.ends().recall.marks(id);
-    marks.set_header(sticky);
     stack = marks.stack(stack);
     let latest_copy = t.and_then(|t| parts::latest_copy_message(s, t));
     // Eager construction is the benchmark and regression-test reference.
@@ -581,13 +588,6 @@ fn timeline_inner<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcri
             );
         }
     }
-    let more_above = s.more_above(id);
-    let nested = t.is_none() && s.partial_output(id).is_some();
-    let has_inline_header = header.is_some();
-    // Record the scrollport's structure for the fast-scroll probe and composer launches.
-    let mut facts = crate::recall::ScrollFacts::timeline(top > 0.0 || has_inline_header, has_inline_header, t.map(|_| eager), nested, more_above);
-    if lane > 0.0 { facts.0 |= crate::recall::ScrollFacts::ACTIVITY_LANE; }
-    marks.set_scroll_facts(facts);
     let top_slot = header.or_else(|| {
         (top > 0.0).then(|| el().key("header-spacer").w_full().h(crate::style::HEADER_H).shrink_by(0.0).inert().a11y_hidden())
     });

@@ -1,7 +1,6 @@
 //! The storybook's Frosted surfaces story (Timeline › Frosted surfaces): the two floating surfaces
-//! over a reply's words, light and dark side by side. The jump to latest button uses bg-base at
-//! 92% without backdrop blur (preserving macOS AFBC lossless compression); the drop overlay is the
-//! sole backdrop-blurred surface, blurring at 1.5 pt behind its edge mask over 200 ms. D drags a
+//! over a reply's words, light and dark side by side. Jump uses the solid capsule surface;
+//! only the drop overlay blurs the backdrop behind its edge mask over 200 ms. D drags a
 //! file over and away.
 
 use std::cell::Cell;
@@ -48,7 +47,7 @@ fn column(s: &App, p: &Pal, name: &str) -> El {
     let jump = page(
         p,
         "jump",
-        row().pin(Some(0.0), None, Some(0.0), Some(16.0)).center().child(crate::jump::face(p, s.diag.knobs.get(&crate::knobs::CAPSULE_RADIUS))),
+        row().pin(Some(0.0), None, Some(0.0), Some(16.0)).center().child(crate::jump::face(p, &s.diag.knobs)),
     );
     let drop = page(
         p,
