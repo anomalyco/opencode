@@ -146,6 +146,93 @@ describe("ConfigObservers.compaction", () => {
       yield* Effect.die(new Error("Timed out waiting for compaction config reload"))
     }),
   )
+
+  it.live("applies compaction.window and supports config layering from standard back to extended", () =>
+    Effect.gen(function* () {
+      const compaction = yield* SessionCompaction.Service
+      const config = yield* Config.Test
+      const bus = yield* Bus.Service
+      const usd = Money.USDPerMillionTokens.make
+      // A 1M paid model priced higher past 272k, plus a $0 subscription model carrying canonical limit.standard.
+      const tiered = SessionRunnerModel.resolved(model, {
+        capabilities: { tools: true, input: ["text"], output: ["text"] },
+        cost: [
+          { input: usd(2.5), output: usd(15), cache: { read: usd(0.25), write: usd(0) } },
+          {
+            tier: { type: "context", size: 272_000 },
+            input: usd(5),
+            output: usd(22.5),
+            cache: { read: usd(0.5), write: usd(0) },
+          },
+        ],
+        limit: { context: 1_000_000, output: 128_000 },
+      })
+      const subscription = SessionRunnerModel.resolved(model, {
+        capabilities: { tools: true, input: ["text"], output: ["text"] },
+        cost: [],
+        limit: { context: 1_000_000, standard: 272_000, output: 128_000 },
+      })
+      const due = (tokens: number, target = tiered) =>
+        compaction
+          .compact({ reason: "auto", context: { ...input(tokens).context, model: target } })
+          .pipe(Effect.map((outcome) => outcome.status !== "skipped"))
+
+      // Default is "extended": uses the full 1M context window (850k trigger).
+      expect(yield* due(849_999)).toBe(false)
+      expect(yield* due(850_000)).toBe(true)
+
+      yield* config.setEntries([
+        new Document({
+          type: "document",
+          info: new Info({ compaction: new ConfigCompaction.Info({ window: "standard" }) }),
+        }),
+      ])
+      yield* ConfigObservers.compaction.effect(host({ event: { subscribe: () => bus.subscribe(Event.Updated) } }))
+      // Both paid tiered and $0 subscription models compact at 85% of 272k = 231.2k under "standard".
+      for (const target of [tiered, subscription]) {
+        expect(yield* due(231_199, target)).toBe(false)
+        expect(yield* due(231_200, target)).toBe(true)
+      }
+
+      // Layering: a project config overrides global "standard" back to "extended".
+      yield* config.setEntries([
+        new Document({
+          type: "document",
+          info: new Info({ compaction: new ConfigCompaction.Info({ window: "standard" }) }),
+        }),
+        new Document({
+          type: "document",
+          info: new Info({ compaction: new ConfigCompaction.Info({ window: "extended" }) }),
+        }),
+      ])
+      yield* bus.publish(Event.Updated, {})
+      for (let attempt = 0; attempt < 200; attempt++) {
+        if (!(yield* due(231_200))) break
+        yield* Effect.sleep("10 millis")
+      }
+      expect(yield* due(849_999)).toBe(false)
+      expect(yield* due(850_000)).toBe(true)
+
+      // Explicit numeric window overrides global "standard" (300k -> 85% = 255k).
+      yield* config.setEntries([
+        new Document({
+          type: "document",
+          info: new Info({ compaction: new ConfigCompaction.Info({ window: "standard" }) }),
+        }),
+        new Document({
+          type: "document",
+          info: new Info({ compaction: new ConfigCompaction.Info({ window: 300_000 }) }),
+        }),
+      ])
+      yield* bus.publish(Event.Updated, {})
+      for (let attempt = 0; attempt < 200; attempt++) {
+        if (yield* due(255_000)) break
+        yield* Effect.sleep("10 millis")
+      }
+      expect(yield* due(254_999)).toBe(false)
+      expect(yield* due(255_000)).toBe(true)
+    }),
+  )
 })
 
 const session = Session.Info.make({

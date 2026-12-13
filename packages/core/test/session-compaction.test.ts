@@ -1735,6 +1735,320 @@ it.effect("a background summary starts on a window whose threshold is under 64k"
   }),
 )
 
+const price = (input: number, output: number, read: number, size?: number) => ({
+  ...(size === undefined ? {} : { tier: { type: "context" as const, size } }),
+  input: Money.USDPerMillionTokens.make(input),
+  output: Money.USDPerMillionTokens.make(output),
+  cache: { read: Money.USDPerMillionTokens.make(read), write: Money.USDPerMillionTokens.zero },
+})
+// The two long-context shapes catalogs list for 1M windows: past 272k, input doubles and output costs half again;
+// past 200k, everything doubles.
+const tier272k = [price(2.5, 15, 0.25), price(5, 22.5, 0.5, 272_000)]
+const tier200k = [price(2, 12, 0.2), price(4, 24, 0.4, 200_000)]
+const free = [price(0, 0, 0)]
+const million = { context: 1_000_000, output: 128_000 }
+
+test("the standard price window ends at the first long-context tier that costs more", () => {
+  expect(SessionCompaction.standardPriceWindow(tier272k)).toBe(272_000)
+  expect(SessionCompaction.standardPriceWindow(tier200k)).toBe(200_000)
+
+  // Flat, free and unpriced models have no such window.
+  expect(SessionCompaction.standardPriceWindow(cost)).toBeUndefined()
+  expect(SessionCompaction.standardPriceWindow(free)).toBeUndefined()
+  expect(SessionCompaction.standardPriceWindow([...free, price(0, 0, 0, 200_000)])).toBeUndefined()
+  expect(SessionCompaction.standardPriceWindow([])).toBeUndefined()
+  // Neither does a tier that costs the same or less, or a tier with no base price to compare against.
+  expect(SessionCompaction.standardPriceWindow([price(2, 12, 0.2), price(2, 12, 0.2, 200_000)])).toBeUndefined()
+  expect(SessionCompaction.standardPriceWindow([price(2, 12, 0.2), price(1, 6, 0.1, 200_000)])).toBeUndefined()
+  expect(SessionCompaction.standardPriceWindow([price(4, 24, 0.4, 200_000)])).toBeUndefined()
+
+  // One higher price is enough, whichever it is.
+  expect(SessionCompaction.standardPriceWindow([price(2, 12, 0.2), price(2, 18, 0.2, 200_000)])).toBe(200_000)
+  expect(SessionCompaction.standardPriceWindow([price(2, 12, 0.2), price(2, 12, 0.4, 200_000)])).toBe(200_000)
+  expect(
+    SessionCompaction.standardPriceWindow([
+      price(2, 12, 0.2),
+      { ...price(2, 12, 0.2, 200_000), cache: { ...tier200k[0].cache, write: Money.USDPerMillionTokens.make(1) } },
+    ]),
+  ).toBe(200_000)
+
+  // The smallest of several tiers, in any order; a cheaper tier in between is not one.
+  expect(
+    SessionCompaction.standardPriceWindow([price(6, 36, 0.6, 512_000), price(2, 12, 0.2), price(4, 24, 0.4, 256_000)]),
+  ).toBe(256_000)
+  expect(
+    SessionCompaction.standardPriceWindow([price(2, 12, 0.2), price(1, 6, 0.1, 128_000), price(4, 24, 0.4, 256_000)]),
+  ).toBe(256_000)
+
+  // Graduated pricing at 32k is not a long-context tier: a window that small is too little to work in.
+  expect(
+    SessionCompaction.standardPriceWindow([price(1, 4, 0.1), price(2, 8, 0.2, 32_000), price(4, 16, 0.4, 128_000)]),
+  ).toBe(128_000)
+  expect(SessionCompaction.standardPriceWindow([price(1, 4, 0.1), price(2, 8, 0.2, 32_000)])).toBeUndefined()
+})
+
+test("standardWindow resolves from canonical limit.standard or long-context price tiers", () => {
+  expect(SessionCompaction.standardWindow({ cost: tier272k, limit: million })).toBe(272_000)
+  expect(SessionCompaction.standardWindow({ cost: tier200k, limit: million })).toBe(200_000)
+  // $0 subscription models have empty cost arrays, so canonical limit.standard resolves the same tier.
+  expect(SessionCompaction.standardWindow({ cost: [], limit: { ...million, standard: 200_000 } })).toBe(200_000)
+  expect(SessionCompaction.standardWindow({ cost: free, limit: { ...million, standard: 272_000 } })).toBe(272_000)
+  // Explicit limit.standard overrides cost-derived tier when present; flat/unpriced models without it are undefined.
+  expect(SessionCompaction.standardWindow({ cost: tier272k, limit: { ...million, standard: 200_000 } })).toBe(200_000)
+  expect(SessionCompaction.standardWindow({ cost, limit: million })).toBeUndefined()
+  expect(SessionCompaction.standardWindow({ cost: [], limit: million })).toBeUndefined()
+})
+
+test("automatic compaction respects compaction.window: extended (default), standard, and numeric", () => {
+  const ceiling = (
+    settings: Parameters<typeof SessionCompaction.autoCeiling>[1],
+    modelCost: typeof cost = tier272k,
+    limit: { context: number; input?: number; standard?: number; output: number } = million,
+  ) => SessionCompaction.autoCeiling({ cost: modelCost, limit }, settings)
+
+  // Default is "extended": uses the full window (850k on 1M) even when the model has a long-context price tier.
+  expect(SessionCompaction.DEFAULT_WINDOW).toBe("extended")
+  expect(ceiling({})).toBe(850_000)
+  expect(ceiling({ window: "extended" })).toBe(850_000)
+  expect(ceiling({ window: "extended" }, tier200k)).toBe(850_000)
+  expect(ceiling({}, [], { ...million, standard: 200_000 })).toBe(850_000)
+
+  // "standard": caps the effective window at the standard-pricing tier (85% of 272k = 231.2k, 85% of 200k = 170k).
+  expect(ceiling({ window: "standard" })).toBe(231_200)
+  expect(ceiling({ window: "standard" }, tier200k)).toBe(170_000)
+  // $0 subscription models resolve the same standard tier via canonical limit.standard.
+  expect(ceiling({ window: "standard" }, [], { ...million, standard: 272_000 })).toBe(231_200)
+  expect(ceiling({ window: "standard" }, [], { ...million, standard: 200_000 })).toBe(170_000)
+  // Flat, free and unpriced models without a standard tier keep the whole window.
+  for (const flat of [cost, free, []]) {
+    expect(ceiling({ window: "standard" }, flat)).toBe(850_000)
+    expect(ceiling({ window: "extended" }, flat)).toBe(850_000)
+  }
+  // A tier past the window changes nothing, and neither does one on a model whose window is unknown.
+  expect(ceiling({ window: "standard" }, tier272k, { context: 200_000, output: 32_000 })).toBe(170_000)
+  expect(ceiling({ window: "standard" }, tier272k, { context: 400_000, input: 272_000, output: 128_000 })).toBe(231_200)
+  expect(ceiling({ window: "standard" }, tier272k, { context: 0, output: 0 })).toBe(Number.POSITIVE_INFINITY)
+
+  // Buffer applies below the effective window. A token buffer sized for the whole window leaves no room below the
+  // standard window, so the default reserve applies unless the full-window buffer already compacts sooner.
+  expect(ceiling({ window: "standard", buffer: "20%" })).toBe(217_600)
+  expect(ceiling({ window: "standard", buffer: 20_000 })).toBe(252_000)
+  expect(ceiling({ window: "standard", buffer: 300_000 })).toBe(231_200)
+  expect(ceiling({ window: "extended", buffer: 300_000 })).toBe(700_000)
+  expect(ceiling({ window: "standard", buffer: 800_000 })).toBe(200_000)
+  expect(ceiling({ window: "standard", buffer: 800_000 }, tier200k)).toBe(170_000)
+  for (const buffer of [undefined, "1%", "50%", "99%", 0, 16_000, 250_000, 500_000, 990_000, 2_000_000])
+    for (const tiered of [tier272k, tier200k])
+      expect(ceiling({ window: "standard", buffer }, tiered)).toBeLessThanOrEqual(
+        SessionCompaction.calculateCeiling(million, buffer),
+      )
+
+  // Explicit positive integer: effective window ceiling clamped to the model's window, with buffer applied below it.
+  expect(ceiling({ window: 200_000 }, cost)).toBe(170_000)
+  expect(ceiling({ window: 200_000 }, tier272k)).toBe(170_000)
+  expect(ceiling({ window: 400_000 }, tier200k)).toBe(340_000)
+  expect(ceiling({ window: 200_000 }, cost, { context: 128_000, output: 16_000 })).toBe(108_800)
+  expect(ceiling({ window: 2_000_000 }, cost)).toBe(850_000)
+  expect(ceiling({ window: 200_000, buffer: "20%" }, cost)).toBe(160_000)
+  expect(ceiling({ window: 200_000, buffer: 20_000 }, cost)).toBe(180_000)
+  expect(ceiling({ window: 200_000, buffer: 0 }, cost)).toBe(200_000)
+  expect(ceiling({ window: 200_000, buffer: 900_000 }, cost)).toBe(100_000)
+  // A numeric window also gives automatic compaction to a model whose window is unknown.
+  expect(ceiling({ window: 200_000 }, cost, { context: 0, output: 0 })).toBe(170_000)
+  expect(ceiling({ window: "extended" }, cost, { context: 0, output: 0 })).toBe(Number.POSITIVE_INFINITY)
+})
+
+it.effect(
+  "auto compaction uses extended by default, caps at standard for paid and $0 sub models, and honors numeric window",
+  () =>
+    Effect.gen(function* () {
+      const compaction = yield* SessionCompaction.Service
+      const session = yield* insertSession(Session.ID.make("ses_compaction_window"))
+      // The response measured `tokens` in all; an automatic compaction that is not due is skipped.
+      const due = (
+        tokens: number,
+        modelCost: readonly (typeof cost)[number][],
+        limit: { context: number; input?: number; standard?: number; output: number } = million,
+      ) =>
+        compaction
+          .compact({
+            reason: "auto",
+            context: {
+              ...loaded(session, [textUser("Question"), measured("Answer", tokens - 100)]),
+              model: { ...resolved, cost: modelCost, limit },
+            },
+          })
+          .pipe(Effect.map((outcome) => outcome.status !== "skipped"))
+
+      // Default ("extended"): full 1M window (850k) for tiered paid, $0 sub, and flat models alike.
+      for (const [modelCost, limit] of [
+        [tier272k, million],
+        [tier200k, million],
+        [[], { ...million, standard: 200_000 }],
+        [cost, million],
+      ] as const) {
+        expect(yield* due(849_999, modelCost, limit)).toBe(false)
+        expect(yield* due(850_000, modelCost, limit)).toBe(true)
+      }
+
+      // "standard": caps paid tiered models AND $0 subscription models carrying canonical limit.standard.
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* compaction.transform((editor) => editor.configure({ window: "standard" }))
+          expect(yield* due(231_199, tier272k)).toBe(false)
+          expect(yield* due(231_200, tier272k)).toBe(true)
+          expect(yield* due(169_999, tier200k)).toBe(false)
+          expect(yield* due(170_000, tier200k)).toBe(true)
+          // $0 subscription models (claude-agent, google-ai-plan, etc.) resolve canonical limit.standard.
+          expect(yield* due(231_199, [], { ...million, standard: 272_000 })).toBe(false)
+          expect(yield* due(231_200, [], { ...million, standard: 272_000 })).toBe(true)
+          expect(yield* due(169_999, [], { ...million, standard: 200_000 })).toBe(false)
+          expect(yield* due(170_000, [], { ...million, standard: 200_000 })).toBe(true)
+          // Flat, free, and unpriced models without limit.standard keep the full window.
+          for (const flat of [cost, free, []]) {
+            expect(yield* due(849_999, flat)).toBe(false)
+            expect(yield* due(850_000, flat)).toBe(true)
+          }
+        }),
+      )
+
+      // Explicit positive integer: clamped to model window, same ceiling on 1M and 400k, 128k keeps its own.
+      const small = { context: 128_000, output: 16_000 }
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* compaction.transform((editor) => editor.configure({ window: 200_000 }))
+          for (const limit of [million, { context: 400_000, output: 128_000 }]) {
+            expect(yield* due(169_999, cost, limit)).toBe(false)
+            expect(yield* due(170_000, cost, limit)).toBe(true)
+          }
+          expect(yield* due(108_799, cost, small)).toBe(false)
+          expect(yield* due(108_800, cost, small)).toBe(true)
+        }),
+      )
+    }),
+)
+
+for (const tier of [
+  { size: "272k-paid", cost: tier272k, limit: million, before: 160_000, within: 180_000, due: 235_000 },
+  { size: "200k-paid", cost: tier200k, limit: million, before: 100_000, within: 120_000, due: 175_000 },
+  {
+    size: "200k-sub",
+    cost: [] as typeof cost,
+    limit: { ...million, standard: 200_000 },
+    before: 100_000,
+    within: 120_000,
+    due: 175_000,
+  },
+])
+  it.effect(`a background summary starts a fixed lead before the ${tier.size} standard window`, () =>
+    Effect.gen(function* () {
+      requests = []
+      const compaction = yield* SessionCompaction.Service
+      const session = yield* insertSession(Session.ID.make(`ses_precompute_window_${tier.size}`))
+      // Under "standard", 272k compacts at 231.2k (lead starts at 171.2k) and 200k compacts at 170k (lead at 110k).
+      const priced = (messages: readonly SessionMessage.Info[]) => ({
+        ...loaded(session, messages),
+        model: { ...resolved, cost: tier.cost, limit: tier.limit },
+      })
+      const early = [textUser("First question"), measured("First answer", 50_000), textUser("Second question")]
+      const before = [...early, measured("Second answer", tier.before)]
+      const within = [...before, textUser("Third question"), measured("Third answer", tier.within)]
+      const due = [...within, textUser("Fourth question"), measured("Fourth answer", tier.due)]
+
+      // With default "extended", none of this is near the 850k ceiling.
+      yield* compaction.precompute(Effect.succeed(priced(within)))
+      expect(yield* compaction.compact({ reason: "auto", context: priced(due) })).toEqual({ status: "skipped" })
+      expect(requests).toHaveLength(0)
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* compaction.transform((editor) => editor.configure({ window: "standard" }))
+          yield* compaction.precompute(Effect.succeed(priced(before)))
+          yield* compaction.precompute(Effect.succeed(priced(within)))
+          expect(yield* compaction.compact({ reason: "auto", context: priced(due) })).toEqual({ status: "completed" })
+        }),
+      )
+
+      // The one summary was started from the third response, and swapped in before the standard window was reached.
+      expect(requests).toHaveLength(1)
+      const summarized = JSON.stringify(requests[0].messages)
+      expect(summarized).toContain("Third question")
+      expect(summarized).not.toContain("Third answer")
+    }),
+  )
+
+it.effect("a held summary is replaced or dropped once its tail outgrows the ceiling below compaction.window", () =>
+  Effect.gen(function* () {
+    const compaction = yield* SessionCompaction.Service
+    const within = [
+      textUser("First question"),
+      measured("First answer", 50_000),
+      textUser("Second question"),
+      measured("Second answer", 180_000),
+    ]
+    // 100k tokens arrive after the summarized prefix: under 40% of the window's 850k ceiling, but more than 40% of
+    // the 231.2k the session compacts at under "standard", so swapping that summary in would leave the session full.
+    const burst = [...within, textUser(tokenText(100_000)), measured("Burst handled", 285_000)]
+    const context = (session: Session.Info, messages: readonly SessionMessage.Info[]) => ({
+      ...loaded(session, messages),
+      model: { ...resolved, cost: tier272k, limit: million },
+    })
+
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        yield* compaction.transform((editor) => editor.configure({ window: "standard" }))
+
+        // The next response replaces it in the background, and that newer summary is the one swapped in.
+        requests = []
+        const replaced = yield* insertSession(Session.ID.make("ses_precompute_window_replaced"))
+        yield* compaction.precompute(Effect.succeed(context(replaced, within)))
+        yield* compaction.precompute(Effect.succeed(context(replaced, burst)))
+        const next = [...burst, textUser("Next question"), measured("Next answer", 290_000)]
+        expect(yield* compaction.compact({ reason: "auto", context: context(replaced, next) })).toEqual({
+          status: "completed",
+        })
+        expect(JSON.stringify(requests.at(-1)?.messages)).toContain("Second answer")
+        expect(JSON.stringify(requests.at(-1)?.messages)).not.toContain("Burst handled")
+
+        // With no response in between, compaction drops it and summarizes from scratch.
+        requests = []
+        const dropped = yield* insertSession(Session.ID.make("ses_precompute_window_dropped"))
+        yield* compaction.precompute(Effect.succeed(context(dropped, within)))
+        expect(yield* compaction.compact({ reason: "auto", context: context(dropped, burst) })).toEqual({
+          status: "completed",
+        })
+        expect(JSON.stringify(requests.at(-1)?.messages)).toContain("Second answer")
+      }),
+    )
+  }),
+)
+
+it.effect("overflow recovery is sized by the model's full window, not compaction.window", () =>
+  Effect.gen(function* () {
+    requests = []
+    const compaction = yield* SessionCompaction.Service
+    const session = yield* insertSession(Session.ID.make("ses_overflow_window"))
+    yield* compaction.transform((editor) => editor.configure({ window: 200_000 }))
+    // About 300k tokens of conversation, which the provider rejected at a measured 400k. Recovery aims at 85% of
+    // that, 340k, so the transcript goes out whole; aimed below the 200k window, its oldest exchanges would be cut.
+    const messages = [
+      ...Array.from({ length: 30 }, () => [textUser(tokenText(10_000)), measured("Answer", 100_000)]).flat(),
+      measured("Latest answer", 400_000),
+    ]
+    expect(
+      yield* compaction.compact({
+        reason: "overflow",
+        context: { ...loaded(session, messages), model: { ...resolved, cost: tier272k, limit: million } },
+      }),
+    ).toEqual({ status: "completed" })
+
+    expect(requests).toHaveLength(1)
+    const summarized = JSON.stringify(requests[0].messages)
+    expect(Token.estimate(summarized)).toBeGreaterThan(272_000)
+    expect(summarized).not.toContain("characters omitted")
+    expect(summarized).not.toContain("exchanges omitted")
+  }),
+)
 it.effect("a background summary waits for a response whose prompt is still cached", () =>
   Effect.gen(function* () {
     const compaction = yield* SessionCompaction.Service

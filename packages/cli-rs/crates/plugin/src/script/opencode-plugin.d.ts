@@ -1358,6 +1358,8 @@ declare module "opencode:plugin" {
 
   export type ConfigCompactionPercent = string
 
+  export type ConfigCompactionWindow = "standard" | "extended" | number
+
   export type ConfigDirectoryEncoded = {
     type: "directory"
     path: AbsolutePath
@@ -1458,6 +1460,7 @@ declare module "opencode:plugin" {
         tokens?: number
       }
       buffer?: ConfigCompactionPercent | number
+      window?: ConfigCompactionWindow
     }
     skills?: string[]
     commands?: Record<string, ConfigCommandEncoded>
@@ -1578,6 +1581,7 @@ declare module "opencode:plugin" {
     limit?: {
       context?: number
       input?: number
+      standard?: number
       output?: number
     }
   }
@@ -2746,6 +2750,7 @@ declare module "opencode:plugin" {
     limit: {
       context: number
       input?: number
+      standard?: number
       output: number
     }
   }

@@ -521,6 +521,8 @@ export type McpProtocol = "legacy" | "auto" | "2026-07-28"
 
 export type ConfigCompactionPercent = string
 
+export type ConfigCompactionWindow = "standard" | "extended" | number
+
 export type ConfigWorktree = { directory: string }
 
 export type ConfigModelReasoning =
@@ -2833,7 +2835,7 @@ export type ModelInfo = {
   cost: Array<ModelCost>
   status: "alpha" | "beta" | "deprecated" | "active"
   enabled: boolean
-  limit: { context: number; input?: number; output: number }
+  limit: { context: number; input?: number; standard?: number; output: number }
 }
 
 export type SessionInfo = {
@@ -3006,6 +3008,7 @@ export type ConfigEntry =
           background?: boolean
           keep?: { tokens?: number }
           buffer?: ConfigCompactionPercent | number
+          window?: ConfigCompactionWindow
         }
         skills?: Array<string>
         commands?: {
@@ -3074,7 +3077,7 @@ export type ConfigEntry =
                       cache?: { read?: MoneyUSDPerMillionTokens; write?: MoneyUSDPerMillionTokens }
                     }>
                 disabled?: boolean
-                limit?: { context?: number; input?: number; output?: number }
+                limit?: { context?: number; input?: number; standard?: number; output?: number }
               }
             }
           }

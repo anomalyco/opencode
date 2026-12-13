@@ -11,6 +11,7 @@ import {
   type Usage,
 } from "@opencode/ai/effect"
 import type { SessionCompactionResult } from "@opencode/plugin/effect/session"
+import type { ConfigCompaction } from "@opencode/schema/config/compaction"
 import type { SessionError } from "@opencode/schema/session-error"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Cause, Clock, Context, DateTime, Effect, Exit, Fiber, Layer, Result, Scope, Stream } from "effect"
@@ -38,13 +39,20 @@ import { SessionStore } from "./store.js"
 import { contentFilterError, toSessionError } from "./to-session-error.js"
 import { SessionUsage } from "./usage.js"
 
+export type Window = ConfigCompaction.Window
+
+/** Default compaction window mode. Flip to "standard" here to default to standard-pricing windows. */
+export const DEFAULT_WINDOW: Window = "extended"
+
 export type Settings = {
   auto: boolean
-  /** Room kept free below the model's limits before compacting: a share such as "20%", or tokens. Unset keeps 15%, and at least 16k, free. */
+  /** Room kept free below the effective window before compacting: a share such as "20%", or tokens. Unset keeps 15%, and at least 16k, free. */
   buffer?: number | string
+  /** Effective context window for automatic compaction: "extended" (default), "standard", or an explicit positive token ceiling. */
+  window?: Window
   /** Tokens of recent conversation kept verbatim beside the summary. */
   keep: number
-  /** Summarize in the background as the context nears the threshold, so automatic compaction can swap it in. */
+  /** Summarize in the background as the context nears compaction, so automatic compaction can swap it in. */
   background: boolean
 }
 
@@ -297,7 +305,7 @@ export const layer = Layer.effect(
             .pipe(Effect.orElseSucceed(() => undefined)))) ??
         context.model
       const ceiling = calculateCeiling(model.limit, buffer)
-      // An unknown window never triggers auto compaction, but the compaction request still needs a size to aim for.
+      // An unknown window has no ceiling of its own, but the compaction request still needs a size to aim for.
       const cap = Number.isFinite(ceiling)
         ? ceiling
         : calculateCeiling({ ...model.limit, context: UNKNOWN_WINDOW }, buffer)
@@ -310,11 +318,8 @@ export const layer = Layer.effect(
 
       // Only the user compacts when automatic compaction is off, overflow included.
       if (trigger.reason !== "manual" && !settings.auto) return { status: "skipped" }
-      if (
-        trigger.reason === "auto" &&
-        !due(context, calculateCeiling(context.model.limit, settings.buffer), trigger.estimate)
-      )
-        return { status: "skipped" }
+      const ceiling = autoCeiling(context.model, settings)
+      if (trigger.reason === "auto" && !due(context, ceiling, trigger.estimate)) return { status: "skipped" }
       const held = precomputed.get(context.session.id)
       precomputed.delete(context.session.id)
       const native = context.model.compaction?.type === "native"
@@ -330,7 +335,9 @@ export const layer = Layer.effect(
       // opens here, before any wait, so a background summary still being written shows as a running compaction.
       if (trigger.reason !== "manual")
         yield* bus.publish(SessionEvent.Compaction.Started, { sessionID: context.session.id, reason: "auto" })
-      const swapped = held ? yield* usePrecomputed(selected, held, budget, native) : undefined
+      // The tail kept beside a swapped-in summary goes back into the session, so it has to leave room below the
+      // session's own ceiling as well.
+      const swapped = held ? yield* usePrecomputed(selected, held, Math.min(budget, ceiling), native) : undefined
       const compaction = swapped
         ? Effect.succeed(swapped)
         : native
@@ -364,9 +371,9 @@ export const layer = Layer.effect(
       if (!settings.background || !settings.auto) return
       const context = yield* load
       if (context.model.compaction?.type === "native") return
-      // An unknown window has an infinite ceiling, which this never reaches. Past the ceiling it still starts: at the
-      // end of a turn, the next prompt then swaps it in instead of waiting for a summary.
-      const ceiling = calculateCeiling(context.model.limit, settings.buffer)
+      // Without a numeric window, an unknown model window has an infinite ceiling, which this never reaches. Past the
+      // ceiling it still starts: at the end of a turn, the next prompt then swaps it in instead of waiting for a summary.
+      const ceiling = autoCeiling(context.model, settings)
       const estimate = given ?? estimatePrompt(context)
       const first = context.messages.find((message) => hasMeasuredPrompt(message, context.model.ref))
       const cycleStart = first?.type === "assistant" && first.tokens ? promptTokens(first.tokens) : 0
@@ -420,7 +427,7 @@ export const layer = Layer.effect(
       precomputed.set(sessionID, {
         firstID: context.messages[0]?.id,
         keepID: anchor.id,
-        tailLimit: tailLimit(model.cap),
+        tailLimit: tailLimit(Math.min(model.cap, ceiling)),
         failures,
         usage,
         fiber,
@@ -1230,11 +1237,57 @@ export const calculateCeiling = (limit: SessionContext.Loaded["model"]["limit"],
   // With no window at all, only a provider rejection can limit the request.
   const window = inputWindow(limit)
   if (window <= 0) return Number.POSITIVE_INFINITY
-  const tokens = typeof buffer === "string" ? Math.round((window * Number.parseFloat(buffer)) / 100) : buffer
+  const tokens = shareOf(window, buffer)
   // A buffer that leaves no room, such as one set for a larger model, is ignored.
   if (tokens !== undefined && tokens < window) return window - tokens
   return window - Math.max(Math.floor(window * RESERVE_SHARE), window >= 2 * RESERVE_MIN ? RESERVE_MIN : 0)
 }
+
+/**
+ * The effective context window for automatic compaction, or 0 when unknown:
+ * - `"extended"` (default): the model's full input window (`inputWindow(model.limit)`).
+ * - `"standard"`: capped at the model's standard-pricing context window (`standardWindow(model)`).
+ * - positive integer: explicit token ceiling, clamped to the model's input window when known.
+ */
+export const effectiveWindow = (
+  model: Pick<SessionContext.Loaded["model"], "limit" | "cost">,
+  window: Settings["window"] = DEFAULT_WINDOW,
+) => {
+  const full = inputWindow(model.limit)
+  if (typeof window === "number") return full > 0 ? Math.min(full, window) : window
+  if (full <= 0) return 0
+  if (window === "standard") {
+    const standard = standardWindow(model)
+    return standard !== undefined ? Math.min(full, standard) : full
+  }
+  return full
+}
+
+/**
+ * The context size at which automatic compaction starts: the reserve below `effectiveWindow(model, settings.window)`.
+ * Does not change how large a summary or overflow-recovery request may be; that stays `calculateCeiling` on the
+ * model's real window.
+ */
+export const autoCeiling = (
+  model: Pick<SessionContext.Loaded["model"], "limit" | "cost">,
+  settings: Pick<Settings, "buffer" | "window">,
+) => {
+  const effective = effectiveWindow(model, settings.window)
+  // With no window at all (and no numeric window override), only a provider rejection can limit the request.
+  if (effective <= 0) return Number.POSITIVE_INFINITY
+  const scoped = calculateCeiling({ ...model.limit, context: effective, input: effective }, settings.buffer)
+  // A token buffer sized for the whole window leaves no room below a smaller effective window and is ignored there,
+  // but it still counts where it compacts sooner, so narrowing `window` never starts later than `"extended"`.
+  return Math.min(calculateCeiling(model.limit, settings.buffer), scoped)
+}
+
+/** A share of the window such as "20%" in tokens; a token count stays as it is. */
+const shareOf = (window: number, value: number | string | undefined) =>
+  typeof value === "string" ? Math.round((window * Number.parseFloat(value)) / 100) : value
+
+/** Re-exported canonical standard-pricing window helpers from `Model`. */
+export const standardPriceWindow = Model.standardPriceWindow
+export const standardWindow = Model.standardWindow
 
 /**
  * The largest summary request that leaves `RESERVE_MIN` of the window for the summary, or less when the request

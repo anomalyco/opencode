@@ -21089,6 +21089,19 @@
         "type": "string",
         "pattern": "^([1-9]\\d?(\\.\\d+)?)%$"
       },
+      "Config.Compaction.Window": {
+        "anyOf": [
+          {
+            "type": "string",
+            "enum": ["standard", "extended"]
+          },
+          {
+            "type": "integer",
+            "maximum": 9007199254740991,
+            "exclusiveMinimum": 0
+          }
+        ]
+      },
       "Config.DirectoryEncoded": {
         "type": "object",
         "properties": {
@@ -21503,6 +21516,9 @@
                     "maximum": 9007199254740991
                   }
                 ]
+              },
+              "window": {
+                "$ref": "#/components/schemas/Config.Compaction.Window"
               }
             },
             "additionalProperties": false
@@ -22137,6 +22153,11 @@
                 "maximum": 9007199254740991
               },
               "input": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "standard": {
                 "type": "integer",
                 "minimum": -9007199254740991,
                 "maximum": 9007199254740991
@@ -26751,6 +26772,11 @@
                 "maximum": 9007199254740991
               },
               "input": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "standard": {
                 "type": "integer",
                 "minimum": -9007199254740991,
                 "maximum": 9007199254740991

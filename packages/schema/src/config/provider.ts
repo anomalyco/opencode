@@ -54,6 +54,7 @@ class Cost extends Schema.Class<Cost>("Config.Model.Cost")({
 class Limit extends Schema.Class<Limit>("Config.Model.Limit")({
   context: Schema.Int.pipe(optional),
   input: Schema.Int.pipe(optional),
+  standard: Schema.Int.pipe(optional),
   output: Schema.Int.pipe(optional),
 }) {}
 
