@@ -68,7 +68,7 @@ async function validateModelsSnapshot(text: string) {
 async function compile(text: string) {
   const { snapshots, dateCosts } = await Effect.runPromise(ModelsDev.decodeSnapshotForCompile(text))
   const compiled: ModelsDev.CompiledSnapshot = {
-    base: gzipSync(JSON.stringify(snapshots), { level: 9 }).toString("base64"),
+    base: gzipSync(JSON.stringify(ModelsDev.pack(snapshots)), { level: 9 }).toString("base64"),
     dateCosts,
   }
   return { compiled, providers: snapshots.length }

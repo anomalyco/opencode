@@ -243,7 +243,7 @@ const writeCache = (cache: MockCache, data: object, updatedAt = Date.now()) => {
     updatedAt,
     digest: bodyDigest(text),
     version: "unknown",
-    base: gzipBase64(snapshots),
+    base: gzipBase64(ModelsDev.pack(snapshots)),
     dateCosts,
   })
 }
@@ -1749,7 +1749,7 @@ describe("ModelsDev Service", () => {
       cache.values.set(cacheKey, {
         updatedAt: Date.now() - 10 * 60 * 1000,
         version: "unknown",
-        base: gzipBase64(snapshots),
+        base: gzipBase64(ModelsDev.pack(snapshots)),
         dateCosts,
       })
       const state = yield* Ref.make(initialState)
