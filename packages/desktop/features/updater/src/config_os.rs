@@ -199,7 +199,15 @@ pub(crate) fn build_linux_config(
             "rune-opencode.debug".to_owned(),
         ])
         .with_allow_local_channel(debug_feed().is_some())
+        .with_legacy_xdg_data_app_dir(format!("{pkg}-app"))
         .with_prewarm_data_files(PREWARM_DATA_FILES.iter().map(|s| (*s).to_owned()).collect());
+    let build_ch = crate::build_channel();
+    if !build_ch.is_empty() && build_ch != "local" {
+        linux = linux.with_build_channel_name(build_ch);
+    }
+    if build_ch == "beta" {
+        linux = linux.with_legacy_channel_alias("dev", "beta");
+    }
     linux.desktop_prefix_key = "X-OpenCode-Prefix".to_owned();
     linux.extra_share_files = vec![
         format!("{pkg}/opencode-cli.version"),

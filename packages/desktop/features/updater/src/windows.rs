@@ -54,12 +54,17 @@ pub(crate) fn supervisor_config(
 ) -> rune_update::windows::supervisor::SupervisorConfig {
     // `--apply-update` exits before `storage::start()`, so pass `store: None` instead of an
     // unconfigured `OpenCodeUpdateStore`.
-    // TODO(D-R3): wire `on_post_publish_refresh` (legacy Rune adoption + `hand_back_opencode`)
-    // and `ProductSpec::shortcut_basename` once `PR D-R3` merges.
+    let refresh_product = product.clone();
     rune_update::windows::supervisor::SupervisorConfig {
         companion_dll: Some(win_install::DLL.to_owned()),
         product: Some(product.to_spec()),
         registry_base: None,
+        on_post_publish_refresh: Some(std::sync::Arc::new(move |root: &std::path::Path| {
+            let registered =
+                win_install::registered_product_for_root(&refresh_product, root).is_some();
+            win_install::refresh(&refresh_product, root)?;
+            Ok(registered)
+        })),
         store: None,
         exit_wait_ms: None,
         ready_timeout: None,

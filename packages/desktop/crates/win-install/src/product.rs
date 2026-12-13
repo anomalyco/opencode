@@ -182,7 +182,7 @@ impl Product {
         };
         #[cfg(not(windows))]
         let protected_data_dirs = Vec::new();
-        ProductSpec::new(&self.name, &self.id, EXE, &self.version)
+        let mut spec = ProductSpec::new(&self.name, &self.id, EXE, &self.version)
             .with_folder(&self.folder)
             .with_family(
                 STABLE_ID,
@@ -203,6 +203,10 @@ impl Product {
                 "OpenCode.exe".to_owned(),
                 "OpenCode Dev.exe".to_owned(),
             ])
-            .with_protected_data_dirs(protected_data_dirs)
+            .with_protected_data_dirs(protected_data_dirs);
+        if self.id == LOCAL_ID {
+            spec = spec.with_shortcut_basename(format!("{} (Local)", self.name));
+        }
+        spec
     }
 }

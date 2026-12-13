@@ -2,8 +2,10 @@
 //! dual-reading legacy `v1` `"<version> <sha256>"` strings and JSON objects while writing
 //! `v1`-compatible strings so `v2 -> v1` downgrades remain 100% compatible.
 
+use std::sync::Mutex;
+
 use rune_update::model::UpdateError;
-use rune_update::store::{InstalledRelease, StoreData, UpdateStore};
+use rune_update::store::{FailedApply, InstalledRelease, StoreData, UpdateStore};
 use rune_update::trust::SequenceState;
 use serde_json::Value;
 
@@ -16,6 +18,11 @@ const KEY_LAST_SEQUENCE: &str = "rune.lastSequence";
 const KEY_STAGED_BUNDLE: &str = "rune.stagedBundle";
 const KEY_INSTALLED_BUNDLE: &str = "rune.installedBundle";
 const KEY_INSTALLED_RELEASE: &str = "rune.installedRelease";
+const KEY_FAILED_APPLY: &str = "rune.failedApply";
+
+/// Process-wide serialization lock so concurrent `UpdateStore::modify` calls never interleave
+/// read-modify-write cycles across `failed_apply`, `installed_release`, or `ready_version`.
+static STORE_LOCK: Mutex<()> = Mutex::new(());
 
 /// Persistent store delegating to OpenCode's `opencode_platform::storage` port.
 #[derive(Clone, Copy, Debug, Default)]
@@ -55,69 +62,95 @@ fn sync_key(key: &str, desired: Option<Value>) {
     }
 }
 
+fn load_unlocked() -> StoreData {
+    let ready_version = read_non_null(KEY_READY)
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .filter(|s| !s.is_empty());
+    let rollout_bucket = read_non_null(KEY_ROLLOUT_BUCKET)
+        .and_then(|v| v.as_u64())
+        .and_then(|b| u8::try_from(b).ok())
+        .filter(|&b| b < 100);
+    let last_sequence = read_non_null(KEY_LAST_SEQUENCE)
+        .and_then(|v| serde_json::from_value::<SequenceState>(v).ok());
+    let staged_bundle = read_non_null(KEY_STAGED_BUNDLE);
+    let installed_bundle = read_non_null(KEY_INSTALLED_BUNDLE);
+    let installed_release = read_non_null(KEY_INSTALLED_RELEASE).and_then(parse_installed_release);
+    let failed_apply =
+        read_non_null(KEY_FAILED_APPLY).and_then(|v| serde_json::from_value::<FailedApply>(v).ok());
+
+    StoreData {
+        ready_version,
+        rollout_bucket,
+        installed_release,
+        last_sequence,
+        staged_bundle,
+        installed_bundle,
+        failed_apply,
+    }
+}
+
+fn save_unlocked(data: &StoreData) {
+    sync_key(
+        KEY_READY,
+        data.ready_version
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(|s| Value::String(s.to_owned())),
+    );
+    sync_key(
+        KEY_ROLLOUT_BUCKET,
+        data.rollout_bucket.filter(|&b| b < 100).map(Value::from),
+    );
+    sync_key(
+        KEY_LAST_SEQUENCE,
+        data.last_sequence
+            .as_ref()
+            .and_then(|s| serde_json::to_value(s).ok()),
+    );
+    sync_key(
+        KEY_STAGED_BUNDLE,
+        data.staged_bundle.clone().filter(|v| !v.is_null()),
+    );
+    sync_key(
+        KEY_INSTALLED_BUNDLE,
+        data.installed_bundle.clone().filter(|v| !v.is_null()),
+    );
+    // Persist in v1-compatible `"<version> <sha256>"` string format so v2 -> v1 downgrades
+    // can still read `rune.installedRelease` without schema breakage.
+    sync_key(
+        KEY_INSTALLED_RELEASE,
+        data.installed_release.as_ref().and_then(|r| {
+            (!r.version.is_empty() && !r.sha256.is_empty())
+                .then(|| Value::String(format!("{} {}", r.version, r.sha256)))
+        }),
+    );
+    sync_key(
+        KEY_FAILED_APPLY,
+        data.failed_apply
+            .as_ref()
+            .and_then(|f| serde_json::to_value(f).ok()),
+    );
+}
+
 impl UpdateStore for OpenCodeUpdateStore {
     fn load(&self) -> Result<StoreData, UpdateError> {
-        let ready_version = read_non_null(KEY_READY)
-            .and_then(|v| v.as_str().map(str::to_owned))
-            .filter(|s| !s.is_empty());
-        let rollout_bucket = read_non_null(KEY_ROLLOUT_BUCKET)
-            .and_then(|v| v.as_u64())
-            .and_then(|b| u8::try_from(b).ok())
-            .filter(|&b| b < 100);
-        let last_sequence = read_non_null(KEY_LAST_SEQUENCE)
-            .and_then(|v| serde_json::from_value::<SequenceState>(v).ok());
-        let staged_bundle = read_non_null(KEY_STAGED_BUNDLE);
-        let installed_bundle = read_non_null(KEY_INSTALLED_BUNDLE);
-        let installed_release =
-            read_non_null(KEY_INSTALLED_RELEASE).and_then(parse_installed_release);
-
-        Ok(StoreData {
-            ready_version,
-            rollout_bucket,
-            installed_release,
-            last_sequence,
-            staged_bundle,
-            installed_bundle,
-        })
+        let _guard = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(load_unlocked())
     }
 
     fn save(&self, data: &StoreData) -> Result<(), UpdateError> {
-        sync_key(
-            KEY_READY,
-            data.ready_version
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .map(|s| Value::String(s.to_owned())),
-        );
-        sync_key(
-            KEY_ROLLOUT_BUCKET,
-            data.rollout_bucket
-                .filter(|&b| b < 100)
-                .map(|b| Value::from(b)),
-        );
-        sync_key(
-            KEY_LAST_SEQUENCE,
-            data.last_sequence
-                .as_ref()
-                .and_then(|s| serde_json::to_value(s).ok()),
-        );
-        sync_key(
-            KEY_STAGED_BUNDLE,
-            data.staged_bundle.clone().filter(|v| !v.is_null()),
-        );
-        sync_key(
-            KEY_INSTALLED_BUNDLE,
-            data.installed_bundle.clone().filter(|v| !v.is_null()),
-        );
-        // Persist in v1-compatible `"<version> <sha256>"` string format so v2 -> v1 downgrades
-        // can still read `rune.installedRelease` without schema breakage.
-        sync_key(
-            KEY_INSTALLED_RELEASE,
-            data.installed_release.as_ref().and_then(|r| {
-                (!r.version.is_empty() && !r.sha256.is_empty())
-                    .then(|| Value::String(format!("{} {}", r.version, r.sha256)))
-            }),
-        );
+        let _guard = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        save_unlocked(data);
         Ok(())
+    }
+
+    fn modify(&self, f: &mut dyn FnMut(&mut StoreData) -> bool) -> Result<bool, UpdateError> {
+        let _guard = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut data = load_unlocked();
+        if !f(&mut data) {
+            return Ok(false);
+        }
+        save_unlocked(&data);
+        Ok(true)
     }
 }

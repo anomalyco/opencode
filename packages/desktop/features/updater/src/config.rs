@@ -145,10 +145,9 @@ fn wire_channel_for<'a>(service_base: &str, feed_channel: &'a str) -> &'a str {
 }
 
 fn initial_delay() -> Duration {
-    // Clamp `0 ms` to `1 ms` until `D-R3` stops treating `Duration::ZERO` as tick-disabled.
     env("OPENCODE_RUNE_UPDATE_INITIAL_DELAY_MS")
         .and_then(|v| v.parse::<u64>().ok())
-        .map_or(DEFAULT_INITIAL_DELAY, |ms| Duration::from_millis(ms.max(1)))
+        .map_or(DEFAULT_INITIAL_DELAY, Duration::from_millis)
 }
 
 fn manifest_timeout() -> Duration {
