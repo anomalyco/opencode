@@ -111,11 +111,41 @@ const untilGone = (jobs: Job.Interface, id: string) =>
     yield* Effect.die(new Error(`job ${id} did not leave the registry`))
   })
 
+const cancelTool = (tools: Tool.Interface, ids: ReadonlyArray<string>, callID = "call-cancel") =>
+  executeTool(tools, call(ids, callID))
+
+const withRelease = <A, E, R>(release: Deferred.Deferred<void>, effect: Effect.Effect<A, E, R>) =>
+  effect.pipe(Effect.ensuring(Deferred.succeed(release, undefined)))
+
+const stall = (entered: Deferred.Deferred<void>, release: Deferred.Deferred<void>) =>
+  Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release)))
+
+const pastBudget = Effect.gen(function* () {
+  yield* Effect.yieldNow
+  yield* TestClock.adjust("2 seconds")
+  yield* Effect.yieldNow
+})
+
+const stopAfterBudget = (
+  tools: Tool.Interface,
+  ids: ReadonlyArray<string>,
+  entered: Deferred.Deferred<void>,
+  callID = "call-cancel",
+) =>
+  Effect.gen(function* () {
+    const fiber = yield* cancelTool(tools, ids, callID).pipe(Effect.forkChild({ startImmediately: true }))
+    yield* Deferred.await(entered)
+    yield* pastBudget
+    expect(fiber.pollUnsafe()).toBeDefined()
+    return yield* Fiber.join(fiber)
+  })
+
 describe("cancel tool stopping", () => {
-  it.effect("returns Stopping after the shared budget when a cancel hook stalls, and joins a repeated cancel", () =>
-    Effect.gen(function* () {
-      const release = yield* Deferred.make<void>()
-      yield* Effect.gen(function* () {
+  it.effect("returns Stopping after the shared budget when a cancel hook stalls, and joins a repeated cancel", () => {
+    const release = Deferred.makeUnsafe<void>()
+    return withRelease(
+      release,
+      Effect.gen(function* () {
         const jobs = yield* Job.Service
         const tools = yield* Tool.Service
         const entered = yield* Deferred.make<void>()
@@ -132,35 +162,27 @@ describe("cancel tool stopping", () => {
         )
         const job = yield* backgroundJob(jobs, "job_stuck_hook", {
           run: Effect.never,
-          cancel: Ref.update(hookRuns, (count) => count + 1).pipe(
-            Effect.andThen(Deferred.succeed(entered, undefined)),
-            Effect.andThen(Deferred.await(release)),
-          ),
+          cancel: Ref.update(hookRuns, (count) => count + 1).pipe(Effect.andThen(stall(entered, release))),
         })
 
-        const first = yield* executeTool(tools, call([job.id])).pipe(Effect.forkChild({ startImmediately: true }))
-        yield* Deferred.await(entered)
-        yield* TestClock.adjust("2 seconds")
-        yield* Effect.yieldNow
-        expect(first.pollUnsafe()).toBeDefined()
-        expect(yield* Fiber.join(first)).toMatchObject({
+        expect(yield* stopAfterBudget(tools, [job.id], entered)).toMatchObject({
           status: "completed",
           output: `Stopping ${job.id}. Cleanup is still running.`,
         })
         expect(yield* Ref.get(hookRuns)).toBe(1)
         expect(yield* Deferred.isDone(release)).toBe(false)
         const followUp = yield* backgroundJob(jobs, "job_after_stopping", { run: Effect.never, cancel: Effect.void })
-        expect(yield* executeTool(tools, call([followUp.id], "call-after-stopping"))).toMatchObject({
+        expect(yield* cancelTool(tools, [followUp.id], "call-after-stopping")).toMatchObject({
           output: `Cancelled ${followUp.id}.`,
         })
+        expect(yield* jobs.get(followUp.id)).toBeUndefined()
+        expect(yield* jobs.pendingBackground).toEqual([])
         expect(yield* Deferred.isDone(release)).toBe(false)
 
-        const again = yield* executeTool(tools, call([job.id], "call-cancel-again")).pipe(
-          Effect.forkChild({ startImmediately: true }),
-        )
-        yield* Effect.yieldNow
-        yield* TestClock.adjust("2 seconds")
-        expect(yield* Fiber.join(again)).toMatchObject({
+        yield* jobs.cancelSession(owner, { quiet: true })
+        expect((yield* jobs.backgroundJobs).some((item) => item.id === job.id)).toBe(false)
+
+        expect(yield* stopAfterBudget(tools, [job.id], entered, "call-cancel-again")).toMatchObject({
           status: "completed",
           output: `Stopping ${job.id}. Cleanup is still running.`,
         })
@@ -171,14 +193,15 @@ describe("cancel tool stopping", () => {
         yield* Effect.yieldNow
         expect(yield* Ref.get(cancelledEvents)).toBe(1)
         expect(yield* jobs.pendingBackground).toEqual([])
-      }).pipe(Effect.ensuring(Deferred.succeed(release, undefined)))
-    }),
-  )
+      }),
+    )
+  })
 
-  it.effect("returns Stopping when a committed cancel is held by a scope finalizer", () =>
-    Effect.gen(function* () {
-      const release = yield* Deferred.make<void>()
-      yield* Effect.gen(function* () {
+  it.effect("returns Stopping when a committed cancel is held by a scope finalizer", () => {
+    const release = Deferred.makeUnsafe<void>()
+    return withRelease(
+      release,
+      Effect.gen(function* () {
         const jobs = yield* Job.Service
         const tools = yield* Tool.Service
         const hooked = yield* Deferred.make<void>()
@@ -192,11 +215,10 @@ describe("cancel tool stopping", () => {
           cancel: Deferred.succeed(hooked, undefined),
         })
 
-        const fiber = yield* executeTool(tools, call([job.id])).pipe(Effect.forkChild({ startImmediately: true }))
+        const fiber = yield* cancelTool(tools, [job.id]).pipe(Effect.forkChild({ startImmediately: true }))
         yield* Deferred.await(hooked)
         yield* Deferred.await(finalizerEntered)
-        yield* TestClock.adjust("2 seconds")
-        yield* Effect.yieldNow
+        yield* pastBudget
         expect(fiber.pollUnsafe()).toBeDefined()
         expect(yield* Fiber.join(fiber)).toMatchObject({
           status: "completed",
@@ -205,24 +227,9 @@ describe("cancel tool stopping", () => {
 
         yield* Deferred.succeed(release, undefined)
         yield* untilGone(jobs, job.id)
-      }).pipe(Effect.ensuring(Deferred.succeed(release, undefined)))
-    }),
-  )
-
-  it.effect("returns Cancelled when cleanup finishes inside the budget", () =>
-    Effect.gen(function* () {
-      const jobs = yield* Job.Service
-      const tools = yield* Tool.Service
-      const job = yield* backgroundJob(jobs, "job_fast_cancel", { run: Effect.never, cancel: Effect.void })
-
-      expect(yield* executeTool(tools, call([job.id]))).toMatchObject({
-        status: "completed",
-        output: `Cancelled ${job.id}.`,
-      })
-      expect(yield* jobs.get(job.id)).toBeUndefined()
-      expect(yield* jobs.pendingBackground).toEqual([])
-    }),
-  )
+      }),
+    )
+  })
 
   it.effect("reports a job that finished before the cancel without running its hook", () =>
     Effect.gen(function* () {
@@ -235,7 +242,7 @@ describe("cancel tool stopping", () => {
       })
       yield* jobs.wait({ id: job.id })
 
-      expect(yield* executeTool(tools, call([job.id]))).toMatchObject({
+      expect(yield* cancelTool(tools, [job.id])).toMatchObject({
         status: "completed",
         output: `${job.id} had already finished.`,
       })
@@ -243,30 +250,25 @@ describe("cancel tool stopping", () => {
     }),
   )
 
-  it.effect("does not let a late cleanup touch a reused job id", () =>
-    Effect.gen(function* () {
-      const release = yield* Deferred.make<void>()
-      yield* Effect.gen(function* () {
+  it.effect("does not let a late cleanup touch a reused job id", () => {
+    const release = Deferred.makeUnsafe<void>()
+    return withRelease(
+      release,
+      Effect.gen(function* () {
         const jobs = yield* Job.Service
         const tools = yield* Tool.Service
         const oldHook = yield* Deferred.make<void>()
         const oldRunStopped = yield* Deferred.make<void>()
         const old = yield* backgroundJob(jobs, "job_reused_cleanup", {
           run: Effect.never.pipe(Effect.onInterrupt(() => Deferred.succeed(oldRunStopped, undefined))),
-          cancel: Deferred.succeed(oldHook, undefined).pipe(Effect.andThen(Deferred.await(release))),
+          cancel: stall(oldHook, release),
         })
-        const fiber = yield* executeTool(tools, call([old.id])).pipe(Effect.forkChild({ startImmediately: true }))
-        yield* Deferred.await(oldHook)
-        yield* TestClock.adjust("2 seconds")
-        expect(yield* Fiber.join(fiber)).toMatchObject({
+        expect(yield* stopAfterBudget(tools, [old.id], oldHook)).toMatchObject({
           status: "completed",
           output: `Stopping ${old.id}. Cleanup is still running.`,
         })
 
-        const replacement = yield* backgroundJob(jobs, old.id, {
-          run: Effect.never,
-          cancel: Effect.void,
-        })
+        const replacement = yield* backgroundJob(jobs, old.id, { run: Effect.never, cancel: Effect.void })
         expect(yield* jobs.get(old.id)).toMatchObject({ status: "running", started_at: replacement.started_at })
 
         yield* Deferred.succeed(release, undefined)
@@ -274,14 +276,14 @@ describe("cancel tool stopping", () => {
         yield* Effect.yieldNow
         expect(yield* jobs.get(old.id)).toMatchObject({ status: "running", started_at: replacement.started_at })
 
-        expect(yield* executeTool(tools, call([old.id], "call-reused"))).toMatchObject({
+        expect(yield* cancelTool(tools, [old.id], "call-reused")).toMatchObject({
           status: "completed",
           output: `Cancelled ${old.id}.`,
         })
         expect(yield* jobs.get(old.id)).toBeUndefined()
-      }).pipe(Effect.ensuring(Deferred.succeed(release, undefined)))
-    }),
-  )
+      }),
+    )
+  })
 
   it.effect("cancels a running reused id instead of its older finished row", () =>
     Effect.gen(function* () {
@@ -295,7 +297,7 @@ describe("cancel tool stopping", () => {
         cancel: Ref.update(hookRuns, (count) => count + 1),
       })
 
-      expect(yield* executeTool(tools, call([older.id]))).toMatchObject({
+      expect(yield* cancelTool(tools, [older.id])).toMatchObject({
         status: "completed",
         output: `Cancelled ${older.id}.`,
       })
@@ -305,139 +307,80 @@ describe("cancel tool stopping", () => {
     }),
   )
 
-  it.effect("joins the newest stalled generation when a job id is reused", () =>
-    Effect.gen(function* () {
-      const releaseOne = yield* Deferred.make<void>()
-      const releaseTwo = yield* Deferred.make<void>()
-      yield* Effect.gen(function* () {
-        const jobs = yield* Job.Service
-        const tools = yield* Tool.Service
-        const enteredOne = yield* Deferred.make<void>()
-        const enteredTwo = yield* Deferred.make<void>()
-        const old = yield* backgroundJob(jobs, "job_two_generations", {
-          run: Effect.never,
-          cancel: Deferred.succeed(enteredOne, undefined).pipe(Effect.andThen(Deferred.await(releaseOne))),
-        })
-        const stop = (entered: Deferred.Deferred<void>, id: string, callID: string) =>
-          Effect.gen(function* () {
-            const fiber = yield* executeTool(tools, call([id], callID)).pipe(
-              Effect.forkChild({ startImmediately: true }),
-            )
-            yield* Deferred.await(entered)
-            yield* TestClock.adjust("2 seconds")
-            yield* Effect.yieldNow
-            expect(fiber.pollUnsafe()).toBeDefined()
-            return yield* Fiber.join(fiber)
+  it.effect("joins the newest stalled generation when a job id is reused", () => {
+    const releaseOne = Deferred.makeUnsafe<void>()
+    const releaseTwo = Deferred.makeUnsafe<void>()
+    return withRelease(
+      releaseOne,
+      withRelease(
+        releaseTwo,
+        Effect.gen(function* () {
+          const jobs = yield* Job.Service
+          const tools = yield* Tool.Service
+          const enteredOne = yield* Deferred.make<void>()
+          const enteredTwo = yield* Deferred.make<void>()
+          const old = yield* backgroundJob(jobs, "job_two_generations", {
+            run: Effect.never,
+            cancel: stall(enteredOne, releaseOne),
           })
-        expect(yield* stop(enteredOne, old.id, "call-generation-one")).toMatchObject({
-          output: `Stopping ${old.id}. Cleanup is still running.`,
-        })
+          expect(yield* stopAfterBudget(tools, [old.id], enteredOne, "call-generation-one")).toMatchObject({
+            output: `Stopping ${old.id}. Cleanup is still running.`,
+          })
 
-        yield* backgroundJob(jobs, old.id, {
-          run: Effect.never,
-          cancel: Deferred.succeed(enteredTwo, undefined).pipe(Effect.andThen(Deferred.await(releaseTwo))),
-        })
-        expect(yield* stop(enteredTwo, old.id, "call-generation-two")).toMatchObject({
-          output: `Stopping ${old.id}. Cleanup is still running.`,
-        })
+          yield* backgroundJob(jobs, old.id, { run: Effect.never, cancel: stall(enteredTwo, releaseTwo) })
+          expect(yield* stopAfterBudget(tools, [old.id], enteredTwo, "call-generation-two")).toMatchObject({
+            output: `Stopping ${old.id}. Cleanup is still running.`,
+          })
 
-        const again = yield* executeTool(tools, call([old.id], "call-generation-again")).pipe(
-          Effect.forkChild({ startImmediately: true }),
-        )
-        yield* Effect.yieldNow
-        yield* TestClock.adjust("2 seconds")
-        expect(again.pollUnsafe()).toBeDefined()
-        expect(yield* Fiber.join(again)).toMatchObject({
-          output: `Stopping ${old.id}. Cleanup is still running.`,
-        })
+          expect(yield* stopAfterBudget(tools, [old.id], enteredTwo, "call-generation-again")).toMatchObject({
+            output: `Stopping ${old.id}. Cleanup is still running.`,
+          })
 
-        yield* Deferred.succeed(releaseOne, undefined)
-        yield* Deferred.succeed(releaseTwo, undefined)
-        yield* untilGone(jobs, old.id)
-      }).pipe(
-        Effect.ensuring(Deferred.succeed(releaseOne, undefined)),
-        Effect.ensuring(Deferred.succeed(releaseTwo, undefined)),
-      )
-    }),
-  )
+          yield* Deferred.succeed(releaseOne, undefined)
+          yield* Deferred.succeed(releaseTwo, undefined)
+          yield* untilGone(jobs, old.id)
+        }),
+      ),
+    )
+  })
 
-  it.effect("keeps reporting stopping after the job leaves backgroundJobs", () =>
-    Effect.gen(function* () {
-      const release = yield* Deferred.make<void>()
-      yield* Effect.gen(function* () {
+  it.effect("uses one shared budget for a batch and reports the member that settled", () => {
+    const release = Deferred.makeUnsafe<void>()
+    return withRelease(
+      release,
+      Effect.gen(function* () {
         const jobs = yield* Job.Service
         const tools = yield* Tool.Service
-        const entered = yield* Deferred.make<void>()
-        const hookDone = yield* Deferred.make<void>()
-        const hookRuns = yield* Ref.make(0)
-        const job = yield* backgroundJob(jobs, "job_removed_from_listing", {
-          run: Effect.never,
-          cancel: Ref.update(hookRuns, (count) => count + 1).pipe(
-            Effect.andThen(Deferred.succeed(entered, undefined)),
-            Effect.andThen(Deferred.await(release)),
-            Effect.ensuring(Deferred.succeed(hookDone, undefined)),
-          ),
-        })
-
-        const first = yield* executeTool(tools, call([job.id])).pipe(Effect.forkChild({ startImmediately: true }))
-        yield* Deferred.await(entered)
-        yield* TestClock.adjust("2 seconds")
-        yield* Effect.yieldNow
-        expect(first.pollUnsafe()).toBeDefined()
-        expect(yield* Fiber.join(first)).toMatchObject({
-          output: `Stopping ${job.id}. Cleanup is still running.`,
-        })
-
-        yield* jobs.cancelSession(owner, { quiet: true })
-        expect((yield* jobs.backgroundJobs).some((item) => item.id === job.id)).toBe(false)
-
-        const again = yield* executeTool(tools, call([job.id], "call-after-removal")).pipe(
-          Effect.forkChild({ startImmediately: true }),
-        )
-        yield* Effect.yieldNow
-        yield* TestClock.adjust("2 seconds")
-        expect(again.pollUnsafe()).toBeDefined()
-        expect(yield* Fiber.join(again)).toMatchObject({
-          output: `Stopping ${job.id}. Cleanup is still running.`,
-        })
-        expect(yield* Ref.get(hookRuns)).toBe(1)
-
-        yield* Deferred.succeed(release, undefined)
-        yield* Deferred.await(hookDone)
-        yield* Effect.yieldNow
-      }).pipe(Effect.ensuring(Deferred.succeed(release, undefined)))
-    }),
-  )
-
-  it.effect("returns a fast cancel beside a stalled one in the same batch", () =>
-    Effect.gen(function* () {
-      const release = yield* Deferred.make<void>()
-      yield* Effect.gen(function* () {
-        const jobs = yield* Job.Service
-        const tools = yield* Tool.Service
-        const entered = yield* Deferred.make<void>()
-        const stalled = yield* backgroundJob(jobs, "job_batch_stalled", {
-          run: Effect.never,
-          cancel: Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release))),
-        })
+        const firstEntered = yield* Deferred.make<void>()
+        const secondEntered = yield* Deferred.make<void>()
+        const stalls: string[] = []
+        const start = (id: string, entered: Deferred.Deferred<void>) =>
+          backgroundJob(jobs, id, {
+            run: Effect.never,
+            cancel: Effect.sync(() => void stalls.push(id)).pipe(Effect.andThen(stall(entered, release))),
+          })
+        const first = yield* start("job_budget_one", firstEntered)
         const fast = yield* backgroundJob(jobs, "job_batch_fast", { run: Effect.never, cancel: Effect.void })
-        const fiber = yield* executeTool(tools, call([stalled.id, fast.id])).pipe(
+        const second = yield* start("job_budget_two", secondEntered)
+        const fiber = yield* cancelTool(tools, [first.id, fast.id, second.id]).pipe(
           Effect.forkChild({ startImmediately: true }),
         )
-        yield* Deferred.await(entered)
-        yield* TestClock.adjust("2 seconds")
-        yield* Effect.yieldNow
+        yield* Deferred.await(firstEntered)
+        yield* Deferred.await(secondEntered)
+        yield* pastBudget
         expect(fiber.pollUnsafe()).toBeDefined()
         expect(yield* Fiber.join(fiber)).toMatchObject({
-          output: `Stopping ${stalled.id}. Cleanup is still running.\nCancelled ${fast.id}.`,
+          status: "completed",
+          output: `Stopping ${first.id}. Cleanup is still running.\nCancelled ${fast.id}.\nStopping ${second.id}. Cleanup is still running.`,
         })
-
         yield* Deferred.succeed(release, undefined)
-        yield* untilGone(jobs, stalled.id)
+        yield* untilGone(jobs, first.id)
+        yield* untilGone(jobs, second.id)
         expect(yield* jobs.get(fast.id)).toBeUndefined()
-      }).pipe(Effect.ensuring(Deferred.succeed(release, undefined)))
-    }),
-  )
+        expect(stalls.sort()).toEqual([first.id, second.id])
+      }),
+    )
+  })
 
   it.effect("does not cancel another session's job with the same id", () =>
     Effect.gen(function* () {
@@ -446,7 +389,7 @@ describe("cancel tool stopping", () => {
       const other = Session.ID.make("ses_cancel_other")
       const job = yield* backgroundJob(jobs, "job_other_owner", { run: Effect.never, cancel: Effect.void }, other)
 
-      expect(yield* executeTool(tools, call([job.id]))).toMatchObject({
+      expect(yield* cancelTool(tools, [job.id])).toMatchObject({
         status: "completed",
         output: `No running background work with id ${job.id}.`,
       })
@@ -456,68 +399,27 @@ describe("cancel tool stopping", () => {
     }),
   )
 
-  it.effect("stops a nested subagent tree under the same budget", () =>
-    Effect.gen(function* () {
-      tree.active = true
-      tree.entered = Deferred.makeUnsafe<void>()
-      tree.release = Deferred.makeUnsafe<void>()
-      tree.waited = Deferred.makeUnsafe<void>()
-      const tools = yield* Tool.Service
-      const fiber = yield* executeTool(tools, call([treeChild])).pipe(Effect.forkChild({ startImmediately: true }))
-      yield* Deferred.await(tree.entered)
-      yield* TestClock.adjust("2 seconds")
-      yield* Effect.yieldNow
-      expect(fiber.pollUnsafe()).toBeDefined()
-      expect(yield* Fiber.join(fiber)).toMatchObject({
-        output: `Stopping ${treeChild}. Cleanup is still running.`,
-      })
-
-      yield* Deferred.succeed(tree.release, undefined)
-      yield* Deferred.await(tree.waited)
-      yield* Effect.yieldNow
-      yield* TestClock.adjust("2 seconds")
-      expect(yield* executeTool(tools, call([treeChild], "call-tree-finished"))).toMatchObject({
-        output: `No running background work with id ${treeChild}.`,
-      })
-    }).pipe(Effect.ensuring(Deferred.succeed(tree.release, undefined))),
-  )
-
-  it.effect("uses one shared budget for a batch of stalled cancellations", () =>
-    Effect.gen(function* () {
-      const release = yield* Deferred.make<void>()
-      yield* Effect.gen(function* () {
-        const jobs = yield* Job.Service
+  it.effect("stops a nested subagent tree under the same budget", () => {
+    tree.active = true
+    tree.entered = Deferred.makeUnsafe<void>()
+    tree.release = Deferred.makeUnsafe<void>()
+    tree.waited = Deferred.makeUnsafe<void>()
+    return withRelease(
+      tree.release,
+      Effect.gen(function* () {
         const tools = yield* Tool.Service
-        const firstEntered = yield* Deferred.make<void>()
-        const secondEntered = yield* Deferred.make<void>()
-        const stalls: string[] = []
-        const start = (id: string, entered: Deferred.Deferred<void>) =>
-          backgroundJob(jobs, id, {
-            run: Effect.never,
-            cancel: Effect.sync(() => void stalls.push(id)).pipe(
-              Effect.andThen(Deferred.succeed(entered, undefined)),
-              Effect.andThen(Deferred.await(release)),
-            ),
-          })
-        const first = yield* start("job_budget_one", firstEntered)
-        const second = yield* start("job_budget_two", secondEntered)
-        const fiber = yield* executeTool(tools, call([first.id, second.id])).pipe(
-          Effect.forkChild({ startImmediately: true }),
-        )
-        yield* Deferred.await(firstEntered)
-        yield* Deferred.await(secondEntered)
-        yield* TestClock.adjust("2 seconds")
-        yield* Effect.yieldNow
-        expect(fiber.pollUnsafe()).toBeDefined()
-        expect(yield* Fiber.join(fiber)).toMatchObject({
-          status: "completed",
-          output: `Stopping ${first.id}. Cleanup is still running.\nStopping ${second.id}. Cleanup is still running.`,
+        expect(yield* stopAfterBudget(tools, [treeChild], tree.entered)).toMatchObject({
+          output: `Stopping ${treeChild}. Cleanup is still running.`,
         })
-        yield* Deferred.succeed(release, undefined)
-        yield* untilGone(jobs, first.id)
-        yield* untilGone(jobs, second.id)
-        expect(stalls.sort()).toEqual([first.id, second.id])
-      }).pipe(Effect.ensuring(Deferred.succeed(release, undefined)))
-    }),
-  )
+
+        yield* Deferred.succeed(tree.release, undefined)
+        yield* Deferred.await(tree.waited)
+        yield* Effect.yieldNow
+        yield* TestClock.adjust("2 seconds")
+        expect(yield* cancelTool(tools, [treeChild], "call-tree-finished")).toMatchObject({
+          output: `No running background work with id ${treeChild}.`,
+        })
+      }),
+    )
+  })
 })

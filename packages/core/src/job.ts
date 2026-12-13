@@ -215,9 +215,20 @@ export interface Interface {
   readonly deliver: (id: string) => Effect.Effect<boolean>
   /** Whether an explicit caller cancellation stopped this job (not shutdown teardown). */
   readonly isCancelled: (id: string) => Effect.Effect<boolean>
-  readonly currentGeneration: (
-    id: string,
-  ) => Effect.Effect<{ readonly generation: number; readonly running: boolean } | undefined>
+  /**
+   * The live entry for an id: its generation, whether it is running, whether it is backgrounded, and the session
+   * that owns it, matching the listing (a subagent belongs to its parent).
+   */
+  readonly currentGeneration: (id: string) => Effect.Effect<
+    | {
+        readonly generation: number
+        readonly running: boolean
+        readonly backgrounded: boolean
+        readonly subagent: boolean
+        readonly sessionID?: SessionSchema.ID
+      }
+    | undefined
+  >
   readonly prepareSubagentReport: (id: string, boundGeneration?: number) => Effect.Effect<SubagentReportState>
   readonly recordSubagentReport: (report: SubagentOutboxReport) => Effect.Effect<void>
   readonly deleteBackgroundRow: (notificationID: SessionMessage.ID) => Effect.Effect<void>
@@ -872,7 +883,14 @@ export const make = Effect.gen(function* () {
   const currentGeneration: Interface["currentGeneration"] = Effect.fn("Job.currentGeneration")(function* (id) {
     const job = (yield* SynchronizedRef.get(state.jobs)).get(id)
     if (!job) return undefined
-    return { generation: job.generation, running: job.info.status === "running" && !job.settling }
+    const recovery = job.recovery
+    return {
+      generation: job.generation,
+      running: job.info.status === "running" && !job.settling,
+      backgrounded: job.isBackgrounded,
+      subagent: recovery?.kind === "subagent",
+      sessionID: recovery?.kind === "subagent" ? recovery.parentSessionID : recovery?.sessionID,
+    }
   })
 
   const isCancelled: Interface["isCancelled"] = Effect.fn("Job.isCancelled")(function* (id) {

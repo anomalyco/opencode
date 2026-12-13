@@ -731,7 +731,13 @@ describe("Job", () => {
       const oldWait = yield* jobs.wait({ id: job.id }).pipe(Effect.forkChild({ startImmediately: true }))
 
       expect(yield* jobs.prepareSubagentReport(job.id)).toMatchObject({ mode: "background" })
-      expect(yield* jobs.currentGeneration(job.id)).toEqual({ generation, running: false })
+      expect(yield* jobs.currentGeneration(job.id)).toEqual({
+        generation,
+        running: false,
+        backgrounded: true,
+        subagent: true,
+        sessionID: recovery.parentSessionID,
+      })
 
       const replacementLatch = yield* Deferred.make<string>()
       yield* jobs.start({
