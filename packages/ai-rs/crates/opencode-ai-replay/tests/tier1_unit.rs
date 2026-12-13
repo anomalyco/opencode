@@ -27,8 +27,8 @@ use opencode_ai::{
     CachePolicy, CachePolicyObject, Client, FinishReason, HttpOptions, HttpRequest, HttpResponse,
     MediaAsset, MediaPart, Message, ModelDefinition, NativeMetadata, ProviderProblem,
     ReasoningPart, Request, StreamEvent, SystemPart, TextPart, TimeoutConfig, ToolCallPart,
-    ToolChoice, ToolDefinition, ToolEntry, ToolNamespace, ToolResultPart, ToolResultValue,
-    Transport, TransportError, UserContentPart,
+    ToolChoice, ToolDefinition, ToolEntry, ToolNamespace, ToolResultContentPart, ToolResultPart,
+    ToolResultValue, Transport, TransportError, UserContentPart,
 };
 use serde_json::{Map, Value, json};
 
@@ -564,6 +564,71 @@ async fn cohere_preserves_native_tool_plans_in_continued_history() {
         replayed.body["messages"][0]["tool_plan"],
         json!("Look up the weather.")
     );
+}
+
+#[test]
+fn cohere_keeps_images_in_their_original_tool_results() {
+    let model = cohere::Cohere::from_env()
+        .api_key("fixture")
+        .model("command-a-plus-05-2026");
+    let file = |uri: &str, mime: &str| ToolResultContentPart::File {
+        uri: Some(uri.into()),
+        data: None,
+        mime: mime.into(),
+        filename: None,
+    };
+    let tool = |id: &str, value| {
+        Message::tool(ToolResultPart::new(
+            id,
+            "read",
+            ToolResultValue::Content { value },
+        ))
+    };
+    let url = "https://example.com/second.jpg";
+    let compiled = compiler()
+        .compile_request(&Request::messages(
+            model.clone(),
+            [
+                tool(
+                    "first",
+                    vec![
+                        ToolResultContentPart::Text {
+                            text: "Before".into(),
+                        },
+                        file("data:image/png;base64,AQID", "image/png"),
+                        ToolResultContentPart::Text {
+                            text: "After".into(),
+                        },
+                    ],
+                ),
+                tool("second", vec![file(url, "image/jpeg")]),
+            ],
+        ))
+        .unwrap();
+    assert_eq!(
+        compiled.body["messages"],
+        json!([
+            {"role": "tool", "tool_call_id": "first", "content": [
+                {"type": "text", "text": "Before"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AQID"}},
+                {"type": "text", "text": "After"}
+            ]},
+            {"role": "tool", "tool_call_id": "second", "content": [{"type": "image_url", "image_url": {"url": url}}]}
+        ])
+    );
+    let error = compiler()
+        .compile_request(&Request::messages(
+            model,
+            [tool(
+                "audio",
+                vec![file("data:audio/wav;base64,Zm9v", "audio/wav")],
+            )],
+        ))
+        .unwrap_err();
+    assert!(matches!(
+        error.reason(),
+        AiErrorReason::InvalidRequest { .. }
+    ));
 }
 
 #[test]
