@@ -317,6 +317,81 @@ test("pasting on a custom choice opens its editor without submitting", async () 
   }
 })
 
+test("numpad enter confirms the selected option", async () => {
+  await using tmp = await tmpdir()
+  const prompt = await mountForm(tmp.path, 80, [
+    {
+      key: "target",
+      type: "string",
+      options: [
+        { value: "staging", label: "Staging" },
+        { value: "production", label: "Production" },
+      ],
+    },
+  ])
+  try {
+    // Kitty CSI-u for the numpad Enter functional key; mock input has no named key for it.
+    prompt.app.mockInput.pressKey("\x1b[57414u")
+    await prompt.app.waitFor(() => prompt.replies.length === 1)
+    expect(prompt.replies).toEqual([{ answer: { target: "staging" } }])
+  } finally {
+    prompt.app.renderer.destroy()
+  }
+})
+
+test("numpad enter submits a custom answer from its editor", async () => {
+  await using tmp = await tmpdir()
+  const prompt = await mountForm(tmp.path, 80, [
+    {
+      key: "target",
+      type: "string",
+      options: [{ value: "staging", label: "Staging" }],
+      custom: true,
+    },
+  ])
+  try {
+    prompt.app.mockInput.pressArrow("down")
+    prompt.app.mockInput.pressEnter()
+    await prompt.app.waitFor(() => prompt.app.renderer.currentFocusedEditor !== null)
+    await prompt.app.mockInput.typeText("production west")
+
+    prompt.app.mockInput.pressKey("\x1b[57414u")
+    await prompt.app.waitFor(() => prompt.replies.length === 1)
+    expect(prompt.replies).toEqual([{ answer: { target: "production west" } }])
+  } finally {
+    prompt.app.renderer.destroy()
+  }
+})
+
+test("shows the submit hint and wraps a long custom answer at narrow width", async () => {
+  await using tmp = await tmpdir()
+  const prompt = await mountForm(tmp.path, 40, [
+    {
+      key: "target",
+      type: "string",
+      options: [{ value: "staging", label: "Staging" }],
+      custom: true,
+    },
+  ])
+  try {
+    prompt.app.mockInput.pressArrow("down")
+    prompt.app.mockInput.pressEnter()
+    await prompt.app.waitFor(() => prompt.app.renderer.currentFocusedEditor !== null)
+    await prompt.app.mockInput.typeText("a very long custom answer that needs several lines of room")
+    await prompt.app.waitFor(
+      () => prompt.app.renderer.currentFocusedEditor?.plainText === "a very long custom answer that needs several lines of room",
+    )
+
+    await prompt.app.waitForFrame((frame) => frame.includes("enter submit") && frame.includes("esc to go back"))
+    const frame = prompt.app.captureCharFrame()
+    expect(frame).toContain("esc to go back")
+    expect(frame).toContain("room")
+    expect(prompt.replies).toEqual([])
+  } finally {
+    prompt.app.renderer.destroy()
+  }
+})
+
 test("pasting in an active custom editor inserts at the cursor", async () => {
   await using tmp = await tmpdir()
   const prompt = await mountForm(tmp.path, 80, [
