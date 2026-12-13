@@ -53,8 +53,11 @@ fn gather(s: &App, show_subagents: bool) -> (Vec<Row>, Vec<Item<'_>>) {
             active: current.as_deref() == Some(uid.as_str()),
             parent: None,
             status: if t.is_draft() { Status::Idle } else { m::status_of(s.tab_status_of(t)) },
-            updated: session.map_or(0, |i| s.recent_page.active_ms(i)),
-            created: session.map_or(0, |i| i.created),
+            // A draft has no session yet. Treat it as the newest row so a new session
+            // sorts first in its group under Updated/Created ordering (Manual uses
+            // `order` and is unchanged); #66968.
+            updated: if t.is_draft() { i64::MAX } else { session.map_or(0, |i| s.recent_page.active_ms(i)) },
+            created: if t.is_draft() { i64::MAX } else { session.map_or(0, |i| i.created) },
             order,
         });
         items.push(Item { tab: Some(order), server: t.server.clone(), session, project: face.project });
