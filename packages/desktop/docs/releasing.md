@@ -4,7 +4,7 @@ OpenCode (Rune) lives in `packages/desktop` inside `anomalyco/opencode`.
 
 In `anomalyco/opencode` today:
 - `.github/workflows/check-desktop.yml` runs the Rune guardrails on pull requests and pushes touching `packages/desktop`.
-- `.github/workflows/release.yml` (dispatch inputs: `bump`, `version`, `release_notes`) builds `packages/desktop/apps/web` (`build-web`) for the embedded WebGPU browser bundle, and runs automated sidecar engine builds, signing, verification, and publishing (`plan-engines` -> `_build-engines.yml` -> `sign-engines-*` -> `verify-engines` -> `publish-engines`) all-or-nothing alongside `dev` and `latest` releases. Automated Rune desktop packaging, signing, and delta generation remain **paused** (`desktop=false`) while the unified desktop release pipeline lands in a follow-up PR.
+- `.github/workflows/release.yml` (dispatch inputs: `bump`, `version`, `release_notes`) builds `packages/desktop/apps/web` (`build-web`) for the embedded WebGPU browser bundle, and runs automated sidecar engine builds, signing, verification, and publishing (`plan-engines` -> `_build-engines.yml` -> `sign-engines-*` -> `verify-engines` -> `publish-engines`) gated alongside `dev` and `latest` releases (no publish starts until all CLI, Docker on `latest`, and required sidecar build/sign/verify jobs succeed; `publish-engines` runs after `publish-cli` and `publish-docker`, and `publish-github-release`/`publish-version-pr` wait on all of them). Automated Rune desktop packaging, signing, and delta generation remain **paused** (`desktop=false`) while the unified desktop release pipeline lands in a follow-up PR.
 
 Already-published desktop `dev` builds remain served from `https://anoma.ly/release` (app `opencode`, artifact `desktop-rune`: `opencode/desktop-rune/<channel>`), while sidecar engines publish to `https://opencode.ai/update` (`channel=dev`). The desktop sections below document the target desktop release design and client-side update/verification behavior that the desktop binary enforces today.
 
@@ -77,11 +77,11 @@ An engine release version is `<cef>-<ENGINE_REVISION>` (`crates/browser-pane/src
 
 ### Bumping the CEF pin
 
-CEF is Magnetite's prebuilt proprietary-codec build. Bump it with `apps/browser-engine/scripts/bump-cef.sh <magnetite-release-tag>` (for example `156.0.31-22`). The script verifies every archive's SHA-256 against its sibling `.sha256` and the GitHub asset digest plus its build-provenance attestation, prints the vendor patch and Chromium diffs, updates the packaging pins and windows-arm64's stock archive, resolves the `cef`/`cef-dll-sys` crates when the CEF build changes, and re-records `scripts/guardrails/engine-inputs.txt` with a `--same-revision` reason. `bump-cef.sh --check` verifies the current pin without editing.
+CEF comes from Anomaly's prebuilt proprietary-codec releases in `anomalyco/cef-builds`. Bump it with `apps/browser-engine/scripts/bump-cef.sh <cef-builds-release-tag>` (for example `158.0.7+g8900448+chromium-158.0.8127.108`). The script verifies every archive's SHA-256 against its sibling `.sha256` and the GitHub asset digest plus its build-provenance attestation, prints the vendor patch and Chromium diffs, updates the packaging pins and windows-arm64's stock archive, resolves the `cef`/`cef-dll-sys` crates when the CEF build changes, and re-records `scripts/guardrails/engine-inputs.txt` with a `--same-revision` reason. `bump-cef.sh --check` verifies the current pin without editing.
 
 ### Testing a local browser engine index
 
-`.github/workflows/release.yml` plans and publishes sidecar engines automatically on `dev` and `latest` releases (all-or-nothing with the CLI release). To test a locally built or downloaded engine bundle (`index.json`, `.tar.zst`, and `SHA256SUMS`) against a debug desktop build, point the client at the local index:
+`.github/workflows/release.yml` plans and publishes sidecar engines automatically on `dev` and `latest` releases (gated with CLI and Docker builds/publishes). To test a locally built or downloaded engine bundle (`index.json`, `.tar.zst`, and `SHA256SUMS`) against a debug desktop build, point the client at the local index:
 
 ```sh
 OPENCODE_BROWSER_ENGINE_SOURCE=file:$PWD/index.json OPENCODE_BROWSER_ENGINE_TRUST=local cargo run -p opencode-desktop

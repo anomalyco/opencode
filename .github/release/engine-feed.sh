@@ -238,6 +238,10 @@ cmd_publish() {
       echo "$artifact_name $release_ver is already complete in $url; skipping re-upload." >&2
       return 0
     fi
+    # Reject downgrading a newer live active version (guards overlapping serialized dev/latest publishes).
+    if jq -e --arg cur "$release_ver" "$JQ_VER_LIB"'(.version | parse_ver) as $lv | ($cur | parse_ver) as $cv | $lv != null and $cv != null and $lv > $cv' "$idx" > /dev/null; then
+      die "Live $artifact_name version $(jq -r '.version' "$idx") is newer than $release_ver; refusing to downgrade."
+    fi
     history=$(jq -e --arg cur "$release_ver" "$JQ_VER_LIB"'
       ($cur | norm_ver) as $cn
       | reduce entries[] as $e ({seen: [], out: []};

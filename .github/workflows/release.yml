@@ -715,8 +715,8 @@ jobs:
 
   # Build provenance for the npm tarballs and Linux archives. No secrets; id-token only for Sigstore.
   publish-attestations:
-    needs: [plan, build-npm, verify, plan-engines, build-engines, sign-engines-macos, sign-engines-windows, verify-engines]
-    if: ${{ !cancelled() && !failure() && needs.plan.outputs.cli == 'true' && needs.plan.outputs.dry_run != 'true' }}
+    needs: [plan, build-npm, build-docker, verify, plan-engines, build-engines, sign-engines-macos, sign-engines-windows, verify-engines]
+    if: ${{ !cancelled() && !failure() && needs.plan.outputs.cli == 'true' && needs.plan.outputs.dry_run != 'true' && (needs.plan.outputs.release != 'true' || needs.build-docker.result == 'success') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -736,8 +736,8 @@ jobs:
             ${{ runner.temp }}/in/build-archives/opencode*
 
   publish-npm:
-    needs: [plan, sign-macos, sign-windows, publish-attestations, verify, plan-engines, build-engines, sign-engines-macos, sign-engines-windows, verify-engines]
-    if: ${{ !cancelled() && !failure() && needs.plan.outputs.cli == 'true' }}
+    needs: [plan, sign-macos, sign-windows, build-docker, publish-attestations, verify, plan-engines, build-engines, sign-engines-macos, sign-engines-windows, verify-engines]
+    if: ${{ !cancelled() && !failure() && needs.plan.outputs.cli == 'true' && (needs.plan.outputs.release != 'true' || needs.build-docker.result == 'success') }}
     runs-on: ubuntu-24.04
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
     permissions:
@@ -792,8 +792,11 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ steps.cloudflare-token.outputs.token }}
 
   publish-engines:
-    needs: [plan, verify, sign-macos, sign-windows, build-docker, plan-engines, build-engines, sign-engines-macos, sign-engines-windows, verify-engines]
-    if: ${{ !cancelled() && !failure() && (needs.plan.outputs.cli != 'true' || (needs.sign-macos.result == 'success' && needs.sign-windows.result == 'success')) && (needs.plan.outputs.release != 'true' || needs.build-docker.result == 'success') && needs.build-engines.result == 'success' && needs.sign-engines-macos.result == 'success' && needs.sign-engines-windows.result == 'success' && (needs.verify-engines.result == 'success' || needs.verify-engines.result == 'skipped') }}
+    needs: [plan, verify, sign-macos, sign-windows, build-docker, publish-cli, publish-docker, plan-engines, build-engines, sign-engines-macos, sign-engines-windows, verify-engines]
+    if: ${{ !cancelled() && !failure() && (needs.plan.outputs.cli != 'true' || needs.publish-cli.result == 'success') && (needs.plan.outputs.release != 'true' || needs.publish-docker.result == 'success') && needs.build-engines.result == 'success' && needs.sign-engines-macos.result == 'success' && needs.sign-engines-windows.result == 'success' && (needs.verify-engines.result == 'success' || needs.verify-engines.result == 'skipped') }}
+    concurrency:
+      group: release-engines
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
     permissions: { contents: read, id-token: write }
@@ -878,8 +881,8 @@ jobs:
         run: bash .github/release/with-secrets.sh AUR_KEY=shared/AUR_SSH_KEY -- bash .github/release/publish-aur.sh "$RUNNER_TEMP/in/build-npm"
 
   publish-github-release:
-    needs: [plan, sign-macos, sign-windows, publish-cli, publish-engines, verify]
-    if: ${{ !cancelled() && !failure() && needs.plan.outputs.release == 'true' }}
+    needs: [plan, sign-macos, sign-windows, publish-cli, publish-docker, publish-engines, verify]
+    if: ${{ !cancelled() && !failure() && needs.plan.outputs.release == 'true' && needs.publish-cli.result == 'success' && needs.publish-docker.result == 'success' }}
     runs-on: ubuntu-24.04
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
     permissions:
@@ -921,7 +924,7 @@ jobs:
 
   # Brings the release commit back to dev. Pushing to dev is blocked by rulesets, so it opens a PR.
   publish-version-pr:
-    needs: [plan, tag, publish-npm, publish-cli, publish-engines, publish-github-release, verify]
+    needs: [plan, tag, publish-npm, publish-cli, publish-docker, publish-engines, publish-github-release, verify]
     if: ${{ !cancelled() && !failure() && needs.plan.outputs.channel == 'latest' }}
     runs-on: ubuntu-24.04
     permissions:
