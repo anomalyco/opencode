@@ -37,6 +37,7 @@ import { createSessionExporter } from "@/session/commands/export-session"
 import { useSessionTitleRegenerator } from "@/session/commands/regenerate-title"
 import { SessionCopyMenu } from "@/session/session-copy-menu"
 import { SessionReadMenuItem } from "@/session/session-read-menu-item"
+import { MoveSessionMenuItem } from "@/session/commands/move-session-menu-item"
 import { RenameDialog } from "./project-session-row"
 import {
   isSidebarSelectionModifier,
@@ -958,6 +959,7 @@ export function InboxSessionMenuItems(props: {
         {language.t(props.pinned ? "sidebar.recent.unpin" : "sidebar.recent.pin")}
       </Menu.Item>
       <SessionReadMenuItem server={props.server} session={props.session} />
+      <MoveSessionMenuItem server={props.server} session={props.session} />
       <Menu.Separator />
       <SessionCopyMenu server={props.server} session={props.session} />
       <Menu.Item

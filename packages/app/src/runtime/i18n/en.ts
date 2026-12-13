@@ -95,6 +95,7 @@ export const dict = {
   "session.rewind.toast.undo": "Undo",
   "session.location.moving": "Moving session…",
   "session.location.moveFailed": "Failed to move session",
+  "session.move.menu": "Move to project…",
   "server.action.authenticate": "Authenticate",
   "server.status.connecting": "Connecting over SSH…",
   "server.thisComputer": "This computer",

@@ -21,6 +21,7 @@ import { createSessionRenamer } from "@/session/commands/rename-session"
 import { useSessionTitleRegenerator } from "@/session/commands/regenerate-title"
 import { SessionCopyMenu } from "@/session/session-copy-menu"
 import { SessionReadMenuItem } from "@/session/session-read-menu-item"
+import { MoveSessionMenuItem } from "@/session/commands/move-session-menu-item"
 import { notifySessionTabsRemoved } from "./session-events"
 import {
   createSessionRenameDialogState,
@@ -269,6 +270,7 @@ export function ProjectSessionRow(props: {
                   {language.t("common.regenerateTitle")}
                 </Menu.Item>
                 <SessionReadMenuItem server={props.server} session={props.session} />
+                <MoveSessionMenuItem server={props.server} session={props.session} />
                 <Menu.Separator />
                 <SessionCopyMenu server={props.server} session={props.session} />
                 <Menu.Item
