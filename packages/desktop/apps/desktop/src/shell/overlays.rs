@@ -80,7 +80,7 @@ pub(crate) mod escape_band {
 
     /// Transient shell chrome and selection toolbars (sidebar peek, comment selection, quote offer).
     pub const CHROME: EscapeBand = EscapeBand::new("escape.chrome");
-    /// In-flight session actions (cancelling a pending session open, stopping an active run).
+    /// In-flight session actions (cancelling a pending session open).
     pub const SESSION_ACTION: EscapeBand = EscapeBand::new("escape.session_action");
     /// Page-scoped popovers and inline bars (home projects menu, activity panel, todos, session find).
     pub const PAGE_POPOVER: EscapeBand = EscapeBand::new("escape.page_popover");

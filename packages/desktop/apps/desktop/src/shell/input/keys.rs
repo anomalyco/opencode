@@ -35,8 +35,9 @@ fn on_key_inner(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if crate::undo::key(s, ev, tx) {
         return true;
     }
+    // Stop's keys stop the run once nothing else took them (opencode#67808).
     if ev.key == Key::Escape {
-        return crate::escape::key(s, ev, tx);
+        return crate::escape::key(s, ev, tx) || crate::stop::key(s, ev, tx);
     }
     match &ev.key {
         // Unmodified Page Up and Page Down page the timeline wherever the pointer and focus are,
@@ -53,7 +54,7 @@ fn on_key_inner(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 _ => false,
             }
         }
-        _ => crate::type_to_compose::key(s, ev, tx),
+        _ => crate::stop::key(s, ev, tx) || crate::type_to_compose::key(s, ev, tx),
     }
 }
 
