@@ -16,6 +16,7 @@ import { Option, Schema } from "effect"
 import { extension } from "mime-types"
 import path from "path"
 import { fileURLToPath } from "url"
+import { Persistent } from "../../plugin/provider/persistent.js"
 import { Mime } from "../../mime.js"
 import { SessionMessage } from "../message.js"
 import { SessionCompactionBackground } from "../compaction-background.js"
@@ -376,6 +377,7 @@ function toLLMMessage(
         }),
       ]
     case "synthetic":
+      if (Persistent.isReminder(message)) return [Message.system(message.text)]
       return [Message.make({ id: message.id, role: "user", content: message.text })]
     case "skill":
       return [Message.make({ id: message.id, role: "user", content: message.text })]
