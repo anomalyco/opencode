@@ -6,7 +6,7 @@ use opencode_api::generated::{
     SessionMessageAssistant, SessionMessageAssistantContentItem, SessionMessageAssistantReasoning,
     SessionMessageAssistantTool, SessionMessageAssistantToolState, SessionMessageCompaction,
 };
-use opencode_local::cli_config::{Grouping, Info, Verbosity, Visibility};
+use opencode_local::cli_config::{Grouping, Info, Verbosity};
 use opencode_tui_ui::motion::Spinner;
 use opencode_tui_ui::tool_info::{ToolKind, canonical_tool_name, tool_metadata};
 use opentui::widget::Markdown;
@@ -15,7 +15,6 @@ use opencode_store::MessageKey;
 
 use super::messages::list::{Context, Events, Messages, Part, Row, RowEvent, RowKey, Spec};
 use super::messages::reasoning;
-use super::quiet::Visit;
 use opencode_tui_ui::locale::duration;
 
 use crate::prelude::*;
@@ -139,8 +138,8 @@ pub struct Settings {
     pub expanded: RefCell<HashMap<String, bool>>,
     /// The message that holds Find's current match. A compaction stays open while it does.
     pub found: RefCell<Option<String>>,
-    /// The visit to Low's hidden work ([`super::quiet`]).
-    pub visit: Visit,
+    /// Low shows the work it hides, in this view only, until the reader hides it again or the verbosity changes.
+    pub revealed: Cell<bool>,
 }
 
 impl Settings {
@@ -150,7 +149,7 @@ impl Settings {
             verbosity: Cell::new(DEFAULT_VERBOSITY),
             expanded: RefCell::default(),
             found: RefCell::default(),
-            visit: Visit::default(),
+            revealed: Cell::new(false),
         });
         settings.read(info);
         settings
@@ -160,16 +159,22 @@ impl Settings {
         let session = info.session.as_ref();
         let grouping = session.and_then(|session| session.grouping) != Some(Grouping::None);
         let verbosity = session.and_then(|session| session.verbosity).unwrap_or(DEFAULT_VERBOSITY);
-        let secret = session.and_then(|session| session.thinking) == Some(Visibility::Hide);
-        self.visit.secret.set(secret);
         let grouping = self.grouping.replace(grouping) != grouping;
         let verbosity = self.verbosity.replace(verbosity) != verbosity;
+        if verbosity {
+            self.revealed.set(false);
+        }
         grouping || verbosity
     }
 
-    /// Low shows the prose and hides the work between it ([`super::quiet`]).
+    /// Low shows the prose and hides the work between it ([`super::quiet`]), unless the reader revealed it.
     pub fn quiet(&self) -> bool {
-        self.verbosity.get() == Verbosity::Low
+        self.verbosity.get() == Verbosity::Low && !self.revealed.get()
+    }
+
+    /// The level the rows group at: revealed work shows as Medium shows it.
+    pub fn level(&self) -> Verbosity {
+        if self.revealed.get() { Verbosity::Medium } else { self.verbosity.get() }
     }
 
     pub fn expanded(&self, id: &str, kind: Kind) -> bool {
@@ -211,7 +216,7 @@ impl Settings {
         let group = match spec {
             Spec::Group(group) => group,
             // One line beside a paragraph, which weighs for both: a tail of short replies still fills the view.
-            Spec::Hidden(_) | Spec::Reply(_) => return 0,
+            Spec::Reply(_) => return 0,
             _ => return 1,
         };
         self.group_weight(group, 0, hide_thinking, messages)
@@ -1173,7 +1178,7 @@ fn header_color(theme: &Theme, color: HeaderColor, hover: bool) -> Color {
 /// `color`, opaque, so the row beneath the line does not show through. A theme that follows the terminal (`system`)
 /// can leave a surface transparent, and a transparent cell keeps the glyph under it; the line then takes the terminal's
 /// own background, which hides what is under it as a solid colour does.
-pub(super) fn opaque(color: Color) -> Color {
+fn opaque(color: Color) -> Color {
     if color.a == u8::MAX { color } else { Color::default_with(color.r, color.g, color.b) }
 }
 

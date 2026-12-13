@@ -18,7 +18,7 @@ use opencode_api::generated::{
     SessionMessageAssistantContentItem, SessionMessageAssistantFinish, SessionMessageCompaction,
     SessionStructuredError,
 };
-use opencode_local::cli_config::{Markdown as MarkdownMode, Resolved, TurnTokens, Visibility};
+use opencode_local::cli_config::{Markdown as MarkdownMode, Resolved, TurnTokens, Verbosity, Visibility};
 use opencode_plugin::claim::ToolClaims;
 use opencode_store::location::{Catalog, Location};
 use opencode_store::{Keep, LoadMore, MAX_MESSAGES, MessageKey, PAGE_SIZE, Parts, SessionStatus, State, Window};
@@ -37,6 +37,8 @@ use crate::prelude::*;
 use crate::routes::session::{grouping, quiet};
 use crate::subagents::Family;
 
+/// Shows or hides the work Low verbosity hides, in this view.
+const ACTIVITY: &str = "session.details";
 pub const TAIL_ROWS: usize = 40;
 pub const BACKFILL_CHUNK: usize = 60;
 /// The rows, by weight, the window keeps past the edge of the view it moves away from.
@@ -114,10 +116,8 @@ struct Inner {
     find_pinned_keys: RefCell<HashSet<RowKey>>,
     hooks: RefCell<Hooks>,
     find: RefCell<FindHandle>,
-    /// The line a visit holds in place through the frames that lay a change out.
+    /// The line held in place through the frames that lay a change out.
     line: RefCell<Option<LinePin>>,
-    /// The last frame whose layout may move the view to the visit's focus.
-    reveal: Cell<u64>,
 }
 
 /// What the transcript registered, released when it drops.
@@ -212,8 +212,6 @@ struct Model {
     navigating: bool,
     /// The height of that slack, below the rows.
     slack: f32,
-    /// A visit to the hidden work holds the view: nothing follows the bottom, and the focused line stays in place.
-    visiting: bool,
     /// The oldest loaded message at the last group-boundary page request, while a turn is cut.
     boundary: Option<String>,
     width: Option<u16>,
@@ -397,8 +395,7 @@ impl ResizePin {
     }
 }
 
-/// A row a visit keeps on its line of the view while the rows around it change: the rows above it unfold or fold, a
-/// page trims, a reply goes on.
+/// A row kept on its line of the view while the rows around it change, as Low's hidden work shows or hides.
 #[derive(Clone, Copy)]
 struct LinePin {
     row: RowKey,
@@ -411,14 +408,6 @@ impl LinePin {
     fn live(&self, frame: u64) -> bool {
         frame <= self.frame + 2
     }
-}
-
-/// A row of hidden work a visit stops at: a run of it, or with all activity shown one item.
-pub struct Stop {
-    pub row: RowKey,
-    pub entries: Vec<quiet::At>,
-    /// Where its mark is below the row's top: hidden work marks the paragraph after it.
-    pub mark: f64,
 }
 
 /// The end of a window that stops before the newest row. It follows its last row by key, since an older page or a
@@ -500,7 +489,6 @@ impl Transcript {
             hooks: RefCell::default(),
             find: RefCell::default(),
             line: RefCell::default(),
-            reveal: Cell::new(0),
         });
         inner.install(tui);
         Self(inner)
@@ -822,13 +810,12 @@ impl Transcript {
     /// Releases any active resize anchor when the reader explicitly moves the view.
     pub fn clear_resize_pin(&self) {
         self.0.line.take();
-        self.0.reveal.set(0);
         if self.0.model.borrow().resize.is_none() {
             return;
         }
         let restore = {
             let mut model = self.0.model.borrow_mut();
-            model.resize.take().is_some() && model.at_end() && !model.steady()
+            model.resize.take().is_some() && model.at_end() && !model.navigating
         };
         if restore {
             self.0.scroll.sticky(true);
@@ -848,7 +835,7 @@ impl Transcript {
         let model = inner.model.borrow();
         // Only a step down reaches the bottom; after a step up the content's size may be a frame old.
         // The end of a head window is not the bottom, and nor is a navigation's slack.
-        let tail = down && top >= bottom && model.at_end() && !model.steady();
+        let tail = down && top >= bottom && model.at_end() && !model.navigating;
         let (next, end) = (if tail { Start::Tail } else { model.held() }, model.end);
         if model.start == next {
             return;
@@ -1089,179 +1076,83 @@ impl Transcript {
     }
 }
 
-/// What a visit to the hidden work ([`super::super::details`]) asks of the transcript.
+/// Low's hidden work, which `session.details` shows and hides again in this view.
 impl Transcript {
-    pub fn groups(&self) -> &Rc<grouping::Settings> {
-        &self.0.groups
-    }
-
-    /// Holds the view for a visit, or lets it follow the tail again.
-    pub fn visiting(&self, visiting: bool) {
-        let mut model = self.0.model.borrow_mut();
-        model.visiting = visiting;
-        if !visiting {
-            return;
+    /// Shows or hides the work Low verbosity hides. A view at the bottom stays there; otherwise the prose the reader is
+    /// on keeps its line.
+    fn toggle_activity(&self, tui: &Tui) {
+        let inner = &self.0;
+        let groups = &inner.groups;
+        if groups.verbosity.get() != Verbosity::Low {
+            return tui.toasts.show(ToastOptions::new(Variant::Info, "This verbosity shows all activity already"));
         }
-        model.start = model.held();
-        drop(model);
-        self.0.scroll.sticky(false);
-    }
-
-    pub fn is_visiting(&self) -> bool {
-        self.0.model.borrow().visiting
-    }
-
-    /// The rows of hidden work among the loaded messages, oldest first.
-    pub fn stops(&self) -> Vec<Stop> {
-        let model = self.0.model.borrow();
-        let stop = |spec: &Spec| {
-            let (entries, mark) = match spec {
-                Spec::Hidden(entries) => (entries.clone(), 1.0),
-                Spec::Receipt(at) => (vec![*at], 0.0),
-                Spec::Reply(reply) if !reply.trailing.is_empty() => (reply.trailing.clone(), 0.0),
-                _ => return None,
-            };
-            Some(Stop { row: spec.key(), entries, mark })
-        };
-        model.specs.iter().filter_map(stop).collect()
-    }
-
-    pub fn leaf(&self, tui: &Tui, (message, part): quiet::At) -> Option<quiet::Leaf> {
-        let session = self.session()?;
-        let message = tui.data.read(|state| Some(state.transcript(&session)?.by_key(message)?.id().to_owned()))?;
-        Some(quiet::Leaf { message, part })
-    }
-
-    /// The focused item in the messages shown now.
-    pub fn focused(&self, tui: &Tui) -> Option<quiet::At> {
-        let session = self.session()?;
-        tui.data.read(|state| self.0.groups.visit.at(&Visible::of(state, &session).lookup))
-    }
-
-    /// Whether a row shows hidden item `at`.
-    pub fn holds(&self, at: quiet::At) -> bool {
-        self.0.row_of(at).is_some()
-    }
-
-    /// The focused line's place below the view's top: the open group's focused call, else the focused row.
-    pub fn focus_place(&self, tui: &Tui) -> Option<f64> {
-        let row = self.0.row_of(self.focused(tui)?)?;
-        let (y, _) = self.row_place(&row)?;
-        let visit = &self.0.groups.visit;
-        if visit.all.get() || visit.depth.get() == quiet::Depth::Rows {
-            return Some(y);
+        let following = {
+            let model = inner.model.borrow();
+            model.at_end() && !model.navigating
+        } && inner.scroll.scroll_position().1 >= inner.bottom().floor();
+        let prose = inner.prose_line().filter(|_| !following);
+        groups.revealed.set(!groups.revealed.get());
+        if !prose.is_some_and(|(row, y)| self.mount_row(tui, row, y)) {
+            inner.render(tui, |_| true);
         }
-        let rows = self.0.rows.borrow();
-        let current = match rows.get(&row).map(|row| &row.body) {
-            Some(Body::Fold(view)) => view.region().1.start,
-            Some(Body::Tail(view)) => view.region().1.start,
-            _ => 0.0,
-        };
-        Some(y + current)
     }
 
-    /// A mounted row's top below the view's, and the view's height.
-    pub fn row_place(&self, row: &RowKey) -> Option<(f64, f64)> {
-        let (_, top) = self.0.scroll.scroll_position();
-        Some((self.0.row_y(row)? - top, f64::from(self.0.scroll.rect().height)))
-    }
-
-    /// Paints the visit's state on the mounted rows, then brings its focus into view, now and as it is laid out.
-    pub fn show_visit(&self, tui: &Tui) {
-        self.0.each_row(tui, Row::update_visit, false);
-        self.0.line.take();
-        self.0.reveal.set(tui.app.frame_number() + 2);
-        self.0.reveal_focus(false);
-    }
-
-    /// Mounts the rows around hidden item `at` as they are now folded, with its row `y` rows below the view's top.
-    pub fn mount_item(&self, tui: &Tui, at: quiet::At, y: f64) -> bool {
-        self.mount_row(tui, y, |spec| spec.holds(at))
-    }
-
-    /// Mounts the rows around `anchor` and puts it back on its line.
-    pub fn sit(&self, tui: &Tui, anchor: &ScrollAnchor) -> bool {
-        let Some(row) = self.row(tui, anchor) else { return false };
-        self.mount_row(tui, anchor.screen_y, |spec| spec.key() == row)
-    }
-
-    fn mount_row(&self, tui: &Tui, y: f64, find: impl Fn(&Spec) -> bool) -> bool {
-        self.clear_resize_pin();
+    /// Mounts the rows around `row` as they are now, and keeps its top `y` rows below the view's top while they are
+    /// laid out.
+    fn mount_row(&self, tui: &Tui, row: RowKey, y: f64) -> bool {
         let inner = &self.0;
         let Some(session) = self.session() else { return false };
         let layout = (inner.scroll.content_view().rect().height, tui.app.frame_number());
-        // Items are one row each, so a tall view takes more of them.
-        let chunk = BACKFILL_CHUNK.max(inner.scroll.rect().height as usize * 2);
-        let found = tui.data.read(|state| {
+        let window = tui.data.read(|state| {
             let visible = Visible::of(state, &session);
             let plan = inner.model.borrow().plan(state, &visible, &inner.groups, layout);
-            let index = plan.specs.iter().position(find)?;
-            let start = grouping::rows_before(&plan.weights, index, chunk);
-            let end = grouping::rows_after(&plan.weights, index, chunk);
+            let index = plan.specs.iter().position(|spec| spec.key() == row)?;
+            let start = grouping::rows_before(&plan.weights, index, BACKFILL_CHUNK);
+            let end = grouping::rows_after(&plan.weights, index, BACKFILL_CHUNK);
             let start = if start == 0 { Start::Top } else { Start::Row(plan.specs[start].key()) };
-            Some((plan.specs[index].key(), start, (end < plan.specs.len()).then_some(End::Index(end))))
+            Some((start, (end < plan.specs.len()).then_some(End::Index(end))))
         });
-        let Some((row, start, end)) = found else { return false };
+        let Some((start, end)) = window else { return false };
+        self.clear_resize_pin();
         inner.scroll.sticky(false);
         *inner.line.borrow_mut() = Some(LinePin { row, y, frame: layout.1 });
-        inner.reveal.set(layout.1 + 2);
         let mut model = inner.model.borrow_mut();
         (model.start, model.end) = (start, end);
         drop(model);
         inner.render(tui, |_| true);
         true
     }
-
-    /// Folds or unfolds the hidden work where the view is, when no row holds it.
-    pub fn refold(&self, tui: &Tui) {
-        self.0.render(tui, |_| true);
-    }
-
-    /// Runs `read` with what rows read while they render.
-    pub fn with_context<R>(&self, tui: &Tui, read: impl FnOnce(&Context<'_>) -> R) -> Option<R> {
-        let inner = &self.0;
-        let session = self.session()?;
-        let (paint, keys) = inner.look(tui);
-        let legacy = inner.model.borrow().legacy;
-        Some(tui.data.read(|state| {
-            let visible = Visible::of(state, &session);
-            read(&inner.context(tui, state, &visible, (&paint, &keys), legacy, None))
-        }))
-    }
-
-    /// Loads an older page for a visit that reached the oldest loaded work. Returns whether one loads.
-    pub fn older(&self, tui: &Tui) -> bool {
-        self.0.load_older(tui, false)
-    }
 }
 
-/// The visit's hold on the view.
 impl Inner {
-    /// The row that shows hidden item `at`.
-    fn row_of(&self, at: quiet::At) -> Option<RowKey> {
-        self.model.borrow().specs.iter().find(|spec| spec.holds(at)).map(Spec::key)
-    }
-
-    /// The visit's focus and its line, for a render to keep it there: while it is on screen, and nothing else holds
-    /// the view.
-    fn focus_line(&self, lookup: &Messages<'_>, frame: u64) -> Option<(quiet::At, f64)> {
-        if !self.model.borrow().visiting || self.line.borrow().is_some_and(|pin| pin.live(frame)) {
-            return None;
-        }
-        let at = self.groups.visit.at(lookup)?;
-        let row = self.row_of(at)?;
+    /// The prose the reader is on, and its top below the view's: the first paragraph or prompt in view, else the
+    /// nearest above it, else the first mounted.
+    fn prose_line(&self) -> Option<(RowKey, f64)> {
         let (_, top) = self.scroll.scroll_position();
-        let y = self.row_y(&row)? - top;
-        let height = f64::from(self.rows.borrow().get(&row)?.wrapper.rect().height);
-        (y + height > 0.0 && y < f64::from(self.scroll.rect().height)).then_some((at, y))
+        let height = f64::from(self.scroll.rect().height);
+        let rows = self.rows.borrow();
+        let prose: Vec<(RowKey, f64, f64)> = self
+            .model
+            .borrow()
+            .mounted
+            .iter()
+            .filter_map(|key| {
+                let row = rows.get(key).filter(|row| matches!(row.body, Body::User(_) | Body::Text(_)))?;
+                let rect = row.wrapper.rect();
+                let y = rect.screen_y - self.scroll.content_view().rect().screen_y - top;
+                (rect.height > 0.0).then_some((*key, y, f64::from(rect.height)))
+            })
+            .collect();
+        let found = prose.iter().find(|(_, y, rows)| y + rows > 0.0 && *y < height);
+        let found = found.or_else(|| prose.iter().rfind(|(_, y, _)| *y <= 0.0)).or(prose.first());
+        found.map(|(key, y, _)| (*key, *y))
     }
 
-    /// Puts the held line back where it was, and the visit's focus in view, during the layout of what moved them.
+    /// Puts the held line back where it was during the layout of what moved it.
     fn settle_line(&self) {
         let Some(tui) = self.tui.upgrade() else { return };
-        let frame = tui.app.frame_number();
         let pin = *self.line.borrow();
-        if let Some(pin) = pin.filter(|pin| pin.live(frame))
+        if let Some(pin) = pin.filter(|pin| pin.live(tui.app.frame_number()))
             && let Some(y) = self.row_y(&pin.row)
         {
             let target = (y - pin.y).max(0.0).round();
@@ -1269,48 +1160,11 @@ impl Inner {
                 self.scroll.scroll_to(0.0, target);
             }
         }
-        if frame <= self.reveal.get() {
-            self.reveal_focus(true);
-        }
     }
 
     /// The scroll position of the content's end.
     fn bottom(&self) -> f64 {
         f64::from((self.scroll.content_view().rect().height - self.scroll.rect().height).max(0.0))
-    }
-
-    /// Scrolls the least that shows what the visit focuses: all of an open group while it fits, else its focused call.
-    /// Its line then holds. Before its rows are `laid` out, a place past the content's end is not there yet.
-    fn reveal_focus(&self, laid: bool) {
-        let (Some(tui), Some(session)) = (self.tui.upgrade(), self.model.borrow().session.clone()) else { return };
-        let at = tui.data.read(|state| self.groups.visit.at(&Visible::of(state, &session).lookup));
-        let Some(row) = at.and_then(|at| self.row_of(at)) else { return };
-        let Some(y) = self.row_y(&row) else { return };
-        let (all, current) = match self.rows.borrow().get(&row).map(|row| &row.body) {
-            Some(Body::Fold(view)) => view.region(),
-            Some(Body::Tail(view)) => view.region(),
-            _ => return,
-        };
-        let (_, top) = self.scroll.scroll_position();
-        let height = f64::from(self.scroll.rect().height);
-        let part = if all.end - all.start <= height { all } else { current };
-        let target = if y + part.start < top {
-            y + part.start
-        } else if y + part.end > top + height {
-            (y + part.end - height).min(y + part.start)
-        } else {
-            top
-        };
-        let (target, bottom) = (target.max(0.0).round(), self.bottom());
-        let target = match target > bottom {
-            true if !laid => top,
-            true => bottom,
-            false => target,
-        };
-        if target != top {
-            self.scroll.scroll_to(0.0, target);
-        }
-        *self.line.borrow_mut() = Some(LinePin { row, y: y - target, frame: tui.app.frame_number() });
     }
 }
 
@@ -1332,11 +1186,6 @@ impl Model {
     /// The window reaches the newest loaded row.
     fn rows_end(&self) -> bool {
         self.end.is_none() || self.window_end() >= self.specs.len()
-    }
-
-    /// Something other than the tail holds the view, so reaching the bottom does not follow it.
-    fn steady(&self) -> bool {
-        self.navigating || self.visiting
     }
 
     fn content_width(&self, tui: &Tui) -> u16 {
@@ -1395,9 +1244,9 @@ impl Model {
             let working = !self.detached
                 && (state.status(visible.session) == SessionStatus::Running
                     || Family::read(state, visible.session).active_children(state, visible.session.as_str()) > 0);
-            quiet::project(rows, lookup, &blocked, groups.visit.all.get(), working)
+            quiet::project(rows, lookup, &blocked, working)
         } else {
-            let mut specs = grouping::project(rows, lookup, groups.verbosity.get());
+            let mut specs = grouping::project(rows, lookup, groups.level());
             grouping::partition_pending(&mut specs, &blocked, lookup);
             specs
         };
@@ -1492,7 +1341,7 @@ impl Inner {
         let model = self.model.borrow();
         let last = model.specs.iter().rfind(|spec| !matches!(spec, Spec::Footer(_) | Spec::TurnUsage { .. }));
         let ending = last.is_some_and(|spec| spec.key() == row);
-        let followed = ending && self.at_bottom() && !model.visiting;
+        let followed = ending && self.at_bottom();
         if followed && matches!(row, RowKey::Group(_)) {
             return;
         }
@@ -1691,7 +1540,7 @@ impl Inner {
                     let Some(pin) = model.resize.as_ref().filter(|pin| pin.generation == generation) else {
                         return;
                     };
-                    let (at_end, navigating) = (model.at_end(), model.steady());
+                    let (at_end, navigating) = (model.at_end(), model.navigating);
                     let Some(y) = inner.row_y(&pin.anchor) else {
                         drop(model);
                         inner.model.borrow_mut().resize = None;
@@ -1996,7 +1845,21 @@ impl Inner {
         )
         .title(if hidden { "Expand thinking" } else { "Collapse thinking" })
         .group("Session");
-        let layer = KeymapLayer::new(vec![toggle]);
+        let groups = self.groups.clone();
+        let activity = TuiCommand::new(
+            ACTIVITY,
+            bind!(self.this, |inner, _, _| {
+                let Some(tui) = inner.tui.upgrade() else { return };
+                tui.dialogs.clear();
+                Transcript(inner).toggle_activity(&tui);
+            }),
+        )
+        .title("Toggle activity")
+        .description("Show or hide the thoughts, calls and agent work Low verbosity hides")
+        .group("Session")
+        .bind(Bind::Off)
+        .palette_when(Condition::when(move || groups.verbosity.get() == Verbosity::Low));
+        let layer = KeymapLayer::new(vec![toggle, activity]).keys(vec![("<leader>d".to_owned(), ACTIVITY.to_owned())]);
         match tui.keymap.layer(layer) {
             Ok(disposer) => self.hooks.borrow_mut().layer = Some(disposer),
             Err(error) => log::error!("transcript keymap layer: {error}"),
@@ -2010,18 +1873,12 @@ impl Inner {
         let layout = (self.scroll.content_view().rect().height, tui.app.frame_number());
         let stops = tui.data.read(|state| {
             let visible = Visible::of(state, &session);
-            let held = self.focus_line(&visible.lookup, tui.app.frame_number());
             self.model.borrow_mut().detached = state.has_newer_messages(&session);
             let plan = self.model.borrow().plan(state, &visible, &self.groups, layout);
             let mut mounted = std::mem::take(&mut self.model.borrow_mut().mounted);
             let cx = self.context(tui, state, &visible, (&paint, &keys), plan.legacy, find.as_ref());
             self.apply(&cx, &plan, changed, &mut mounted);
             self.model.borrow_mut().commit(plan, mounted, visible.lookup);
-            if let Some((at, y)) = held
-                && let Some(row) = self.row_of(at)
-            {
-                *self.line.borrow_mut() = Some(LinePin { row, y, frame: tui.app.frame_number() });
-            }
             self.trailing(tui, &visible, &keys);
             self.limits.check(visible.lookup.visible, &|id| state.has_input(&session, id))
         });
@@ -2469,7 +2326,7 @@ impl Inner {
             &tui.app,
             bind!(self.this, |inner| {
                 let model = inner.model.borrow();
-                if model.at_end() && !model.steady() && !inner.resizing() {
+                if model.at_end() && !model.navigating && !inner.resizing() {
                     drop(model);
                     inner.scroll.sticky(true);
                 }
@@ -2487,7 +2344,7 @@ impl Inner {
                 let Some(tui) = inner.tui.upgrade() else { return };
                 let Some((end, height)) = inner.drop_below(&tui) else {
                     let model = inner.model.borrow();
-                    if model.at_end() && !model.steady() && !inner.resizing() {
+                    if model.at_end() && !model.navigating && !inner.resizing() {
                         drop(model);
                         inner.scroll.sticky(true);
                     }
@@ -2710,7 +2567,6 @@ pub struct Keys {
     pub background: Option<String>,
     pub redo: Option<String>,
     pub model_list: Option<String>,
-    pub details: Option<String>,
 }
 
 impl Keys {
@@ -2720,7 +2576,6 @@ impl Keys {
             background: tui.keymap.shortcut("session.background"),
             redo: tui.keymap.shortcut("session.redo"),
             model_list: tui.keymap.shortcut("model.list"),
-            details: tui.keymap.shortcut(crate::routes::session::details::COMMAND),
         }
     }
 }
@@ -2990,10 +2845,6 @@ pub enum Spec {
         previous: Option<footer::CacheUsage>,
     },
     Group(grouping::Group),
-    /// A run of hidden work before a visible row, at Low verbosity.
-    Hidden(Vec<quiet::At>),
-    /// One hidden item, while a visit shows all activity.
-    Receipt(quiet::At),
     /// The row that ends a reply at Low verbosity.
     Reply(quiet::Reply),
     /// A compaction waiting in the inbox, by inbox ID.
@@ -3008,9 +2859,6 @@ pub enum RowKey {
     Footer(MessageKey),
     TurnUsage(MessageKey),
     Group(grouping::GroupId),
-    /// Hidden work, by its first item.
-    Hidden(MessageKey, Option<Part>),
-    Receipt(MessageKey, Option<Part>),
     /// A reply's last row, by the message that started it.
     Reply(MessageKey),
     /// A queued compaction, by a hash of its inbox ID.
@@ -3022,7 +2870,7 @@ impl RowKey {
     fn message(self) -> Option<MessageKey> {
         match self {
             Self::Message(key) | Self::Part(key, _) | Self::Footer(key) | Self::TurnUsage(key) => Some(key),
-            Self::Hidden(key, _) | Self::Receipt(key, _) | Self::Reply(key) => Some(key),
+            Self::Reply(key) => Some(key),
             Self::Group(id) => Some(id.message),
             Self::CompactionQueued(_) => None,
         }
@@ -3036,8 +2884,6 @@ impl RowKey {
             Self::Footer(_) => Self::Footer(key),
             Self::TurnUsage(_) => Self::TurnUsage(key),
             Self::Group(id) => Self::Group(grouping::GroupId { message: key, ..id }),
-            Self::Hidden(_, part) => Self::Hidden(key, part),
-            Self::Receipt(_, part) => Self::Receipt(key, part),
             Self::Reply(_) => Self::Reply(key),
             Self::CompactionQueued(_) => self,
         }
@@ -3057,27 +2903,12 @@ impl Spec {
                 kind: group.kind,
                 level: 0,
             })),
-            Self::Hidden(entries) => {
-                let (message, part) = entries.first().copied().unwrap_or((NO_MESSAGE, None));
-                RowKey::Hidden(message, part)
-            }
-            Self::Receipt((message, part)) => RowKey::Receipt(*message, *part),
             Self::Reply(reply) => RowKey::Reply(reply.start),
             Self::CompactionQueued(id) => {
                 let mut hasher = DefaultHasher::new();
                 id.hash(&mut hasher);
                 RowKey::CompactionQueued(hasher.finish())
             }
-        }
-    }
-
-    /// Whether the row is, or holds, hidden item `at`.
-    fn holds(&self, at: quiet::At) -> bool {
-        match self {
-            Self::Hidden(entries) => entries.contains(&at),
-            Self::Receipt(entry) => *entry == at,
-            Self::Reply(reply) => reply.trailing.contains(&at),
-            _ => false,
         }
     }
 
@@ -3088,8 +2919,6 @@ impl Spec {
             Self::Message(key) | Self::Footer(key) | Self::Part { message: key, .. } => each(*key),
             Self::TurnUsage { messages, .. } => messages.last().copied().into_iter().for_each(each),
             Self::Group(group) => group.each_entry(&mut |spec| spec.messages(each)),
-            Self::Hidden(entries) => entries.iter().for_each(|(message, _)| each(*message)),
-            Self::Receipt((message, _)) => each(*message),
             Self::Reply(reply) => reply.messages.iter().copied().chain([reply.start]).for_each(each),
             // No message: it changes with every row.
             Self::CompactionQueued(_) => each(NO_MESSAGE),
@@ -3238,7 +3067,6 @@ enum Body {
     Compaction(Rc<compaction::Compaction>),
     Queued(compaction::Queued),
     Error(errors::ExecutionError),
-    Fold(quiet::Fold),
     Tail(quiet::Tail),
 }
 
@@ -3253,13 +3081,6 @@ impl Row {
     fn space(&self, rows: u16) {
         if self.above.replace(rows) != rows {
             self.wrapper.margin_edge(Edge::Top, rows);
-        }
-    }
-
-    /// Paints what a visit changes: its labels, marks and open work.
-    fn update_visit(&self, cx: &Context<'_>, spec: &Spec) {
-        if matches!(self.body, Body::Fold(_) | Body::Tail(_)) {
-            self.update(cx, spec);
         }
     }
 
@@ -3292,8 +3113,8 @@ impl Row {
             Body::Compaction(view) => view.restyle(cx),
             Body::Queued(view) => view.restyle(cx),
             Body::Error(view) => view.restyle(cx),
-            // The update paints them.
-            Body::Fold(_) | Body::Tail(_) => {}
+            // The update paints it.
+            Body::Tail(_) => {}
         }
     }
 
@@ -3355,8 +3176,6 @@ impl Row {
             (Body::Usage(view), Spec::TurnUsage { messages, previous }) => {
                 view.update(cx, messages, previous.as_ref());
             }
-            (Body::Fold(view), Spec::Hidden(entries)) => view.update(cx, entries),
-            (Body::Fold(view), Spec::Receipt(at)) => view.update_item(cx, *at),
             (Body::Tail(view), Spec::Reply(reply)) => view.update(cx, reply),
             _ => {}
         }
@@ -3403,7 +3222,6 @@ impl Body {
             Spec::Footer(_) => Body::Footer(footer::Footer::new(cx)),
             Spec::TurnUsage { .. } => Body::Usage(footer::TurnUsage::new(cx)),
             Spec::Group(_) => Body::Group(grouping::GroupView::new(cx, 0)),
-            Spec::Hidden(_) | Spec::Receipt(_) => Body::Fold(quiet::Fold::new(cx)),
             Spec::Reply(_) => Body::Tail(quiet::Tail::new(cx)),
         }
     }
@@ -3422,7 +3240,6 @@ impl Body {
             Body::Compaction(view) => view.root(),
             Body::Queued(view) => view.root(),
             Body::Error(view) => view.root(),
-            Body::Fold(view) => view.root(),
             Body::Tail(view) => view.root(),
         }
     }

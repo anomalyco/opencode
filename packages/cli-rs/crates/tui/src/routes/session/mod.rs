@@ -1,7 +1,6 @@
 //! Session route: transcript, docks, prompts, and sidebar.
 
 pub mod actions;
-pub mod details;
 pub mod find;
 pub mod find_view;
 pub mod form;
@@ -32,8 +31,6 @@ pub struct Session {
     transcript: messages::list::Transcript,
     scroll: scroll::Controls,
     find: find_view::Find,
-    /// The visit by keyboard to what Low verbosity hides.
-    details: details::Details,
     _actions: actions::Actions,
     queued: queued::Queued,
     slot: RefCell<opencode_plugin::SlotMount>,
@@ -86,27 +83,6 @@ impl Session {
             let req = blocked_by_request.clone();
             move || !req.get()
         };
-        let details = {
-            let (textarea, strip) = (prompt.textarea().clone(), prompt.root().clone());
-            let (free, req) = (blocked_by_request.clone(), blocked_by_request.clone());
-            let finding = find.weak();
-            details::Details::new(
-                tui,
-                &transcript,
-                &scroll,
-                move || !free.get() && finding.upgrade().is_none_or(|find| !find.is_open()),
-                // A read-only child has no prompt to give the keys back to.
-                move |tui: &Tui| {
-                    if !req.get() && strip.is_visible() {
-                        match tui.dialogs.is_open() {
-                            true => tui.dialogs.refocus(&textarea),
-                            false => tui.app.focus(&textarea),
-                        }
-                    }
-                },
-            )
-        };
-        details.yield_to(prompt.textarea());
         let actions = actions::Actions::new(tui, &id, &scroll, &find, prompt_available);
         scroll.follow_submits(&prompt);
         let queued = queued::Queued::new(tui, &id, prompt.weak());
@@ -167,7 +143,6 @@ impl Session {
             transcript,
             scroll,
             find,
-            details,
             _actions: actions,
             queued,
             slot: RefCell::new(slot),
@@ -212,19 +187,8 @@ impl RouteView for Session {
             self.find.sync(tui, changes.any(Touched::INFO));
         }
         let prompting = self.permission.active() || self.form.active() || self.location.active();
-        // A request that arrives during a visit to the hidden work waits: it must not take an Enter meant for a call.
-        let visiting = self.details.is_on();
-        self.permission.hold(visiting);
         self.permission.sync(tui, changes);
-        self.form.sync(tui, changes, self.permission.active() || visiting);
-        if visiting {
-            let owed = match (self.permission.owed(), self.form.owed()) {
-                (true, _) => Some("? permission needed"),
-                (_, true) => Some("? question waiting"),
-                _ => None,
-            };
-            self.details.sync(tui, owed);
-        }
+        self.form.sync(tui, changes, self.permission.active());
         self.location.sync(tui);
         let next_blocked = self.permission.active() || self.form.active() || self.location.active();
         self.blocked_by_request.set(next_blocked);
@@ -260,7 +224,6 @@ impl RouteView for Session {
         self.transcript.restyle(tui);
         self.scroll.restyle(tui);
         self.find.restyle(tui);
-        self.details.restyle(tui);
         self.queued.restyle(tui);
         // Plugin claims take the theme when they render, so the slot renders them again where they are.
         self.composer_top.clear();
@@ -283,9 +246,6 @@ impl RouteView for Session {
             && let Some(input) = self.find.input()
         {
             return Some(input.as_any());
-        }
-        if self.details.is_on() {
-            return None;
         }
         (!self.permission.active() && !self.location.active() && !self.chrome.child())
             .then(|| self.prompt.textarea().as_any())

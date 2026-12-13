@@ -396,7 +396,7 @@ impl Inner {
 
     /// `moveTranscript`: scrolls by `delta` rows. Near the top, older rows mount first and the move
     /// follows once they are laid out.
-    pub(super) fn move_by(&self, tui: &Tui, delta: f64) {
+    fn move_by(&self, tui: &Tui, delta: f64) {
         self.clear_navigation();
         self.transcript.clear_resize_pin();
         let scroll = self.transcript.scroll().clone();
@@ -627,8 +627,7 @@ impl Inner {
         self.slack.height(height.max(0.0) as u16);
         let navigating = self.navigation.borrow().is_some() || height > 0.0;
         self.transcript.navigating(navigating, height);
-        let held = navigating || self.transcript.is_visiting() || self.transcript.resizing();
-        self.transcript.scroll().sticky(!held && self.transcript.at_end());
+        self.transcript.scroll().sticky(!navigating && self.transcript.at_end() && !self.transcript.resizing());
     }
 
     /// Waits for the resize layout and any deferred `refit` or `mount_newer` re-anchor before updating the hint.
@@ -655,9 +654,8 @@ impl Inner {
     pub(super) fn update_away(&self) {
         let away = self.is_away();
         self.away.set(away);
-        let visiting = self.transcript.is_visiting();
-        self.latest.visible(away && !self.first_jump.get() && !visiting);
-        if !away && !self.transcript.resizing() && !visiting {
+        self.latest.visible(away && !self.first_jump.get());
+        if !away && !self.transcript.resizing() {
             self.transcript.scroll().sticky(true);
         }
         if let Some(tui) = self.tui.upgrade() {
@@ -665,7 +663,7 @@ impl Inner {
         }
     }
 
-    pub(super) fn is_away(&self) -> bool {
+    fn is_away(&self) -> bool {
         let scroll = self.transcript.scroll();
         let (_, top) = scroll.scroll_position();
         let content = f64::from(scroll.content_view().rect().height);

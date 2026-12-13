@@ -43,7 +43,7 @@ impl Footer {
         let muted = Style::new().fg(theme.text.muted);
         let interrupted = message.error.as_ref().is_some_and(|error| error.message == "Step interrupted");
         self.error.update(cx, message);
-        if cx.groups.quiet() && !cx.groups.visit.all.get() {
+        if cx.groups.quiet() {
             // The reply's own footer stands for its messages': only an error, or an interruption the reply went on
             // after, keeps its row.
             let text = if interrupted { "Interrupted" } else { "" };
