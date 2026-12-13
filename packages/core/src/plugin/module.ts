@@ -28,11 +28,12 @@ export const make = Effect.fn("PluginModule.make")(function* () {
   const runPromise = yield* FiberSet.makeRuntimePromise()
   const changes = yield* PubSub.unbounded<void>()
   const watched = new Set<string>()
-  const watch = Effect.fn("PluginModule.watch")(function* (file: string) {
-    if (watched.has(file)) return
-    watched.add(file)
+  const watch = Effect.fn("PluginModule.watch")(function* (file: string, policy: WatchPolicy = "default") {
+    const key = `${policy}:${file}`
+    if (watched.has(key)) return
+    watched.add(key)
     const ready = yield* Deferred.make<void>()
-    const target = yield* Effect.promise(() => watchTarget(file))
+    const target = yield* Effect.promise(() => watchTarget(file, policy))
     const updates = yield* watcher.subscribe(target, Deferred.succeed(ready, undefined))
     yield* updates.pipe(
       Stream.runForEach(() => PubSub.publish(changes, undefined)),
@@ -84,16 +85,22 @@ export function source(target: string, version?: string): Source {
 
 // A missing dependency may have missing parents too. Watch the nearest existing
 // ancestor recursively so creating the rest of the path can trigger recovery.
+type WatchPolicy = "default" | "gui"
+
 const IGNORED_GUI_DIRS = new Set([...FSUtil.ignoredDirectories, "target"])
 const WATCH_IGNORE_GLOBS = [...FSUtil.ignoreGlobs, "target", "**/target/**"]
 
-function watchTarget(file: string): Promise<Watcher.WatchInput> {
+function watchTarget(file: string, policy: WatchPolicy): Promise<Watcher.WatchInput> {
   return stat(file).then(
     (info) =>
-      info.isDirectory() ? { path: file, type: "directory", ignore: WATCH_IGNORE_GLOBS } : { path: file, type: "file" },
+      info.isDirectory()
+        ? policy === "gui"
+          ? { path: file, type: "directory", ignore: WATCH_IGNORE_GLOBS }
+          : { path: file, type: "directory" }
+        : { path: file, type: "file" },
     (cause) => {
       if (path.dirname(file) === file) throw cause
-      return watchTarget(path.dirname(file))
+      return watchTarget(path.dirname(file), policy)
     },
   )
 }
@@ -216,7 +223,7 @@ export class LoadError extends Schema.TaggedError<LoadError>()("PluginModule.Loa
 const load = Effect.fn("PluginModule.load")(function* (
   operation: Extract<ConfigPluginSource.Operation, { type: "add" }>,
   sources: ReturnType<typeof createPluginSources>,
-  watch: (file: string) => Effect.Effect<void>,
+  watch: (file: string, policy?: WatchPolicy) => Effect.Effect<void>,
   options?: { readonly install?: boolean },
 ) {
   const local = path.isAbsolute(operation.target)
@@ -288,7 +295,7 @@ const resolveGuiDescriptor = Effect.fn("PluginModule.resolveGuiDescriptor")(func
   readonly options: Record<string, unknown>
   readonly revision: string
   readonly local: boolean
-  readonly watch: (file: string) => Effect.Effect<void>
+  readonly watch: (file: string, policy?: WatchPolicy) => Effect.Effect<void>
 }) {
   const realPackageRoot = yield* Effect.tryPromise({
     try: () => realpath(input.packageRoot),
@@ -314,7 +321,7 @@ const resolveGuiDescriptor = Effect.fn("PluginModule.resolveGuiDescriptor")(func
     }
     // A local plugin's Psychoscript GUI folder is outside the server entry's import graph: watch it and hash its kept
     // files so edits bump gui.revision without restarting the server plugin.
-    if (input.local) yield* input.watch(realGuiDir)
+    if (input.local) yield* input.watch(realGuiDir, "gui")
     const contentHash = input.local
       ? yield* Effect.tryPromise({
           try: () => hashGuiDirectory(realGuiDir),
@@ -359,7 +366,7 @@ const resolveGuiDescriptor = Effect.fn("PluginModule.resolveGuiDescriptor")(func
       file: realFile,
     },
   )
-  if (input.local) yield* input.watch(realFile)
+  if (input.local) yield* input.watch(realFile, "gui")
   const bundleHash = input.local
     ? Hash.sha256(
         yield* Effect.tryPromise({

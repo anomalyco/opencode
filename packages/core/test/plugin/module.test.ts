@@ -572,6 +572,83 @@ it.live("ignores node_modules and .git content even when aliased through symlink
   }),
 )
 
+it.live(
+  "keeps missing server node_modules dependency watches unfiltered even when a root plugin.toml uses GUI ignores",
+  () =>
+    Effect.gen(function* () {
+      const directory = yield* tmpdirScoped()
+      const pluginDir = path.join(directory.path, "hybrid")
+      yield* Effect.promise(() =>
+        writeFiles(pluginDir, {
+          "index.ts":
+            'import { label } from "missing-dep"\nexport default { id: "recovered", async setup() { void label } }',
+          "plugin.toml": 'id = "recovered-gui"\nname = "Recovered GUI"\nversion = "0.1.0"\ncontract = "1.19"\n',
+          "init.js": "export default function setup() {}\n",
+        }),
+      )
+      const realPluginDir = yield* Effect.promise(() => realpath(pluginDir))
+
+      yield* Effect.gen(function* () {
+        const watcher = yield* Watcher.Test
+        const modules = yield* PluginModule.make()
+        const operation = { type: "add" as const, target: pluginDir, options: {} }
+
+        // Initial load fails because node_modules/missing-dep does not exist yet.
+        expect(Exit.isFailure(yield* modules.load(operation).pipe(Effect.exit))).toBe(true)
+
+        // The missing-dependency fallback watch on the plugin root must NOT ignore node_modules/.
+        expect(yield* watcher.subscriptions()).toContainEqual({
+          path: realPluginDir,
+          type: "directory",
+        })
+
+        // Creating the previously absent node_modules dependency triggers recovery without editing index.ts.
+        const changed = yield* modules
+          .changes()
+          .pipe(Stream.runHead, Effect.timeout("5 seconds"), Effect.forkScoped({ startImmediately: true }))
+        const depEntry = path.join(pluginDir, "node_modules/missing-dep/index.js")
+        yield* Effect.promise(() =>
+          writeFiles(pluginDir, {
+            "node_modules/missing-dep/package.json": JSON.stringify({
+              name: "missing-dep",
+              type: "module",
+              main: "index.js",
+            }),
+            "node_modules/missing-dep/index.js": 'export const label = "ok"\n',
+          }),
+        )
+        yield* watcher.emit({ path: depEntry, type: "create" })
+        expect(Option.isSome(yield* Fiber.join(changed))).toBe(true)
+
+        const loaded = yield* modules.load(operation)
+        if ("pending" in loaded || "blocked" in loaded || !loaded.gui)
+          return yield* Effect.die(new Error("Recovered plugin was not loaded"))
+        expect(loaded.id).toBe("recovered")
+        expect(loaded.gui.format).toBe("psychoscript")
+
+        // The GUI directory watch on the same root path keeps its own ignored-directory subscription.
+        expect(yield* watcher.subscriptions()).toContainEqual(
+          expect.objectContaining({
+            path: realPluginDir,
+            type: "directory",
+            ignore: expect.arrayContaining(["node_modules", ".git", "target"]),
+          }),
+        )
+
+        // Subsequent edits to ignored node_modules content still leave gui.revision unchanged.
+        yield* Effect.promise(() =>
+          writeFiles(pluginDir, {
+            "node_modules/ignored/extra.js": "export const extra = 1\n",
+          }),
+        )
+        const afterIgnored = yield* modules.load(operation)
+        if ("pending" in afterIgnored || "blocked" in afterIgnored || !afterIgnored.gui)
+          return yield* Effect.die(new Error("Plugin was not reloaded"))
+        expect(afterIgnored.gui.revision).toBe(loaded.gui.revision)
+      }).pipe(Effect.provide(Watcher.testLayer))
+    }),
+)
+
 const allowlist = [
   { action: "plugin.use" as const, resource: "*", effect: "deny" as const },
   { action: "plugin.use" as const, resource: "@acme/approved", effect: "allow" as const },
