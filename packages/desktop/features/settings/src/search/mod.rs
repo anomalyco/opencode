@@ -342,7 +342,7 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs) -> Vec<Entry> 
         out.push(entry(format!("shortcut:{}", b.id), &Page::Shortcuts, &b.title(), Page::Shortcuts.label(), Some(&target), "shortcut keybind", "", false));
     }
     plugin_entries(s, &inputs.plugin_search, &mut out);
-    for e in out.iter_mut().filter(|e| e.page.per_server() || e.target.as_deref() == Some("settings-shell")) {
+    for e in out.iter_mut().filter(|e| e.page.per_server() || matches!(e.target.as_deref(), Some("settings-shell" | "settings-compaction"))) {
         if multiple {
             e.owner = selected.name.clone();
             e.server = Some(selected.key.clone());
@@ -447,6 +447,7 @@ const CUSTOM_ROWS: &[Row] = &[
     #[cfg(target_arch = "wasm32")]
     (Page::Appearance, "settings-renderer", key!("rune.renderer.title"), None, Some(key!("rune.renderer.description.web")), "graphics gpu cpu software hardware acceleration memory webgpu canvas reload"),
     (Page::Servers, "settings-shell", key!("settings.general.row.shell.title"), None, Some(key!("settings.general.row.shell.description")), "bash zsh powershell"),
+    (Page::Servers, "settings-compaction", key!("rune.settings.server.row.compaction.title"), None, Some(key!("rune.settings.server.row.compaction.description")), "compact context window summary buffer tokens"),
 ];
 
 /// `rankSettings`: entries any of whose words the query names, the pages first, then the
