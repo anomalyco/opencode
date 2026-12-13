@@ -4,6 +4,7 @@
 #   engine-feed.sh --plan-all
 #   engine-feed.sh --resolve-cef <platform>-cef --cef-version <X.Y.Z> [--download <dest>]
 #   engine-feed.sh --publish <browser|office> <artifacts-dir>
+#   engine-feed.sh --revoke <browser|office> <version> [version...]
 . "$(dirname "$0")/lib.sh"
 
 case "${OPENCODE_CHANNEL:-dev}" in
@@ -71,6 +72,13 @@ readonly JQ_VER_LIB='
   def office_complete($want):
     ($want | norm_ver) as $wn
     | live_entries | any(.targets as $t | (.version | norm_ver) == $wn and all(arch_keys[]; valid_target($t; .)));
+  def browser_promotable($e):
+    ($e.version | ver_prefix) as $cef
+    | $cef != null
+      and ((valid_cef_targets($e.targets; $cef) and all(wrapper_keys[]; valid_target($e.targets; .)))
+           or all(arch_keys[]; valid_target($e.targets; .)));
+  def office_promotable($e):
+    all(arch_keys[]; valid_target($e.targets; .));
 '
 
 work=$(mktemp -d)
@@ -108,6 +116,23 @@ check_not_revoked() {
   fi
 }
 
+# Ensures a fetched manifest is the authoritative active row for (ENGINE_CHANNEL, artifact_name, opencode) rather than
+# an inactive rollout fallback (active=false) or mismatched coordinate.
+assert_authoritative_envelope() {
+  local artifact_name=$1 url=$2 idx=$3 coords
+  jq -e "$JQ_VER_LIB valid_envelope" "$idx" > /dev/null || die "Invalid live index JSON from $url"
+  if ! jq -e --arg ch "$ENGINE_CHANNEL" --arg name "$artifact_name" \
+      '.channel == $ch and .name == $name and .distribution == "opencode"' "$idx" > /dev/null; then
+    coords=$(jq -r '[(.channel // "null"), (.name // "null"), (.distribution // "null")] | join("/")' "$idx")
+    die "Live $artifact_name feed ($url) returned mismatched coordinates ($coords); expected $ENGINE_CHANNEL/$artifact_name/opencode."
+  fi
+  if jq -e '.active == false' "$idx" > /dev/null; then
+    die "Live $artifact_name feed ($url) returned an inactive rollout fallback (active=false, version=$(jq -r '.version' "$idx")) on channel '$ENGINE_CHANNEL'. Set the '$ENGINE_CHANNEL' rollout duration to 0 hours in https://opencode.ai/update/admin and retry."
+  fi
+  jq -e '.active == true' "$idx" > /dev/null ||
+    die "Live $artifact_name feed ($url) is missing authoritative active=true state; refusing to mutate manifest."
+}
+
 cmd_plan() {
   local kind=${1:-} repo idx="$work/index-$1.json" status url rev
   repo=$(cd "$release_dir/../.." && pwd)
@@ -126,6 +151,8 @@ cmd_plan() {
       ;;
     *) die "Usage: engine-feed.sh --plan <browser|office>" ;;
   esac
+  local artifact_name
+  [ "$kind" = browser ] && artifact_name=browser-engine || artifact_name=office-engine
   status=$(fetch_index "$url" "$idx")
   if [ "$status" = 404 ]; then
     echo "build=true"
@@ -135,7 +162,7 @@ cmd_plan() {
     return
   fi
   [ "$status" = 200 ] || die "Engine index $url returned HTTP $status"
-  jq -e "$JQ_VER_LIB valid_envelope" "$idx" > /dev/null || die "Invalid engine index JSON from $url"
+  assert_authoritative_envelope "$artifact_name" "$url" "$idx"
   check_not_revoked "$kind" "$release_version" "$idx"
 
   if [ "$kind" = browser ]; then
@@ -235,7 +262,7 @@ cmd_publish() {
 
   status=$(fetch_index "$url" "$idx")
   if [ "$status" = 200 ]; then
-    jq -e "$JQ_VER_LIB valid_envelope" "$idx" > /dev/null || die "Invalid live index JSON from $url"
+    assert_authoritative_envelope "$artifact_name" "$url" "$idx"
     check_not_revoked "$kind" "$release_ver" "$idx"
     # Skip cleanly if this exact version is already complete on the live feed (never overwrite immutable R2 bytes).
     if { [ "$kind" = browser ] && jq -e --arg want "$release_ver" --arg cef "$CEF_VERSION" "$JQ_VER_LIB browser_complete(\$want; \$cef)" "$idx" > /dev/null; } ||
@@ -313,10 +340,85 @@ cmd_publish() {
   OPENCODE_CHANNEL="$ENGINE_CHANNEL" OPENCODE_VERSION="$release_ver" publish_update "$artifact_name" opencode "$metadata"
 }
 
+cmd_revoke() {
+  local kind=${1:-} url artifact_name idx="$work/index.json" status raw_ver norm_one rev_json payload target_ver metadata expected_revoked
+  shift || true
+  [ $# -ge 1 ] || die "Usage: engine-feed.sh --revoke <browser|office> <version> [version...]"
+  case "$kind" in
+    browser) url=$BROWSER_INDEX_URL artifact_name=browser-engine ;;
+    office) url=$OFFICE_INDEX_URL artifact_name=office-engine ;;
+    *) die "Usage: engine-feed.sh --revoke <browser|office> <version> [version...]" ;;
+  esac
+
+  local -a revoke_vers=()
+  for raw_ver in "$@"; do
+    norm_one=$(jq -er --arg v "$raw_ver" "$JQ_VER_LIB"'$v | norm_ver | select(. != null)' <<< 'null' | tr -d '\r') ||
+      die "Invalid engine version '$raw_ver' for --revoke"
+    revoke_vers+=("$norm_one")
+  done
+  rev_json=$(printf '%s\n' "${revoke_vers[@]}" | jq -R . | jq -cs 'unique')
+
+  status=$(fetch_index "$url" "$idx")
+  [ "$status" = 200 ] || die "Could not fetch live $artifact_name feed $url for revoke (HTTP $status)"
+  assert_authoritative_envelope "$artifact_name" "$url" "$idx"
+
+  payload=$(jq -e --argjson revs "$rev_json" --arg kind "$kind" "$JQ_VER_LIB"'
+    ([revoked_raw[] | (norm_ver // .)] + $revs | unique) as $rraw
+    | ([$rraw[] | norm_ver | select(. != null)] | unique) as $rnorm
+    | ((.metadata.history // []) | if type == "array" then map(select(type == "object" and (.version | type == "string") and (.targets | type == "object"))) else [] end) as $hist
+    | (.metadata.notes_url // "https://github.com/anomalyco/opencode") as $notes_url
+    | if is_revoked(.version; $rraw; $rnorm) then
+        ([$hist[] | select(
+            (.version | parse_ver) != null
+            and (is_revoked(.version; $rraw; $rnorm) | not)
+            and (if $kind == "browser" then browser_promotable(.) else office_promotable(.) end)
+          )]) as $candidates
+        | if ($candidates | length) > 0 then
+            ($candidates | max_by(.version | parse_ver)) as $next
+            | ($next.version | norm_ver // $next.version) as $next_ver
+            | {
+                version: $next_ver,
+                metadata: {
+                  notes_url: $notes_url,
+                  targets: $next.targets,
+                  history: ([$hist[] | select((.version | norm_ver // .version) != $next_ver)][:16]),
+                  revoked_versions: $rraw
+                }
+              }
+          else
+            {
+              version: (.version | norm_ver // .version),
+              metadata: {
+                notes_url: $notes_url,
+                targets: .metadata.targets,
+                history: ($hist[:16]),
+                revoked_versions: $rraw
+              }
+            }
+          end
+      else
+        {
+          version: (.version | norm_ver // .version),
+          metadata: {
+            notes_url: $notes_url,
+            targets: .metadata.targets,
+            history: ($hist[:16]),
+            revoked_versions: $rraw
+          }
+        }
+      end
+  ' "$idx") || die "Failed to compute revoked manifest for $artifact_name ${revoke_vers[*]}"
+
+  target_ver=$(jq -er '.version' <<< "$payload" | tr -d '\r')
+  metadata=$(jq -c '.metadata' <<< "$payload")
+  OPENCODE_CHANNEL="$ENGINE_CHANNEL" OPENCODE_VERSION="$target_ver" publish_update "$artifact_name" opencode "$metadata"
+}
+
 case "${1:-}" in
   --plan) shift; cmd_plan "$@" ;;
   --plan-all) shift; cmd_plan_all "$@" ;;
   --resolve-cef) shift; cmd_resolve_cef "$@" ;;
   --publish) shift; cmd_publish "$@" ;;
-  *) die "Usage: engine-feed.sh --plan <browser|office> | --plan-all | --resolve-cef <target> --cef-version <X.Y.Z> [--download <path>] | --publish <browser|office> <dir>" ;;
+  --revoke) shift; cmd_revoke "$@" ;;
+  *) die "Usage: engine-feed.sh --plan <browser|office> | --plan-all | --resolve-cef <target> --cef-version <X.Y.Z> [--download <path>] | --publish <browser|office> <dir> | --revoke <browser|office> <version> [version...]" ;;
 esac
