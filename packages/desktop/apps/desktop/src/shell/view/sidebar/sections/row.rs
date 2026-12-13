@@ -55,6 +55,7 @@ pub(crate) fn status_mark(p: &Pal, status: TabItemStatus) -> El {
         TabItemStatus::Attention => status_dot(p, Dot::Attention, DOT),
         TabItemStatus::Unread => status_dot(p, Dot::Unread, DOT),
         TabItemStatus::Failed => status_dot(p, Dot::Failed, DOT),
+        TabItemStatus::Saved => icon(&ic::CHECK, 14.0).color(p.success),
     }
 }
 

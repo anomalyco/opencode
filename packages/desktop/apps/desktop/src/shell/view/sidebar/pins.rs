@@ -24,6 +24,7 @@ pub(crate) fn muted_description(mark: Option<TabItemStatus>) -> String {
         Some(TabItemStatus::Attention) => Some(words.attention),
         Some(TabItemStatus::Unread) => Some(words.unread),
         Some(TabItemStatus::Failed) => Some(words.failed),
+        Some(TabItemStatus::Saved) => Some(words.saved),
         None => None,
     };
     match status {

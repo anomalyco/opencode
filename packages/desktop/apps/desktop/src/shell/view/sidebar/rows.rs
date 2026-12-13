@@ -506,6 +506,7 @@ pub(super) fn recent_tab_row(
             Some(TabItemStatus::Attention) => r.description_static(words.attention),
             Some(TabItemStatus::Unread) => r.description_static(words.unread),
             Some(TabItemStatus::Failed) => r.description_static(words.failed),
+            Some(TabItemStatus::Saved) => r.description_static(words.saved),
             None => r.description_static(""),
         }
     };

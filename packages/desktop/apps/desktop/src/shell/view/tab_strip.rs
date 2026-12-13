@@ -709,6 +709,7 @@ pub(crate) fn tab_words() -> rune_kit::shell::TabWords {
         attention: t!("sidebar.inbox.section.needsAttention"),
         unread: t!("sidebar.recent.group.status.unread"),
         failed: t!("sidebar.inbox.status.failed"),
+        saved: t!("rune.mediaTool.saved"),
     }
 }
 
