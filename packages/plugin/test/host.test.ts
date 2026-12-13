@@ -316,6 +316,32 @@ describe("Host.resolve", () => {
     assert.equal(Host.resolve(otherToml.target).gui, undefined)
   })
 
+  it("isolates invalid, missing, and non-file ./gui-experimental exports without breaking server or TUI resolution", async () => {
+    for (const [guiTarget, extraFiles] of [
+      ["../gui/plugin.toml", {}],
+      ["./gui/missing.toml", {}],
+      ["./gui", { "gui/plugin.toml": 'id = "dir-target"\n' }],
+    ] as const) {
+      await using plugin = await fixture(
+        {
+          "package.json": JSON.stringify({
+            name,
+            exports: { ".": "./dist/server.js", "./tui": "./dist/tui.js", "./gui-experimental": guiTarget },
+          }),
+          "dist/server.js": source,
+          "dist/tui.js": source,
+          ...extraFiles,
+        },
+        true,
+      )
+      const resolved = Host.resolve(plugin.target)
+      assert.equal(resolved.server, plugin.url("dist/server.js"))
+      assert.equal(resolved.tui, plugin.url("dist/tui.js"))
+      assert.equal(resolved.gui, undefined)
+      assert.equal(typeof resolved.guiError, "string")
+    }
+  })
+
   it("does not return an exported entrypoint whose file is missing", async () => {
     await using plugin = await fixture(
       { "package.json": JSON.stringify({ name, exports: { "./tui": "./missing.js" } }) },

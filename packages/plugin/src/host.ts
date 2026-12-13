@@ -32,14 +32,27 @@ export interface Entrypoints {
    * local directory without `exports`) or a legacy prebuilt CommonJS bundle (`gui-experimental.cjs` / `.js`).
    */
   readonly gui?: GuiEntrypoint
+  /** Diagnostic message when a declared `./gui-experimental` export or local GUI entry is invalid or unsupported. */
+  readonly guiError?: string
 }
+
+const MISSING_CODES = new Set([
+  "ENOENT",
+  "ENOTDIR",
+  "MODULE_NOT_FOUND",
+  "ERR_MODULE_NOT_FOUND",
+  "ERR_PACKAGE_PATH_NOT_EXPORTED",
+  "ERR_UNSUPPORTED_DIR_IMPORT",
+])
 
 export function resolve(input: Target): Entrypoints {
   // A local directory whose package.json names the package and maps `exports` resolves through them, like the
   // published package; without them it uses the conventional file names at its root.
-  const manifest = input.name ? undefined : packageManifest(input.directory)
+  const manifest = packageManifest(input.directory)
   const target =
-    typeof manifest?.name === "string" && manifest.exports !== undefined ? { ...input, name: manifest.name } : input
+    !input.name && typeof manifest?.name === "string" && manifest.exports !== undefined
+      ? { ...input, name: manifest.name }
+      : input
   const entry = (subpaths: readonly string[]) => {
     for (const subpath of subpaths) {
       const specifier = target.name
@@ -48,34 +61,16 @@ export function resolve(input: Target): Entrypoints {
       try {
         return resolveModule(specifier, target.directory)
       } catch (error) {
-        if (
-          !(error instanceof Error) ||
-          !("code" in error) ||
-          ![
-            "ENOENT",
-            "ENOTDIR",
-            "MODULE_NOT_FOUND",
-            "ERR_MODULE_NOT_FOUND",
-            "ERR_PACKAGE_PATH_NOT_EXPORTED",
-            "ERR_UNSUPPORTED_DIR_IMPORT",
-          ].includes(String(error.code))
-        )
-          throw error
+        if (!(error instanceof Error) || !("code" in error) || !MISSING_CODES.has(String(error.code))) throw error
       }
     }
     return undefined
   }
-  const guiFile = target.name
-    ? entry(["gui-experimental"])
-    : entry(["plugin.toml", "gui-experimental.cjs", "gui-experimental.js"])
-  return {
-    server: entry(["server", ""]),
-    tui: entry(["tui"]),
-    rpc: entry(["rpc"]),
-    // Only a Psychoscript `plugin.toml` manifest or a legacy CommonJS `.cjs`/`.js` bundle is a valid GUI entry;
-    // TypeScript sources (`.ts`/`.tsx`) and ES modules (`.mjs`) are rejected.
-    gui: classifyGui(guiFile),
-  }
+  const server = entry(["server", ""])
+  const tui = entry(["tui"])
+  const rpc = entry(["rpc"])
+  const { gui, guiError } = resolveGui(target, manifest?.exports, entry)
+  return { server, tui, rpc, gui, ...(guiError ? { guiError } : {}) }
 }
 
 export function load(entrypoint: string): Promise<unknown> {
@@ -97,10 +92,41 @@ const Manifest = Schema.fromJsonString(
   Schema.Struct({ name: Schema.optional(Schema.Unknown), exports: Schema.optional(Schema.Unknown) }),
 )
 
-// A package.json that is not a JSON object counts as missing, so one broken plugin directory never stops the rest
-// from resolving: it falls back to the conventional root file names.
-function classifyGui(file: string | undefined): GuiEntrypoint | undefined {
-  if (!file) return undefined
+function resolveGui(
+  target: Target,
+  exports: unknown,
+  entry: (subpaths: readonly string[]) => string | undefined,
+): { readonly gui?: GuiEntrypoint; readonly guiError?: string } {
+  if (target.name) {
+    const declared =
+      typeof exports === "object" &&
+      exports !== null &&
+      "./gui-experimental" in exports &&
+      (exports as Record<string, unknown>)["./gui-experimental"] != null
+    let file: string
+    try {
+      file = resolveModule(`${target.name}/gui-experimental`, target.directory)
+    } catch (error) {
+      if (declared || !(error instanceof Error) || !("code" in error) || !MISSING_CODES.has(String(error.code))) {
+        return { guiError: error instanceof Error ? error.message : String(error) }
+      }
+      return {}
+    }
+    const gui = classifyGui(file)
+    return gui ? { gui } : { guiError: `Unsupported ./gui-experimental target: ${file}` }
+  }
+  const file = entry(["plugin.toml", "gui-experimental.cjs", "gui-experimental.js"])
+  if (file) {
+    const gui = classifyGui(file)
+    return gui ? { gui } : { guiError: `Invalid GUI entrypoint: ${file}` }
+  }
+  const localManifest = path.join(target.directory, "plugin.toml")
+  const info = statSync(localManifest, { throwIfNoEntry: false })
+  if (info && !info.isFile()) return { guiError: `plugin.toml is not a file: ${localManifest}` }
+  return {}
+}
+
+function classifyGui(file: string): GuiEntrypoint | undefined {
   let pathname: string
   try {
     pathname = fileURLToPath(file)
@@ -118,6 +144,8 @@ function classifyGui(file: string | undefined): GuiEntrypoint | undefined {
   return undefined
 }
 
+// A package.json that is not a JSON object counts as missing, so one broken plugin directory never stops the rest
+// from resolving: it falls back to the conventional root file names.
 function packageManifest(directory: string) {
   const file = path.join(directory, "package.json")
   if (!existsSync(file)) return undefined

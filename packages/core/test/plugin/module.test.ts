@@ -539,6 +539,44 @@ it.live("warns and drops GUI when ./gui-experimental escapes the package root wh
   }),
 )
 
+it.live("warns and drops GUI on an invalid ./gui-experimental export target while keeping server and TUI parts", () =>
+  Effect.gen(function* () {
+    const directory = yield* tmpdirScoped()
+    const pluginDir = path.join(directory.path, "pkg")
+    yield* Effect.promise(() =>
+      writeFiles(directory.path, {
+        "pkg/package.json": JSON.stringify({
+          name: "opencode-invalid-gui",
+          exports: {
+            "./server": "./server.js",
+            "./tui": "./tui.js",
+            "./gui-experimental": "../gui/plugin.toml",
+          },
+        }),
+        "pkg/server.js": 'export default { id: "fixture.invalid-gui", setup() {} }\n',
+        "pkg/tui.js": "export default {}\n",
+      }),
+    )
+    const warnings: unknown[] = []
+    const modules = yield* PluginModule.make()
+    const loaded = yield* modules.load({ type: "add", target: pluginDir, options: {} }).pipe(
+      Effect.provide(
+        Logger.layer([
+          Logger.make((entry) => {
+            if (entry.logLevel === "Warn") warnings.push(entry.message)
+          }),
+        ]),
+      ),
+    )
+    expect(loaded).toMatchObject({
+      id: "fixture.invalid-gui",
+      features: { server: true, tui: true },
+      gui: undefined,
+    })
+    expect(warnings.some((msg) => JSON.stringify(msg).includes("invalid ./gui-experimental export"))).toBe(true)
+  }),
+)
+
 const allowlist = [
   { action: "plugin.use" as const, resource: "*", effect: "deny" as const },
   { action: "plugin.use" as const, resource: "@acme/approved", effect: "allow" as const },

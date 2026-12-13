@@ -141,7 +141,7 @@ const load = Effect.fn("PluginModule.load")(function* (
       ? entrypoints.gui.manifest
       : entrypoints.gui.file
     : undefined
-  const found = entrypoint || guiUrl
+  const found = entrypoint || guiUrl || entrypoints.guiError
   if (!local && options?.install === false && !found) return { pending: true as const }
   if (!found) return yield* new LoadError({ message: `Plugin entrypoint not found: ${operation.target}` })
   yield* Effect.log({ msg: "loading plugin", id: operation.target, entrypoint: found })
@@ -155,6 +155,12 @@ const load = Effect.fn("PluginModule.load")(function* (
     effect: () => Effect.void,
   }
   const revision = JSON.stringify([operation, server ? server.version : installed?.revision])
+  if (entrypoints.guiError) {
+    yield* Effect.logWarning("ignoring invalid ./gui-experimental export", {
+      pluginID: plugin.id,
+      reason: entrypoints.guiError,
+    })
+  }
   const gui = entrypoints.gui
     ? yield* loadGui(
         entrypoints.gui,
