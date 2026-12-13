@@ -521,6 +521,7 @@ pub(super) fn try_certify(
         let delta_ms = ((window_end - now).max(0.0) * 1000.0).ceil() as i64;
         let window_end_ms = (*s.now_ms).saturating_add(delta_ms);
         let any_window_timer = crate::working::has_due_timer(s, window_end)
+            || crate::background::has_due_timer(s, window_end_ms)
             || Tracked::untracked(&s.timeline_fx.expanded).has_due_timer(window_end)
             || sl.try_untracked(&crate::agent_rows::AGENT_ROWS).is_some_and(|ar| ar.has_due_timer(window_end))
             || sl.try_untracked(&crate::todos::TODO_TICKS).is_some_and(|t| t.has_active_fills(now) || t.has_active_fills(window_end))

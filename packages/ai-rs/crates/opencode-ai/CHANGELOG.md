@@ -12,6 +12,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- Enable prompt cache breakpoints for Claude on Microsoft Foundry through Azure Messages.
 - Default Responses image detail to `auto` for user messages and tool results so strict providers accept them.
 - **Open Responses:** the shared parser now streams raw reasoning as `response.reasoning_text.delta` events arrive instead of waiting for `response.reasoning_text.done`.
 - **Cancelling dropped queued generations:** dropping a polling `generate` future or `stream` while a queued media job is still running now spawns a best-effort upstream `cancel` (bounded at 5s on the client `Clock`).

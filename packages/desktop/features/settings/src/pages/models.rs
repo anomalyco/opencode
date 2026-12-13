@@ -5,13 +5,14 @@
 use std::cell::OnceCell;
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::rc::Rc;
 
 use opencode_i18n::t;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::popup::{self, Item, Menu, PopupHost};
 use opencode_ui::widgets::{self, badge};
 use opencode_ui::model_paint::Event as PaintEvent;
-use rune::{Align, Color, Cursor, Drag, El, Phase, PointerButton, Tx, col, el, icon, row, rule, text};
+use rune::{Align, Color, Cursor, Drag, DragHandler, El, Phase, PointerButton, Tx, col, el, icon, row, rule, text};
 use rune_kit::Switch;
 use rune_theme_opencode::icons as ic;
 use serde_json::{Value, json};
@@ -219,7 +220,9 @@ fn toggle_provider_fold(s: &mut dyn SettingsHost, provider: &str, tx: &mut Tx) {
 }
 
 fn toggle_model_visibility(s: &mut dyn SettingsHost, key: &str, visible: bool, tx: &mut Tx) {
-    if consume_paint_click(s) {
+    // Only a pointer click can duplicate a painted press. A drag ending away from its
+    // origin produces no click, so never consume the next keyboard or accessibility action.
+    if tx.press_point().is_some() && !tx.touch_tap() && consume_paint_click(s) {
         return;
     }
     tx.instant();
@@ -235,42 +238,42 @@ fn consume_paint_click(s: &mut dyn SettingsHost) -> bool {
     true
 }
 
-fn paint_model_drag(s: &mut dyn SettingsHost, key: &str, shown: bool, d: &Drag, tx: &mut Tx) {
-    let effect = match d.phase {
+fn paint_model_drag(s: &mut dyn SettingsHost, key: &str, shown: bool, d: &mut Drag, tx: &mut Tx) {
+    if d.touch() || tx.button() != PointerButton::Primary {
+        return tx.live_only();
+    }
+    let point = d.window_point();
+    let from = d.data_xy();
+    d.set_data_xy(point);
+    match d.phase {
         Phase::Down => {
-            let mouse = tx.button() == PointerButton::Primary && !opencode_ui::style::touch_controls();
-            if !mouse {
-                let _ = s.settings_pages_mut().models_paint.step(PaintEvent::PointerIgnored);
-                return tx.live_only();
+            let paint = &mut s.settings_pages_mut().models_paint;
+            if let Some(effect) = paint.step(PaintEvent::RowPressed { key, visible: shown }) {
+                tx.instant();
+                s.set_model_visibility(&effect.key, effect.visible);
             }
-            s.settings_pages_mut().models_paint.step(PaintEvent::RowPressed { key, visible: shown })
+            return;
         }
-        Phase::Move => {
-            if !s.settings_pages().models_paint.painting() {
-                return tx.live_only();
-            }
-            let Some(hit) = s.settings_pages().models_paint.hit(d.window_point()) else { return tx.live_only() };
-            s.settings_pages_mut().models_paint.step(PaintEvent::RowEntered { key: &hit })
-        }
-        Phase::Up => {
-            if !s.settings_pages().models_paint.painting() {
-                return tx.live_only();
-            }
-            let ev = if d.cancelled() { PaintEvent::PointerCancelled } else { PaintEvent::PointerReleased };
-            let _ = s.settings_pages_mut().models_paint.step(ev);
+        Phase::Up if d.cancelled() => {
+            let _ = s.settings_pages_mut().models_paint.step(PaintEvent::PointerCancelled);
             return tx.live_only();
         }
-    };
-    if let Some(eff) = effect {
-        let cur = s.models().iter().find(|m| m.key.as_ref() == eff.key).map(|m| s.model_visible(m));
-        if cur != Some(eff.visible) {
-            tx.instant();
-            s.set_model_visibility(&eff.key, eff.visible);
-        } else {
-            tx.live_only();
-        }
-    } else {
-        tx.live_only();
+        Phase::Move | Phase::Up => {}
+    }
+
+    // A release can carry the last bit of travel, even without a preceding Move.
+    let effects = s.settings_pages().models_paint.sweep(from, point, &|key, visible| {
+        s.models().iter().find(|m| m.key.as_ref() == key).is_some_and(|m| s.model_visible(m) != visible)
+    });
+    if d.phase == Phase::Up {
+        let _ = s.settings_pages_mut().models_paint.step(PaintEvent::PointerReleased);
+    }
+    if effects.is_empty() {
+        return tx.live_only();
+    }
+    tx.instant();
+    for effect in effects {
+        s.set_model_visibility(&effect.key, effect.visible);
     }
 }
 
@@ -291,6 +294,14 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     let searching = !s.settings_pages().search.text.trim().is_empty();
     let split = opencode_kit::model::split_free_models(groups(s));
     let managed = console_group(s);
+    // A search or fold can put a new row at an unmounted row's old coordinates.
+    let open = |key: &str| searching || !s.settings_pages().collapsed.get(s).contains(key);
+    let console_open = open(CONSOLE_GROUP_KEY);
+    let mounted: HashSet<&str> = split.groups.iter().chain(&split.free)
+        .filter(|g| open(&g.category) && (console_open || !managed.as_ref().is_some_and(|cg| cg.ids.contains(&g.category))))
+        .flat_map(|g| g.items.iter().map(|m| m.key.as_ref()))
+        .collect();
+    s.settings_pages().models_paint.retain_keys(|key| mounted.contains(key));
     let mut body = col()
         .key("settings-models")
         .w_full()
@@ -319,17 +330,14 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
                         .filter(|x| cg.ids.contains(&x.category))
                         .map(|x| (&x.category, &x.items))
                         .collect();
-                    let open = searching || !s.settings_pages().collapsed.get(s).contains(CONSOLE_GROUP_KEY);
-                    body = body.child(console_section(s, p, cg, &nested, open, searching));
+                    body = body.child(console_section(s, p, cg, &nested, console_open, searching));
                 }
                 continue;
             }
-            let open = searching || !s.settings_pages().collapsed.get(s).contains(&g.category);
-            body = body.child(group(s, p, &g.category, &g.items, false, open, searching));
+            body = body.child(group(s, p, &g.category, &g.items, false, open(&g.category), searching));
         }
         if let Some(free) = &split.free {
-            let open = searching || !s.settings_pages().collapsed.get(s).contains(&free.category);
-            body = body.child(group(s, p, &free.category, &free.items, true, open, searching));
+            body = body.child(group(s, p, &free.category, &free.items, true, open(&free.category), searching));
         }
     }
     let head = col()
@@ -668,10 +676,13 @@ fn model_row<H: SettingsHost + 'static>(s: &H, p: &Pal, m: &Model) -> El {
 }
 
 fn build_model_row<H: SettingsHost + 'static>(p: &Pal, m: &Model, shown: bool) -> El {
-    let key = m.key.to_string();
+    let key: Rc<str> = Rc::from(m.key.as_ref());
     let press_key = key.clone();
     let layout_key = key.clone();
     let drag_key = key.clone();
+    // Rune delivers the drag to the innermost press target. Cover the switch itself as
+    // well as its row, like the delegated pointerdown in packages/app/src/providers/models/paint.ts.
+    let drag = DragHandler::new(move |s: &mut H, d, tx| paint_model_drag(s, &drag_key, shown, d, tx));
     row()
         .w_full()
         .py(16.0)
@@ -682,7 +693,7 @@ fn build_model_row<H: SettingsHost + 'static>(p: &Pal, m: &Model, shown: bool) -
             s.settings_pages().models_paint.record_rect(&layout_key, rect);
             tx.live_only();
         })
-        .on_drag(move |s: &mut H, d: &mut Drag, tx: &mut Tx| paint_model_drag(s, &drag_key, shown, d, tx))
+        .on_drag_handler(drag.clone())
         .on_press(move |s: &mut H, tx: &mut Tx| toggle_model_visibility(s, &press_key, !shown, tx))
         .child(text(m.name.to_string()).font(NAME_REGULAR).color(p.text).grow(1.0).shrink().min_w(0.0).truncate().help_when_truncated(m.name.to_string()).help_above())
         .child(
@@ -691,6 +702,7 @@ fn build_model_row<H: SettingsHost + 'static>(p: &Pal, m: &Model, shown: bool) -
                 .label(m.name.to_string())
                 .hide_label()
                 .on_toggle_tx(move |s: &mut H, tx: &mut Tx| toggle_model_visibility(s, &key, !shown, tx))
-                .build(&kit(p)),
+                .build(&kit(p))
+                .on_drag_handler(drag),
         )
 }

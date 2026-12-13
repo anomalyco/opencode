@@ -26,7 +26,7 @@ pub const SHOW: usize = 8;
 /// The fade at the folded edge (Desktop's mask: the last 40 px).
 pub const FADE: f32 = 40.0;
 /// The soft edge over an opened prompt's pinned Show less, so words slide under it.
-const VEIL: f32 = 16.0;
+const VEIL: f32 = 32.0;
 /// How far a pinned band holds before its veil shows whole.
 const SETTLE: f32 = 8.0;
 
@@ -444,17 +444,16 @@ fn fade_scrim<S: TimelineHost>(
         .inert()
         .a11y_hidden()
         .pin(Some(0.0), None, Some(0.0), Some(0.0))
-        .ride_bottom(0.0)
         .h(FADE)
         .origin(0.5, 1.0)
         .linear_gradient(std::f32::consts::PI, smooth_down(surface));
     if crate::disclosure::springing(s) {
         let spring = crate::disclosure::fold(s.knobs());
-        scrim
-            .live_h_frac(mask.smooth(spring))
-            .live_opacity(mask.smooth(spring))
+        // Shrink the ramp, not its coverage at the cut. A partly transparent
+        // end stop leaves half a line visible against the moving button.
+        scrim.live_h_frac(mask.smooth(spring))
     } else {
-        scrim.live_h_frac(mask).live_opacity(mask)
+        scrim.live_h_frac(mask)
     }
 }
 
@@ -467,7 +466,10 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, shown: &st
     }
     let wrap_w = text_width(fold.viewport, quotes);
     let lh = crate::style::bubble_font(true).line_px().max(1.0);
-    let folded_h = SHOW as f32 * crate::style::bubble_font(p.dark).line_px();
+    // Split the toggle's 2 pt gap across the clip and band. The backing then
+    // covers their antialiased seam without painting over the last open line.
+    const OVERLAP: f32 = 1.0;
+    let folded_h = SHOW as f32 * crate::style::bubble_font(p.dark).line_px() + OVERLAP;
     let max_h = (OVER + 1) as f32 * lh;
     let (count, _) = if crate::user_markdown::active_on(shown) {
         let wrap_code = crate::user_markdown::has_code_block(shown) && s.wrap_code_blocks();
@@ -483,10 +485,23 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, shown: &st
     let open = s.expanded().contains(&fold_key);
     let shutting = !open && crate::disclosure::is_shutting(s, &fold_key);
     let mask = s.expanded().fold_mask(&fold_key, !open);
+    // A newly sent prompt already travels as one surface. Its row grows from
+    // zero behind it; riding that height would pull Read more across line one.
+    let edge = |part: El| if open || shutting {
+        part.ride_bottom(0.0)
+    } else {
+        part.frame_motion(rune::Anim::INSTANT)
+    };
     let mut clip = col()
         .key("fold")
+        .pb(OVERLAP)
         .child(words)
-        .child(fade_scrim(s, &mask, surface));
+        .child(edge(fade_scrim(s, &mask, surface)));
+    if open || shutting {
+        // Clip the words at the same edge the toggle rides, including when
+        // layout has already switched back to eight lines during collapse.
+        clip = clip.stretch_bottom().clip_y();
+    }
     if shutting {
         clip = clip.h(folded_h);
     } else if !open {
@@ -494,14 +509,12 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, shown: &st
     }
     // Keep the toggle band on the same moving edge as `fade_scrim` with a full-width opaque
     // `surface` backing through the bubble's bottom padding (`message/message-content.tsx`).
-    let mut band = col()
-        .key("fold-band")
+    let mut band = edge(col().key("fold-band"))
         .w_full()
-        .pt(2.0)
+        .pt(2.0 - OVERLAP)
         .pb(bottom_pad)
         .wheel_passes_below()
-        .ride_bottom(0.0)
-        .child(backing(surface).key("fold-backing").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
+        .child(backing(surface).key("fold-backing").pin(Some(0.0), Some(-OVERLAP), Some(0.0), Some(0.0)))
         .child(toggle::<S>(p, id, open, fold.past));
     if open || shutting {
         let inset = crate::jump::prompt_clearance(s, session);
@@ -512,7 +525,12 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, shown: &st
             .pin(Some(0.0), None, Some(0.0), Some(-inset))
             .h(inset)
             .stuck_reveal(0.001);
-        band = band.sticky_bottom(inset).child(veil(surface)).child(skirt);
+        // The shrinking fold fade travels past the backing as soon as the band pins.
+        // Cover just the cut on that first point; let the wider veil ease in as before.
+        band = band.sticky_bottom(inset)
+            .child(veil(surface, VEIL, 0.0).key("fold-veil").stuck_reveal(SETTLE))
+            .child(veil(surface, 6.0, OVERLAP).key("fold-edge").stuck_reveal(1.0))
+            .child(skirt);
     }
     // Clip exactly at the toggle's natural bottom, before any separate quote cards.
     // While shutting, the growth row clips at its presented height (the layout box
@@ -534,14 +552,13 @@ fn backing(surface: Color) -> El {
 
 /// A soft edge over a pinned Show less, so words slide under it rather than cut off at it. Shows
 /// only while the band holds, gone again before it lands on the bubble's bottom.
-fn veil(surface: Color) -> El {
-    el().key("fold-veil")
+fn veil(surface: Color, height: f32, above: f32) -> El {
+    el()
         .inert()
         .a11y_hidden()
-        .pin(Some(0.0), Some(-VEIL), Some(0.0), None)
-        .h(VEIL)
+        .pin(Some(0.0), Some(-height - above), Some(0.0), None)
+        .h(height)
         .linear_gradient(std::f32::consts::PI, smooth_down(surface))
-        .stuck_reveal(SETTLE)
 }
 
 fn toggle<S: TimelineHost>(p: &Pal, id: &str, open: bool, past: bool) -> El {

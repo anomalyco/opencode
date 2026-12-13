@@ -109,7 +109,7 @@ pub(crate) fn system_skip_flags(name: &'static str) -> u64 {
         | "restore.places" | "restore.undo" | "appearance.icons" | "speech.poll"
         | "notifications.poll" | "deep_links.drain" | "flags.poll" | "quote.poll"
         | "line_comments.poll" | "files.reply_links" | "turn_errors.poll" | "go_limit.poll" | "copied.poll"
-        | "diagram.poll" | "background.poll" | "location_missing.poll"
+        | "diagram.poll" | "location_missing.poll"
         | "session_menu.poll_rename" | "session_menu.poll_delete" | "turn_diffs.poll"
         | "review.poll" | "plugin_host.inspector.poll" | "tab_hints.poll" | "tab_preview.poll"
         | "sidebar-sections.poll" | "new_navigation.poll" | "inbox_model.poll"

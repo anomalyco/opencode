@@ -250,8 +250,8 @@ impl QueueHost for App {
             && !session_view::TimelineHost::reduced_motion(self)
     }
 
-    fn pending_launch_gate(&self, prompt: &str) -> Option<rune::Live<f32>> {
-        Some(session_view::TimelineHost::working_state(self).fades.launch(prompt))
+    fn turn_launch_gate(&self, session: &str, prompt: &str) -> Option<rune::Live<f32>> {
+        (!self.busy(session)).then(|| session_view::TimelineHost::working_state(self).fades.launch(prompt))
     }
 
     fn can_write(&self) -> bool {
