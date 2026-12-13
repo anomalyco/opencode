@@ -1,6 +1,6 @@
 import { createEffect, onCleanup, untrack } from "solid-js"
 import { createStore, produce } from "solid-js/store"
-import type { PermissionRequest } from "@opencode/client/promise"
+import { isLocationNotFoundError, type PermissionRequest } from "@opencode/client/promise"
 import type { Data } from "@opencode/client/solid"
 import { abort } from "@opencode/util/abort"
 import { uuid } from "@opencode/util/uuid"
@@ -200,7 +200,8 @@ export function createPermissionAutoApprover(input: { sdk: ServerSDK; data: Data
 
             return true
           })
-          .catch(() => false),
+          // A folder that is gone holds no requests, and no retry brings it back.
+          .catch(isLocationNotFoundError),
       ),
     )
 

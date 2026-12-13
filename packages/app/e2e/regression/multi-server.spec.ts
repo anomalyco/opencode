@@ -12,7 +12,7 @@ import {
   sessionHref,
   type TabSeed,
 } from "../utils/app"
-import { mockServers, type MockServerConfig } from "../utils/mock-server"
+import { mockMissingLocation, mockServers, type MockServerConfig } from "../utils/mock-server"
 import { expectSessionTitle } from "../utils/waits"
 
 const directoryA = "C:/server-a"
@@ -89,11 +89,15 @@ async function setup(
       )
       .toBe(true)
 
+  const listings = (origin: string, directory: string) =>
+    lists.filter((url) => url.origin === origin && url.searchParams.get("location[directory]") === directory).length
+
   return {
     replies,
     sessionGets,
     transport: servers[SERVER]!.transport,
     listed,
+    listings,
     enableAutoAccept: () => enableAutoAccept(page),
   }
 }
@@ -407,6 +411,25 @@ test("auto-accept sweeps again after a reconnect and resyncs active sessions", a
 
   await expect.poll(() => view.replies).toEqual([reply(sessionA.id, "permission-offline-a")])
   expect(view.sessionGets.slice(before)).toContain(sessionA.id)
+})
+
+test("auto-accept sweeps once when a session's folder no longer exists", async ({ page }) => {
+  const gone = session({ id: "ses_server_a_gone", directory: "C:/server-a-gone", title: "Gone session" })
+  await page.clock.install()
+  const view = await setup(page, { tabs: [sessionA.id, gone.id], a: { sessions: [sessionA, childA, gone] } })
+  await mockMissingLocation(page, gone.directory)
+
+  await page.goto(sessionHref(sessionA.id))
+  await expectSessionTitle(page, sessionA.title)
+  await view.enableAutoAccept()
+  await view.listed(SERVER, directoryA)
+  await view.listed(SERVER, gone.directory)
+
+  // A retry would list this folder again after 1 s and after 2 s more.
+  await page.clock.fastForward(1_000)
+  await page.clock.fastForward(2_000)
+  await page.clock.fastForward(10_000)
+  expect(view.listings(SERVER, directoryA)).toBe(1)
 })
 
 test("auto-accept approves a request discovered by opening a session", async ({ page }) => {
