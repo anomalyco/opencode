@@ -136,7 +136,7 @@ const layer = Layer.effect(
     const signatures = yield* ThinkingSignature.Service
 
     // Only non-hidden, non-primary agents this session's effective policy may start, including ones it may ask about.
-    const eligibleTargets = (policy: Permission.Policy.Policy): Effect.Effect<true | ReadonlyArray<string>> =>
+    const eligibleTargets = (policy: Permission.Policy.Policy): Effect.Effect<ReadonlyArray<string>> =>
       Effect.gen(function* () {
         if (!Permission.Policy.hasDeny(policy, "subagent")) {
           const general = yield* agents.get(Agent.ID.make("general"))
@@ -149,7 +149,7 @@ const layer = Layer.effect(
             !explore.hidden &&
             explore.mode !== "primary"
           )
-            return true
+            return ["general", "explore"]
         }
         return (yield* agents.list())
           .flatMap((info) =>
@@ -248,13 +248,9 @@ const layer = Layer.effect(
       const delegate = !Permission.Policy.isActionDenied(policy, "subagent") && depth === undefined
       const targets = delegate ? yield* eligibleTargets(policy) : []
       // A bare subagent tool with no startable agent would be uncallable.
-      if (targets !== true && targets.length === 0) available.hidden.add("subagent")
-      if (!delegate) {
-        // An independent session would otherwise reset the depth chain or escape this agent's deny rules.
-        available.hidden.add("opencode_session_create")
-      }
-      // The prompt tool uses the same depth check at runtime, so it cannot reach another session from here.
-      if (depth !== undefined) available.hidden.add("opencode_session_prompt")
+      if (targets.length === 0) available.hidden.add("subagent")
+      // An independent session would otherwise reset the depth chain or escape this agent's deny rules.
+      if (!delegate) available.hidden.add("opencode_session_create")
       const tools = yield* registry.snapshot(policy, {
         mode,
         services,

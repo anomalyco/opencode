@@ -94,12 +94,10 @@ export const Plugin = {
     ) =>
       Effect.gen(function* () {
         const agent = yield* agents.resolve(agentID ?? session.agent)
-        return Permission.Policy.isActionDenied(
-          Permission.Policy.fromRules(
-            agent?.permissions ?? [{ action: "*", resource: "*", effect: "deny" }],
-            session.permissions ?? [],
-          ),
+        return Permission.isActionDenied(
           "subagent",
+          agent?.permissions ?? [{ action: "*", resource: "*", effect: "deny" }],
+          session.permissions ?? [],
         )
       })
 
@@ -120,7 +118,7 @@ export const Plugin = {
               if (yield* cannotDelegate(from, context.agent))
                 return yield* new ToolFailure({
                   message:
-                    "This session can't start subagents, so it can't create another session to do that work. Do the work here, or use session.prompt with an existing session.",
+                    "This session can't start subagents, so it can't create another session to do that work. Do the work here.",
                 })
               const directory = AbsolutePath.make(
                 FileAccess.resolvePath(from.location.directory, input.directory?.trim() ?? "."),

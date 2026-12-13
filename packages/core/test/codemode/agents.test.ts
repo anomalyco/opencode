@@ -410,15 +410,17 @@ await llm("x", { model: "openai/gpt-5#high" })`,
 
 describe("instructions", () => {
   test("shows only the targets a session can start", async () => {
-    const full = await Effect.runPromise(CodeModeAgents.instructions(true, ["general", "explore"])[0]!.read)
-    const legacy = await Effect.runPromise(CodeModeAgents.instructions(true)[0]!.read)
-    const generalOnly = await Effect.runPromise(CodeModeAgents.instructions(true, ["general"])[0]!.read)
-    const narrow = await Effect.runPromise(CodeModeAgents.instructions(true, ["reviewer", "planner"])[0]!.read)
-    const llmOnly = await Effect.runPromise(CodeModeAgents.instructions(true, [])[0]!.read)
+    const read = (targets?: ReadonlyArray<string>) =>
+      Effect.runPromise(CodeModeAgents.instructions(true, targets)[0]!.read)
+    const full = await read(["general", "explore"])
+    const defaulted = await read()
+    const generalOnly = await read(["general"])
+    const narrow = await read(["reviewer", "planner"])
+    const llmOnly = await read([])
     expect(typeof full === "string" && full).toContain("agent.start(")
     expect(typeof full === "string" && full).toContain("Handles close automatically when `execute` returns")
     expect(typeof full === "string" && full).toContain('default `"general"`')
-    expect(legacy).toEqual(full)
+    expect(defaulted).toEqual(full)
     expect(typeof generalOnly === "string" && generalOnly).toContain(
       'default `"general"`; this session can start: `"general"`',
     )

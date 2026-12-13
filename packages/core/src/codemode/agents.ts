@@ -251,35 +251,29 @@ const llmOnlyGuide = `## llm() in Code Mode
 Scripts you run with \`execute\` also have this global:
 - \`await llm(prompt, { schema?, system?, model?, label?, retries? })\` makes one fast model call with no tools and no history (defaults to the model's low variant; pass \`model: "providerID/modelID#variant"\` to pick another, see \`tools.opencode.models\`). Use it whenever the script already has the text to classify, extract, summarize or verify. After any usage/rate limit, no more calls start.`
 
-/** Describes eligible targets, or undefined for the unchanged general/explore guide. */
-const guideTargets = (targets: ReadonlyArray<string>) => {
-  const general = targets.includes("general")
-  // The generic guide only fits when general and explore are the whole eligible set.
-  if (targets.length === 2 && general && targets.includes("explore")) return undefined
-  const available = targets.map((id) => `\`"${id}"\``).join(", ")
-  return general
-    ? `default \`"general"\`; this session can start: ${available}`
-    : `\`agent\` option is required: the default \`"general"\` agent is not available; this session can start: ${available}`
-}
-
 const guideFor = (targets: ReadonlyArray<string>) => {
-  const detail = guideTargets(targets)
-  return detail === undefined ? guide() : guide(detail)
+  // The established guide already fits when general and explore are the whole eligible set.
+  if (targets.length === 2 && targets.includes("general") && targets.includes("explore")) return guide()
+  const available = targets.map((id) => `\`"${id}"\``).join(", ")
+  return guide(
+    targets.includes("general")
+      ? `default \`"general"\`; this session can start: ${available}`
+      : `\`agent\` option is required: the default \`"general"\` agent is not available; this session can start: ${available}`,
+  )
 }
 
 const instructionsKey = Instructions.Key.make("core/codemode-agents")
 const instructionsCodec = Schema.toCodecJson(Schema.String)
 
-/**
- * The short guide to agent(), agent.start() and llm(), sent while the session's Code Mode has them.
- * The spawn boolean is the older form: false means no targets, true keeps the general/explore guide.
- */
-export const instructions = (enabled: boolean, targets: ReadonlyArray<string> | boolean = true): Instructions.List => {
-  const eligible = typeof targets === "boolean" ? (targets ? ["general", "explore"] : []) : targets
-  return Instructions.make({
+/** The short guide to agent(), agent.start() and llm(), sent while the session's Code Mode has them. */
+export const instructions = (
+  enabled: boolean,
+  targets: ReadonlyArray<string> = ["general", "explore"],
+): Instructions.List =>
+  Instructions.make({
     key: instructionsKey,
     codec: instructionsCodec,
-    read: Effect.succeed(!enabled ? Instructions.removed : eligible.length === 0 ? llmOnlyGuide : guideFor(eligible)),
+    read: Effect.succeed(!enabled ? Instructions.removed : targets.length === 0 ? llmOnlyGuide : guideFor(targets)),
     render: {
       initial: (text) => text,
       changed: (previous, current) =>
@@ -289,7 +283,6 @@ export const instructions = (enabled: boolean, targets: ReadonlyArray<string> | 
       removed: () => "agent(), agent.start() and llm() are no longer available in Code Mode scripts.",
     },
   })
-}
 
 /** The script's `agent` (including `agent.start`) and `llm` globals. */
 export const extension = Extension.make({

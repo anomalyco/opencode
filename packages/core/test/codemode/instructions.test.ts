@@ -131,20 +131,6 @@ describe("CodeModeInstructions", () => {
     }),
   )
 
-  it.effect("updates the advertised targets when the eligible set narrows", () =>
-    Effect.gen(function* () {
-      const guide = (targets: ReadonlyArray<string>) => CodeModeAgents.instructions(true, targets)
-      const full = yield* readInitial(guide(["general", "explore"]))
-      const narrow = yield* readUpdate(guide(["reviewer"]), full)
-      expect(narrow.text).toContain("`agent` option is required")
-      expect(narrow.text).toContain('"reviewer"')
-      expect(narrow.text).not.toContain('default `"general"`, use')
-      expect((yield* readUpdate(guide([]), narrow)).text).toStartWith(
-        "agent() and agent.start() are no longer available in Code Mode scripts; llm() still is.",
-      )
-    }),
-  )
-
   it.effect("stores a canonical sorted snapshot so registration order does not churn history", () => {
     const alpha = {
       name: "alpha",

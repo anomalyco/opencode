@@ -28,6 +28,7 @@ import { PluginSupervisor } from "@opencode/core/plugin/supervisor"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
+import { SessionContext } from "@opencode/core/session/context"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionRestart } from "@opencode/core/session/execution/restart"
@@ -37,16 +38,19 @@ import { SubagentJob } from "@opencode/core/session/subagent-job"
 import { Skill } from "@opencode/core/skill"
 import { Tool } from "@opencode/core/tool"
 import { CodeModeAgentsPlugin } from "@opencode/core/tool/plugin/codemode-agents"
+import { CrossSessionTools } from "@opencode/core/tool/plugin/cross-session"
 import { CallID } from "@opencode/schema/tool"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
 import { Context, Deferred, Effect, Fiber, Layer, Ref, Result, Schema, Stream } from "effect"
 import { tempGlobalLayer } from "./fixture/global"
 import { offlineModels } from "./fixture/models"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
-import { noToolCalls, registerToolPlugin } from "./lib/tool"
+import { readInitial, readUpdate } from "./lib/instructions"
+import { codeModeListings, noToolCalls, registerToolPlugin } from "./lib/tool"
 import { languageModel } from "../../ai/test/lib/model"
 
 const e2e = testEffect(Layer.empty)
@@ -59,6 +63,9 @@ const pluginSupervisor = (captured: Ref.Ref<CodeModeAgents.Implementation | unde
         const hooks = yield* PluginHooks.Service
         const registry = yield* CodeModeAgents.Service
         yield* registerToolPlugin(SubagentTool.Plugin, {}, (name, callback) => hooks.register("tool", name, callback))
+        yield* registerToolPlugin(CrossSessionTools.Plugin, {}, (name, callback) =>
+          hooks.register("tool", name, callback),
+        )
         yield* registerToolPlugin(CodeModeAgentsPlugin.Plugin, {
           session: { hook: (name, callback, options) => hooks.register("session", name, callback, options) },
         })
@@ -74,6 +81,7 @@ const pluginSupervisor = (captured: Ref.Ref<CodeModeAgents.Implementation | unde
       Environment.node,
       FileAccess.node,
       Flag.node,
+      FSUtil.node,
       Job.node,
       Location.node,
       Model.node,
@@ -135,7 +143,7 @@ const harness = Effect.fnUntraced(function* (depth?: number) {
   yield* Effect.promise(() =>
     Bun.write(
       path.join(dir.path, "opencode.json"),
-      JSON.stringify({ experimental: { codemode_agents: true, subagent_depth: depth } }),
+      JSON.stringify({ experimental: { codemode_agents: true, session_tools: true, subagent_depth: depth } }),
     ),
   )
   const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
@@ -177,6 +185,7 @@ const harness = Effect.fnUntraced(function* (depth?: number) {
       .pipe(Effect.as(agents)),
   ).pipe(Effect.provide(locations.get(location)))
   const sessions = Context.get(context, Session.Service)
+  const sessionContext = Context.get(yield* locations.contextEffect(location), SessionContext.Service)
   const jobs = Context.get(context, Job.Service)
   const execution = Context.get(context, SessionExecution.Service)
   const parent = yield* sessions.create({
@@ -209,11 +218,28 @@ const harness = Effect.fnUntraced(function* (depth?: number) {
   const store = Context.get(context, SessionStore.Service)
   const restart = Context.get(context, SessionRestart.Service)
   const implementation = yield* Ref.get(captured)
-  return { sessions, agents, parent, llm, run, store, restart, implementation, jobs, execution, locations, location }
+  return {
+    sessions,
+    sessionContext,
+    agents,
+    parent,
+    llm,
+    run,
+    store,
+    restart,
+    implementation,
+    jobs,
+    execution,
+    locations,
+    location,
+  }
 })
 
 const toolNames = (request: LLMRequest) => request.tools.map((tool) => tool.name)
 const text = (request: LLMRequest) => JSON.stringify(request.messages)
+const names = (selected: SessionContext.Selection) => selected.tools.definitions.map((tool) => tool.name)
+const paths = (selected: SessionContext.Selection) =>
+  codeModeListings(selected.tools.codeModeCatalog!).map((entry) => entry.path)
 
 describe("agent()", () => {
   e2e.live("returns the value a child recorded through structured_output, after it fixed what failed the schema", () =>
@@ -279,6 +305,91 @@ return { denied, allowed }`,
         { reviewer: [TestLLM.text("hi", "child-target")] },
       )
       expect(JSON.parse(result)).toEqual({ denied: "Permission denied: subagent", allowed: "hi" })
+    }),
+  )
+
+  e2e.live("advertises only the subagent targets this policy can start, including ask", () =>
+    Effect.gen(function* () {
+      const h = yield* harness()
+      yield* h.agents.transform((editor) => {
+        for (const id of ["general", "explore", "reviewer", "planner", "hidden"])
+          editor.update(Agent.ID.make(id), (agent) => void (agent.mode = "subagent"))
+        editor.update(Agent.ID.make("hidden"), (agent) => void (agent.hidden = true))
+        editor.update(Agent.ID.make("only-primary"), (agent) => void (agent.mode = "primary"))
+        editor.update(Agent.ID.make("root"), (agent) => {
+          agent.mode = "primary"
+          agent.permissions = [{ action: "*", resource: "*", effect: "allow" }]
+        })
+        editor.update(Agent.ID.make("build"), (agent) => {
+          agent.permissions.push(
+            { action: "*", resource: "*", effect: "allow" },
+            { action: "subagent", resource: "*", effect: "deny" },
+            { action: "subagent", resource: "general", effect: "allow" },
+            { action: "subagent", resource: "explore", effect: "allow" },
+            { action: "subagent", resource: "reviewer", effect: "allow" },
+            { action: "subagent", resource: "planner", effect: "ask" },
+          )
+        })
+      })
+
+      // Created before the parent's session permissions narrow, so the children inherit an unrestricted policy.
+      const child = yield* h.sessions.create({ parentID: h.parent.id, agent: Agent.ID.make("root") })
+      const deep = yield* h.sessions.create({ parentID: child.id, agent: Agent.ID.make("root") })
+
+      const selected = yield* h.sessionContext.select(h.parent.id)
+      const first = yield* readInitial(selected.instructions)
+      expect(first.text).toContain("this session can start")
+      for (const id of ["general", "explore", "reviewer", "planner"]) expect(first.text).toContain(`"${id}"`)
+      expect(first.text).not.toContain('"hidden"')
+      expect(first.text).not.toContain('"only-primary"')
+      expect(names(selected)).toContain("subagent")
+      expect(paths(selected)).toContain("opencode.session.create")
+
+      // A session-level deny narrows the advertised set without a new agent policy.
+      yield* h.sessions.setPermissions({
+        sessionID: h.parent.id,
+        permissions: [{ action: "subagent", resource: "reviewer", effect: "deny" }],
+      })
+      const narrowed = yield* h.sessionContext.select(h.parent.id)
+      const update = yield* readUpdate(narrowed.instructions, first)
+      expect(update.changed).toBe(true)
+      expect(update.text).not.toContain('"reviewer"')
+      expect(update.text).toContain('"planner"')
+
+      // With every target denied, neither the subagent tool nor a new root session can delegate.
+      yield* h.sessions.setPermissions({
+        sessionID: h.parent.id,
+        permissions: [
+          { action: "subagent", resource: "general", effect: "deny" },
+          { action: "subagent", resource: "explore", effect: "deny" },
+          { action: "subagent", resource: "reviewer", effect: "deny" },
+          { action: "subagent", resource: "planner", effect: "deny" },
+        ],
+      })
+      const none = yield* h.sessionContext.select(h.parent.id)
+      expect(names(none)).not.toContain("subagent")
+      expect((yield* readInitial(none.instructions)).text).toContain("## llm() in Code Mode")
+
+      // A whole-action deny also removes root session creation, while explicit prompts stay available.
+      yield* h.sessions.setPermissions({
+        sessionID: h.parent.id,
+        permissions: [{ action: "subagent", resource: "*", effect: "deny" }],
+      })
+      const denied = yield* h.sessionContext.select(h.parent.id)
+      expect(paths(denied)).not.toContain("opencode.session.create")
+      expect(paths(denied)).toContain("opencode.session.prompt")
+
+      // One level down, general is still the default target; at the depth limit nothing can delegate.
+      const near = yield* h.sessionContext.select(child.id)
+      expect(names(near)).toContain("subagent")
+      expect(paths(near)).toContain("opencode.session.create")
+      expect((yield* readInitial(near.instructions)).text).toContain(
+        'default `"general"`, use `"explore"` for read-only work',
+      )
+      const atLimit = yield* h.sessionContext.select(deep.id)
+      expect(names(atLimit)).not.toContain("subagent")
+      expect(paths(atLimit)).not.toContain("opencode.session.create")
+      expect((yield* readInitial(atLimit.instructions)).text).toContain("## llm() in Code Mode")
     }),
   )
 

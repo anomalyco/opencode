@@ -1,6 +1,5 @@
-import { afterAll, describe, expect, test } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { Agent } from "@opencode/core/agent"
-import { CodeModeAgents } from "@opencode/core/codemode/agents"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { FileMutation } from "@opencode/core/file-mutation"
 import { FileWrite } from "@opencode/core/file-write"
@@ -13,30 +12,23 @@ import { Location } from "@opencode/core/location"
 import { Mcp } from "@opencode/core/mcp/index"
 import { Model } from "@opencode/core/model"
 import { AgentPlugin } from "@opencode/core/plugin/agent"
-import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Provider } from "@opencode/core/provider"
 import { ReferenceInstructions } from "@opencode/core/reference/instructions"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionContext } from "@opencode/core/session/context"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
-import { SubagentJob } from "@opencode/core/session/subagent-job"
 import { SkillInstructions } from "@opencode/core/skill/instructions"
 import { Tool } from "@opencode/core/tool"
-import { CrossSessionTools } from "@opencode/core/tool/plugin/cross-session"
 import { modelTools } from "@opencode/core/tool/model-policy"
-import { SubagentTool } from "@opencode/core/tool/plugin/subagent"
 import { EditTool } from "@opencode/core/tool/plugin/edit"
 import { PatchTool } from "@opencode/core/tool/plugin/patch"
 import { WriteTool } from "@opencode/core/tool/plugin/write"
 import { WebSearch } from "@opencode/core/websearch"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Effect, Layer, Schema } from "effect"
-import fs from "fs"
-import os from "os"
-import path from "path"
 import { testEffect } from "./lib/effect"
-import { readInitial, readUpdate } from "./lib/instructions"
+import { readInitial } from "./lib/instructions"
 import { codeModeListings, registerToolPlugin, toolIdentity } from "./lib/tool"
 import { PluginTestLayer } from "./plugin/fixture"
 import { agentHost, host } from "./plugin/host"
@@ -112,51 +104,31 @@ describe("modelTools", () => {
 })
 
 const emptyInstructions = () => Effect.succeed(Instructions.empty)
-const codeModeAgents = {
-  agent: {
-    start: () => Effect.die("agent() is not used by these tests"),
-    wait: () => Effect.die("agent() is not used by these tests"),
-    cancel: () => Effect.void,
-  },
-  start: () => Effect.die("agent.start() is not used by these tests"),
-  llm: () => Effect.die("llm() is not used by these tests"),
-} satisfies CodeModeAgents.Implementation
-const makeContextLayer = (overrides: string | undefined, directory = "/project") =>
+const makeContextLayer = (overrides: string | undefined) =>
   Layer.mergeAll(
     PluginTestLayer,
-    AppNodeBuilder.build(
-      LayerNode.group([SessionContext.node, FileMutation.node, FileWrite.node, Formatter.node, SubagentJob.node]),
-      [
-        Location.node.replace(Location.boundNode({ directory: AbsolutePath.make(directory) })),
-        Mcp.node.replace(
-          Layer.mock(Mcp.Service, {
-            awaitStartup: () => Effect.void,
-            instructions: () => Effect.succeed([{ server: Mcp.ServerName.make("alpha"), instructions: "Alpha docs" }]),
-            tools: () =>
-              Effect.succeed([
-                { server: Mcp.ServerName.make("alpha"), name: "search", inputSchema: { type: "object" } },
-              ]),
-          }),
-        ),
-        InstructionBuiltIns.node.replace(Layer.mock(InstructionBuiltIns.Service, { load: emptyInstructions })),
-        InstructionDiscovery.node.replace(
-          Layer.mock(InstructionDiscovery.Service, {
-            project: true,
-            global: true,
-            claude: true,
-            load: emptyInstructions,
-          }),
-        ),
-        SkillInstructions.node.replace(Layer.mock(SkillInstructions.Service, { load: emptyInstructions })),
-        ReferenceInstructions.node.replace(Layer.mock(ReferenceInstructions.Service, { load: emptyInstructions })),
-        CodeModeAgents.node.replace(
-          Layer.succeed(
-            CodeModeAgents.Service,
-            CodeModeAgents.Service.of({ register: () => Effect.void, current: Effect.succeed(codeModeAgents) }),
-          ),
-        ),
-      ],
-    ),
+    AppNodeBuilder.build(LayerNode.group([SessionContext.node, FileMutation.node, FileWrite.node, Formatter.node]), [
+      Location.node.replace(Location.boundNode({ directory: AbsolutePath.make("/project") })),
+      Mcp.node.replace(
+        Layer.mock(Mcp.Service, {
+          awaitStartup: () => Effect.void,
+          instructions: () => Effect.succeed([{ server: Mcp.ServerName.make("alpha"), instructions: "Alpha docs" }]),
+          tools: () =>
+            Effect.succeed([{ server: Mcp.ServerName.make("alpha"), name: "search", inputSchema: { type: "object" } }]),
+        }),
+      ),
+      InstructionBuiltIns.node.replace(Layer.mock(InstructionBuiltIns.Service, { load: emptyInstructions })),
+      InstructionDiscovery.node.replace(
+        Layer.mock(InstructionDiscovery.Service, {
+          project: true,
+          global: true,
+          claude: true,
+          load: emptyInstructions,
+        }),
+      ),
+      SkillInstructions.node.replace(Layer.mock(SkillInstructions.Service, { load: emptyInstructions })),
+      ReferenceInstructions.node.replace(Layer.mock(ReferenceInstructions.Service, { load: emptyInstructions })),
+    ]),
   ).pipe(Layer.provide(Layer.succeed(Flag.Overrides, overrides)))
 
 const setupContext = Effect.gen(function* () {
@@ -227,23 +199,16 @@ const setupContext = Effect.gen(function* () {
     })
   })
 
-  const select = (
-    providerID: string,
-    id: string,
-    permissions?: Session.Info["permissions"],
-    agent?: Agent.ID,
-    directory = "/project",
-  ) =>
+  const select = (providerID: string, id: string, permissions?: Session.Info["permissions"]) =>
     sessions
       .create({
-        location: Location.Ref.make({ directory: AbsolutePath.make(directory) }),
+        location: Location.Ref.make({ directory: AbsolutePath.make("/project") }),
         model: Model.Ref.make({ providerID: Provider.ID.make(providerID), id: Model.ID.make(id) }),
         ...(permissions ? { permissions } : {}),
-        ...(agent ? { agent } : {}),
       })
       .pipe(Effect.flatMap((session) => context.select(session.id)))
 
-  return { registry, websearch, context, select, sessions }
+  return { registry, websearch, context, select }
 })
 
 const names = (selected: SessionContext.Selection) => selected.tools.definitions.map((tool) => tool.name)
@@ -263,10 +228,6 @@ const selectExplore = Effect.gen(function* () {
 })
 const defaultIt = testEffect(makeContextLayer(undefined))
 const codeModeIt = testEffect(makeContextLayer("full_codemode"))
-const codeModeAgentsIt = testEffect(makeContextLayer("full_codemode,codemode_agents,session_tools"))
-const depthDirectory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "model-policy-depth-")))
-afterAll(() => fs.rmSync(depthDirectory, { recursive: true, force: true }))
-const depthIt = testEffect(makeContextLayer("full_codemode,codemode_agents,session_tools", depthDirectory))
 
 describe("SessionContext.select model tool policy", () => {
   defaultIt.effect("keeps built-in tools direct when full_codemode is off", () =>
@@ -363,205 +324,7 @@ describe("SessionContext.select model tool policy", () => {
           input: { code: 'try { await Bun.write("notes.txt", "x") } catch (error) { return error.message }' },
         },
       })
-      expect(result.content?.map((part) => (part.type === "text" ? part.text : "")).join("")).toBe(
-        "Permission denied: edit",
-      )
-    }),
-  )
-})
-
-const builtinAgents = Effect.gen(function* () {
-  const agents = yield* Agent.Service
-  yield* AgentPlugin.Plugin.effect(host({ agent: agentHost(agents) }))
-})
-
-const subagentTools = Effect.gen(function* () {
-  const hooks = yield* PluginHooks.Service
-  yield* registerToolPlugin(SubagentTool.Plugin, {}, (name, callback) => hooks.register("tool", name, callback))
-})
-
-describe("SessionContext Code Mode agent targets", () => {
-  codeModeAgentsIt.effect("keeps the general guide when all subagent targets are allowed", () =>
-    Effect.gen(function* () {
-      const { select } = yield* setupContext
-      yield* builtinAgents
-      const selected = yield* select("openai", "gpt-5")
-      const text = (yield* readInitial(selected.instructions)).text
-      expect(text).toContain('default `"general"`, use `"explore"` for read-only work')
-    }),
-  )
-
-  codeModeAgentsIt.effect("lists custom eligible targets and updates when the set narrows", () =>
-    Effect.gen(function* () {
-      const { context, select, sessions } = yield* setupContext
-      yield* builtinAgents
-      const agents = yield* Agent.Service
-      yield* agents.transform((editor) => {
-        editor.update(Agent.ID.make("lead"), (agent) => {
-          agent.mode = "primary"
-          agent.permissions = [
-            { action: "*", resource: "*", effect: "allow" },
-            { action: "subagent", resource: "*", effect: "deny" },
-            { action: "subagent", resource: "general", effect: "allow" },
-            { action: "subagent", resource: "explore", effect: "allow" },
-            { action: "subagent", resource: "reviewer", effect: "allow" },
-          ]
-        })
-        editor.update(Agent.ID.make("reviewer"), (agent) => void (agent.mode = "subagent"))
-      })
-      const selected = yield* select("openai", "gpt-5", undefined, Agent.ID.make("lead"))
-      const first = yield* readInitial(selected.instructions)
-      expect(first.text).toContain("this session can start")
-      expect(first.text).toContain('"reviewer"')
-
-      yield* sessions.setPermissions({
-        sessionID: selected.session.id,
-        permissions: [
-          { action: "*", resource: "*", effect: "allow" },
-          { action: "subagent", resource: "*", effect: "deny" },
-          { action: "subagent", resource: "general", effect: "allow" },
-          { action: "subagent", resource: "explore", effect: "allow" },
-          { action: "subagent", resource: "reviewer", effect: "deny" },
-        ],
-      })
-      const next = yield* context.select(selected.session.id)
-      const update = yield* readUpdate(next.instructions, first)
-      expect(update.changed).toBe(true)
-      expect(update.text).not.toContain('"reviewer"')
-    }),
-  )
-
-  codeModeAgentsIt.effect("lists only eligible targets and requires an explicit agent when general is denied", () =>
-    Effect.gen(function* () {
-      const { select } = yield* setupContext
-      yield* builtinAgents
-      const agents = yield* Agent.Service
-      yield* agents.transform((editor) => {
-        editor.update(Agent.ID.make("lead"), (agent) => {
-          agent.mode = "primary"
-          agent.permissions = [
-            { action: "*", resource: "*", effect: "allow" },
-            { action: "subagent", resource: "*", effect: "deny" },
-            { action: "subagent", resource: "reviewer", effect: "allow" },
-            { action: "subagent", resource: "planner", effect: "ask" },
-          ]
-        })
-        editor.update(Agent.ID.make("reviewer"), (agent) => void (agent.mode = "subagent"))
-        editor.update(Agent.ID.make("planner"), (agent) => void (agent.mode = "subagent"))
-        editor.update(Agent.ID.make("hidden"), (agent) => {
-          agent.mode = "subagent"
-          agent.hidden = true
-        })
-        editor.update(Agent.ID.make("only-primary"), (agent) => void (agent.mode = "primary"))
-      })
-      const selected = yield* select("openai", "gpt-5", undefined, Agent.ID.make("lead"))
-      const text = (yield* readInitial(selected.instructions)).text
-      expect(text).toContain("`agent` option is required")
-      expect(text).toContain('"reviewer"')
-      expect(text).toContain('"planner"')
-      expect(text).not.toContain('"hidden"')
-      expect(text).not.toContain('"only-primary"')
-      expect(text).not.toContain('default `"general"`, use')
-    }),
-  )
-
-  codeModeAgentsIt.effect("hides the direct subagent tool when specific denies leave no targets", () =>
-    Effect.gen(function* () {
-      const { select } = yield* setupContext
-      yield* subagentTools
-      yield* builtinAgents
-      const agents = yield* Agent.Service
-      yield* agents.transform((editor) =>
-        editor.update(Agent.ID.make("lead"), (agent) => {
-          agent.mode = "primary"
-          agent.permissions = [
-            { action: "*", resource: "*", effect: "allow" },
-            { action: "subagent", resource: "general", effect: "deny" },
-            { action: "subagent", resource: "explore", effect: "deny" },
-          ]
-        }),
-      )
-      const selected = yield* select("openai", "gpt-5", undefined, Agent.ID.make("lead"))
-      expect(names(selected)).not.toContain("subagent")
-      expect((yield* readInitial(selected.instructions)).text).toContain("## llm() in Code Mode")
-    }),
-  )
-
-  codeModeAgentsIt.effect("offers llm() alone when no subagent target is eligible", () =>
-    Effect.gen(function* () {
-      const { select } = yield* setupContext
-      yield* builtinAgents
-      const agents = yield* Agent.Service
-      yield* agents.transform((editor) =>
-        editor.update(Agent.ID.make("lead"), (agent) => {
-          agent.mode = "primary"
-          agent.permissions = [
-            { action: "*", resource: "*", effect: "allow" },
-            { action: "subagent", resource: "*", effect: "deny" },
-          ]
-        }),
-      )
-      const selected = yield* select("openai", "gpt-5", undefined, Agent.ID.make("lead"))
-      const text = (yield* readInitial(selected.instructions)).text
-      expect(text).toContain("## llm() in Code Mode")
-      expect(text).not.toContain("await agent(")
-    }),
-  )
-
-  depthIt.effect("hides cross-session creation when subagents are denied or depth is exhausted", () =>
-    Effect.gen(function* () {
-      const { context, select, sessions } = yield* setupContext
-      yield* registerToolPlugin(CrossSessionTools.Plugin)
-      yield* subagentTools
-      yield* builtinAgents
-      const agents = yield* Agent.Service
-      yield* agents.transform((editor) => {
-        editor.update(Agent.ID.make("lead-reviewer"), (agent) => {
-          agent.mode = "primary"
-          agent.permissions = [
-            { action: "*", resource: "*", effect: "allow" },
-            { action: "subagent", resource: "*", effect: "deny" },
-            { action: "subagent", resource: "reviewer", effect: "allow" },
-          ]
-        })
-        editor.update(Agent.ID.make("lead-denied"), (agent) => {
-          agent.mode = "primary"
-          agent.permissions = [
-            { action: "*", resource: "*", effect: "allow" },
-            { action: "subagent", resource: "*", effect: "deny" },
-          ]
-        })
-        editor.update(Agent.ID.make("reviewer"), (agent) => void (agent.mode = "subagent"))
-      })
-
-      // A normal session and one with a narrow, still-usable target keep creation available.
-      expect(paths(yield* select("openai", "gpt-5", undefined, undefined, depthDirectory))).toContain(
-        "opencode.session.create",
-      )
-      expect(
-        paths(yield* select("openai", "gpt-5", undefined, Agent.ID.make("lead-reviewer"), depthDirectory)),
-      ).toContain("opencode.session.create")
-
-      // A blanket deny removes creation without taking away cross-session prompts.
-      const denied = yield* select("openai", "gpt-5", undefined, Agent.ID.make("lead-denied"), depthDirectory)
-      expect(paths(denied)).not.toContain("opencode.session.create")
-      expect(paths(denied)).toContain("opencode.session.prompt")
-
-      const root = yield* sessions.create({
-        location: Location.Ref.make({ directory: AbsolutePath.make(depthDirectory) }),
-      })
-      const child = yield* sessions.create({ parentID: root.id })
-      // At depth 1 under the default limit of 2, delegation still works.
-      const near = yield* context.select(child.id)
-      expect(names(near)).toContain("subagent")
-      expect((yield* readInitial(near.instructions)).text).toContain("await agent(")
-
-      // At the depth limit, reaching other sessions is blocked at runtime, so discovery hides both tools.
-      const nested = yield* sessions.create({ parentID: child.id })
-      const deep = yield* context.select(nested.id)
-      expect(paths(deep)).not.toContain("opencode.session.create")
-      expect(paths(deep)).not.toContain("opencode.session.prompt")
-      expect((yield* readInitial(deep.instructions)).text).toContain("## llm() in Code Mode")
+      expect(result.content?.map((part) => (part.type === "text" ? part.text : "")).join("")).toBe("Permission denied: edit")
     }),
   )
 })
