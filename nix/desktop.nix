@@ -37,6 +37,7 @@
   nss,
   openssl,
   pango,
+  sqlite,
   vulkan-loader,
   wayland,
   zstd,
@@ -213,7 +214,7 @@ rustPlatform.buildRustPackage (finalAttrs: {
     darwin.autoSignDarwinBinariesHook
   ];
 
-  buildInputs = [ zstd ] ++ lib.optionals stdenv.hostPlatform.isLinux linuxRuntimeLibs;
+  buildInputs = [ sqlite zstd ] ++ lib.optionals stdenv.hostPlatform.isLinux linuxRuntimeLibs;
 
   desktopItems = lib.optional stdenv.hostPlatform.isLinux (makeDesktopItem {
     name = "ai.opencode.desktop";
