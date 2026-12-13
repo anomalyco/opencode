@@ -270,7 +270,7 @@ pub(super) fn turn_tail<S: TimelineHost>(
     let interrupted = state.state == TurnTailState::Interrupted;
     let fades = state.mask.map(|_| &s.working_state().fades);
     let landing = fades.is_some_and(|f| row_key.strip_prefix("tail-").is_some_and(|turn| f.launched(turn)));
-    let tail_fold = if landing && reply.is_none() && detail.tail >= super::rhythm::L - crate::working::LANE_TEXT_TOP - 0.5
+    let tail_fold = if landing && reply.is_none() && (detail.prompt_lead || detail.tail >= super::rhythm::L - crate::working::LANE_TEXT_TOP - 0.5)
         && s.smooth_timeline() && !s.reduced_motion()
     {
         TailFold::Landing

@@ -117,7 +117,7 @@ impl SpanBuilder {
         }
     }
 
-    pub fn flush_pending(&mut self, t: &Transcript) {
+    pub fn flush_pending(&mut self, t: &Transcript, next: Option<&RowSpec>) {
         if self.pending.is_empty() {
             self.shell_gaps.clear();
             return;
@@ -125,7 +125,7 @@ impl SpanBuilder {
         let has_above = self.older || self.chunks_rows > 0;
         space_shells(&mut self.pending, std::mem::take(&mut self.shell_gaps));
         dividers::pair_switches(t, &mut self.pending);
-        rhythm::insert_gaps(t, has_above, &mut self.pending);
+        rhythm::insert_gaps(t, has_above, &mut self.pending, next);
         dividers::stack(t, &mut self.pending);
         rhythm::space(t, self.tiles, &mut self.pending);
         if !self.pending.is_empty() {
@@ -164,7 +164,7 @@ impl SpanBuilder {
     }
 
     fn finish(mut self, t: &Transcript) -> SpanOut {
-        self.flush_pending(t);
+        self.flush_pending(t, None);
         SpanOut { chunks: self.chunks, turns: self.turns }
     }
 }
@@ -691,6 +691,10 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
             out.pending.splice(at..at, notices);
             let at = at + reports;
             let tail = out.tail_extra(t, at);
+            let interrupted = !tail_busy && (inp.stopped() || crate::run_state::aborted(&t.messages[last]));
+            // When an empty turn finishes, the gap folds away during the last
+            // Working fade. Do not move its height back into the fading row.
+            let after_prompt = open.reply.is_none() && rhythm::last_prompt_key(&out.pending[..at]).is_some();
             out.pending.insert(at, RowSpec {
                 key: format!("tail-{}", open.turn),
                 content: RowContent::TurnTail {
@@ -698,14 +702,14 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
                     anchor: last_ix.get_u32(),
                     detail: Box::new(super::TurnTailDetail {
                         run: run_key(t, shown, &open.turn).into_boxed_str(),
-                        tail,
+                        tail: if after_prompt { tail - rhythm::PROMPT_LEAD } else { tail },
+                        prompt_lead: after_prompt && (tail_busy || interrupted),
                         busy: tail_busy,
                     }),
                 },
                 streaming: false,
             });
             if let Some(RowSpec { content: RowContent::TurnDiff { detail, .. }, .. }) = out.pending.get_mut(at + 1) {
-                let interrupted = !tail_busy && (inp.stopped() || crate::run_state::aborted(&t.messages[last]));
                 let sources = !tail_busy && open.reply.is_some_and(|i| super::parts::sources_of(s, t, i.get()).is_some());
                 let (copy_y, lane_h) = super::tail::geometry(t, open.reply.map(MsgIx::get), sources && !interrupted, interrupted, tail);
                 let footer = super::tail::lane_footer(copy_y, open.reply.is_some(), interrupted);

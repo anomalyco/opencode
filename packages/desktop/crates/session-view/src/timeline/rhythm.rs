@@ -33,6 +33,10 @@ pub const M: f32 = 20.0;
 /// The large gap: around each thing the user did, and wherever a block starts
 /// (`--timeline-gap-l`).
 pub const L: f32 = 32.0;
+/// The prompt owns this part of the gap whether Working or the first reply follows it
+/// (packages/app/src/session/timeline/message-timeline.tsx, StatusLane). Keep it on
+/// one growth track: a folding tail can shed it faster than streaming text opens.
+pub(super) const PROMPT_LEAD: f32 = L - M;
 /// A notice's room over it where nothing here spaces it (under a divider or a footer).
 pub const NOTICE_PT: f32 = 12.0;
 
@@ -371,11 +375,29 @@ fn gap(above: Edges, below: Edges) -> f32 {
     }
 }
 
+pub(super) fn last_prompt_key(rows: &[RowSpec]) -> Option<&str> {
+    let row = rows.last()?;
+    matches!(row.content, RowContent::User { .. } | RowContent::UserImages { .. }).then_some(&row.key)
+}
+
+fn starts_reply(row: &RowContent) -> bool {
+    matches!(row, RowContent::TurnText { .. } | RowContent::Turn { .. } | RowContent::Error { .. }
+        | RowContent::PendingNotice(..) | RowContent::Notice { .. })
+}
+
+fn prompt_lead(key: &str) -> RowSpec {
+    RowSpec {
+        key: format!("gap-reply-{key}"),
+        content: RowContent::Gap { height: PROMPT_LEAD, divider: None },
+        streaming: false,
+    }
+}
+
 /// Inserts standalone [`RowContent::Gap`] rows (`TimelineRow.TurnGap`, `timeline-next/projection.ts`)
 /// before non-joined prompts, dividers, and compaction error cards whenever rows exist above them
 /// (`has_above || i > 0`), keeping inter-row spacing out of collapsible rows' `.clip_soft(0.0)`
 /// boxes while preserving adjacent `joined_row_face("bubble")` prompt runs (`above == true`).
-pub(super) fn insert_gaps(t: &Transcript, has_above: bool, out: &mut Vec<RowSpec>) {
+pub(super) fn insert_gaps(t: &Transcript, has_above: bool, out: &mut Vec<RowSpec>, next: Option<&RowSpec>) {
     if out.is_empty() {
         return;
     }
@@ -414,7 +436,24 @@ pub(super) fn insert_gaps(t: &Transcript, has_above: bool, out: &mut Vec<RowSpec
                 streaming: false,
             });
         }
+        if let Some(key) = last_prompt_key(out) {
+            match &mut row.content {
+                first if starts_reply(first) => out.push(prompt_lead(key)),
+                RowContent::TurnTail { detail, .. } if detail.prompt_lead => out.push(prompt_lead(key)),
+                RowContent::TurnFooter { reply: None, extra, .. } => {
+                    out.push(prompt_lead(key));
+                    *extra -= PROMPT_LEAD;
+                }
+                _ => {}
+            }
+        }
         out.push(row);
+    }
+    // A long turn's first block can already be in the next cached chunk.
+    if let Some(key) = last_prompt_key(out)
+        && next.is_some_and(|r| starts_reply(&r.content) && !is_divider(t, &r.content))
+    {
+        out.push(prompt_lead(key));
     }
 }
 
@@ -500,7 +539,8 @@ pub(super) fn space_at(t: &Transcript, tiles: bool, out: &mut [RowSpec], at: std
             continue;
         }
         if let (Some(prev), Some(h)) = (prev, here) {
-            let room = (gap(prev, h) - prev.bottom - h.top).max(0.0);
+            let lead = if gap_slot.is_some() && prev.who() == Who::User { PROMPT_LEAD } else { 0.0 };
+            let room = (gap(prev, h) - lead - prev.bottom - h.top).max(0.0);
             match &mut out[i].content {
                 // Consecutive joined prompts (`above == true`) keep `4 pt` on the lower bubble.
                 RowContent::User { top, .. } | RowContent::Pending { top, .. } => if prev.who() != Who::User && room > 0.0 { *top = room },
