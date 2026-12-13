@@ -348,6 +348,12 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
         if rule.layout == Layout::Event {
             continue;
         }
+        // A permission decline ends the tool before its command runs. Keep the detail row.
+        if rule.name == "shell" && *t.status == opencode_kit::model::ToolStatus::Error
+            && sum.error() == Some("The user declined this tool call")
+        {
+            continue;
+        }
         if script_steps && rule.name == "execute" {
             if counts.record_script_summary(sum) {
                 non_fallback_calls = true;
