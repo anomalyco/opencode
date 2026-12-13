@@ -66,6 +66,15 @@ mod imp {
     ) {
         app_half::stop(id);
     }
+
+    #[inline]
+    pub(crate) fn broadcast_package_removed(_sender: &App, id: &str) {
+        app_half::stop(id);
+        server_sources::forget(id);
+    }
+
+    #[inline]
+    pub(crate) fn clear_package_removed(_id: &str) {}
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -109,6 +118,7 @@ mod imp {
         rev: u64,
         stop_rev: u64,
         disabled: bool,
+        removed: bool,
         trust: TrustSync,
         teardown: Option<TeardownBarrier>,
     }
@@ -394,6 +404,29 @@ mod imp {
         });
     }
 
+    /// Coordinates removal of a `Tier::Package` plugin across all live sibling windows before
+    /// stopping its shared `app_half` and forgetting its server sources.
+    pub(crate) fn broadcast_package_removed(sender: &App, id: &str) {
+        begin_stop_barrier(sender, id, true, |auth| {
+            auth.removed = true;
+            auth.disabled = false;
+            auth.trust = TrustSync::Unchanged;
+        });
+    }
+
+    /// Clears a previous package-removal marker when a package plugin with the same id is added back.
+    pub(crate) fn clear_package_removed(id: &str) {
+        SYNC.with_borrow_mut(|state| {
+            if let Some(auth) = state.plugins.get_mut(id)
+                && auth.removed
+            {
+                auth.removed = false;
+                state.global_rev = state.global_rev.wrapping_add(1);
+                auth.rev = auth.rev.wrapping_add(1);
+            }
+        });
+    }
+
     fn notify_live_windows(exclude_id: Option<&str>) {
         let targets: Vec<AppHandle<App>> = SYNC.with_borrow(|state| {
             state
@@ -577,6 +610,9 @@ mod imp {
     }
 
     fn stop_plugin_in_window(app: &mut App, id: &str, auth: &PluginAuth) -> bool {
+        if auth.removed {
+            return super::super::reap::remove_package_plugin(app, id);
+        }
         let mut changed = false;
         let invalidated = matches!(auth.trust, TrustSync::Invalidated { .. });
         if auth.disabled {
@@ -606,6 +642,9 @@ mod imp {
     }
 
     fn apply_settled_state(app: &mut App, id: &str, auth: &PluginAuth) -> bool {
+        if auth.removed {
+            return super::super::reap::remove_package_plugin(app, id);
+        }
         if auth.disabled {
             return stop_plugin_in_window(app, id, auth);
         }
@@ -721,6 +760,7 @@ mod imp {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use imp::unregister;
 pub(crate) use imp::{
-    broadcast_disable, broadcast_enable, broadcast_trust_deferred, broadcast_trust_granted,
-    broadcast_trust_invalidated, has_pending_teardown, poll_window,
+    broadcast_disable, broadcast_enable, broadcast_package_removed, broadcast_trust_deferred,
+    broadcast_trust_granted, broadcast_trust_invalidated, clear_package_removed,
+    has_pending_teardown, poll_window,
 };

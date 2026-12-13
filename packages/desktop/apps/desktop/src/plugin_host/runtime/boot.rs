@@ -709,18 +709,23 @@ pub(super) fn adopt_one(
     }
 }
 
-/// Every plugin is in: save-to-reload watches their folders, and `--plugin-index` lists them.
-fn folders_read(app: &mut App) {
+/// Rebuilds the folder hot-reload watcher keyed by `plugin_id` whenever folder-backed plugins
+/// finish booting or local-sidecar `Tier::Package` plugins are added/updated/removed.
+pub(super) fn refresh_watcher(app: &mut App) {
     if crate::flag("--plugin-hot") || (cfg!(debug_assertions) && !crate::headless()) {
         let dirs = app
             .plugins
             .list
             .iter()
-            .enumerate()
-            .filter_map(|(i, p)| Some((i, p.origin.dir()?.to_owned())))
+            .filter_map(|p| Some((p.manifest.id.clone(), p.origin.dir()?.to_owned())))
             .collect();
         app.plugins.watcher = hot::spawn(dirs, app.plugins.waker.clone());
     }
+}
+
+/// Every plugin is in: save-to-reload watches their folders, and `--plugin-index` lists them.
+fn folders_read(app: &mut App) {
+    refresh_watcher(app);
     if crate::flag("--plugin-index") {
         contrib::print_index(app);
     }

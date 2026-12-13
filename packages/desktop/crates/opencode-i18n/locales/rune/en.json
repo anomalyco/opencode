@@ -653,6 +653,7 @@
   "rune.plugins.trust.capabilities.power": "Keep the display or system awake",
   "rune.plugins.capabilities.readOnly": "Capabilities: Read-only",
   "rune.plugins.capabilities.list": "Capabilities: {{list}}",
+  "rune.plugins.refused.remoteUnsupported": "GUI plugins on remote servers are not supported; only local sidecar GUI plugins run in OpenCode Desktop.",
   "rune.plugins.trust.later": "Not now",
   "rune.plugins.trust.enable": "Enable",
   "rune.timeline.openChangeInSidebar": "Open change in sidebar",

@@ -26,6 +26,48 @@ impl binding::Service for PluginsHost {
         dir: Option<String>,
         done: TypedCompleter<Vec<spec::ServerPluginInfo>>,
     ) -> JsResult<()> {
+        let remote_key = if self.app_half {
+            None
+        } else {
+            cx::with_app(|app| {
+                let active = crate::servers::runtime::active(app);
+                (!crate::servers::runtime::is_local_sidecar(active)).then(|| active.clone())
+            })
+            .flatten()
+        };
+        if let Some(remote_key) = remote_key {
+            let mut done = Some(done);
+            cx::with_app(|app| {
+                let Some(done) = done.take() else { return };
+                if app.live() {
+                    app.job(move |srv| {
+                        let (records, has_gui) = match srv.list_plugins(dir.as_deref()) {
+                            Ok(PluginEndpoint::Supported(list)) => {
+                                let has_gui = list.iter().any(|p| {
+                                    p.features.gui && matches!(p.state, PluginState::Active)
+                                });
+                                (list.into_iter().map(plugin_info_record).collect(), has_gui)
+                            }
+                            _ => (Vec::new(), false),
+                        };
+                        done.resolve(records);
+                        Box::new(move |_: &mut App, _: &mut rune::Tx| {
+                            if has_gui {
+                                crate::plugin_host::runtime::sidecar::note_remote_gui_server(
+                                    &remote_key,
+                                );
+                            }
+                        }) as crate::jobs::Apply
+                    });
+                } else {
+                    done.resolve(Vec::new());
+                }
+            });
+            if let Some(done) = done {
+                done.resolve(Vec::new());
+            }
+            return Ok(());
+        }
         run_on_server(self.app_half, Vec::new(), done, move |srv| {
             match srv.list_plugins(dir.as_deref()) {
                 Ok(PluginEndpoint::Supported(list)) => list.into_iter().map(plugin_info_record).collect(),
