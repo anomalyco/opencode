@@ -392,7 +392,9 @@ pub struct TabClipboardGate {
     cdp: CdpIdAlloc,
     state: Mutex<ContextState>,
     first_load: Mutex<Option<String>>,
-    root_armed: AtomicBool,
+    /// True once the root `Page.addScriptToEvaluateOnNewDocument` registration has completed
+    /// (whether it succeeded or failed), so deferred loads never wait forever for a finished reply.
+    script_reg_settled: AtomicBool,
 }
 
 impl TabClipboardGate {
@@ -424,7 +426,7 @@ impl TabClipboardGate {
             cdp: CdpIdAlloc::new(CLIPBOARD_GATE_ID_BASE, 15_000_000),
             state: Mutex::new(ContextState::default()),
             first_load: Mutex::new(first_load),
-            root_armed: AtomicBool::new(false),
+            script_reg_settled: AtomicBool::new(false),
         }
     }
 
@@ -433,7 +435,7 @@ impl TabClipboardGate {
         if held.is_none() {
             return false;
         }
-        if self.root_armed.load(Ordering::Acquire) {
+        if self.script_reg_settled.load(Ordering::Acquire) {
             *held = None;
             return false;
         }
@@ -442,11 +444,14 @@ impl TabClipboardGate {
     }
 
     pub fn hold_until_root_armed(&self, agent_driven: bool, url: &str) -> bool {
-        if !agent_driven || self.root_armed.load(Ordering::Acquire) || url.trim().eq_ignore_ascii_case("about:blank") {
+        if !agent_driven
+            || self.script_reg_settled.load(Ordering::Acquire)
+            || url.trim().eq_ignore_ascii_case("about:blank")
+        {
             return false;
         }
         let mut held = self.first_load.lock().unwrap();
-        if self.root_armed.load(Ordering::Acquire) {
+        if self.script_reg_settled.load(Ordering::Acquire) {
             return false;
         }
         *held = Some(url.to_owned());
@@ -454,17 +459,20 @@ impl TabClipboardGate {
     }
 
     pub fn has_ready_first_load(&self) -> bool {
-        self.root_armed.load(Ordering::Acquire) && self.first_load.lock().unwrap().is_some()
+        self.script_reg_settled.load(Ordering::Acquire) && self.first_load.lock().unwrap().is_some()
     }
 
     pub fn take_first_load(&self) -> Option<String> {
-        self.root_armed.load(Ordering::Acquire).then(|| self.first_load.lock().unwrap().take()).flatten()
+        self.script_reg_settled.load(Ordering::Acquire).then(|| self.first_load.lock().unwrap().take()).flatten()
     }
 
-    /// Fail-safe drain of any held `first_load` regardless of `root_armed`, used when root script
-    /// registration fails or `browser.main_frame()` is absent so the tab never wedges.
-    pub fn release_first_load(&self) -> Option<String> {
-        self.first_load.lock().unwrap().take()
+    /// Preserves a popped `first_load` URL when scheduling its navigation fails so it is never
+    /// silently discarded.
+    pub fn restore_first_load(&self, url: String) {
+        let mut held = self.first_load.lock().unwrap();
+        if held.is_none() {
+            *held = Some(url);
+        }
     }
 
     pub fn set_focused(&self, focused: bool) { self.focused.store(focused, Ordering::Release); }
@@ -562,32 +570,41 @@ impl TabClipboardGate {
         matching.into_iter().map(|(sid, ctx_id)| self.sync_msg(blocked, ext_allowed, ctx_id, Some(&sid))).collect()
     }
 
-    pub fn on_reply(&self, msg_id: i32, ok: bool, body: Option<&Value>) -> (Option<String>, bool) {
+    pub fn on_reply(&self, msg_id: i32, ok: bool, body: Option<&Value>) -> Option<String> {
         let pending = self.state.lock().unwrap().pending_adds.remove(&msg_id);
         let Some((sid, epoch)) = pending else {
-            return (None, false);
+            return None;
         };
         let is_root = sid.is_empty();
         if !ok {
-            return (None, is_root);
+            if is_root {
+                self.script_reg_settled.store(true, Ordering::Release);
+            }
+            return None;
         }
         let Some(ident) = body.and_then(|v| v.get("identifier")).and_then(Value::as_str).map(str::to_owned) else {
-            return (None, is_root);
+            if is_root {
+                self.script_reg_settled.store(true, Ordering::Release);
+            }
+            return None;
         };
         if epoch < self.generation.load(Ordering::Acquire) {
-            return (Some(self.cdp.remove_doc_script(&ident, Some(&sid))), false);
+            return Some(self.cdp.remove_doc_script(&ident, Some(&sid)));
         }
         let replaced = {
             let mut st = self.state.lock().unwrap();
             if !st.sessions.contains(&sid) {
-                return (None, is_root);
+                if is_root {
+                    self.script_reg_settled.store(true, Ordering::Release);
+                }
+                return None;
             }
             st.script_ids.insert(sid.clone(), ident)
         };
         if is_root {
-            self.root_armed.store(true, Ordering::Release);
+            self.script_reg_settled.store(true, Ordering::Release);
         }
-        (replaced.map(|old| self.cdp.remove_doc_script(&old, Some(&sid))), false)
+        replaced.map(|old| self.cdp.remove_doc_script(&old, Some(&sid)))
     }
 
     pub fn observe_event(

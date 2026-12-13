@@ -271,7 +271,7 @@ impl EngineManager {
                     && t.awake.load(Ordering::Acquire)
                     && t.render_mode == TabRenderMode::Visible
                     && has_layout_rect
-                    && crate::handlers::seen_macos_tab_sent_frame(tab_id)
+                    && crate::handlers::seen_macos_tab_attempted_accel_frame(tab_id)
                     && !accepted;
                 match t.accel_watchdog.poll(now, visible_accel, generation, accepted) {
                     WatchdogEffect::None => {}
@@ -400,6 +400,16 @@ impl EngineManager {
                 if let Some(reopened) = self.tabs.get(&tab_id) {
                     if was_app_attached {
                         reopened.cdp_ledger.lock().unwrap().app_attached = true;
+                        self.send_internal_cdp(&reopened.host, "Log.enable", serde_json::json!({}));
+                        self.send_internal_cdp(
+                            &reopened.host,
+                            "Network.enable",
+                            serde_json::json!({
+                                "maxTotalBufferSize": 5_242_880,
+                                "maxResourceBufferSize": 1_048_576,
+                                "maxPostDataSize": 20_000,
+                            }),
+                        );
                     }
                     if (prev_zoom - 1.0).abs() > 0.001 {
                         let level = prev_zoom.max(0.25).ln() / 1.2f64.ln();

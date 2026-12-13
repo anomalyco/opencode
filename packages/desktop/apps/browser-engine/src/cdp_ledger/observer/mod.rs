@@ -27,6 +27,38 @@ fn parse_reply_val(result: Option<&[u8]>) -> Value {
     result.and_then(|b| serde_json::from_slice::<Value>(b).ok()).unwrap_or(Value::Null)
 }
 
+fn emit_deferred_initial_failure(
+    tab_id: u64,
+    prompts: &crate::prompts::TabPrompts,
+    deferred_initial: &std::sync::atomic::AtomicBool,
+    snap: &Mutex<TabSnapshot>,
+    out_tx: &Output,
+    events: &std::sync::mpsc::Sender<crate::Event>,
+    reason: &str,
+) {
+    deferred_initial.store(false, Ordering::Release);
+    prompts.set_pending_top_url(None);
+    let update = {
+        let mut s = snap.lock().unwrap();
+        let changed = s.loading || s.load_error.is_none();
+        s.loading = false;
+        if s.load_error.is_none() {
+            s.load_error = Some(reason.to_owned());
+        }
+        changed.then(|| s.clone())
+    };
+    if let Some(tab) = update {
+        let _ = out_tx.send(EngineMsg::TabUpdate { tab });
+        let _ = events.send(crate::Event::TabMeta {
+            tab_id,
+            url: None,
+            title: None,
+            loading: Some(false),
+            audible: None,
+        });
+    }
+}
+
 wrap_dev_tools_message_observer! {
     pub struct TabCdpObserver {
         tab_id: u64,
@@ -77,28 +109,10 @@ wrap_dev_tools_message_observer! {
             if message_id >= crate::passkeys::PASSKEY_ID_BASE {
                 if message_id >= crate::clipboard_gate::CLIPBOARD_GATE_ID_BASE {
                     let body = result.and_then(|b| serde_json::from_slice::<Value>(b).ok());
-                    let (rm, root_add_failed) = self.clipboard_gate.on_reply(message_id, ok, body.as_ref());
-                    if let Some(rm) = rm {
+                    if let Some(rm) = self.clipboard_gate.on_reply(message_id, ok, body.as_ref()) {
                         self.send_all(browser.as_deref(), vec![rm]);
                     }
-                    if self.clipboard_gate.has_ready_first_load() {
-                        if let Some(frame) = browser.as_deref().and_then(cef::ImplBrowser::main_frame) {
-                            if let Some(url) = self.clipboard_gate.take_first_load() {
-                                self.prompts.set_pending_top_url(Some(url.clone()));
-                                let deferred = self.deferred_initial.clone();
-                                if !crate::cef_runtime::post_ui_task(move || {
-                                    deferred.store(false, Ordering::Release);
-                                    cef::ImplFrame::load_url(&frame, Some(&cef::CefString::from(url.as_str())));
-                                }) {
-                                    self.release_deferred_initial_loading();
-                                }
-                            }
-                        } else if self.clipboard_gate.release_first_load().is_some() {
-                            self.release_deferred_initial_loading();
-                        }
-                    } else if root_add_failed && self.clipboard_gate.release_first_load().is_some() {
-                        self.release_deferred_initial_loading();
-                    }
+                    self.dispatch_ready_first_load(browser.as_deref());
                     return;
                 }
                 if self.passkeys.on_reply(message_id, ok) {
@@ -209,8 +223,7 @@ wrap_dev_tools_message_observer! {
                     return 1;
                 }
                 if msg_id >= crate::clipboard_gate::CLIPBOARD_GATE_ID_BASE {
-                    let (rm, _) = self.clipboard_gate.on_reply(msg_id, ok, Some(&payload));
-                    if let Some(rm) = rm {
+                    if let Some(rm) = self.clipboard_gate.on_reply(msg_id, ok, Some(&payload)) {
                         self.send_all(browser.as_deref(), vec![rm]);
                     }
                     return 1;
@@ -560,27 +573,57 @@ impl TabCdpObserver {
         }
     }
 
-    fn release_deferred_initial_loading(&self) {
-        self.deferred_initial.store(false, Ordering::Release);
-        let update = {
-            let mut s = self.snap.lock().unwrap();
-            if s.loading {
-                s.loading = false;
-                Some(s.clone())
-            } else {
-                None
-            }
-        };
-        if let Some(tab) = update {
-            let _ = self.out_tx.send(EngineMsg::TabUpdate { tab });
-            let _ = self.events.send(crate::Event::TabMeta {
-                tab_id: self.tab_id,
-                url: None,
-                title: None,
-                loading: Some(false),
-                audible: None,
-            });
+    fn dispatch_ready_first_load(&self, browser: Option<&Browser>) {
+        if !self.clipboard_gate.has_ready_first_load() {
+            return;
         }
+        if let Some(frame) = browser.and_then(cef::ImplBrowser::main_frame) {
+            if let Some(url) = self.clipboard_gate.take_first_load() {
+                self.prompts.set_pending_top_url(Some(url.clone()));
+                let deferred = self.deferred_initial.clone();
+                let load_url = url.clone();
+                if !crate::cef_runtime::post_ui_task(move || {
+                    deferred.store(false, Ordering::Release);
+                    cef::ImplFrame::load_url(&frame, Some(&cef::CefString::from(load_url.as_str())));
+                }) {
+                    self.clipboard_gate.restore_first_load(url);
+                    emit_deferred_initial_failure(
+                        self.tab_id, &self.prompts, &self.deferred_initial, &self.snap, &self.out_tx, &self.events,
+                        "Initial navigation could not be scheduled.",
+                    );
+                }
+            }
+            return;
+        }
+        if let Some(retry_browser) = browser.cloned() {
+            let (tab_id, clipboard_gate, prompts, deferred, snap, out_tx, events) = (
+                self.tab_id, self.clipboard_gate.clone(), self.prompts.clone(),
+                self.deferred_initial.clone(), self.snap.clone(), self.out_tx.clone(), self.events.clone(),
+            );
+            if crate::cef_runtime::post_ui_task(move || {
+                if !clipboard_gate.has_ready_first_load() {
+                    return;
+                }
+                if let Some(frame) = cef::ImplBrowser::main_frame(&retry_browser) {
+                    if let Some(url) = clipboard_gate.take_first_load() {
+                        prompts.set_pending_top_url(Some(url.clone()));
+                        deferred.store(false, Ordering::Release);
+                        cef::ImplFrame::load_url(&frame, Some(&cef::CefString::from(url.as_str())));
+                    }
+                } else {
+                    emit_deferred_initial_failure(
+                        tab_id, &prompts, &deferred, &snap, &out_tx, &events,
+                        "Initial navigation failed: main frame unavailable.",
+                    );
+                }
+            }) {
+                return;
+            }
+        }
+        emit_deferred_initial_failure(
+            self.tab_id, &self.prompts, &self.deferred_initial, &self.snap, &self.out_tx, &self.events,
+            "Initial navigation failed: main frame unavailable.",
+        );
     }
 
     fn send_all(&self, _browser: Option<&Browser>, messages: Vec<String>) {

@@ -19,6 +19,7 @@ pub(crate) struct CommitBaseline {
     pub contexts_cleared: u64,
     pub frame_navigations: u64,
     pub is_new_tab: bool,
+    pub target_blank: bool,
 }
 
 /// Where a back/forward started: the tab's address and the frame tracker's counts of the main
@@ -140,7 +141,14 @@ pub(crate) fn classify_load_error(
     LoadErrorDisposition::AbortedNoCommit
 }
 
-pub(crate) fn settle(w: &Waiting, tab: Option<TabNow>, frames: Option<FramesNow>, extensions_active: bool, grace: Duration) -> Settle {
+pub(crate) fn settle(
+    w: &Waiting,
+    base: &CommitBaseline,
+    tab: Option<TabNow>,
+    frames: Option<FramesNow>,
+    extensions_active: bool,
+    grace: Duration,
+) -> Settle {
     let Some(tab) = tab else { return Settle::Closed };
     if w.elapsed >= w.deadline {
         return Settle::Done;
@@ -148,10 +156,11 @@ pub(crate) fn settle(w: &Waiting, tab: Option<TabNow>, frames: Option<FramesNow>
     if tab.loading {
         return Settle::Wait;
     }
-    let is_blank = tab.url.is_empty() || tab.url.eq_ignore_ascii_case("about:blank");
-    let uncommitted_new_tab = !is_blank
-        && tab.document == 0
-        && frames.is_none_or(|f| f.frame_navigations == 0 && !(f.contexts_cleared > 0 && f.main_context));
+    let on_blank = tab.url.is_empty() || tab.url.eq_ignore_ascii_case("about:blank");
+    let uncommitted_new_tab = base.is_new_tab && !base.target_blank && !is_committed(base, tab, frames);
+    if uncommitted_new_tab && on_blank {
+        return Settle::Wait;
+    }
     let ended = match w.history {
         Some(from) => tab.url != from.url && frames.is_some_and(|f| committed(from, &f, extensions_active) || same_document(from, &f)),
         None => w.saw_loading && !uncommitted_new_tab,
