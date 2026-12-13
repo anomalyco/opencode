@@ -270,7 +270,14 @@ impl<'a, 'd> GroupAccum<'a, 'd> {
         let loc = Loc { entry: mi as u32, part: pi as u32, kind: loc_kind };
         let id = if t.id.is_empty() { fallback_step_id(self.scope, loc) } else { t.id.to_owned() };
         let failed = rules::failed_summary(t.name, t.status, sum);
-        let placement = self.detail.placement(rule.category);
+        // Claimed results replace standalone notices, even when the Tools group is hidden.
+        let placement = if t.name == "wait" {
+            let claimed = *t.status == ToolStatus::Completed && sum.wait_output() != opencode_kit::model::WaitOutput::StatusOnly;
+            if !claimed && !failed { return; }
+            Placement::Separate
+        } else {
+            self.detail.placement(rule.category)
+        };
         if rule.category == Category::Subagents {
             if placement != Placement::Hidden {
                 self.flush();
@@ -569,7 +576,7 @@ pub(crate) fn fold_turn<'a>(
                     if rule.hidden { continue; }
                     if rules::stopped_summary(status, sum) && sum.input.empty_input {
                         // Reserve the original slot even when its first call no longer paints.
-                        if acc.key.is_none() && !rule.alone && rule.category != Category::Subagents
+                        if acc.key.is_none() && name != "wait" && !rule.alone && rule.category != Category::Subagents
                             && detail.placement(rule.category) == Placement::Grouped
                         {
                             let loc = Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Direct };
@@ -730,6 +737,7 @@ pub fn tool_title(name: &str) -> &str {
         "subagent" | "task" => t!("ui.tool.agent.default"),
         "shell" | "bash" => t!("ui.tool.shell"),
         "execute" => t!("ui.tool.execute"),
+        "wait" => t!("rune.session.jobResult"),
         "edit" => t!("ui.messagePart.title.edit"),
         "write" => t!("ui.messagePart.title.write"),
         "patch" | "apply_patch" => t!("ui.tool.patch"),

@@ -195,6 +195,12 @@ impl PollOutcome {
     }
 }
 
+/// Retires active drips, marks existing streaming parts seen, and resets the watch slot to
+/// `Poll::Unwatched` so a resynced open transcript lands at full byte length with zero drip replay.
+pub fn settle<S: TimelineHost>(s: &mut S, tx: &mut Tx) {
+    let _ = reset_unwatched(s, tx, false);
+}
+
 /// Advances Adaptive Drip for the watched session's live turn with zero allocations on seen parts.
 pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
     poll_outcome(s, now, tx).changed()

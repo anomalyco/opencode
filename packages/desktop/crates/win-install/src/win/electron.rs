@@ -1,5 +1,5 @@
-//! Migrate the per-user production install from packages/desktop/resources/windows/installer.nsh.
-//! Only the stable Product selects this path; beta and dev own different files and registry keys.
+//! Migrate per-user Electron installs (`OpenCode` and `OpenCode Dev`) from
+//! `packages/desktop/resources/windows/installer.nsh`.
 
 use std::{
     fs, io,
@@ -13,12 +13,39 @@ use windows::core::HRESULT;
 use windows_registry::CURRENT_USER;
 
 use super::{folders, link_name, location::checked_path, registry, scheme::same_path, shortcut};
-use crate::Product;
+use crate::{DEV_ID, Product, STABLE_ID};
 
-pub(super) const EXE: &str = "OpenCode.exe";
-const UNINSTALLER: &str = "Uninstall OpenCode.exe";
-const GUID: &str = "d074f30d-5f88-5885-b075-be1348cc7676";
 const SHARED: &str = "@opencodedesktop";
+
+/// Electron NSIS metadata for an official per-user channel (`electron-builder.config.ts`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ChannelSpec {
+    pub app_id: &'static str,
+    pub exe: &'static str,
+    pub uninstaller: &'static str,
+    pub guid: &'static str,
+}
+
+pub(super) const CHANNELS: &[ChannelSpec] = &[
+    ChannelSpec {
+        app_id: STABLE_ID,
+        exe: "OpenCode.exe",
+        uninstaller: "Uninstall OpenCode.exe",
+        guid: "d074f30d-5f88-5885-b075-be1348cc7676",
+    },
+    ChannelSpec {
+        app_id: DEV_ID,
+        exe: "OpenCode Dev.exe",
+        uninstaller: "Uninstall OpenCode Dev.exe",
+        guid: "b82a3793-6cb8-5d2a-9ed8-4e6f2297ac4b",
+    },
+];
+
+impl ChannelSpec {
+    pub(super) fn for_id(id: &str) -> Option<Self> {
+        CHANNELS.iter().copied().find(|spec| spec.app_id == id)
+    }
+}
 
 pub(super) fn is_shared(path: &Path) -> bool {
     path.file_name().is_some_and(|name| name.eq_ignore_ascii_case(SHARED))
@@ -36,8 +63,8 @@ fn location(key: &str, value: &str) -> Option<String> {
     CURRENT_USER.open(key).ok()?.get_string(value).ok()
 }
 
-pub(super) fn find_electron_root(default: Option<&Path>, explicit: Option<&Path>) -> Option<PathBuf> {
-    let uninstall = registry::entry_key(GUID);
+pub(super) fn find_electron_root(spec: ChannelSpec, default: Option<&Path>, explicit: Option<&Path>) -> Option<PathBuf> {
+    let uninstall = registry::entry_key(spec.guid);
     let from_icon = || {
         let icon = location(&uninstall, "DisplayIcon")?;
         let path = icon.trim().trim_end_matches(",0").trim().trim_matches('"');
@@ -45,7 +72,7 @@ pub(super) fn find_electron_root(default: Option<&Path>, explicit: Option<&Path>
     };
     let folder = |s: String| PathBuf::from(s.trim().trim_matches('"'));
     [
-        location(&format!(r"Software\{GUID}"), "InstallLocation").map(folder),
+        location(&format!(r"Software\{}", spec.guid), "InstallLocation").map(folder),
         location(&uninstall, "InstallLocation").map(folder),
         from_icon(),
     ]
@@ -55,23 +82,23 @@ pub(super) fn find_electron_root(default: Option<&Path>, explicit: Option<&Path>
     // A stale GUID pointing at some other registered Rune channel cannot adopt it.
     .find(|root| {
         root.is_absolute()
-            && (root.join(EXE).is_file() || (root.join(crate::EXE).is_file() && super::has_receipt(root) && !registry::entry_at(root)))
+            && (root.join(spec.exe).is_file() || (root.join(crate::EXE).is_file() && super::has_receipt(root) && !registry::entry_at(root)))
     })
     .or_else(|| {
         let shared = shared_dir().filter(|dir| is_regular_dir(dir));
         [explicit, default, shared.as_deref()]
             .into_iter()
             .flatten()
-            .find(|root| root.join(EXE).is_file())
+            .find(|root| root.join(spec.exe).is_file())
             .map(Path::to_owned)
     })
 }
 
 /// Repoint only links that still launch the old app. Users may rename taskbar pins.
-fn retarget_links(p: &Product, root: &Path, old: Option<&Path>, desktop_written: bool, warn: &dyn Fn(&str)) {
+fn retarget_links(spec: ChannelSpec, p: &Product, root: &Path, old: Option<&Path>, desktop_written: bool, warn: &dyn Fn(&str)) {
     let new_exe = root.join(crate::EXE);
-    let replaced = root.join(EXE);
-    let old = old.map(|dir| dir.join(EXE));
+    let replaced = root.join(spec.exe);
+    let old = old.map(|dir| dir.join(spec.exe));
     let clsid = p.toast_activator();
     let workdir = folders::profile().unwrap_or_else(|| root.to_owned());
     let retarget = |link: &Path, desktop| {
@@ -96,6 +123,30 @@ fn retarget_links(p: &Product, root: &Path, old: Option<&Path>, desktop_written:
             }
             Ok(())
         });
+    }
+}
+
+/// Removes a stale `Start Menu\Programs\Electron.lnk` whose AppUserModelID collides with
+/// `p.id()` so Windows toast activations are not hijacked by `electron.exe`
+/// (`packages/desktop/src/main/lifecycle/environment.ts`).
+fn remove_colliding_electron_shortcut(p: &Product, root: &Path, warn: &dyn Fn(&str)) {
+    let Some(link) = folders::programs().map(|dir| dir.join("Electron.lnk")) else {
+        return;
+    };
+    if !link.is_file() {
+        return;
+    }
+    if !shortcut::app_id_of(&link).is_some_and(|id| id.eq_ignore_ascii_case(p.id())) {
+        return;
+    }
+    let new_exe = root.join(crate::EXE);
+    if shortcut::target_of(&link).is_some_and(|t| same_path(&t, &new_exe)) {
+        return;
+    }
+    if let Err(e) = fs::remove_file(&link)
+        && e.kind() != io::ErrorKind::NotFound
+    {
+        warn(&format!("couldn't remove colliding {}: {e}", link.display()));
     }
 }
 
@@ -124,17 +175,17 @@ fn visit_entries(dir: &Path, warn: &dyn Fn(&str), visit: &dyn Fn(fs::DirEntry) -
     }
 }
 
-/// Remove only production's two files until every other channel has moved out.
-fn leave_shared(dir: &Path) -> Result<(), String> {
+/// Remove only this channel's two files until every other Electron channel has moved out.
+fn leave_shared(spec: ChannelSpec, dir: &Path) -> Result<(), String> {
     if !same_path(&checked_path(dir)?, dir) {
         return Err(format!("the shared install directory changed: {}", dir.display()));
     }
-    let mut removed_prod_file = false;
+    let mut removed_channel_file = false;
     let mut errors = Vec::new();
-    for name in [UNINSTALLER, EXE] {
+    for name in [spec.uninstaller, spec.exe] {
         let file = dir.join(name);
         match fs::remove_file(&file) {
-            Ok(()) => removed_prod_file = true,
+            Ok(()) => removed_channel_file = true,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => errors.push(format!("couldn't remove {}: {e}", file.display())),
         }
@@ -144,27 +195,27 @@ fn leave_shared(dir: &Path) -> Result<(), String> {
     }
     for entry in entries_if_present(dir)? {
         let name = entry.map_err(|e| e.to_string())?.file_name().to_string_lossy().to_ascii_lowercase();
-        if name.ends_with(".exe") && (name.starts_with("opencode ") || name.starts_with("uninstall ")) {
+        if name == "opencode.exe" || (name.ends_with(".exe") && (name.starts_with("opencode ") || name.starts_with("uninstall "))) {
             return Ok(());
         }
     }
-    // Only recurse when this run actually removed a production executable; an empty-dir retry
+    // Only recurse when this run actually removed this channel's executable; an empty-dir retry
     // uses non-recursive remove_dir so a concurrent sibling installer cannot lose newly dropped files.
-    let retire = if removed_prod_file { fs::remove_dir_all(dir) } else { fs::remove_dir(dir) };
+    let retire = if removed_channel_file { fs::remove_dir_all(dir) } else { fs::remove_dir(dir) };
     match retire {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) if !removed_prod_file && e.kind() == io::ErrorKind::DirectoryNotEmpty => Ok(()),
+        Err(e) if !removed_channel_file && e.kind() == io::ErrorKind::DirectoryNotEmpty => Ok(()),
         Err(e) => Err(format!("couldn't retire {}: {e}", dir.display())),
     }
 }
 
-/// Retry shared-folder retirement on later stable updates when an earlier run left production files
+/// Retry shared-folder retirement on later updates when an earlier run left this channel's files
 /// behind (e.g. temporarily locked) or an empty shared directory after the last channel left.
-fn leftover_shared() -> Option<PathBuf> {
+fn leftover_shared(spec: ChannelSpec) -> Option<PathBuf> {
     let dir = shared_dir().filter(|dir| is_regular_dir(dir))?;
-    let needs_cleanup = dir.join(EXE).is_file()
-        || dir.join(UNINSTALLER).is_file()
+    let needs_cleanup = dir.join(spec.exe).is_file()
+        || dir.join(spec.uninstaller).is_file()
         || entries_if_present(&dir).ok().is_some_and(|mut entries| entries.next().is_none());
     if !needs_cleanup {
         return None;
@@ -191,9 +242,16 @@ fn remove_stages(root: &Path, warn: &dyn Fn(&str)) {
     });
 }
 
-pub(super) fn finish(p: &Product, root: &Path, old: Option<&Path>, desktop_written: bool, log: &dyn Fn(&str)) -> Result<(), String> {
+pub(super) fn finish(
+    spec: ChannelSpec,
+    p: &Product,
+    root: &Path,
+    old: Option<&Path>,
+    desktop_written: bool,
+    log: &dyn Fn(&str),
+) -> Result<(), String> {
     // Rune is registered. Retire the NSIS entry before removing the uninstaller it names.
-    for key in [registry::entry_key(GUID), format!(r"Software\{GUID}")] {
+    for key in [registry::entry_key(spec.guid), format!(r"Software\{}", spec.guid)] {
         if let Err(e) = CURRENT_USER.remove_tree(&key)
             && ![ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND]
                 .iter()
@@ -203,16 +261,17 @@ pub(super) fn finish(p: &Product, root: &Path, old: Option<&Path>, desktop_writt
         }
     }
     let warn = |why: &str| log(&format!("Electron migration warning: {why}"));
-    retarget_links(p, root, old, desktop_written, &warn);
-    if root.file_name().is_some_and(|name| name.eq_ignore_ascii_case(crate::STABLE_ID)) || old.is_some_and(|old| same_path(old, root)) {
+    retarget_links(spec, p, root, old, desktop_written, &warn);
+    remove_colliding_electron_shortcut(p, root, &warn);
+    if root.file_name().is_some_and(|name| name.eq_ignore_ascii_case(spec.app_id)) || old.is_some_and(|old| same_path(old, root)) {
         remove_stages(root, &warn);
     }
     let shared = old
         .filter(|dir| is_shared(dir))
         .map(Path::to_owned)
-        .or_else(leftover_shared);
+        .or_else(|| leftover_shared(spec));
     if let Some(shared) = shared
-        && let Err(e) = leave_shared(&shared)
+        && let Err(e) = leave_shared(spec, &shared)
     {
         warn(&e);
     }

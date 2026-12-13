@@ -217,6 +217,38 @@ describe("generate_video", () => {
     }),
   )
 
+  it.effect("sends experimental.video_generate.duration only with the configured model, unless the call sets one", () =>
+    Effect.gen(function* () {
+      yield* videoModel("test", "director")
+      yield* videoModel("test", "short")
+      const { run } = yield* setup()
+      const director = { providerID: Provider.ID.make("test"), model: Model.ID.make("director") }
+
+      yield* configure({ model: director })
+      yield* run({ prompt: "no default" })
+      expect(fixture.starts[0]?.duration).toBeUndefined()
+
+      yield* configure({ model: director, duration: 30 })
+      fixture.starts.length = 0
+      const defaulted = yield* run({ prompt: "ocean sunset" })
+      expect(defaulted.status).toBe("completed")
+      expect(fixture.starts[0]?.duration).toBe(30)
+
+      fixture.starts.length = 0
+      yield* run({ prompt: "short clip", duration: 8 })
+      expect(fixture.starts[0]?.duration).toBe(8)
+
+      fixture.starts.length = 0
+      yield* run({ prompt: "other model", model: "test/short" })
+      expect(fixture.starts[0]?.duration).toBeUndefined()
+
+      yield* configure({ duration: 30 })
+      fixture.starts.length = 0
+      yield* run({ prompt: "automatic pick" })
+      expect(fixture.starts[0]?.duration).toBeUndefined()
+    }),
+  )
+
   it.effect("starts the job, saves every video it returns and lists them all in the notice", () =>
     Effect.gen(function* () {
       yield* videoModel("test", "director")

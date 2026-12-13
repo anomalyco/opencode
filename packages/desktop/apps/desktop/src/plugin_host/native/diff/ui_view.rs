@@ -70,7 +70,7 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
                 }
             }));
         }
-        let (get, get_mut) = (sid.clone(), sid.clone());
+        let (get, get_mut, counts_sid) = (sid.clone(), sid.clone(), sid.clone());
         let viewer = DiffViewer::new(
             format!("review-diff-{sid}"),
             move |s: &App| {
@@ -85,6 +85,19 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
                 }
             },
         )
+        .file_counts(move |s: &App, _, file| {
+            s.kernel
+                .slots
+                .get(&crate::review::REVIEW)
+                .sessions
+                .get(&counts_sid)
+                .and_then(|sr| sr.tree.get(file.path()))
+                .and_then(|n| n.data.as_ref())
+                .map_or_else(
+                    || (file.additions(), file.deletions()),
+                    |m| (m.additions as usize, m.deletions as usize),
+                )
+        })
         .overview(true)
         .on_fetch_text(|s: &mut App, f: usize| s.request_review_file_text(f))
         .notes(crate::line_comments::host::Notes::new(&sid, crate::line_comments::Surface::Review))

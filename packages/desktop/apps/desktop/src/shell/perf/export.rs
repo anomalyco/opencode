@@ -198,7 +198,7 @@ fn build_meta(app: &App, slot: &WindowPerf) -> ExportMeta {
     let server_count = u16::try_from(crate::servers::runtime::listed().len()).unwrap_or(u16::MAX);
 
     ExportMeta {
-        app: if channel == "prod" { "opencode" } else { "opencode-rune" },
+        app: match channel { "prod" => "opencode", "beta" => "opencode-rune", _ => "opencode-dev" },
         app_version: crate::updater::build_version(),
         channel,
         os: std::env::consts::OS,
@@ -214,6 +214,10 @@ fn build_meta(app: &App, slot: &WindowPerf) -> ExportMeta {
         tab_count,
         running_plugin_count,
         server_count,
+        app_commit: crate::updater::build_commit(),
+        rune_commit: option_env!("OPENCODE_RUNE_PIN_COMMIT").filter(|s| !s.is_empty()),
+        window_focused: Some(app.window.focused),
+        ..ExportMeta::default()
     }
 }
 

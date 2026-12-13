@@ -35,7 +35,7 @@ pub(crate) fn inspect_on_server(
     let loc = format!("location%5Bdirectory%5D={}", percent_encode(directory));
     let listed = |v: Value| v.get("data").unwrap_or(&v).as_array().is_some_and(|a| !a.is_empty());
     let working = listed(srv.get(&format!("/api/vcs/status?{loc}")).ok()?);
-    let branch = listed(srv.get(&format!("/api/vcs/diff?{loc}&mode=branch")).ok()?);
+    let branch = listed(srv.get(&format!("/api/vcs/diff?{loc}&mode=branch&context=0")).ok()?);
     // A worktree's repository lives in the project's checkout; without it git can't read the
     // worktree and status/diff above come back empty instead of failing (`workspaces.tsx:219-227`).
     let checkout = match srv.get(&format!("/api/fs/list?{loc}&path={}", percent_encode(project_worktree))) {

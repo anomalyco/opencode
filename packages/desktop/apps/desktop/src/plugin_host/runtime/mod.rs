@@ -13,6 +13,7 @@ pub(crate) mod plugin;
 pub(crate) mod poll_state;
 pub(crate) mod precompile;
 mod redraw;
+pub(crate) mod sidecar;
 pub mod sources;
 pub mod trust;
 #[cfg(not(target_arch = "wasm32"))]

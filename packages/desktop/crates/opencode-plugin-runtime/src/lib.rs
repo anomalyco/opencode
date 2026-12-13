@@ -36,6 +36,7 @@ pub mod qr;
 pub mod redraw;
 pub mod secrets;
 pub mod server_sources;
+pub mod sidecar_gui;
 pub mod sources;
 pub mod svg;
 pub mod tasks;

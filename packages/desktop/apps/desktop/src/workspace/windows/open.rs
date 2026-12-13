@@ -395,10 +395,12 @@ fn window(mut w: Window, frame: Option<Frame>) -> WindowSpec<App> {
                         crate::plugin_host::bump();
                     }
                     crate::plugin_host::aux_windows::show_all(s);
+                    crate::incoming::on_hidden(s, false, Some(tx));
                 }
                 s.taskbar_focused();
                 crate::notifications::seen_routed(s);
             }
+            crate::incoming::on_focus(s, focused, tx);
         })
         // On non-macOS, closing the last window quits the app: hold the first quit once to tell
         // the user that the background service keeps running (`opencode#66499`).

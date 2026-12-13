@@ -52,6 +52,7 @@ fn main() {
         write_disk_builtins_stub(std::path::Path::new(&out_dir));
     }
     embed_build_commit(std::path::Path::new(&manifest_dir), packaged || release_profile);
+    embed_rune_pin_commit(std::path::Path::new(&manifest_dir));
     if env("CARGO_CFG_TARGET_OS").as_deref() != Some("windows") {
         return;
     }
@@ -84,7 +85,7 @@ fn main() {
     let title = env("OPENCODE_RUNE_WINDOW_TITLE").unwrap_or_else(|| win_install::default_name(env("OPENCODE_RUNE_BUILD_CHANNEL").as_deref()).into());
     let version = env("OPENCODE_RUNE_VERSION").or_else(|| env("CARGO_PKG_VERSION")).unwrap_or_default();
     let dir = std::path::PathBuf::from(env("CARGO_MANIFEST_DIR").unwrap_or_default());
-    let icon = dir.join(if env("OPENCODE_RUNE_BUILD_CHANNEL").as_deref() == Some("stable") { "assets/icon-prod/icon.ico" } else { "assets/icon.ico" });
+    let icon = dir.join(if env("OPENCODE_RUNE_BUILD_CHANNEL").as_deref() == Some("stable") { "assets/icon-prod/icon.ico" } else { "assets/icon-dev/icon.ico" });
     let manifest = dir.join("assets/windows/app.manifest");
     let resources = win_install::resources::Resources::new(&icon, &manifest, win_install::EXE, &version).names(&title, &title);
     if let Err(e) = win_install::resources::embed(&resources) {
@@ -538,5 +539,33 @@ fn embed_build_commit(manifest_dir: &std::path::Path, stamped: bool) {
     if let Some(sha) = sha {
         println!("cargo:rustc-env=OPENCODE_RUNE_COMMIT={sha}");
         println!("cargo:rustc-env=OPENCODE_RUNE_BUILD_STAMP={{\"sha\":\"{sha}\"}}");
+    }
+}
+
+/// The pinned `anomalyco/rune` short revision (`OPENCODE_RUNE_PIN_COMMIT`), derived directly from
+/// the workspace `Cargo.toml` so exported `rune.perf.v1` traces stay in sync with the pinned Rune
+/// commit without duplicating a hand-maintained string literal.
+fn embed_rune_pin_commit(manifest_dir: &std::path::Path) {
+    let manifest = manifest_dir.join("../../Cargo.toml");
+    println!("cargo:rerun-if-changed={}", manifest.display());
+    let Ok(src) = std::fs::read_to_string(&manifest) else {
+        return;
+    };
+    let Ok(doc) = toml_edit::de::from_str::<serde_json::Value>(&src) else {
+        return;
+    };
+    let Some(rev) = doc
+        .get("workspace")
+        .and_then(|w| w.get("dependencies"))
+        .and_then(|d| d.get("rune"))
+        .and_then(|r| r.get("rev"))
+        .and_then(serde_json::Value::as_str)
+    else {
+        return;
+    };
+    let rev = rev.trim();
+    if rev.len() >= 7 && rev.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let short = &rev[..rev.len().min(10)];
+        println!("cargo:rustc-env=OPENCODE_RUNE_PIN_COMMIT={short}");
     }
 }
