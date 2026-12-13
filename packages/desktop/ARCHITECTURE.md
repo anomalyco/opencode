@@ -4,7 +4,7 @@
 
 ## 1. Progressive-Disclosure Layout
 
-Start at the top and go deeper only when a feature needs lower-level control. Every workspace member in the workspace root `Cargo.toml` (`packages/desktop/Cargo.toml`, plus the excluded `apps/browser-engine` sidecar) is listed once below.
+Start at the top and go deeper only when a feature needs lower-level control. Every workspace member in the workspace root `Cargo.toml` (`packages/desktop/Cargo.toml`, plus the excluded `apps/browser-engine`, `apps/office-engine`, and `crates/office-preview` manifests) is listed once below.
 
 ### Tier 1: `plugins/`
 
@@ -298,7 +298,7 @@ pwsh scripts/guardrails.ps1   # Windows PowerShell
 8. **Hard `<= 800`-line cap (Rule 8):** every tracked `.rs` file in `apps/desktop/`, `features/`, and hand-written workspace `crates/` (excluding `crates/opencode-plugin-spec/src/generated/` and `crates/browser-pane/`) is hard-capped at `<= 800` lines.
 9. **Pure feature crate `#![forbid(unsafe_code)]` (Rule 9):** every `features/*/src/lib.rs` must declare `#![forbid(unsafe_code)]` (outside comments) outside the explicit FFI/GPU allowlist (`egg`, `office`, `open-in`, `updater`), and allowlist entries are validated against disk.
 10. **No `use crate::*;` wildcards (Rule 10):** zero `use crate::*;` (including `pub use crate::*;`) imports in `apps/desktop/src/` (outside comments/strings).
-11. **Structural workspace invariants (Rule 11):** `features/<id>` package names must equal `opencode-feature-<id>`; every tracked `{apps,crates,features}/*/Cargo.toml` except `apps/browser-engine/Cargo.toml` must be a workspace member; every `anomalyco/rune` dependency and patch in workspace root `Cargo.toml` (`packages/desktop/Cargo.toml`) must pin the same `rev`; and every `.js` source inside a built-in `plugins/<id>/` directory with `plugin.toml` must use CommonJS (`require` / `module.exports`), not ESM `import`/`export`.
+11. **Structural workspace invariants (Rule 11):** `features/<id>` package names must equal `opencode-feature-<id>`; every tracked `{apps,crates,features}/*/Cargo.toml` outside `EXCLUDED_MANIFESTS` in `scripts/guardrails/arch-check.mjs` (`apps/browser-engine/Cargo.toml`, `apps/office-engine/Cargo.toml`, `crates/office-preview/Cargo.toml`) must be a workspace member; every `anomalyco/rune` dependency and patch in workspace root `Cargo.toml` (`packages/desktop/Cargo.toml`) must pin the same `rev`; and every `.js` source inside a built-in `plugins/<id>/` directory with `plugin.toml` must use CommonJS (`require` / `module.exports`), not ESM `import`/`export`.
 
 ### Other cheap guardrail scripts (included in `scripts/guardrails.sh`)
 
