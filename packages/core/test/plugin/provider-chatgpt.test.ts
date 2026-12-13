@@ -1,8 +1,7 @@
 import { Money } from "@opencode/schema/money"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/core/session"
-import { ai, AIError, HttpContext, Message, RateLimitError } from "@opencode/ai/effect"
-import { classifyProviderFailure } from "@opencode/ai/route"
+import { ai, AIError, HttpContext, Message } from "@opencode/ai/effect"
 import { compileRequest } from "@opencode/ai/testing"
 import { describe, expect } from "bun:test"
 // import { DateTime, Deferred, Effect, Schedule } from "effect"
@@ -323,7 +322,7 @@ describe("ChatGPTPlugin", () => {
                 response: { error: { code } },
               })
         const cause = new AIError({
-          reason: new RateLimitError({
+          reason: new AIError.RateLimit({
             message: "Rate limit exceeded",
             body,
             ...(source === "http"
@@ -339,13 +338,13 @@ describe("ChatGPTPlugin", () => {
           model: Model.Ref.make({ providerID: Provider.ID.openai, id: Model.ID.make("gpt-5.5") }),
           hook: (event: PluginHooks.Domains["session"]["retry"]) =>
             hooks.trigger("session", "retry", event).pipe(Effect.asVoid),
-          retry: SessionRunnerRetry.isRetryable(cause),
+          retry: cause.isRetryable,
         }
         expect(input.error.response?.body).toBe(body)
         expect(input.retry).toBe(true)
         expect(yield* decide(input)).toEqual({ retry: false })
 
-        const other = new AIError({ reason: new RateLimitError({ message: "Rate limit exceeded", body: "{}" }) })
+        const other = new AIError({ reason: new AIError.RateLimit({ message: "Rate limit exceeded", body: "{}" }) })
         expect(yield* decide({ ...input, cause: other, error: toSessionError(other) })).toMatchObject({ retry: true })
       }),
     )
@@ -405,13 +404,15 @@ describe("ChatGPTPlugin", () => {
         ["subscription_sharing_user_unavailable", true],
       ] as const
       for (const [code, retry] of cases) {
+        // The AI package classifies `*_unavailable` codes as provider failures and leaves the rest unknown.
         const cause = new AIError({
-          reason: classifyProviderFailure({
+          reason: new AIError.Provider({
+            problem: code.endsWith("_unavailable") ? "internal" : "unknown",
             message: "Request failed",
-            rawBody: JSON.stringify({ type: "response.failed", response: { error: { code } } }),
+            body: JSON.stringify({ type: "response.failed", response: { error: { code } } }),
           }),
         })
-        expect(SessionRunnerRetry.isRetryable(cause)).toBe(true)
+        expect(cause.isRetryable).toBe(true)
         const decision = yield* decide({
           cause,
           error: toSessionError(cause),
@@ -841,9 +842,7 @@ describe("ChatGPTPlugin", () => {
       expect(eligible.cost).toEqual([])
       expect(eligible.limit).toEqual({ context: 1_050_000, input: 922_000, output: 128_000 })
       expect(eligible.enabled).toBe(true)
-      const gpt56 = required(yield* models.get(Provider.ID.openai, Model.ID.make("gpt-5.6-sol")))
-      expect(gpt56.enabled).toBe(true)
-      expect(gpt56.limit).toEqual({ context: 1_050_000, input: 922_000, output: 128_000 })
+      expect(yield* models.get(Provider.ID.openai, Model.ID.make("gpt-5.6-sol"))).toBeUndefined()
       expect(required(yield* models.get(Provider.ID.openai, Model.ID.make("gpt-6-astra"))).enabled).toBe(true)
       for (const id of [
         "gpt-5.5",
@@ -868,10 +867,6 @@ describe("ChatGPTPlugin", () => {
         [
           "gpt-5.6-luna",
           "gpt-5.6-luna-fast",
-          "gpt-5.6-sol",
-          "gpt-5.6-sol-fast",
-          "gpt-5.6-terra",
-          "gpt-5.6-terra-fast",
           "gpt-6-astra",
           "gpt-6-astra-fast",
           "gpt-6-luna",
@@ -1142,7 +1137,7 @@ describe("ChatGPTPlugin", () => {
         const credentials = yield* Credential.Service
         const providerID = Provider.ID.openai
         const baseID = Model.ID.make("gpt-6-sol")
-        const modelID = Model.ID.make("gpt-5.6-sol")
+        const modelID = Model.ID.make("gpt-6.1-sol")
         const variantID = Model.ID.make("gpt-6-astra")
         // const kv = yield* KV.Service
         yield* catalog.transform((editor) => {

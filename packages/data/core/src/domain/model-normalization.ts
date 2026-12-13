@@ -21,6 +21,7 @@ export const MODEL_AUTHOR_RULES = [
 ] as const
 export const EXCLUDED_MODELS = new Set(["alpha-gpt-next"])
 export const STEALTH_MODELS = new Set([
+  "crux-alpha",
   "exo",
   "frantic-ferret",
   "iceman",
@@ -29,12 +30,14 @@ export const STEALTH_MODELS = new Set([
   "pulse-alpha",
   "seaglass-alpha",
   "tidepool-alpha",
+  "tinsel-alpha",
   "union-alpha",
 ])
 export const FREE_MODELS = new Set(["gpt-5-nano", "grok-code", "big-pickle"])
 export const MODEL_NAME_MAX_LENGTH = 256
 export const MODEL_NAME_ALIASES: Record<string, string> = {
   beam: "beam-1.0-501b-a23b",
+  "beam-contributor": "beam-1.0-501b-a23b",
   "cat-jam": "beam-1.0-501b-a23b",
   "crouton-alpha": "muse-ember-1.0",
   "deepseek-flash": "deepseek-v4.1-flash",
@@ -45,8 +48,11 @@ export const MODEL_NAME_ALIASES: Record<string, string> = {
   hungerg: "step-5",
   "opencode-go/hungerg": "step-5",
   "opencode/hungerg": "step-5",
+  "opencode-go/crux-alpha": "crux-alpha",
+  "opencode/crux-alpha": "crux-alpha",
   "opencode-go/hy4-flash": "hy4-flash",
   "opencode/hy4-flash": "hy4-flash",
+  "opencode/tinsel-alpha": "tinsel-alpha",
   "opencode-go/union-alpha": "union-alpha",
   "opencode/union-alpha": "union-alpha",
   "ox-alpha": "glm-5.3-flash",

@@ -38,6 +38,24 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
         );
       `)
       yield* tx.run(`
+        CREATE TABLE \`artifact\` (
+          \`id\` text PRIMARY KEY,
+          \`project_id\` text NOT NULL,
+          \`session_id\` text,
+          \`directory\` text NOT NULL,
+          \`provider\` text NOT NULL,
+          \`title\` text NOT NULL,
+          \`entry\` text NOT NULL,
+          \`url\` text NOT NULL,
+          \`visibility\` text,
+          \`destination\` text,
+          \`manifest\` text DEFAULT '{"spa":false,"bindings":[],"crons":[]}' NOT NULL,
+          \`receipt\` text,
+          \`time_created\` integer NOT NULL,
+          \`time_updated\` integer NOT NULL
+        );
+      `)
+      yield* tx.run(`
         CREATE TABLE \`automation\` (
           \`id\` text PRIMARY KEY,
           \`project_id\` text NOT NULL,
@@ -56,6 +74,7 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
           \`last_message_id\` text,
           \`last_outcome\` text,
           \`last_output\` text,
+          \`timeout\` text,
           \`retry_at\` integer,
           \`state\` text,
           \`event_position\` text,
@@ -67,6 +86,7 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
         CREATE TABLE \`blob_v2\` (
           \`id\` text PRIMARY KEY,
           \`session_id\` text,
+          \`hash\` text NOT NULL,
           \`mime\` text NOT NULL,
           \`bytes\` integer NOT NULL,
           \`name\` text,
@@ -76,6 +96,32 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
           \`metadata\` text,
           \`time_created\` integer NOT NULL,
           \`time_updated\` integer NOT NULL
+        );
+      `)
+      yield* tx.run(`
+        CREATE TABLE \`codemode_repl_blob_ref\` (
+          \`session_id\` text NOT NULL,
+          \`hash\` text NOT NULL,
+          CONSTRAINT \`codemode_repl_blob_ref_pk\` PRIMARY KEY(\`session_id\`, \`hash\`),
+          CONSTRAINT \`fk_codemode_repl_blob_ref_session_id_session_v2_id_fk\` FOREIGN KEY (\`session_id\`) REFERENCES \`session_v2\`(\`id\`) ON DELETE CASCADE
+        );
+      `)
+      yield* tx.run(`
+        CREATE TABLE \`codemode_repl_blob\` (
+          \`hash\` text PRIMARY KEY,
+          \`bytes\` integer NOT NULL,
+          \`data\` blob NOT NULL
+        );
+      `)
+      yield* tx.run(`
+        CREATE TABLE \`codemode_repl_session\` (
+          \`session_id\` text PRIMARY KEY,
+          \`visible_seq\` integer NOT NULL,
+          \`root_blob\` blob NOT NULL,
+          \`bytes\` integer NOT NULL,
+          \`metadata\` text,
+          \`time_updated\` integer NOT NULL,
+          CONSTRAINT \`fk_codemode_repl_session_session_id_session_v2_id_fk\` FOREIGN KEY (\`session_id\`) REFERENCES \`session_v2\`(\`id\`) ON DELETE CASCADE
         );
       `)
       yield* tx.run(`
@@ -89,6 +135,19 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
           \`active\` integer,
           \`time_created\` integer NOT NULL,
           \`time_updated\` integer NOT NULL
+        );
+      `)
+      yield* tx.run(`
+        CREATE TABLE \`env_secret\` (
+          \`id\` text PRIMARY KEY,
+          \`name\` text NOT NULL,
+          \`scope\` text NOT NULL,
+          \`scope_key\` text NOT NULL,
+          \`project_id\` text,
+          \`value\` text NOT NULL,
+          \`time_created\` integer NOT NULL,
+          \`time_updated\` integer NOT NULL,
+          CONSTRAINT \`fk_env_secret_project_id_project_id_fk\` FOREIGN KEY (\`project_id\`) REFERENCES \`project\`(\`id\`) ON DELETE CASCADE
         );
       `)
       yield* tx.run(`
@@ -181,25 +240,14 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
         );
       `)
       yield* tx.run(`
-        CREATE TABLE \`blob_ref\` (
+        CREATE TABLE \`blob_ref_v2\` (
           \`session_id\` text NOT NULL,
           \`message_id\` text NOT NULL,
-          \`hash\` text NOT NULL,
+          \`blob_id\` text NOT NULL,
           \`seq\` integer NOT NULL,
-          CONSTRAINT \`blob_ref_pk\` PRIMARY KEY(\`session_id\`, \`message_id\`, \`hash\`),
-          CONSTRAINT \`fk_blob_ref_session_id_session_v2_id_fk\` FOREIGN KEY (\`session_id\`) REFERENCES \`session_v2\`(\`id\`) ON DELETE CASCADE,
-          CONSTRAINT \`fk_blob_ref_hash_blob_hash_fk\` FOREIGN KEY (\`hash\`) REFERENCES \`blob\`(\`hash\`) ON DELETE CASCADE
-        );
-      `)
-      yield* tx.run(`
-        CREATE TABLE \`blob\` (
-          \`hash\` text PRIMARY KEY,
-          \`mime\` text NOT NULL,
-          \`bytes\` integer NOT NULL,
-          \`width\` integer,
-          \`height\` integer,
-          \`data\` blob NOT NULL,
-          \`time_created\` integer NOT NULL
+          CONSTRAINT \`blob_ref_v2_pk\` PRIMARY KEY(\`session_id\`, \`message_id\`, \`blob_id\`),
+          CONSTRAINT \`fk_blob_ref_v2_session_id_session_v2_id_fk\` FOREIGN KEY (\`session_id\`) REFERENCES \`session_v2\`(\`id\`) ON DELETE CASCADE,
+          CONSTRAINT \`fk_blob_ref_v2_blob_id_blob_v2_id_fk\` FOREIGN KEY (\`blob_id\`) REFERENCES \`blob_v2\`(\`id\`) ON DELETE CASCADE
         );
       `)
       yield* tx.run(`
@@ -231,12 +279,35 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
         );
       `)
       yield* tx.run(`
+        CREATE TABLE \`blob_ref\` (
+          \`session_id\` text NOT NULL,
+          \`message_id\` text NOT NULL,
+          \`hash\` text NOT NULL,
+          \`seq\` integer NOT NULL,
+          CONSTRAINT \`blob_ref_pk\` PRIMARY KEY(\`session_id\`, \`message_id\`, \`hash\`),
+          CONSTRAINT \`fk_blob_ref_session_id_session_v2_id_fk\` FOREIGN KEY (\`session_id\`) REFERENCES \`session_v2\`(\`id\`) ON DELETE CASCADE,
+          CONSTRAINT \`fk_blob_ref_hash_blob_hash_fk\` FOREIGN KEY (\`hash\`) REFERENCES \`blob\`(\`hash\`) ON DELETE CASCADE
+        );
+      `)
+      yield* tx.run(`
+        CREATE TABLE \`blob\` (
+          \`hash\` text PRIMARY KEY,
+          \`mime\` text NOT NULL,
+          \`bytes\` integer NOT NULL,
+          \`width\` integer,
+          \`height\` integer,
+          \`data\` blob NOT NULL,
+          \`time_created\` integer NOT NULL
+        );
+      `)
+      yield* tx.run(`
         CREATE TABLE \`session_inbox\` (
           \`id\` text PRIMARY KEY,
           \`session_id\` text NOT NULL,
           \`type\` text NOT NULL,
           \`payload\` text NOT NULL,
           \`delivery\` text NOT NULL,
+          \`wake_on_restart\` integer DEFAULT false NOT NULL,
           \`enqueued_seq\` integer NOT NULL,
           \`time_created\` integer NOT NULL,
           CONSTRAINT \`fk_session_inbox_session_id_session_v2_id_fk\` FOREIGN KEY (\`session_id\`) REFERENCES \`session_v2\`(\`id\`) ON DELETE CASCADE
@@ -339,14 +410,20 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
           CONSTRAINT \`fk_worktree_project_id_project_id_fk\` FOREIGN KEY (\`project_id\`) REFERENCES \`project\`(\`id\`) ON DELETE CASCADE
         );
       `)
+      yield* tx.run(`CREATE INDEX \`artifact_project_idx\` ON \`artifact\` (\`project_id\`,\`time_updated\`);`)
+      yield* tx.run(`CREATE INDEX \`artifact_session_idx\` ON \`artifact\` (\`session_id\`);`)
       yield* tx.run(`CREATE INDEX \`automation_project_idx\` ON \`automation\` (\`project_id\`);`)
       yield* tx.run(`CREATE INDEX \`automation_session_idx\` ON \`automation\` (\`session_id\`);`)
       yield* tx.run(
         `CREATE INDEX \`automation_active_idx\` ON \`automation\` (\`next_due_at\`) WHERE "automation"."status" = 'active';`,
       )
+      yield* tx.run(`CREATE INDEX \`blob_v2_hash_idx\` ON \`blob_v2\` (\`hash\`);`)
+      yield* tx.run(`CREATE INDEX \`blob_v2_session_hash_idx\` ON \`blob_v2\` (\`session_id\`,\`hash\`);`)
       yield* tx.run(
         `CREATE INDEX \`blob_v2_session_idx\` ON \`blob_v2\` (\`session_id\`,\`time_created\`) WHERE "blob_v2"."session_id" is not null;`,
       )
+      yield* tx.run(`CREATE INDEX \`codemode_repl_blob_ref_hash_idx\` ON \`codemode_repl_blob_ref\` (\`hash\`);`)
+      yield* tx.run(`CREATE UNIQUE INDEX \`env_secret_scope_key_name_idx\` ON \`env_secret\` (\`scope_key\`,\`name\`);`)
       yield* tx.run(`CREATE UNIQUE INDEX \`event_aggregate_seq_idx\` ON \`event\` (\`aggregate_id\`,\`seq\`);`)
       yield* tx.run(`CREATE INDEX \`event_aggregate_type_seq_idx\` ON \`event\` (\`aggregate_id\`,\`type\`,\`seq\`);`)
       yield* tx.run(`CREATE INDEX \`job_session_idx\` ON \`job\` (\`session_id\`);`)
@@ -356,6 +433,8 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
       yield* tx.run(
         `CREATE UNIQUE INDEX \`permission_project_action_resource_idx\` ON \`permission\` (\`project_id\`,\`action\`,\`resource\`);`,
       )
+      yield* tx.run(`CREATE INDEX \`blob_ref_v2_blob_idx\` ON \`blob_ref_v2\` (\`blob_id\`);`)
+      yield* tx.run(`CREATE INDEX \`blob_ref_v2_session_seq_idx\` ON \`blob_ref_v2\` (\`session_id\`,\`seq\`);`)
       yield* tx.run(`CREATE INDEX \`blob_ref_hash_idx\` ON \`blob_ref\` (\`hash\`);`)
       yield* tx.run(`CREATE INDEX \`blob_ref_session_seq_idx\` ON \`blob_ref\` (\`session_id\`,\`seq\`);`)
       yield* tx.run(
@@ -379,7 +458,9 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
       )
       yield* tx.run(`CREATE INDEX \`session_v2_project_idx\` ON \`session_v2\` (\`project_id\`);`)
       yield* tx.run(`CREATE INDEX \`session_v2_workspace_idx\` ON \`session_v2\` (\`workspace_id\`);`)
-      yield* tx.run(`CREATE INDEX \`session_v2_parent_idx\` ON \`session_v2\` (\`parent_id\`);`)
+      yield* tx.run(
+        `CREATE INDEX \`session_v2_parent_time_updated_idx\` ON \`session_v2\` (\`parent_id\`,\`time_updated\`);`,
+      )
       yield* tx.run(
         `CREATE INDEX \`session_v2_time_suspended_idx\` ON \`session_v2\` (\`time_suspended\`) WHERE "session_v2"."time_suspended" is not null;`,
       )

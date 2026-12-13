@@ -3,8 +3,8 @@ title: "推論 API"
 description: "透過控制台推論，以一個驗證標頭呼叫 OpenAI、Anthropic 與 Gemini 相容模型。"
 ---
 
-控制台推論會從 `https://opencode.ai/inference` 提供 OpenAI、Anthropic 與 Gemini 相容 API。請將
-JSON `POST` 請求傳送到符合模型 API 系列的端點。
+控制台推論會從 `https://opencode.ai/inference` 提供 OpenAI、Anthropic 與 Gemini 相容 API。對於文字模型，請將
+JSON `POST` 請求傳送到符合模型 API 系列的端點，或使用 [AI SDK](/console/api/ai-sdk) 供應商。需要保持連線時請用 [Responses WebSocket](/console/api/responses-websocket)，需要產生媒體時請用 [圖片](/console/api/images) 與 [影片](/console/api/videos) API。
 
 ```bash
 curl -X POST "https://opencode.ai/inference/openai/v1/chat/completions" \
@@ -28,17 +28,20 @@ Authorization: Bearer <token>
 
 ## 端點
 
-| API | 路徑 |
+| API | 端點 |
 | --- | --- |
 | OpenAI Chat Completions | `/inference/openai/v1/chat/completions` |
 | OpenAI Responses | `/inference/openai/v1/responses` |
+| Responses WebSocket | OpenCode Models `wss://opencode.ai/inference/openai/v1/responses`<br />Go `wss://opencode.ai/inference/go/openai/v1/responses` |
 | Anthropic Messages | `/inference/anthropic/v1/messages` |
 | Gemini | `/inference/google/v1beta/models/<model>:generateContent` |
 | System One（決策） | `/inference/systemone/v1/systemone` |
 | OpenAI Decisions | `/inference/openai/v1/decisions` |
 | OpenAI Embeddings | `/inference/openai/v1/embeddings` |
+| [圖片](/console/api/images) | 各供應商的原生 API |
+| [影片](/console/api/videos) | 各供應商的原生 API |
 
-每個模型由一種 API 系列提供。請參閱[模型端點](/console/models#endpoints)表，或擷取即時
+每個文字模型由一種 API 系列提供。圖片與影片則使用各供應商的原生 API。請參閱[模型端點](/console/models#endpoints)表，或擷取即時
 清單：
 
 ```bash
@@ -75,6 +78,8 @@ curl -X POST "https://opencode.ai/inference/openai/v1/responses" \
     "input": "Say hi"
   }'
 ```
+
+若要在多個輪次之間保持同一條連線開啟，請使用 [Responses WebSocket](/console/api/responses-websocket)。
 
 ### Anthropic Messages
 
@@ -140,6 +145,8 @@ curl -X POST "https://opencode.ai/inference/openai/v1/embeddings" \
 
 [Go](/console/go#endpoints) 方案內的決策與嵌入模型，可以透過 `/inference/go` 下的對應路徑呼叫。
 
+若要以折扣價傳送大量 Messages、Chat Completions、Responses、Embeddings 或圖片產生請求，並稍後再讀取結果，請使用 [Batch API](/console/api/batches)。
+
 ## 成本
 
 每個回應都會在其 API 已回傳的用量旁，回報該請求向你收取的費用：OpenAI 與
@@ -169,6 +176,6 @@ Messages 的 `message_delta`，以及 Gemini 的最後一個區塊。
 | `opencode.allowance` | 僅限 Go：此請求計入[用量上限](/console/go#usage-limits)的金額，以方案每月上限所用的美元表示。 |
 | `opencode.tokens` | 向你計費的 token。`input` 不含快取讀取與寫入；`output` 包含 `reasoning`。 |
 
-圖片產生會在回應上回報相同的欄位，並在串流中每張完成的圖片上回報目前為止的成本。
+[圖片 API](/console/api/images) 會在回應上回報相同的欄位，並在串流中每張完成的圖片上回報目前為止的成本。
 回應結束時就會取得費用，這時你的餘額或 Go 用量還沒更新。如果在請求進行期間耗盡餘額或用完 Go 額度，
 實際扣款可能低於回報的費用，但不會比回報的費用高。

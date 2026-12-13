@@ -4,7 +4,7 @@ import { expect } from "bun:test"
 import { Config } from "@opencode/core/config"
 import { Generate } from "@opencode/core/generate"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
-import { Effect, Layer, Predicate } from "effect"
+import { Effect, Layer, Predicate, Stream } from "effect"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { ServerFetch } from "../src/fetch"
@@ -26,6 +26,9 @@ const generate = makeLocationNode({
           ),
         image: () => Effect.die("unused"),
         decisions: () => Effect.die("unused"),
+        transcription: (input) =>
+          Effect.succeed({ text: `${input.audio.mime} ${input.model.id}`, language: input.language, duration: 1.5 }),
+        speech: () => Effect.die("unused"),
         video: {
           start: () => Effect.die("unused"),
           status: () => Effect.die("unused"),
@@ -78,7 +81,101 @@ it.live("uses base configuration without depending on process.cwd()", () =>
   }),
 )
 
-it.live("rejects unknown image and decision models and duplicate question names", () =>
+it.live("transcribes through the Generate service and wraps the result in data", () =>
+  Effect.gen(function* () {
+    const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-generate-transcription-")))
+    const handler = yield* ServerFetch.make(
+      {
+        database: { path: ":memory:" },
+        config: { directory: tmp.path },
+        fs: { filewatcher: false },
+        models: { fetch: false },
+      },
+      { overrides: [Generate.node.replace(generate)] },
+    )
+    const transcription = yield* Effect.promise(() =>
+      handler(
+        new Request("http://opencode.local/api/experimental/generate/transcription", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            model: { providerID: "opencode", id: "grok-voice-transcribe-2.0" },
+            audio: { data: "UklGRg==", mime: "audio/wav" },
+            language: "en",
+          }),
+        }),
+      ),
+    )
+    expect(transcription.status).toBe(200)
+    expect(yield* Effect.promise(() => transcription.json())).toEqual({
+      data: { text: "audio/wav grok-voice-transcribe-2.0", language: "en", duration: 1.5 },
+    })
+  }),
+)
+
+it.live("streams speech audio with its format's media type", () =>
+  Effect.gen(function* () {
+    const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-generate-speech-")))
+    const requests: unknown[] = []
+    const speaker = makeLocationNode({
+      service: Generate.Service,
+      layer: Layer.succeed(
+        Generate.Service,
+        Generate.Service.of({
+          text: () => Effect.die("unused"),
+          image: () => Effect.die("unused"),
+          decisions: () => Effect.die("unused"),
+          transcription: () => Effect.die("unused"),
+          speech: (input) =>
+            Effect.sync(() => {
+              requests.push(input)
+              return { mime: "audio/wav", stream: Stream.make(Uint8Array.of(82, 73), Uint8Array.of(70, 70)) }
+            }),
+          video: {
+            start: () => Effect.die("unused"),
+            status: () => Effect.die("unused"),
+            result: () => Effect.die("unused"),
+            cancel: () => Effect.die("unused"),
+          },
+        }),
+      ),
+      deps: [],
+    })
+    const handler = yield* ServerFetch.make(
+      {
+        database: { path: ":memory:" },
+        config: { directory: tmp.path },
+        fs: { filewatcher: false },
+        models: { fetch: false },
+      },
+      { overrides: [Generate.node.replace(speaker)] },
+    )
+    const body = {
+      model: { providerID: "opencode", id: "eleven-v4-turbo" },
+      text: "Hola [laughs]",
+      voice: "A3b5TePKEPlJ2JbL6n1c",
+      format: "wav",
+      speed: 1.1,
+    }
+
+    const response = yield* Effect.promise(() =>
+      handler(
+        new Request("http://opencode.local/api/experimental/generate/speech", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        }),
+      ),
+    )
+
+    expect(response.status).toBe(200)
+    expect(response.headers.get("content-type")).toBe("audio/wav")
+    expect(new Uint8Array(yield* Effect.promise(() => response.arrayBuffer()))).toEqual(Uint8Array.of(82, 73, 70, 70))
+    expect(requests).toEqual([body])
+  }),
+)
+
+it.live("rejects unknown image, decision and transcription models and duplicate question names", () =>
   Effect.gen(function* () {
     const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-generate-media-")))
     const handler = yield* ServerFetch.make({
@@ -101,7 +198,9 @@ it.live("rejects unknown image and decision models and duplicate question names"
       )
     for (const [path, body] of [
       ["image", { model, prompt: "a red square" }],
+      ["speech", { model, text: "Hello" }],
       ["decisions", { model, input: [{ type: "text", text: "I was charged twice." }], questions: [question] }],
+      ["transcription", { model, audio: { data: "UklGRg==", mime: "audio/wav" }, language: "en" }],
     ] as const) {
       const response = yield* post(path, body)
       expect(response.status).toBe(404)

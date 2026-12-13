@@ -1,22 +1,22 @@
 import { describe, expect } from "bun:test"
 import { Effect, Schema } from "effect"
-import { ai, type Freeform, LanguageModel, LLMEvent, Message, toDefinitions, ToolCallPart } from "../../src/effect.js"
-import * as AmazonBedrockMantle from "../../src/providers/amazon-bedrock-mantle.js"
+import { ai, type Freeform, type LanguageModel, StreamEvent, Message, ToolCallPart } from "../../src/effect.js"
+import * as AmazonBedrock from "../../src/providers/amazon-bedrock.js"
 import * as Anthropic from "../../src/providers/anthropic.js"
 import * as Azure from "../../src/providers/azure.js"
 import * as DigitalOcean from "../../src/providers/digitalocean.js"
 import * as OpenAI from "../../src/providers/openai.js"
 import * as OpenAICompatible from "../../src/providers/openai-compatible.js"
-import * as OpenAICompatibleResponses from "../../src/providers/openai-compatible-responses.js"
 import * as OpenRouter from "../../src/providers/openrouter.js"
 import * as Venice from "../../src/providers/venice.js"
 import * as VercelAIGateway from "../../src/providers/vercel-ai-gateway.js"
 import { compileRequest } from "../../src/route/client.js"
-import { tool } from "../../src/tool.js"
+import { toDefinitions, tool } from "../../src/tool.js"
 import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
+import { languageModel } from "../lib/model.js"
 
 const GRAMMAR = 'start: "ZZ" /[0-9]{3}/'
 
@@ -42,7 +42,8 @@ const body = (model: LanguageModel, freeform = lark) =>
 
 // A model only takes freeform tools in the formats its capabilities list.
 const withFreeform = <Model extends LanguageModel>(model: Model) =>
-  LanguageModel.update(model, {
+  languageModel({
+    ...model,
     capabilities: {
       ...model.capabilities,
       tools: { ...model.capabilities?.tools, freeform: ["text", "lark", "regex"] },
@@ -50,7 +51,7 @@ const withFreeform = <Model extends LanguageModel>(model: Model) =>
   })
 
 const responses = withFreeform(OpenAI.model("gpt-5.4", { apiKey: "test" }))
-const chat = withFreeform(OpenAI.chatModel("gpt-5.4", { apiKey: "test" }))
+const chat = withFreeform(OpenAI.openai({ apiKey: "test" }).model("gpt-5.4", { api: "chat-completions" }))
 
 const RESPONSES_LARK = {
   type: "custom",
@@ -112,18 +113,22 @@ describe("freeform tools", () => {
     Effect.gen(function* () {
       const settings = { apiKey: "test" }
       const responsesModels = [
-        Azure.responsesModel("gpt-5.4", { ...settings, resourceName: "fixture" }),
-        AmazonBedrockMantle.responsesModel("openai.gpt-5.4", { ...settings, region: "us-east-1" }),
-        VercelAIGateway.responsesModel("openai/gpt-5.4", settings),
-        OpenAICompatibleResponses.model("gpt-5.4", { ...settings, baseURL: "https://responses.test/v1" }),
-        OpenRouter.responsesModel("openai/gpt-5.4", settings),
-        DigitalOcean.responsesModel("openai-gpt-5.4", settings),
-        Venice.responsesModel("openai-gpt-54", settings),
+        Azure.azure({ ...settings, resourceName: "fixture" }).model("gpt-5.4", { api: "responses" }),
+        AmazonBedrock.amazonBedrock({ ...settings, region: "us-east-1" }).model("openai.gpt-5.4", { api: "responses" }),
+        VercelAIGateway.vercelAIGateway(settings).model("openai/gpt-5.4", { api: "responses" }),
+        OpenAICompatible.openaiCompatible({ ...settings, baseURL: "https://responses.test/v1" }).model("gpt-5.4", {
+          api: "responses",
+        }),
+        OpenRouter.openrouter(settings).model("openai/gpt-5.4", { api: "responses" }),
+        DigitalOcean.digitalocean(settings).model("openai-gpt-5.4", { api: "responses" }),
+        Venice.venice(settings).model("openai-gpt-54", { api: "responses" }),
       ].map(withFreeform)
       const chatModels = [
-        Azure.chatModel("gpt-5.4", { ...settings, resourceName: "fixture" }),
-        AmazonBedrockMantle.chatModel("openai.gpt-5.4", { ...settings, region: "us-east-1" }),
-        VercelAIGateway.chatModel("openai/gpt-5.4", settings),
+        Azure.azure({ ...settings, resourceName: "fixture" }).model("gpt-5.4", { api: "chat-completions" }),
+        AmazonBedrock.amazonBedrock({ ...settings, region: "us-east-1" }).model("openai.gpt-5.4", {
+          api: "chat-completions",
+        }),
+        VercelAIGateway.vercelAIGateway(settings).model("openai/gpt-5.4", { api: "chat-completions" }),
         OpenRouter.model("openai/gpt-5.4", settings),
         OpenAICompatible.model("gpt-5.4", { ...settings, baseURL: "https://chat.test/v1" }),
       ].map(withFreeform)
@@ -171,12 +176,12 @@ describe("freeform tools", () => {
       const deltas = response.events.filter((event) => event.type === "tool-input-delta").map((event) => event.text)
       expect(deltas).toEqual(['{"code":"', "ZZ", '\\"1\\n', '"}'])
       expect(JSON.parse(deltas.join(""))).toEqual({ code: 'ZZ"1\n' })
-      expect(response.events.filter(LLMEvent.is.toolCall)).toEqual([
+      expect(response.events.filter((event) => event.type === "tool-call")).toEqual([
         expect.objectContaining({
           id: "call_1",
           name: "run",
           input: { code: 'ZZ"1\n' },
-          providerMetadata: { openai: { itemId: "ctc_1", custom: true } },
+          native: { openai: { itemId: "ctc_1", custom: true } },
         }),
       ])
       expect(response.finish.reason).toBe("tool-calls")
@@ -188,6 +193,7 @@ describe("freeform tools", () => {
         call_id: "call_1",
         name: "run",
         input: 'ZZ"1\n',
+        status: "completed",
       })
     }),
   )
@@ -205,7 +211,7 @@ describe("freeform tools", () => {
           ),
         ),
       )
-      expect(response.events.filter(LLMEvent.is.toolCall)).toEqual([
+      expect(response.events.filter((event) => event.type === "tool-call")).toEqual([
         expect.objectContaining({ id: "call_1", name: "run", input: { code: "ZZ123" } }),
       ])
     }),
@@ -232,7 +238,7 @@ describe("freeform tools", () => {
 
       const deltas = response.events.filter((event) => event.type === "tool-input-delta").map((event) => event.text)
       expect(deltas).toEqual(['{"code":"', "ZZ", '\\"1\\n', '"}'])
-      expect(response.events.filter(LLMEvent.is.toolCall)).toEqual([
+      expect(response.events.filter((event) => event.type === "tool-call")).toEqual([
         expect.objectContaining({ id: "call_1", name: "run", input: { code: 'ZZ"1\n' } }),
       ])
       expect(response.finish.reason).toBe("tool-calls")
@@ -248,7 +254,7 @@ describe("freeform tools", () => {
             id: "call_1",
             name: "run",
             input: { code: "ZZ123" },
-            providerMetadata: { openai: metadata },
+            native: { openai: metadata },
           }),
         ]),
         Message.tool({ id: "call_1", name: "run", result: "ok" }),
@@ -260,20 +266,27 @@ describe("freeform tools", () => {
       const custom = { itemId: "ctc_1", custom: true }
 
       expect(yield* input(lark, custom)).toEqual([
-        { type: "custom_tool_call", id: "ctc_1", call_id: "call_1", name: "run", input: "ZZ123" },
-        { type: "custom_tool_call_output", call_id: "call_1", output: '"ok"' },
+        { type: "custom_tool_call", id: "ctc_1", call_id: "call_1", name: "run", input: "ZZ123", status: "completed" },
+        { type: "custom_tool_call_output", call_id: "call_1", output: "ok" },
       ])
       expect(yield* input(plain, custom)).toEqual([
-        { type: "function_call", call_id: "call_1", name: "run", arguments: '{"code":"ZZ123"}' },
-        { type: "function_call_output", call_id: "call_1", output: '"ok"' },
+        { type: "function_call", call_id: "call_1", name: "run", arguments: '{"code":"ZZ123"}', status: "completed" },
+        { type: "function_call_output", call_id: "call_1", output: "ok" },
       ])
       expect(yield* input(lark, { itemId: "fc_1" })).toEqual([
-        { type: "custom_tool_call", call_id: "call_1", name: "run", input: "ZZ123" },
-        { type: "custom_tool_call_output", call_id: "call_1", output: '"ok"' },
+        { type: "custom_tool_call", call_id: "call_1", name: "run", input: "ZZ123", status: "completed" },
+        { type: "custom_tool_call_output", call_id: "call_1", output: "ok" },
       ])
       expect(yield* input(plain, { itemId: "fc_1" })).toEqual([
-        { type: "function_call", id: "fc_1", call_id: "call_1", name: "run", arguments: '{"code":"ZZ123"}' },
-        { type: "function_call_output", call_id: "call_1", output: '"ok"' },
+        {
+          type: "function_call",
+          id: "fc_1",
+          call_id: "call_1",
+          name: "run",
+          arguments: '{"code":"ZZ123"}',
+          status: "completed",
+        },
+        { type: "function_call_output", call_id: "call_1", output: "ok" },
       ])
 
       const messages = (model: LanguageModel, declared = lark) =>
@@ -282,14 +295,14 @@ describe("freeform tools", () => {
         )
       expect(yield* messages(chat)).toMatchObject([
         { role: "assistant", tool_calls: [{ id: "call_1", type: "custom", custom: { name: "run", input: "ZZ123" } }] },
-        { role: "tool", tool_call_id: "call_1", content: '"ok"' },
+        { role: "tool", tool_call_id: "call_1", content: "ok" },
       ])
       expect(yield* messages(chat, plain)).toMatchObject([
         {
           role: "assistant",
           tool_calls: [{ id: "call_1", type: "function", function: { name: "run", arguments: '{"code":"ZZ123"}' } }],
         },
-        { role: "tool", tool_call_id: "call_1", content: '"ok"' },
+        { role: "tool", tool_call_id: "call_1", content: "ok" },
       ])
       expect(yield* messages(Anthropic.model("claude-sonnet-4-5", { apiKey: "test" }))).toMatchObject([
         { role: "assistant", content: [{ type: "tool_use", id: "call_1", name: "run", input: { code: "ZZ123" } }] },
@@ -351,7 +364,7 @@ describe("freeform tools", () => {
         },
       })
       // A model that only takes text gets no grammar, and other protocols the JSON tool as is.
-      const text = LanguageModel.update(responses, { capabilities: { tools: { freeform: ["text"] } } })
+      const text = languageModel({ ...responses, capabilities: { tools: { freeform: ["text"] } } })
       expect((yield* body(text, optionsTool)).tools).toEqual([{ ...sent, format: { type: "text" } }])
       expect((yield* body(Anthropic.model("claude-sonnet-4-5", { apiKey: "test" }), optionsTool)).tools).toMatchObject([
         { name: "run", description: "Run code", input_schema: { properties: { background: {}, timeout: {} } } },
@@ -368,11 +381,11 @@ describe("freeform tools", () => {
         { type: "response.output_item.done", output_index: 0, item: { ...item, input: RAW } },
         { type: "response.completed", response: { id: "resp_1" } },
       ])
-      expect(response.events.filter(LLMEvent.is.toolCall)).toEqual([
+      expect(response.events.filter((event) => event.type === "tool-call")).toEqual([
         expect.objectContaining({
           id: "call_1",
           input: INPUT,
-          providerMetadata: { openai: { itemId: "ctc_1", custom: true, header: LINE } },
+          native: { openai: { itemId: "ctc_1", custom: true, header: LINE } },
         }),
       ])
       const replay = (message: Message) =>
@@ -403,7 +416,7 @@ describe("freeform tools", () => {
         ],
         chat,
       )
-      expect(response.events.filter(LLMEvent.is.toolCall)).toEqual([
+      expect(response.events.filter((event) => event.type === "tool-call")).toEqual([
         expect.objectContaining({ id: "call_1", input: INPUT }),
       ])
       const replay = yield* compileRequest(
@@ -420,7 +433,7 @@ describe("freeform tools", () => {
         { type: "response.custom_tool_call_input.delta", output_index: 0, item_id: "ctc_1", delta: RAW },
         { type: "response.completed", response: { id: "resp_1" } },
       ])
-      expect(response.events.filter(LLMEvent.is.toolCall)).toEqual([
+      expect(response.events.filter((event) => event.type === "tool-call")).toEqual([
         expect.objectContaining({ id: "call_1", input: INPUT }),
       ])
     }),
@@ -433,8 +446,8 @@ describe("freeform tools", () => {
         { type: "response.output_item.done", output_index: 0, item: { ...item, input: raw } },
         { type: "response.completed", response: { id: "resp_1" } },
       ])
-      expect(response.events.filter(LLMEvent.is.toolCall)).toEqual([])
-      expect(response.events.filter(LLMEvent.is.toolInputError)).toEqual([
+      expect(response.events.filter((event) => event.type === "tool-call")).toEqual([])
+      expect(response.events.filter((event) => event.type === "tool-input-error")).toEqual([
         expect.objectContaining({ id: "call_1", raw }),
       ])
     }),

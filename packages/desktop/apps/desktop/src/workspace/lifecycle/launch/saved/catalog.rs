@@ -1,0 +1,137 @@
+//! What the composer and the session header say about the model before the server answers: the
+//! models the window's sessions run with, their providers' names, the agents and the configured
+//! model, kept in the app's saved state (the boot record) and loaded before the first frame.
+//!
+//! Without it the first frame knows a session's model only by its ids: the composer's button
+//! says `provider-id / model-id` and widens to the names when the catalog lands, the room beside
+//! it narrows, and the header's usage button shows a cost (an unknown model's rule) that goes
+//! again with the catalog, which moves the title's box. With the server answering in 15 ms that
+//! is a jump in the second frame; with none, the ids stay.
+//!
+//! OpenCode Desktop keeps no such copy: its window shows a splash until its server is ready
+//! (`packages/desktop/src/renderer/startup/machine.ts`).
+//!
+//! It holds what those two places draw from, as the server's lists name it, so the catalog's own
+//! loaders read it back: a model's name, efforts, context window and whether its tokens cost
+//! money. Not what a list of models needs (what it reads, whether it is free): the
+//! server's catalog replaces all of it when it lands.
+//!
+//! Written with the saved session list (`saved_list`): when the first reads land and as a
+//! window hides, closes or quits.
+
+use opencode_kit::model::ModelRef;
+use serde_json::{Value, json};
+
+use crate::App;
+
+/// Desktop's global storage name: what every window shares, all of it in the boot record.
+const GLOBAL: &str = "opencode.global.dat";
+const KEY: &str = "rune.launch.catalog";
+const VERSION: u64 = 1;
+/// More models than a window's tabs run with.
+const MODELS: usize = 16;
+
+/// Before the first frame of a window whose server answers after it: the saved catalog.
+pub(crate) fn restore(s: &mut App) {
+    if !s.persists() || !crate::servers::runtime::active(s).is_sidecar() || !s.composer_ext.pickers.catalog.models.is_empty() {
+        return;
+    }
+    let crate::Source::Live { server, .. } = &*s.source else { return };
+    let (storage_key, server_id) = super::scope(&server.base, KEY);
+    let Some(saved) = crate::storage::json(GLOBAL, &storage_key)
+        .filter(|v| v["v"].as_u64() == Some(VERSION) && v["server"].as_str() == Some(server_id.as_str()))
+    else {
+        return;
+    };
+    rune::marks::mark("state.catalog");
+    let pickers = &mut s.composer_ext.pickers;
+    pickers.load_providers(&saved["providers"]);
+    pickers.load_config(&saved["config"]);
+    crate::plugin_host::services::app_meta::update_from_config(&saved["config"]);
+    pickers.load_models(&saved["models"]);
+    pickers.load_agents(&saved["agents"]);
+}
+
+/// Keeps what the window's sessions run with, for the next launch. Only from a catalog the
+/// server gave: a window still showing the saved list writes nothing.
+pub(crate) fn save(s: &App) {
+    let own = crate::servers::runtime::active(s);
+    let pickers = &s.composer_ext.pickers;
+    let catalog = &*pickers.catalog;
+    if !s.persists() || !own.is_sidecar() || s.launch.saved_list.is_some() || !matches!(s.launch.phase(own.as_str()), Some(super::super::Phase::Connected)) || catalog.models.is_empty() {
+        return;
+    }
+    let crate::Source::Live { server, .. } = &*s.source else { return };
+    // The models on screen first: the open session's pick, the tabs' sessions', then what a new
+    // session would start with.
+    let mut wanted: Vec<ModelRef> = Vec::new();
+    let mut want = |m: ModelRef| {
+        if !m.id.is_empty() && !wanted.iter().any(|w| w.id == m.id && w.provider == m.provider) {
+            wanted.push(m);
+        }
+    };
+    want(crate::pickers::PickerHost::selection(s).model);
+    for tab in s.tabs.iter().filter(|t| !t.is_draft()) {
+        if let Some(info) = s.sessions.iter().find(|x| x.id == tab.id)
+            && let Some(m) = info.model.as_deref()
+        {
+            want(m.clone());
+        }
+    }
+    pickers.fallback_model().into_iter().for_each(&mut want);
+    catalog.configured.iter().cloned().for_each(&mut want);
+    let mut agents: Vec<&String> = catalog.agent_models.keys().collect();
+    agents.sort();
+    agents.into_iter().filter_map(|a| catalog.agent_models.get(a)).cloned().for_each(&mut want);
+    let paid = |m: &opencode_kit::model::Model| catalog.paid.contains(&m.key);
+    let models: Vec<Value> = wanted
+        .iter()
+        .take(MODELS)
+        .filter_map(|m| catalog.models.iter().find(|x| x.id() == m.id && x.provider() == m.provider))
+        .map(|m| {
+            let mut v = json!({
+                "id": m.id(),
+                "providerID": m.provider(),
+                "name": if m.latest() { format!("{} (latest)", m.name) } else { m.name.to_string() },
+                "variants": m.variants.iter().map(|id| json!({ "id": id })).collect::<Vec<_>>(),
+                // Whether its tokens cost money is all the header's usage asks of the cost, and
+                // whether its input does all that makes one of OpenCode's models free.
+                "cost": [{ "input": if paid(m) && !m.free() { 1.0 } else { 0.0 }, "output": if paid(m) { 1.0 } else { 0.0 } }],
+            });
+            if let Some(context) = catalog.limits.get(&m.key) {
+                v["limit"] = json!({ "context": context });
+            }
+            v
+        })
+        .collect();
+    if models.is_empty() {
+        return;
+    }
+    let providers: Vec<Value> = catalog.provider_order.iter().map(|id| json!({ "id": id, "name": catalog.providers.get(id).unwrap_or(id) })).collect();
+    let agents: Vec<Value> = catalog
+        .agents
+        .iter()
+        .map(|id| match catalog.agent_models.get(id) {
+            Some(m) => json!({ "id": id, "model": { "id": m.id, "providerID": m.provider, "variant": m.variant } }),
+            None => json!({ "id": id }),
+        })
+        .collect();
+    let config: Vec<Value> = catalog
+        .configured
+        .iter()
+        .map(|m| json!({ "type": "document", "info": { "model": { "providerID": m.provider, "model": m.id, "variant": m.variant } } }))
+        .collect();
+    let (storage_key, server_id) = super::scope(&server.base, KEY);
+    let value = json!({ "v": VERSION, "server": server_id.as_str(), "providers": providers, "config": config, "models": models, "agents": agents });
+    // An unchanged catalog writes nothing (`storage::set`).
+    crate::storage::set_json(GLOBAL, &storage_key, &value);
+}
+
+/// Evicts the consumed `rune.launch.catalog` boot row from storage RAM once post-boot reads
+/// complete, keeping its persisted SQLite/`localStorage` copy intact for the next launch.
+pub(crate) fn evict(server_base: &str) {
+    let (storage_key, _) = super::scope(server_base, KEY);
+    crate::storage::with_storage(move |st| {
+        let _ = st.evict_cold_state(GLOBAL, &storage_key);
+    });
+}

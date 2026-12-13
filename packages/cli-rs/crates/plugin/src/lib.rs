@@ -38,9 +38,10 @@ pub mod source;
 
 /// Generated TypeScript declarations for `opencode:plugin` (`script/gen/plugin-types-ts.ts`).
 pub const SCRIPT_TYPES: &str = include_str!("script/opencode-plugin.d.ts");
-/// Psychoscript's ambient global library, used with `noLib: true`.
+/// Psychoscript's ambient global library, used with `noLib: true`: the opencode-carrier-0.2 build's `GLOBALS_DTS`,
+/// vendored, which a test holds to `psychoscript::global_names()`.
 #[cfg(script)]
-pub const SCRIPT_GLOBALS: &str = psychoscript::GLOBALS_DTS;
+pub const SCRIPT_GLOBALS: &str = include_str!("script/psychoscript.d.ts");
 pub mod storage;
 pub mod surface;
 #[cfg(all(test, script))]
@@ -54,10 +55,10 @@ use std::sync::Arc;
 use activation::{Activation, Drawn};
 pub use opencode_plugin_abi as abi;
 use opencode_plugin_abi::types::kinds::EventKinds;
-use opencode_ui::dialog::DialogKeymap;
-use opencode_ui::keymap::{Bind, Slash, TuiCommand};
-use opencode_ui::markdown::{CodeBlockDraws, CodeBlockRenderers};
-use opencode_ui::theme::Theme;
+use opencode_tui_ui::dialog::DialogKeymap;
+use opencode_tui_ui::keymap::{Bind, Slash, TuiCommand};
+use opencode_tui_ui::markdown::{CodeBlockDraws, CodeBlockRenderers};
+use opencode_tui_ui::theme::Theme;
 use opentui::keymap::{Condition, Disposer};
 use opentui::prelude::*;
 use opentui::widget::CodeBlock;
@@ -87,6 +88,11 @@ pub trait Host: 'static {
     }
     /// The keymap plugin layers register on.
     fn keymap(&self) -> &DialogKeymap;
+
+    /// The frames `plugin`'s spinners turn through; `None` keeps the TUI's own.
+    fn spinner_frames(&self, _plugin: Option<&str>) -> Option<&'static [&'static str]> {
+        None
+    }
 
     /// The JSON text of storage key `key` (already `plugin.<id>.<key>`), if stored.
     fn storage_read(&self, _key: &str) -> Option<String> {
@@ -210,7 +216,7 @@ pub trait Host: 'static {
     /// Sets the terminal title ([`abi::Host::set_title`]). Called outside every plugin callback.
     fn set_title(&self, title: &str) {
         // A title OpenTUI refuses would end the app.
-        self.app().set_title(&opencode_ui::terminal_title(title));
+        self.app().set_title(&opencode_tui_ui::terminal_title(title));
     }
     /// Selects theme `name`, once [`Staged::theme_known`] allowed it ([`abi::Host::set_theme`]). Called outside every plugin
     /// callback.
@@ -227,9 +233,9 @@ pub trait Host: 'static {
     /// The widget of an [`abi::Node::Markdown`]. By default, Markdown in the page theme without plugin fences.
     fn markdown(&self, text: &str) -> opentui::widget::Markdown {
         let theme = self.theme();
-        let syntax = opencode_ui::code::syntax_theme(&theme);
+        let syntax = opencode_tui_ui::code::syntax_theme(&theme);
         let renderers = CodeBlockRenderers::default();
-        let markdown = opencode_ui::markdown::view(self.app(), &theme, &syntax, &renderers, true, false);
+        let markdown = opencode_tui_ui::markdown::view(self.app(), &theme, &syntax, &renderers, true, false);
         markdown.set_markdown(text)
     }
 
@@ -240,6 +246,13 @@ pub trait Host: 'static {
     fn read(&self, f: &mut dyn FnMut(&dyn abi::Read)) {
         let theme = self.theme();
         f(&node::Reader::new(&theme, self.theme_mode()));
+    }
+    /// [`Host::read`] for a call of the built-in plugin `built_in`, in process; `None` for any other plugin, an
+    /// external one of a built-in's ID included. The host may answer a built-in reads it answers no other plugin. By
+    /// default the same reads.
+    fn read_by(&self, built_in: Option<&str>, f: &mut dyn FnMut(&dyn abi::Read)) {
+        let _ = built_in;
+        self.read(f);
     }
     /// Calls `push` with what changes outside change batches, the host's own state (`local`) and the terminal size
     /// (`size`), until the disposer is dropped.
@@ -545,9 +558,10 @@ pub(crate) fn linked(id: impl Into<String>, run: LinkedSetup, external: bool) ->
             let draws = api.fence_draws().iter().rev().find(|(lang, _)| lang == language).map(|(_, d)| d.clone());
             let (render, scope, fences) = (render.clone(), scope.clone(), node::Fences::new(gone.clone()));
             let render: CodeBlockRender = Rc::new(move |block, theme| {
-                let host = scope.host.upgrade()?;
-                fences.render(block, theme, |fence| {
-                    scope.call("render-fence", &*host, |read| render(read, &fence)).unwrap_or(abi::Fenced::Code)
+                let (render, scope) = (render.clone(), scope.clone());
+                fences.render(block, theme, move |fence| {
+                    let Some(host) = scope.host.upgrade() else { return abi::Fenced::Code };
+                    scope.call("render-fence", &*host, |read| render(read, fence)).unwrap_or(abi::Fenced::Code)
                 })
             });
             setup.registration.code_blocks.push((language.clone(), render, draws));
@@ -1236,7 +1250,7 @@ impl Scope {
         let staged = self.call.borrow().as_ref().map(|call| call.staged.clone()).unwrap_or_default();
         let outer = self.call.replace(Some(Call { staged, ..Call::default() }));
         let (mut f, mut out) = (Some(f), None);
-        host.read(&mut |read| {
+        host.read_by((!self.external).then_some(self.id.as_str()), &mut |read| {
             if let Some(f) = f.take() {
                 out = Some(contain::catch(|| f(&Scoped { read, host, scope: self })));
             }
@@ -1365,6 +1379,8 @@ impl abi::Read for Scoped<'_> {
         session(id: &str) -> Option<abi::Session>;
         family(id: &str) -> abi::Family;
         messages(id: &str, visit: &mut dyn FnMut(&[abi::types::SessionMessageInfo]));
+        message(session: &str, message: &str, visit: &mut dyn FnMut(Option<&abi::types::SessionMessageInfo>));
+        at_tail(id: &str) -> bool;
         pending(id: &str) -> Vec<abi::types::SessionInboxInfo>;
         models(location: Option<&abi::LocationRef>) -> Option<std::sync::Arc<[abi::types::ModelInfo]>>;
         model() -> Option<abi::types::ModelRef>;
@@ -1722,7 +1738,7 @@ impl Staged {
     /// Whether [`abi::Host::install_theme`] installs `theme` as `name`: a name that is a plain file name, and a theme
     /// document (one the TUI's theme catalog would keep). One it installs is staged.
     pub(crate) fn install_theme(&mut self, name: &str, theme: &serde_json::Value) -> bool {
-        let valid = theme_file_name(name) && opencode_ui::theme::is_theme_source(theme);
+        let valid = theme_file_name(name) && opencode_tui_ui::theme::is_theme_source(theme);
         if !valid {
             log::warn!("a plugin installs a theme that is not one, or not as a plain file name: {name:?}");
         } else if !self.themes.iter().any(|known| known == name) {
@@ -1985,8 +2001,9 @@ thread_local! {
     static TICKING: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Runs `f` as a timer's reply when `ticking`: what it calls closes its frame with no paint ([`close_idle`]).
-pub(crate) fn ticking<R>(ticking: bool, f: impl FnOnce() -> R) -> R {
+/// Runs `f` as a timer's reply when `ticking`: what it calls closes its frame with no paint ([`close_idle`]). The
+/// host runs a store batch so too: a batch that changes nothing on screen paints nothing.
+pub fn ticking<R>(ticking: bool, f: impl FnOnce() -> R) -> R {
     let outer = TICKING.replace(ticking || TICKING.get());
     let result = f();
     TICKING.set(outer);

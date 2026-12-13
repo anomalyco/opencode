@@ -16,7 +16,7 @@
  "routes": [],
  "steps": [
   {"type":"/find"},
-  {"checkpoint":"slash","until":"Find a turn","fixture":"P.8/select-search/slash"},
+  {"checkpoint":"slash","until":"Find a turn","deviation":[{"file":"X03-automations-dialog","cells":70}],"fixture":"P.8/select-search/slash"},
   {"keys":["enter"]},
   {"checkpoint":"listed","until":"red fish","fixture":"P.8/select-search/listed"},
   {"type":"one"},

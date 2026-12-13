@@ -4,7 +4,7 @@ import { docsHostRedirect, docsRoute } from "../src/docs/route"
 
 // Slugs as `virtual:docs-pages` lists them (src/docs/vite.ts): content paths, plus the API reference.
 const slugs = {
-  latest: ["index", "config", "cli", "cli/keybinds", "console/api/inference", "console/go", "console/models", "api"],
+  latest: ["index", "config", "cli", "cli/keybinds", "console/api/inference", "console/go", "console/models", "build/api"],
   v1: [
     "index",
     "config",
@@ -26,7 +26,7 @@ const page = (slug: string, markdown = false, locale: "en" | "zh" | "ar" | "ja" 
   slug,
   locale,
   markdown,
-  twin: slug !== "api",
+  twin: slug !== "build/api",
 })
 
 describe("docs routes", () => {
@@ -43,9 +43,17 @@ describe("docs routes", () => {
   })
 
   test("serve the API reference as a file without a twin, at its one URL", () => {
-    expect(route("/docs/api")).toEqual(page("api"))
-    expect(route("/docs/api/")).toEqual({ type: "redirect", location: "/docs/api", status: 307 })
-    expect(route("/docs/api.md")).toEqual({ type: "missing" })
+    expect(route("/docs/build/api")).toEqual(page("build/api"))
+    expect(route("/docs/build/api/")).toEqual({ type: "redirect", location: "/docs/build/api", status: 307 })
+    expect(route("/docs/build/api.md")).toEqual({ type: "missing" })
+  })
+
+  test("send the API reference's old address under Build, permanently", () => {
+    for (const path of ["/docs/api", "/docs/api/", "/docs/api.md"])
+      expect(route(path)).toEqual({ type: "redirect", location: "/docs/build/api", status: 301 })
+    for (const path of ["/zh/docs/api", "/zh/docs/api/"])
+      expect(route(path)).toEqual({ type: "redirect", location: "/zh/docs/build/api", status: 301 })
+    expect(route("/v1/docs/api")).toEqual({ type: "redirect", location: "/docs/build/api", status: 301 })
   })
 
   test("serve the latest docs' other languages under the site's prefix", () => {
@@ -55,7 +63,7 @@ describe("docs routes", () => {
     expect(route("/ar/docs/")).toEqual(page("index", false, "ar"))
     expect(route("/zh/docs/config.md")).toEqual(page("config", true, "zh"))
     expect(route("/zh/docs/config/", "text/markdown")).toEqual(page("config", true, "zh"))
-    expect(route("/zh/docs/api/")).toEqual({ type: "redirect", location: "/zh/docs/api", status: 307 })
+    expect(route("/zh/docs/build/api/")).toEqual({ type: "redirect", location: "/zh/docs/build/api", status: 307 })
   })
 
   test("send English's prefixed address to the unprefixed one", () => {
@@ -90,7 +98,7 @@ describe("docs routes", () => {
     expect(route("/docs/zen/")).toEqual({ type: "redirect", location: "/docs/console/models/", status: 301 })
     expect(route("/docs/rules/")).toEqual({ type: "redirect", location: "/docs/instructions/", status: 301 })
     expect(route("/docs/sdk")).toEqual({ type: "redirect", location: "/docs/build/sdk/", status: 301 })
-    expect(route("/docs/server/")).toEqual({ type: "redirect", location: "/docs/api", status: 301 })
+    expect(route("/docs/server/")).toEqual({ type: "redirect", location: "/docs/build/api", status: 301 })
     expect(route("/zh/docs/go")).toEqual({ type: "redirect", location: "/zh/docs/console/go/", status: 301 })
   })
 
@@ -151,7 +159,7 @@ describe("V1 docs routes", () => {
   })
 
   test("answer a missing V1 page with a 404, never another redirect", () => {
-    for (const path of ["/v1/docs/nope/", "/v1/docs/ja/nope", "/v1/docs/api"])
+    for (const path of ["/v1/docs/nope/", "/v1/docs/ja/nope"])
       expect(route(path)).toEqual({ type: "missing" })
   })
 

@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test"
+import { ManualClock } from "@opentui/core/testing"
 import { DialogModel, openAfterSignIn } from "../../src/component/dialog-model"
 import { model, renderLocal } from "../fixture/local"
 import { directory, json } from "../fixture/tui-client"
+import { until } from "../fixture/turn"
 
 test("lists models of a provider declared only in config", async () => {
   await using setup = await renderLocal({
@@ -195,6 +197,71 @@ test("lists every provider of the integration just connected", async () => {
   expect(frame).toContain("Go Model")
   expect(frame).not.toContain("Local Model")
 })
+
+test.each([true, false])(
+  "says the models are loading right after a sign-in until the provider discovers them (new designs: %p)",
+  async (newDesigns) => {
+    const discovered = { value: false }
+    await using setup = await renderLocal({
+      config: { experimental: { "new-designs": newDesigns } },
+      fetch: (url) => {
+        if (url.pathname === "/api/model")
+          return json({
+            location: { directory },
+            data: discovered.value ? [{ ...model("proxy-model"), providerID: "litellm", name: "Proxy Model" }] : [],
+          })
+        if (url.pathname === "/api/integration") return json({ location: { directory }, data: [litellm] })
+        if (url.pathname === "/api/provider") return json({ location: { directory }, data: [litellmProvider] })
+      },
+    })
+    setup.dialog.replace(() => <DialogModel integrationID="litellm" />)
+    await setup.renderOnce()
+    expect(setup.captureCharFrame()).toContain("Loading models…")
+    expect(setup.captureCharFrame()).not.toContain("No items available")
+
+    discovered.value = true
+    setup.events.emit({ id: "evt_model", created: 0, type: "model.updated", data: {}, location: { directory } })
+    await until(async () => {
+      await setup.renderOnce()
+      return setup.captureCharFrame().includes("Proxy Model")
+    })
+    expect(setup.captureCharFrame()).not.toContain("Loading models…")
+  },
+)
+
+test("says the list is empty when the provider discovers no models in time", async () => {
+  const clock = new ManualClock()
+  await using setup = await renderLocal({
+    clock,
+    models: [],
+    fetch: (url) => {
+      if (url.pathname === "/api/integration") return json({ location: { directory }, data: [litellm] })
+      if (url.pathname === "/api/provider") return json({ location: { directory }, data: [litellmProvider] })
+    },
+  })
+  setup.dialog.replace(() => <DialogModel integrationID="litellm" />)
+  await setup.renderOnce()
+  expect(setup.captureCharFrame()).toContain("Loading models…")
+  clock.advance(10_000)
+  await setup.renderOnce()
+  expect(setup.captureCharFrame()).not.toContain("Loading models…")
+  expect(setup.captureCharFrame()).toContain("No items available")
+})
+
+const litellm = {
+  id: "litellm",
+  name: "LiteLLM",
+  methods: [{ type: "oauth", label: "Sign in" }],
+  connections: [{ type: "credential", id: "cred_1", label: "LiteLLM", active: true }],
+}
+
+const litellmProvider = {
+  id: "litellm",
+  name: "LiteLLM",
+  integrationID: "litellm",
+  activation: "enabled",
+  package: "openai-compatible",
+}
 
 const freeCost = {
   input: 0,

@@ -2,7 +2,7 @@
 // shows "Jump to latest", session.first goes to the first message, session.last back to the bottom, and
 // session.messages_last_user aligns the last question with the top. Each reply groups its two reads under
 // "Explored".
-import { defineSim } from "../../sim/scenario"
+import { defineSim, started } from "../../sim/scenario"
 
 const turns = Array.from({ length: 8 }, (_, index) => index + 1)
 const read = (index: number, path: string) => ({
@@ -27,8 +27,7 @@ export default defineSim({
     },
   ]),
   steps: [
-    // The TS footer shows "Finishing startup…" until startup ends, then the working directory.
-    { until: "/work " },
+    ...started("/work "),
     { checkpoint: "open", until: "Answer 8 three.", masks: [duration] },
     // The drive protocol names no Page Up key, so the legacy sequence goes through as is on both sides.
     { press: "\x1b[5~" },

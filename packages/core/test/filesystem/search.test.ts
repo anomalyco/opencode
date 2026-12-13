@@ -6,8 +6,8 @@ import path from "path"
 import { Context, Deferred, Effect, Exit, Fiber, Layer, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { EnvironmentHost } from "@opencode/core/environment/host"
 import { Environment } from "@opencode/core/environment/index"
-import { EnvironmentUnavailable } from "@opencode/core/environment/unavailable"
 import { FileSystem } from "@opencode/core/filesystem"
 import { Protected } from "@opencode/core/filesystem/protected"
 import { FileSystemSearch } from "@opencode/core/filesystem/search"
@@ -249,7 +249,7 @@ describe("FileSystemSearch", () => {
         Environment.node.replace(
           Layer.succeed(
             Environment.Service,
-            Environment.make(Environment.ID.make("no-rg"), { spawner: EnvironmentUnavailable.spawner }),
+            Environment.make(Environment.ID.make("no-rg"), { spawner: EnvironmentHost.unavailableSpawner }),
           ),
         ),
         Ripgrep.node.replace(

@@ -2,7 +2,7 @@ export * as SessionCwd from "./cwd.js"
 
 import { Effect, Option } from "effect"
 import { Database } from "../database/database.js"
-import { Environments } from "../environment/environments.js"
+import { Environments } from "../environments.js"
 import { Environment } from "../environment/index.js"
 import { EnvironmentPath } from "../environment/path.js"
 import { Flag } from "../flag.js"

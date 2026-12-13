@@ -11,6 +11,7 @@ mod animations;
 mod app;
 mod attach;
 mod attention;
+mod automations;
 mod click_focus;
 mod cold_catalogs;
 mod complete;
@@ -25,6 +26,7 @@ mod home_footer;
 mod hover_pointer;
 mod integrations;
 mod mcp;
+mod media;
 mod messages;
 mod models;
 mod navigate;
@@ -64,6 +66,9 @@ mod plugin_timers;
 #[cfg(script)]
 mod plugin_twins;
 mod plugins;
+// ConPTY may not pass the reports on.
+#[cfg(unix)]
+mod program_resume;
 mod prompt;
 mod prompt_footer;
 mod pump;

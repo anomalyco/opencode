@@ -1,9 +1,41 @@
 export * as EgressPolicy from "./egress-policy.js"
 
+import { constants } from "node:fs"
+import { open } from "node:fs/promises"
 import { isIP, type Socket } from "node:net"
+import path from "node:path"
 import type { Browser } from "./rpc.js"
 
 export type AddressClass = "public" | "loopback" | "private" | "metadata" | "reserved"
+export type PinnableAddressClass = "public" | "loopback" | "private"
+export type LocalAddressClass = "loopback" | "private"
+
+/** Hard cap on sticky public hostname pins; full table fails closed on new public hosts without evicting history. */
+export const DEFAULT_MAX_PUBLIC_PINS = 65_536
+
+/** Hard cap on sticky local (loopback/private) hostname pins, isolated from public-host traffic. */
+export const DEFAULT_MAX_LOCAL_PINS = 4_096
+
+/** Maximum OS hosts file size parsed for automatic loopback alias authorization (1 MiB). */
+const MAX_HOSTS_FILE_BYTES = 1024 * 1024
+
+export interface PinStore {
+  readonly publicPins: Map<string, "public">
+  readonly localPins: Map<string, LocalAddressClass>
+  readonly maxPublicPins: number
+  readonly maxLocalPins: number
+}
+
+export function createPinStore(
+  options: { readonly maxPublicPins?: number; readonly maxLocalPins?: number } = {},
+): PinStore {
+  return {
+    publicPins: new Map(),
+    localPins: new Map(),
+    maxPublicPins: options.maxPublicPins ?? DEFAULT_MAX_PUBLIC_PINS,
+    maxLocalPins: options.maxLocalPins ?? DEFAULT_MAX_LOCAL_PINS,
+  }
+}
 
 export type ResolvedAddress = {
   readonly address: string
@@ -60,6 +92,10 @@ export interface AttachmentPolicyOptions {
   readonly reservedLocalPorts?: () => ReadonlySet<number>
   /** Explicit server policy permitting non-management private/RFC1918/ULA LAN targets. Default false. */
   readonly allowPrivateLan?: boolean
+  /** Shared process-wide sticky pin store separating public and local capacities (never evicted). */
+  readonly pinStore?: PinStore
+  /** Override OS hosts file path (tests). Defaults to `/etc/hosts` or Windows `drivers/etc/hosts`. */
+  readonly hostsFilePath?: string
   /** Custom DNS resolver (tests). Defaults to Node's `dns.lookup(host, { all: true, verbatim: true })`. */
   readonly resolve?: Resolver
 }
@@ -75,10 +111,81 @@ export function makePolicy(options: AttachmentPolicyOptions = {}) {
   const granted = new Map<string, Set<number>>()
   const allowPrivateLan = options.allowPrivateLan ?? readAllowPrivateLanEnv()
   const reservedLocalPorts = options.reservedLocalPorts ?? (() => new Set<number>())
+  const pinStore = options.pinStore ?? createPinStore()
+  const hostsFilePath = options.hostsFilePath ?? defaultHostsFilePath()
 
   const isReservedPort = (port: number) => BLOCKED_MANAGEMENT_PORTS.has(port) || reservedLocalPorts().has(port)
 
   const isGranted = (host: string, port: number) => granted.get(normalizeHost(host))?.has(port) ?? false
+
+  const lookupPin = (normalized: string): PinnableAddressClass | undefined =>
+    pinStore.publicPins.get(normalized) ?? pinStore.localPins.get(normalized)
+
+  const evaluateAddressInternal = (
+    host: string,
+    port: number,
+    address: string,
+    hostsLoopback?: ReadonlySet<string>,
+  ): PolicyDecision => {
+    const normalized = normalizeHost(host)
+    if (!normalized || isMetadataHost(normalized)) {
+      return { allowed: false, addressClass: "metadata", reason: "Target blocked by egress policy: metadata target." }
+    }
+    const cls = classifyIp(address)
+    if (cls === "metadata" || cls === "reserved") {
+      return {
+        allowed: false,
+        addressClass: cls,
+        reason: "Target blocked by egress policy: reserved target address.",
+      }
+    }
+    // Enforce RFC 6761 strictly before grants or private-LAN opt-in: .localhost may ONLY resolve
+    // to direct loopback addresses (127.0.0.0/8, ::1, or ::ffff:127.0.0.0/8), never public, private,
+    // or IPv6 transition prefixes.
+    if (isReservedLocalhostDomain(normalized) && !isDirectLoopbackAddress(address)) {
+      return {
+        allowed: false,
+        addressClass: cls,
+        reason: "Target blocked by egress policy: .localhost must resolve to loopback.",
+      }
+    }
+    if (cls === "loopback") {
+      if (isReservedPort(port)) {
+        return {
+          allowed: false,
+          addressClass: cls,
+          reason: "Target blocked by egress policy: protected local port.",
+        }
+      }
+      const hostsAuthorized = isDirectLoopbackAddress(address) && (hostsLoopback?.has(normalized) ?? false)
+      if (isLoopbackHostName(normalized) || isGranted(normalized, port) || hostsAuthorized) {
+        return { allowed: true, addressClass: cls }
+      }
+      return {
+        allowed: false,
+        addressClass: cls,
+        reason: "Target blocked by egress policy: loopback target is not authorized.",
+      }
+    }
+    if (cls === "private") {
+      if (isReservedPort(port)) {
+        return {
+          allowed: false,
+          addressClass: cls,
+          reason: "Target blocked by egress policy: protected private port.",
+        }
+      }
+      if (allowPrivateLan || isGranted(normalized, port)) {
+        return { allowed: true, addressClass: cls }
+      }
+      return {
+        allowed: false,
+        addressClass: cls,
+        reason: "Target blocked by egress policy: private network target is not authorized.",
+      }
+    }
+    return { allowed: true, addressClass: "public" }
+  }
 
   return {
     /**
@@ -112,75 +219,78 @@ export function makePolicy(options: AttachmentPolicyOptions = {}) {
     },
 
     evaluateAddress(host: string, port: number, address: string): PolicyDecision {
-      const normalized = normalizeHost(host)
-      if (!normalized || isMetadataHost(normalized)) {
-        return { allowed: false, addressClass: "metadata", reason: "Access to cloud metadata endpoints is blocked." }
-      }
-      const cls = classifyIp(address)
-      if (cls === "metadata" || cls === "reserved") {
-        return {
-          allowed: false,
-          addressClass: cls,
-          reason: `Access to ${cls} address ${address} is blocked by egress policy.`,
-        }
-      }
-      if (cls === "loopback") {
-        if (isReservedPort(port)) {
-          return {
-            allowed: false,
-            addressClass: cls,
-            reason: `Access to protected local management port ${port} is blocked by egress policy.`,
-          }
-        }
-        if (isLoopbackHostName(normalized) || isGranted(normalized, port)) {
-          return { allowed: true, addressClass: cls }
-        }
-        return {
-          allowed: false,
-          addressClass: cls,
-          reason: `Blocked DNS rebinding: non-loopback host "${normalized}" resolved to loopback address ${address}.`,
-        }
-      }
-      if (cls === "private") {
-        if (isReservedPort(port)) {
-          return {
-            allowed: false,
-            addressClass: cls,
-            reason: `Access to protected private management port ${port} is blocked by egress policy.`,
-          }
-        }
-        if (allowPrivateLan || isGranted(normalized, port)) {
-          return { allowed: true, addressClass: cls }
-        }
-        return {
-          allowed: false,
-          addressClass: cls,
-          reason: `Access to private network target ${normalized}:${port} (${address}) is blocked by egress policy.`,
-        }
-      }
-      return { allowed: true, addressClass: "public" }
+      return evaluateAddressInternal(host, port, address)
     },
 
     /**
      * Resolves `target.host` once on the server, validates EVERY resolved address against policy,
-     * and returns the complete verified list so the socket can try another address without resolving again.
+     * enforces single-class answers and sticky process-wide class pins (never admitting a host
+     * without recording its class), and returns the complete verified list.
      */
-    async resolveTarget(target: Browser.TunnelTarget): Promise<readonly ResolvedAddress[]> {
+    async resolveTarget(target: Browser.TunnelTarget, signal?: AbortSignal): Promise<readonly ResolvedAddress[]> {
       const normalized = normalizeHost(target.host)
-      if (!normalized) throw new EgressDeniedError("Target host is empty.")
+      if (!normalized) throw new EgressDeniedError("Target blocked by egress policy: empty target host.")
       if (isMetadataHost(normalized)) {
-        throw new EgressDeniedError(`Access to metadata host "${normalized}" is blocked by egress policy.`)
+        throw new EgressDeniedError("Target blocked by egress policy: metadata target.")
       }
       const literal = parseIpLiteral(normalized)
       const resolved = literal ? [literal] : await (options.resolve ?? defaultResolve)(normalized)
+      if (signal?.aborted) throw new Error("Browser tunnel connection was cancelled.")
       if (resolved.length === 0) {
         throw new Error(`Could not resolve target host: ${normalized}`)
       }
-      // Every resolved address must pass policy so dual-record DNS responses cannot smuggle
-      // loopback, private, or metadata addresses behind a public record.
+
+      // Consult the OS hosts-file snapshot whenever a custom hostname resolves to direct loopback,
+      // regardless of whether a navigation grant is also present.
+      const needsHostsCheck =
+        !literal &&
+        !isLoopbackHostName(normalized) &&
+        resolved.some((candidate) => isDirectLoopbackAddress(candidate.address))
+      const hostsLoopback = needsHostsCheck ? await loadHostsLoopbackSet(hostsFilePath) : undefined
+      if (signal?.aborted) throw new Error("Browser tunnel connection was cancelled.")
+
+      // Every resolved address must pass policy AND share one uniform class so dual-record DNS
+      // responses cannot smuggle loopback or private addresses beside a public record.
+      let uniformClass: PinnableAddressClass | undefined
       for (const candidate of resolved) {
-        const decision = this.evaluateAddress(normalized, target.port, candidate.address)
+        const decision = evaluateAddressInternal(normalized, target.port, candidate.address, hostsLoopback)
         if (!decision.allowed) throw new EgressDeniedError(decision.reason)
+        if (
+          decision.addressClass !== "public" &&
+          decision.addressClass !== "loopback" &&
+          decision.addressClass !== "private"
+        ) {
+          throw new EgressDeniedError("Target blocked by egress policy: reserved target address.")
+        }
+        if (uniformClass === undefined) {
+          uniformClass = decision.addressClass
+        } else if (uniformClass !== decision.addressClass) {
+          throw new EgressDeniedError("Target blocked by egress policy: mixed address classes.")
+        }
+      }
+      if (!uniformClass) throw new EgressDeniedError("Target blocked by egress policy: unclassified target.")
+
+      // Sticky process-wide class pin for every non-literal, non-*.localhost hostname.
+      // Separate public and local maps guarantee:
+      // 1. No host capable of changing class is ever admitted without recording its history.
+      // 2. Public-name exhaustion cannot starve local (hosts-file or granted) dev previews.
+      if (!literal && !isLoopbackHostName(normalized)) {
+        const pinned = lookupPin(normalized)
+        if (pinned === undefined) {
+          if (uniformClass === "public") {
+            if (pinStore.publicPins.size >= pinStore.maxPublicPins) {
+              throw new EgressDeniedError("Target blocked by egress policy: DNS pin capacity exceeded.")
+            }
+            pinStore.publicPins.set(normalized, "public")
+          } else {
+            if (pinStore.localPins.size >= pinStore.maxLocalPins) {
+              throw new EgressDeniedError("Target blocked by egress policy: local DNS pin capacity exceeded.")
+            }
+            pinStore.localPins.set(normalized, uniformClass)
+          }
+        } else if (pinned !== uniformClass) {
+          throw new EgressDeniedError("Target blocked by egress policy: DNS address class changed.")
+        }
       }
       return resolved
     },
@@ -196,7 +306,7 @@ export async function resolveAndConnect(
   options: { readonly signal?: AbortSignal; readonly timeoutMs?: number } = {},
 ): Promise<Socket> {
   if (options.signal?.aborted) throw new Error("Browser tunnel connection was cancelled.")
-  const verified = await policy.resolveTarget(target)
+  const verified = await policy.resolveTarget(target, options.signal)
   if (options.signal?.aborted) throw new Error("Browser tunnel connection was cancelled.")
   const { createConnection } = await import("node:net")
   const socket = createConnection({
@@ -267,11 +377,168 @@ export function isMetadataHost(host: string) {
   return METADATA_HOSTS.has(normalized) || normalized.endsWith(".metadata.google.internal")
 }
 
+function isReservedLocalhostDomain(normalized: string) {
+  return normalized === "localhost" || normalized.endsWith(".localhost")
+}
+
 export function isLoopbackHostName(host: string) {
   const normalized = normalizeHost(host)
-  if (normalized === "localhost" || normalized.endsWith(".localhost")) return true
+  if (isReservedLocalhostDomain(normalized)) return true
   const literal = parseIpLiteral(normalized)
-  return literal !== undefined && classifyIp(literal.address) === "loopback"
+  return literal !== undefined && isDirectLoopbackAddress(literal.address)
+}
+
+/**
+ * Strict direct-loopback check used for positive authorization (`.localhost` and OS hosts-file
+ * entries): accepts ONLY standard IPv4 `127.0.0.0/8`, IPv6 `::1`, and IPv4-mapped IPv6
+ * `::ffff:127.0.0.0/8`. Never treats NAT64 (`64:ff9b::/96`), 6to4 (`2002::/16`), or nonstandard
+ * numeric spellings as positive loopback authorization.
+ */
+export function isDirectLoopbackAddress(input: string): boolean {
+  const trimmed = input.trim().toLowerCase()
+  if (!trimmed || trimmed.includes("%")) return false
+  const kind = isIP(trimmed)
+  if (kind === 4) return (parseIpv4(trimmed) >>> 24) === 127
+  if (kind === 6) {
+    const groups = parseIpv6(trimmed)
+    if (!groups) return false
+    const hi0 = groups[0] | groups[1] | groups[2] | groups[3] | groups[4] | groups[5] | groups[6]
+    if (hi0 === 0 && groups[7] === 1) return true
+    if (
+      groups[0] === 0 &&
+      groups[1] === 0 &&
+      groups[2] === 0 &&
+      groups[3] === 0 &&
+      groups[4] === 0 &&
+      groups[5] === 0xffff
+    ) {
+      return (groups[6] >>> 8) === 127
+    }
+  }
+  return false
+}
+
+function defaultHostsFilePath() {
+  if (process.platform === "win32") {
+    const root = process.env.SystemRoot || process.env.windir || "C:\\Windows"
+    return path.join(root, "System32", "drivers", "etc", "hosts")
+  }
+  return "/etc/hosts"
+}
+
+type HostsCacheEntry = {
+  readonly dev: bigint
+  readonly ino: bigint
+  readonly mtimeNs: bigint
+  readonly ctimeNs: bigint
+  readonly size: bigint
+  readonly hosts: ReadonlySet<string>
+}
+
+const hostsCache = new Map<string, HostsCacheEntry>()
+const inFlightHostsLoads = new Map<string, Promise<ReadonlySet<string>>>()
+
+/**
+ * Parses an OS hosts file and returns the set of normalized hostnames UNAMBIGUOUSLY mapped to
+ * direct loopback addresses (`127.0.0.0/8`, `::1`, `::ffff:127.0.0.0/8`). Rejects nonstandard
+ * numeric spellings and transition prefixes (NAT64/6to4), and excludes any hostname that also
+ * appears with a non-loopback IP anywhere in the file.
+ */
+export function parseHostsLoopbackEntries(content: string): ReadonlySet<string> {
+  const stripped = content.charCodeAt(0) === 0xfeff ? content.slice(1) : content
+  const loopbackHosts = new Set<string>()
+  const nonLoopbackHosts = new Set<string>()
+  for (const rawLine of stripped.split(/\r?\n/u)) {
+    const commentIndex = rawLine.indexOf("#")
+    const line = (commentIndex >= 0 ? rawLine.slice(0, commentIndex) : rawLine).trim()
+    if (!line) continue
+    const tokens = line.split(/\s+/u)
+    if (tokens.length < 2) continue
+    const isLoopback = isDirectLoopbackAddress(tokens[0])
+    for (let i = 1; i < tokens.length; i += 1) {
+      const alias = normalizeHost(tokens[i])
+      if (!alias || isMetadataHost(alias) || parseIpLiteral(alias) !== undefined) continue
+      if (isLoopback) {
+        loopbackHosts.add(alias)
+      } else {
+        nonLoopbackHosts.add(alias)
+      }
+    }
+  }
+  for (const conflicted of nonLoopbackHosts) {
+    loopbackHosts.delete(conflicted)
+  }
+  return loopbackHosts
+}
+
+/**
+ * Opens the OS hosts file once, validates it via `fstat` on the open descriptor (regular file,
+ * `<= 1 MiB`), reads at most `1 MiB + 1` bytes from the handle, caches by file identity + ns
+ * timestamps, and coalesces concurrent loads per path.
+ */
+export async function loadHostsLoopbackSet(hostsPath: string = defaultHostsFilePath()): Promise<ReadonlySet<string>> {
+  const pending = inFlightHostsLoads.get(hostsPath)
+  if (pending) return pending
+  const task = loadHostsLoopbackUncached(hostsPath).finally(() => {
+    inFlightHostsLoads.delete(hostsPath)
+  })
+  inFlightHostsLoads.set(hostsPath, task)
+  return task
+}
+
+async function loadHostsLoopbackUncached(hostsPath: string): Promise<ReadonlySet<string>> {
+  let handle
+  try {
+    const flags = process.platform === "win32" ? "r" : constants.O_RDONLY | constants.O_NONBLOCK
+    handle = await open(hostsPath, flags)
+  } catch {
+    hostsCache.delete(hostsPath)
+    return new Set()
+  }
+  try {
+    const info = await handle.stat({ bigint: true })
+    if (!info.isFile() || info.size > BigInt(MAX_HOSTS_FILE_BYTES)) {
+      hostsCache.delete(hostsPath)
+      return new Set()
+    }
+    const cached = hostsCache.get(hostsPath)
+    if (
+      cached &&
+      cached.dev === info.dev &&
+      cached.ino === info.ino &&
+      cached.mtimeNs === info.mtimeNs &&
+      cached.ctimeNs === info.ctimeNs &&
+      cached.size === info.size
+    ) {
+      return cached.hosts
+    }
+    const buf = Buffer.allocUnsafe(MAX_HOSTS_FILE_BYTES + 1)
+    let total = 0
+    while (total < buf.length) {
+      const { bytesRead } = await handle.read(buf, total, buf.length - total, total)
+      if (bytesRead === 0) break
+      total += bytesRead
+    }
+    if (total > MAX_HOSTS_FILE_BYTES) {
+      hostsCache.delete(hostsPath)
+      return new Set()
+    }
+    const hosts = parseHostsLoopbackEntries(buf.subarray(0, total).toString("utf8"))
+    if (hostsCache.size >= 16) hostsCache.clear()
+    hostsCache.set(hostsPath, {
+      dev: info.dev,
+      ino: info.ino,
+      mtimeNs: info.mtimeNs,
+      ctimeNs: info.ctimeNs,
+      size: info.size,
+      hosts,
+    })
+    return hosts
+  } catch {
+    return new Set()
+  } finally {
+    await handle.close().catch(() => undefined)
+  }
 }
 
 /**
@@ -320,15 +587,14 @@ function classifyIpv4(ip: number): AddressClass {
   const b = (ip >>> 16) & 0xff
   const c = (ip >>> 8) & 0xff
   const d = ip & 0xff
-
-  // 169.254.0.0/16 (link-local & AWS/GCP/Azure IMDS) and 100.100.100.200 (Alibaba IMDS)
+  // 0.0.0.0/8 ("this network") and 240.0.0.0/4 (reserved + broadcast) + 224.0.0.0/4 (multicast)
+  if (a === 0 || a >= 224) return "reserved"
+  // 127.0.0.0/8 loopback
+  if (a === 127) return "loopback"
+  // Cloud metadata & link-local: 169.254.0.0/16 (AWS/GCP/Azure/DigitalOcean) & Alibaba 100.100.100.200
   if (a === 169 && b === 254) return "metadata"
   if (a === 100 && b === 100 && c === 100 && d === 200) return "metadata"
-  // 0.0.0.0/8 (unspecified), 224.0.0.0/4 (multicast), 240.0.0.0/4 (reserved + broadcast)
-  if (a === 0 || a >= 224) return "reserved"
-  // 127.0.0.0/8 (loopback)
-  if (a === 127) return "loopback"
-  // 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10 (CGNAT)
+  // RFC 1918 private LAN + RFC 6598 CGNAT (100.64.0.0/10, e.g. Tailscale)
   if (a === 10) return "private"
   if (a === 172 && b >= 16 && b <= 31) return "private"
   if (a === 192 && b === 168) return "private"
@@ -336,148 +602,100 @@ function classifyIpv4(ip: number): AddressClass {
   return "public"
 }
 
-function parseIpv6(address: string): Uint8Array {
-  const bytes = new Uint8Array(16)
-  // Handle embedded IPv4 tail like ::ffff:127.0.0.1
-  let working = address
-  const lastColon = working.lastIndexOf(":")
-  const tail = lastColon >= 0 ? working.slice(lastColon + 1) : ""
-  if (tail.includes(".")) {
-    const v4 = parseIpv4(tail)
+function parseIpv6(address: string): Uint16Array | undefined {
+  let normalized = address
+  // Handle embedded IPv4 suffix (e.g. ::ffff:127.0.0.1 or 64:ff9b::169.254.169.254)
+  const lastColon = normalized.lastIndexOf(":")
+  if (lastColon >= 0 && normalized.slice(lastColon + 1).includes(".")) {
+    const ipv4Text = normalized.slice(lastColon + 1)
+    if (isIP(ipv4Text) !== 4) return undefined
+    const v4 = parseIpv4(ipv4Text)
     const hi = ((v4 >>> 16) & 0xffff).toString(16)
     const lo = (v4 & 0xffff).toString(16)
-    working = `${working.slice(0, lastColon)}:${hi}:${lo}`
+    normalized = `${normalized.slice(0, lastColon)}:${hi}:${lo}`
   }
-  const halves = working.split("::")
+  const halves = normalized.split("::")
+  if (halves.length > 2) return undefined
   const left = halves[0] ? halves[0].split(":").filter(Boolean) : []
   const right = halves.length === 2 && halves[1] ? halves[1].split(":").filter(Boolean) : []
-  const groups = new Uint16Array(8)
-  left.forEach((part, index) => {
-    groups[index] = parseInt(part, 16)
-  })
-  const rightStart = 8 - right.length
-  right.forEach((part, index) => {
-    groups[rightStart + index] = parseInt(part, 16)
-  })
-  for (let i = 0; i < 8; i++) {
-    bytes[i * 2] = (groups[i] >>> 8) & 0xff
-    bytes[i * 2 + 1] = groups[i] & 0xff
-  }
-  return bytes
+  const total = left.length + right.length
+  if (halves.length === 1 && total !== 8) return undefined
+  if (halves.length === 2 && total > 7) return undefined
+  const out = new Uint16Array(8)
+  for (let i = 0; i < left.length; i += 1) out[i] = parseInt(left[i], 16)
+  const rightOffset = 8 - right.length
+  for (let i = 0; i < right.length; i += 1) out[rightOffset + i] = parseInt(right[i], 16)
+  return out
 }
 
-function classifyIpv6(bytes: Uint8Array): AddressClass {
-  const allZero = bytes.every((value) => value === 0)
+function classifyIpv6(groups: Uint16Array | undefined): AddressClass {
+  if (!groups) return "reserved"
+  // Unspecified ::
+  let allZero = true
+  for (let i = 0; i < 8; i += 1) {
+    if (groups[i] !== 0) {
+      allZero = false
+      break
+    }
+  }
   if (allZero) return "reserved"
-
-  // ::1 loopback
-  let isLoopback = bytes[15] === 1
-  for (let i = 0; i < 15 && isLoopback; i++) {
-    if (bytes[i] !== 0) isLoopback = false
-  }
-  if (isLoopback) return "loopback"
-
-  // ::ffff:0:0/96 (IPv4-mapped)
-  const isV4Mapped =
-    bytes[0] === 0 &&
-    bytes[1] === 0 &&
-    bytes[2] === 0 &&
-    bytes[3] === 0 &&
-    bytes[4] === 0 &&
-    bytes[5] === 0 &&
-    bytes[6] === 0 &&
-    bytes[7] === 0 &&
-    bytes[8] === 0 &&
-    bytes[9] === 0 &&
-    bytes[10] === 0xff &&
-    bytes[11] === 0xff
-  if (isV4Mapped) return classifyIpv4(readUint32(bytes, 12))
-
-  // ::ffff:0:0:0/96 (IPv4-translated)
-  const isV4Translated =
-    bytes[0] === 0 &&
-    bytes[1] === 0 &&
-    bytes[2] === 0 &&
-    bytes[3] === 0 &&
-    bytes[4] === 0 &&
-    bytes[5] === 0 &&
-    bytes[6] === 0 &&
-    bytes[7] === 0 &&
-    bytes[8] === 0xff &&
-    bytes[9] === 0xff &&
-    bytes[10] === 0 &&
-    bytes[11] === 0
-  if (isV4Translated) return classifyIpv4(readUint32(bytes, 12))
-
-  // 64:ff9b::/96 (RFC 6052 NAT64) and 64:ff9b:1::/48 (RFC 8215 local NAT64)
-  const isNat64WellKnown =
-    bytes[0] === 0x00 &&
-    bytes[1] === 0x64 &&
-    bytes[2] === 0xff &&
-    bytes[3] === 0x9b &&
-    bytes[4] === 0 &&
-    bytes[5] === 0 &&
-    bytes[6] === 0 &&
-    bytes[7] === 0 &&
-    bytes[8] === 0 &&
-    bytes[9] === 0 &&
-    bytes[10] === 0 &&
-    bytes[11] === 0
-  if (isNat64WellKnown) return classifyIpv4(readUint32(bytes, 12))
-  if (bytes[0] === 0x00 && bytes[1] === 0x64 && bytes[2] === 0xff && bytes[3] === 0x9b && bytes[4] === 0 && bytes[5] === 1) {
-    return classifyIpv4(readUint32(bytes, 12))
-  }
-
-  // 2002::/16 (6to4 embedding IPv4 in bytes 2..5)
-  if (bytes[0] === 0x20 && bytes[1] === 0x02) return classifyIpv4(readUint32(bytes, 2))
-
-  // fe80::/10 (link-local)
-  if (bytes[0] === 0xfe && (bytes[1] & 0xc0) === 0x80) return "metadata"
-  // fd00:ec2::254 (AWS IPv6 IMDS)
-  const isAwsV6Imds =
-    bytes[0] === 0xfd &&
-    bytes[1] === 0x00 &&
-    bytes[2] === 0x0e &&
-    bytes[3] === 0xc2 &&
-    bytes[4] === 0 &&
-    bytes[5] === 0 &&
-    bytes[6] === 0 &&
-    bytes[7] === 0 &&
-    bytes[8] === 0 &&
-    bytes[9] === 0 &&
-    bytes[10] === 0 &&
-    bytes[11] === 0 &&
-    bytes[12] === 0 &&
-    bytes[13] === 0 &&
-    bytes[14] === 0x02 &&
-    bytes[15] === 0x54
-  if (isAwsV6Imds) return "metadata"
-  // ff00::/8 (multicast)
-  if (bytes[0] === 0xff) return "reserved"
-  // 100::/64 (RFC 6666 discard-only)
+  // Loopback ::1
   if (
-    bytes[0] === 0x01 &&
-    bytes[1] === 0x00 &&
-    bytes[2] === 0 &&
-    bytes[3] === 0 &&
-    bytes[4] === 0 &&
-    bytes[5] === 0 &&
-    bytes[6] === 0 &&
-    bytes[7] === 0
+    groups[0] === 0 &&
+    groups[1] === 0 &&
+    groups[2] === 0 &&
+    groups[3] === 0 &&
+    groups[4] === 0 &&
+    groups[5] === 0 &&
+    groups[6] === 0 &&
+    groups[7] === 1
   ) {
-    return "reserved"
+    return "loopback"
   }
-  // fc00::/7 (Unique Local Address)
-  if ((bytes[0] & 0xfe) === 0xfc) return "private"
+  // Multicast ff00::/8 and RFC 6666 Discard-Only 100::/64
+  if ((groups[0] & 0xff00) === 0xff00) return "reserved"
+  if (groups[0] === 0x0100 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0) return "reserved"
+  // RFC 8215 local-use NAT64 64:ff9b:1::/48 (variable RFC 6052 prefix lengths)
+  if (groups[0] === 0x0064 && groups[1] === 0xff9b && groups[2] === 1) return "reserved"
+  // Link-local fe80::/10 (and deprecated site-local fec0::/10)
+  if ((groups[0] & 0xffc0) === 0xfe80 || (groups[0] & 0xffc0) === 0xfec0) return "metadata"
+  // AWS IMDS IPv6 fd00:ec2::254
+  if (
+    groups[0] === 0xfd00 &&
+    groups[1] === 0x0ec2 &&
+    groups[2] === 0 &&
+    groups[3] === 0 &&
+    groups[4] === 0 &&
+    groups[5] === 0 &&
+    groups[6] === 0 &&
+    groups[7] === 0x0254
+  ) {
+    return "metadata"
+  }
+  // IPv4-mapped ::ffff:0:0/96 and IPv4-translated ::ffff:0:0:0/96 and well-known NAT64 64:ff9b::/96
+  const isMapped =
+    groups[0] === 0 &&
+    groups[1] === 0 &&
+    groups[2] === 0 &&
+    groups[3] === 0 &&
+    ((groups[4] === 0 && groups[5] === 0xffff) || (groups[4] === 0xffff && groups[5] === 0))
+  const isNat64 =
+    groups[0] === 0x0064 &&
+    groups[1] === 0xff9b &&
+    groups[2] === 0 &&
+    groups[3] === 0 &&
+    groups[4] === 0 &&
+    groups[5] === 0
+  if (isMapped || isNat64) {
+    const embedded = (((groups[6] << 16) | groups[7]) >>> 0) >>> 0
+    return classifyIpv4(embedded)
+  }
+  // 6to4 2002::/16 embeds IPv4 in groups[1] and groups[2]
+  if (groups[0] === 0x2002) {
+    const embedded = (((groups[1] << 16) | groups[2]) >>> 0) >>> 0
+    return classifyIpv4(embedded)
+  }
+  // Unique Local Addresses fc00::/7
+  if ((groups[0] & 0xfe00) === 0xfc00) return "private"
   return "public"
-}
-
-function readUint32(bytes: Uint8Array, offset: number) {
-  return (
-    (((bytes[offset] << 24) >>> 0) |
-      ((bytes[offset + 1] << 16) >>> 0) |
-      ((bytes[offset + 2] << 8) >>> 0) |
-      (bytes[offset + 3] >>> 0)) >>>
-    0
-  )
 }

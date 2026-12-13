@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { Effect } from "effect"
-import { ai, isRetryable, LLMClient, LLMEvent, Media, Message, SystemPart } from "../../src/effect.js"
+import { ai, StreamEvent, Media, Message, SystemPart } from "../../src/effect.js"
 import { Cohere } from "../../src/providers/cohere.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
@@ -8,11 +8,13 @@ import { fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
 
-const cohere = Cohere.configure({ apiKey: "fixture" })
+const cohere = Cohere.cohere({ apiKey: "fixture" })
 
 test("Cohere exposes native and compatible endpoints without Core remapping", () => {
-  expect(cohere.model("command-a-03-2025").route.endpoint.baseURL).toBe("https://api.cohere.com/v2")
-  expect(cohere.chat("command-a-03-2025").route.endpoint.baseURL).toBe("https://api.cohere.ai/compatibility/v1")
+  expect(cohere.model("command-a-03-2025").api.baseURL).toBe("https://api.cohere.com/v2")
+  expect(cohere.model("command-a-03-2025", { api: "chat-completions" }).api.baseURL).toBe(
+    "https://api.cohere.ai/compatibility/v1",
+  )
   expect(
     Cohere.model("command-a-03-2025", { apiKey: "fixture", headers: { "X-Test": "yes" }, body: { temperature: 0 } })
       .options?.http,
@@ -32,7 +34,7 @@ it.effect("Cohere lowers native history, thinking, tools, and sampling", () =>
         ],
         tools: [{ name: "lookup", description: "Look up a city", inputSchema: { type: "object", properties: {} } }],
         toolChoice: "required",
-        providerOptions: { thinking: { tokenBudget: 128 } },
+        native: { thinking: { tokenBudget: 128 } },
         maxTokens: 2048,
         topP: 0.9,
         topK: 10,
@@ -69,9 +71,9 @@ it.effect("Cohere compatibility omits unsupported OpenAI fields", () =>
   Effect.gen(function* () {
     const prepared = yield* compileRequest(
       ai.request({
-        model: cohere.chat("command-a-reasoning-08-2025"),
+        model: cohere.model("command-a-reasoning-08-2025", { api: "chat-completions" }),
         prompt: "Hello",
-        providerOptions: { reasoningEffort: "high" },
+        native: { reasoningEffort: "high" },
         maxTokens: 64,
       }),
     )
@@ -121,18 +123,18 @@ it.effect("Cohere maps inclusive usage while retaining distinct billed units", (
       outputTokens: 20,
       reasoningTokens: 10,
       totalTokens: 120,
-      providerMetadata: { cohere: { billed_units: { input_tokens: 30, output_tokens: 15 } } },
+      native: { cohere: { billed_units: { input_tokens: 30, output_tokens: 15 } } },
     })
-    expect(response.events.filter(LLMEvent.is.finish)).toHaveLength(1)
+    expect(response.events.filter((event) => event.type === "finish")).toHaveLength(1)
   }),
 )
 
 it.effect("Cohere rejects incomplete streams", () =>
   Effect.gen(function* () {
-    const error = yield* LLMClient.generate(
-      ai.request({ model: cohere.model("command-a-03-2025"), prompt: "Hi" }),
-    ).pipe(Effect.provide(fixedResponse(sseEvents({ type: "message-start" }))), Effect.flip)
-    expect(error.reason).toMatchObject({ _tag: "InvalidProviderOutput", classification: "incomplete-stream" })
+    const error = yield* ai
+      .generate(ai.request({ model: cohere.model("command-a-03-2025"), prompt: "Hi" }))
+      .pipe(Effect.provide(fixedResponse(sseEvents({ type: "message-start" }))), Effect.flip)
+    expect(error.reason).toMatchObject({ _tag: "Provider", problem: "incomplete-stream" })
     expect(error.message).toContain("The provider response ended unexpectedly.")
     expect(error.isRetryable).toBe(true)
   }),
@@ -141,9 +143,9 @@ it.effect("Cohere rejects incomplete streams", () =>
 it.effect("Cohere ignores unknown stream events but rejects malformed known ones", () =>
   Effect.gen(function* () {
     const generate = (...events: ReadonlyArray<unknown>) =>
-      LLMClient.generate(ai.request({ model: cohere.model("command-a-03-2025"), prompt: "Hi" })).pipe(
-        Effect.provide(fixedResponse(sseEvents(...events))),
-      )
+      ai
+        .generate(ai.request({ model: cohere.model("command-a-03-2025"), prompt: "Hi" }))
+        .pipe(Effect.provide(fixedResponse(sseEvents(...events))))
     const response = yield* generate(
       { type: "message-start" },
       { type: "debug", detail: "new event type" },
@@ -158,7 +160,7 @@ it.effect("Cohere ignores unknown stream events but rejects malformed known ones
       { type: "content-delta", delta: { message: { content: { text: "OK" } } } },
       { type: "message-end", delta: { finish_reason: "COMPLETE" } },
     ).pipe(Effect.flip)
-    expect(error.reason._tag).toBe("InvalidProviderOutput")
+    expect(error.reason._tag).toBe("InvalidOutput")
   }),
 )
 
@@ -202,6 +204,47 @@ it.effect("Cohere preserves native tool plans in continued history", () =>
   }),
 )
 
+it.effect("Cohere keeps images and text in their original tool results", () =>
+  Effect.gen(function* () {
+    const url = "https://example.com/second.jpg"
+    const prepared = yield* compileRequest(
+      ai.request({
+        model: cohere.model("command-a-plus-05-2026"),
+        messages: [
+          Message.tool({
+            id: "first",
+            name: "read",
+            resultType: "content",
+            result: [
+              { type: "text", text: "Before" },
+              { type: "file", mime: "image/png", uri: "data:image/png;base64,AQID" },
+              { type: "text", text: "After" },
+            ],
+          }),
+          Message.tool({
+            id: "second",
+            name: "read",
+            resultType: "content",
+            result: [{ type: "file", mime: "image/jpeg", uri: url }],
+          }),
+        ],
+      }),
+    )
+    expect(prepared.body.messages).toEqual([
+      {
+        role: "tool",
+        tool_call_id: "first",
+        content: [
+          { type: "text", text: "Before" },
+          { type: "image_url", image_url: { url: "data:image/png;base64,AQID" } },
+          { type: "text", text: "After" },
+        ],
+      },
+      { role: "tool", tool_call_id: "second", content: [{ type: "image_url", image_url: { url } }] },
+    ])
+  }),
+)
+
 it.effect("Cohere rejects unsupported media instead of silently dropping it", () =>
   Effect.gen(function* () {
     const error = yield* compileRequest(
@@ -211,6 +254,17 @@ it.effect("Cohere rejects unsupported media instead of silently dropping it", ()
       }),
     ).pipe(Effect.flip)
     expect(error.reason._tag).toBe("InvalidRequest")
+    const tool = Message.tool({
+      id: "audio",
+      name: "read",
+      resultType: "content",
+      result: [{ type: "file", mime: "audio/wav", uri: "data:audio/wav;base64,Zm9v" }],
+    })
+    const failure = yield* compileRequest(
+      ai.request({ model: cohere.model("command-a-plus-05-2026"), messages: [tool] }),
+    ).pipe(Effect.flip)
+    expect(failure.reason._tag).toBe("InvalidRequest")
+    expect(failure.message).toContain("audio/wav")
   }),
 )
 
@@ -220,7 +274,7 @@ it.effect("Cohere thinking budgets must be positive integers", () =>
       ai.request({
         model: cohere.model("command-a-reasoning-08-2025"),
         prompt: "Hello",
-        providerOptions: { thinking: { tokenBudget: 0 } },
+        native: { thinking: { tokenBudget: 0 } },
       }),
     ).pipe(Effect.flip)
     expect(error.reason._tag).toBe("InvalidRequest")
@@ -233,7 +287,7 @@ it.effect("Cohere fits thinking budgets under the output limit", () =>
       ai.request({
         model: cohere.model("command-a-reasoning-08-2025"),
         prompt: "Hi",
-        providerOptions: { thinking: { tokenBudget: 31_999 } },
+        native: { thinking: { tokenBudget: 31_999 } },
         maxTokens: 4096,
       }),
     )
@@ -255,8 +309,7 @@ const errors = [
     status: 400,
     error_type: "TOO_MANY_TOKENS",
     message: "too many tokens: size limit exceeded by 168512 tokens. The limit for this model is 132000 tokens.",
-    tag: "InvalidRequest",
-    classification: "context-overflow",
+    tag: "ContextOverflow",
     retry: false,
   },
   {
@@ -274,15 +327,13 @@ const errors = [
     tag: "RateLimit",
     retry: true,
   },
-  { status: 500, message: "internal server error", tag: "ProviderInternal", retry: true },
+  { status: 500, message: "internal server error", tag: "Provider", retry: true },
 ]
 
 it.effect("Cohere HTTP errors map to AI error reasons", () =>
   Effect.forEach(errors, (item) =>
     Effect.gen(function* () {
-      const error = yield* LLMClient.generate(
-        ai.request({ model: cohere.model("command-a-03-2025"), prompt: "Hi" }),
-      ).pipe(
+      const error = yield* ai.generate(ai.request({ model: cohere.model("command-a-03-2025"), prompt: "Hi" })).pipe(
         Effect.provide(
           fixedResponse(JSON.stringify({ id: "fixture", error_type: item.error_type, message: item.message }), {
             status: item.status,
@@ -294,9 +345,35 @@ it.effect("Cohere HTTP errors map to AI error reasons", () =>
       expect({
         message: error.message,
         tag: error.reason._tag,
-        classification: error.reason._tag === "InvalidRequest" ? error.reason.classification : undefined,
-        retry: isRetryable(error),
-      }).toEqual({ message: item.message, tag: item.tag, classification: item.classification, retry: item.retry })
+        retry: error.isRetryable,
+      }).toEqual({ message: item.message, tag: item.tag, retry: item.retry })
     }),
   ),
+)
+
+it.effect("Cohere fails a stream that ends with finish_reason ERROR or TIMEOUT", () =>
+  Effect.gen(function* () {
+    const model = cohere.model("command-a-03-2025")
+    for (const [finish, problem] of [
+      ["ERROR", "unknown"],
+      ["TIMEOUT", "internal"],
+    ] as const) {
+      const error = yield* ai
+        .generate(ai.request({ model, prompt: "Hi" }))
+        .pipe(
+          Effect.provide(
+            fixedResponse(
+              sseEvents(
+                { type: "message-start" },
+                { type: "content-delta", index: 0, delta: { message: { content: { text: "Partial ans" } } } },
+                { type: "message-end", delta: { finish_reason: finish } },
+              ),
+            ),
+          ),
+          Effect.flip,
+        )
+      expect(error.reason._tag).toBe("Provider")
+      if (error.reason._tag === "Provider") expect(error.reason.problem).toBe(problem)
+    }
+  }),
 )

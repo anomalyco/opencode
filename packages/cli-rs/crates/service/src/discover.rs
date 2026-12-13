@@ -114,16 +114,57 @@ impl Owner {
     }
 }
 
-/// Whether process `pid` runs the executable `command` starts. `false` when either is unknown, or when `command` passes
-/// leading arguments to an interpreter, which runs other programs too.
+/// Whether process `pid` runs the executable `command` starts. `false` when either is unknown, when `command` passes
+/// leading arguments to an interpreter, which runs other programs too, or when the file at that path has been replaced
+/// since the process started it (an upgrade).
 pub fn runs(command: &TsCommand, pid: u32) -> bool {
     command.args.is_empty()
-        && resolve(&command.program).is_some_and(|executable| process_executable(pid) == Some(executable))
+        && resolve(&command.program).is_some_and(|executable| {
+            process_executable(pid).as_ref() == Some(&executable) && same_file(pid, &executable)
+        })
 }
 
-/// The version `<binary> --version` prints: `opencode v1.2.3` gives `1.2.3`, as Desktop's `parseCliVersion` reads it,
-/// and a bare version stays. `None` when it does not run or print within the probe timeout.
+// Whether process `pid` still runs the file at `executable`: Linux's `/proc/<pid>/exe` keeps the path of a replaced
+// file, and opens the file the process runs.
+#[cfg(target_os = "linux")]
+fn same_file(pid: u32, executable: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let (Ok(running), Ok(file)) = (std::fs::metadata(format!("/proc/{pid}/exe")), std::fs::metadata(executable)) else {
+        return false;
+    };
+    (running.dev(), running.ino()) == (file.dev(), file.ino())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn same_file(_: u32, _: &Path) -> bool {
+    true
+}
+
+/// Whether a service of version `running` is older than the server binary's `bundled`. Builds without a release number,
+/// such as `local` and `0.0.0-dev-<n>`, have no order: they are never older, and nothing is older than them.
+pub fn older(running: &str, bundled: &str) -> bool {
+    let release = |version: &str| {
+        let mut parts = version.split(['-', '+']).next()?.split('.').map(|part| part.parse::<u64>().ok());
+        let release = [parts.next()??, parts.next()??, parts.next()??];
+        (parts.next().is_none() && release != [0, 0, 0]).then_some(release)
+    };
+    matches!((release(running), release(bundled)), (Some(running), Some(bundled)) if running < bundled)
+}
+
+/// The version in the `opencode.version` a release archive ships beside its server, which spares starting the server to
+/// ask, as Desktop's `opencode-cli.version` does.
+pub fn shipped_version(ts: &TsCommand) -> Option<String> {
+    let program = Path::new(&ts.program);
+    let file = (ts.args.is_empty() && program.is_absolute()).then(|| program.with_file_name("opencode.version"))?;
+    Some(std::fs::read_to_string(file).ok()?.trim().to_owned()).filter(|version| !version.is_empty())
+}
+
+/// [`shipped_version`], else what `<binary> --version` prints: `opencode v1.2.3` gives `1.2.3`, as Desktop's
+/// `parseCliVersion` reads it, and a bare version stays. `None` when it does not run or print within the probe timeout.
 pub async fn binary_version(ts: &TsCommand) -> Option<String> {
+    if let Some(version) = shipped_version(ts) {
+        return Some(version);
+    }
     let mut command = tokio::process::Command::new(&ts.program);
     command
         .args(&ts.args)
@@ -270,6 +311,21 @@ mod tests {
         .unwrap();
         std::fs::create_dir_all(&paths.state).unwrap();
         paths
+    }
+
+    // Releases are in order by number, a prerelease with its release; any other build is in no order with anything.
+    #[test]
+    fn older_orders_releases_and_nothing_else() {
+        let releases = ["1.18.35", "2.4.5", "2.4.10", "2.10.0"];
+        for (i, a) in releases.iter().enumerate() {
+            for (j, b) in releases.iter().enumerate() {
+                assert_eq!(older(a, b), i < j, "{a} {b}");
+            }
+            for other in ["local", "", "2.4", "0.0.0-dev-1413", "0.0.0-beta-19507"] {
+                assert!(!older(a, other) && !older(other, a), "{a} {other}");
+            }
+        }
+        assert!(!older("2.4.5-next.1", "2.4.5") && older("2.4.4", "2.4.5-next.1"));
     }
 
     // Writes a registration for `port` with pid `port`, `age` seconds old.

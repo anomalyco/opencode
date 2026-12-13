@@ -19,8 +19,8 @@ use opencode_plugin::node::{abi_mode, assign, refill, theme_color};
 use opencode_plugin::{Builtin, Definition, Host, Registry, RouteMount, SlotInput, SlotMount, Status};
 use opencode_store::State;
 use opencode_store::location::{Catalog, Location, LocationData};
-use opencode_ui::dialog::DialogKeymap;
-use opencode_ui::markdown::CodeBlockRenderers;
+use opencode_tui_ui::dialog::DialogKeymap;
+use opencode_tui_ui::markdown::CodeBlockRenderers;
 
 use crate::features::attention::focus::When;
 use crate::features::attention::notify::{self, Request, Sound};
@@ -59,6 +59,12 @@ impl Deref for Plugins {
 impl Host for Tui {
     fn app(&self) -> &App {
         &self.app
+    }
+
+    /// The footer's pill spinner sits on its text's line, as the session popup's rows do; every
+    /// other plugin keeps the TUI's frames.
+    fn spinner_frames(&self, plugin: Option<&str>) -> Option<&'static [&'static str]> {
+        (plugin == Some(super::prompt_footer::ID)).then_some(&opencode_tui_ui::motion::SPINNER_FRAMES_LOW[..])
     }
 
     fn theme(&self) -> Theme {
@@ -164,14 +170,17 @@ impl Host for Tui {
 
     fn slow(&self, id: &str, cost: &str) {
         // A failed or disabled plugin already has its own report.
-        if !self.plugins.entries().iter().any(|entry| entry.id == id && entry.status == Status::Active) {
+        let entries = self.plugins.entries();
+        let Some(entry) = entries.iter().find(|entry| entry.id == id && entry.status == Status::Active) else { return };
+        tell_plugins(self);
+        // A slow built-in is ours to fix, and a stalled machine can cause it: the log and `/plugins` say so.
+        if entry.source == opencode_plugin::Source::Builtin {
             return;
         }
         let options = ToastOptions::new(Variant::Warning, format!("{cost}. Run /plugins for details."))
             .title(format!("Plugin is slow: {id}"))
             .keep();
-        tell_plugins(self);
-        // Keep the manager available to reopen `/plugins`.
+        // Keep the manager available to reopen `/plugins`, also one that replaces ours.
         if id == super::manager::ID {
             return self.toasts.show(options);
         }
@@ -414,7 +423,7 @@ impl Host for Tui {
     }
 
     fn install_theme(&self, name: &str, theme: Value) {
-        if !opencode_plugin::theme_file_name(name) || !opencode_ui::theme::is_theme_source(&theme) {
+        if !opencode_plugin::theme_file_name(name) || !opencode_tui_ui::theme::is_theme_source(&theme) {
             log::warn!("a plugin installs a theme that is not one, or not as a plain file name: {name:?}");
             return;
         }
@@ -448,10 +457,14 @@ impl Host for Tui {
     }
 
     fn read(&self, f: &mut dyn FnMut(&dyn abi::Read)) {
+        self.read_by(None, f);
+    }
+
+    fn read_by(&self, built_in: Option<&str>, f: &mut dyn FnMut(&dyn abi::Read)) {
         // One store snapshot for every read within `f`, a whole plugin call, which reads again and again: the reads
         // nest in this one, and a batch that arrives meanwhile applies once the call returns. Every read is pure, so
-        // nothing writes the store inside it.
-        self.data.read(|_| f(&Reader { tui: self, theme: OnceCell::new() }));
+        // nothing writes the store inside it, apart from the footer's ring image below.
+        self.data.read(|_| f(&Reader { tui: self, theme: OnceCell::new(), built_in }));
     }
 
     fn local_revision(&self) -> Option<u64> {
@@ -574,6 +587,13 @@ impl Host for Tui {
             drop(push);
         }))
     }
+}
+
+/// Has every mounted claim render again as after a resize.
+pub(crate) fn tell_size(tui: &Tui) {
+    let watchers: Vec<Rc<Push>> = tui.reads.watchers.borrow().iter().filter_map(Weak::upgrade).collect();
+    watchers.iter().for_each(|push| push(&abi::Changed { size: true, ..abi::Changed::default() }));
+    tui.app.request_redraw();
 }
 
 /// Advance the shared local revision before notifying watchers, once per change.
@@ -792,6 +812,8 @@ impl Reads {
 struct Reader<'a> {
     tui: &'a Tui,
     theme: OnceCell<Theme>,
+    /// The built-in plugin whose call reads, in process; `None` for any other plugin.
+    built_in: Option<&'a str>,
 }
 
 impl Reader<'_> {
@@ -846,6 +868,7 @@ impl abi::Read for Reader<'_> {
     fn family(&self, id: &str) -> abi::Family {
         self.session(id, |state, id| {
             let jobs = state.jobs(id);
+            let owned = state.owned_jobs(&jobs);
             abi::Family {
                 members: state
                     .family(id)
@@ -856,7 +879,7 @@ impl abi::Read for Reader<'_> {
                         parent: info.parent_id.as_ref().map(|parent| parent.0.clone()),
                         status: status(state.status(&info.id)),
                         updated: info.time.updated,
-                        jobs: state.owned_jobs(&jobs, &info.id).len(),
+                        jobs: owned.get(info.id.as_str()).map_or(0, Vec::len),
                     })
                     .collect(),
                 cost: state.cost(id),
@@ -876,6 +899,14 @@ impl abi::Read for Reader<'_> {
     fn messages(&self, id: &str, visit: &mut dyn FnMut(&[SessionMessageInfo])) {
         // The store's reads nest, so `visit` may read again.
         self.session(id, |state, id| visit(state.messages(id)));
+    }
+
+    fn message(&self, session: &str, message: &str, visit: &mut dyn FnMut(Option<&SessionMessageInfo>)) {
+        self.session(session, |state, id| visit(state.message(id, message)));
+    }
+
+    fn at_tail(&self, id: &str) -> bool {
+        self.tui.data.read(|state| !state.has_newer_messages(id))
     }
 
     fn pending(&self, id: &str) -> Vec<abi::types::SessionInboxInfo> {
@@ -948,7 +979,7 @@ impl abi::Read for Reader<'_> {
         let prompt = self.tui.prompt.current.borrow().upgrade().filter(|prompt| prompt.shown())?;
         let text = prompt.textarea.text();
         // The buffer converts the cursor's cells to a byte with its own widths: a tab takes the tab width.
-        let cursor = opencode_ui::prompt_input::index_at(&prompt.textarea, prompt.textarea.cursor_offset());
+        let cursor = opencode_tui_ui::prompt_input::index_at(&prompt.textarea, prompt.textarea.cursor_offset());
         Some(abi::Composer { text, cursor, focused: prompt.focused() })
     }
 
@@ -1041,6 +1072,36 @@ impl abi::Read for Reader<'_> {
     }
 
     fn setting(&self, name: &str) -> Option<Value> {
+        // The setting that shows the session's cost in the prompt footer. A constant, so the event-name scan
+        // (`api-types/tests/event_names.rs`) does not read the comparison as an event.
+        const FOOTER_COST: &str = "session.footer_cost";
+        if name == FOOTER_COST {
+            return Some(Value::Bool(crate::frame::session_cost(self.tui)));
+        }
+        // The surface of a subagent's strip, where the footer mounts on a child, as `#rrggbbaa`; a
+        // constant for the same scan.
+        const STRIP_SURFACE: &str = super::prompt_footer::STRIP_SURFACE;
+        if name == STRIP_SURFACE {
+            let theme = self.tui.page();
+            let color = theme.decrease(&theme.background.raised.base, 1);
+            return Some(Value::from(format!("#{:02x}{:02x}{:02x}{:02x}", color.r, color.g, color.b, color.a)));
+        }
+        // How the footer draws its context ring, resolved to what this terminal can show; a constant for the same scan.
+        const CONTEXT_RING: &str = "session.context_ring";
+        if name == CONTEXT_RING {
+            return Some(crate::frame::ring::context_ring(self.tui));
+        }
+        // The id of the ring's image at a percent in a colour, `session.context_ring.image.<percent>.<#rrggbbaa>`,
+        // which the host sends to the terminal for its Unicode placeholder. Only the built-in footer gets it: the read
+        // sends image data, which no other plugin may make the host do.
+        if let Some(image) = name.strip_prefix("session.context_ring.image.") {
+            if self.built_in != Some(super::prompt_footer::ID) {
+                return None;
+            }
+            let (percent, color) = image.split_once('.')?;
+            let id = crate::frame::ring::image(self.tui, percent.parse().ok()?, abi::Rgba::parse(color)?)?;
+            return Some(Value::from(id));
+        }
         let path = setting_path(name)?;
         let config = self.tui.settings.info().to_value();
         path.iter().try_fold(&config, |value, key| value.get(key)).filter(|value| !value.is_null()).cloned()
@@ -1557,6 +1618,8 @@ pub fn external_with(tui: &Rc<Tui>, external: External, scripts: Option<JsHost>)
             loader.reconcile(&host(&tui), &tui.plugins);
             watch(&tui, &loader, &watches);
             tell_skipped(&tui);
+            // A script plugin build or reload frees what it compiled.
+            crate::features::release::freed(&tui.app);
         })
     });
     let plugins = RefCell::new(tui.config().info.plugins.clone());
@@ -1729,8 +1792,8 @@ pub fn markdown_with(tui: &Tui, renderers: &CodeBlockRenderers) -> opentui::widg
 pub fn markdown_in(tui: &Tui, theme: &Theme, renderers: &CodeBlockRenderers) -> opentui::widget::Markdown {
     let conceal = tui.config().info.session.as_ref().and_then(|session| session.markdown)
         != Some(opencode_local::cli_config::Markdown::Source);
-    let syntax = opencode_ui::code::syntax_theme(theme);
-    opencode_ui::markdown::view(&tui.app, theme, &syntax, renderers, conceal, false)
+    let syntax = opencode_tui_ui::code::syntax_theme(theme);
+    opencode_tui_ui::markdown::view(&tui.app, theme, &syntax, renderers, conceal, false)
 }
 
 /// A Code Mode script the session itself runs (the prompt footer's and the Scripts tab's count).

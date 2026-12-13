@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { ai, Message } from "../src/index.js"
-import { Anthropic, OpenAICompatible } from "../src/providers.js"
+import { Anthropic } from "../src/providers/anthropic.js"
+import { OpenAICompatible } from "../src/providers/openai-compatible.js"
 import { sseEvents } from "./lib/sse.js"
 
 const seen: Array<Headers> = []
@@ -58,10 +59,10 @@ describe("apiKey: false", () => {
   })
 
   test("custom headers are the only auth sent", async () => {
-    const model = OpenAICompatible.configure({
+    const model = OpenAICompatible.openaiCompatible({
       apiKey: false,
       baseURL: baseURL(),
-      http: { headers: { "x-gateway-token": "t" } },
+      headers: { "x-gateway-token": "t" },
     }).model("local")
     await ai.generate({ model, prompt: "hi" })
     expect(lastHeaders().get("authorization")).toBeNull()
@@ -69,7 +70,9 @@ describe("apiKey: false", () => {
   })
 
   test("image models share the keyless auth", async () => {
-    const model = OpenAICompatible.configure({ apiKey: false, baseURL: baseURL() }).image("gpt-image-2")
+    const model = OpenAICompatible.openaiCompatible({ apiKey: false, baseURL: baseURL() }).image("gpt-image-2", {
+      api: "openai-images",
+    })
     const response = await ai.image.generate({ model, prompt: "a lighthouse" })
     expect(response.images).toHaveLength(1)
     expect(lastHeaders().get("authorization")).toBeNull()

@@ -351,6 +351,9 @@ pub struct TuiKeymap<T> {
     shadowed: RefCell<std::collections::HashSet<(String, String)>>,
     /// Shortcut labels by command, formatted once per engine revision ([`Self::labels`]).
     labels: RefCell<Labels>,
+    /// The textarea's edit bindings ([`textarea_layer`]), registered again with new keybinds.
+    textarea: RefCell<Disposer>,
+    options: Options,
     _addons: Vec<Disposer>,
 }
 
@@ -373,24 +376,14 @@ struct Shortcuts {
 impl<T: Clone + PartialEq + 'static> TuiKeymap<T> {
     pub fn new(keybinds: Keybinds<T>, options: Options) -> Self {
         let keymap = Keymap::new();
-        let textarea_bindings: Vec<Binding<T>> =
-            EDIT_COMMANDS.iter().flat_map(|(_, name, _)| keybinds.get(name).iter().cloned()).collect();
-        // Preserve the editing commands' registration order.
         let addons = vec![
             addons::comma_bindings(&keymap),
             addons::key_aliases(&keymap, ALIASES),
             addons::base_layout_fallback(&keymap),
             addons::escape_clears_pending_sequence(&keymap, 0),
             addons::backspace_pops_pending_sequence(&keymap, 0),
-            addons::managed_textarea_layer(
-                &keymap,
-                ManagedTextarea {
-                    enabled: options.textarea_enabled,
-                    bindings: textarea_bindings,
-                    run: options.textarea_run,
-                },
-            ),
         ];
+        let textarea = textarea_layer(&keymap, &keybinds, &options);
         let leader_key = keybinds.get("leader").first().map(|binding| binding.key.clone());
         let leader = leader_key
             .clone()
@@ -413,6 +406,8 @@ impl<T: Clone + PartialEq + 'static> TuiKeymap<T> {
             shadowed: RefCell::default(),
             labels: RefCell::default(),
             format,
+            textarea: RefCell::new(textarea),
+            options,
             _addons: addons,
         };
         tui.sync_mode();
@@ -428,14 +423,16 @@ impl<T: Clone + PartialEq + 'static> TuiKeymap<T> {
         self.keybinds.borrow().clone()
     }
 
-    /// Takes new keybinds and binds every live layer again with them. The leader and the textarea's edit bindings
-    /// keep the keys they started with, as TS reads those once.
+    /// Takes new keybinds and binds the textarea and every live layer again with them. The leader keeps the key it
+    /// started with, as TS reads it once.
     pub fn set_keybinds(&self, keybinds: Keybinds<T>) {
         *self.keybinds.borrow_mut() = Rc::new(keybinds);
+        // Before the layers, which take a key they share with the textarea.
+        let textarea = textarea_layer(&self.keymap, &self.keybinds(), &self.options);
         let layers: Vec<(u64, KeymapLayer<T>)> =
             self.layers.borrow().iter().map(|registered| (registered.id, registered.layer.clone())).collect();
         // The replaced registrations drop last: a layer's handlers may own disposers of other layers.
-        let mut replaced = Vec::new();
+        let mut replaced = vec![self.textarea.replace(textarea)];
         for (id, layer) in layers {
             let Ok(engine) = self.compile(layer) else { continue };
             let engine = self.keymap.register_layer(engine);
@@ -859,6 +856,22 @@ impl<T: Clone + PartialEq + 'static> TuiKeymap<T> {
     pub fn leader_active(&self) -> bool {
         self.keymap.pending_sequence().first().is_some_and(|part| part.token.as_deref() == Some("leader"))
     }
+}
+
+/// The managed textarea layer with the configured `input.*` keys, in the editing commands' order.
+fn textarea_layer<T: Clone + PartialEq + 'static>(
+    keymap: &Keymap<T>,
+    keybinds: &Keybinds<T>,
+    options: &Options,
+) -> Disposer {
+    addons::managed_textarea_layer(
+        keymap,
+        ManagedTextarea {
+            enabled: options.textarea_enabled.clone(),
+            bindings: EDIT_COMMANDS.iter().flat_map(|(_, name, _)| keybinds.get(name).iter().cloned()).collect(),
+            run: options.textarea_run.clone(),
+        },
+    )
 }
 
 fn current_mode(modes: &[ModeEntry]) -> String {

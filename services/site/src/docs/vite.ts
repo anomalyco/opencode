@@ -13,7 +13,7 @@ import { parse } from "yaml"
 import { docsSets, latestDocs, v1Docs, type DocsSet } from "./config"
 import { frontmatterSchema } from "./frontmatter"
 import { headingDepths, sameHeadingStructure } from "./lib/heading-structure"
-import { docsLocaleBase, docsSlug, docsTranslation } from "./lib/navigation"
+import { apiReferenceSlug, docsLocaleBase, docsSlug, docsTranslation } from "./lib/navigation"
 import { docsSource } from "./lib/sources"
 import recmaSolid from "./recma-solid"
 import rehypeHeadings, { type DocsHeading } from "./rehype-headings"
@@ -98,7 +98,7 @@ function slugsOf(set: DocsSet) {
       .map((file) => file.replaceAll("\\", "/"))
       .filter((file) => set.id !== "latest" || !docsTranslation(file))
       .map((file) => docsSlug(file)),
-    ...(set.id === "latest" ? ["api"] : []),
+    ...(set.id === "latest" ? [apiReferenceSlug] : []),
   ].toSorted()
 }
 

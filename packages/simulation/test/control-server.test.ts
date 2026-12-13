@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { Effect, Queue, Schema } from "effect"
+import { Deferred, Effect, Queue, Schema } from "effect"
 import { SimulationControlServer } from "../src/control-server"
 import { connect } from "./fixture/websocket"
 
@@ -9,8 +9,11 @@ const endpoint = "ws://127.0.0.1:0"
 
 test("awaits accepted socket cleanup before the server scope closes", async () => {
   let cleaned = false
+  let stopped = false
+  const cleaning = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
 
-  const bound = await Effect.runPromise(
+  const run = Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
         const server = yield* SimulationControlServer.start({
@@ -21,7 +24,8 @@ test("awaits accepted socket cleanup before the server scope closes", async () =
           handle: () => Effect.succeed({ ok: true }),
           close: () =>
             Effect.promise(async () => {
-              await Bun.sleep(25)
+              cleaning.resolve()
+              await release.promise
               cleaned = true
             }),
         })
@@ -29,8 +33,14 @@ test("awaits accepted socket cleanup before the server scope closes", async () =
         return server.url
       }),
     ),
-  )
+  ).finally(() => {
+    stopped = true
+  })
 
+  await cleaning.promise
+  expect(stopped).toBe(false)
+  release.resolve()
+  const bound = await run
   expect(cleaned).toBe(true)
   const url = new URL(bound)
   const rebound = Bun.serve({ hostname: url.hostname, port: Number(url.port), fetch: () => new Response() })
@@ -41,17 +51,20 @@ test("continues serving after a response targets a closed socket", async () => {
   await Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
+        // Requests run one at a time, so request 2 is handled only after request 1's response has failed to send.
+        const disconnected = yield* Deferred.make<void>()
         const server = yield* SimulationControlServer.start({
           endpoint,
           label: "control server test",
           data: () => ({}),
           decode: Schema.decodeUnknownEffect(Schema.fromJsonString(Request)),
-          handle: () => Effect.sleep(25).pipe(Effect.as({ ok: true })),
+          handle: (_, request) =>
+            (request.id === 1 ? Deferred.await(disconnected) : Effect.void).pipe(Effect.as({ ok: true })),
+          close: () => Deferred.succeed(disconnected, undefined).pipe(Effect.asVoid),
         })
         const closed = yield* connect(server.url)
         closed.send(JSON.stringify({ id: 1 }))
         closed.close()
-        yield* Effect.sleep(50)
 
         const socket = yield* connect(server.url)
         const messages = yield* Queue.unbounded<unknown>()
@@ -89,7 +102,7 @@ test("disconnects and cleans up when an outbound message exceeds the queue bound
         socket.addEventListener("close", () => Queue.offerUnsafe(closed, undefined))
         socket.addEventListener("message", (event) => messages.push(String(event.data)))
         socket.send(JSON.stringify({ id: 1 }))
-        yield* Queue.take(closed).pipe(Effect.timeout("5 seconds"))
+        yield* Queue.take(closed)
 
         expect(cleaned).toBe(true)
         expect(delivered).toBe(false)

@@ -1,0 +1,390 @@
+//! Experimental › Sidebar sections (desktop host): side tabs a person picks several of with
+//! ⌘-click and ⇧-click, acts on together from a right-click, and gathers under quiet named
+//! headers (⌘G). Off, nothing here runs: no state is read or saved and no tab moves.
+//!
+//! The window keeps its sections in `sidebar.sections` beside its tabs, and its tab order is the
+//! list's (`model`): a closed tab leaves its section, and a section left empty goes.
+
+pub mod drag;
+pub mod model;
+pub mod naming;
+mod ops;
+pub mod select;
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use opencode_kernel::{EscapeLayer, Feature, KernelBuilder, OverlayRegistration, Slot};
+use rune::{KeyEvent, Live as RuneLive, ScrollPos, Tx};
+
+pub use model::{Doc, Drop, Entry, Laid, Section};
+pub use ops::*;
+
+use crate::App;
+use crate::tabs::Tab;
+
+/// A window's sections, its selection, the name being edited and the drag.
+#[derive(Default)]
+pub struct SectionsState {
+    pub doc: Doc,
+    pub selection: select::Selection,
+    pub naming: naming::Naming,
+    pub drag: drag::DragState,
+    pub(crate) history: crate::tabs::undo_history::UndoHistory<Doc>,
+    /// The tabs open when last looked (`Tab::uid`): one gone leaves its section.
+    seen: Vec<String>,
+    /// `Tracked::version(&s.tabs)` when `seen` was last synced (skips `Vec<String>` alloc on idle frames).
+    seen_tabs_ver: Cell<Option<u64>>,
+}
+
+pub static SECTIONS: Slot<SectionsState> = Slot::new();
+
+/// What the rows and scroll viewport report without redrawing: laid-out rects and scroll viewport
+/// rect + offset for drag auto-scroll and floating overlay placement.
+pub struct Live {
+    pub rects: RefCell<HashMap<String, [f32; 4]>>,
+    /// `scroll_pos.offset[1]` when `"content"` (`sidebar-sections-items`) last reported `on_layout_tx`.
+    pub content_scroll_y: Cell<f32>,
+    /// Last `tx.clock()` timestamp when `auto_scroll` stepped, keeping velocity uniform at 60/120 Hz.
+    pub last_auto_scroll_at: Cell<Option<f64>>,
+    pub scroll_rect: RuneLive<[f32; 4]>,
+    pub scroll_pos: Rc<Cell<ScrollPos>>,
+}
+
+impl Default for Live {
+    fn default() -> Self {
+        Self {
+            rects: RefCell::new(HashMap::new()),
+            content_scroll_y: Cell::new(0.0),
+            last_auto_scroll_at: Cell::new(None),
+            scroll_rect: RuneLive::new([0.0; 4]),
+            scroll_pos: Rc::new(Cell::new(ScrollPos::default())),
+        }
+    }
+}
+
+pub static LIVE: Slot<Live> = Slot::new();
+
+const ROW: &str = "sidebar.sections";
+pub const OVERLAY_ID: &str = "sidebar.sections";
+/// The name field's key.
+pub const FIELD: &str = "sidebar-section-name";
+/// The scroll viewport's key.
+pub const SCROLL_KEY: &str = "sidebar-sections-scroll";
+/// The items column's key inside `SCROLL_KEY`.
+pub const ITEMS_KEY: &str = "sidebar-sections-items";
+
+pub struct SidebarSectionsFeature;
+
+impl Feature<App> for SidebarSectionsFeature {
+    fn id(&self) -> &'static str {
+        "feature.sidebar-sections"
+    }
+
+    fn register(&self, builder: &mut KernelBuilder<App>) {
+        builder.register_slot(&SECTIONS);
+        builder.register_slot(&LIVE);
+        builder.schedule(crate::tick::stage::REACT_SHELL, "sidebar-sections.poll", poll);
+        // ⌘G gathers the selection before Find reads it as Find next (Find closed); the floating
+        // drag preview draws in `SURFACE_POPOVER` (default key band `LOW`) above the sidebar's
+        // scroll clip and edge fades.
+        builder.register_overlay(
+            OverlayRegistration::<App>::new(OVERLAY_ID)
+                .with_render(
+                    crate::overlays::layer::SURFACE_POPOVER,
+                    crate::view::sidebar::sections::preview::overlay,
+                )
+                .with_key(key),
+        );
+        builder.register_escape_layer(EscapeLayer::<App>::new(
+            "escape.sidebar_sections_drag",
+            crate::overlays::escape_band::CHROME,
+            |s| state(s).drag.is_gesture(),
+            |s, _, tx| {
+                let now = tx.clock();
+                let reduced_motion = *s.appearance_state.reduced_motion;
+                s.kernel.slots.untracked(&LIVE).last_auto_scroll_at.set(None);
+                if drag::step(&mut state_mut(s).drag, drag::Event::Cancel { now, reduced_motion }) == drag::Effect::Redraw {
+                    tx.animated();
+                }
+                if let Some(until) = state(s).drag.land_due() {
+                    tx.wake_at(until);
+                }
+            },
+        ));
+        builder.register_escape_layer(EscapeLayer::<App>::new(
+            "escape.sidebar_sections_naming",
+            crate::overlays::escape_band::CHROME,
+            |s| state(s).naming.editing().is_some(),
+            |s, _, tx| {
+                naming_step(s, naming::Event::Cancel, tx);
+                tx.blur();
+            },
+        ));
+        builder.register_escape_layer(EscapeLayer::<App>::new(
+            "escape.sidebar_sections",
+            crate::overlays::escape_band::FALLBACK,
+            |s| !state(s).selection.is_empty(),
+            |s, _, tx| {
+                tx.instant();
+                clear_selection(s);
+            },
+        ));
+    }
+}
+
+pub fn state(s: &App) -> &SectionsState {
+    s.kernel.slots.get(&SECTIONS)
+}
+
+pub(crate) fn state_mut(s: &mut App) -> &mut SectionsState {
+    s.kernel.slots.get_mut(&SECTIONS)
+}
+
+/// Window-space `[x, y, w, h]` of `sidebar-sections-items`, accounting for any instant
+/// `auto_scroll` step applied since `"content"` last reported `on_layout_tx`.
+pub fn items_window_box(s: &App) -> Option<[f32; 4]> {
+    let live = s.kernel.slots.untracked(&LIVE);
+    let mut r = *live.rects.borrow().get("content")?;
+    if r[2] <= 0.0 {
+        return None;
+    }
+    r[1] += live.content_scroll_y.get() - live.scroll_pos.get().offset[1];
+    Some(r)
+}
+
+/// Whether the sidebar lists its tabs in sections now: the setting is on and side tabs show the
+/// plain list (Organize › List, Projects, or Consolidated, with no tab groups of either kind).
+pub fn on(s: &App) -> bool {
+    use crate::settings::Organize;
+    if !s.settings.sidebar_sections() || s.tab_layout() != crate::layout_state::TabLayout::Vertical || s.narrow() {
+        return false;
+    }
+    match s.settings.sidebar_organize.effective() {
+        Organize::List => !crate::tabs::groups::on(s),
+        Organize::Projects => true,
+        Organize::Consolidated => s.settings.navigation() != crate::settings::Navigation::List && crate::tabs::auto_groups::groups(s).is_none(),
+        _ => false,
+    }
+}
+
+/// Whether sidebar sections are the active chrome surface right now (`App::nav_surface`).
+pub(crate) fn active_surface(s: &App) -> bool {
+    matches!(
+        s.nav_surface(),
+        crate::tabs::actions::NavSurface::Sections | crate::tabs::actions::NavSurface::ConsolidatedSections
+    )
+}
+
+/// Every open unpinned tab's uid in tab order, including `STRIP_MOTION.coming` and hidden-server
+/// tabs so canonicalizing `Doc` and `s.tabs` never drops or displaces them.
+pub(crate) fn unpinned_uids(s: &App) -> Vec<String> {
+    s.tabs.iter().filter(|t| !crate::tabs::pins::holds(s, t)).map(Tab::uid).collect()
+}
+
+/// The tabs the list shows (a pinned one is in the pinned area): index and uid.
+pub fn shown(s: &App) -> Vec<(usize, String)> {
+    s.tabs.iter().enumerate().filter(|(_, t)| s.tab_in_strip(t) && !crate::tabs::pins::holds(s, t)).map(|(i, t)| (i, t.uid())).collect()
+}
+
+pub fn laid(s: &App) -> Laid {
+    model::lay(&state(s).doc, &shown(s))
+}
+
+/// The tabs as listed, a folded section's hidden (⌘1–9 and ⇧-click run through these).
+pub fn visible_uids(s: &App) -> Option<Vec<String>> {
+    if !on(s) {
+        return None;
+    }
+    Some(laid(s).visible().filter_map(|i| s.tabs.get(i).map(Tab::uid)).collect())
+}
+
+/// Next visible tab UID when closing `uid` while sidebar sections are active, keeping collapsed
+/// sections closed instead of stepping into a hidden member tab.
+pub fn next_visible_after_closing(s: &App, uid: &str) -> Option<String> {
+    let mut visible = visible_uids(s)?;
+    visible.retain(|u| u == uid || !crate::tabs::strip_motion::closing_uid(s, u));
+    let at = visible.iter().position(|u| u == uid)?;
+    visible.get(at + 1).or_else(|| at.checked_sub(1).and_then(|p| visible.get(p))).cloned()
+}
+
+/// Every open unpinned tab in section-canonical order, folded, `coming`, and hidden-server ones included.
+pub(crate) fn listed_uids(s: &App) -> Vec<String> {
+    let unpinned: Vec<(usize, String)> = s
+        .tabs
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| !crate::tabs::pins::holds(s, t))
+        .map(|(i, t)| (i, t.uid()))
+        .collect();
+    model::lay(&state(s).doc, &unpinned).all().filter_map(|i| s.tabs.get(i).map(Tab::uid)).collect()
+}
+
+/// Reads the window's sections row (from the boot packet at launch), pruning closed tabs and
+/// upgrading pre-`v: 2` rows in place without hoisting sections above loose tabs.
+pub fn restore(s: &mut App) {
+    let ns = opencode_storage::window_namespace(&s.window.id);
+    let saved = crate::storage::json(&ns, ROW);
+    let mut doc = saved.as_ref().map(Doc::from_json).unwrap_or_default();
+    let uids: Vec<String> = s.tabs.iter().map(Tab::uid).collect();
+    let unpinned = unpinned_uids(s);
+    let pruned = !uids.is_empty() && doc.retain_open(&unpinned);
+    let legacy = saved.as_ref().is_some_and(|v| v["v"].as_u64() != Some(2));
+    if (legacy || pruned) && crate::attended() {
+        crate::windows::store::save(&s.window, ROW, &doc.to_json());
+    }
+    let tabs_ver = rune::Tracked::version(&s.tabs);
+    let st = state_mut(s);
+    st.doc = doc;
+    st.seen = uids;
+    st.seen_tabs_ver.set(Some(tabs_ver));
+}
+
+/// The window's tabs in `order` (uids); saved when `save` and anything moved.
+pub(crate) fn arrange_tabs(s: &mut App, order: &[String], save: bool) {
+    let rank: HashMap<&str, usize> = order.iter().enumerate().map(|(i, u)| (u.as_str(), i)).collect();
+    let mut sorted: Vec<Tab> = s.tabs.to_vec();
+    sorted.sort_by_key(|t| rank.get(t.uid().as_str()).copied().unwrap_or(usize::MAX));
+    if sorted != *s.tabs {
+        *s.tabs = sorted;
+        if save {
+            s.save_tabs();
+        }
+    }
+}
+
+fn save(s: &App) {
+    if s.persists() {
+        crate::windows::store::save(&s.window, ROW, &state(s).doc.to_json());
+    }
+}
+
+fn prune_live_rects(s: &App) {
+    let mut rects = s.kernel.slots.untracked(&LIVE).rects.borrow_mut();
+    if rects.is_empty() {
+        return;
+    }
+    let sections = &s.kernel.slots.untracked(&SECTIONS).doc.sections;
+    rects.retain(|k, _| {
+        k == "content"
+            || k.strip_prefix("row:").is_some_and(|u| s.tabs.iter().any(|t| t.uid() == u))
+            || k.strip_prefix("head:").is_some_and(|id| sections.iter().any(|sec| sec.id == id))
+    });
+    let len = rects.len();
+    if rects.capacity() > (len * 4).max(32) {
+        rects.shrink_to((len * 2).max(16));
+    }
+}
+
+pub(crate) fn update(s: &mut App, f: impl FnOnce(&mut Doc)) {
+    f(&mut state_mut(s).doc);
+    prune_live_rects(s);
+    save(s);
+}
+
+pub(crate) fn sync_seen(s: &mut App) {
+    let uids: Vec<String> = s.tabs.iter().map(Tab::uid).collect();
+    let tabs_ver = rune::Tracked::version(&s.tabs);
+    let st = state_mut(s);
+    st.selection.step(select::Event::Retain(&uids));
+    st.seen = uids;
+    st.seen_tabs_ver.set(Some(tabs_ver));
+}
+
+/// Clears any non-idle drag or tear-out state when the window loses focus.
+pub fn window_left(s: &mut App, tx: &mut Tx) {
+    crate::tabs::groups::cancel_tab_tear(s);
+    s.kernel.slots.untracked(&LIVE).last_auto_scroll_at.set(None);
+    if !s.kernel.slots.untracked(&SECTIONS).drag.is_idle() {
+        let was_gesture = s.kernel.slots.untracked(&SECTIONS).drag.is_gesture();
+        state_mut(s).drag = drag::DragState::Idle;
+        if was_gesture {
+            tx.animated();
+        }
+    }
+}
+
+fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
+    let active = on(s);
+    let mut changed = false;
+    if !active {
+        {
+            let mut rects = s.kernel.slots.untracked(&LIVE).rects.borrow_mut();
+            if !rects.is_empty() {
+                rects.clear();
+                rects.shrink_to_fit();
+            }
+        }
+        let (has_sel, has_naming, has_drag) = {
+            let u = s.kernel.slots.untracked(&SECTIONS);
+            (!u.selection.is_empty(), u.naming.editing().is_some(), !u.drag.is_idle())
+        };
+        if has_sel {
+            clear_selection(s);
+            changed = true;
+        }
+        if has_naming {
+            naming_step(s, naming::Event::Cancel, tx);
+            changed = true;
+        }
+        if has_drag {
+            state_mut(s).drag = drag::DragState::Idle;
+            changed = true;
+        }
+        if !s.settings.sidebar_sections() {
+            return changed;
+        }
+    }
+    if matches!(s.kernel.slots.untracked(&SECTIONS).drag, drag::DragState::Dropped { .. }) {
+        drag::step(&mut state_mut(s).drag, drag::Event::Press(None));
+        changed = true;
+    }
+    if let Some(until) = s.kernel.slots.untracked(&SECTIONS).drag.land_due() {
+        if now >= until {
+            if drag::step(&mut state_mut(s).drag, drag::Event::Tick { now }) == drag::Effect::Redraw {
+                changed = true;
+            }
+        } else {
+            tx.wake_at(until);
+        }
+    }
+    let tabs_ver = rune::Tracked::version(&s.tabs);
+    if s.kernel.slots.untracked(&SECTIONS).seen_tabs_ver.get() != Some(tabs_ver) {
+        let uids: Vec<String> = s.tabs.iter().map(Tab::uid).collect();
+        if uids != s.kernel.slots.untracked(&SECTIONS).seen {
+            let gone: Vec<String> = s.kernel.slots.untracked(&SECTIONS).seen.iter().filter(|u| !uids.contains(u)).cloned().collect();
+            if !gone.is_empty() && state(s).doc.sections.iter().any(|sec| sec.members.iter().any(|m| gone.contains(m))) {
+                update(s, |d| d.pull(&gone));
+            }
+            let st = state_mut(s);
+            st.selection.step(select::Event::Retain(&uids));
+            st.seen = uids;
+            changed = true;
+        }
+        prune_live_rects(s);
+        s.kernel.slots.untracked(&SECTIONS).seen_tabs_ver.set(Some(tabs_ver));
+    }
+    if active && let Some(focused) = s.kernel.slots.untracked(&SECTIONS).naming.focused() {
+        let arming = matches!(s.kernel.slots.untracked(&SECTIONS).naming, naming::Naming::Arming { .. });
+        if arming || !focused {
+            naming_step(s, naming::Event::Focused(focused), tx);
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// `Bind::GroupTabs` (⌘G / Ctrl+G by default) with tabs selected: a new section of them. Find's
+/// own `Bind::FindNext` keeps the key while its bar is open.
+fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if !crate::keymap::Bind::GroupTabs.matches_tx(ev, tx) || state(s).selection.is_empty() || !on(s) || s.settings_open() {
+        return false;
+    }
+    if s.kernel.slots.get(&crate::find::FIND).is_open() && crate::keymap::Bind::FindNext.matches_tx(ev, tx) {
+        return false;
+    }
+    let uids = state(s).selection.uids().to_vec();
+    create(s, &uids, tx);
+    true
+}

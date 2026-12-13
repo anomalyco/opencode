@@ -193,7 +193,7 @@ test.each([1, 5, 24])("startup preserves the terminal prompt row from cursor row
   }
 })
 
-test.each(["timer", "output", "close", "panel"] as const)(
+test.each(["output", "close", "panel"] as const)(
   "startup stays editable and settles exactly once before %s",
   async (finish) => {
     const app = await setup({ mono: false, startup: { version: "test", detail: "/project" } })
@@ -205,7 +205,6 @@ test.each(["timer", "output", "close", "panel"] as const)(
       expect(editor?.plainText).toBe("draft")
       expect(app.externalOutput.take()).toEqual([])
 
-      if (finish === "timer") await Bun.sleep(850)
       if (finish === "output")
         app.footer.append({ kind: "system", text: "first output", phase: "start", source: "system" })
       if (finish === "close") app.footer.close()

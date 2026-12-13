@@ -175,6 +175,7 @@ export interface Interface {
       to: TreeID
       context?: number
       paths?: readonly RelativePath[]
+      maxTotalPatchBytes?: number
     }) => Effect.Effect<readonly FileDiff.Info[], OperationError>
     readonly restore: (input: {
       repository: Repository
@@ -187,7 +188,10 @@ export interface Interface {
      * reachable or not. Returns without work below the thresholds; safe to run
      * concurrently with captures and with other processes.
      */
-    readonly pack: (repository: Repository) => Effect.Effect<void, OperationError>
+    readonly pack: (
+      repository: Repository,
+      options?: { readonly looseObjectLimit?: number; readonly packCountLimit?: number },
+    ) => Effect.Effect<void, OperationError>
   }
 }
 
@@ -971,11 +975,12 @@ const layer = Layer.effect(
       to: TreeID
       context?: number
       paths?: readonly RelativePath[]
+      maxTotalPatchBytes?: number
     }) {
       if (input.paths?.length === 0) return []
       const groups = input.paths ? pathGroups(input.paths) : [undefined]
       const diffs: FileDiff.Info[] = []
-      let patchBudget = VcsPatch.MAX_TOTAL_PATCH_BYTES
+      let patchBudget = input.maxTotalPatchBytes ?? VcsPatch.MAX_TOTAL_PATCH_BYTES
       for (const paths of groups) {
         const group = yield* diffGroup({ ...input, paths }, patchBudget)
         diffs.push(...group.diffs)
@@ -1188,13 +1193,16 @@ const layer = Layer.effect(
      * the combined packs. Nothing is pruned, and objects are never delegated to the
      * source repository through alternates.
      */
-    const packObjects = Effect.fn("Git.objects.pack")(function* (repository: Repository) {
+    const packObjects = Effect.fn("Git.objects.pack")(function* (
+      repository: Repository,
+      options?: { readonly looseObjectLimit?: number; readonly packCountLimit?: number },
+    ) {
       const objects = path.join(repository.gitDirectory, "objects")
       const packDirectory = path.join(objects, "pack")
       const loose = yield* looseObjects(objects)
       const packs = yield* localPacks(packDirectory)
-      const combinePacks = packs.length >= packCountLimit
-      if (loose.length < looseObjectLimit && !combinePacks) return
+      const combinePacks = packs.length >= (options?.packCountLimit ?? packCountLimit)
+      if (loose.length < (options?.looseObjectLimit ?? looseObjectLimit) && !combinePacks) return
       yield* withPackLock(
         repository,
         Effect.gen(function* () {

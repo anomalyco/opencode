@@ -1,14 +1,13 @@
 import { Link, Meta, Title } from "@solidjs/meta"
 import { createAsync, query, useLocation, useParams } from "@solidjs/router"
-import { createEffect, createMemo, createSignal, onCleanup, onMount, Show } from "solid-js"
+import { createEffect, createMemo, onCleanup, Show } from "solid-js"
 import { getRequestEvent } from "solid-js/web"
 import { useI18n } from "../../context/i18n"
 import { useLanguage } from "../../context/language"
-import { dataFlag } from "../../lib/flag"
 import { baseUrl } from "../../lib/language"
 import { loadHomePage } from "../../lib/page-data"
 import { drawShareCard, loadShareFonts, mainLength, shareSizes, type ShareCard } from "../../share/card"
-import { readEmbed, shareTitle, unpackCard } from "../../share/embed"
+import { readEmbed, shareTitle } from "../../share/embed"
 import { cardLogos, loadShareLogos } from "../../share/logos"
 import { homeShareCard } from "../../share/sections"
 import { setStatsPageCacheHeaders } from "../stats-cache"
@@ -36,24 +35,9 @@ export default function Embed() {
     event.response.headers.set("Content-Security-Policy", "frame-ancestors *")
     event.response.headers.set("X-Robots-Tag", "noindex")
   }
-  const enabled = dataFlag("share")
-  if (event && !enabled) event.response.status = 404
-  const embed = createMemo(() => readEmbed(enabled ? (params.section ?? "") : "", new URLSearchParams(location.search)))
+  const embed = createMemo(() => readEmbed(params.section ?? "", new URLSearchParams(location.search)))
   const data = createAsync(() => getData())
-  // A fixed embed's card, from the URL's fragment, which only the browser sees. Until it's been read, draw nothing,
-  // so a fixed embed never flashes the live numbers first.
-  const [fixed, setFixed] = createSignal<ShareCard>()
-  const [read, setRead] = createSignal(false)
-  onMount(() => {
-    const packed = new URLSearchParams(window.location.hash.slice(1)).get("card")
-    if (!packed) return setRead(true)
-    void unpackCard(packed)
-      .then(setFixed)
-      .catch(() => undefined)
-      .finally(() => setRead(true))
-  })
   const card = createMemo<ShareCard | undefined>(() => {
-    if (fixed()) return fixed()
     const section = embed().section
     const value = data()
     if (!section || !value) return undefined
@@ -69,7 +53,7 @@ export default function Embed() {
     const value = card()
     const options = embed().options
     const target = canvas
-    if (!target || !value || !read()) return
+    if (!target || !value) return
     const ctx = target.getContext("2d")
     if (!ctx) return
     target.width = shareSizes[options.size][0]
