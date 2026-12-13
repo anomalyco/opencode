@@ -712,7 +712,7 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
                     let send_res = |res: Result<Incoming, WireError>| send(res.unwrap_or_else(Incoming::Failed));
                     let ok = match r {
                         Request::Session(id) => send_res(server.read_message_page(&format!("/api/session/{id}/message?limit=80&order=desc"), true, false).map(|(page, _)| Incoming::Messages { session: id, messages: page.messages })),
-                        Request::Sessions => send_res(server.fetch_sessions(SESSION_INDEX_PATH).map(Incoming::Sessions)),
+                        Request::Sessions { epoch } => send_res(server.fetch_sessions(SESSION_INDEX_PATH).map(|sessions| Incoming::Sessions { sessions, epoch })),
                         Request::Projects => send_res(server.projects().map(Incoming::Projects)),
                         Request::DefaultDirectory => server.get("/api/location").ok().as_ref().and_then(model::parse_location).is_none_or(|loc| send(Incoming::DefaultDirectory(loc.directory))),
                         Request::Flags { directory, req } => { let outcome = server.flags(directory.as_deref()); send(Incoming::Flags { directory, req, outcome }) }
@@ -723,8 +723,8 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
                             Err(e) if e.status() == Some(404) => send(Incoming::LookupMissing(id)),
                             Err(_) => true,
                         },
-                        Request::Active => send(match server.get("/api/session/active") {
-                            Ok(v) => Incoming::Active(v.get("data").unwrap_or(&v).as_object().into_iter().flatten().map(|(k, _)| k.clone()).collect()),
+                        Request::Active { epoch } => send(match server.get("/api/session/active") {
+                            Ok(v) => Incoming::Active { ids: v.get("data").unwrap_or(&v).as_object().into_iter().flatten().map(|(k, _)| k.clone()).collect(), epoch },
                             Err(e) => Incoming::ActiveFailed(e),
                         }),
                         Request::Pending { session, directory, epoch } => {

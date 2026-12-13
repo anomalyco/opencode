@@ -286,7 +286,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
     let link_changed = !matches!(m, Incoming::Status(_) | Incoming::Failed(_) | Incoming::Inbox { result: Err(_), .. } | Incoming::ProjectOpenFailed { .. } | Incoming::ActiveFailed(_) | Incoming::StreamDown(_) | Incoming::Unanswered(_) | Incoming::SendFailed { .. })
         && reconnect::heard(s);
     match m {
-        Incoming::Sessions(list) => {
+        Incoming::Sessions { sessions: list, epoch } => {
             s.stops.active_sync.sessions_landed();
             let pre_list = resync::snapshot_resident_meta(s);
             let promoted: Vec<SessionInfo> = if s.queue.starts.is_empty() {
@@ -301,7 +301,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             for info in promoted {
                 s.started(info, tx);
             }
-            resync::on_sessions_landed(s, &pre_list);
+            resync::on_sessions_landed(s, &pre_list, epoch);
         }
         Incoming::Info(mut info) => {
             let sid = info.id.clone();
@@ -606,7 +606,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             reconnect::request_active(s, false);
             return message(s, Incoming::Opened, tx);
         }
-        Incoming::Active(ids) => {
+        Incoming::Active { ids, epoch } => {
             tx.animated();
             // Overlay execution SSE events received while `Request::Active` was in flight so live
             // transitions supersede the snapshot (`packages/client/src/solid/data.ts:783-807`).
@@ -634,7 +634,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                 let old = std::mem::replace(&mut *s.running, next);
                 if !old.is_empty() { opencode_ui::drop_off_ui(old); }
             }
-            resync::on_active_landed(s);
+            resync::on_active_landed(s, epoch);
         }
         Incoming::Projects(mut projects) => {
             s.stops.active_sync.projects_landed();

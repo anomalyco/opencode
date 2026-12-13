@@ -65,10 +65,15 @@ fn request(ty: &str, data: &Value, sid: &str) -> Option<(Kind, &'static str, Str
     if ty == "permission.asked" {
         return Some((Kind::Permission, Kind::Permission.title(), session));
     }
-    match form["metadata"]["kind"].as_str()? {
-        "question" => Some((Kind::Question, Kind::Question.title(), session)),
-        "mcp-elicitation" => Some((Kind::Question, opencode_i18n::t!("notification.elicitation.title"), session)),
-        "websearch.provider" => Some((Kind::Permission, Kind::Permission.title(), session)),
+    let (kind, title) = form_kind_notice(form["metadata"]["kind"].as_str()?)?;
+    Some((kind, title, session))
+}
+
+fn form_kind_notice(kind: &str) -> Option<(Kind, &'static str)> {
+    match kind {
+        "question" => Some((Kind::Question, Kind::Question.title())),
+        "mcp-elicitation" => Some((Kind::Question, opencode_i18n::t!("notification.elicitation.title"))),
+        "websearch.provider" => Some((Kind::Permission, Kind::Permission.title())),
         _ => None,
     }
 }
@@ -179,12 +184,14 @@ pub fn notify_resync_request(host: &mut dyn NotificationsHost, pending: &opencod
             }
             (Kind::Permission, Kind::Permission.title(), session.as_str())
         }
-        opencode_kit::model::Pending::Form { secret: Some(_), .. } => return false,
-        opencode_kit::model::Pending::Form { session, .. } => {
-            if host.is_session_silenced(session) || !prefs.get(Kind::Question) {
+        opencode_kit::model::Pending::Form { session, kind, .. } => {
+            let Some((kind, title)) = kind.as_deref().and_then(form_kind_notice) else {
+                return false;
+            };
+            if host.is_session_silenced(session) || !prefs.get(kind) {
                 return false;
             }
-            (Kind::Question, Kind::Question.title(), session.as_str())
+            (kind, title, session.as_str())
         }
     };
     let target = if host.tab_title(asker).is_some() {

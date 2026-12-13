@@ -72,6 +72,18 @@ fn completion_turn_key(server: &opencode_kit::servers::ServerKey, ty: &str, sid:
     format!("{}\0turn:{ty}:{sid}:{idle_ms}", server.as_str())
 }
 
+fn form_kind_sound<'a>(sounds: &'a crate::settings::Sounds, kind: &str) -> Option<&'a str> {
+    match kind {
+        "question" | "mcp-elicitation" => sounds.questions.as_deref(),
+        "websearch.provider" => sounds.permissions.as_deref(),
+        _ => None,
+    }
+}
+
+fn request_sound_key(server: &opencode_kit::servers::ServerKey, kind: &str, req_id: &str) -> String {
+    format!("{}\0{kind}:{req_id}", server.as_str())
+}
+
 pub fn event(app: &App, e: &crate::events::StreamEvent, sid: &str) {
     if !app.persists() {
         return;
@@ -149,9 +161,9 @@ pub fn claim_and_decide_resync<'a>(
                     }
                     ("permission", session.as_str(), id.as_str(), sounds.permissions.as_deref()?)
                 }
-                opencode_kit::model::Pending::Form { secret: Some(_), .. } => return None,
-                opencode_kit::model::Pending::Form { id, session, .. } => {
-                    ("question", session.as_str(), id.as_str(), sounds.questions.as_deref()?)
+                opencode_kit::model::Pending::Form { id, session, kind, .. } => {
+                    let kind = kind.as_deref()?;
+                    (kind, session.as_str(), id.as_str(), form_kind_sound(sounds, kind)?)
                 }
             };
             if req_id.is_empty()
@@ -162,7 +174,7 @@ pub fn claim_and_decide_resync<'a>(
             {
                 return None;
             }
-            let key = format!("{}\0{kind_tag}:{req_id}", server.as_str());
+            let key = request_sound_key(server, kind_tag, req_id);
             if !claim_key(&key) {
                 return None;
             }
@@ -252,11 +264,7 @@ fn decide<'a>(app: &'a App, ty: &str, data: &serde_json::Value, sid: &str, runni
             } else {
                 let form = if data["form"].is_object() { &data["form"] } else { data };
                 let kind = form["metadata"]["kind"].as_str()?;
-                let sound = match kind {
-                    "question" | "mcp-elicitation" => sounds.questions.as_deref(),
-                    "websearch.provider" => sounds.permissions.as_deref(),
-                    _ => return None,
-                };
+                let sound = form_kind_sound(sounds, kind);
                 let asker = form["sessionID"].as_str().or(data["sessionID"].as_str()).unwrap_or(sid);
                 (kind, asker, form["id"].as_str().unwrap_or(""), sound)
             };
@@ -267,7 +275,7 @@ fn decide<'a>(app: &'a App, ty: &str, data: &serde_json::Value, sid: &str, runni
             {
                 return None;
             }
-            Some((sound?, Some(format!("{}\0{kind}:{request_id}", server.as_str()))))
+            Some((sound?, Some(request_sound_key(server, kind, request_id))))
         }
         _ => None,
     }

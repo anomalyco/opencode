@@ -137,7 +137,7 @@ pub enum FlagsOutcome {
 
 #[derive(Clone)]
 pub enum Incoming {
-    Sessions(Vec<SessionInfo>),
+    Sessions { sessions: Vec<SessionInfo>, epoch: u64 },
     Info(SessionInfo),
     LookupMissing(String),
     Inbox { session: String, since: u64, result: Result<Vec<Value>, WireError> },
@@ -203,7 +203,7 @@ pub enum Incoming {
     /// long as it stays up, so its health needn't be polled.
     Opened,
     /// The sessions running right now (the reply to `Request::Active`).
-    Active(Vec<String>),
+    Active { ids: Vec<String>, epoch: u64 },
     /// `Request::Active` failed; the app keeps its unsettled-turn fallback and retries with backoff.
     ActiveFailed(WireError),
     /// The server's project list (`/api/project`).
@@ -320,7 +320,7 @@ pub enum TicketKind {
 
 pub enum Request {
     Session(String),
-    Sessions,
+    Sessions { epoch: u64 },
     /// The server's project list (`/api/project`).
     Projects,
     /// The server's default location (`GET /api/location` with no directory), replied as
@@ -339,7 +339,7 @@ pub enum Request {
     /// A session's undelivered items (`Incoming::Inbox`), stamped with the inbox's start revision.
     Inbox { session: String, since: u64 },
     /// Which sessions are running (`/api/session/active`).
-    Active,
+    Active { epoch: u64 },
     /// A project's worktree inventory (`GET /api/worktree?projectID=`), the project's `root`
     /// left out (`Incoming::Worktrees`).
     Worktrees { project: String, root: String },

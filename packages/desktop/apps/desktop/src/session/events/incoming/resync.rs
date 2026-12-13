@@ -33,6 +33,9 @@ struct SessionSnap { idle: OptTimestamp, running: bool, failed: bool }
 struct GapBaseline {
     sessions: HashMap<String, SessionSnap>,
     request_ids: HashSet<String>,
+    /// True when more than `MAX_BASELINE` pending requests existed at gap entry so omitted
+    /// pre-existing requests never falsely alert as newly arrived.
+    requests_truncated: bool,
     /// Max `idle` timestamp (ms) across ALL known sessions at gap entry (falling back to `wall_ms`),
     /// preventing ancient historical sessions omitted from the 256-entry map from alerting.
     watermark_ms: u64,
@@ -69,7 +72,11 @@ impl GapBaseline {
         }
         for i in sessions.iter() { if !out.insert_session(i, running) { break; } }
         for id in Tracked::untracked(&s.pending).iter().map(Pending::id).chain(Tracked::untracked(&s.requests).iter().map(|(_, r)| r.as_str())) {
-            if out.request_ids.len() >= MAX_BASELINE { break; }
+            if out.request_ids.contains(id) { continue; }
+            if out.request_ids.len() >= MAX_BASELINE {
+                out.requests_truncated = true;
+                break;
+            }
             out.request_ids.insert(id.to_owned());
         }
         out
@@ -78,6 +85,7 @@ impl GapBaseline {
     fn clear_and_shrink(&mut self) {
         self.sessions.clear(); self.sessions.shrink_to(0);
         self.request_ids.clear(); self.request_ids.shrink_to(0);
+        self.requests_truncated = false;
         self.watermark_ms = 0;
     }
 }
@@ -86,8 +94,7 @@ enum ServerCatchUp {
     Suspended { baseline: GapBaseline },
     Resyncing {
         baseline: GapBaseline,
-        skip_sessions: u8,
-        skip_active: u8,
+        min_sync_epoch: u64,
         sessions_landed: bool,
         active_landed: bool,
         perm_landed: bool,
@@ -142,15 +149,10 @@ impl StreamCatchUp {
         self.last_frame_wall_ms = Some(wall_ms);
     }
 
-    fn take_existing(&mut self, key: &ServerKey) -> (Option<GapBaseline>, u8, u8) {
+    fn take_existing(&mut self, key: &ServerKey) -> Option<GapBaseline> {
         match self.servers.remove(key) {
-            Some(ServerCatchUp::Suspended { baseline }) => (Some(baseline), 0, 0),
-            Some(ServerCatchUp::Resyncing { baseline, skip_sessions, skip_active, sessions_landed, active_landed, .. }) => (
-                Some(baseline),
-                skip_sessions.saturating_add(u8::from(!sessions_landed)).min(4),
-                skip_active.saturating_add(u8::from(!active_landed)).min(4),
-            ),
-            None => (None, 0, 0),
+            Some(ServerCatchUp::Suspended { baseline } | ServerCatchUp::Resyncing { baseline, .. }) => Some(baseline),
+            None => None,
         }
     }
 }
@@ -163,9 +165,9 @@ fn boot_synced(s: &mut App, key: &ServerKey) -> bool {
     cu.ever_synced.contains(key)
 }
 
-fn take_or_capture_baseline(s: &mut App, key: &ServerKey) -> (GapBaseline, u8, u8) {
-    let (existing, skip_s, skip_a) = s.kernel.slots.get_or_default_untracked(&STREAM_BACKLOG).catch_up.borrow_mut().take_existing(key);
-    (existing.unwrap_or_else(|| GapBaseline::capture(s)), skip_s, skip_a)
+fn take_or_capture_baseline(s: &mut App, key: &ServerKey) -> GapBaseline {
+    let existing = s.kernel.slots.get_or_default_untracked(&STREAM_BACKLOG).catch_up.borrow_mut().take_existing(key);
+    existing.unwrap_or_else(|| GapBaseline::capture(s))
 }
 
 fn drop_phase(s: &App, key: &ServerKey) { drop(take_phase(s, key)); }
@@ -195,11 +197,8 @@ fn wake_native_streams() {
 fn discard_and_resync_server(s: &mut App, key: &ServerKey, tx: Option<&mut Tx>) {
     if !boot_synced(s, key) { return; }
     drop_phase(s, key);
-    let (baseline, prev_skip_s, prev_skip_a) = take_or_capture_baseline(s, key);
-    let (skip_sessions, skip_active) = {
-        let sync = &Tracked::untracked(&s.stops).active_sync;
-        (prev_skip_s.max(u8::from(sync.sessions_in_flight())).min(4), prev_skip_a.max(u8::from(sync.active_in_flight())).min(4))
-    };
+    let baseline = take_or_capture_baseline(s, key);
+    let min_sync_epoch = Tracked::untracked(&s.stops).active_sync.current_epoch();
     windows::peer::discard_server_backlog(s);
     crate::reconnect::arm_stream_gaps(s);
     s.stream_lost();
@@ -208,12 +207,12 @@ fn discard_and_resync_server(s: &mut App, key: &ServerKey, tx: Option<&mut Tx>) 
     s.resync_view();
     let (await_pending, pending_min_epoch) = {
         let rr = Tracked::untracked(&s.request_reads);
-        (rr.has_in_flight(), rr.reset_epoch())
+        (rr.has_unfinished_reads(), rr.reset_epoch())
     };
     s.kernel.slots.get_or_default_untracked(&STREAM_BACKLOG).catch_up.borrow_mut().servers.insert(
         key.clone(),
         ServerCatchUp::Resyncing {
-            baseline, skip_sessions, skip_active,
+            baseline, min_sync_epoch,
             sessions_landed: false, active_landed: false,
             perm_landed: false, form_landed: false,
             await_pending, pending_min_epoch, started_at: rune::time::Instant::now(),
@@ -271,7 +270,7 @@ pub(crate) fn on_power(s: &mut App, event: rune::PowerEvent, tx: &mut Tx) {
             for_each_server(s, |s, key| {
                 if !boot_synced(s, key) { return; }
                 drop_phase(s, key);
-                let (baseline, ..) = take_or_capture_baseline(s, key);
+                let baseline = take_or_capture_baseline(s, key);
                 s.kernel.slots.get_or_default_untracked(&STREAM_BACKLOG).catch_up.borrow_mut().servers.insert(key.clone(), ServerCatchUp::Suspended { baseline });
             });
         }
@@ -349,42 +348,48 @@ pub(super) fn snapshot_resident_meta(s: &App) -> Vec<ResidentMeta> {
     }).collect()
 }
 
-pub(super) fn on_sessions_landed(s: &mut App, pre_list: &[ResidentMeta]) {
+pub(super) fn on_sessions_landed(s: &mut App, pre_list: &[ResidentMeta], epoch: u64) {
     let to_reload: Vec<String> = pre_list.iter().filter_map(|(sid, updated, idle, busy, revert)| {
         let i = s.session_untracked(sid)?;
         (i.updated != *updated || i.idle != *idle || i.busy != *busy || i.revert() != revert.as_deref()).then(|| sid.clone())
     }).collect();
     for sid in to_reload { s.reload_session(&sid); }
-    mark_resync_reply(s, ReplyKind::Sessions);
+    mark_resync_reply(s, ReplyKind::Sessions { epoch });
 }
 
-pub(super) fn on_active_landed(s: &mut App) { mark_resync_reply(s, ReplyKind::Active); }
+pub(super) fn on_active_landed(s: &mut App, epoch: u64) { mark_resync_reply(s, ReplyKind::Active { epoch }); }
 pub(super) fn on_pending_landed(s: &mut App, epoch: u64, perm_ok: bool, form_ok: bool) {
     mark_resync_reply(s, ReplyKind::Pending { epoch, perm_ok, form_ok });
 }
 
-enum ReplyKind { Sessions, Active, Pending { epoch: u64, perm_ok: bool, form_ok: bool } }
+enum ReplyKind { Sessions { epoch: u64 }, Active { epoch: u64 }, Pending { epoch: u64, perm_ok: bool, form_ok: bool } }
 
 fn mark_resync_reply(s: &mut App, kind: ReplyKind) {
     let key = crate::servers::runtime::active(s).clone();
     let synced_now = Tracked::untracked(&s.stops).active_sync.synced();
-    let has_in_flight = Tracked::untracked(&s.request_reads).has_in_flight();
+    let has_unfinished = Tracked::untracked(&s.request_reads).has_unfinished_reads();
     let ready = {
         let Some(slot) = s.kernel.slots.try_untracked(&STREAM_BACKLOG) else { return };
         let mut cu = slot.catch_up.borrow_mut();
-        if matches!(kind, ReplyKind::Active) && synced_now { cu.ever_synced.insert(key.clone()); }
+        if matches!(kind, ReplyKind::Active { .. }) && synced_now { cu.ever_synced.insert(key.clone()); }
         match cu.servers.get_mut(&key) {
-            Some(ServerCatchUp::Resyncing { skip_sessions, skip_active, sessions_landed, active_landed, perm_landed, form_landed, await_pending, pending_min_epoch, .. }) => {
+            Some(ServerCatchUp::Resyncing { min_sync_epoch, sessions_landed, active_landed, perm_landed, form_landed, await_pending, pending_min_epoch, .. }) => {
                 match kind {
-                    ReplyKind::Sessions => if *skip_sessions > 0 { *skip_sessions -= 1; return; } else { *sessions_landed = true; }
-                    ReplyKind::Active => if *skip_active > 0 { *skip_active -= 1; return; } else { *active_landed = true; }
+                    ReplyKind::Sessions { epoch } => {
+                        if epoch <= *min_sync_epoch { return; }
+                        *sessions_landed = true;
+                    }
+                    ReplyKind::Active { epoch } => {
+                        if epoch <= *min_sync_epoch { return; }
+                        *active_landed = true;
+                    }
                     ReplyKind::Pending { epoch, perm_ok, form_ok } => {
                         if epoch <= *pending_min_epoch { return; }
                         *perm_landed |= perm_ok;
                         *form_landed |= form_ok;
                     }
                 }
-                *sessions_landed && *active_landed && (!*await_pending || (*perm_landed && *form_landed && !has_in_flight))
+                *sessions_landed && *active_landed && !has_unfinished && (!*await_pending || (*perm_landed && *form_landed))
             }
             _ => false,
         }
@@ -393,17 +398,27 @@ fn mark_resync_reply(s: &mut App, kind: ReplyKind) {
 }
 
 fn settle_resync(s: &mut App, key: &ServerKey) {
-    let mut baseline = {
+    let (mut baseline, pending_min_epoch) = {
         let Some(slot) = s.kernel.slots.try_untracked(&STREAM_BACKLOG) else { return };
         let mut cu = slot.catch_up.borrow_mut();
         match cu.servers.remove(key) {
-            Some(ServerCatchUp::Resyncing { baseline, .. }) => baseline,
+            Some(ServerCatchUp::Resyncing { baseline, pending_min_epoch, .. }) => (baseline, pending_min_epoch),
             Some(other) => { cu.servers.insert(key.clone(), other); return; }
             None => return,
         }
     };
     let srv = crate::servers::runtime::active(s).clone();
-    let new_reqs: Vec<Pending> = Tracked::untracked(&s.pending).iter().filter(|p| !baseline.request_ids.contains(p.id())).cloned().collect();
+    let new_reqs: Vec<Pending> = {
+        let reads = Tracked::untracked(&s.request_reads);
+        Tracked::untracked(&s.pending)
+            .iter()
+            .filter(|p| {
+                !baseline.request_ids.contains(p.id())
+                    && (!baseline.requests_truncated || reads.arrived_after(p.id(), pending_min_epoch))
+            })
+            .cloned()
+            .collect()
+    };
     let new_sessions: Vec<(String, bool, i64)> = {
         let (sessions, running) = (Tracked::untracked(&s.sessions), Tracked::untracked(&s.running));
         sessions.iter().filter_map(|info| {
