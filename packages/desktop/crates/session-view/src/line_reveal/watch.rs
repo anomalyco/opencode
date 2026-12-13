@@ -169,8 +169,9 @@ pub(super) fn poll_watched<S: TimelineHost>(s: &S, sid: &str, now: f64, tx: &mut
             match m {
                 opencode_kit::model::Message::User { .. } => { turn_start = mi + 1; break; }
                 opencode_kit::model::Message::Notice(n) if n.kind == opencode_kit::model::NoticeKind::Idle => {
-                    if last_idle.is_some() { break; }
-                    last_idle = Some(mi);
+                    // A second run can finish before this turn's earlier text has drained.
+                    if last_idle.is_some() && !sess_has_drip { break; }
+                    last_idle.get_or_insert(mi);
                     if last_content_mi.is_some() && !sess_has_drip { break; }
                 }
                 opencode_kit::model::Message::Assistant(a) => {
