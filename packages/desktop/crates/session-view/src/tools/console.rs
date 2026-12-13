@@ -105,15 +105,15 @@ impl CommandFold {
         Self { dy, motion, display }
     }
 
-    // Subscribe to all three rectangles on the first pass, even before any
-    // are available. A read behind `?` would cost another layout round trip.
+    // The LTR console spans the line, but actions can inset the button on
+    // the left in RTL. Read both rectangles before testing either for a miss.
     fn measured_slot(id: &str, area_key: &str) -> Option<(f32, f32, f32)> {
         let tool = format!("tool-{id}");
         let slot = rune::memo::layout_in_with(&tool, "command-slot", |r| (r[0], r[2]));
-        let left = rune::memo::layout_with(&tool, |r| r[0]);
-        let width = rune::memo::layout_with(area_key, |r| r[2]);
+        let area = rune::memo::layout_with(area_key, |r| (r[0], r[2]));
         let (x, w) = slot?;
-        Some((x - left?, w, width?))
+        let (left, width) = area?;
+        Some((x - left, w, width))
     }
 
     fn words<S: TimelineHost>(self, p: &Pal, id: &str, cmd: &str, decorated: bool) -> El {
@@ -152,23 +152,23 @@ impl CommandFold {
             clip = clip.h(TOOL_CODE.line_px());
             // Ordinary folded rows must not subscribe to their own layout:
             // that rebuilds each virtual row a second time on entry.
-            let inset = PAD_X + crate::scroller::border_width(RING);
             let measure = decorated || self.display.busy() || (self.display.shutting && virtualized);
-            let start = if measure && let Some((start, w, width)) = Self::measured_slot(id, &area_key) {
+            dx = if measure && let Some((offset, w, width)) = Self::measured_slot(id, &area_key) {
                 clip = clip.w(w);
                 ink = ink.w(width);
-                start
+                offset
             } else {
                 // The trigger mirrors but the console and its offset are physical.
                 // Give the ink back both end insets so it wraps at the open width.
                 let title_gap = rune::text::measure(opencode_i18n::t!("ui.tool.shell"), &[], crate::style::UI, None).0 + 6.0;
                 let arrow_gap = 16.0 + 6.0;
+                let inset = PAD_X + crate::scroller::border_width(RING);
                 let trim = (title_gap + arrow_gap - 2.0 * inset).max(0.0);
                 clip = clip.self_stretch().mr(trim);
                 ink = ink.self_stretch().mr(-trim);
-                if opencode_i18n::direction() == opencode_i18n::Direction::Rtl { arrow_gap } else { title_gap }
+                let start = if opencode_i18n::direction() == opencode_i18n::Direction::Rtl { arrow_gap } else { title_gap };
+                start - inset
             };
-            dx = start - inset;
             if self.display.shutting {
                 // Keep the result at its natural position while the clip closes.
                 area = area.child(wrapped().key("measure").w_full().inert().a11y_hidden().opacity(0.0).transition(rune::Transition::none()));
