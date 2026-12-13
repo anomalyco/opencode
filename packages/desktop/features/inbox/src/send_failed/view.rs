@@ -28,8 +28,8 @@ fn footer_spec(host: &dyn SendFailedHost, id: &str) -> Option<FooterSpec> {
     let state = unsent.state(id)?;
     if let Some(sent) = unsent.durable(id) {
         let label = match &sent.phase {
-            Phase::Sending { then: Some(AfterCheck::Edit), .. } | Phase::Unconfirmed { then: Some(AfterCheck::Edit), .. } => "Checking delivery before editing".into(),
-            Phase::Sending { then: Some(AfterCheck::Delete), .. } | Phase::Unconfirmed { then: Some(AfterCheck::Delete), .. } => "Checking delivery before deleting".into(),
+            Phase::Sending { then: Some(AfterCheck::Edit), .. } | Phase::Unconfirmed { then: Some(AfterCheck::Edit), .. } => opencode_i18n::t!("rune.sendFailed.checkingBeforeEdit").into(),
+            Phase::Sending { then: Some(AfterCheck::Delete), .. } | Phase::Unconfirmed { then: Some(AfterCheck::Delete), .. } => opencode_i18n::t!("rune.sendFailed.checkingBeforeDelete").into(),
             // Past `SLOW_SEND` it says why the wait goes on (kept for starts intentionally).
             Phase::Sending { then: None, slow: super::SlowSend::Slow, .. } => opencode_i18n::t!("rune.send.slow").into(),
             // New-session starts already have a live status lane ("Starting session" while in
@@ -37,16 +37,16 @@ fn footer_spec(host: &dyn SendFailedHost, id: &str) -> Option<FooterSpec> {
             // or relaunch), matching `Phase::Preparing` and official Desktop
             // (`packages/app/src/new-session/machine.ts`).
             Phase::Sending { then: None, .. } if sent.creates() => return None,
-            Phase::Sending { then: None, .. } => "Sending…".into(),
-            Phase::Waiting { why } if why == "waiting for connection" => "Waiting for connection…".into(),
-            Phase::Waiting { why } if !why.is_empty() => format!("Retrying · {why}"),
+            Phase::Sending { then: None, .. } => opencode_i18n::t!("rune.sendFailed.sending").into(),
+            Phase::Waiting { why } if why == super::reason::WAITING_FOR_CONNECTION => opencode_i18n::t!("rune.sendFailed.waitingForConnection").into(),
+            Phase::Waiting { why } if !why.is_empty() => opencode_i18n::t!("rune.sendFailed.retrying", why = super::reason::localize(why)),
             // `last_settled_message` skips `State::Waiting`, so only hide empty-reason
             // `Waiting` while this window's `Starts` still owns the status lane.
             Phase::Waiting { .. } if sent.creates() && host.is_session_starting(&sent.session) => return None,
-            Phase::Waiting { .. } => "Waiting to send…".to_owned(),
-            Phase::Unconfirmed { why, .. } if why.is_empty() => "Checking delivery…".into(),
-            Phase::Unconfirmed { why, .. } => format!("Checking delivery · {why}"),
-            Phase::Failed { why, .. } => format!("Not sent · {why}"),
+            Phase::Waiting { .. } => opencode_i18n::t!("rune.sendFailed.waitingToSend").into(),
+            Phase::Unconfirmed { why, .. } if why.is_empty() => opencode_i18n::t!("rune.sendFailed.checkingDelivery").into(),
+            Phase::Unconfirmed { why, .. } => opencode_i18n::t!("rune.sendFailed.checkingDeliveryWithReason", why = super::reason::localize(why)),
+            Phase::Failed { why, .. } => opencode_i18n::t!("rune.sendFailed.notSent", why = super::reason::localize(why)),
             // The session's own status line says what it waits for.
             Phase::Accepted | Phase::Preparing => return None,
         };

@@ -238,7 +238,7 @@ impl App {
             }
             let action = match Tracked::untracked(&self.unsent).get(&prompt_id) {
                 Some(sent) if sent.phase == Phase::Accepted => Action::Confirm,
-                Some(sent) if matches!(sent.phase, Phase::Failed { .. }) => Action::Failed(sent.why().to_owned()),
+                Some(sent) if matches!(sent.phase, Phase::Failed { .. }) => Action::Failed(crate::send_failed::reason::localize(sent.why()).to_owned()),
                 Some(sent) if is_creating && !sent.creates() => Action::PromoteOnly,
                 Some(_) => Action::None,
                 None if is_creating && !Tracked::untracked(&self.unsent).is_reading() => Action::Probe,
