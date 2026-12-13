@@ -15,8 +15,10 @@ use super::{react_heard, reply};
 use crate::{App, windows};
 
 const MAX_REPLIES: usize = 12;
-pub(super) const MAX_HEARD: usize = 16;
+const MAX_HEARD: usize = 16;
+const OFFSCREEN_MAX_HEARD: usize = 256;
 const STREAM_SLICE: Duration = Duration::from_micros(800);
+const OFFSCREEN_SLICE: Duration = Duration::from_millis(4);
 
 /// Explicit frame-shared stream-drain slice state across the active server (`tick.stream`),
 /// all parked `.per_server(...)` drains (`servers.background`), and same-frame multi-polls
@@ -32,6 +34,7 @@ enum StreamSliceState {
     /// `800 µs` soft slice budget across servers and same-frame re-polls.
     Active {
         frame_clock_bits: u64,
+        budget: Duration,
         spent: Duration,
         items_applied: usize,
     },
@@ -39,7 +42,7 @@ enum StreamSliceState {
 
 enum StreamSliceEvent {
     BeginFrame { frame_clock_bits: u64 },
-    Enter { now: rune::time::Instant },
+    Enter { now: rune::time::Instant, slice: Duration },
     Leave { elapsed: Duration, items_applied: usize },
 }
 
@@ -61,27 +64,30 @@ fn step_stream_slice(state: &mut StreamSliceState, event: StreamSliceEvent) -> S
             if !same_frame {
                 *state = StreamSliceState::Active {
                     frame_clock_bits,
+                    budget: STREAM_SLICE,
                     spent: Duration::ZERO,
                     items_applied: 0,
                 };
             }
             StreamSliceEffect::None
         }
-        StreamSliceEvent::Enter { now } => {
-            let (frame_clock_bits, spent, items_applied) = match *state {
-                StreamSliceState::Idle => (0, Duration::ZERO, 0),
+        StreamSliceEvent::Enter { now, slice } => {
+            let (frame_clock_bits, budget, spent, items_applied) = match *state {
+                StreamSliceState::Idle => (0, slice, Duration::ZERO, 0),
                 StreamSliceState::Active {
                     frame_clock_bits,
+                    budget,
                     spent,
                     items_applied,
-                } => (frame_clock_bits, spent, items_applied),
+                } => (frame_clock_bits, budget.max(slice), spent, items_applied),
             };
             *state = StreamSliceState::Active {
                 frame_clock_bits,
+                budget,
                 spent,
                 items_applied,
             };
-            let remaining = STREAM_SLICE.saturating_sub(spent);
+            let remaining = budget.saturating_sub(spent);
             StreamSliceEffect::Budget {
                 deadline: now + remaining,
                 items_applied,
@@ -91,16 +97,18 @@ fn step_stream_slice(state: &mut StreamSliceState, event: StreamSliceEvent) -> S
             elapsed,
             items_applied,
         } => {
-            let (frame_clock_bits, prev_spent) = match *state {
-                StreamSliceState::Idle => (0, Duration::ZERO),
+            let (frame_clock_bits, budget, prev_spent) = match *state {
+                StreamSliceState::Idle => (0, STREAM_SLICE, Duration::ZERO),
                 StreamSliceState::Active {
                     frame_clock_bits,
+                    budget,
                     spent,
                     ..
-                } => (frame_clock_bits, spent),
+                } => (frame_clock_bits, budget, spent),
             };
             *state = StreamSliceState::Active {
                 frame_clock_bits,
+                budget,
                 spent: prev_spent.saturating_add(elapsed),
                 items_applied,
             };
@@ -212,14 +220,8 @@ pub(super) fn phase_stats(s: &App, key: &ServerKey) -> (bool, usize) {
 /// advances to a new frame (`now.to_bits()` changes), preserving the remaining `800 µs` slice
 /// across same-frame multi-polls (`pollCount = 2` on input frames).
 pub(crate) fn begin_frame_slice(s: &mut App, now: f64) {
-    let live = s.live();
-    let bounded = !crate::headless() || crate::harness_writes();
     let slot = s.kernel.slots.get_or_default_untracked(&STREAM_BACKLOG);
     let mut state = slot.slice.get();
-    let new_frame = !matches!(
-        state,
-        StreamSliceState::Active { frame_clock_bits, .. } if frame_clock_bits == now.to_bits()
-    );
     let _ = step_stream_slice(
         &mut state,
         StreamSliceEvent::BeginFrame {
@@ -227,13 +229,10 @@ pub(crate) fn begin_frame_slice(s: &mut App, now: f64) {
         },
     );
     slot.slice.set(state);
-    if new_frame {
-        slot.catch_up.borrow_mut().note_frame_clock(live, bounded, now, crate::wall_ms());
-    }
 }
 
-/// True when the current frame's shared `800 µs` stream slice has already applied at least 1 item
-/// and exhausted its budget (used by parked-server round-robin cursor fairness).
+/// True when the current frame's shared stream slice has already applied at least 1 item and
+/// exhausted its active budget (used by parked-server round-robin cursor fairness).
 pub(crate) fn stream_slice_exhausted(s: &App) -> bool {
     let bounded = !crate::headless() || crate::harness_writes();
     if !bounded {
@@ -245,8 +244,8 @@ pub(crate) fn stream_slice_exhausted(s: &App) -> bool {
         .is_some_and(|slot| {
             matches!(
                 slot.slice.get(),
-                StreamSliceState::Active { spent, items_applied, .. }
-                    if items_applied >= 1 && spent >= STREAM_SLICE
+                StreamSliceState::Active { budget, spent, items_applied, .. }
+                    if items_applied >= 1 && spent >= budget
             )
         })
 }
@@ -288,6 +287,7 @@ pub(crate) fn backlog_bytes(s: &App, seen: &mut HashSet<usize>) -> usize {
 struct DrainBudget {
     bounded: bool,
     motion_wanted: bool,
+    max_heard: usize,
     deadline: rune::time::Instant,
     server_key: ServerKey,
     peer_token: u64,
@@ -307,7 +307,7 @@ impl DrainBudget {
     }
 
     fn heard_exhausted(&self) -> bool {
-        self.bounded && (self.reacted >= MAX_HEARD || self.slice_exhausted())
+        self.bounded && (self.reacted >= self.max_heard || self.slice_exhausted())
     }
 
     fn switched(&self, s: &App) -> bool {
@@ -378,7 +378,7 @@ impl DrainBudget {
         let (heard, more_in_peer) = windows::peer::heard(
             s,
             self.deadline,
-            MAX_HEARD.saturating_sub(self.reacted),
+            self.max_heard.saturating_sub(self.reacted),
             self.items_applied,
         );
         let mut queued: VecDeque<Rc<crate::events::Heard>> = heard.into();
@@ -426,6 +426,7 @@ fn poll_with_mode(s: &mut App, tx: &mut Tx, background: bool) -> bool {
             .as_ref()
             .is_some_and(crate::servers::runtime::InboxRx::has_pending)
         && !windows::peer::has_pending_events(rune::Tracked::untracked(&s.store).as_ref())
+        && (background || !super::resync::check_idle_frame_clock(s))
     {
         let reload_idle = match s.recent_reload {
             crate::recent_page::Reload::Idle | crate::recent_page::Reload::BeforeFirstPage => true,
@@ -441,6 +442,12 @@ fn poll_with_mode(s: &mut App, tx: &mut Tx, background: bool) -> bool {
     let bounded = !crate::headless() || crate::harness_writes();
     let server_key = crate::servers::runtime::active(s).clone();
     let poll_action = super::resync::before_poll(s, &server_key, background, tx);
+    let offscreen = !tx.window_visible() || super::resync::alerts_held(s);
+    let (max_heard, slice) = if offscreen {
+        (OFFSCREEN_MAX_HEARD, OFFSCREEN_SLICE)
+    } else {
+        (MAX_HEARD, STREAM_SLICE)
+    };
     let peer_token = windows::peer::token(s);
     let prev = s
         .kernel
@@ -455,7 +462,7 @@ fn poll_with_mode(s: &mut App, tx: &mut Tx, background: bool) -> bool {
         let StreamSliceEffect::Budget {
             deadline,
             items_applied,
-        } = step_stream_slice(&mut state, StreamSliceEvent::Enter { now: entered_at })
+        } = step_stream_slice(&mut state, StreamSliceEvent::Enter { now: entered_at, slice })
         else {
             unreachable!("StreamSliceEvent::Enter always yields Budget")
         };
@@ -468,7 +475,8 @@ fn poll_with_mode(s: &mut App, tx: &mut Tx, background: bool) -> bool {
             || s.inbox
                 .as_ref()
                 .is_some_and(crate::servers::runtime::InboxRx::has_pending)
-            || windows::peer::has_pending_events(rune::Tracked::untracked(&s.store).as_ref());
+            || (poll_action != super::resync::PollAction::SkipHeard
+                && windows::peer::has_pending_events(rune::Tracked::untracked(&s.store).as_ref()));
         if !matches!(prev, DrainPhase::Idle) {
             s.kernel
                 .slots
@@ -491,6 +499,7 @@ fn poll_with_mode(s: &mut App, tx: &mut Tx, background: bool) -> bool {
     let mut b = DrainBudget {
         bounded,
         motion_wanted: crate::motion_log::wanted(),
+        max_heard,
         deadline,
         server_key,
         peer_token,
