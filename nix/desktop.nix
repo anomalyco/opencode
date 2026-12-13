@@ -253,6 +253,22 @@ rustPlatform.buildRustPackage (finalAttrs: {
   '';
 
   preBuild = ''
+    # importCargoLock flattens git workspace crates to <name>-<version>, so rune-paint/build.rs
+    # cannot resolve ../rune-render/src/shaders. Stage the WGSL files inside rune-paint's
+    # built-in shaders/ fallback (matching Rune's published .crate layout).
+    vendor_dir="''${cargoDepsCopy:-$NIX_BUILD_TOP/cargo-vendor-dir}"
+    for paint_dir in "$vendor_dir"/rune-paint-*; do
+      if [ -d "$paint_dir" ] && [ ! -f "$paint_dir/shaders/clip.wgsl" ]; then
+        tmp_paint="$TMPDIR/$(basename "$paint_dir")"
+        cp -RL "$paint_dir" "$tmp_paint"
+        chmod -R u+w "$tmp_paint"
+        mkdir -p "$tmp_paint/shaders"
+        cp "$vendor_dir"/rune-render-*/src/shaders/*.wgsl "$tmp_paint/shaders/"
+        rm -rf "$paint_dir"
+        mv "$tmp_paint" "$paint_dir"
+      fi
+    done
+
     mkdir -p "$TMPDIR/ghostty-src" "$TMPDIR/ghostty-vt-cache/zig-pkg-cache/p"
     tar -xzf ${ghosttyVtTarball} --strip-components=1 -C "$TMPDIR/ghostty-src"
     cp ${ghosttyVtZigCache}/p/*.tar.gz "$TMPDIR/ghostty-vt-cache/zig-pkg-cache/p/"
