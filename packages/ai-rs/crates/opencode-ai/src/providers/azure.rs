@@ -249,8 +249,6 @@ impl AzureBuilder {
             o.base_url = Some(messages_base_url);
             o.query = self.query_params.clone();
             o.auth = Some(messages_auth);
-            // Azure's Anthropic endpoint takes no cache markers.
-            o.capabilities.explicit_cache = None;
         });
 
         let mut pb = Provider::builder("azure")
