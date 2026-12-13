@@ -284,7 +284,7 @@ struct Picks {
 }
 
 /// Radio-style preference submenu, its rows `<prefix>:<index>` (`packages/app/src/servers/registry/row-menu.tsx`
-/// `ShellSubmenu`, `CompactionSubmenu`).
+/// `ShellSubmenu`).
 fn radio_submenu(title: &'static str, prefix: &str, rows: impl Iterator<Item = (String, bool)>) -> Menu {
     let items = rows.enumerate().map(|(i, (label, on))| Item::new(format!("{prefix}:{i}"), label).checked(on));
     Menu::new(title).min_width(172.0).items(items).hug()

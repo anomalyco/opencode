@@ -1,11 +1,10 @@
 //! A server's Auto-compaction threshold: its global config's `compaction.buffer`, the room kept
-//! free below the context window, offered as how full the window gets
-//! (`settings/general/controllers.ts` `createServerCompactionController`).
+//! free below the context window, offered as how full the window gets.
 
 use opencode_i18n::t;
 use serde_json::Value;
 
-/// Room kept free for compacting at 50% to 95% full (`settings/general/behavior.ts`).
+/// Room kept free for compacting at 50% to 95% full.
 const LISTED: [&str; 8] = ["50%", "40%", "30%", "25%", "20%", "15%", "10%", "5%"];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
