@@ -90,6 +90,43 @@ const replayable = (message: SessionMessage.Info, boundary: Boundary) =>
     sameCredential(message.credentialID, boundary.credentialID) &&
     decodesWindow(message.native.messages))
 
+export const stepModel = (model: Model.Ref) => JSON.stringify([model.providerID, model.id, model.variant])
+
+export const previousSystem = Effect.fnUntraced(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  messages: readonly SessionMessage.Info[],
+  model: string,
+  key: string,
+) {
+  const last = messages.findLast(
+    (m) =>
+      m.type === "system" &&
+      m.metadata?.notice === "step-system" &&
+      m.metadata.model === model &&
+      m.metadata.key === key,
+  )
+  if (last) return { state: last.metadata?.state, visible: true }
+  const row = yield* db
+    .select()
+    .from(SessionMessageTable)
+    .where(
+      and(
+        eq(SessionMessageTable.session_id, sessionID),
+        eq(SessionMessageTable.type, "system"),
+        sql`json_extract(${SessionMessageTable.data}, '$.metadata.notice') = 'step-system'`,
+        sql`json_extract(${SessionMessageTable.data}, '$.metadata.sessionID') = ${sessionID}`,
+        sql`json_extract(${SessionMessageTable.data}, '$.metadata.model') = ${model}`,
+        sql`json_extract(${SessionMessageTable.data}, '$.metadata.key') = ${key}`,
+      ),
+    )
+    .orderBy(desc(SessionMessageTable.seq))
+    .limit(1)
+    .get()
+    .pipe(Effect.orDie)
+  if (row) return { state: row.data.metadata?.state, visible: false }
+})
+
 const latestCompaction = Effect.fnUntraced(function* (
   db: DatabaseService,
   sessionID: SessionSchema.ID,
@@ -286,6 +323,11 @@ const messageEntries = Effect.fnUntraced(function* (
   // Skipped native checkpoints are not textual summaries. Their original transcript remains available.
   return entries.filter(
     (entry) =>
+      !(
+        entry.message.type === "system" &&
+        entry.message.metadata?.notice === "step-system" &&
+        entry.message.metadata.sessionID !== sessionID
+      ) &&
       !(entry.message.type === "system" && native && entry.seq < native.seq) &&
       !(entry.message.type === "system" && entry.message.metadata?.notice === "instructions" && entry.seq < epoch) &&
       replayable(entry.message, boundary),

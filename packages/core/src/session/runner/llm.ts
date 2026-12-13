@@ -1,5 +1,6 @@
 export * as SessionRunnerLLM from "./llm.js"
 
+import type { SessionHooks } from "@opencode/plugin/effect/session"
 import { Message } from "@opencode/ai/effect"
 import { and, desc, eq, inArray, sql } from "drizzle-orm"
 import { Cause, Effect, Exit, FiberMap, Layer } from "effect"
@@ -284,6 +285,7 @@ const layer = Layer.effect(
       let assistantMessageID = SessionMessage.ID.create()
       const retry = yield* SessionRunnerRetry.make(bus, sessionID)
       let initial: SessionContext.Loaded | undefined = first
+      let notified = false
       let recoverOverflow = true
       let mediaRecoveries = MAX_MEDIA_RECOVERIES
       let recoverSignature = true
@@ -301,6 +303,7 @@ const layer = Layer.effect(
         const compacted = yield* compaction.compact({ reason: "auto", context: loaded, estimate })
         if (compacted.status === "failed") return yield* new StepFailedError({ error: compacted.error })
         if (compacted.status === "completed") {
+          notified = false
           mediaLimits.clearSession(sessionID)
           assistantMessageID = SessionMessage.ID.create()
           continue
@@ -320,6 +323,27 @@ const layer = Layer.effect(
           messages: loaded.messages,
           attachmentPaths: loaded.attachmentPaths,
         })
+        if (!notified && (yield* hooks.has("session", "experimental.step", loaded.model.ref.providerID))) {
+          const model = SessionHistory.stepModel(loaded.model.ref)
+          const run = Effect.runPromiseWith(yield* Effect.context())
+          const system: SessionHooks["experimental.step"]["system"] = []
+          yield* hooks.trigger("session", "experimental.step", {
+            sessionID,
+            parentID: loaded.session.parentID,
+            model: loaded.model.ref,
+            previous: (key) => run(SessionHistory.previousSystem(db, sessionID, loaded.messages, model, key)),
+            system,
+          })
+          for (const item of system) {
+            yield* bus.publish(SessionEvent.Synthetic, {
+              sessionID,
+              text: item.text,
+              metadata: { notice: "step-system", sessionID, model, key: item.key, state: item.state },
+            })
+            transcript.messages.push(Message.system(item.text))
+          }
+          notified = true
+        }
         const prepared = yield* context.request
           .primary({
             session: loaded.session,
@@ -463,10 +487,12 @@ const layer = Layer.effect(
                 },
               })
             if (outcome.needsContinuation) return true
+            notified = false
             yield* bus.publish(SessionEvent.Synthetic, { sessionID, text: CONTINUE_AFTER_OUTPUT_LIMIT })
             assistantMessageID = SessionMessage.ID.create()
           }),
           Compacted: Effect.fnUntraced(function* () {
+            notified = false
             recoverOverflow = false
             mediaLimits.clearSession(sessionID)
             assistantMessageID = SessionMessage.ID.create()

@@ -206,7 +206,19 @@ export interface SessionIdle {
   readonly background: ReadonlyArray<SessionIdleBackground>
 }
 
+/** After delivery and compaction, once per primary step. Retries replay the stored text. */
+export interface SessionStep {
+  readonly sessionID: Session.ID
+  readonly parentID?: Session.ID
+  readonly model: Model.Ref
+  /** Last state for this session, provider, model, variant and key, even across compaction. */
+  readonly previous: (key: string) => Promise<{ state: unknown; visible: boolean } | undefined>
+  /** Use a plugin-qualified key. Only text goes to the model; state must be JSON-serializable. */
+  readonly system: Array<{ key: string; text: string; state?: unknown }>
+}
+
 export interface SessionHooks {
+  readonly "experimental.step": SessionStep
   readonly fork: { readonly sessionID: Session.ID }
   readonly prompt: SessionPrompt
   readonly context: SessionContext

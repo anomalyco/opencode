@@ -169,16 +169,15 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent): Effe
       )
     }
     case "session.synthetic":
-      return adapter.appendMessage(
-        SessionMessage.Synthetic.make({
-          text: event.data.text,
-          description: event.data.description,
-          metadata: event.data.metadata,
-          id: SessionMessage.ID.fromEvent(event.id),
-          type: "synthetic",
-          time: { created },
-        }),
-      )
+      // Only direct events can be system notices. Inbox delivery always projects synthetic input as user text.
+      return adapter.appendMessage({
+        id: SessionMessage.ID.fromEvent(event.id),
+        type: event.data.metadata?.notice === "step-system" ? "system" : "synthetic",
+        text: event.data.text,
+        description: event.data.description,
+        metadata: event.data.metadata,
+        time: { created },
+      })
     case "session.skill.activated":
       return adapter.appendMessage(
         SessionMessage.Skill.make({

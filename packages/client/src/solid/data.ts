@@ -1120,7 +1120,7 @@ export function createData(config: CreateDataInput) {
       case "session.synthetic":
         message.insert(event.data.sessionID, {
           id: SessionMessage.ID.fromEvent(event.id),
-          type: "synthetic",
+          type: event.data.metadata?.notice === "step-system" ? "system" : "synthetic",
           text: event.data.text,
           description: event.data.description,
           metadata: event.data.metadata,

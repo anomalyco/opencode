@@ -2742,6 +2742,11 @@ pub fn reduce(messages: Messages<'_>, turn_tokens: bool) -> Vec<Spec> {
                 flush(&mut rows, &mut steps, &mut previous_turn);
                 continue;
             }
+            SessionMessageInfo::System(system)
+                if system.metadata.as_ref().and_then(|m| m.get("notice")).is_some_and(|v| v == "step-system") =>
+            {
+                continue;
+            }
             SessionMessageInfo::Synthetic(synthetic)
                 if synthetic.description.as_deref().is_none_or(|text| text.trim().is_empty()) =>
             {

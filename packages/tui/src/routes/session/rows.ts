@@ -392,6 +392,7 @@ export function reduceSessionRows(
         flushTurn(rows)
         return rows
       }
+      if (message.type === "system" && message.metadata?.notice === "step-system") return rows
       if (message.type === "synthetic" && !message.description?.trim()) return rows
       if (message.type === "compaction" && message.status !== "running")
         shownError = message.status === "failed" ? message.error : undefined
