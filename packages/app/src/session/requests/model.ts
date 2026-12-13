@@ -247,6 +247,7 @@ export function createSessionRequestModel() {
   const blocking = createMemo(() => (primary() ? running.blocking() : []))
   const tasks = createMemo(() => (primary() ? running.tasks() : []))
   const scripts = createMemo(() => (primary() ? running.scripts() : []))
+  const media = createMemo(() => (primary() ? running.media() : []))
 
   const cancelJob = (id: string) => serverSDK.api.experimental.job.cancel({ id })
 
@@ -350,6 +351,7 @@ export function createSessionRequestModel() {
       blocking,
       tasks,
       scripts,
+      media,
       cancelJob,
       move: moveToBackground,
       steer,

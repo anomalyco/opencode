@@ -241,7 +241,19 @@ export function createSessionBackground(input: {
     })
   })
 
-  return { blocking, tasks, scripts }
+  const media = createMemo(() => {
+    const id = input.sessionID()
+
+    if (!id) return []
+
+    return oldestFirst(input.jobs?.() ?? [], (job) => job.time.started).flatMap((job) => {
+      if ((job.kind !== "image" && job.kind !== "video") || job.status !== "running" || job.sessionID !== id) return []
+
+      return [{ id: job.id, type: job.kind, label: job.title ?? job.path, started: job.time.started }]
+    })
+  })
+
+  return { blocking, tasks, scripts, media }
 }
 
 type SubagentCall = { label: string | undefined; agent: string | undefined; started: number }

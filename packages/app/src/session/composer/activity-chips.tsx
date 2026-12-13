@@ -42,6 +42,7 @@ export type SessionActivityItem = {
     }
   | { type: "shell" }
   | { type: "script" }
+  | { type: "image" | "video" }
 )
 
 /** Reuses unchanged item references (and the previous array when every entry matches) so keyed rows stay quiet. */
@@ -130,6 +131,7 @@ export function SessionActivityChips(props: {
   subagents: readonly SessionActivityItem[]
   shells: readonly SessionActivityItem[]
   scripts?: readonly SessionActivityItem[]
+  media?: readonly SessionActivityItem[]
   shell: {
     directory: string
     output: (input: ShellOutputInput) => Promise<ShellOutputOutput>
@@ -152,6 +154,7 @@ export function SessionActivityChips(props: {
     subagents: () => props.subagents,
     shells: () => props.shells,
     scripts: () => props.scripts ?? [],
+    media: () => props.media ?? [],
     stop: props.onStop,
     ended: props.shell.ended,
     focus: {
@@ -182,7 +185,10 @@ export function SessionActivityChips(props: {
 
   const counts = createMemo(() => view().counts, undefined, {
     equals: (previous, next) =>
-      previous.subagents === next.subagents && previous.scripts === next.scripts && previous.shells === next.shells,
+      previous.subagents === next.subagents &&
+      previous.scripts === next.scripts &&
+      previous.media === next.media &&
+      previous.shells === next.shells,
   })
 
   const active = () => view().active
@@ -190,7 +196,7 @@ export function SessionActivityChips(props: {
   const alignment = useComposerLaneAlignment()
 
   const row = (item: () => SessionActivityItem, closeOnSelect: boolean) => ({
-    // A shell opens its own panel in place; a subagent opens where it runs; a script has nowhere to open.
+    // A shell opens its own panel in place; a subagent opens where it runs.
     closeOnSelect,
     onSelect: () => {
       const current = item()
@@ -244,6 +250,8 @@ export function SessionActivityChips(props: {
       Match.value(untrack(() => item().type)).pipe(
         Match.when("shell", () => "session.running.stop.shell" as const),
         Match.when("script", () => "session.running.stop.script" as const),
+        Match.when("image", () => "session.running.stop.image" as const),
+        Match.when("video", () => "session.running.stop.video" as const),
         Match.orElse(() => "session.running.stop.subagent" as const),
       ),
     )
@@ -410,22 +418,28 @@ export function SessionActivityChips(props: {
                         )
                       }}
                     </Key>
-                    <Show
-                      when={props.subagents.length > 0 && ((props.scripts?.length ?? 0) > 0 || props.shells.length > 0)}
-                    >
+                    <Show when={props.subagents.length > 0 && counts().scripts + counts().media + counts().shells > 0}>
                       <Menu.Separator />
                     </Show>
-                    <Key each={props.scripts} by="key">
+                    <Key each={[...(props.scripts ?? []), ...(props.media ?? [])]} by="key">
                       {(item) => {
                         const handlers = row(item, false)
                         const key = untrack(() => item().key)
 
                         return (
                           <Menu.Item {...handlers} ref={registerRow(key)}>
-                            <Icon name="code" class="shrink-0 text-v2-icon-icon-muted" />
+                            <Icon
+                              name={Match.value(item().type).pipe(
+                                Match.when("image", () => "outline-photo" as const),
+                                Match.when("video", () => "outline-video" as const),
+                                Match.orElse(() => "code" as const),
+                              )}
+                              class="shrink-0 text-v2-icon-icon-muted"
+                            />
                             <span
-                              dir="ltr"
-                              class="min-w-0 flex-1 truncate font-mono text-[13px] tracking-[-0.04px] text-v2-text-text-base"
+                              dir={item().type === "script" ? "ltr" : "auto"}
+                              class="min-w-0 flex-1 truncate text-[13px] text-v2-text-text-base"
+                              classList={{ "font-mono tracking-[-0.04px]": item().type === "script" }}
                             >
                               {item().label}
                             </span>
