@@ -176,7 +176,7 @@ fn shortcut_app_id(path: &Path) -> Option<String> {
     // SAFETY: COM calls on a freshly created `IShellLinkW`; the returned `PROPVARIANT` is always
     // released with `PropVariantClear` before returning.
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().ok();
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
         let file: IPersistFile = link.cast().ok()?;
         file.Load(&HSTRING::from(path.as_os_str()), STGM_READ)
@@ -189,7 +189,7 @@ fn shortcut_app_id(path: &Path) -> Option<String> {
         } else {
             None
         };
-        let _ = PropVariantClear(&raw mut value);
+        PropVariantClear(&raw mut value).ok();
         id
     }
 }
