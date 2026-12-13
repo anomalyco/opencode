@@ -8,6 +8,13 @@ import { Timestamps } from "../database/schema.sql.js"
 import type { SessionMessage } from "../session/message.js"
 import type { SessionSchema } from "../session/schema.js"
 
+export type StoredRunRecord = {
+  readonly at: number
+  readonly outcome: Automation.Outcome
+  readonly durationMs: number
+  readonly output?: string
+}
+
 export const AutomationTable = sqliteTable(
   "automation",
   {
@@ -24,12 +31,16 @@ export const AutomationTable = sqliteTable(
     status: text().$type<Automation.Status>().notNull().default("active"),
     next_due_at: integer(),
     expires_at: integer(),
+    on_expire: text().$type<Automation.OnExpire>(),
+    max_failures: integer(),
     run_count: integer().notNull().default(0),
     failures: integer().notNull().default(0),
     last_run_at: integer(),
     last_message_id: text().$type<SessionMessage.ID>(),
     last_outcome: text().$type<Automation.Outcome>(),
     last_output: text(),
+    /** Bounded ring buffer of up to 20 recent runs, oldest first. */
+    recent_runs: text({ mode: "json" }).$type<ReadonlyArray<StoredRunRecord>>(),
     /** The run time limit as given, a duration string. Null means no limit. */
     timeout: text(),
     /** The loop leaves a due row alone until then, e.g. while its location has automations turned off. */

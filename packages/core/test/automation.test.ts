@@ -49,6 +49,7 @@ import { Config } from "@opencode/core/config"
 import { Workspace } from "@opencode/core/workspace"
 import { Document, Info } from "@opencode/schema/config"
 import { testEffect } from "./lib/effect"
+import { CodeModeApi } from "@opencode/core/codemode/api"
 import { CodeModeSnapshotFile } from "@opencode/core/codemode/snapshot-file"
 import { CodeModeSnapshots } from "@opencode/core/codemode/snapshots"
 import { imagePassthrough } from "./lib/image"
@@ -119,6 +120,7 @@ let readGate: Effect.Effect<void> = Effect.void
 let helperGone = false
 let helperModel: Model.Ref | undefined = undefined
 let threadGone = false
+let apiHandler: CodeModeApi.Interface["fetch"] = CodeModeApi.unavailable.fetch
 
 const configureAgent = Layer.effectDiscard(
   Effect.gen(function* () {
@@ -319,6 +321,12 @@ const automationLayer = AppNodeBuilder.build(
   [
     Bus.node.replace(Bus.configured({ persist: true })),
     SessionExecution.node.replace(execution),
+    CodeModeApi.node.replace(
+      Layer.succeed(
+        CodeModeApi.Service,
+        CodeModeApi.Service.of({ fetch: (request) => Effect.suspend(() => apiHandler(request)) }),
+      ),
+    ),
     LocationServiceMap.node.replace(locations),
     // Virtual directories have nothing to check on disk.
     Environments.node.replace(
@@ -363,6 +371,7 @@ const setup = (directory = enabledDirectory) =>
     helperGone = false
     helperModel = undefined
     threadGone = false
+    apiHandler = CodeModeApi.unavailable.fetch
     return yield* Automation.Service
   })
 
@@ -1674,12 +1683,13 @@ describe("Automation", () => {
   it.effect("does not start queued timers that were paused, deleted or rescheduled", () =>
     Effect.gen(function* () {
       const automations = yield* setup()
-      // Four earlier actions occupy the workers after the tick has selected every due timer.
-      const first = yield* Effect.forEach([1, 2, 3, 4], (n) =>
+      // Eight earlier fast actions occupy the fast pool after the tick has selected every due timer.
+      const first = yield* Effect.forEach([1, 2, 3, 4, 5, 6, 7, 8], (n) =>
         automations.create({
           sessionID,
           name: `first ${n}`,
           trigger: { type: "at", at: "in 1 second" },
+          timeout: "30 seconds",
           action: code("return"),
         }),
       )
@@ -1688,6 +1698,7 @@ describe("Automation", () => {
           sessionID,
           name,
           trigger: every("1 minute"),
+          timeout: "30 seconds",
           action: code(`await tools.slack.post({ text: "${name}" })`),
         }),
       )
@@ -2895,6 +2906,484 @@ describe("Automation", () => {
         yield* reading.open
         yield* Fiber.join(running)
         expect(yield* automations.get(automation.id)).toMatchObject({ runCount: 1, lastOutcome: "fired" })
+      }),
+    )
+
+    it.effect("wakes the owning session on expiry when onExpire is notify, and stays quiet on done or silent", () =>
+      Effect.gen(function* () {
+        yield* setTime("2026-10-26T12:00:00Z")
+        const automations = yield* setup()
+        const sessions = yield* Session.Service
+
+        const notified = yield* automations.create({
+          sessionID,
+          name: "build wait",
+          trigger: every("1 minute"),
+          expires: "in 2 minutes",
+          onExpire: "notify",
+          action: code(`console.log("still waiting #" + runs); return { state: { checks: runs + 1 } }`),
+        })
+        const silent = yield* automations.create({
+          sessionID,
+          name: "quiet poll",
+          trigger: every("1 minute"),
+          expires: "in 2 minutes",
+          action: code(`return { state: runs + 1 }`),
+        })
+        const finished = yield* automations.create({
+          sessionID,
+          name: "done on last",
+          trigger: every("1 minute"),
+          expires: "in 2 minutes",
+          onExpire: "notify",
+          action: code(`if (runs === 1) return { done: true, send: { prompt: "ready!" } }`),
+        })
+
+        // First slot at 12:01: all stay active.
+        yield* TestClock.adjust("1 minute")
+        yield* automations.tick
+        expect(yield* sessions.inbox(sessionID)).toEqual([])
+
+        // Second (final) slot at 12:02: next slot (12:03) exceeds expires (12:02).
+        yield* TestClock.adjust("1 minute")
+        yield* automations.tick
+        expect(yield* automations.get(notified.id)).toMatchObject({ status: "done", onExpire: "notify", runCount: 2 })
+        expect(yield* automations.get(silent.id)).toMatchObject({ status: "done", runCount: 2 })
+        expect(yield* automations.get(finished.id)).toMatchObject({ status: "done", runCount: 2 })
+
+        const inbox = yield* sessions.inbox(sessionID)
+        expect(inbox).toHaveLength(2)
+        expect(inbox.find((item) => item.type === "user")).toMatchObject({
+          payload: { text: "ready!" },
+        })
+        const synthetic = inbox.find((item) => item.type === "synthetic")
+        expect(synthetic?.type).toBe("synthetic")
+        if (synthetic?.type === "synthetic") {
+          expect(synthetic.payload.description).toBe('Automation "build wait" expired')
+          expect(synthetic.payload.metadata).toEqual({
+            automation: { id: notified.id, name: "build wait", reason: "expired" },
+          })
+          expect(synthetic.payload.text).toContain(`Automation "build wait" (${notified.id}) expired after 2 runs.`)
+          expect(synthetic.payload.text).toContain("still waiting #1")
+          expect(synthetic.payload.text).toContain('Last state: {"checks":2}')
+        }
+
+        // Late-expired timer (past expires + LATE_AFTER without running its slot) also notifies when onExpire is notify.
+        yield* deliver
+        const late = yield* automations.create({
+          sessionID,
+          name: "late expiry",
+          trigger: every("1 minute"),
+          expires: "in 2 minutes",
+          onExpire: "notify",
+          action: code("return"),
+        })
+        yield* TestClock.adjust("5 minutes")
+        yield* automations.tick
+        expect(yield* automations.get(late.id)).toMatchObject({ status: "done", lastOutcome: "expired" })
+        expect(yield* sessions.inbox(sessionID)).toMatchObject([
+          {
+            type: "synthetic",
+            payload: {
+              description: 'Automation "late expiry" expired',
+              text: expect.stringContaining(`Automation "late expiry" (${late.id}) expired after 0 runs.`),
+            },
+          },
+        ])
+      }),
+    )
+
+    it.effect(
+      "auto-pauses and notifies when consecutive failures reach maxFailures, resetting on success or resume",
+      () =>
+        Effect.gen(function* () {
+          yield* setTime("2026-10-26T12:00:00Z")
+          const automations = yield* setup()
+          const sessions = yield* Session.Service
+          const automation = yield* automations.create({
+            sessionID,
+            name: "flaky check",
+            trigger: every("1 minute"),
+            maxFailures: 2,
+            action: code(`const t = await tools.slack.read_thread({}); return { state: t.replies }`),
+          })
+          expect(automation.maxFailures).toBe(2)
+
+          // One failure followed by a success resets the failure streak.
+          slack.failing = true
+          yield* TestClock.adjust("1 minute")
+          yield* automations.tick
+          expect(yield* automations.get(automation.id)).toMatchObject({ status: "active", lastOutcome: "failed" })
+          expect(yield* failures(automation.id)).toBe(1)
+
+          slack.failing = false
+          slack.replies = 4
+          yield* TestClock.adjust("1 minute")
+          yield* automations.tick
+          expect(yield* automations.get(automation.id)).toMatchObject({
+            status: "active",
+            runCount: 1,
+            lastOutcome: "fired",
+            state: 4,
+          })
+          expect(yield* failures(automation.id)).toBe(0)
+
+          // Two consecutive failures trigger auto-pause + synthetic notice.
+          slack.failing = true
+          yield* TestClock.adjust("1 minute")
+          yield* automations.tick
+          expect(yield* automations.get(automation.id)).toMatchObject({ status: "active" })
+          expect(yield* sessions.inbox(sessionID)).toEqual([])
+
+          yield* TestClock.adjust("1 minute")
+          yield* automations.tick
+          expect(yield* automations.get(automation.id)).toMatchObject({
+            status: "paused",
+            lastOutcome: "failed",
+            lastOutput: expect.stringContaining("Slack is down"),
+          })
+          expect(yield* failures(automation.id)).toBe(2)
+          expect(yield* sessions.inbox(sessionID)).toMatchObject([
+            {
+              type: "synthetic",
+              payload: {
+                description: 'Automation "flaky check" paused',
+                text: expect.stringContaining("Reached maxFailures (2)"),
+                metadata: { automation: { id: automation.id, name: "flaky check", reason: "maxFailures" } },
+              },
+            },
+          ])
+
+          // Resuming resets consecutive failures and allows removing maxFailures via update.
+          yield* automations.resume(automation.id)
+          expect(yield* failures(automation.id)).toBe(0)
+          const cleared = yield* automations.update({ id: automation.id, maxFailures: false })
+          expect(cleared.maxFailures).toBeUndefined()
+
+          // Invalid maxFailures rejected on create.
+          expect(
+            yield* Effect.flip(
+              automations.create({
+                sessionID,
+                name: "bad",
+                trigger: every("1 minute"),
+                action: code("return"),
+                maxFailures: 0 as never,
+              }),
+            ),
+          ).toMatchObject({ reason: expect.stringContaining("Invalid maxFailures") })
+        }),
+    )
+
+    it.effect("honors delivery: queue on prompt actions and code send handoffs", () =>
+      Effect.gen(function* () {
+        yield* setTime("2026-10-26T12:00:00Z")
+        const automations = yield* setup()
+        const sessions = yield* Session.Service
+
+        const queuedPrompt = yield* automations.create({
+          sessionID,
+          name: "queued prompt",
+          trigger: { type: "at", at: "in 1 minute" },
+          action: { type: "prompt", prompt: "when idle", delivery: "queue" },
+        })
+        const queuedCode = yield* automations.create({
+          sessionID,
+          name: "queued code",
+          trigger: { type: "at", at: "in 1 minute" },
+          action: code(`return { done: true, send: { prompt: "from code", delivery: "queue" } }`),
+        })
+        expect(queuedPrompt.action).toMatchObject({ type: "prompt", delivery: "queue" })
+
+        yield* TestClock.adjust("1 minute")
+        yield* automations.tick
+
+        const inbox = yield* sessions.inbox(sessionID)
+        expect(inbox).toHaveLength(2)
+        expect(inbox.find((item) => item.id === messageID(queuedPrompt, 1))).toMatchObject({
+          delivery: "queue",
+          payload: { text: "when idle" },
+        })
+        expect(inbox.find((item) => item.id === SessionMessage.ID.make(`msg_${queuedCode.id}_1_send`))).toMatchObject({
+          delivery: "queue",
+          payload: { text: "from code" },
+        })
+      }),
+    )
+
+    it.effect("isolates prompt, fast, and long/unbounded concurrency pools from each other", () =>
+      Effect.gen(function* () {
+        yield* setTime("2026-10-26T12:00:00Z")
+        const automations = yield* setup()
+        const sessions = yield* Session.Service
+
+        // Phase 1: saturate all 8 fastSlots (timeout <= 1m) and prove an unbounded code run (longSlots) and a prompt still finish.
+        const fastBlockers = yield* Effect.forEach(
+          Array.from({ length: 8 }, (_, i) => i + 1),
+          (n) =>
+            automations.create({
+              sessionID,
+              name: `fast-blocker ${n}`,
+              trigger: { type: "at", at: "in 1 second" },
+              timeout: "30 seconds",
+              action: code(`await tools.slack.read_thread({}); return`),
+            }),
+        )
+        const longWhileFastFull = yield* automations.create({
+          sessionID,
+          name: "unbounded code",
+          trigger: { type: "at", at: "in 2 seconds" },
+          action: code(`await tools.slack.post({ text: "long-ok" }); return { state: "long-ok" }`),
+        })
+        const promptWhileFastFull = yield* automations.create({
+          sessionID,
+          name: "prompt while fast full",
+          trigger: { type: "at", at: "in 2 seconds" },
+          action: prompt("ping-1"),
+        })
+
+        const fastBlocked = yield* Latch.make()
+        let fastEntered = 0
+        const allFastEntered = yield* Latch.make()
+        readGate = Effect.suspend(() => {
+          fastEntered++
+          if (fastEntered >= 8) return allFastEntered.open.pipe(Effect.andThen(fastBlocked.await))
+          return fastBlocked.await
+        })
+
+        yield* TestClock.adjust("2 seconds")
+        const tick1 = yield* Effect.forkChild(automations.tick, { startImmediately: true })
+        yield* allFastEntered.await
+        yield* Effect.repeat(Effect.yieldNow, { times: 50 })
+        expect(slack.posts).toEqual(["long-ok"])
+        expect(yield* automations.get(longWhileFastFull.id)).toMatchObject({ status: "done", state: "long-ok" })
+        expect(yield* automations.get(promptWhileFastFull.id)).toMatchObject({ status: "done", runCount: 1 })
+        expect(yield* sessions.inbox(sessionID)).toMatchObject([{ payload: { text: "ping-1" } }])
+        yield* fastBlocked.open
+        yield* Fiber.join(tick1)
+        for (const item of fastBlockers) expect((yield* automations.get(item.id)).runCount).toBe(1)
+
+        // Phase 2: saturate all 16 longSlots (timeout > 1m / unbounded) and prove a bounded fast watch (timeout <= 1m) and prompt still finish.
+        yield* deliver
+        const longBlockers = yield* Effect.forEach(
+          Array.from({ length: 16 }, (_, i) => i + 1),
+          (n) =>
+            automations.create({
+              sessionID,
+              name: `long-blocker ${n}`,
+              trigger: { type: "at", at: "in 1 second" },
+              ...(n <= 8 ? { timeout: "10 minutes" } : {}),
+              action: code(`await tools.slack.read_thread({}); return`),
+            }),
+        )
+        const fastWatch = yield* automations.create({
+          sessionID,
+          name: "fast watch",
+          trigger: { type: "at", at: "in 2 seconds" },
+          timeout: "30 seconds",
+          action: code(`await tools.slack.post({ text: "fast-ok" }); return { state: "fast-ran" }`),
+        })
+        const promptTimer = yield* automations.create({
+          sessionID,
+          name: "fast prompt",
+          trigger: { type: "at", at: "in 2 seconds" },
+          action: prompt("ping-2"),
+        })
+
+        const longBlocked = yield* Latch.make()
+        let longEntered = 0
+        const allLongEntered = yield* Latch.make()
+        readGate = Effect.suspend(() => {
+          longEntered++
+          if (longEntered >= 16) return allLongEntered.open.pipe(Effect.andThen(longBlocked.await))
+          return longBlocked.await
+        })
+
+        yield* TestClock.adjust("2 seconds")
+        const tick2 = yield* Effect.forkChild(automations.tick, { startImmediately: true })
+        yield* allLongEntered.await
+        yield* Effect.repeat(Effect.yieldNow, { times: 50 })
+        expect(slack.posts).toEqual(["long-ok", "fast-ok"])
+        expect(yield* automations.get(fastWatch.id)).toMatchObject({ status: "done", state: "fast-ran" })
+        expect(yield* automations.get(promptTimer.id)).toMatchObject({ status: "done", runCount: 1 })
+        expect(yield* sessions.inbox(sessionID)).toMatchObject([{ payload: { text: "ping-2" } }])
+        yield* longBlocked.open
+        yield* Fiber.join(tick2)
+        for (const item of longBlockers) expect((yield* automations.get(item.id)).runCount).toBe(1)
+      }),
+    )
+
+    it.effect(
+      "allows read-only fetch to opencode:///api/session/* and /api/experimental/automation/* inside code actions",
+      () =>
+        Effect.gen(function* () {
+          yield* setTime("2026-10-26T12:00:00Z")
+          const automations = yield* setup()
+          // Restrict shell to deny to prove opencode:// read in automations does not rely on shell permission.
+          agentRules = [
+            { action: "*", resource: "*", effect: "allow" },
+            { action: "shell", resource: "*", effect: "deny" },
+          ]
+          const received: Array<{ method: string; pathname: string; directory: string | null }> = []
+          apiHandler = (request) =>
+            Effect.sync(() => {
+              const url = new URL(request.url)
+              received.push({
+                method: request.method,
+                pathname: url.pathname,
+                directory: request.headers.get("x-opencode-directory"),
+              })
+              return Response.json({ data: { id: sessionID, ok: true } })
+            })
+
+          const reader = yield* automations.create({
+            sessionID,
+            name: "read session",
+            trigger: { type: "at", at: "in 1 minute" },
+            action: code(`
+            const a = await (await fetch(\`opencode:///api/session/\${sessionID}\`, { headers: { "x-opencode-directory": "/other" } })).json()
+            const b = await (await fetch("opencode:///api/experimental/automation")).json()
+            const c = await fetch(\`opencode:///api/session/\${sessionID}\`, { method: "HEAD" })
+            return { state: { a: a.data.ok, b: b.data.ok, c: c.status } }
+          `),
+          })
+          const blockedPost = yield* automations.create({
+            sessionID,
+            name: "blocked post",
+            trigger: { type: "at", at: "in 1 minute" },
+            action: code(`
+            const errors = []
+            for (const [url, init] of [
+              ["opencode:///api/session/" + sessionID + "/prompt", { method: "POST", body: "{}" }],
+              ["opencode:///api/info", {}],
+              ["opencode:///api/session/%2e%2e/info", {}],
+              ["opencode:///api/session?location[directory]=/other", {}],
+              ["opencode:///api/experimental/automation?directory=/other", {}],
+            ]) {
+              try {
+                await fetch(url, init)
+                errors.push("allowed:" + url)
+              } catch (e) {
+                errors.push(e.message)
+              }
+            }
+            return { state: errors }
+          `),
+          })
+
+          yield* TestClock.adjust("1 minute")
+          yield* automations.tick
+
+          expect(yield* automations.get(reader.id)).toMatchObject({
+            status: "done",
+            lastOutcome: "fired",
+            state: { a: true, b: true, c: 200 },
+          })
+          // x-opencode-directory is always forced to the automation's own directory, ignoring script overrides.
+          expect(received).toEqual([
+            { method: "GET", pathname: `/api/session/${sessionID}`, directory: encodeURIComponent(enabledDirectory) },
+            {
+              method: "GET",
+              pathname: "/api/experimental/automation",
+              directory: encodeURIComponent(enabledDirectory),
+            },
+            { method: "HEAD", pathname: `/api/session/${sessionID}`, directory: encodeURIComponent(enabledDirectory) },
+          ])
+          const blocked = yield* automations.get(blockedPost.id)
+          expect(blocked.status).toBe("done")
+          const messages = blocked.state as string[]
+          expect(messages).toHaveLength(5)
+          for (const msg of messages) expect(msg).toContain("only allows GET/HEAD")
+
+          // Configured deny on opencode_api_read fails fast at creation when opencode:// is referenced.
+          agentRules = [
+            { action: "*", resource: "*", effect: "allow" },
+            { action: "opencode_api_read", resource: "*", effect: "deny" },
+          ]
+          const map = yield* LocationServiceMap.Service
+          yield* map.invalidate(Location.Ref.make({ directory: AbsolutePath.make(enabledDirectory) }))
+          expect(
+            yield* Effect.flip(
+              automations.create({
+                sessionID,
+                name: "denied api read",
+                trigger: { type: "at", at: "in 1 minute" },
+                action: code(`await fetch("opencode:///api/session"); return`),
+              }),
+            ),
+          ).toMatchObject({ _tag: "Permission.BlockedError", permission: "opencode_api_read" })
+
+          // Dynamic obfuscation without literal "opencode:" fails closed at runtime when policy asks/denies.
+          const obfuscated = yield* automations.create({
+            sessionID,
+            name: "obfuscated api read",
+            trigger: { type: "at", at: "in 1 minute" },
+            action: code(`const p = "open" + "code:"; await fetch(p + "///api/session"); return`),
+          })
+          yield* TestClock.adjust("1 minute")
+          yield* automations.tick
+          expect(yield* automations.get(obfuscated.id)).toMatchObject({
+            status: "done",
+            lastOutcome: "failed",
+            lastOutput: expect.stringContaining("opencode_api_read"),
+          })
+
+          // Scoped ask rule on opencode_api_read prompts at creation (including the scoped resource).
+          agentRules = [
+            { action: "*", resource: "*", effect: "allow" },
+            { action: "opencode_api_read", resource: "/api/session/*", effect: "ask" },
+          ]
+          yield* map.invalidate(Location.Ref.make({ directory: AbsolutePath.make(enabledDirectory) }))
+          const creatingScoped = yield* Effect.forkChild(
+            automations.create({
+              sessionID,
+              name: "scoped ask api read",
+              trigger: { type: "at", at: "in 1 minute" },
+              action: code(`await fetch("opencode:///api/session"); return`),
+            }),
+            { startImmediately: true },
+          )
+          const instances = yield* Instance.Service
+          yield* Effect.gen(function* () {
+            const permission = yield* Permission.Service
+            const asks = yield* permission.forSession(sessionID)
+            expect(asks).toMatchObject([{ action: "opencode_api_read", resources: ["*", "/api/session/*"] }])
+            for (const ask of asks) yield* permission.reply({ requestID: ask.id, reply: "once" })
+          }).pipe(instances.provide(yield* creator))
+          const scopedCreated = yield* Fiber.join(creatingScoped)
+          expect(scopedCreated.status).toBe("active")
+        }),
+    )
+
+    it.effect("records up to 20 recentRuns with bounded per-entry outputs", () =>
+      Effect.gen(function* () {
+        yield* setTime("2026-10-26T12:00:00Z")
+        const automations = yield* setup()
+        const automation = yield* automations.create({
+          sessionID,
+          name: "ring buffer",
+          trigger: every("1 minute"),
+          action: code(`console.log("run-" + runs + "-" + "x".repeat(5000)); return { state: runs }`),
+        })
+        expect(automation.recentRuns).toBeUndefined()
+
+        for (let i = 0; i < 25; i++) {
+          yield* TestClock.adjust("1 minute")
+          yield* automations.tick
+        }
+
+        const info = yield* automations.get(automation.id)
+        expect(info.runCount).toBe(25)
+        expect(info.recentRuns).toHaveLength(20)
+        // Oldest 5 runs (0..4) were evicted; entries 5..24 remain in chronological order.
+        expect(info.recentRuns?.[0]?.output?.startsWith("run-5-")).toBe(true)
+        expect(info.recentRuns?.[19]?.output?.startsWith("run-24-")).toBe(true)
+        for (const entry of info.recentRuns ?? []) {
+          expect(entry.outcome).toBe("fired")
+          expect(entry.durationMs).toBeGreaterThanOrEqual(0)
+          expect(Buffer.byteLength(entry.output ?? "")).toBeLessThanOrEqual(4 * 1024)
+          expect(entry.output?.endsWith("…")).toBe(true)
+        }
       }),
     )
   })

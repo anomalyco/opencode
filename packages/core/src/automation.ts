@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto"
 import os from "node:os"
 import path from "node:path"
 import { isDeepStrictEqual } from "node:util"
-import { and, asc, eq, gt, isNotNull, isNull, lte, min, or } from "drizzle-orm"
+import { and, asc, eq, gt, isNotNull, isNull, lte, min, or, sql } from "drizzle-orm"
 import {
   absurd,
   Cause,
@@ -37,8 +37,11 @@ import {
   durationMillis,
   ID,
   Info,
+  MaxFailures,
+  OnExpire,
   Outcome,
   Request,
+  RunRecord,
   runSessionID,
   Status,
   Target,
@@ -48,6 +51,7 @@ import {
 } from "@opencode/schema/automation"
 import type { ProjectID } from "@opencode/schema/project-id"
 import { AbsolutePath } from "@opencode/schema/schema"
+import type { SessionInbox } from "@opencode/schema/session-inbox"
 import { Agent } from "./agent.js"
 import { type Invocation, matchesAuthor } from "./automation/author.js"
 import { AutomationCode } from "./automation/code.js"
@@ -55,6 +59,7 @@ import { AutomationEvent } from "./automation/event.js"
 import { AutomationLifecycle } from "./automation/lifecycle.js"
 import { AutomationShell } from "./automation/shell.js"
 import { AutomationTable } from "./automation/sql.js"
+import { CodeModeApi } from "./codemode/api.js"
 import { Config } from "./config.js"
 import { Database } from "./database/database.js"
 import { FileSystem } from "./filesystem.js"
@@ -74,7 +79,23 @@ import { SessionInboxTable } from "./session/sql.js"
 import { SubagentDepth } from "./session/subagent-depth.js"
 import { ShellResult } from "./shell/result.js"
 
-export { Action, ActionInput, CreateInput, ID, Info, Outcome, Request, Status, Target, Trigger, Update, UpdateInput }
+export {
+  Action,
+  ActionInput,
+  CreateInput,
+  ID,
+  Info,
+  MaxFailures,
+  OnExpire,
+  Outcome,
+  Request,
+  RunRecord,
+  Status,
+  Target,
+  Trigger,
+  Update,
+  UpdateInput,
+}
 
 export class NotFoundError extends Schema.TaggedError<NotFoundError>()("Automation.NotFoundError", {
   automationID: ID,
@@ -161,8 +182,13 @@ const LEADER_TTL = 2 * MAX_SLEEP
 const DISABLED_RETRY = HOUR
 /** How long an automation whose prompt failed waits before trying again. */
 const FAILED_RETRY = 5 * MINUTE
-/** How many scheduled runs this process works on at once. */
-const RUN_CONCURRENCY = 4
+/** How many prompt runs this process works on at once. */
+const PROMPT_RUN_CONCURRENCY = 8
+/** How many bounded fast code/shell runs (timeout <= 1 minute) this process works on at once. */
+const FAST_RUN_CONCURRENCY = 8
+/** How many unbounded or long-timeout code/shell runs (no timeout or timeout > 1 minute) this process works on at once. */
+const LONG_RUN_CONCURRENCY = 16
+const LONG_RUN_THRESHOLD = MINUTE
 
 const duration = (value: string) =>
   Option.match(durationMillis(value), {
@@ -211,10 +237,11 @@ const limited = <A, E, R, A2, E2, R2>(
   )
 }
 
-/** What create and update validate: create's input, where an update may also pass false to remove an expiry or timeout. */
-type PrepareInput = Omit<CreateInput, "expires" | "timeout"> & {
+/** What create and update validate: create's input, where an update may also pass false to remove an expiry, timeout, or maxFailures. */
+type PrepareInput = Omit<CreateInput, "expires" | "timeout" | "maxFailures"> & {
   readonly expires?: string | false
   readonly timeout?: string | false
+  readonly maxFailures?: MaxFailures | false
 }
 
 const optionalTime = (value: number | undefined) => (value === undefined ? undefined : DateTime.makeUnsafe(value))
@@ -232,12 +259,22 @@ const toInfo = (record: Record, running: boolean): Info => ({
   tz: record.tz,
   action: record.action,
   expires: optionalTime(record.expiresAt),
+  ...(record.onExpire !== undefined && { onExpire: record.onExpire }),
+  ...(record.maxFailures !== undefined && { maxFailures: record.maxFailures }),
   status: AutomationLifecycle.status(record.schedule),
   nextDueAt: optionalTime(AutomationLifecycle.nextDue(record.schedule)),
   runCount: record.history.runCount,
   lastRunAt: optionalTime(record.history.lastRunAt),
   lastOutcome: record.history.lastOutcome,
   lastOutput: record.history.lastOutput,
+  ...(record.history.recentRuns.length > 0 && {
+    recentRuns: record.history.recentRuns.map((entry) => ({
+      at: DateTime.makeUnsafe(entry.at),
+      outcome: entry.outcome,
+      durationMs: entry.durationMs,
+      ...(entry.output !== undefined && { output: entry.output }),
+    })),
+  }),
   timeout: record.timeout,
   ...(running && { running }),
   state: record.state ?? undefined,
@@ -255,6 +292,7 @@ const layer = Layer.effect(
     const locations = yield* LocationServiceMap.Service
     const instances = yield* Instance.Service
     const execution = yield* SessionExecution.Service
+    const codeModeApi = yield* CodeModeApi.Service
     const scope = yield* Effect.scope
     const doorbell = yield* Latch.make()
     const watches = yield* FiberMap.make<ID>()
@@ -262,7 +300,16 @@ const layer = Layer.effect(
     const deadlines = new Map<ID, SubscriptionRef.SubscriptionRef<number | null>>()
     // Scheduled runs, one per automation, owned by leadership like watches.
     const runs = yield* FiberMap.make<ID>()
-    const slots = yield* Semaphore.make(RUN_CONCURRENCY)
+    const promptSlots = yield* Semaphore.make(PROMPT_RUN_CONCURRENCY)
+    const fastSlots = yield* Semaphore.make(FAST_RUN_CONCURRENCY)
+    const longSlots = yield* Semaphore.make(LONG_RUN_CONCURRENCY)
+    const poolFor = (actionType: string | null, timeout: string | null) => {
+      if (actionType === "prompt") return promptSlots
+      if (timeout === null) return longSlots
+      return Option.getOrElse(durationMillis(timeout), () => LONG_RUN_THRESHOLD + 1) <= LONG_RUN_THRESHOLD
+        ? fastSlots
+        : longSlots
+    }
     const beat = yield* FiberHandle.make()
     // Automations a Run now is running in this process.
     const manual = new Set<ID>()
@@ -435,8 +482,113 @@ const layer = Layer.effect(
     const apply = (id: ID, change: (current: Record) => Record | undefined) =>
       transition(id, (current) => Effect.succeed(change(current)))
 
+    const notifySession = (record: Record) =>
+      record.sessionID ?? (record.action.type === "prompt" ? record.action.to.session : undefined)
+
+    const notifySynthetic = Effect.fnUntraced(function* (
+      record: Record,
+      input: { readonly text: string; readonly description: string; readonly reason?: string },
+    ) {
+      const target = notifySession(record)
+      if (!target) return
+      const delivery = record.action.type === "prompt" ? record.action.delivery : undefined
+      yield* sessions
+        .synthetic({
+          sessionID: target,
+          text: input.text,
+          description: input.description,
+          delivery,
+          metadata: {
+            automation: {
+              id: record.id,
+              name: record.name,
+              ...(input.reason !== undefined && { reason: input.reason }),
+            },
+          },
+        })
+        .pipe(
+          Effect.catchTag("Session.NotFoundError", () => Effect.void),
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.interrupt
+              : Effect.logWarning("automation notice failed", {
+                  automationID: record.id,
+                  sessionID: target,
+                  cause,
+                }),
+          ),
+        )
+    })
+
+    const expireNotice = (record: Record) => {
+      const runs = record.history.runCount
+      const failed = record.history.failures
+      const suffix = failed > 0 ? ` (${failed} consecutive failed)` : ""
+      const parts = [
+        `Automation "${record.name}" (${record.id}) expired after ${runs} ${runs === 1 ? "run" : "runs"}${suffix}.`,
+      ]
+      if (record.history.lastOutcome !== undefined) parts.push(`Last outcome: ${record.history.lastOutcome}.`)
+      if (record.history.lastOutput !== undefined) parts.push(`Last output:\n${record.history.lastOutput}`)
+      if (record.state !== null) parts.push(`Last state: ${JSON.stringify(record.state)}`)
+      return AutomationCode.boundedOutput(parts.join("\n"))
+    }
+
+    const notifyExpired = Effect.fnUntraced(function* (record: Record) {
+      if (record.onExpire !== "notify") return
+      yield* notifySynthetic(record, {
+        text: expireNotice(record),
+        description: `Automation "${record.name}" expired`,
+        reason: "expired",
+      })
+    })
+
+    const notifyMaxFailures = Effect.fnUntraced(function* (record: Record) {
+      const reason = `Reached maxFailures (${record.maxFailures ?? record.history.failures})${
+        record.history.lastOutput ? `: ${record.history.lastOutput}` : ""
+      }`
+      yield* notifySynthetic(record, {
+        text: AutomationCode.boundedOutput(pauseNotice(record, reason)),
+        description: `Automation "${record.name}" paused`,
+        reason: "maxFailures",
+      })
+    })
+
+    const expireAndNotify = Effect.fnUntraced(function* (id: ID, now: number) {
+      let expired = false
+      const next = yield* apply(id, (current) => {
+        const result = AutomationLifecycle.expire(current, now)
+        expired = result !== undefined && current.schedule.lifecycle._tag === "Active"
+        return result
+      })
+      if (expired && next) yield* notifyExpired(next)
+      return next
+    })
+
+    const settleWith = Effect.fnUntraced(function* (
+      record: Record,
+      run: Run,
+      outcome: AutomationLifecycle.Outcome,
+      options?: { readonly deferExpireNotice?: boolean },
+    ) {
+      let expired = false
+      let pausedForFailures = false
+      const settled = yield* apply(record.id, (current) => {
+        const next = AutomationLifecycle.settle(current, run, outcome)
+        expired = next !== undefined && AutomationLifecycle.expiredBy(current, next, outcome.done === true)
+        pausedForFailures =
+          next !== undefined &&
+          current.schedule.lifecycle._tag === "Active" &&
+          next.schedule.lifecycle._tag === "Paused" &&
+          outcome.failures === "count"
+        return next
+      })
+      if (pausedForFailures && settled) yield* notifyMaxFailures(settled)
+      if (expired && settled && !options?.deferExpireNotice) yield* notifyExpired(settled)
+      return { record: settled, expired }
+    })
+
     const settle = (record: Record, run: Run, outcome: AutomationLifecycle.Outcome) =>
-      apply(record.id, (current) => AutomationLifecycle.settle(current, run, outcome))
+      settleWith(record, run, outcome).pipe(Effect.map((result) => result.record))
 
     const pauseNotice = (record: Record, reason: string) =>
       `Automation "${record.name}" (${record.id}) paused${reason ? `: ${reason}` : ""}`
@@ -449,26 +601,11 @@ const layer = Layer.effect(
         notify = next !== undefined && current.schedule.lifecycle._tag === "Active"
         return next
       })
-      if (!notify || !paused?.sessionID) return paused
-      yield* sessions
-        .synthetic({
-          sessionID: paused.sessionID,
-          text: pauseNotice(paused, reason),
-          description: `Automation "${paused.name}" paused`,
-          metadata: { automation: { id: paused.id, name: paused.name } },
-        })
-        .pipe(
-          Effect.catchTag("Session.NotFoundError", () => Effect.void),
-          Effect.catchCause((cause) =>
-            Cause.hasInterruptsOnly(cause)
-              ? Effect.interrupt
-              : Effect.logWarning("automation pause notice failed", {
-                  automationID: paused.id,
-                  sessionID: paused.sessionID,
-                  cause,
-                }),
-          ),
-        )
+      if (!notify || !paused) return paused
+      yield* notifySynthetic(paused, {
+        text: pauseNotice(paused, reason),
+        description: `Automation "${paused.name}" paused`,
+      })
       return paused
     })
 
@@ -536,12 +673,14 @@ const layer = Layer.effect(
     const codeFailed = Effect.fnUntraced(function* (
       record: Record,
       run: Run,
+      now: number,
       outcome: Extract<AutomationCode.Outcome, { ok: false }>,
     ) {
       const ended = yield* Clock.currentTimeMillis
       // Preserve the diagnostic even when logs alone would fill the budget.
       const reason = outcome.output === undefined ? outcome.error : `${outcome.error}\n${outcome.output}`
       return yield* settle(record, run, {
+        startedAt: now,
         ended,
         updated: ended,
         failures: "count",
@@ -589,32 +728,65 @@ const layer = Layer.effect(
         ).pipe(Effect.result)
 
         // Advance on launch, so the next timer slot or event can start before this command exits.
-        yield* settle(record, run, { ended: now, updated: now, ran: now })
+        const launched = yield* settleWith(
+          record,
+          run,
+          { ended: now, updated: now, ran: now },
+          { deferExpireNotice: true },
+        )
         yield* Deferred.succeed(admitted, undefined)
-
-        const ended = yield* (
-          Result.isSuccess(started) ? limited(record.timeout, now, started.success, fail) : Effect.fail(started.failure)
-        ).pipe(Effect.result)
-        const captured = Result.isSuccess(ended) ? ShellResult.output(ended.success) : undefined
-        const output = captured
-          ? `Exit code: ${captured.exit ?? "unknown"}\n${captured.output}`
-          : Result.isFailure(ended)
-            ? ended.failure.message
-            : ""
-        const at = yield* Clock.currentTimeMillis
-        // A late completion must not replace a newer run's result or the reason the automation paused.
-        yield* apply(record.id, (current) =>
-          current.schedule.lifecycle._tag === "Paused"
-            ? undefined
-            : AutomationLifecycle.note(
-                current,
-                number,
-                {
-                  lastOutcome: captured?.exit === 0 ? "fired" : "failed",
-                  lastOutput: AutomationCode.boundedOutput(output),
-                },
-                at,
-              ),
+        let expiredNotified = false
+        yield* Effect.gen(function* () {
+          const ended = yield* (
+            Result.isSuccess(started)
+              ? limited(record.timeout, now, started.success, fail)
+              : Effect.fail(started.failure)
+          ).pipe(Effect.result)
+          const captured = Result.isSuccess(ended) ? ShellResult.output(ended.success) : undefined
+          const output = captured
+            ? `Exit code: ${captured.exit ?? "unknown"}\n${captured.output}`
+            : Result.isFailure(ended)
+              ? ended.failure.message
+              : ""
+          const ok = captured?.exit === 0
+          const at = yield* Clock.currentTimeMillis
+          let pausedForFailures = false
+          // A late completion must not replace a newer run's result or the reason the automation paused.
+          const recorded = yield* apply(record.id, (current) => {
+            if (current.schedule.lifecycle._tag === "Paused") return undefined
+            const next = AutomationLifecycle.note(
+              current,
+              number,
+              {
+                lastOutcome: ok ? "fired" : "failed",
+                lastOutput: AutomationCode.boundedOutput(output),
+              },
+              at,
+              { failures: ok ? "reset" : "count", startedAt: now },
+            )
+            pausedForFailures =
+              next !== undefined &&
+              current.schedule.lifecycle._tag === "Active" &&
+              next.schedule.lifecycle._tag === "Paused"
+            return next
+          })
+          if (pausedForFailures && recorded) yield* notifyMaxFailures(recorded)
+          if (launched.expired) {
+            expiredNotified = true
+            const finalRecord = recorded ?? launched.record
+            if (finalRecord) yield* notifyExpired(finalRecord)
+          }
+        }).pipe(
+          Effect.onInterrupt(() =>
+            Effect.gen(function* () {
+              if (!launched.expired || expiredNotified) return
+              // Only notify if the row still exists (skip when interrupted by delete).
+              const current = yield* find(record.id).pipe(
+                Effect.catchTag("Automation.NotFoundError", () => Effect.undefined),
+              )
+              if (current) yield* notifyExpired(current)
+            }),
+          ),
         )
       }).pipe(
         Effect.asVoid,
@@ -642,31 +814,62 @@ const layer = Layer.effect(
           readonly failures?: "reset"
         }
         // Commit the action result and advance the cursor or timer together, only after any handoff is durable.
-        const complete = Effect.fnUntraced(function* (result: Completion, done = false) {
+        const complete = Effect.fnUntraced(function* (
+          result: Completion,
+          done = false,
+          options?: { readonly deferExpireNotice?: boolean },
+        ) {
           const ended = yield* Clock.currentTimeMillis
-          yield* settle(record, run, {
-            ...result,
-            note: { ...result.note, lastOutcome: late ? "late" : "fired" },
-            ended,
-            updated: action.type === "code" ? ended : now,
-            ran: now,
-            done,
-          })
+          return yield* settleWith(
+            record,
+            run,
+            {
+              ...result,
+              note: { ...result.note, lastOutcome: late ? "late" : "fired" },
+              startedAt: now,
+              ended,
+              updated: action.type === "code" ? ended : now,
+              ran: now,
+              done,
+            },
+            options,
+          )
         })
 
-        const admit = (sessionID: SessionSchema.ID, text: string, result: Completion, done = false) => {
+        const admit = (
+          sessionID: SessionSchema.ID,
+          text: string,
+          result: Completion,
+          done = false,
+          delivery?: SessionInbox.Delivery,
+        ) => {
           // A code action's unsuffixed ID identifies its tool calls, not its returned prompt.
           const messageID = SessionMessage.ID.make(action.type === "code" ? `${id}_send` : id)
-          return sessions.prompt(
-            {
-              sessionID,
-              id: messageID,
-              text,
-              delivery: "steer",
-              metadata: { automation: { id: record.id, name: record.name, run: number, dueAt, late } },
-            },
-            complete({ ...result, note: { ...result.note, lastMessageID: messageID } }, done),
-          )
+          let expiredRecord: Record | undefined
+          return sessions
+            .prompt(
+              {
+                sessionID,
+                id: messageID,
+                text,
+                delivery: delivery ?? "steer",
+                metadata: { automation: { id: record.id, name: record.name, run: number, dueAt, late } },
+              },
+              complete({ ...result, note: { ...result.note, lastMessageID: messageID } }, done, {
+                deferExpireNotice: true,
+              }).pipe(
+                Effect.tap((settled) =>
+                  Effect.sync(() => {
+                    if (settled.expired) expiredRecord = settled.record
+                  }),
+                ),
+                Effect.asVoid,
+              ),
+            )
+            .pipe(
+              // Deliver expiry notices outside sessions.prompt's uninterruptible durability mask.
+              Effect.tap(() => (expiredRecord ? notifyExpired(expiredRecord) : Effect.void)),
+            )
         }
 
         switch (action.type) {
@@ -675,6 +878,7 @@ const layer = Layer.effect(
             // One oversized event is skipped, so the watch moves past it instead of stopping on it.
             if (event && Buffer.byteLength(text) > 32_768)
               return yield* settle(record, run, {
+                startedAt: now,
                 ended: now,
                 updated: now,
                 note: { lastOutcome: "skipped", lastOutput: "Event prompt exceeds 32 KiB" },
@@ -685,12 +889,19 @@ const layer = Layer.effect(
             if (!event && action.to.session && last && (yield* pending(last))) {
               yield* execution.wake(target)
               return yield* settle(record, run, {
+                startedAt: now,
                 ended: yield* Clock.currentTimeMillis,
                 updated: now,
                 note: { lastOutcome: "skipped" },
               })
             }
-            return yield* admit(target, text, { note: { lastOutput: deliverySummary(target, action.to.subagent) } })
+            return yield* admit(
+              target,
+              text,
+              { failures: "reset", note: { lastOutput: deliverySummary(target, action.to.subagent) } },
+              false,
+              action.delivery,
+            )
           }
 
           case "code": {
@@ -726,17 +937,19 @@ const layer = Layer.effect(
                 state: record.state,
                 now,
                 runs: record.history.runCount,
+                api: codeModeApi,
                 ...(record.timeout !== undefined && { timeout: record.timeout }),
                 ...(event && { event: AutomationEvent.input(event) }),
               }).pipe(inDirectory(record.directory)),
             )
             if (!outcome.ok && outcome.unavailable)
               return yield* settle(record, run, {
+                startedAt: now,
                 ended: yield* Clock.currentTimeMillis,
                 updated: now,
                 note: { lastOutcome: "skipped", lastOutput: `skipped: ${outcome.error}` },
               })
-            if (!outcome.ok) return yield* codeFailed(record, run, outcome)
+            if (!outcome.ok) return yield* codeFailed(record, run, now, outcome)
 
             const result = {
               ...(outcome.state !== undefined && { state: outcome.state }),
@@ -760,6 +973,7 @@ const layer = Layer.effect(
                     },
                   },
                   outcome.done,
+                  send.delivery,
                 ),
               ),
               Effect.result,
@@ -768,7 +982,7 @@ const layer = Layer.effect(
               const error = sent.failure
               if (error instanceof InvalidError || error instanceof FileSystem.DirectoryNotFoundError)
                 return yield* error
-              return yield* codeFailed(record, run, { ok: false, output: outcome.output, error: error.message })
+              return yield* codeFailed(record, run, now, { ok: false, output: outcome.output, error: error.message })
             }
             return
           }
@@ -787,8 +1001,7 @@ const layer = Layer.effect(
       // Claimed for each run, not once per tick: the lease may have passed to another process since the tick began.
       if (!(yield* lease.claim(now))) return
       // A slot that only comes up late, after the automation expired (downtime, a retry), never runs.
-      if (AutomationLifecycle.expire(record, now))
-        return yield* apply(record.id, (current) => AutomationLifecycle.expire(current, now))
+      if (AutomationLifecycle.expire(record, now)) return yield* expireAndNotify(record.id, now)
       if (!(yield* settings(record.directory)).enabled) {
         // Reading config boots the location, so check again in an hour rather than every tick. The row keeps its
         // due time, so once automations are enabled it catches up like any missed slot.
@@ -831,15 +1044,24 @@ const layer = Layer.effect(
           // Back off rather than retrying a failing run on every tick.
           return Effect.logWarning("automation failed to run", { automationID: record.id, cause }).pipe(
             Effect.andThen(
-              apply(record.id, (current) =>
-                AutomationLifecycle.defer(
-                  current,
-                  run.runCount,
-                  now + FAILED_RETRY,
-                  { lastOutcome: "failed", lastOutput: error instanceof Error ? error.message : String(error) },
-                  now,
-                ),
-              ),
+              Effect.gen(function* () {
+                let pausedForFailures = false
+                const deferred = yield* apply(record.id, (current) => {
+                  const next = AutomationLifecycle.defer(
+                    current,
+                    run.runCount,
+                    now + FAILED_RETRY,
+                    { lastOutcome: "failed", lastOutput: error instanceof Error ? error.message : String(error) },
+                    now,
+                  )
+                  pausedForFailures =
+                    next !== undefined &&
+                    current.schedule.lifecycle._tag === "Active" &&
+                    next.schedule.lifecycle._tag === "Paused"
+                  return next
+                })
+                if (pausedForFailures && deferred) yield* notifyMaxFailures(deferred)
+              }),
             ),
           )
         }),
@@ -848,24 +1070,28 @@ const layer = Layer.effect(
 
     /**
      * Starts each due automation that isn't already running here, without waiting for it. A run that never ends
-     * holds only its own automation and one slot, so the rest keep their schedule.
+     * holds only its own automation and one slot in its pool, so fast watches and prompts keep their schedule.
      */
     const startDue = Effect.fnUntraced(function* (from: number) {
       const due = yield* db
-        .select({ id: AutomationTable.id })
+        .select({
+          id: AutomationTable.id,
+          actionType: sql<string | null>`json_extract(${AutomationTable.action}, '$.type')`,
+          timeout: AutomationTable.timeout,
+        })
         .from(AutomationTable)
         .where(eligibleAt(from))
         .orderBy(asc(AutomationTable.next_due_at))
         .all()
         .pipe(Effect.orDie)
       const started: Array<Fiber.Fiber<void>> = []
-      for (const { id } of due) {
-        if (manual.has(id) || FiberMap.hasUnsafe(runs, id)) continue
+      for (const item of due) {
+        if (manual.has(item.id) || FiberMap.hasUnsafe(runs, item.id)) continue
         started.push(
           yield* FiberMap.run(
             runs,
-            id,
-            slots.withPermit(runScheduled(id, from)).pipe(
+            item.id,
+            poolFor(item.actionType, item.timeout).withPermit(runScheduled(item.id, from)).pipe(
               // The next slot may be sooner than the loop's wait, which was set before this run moved it.
               Effect.ensuring(doorbell.open),
             ),
@@ -1020,7 +1246,7 @@ const layer = Layer.effect(
         ),
       )
 
-    const expireWatch = (id: ID, now: number) => apply(id, (current) => AutomationLifecycle.expire(current, now))
+    const expireWatch = (id: ID, now: number) => expireAndNotify(id, now)
 
     // A run cut short by an edit that replaced its trigger is recorded; pause and delete stop it without a record.
     const interrupted = (record: Record, run: Run) =>
@@ -1084,8 +1310,10 @@ const layer = Layer.effect(
                   (error) => !(error instanceof FileSystem.DirectoryNotFoundError),
                   (error) =>
                     settle(current, run, {
+                      startedAt: at,
                       ended: at,
                       updated: at,
+                      failures: "count",
                       note: { lastOutcome: "failed", lastOutput: AutomationCode.boundedOutput(error.message) },
                     }),
                 ),
@@ -1306,7 +1534,12 @@ const layer = Layer.effect(
               return yield* new InvalidError({ reason: "A prompt to a subagent needs a session to be its parent" })
             yield* subagent(owner, to.subagent, invocation, to.model)
           }
-          return { type: "prompt" as const, prompt: action.prompt, to }
+          return {
+            type: "prompt" as const,
+            prompt: action.prompt,
+            to,
+            ...(action.delivery !== undefined && { delivery: action.delivery }),
+          }
         }
         case "shell": {
           if (!owner) return yield* new InvalidError({ reason: "A shell action needs a session" })
@@ -1438,6 +1671,20 @@ const layer = Layer.effect(
             reason: `Invalid timeout: ${timeout}. Use a positive duration like "10 minutes", or omit for no limit.`,
           })
       }
+      const onExpire = input.onExpire === undefined ? previous?.onExpire : input.onExpire
+      const maxFailures =
+        input.maxFailures === undefined
+          ? previous?.maxFailures
+          : input.maxFailures === false && previous !== undefined
+            ? undefined
+            : input.maxFailures
+      if (
+        maxFailures !== undefined &&
+        (typeof maxFailures !== "number" || !Number.isInteger(maxFailures) || maxFailures < 1 || maxFailures > 100)
+      )
+        return yield* new InvalidError({
+          reason: `Invalid maxFailures: ${maxFailures}. Use an integer from 1 to 100, or omit for no limit.`,
+        })
       const projectID =
         previous?.projectID ?? owner?.projectID ?? (yield* projects.resolve(AbsolutePath.make(directory))).id
       const action = yield* resolveAction(input, owner, plan.trigger, directory, projectID, invocation).pipe(
@@ -1450,6 +1697,8 @@ const layer = Layer.effect(
         action,
         ...(timeout !== undefined && { timeout }),
         ...(expiresAt !== undefined && { expiresAt }),
+        ...(onExpire !== undefined && { onExpire }),
+        ...(maxFailures !== undefined && { maxFailures }),
         plan,
       }
       return { projectID, directory, definition, now }
@@ -1494,6 +1743,8 @@ const layer = Layer.effect(
             trigger,
             action,
             expires: input.expires,
+            onExpire: input.onExpire,
+            maxFailures: input.maxFailures,
             timeout: input.timeout,
           },
           invocation,
@@ -1583,19 +1834,25 @@ const layer = Layer.effect(
             const error = Cause.squash(cause)
             if (error instanceof FileSystem.DirectoryNotFoundError)
               return pauseWith(id, run.runCount, now, `Directory no longer exists: ${error.directory}`)
-            return apply(id, (current) =>
-              current.schedule.lifecycle._tag === "Active"
-                ? AutomationLifecycle.note(
-                    current,
-                    run.runCount,
-                    {
-                      lastOutcome: "failed",
-                      lastOutput: AutomationCode.boundedOutput(error instanceof Error ? error.message : String(error)),
-                    },
-                    now,
-                  )
-                : undefined,
-            )
+            return Effect.gen(function* () {
+              let pausedForFailures = false
+              const recorded = yield* apply(id, (current) => {
+                if (current.schedule.lifecycle._tag !== "Active") return undefined
+                const next = AutomationLifecycle.note(
+                  current,
+                  run.runCount,
+                  {
+                    lastOutcome: "failed",
+                    lastOutput: AutomationCode.boundedOutput(error instanceof Error ? error.message : String(error)),
+                  },
+                  now,
+                  { failures: "count", startedAt: now },
+                )
+                pausedForFailures = next !== undefined && next.schedule.lifecycle._tag === "Paused"
+                return next
+              })
+              if (pausedForFailures && recorded) yield* notifyMaxFailures(recorded)
+            })
           }),
         )
         return info(yield* find(id))
@@ -1621,6 +1878,7 @@ export const node: LayerNode.Provider<Service, never, typeof Node.tags.values.gl
     FSUtil.node,
     Session.node,
     SessionExecution.node,
+    CodeModeApi.node,
     Project.node,
     LocationServiceMap.node,
     Instance.node,

@@ -1,8 +1,8 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "3fcebf04-5dcd-46fb-806e-30a1ea45c6a4",
-  "prevIds": ["fa2b5922-2420-455d-9238-8bcf52b11b2a"],
+  "id": "cbc765b0-b3f3-446d-848e-e13a4559dccd",
+  "prevIds": ["3fcebf04-5dcd-46fb-806e-30a1ea45c6a4"],
   "ddl": [
     {
       "name": "account_state",
@@ -573,6 +573,26 @@
       "table": "automation"
     },
     {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "on_expire",
+      "entityType": "columns",
+      "table": "automation"
+    },
+    {
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "max_failures",
+      "entityType": "columns",
+      "table": "automation"
+    },
+    {
       "type": "integer",
       "notNull": true,
       "autoincrement": false,
@@ -629,6 +649,16 @@
       "default": null,
       "generated": null,
       "name": "last_output",
+      "entityType": "columns",
+      "table": "automation"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "recent_runs",
       "entityType": "columns",
       "table": "automation"
     },

@@ -141,6 +141,7 @@ export interface CheckInput {
   readonly policy: PermissionPolicy.Policy
   readonly limits: CodeMode.ExecutionLimits
   readonly services?: Context.Context<CodeModeTool.Services>
+  readonly api?: Context.Context<CodeModeTool.Api>
   readonly context: Omit<Tool.Context, "id" | "tool">
 }
 

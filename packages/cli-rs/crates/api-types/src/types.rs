@@ -11876,6 +11876,8 @@ pub struct AutomationPromptActionInput {
     /// Where the prompt goes: { session: "ses_..." }, or { subagent: "<agent>", model?: "providerID/modelID" | "providerID/modelID#variant" } to start a new child of the creating Session each run (model overrides the agent's and creating Session's). Defaults to the creating Session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<AutomationTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<SessionInboxDelivery>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -11932,6 +11934,17 @@ impl AutomationActionInput {
     }
 }
 
+literal_enum! {
+/// `Automation.OnExpire`
+AutomationOnExpire {
+    Silent => "silent",
+    Notify => "notify",
+}
+}
+
+/// `Automation.MaxFailures`
+pub type AutomationMaxFailures = i64;
+
 /// Input of `Client::experimental_automation_create`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExperimentalAutomationCreateInput {
@@ -11941,6 +11954,8 @@ pub struct ExperimentalAutomationCreateInput {
     pub trigger: AutomationTrigger,
     pub action: AutomationActionInput,
     pub expires: Option<String>,
+    pub on_expire: Option<AutomationOnExpire>,
+    pub max_failures: Option<AutomationMaxFailures>,
     pub timeout: Option<String>,
     pub state: Option<serde_json::Value>,
 }
@@ -11952,6 +11967,8 @@ pub struct AutomationActionPrompt {
     pub r#type: tag::Prompt,
     pub prompt: String,
     pub to: AutomationTarget,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<SessionInboxDelivery>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -12030,6 +12047,17 @@ AutomationOutcome {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AutomationRunRecord {
+    #[serde(serialize_with = "crate::ser::number")]
+    pub at: f64,
+    pub outcome: AutomationOutcome,
+    #[serde(rename = "durationMs")]
+    pub duration_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AutomationInfo {
     pub id: AutomationID,
     pub name: String,
@@ -12043,6 +12071,10 @@ pub struct AutomationInfo {
     pub action: AutomationAction,
     #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
     pub expires: Option<f64>,
+    #[serde(rename = "onExpire", default, skip_serializing_if = "Option::is_none")]
+    pub on_expire: Option<AutomationOnExpire>,
+    #[serde(rename = "maxFailures", default, skip_serializing_if = "Option::is_none")]
+    pub max_failures: Option<AutomationMaxFailures>,
     pub status: AutomationStatus,
     #[serde(
         rename = "nextDueAt",
@@ -12064,6 +12096,8 @@ pub struct AutomationInfo {
     pub last_outcome: Option<AutomationOutcome>,
     #[serde(rename = "lastOutput", default, skip_serializing_if = "Option::is_none")]
     pub last_output: Option<String>,
+    #[serde(rename = "recentRuns", default, skip_serializing_if = "Option::is_none")]
+    pub recent_runs: Option<Vec<AutomationRunRecord>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout: Option<AutomationDuration>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -12124,6 +12158,33 @@ impl ExperimentalAutomationUpdateInputExpires {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
+pub enum ExperimentalAutomationUpdateInputMaxFailures {
+    MaxFailures(AutomationMaxFailures),
+    Bool(bool),
+    /// A shape this client does not know, kept as it arrived.
+    Unknown(serde_json::Value),
+}
+
+impl<'de> Deserialize<'de> for ExperimentalAutomationUpdateInputMaxFailures {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::de::union(deserializer, Self::from_raw)
+    }
+}
+
+impl ExperimentalAutomationUpdateInputMaxFailures {
+    fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
+        if let Ok(member) = raw.decode() {
+            return Ok(Self::MaxFailures(member));
+        }
+        if let Ok(member) = raw.decode() {
+            return Ok(Self::Bool(member));
+        }
+        raw.unknown().map(Self::Unknown)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
 pub enum ExperimentalAutomationUpdateInputTimeout {
     String(String),
     Bool(bool),
@@ -12157,6 +12218,8 @@ pub struct ExperimentalAutomationUpdateInput {
     pub trigger: Option<AutomationTrigger>,
     pub action: Option<AutomationActionInput>,
     pub expires: Option<ExperimentalAutomationUpdateInputExpires>,
+    pub on_expire: Option<AutomationOnExpire>,
+    pub max_failures: Option<ExperimentalAutomationUpdateInputMaxFailures>,
     pub timeout: Option<ExperimentalAutomationUpdateInputTimeout>,
     pub state: Option<serde_json::Value>,
 }

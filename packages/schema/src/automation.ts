@@ -6,6 +6,7 @@ import { ascending } from "./identifier.js"
 import { ProjectID } from "./project-id.js"
 import { DateTimeUtcFromMillis, NonNegativeInt, optional, statics } from "./schema.js"
 import { SessionID } from "./session-id.js"
+import { SessionInbox } from "./session-inbox.js"
 
 export const ID = Schema.String.check(Schema.isStartingWith("aut_")).pipe(
   Schema.brand("Automation.ID"),
@@ -87,7 +88,12 @@ export const runSessionID = (id: ID, run: number) => SessionID.make(`ses_${id}_$
 /** Whether a Session is a `{ subagent }` run's child, which finishes without reporting to or waking its parent. */
 export const isRunSession = (sessionID: SessionID) => sessionID.startsWith("ses_aut_")
 
-export const PromptAction = Schema.Struct({ type: Schema.tag("prompt"), prompt: Schema.String, to: Target }).annotate({
+export const PromptAction = Schema.Struct({
+  type: Schema.tag("prompt"),
+  prompt: Schema.String,
+  to: Target,
+  delivery: SessionInbox.Delivery.pipe(optional),
+}).annotate({
   identifier: "Automation.Action.Prompt",
 })
 export interface PromptAction extends Schema.Schema.Type<typeof PromptAction> {}
@@ -99,6 +105,7 @@ export const CodeResult = Schema.Struct({
   send: Schema.Struct({
     prompt: Schema.String.check(Schema.isPattern(/\S/)),
     to: Schema.Struct({ subagent: Agent.ID.check(Schema.isPattern(/\S/)), model: model.pipe(optional) }).pipe(optional),
+    delivery: SessionInbox.Delivery.pipe(optional),
   }).pipe(optional),
 }).annotate({ identifier: "Automation.CodeResult" })
 export interface CodeResult extends Schema.Schema.Type<typeof CodeResult> {}
@@ -136,6 +143,28 @@ export const Outcome = Schema.Literals(["fired", "late", "skipped", "disabled", 
 })
 export type Outcome = typeof Outcome.Type
 
+export const OnExpire = Schema.Literals(["silent", "notify"]).annotate({
+  identifier: "Automation.OnExpire",
+  description:
+    'What happens when expires stops the automation: "silent" (default) ends quietly, "notify" wakes the owning or target session with a summary.',
+})
+export type OnExpire = typeof OnExpire.Type
+
+export const MaxFailures = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 })).annotate({
+  identifier: "Automation.MaxFailures",
+  description:
+    "Pause the automation and notify the owning or target session after this many consecutive failed runs (1-100).",
+})
+export type MaxFailures = typeof MaxFailures.Type
+
+export const RunRecord = Schema.Struct({
+  at: DateTimeUtcFromMillis,
+  outcome: Outcome,
+  durationMs: NonNegativeInt,
+  output: Schema.String.pipe(optional),
+}).annotate({ identifier: "Automation.RunRecord" })
+export interface RunRecord extends Schema.Schema.Type<typeof RunRecord> {}
+
 export const Info = Schema.Struct({
   id: ID,
   name: Schema.String,
@@ -147,12 +176,16 @@ export const Info = Schema.Struct({
   tz: Schema.String,
   action: Action,
   expires: DateTimeUtcFromMillis.pipe(optional),
+  onExpire: OnExpire.pipe(optional),
+  maxFailures: MaxFailures.pipe(optional),
   status: Status,
   nextDueAt: DateTimeUtcFromMillis.pipe(optional),
   runCount: NonNegativeInt,
   lastRunAt: DateTimeUtcFromMillis.pipe(optional),
   lastOutcome: Outcome.pipe(optional),
   lastOutput: Schema.String.pipe(optional),
+  /** Up to the last 20 recorded runs, oldest first. */
+  recentRuns: Schema.Array(RunRecord).pipe(optional),
   /** A run that takes longer than this is stopped and recorded as failed. */
   timeout: DurationString.pipe(optional),
   /** True while a shell command or code run is in progress on the server that answered. Prompt runs only enqueue. */
@@ -171,6 +204,7 @@ export const PromptActionInput = Schema.Struct({
     description:
       'Where the prompt goes: { session: "ses_..." }, or { subagent: "<agent>", model?: "providerID/modelID" | "providerID/modelID#variant" } to start a new child of the creating Session each run (model overrides the agent\'s and creating Session\'s). Defaults to the creating Session.',
   }).pipe(optional),
+  delivery: SessionInbox.Delivery.pipe(optional),
 }).annotate({ identifier: "Automation.PromptActionInput" })
 export interface PromptActionInput extends Schema.Schema.Type<typeof PromptActionInput> {}
 
@@ -184,7 +218,7 @@ export const CodeActionInput = Schema.Struct({
       "Receives input = { state, now, runs, args } (also globals): state starts null, now is epoch ms, runs counts earlier runs.",
       "Event triggers also receive input.event = { id, timestamp, data }; data follows the event type's payloadSchema.",
       "Return nothing, or { state?, done?, send? }. JSON state is kept for the next run; done: true stops. lastOutput shows the delivery target and any logs.",
-      'Return at most one send per run. { send: { prompt } } steers the creating session; { send: { prompt, to: { subagent, model? } } } starts a permitted child that does not report back, where model "providerID/modelID" (or "providerID/modelID#variant") picks the child\'s model. No session IDs. Omit send to stay quiet. A rejected send commits neither state nor done.',
+      'Return at most one send per run. { send: { prompt, delivery? } } wakes the creating session (delivery defaults to "steer"; use "queue" to wait until the session is idle); { send: { prompt, to: { subagent, model? }, delivery? } } starts a permitted child that does not report back, where model "providerID/modelID" (or "providerID/modelID#variant") picks the child\'s model. No session IDs. Omit send to stay quiet. A rejected send commits neither state nor done. fetch("opencode:///api/session/...") and fetch("opencode:///api/experimental/automation/...") support read-only GET/HEAD requests in-process.',
       'Example code string: if (runs < 2) return; return { done: true, send: { prompt: "Three checks elapsed. Review the build." } }',
     ].join(" "),
   }),
@@ -220,6 +254,8 @@ export const Request = Schema.Struct({
   expires: Schema.String.annotate({
     description: 'When it stops for good: an instant, a wall-clock time in tz, or "in 8 hours".',
   }).pipe(optional),
+  onExpire: OnExpire.pipe(optional),
+  maxFailures: MaxFailures.pipe(optional),
   timeout: Schema.String.annotate({
     description: 'Max run duration for code and shell only, like "10 minutes" (no limit if unset).',
   }).pipe(optional),
@@ -247,6 +283,12 @@ export const Update = Schema.Struct({
   expires: Schema.Union([Schema.String, Schema.Literal(false)])
     .annotate({
       description: 'When it stops for good: an instant, a wall-clock time in tz, "in 8 hours", or false to remove.',
+    })
+    .pipe(optional),
+  onExpire: OnExpire.pipe(optional),
+  maxFailures: Schema.Union([MaxFailures, Schema.Literal(false)])
+    .annotate({
+      description: "Pause and notify after this many consecutive failed runs (1-100), or false to remove.",
     })
     .pipe(optional),
   timeout: Schema.Union([Schema.String, Schema.Literal(false)])

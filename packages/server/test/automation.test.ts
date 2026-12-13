@@ -258,6 +258,35 @@ it.live("runs due automations in standalone ServerProcess.start without lifecycl
         lastOutput: expect.stringContaining("models="),
         state: { total: expect.any(Number) },
       })
+      expect(current.recentRuns).toHaveLength(1)
+      expect(current.recentRuns?.[0]).toMatchObject({ outcome: "fired" })
+
+      // Code automations can read session and automation state in-process via opencode:///api/... without credentials.
+      const reader = await api.experimental.automation.create({
+        sessionID: session.id,
+        name: "session status",
+        trigger: { type: "at", at: "in 30 millis" },
+        action: {
+          type: "code",
+          code: `
+            const res = await fetch(\`opencode:///api/session/\${sessionID}\`)
+            const body = await res.json()
+            return { state: { status: res.status, id: body.data.id } }
+          `,
+        },
+      })
+      const readDeadline = Date.now() + 5_000
+      let readState = reader
+      while (readState.status === "active" && Date.now() < readDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 50))
+        readState = await api.experimental.automation.get({ automationID: reader.id })
+      }
+      expect(readState).toMatchObject({
+        status: "done",
+        runCount: 1,
+        lastOutcome: "fired",
+        state: { status: 200, id: session.id },
+      })
     })
   }).pipe(Effect.scoped),
 )

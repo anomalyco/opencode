@@ -2,10 +2,13 @@ export * as AutomationCode from "./code.js"
 
 import { CodeMode } from "@opencode/codemode"
 import { Automation } from "@opencode/schema/automation"
-import { Array, Effect, Option, Result, Schema } from "effect"
+import { Array, Context, Effect, Option, Result, Schema } from "effect"
 import { Agent } from "../agent.js"
+import { CodeModeApi } from "../codemode/api.js"
 import { CodeModeTool } from "../codemode/tool.js"
+import { Environment } from "../environment/index.js"
 import { Flag } from "../flag.js"
+import { Location } from "../location.js"
 import { Permission } from "../permission.js"
 import { Plugin } from "../plugin/service.js"
 import type { SessionMessage } from "../session/message.js"
@@ -50,6 +53,8 @@ export interface RunInput {
   /** The automation's `timeout`, a duration. No limit when unset. */
   readonly timeout?: string
   readonly event?: ReturnType<typeof AutomationEvent.input>
+  /** In-process OpenCode API for read-only `opencode:///api/...` fetches. */
+  readonly api?: CodeModeApi.Interface
 }
 
 export type Outcome =
@@ -62,7 +67,10 @@ export type Outcome =
       readonly unavailable?: boolean
     }
 
-type ProgramScan = { readonly tools: ReadonlyArray<string>; readonly actions: ReadonlySet<string> }
+type ProgramScan = {
+  readonly tools: ReadonlyArray<string>
+  readonly actions: ReadonlySet<string>
+}
 
 // Script text is immutable. Only cache the static scan, never tool registrations or permission decisions.
 const scans = new Map<string, Result.Result<ProgramScan, string>>()
@@ -85,7 +93,10 @@ function scanProgram(code: string): Result.Result<ProgramScan, string> {
   if (Result.isFailure(scanned)) return Result.fail(scanned.failure.message)
   const forbidden = scanned.success.tools.find((path) => FORBIDDEN_TOOLS.has(path))
   if (forbidden !== undefined) return Result.fail(`Tool ${forbidden} cannot be used inside an automation`)
-  return Result.succeed({ tools: scanned.success.tools, actions: extensionActions(scanned.success) })
+  const actions = extensionActions(scanned.success)
+  // Fail-closed: only request and grant unattended opencode_api_read when the script references opencode:// URLs.
+  if (scanned.success.globals.has("fetch") && code.includes("opencode:")) actions.add("opencode_api_read")
+  return Result.succeed({ tools: scanned.success.tools, actions })
 }
 
 /**
@@ -228,6 +239,12 @@ export const run = Effect.fnUntraced(function* (
   ).pipe(Effect.provideService(Permission.Unattended, unattended), Effect.result)
   if (Result.isFailure(notDenied)) return { ok: false as const, error: notDenied.failure.message }
 
+  const location = yield* Location.Service
+  const environment = yield* Effect.serviceOption(Environment.Service)
+  const api =
+    input.api !== undefined && (Option.isNone(environment) || environment.value.id === Environment.localID)
+      ? Context.make(CodeModeApi.Service, input.api).pipe(Context.add(Location.Service, location))
+      : undefined
   const bindings = {
     state: input.state,
     now: input.now,
@@ -246,6 +263,7 @@ export const run = Effect.fnUntraced(function* (
       policy,
       limits: CODE_LIMITS,
       services: yield* CodeModeTool.services,
+      api,
       context: {
         sessionID: session.id,
         agent: agent.id,

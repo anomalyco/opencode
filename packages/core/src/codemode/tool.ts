@@ -1292,6 +1292,7 @@ export const check = (
     readonly context: ToolContext
     readonly permission: Permission.Interface
     readonly services?: Context.Context<Services>
+    readonly api?: Context.Context<Api>
   },
   executeTool: (name: string, tool: Info, input: unknown) => Effect.Effect<Result, Error>,
   durable?: Durable,
@@ -1323,8 +1324,9 @@ export const check = (
         offers: () => false,
       }),
       (program) =>
-        Effect.flatMap(executionServices(input.context, input.permission, input.mode, input.services), (services) =>
-          Effect.provide(program, services),
+        Effect.flatMap(
+          executionServices(input.context, input.permission, input.mode, input.services, input.api),
+          (services) => Effect.provide(program, services),
         ),
       Effect.scoped,
     )

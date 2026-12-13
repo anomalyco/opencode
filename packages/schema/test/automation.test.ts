@@ -58,6 +58,7 @@ test("code results reject unsupported destinations and malformed sends instead o
     { prompt: "" },
     { prompt: " \n " },
     { prompt: "x", session: "ses_other" },
+    { prompt: "x", delivery: "later" },
     { prompt: "x", to: {} },
     { prompt: "x", to: { session: "ses_other" } },
     { prompt: "x", to: { subagent: "helper", session: "ses_other" } },
@@ -67,4 +68,54 @@ test("code results reject unsupported destinations and malformed sends instead o
   ])
     expect(Result.isFailure(Automation.decodeCodeResult({ state: 1, done: true, send }))).toBe(true)
   expect(Result.isFailure(Automation.decodeCodeResult({ done: "yes", send: { prompt: "x" } }))).toBe(true)
+  expect(Result.getOrThrow(Automation.decodeCodeResult({ send: { prompt: "queued", delivery: "queue" } }))).toEqual({
+    send: { prompt: "queued", delivery: "queue" },
+  })
+})
+
+test("wait lifecycle options validate onExpire, maxFailures, delivery, and recentRuns", () => {
+  const decodeRequest = Schema.decodeUnknownResult(Automation.Request)
+  const decodeUpdate = Schema.decodeUnknownResult(Automation.Update)
+  const decodeRun = Schema.decodeUnknownSync(Automation.RunRecord)
+  const encodeRun = Schema.encodeSync(Automation.RunRecord)
+
+  expect(
+    Result.isSuccess(
+      decodeRequest({
+        name: "watch",
+        trigger: { type: "every", every: "30 seconds" },
+        action: { type: "prompt", prompt: "ping", delivery: "queue" },
+        expires: "in 1 hour",
+        onExpire: "notify",
+        maxFailures: 5,
+      }),
+    ),
+  ).toBe(true)
+
+  for (const maxFailures of [0, -1, 101, 1.5, "3"]) {
+    expect(
+      Result.isFailure(
+        decodeRequest({
+          name: "bad",
+          trigger: { type: "every", every: "1 minute" },
+          action: { type: "prompt", prompt: "ping" },
+          maxFailures,
+        }),
+      ),
+    ).toBe(true)
+  }
+  expect(
+    Result.isFailure(
+      decodeRequest({
+        name: "bad",
+        trigger: { type: "every", every: "1 minute" },
+        action: { type: "prompt", prompt: "ping" },
+        onExpire: "loud",
+      }),
+    ),
+  ).toBe(true)
+  expect(Result.isSuccess(decodeUpdate({ maxFailures: false, onExpire: "silent" }))).toBe(true)
+
+  const run = decodeRun({ at: 1_700_000_000_000, outcome: "fired", durationMs: 42 })
+  expect(encodeRun(run)).toStrictEqual({ at: 1_700_000_000_000, outcome: "fired", durationMs: 42 })
 })

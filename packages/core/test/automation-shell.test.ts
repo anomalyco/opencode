@@ -388,3 +388,58 @@ it.live("scheduled code uses session capabilities after one-time approval", () =
     expect(yield* Effect.promise(() => Bun.file(path.join(directory, "result.txt")).text())).toBe("fixture contents")
   }),
 )
+
+it.live("auto-pauses and notifies a shell automation when consecutive failures reach maxFailures", () =>
+  Effect.gen(function* () {
+    const sessions = yield* Session.Service
+    const automations = yield* Automation.Service
+    const database = yield* Database.Service
+    const directory = AbsolutePath.make((yield* tmpdirScoped()).path)
+    const session = yield* sessions.create({
+      location: { directory },
+      permissions: [{ action: "*", resource: "*", effect: "allow" }],
+    })
+    const created = yield* automations.create({
+      name: "failing shell",
+      sessionID: session.id,
+      trigger,
+      maxFailures: 2,
+      action: { type: "shell", command: "echo shell-boom >&2; exit 1" },
+    })
+
+    for (const run of [1, 2]) {
+      yield* database.db
+        .update(AutomationTable)
+        .set({ next_due_at: yield* Clock.currentTimeMillis })
+        .where(eq(AutomationTable.id, created.id))
+        .run()
+      yield* automations.tick
+      yield* automations.get(created.id).pipe(
+        Effect.repeat({
+          until: (info) => info.runCount === run && info.running !== true && info.lastOutcome === "failed",
+          schedule: Schedule.spaced("10 millis"),
+        }),
+        Effect.timeout("10 seconds"),
+      )
+    }
+
+    const paused = yield* automations.get(created.id)
+    expect(paused).toMatchObject({
+      status: "paused",
+      runCount: 2,
+      lastOutcome: "failed",
+      lastOutput: expect.stringContaining("shell-boom"),
+    })
+    expect(paused.recentRuns).toHaveLength(2)
+    expect(yield* sessions.inbox(session.id)).toMatchObject([
+      {
+        type: "synthetic",
+        payload: {
+          description: 'Automation "failing shell" paused',
+          text: expect.stringContaining("Reached maxFailures (2)"),
+          metadata: { automation: { id: created.id, name: "failing shell", reason: "maxFailures" } },
+        },
+      },
+    ])
+  }),
+)

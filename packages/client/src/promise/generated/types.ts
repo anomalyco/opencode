@@ -442,6 +442,10 @@ export type AutomationActionCode = { type: "code"; code: string; args?: JsonValu
 
 export type AutomationActionShell = { type: "shell"; command: string }
 
+export type AutomationOnExpire = "silent" | "notify"
+
+export type AutomationMaxFailures = number
+
 export type AutomationStatus = "active" | "paused" | "done"
 
 export type AutomationOutcome = "fired" | "late" | "skipped" | "disabled" | "failed" | "expired"
@@ -1266,6 +1270,8 @@ export type SpaceEntry = { key: SpaceKey; value: SpaceValue }
 
 export type AutomationTriggerEvery = { type: "every"; every: AutomationDuration; tz?: string }
 
+export type AutomationRunRecord = { at: number; outcome: AutomationOutcome; durationMs: number; output?: string }
+
 export type ArtifactProvider = {
   id: string
   name: string
@@ -1446,7 +1452,12 @@ export type ModelVariant = {
 
 export type PermissionRuleset = Array<PermissionRule>
 
-export type AutomationActionPrompt = { type: "prompt"; prompt: string; to: AutomationTarget }
+export type AutomationActionPrompt = {
+  type: "prompt"
+  prompt: string
+  to: AutomationTarget
+  delivery?: SessionInboxDelivery
+}
 
 export type UsageLimitsBudget = {
   id: string
@@ -3293,12 +3304,15 @@ export type AutomationInfo = {
   tz: string
   action: AutomationAction
   expires?: number
+  onExpire?: AutomationOnExpire
+  maxFailures?: AutomationMaxFailures
   status: AutomationStatus
   nextDueAt?: number
   runCount: number
   lastRunAt?: number
   lastOutcome?: AutomationOutcome
   lastOutput?: string
+  recentRuns?: Array<AutomationRunRecord>
   timeout?: AutomationDuration
   running?: boolean
   state?: JsonValue
@@ -5387,10 +5401,13 @@ export type ExperimentalAutomationCreateInput = {
         readonly to?:
           | { readonly session: string; readonly subagent?: never; readonly model?: never }
           | { readonly subagent: string; readonly session?: never; readonly model?: string }
+        readonly delivery?: "steer" | "queue"
       }
     | { readonly type: "code"; readonly code: string; readonly args?: JsonValue }
     | { readonly type: "shell"; readonly command: string }
   readonly expires?: string | undefined
+  readonly onExpire?: ("silent" | "notify") | undefined
+  readonly maxFailures?: number | undefined
   readonly timeout?: string | undefined
   readonly state?: JsonValue | undefined
 }
@@ -5432,12 +5449,15 @@ export type ExperimentalAutomationUpdateInput = {
             readonly to?:
               | { readonly session: string; readonly subagent?: never; readonly model?: never }
               | { readonly subagent: string; readonly session?: never; readonly model?: string }
+            readonly delivery?: "steer" | "queue"
           }
         | { readonly type: "code"; readonly code: string; readonly args?: JsonValue }
         | { readonly type: "shell"; readonly command: string }
       )
     | undefined
   readonly expires?: string | false | undefined
+  readonly onExpire?: ("silent" | "notify") | undefined
+  readonly maxFailures?: number | false | undefined
   readonly timeout?: string | false | undefined
   readonly state?: JsonValue | undefined
 }

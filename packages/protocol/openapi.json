@@ -20061,6 +20061,9 @@
           },
           "to": {
             "$ref": "#/components/schemas/Automation.Target"
+          },
+          "delivery": {
+            "$ref": "#/components/schemas/Session.Inbox.Delivery"
           }
         },
         "required": ["type", "prompt", "to"],
@@ -20105,7 +20108,7 @@
           "code": {
             "type": "string",
             "minLength": 1,
-            "description": "Code Mode JavaScript run on each trigger with no model (32 KB output cap). Call tools statically as tools.<ns>.<tool>(...) or tools[\"ns-name\"].tool(...); each is authorized once at creation to run unattended. A shell command still running at its timeout is stopped and the call throws; it never moves to the background. Receives input = { state, now, runs, args } (also globals): state starts null, now is epoch ms, runs counts earlier runs. Event triggers also receive input.event = { id, timestamp, data }; data follows the event type's payloadSchema. Return nothing, or { state?, done?, send? }. JSON state is kept for the next run; done: true stops. lastOutput shows the delivery target and any logs. Return at most one send per run. { send: { prompt } } steers the creating session; { send: { prompt, to: { subagent, model? } } } starts a permitted child that does not report back, where model \"providerID/modelID\" (or \"providerID/modelID#variant\") picks the child's model. No session IDs. Omit send to stay quiet. A rejected send commits neither state nor done. Example code string: if (runs < 2) return; return { done: true, send: { prompt: \"Three checks elapsed. Review the build.\" } }"
+            "description": "Code Mode JavaScript run on each trigger with no model (32 KB output cap). Call tools statically as tools.<ns>.<tool>(...) or tools[\"ns-name\"].tool(...); each is authorized once at creation to run unattended. A shell command still running at its timeout is stopped and the call throws; it never moves to the background. Receives input = { state, now, runs, args } (also globals): state starts null, now is epoch ms, runs counts earlier runs. Event triggers also receive input.event = { id, timestamp, data }; data follows the event type's payloadSchema. Return nothing, or { state?, done?, send? }. JSON state is kept for the next run; done: true stops. lastOutput shows the delivery target and any logs. Return at most one send per run. { send: { prompt, delivery? } } wakes the creating session (delivery defaults to \"steer\"; use \"queue\" to wait until the session is idle); { send: { prompt, to: { subagent, model? }, delivery? } } starts a permitted child that does not report back, where model \"providerID/modelID\" (or \"providerID/modelID#variant\") picks the child's model. No session IDs. Omit send to stay quiet. A rejected send commits neither state nor done. fetch(\"opencode:///api/session/...\") and fetch(\"opencode:///api/experimental/automation/...\") support read-only GET/HEAD requests in-process. Example code string: if (runs < 2) return; return { done: true, send: { prompt: \"Three checks elapsed. Review the build.\" } }"
           },
           "args": {
             "description": "JSON passed to every run as input.args."
@@ -20138,6 +20141,12 @@
           "expires": {
             "type": "string",
             "description": "When it stops for good: an instant, a wall-clock time in tz, or \"in 8 hours\"."
+          },
+          "onExpire": {
+            "$ref": "#/components/schemas/Automation.OnExpire"
+          },
+          "maxFailures": {
+            "$ref": "#/components/schemas/Automation.MaxFailures"
           },
           "timeout": {
             "type": "string",
@@ -20188,6 +20197,12 @@
           "expires": {
             "type": "number"
           },
+          "onExpire": {
+            "$ref": "#/components/schemas/Automation.OnExpire"
+          },
+          "maxFailures": {
+            "$ref": "#/components/schemas/Automation.MaxFailures"
+          },
           "status": {
             "$ref": "#/components/schemas/Automation.Status"
           },
@@ -20207,6 +20222,12 @@
           },
           "lastOutput": {
             "type": "string"
+          },
+          "recentRuns": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Automation.RunRecord"
+            }
           },
           "timeout": {
             "$ref": "#/components/schemas/Automation.Duration"
@@ -20231,6 +20252,17 @@
         },
         "required": ["id", "name", "projectID", "directory", "trigger", "tz", "action", "status", "runCount", "time"],
         "additionalProperties": false
+      },
+      "Automation.MaxFailures": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 100,
+        "description": "Pause the automation and notify the owning or target session after this many consecutive failed runs (1-100)."
+      },
+      "Automation.OnExpire": {
+        "type": "string",
+        "enum": ["silent", "notify"],
+        "description": "What happens when expires stops the automation: \"silent\" (default) ends quietly, \"notify\" wakes the owning or target session with a summary."
       },
       "Automation.Outcome": {
         "type": "string",
@@ -20257,9 +20289,33 @@
                 "description": "Where the prompt goes: { session: \"ses_...\" }, or { subagent: \"<agent>\", model?: \"providerID/modelID\" | \"providerID/modelID#variant\" } to start a new child of the creating Session each run (model overrides the agent's and creating Session's). Defaults to the creating Session."
               }
             ]
+          },
+          "delivery": {
+            "$ref": "#/components/schemas/Session.Inbox.Delivery"
           }
         },
         "required": ["type", "prompt"],
+        "additionalProperties": false
+      },
+      "Automation.RunRecord": {
+        "type": "object",
+        "properties": {
+          "at": {
+            "type": "number"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/Automation.Outcome"
+          },
+          "durationMs": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "output": {
+            "type": "string"
+          }
+        },
+        "required": ["at", "outcome", "durationMs"],
         "additionalProperties": false
       },
       "Automation.ShellActionInput": {
@@ -20455,6 +20511,21 @@
               }
             ],
             "description": "When it stops for good: an instant, a wall-clock time in tz, \"in 8 hours\", or false to remove."
+          },
+          "onExpire": {
+            "$ref": "#/components/schemas/Automation.OnExpire"
+          },
+          "maxFailures": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Automation.MaxFailures"
+              },
+              {
+                "type": "boolean",
+                "enum": [false]
+              }
+            ],
+            "description": "Pause and notify after this many consecutive failed runs (1-100), or false to remove."
           },
           "timeout": {
             "anyOf": [
