@@ -316,7 +316,9 @@ pub fn reload(app: &mut App, i: usize, prepared: Option<hot::Prepared>) {
         return;
     }
     if p.tier == crate::plugin_host::Tier::Package {
-        super::sidecar::request_resync(app);
+        let id = p.manifest.id.clone();
+        let dir = p.origin.dir().map(std::path::Path::to_path_buf);
+        super::sidecar::request_package_reload(app, &id, dir);
         return;
     }
     let prepared = match prepared {

@@ -64,7 +64,23 @@ mod imp {
     }
 
     #[inline]
-    pub(crate) fn broadcast_trust_deferred(_sender: &App, _id: &str, _hash: Option<String>) {}
+    pub(crate) fn broadcast_trust_deferred(
+        _sender: &App,
+        _id: &str,
+        _hash: Option<String>,
+        _tier: Tier,
+        _dir: Option<std::path::PathBuf>,
+    ) {}
+
+    #[inline]
+    pub(crate) fn is_trust_deferred(
+        _id: &str,
+        _tier: Tier,
+        _dir: Option<&std::path::Path>,
+        _hash: &str,
+    ) -> bool {
+        false
+    }
 
     #[inline]
     pub(crate) fn broadcast_trust_invalidated(
@@ -112,13 +128,19 @@ mod imp {
 
     pub(super) type DirFiles = Arc<[(String, String)]>;
 
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub(super) struct DeferredOwner {
+        pub(super) tier: Tier,
+        pub(super) dir: Option<std::path::PathBuf>,
+    }
+
     #[derive(Clone, Debug, Default, PartialEq, Eq)]
     pub(super) enum TrustSync {
         #[default]
         Unchanged,
         Revoked,
         Granted { hash: String, durable: bool, files: Option<DirFiles> },
-        Deferred { hash: Option<String> },
+        Deferred { hash: Option<String>, owner: DeferredOwner },
         Invalidated { hash: String, files: Option<DirFiles> },
     }
 
@@ -459,7 +481,36 @@ mod imp {
         })
     }
 
-    pub(crate) fn broadcast_trust_deferred(sender: &App, id: &str, hash: Option<String>) {
+    /// True when the cross-window auth table holds a non-disabled "Not now" deferral matching
+    /// `(id, tier, dir, hash)` so newly opened windows adopting an unchanged deferred plugin do
+    /// not re-prompt while changed hashes or different owners still prompt.
+    pub(crate) fn is_trust_deferred(
+        id: &str,
+        tier: Tier,
+        dir: Option<&std::path::Path>,
+        hash: &str,
+    ) -> bool {
+        SYNC.with_borrow(|state| {
+            state.plugins.get(id).is_some_and(|auth| {
+                !auth.disabled
+                    && matches!(
+                        &auth.trust,
+                        TrustSync::Deferred { hash: deferred_hash, owner }
+                            if owner.tier == tier
+                                && owner.dir.as_deref() == dir
+                                && deferred_hash.as_deref().is_none_or(|h| h == hash)
+                    )
+            })
+        })
+    }
+
+    pub(crate) fn broadcast_trust_deferred(
+        sender: &App,
+        id: &str,
+        hash: Option<String>,
+        tier: Tier,
+        dir: Option<std::path::PathBuf>,
+    ) {
         let sender_id = sender.window.id.as_str();
         let completed_now = SYNC.with_borrow_mut(|state| {
             let completed = prune_closed_windows(state);
@@ -467,7 +518,7 @@ mod imp {
             state.global_rev = state.global_rev.wrapping_add(1);
             let auth = state.plugins.entry(id.to_owned()).or_default();
             auth.rev = auth.rev.wrapping_add(1);
-            auth.trust = TrustSync::Deferred { hash };
+            auth.trust = TrustSync::Deferred { hash, owner: DeferredOwner { tier, dir } };
             let (rev, stop_rev) = (auth.rev, auth.stop_rev);
             if let Some(idx) = sender_idx {
                 state.windows[idx]
@@ -744,5 +795,5 @@ pub(crate) use imp::unregister;
 pub(crate) use imp::{
     broadcast_disable, broadcast_enable, broadcast_package_teardown, broadcast_trust_deferred,
     broadcast_trust_granted, broadcast_trust_invalidated, has_pending_package_teardown,
-    has_pending_teardown, poll_window,
+    has_pending_teardown, is_trust_deferred, poll_window,
 };

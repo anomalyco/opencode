@@ -118,12 +118,16 @@ pub(super) fn apply_settled_state(app: &mut App, id: &str, auth: &PluginAuth) ->
                 }
             }
         }
-        TrustSync::Deferred { hash } => {
-            if let Some(idx) = app.plugins.find(id)
-                && matches!(&app.plugins.list[idx].trust, Trust::Unknown { hash: cur } if hash.as_deref().is_none_or(|h| h == cur.as_str()))
-            {
-                step_trust_local(app, idx, TrustEvent::Later);
-                changed = true;
+        TrustSync::Deferred { hash, owner } => {
+            if let Some(idx) = app.plugins.find(id) {
+                let p = &app.plugins.list[idx];
+                let owner_matches = p.tier == owner.tier && p.origin.dir() == owner.dir.as_deref();
+                if owner_matches
+                    && matches!(&p.trust, Trust::Unknown { hash: cur } if hash.as_deref().is_none_or(|h| h == cur.as_str()))
+                {
+                    step_trust_local(app, idx, TrustEvent::Later);
+                    changed = true;
+                }
             }
         }
         TrustSync::Invalidated { hash, files } => {

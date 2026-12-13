@@ -659,11 +659,19 @@ pub(super) fn adopt_one(
     if existing.is_some() && replaces.is_none() && !shadows {
         return;
     }
-    let trust = Trust::at_launch(
+    let mut trust = Trust::at_launch(
         found.tier.needs_trust(),
         found.hash.as_deref().unwrap_or_default(),
         app.plugins.trusted.get(&id),
     );
+    if matches!(
+        &trust,
+        Trust::Unknown { hash }
+            if super::lifecycle::sync::is_trust_deferred(&id, found.tier, found.origin.dir(), hash)
+    ) {
+        let (deferred, _) = trust.step(crate::plugin_host::TrustEvent::Later);
+        trust = deferred;
+    }
     let first = if let Some(e) = found.error {
         LifeEvent::Refuse(e)
     } else if shadows || id == "opencode" {

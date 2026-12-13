@@ -166,7 +166,7 @@ pub fn parse_manifest_from_files(
 /// Returns `false` for events inside ignored directories (`node_modules`, `target`, or dot-directories
 /// in ancestor components) while still letting kept dotfiles such as `.config.json` trigger reloads.
 #[cfg(not(target_arch = "wasm32"))]
-fn path_may_affect_snapshot(dir: &std::path::Path, path: &std::path::Path) -> bool {
+pub(super) fn path_may_affect_snapshot(dir: &std::path::Path, path: &std::path::Path) -> bool {
     if path == dir {
         return true;
     }
@@ -347,107 +347,6 @@ pub fn prepare(origin: &Origin, m: &Manifest) -> Result<Prepared, String> {
     })
 }
 
-/// Resync-only recursive watcher over discovered package plugin directories (including folders
-/// whose previous read failed or produced a refused entry). Fires a coalesced dirty flag without
-/// compiling or hot-swapping VMs directly so the host coordinator re-reads and re-verifies trust
-/// uniformly across all windows.
-pub struct DirResyncWatcher {
-    #[cfg(not(target_arch = "wasm32"))]
-    _watcher: notify::RecommendedWatcher,
-    #[cfg(not(target_arch = "wasm32"))]
-    dirty: Arc<AtomicBool>,
-    #[cfg(target_arch = "wasm32")]
-    _private: (),
-}
+mod dir_resync;
 
-impl DirResyncWatcher {
-    /// Watches `dirs` for filesystem changes affecting snapshots, invoking `waker` after a brief
-    /// debounce whenever any relevant path changes.
-    pub fn spawn(dirs: Vec<PathBuf>, waker: Option<rune::Waker>) -> Option<Self> {
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = (dirs, waker);
-            None
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            if dirs.is_empty() {
-                return None;
-            }
-            let dirty = Arc::new(AtomicBool::new(false));
-            let (tx, rx) = channel::<PathBuf>();
-            let watched = dirs.clone();
-            let mut watcher =
-                notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-                    let Ok(event) = event else { return };
-                    if !(event.kind.is_modify()
-                        || event.kind.is_create()
-                        || event.kind.is_remove())
-                    {
-                        return;
-                    }
-                    for path in event.paths {
-                        if watched.iter().any(|dir| path.starts_with(dir)) {
-                            tx.send(path).ok();
-                        }
-                    }
-                })
-                .ok()?;
-            let flag = dirty.clone();
-            let folders = dirs.clone();
-            std::thread::Builder::new()
-                .name("pkg-dir-watch".to_owned())
-                .spawn(move || {
-                    while let Ok(first) = rx.recv() {
-                        let mut changed = vec![first];
-                        while let Ok(more) = rx.recv_timeout(Duration::from_millis(40)) {
-                            changed.push(more);
-                        }
-                        let relevant = changed.iter().any(|p| {
-                            folders
-                                .iter()
-                                .any(|dir| p.starts_with(dir) && path_may_affect_snapshot(dir, p))
-                        });
-                        if relevant {
-                            flag.store(true, Ordering::Release);
-                            if let Some(w) = &waker {
-                                w();
-                            }
-                        }
-                    }
-                })
-                .ok()?;
-            for dir in &dirs {
-                watcher.watch(dir, RecursiveMode::Recursive).ok();
-            }
-            Some(Self {
-                _watcher: watcher,
-                dirty,
-            })
-        }
-    }
-
-    /// Lock-free check for whether any watched package directory changed since the last `take_dirty`.
-    pub fn has_dirty(&self) -> bool {
-        #[cfg(target_arch = "wasm32")]
-        {
-            false
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.dirty.load(Ordering::Acquire)
-        }
-    }
-
-    /// Consumes and returns the dirty flag.
-    pub fn take_dirty(&self) -> bool {
-        #[cfg(target_arch = "wasm32")]
-        {
-            false
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.dirty.swap(false, Ordering::AcqRel)
-        }
-    }
-}
+pub use self::dir_resync::DirResyncWatcher;
