@@ -1406,4 +1406,54 @@ describe("Bus", () => {
       }).pipe(Effect.provide(eventLayer))
     }),
   )
+
+  it.effect("rejects duplicate event IDs on publish and publishAll and rolls back the batch", () =>
+    Effect.gen(function* () {
+      const bus = yield* Bus.Service
+      const database = yield* Database.Service
+      const aggregateID = Session.ID.create()
+      const duplicateID = Event.ID.create()
+      const projected = new Array<string>()
+      yield* bus.project(SyncMessage, (event) =>
+        Effect.sync(() => {
+          projected.push(event.data.text)
+        }),
+      )
+      yield* bus.publish(SyncMessage, { id: aggregateID, text: "initial" }, { id: duplicateID })
+
+      const singleExit = yield* bus
+        .publish(SyncMessage, { id: aggregateID, text: "reused-single" }, { id: duplicateID })
+        .pipe(Effect.exit)
+      expect(String(singleExit)).toContain(`Event ${duplicateID} already exists at aggregate ${aggregateID} sequence 0`)
+
+      const batchExit = yield* bus
+        .publishAll([
+          [SyncMessage, { id: aggregateID, text: "batch-first" }],
+          [SyncMessage, { id: aggregateID, text: "batch-dup" }, { id: duplicateID }],
+        ])
+        .pipe(Effect.exit)
+      expect(String(batchExit)).toContain(`Event ${duplicateID} already exists at aggregate ${aggregateID} sequence 0`)
+
+      const inBatchID = Event.ID.create()
+      const inBatchExit = yield* bus
+        .publishAll([
+          [SyncMessage, { id: aggregateID, text: "dup-a" }, { id: inBatchID }],
+          [SyncMessage, { id: aggregateID, text: "dup-b" }, { id: inBatchID }],
+        ])
+        .pipe(Effect.exit)
+      expect(String(inBatchExit)).toContain(`Event ${inBatchID} appears more than once in the batch`)
+
+      expect(projected).toEqual(["initial"])
+      expect(
+        yield* database.db.select({ seq: EventTable.seq }).from(EventTable).where(eq(EventTable.aggregate_id, aggregateID)).all(),
+      ).toEqual([{ seq: 0 }])
+      expect(
+        yield* database.db
+          .select({ seq: EventSequenceTable.seq })
+          .from(EventSequenceTable)
+          .where(eq(EventSequenceTable.aggregate_id, aggregateID))
+          .get(),
+      ).toEqual({ seq: 0 })
+    }),
+  )
 })
