@@ -466,6 +466,12 @@ impl TabClipboardGate {
         self.script_reg_settled.load(Ordering::Acquire).then(|| self.first_load.lock().unwrap().take()).flatten()
     }
 
+    /// Marks root clipboard-gate script registration settled when observer attachment or CDP send
+    /// fails so deferred initial loads never wait indefinitely.
+    pub fn mark_script_reg_settled(&self) {
+        self.script_reg_settled.store(true, Ordering::Release);
+    }
+
     /// Preserves a popped `first_load` URL when scheduling its navigation fails so it is never
     /// silently discarded.
     pub fn restore_first_load(&self, url: String) {

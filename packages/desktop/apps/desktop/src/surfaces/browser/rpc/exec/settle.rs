@@ -82,11 +82,19 @@ pub(crate) enum LoadErrorDisposition {
 pub(crate) struct Waiting<'a> {
     pub history: Option<&'a HistoryFrom>,
     pub saw_loading: bool,
+    pub has_load_error: bool,
     pub elapsed: Duration,
     pub deadline: Duration,
 }
 
+fn is_blank_url(url: &str) -> bool {
+    url.is_empty() || url.eq_ignore_ascii_case("about:blank")
+}
+
 pub(crate) fn is_committed(base: &CommitBaseline, tab: TabNow<'_>, frames: Option<FramesNow>) -> bool {
+    if base.is_new_tab && !base.target_blank && is_blank_url(tab.url) {
+        return false;
+    }
     if tab.document > base.document {
         return true;
     }
@@ -98,7 +106,7 @@ pub(crate) fn is_committed(base: &CommitBaseline, tab: TabNow<'_>, frames: Optio
             return true;
         }
     }
-    if base.is_new_tab && !tab.url.is_empty() && tab.url != "about:blank" {
+    if base.is_new_tab && !is_blank_url(tab.url) {
         return tab.document > 0 || frames.is_some_and(|f| f.frame_navigations > 0);
     }
     false
@@ -156,14 +164,16 @@ pub(crate) fn settle(
     if tab.loading {
         return Settle::Wait;
     }
-    let on_blank = tab.url.is_empty() || tab.url.eq_ignore_ascii_case("about:blank");
-    let uncommitted_new_tab = base.is_new_tab && !base.target_blank && !is_committed(base, tab, frames);
-    if uncommitted_new_tab && on_blank {
+    if base.is_new_tab
+        && !base.target_blank
+        && !w.has_load_error
+        && (is_blank_url(tab.url) || !is_committed(base, tab, frames))
+    {
         return Settle::Wait;
     }
     let ended = match w.history {
         Some(from) => tab.url != from.url && frames.is_some_and(|f| committed(from, &f, extensions_active) || same_document(from, &f)),
-        None => w.saw_loading && !uncommitted_new_tab,
+        None => w.saw_loading,
     };
     if ended || w.elapsed >= grace { Settle::Done } else { Settle::Wait }
 }

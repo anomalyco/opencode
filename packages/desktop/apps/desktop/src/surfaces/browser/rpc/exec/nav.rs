@@ -688,6 +688,7 @@ pub(super) fn step_wait_load(
         let waiting = settle::Waiting {
             history: st.history_from.as_ref(),
             saw_loading: st.saw_loading,
+            has_load_error: tab_load_error.is_some(),
             elapsed: now.duration_since(st.started_at),
             deadline: st.deadline.duration_since(st.started_at),
         };

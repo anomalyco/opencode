@@ -59,6 +59,110 @@ fn emit_deferred_initial_failure(
     }
 }
 
+/// Dispatches any settled pending `first_load` URL on `browser`'s main frame, retrying once on
+/// CEF's UI thread when `main_frame()` is temporarily absent and emitting an explicit load error
+/// if scheduling fails or the main frame remains unavailable.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn dispatch_ready_first_load(
+    tab_id: u64,
+    browser: Option<&Browser>,
+    clipboard_gate: &Arc<crate::clipboard_gate::TabClipboardGate>,
+    prompts: &Arc<crate::prompts::TabPrompts>,
+    deferred_initial: &Arc<std::sync::atomic::AtomicBool>,
+    snap: &Arc<Mutex<TabSnapshot>>,
+    out_tx: &Output,
+    events: &std::sync::mpsc::Sender<crate::Event>,
+) {
+    if !clipboard_gate.has_ready_first_load() {
+        return;
+    }
+    if let Some(frame) = browser.and_then(cef::ImplBrowser::main_frame) {
+        if let Some(url) = clipboard_gate.take_first_load() {
+            prompts.set_pending_top_url(Some(url.clone()));
+            let deferred = deferred_initial.clone();
+            let load_url = url.clone();
+            if !crate::cef_runtime::post_ui_task(move || {
+                deferred.store(false, Ordering::Release);
+                cef::ImplFrame::load_url(&frame, Some(&cef::CefString::from(load_url.as_str())));
+            }) {
+                clipboard_gate.restore_first_load(url);
+                emit_deferred_initial_failure(
+                    tab_id, prompts, deferred_initial, snap, out_tx, events,
+                    "Initial navigation could not be scheduled.",
+                );
+            }
+        }
+        return;
+    }
+    if let Some(retry_browser) = browser.cloned() {
+        let (clipboard_gate, prompts, deferred, snap, out_tx, events) = (
+            clipboard_gate.clone(), prompts.clone(), deferred_initial.clone(),
+            snap.clone(), out_tx.clone(), events.clone(),
+        );
+        if crate::cef_runtime::post_ui_task(move || {
+            if !clipboard_gate.has_ready_first_load() {
+                return;
+            }
+            if let Some(frame) = cef::ImplBrowser::main_frame(&retry_browser) {
+                if let Some(url) = clipboard_gate.take_first_load() {
+                    prompts.set_pending_top_url(Some(url.clone()));
+                    deferred.store(false, Ordering::Release);
+                    cef::ImplFrame::load_url(&frame, Some(&cef::CefString::from(url.as_str())));
+                }
+            } else {
+                emit_deferred_initial_failure(
+                    tab_id, &prompts, &deferred, &snap, &out_tx, &events,
+                    "Initial navigation failed: main frame unavailable.",
+                );
+            }
+        }) {
+            return;
+        }
+    }
+    emit_deferred_initial_failure(
+        tab_id, prompts, deferred_initial, snap, out_tx, events,
+        "Initial navigation failed: main frame unavailable.",
+    );
+}
+
+/// Retries loading a released initial `url` on CEF's UI thread when `browser.main_frame()` is
+/// temporarily absent, emitting an explicit load error if the frame remains unavailable or
+/// scheduling fails so the navigation is never silently discarded.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn dispatch_released_url_retry(
+    tab_id: u64,
+    browser: &Browser,
+    url: String,
+    prompts: &Arc<crate::prompts::TabPrompts>,
+    deferred_initial: &Arc<std::sync::atomic::AtomicBool>,
+    snap: &Arc<Mutex<TabSnapshot>>,
+    out_tx: &Output,
+    events: &std::sync::mpsc::Sender<crate::Event>,
+) {
+    deferred_initial.store(true, Ordering::Release);
+    let retry_browser = browser.clone();
+    let (prompts_c, deferred_c, snap_c, out_tx_c, events_c) = (
+        prompts.clone(), deferred_initial.clone(), snap.clone(), out_tx.clone(), events.clone(),
+    );
+    if !crate::cef_runtime::post_ui_task(move || {
+        if let Some(frame) = cef::ImplBrowser::main_frame(&retry_browser) {
+            prompts_c.set_pending_top_url(Some(url.clone()));
+            deferred_c.store(false, Ordering::Release);
+            cef::ImplFrame::load_url(&frame, Some(&cef::CefString::from(url.as_str())));
+        } else {
+            emit_deferred_initial_failure(
+                tab_id, &prompts_c, &deferred_c, &snap_c, &out_tx_c, &events_c,
+                "Initial navigation failed: main frame unavailable.",
+            );
+        }
+    }) {
+        emit_deferred_initial_failure(
+            tab_id, prompts, deferred_initial, snap, out_tx, events,
+            "Initial navigation could not be scheduled.",
+        );
+    }
+}
+
 wrap_dev_tools_message_observer! {
     pub struct TabCdpObserver {
         tab_id: u64,
@@ -574,55 +678,15 @@ impl TabCdpObserver {
     }
 
     fn dispatch_ready_first_load(&self, browser: Option<&Browser>) {
-        if !self.clipboard_gate.has_ready_first_load() {
-            return;
-        }
-        if let Some(frame) = browser.and_then(cef::ImplBrowser::main_frame) {
-            if let Some(url) = self.clipboard_gate.take_first_load() {
-                self.prompts.set_pending_top_url(Some(url.clone()));
-                let deferred = self.deferred_initial.clone();
-                let load_url = url.clone();
-                if !crate::cef_runtime::post_ui_task(move || {
-                    deferred.store(false, Ordering::Release);
-                    cef::ImplFrame::load_url(&frame, Some(&cef::CefString::from(load_url.as_str())));
-                }) {
-                    self.clipboard_gate.restore_first_load(url);
-                    emit_deferred_initial_failure(
-                        self.tab_id, &self.prompts, &self.deferred_initial, &self.snap, &self.out_tx, &self.events,
-                        "Initial navigation could not be scheduled.",
-                    );
-                }
-            }
-            return;
-        }
-        if let Some(retry_browser) = browser.cloned() {
-            let (tab_id, clipboard_gate, prompts, deferred, snap, out_tx, events) = (
-                self.tab_id, self.clipboard_gate.clone(), self.prompts.clone(),
-                self.deferred_initial.clone(), self.snap.clone(), self.out_tx.clone(), self.events.clone(),
-            );
-            if crate::cef_runtime::post_ui_task(move || {
-                if !clipboard_gate.has_ready_first_load() {
-                    return;
-                }
-                if let Some(frame) = cef::ImplBrowser::main_frame(&retry_browser) {
-                    if let Some(url) = clipboard_gate.take_first_load() {
-                        prompts.set_pending_top_url(Some(url.clone()));
-                        deferred.store(false, Ordering::Release);
-                        cef::ImplFrame::load_url(&frame, Some(&cef::CefString::from(url.as_str())));
-                    }
-                } else {
-                    emit_deferred_initial_failure(
-                        tab_id, &prompts, &deferred, &snap, &out_tx, &events,
-                        "Initial navigation failed: main frame unavailable.",
-                    );
-                }
-            }) {
-                return;
-            }
-        }
-        emit_deferred_initial_failure(
-            self.tab_id, &self.prompts, &self.deferred_initial, &self.snap, &self.out_tx, &self.events,
-            "Initial navigation failed: main frame unavailable.",
+        dispatch_ready_first_load(
+            self.tab_id,
+            browser,
+            &self.clipboard_gate,
+            &self.prompts,
+            &self.deferred_initial,
+            &self.snap,
+            &self.out_tx,
+            &self.events,
         );
     }
 

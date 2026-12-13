@@ -1,6 +1,6 @@
 # Written by scripts/guardrails/engine-revision.mjs --write: the engine's inputs at this ENGINE_REVISION.
 # Inputs: apps/browser-engine, crates/browser-policy, crates/browser-extensions/src/icon.rs, crates/browser-extensions/src/integrity.rs, crates/browser-extensions/src/manifest.rs, crates/browser-pane/src/device.rs
-# same-revision: address PR review fixes at ENGINE_REVISION 59
+# same-revision: polish edge cases at ENGINE_REVISION 59
 revision 59
 8687a88fbeedbb2fae93fb890b478664013e66db apps/browser-engine/Cargo.lock
 6807d7f3da36e142150f684017743d59682c5682 apps/browser-engine/Cargo.toml
@@ -15,13 +15,13 @@ abcaa4ff81639599bc024691743d5d0539b3da73 apps/browser-engine/scripts/package-win
 ca1eb1771d3fa17ab0fdf8c400ea1ac0abd3c81a apps/browser-engine/src/agent.rs
 dd3064014c9a9eddda7f7f3faaa7ced684ace92e apps/browser-engine/src/bin/opencode_browser_engine_helper.rs
 3390fe39999ce6d76741bc3ab5918257c153b53e apps/browser-engine/src/cdp_ledger/dispatch.rs
-06a36abbf99b8936c03840bb1a4d2a7168d84443 apps/browser-engine/src/cdp_ledger/mod.rs
+606761634bf5502a13b9208ebf2ef86fcd5a3ab5 apps/browser-engine/src/cdp_ledger/mod.rs
 66f0cdf225ca7df1e963d38d64ce2654adc56993 apps/browser-engine/src/cdp_ledger/observer/events.rs
-d0383243d87f95f976a3ea4e548dae8bd59f377d apps/browser-engine/src/cdp_ledger/observer/mod.rs
+bafeb8c993be1226c98907b215bf3c0fa72e136f apps/browser-engine/src/cdp_ledger/observer/mod.rs
 3edbb20690580df1f147aebb90f7da586b7ed8de apps/browser-engine/src/cdp_ledger/scanner.rs
 d35ea469ee30a83c426819846918a8066c56990c apps/browser-engine/src/cef_runtime.rs
 6ab066a87ba81da0585c0305a111e65ea0fac1d6 apps/browser-engine/src/clear_storage.rs
-64b96eec18693647cf742c6ec08ac6cdb40c6fca apps/browser-engine/src/clipboard_gate.rs
+112fcc271034c9874a366f50d8a5ba5716d88548 apps/browser-engine/src/clipboard_gate.rs
 7cc6d618cacf96f87c3c9768b7cdb7af97b8ad7f apps/browser-engine/src/context/extensions.rs
 63b7c58b98fe6fe033008911cef2ed636b794662 apps/browser-engine/src/context/isolated.rs
 dc62c70cba103c0e68687c6d6a008894c5937d1e apps/browser-engine/src/context/mod.rs
@@ -50,9 +50,9 @@ c9819a676d668e4a4232129608b19d5b97060648 apps/browser-engine/src/engine/frames.r
 fb70ef29d4a5cc7d7b209d37a787a3e4cad45f0b apps/browser-engine/src/engine/guards.rs
 bfc6e1af6cd3a5ca29f4785d819d8eb58c7fc41b apps/browser-engine/src/engine/lifecycle.rs
 d6a730c247b95e0dbc9fcb55abe5c46caccc5ff9 apps/browser-engine/src/engine/nav.rs
-8b855c2f52db0e89bc6fa1722e4e763b18e03b02 apps/browser-engine/src/engine/open_tab.rs
+b9dec79d43aa4ff108ee4fe8f10cde17cc58d04f apps/browser-engine/src/engine/open_tab.rs
 bd5d0d1ad07e484a066198278ec24d8bdaf6d40b apps/browser-engine/src/engine/picks.rs
-c14f4522ef15ed1fbe7f5ec348ae6c49bfd73df9 apps/browser-engine/src/engine/profile_cookies.rs
+24489df74f7757210676bc47bac8777befdd4d43 apps/browser-engine/src/engine/profile_cookies.rs
 22fc50b715114f1debd374d59e68b26925e94401 apps/browser-engine/src/engine/sign_in_gate.rs
 0b354a27d680ab207bea2565df6fa5a374a0293a apps/browser-engine/src/engine/software_mode.rs
 30a5fec09db01a0f2de5ad4d86da1472d592ae41 apps/browser-engine/src/extensions/cdp/bindings.rs

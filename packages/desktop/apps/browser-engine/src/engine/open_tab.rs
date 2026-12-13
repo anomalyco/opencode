@@ -489,7 +489,7 @@ impl EngineManager {
         };
         arm.extend(t.passkeys.attach_messages(None));
         arm.extend(t.media_gate.attach_messages(None));
-        arm.extend(t.clipboard_gate.attach_messages(None));
+        let clipboard_msgs = t.clipboard_gate.attach_messages(None);
         let agent_driven = t.prompts.agent_driven.load(Ordering::Acquire);
         if agent_driven || t.preview.is_some() {
             arm.push(t.passkeys.file_chooser_intercept_msg(true, None));
@@ -497,10 +497,30 @@ impl EngineManager {
         if !t.passkeys.native() || agent_driven {
             arm.extend(t.passkeys.enforce_messages());
         }
+        let observer_ok = t._cdp_reg.is_some();
         for raw in arm {
-            t.host.send_dev_tools_message(Some(raw.as_bytes()));
+            let _ = t.host.send_dev_tools_message(Some(raw.as_bytes()));
+        }
+        let mut clipboard_send_ok = !clipboard_msgs.is_empty();
+        for raw in clipboard_msgs {
+            if t.host.send_dev_tools_message(Some(raw.as_bytes())) != 1 {
+                clipboard_send_ok = false;
+            }
         }
         t.cdp_armed = true;
+        if !observer_ok || !clipboard_send_ok {
+            t.clipboard_gate.mark_script_reg_settled();
+            crate::cdp_ledger::dispatch_ready_first_load(
+                tab_id,
+                Some(&t.browser),
+                &t.clipboard_gate,
+                &t.prompts,
+                &t.deferred_initial,
+                &t.snap,
+                &self.out_tx,
+                &self.events,
+            );
+        }
     }
 
     /// Attaches the observer or arms full CDP strictly on demand before dispatching `msg`,
