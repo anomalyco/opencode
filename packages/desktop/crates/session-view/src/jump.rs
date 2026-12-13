@@ -680,7 +680,6 @@ pub fn over_scroll_counted<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fad
     let has_pills = pill_count > 0 && !pills.is_empty();
     let align = s.lane_align();
     let pills_key = format!("activity-pills-{id}");
-    let clear_lift = lane(true) + 8.0;
 
     // A pill's height whatever shows, so the 28 pt button sits where it does beside the 32 pt
     // capsule and doesn't move 2 pt when one comes or goes.
@@ -721,7 +720,7 @@ pub fn over_scroll_counted<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fad
             if !want_centre && !collision {
                 (activity.child(button), None, GAP, None)
             } else {
-                let effective_lift = if collision { lift.max(clear_lift) } else { lift };
+                let effective_lift = if collision { lift.max(styles::crowded_lift()) } else { lift };
                 let centred = row().key("jump-centre").pin(Some(0.0), None, Some(0.0), Some(styles::LIFT_DEFAULT))
                     .center().live_offset(look.centre_lift.smooth_with(opencode_ui::roll::SLIDE)).child(button);
                 (activity, Some(centred), GAP, Some(styles::LIFT_DEFAULT - effective_lift))

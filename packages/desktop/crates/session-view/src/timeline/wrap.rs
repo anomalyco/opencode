@@ -360,11 +360,17 @@ impl RowSpec {
                     row.fold_glide(spring)
                 }
             }
+        } else if matches!(self.content, RowContent::User { .. } | RowContent::Pending { .. })
+            && (!smooth || s.reduced_motion())
+        {
+            // An instant close forgets the disclosure, so prompt_fold can already be None.
+            row.fold_glide(rune::Spring::NONE).fold_feather(0.0)
         } else if let Some(closing) = self.prompt_fold(s) {
             // A long prompt or a clamped quote folding glides on the fold's own spring, so it
             // matches the disclosures beside it instead of the stack's slower arrival.
             let row = if closing { row.clip_soft(0.0) } else { row };
-            row.fold_glide(crate::disclosure::fold(k)).fold_feather(0.0)
+            let spring = if crate::disclosure::springing(s) { crate::disclosure::fold(k) } else { rune::Spring::NONE };
+            row.fold_glide(spring).fold_feather(0.0)
         } else if matches!(self.content, RowContent::PendingFooter) {
             // Moves on the exact same SLIDE spring as the steer bubbles above it; soft 12 pt
             // feather ensures delivery unmount never hard-slices the label while collapsing.

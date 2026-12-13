@@ -140,7 +140,7 @@ impl RowSpec {
             text,
             ([above, below, ctx.smooth_timeline, ctx.assistive], pf.flags),
             pf.quotes_spring,
-            [pf.fold.viewport.to_bits(), top.to_bits()],
+            [pf.fold.viewport.to_bits(), top.to_bits(), crate::fold::pin_inset(s).to_bits()],
             (s.user_status_version(id), md_aux),
             (turn, more),
         );
@@ -179,7 +179,7 @@ impl RowSpec {
             label.as_str(),
             ([above, below, ctx.smooth_timeline], pf.flags),
             pf.quotes_spring,
-            [pf.fold.viewport.to_bits(), top.to_bits()],
+            [pf.fold.viewport.to_bits(), top.to_bits(), crate::fold::pin_inset(s).to_bits()],
             (s.user_status_version(id), md_aux),
         );
         Some(self.memo_row(p, shell, stamp_cache::TAG_PENDING, ver, || {

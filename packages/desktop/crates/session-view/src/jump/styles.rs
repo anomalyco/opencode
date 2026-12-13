@@ -26,6 +26,18 @@ pub const TAB_H: f32 = 20.0;
 pub const TAB_END_INSET: f32 = 16.0;
 /// Bottom clearance when `Composer tab` detaches into a closed capsule over non-composer docks.
 pub const TAB_DETACHED_LIFT: f32 = 6.0;
+/// Tallest floating faces (opaque and frosted circles).
+const DISC: f32 = 32.0;
+
+/// The centred button clears even a full activity lane in a narrow pane.
+pub(super) fn crowded_lift() -> f32 { super::lane(true) + 8.0 }
+
+/// Highest occupied point above the composer, including the detached tab's raised pills.
+pub(crate) fn overlay_clearance() -> f32 {
+    let floating = crowded_lift().max(LIFT_DEFAULT) + DISC;
+    let rim = TAB_DETACHED_LIFT + TAB_H + 6.0 + super::chip_height();
+    floating.max(rim)
+}
 
 /// Visual surface and placement choice for `Jump to latest` (`session_view::knobs::JUMP_STYLE`).
 #[repr(u8)]
@@ -247,7 +259,7 @@ fn face_subagents_pill(p: &Pal, knobs: &Knobs) -> El {
 /// `2`: `Opaque circle` — `32×32` solid floating disc (`J2`).
 fn face_opaque_circle(p: &Pal) -> El {
     elevated_box(
-        attach_button(el(), p, false).size(32.0, 32.0).radius(16.0).center().fill(surface_fill(p))
+        attach_button(el(), p, false).size(DISC, DISC).radius(16.0).center().fill(surface_fill(p))
             .child(icon(&ARROW_DOWN_CRISP, 14.0).color(p.text)),
         p,
     )
@@ -371,7 +383,7 @@ fn face_frosted_circle(p: &Pal, shown: bool) -> El {
     let tint = surface_fill(p).alpha(if blur_active { if p.dark { 0.80 } else { 0.82 } } else { 0.94 });
     let (rim_top, rim_bot) = if p.dark { (w(0.24), w(0.08)) } else { (b(0.09), b(0.16)) };
     let mut node = attach_button(el(), p, false)
-        .size(32.0, 32.0)
+        .size(DISC, DISC)
         .radius(16.0)
         .center()
         .fill(tint)
