@@ -1,7 +1,7 @@
 import { createMemo, createSignal, Match, on, onCleanup, Switch, untrack } from "solid-js"
 import { Dynamic } from "solid-js/web"
 import { makeEventListener } from "@solid-primitives/event-listener"
-import type { FileSearchHandle } from "@opencode/session-ui/file"
+import type { FileLinePosition, FileSearchHandle } from "@opencode/session-ui/file"
 import { useFileComponent } from "@opencode/ui/context/file"
 import { previewSelectedLines } from "@opencode/session-ui/pierre/selection-bridge"
 import { createLineCommentControllerV2 } from "@opencode/session-ui/v2/line-comment-annotations-v2"
@@ -73,14 +73,15 @@ function FileCommentMenu(props: {
 /** The code view's scroll element and the animation frame that restores or stores its scroll. */
 type ScrollTarget = { element?: HTMLDivElement; frame?: number }
 
-type FindState = { find: FileSearchHandle | null; root?: HTMLDivElement }
+type FileViewState = { find: FileSearchHandle | null; root?: HTMLDivElement; linePosition?: FileLinePosition }
 
 /** The session the view shows and the one it showed before a switch, whose unsaved scroll a switch still stores. */
 type ShownSessions = { current: MountedSession; previous?: MountedSession }
 
 function createScrollSync(input: {
   context: () => Omit<FileScrollContext, "scroller">
-  get: () => FileScrollPos | undefined
+  get: () => { position: FileScrollPos; finish?: (position: FileScrollPos) => void } | undefined
+  cancelReveal: () => void
   write: (sessionKey: string, scrollKey: string, position: FileScrollPos) => void
 }) {
   const scroller: ScrollTarget = {}
@@ -121,7 +122,10 @@ function createScrollSync(input: {
     })
   }
 
-  const interacted = () => dispatch(FILE_SCROLL_INTERACTED)
+  const interacted = () => {
+    input.cancelReveal()
+    dispatch(FILE_SCROLL_INTERACTED)
+  }
 
   const getCode = () => {
     const el = scroller.element
@@ -166,10 +170,11 @@ function createScrollSync(input: {
 
     if (!el || el.clientHeight === 0 || el.clientWidth === 0) return
 
-    const pos = input.get()
+    const target = input.get()
 
-    if (!pos) return
+    if (!target) return
 
+    const pos = target.position
     sync()
 
     if (code().length > 0) {
@@ -179,6 +184,7 @@ function createScrollSync(input: {
     }
 
     if (el.scrollTop !== pos.y) el.scrollTop = pos.y
+    target.finish?.({ x: pos.x, y: el.scrollTop })
 
     if (code().length > 0) return
 
@@ -249,7 +255,7 @@ export function SessionFileView(props: { session: MountedSession; screen: Sessio
   const key = () => `file:${props.id}`
   const active = () => shared.active(props.session, props.id)
 
-  const state: FindState = { find: null }
+  const state: FileViewState = { find: null }
 
   const search = {
     register: (handle: FileSearchHandle | null) => {
@@ -258,6 +264,12 @@ export function SessionFileView(props: { session: MountedSession; screen: Sessio
   }
 
   const path = createMemo(() => fileTabPath(file, props.id))
+
+  const revealLine = () => {
+    const filePath = path()
+
+    if (filePath) return shared.reveal.line(props.session.key, filePath)
+  }
 
   const current = createMemo(() => {
     const p = path()
@@ -297,7 +309,34 @@ export function SessionFileView(props: { session: MountedSession; screen: Sessio
         shown: active(),
       }
     },
-    get: () => layout.scroll.get(props.session, key()),
+    get: () => {
+      const session = props.session
+      const scrollKey = key()
+      const stored = layout.scroll.get(session, scrollKey)
+      const filePath = path()
+      const line = revealLine()
+
+      if (line === undefined || !filePath) return stored && { position: stored }
+
+      const resolved = state.linePosition?.(line)
+
+      if (!resolved) return
+
+      return {
+        position: { x: stored?.x ?? 0, y: resolved.top },
+        finish: resolved.measured
+          ? (position) => {
+              shared.reveal.clear(session.key, filePath)
+              layout.scroll.set(session, scrollKey, position)
+            }
+          : undefined,
+      }
+    },
+    cancelReveal: () => {
+      const filePath = path()
+
+      if (filePath) shared.reveal.clear(props.session.key, filePath)
+    },
     write: (sessionKey, scrollKey, position) => {
       const session = [props.session, shown.previous].find((item) => item?.key === sessionKey)
 
@@ -522,6 +561,12 @@ export function SessionFileView(props: { session: MountedSession; screen: Sessio
           commentsUi.onLineSelectionEnd(range)
         }}
         search={search}
+        registerLinePosition={(position: FileLinePosition | undefined) => {
+          state.linePosition = position
+        }}
+        onLineLayout={() => {
+          if (revealLine() !== undefined) scrollSync.requestRestore()
+        }}
         class="select-text"
         // Media and previews have their own viewers below; the code view only ever shows text.
         media={{ mode: "off" }}
