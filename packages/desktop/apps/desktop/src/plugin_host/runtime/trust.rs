@@ -115,7 +115,7 @@ pub fn dialog(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
     let source_box = col()
         .key("plugin-trust-source")
         .w_full()
-        .mt(8.0)
+        .mt(4.0)
         .px(12.0)
         .py(10.0)
         .gap(4.0)
@@ -161,7 +161,6 @@ pub fn dialog(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
     let mut caps_box = col()
         .key("plugin-trust-capabilities")
         .w_full()
-        .mt(4.0)
         .px(12.0)
         .py(10.0)
         .gap(6.0)
@@ -236,27 +235,39 @@ pub fn dialog(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
         }
     }
 
-    let mut card = widgets::dialog_card(p, DialogKind::Form)
-        .key("plugin-trust-card")
-        .padding(20.0)
-        .gap(6.0)
-        .child(header)
+    let mut body_content = col()
+        .key("plugin-trust-body-content")
+        .w_full()
+        .gap(8.0)
         .child(text(description).font(UI).color(p.muted).wrap());
     if let Some(d) = plugin.manifest.description.as_ref().filter(|d| !d.is_empty()) {
-        card = card.child(text(d.clone()).font(UI_SMALL).color(p.muted).wrap().mt(2.0));
+        body_content = body_content.child(text(d.clone()).font(UI_SMALL).color(p.muted).wrap());
     }
-    card = card.child(source_box).child(caps_box);
+    body_content = body_content.child(source_box).child(caps_box);
+
+    // Keep the header and action buttons pinned while allowing the description, source path, and
+    // capability list to scroll cleanly on short windows, high zoom, or 12-capability manifests.
+    let body = session_view::scroller::scroller("plugin-trust-body-scroll").build::<App>(
+        p,
+        col().key("plugin-trust-body-vp").w_full().shrink().min_h(0.0),
+        body_content,
+    );
 
     let (later, ok, esc) = (id.clone(), id.clone(), id);
-    card = card
+    let card = widgets::dialog_card(p, DialogKind::Form)
+        .key("plugin-trust-card")
+        .padding(20.0)
+        .gap(12.0)
         .role("dialog")
         .label(title)
         .modal_tx(false, move |s: &mut App, tx: &mut Tx| answer(s, &esc, TrustEvent::Later, tx))
+        .child(header)
+        .child(body)
         .child(
             row()
                 .key("plugin-trust-footer")
+                .w_full()
                 .gap(8.0)
-                .mt(14.0)
                 .child(spacer())
                 .child(
                     button(opencode_i18n::t!("rune.plugins.trust.later"), ButtonVariant::Ghost)

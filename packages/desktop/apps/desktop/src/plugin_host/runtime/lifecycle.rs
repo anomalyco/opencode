@@ -333,12 +333,13 @@ pub fn reload(app: &mut App, i: usize, prepared: Option<hot::Prepared>) {
             Err(e) => return console::push(&p.manifest.id, LogLevel::Error, &e),
         },
     };
-    // A folder plugin runs from what was read now; one from outside the app runs it only under an
-    // OK for those bytes.
-    if let Origin::Dir { dir, .. } = &p.origin {
-        app.plugins.list[i].origin = Origin::Dir { dir: dir.clone(), files: prepared.files.clone().into() };
-        #[cfg(not(target_arch = "wasm32"))]
-        app.plugins.list[i].refresh_manifest_from_files(&prepared.files);
+    // A folder plugin runs from what was read now; validate and adopt files, manifest, and
+    // capabilities atomically so a bad candidate never replaces the running snapshot.
+    if p.origin.dir().is_some()
+        && let Err(e) = app.plugins.list[i].adopt_dir_snapshot(prepared.files.clone().into(), prepared.manifest)
+    {
+        console::push(&app.plugins.list[i].manifest.id, LogLevel::Error, &e);
+        return;
     }
     app.plugins.list[i].precompiled = None;
     super::precompile::clear(app, &app.plugins.list[i].manifest.id);

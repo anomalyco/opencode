@@ -566,10 +566,10 @@ mod imp {
         };
         if differs {
             let id = app.plugins.list[idx].manifest.id.clone();
-            if let Origin::Dir { files, .. } = &mut app.plugins.list[idx].origin {
-                *files = Arc::clone(new_files);
+            if let Err(e) = app.plugins.list[idx].adopt_dir_snapshot(Arc::clone(new_files), None) {
+                crate::plugin_host::console::push(&id, rune_psychoscript::LogLevel::Error, &e);
+                return false;
             }
-            app.plugins.list[idx].refresh_manifest_from_files(new_files);
             app.plugins.list[idx].precompiled = None;
             precompile::clear(app, &id);
         }

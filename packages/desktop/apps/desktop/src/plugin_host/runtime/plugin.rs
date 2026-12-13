@@ -336,16 +336,39 @@ impl Plugin {
         (self.half.adopted_vm.get() == script.vm_id()).then_some(script)
     }
 
-    /// Refreshes `self.manifest` and `self.half.capabilities` from `files`'s `plugin.toml` when
-    /// a folder plugin reloads or receives synced files across windows.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn refresh_manifest_from_files(&mut self, files: &[(String, String)]) {
-        if let Some((_, src)) = files.iter().find(|(p, _)| p == "plugin.toml")
-            && let Ok(parsed) = opencode_plugin_runtime::sources::parse(src)
-            && parsed.id == self.manifest.id
-        {
-            self.half.set_capabilities(&parsed);
-            self.manifest = parsed;
-        }
+    /// Validates the candidate `plugin.toml` and ID for a folder snapshot, then atomically
+    /// adopts `files`, `manifest`, and `half.capabilities` together (leaving the current
+    /// snapshot untouched on error).
+    pub fn adopt_dir_snapshot(
+        &mut self,
+        files: Arc<[(String, String)]>,
+        manifest: Option<Manifest>,
+    ) -> Result<(), String> {
+        let dir = match &self.origin {
+            Origin::Dir { dir, .. } => dir.clone(),
+            Origin::Embedded { .. } => return Ok(()),
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let next_manifest = match manifest {
+            Some(m) => {
+                if m.id != self.manifest.id {
+                    return Err(format!(
+                        "plugin.toml: id changed from {:?} to {:?} (restart to load under a new id)",
+                        self.manifest.id, m.id
+                    ));
+                }
+                m
+            }
+            None => opencode_plugin_runtime::hot::parse_manifest_from_files(
+                &files,
+                Some(&self.manifest.id),
+            )?,
+        };
+        #[cfg(target_arch = "wasm32")]
+        let next_manifest = manifest.unwrap_or_else(|| self.manifest.clone());
+        self.origin = Origin::Dir { dir, files };
+        self.half.set_capabilities(&next_manifest);
+        self.manifest = next_manifest;
+        Ok(())
     }
 }
