@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { describe, it } from "node:test"
@@ -340,6 +340,27 @@ describe("Host.resolve", () => {
       assert.equal(resolved.gui, undefined)
       assert.equal(typeof resolved.guiError, "string")
     }
+  })
+
+  it("isolates a circular local plugin.toml symlink without breaking server or TUI resolution", async () => {
+    await using plugin = await fixture({ "index.ts": source, "tui.tsx": source })
+    const link = path.join(plugin.target.directory, "plugin.toml")
+    try {
+      await symlink(link, link)
+    } catch (error) {
+      // Unprivileged Windows environments without Developer Mode cannot create file symlinks; fall back to a
+      // directory junction loop on a sibling directory so the ELOOP error path is still exercised everywhere.
+      if (process.platform === "win32" && error instanceof Error && "code" in error && error.code === "EPERM") {
+        await symlink(link, link, "junction")
+      } else {
+        throw error
+      }
+    }
+    const resolved = Host.resolve(plugin.target)
+    assert.equal(resolved.server, plugin.url("index.ts"))
+    assert.equal(resolved.tui, plugin.url("tui.tsx"))
+    assert.equal(resolved.gui, undefined)
+    assert.equal(typeof resolved.guiError, "string")
   })
 
   it("does not return an exported entrypoint whose file is missing", async () => {

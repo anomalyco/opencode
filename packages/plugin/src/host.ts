@@ -97,33 +97,37 @@ function resolveGui(
   exports: unknown,
   entry: (subpaths: readonly string[]) => string | undefined,
 ): { readonly gui?: GuiEntrypoint; readonly guiError?: string } {
-  if (target.name) {
-    const declared =
-      typeof exports === "object" &&
-      exports !== null &&
-      "./gui-experimental" in exports &&
-      (exports as Record<string, unknown>)["./gui-experimental"] != null
-    let file: string
-    try {
-      file = resolveModule(`${target.name}/gui-experimental`, target.directory)
-    } catch (error) {
-      if (declared || !(error instanceof Error) || !("code" in error) || !MISSING_CODES.has(String(error.code))) {
-        return { guiError: error instanceof Error ? error.message : String(error) }
+  try {
+    if (target.name) {
+      const declared =
+        typeof exports === "object" &&
+        exports !== null &&
+        "./gui-experimental" in exports &&
+        (exports as Record<string, unknown>)["./gui-experimental"] != null
+      let file: string
+      try {
+        file = resolveModule(`${target.name}/gui-experimental`, target.directory)
+      } catch (error) {
+        if (declared || !(error instanceof Error) || !("code" in error) || !MISSING_CODES.has(String(error.code))) {
+          return { guiError: error instanceof Error ? error.message : String(error) }
+        }
+        return {}
       }
-      return {}
+      const gui = classifyGui(file)
+      return gui ? { gui } : { guiError: `Unsupported ./gui-experimental target: ${file}` }
     }
-    const gui = classifyGui(file)
-    return gui ? { gui } : { guiError: `Unsupported ./gui-experimental target: ${file}` }
+    const file = entry(["plugin.toml", "gui-experimental.cjs", "gui-experimental.js"])
+    if (file) {
+      const gui = classifyGui(file)
+      return gui ? { gui } : { guiError: `Invalid GUI entrypoint: ${file}` }
+    }
+    const localManifest = path.join(target.directory, "plugin.toml")
+    const info = statSync(localManifest, { throwIfNoEntry: false })
+    if (info && !info.isFile()) return { guiError: `plugin.toml is not a file: ${localManifest}` }
+    return {}
+  } catch (error) {
+    return { guiError: error instanceof Error ? error.message : String(error) }
   }
-  const file = entry(["plugin.toml", "gui-experimental.cjs", "gui-experimental.js"])
-  if (file) {
-    const gui = classifyGui(file)
-    return gui ? { gui } : { guiError: `Invalid GUI entrypoint: ${file}` }
-  }
-  const localManifest = path.join(target.directory, "plugin.toml")
-  const info = statSync(localManifest, { throwIfNoEntry: false })
-  if (info && !info.isFile()) return { guiError: `plugin.toml is not a file: ${localManifest}` }
-  return {}
 }
 
 function classifyGui(file: string): GuiEntrypoint | undefined {
