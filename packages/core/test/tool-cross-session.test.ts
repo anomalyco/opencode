@@ -48,10 +48,11 @@ const setup = Effect.gen(function* () {
     sessions.create({ location: ref, ...input })
   const child = (parentID: Session.ID) => sessions.create({ parentID })
   // Runs a Code Mode call from `sessionID` and returns its result, or the error message it threw.
-  const run = (sessionID: Session.ID, code: string) =>
+  const run = (sessionID: Session.ID, code: string, agent = toolIdentity.agent) =>
     executeTool(registry, {
       sessionID,
       ...toolIdentity,
+      agent,
       call: {
         type: "tool-call",
         id: "call-cross-session",
@@ -66,7 +67,7 @@ const setup = Effect.gen(function* () {
             .join("") ?? "",
       ),
     )
-  return { root, child, run }
+  return { root, child, run, sessions }
 })
 
 describe("cross-session tools", () => {
@@ -120,6 +121,9 @@ describe("cross-session tools", () => {
       expect(yield* create(nested.id)).toContain(
         "Subagent depth limit reached (2), so this session can't reach other sessions.",
       )
+      expect(
+        yield* run(nested.id, `tools.opencode.session.prompt({ sessionID: "${(yield* root()).id}", text: "hi" })`),
+      ).toContain("Subagent depth limit reached (2), so this session can't reach other sessions.")
       yield* config.setEntries([
         new Document({
           type: "document",
@@ -147,12 +151,80 @@ describe("cross-session tools", () => {
       )
       const caller = yield* root({ agent: Agent.ID.make("lead") })
       const target = yield* root()
-      expect(yield* run(caller.id, "tools.opencode.session.create({})")).toContain(
+      expect(yield* run(caller.id, "tools.opencode.session.create({})", Agent.ID.make("lead"))).toContain(
         "can't start subagents, so it can't create another session",
       )
       expect(
-        JSON.parse(yield* run(caller.id, `tools.opencode.session.prompt({ sessionID: "${target.id}", text: "hi" })`)),
+        JSON.parse(
+          yield* run(
+            caller.id,
+            `tools.opencode.session.prompt({ sessionID: "${target.id}", text: "hi" })`,
+            Agent.ID.make("lead"),
+          ),
+        ),
       ).toEqual({ delivered: true })
+    }),
+  )
+
+  it.effect("fails closed when the executing agent is unresolved but the session denies subagents", () =>
+    Effect.gen(function* () {
+      const { root, run } = yield* setup
+      const agent = Agent.ID.make("missing")
+      const caller = yield* root({
+        agent,
+        permissions: [{ action: "subagent", resource: "*", effect: "deny" }],
+      })
+      expect(yield* run(caller.id, "tools.opencode.session.create({})", agent)).toContain(
+        "can't start subagents, so it can't create another session",
+      )
+    }),
+  )
+
+  it.effect("checks the executing agent rather than a session agent switched mid-run", () =>
+    Effect.gen(function* () {
+      const { root, run, sessions } = yield* setup
+      const agents = yield* Agent.Service
+      yield* agents.transform((editor) =>
+        editor.update(Agent.ID.make("lead"), (agent) => {
+          agent.mode = "primary"
+          agent.permissions = [
+            { action: "*", resource: "*", effect: "allow" },
+            { action: "subagent", resource: "*", effect: "deny" },
+          ]
+        }),
+      )
+      const caller = yield* root({ agent: Agent.ID.make("lead") })
+      yield* sessions.switchAgent({ sessionID: caller.id, agent: Agent.defaultID })
+      expect(yield* run(caller.id, "tools.opencode.session.create({})", Agent.ID.make("lead"))).toContain(
+        "can't start subagents, so it can't create another session",
+      )
+    }),
+  )
+
+  it.effect("applies session permissions and still allows a narrow target to create a session", () =>
+    Effect.gen(function* () {
+      const { root, run } = yield* setup
+      const agents = yield* Agent.Service
+      const denied = yield* root({ permissions: [{ action: "subagent", resource: "*", effect: "deny" }] })
+      expect(yield* run(denied.id, "tools.opencode.session.create({})")).toContain(
+        "can't start subagents, so it can't create another session",
+      )
+      yield* agents.transform((editor) =>
+        editor.update(Agent.ID.make("lead"), (agent) => {
+          agent.mode = "primary"
+          agent.permissions = [
+            { action: "*", resource: "*", effect: "allow" },
+            { action: "subagent", resource: "*", effect: "deny" },
+            { action: "subagent", resource: "reviewer", effect: "allow" },
+          ]
+        }),
+      )
+      const caller = yield* root({ agent: Agent.ID.make("lead") })
+      expect(
+        JSON.parse(yield* run(caller.id, "tools.opencode.session.create({})", Agent.ID.make("lead"))),
+      ).toMatchObject({
+        directory: ref.directory,
+      })
     }),
   )
 

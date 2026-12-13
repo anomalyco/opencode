@@ -88,12 +88,17 @@ export const Plugin = {
       })
     const metadata = (sessionID: Session.ID) => ({ [originKey]: { sessionID } })
     // A session whose whole subagent action is denied must not create a root session as a way around it.
-    const cannotDelegate = (session: { readonly agent?: Agent.ID; readonly permissions?: Permission.Ruleset }) =>
+    const cannotDelegate = (
+      session: { readonly agent?: Agent.ID; readonly permissions?: Permission.Ruleset },
+      agentID?: Agent.ID,
+    ) =>
       Effect.gen(function* () {
-        const agent = yield* agents.resolve(session.agent)
-        if (agent === undefined) return false
+        const agent = yield* agents.resolve(agentID ?? session.agent)
         return Permission.Policy.isActionDenied(
-          Permission.Policy.fromRules(agent.permissions, session.permissions ?? []),
+          Permission.Policy.fromRules(
+            agent?.permissions ?? [{ action: "*", resource: "*", effect: "deny" }],
+            session.permissions ?? [],
+          ),
           "subagent",
         )
       })
@@ -112,7 +117,7 @@ export const Plugin = {
           execute: (input, context) =>
             Effect.gen(function* () {
               const from = yield* caller(context.sessionID)
-              if (yield* cannotDelegate(from))
+              if (yield* cannotDelegate(from, context.agent))
                 return yield* new ToolFailure({
                   message:
                     "This session can't start subagents, so it can't create another session to do that work. Do the work here, or use session.prompt with an existing session.",

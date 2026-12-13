@@ -159,20 +159,22 @@ const harness = Effect.fnUntraced(function* (depth?: number) {
   )
   const locations = Context.get(context, LocationServiceMap.Service)
   yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(locations.get(location)))
-  yield* Agent.Service.use((agents) =>
-    agents.transform((editor) => {
-      editor.update(Agent.ID.make("build"), (agent) => {
-        agent.permissions.push({ action: "*", resource: "*", effect: "allow" })
+  const agents = yield* Agent.Service.use((agents) =>
+    agents
+      .transform((editor) => {
+        editor.update(Agent.ID.make("build"), (agent) => {
+          agent.permissions.push({ action: "*", resource: "*", effect: "allow" })
+        })
+        editor.update(Agent.ID.make("reviewer"), (agent) => {
+          agent.mode = "subagent"
+          agent.permissions.push({ action: "*", resource: "*", effect: "allow" })
+        })
+        editor.update(Agent.ID.make("readonly"), (agent) => {
+          agent.mode = "subagent"
+          agent.permissions.push({ action: "*", resource: "*", effect: "deny" })
+        })
       })
-      editor.update(Agent.ID.make("reviewer"), (agent) => {
-        agent.mode = "subagent"
-        agent.permissions.push({ action: "*", resource: "*", effect: "allow" })
-      })
-      editor.update(Agent.ID.make("readonly"), (agent) => {
-        agent.mode = "subagent"
-        agent.permissions.push({ action: "*", resource: "*", effect: "deny" })
-      })
-    }),
+      .pipe(Effect.as(agents)),
   ).pipe(Effect.provide(locations.get(location)))
   const sessions = Context.get(context, Session.Service)
   const jobs = Context.get(context, Job.Service)
@@ -207,7 +209,7 @@ const harness = Effect.fnUntraced(function* (depth?: number) {
   const store = Context.get(context, SessionStore.Service)
   const restart = Context.get(context, SessionRestart.Service)
   const implementation = yield* Ref.get(captured)
-  return { sessions, parent, llm, run, store, restart, implementation, jobs, execution, locations, location }
+  return { sessions, agents, parent, llm, run, store, restart, implementation, jobs, execution, locations, location }
 })
 
 const toolNames = (request: LLMRequest) => request.tools.map((tool) => tool.name)
@@ -252,6 +254,31 @@ describe("agent()", () => {
       const [session] = (yield* h.sessions.list({ parentID: h.parent.id })).data
       expect(session?.title).toBe("bug hunt")
       expect(session && CodeModeAgents.isClosedWorker(session.id, session.metadata)).toBe(true)
+    }),
+  )
+
+  e2e.live("fails the default general target and runs an explicitly allowed one when the policy denies general", () =>
+    Effect.gen(function* () {
+      const h = yield* harness()
+      yield* h.agents.transform((editor) => {
+        editor.update(Agent.ID.make("general"), (agent) => {
+          agent.mode = "subagent"
+          agent.permissions.push({ action: "*", resource: "*", effect: "allow" })
+        })
+        editor.update(Agent.ID.make("build"), (agent) => {
+          agent.permissions.push(
+            { action: "subagent", resource: "*", effect: "deny" },
+            { action: "subagent", resource: "reviewer", effect: "allow" },
+          )
+        })
+      })
+      const result = yield* h.run(
+        `const denied = await agent("Say hi").then(() => "no error", (error) => error.message)
+const allowed = await agent("Say hi", { agent: "reviewer" })
+return { denied, allowed }`,
+        { reviewer: [TestLLM.text("hi", "child-target")] },
+      )
+      expect(JSON.parse(result)).toEqual({ denied: "Permission denied: subagent", allowed: "hi" })
     }),
   )
 

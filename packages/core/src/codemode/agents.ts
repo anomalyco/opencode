@@ -254,7 +254,8 @@ Scripts you run with \`execute\` also have this global:
 /** Describes eligible targets, or undefined for the unchanged general/explore guide. */
 const guideTargets = (targets: ReadonlyArray<string>) => {
   const general = targets.includes("general")
-  if (general && targets.includes("explore")) return undefined
+  // The generic guide only fits when general and explore are the whole eligible set.
+  if (targets.length === 2 && general && targets.includes("explore")) return undefined
   const available = targets.map((id) => `\`"${id}"\``).join(", ")
   return general
     ? `default \`"general"\`; this session can start: ${available}`
@@ -273,7 +274,7 @@ const instructionsCodec = Schema.toCodecJson(Schema.String)
  * The short guide to agent(), agent.start() and llm(), sent while the session's Code Mode has them.
  * The spawn boolean is the older form: false means no targets, true keeps the general/explore guide.
  */
-export const instructions = (enabled: boolean, targets: ReadonlyArray<string> | boolean): Instructions.List => {
+export const instructions = (enabled: boolean, targets: ReadonlyArray<string> | boolean = true): Instructions.List => {
   const eligible = typeof targets === "boolean" ? (targets ? ["general", "explore"] : []) : targets
   return Instructions.make({
     key: instructionsKey,
