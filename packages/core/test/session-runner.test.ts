@@ -1223,6 +1223,100 @@ describe("SessionRunnerLLM", () => {
     expect(s.executions).toEqual(["renamed"])
   })
 
+  scenario(
+    "replays step system text after input through a steer and recovers metadata across compaction",
+    function* (s) {
+      const hooks = yield* PluginHooks.Service
+      const wakes: boolean[] = []
+      yield* hooks.register("session", "experimental.step", (event) =>
+        Effect.gen(function* () {
+          const previous = yield* Effect.promise(() => event.previous("test", { compacted: true }))
+          wakes.push(event.wake)
+          event.system.push({
+            key: "test",
+            text: previous ? (previous.visible ? "continued" : "restored") : "initial",
+            metadata: { marker: "private-marker" },
+          })
+          if (previous) expect(previous.item.metadata).toEqual({ marker: "private-marker" })
+        }),
+      )
+      yield* s.admit("Start")
+      yield* s.llm.push(
+        TestLLM.toolCall("call-echo", "echo", { text: "hello" }),
+        TestLLM.text("Done", "done"),
+        TestLLM.text("## Objective\n- summary", "summary"),
+        TestLLM.text("Again", "again"),
+      )
+      const run = yield* s.resumePaused
+      yield* s.admit("Adjust")
+      yield* run.finish
+      const first = s.requests[0].messages
+      expect(first.at(-1)).toEqual(Message.system("initial"))
+      expect(s.requests[1].messages.slice(0, first.length)).toEqual([...first])
+      expect(s.requests[1].messages.at(-1)).toEqual(Message.system("continued"))
+      expect(userTexts(s.requests[1])).toContain("Adjust")
+      yield* replaySessionProjection(sessionID)
+      yield* s.session.compact({ sessionID })
+      yield* s.runPrompt("Next")
+      expect(systemTexts(s.requests[2])).not.toContain("continued")
+      expect(s.requests[3].messages.at(-1)).toEqual(Message.system("restored"))
+      expect(JSON.stringify(s.requests)).not.toContain("private-marker")
+      expect(wakes).toEqual([true, false, true])
+      expect(yield* s.inbox).toEqual([])
+    },
+  )
+
+  scenario("a model switch during step hook retry cannot relabel the interrupted assistant", function* (s) {
+    const hooks = yield* PluginHooks.Service
+    yield* hooks.register("session", "experimental.step", (event) =>
+      Effect.sync(() => {
+        event.system.push({ key: "test", text: "only for " + event.model.id })
+      }),
+    )
+    yield* s.llm.push(Stream.fail(rateLimited(5000)), TestLLM.text("ok", "retry"), TestLLM.text("again", "after"))
+    const scheduled = yield* subscribeRetries(s)
+    const run = yield* s.runPrompt("test").pipe(Effect.forkChild)
+    yield* Queue.take(scheduled)
+    yield* s.bus.publish(SessionEvent.ModelSelected, {
+      sessionID,
+      model: { providerID: Provider.ID.make("fake"), id: ID.make("replacement") },
+    })
+    yield* TestClock.adjust("5 seconds")
+    yield* Fiber.join(run)
+    yield* s.runPrompt("next")
+    expect(systemTexts(s.requests[0])).toEqual(["only for fake-model"])
+    expect(systemTexts(s.requests[1])).toEqual(["only for replacement"])
+    expect(systemTexts(s.requests[2])).toEqual(["only for replacement", "only for replacement"])
+    expect(requireAssistant(yield* s.context).model.id).toBe(ID.make("fake-model"))
+  })
+
+  scenario("keeps step system text in order when a retry reuses the assistant", function* (s) {
+    const hooks = yield* PluginHooks.Service
+    yield* PluginPromise.fromPromise({
+      id: "test.step",
+      async setup(ctx) {
+        await ctx.session.hook("experimental.step", async (event) => {
+          const previous = await event.previous("test")
+          event.system.push({ key: "test", text: previous ? "next" : "start" })
+        })
+      },
+    }).effect(
+      host({ session: { hook: (name, callback, options) => hooks.register("session", name, callback, options) } }),
+    )
+    yield* hooks.register("session", "retry", (event) =>
+      Effect.sync(() => {
+        event.decision = { retry: true, delay: 0 }
+      }),
+    )
+    yield* s.llm.push(Stream.fail(providerUnavailable()), TestLLM.text("Done", "done"), TestLLM.text("Next", "next"))
+    yield* s.runPrompt("Start")
+    yield* s.runPrompt("Next")
+    const retry = s.requests[1].messages
+    expect(retry).toEqual(s.requests[0].messages)
+    expect(systemTexts(s.requests[2])).toEqual(["start", "next"])
+    expect(s.requests[2].messages.slice(0, retry.length)).toEqual([...retry])
+  })
+
   scenario("passes stored message metadata to the context hook but not to the model request", function* (s) {
     const hooks = yield* PluginHooks.Service
     yield* hooks.register("session", "prompt", (event) =>

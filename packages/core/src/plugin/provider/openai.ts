@@ -1,8 +1,7 @@
-import { Message } from "@opencode/ai/effect"
 import type { IntegrationOAuthMethodRegistration } from "@opencode/plugin/effect/integration"
 import { define } from "@opencode/plugin/effect/plugin"
-import type { SessionRequest } from "@opencode/plugin/effect/session"
-import { Context, Deferred, Effect, Exit, Option, Schema, Semaphore } from "effect"
+import type { SessionRequest, SessionStep } from "@opencode/plugin/effect/session"
+import { Clock, Context, Deferred, Effect, Exit, Option, Schema, Semaphore } from "effect"
 import type { Server } from "node:http"
 import { App } from "../../app.js"
 import { Credential } from "../../credential.js"
@@ -249,26 +248,33 @@ Persistent mode is active until disabled. Follow the user's goals through to a v
 Before finishing, consider what you would do if the user said “keep going”. If another in-scope step would materially improve or verify the result, do it now. Try another approach when blocked. Share progress on long tasks. Finish when the goal is met or you need the user's help; do not invent busywork.
 </persistent_mode>`
 
-// Replay instructions beside the effort changes that introduced them, keeping the earlier prefix cacheable.
-function persistentInstructions(event: SessionRequest) {
-  if (event.model.id !== "gpt-6.3-astra") return
-  let active = event.model.variant === "persistent"
-  // Walk back from the selected variant. Compaction can leave a window with no switches.
-  for (let i = event.messages.length - 1; i >= 0; i--) {
-    const message = event.messages[i]
-    const part = message.role === "system" ? message.content[0] : undefined
-    if (part?.type !== "effort" || (part.effort === "disabled") !== active) continue
-    const previous = part.previous === "disabled"
-    if (previous === active) continue
-    event.messages.splice(
-      i + 1,
-      0,
-      Message.system(active ? persistent : "Persistent mode is disabled. Its instructions no longer apply."),
-    )
-    active = previous
+const day = 86_400_000
+const persistentStep = Effect.fnUntraced(function* (event: SessionStep) {
+  if (event.model.id !== "gpt-6.3-astra" || event.parentID) return
+  const key = "openai.persistent"
+  const active = event.model.variant === "persistent"
+  const previous = yield* Effect.promise(() => event.previous(key, { compacted: active && !event.wake }))
+  const deadline = previous?.item.metadata?.deadline
+  if (!active) {
+    if (typeof deadline === "number")
+      event.system.push({ key, text: "Persistent mode is disabled. Its instructions and deadline no longer apply." })
+    return
   }
-  if (active) event.messages.unshift(Message.system(persistent))
-}
+
+  const at = yield* Clock.currentTimeMillis
+  const activate = typeof deadline !== "number" || !previous?.visible
+  const renew = typeof deadline !== "number" || event.wake || at >= deadline - day / 2
+  if (activate || renew) {
+    const until = renew ? at + day : deadline
+    const text = `Advisory deadline: ${new Date(until).toISOString()}. Respect earlier user limits.`
+    event.system.push({ key, text: activate ? persistent + "\n" + text : text, metadata: { deadline: until } })
+  }
+  const clock = "openai.clock"
+  const last = yield* Effect.promise(() => event.previous(clock))
+  const tick = last?.item.metadata?.at
+  if (activate || typeof tick !== "number" || at - tick >= 1000)
+    event.system.push({ key: clock, text: `Current UTC time: ${new Date(at).toISOString()}`, metadata: { at } })
+})
 
 export const OpenAIPlugin = define({
   id: "opencode.provider.openai",
@@ -379,9 +385,7 @@ export const OpenAIPlugin = define({
         }),
       { providerID: Provider.ID.openai },
     )
-    yield* ctx.session.hook("context", (event) => Effect.sync(() => persistentInstructions(event)), {
-      providerID: Provider.ID.openai,
-    })
+    yield* ctx.session.hook("experimental.step", persistentStep, { providerID: Provider.ID.openai })
     // The ChatGPT backend rejects a requested output limit, and OpenAI counts one against rate limits.
     const omitOutputLimit = (evt: SessionRequest) =>
       Effect.sync(() => {

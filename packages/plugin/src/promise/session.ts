@@ -9,6 +9,7 @@ import type { SessionError } from "@opencode/schema/session-error"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import type { TokenUsage } from "@opencode/schema/token-usage"
 import type { JsonSchema, Types } from "effect"
+import type { SessionStep } from "../session-step.js"
 import type { Message } from "../message.js"
 import type { ModelHooks } from "./registration.js"
 
@@ -206,6 +207,8 @@ export interface SessionIdle {
   readonly background: ReadonlyArray<SessionIdleBackground>
 }
 
+export type { SessionStep, SessionStepItem } from "../session-step.js"
+
 export interface SessionHooks {
   readonly fork: { readonly sessionID: Session.ID }
   readonly prompt: SessionPrompt
@@ -221,6 +224,7 @@ export interface SessionHooks {
   readonly "experimental.ws.send": SessionWebSocketSend
   readonly "experimental.ws.receive": SessionWebSocketReceive
   readonly retry: SessionRetry
+  readonly "experimental.step": SessionStep
   readonly "experimental.idle": SessionIdle
 }
 

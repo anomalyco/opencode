@@ -41,6 +41,8 @@ import { PluginHooks } from "../plugin/hooks.js"
 import { QuestionTool } from "../tool/plugin/question.js"
 import { Tool } from "../tool.js"
 import { SessionAffinity } from "./affinity.js"
+import type { SessionStepItem } from "@opencode/plugin/effect/session"
+import { SessionHistory } from "./history.js"
 import { SessionHookMessage } from "./hook-message.js"
 import { MediaLimit } from "./media-limit.js"
 import { SessionModelTransport } from "./model-transport.js"
@@ -113,6 +115,7 @@ export const outputLimit = (limit: Model.Info["limit"], inputTokens?: Input["inp
 }
 
 export const baseTranscript = (input: {
+  readonly primary?: boolean
   readonly agent: Agent.Info
   readonly model: SessionRunnerModel.Resolved
   readonly tools: Tool.Snapshot
@@ -121,7 +124,9 @@ export const baseTranscript = (input: {
   readonly attachmentPaths?: AttachmentPaths
 }) => {
   const metadataKey = input.model.model.api.metadataKey ?? input.model.model.provider
+  const previous = new Map<string, SessionStepItem>()
   return {
+    previous,
     metadataKey,
     system: [
       SystemPart.make(
@@ -135,12 +140,24 @@ export const baseTranscript = (input: {
       },
     ].filter((part) => part.text.length > 0),
     // Hooks read each stored message's metadata on the messages built from it; `prepare` strips it before the request.
-    messages: input.messages.flatMap((message) =>
-      toLLMMessages([message], input.model.ref, metadataKey, input.attachmentPaths, input.model.credentialID).map(
+    messages: input.messages.flatMap<SessionHookMessage.RequestMessage>((message) => {
+      const items = toLLMMessages(
+        [message],
+        input.model.ref,
+        metadataKey,
+        input.attachmentPaths,
+        input.model.credentialID,
+      ).map(
         (item): SessionHookMessage.RequestMessage =>
           message.metadata === undefined || item.id !== message.id ? item : { ...item, metadata: message.metadata },
-      ),
-    ),
+      )
+      if (input.primary && message.metadata?.stepSystem) {
+        const prior = SessionHistory.stepSystem(message, input.model.ref)
+        for (const item of prior) previous.set(item.key, item)
+        if (prior.length) return [...prior.map((item) => Message.system(item.text)), ...items]
+      }
+      return items
+    }),
   }
 }
 

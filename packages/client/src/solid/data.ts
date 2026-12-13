@@ -1182,7 +1182,7 @@ export function createData(config: CreateDataInput) {
             agent: event.data.agent,
             model: event.data.model,
             credentialID: event.data.credentialID,
-            metadata: event.metadata,
+            metadata: event.data.metadata ?? event.metadata,
             content: [],
             snapshot: event.data.snapshot ? { start: event.data.snapshot } : undefined,
             time: { created: event.data.started },

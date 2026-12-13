@@ -125,6 +125,15 @@ yield *
   )
 ```
 
+Use `experimental.step` to append chronological system text before a primary model call. Push
+`{ key, text, metadata? }` onto `event.system` with a plugin-qualified key. The step-start event saves it
+in assistant metadata; only the text goes to the model. This neither enqueues input nor wakes an idle Session.
+A same-model retry reuses the original contribution. A replacement model or fresh window can prepare again.
+
+`await event.previous(key)` reads the latest matching contribution for this provider and model in the current
+window. Pass `{ compacted: true }` to also look behind a checkpoint on a miss. The result is
+`{ item, visible }` or `undefined`; `visible: false` means the contribution is outside the current window.
+
 When a Session finishes model work with no pending input, the `experimental.idle` hook runs just before it goes idle.
 It is experimental: its name and shape may still change. It does not run after interruption, failure, or control-only
 work such as a manual compaction. Input the hook admits runs in the same execution instead of the Session going idle,

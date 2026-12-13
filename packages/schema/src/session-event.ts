@@ -340,6 +340,7 @@ export namespace Step {
       agent: Agent.ID,
       model: Model.Ref,
       credentialID: SessionMessage.Assistant.fields.credentialID,
+      metadata: SessionMessage.Assistant.fields.metadata,
       snapshot: Snapshot.ID.pipe(optional),
       /** Request dispatch time, before waiting for provider output. */
       started: NonNegativeInt,

@@ -1,10 +1,11 @@
 import { Money } from "@opencode/schema/money"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/core/session"
-import { Message } from "@opencode/ai/effect"
 import { openai } from "@opencode/ai/providers/openai"
 import { describe, expect } from "bun:test"
 import { Context, DateTime, Effect } from "effect"
+import { TestClock } from "effect/testing"
+import type { SessionStep } from "@opencode/plugin/effect/session"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
 import { Location } from "@opencode/core/location"
@@ -456,56 +457,56 @@ describe("OpenAIPlugin", () => {
     }),
   )
 
-  it.effect("replays persistent instructions at effort switches and restores them in a fresh window", () =>
+  it.effect("times only root Persistent steps and renews on a long-running step or a new task", () =>
     Effect.gen(function* () {
       yield* addPlugin()
       const hooks = yield* PluginHooks.Service
-      const prepare = (variant: string, messages: Message[], id = "gpt-6.3-astra") =>
+      const sessionID = Session.ID.make("ses_clock")
+      const model = Model.Ref.make({
+        providerID: Provider.ID.openai,
+        id: Model.ID.make("gpt-6.3-astra"),
+        variant: Model.VariantID.make("persistent"),
+      })
+      const step = (input: Partial<SessionStep> = {}) =>
         hooks
-          .trigger("session", "context", {
-            sessionID: Session.ID.make("ses_persistent"),
-            model: Model.Ref.make({
-              providerID: Provider.ID.openai,
-              id: Model.ID.make(id),
-              variant: Model.VariantID.make(variant),
-            }),
-            agent: Agent.ID.make("build"),
-            messages: [...messages],
+          .trigger("session", "experimental.step", {
+            sessionID,
+            model,
+            wake: false,
+            previous: async () => undefined,
             system: [],
-            options: {},
-            tools: {},
+            ...input,
           })
-          .pipe(Effect.map((event) => event.messages))
-      const first = [Message.user("start")]
-      const on = Message.effort({ previous: "high", effort: "disabled" })
-      const off = Message.effort({ previous: "disabled", effort: "high" })
-      const enabled = yield* prepare("persistent", [...first, on])
-      expect(enabled).toMatchObject([
-        ...first,
-        on,
-        { role: "system", content: [{ text: expect.stringContaining("<persistent_mode>") }] },
-      ])
-      const disabled = yield* prepare("high", [...first, on, Message.assistant("done"), off])
-      expect(disabled).toMatchObject([
-        ...enabled,
-        Message.assistant("done"),
-        off,
-        { role: "system", content: [{ text: expect.stringContaining("disabled") }] },
-      ])
-      expect(yield* prepare("persistent", [...first, on, Message.assistant("done"), off, on])).toEqual([
-        ...disabled,
-        on,
-        required(enabled.at(-1)),
-      ])
-      expect(yield* prepare("persistent", first)).toEqual([required(enabled.at(-1)), ...first])
-      expect(yield* prepare("high", [...first, off])).toEqual([
-        required(enabled.at(-1)),
-        ...first,
-        off,
-        required(disabled.at(-1)),
-      ])
-      expect(yield* prepare("high", first)).toEqual(first)
-      expect(yield* prepare("persistent", first, "gpt-6.2-astra")).toEqual(first)
+          .pipe(Effect.map((event) => event.system))
+      expect(yield* step({ parentID: sessionID })).toEqual([])
+      expect(yield* step({ model: { ...model, variant: Model.VariantID.make("high") } })).toEqual([])
+      expect(yield* step({ model: { ...model, id: Model.ID.make("gpt-6.2-astra") } })).toEqual([])
+      const start = yield* step({ wake: true })
+      const first = required(start[0])
+      expect(first.text).toContain("1970-01-02T00:00:00.000Z")
+      const previous = async (key: string) => ({
+        item: required(start.find((item) => item.key === key)),
+        visible: true,
+      })
+      expect(first.text).toContain("<persistent_mode>")
+      const high = { ...model, variant: Model.VariantID.make("high") }
+      const off = required((yield* step({ model: high, previous }))[0])
+      expect(off.text).toContain("disabled")
+      const disabled = async () => ({ item: off, visible: true })
+      expect(yield* step({ model: high, previous: disabled })).toEqual([])
+      expect((yield* step({ previous: disabled }))[0]?.text).toContain("<persistent_mode>")
+      yield* TestClock.adjust("999 millis")
+      expect(yield* step({ previous })).toEqual([])
+      yield* TestClock.adjust("1 millis")
+      expect(yield* step({ previous })).toMatchObject([{ text: "Current UTC time: 1970-01-01T00:00:01.000Z" }])
+      const restored = yield* step({ previous: async () => ({ item: first, visible: false }) })
+      expect(restored[0]?.text).toContain("<persistent_mode>")
+      expect(restored[0]?.text).toContain("1970-01-02T00:00:00.000Z")
+      expect((yield* step({ previous, wake: true }))[0]?.text).toContain("1970-01-02T00:00:01.000Z")
+      yield* TestClock.adjust("43198 seconds")
+      expect((yield* step({ previous }))[0]?.text).not.toContain("deadline")
+      yield* TestClock.adjust("1 second")
+      expect((yield* step({ previous }))[0]?.text).toContain("1970-01-02T12:00:00.000Z")
     }),
   )
 

@@ -1796,6 +1796,7 @@ export type SessionStepStarted = {
     agent: AgentID
     model: ModelRef
     credentialID?: CredentialID
+    metadata?: { [x: string]: any }
     snapshot?: SnapshotID
     started: number
   }

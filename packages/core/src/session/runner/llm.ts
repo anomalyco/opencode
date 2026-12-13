@@ -1,5 +1,6 @@
 export * as SessionRunnerLLM from "./llm.js"
 
+import type { SessionStepItem } from "@opencode/plugin/effect/session"
 import { Message } from "@opencode/ai/effect"
 import { and, desc, eq, inArray, sql } from "drizzle-orm"
 import { Cause, Effect, Exit, FiberMap, Layer } from "effect"
@@ -229,7 +230,11 @@ const layer = Layer.effect(
                       onlyIfMissing: true,
                     })
                   if (promoted > 0) step = 1
-                  return { _tag: "Ready" as const, context: yield* loadContext(selected) }
+                  return {
+                    _tag: "Ready" as const,
+                    context: yield* loadContext(selected),
+                    wake: promoted > 0 && (at._tag === "Fresh" || (at._tag === "BetweenTurns" && !steered)),
+                  }
                 }),
               )
               if (ready) return ready
@@ -241,7 +246,7 @@ const layer = Layer.effect(
       while (true) {
         const next = yield* advanceToStep()
         if (next._tag !== "Ready") return next
-        const continuing = yield* runStep(next.context, step, input.interruption, input.stopReason)
+        const continuing = yield* runStep(next.context, step, next.wake, input.interruption, input.stopReason)
         step++
         at = continuing ? { _tag: "Continue", step } : { _tag: "BetweenTurns" }
         entering = false
@@ -277,12 +282,15 @@ const layer = Layer.effect(
     const runStep = Effect.fn("SessionRunner.runStep")(function* (
       first: SessionContext.Loaded,
       step: number,
+      wake: boolean,
       interruption: DrainInput["interruption"],
       stopReason: DrainInput["stopReason"],
     ) {
       const sessionID = first.session.id
       let assistantMessageID = SessionMessage.ID.create()
       const retry = yield* SessionRunnerRetry.make(bus, sessionID)
+      let route = first.model.ref
+      let contribution: SessionStepItem[] | undefined
       let initial: SessionContext.Loaded | undefined = first
       let recoverOverflow = true
       let mediaRecoveries = MAX_MEDIA_RECOVERIES
@@ -297,12 +305,23 @@ const layer = Layer.effect(
             Effect.flatMap(retryAttempt === undefined ? loadContext : context.load),
           ))
         initial = undefined
+        const model = loaded.model.ref
+        if (model.id !== route.id || model.providerID !== route.providerID || model.variant !== route.variant) {
+          // Preserve the route that owns a committed contribution when selection changes during backoff.
+          if (retryAttempt !== undefined && loaded.messages.some((m) => m.id === assistantMessageID)) {
+            yield* settleAssistant(sessionID, assistantMessageID)
+            assistantMessageID = SessionMessage.ID.create()
+          }
+          route = model
+          contribution = undefined
+        }
         const estimate = SessionCompaction.estimatePrompt(loaded)
         const compacted = yield* compaction.compact({ reason: "auto", context: loaded, estimate })
         if (compacted.status === "failed") return yield* new StepFailedError({ error: compacted.error })
         if (compacted.status === "completed") {
           mediaLimits.clearSession(sessionID)
           assistantMessageID = SessionMessage.ID.create()
+          contribution = undefined
           continue
         }
         yield* compaction.precompute(Effect.succeed(loaded), estimate)
@@ -313,6 +332,7 @@ const layer = Layer.effect(
             ? CodeModeAgents.OUTPUT_TOOL
             : undefined
         const transcript = SessionModelRequest.baseTranscript({
+          primary: true,
           agent: loaded.agent.info,
           model: loaded.model,
           tools: loaded.tools,
@@ -320,6 +340,24 @@ const layer = Layer.effect(
           messages: loaded.messages,
           attachmentPaths: loaded.attachmentPaths,
         })
+        if (!contribution && (yield* hooks.has("session", "experimental.step", loaded.model.ref.providerID))) {
+          const run = Effect.runPromiseWith(yield* Effect.context())
+          const event = yield* hooks.trigger("session", "experimental.step", {
+            sessionID,
+            parentID: loaded.session.parentID,
+            model: loaded.model.ref,
+            wake,
+            previous: async (key, options) => {
+              const item = transcript.previous.get(key)
+              if (item) return { item, visible: true }
+              if (options?.compacted && loaded.messages[0]?.type === "compaction")
+                return run(SessionHistory.compactedSystem(db, sessionID, model, key))
+            },
+            system: [],
+          })
+          contribution = event.system
+        }
+        for (const item of contribution ?? []) transcript.messages.push(Message.system(item.text))
         const prepared = yield* context.request
           .primary({
             session: loaded.session,
@@ -364,6 +402,7 @@ const layer = Layer.effect(
             assistantMessageID,
             agent: loaded.agent.id,
             model: loaded.model,
+            metadata: contribution?.length ? { stepSystem: contribution } : undefined,
             prepared: {
               ...prepared,
               // A tool call can arrive during a reload; its permission check reads the session's agent.
@@ -419,6 +458,8 @@ const layer = Layer.effect(
             return outcome.needsContinuation
           }),
           Retry: Effect.fnUntraced(function* (outcome) {
+            // Step.Started already recorded the messages. The reloaded transcript now supplies them.
+            contribution = []
             retryAttempt = outcome.decision.attempt
             yield* retry
               .wait({
@@ -465,8 +506,11 @@ const layer = Layer.effect(
             if (outcome.needsContinuation) return true
             yield* bus.publish(SessionEvent.Synthetic, { sessionID, text: CONTINUE_AFTER_OUTPUT_LIMIT })
             assistantMessageID = SessionMessage.ID.create()
+            contribution = undefined
+            wake = false
           }),
           Compacted: Effect.fnUntraced(function* () {
+            contribution = undefined
             recoverOverflow = false
             mediaLimits.clearSession(sessionID)
             assistantMessageID = SessionMessage.ID.create()
