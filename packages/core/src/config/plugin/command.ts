@@ -3,6 +3,7 @@ export * as ConfigCommandPlugin from "./command.js"
 import { define } from "@opencode/plugin/effect/plugin"
 import type { Entry } from "@opencode/schema/config"
 import { ConfigCommand } from "@opencode/schema/config/command"
+import type { MessageOrigin } from "@opencode/schema/message-origin"
 import { AppProcess } from "@opencode/util/process"
 import path from "path"
 import { Effect, Result, SchemaIssue, SchemaParser } from "effect"
@@ -12,6 +13,7 @@ import { Command } from "../../command.js"
 import { Config } from "../../config.js"
 import { Location } from "../../location.js"
 import { Session } from "../../session.js"
+import { OriginFormat } from "../../session/origin-format.js"
 import { SubagentJob } from "../../session/subagent-job.js"
 import { ShellSelect } from "../../shell/select.js"
 import { FSUtil } from "@opencode/util/fs-util"
@@ -84,7 +86,10 @@ export const Plugin = define({
                   yield* sessions.prompt({
                     ...input.prompt,
                     sessionID: child.id,
-                    text: ["You are a subagent spawned by another session.", text].join("\n"),
+                    text: [OriginFormat.SUBAGENT_SPAWN_PREFIX, text].join("\n"),
+                    metadata: {
+                      origin: { type: "session", sessionID: parent.id } satisfies MessageOrigin.Session,
+                    },
                     resume: false,
                   })
                   const recovery = {

@@ -46,6 +46,7 @@ import {
   Update,
   UpdateInput,
 } from "@opencode/schema/automation"
+import type { MessageOrigin } from "@opencode/schema/message-origin"
 import type { ProjectID } from "@opencode/schema/project-id"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { Agent } from "./agent.js"
@@ -663,7 +664,11 @@ const layer = Layer.effect(
               id: messageID,
               text,
               delivery: "steer",
-              metadata: { automation: { id: record.id, name: record.name, run: number, dueAt, late } },
+              // The legacy key stays for one release, so clients that do not read origins still see an automation.
+              metadata: {
+                automation: { id: record.id, name: record.name, run: number, dueAt, late },
+                origin: { type: "automation", automationID: record.id, run: number } satisfies MessageOrigin.Automation,
+              },
             },
             complete({ ...result, note: { ...result.note, lastMessageID: messageID } }, done),
           )

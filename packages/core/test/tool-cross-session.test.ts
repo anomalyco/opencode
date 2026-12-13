@@ -76,7 +76,7 @@ describe("cross-session tools", () => {
       const created = JSON.parse(yield* run(caller.id, `tools.opencode.session.create({ prompt: "hi" })`))
       expect(created.directory).toBe(ref.directory)
       expect(yield* SessionInbox.list(db, created.sessionID)).toMatchObject([
-        { payload: { metadata: { [CrossSessionTools.originKey]: { sessionID: caller.id } } } },
+        { payload: { metadata: { origin: { type: "session", sessionID: caller.id } } } },
       ])
     }),
   )
@@ -101,7 +101,7 @@ describe("cross-session tools", () => {
         run(caller.id, `tools.opencode.session.prompt({ sessionID: "${to}", text: "hi" })`)
       expect(JSON.parse(yield* prompt(caller.id))).toEqual({ delivered: true })
       expect(yield* SessionInbox.list(db, caller.id)).toMatchObject([
-        { payload: { metadata: { [CrossSessionTools.originKey]: { sessionID: caller.id } } } },
+        { payload: { metadata: { origin: { type: "session", sessionID: caller.id } } } },
       ])
       expect(yield* prompt(subagent.id)).toContain(`Session ${subagent.id} is a subagent.`)
     }),
@@ -130,7 +130,7 @@ describe("cross-session tools", () => {
     }),
   )
 
-  it.effect("puts the origin notice before a prompt from another session", () =>
+  it.effect("puts the origin notice before a legacy prompt from another session", () =>
     Effect.gen(function* () {
       const { root } = yield* setup
       const hooks = yield* PluginHooks.Service
@@ -154,6 +154,33 @@ describe("cross-session tools", () => {
         [{ type: "text", text: "[From session ses_sender — respond normally here, do not reply back unless asked]" }],
         [{ type: "text", text: "hi" }],
       ])
+    }),
+  )
+
+  it.effect("leaves a prompt carrying metadata.origin to the runner's framing", () =>
+    Effect.gen(function* () {
+      const { root } = yield* setup
+      const hooks = yield* PluginHooks.Service
+      const caller = yield* root()
+      const event = {
+        sessionID: caller.id,
+        agent: Agent.defaultID,
+        model: Model.Ref.make({ providerID: Provider.ID.make("test"), id: Model.ID.make("test") }),
+        system: [],
+        messages: [
+          {
+            ...Message.user("hi"),
+            metadata: {
+              origin: { type: "session", sessionID: Session.ID.make("ses_sender") },
+              [CrossSessionTools.originKey]: { sessionID: Session.ID.make("ses_sender") },
+            },
+          },
+        ],
+        tools: {},
+        options: {},
+      }
+      yield* hooks.trigger("session", "context", event)
+      expect(event.messages.map((message) => message.content)).toMatchObject([[{ type: "text", text: "hi" }]])
     }),
   )
 })
