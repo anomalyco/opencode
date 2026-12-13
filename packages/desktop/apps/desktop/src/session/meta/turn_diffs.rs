@@ -578,9 +578,10 @@ impl App {
                 continue;
             }
             let path = format!(
-                "/api/session/{}/diff?from={}",
+                "/api/session/{}/diff?from={}&context={}",
                 crate::switcher::encode(&key.0),
                 crate::switcher::encode(&key.1),
+                crate::code_view::data::review::FULL_DIFF_CONTEXT,
             );
             self.turn_diffs.states.insert(key.clone(), State::Loading);
             self.job(move |server| {
