@@ -59,7 +59,6 @@ const subscriptionCatalog = (lists: { current: Record<string, readonly string[]>
         },
       ]),
     refresh: () => Effect.void,
-    killed: () => Effect.succeed(new Set()),
   })
 
 const addLegacyPlugin = Effect.fn(function* () {

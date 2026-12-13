@@ -169,7 +169,6 @@ interface MockState {
   body: string
   status: number
   etag?: string
-  killed?: string
   calls: Array<{ url: string; userAgent: string | null; ifNoneMatch?: string }>
 }
 
@@ -192,10 +191,7 @@ const makeMockClient = (state: Ref.Ref<MockState>) =>
         request,
         new Response(s.status === 304 ? null : s.body, {
           status: s.status,
-          headers: {
-            ...(s.etag ? { etag: s.etag } : {}),
-            ...(s.killed === undefined ? {} : { "x-opencode-killed": s.killed }),
-          },
+          headers: s.etag ? { etag: s.etag } : {},
         }),
       )
     }),
@@ -256,8 +252,7 @@ const provided = <A, E>(
   state: Ref.Ref<MockState>,
   cache: MockCache,
   eff: Effect.Effect<A, E, ModelsDev.Service | Bus.Service | Scope.Scope>,
-  options: ModelsDev.Options = { fetch: false },
-) => eff.pipe(Effect.provide(buildLayer(state, cache, options)))
+) => eff.pipe(Effect.provide(buildLayer(state, cache)))
 
 const initialState: MockState = {
   body: JSON.stringify(fixture),
@@ -1721,120 +1716,6 @@ describe("ModelsDev Service", () => {
       if (unrequested304?.status._tag === "Ended") {
         expect(Exit.isFailure(unrequested304.status.exit)).toBe(true)
       }
-    }),
-  )
-
-  it.live("reads the keys a successful response kills and caches them", () =>
-    Effect.gen(function* () {
-      const cache = makeCache()
-      const state = yield* Ref.make<MockState>({ ...initialState, killed: "desktop-go-onboarding, other" })
-      const killed = yield* provided(
-        state,
-        cache,
-        Effect.gen(function* () {
-          const svc = yield* ModelsDev.Service
-          yield* svc.refresh(true)
-          return yield* svc.killed()
-        }),
-        { fetch: true },
-      )
-      expect(killed).toEqual(new Set(["desktop-go-onboarding", "other"]))
-      expect(cache.values.get("models-dev:v1:killed")).toBe(JSON.stringify(["desktop-go-onboarding", "other"]))
-    }),
-  )
-
-  it.live("honours a cached kill before the first fetch after a restart", () =>
-    Effect.gen(function* () {
-      const cache = makeCache()
-      cache.values.set("models-dev:v1:killed", JSON.stringify(["desktop-go-onboarding"]))
-      const state = yield* Ref.make(initialState)
-      const killed = yield* provided(
-        state,
-        cache,
-        Effect.flatMap(ModelsDev.Service, (svc) => svc.killed()),
-      )
-      expect(killed).toEqual(new Set(["desktop-go-onboarding"]))
-      expect((yield* Ref.get(state)).calls).toEqual([])
-    }),
-  )
-
-  it.live("keeps the last kill when a refresh fails", () =>
-    Effect.gen(function* () {
-      const cache = makeCache()
-      const state = yield* Ref.make<MockState>({ ...initialState, killed: "desktop-go-onboarding" })
-      const killed = yield* provided(
-        state,
-        cache,
-        Effect.gen(function* () {
-          const svc = yield* ModelsDev.Service
-          yield* svc.refresh(true)
-          yield* Ref.update(state, (s) => ({ ...s, status: 500 }))
-          yield* svc.refresh(true)
-          return yield* svc.killed()
-        }),
-        { fetch: true },
-      )
-      expect(killed).toEqual(new Set(["desktop-go-onboarding"]))
-    }),
-  )
-
-  it.live("clears the kill when a later response omits the header, telling clients to resync", () =>
-    Effect.gen(function* () {
-      const cache = makeCache()
-      const state = yield* Ref.make<MockState>({ ...initialState, killed: "desktop-go-onboarding" })
-      const killed = yield* provided(
-        state,
-        cache,
-        Effect.gen(function* () {
-          const svc = yield* ModelsDev.Service
-          yield* svc.refresh(true)
-          const bus = yield* Bus.Service
-          const event = yield* bus.subscribe(ModelsDev.Event.Killed).pipe(
-            Stream.take(1),
-            Stream.runCollect,
-            Effect.forkScoped,
-          )
-          yield* Effect.yieldNow
-          yield* Ref.update(state, (s) => ({ ...s, killed: undefined }))
-          yield* svc.refresh(true)
-          const events = yield* Fiber.join(event)
-          return { killed: yield* svc.killed(), received: events.length, payload: events[0]?.data.killed }
-        }),
-        { fetch: true },
-      )
-      expect(killed).toEqual({ killed: new Set(), received: 1, payload: [] })
-    }),
-  )
-
-  it.live("reads the kill switch from a 304 revalidation and clears it when the header goes away", () =>
-    Effect.gen(function* () {
-      const cache = makeCache()
-      writeCache(cache, fixture)
-      const entry = cache.values.get(cacheKey) as { updatedAt: number }
-      cache.values.set(cacheKey, { ...entry, updatedAt: Date.now() - 10 * 60 * 1000, etag: 'W/"v1"' })
-      const state = yield* Ref.make<MockState>({
-        ...initialState,
-        status: 304,
-        killed: "desktop-go-onboarding",
-        etag: 'W/"v1"',
-      })
-      const result = yield* provided(
-        state,
-        cache,
-        Effect.gen(function* () {
-          const svc = yield* ModelsDev.Service
-          yield* svc.refresh()
-          const withHeader = yield* svc.killed()
-          const meta = cache.values.get(metaKey) as { updatedAt: number }
-          cache.values.set(metaKey, { ...meta, updatedAt: Date.now() - 10 * 60 * 1000 })
-          yield* Ref.update(state, (s) => ({ ...s, killed: undefined }))
-          yield* svc.refresh()
-          return { withHeader, withoutHeader: yield* svc.killed() }
-        }),
-      )
-      expect(result.withHeader).toEqual(new Set(["desktop-go-onboarding"]))
-      expect(result.withoutHeader).toEqual(new Set())
-      expect((yield* Ref.get(state)).calls.map((call) => call.ifNoneMatch)).toEqual(['W/"v1"', 'W/"v1"'])
     }),
   )
 
