@@ -37,6 +37,20 @@ use crate::App;
 #[path = "updater_progress.rs"]
 mod progress;
 
+#[cfg(target_arch = "wasm32")]
+#[path = "web_updater.rs"]
+mod web;
+#[cfg(target_arch = "wasm32")]
+pub use self::web::UpdaterFeature;
+
+/// Titlebar / sidebar pill payload for a waiting browser / PWA service-worker update.
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+pub(crate) struct WebUpdatePill {
+    pub label: String,
+    pub title: String,
+    pub busy: bool,
+}
+
 /// A button of the toast a check someone asked for ends in (`updater_progress.rs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UpdateButton {
@@ -372,6 +386,27 @@ pub(crate) fn progress_pill(app: &App) -> Option<String> {
     }
 }
 
+/// The browser / PWA titlebar pill while a newer service-worker build is ready or reloading.
+pub(crate) fn web_update_pill(app: &App) -> Option<WebUpdatePill> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        web::pill(app)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = app;
+        None
+    }
+}
+
+/// The browser / PWA update titlebar pill was pressed: apply the waiting service worker.
+pub(crate) fn web_update_pill_pressed(s: &mut App, tx: &mut Tx) {
+    #[cfg(target_arch = "wasm32")]
+    web::pill_pressed(s, tx);
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = (s, tx);
+}
+
 /// Settings › Updates' description line while a download or staging step runs.
 pub(crate) fn progress_summary(app: &App) -> Option<String> {
     #[cfg(not(target_arch = "wasm32"))]
@@ -398,7 +433,7 @@ pub(crate) fn toast_closed(s: &mut App, id: u64) {
     #[cfg(not(target_arch = "wasm32"))]
     progress::toast_closed(s, id);
     #[cfg(target_arch = "wasm32")]
-    let _ = (s, id);
+    web::toast_closed(s, id);
 }
 
 /// A button of a check's result toast was pressed.
@@ -406,7 +441,7 @@ pub(crate) fn toast_pressed(s: &mut App, id: u64, button: UpdateButton, tx: &mut
     #[cfg(not(target_arch = "wasm32"))]
     progress::pressed(s, id, button, tx);
     #[cfg(target_arch = "wasm32")]
-    let _ = (s, id, button, tx);
+    web::toast_pressed(s, id, button, tx);
 }
 
 /// The app menu's Check for Updates… item now.

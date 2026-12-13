@@ -80,7 +80,7 @@ use crate::shell::tick_cadence::{
     BG_SRV_WAKE_KEY, BgServerCadence, BgServerEvent, CadenceCells, CadencePreSnap, DockFaceSnap,
     PollCadenceDecision, PollMode, PreambleCache, QUIET_DYNAMIC_CLEAR_MASK, apply_wake,
     capture_bg_ui_stamp, ensure_wrapped_inbox_wake as wrap_inbox_wake, run_preamble,
-    step_bg_server_cadence, system_skip_flags,
+    step_bg_server_cadence, system_skip_flags, CadenceWake, WakeEffect, want_wake,
 };
 
 thread_local! {
@@ -169,6 +169,7 @@ struct TickFrame {
     preamble: Cell<PreambleCache>,
     cadence: CadenceCells,
     bg_srv_cadence: Cell<BgServerCadence>,
+    stop_wake: Cell<CadenceWake>,
     parked_wake_seq: Arc<AtomicU64>,
     host_inbox_mail_seq: Arc<AtomicU64>,
     last_hide_save_at: Cell<Option<f64>>,
@@ -226,6 +227,16 @@ pub(crate) fn should_poll_bg_servers(
     let (throttle, dragging, ui_stamp) = (can_throttle(s), is_resize_dragging(s), capture_bg_ui_stamp(s));
     let event = BgServerEvent::Poll { now, now_inst, throttle, dragging, readiness, wake_seq, ui_stamp };
     step_bg_cadence(ensure_tick_frame(s), event, tx)
+}
+
+/// ReadyNow masked future deadlines even on halves that didn't drain.
+/// Read all parked stops after restoring the active server: a successful
+/// interrupt reply can leave us waiting for an execution end that never comes.
+pub(crate) fn rearm_parked_stops(s: &App, tx: &mut Tx) {
+    if let Some(wait) = s.checkout.parked_stop_timeout(*s.now_ms) {
+        let event = BgServerEvent::AfterDrain { due: tx.clock() + wait };
+        step_bg_cadence(s.kernel.slots.untracked(&TICK_FRAME), event, tx);
+    }
 }
 
 pub(crate) fn cancel_bg_servers_wake(s: &mut App, tx: &mut Tx) {
@@ -492,6 +503,7 @@ impl Drop for SpanBatch<'_> { fn drop(&mut self) { self.finish(); } }
 fn run_poll_tail(s: &mut App, tx: &mut Tx, app_changed: bool) -> bool {
     crate::shell::memory_reclaim::poll(s, tx, app_changed);
     let pc = crate::shell::perf::poll(s, app_changed, tx);
+    incoming::flush_resync_sound(s);
     s.finish_tail_change(tx);
     crate::panels::state::flight::end_poll(s, tx);
     pc
@@ -506,6 +518,7 @@ fn run_poll_tail_profiled(batch: &mut SpanBatch<'_>, s: &mut App, tx: &mut Tx, a
         crate::shell::perf::poll(s, app_changed, tx)
     });
     batch.run_regular(tail_span, "poll.tail", || {
+        incoming::flush_resync_sound(s);
         s.finish_tail_change(tx);
         crate::panels::state::flight::end_poll(s, tx);
     });
@@ -569,7 +582,18 @@ pub(crate) fn poll_stream(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     // The next playback event is due by the clock: the window frames then too (not only when the
     // playback thread's wake arrives, which may be a frame later), as a timer asks.
     if let Some(&(at, _, _)) = s.fixture_run.playback.front() { tx.wake_at(at); }
-    changed | stop::poll(s, now, tx)
+    changed |= stop::poll(s);
+    // Parked servers use parked_readiness and rearm_parked_stops after a drain.
+    // Only the active server owns this key. Release it on confirmation,
+    // failure or resume instead of waking once more five seconds after Esc.
+    const STOP_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x5354_4f50_504f_4c4c);
+    let next = Tracked::untracked(&s.stops).next_timeout(*s.now_ms);
+    let want = next.map_or(WakeEffect::Cancel, |wait| WakeEffect::At(tx.clock() + wait));
+    let wake = &s.kernel.slots.untracked(&TICK_FRAME).stop_wake;
+    let mut armed = wake.get();
+    apply_wake(tx, STOP_WAKE_KEY, want_wake(&mut armed, want));
+    wake.set(armed);
+    changed
 }
 
 /// Arms queue/start timers and runs `submit::poll` right after rewind/fork/jump polls.
@@ -713,6 +737,7 @@ fn hide_snapshot_due(s: &mut App, now: f64) -> bool {
 /// A window shown or hidden: hidden flushes restore/draft state asynchronously (obeying
 /// [`HIDE_SNAPSHOT_COOLDOWN_SECS`] and skipping forced mid-turn preview rewrites); `wasm32` also runs full rest.
 pub(crate) fn visibility(s: &mut App, shown: bool, tx: &mut Tx) {
+    incoming::on_visibility(s, shown, tx);
     let scheduler = s.kernel.scheduler.clone();
     scheduler.run_visibility(s, shown, tx);
     if !shown && s.persists() {

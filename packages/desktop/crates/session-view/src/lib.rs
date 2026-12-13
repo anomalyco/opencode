@@ -309,6 +309,8 @@ pub trait TimelineHost: Sized + 'static {
     fn subagents_awaited(&self, _session: &str) -> usize {
         0
     }
+    /// Short description of the work an explicit background wait is watching.
+    fn background_wait_detail(&self, _session: &str) -> Option<String> { None }
     fn session_revert(&self, _session: &str) -> Option<&str> {
         None
     }
@@ -593,11 +595,12 @@ pub trait TimelineHost: Sized + 'static {
     }
     /// What sits beside the status line in a turn's lane, 8 after its words and centred on it
     /// (OpenCode (Rune)'s "Move to background" hint).
-    fn turn_tail_extra(&self, _p: &palette::Pal, _session: &str, _lane: bool) -> Option<El> {
+    fn turn_tail_extra(&self, _p: &palette::Pal, _session: &str, _turn: &str) -> Option<El> {
         None
     }
-    fn turn_tail_extra_version(&self, _session: &str) -> u64 {
-        0
+    /// The owning prompt id and stamp, including while the extra fades on a sealed turn.
+    fn turn_tail_extra_version(&self, _session: &str) -> Option<(&str, u64)> {
+        None
     }
     /// Extra elements rendered beneath an assistant turn's footer (`session.message.footer`).
     fn message_footer(&self, _p: &palette::Pal, _info: &timeline::MessageFooterInfo<'_>) -> Vec<El> {

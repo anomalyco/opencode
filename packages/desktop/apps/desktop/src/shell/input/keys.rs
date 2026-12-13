@@ -97,7 +97,25 @@ fn is_caret_key(ev: &KeyEvent) -> bool {
     ) || matches!(ev.control_binding(), Some('a' | 'b' | 'e' | 'f' | 'p' | 'n'))
 }
 
-fn overlays_and_shortcuts(s: &mut App, ev: &KeyEvent, tx: &mut Tx, include_panels: bool) -> bool {
+/// A popover can leave focus in an editor and decline a shortcut. That does
+/// not give the microphone underneath it permission to take the shortcut.
+pub(crate) fn covers_input(s: &App) -> bool {
+    s.popup.is_open() || s.plugins.overlay.is_open()
+        || !s.kernel.overlays.is_empty()
+        || (!s.dock_shown() && (crate::session::composer::secrets::has_open_draft(s)
+            || s.kernel.slots.get(&crate::suggestions::SUGGEST).state.is_open()))
+        || s.pickers().open().is_some() || s.kernel.slots.get(&crate::add_menu::ADD_MENU).open()
+        || (s.narrow() && (s.layout.narrow.tabs.is_open() || s.layout.narrow.more.is_open()))
+}
+
+/// The prompt and both question fields can keep focus under a popup. Dispatch
+/// those keys in window order, without running window accelerators on plain typing.
+pub(crate) fn field_overlay_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    (ev.key == Key::Escape || s.diag.knobs.open || covers_input(s) || crate::keymap::Bind::Dictate.matches_tx(ev, tx))
+        && overlay_key(s, ev, tx)
+}
+
+fn overlay_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // Every declared key band in `overlays::key_band::ALL` must be dispatched below.
     const _: () = assert!(crate::overlays::key_band::ALL.len() == 4);
     let overlays = s.kernel.overlay_dispatcher.clone();
@@ -106,16 +124,25 @@ fn overlays_and_shortcuts(s: &mut App, ev: &KeyEvent, tx: &mut Tx, include_panel
         || crate::glitch::key(s, ev, tx)
         || crate::demo::key(s, ev, tx)
         || overlays.handle_key_band(crate::overlays::key_band::MID, s, ev, tx)
-        || crate::dictation::key(s, ev, tx)
         || knobs::key(s, ev, tx)
         || overlays.handle_key_band(crate::overlays::key_band::LOW, s, ev, tx)
+        || (s.kernel.slots.get(&crate::add_menu::ADD_MENU).open() && s.add_key(ev, tx))
+        || (s.pickers().open().is_some() && s.picker_key(ev, tx))
+        || (!s.kernel.overlays.is_empty() && ev.key == Key::Escape && crate::escape::key(s, ev, tx))
+}
+
+fn overlays_and_shortcuts(s: &mut App, ev: &KeyEvent, tx: &mut Tx, include_panels: bool) -> bool {
+    overlay_key(s, ev, tx)
+        || (ev.key == Key::Escape && !s.dock_shown() && s.suggest_key(ev, tx))
+        || crate::escape::secret(s, ev, tx)
+        || crate::dictation::key(s, ev, tx)
         || (include_panels && s.panels_key(ev, tx))
         || (include_panels && s.opening.is_none() && s.question_key(ev, tx))
         || s.add_key(ev, tx)
         || s.draft_location_key(ev, tx)
         || crate::shortcuts::run_window_accelerators(s, ev, tx)
         || s.shortcut_without_dictation(ev, tx)
-        || ((s.pickers().open().is_some() || (!s.settings_open() && s.has_composer())) && s.picker_key(ev, tx))
+        || (s.pickers().open().is_none() && !s.settings_open() && s.has_composer() && s.picker_key(ev, tx))
 }
 
 /// Dispatches a shortcut invoked after the terminal leader key: overlays, panel/window shortcuts,

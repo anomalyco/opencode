@@ -234,7 +234,7 @@ fn view(s: &App, p: &Pal) -> El {
     if wide {
         stage_frame = stage_frame.max_w(1040.0);
     }
-    stage_frame.child(page)
+    crate::view::draft_handoff(s, stage_frame).child(page)
 }
 
 rune_register::register!(crate::stories::STORY_LIST: Story = [

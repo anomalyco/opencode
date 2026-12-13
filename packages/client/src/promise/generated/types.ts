@@ -49,7 +49,12 @@ export type PluginFeatures = { server?: true; tui?: true; rpc?: true; gui?: true
 
 export type PluginState = { status: "active" } | { status: "failed"; error: string; ref?: string }
 
-export type PluginGuiBundle = { code: string; revision: string; options: { [x: string]: JsonValue } }
+export type PluginGuiBundle = {
+  directory: string
+  manifest: string
+  revision: string
+  options: { [x: string]: JsonValue }
+}
 
 export type SessionID = string
 
@@ -3119,7 +3124,7 @@ export type ConfigEntry =
           env_secrets?: boolean
           video_generate?:
             | boolean
-            | { model?: ConfigModelShort | { providerID: string; model: string; variant?: string } }
+            | { model?: ConfigModelShort | { providerID: string; model: string; variant?: string }; duration?: number }
           part_rows?: boolean
           image_generate?:
             | boolean

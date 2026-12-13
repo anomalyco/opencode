@@ -167,6 +167,24 @@ impl RequestReads {
         !self.sessions.is_empty() && self.is_key_read_or_active(&(id.to_owned(), None))
     }
 
+    /// True while any permission/form read is in flight, queued behind the background pacer, or
+    /// awaiting retry backoff (per-session or server-wide/global).
+    pub(crate) fn has_unfinished_reads(&self) -> bool {
+        !matches!(self.pacer, BgPacer::Idle)
+            || self.sessions.values().any(|s| {
+                matches!(
+                    s,
+                    SessionRead::InFlight { .. }
+                        | SessionRead::Queued { .. }
+                        | SessionRead::Retry { .. }
+                )
+            })
+    }
+
+    pub(crate) fn reset_epoch(&self) -> u64 {
+        self.reset_epoch
+    }
+
     pub(super) fn is_settled(&self, id: &str) -> bool {
         matches!(self.sessions.get(&(id.to_owned(), None)), Some(SessionRead::Read | SessionRead::Retry { .. }))
     }

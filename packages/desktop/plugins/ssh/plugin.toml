@@ -10,3 +10,7 @@ app = "app.js"
 [[stores]]
 name = "servers"
 scope = "global"
+
+[[stores]]
+name = "forgotten"
+scope = "global"

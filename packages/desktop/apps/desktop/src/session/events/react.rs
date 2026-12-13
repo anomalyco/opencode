@@ -24,7 +24,8 @@ impl App {
         {
             promoted = self.note_start_event(ty, id, tx);
         }
-        if !matches!(self.kernel.slots.untracked(&TAIL_CHANGE), TailChange::Page)
+        if tx.window_visible()
+            && !matches!(self.kernel.slots.untracked(&TAIL_CHANGE), TailChange::Page)
             && let Some(id) = e.data["sessionID"].as_str()
             && self.showing_here(id)
         {
@@ -76,9 +77,8 @@ impl App {
                     &face.id,
                 );
                 tx.motion(opencode_ui::roll::SLIDE);
-                let gate = session_view::TimelineHost::working_state(self)
-                    .fades
-                    .launch(&face.id);
+                let gate = session_view::TimelineHost::working_state(self).fades.launch(&face.id);
+                crate::queue::QueueHost::prepare_file_delivery(self, &key, &face.face, &face.id, tx);
                 tx.launch_gated(key, face.face.clone(), gate);
                 Some(face.row.clone())
             } else {
@@ -142,7 +142,8 @@ impl App {
         };
         // Only a step the drop left open is a gap: `UNSEEN` alone marks none yet.
         let has_gap = self.transcript_edits.has_visible_gap(id);
-        if *self.route != route
+        if !tx.window_visible()
+            || *self.route != route
             || !self.timeline_fx.ends.at_end(id)
             || self.timeline_fx.ends.due(id)
             || has_gap
@@ -375,8 +376,10 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         match ty {
             "plugin.updated" => {
+                // `active(self)` also resolves to the parked server during `servers::runtime::poll_background`.
                 let srv = servers::runtime::active(self).clone();
                 crate::surfaces::browser::rpc::on_plugin_updated(self, &srv);
+                crate::plugin_host::on_sidecar_plugins_updated(self, &srv);
             }
             t if t == opencode_kit::browser_rpc::CONTROL_EVENT => {
                 let srv = servers::runtime::active(self).clone();

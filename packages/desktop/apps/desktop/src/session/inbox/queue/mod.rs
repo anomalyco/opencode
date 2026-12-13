@@ -208,11 +208,34 @@ impl QueueHost for App {
         crate::knobs::time_scale(self)
     }
 
+    fn prepare_file_delivery(&self, from: &str, target: &str, id: &str, tx: &mut Tx) {
+        if !target.ends_with("/attachments") { return; }
+        // Each tray row must have been visible itself: several launches may
+        // share the status gate in this commit.
+        let prompt = id.to_owned();
+        tx.read_presented(from, move |s: &mut App, drawn, tx| {
+            tx.local_only();
+            if let Some(([_, _, w, h], opacity)) = drawn
+                && w > 0.0 && h > 0.0 && opacity > 0.0
+            {
+                let scale = QueueHost::time_scale(s);
+                // A deferred read can run on Rune's merged frame Tx, whose clock
+                // is zero. Use the same app clock as the attachment row.
+                let now = session_view::TimelineHost::clock(s);
+                session_view::TimelineHost::working_state(s).fades.deliver_files(prompt, scale, now);
+            }
+        });
+    }
+
     fn timers_wake(&self) -> Option<&Cell<Option<f64>>> {
         Some(&self.kernel.slots.untracked(&QUEUE_OPS).armed_wake)
     }
 
     fn queue_flights(&self, session: &str) -> bool {
+        self.tray_flights(session) && self.timeline_fx.ends.at_end(session)
+    }
+
+    fn tray_flights(&self, session: &str) -> bool {
         matches!(
             &*self.route,
             Route::Session { id, server }
@@ -225,10 +248,10 @@ impl QueueHost for App {
             && !self.dock_shown()
             && session_view::TimelineHost::smooth_timeline(self)
             && !session_view::TimelineHost::reduced_motion(self)
-            && self.timeline_fx.ends.at_end(session)
     }
-    fn pending_launch_gate(&self, prompt: &str) -> Option<rune::Live<f32>> {
-        Some(session_view::TimelineHost::working_state(self).fades.launch(prompt))
+
+    fn turn_launch_gate(&self, session: &str, prompt: &str) -> Option<rune::Live<f32>> {
+        (!self.busy(session)).then(|| session_view::TimelineHost::working_state(self).fades.launch(prompt))
     }
 
     fn can_write(&self) -> bool {

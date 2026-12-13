@@ -384,6 +384,7 @@ pub(super) fn run_tail_hooks(
 
 fn run_quiet_tail_body(s: &mut App) {
     trim_session_view_tls(s, false);
+    crate::todos::rest(s, &|_| true);
     rune_kit::markdown::trim_unused();
     rune_kit::syntax::trim_unused();
     run_quiet_cleanups(s);

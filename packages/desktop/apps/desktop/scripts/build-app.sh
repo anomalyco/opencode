@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
-# Builds OpenCode (Rune).app (anomaly.opencode-rune by default) into OUT, ad-hoc signed, for the
-# OpenCode (Rune) release and PR workflows. opencode-rune-sign-macos.sh signs it with the
-# Developer ID afterwards. Local dev installs (anomaly.opencode-rune.dev) use
-# apps/desktop/scripts/bundle.sh and are never touched here.
+# Builds OpenCode.app / OpenCode Dev.app into OUT, ad-hoc signed, for the desktop release and PR
+# workflows. opencode-rune-sign-macos.sh signs it with the Developer ID afterwards. Local dev
+# installs (ai.opencode.desktop.local) use apps/desktop/scripts/bundle.sh and are never touched here.
 #
 #   apps/desktop/scripts/build-app.sh OUT
 #
 # Environment:
 #   OPENCODE_RUNE_VERSION        (stamped into apps/desktop/Cargo.toml first)
 #   OPENCODE_RUNE_BUILD_CHANNEL  (compiled in; `opencode-desktop --version` prints both)
-#   OPENCODE_RUNE_APP_NAME       (default: "OpenCode (Rune)"; "OpenCode" on the stable channel)
-#   OPENCODE_RUNE_BUNDLE_ID      (default: "anomaly.opencode-rune"; "ai.opencode.desktop" on stable)
-#   OPENCODE_RUNE_ICON           (default: "$ROOT/apps/desktop/assets/icon.icns"; the stable channel's is
-#                                 "$ROOT/apps/desktop/assets/icon-prod/icon.icns", plus its Liquid Glass
-#                                 icon.icon compiled to Assets.car when actool is there)
-#   OPENCODE_RUNE_URL_SCHEME     (default: "opencode-rune"; "opencode" on stable)
+#   OPENCODE_RUNE_APP_NAME       (default: "OpenCode" on stable, "OpenCode Dev" on dev/other)
+#   OPENCODE_RUNE_BUNDLE_ID      (default: "ai.opencode.desktop" on stable, "ai.opencode.desktop.dev" on dev,
+#                                 "ai.opencode.desktop.local" on other)
+#   OPENCODE_RUNE_ICON           (default: "$ROOT/apps/desktop/assets/icon-prod/icon.icns" on stable, plus its
+#                                 Liquid Glass icon.icon compiled to Assets.car when actool is there;
+#                                 "$ROOT/apps/desktop/assets/icon-dev/icon.icns" on dev/other)
+#   OPENCODE_RUNE_URL_SCHEME     (default: "opencode" on stable/dev; "opencode-local" on other)
 #   OPENCODE_RUNE_TARGET         (optional Cargo target triple, e.g. x86_64-apple-darwin)
 #   OPENCODE_RUNE_PROFILE        (default: "release"; e.g. "release-thin" for faster dev CI; a pull request
 #                                 from a branch with "thin-build" in its name builds release-thin)
@@ -50,20 +50,34 @@ OUT=${1:?usage: build-app.sh OUT}
 : "${OPENCODE_RUNE_VERSION:?Set OPENCODE_RUNE_VERSION}"
 : "${OPENCODE_RUNE_BUILD_CHANNEL:?Set OPENCODE_RUNE_BUILD_CHANNEL}"
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
-# The stable channel uses the production OpenCode identity and icons.
-if [ "$OPENCODE_RUNE_BUILD_CHANNEL" = stable ]; then
-  PRODUCT_NAME=OpenCode
-  DEFAULT_BUNDLE_ID=ai.opencode.desktop
-  DEFAULT_URL_SCHEME=opencode
-  ICON_DIR=$ROOT/apps/desktop/assets/icon-prod
-  DEFAULT_ICON=$ICON_DIR/icon.icns
-else
-  PRODUCT_NAME="OpenCode (Rune)"
-  DEFAULT_BUNDLE_ID=anomaly.opencode-rune
-  DEFAULT_URL_SCHEME=opencode-rune
-  ICON_DIR=
-  DEFAULT_ICON=$ROOT/apps/desktop/assets/icon.icns
-fi
+# Match official OpenCode channel identities and icons (packages/desktop/src/main/identity.ts).
+case "$OPENCODE_RUNE_BUILD_CHANNEL" in
+  stable)
+    PRODUCT_NAME=OpenCode
+    DEFAULT_BUNDLE_ID=ai.opencode.desktop
+    DEFAULT_URL_SCHEME=opencode
+    ICON_DIR=$ROOT/apps/desktop/assets/icon-prod
+    ;;
+  dev)
+    PRODUCT_NAME="OpenCode Dev"
+    DEFAULT_BUNDLE_ID=ai.opencode.desktop.dev
+    DEFAULT_URL_SCHEME=opencode
+    ICON_DIR=$ROOT/apps/desktop/assets/icon-dev
+    ;;
+  beta)
+    PRODUCT_NAME="OpenCode (Rune) Beta"
+    DEFAULT_BUNDLE_ID=anomaly.opencode-rune.beta
+    DEFAULT_URL_SCHEME=opencode-rune-beta
+    ICON_DIR=$ROOT/apps/desktop/assets
+    ;;
+  *)
+    PRODUCT_NAME="OpenCode Dev"
+    DEFAULT_BUNDLE_ID=ai.opencode.desktop.local
+    DEFAULT_URL_SCHEME=opencode-local
+    ICON_DIR=$ROOT/apps/desktop/assets/icon-dev
+    ;;
+esac
+DEFAULT_ICON=$ICON_DIR/icon.icns
 APP_NAME=${OPENCODE_RUNE_APP_NAME:-$PRODUCT_NAME}
 BUNDLE_ID=${OPENCODE_RUNE_BUNDLE_ID:-$DEFAULT_BUNDLE_ID}
 ICON_PATH=${OPENCODE_RUNE_ICON:-$DEFAULT_ICON}
@@ -79,7 +93,7 @@ export OPENCODE_RUNE_BUNDLE_ASSETS=1
 
 case "$OPENCODE_RUNE_VERSION" in
   0.0.0-dev-[0-9]*) BUILD=${OPENCODE_RUNE_VERSION#0.0.0-dev-} ;;
-  0.0.0-pr-[0-9]*-[0-9]*) BUILD=${OPENCODE_RUNE_VERSION##*-} ;;
+  0.0.0-pr-[0-9]*) BUILD=${OPENCODE_RUNE_VERSION##*-} ;;
   *) BUILD=$(printf '%s\n' "${OPENCODE_RUNE_VERSION%%-*}" | awk -F. '{ print ($1 * 10000) + ($2 * 100) + $3 }') ;;
 esac
 

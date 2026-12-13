@@ -39,6 +39,8 @@ name = "show-spend"
 
 - `contract` names the [contract version](api.md#versioning) the plugin targets. Any 1.x host runs a 1.0 plugin.
 - `entry` defaults to `init.js`, the window half. Add `app = "app.js"` for an app half.
+- `capabilities` lists the privileged [capabilities](api.md#capability) the plugin needs (for example `capabilities = ["network", "workspace-write"]`). Third-party installed and package plugins are default-deny: any undeclared privileged API call fails closed.
+- `ctx.options` exposes a frozen read-only object with the user's configured options for the plugin from `opencode.json` (or `{}` when unset).
 - The `#:schema` line gives TOML editors completion and checks from [`plugin.schema.json`](../../../plugins/plugin.schema.json).
 
 ## 2. Define a half
@@ -211,7 +213,7 @@ A plugin is its folder and nothing else: `plugin.toml`, `*.js`, `locales/*.json`
 
 `<data>` and `<config>` are `%APPDATA%\rune-opencode` on Windows and `~/Library/Application Support/rune-opencode` on macOS; Linux follows XDG.
 
-- **Trust.** A plugin can read and change files, run programs and reach the network through its services. Before an installed or overriding plugin first runs, the app asks *Enable plugin "<name>"?*. The answer holds for the plugin's files as they are: the app remembers their SHA-256, and a changed file asks again, also when you reload the plugin after editing it. The plugin runs once the answer is saved, so a crash can't run it under an OK the app then forgets. *Not now* asks again on the next launch. Turning the plugin off in Settings forgets the OK: turning it on asks again.
+- **Trust & capabilities.** Third-party installed and package plugins are default-deny and only receive the privileged capabilities declared in `plugin.toml` (`capabilities = [...]`); built-in admin APIs (`Updater`, `Plugins.UpdateAsync`, `Plugins.CheckUpdatesAsync`) stay reserved for built-in plugins. Before an installed, package, or overriding plugin first runs, the app asks *Enable plugin "<name>"?* and lists its source provenance and exact requested capabilities. The answer holds for the plugin's files as they are: the app remembers their SHA-256, and a changed file asks again, also when you reload the plugin after editing it. The plugin runs once the answer is saved, so a crash can't run it under an OK the app then forgets. *Not now* asks again on the next launch. Turning the plugin off in Settings forgets the OK: turning it on asks again.
 - **Reload.** Saving a file reloads the plugin in place in a development build, or in any build started with `--plugin-hot`. Settings › Extensions › Plugins also has Reload, and a switch that turns the plugin off.
 - **Inspect.** `opencode-desktop --plugin-index` prints every plugin, where it runs from, its state and what it contributed.
 

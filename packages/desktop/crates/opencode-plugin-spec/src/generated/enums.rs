@@ -1162,3 +1162,33 @@ string_enum! {
         MemorySparkMini = "memorySparkMini",
     }
 }
+
+string_enum! {
+    /// A privileged host capability a plugin requests in `plugin.toml` (`capabilities = [...]`). Third-party and package plugins are default-deny and must declare every privileged capability they use.
+    pub enum Capability {
+        /// Spawn local processes and listen for askpass prompts (`Process`, `Askpass`).
+        Process = "process",
+        /// Make outbound HTTP and WebSocket connections (`Http`, `WebSocket`).
+        Network = "network",
+        /// Write, rename, delete, download, or open workspace files externally (`Workspace.WriteFileAsync`, `CreateDirAsync`, `DeleteFileAsync`, `RenameFileAsync`, `SaveDownloadAsync`, `SaveFileAsAsync`, `OpenIn`).
+        WorkspaceWrite = "workspace-write",
+        /// Create, attach to, and control workspace terminals (`Terminal`).
+        Terminal = "terminal",
+        /// Send mutating requests to OpenCode servers (`Server.RequestAsync` non-GET/HEAD, `Server.PairAsync`, `Server.RpcAsync`, `Composer.SendAttachment`).
+        ServerWrite = "server-write",
+        /// Register server sources and switch connected servers (`ctx.AddServerSource`, `Servers.Connect`).
+        Servers = "servers",
+        /// Read, write, and delete credentials in the OS keychain (`Secrets`).
+        Secrets = "secrets",
+        /// Create and control embedded web views and browser tabs (`Embeds`, `Browser`, `Contracts.Use("browser")`).
+        Embeds = "embeds",
+        /// Register and control auxiliary plugin windows (`ctx.AddWindow`, `Windows`).
+        Windows = "windows",
+        /// Capture audio from the system microphone (`Audio.StartCaptureAsync`).
+        Microphone = "microphone",
+        /// Read content from the system clipboard (`System.ClipboardImageAsync`).
+        ClipboardRead = "clipboard-read",
+        /// Prevent the display or system from sleeping (`Power`).
+        Power = "power",
+    }
+}

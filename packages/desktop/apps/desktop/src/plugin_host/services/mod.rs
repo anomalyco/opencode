@@ -112,6 +112,22 @@ pub(super) fn spec_half(kind: Kind) -> opencode_plugin_spec::Half {
     }
 }
 
+/// Enforces fail-closed service-level capability gating and built-in-only admin lockouts.
+fn check_service_capability(half: &Half, name: &str) -> JsResult<()> {
+    use opencode_plugin_spec::Capability;
+    match name {
+        "Process" | "Askpass" => half.require(Capability::Process, name),
+        "Http" | "WebSocket" => half.require(Capability::Network, name),
+        "Secrets" => half.require(Capability::Secrets, name),
+        "Power" => half.require(Capability::Power, name),
+        "Embeds" | "Browser" => half.require(Capability::Embeds, name),
+        "Windows" => half.require(Capability::Windows, name),
+        "Terminal" => half.require(Capability::Terminal, name),
+        "Updater" => half.require_builtin_tier(name),
+        _ => Ok(()),
+    }
+}
+
 /// `ctx.GetService(name)`, built once per VM.
 pub fn get_service(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str) -> JsResult<Val> {
     let cached = ctx
@@ -123,6 +139,7 @@ pub fn get_service(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str) -> JsResult
     if let Some(svc) = opencode_plugin_spec::ServiceName::parse(name) {
         svc.check_half(spec_half(vmx.half.kind)).map_err(JsError::runtime)?;
     }
+    check_service_capability(&vmx.half, name)?;
     let obj = ctx.new_object(8);
     match name {
         "Sessions" | "Models" | "Server" | "Servers" | "Theme" => {

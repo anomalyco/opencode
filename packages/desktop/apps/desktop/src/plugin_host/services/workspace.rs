@@ -46,6 +46,7 @@ impl binding::Service for WorkspaceHost {
     }
 
     fn save_download_async(&self, _ctx: &mut HostCtx<'_>, name: String, content: String, done: TypedCompleter<spec::SaveResult>) -> JsResult<()> {
+        self.vmx.half.require(spec::Capability::WorkspaceWrite, "Workspace.SaveDownloadAsync")?;
         super::net::save_download_spec(name, content, done);
         Ok(())
     }
@@ -63,6 +64,7 @@ impl binding::Service for WorkspaceHost {
     }
 
     fn open_in(&self, _ctx: &mut HostCtx<'_>, app_id: String, path: String) -> JsResult<()> {
+        self.vmx.half.require(spec::Capability::WorkspaceWrite, "Workspace.OpenIn")?;
         cx::ask(&self.vmx.half.id, cx::Request::OpenIn { app: app_id, path });
         Ok(())
     }
@@ -96,6 +98,7 @@ impl binding::Service for WorkspaceHost {
     }
 
     fn write_file_async(&self, _ctx: &mut HostCtx<'_>, path: String, content: Vec<u8>, opts: Option<spec::WriteFileOptions>, done: TypedCompleter<spec::WriteFileResult>) -> JsResult<()> {
+        self.vmx.half.require(spec::Capability::WorkspaceWrite, "Workspace.WriteFileAsync")?;
         write_file(path, content, opts.unwrap_or_default(), done);
         Ok(())
     }
@@ -117,17 +120,20 @@ impl binding::Service for WorkspaceHost {
     }
 
     fn create_dir_async(&self, _ctx: &mut HostCtx<'_>, path: String, opts: Option<spec::CreateDirOptions>, done: TypedCompleter<spec::WriteFileResult>) -> JsResult<()> {
-        super::workspace_fs::create_dir_spec(path, opts.and_then(|o| o.recursive) == Some(true), done);
+        self.vmx.half.require(spec::Capability::WorkspaceWrite, "Workspace.CreateDirAsync")?;
+        super::workspace_fs::create_dir_spec(&self.vmx.half, path, opts.and_then(|o| o.recursive) == Some(true), done);
         Ok(())
     }
 
     fn delete_file_async(&self, _ctx: &mut HostCtx<'_>, path: String, opts: Option<spec::DeleteFileOptions>, done: TypedCompleter<spec::WriteFileResult>) -> JsResult<()> {
-        super::workspace_fs::delete_file_spec(path, opts.and_then(|o| o.recursive) == Some(true), done);
+        self.vmx.half.require(spec::Capability::WorkspaceWrite, "Workspace.DeleteFileAsync")?;
+        super::workspace_fs::delete_file_spec(&self.vmx.half, path, opts.and_then(|o| o.recursive) == Some(true), done);
         Ok(())
     }
 
     fn rename_file_async(&self, _ctx: &mut HostCtx<'_>, from: String, to: String, opts: Option<spec::RenameFileOptions>, done: TypedCompleter<spec::WriteFileResult>) -> JsResult<()> {
-        super::workspace_fs::rename_file_spec(from, to, opts.and_then(|o| o.overwrite) == Some(true), done);
+        self.vmx.half.require(spec::Capability::WorkspaceWrite, "Workspace.RenameFileAsync")?;
+        super::workspace_fs::rename_file_spec(&self.vmx.half, from, to, opts.and_then(|o| o.overwrite) == Some(true), done);
         Ok(())
     }
 
@@ -137,7 +143,8 @@ impl binding::Service for WorkspaceHost {
     }
 
     fn save_file_as_async(&self, _ctx: &mut HostCtx<'_>, name: String, content: Vec<u8>, done: TypedCompleter<bool>) -> JsResult<()> {
-        super::workspace_fs::save_file_as_spec(name, content, done, &self.vmx.half.id);
+        self.vmx.half.require(spec::Capability::WorkspaceWrite, "Workspace.SaveFileAsAsync")?;
+        super::workspace_fs::save_file_as_spec(&self.vmx.half, name, content, done);
         Ok(())
     }
 }

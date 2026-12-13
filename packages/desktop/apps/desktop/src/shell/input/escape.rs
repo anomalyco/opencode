@@ -12,6 +12,18 @@ use rune::{KeyEvent, Tx};
 
 use crate::App;
 
+/// The suggestions popup sits above the inline secret field; both belong
+/// only to the visible prompt, never to a question covering it.
+pub(crate) fn secret(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.key != rune::Key::Escape || ev.mods.ctrl || ev.mods.cmd || ev.mods.alt || ev.mods.shift
+        || s.dock_shown() || !crate::session::composer::secrets::has_open_draft(s)
+    {
+        return false;
+    }
+    crate::session::composer::secrets::cancel(s, tx);
+    true
+}
+
 /// Escape in the window: true when an overlay or registered page layer took it.
 pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.kernel.overlays.top().is_some_and(|top| top.dismiss_on_escape) {
@@ -26,12 +38,7 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if dispatcher.handle_escape(s, ev, tx) {
         return true;
     }
-    if !(ev.mods.ctrl || ev.mods.cmd || ev.mods.alt || ev.mods.shift)
-        && crate::session::composer::secrets::has_open_draft(s)
-    {
-        crate::session::composer::secrets::cancel(s, tx);
-        return true;
-    }
+    if secret(s, ev, tx) { return true; }
     #[cfg(not(target_arch = "wasm32"))]
     if !(ev.mods.ctrl || ev.mods.cmd || ev.mods.alt || ev.mods.shift) {
         if s.workspace_panes.browser.host.popup_tab_id().is_some() {

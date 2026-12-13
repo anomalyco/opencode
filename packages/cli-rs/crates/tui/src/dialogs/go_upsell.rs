@@ -16,6 +16,9 @@ use crate::prelude::*;
 pub const GO_URL: &str = "https://opencode.ai/go";
 const ACTIONS: [&str; 3] = ["don't show again", "dismiss", "subscribe"];
 const DAY_MS: f64 = 86_400_000.0;
+/// Go models Console serves only to workspaces that allow Global regions, which a new workspace has off. Mirrors
+/// `GLOBAL_REGION_MODELS` in `packages/util/src/go-models.ts`.
+const GLOBAL_REGION_MODELS: [&str; 3] = ["deepseek-v4-pro", "deepseek-v4-flash", "deepseek-flash"];
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Seen {
@@ -604,7 +607,11 @@ impl Connect {
         let go = local.models(|models| {
             models
                 .iter()
-                .find(|item| item.provider_id.0 == "opencode-go" && !matches!(item.status, ModelInfoStatus::Deprecated))
+                .find(|item| {
+                    item.provider_id.0 == "opencode-go"
+                        && !matches!(item.status, ModelInfoStatus::Deprecated)
+                        && !GLOBAL_REGION_MODELS.contains(&item.id.as_str())
+                })
                 .map(|item| Model::new(&item.provider_id.0, &item.id))
         });
         match go {

@@ -33,7 +33,7 @@ use rune::Tracked;
 mod heard;
 mod vault;
 
-pub use heard::heard;
+pub use heard::{StreamPendingStats, discard_member_backlog, discard_server_backlog, heard, pending_stream_stats, take_resync_owed};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use vault::browser_rpc_ver;
@@ -57,6 +57,7 @@ struct Member {
     /// Stream events applied to the copy that it hasn't reacted to yet, in order.
     heard: VecDeque<Rc<Heard>>,
     view: View,
+    resync_owed: bool,
     /// Whether this window's plugins (or fixture recorder) currently listen for
     /// `session.tool.progress` metadata; updated on `join`, `leave`, and `heard`.
     wants_tool_progress_meta: bool,
@@ -119,7 +120,7 @@ impl ServerPeer {
     pub(crate) fn has_pending_events(&self, token: u64) -> bool {
         self.stream.events.has_pending()
             || !self.stream.pending.borrow().is_empty()
-            || self.members.borrow().iter().any(|m| m.token == token && !m.heard.is_empty())
+            || self.members.borrow().iter().any(|m| m.token == token && (!m.heard.is_empty() || m.resync_owed))
     }
 
     /// Approximate heap bytes retained by queued SSE events (`stream.events`, `stream.pending`)
@@ -250,6 +251,11 @@ impl Link {
     /// Whether this server's known session list contains `sid` without swapping or subscribing.
     pub(crate) fn has_session_untracked(&self, sid: &str) -> bool {
         self.with_vault_data(|d| Tracked::untracked(&d.sessions).iter().any(|s| s.id == sid)).unwrap_or(false)
+    }
+
+    /// Read independently of inbox readiness, which can mask a future timeout.
+    pub(crate) fn next_stop_timeout(&self, now_ms: i64) -> Option<f64> {
+        self.with_vault_data(|d| Tracked::untracked(&d.stops).next_timeout(now_ms)).flatten()
     }
 
     /// Non-swapping O(1) tri-state readiness over parked `stops`, `unsent`, and `recent_reload`,
@@ -430,6 +436,7 @@ fn push_member(
         wake,
         heard: VecDeque::new(),
         view: View::Current,
+        resync_owed: false,
         wants_tool_progress_meta,
         wants_tool_event_data,
     });

@@ -60,7 +60,7 @@ pub(super) fn open_card(s: &mut App, tx: &mut Tx) {
         let dir = session_dir.clone();
         s.location.changes = Changes::Reading(dir.clone());
         s.job(move |srv| {
-            let path = format!("/api/vcs/diff?mode=working&location%5Bdirectory%5D={}", crate::switcher::encode(&dir));
+            let path = format!("/api/vcs/diff?mode=working&context=0&location%5Bdirectory%5D={}", crate::switcher::encode(&dir));
             let answer = srv.get(&path).ok().and_then(|v| {
                 let rows = v["data"].as_array().or_else(|| v.as_array())?;
                 let (a, d) = rows.iter().fold((0, 0), |(a, d), f| (a + f["additions"].as_u64().unwrap_or_default() as u32, d + f["deletions"].as_u64().unwrap_or_default() as u32));

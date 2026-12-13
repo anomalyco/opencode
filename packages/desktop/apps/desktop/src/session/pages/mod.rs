@@ -647,6 +647,7 @@ impl crate::App {
         let unsent = rune::Tracked::untracked(&self.unsent);
         let echoes = &mut self.composer_ext.attach.echoes;
         let gaps = &mut self.pages.gaps;
+        let had_gap = !page.history && !stale_cache && self.transcript_edits.has_unhealed_gap(id);
         let (first, delivered) = self.transcript_edits.edit_or_insert_with_gap(&mut self.transcripts, id, |t, first, stream_gap| {
             // Fast path: adopt worker-prepared `Transcript` directly into an empty hot transcript
             // with zero `Vec<Message>` clone, zero `shrink_to_fit`, and zero UI-thread index rebuild.
@@ -773,8 +774,7 @@ impl crate::App {
         // true across boot preview -> `LATEST` -> `Filling` -> `Idle` without flipping the
         // `"above"` spacer or row 0's top spacing.
         self.schedule_history(page, tx);
-        // A timeline read up from its end (a place kept from the last run) isn't carried to it.
-        if (first || cold) && self.route == crate::Route::here(id.clone()) { session_view::jump::settle(self, tx); }
+        if (first || cold || had_gap) && self.route == crate::Route::here(id.clone()) { session_view::line_reveal::settle(self, tx); session_view::jump::settle(self, tx); }
         // A place coming back whose row this page brought lands in this commit
         // (`session_view::returning`); one still further up waits on for the next.
         if !self.land_place(id, tx) { self.timeline_fx.ends.progress(id); }

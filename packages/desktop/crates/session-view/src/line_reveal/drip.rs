@@ -1,5 +1,7 @@
 //! Continuous leaky-bucket Adaptive Drip state machine for one streaming assistant text part.
 
+use std::num::NonZeroU64;
+
 use super::snap::{initial_stream_seed, next_reveal_offset, snap_stream_slice_with};
 use super::wake::EARLY_WAKE_GUARD;
 
@@ -18,8 +20,8 @@ const MAX_BOUNDARY_WAIT: f64 = 0.12;
 /// Small margin above [`EARLY_WAKE_GUARD`] so boundary, hold, and drain wakes land on or after
 /// their target threshold on the first poll.
 const WAKE_MARGIN: f64 = EARLY_WAKE_GUARD + 0.5e-4;
-/// Upper bound on a legitimately armed wake horizon (matches `STALL_SNAP_SECS`, guards against backward clock jumps).
-pub(super) const MAX_ARMED_SPAN: f64 = STALL_SNAP_SECS;
+/// Cover even the longest 0.4 s ink fade and its wake margin, but reject clock jumps.
+pub const MAX_ARMED_SPAN: f64 = 0.45;
 /// Settled-software streaming reveal interval (`<= 30 Hz`, ~33.3 ms) when `smoothTimelineV2` is
 /// not explicitly overridden, coalescing rapid mid-stream arrivals to latest-content while still
 /// emitting the first chunk and final completed text immediately.
@@ -99,10 +101,48 @@ impl DripRole {
     }
 }
 
+/// A late delimiter can force all the settled prefix blocks back into the
+/// full document. Seed them once, including every measurement of that edit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Document {
+    #[default]
+    Whole,
+    Split,
+    Joined(usize),
+}
+
+impl Document {
+    pub(super) fn step(&mut self, split: bool, len: usize, fade: f32) -> f32 {
+        *self = match (*self, split) {
+            (_, true) => Self::Split,
+            (Self::Split, false) => Self::Joined(len),
+            (Self::Joined(at), false) if at == len => Self::Joined(at),
+            _ => Self::Whole,
+        };
+        if matches!(self, Self::Joined(_)) { 0.0 } else { fade }
+    }
+}
+
+/// A replacement has no reveal cursor. Only a verified append chain owns
+/// a boundary between already readable bytes and newly arriving words.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Origin {
+    #[default]
+    Snapshot,
+    Append { epoch: NonZeroU64, prefix: usize },
+}
+
+impl Origin {
+    pub(super) fn prefix(self, len: usize) -> usize {
+        match self { Self::Snapshot => len, Self::Append { prefix, .. } => prefix }
+    }
+}
+
 /// Continuous leaky-bucket Adaptive Drip state for one streaming text part.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Drip {
     pub(super) phase: DripPhase,
+    pub(super) document: Document,
     pub(super) role: DripRole,
     pub(super) message: usize,
     cursor: f64,
@@ -112,22 +152,47 @@ pub(super) struct Drip {
     last_arrival: f64,
     ema_batch_dt: f64,
     last_tick: f64,
+    origin: Origin,
+    generation: Option<NonZeroU64>,
     pub(super) shown: usize,
 }
 
 impl Drip {
-    pub(super) fn new(text: &str, live: bool, already_seen: bool, reduced: bool, coalesce: bool, now: f64) -> Self {
+    pub(super) fn has_live_ink(&self) -> bool {
+        matches!(self.origin, Origin::Append { prefix, .. } if self.shown > prefix)
+    }
+
+    pub(super) fn is_current(&self, generation: Option<NonZeroU64>) -> bool {
+        generation.is_some() && generation == self.generation
+    }
+
+    /// Only a proven extension keeps the original readable prefix and cursor.
+    pub(super) fn extend(&mut self, epoch: NonZeroU64, base: usize, len: usize, generation: Option<NonZeroU64>) -> bool {
+        if let Origin::Append { epoch: current, .. } = self.origin
+            && current == epoch && (base..=len).contains(&self.last_len)
+        {
+            self.generation = generation;
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn new(text: &str, live: bool, origin: Origin, generation: Option<NonZeroU64>, reduced: bool, coalesce: bool, now: f64) -> Self {
         let len = text.len();
-        let start = if live && !already_seen && !reduced && !coalesce && len <= 256 {
-            initial_stream_seed(text)
-        } else {
+        let history = origin.prefix(len);
+        let start = if !live || reduced || coalesce || (history == 0 && len > 256) {
             len
+        } else if history > 0 {
+            history
+        } else {
+            initial_stream_seed(text)
         };
         let init_rate = ((len as f64) / 0.08).clamp(90.0, 420.0);
         Self {
             phase: if live { DripPhase::Streaming } else { DripPhase::Done },
             role: if live { DripRole::Live } else { DripRole::Settled },
             message: 0,
+            document: Document::Whole,
             cursor: start as f64,
             rate: init_rate,
             arr_rate: init_rate,
@@ -135,6 +200,8 @@ impl Drip {
             last_arrival: now,
             ema_batch_dt: 0.065,
             last_tick: now,
+            origin,
+            generation,
             shown: start,
         }
     }
@@ -143,10 +210,10 @@ impl Drip {
         self.shown < self.last_len || matches!(self.phase, DripPhase::Inking { .. })
     }
 
-    /// Stop changes the producer, not the cursor. A trailing append after the last
-    /// boundary starts at the displayed prefix, never from zero or the new end.
+    /// Keep the last released words mounted through their fade. Stop may
+    /// still be followed by trailing deltas, even after the fade settles.
     pub(super) fn advance(&mut self, ev: DripEvent<'_>, fade: f64, open: bool) -> DripEffects {
-        if self.role != DripRole::Interrupted || ev.instant || ev.text.len() < self.last_len {
+        if ev.live || ev.superseded || ev.coalesce || fade <= 0.0 || ev.text.len() < self.last_len {
             return self.step(ev);
         }
         let now = ev.now;
@@ -162,12 +229,12 @@ impl Drip {
         let mut fx = if until.is_some() {
             DripEffects { shown_changed: false, next_wake: None }
         } else {
-            self.step(DripEvent { coalesce: false, ..ev })
+            self.step(ev)
         };
-        if self.shown == self.last_len {
+        if self.shown == self.last_len && self.has_live_ink() {
             let until = until.unwrap_or(now + fade);
             self.phase = if now < until {
-                fx.next_wake = Some(until - now);
+                fx.next_wake = Some(until - now + WAKE_MARGIN);
                 DripPhase::Inking { until }
             } else if open {
                 DripPhase::AwaitingEnd

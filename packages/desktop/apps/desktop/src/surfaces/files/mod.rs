@@ -158,6 +158,10 @@ impl FilesHost for App {
 
     fn visibility_stamp(&self) -> Option<u64> { reply::visibility_stamp(self) }
 
+    fn is_route_side_effects_armed(&self) -> bool {
+        crate::session::meta::open::is_route_side_effects_armed(self)
+    }
+
     fn visible_file_tabs(&self) -> Vec<(String, String)> {
         let Some(view_sid) = self.active_session_id() else {
             return Vec::new();

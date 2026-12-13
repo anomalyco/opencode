@@ -1,6 +1,6 @@
 {
   "$comment": "The OpenCode plugin contract: the single source of truth for TypeScript plugin declarations (plugins/opencode.d.ts), plugin.toml schema, API docs and the host's Rust decoders. Edit this file, then run `cargo run -p opencode-plugin-spec -- --write`. Type strings use the canonical contract DSL; `integer` is a whole number (JS `number`), `buffer` maps to `Uint8Array`, and `*Async` methods return `Promise<T>`.",
-  "contract": "1.19",
+  "contract": "1.20",
   "versioning": {
     "format": "MAJOR.MINOR",
     "rules": [
@@ -568,6 +568,20 @@
       { "value": "stageRing", "since": "1.19", "doc": "Hollow stage attribution donut ring with 1.5° radial kerf cuts." },
       { "value": "memorySpark", "since": "1.19", "doc": "Process memory area sparkline with dashed peak line, rest-reclaim tick, dashed heap live line and endpoint dot." },
       { "value": "memorySparkMini", "since": "1.19", "doc": "Compact process memory area sparkline for the vertical tape strip." }
+    ] },
+    { "name": "Capability", "rust": true, "doc": "A privileged host capability a plugin requests in `plugin.toml` (`capabilities = [...]`). Third-party and package plugins are default-deny and must declare every privileged capability they use.", "values": [
+      { "value": "process", "since": "1.20", "doc": "Spawn local processes and listen for askpass prompts (`Process`, `Askpass`)." },
+      { "value": "network", "since": "1.20", "doc": "Make outbound HTTP and WebSocket connections (`Http`, `WebSocket`)." },
+      { "value": "workspace-write", "since": "1.20", "doc": "Write, rename, delete, download, or open workspace files externally (`Workspace.WriteFileAsync`, `CreateDirAsync`, `DeleteFileAsync`, `RenameFileAsync`, `SaveDownloadAsync`, `SaveFileAsAsync`, `OpenIn`)." },
+      { "value": "terminal", "since": "1.20", "doc": "Create, attach to, and control workspace terminals (`Terminal`)." },
+      { "value": "server-write", "since": "1.20", "doc": "Send mutating requests to OpenCode servers (`Server.RequestAsync` non-GET/HEAD, `Server.PairAsync`, `Server.RpcAsync`, `Composer.SendAttachment`)." },
+      { "value": "servers", "since": "1.20", "doc": "Register server sources and switch connected servers (`ctx.AddServerSource`, `Servers.Connect`)." },
+      { "value": "secrets", "since": "1.20", "doc": "Read, write, and delete credentials in the OS keychain (`Secrets`)." },
+      { "value": "embeds", "since": "1.20", "doc": "Create and control embedded web views and browser tabs (`Embeds`, `Browser`, `Contracts.Use(\"browser\")`)." },
+      { "value": "windows", "since": "1.20", "doc": "Register and control auxiliary plugin windows (`ctx.AddWindow`, `Windows`)." },
+      { "value": "microphone", "since": "1.20", "doc": "Capture audio from the system microphone (`Audio.StartCaptureAsync`)." },
+      { "value": "clipboard-read", "since": "1.20", "doc": "Read content from the system clipboard (`System.ClipboardImageAsync`)." },
+      { "value": "power", "since": "1.20", "doc": "Prevent the display or system from sleeping (`Power`)." }
     ] }
   ],
   "types": [
@@ -2629,6 +2643,7 @@
       { "name": "id", "kind": "field", "type": "string", "halves": ["window", "app"], "doc": "The plugin's id." },
       { "name": "half", "kind": "field", "type": "Half", "halves": ["window", "app"], "doc": "Which half this is." },
       { "name": "contract", "kind": "field", "type": "string", "halves": ["window", "app"], "doc": "The contract version the host implements, such as `\"1.0\"`." },
+      { "name": "options", "kind": "field", "type": "Readonly<{ [string]: unknown }>", "halves": ["window", "app"], "since": "1.20", "doc": "Read-only user-configured options for this plugin from `opencode.json` or package configuration." },
       { "name": "CreateSignal", "kind": "method", "generics": "T...", "sig": "() -> ScriptSignal<T...>", "halves": ["window", "app"], "doc": "A signal this plugin fires itself." },
       { "name": "CreateEditor", "kind": "method", "sig": "(initial: string?) -> Editor", "halves": ["window"], "doc": "A host-owned text field's content. The n-th editor a setup creates is the same field after a hot reload." },
       { "name": "BindHotState", "kind": "method", "sig": "(save: () -> any, load: (state: any) -> ()) -> ()", "halves": ["window", "app"], "doc": "Carries plain data across a hot reload: the host calls `save` on the old code and `load` on the new." }
@@ -3147,6 +3162,7 @@
       { "name": "app", "type": "string", "pattern": "^[A-Za-z0-9_./-]+\\.js$", "doc": "The app half's module, such as `\"app.js\"`. Omit it for a plugin with no app half." },
       { "name": "os", "type": "enum[]", "enum": "Platform", "doc": "The platforms it runs on. Omit it for all." },
       { "name": "channels", "type": "enum[]", "enum": "Channel", "doc": "The app channels it loads in. Omit it for all." },
+      { "name": "capabilities", "type": "enum[]", "enum": "Capability", "doc": "Privileged host capabilities this plugin requests. Third-party and package plugins are default-deny and must declare every privileged capability they call." },
       { "name": "authors", "type": "string[]", "doc": "Its authors." },
       { "name": "homepage", "type": "string", "format": "uri", "doc": "Its homepage." },
       { "name": "license", "type": "string", "doc": "An SPDX license expression." },

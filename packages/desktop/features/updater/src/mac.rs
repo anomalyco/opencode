@@ -37,11 +37,16 @@ use self::receipt::{
 
 pub use self::bundle::{BundleInfo, bundle_info, bundle_root_from_exe, verify_bundle};
 
-/// Stable uses OpenCode Desktop's production ID (`packages/desktop/src/main/identity.ts`).
-pub const TEAM_BUNDLE_ID: &str = if feed::STABLE { "ai.opencode.desktop" } else { "anomaly.opencode-rune" };
+/// Channel bundle IDs eligible for team updates (`packages/desktop/src/main/identity.ts`;
+/// beta retains its pre-consolidation ID `anomaly.opencode-rune.beta`).
+pub const TEAM_BUNDLE_ID: &str = match option_env!("OPENCODE_RUNE_BUILD_CHANNEL") {
+    Some(ch) if matches!(ch.as_bytes(), b"stable") => "ai.opencode.desktop",
+    Some(ch) if matches!(ch.as_bytes(), b"beta") => "anomaly.opencode-rune.beta",
+    _ => "ai.opencode.desktop.dev",
+};
 
 /// Only the bundle the team release feed publishes updates (never local dev builds,
-/// `anomaly.opencode-rune.dev`, or a pull request's). A staged update must carry the running
+/// `ai.opencode.desktop.local`, or a pull request's). A staged update must carry the running
 /// bundle's own id (`verify_bundle`).
 pub fn is_updatable_bundle_id(bundle_id: &str) -> bool {
     bundle_id == TEAM_BUNDLE_ID

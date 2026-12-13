@@ -80,6 +80,7 @@ pub(super) fn draft_region(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
     if *s.diag.debug {
         col()
             .key("draft-debug-wrap")
+            .paint_order(-1)
             .transition(rune::Transition::none())
             .grow(1.0)
             .w_full()

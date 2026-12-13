@@ -668,8 +668,8 @@
             }
           }
         },
-        "description": "Read an active plugin's prebuilt CommonJS `./gui-experimental` bundle. Desktop app windows run its default export; the desktop app's main process runs its `main` export. Fails with not found when no active plugin has the id or the plugin exports no `./gui-experimental`.",
-        "summary": "Read plugin GUI bundle"
+        "description": "Read an active plugin's Psychoscript `./gui-experimental` manifest descriptor (`directory`, `manifest`, `revision`, and `options`). Fails with not found when no active plugin has the id or the plugin exports no supported `./gui-experimental` manifest.",
+        "summary": "Read plugin GUI manifest"
       }
     },
     "/api/plugin/check": {
@@ -21714,6 +21714,11 @@
                             "additionalProperties": false
                           }
                         ]
+                      },
+                      "duration": {
+                        "type": "integer",
+                        "maximum": 9007199254740991,
+                        "exclusiveMinimum": 0
                       }
                     },
                     "additionalProperties": false
@@ -27485,7 +27490,10 @@
       "Plugin.GuiBundle": {
         "type": "object",
         "properties": {
-          "code": {
+          "directory": {
+            "type": "string"
+          },
+          "manifest": {
             "type": "string"
           },
           "revision": {
@@ -27495,7 +27503,7 @@
             "type": "object"
           }
         },
-        "required": ["code", "revision", "options"],
+        "required": ["directory", "manifest", "revision", "options"],
         "additionalProperties": false
       },
       "Plugin.ID": {

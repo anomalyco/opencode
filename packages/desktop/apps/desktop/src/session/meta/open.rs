@@ -136,16 +136,6 @@ impl PendingRouteSideEffects {
 pub(crate) static PENDING_SIDE_EFFECTS: opencode_kernel::Slot<PendingRouteSideEffects> =
     opencode_kernel::Slot::new();
 
-fn sync_files_route_defer(s: &App) {
-    let Some(pane) = s.kernel.slots.try_untracked(&crate::files::FILES) else { return };
-    let state = match s.kernel.slots.untracked(&PENDING_SIDE_EFFECTS) {
-        PendingRouteSideEffects::Idle => None,
-        PendingRouteSideEffects::ArmedImmediate { .. } => Some(crate::files::poll::RouteSettleDefer::Immediate),
-        PendingRouteSideEffects::Armed { settle_at, .. } => Some(crate::files::poll::RouteSettleDefer::Until { settle_at: *settle_at }),
-    };
-    crate::files::poll::set_route_settle_defer(pane, state);
-}
-
 fn route_matches_target(s: &App, target: &SideEffectsTarget) -> bool {
     let active = crate::servers::runtime::active(s);
     match (target, rune::Tracked::untracked(&s.route)) {
@@ -161,7 +151,6 @@ fn route_matches_target(s: &App, target: &SideEffectsTarget) -> bool {
 }
 
 fn apply_side_effects_effect(s: &mut App, effect: SideEffectsEffect, tx: &mut Tx) -> bool {
-    sync_files_route_defer(s);
     match effect {
         SideEffectsEffect::None => false,
         SideEffectsEffect::WakeAt(due) => {
@@ -268,7 +257,6 @@ pub(crate) fn arm_draft_side_effects(s: &mut App, draft_id: &str, mode: OpenMode
 /// immediately opening a fresh target).
 pub(crate) fn cancel_pending_side_effects(s: &mut App, tx: &mut Tx) {
     if matches!(s.kernel.slots.untracked(&PENDING_SIDE_EFFECTS), PendingRouteSideEffects::Idle) {
-        sync_files_route_defer(s);
         return;
     }
     let effect = s.kernel.slots.get_mut(&PENDING_SIDE_EFFECTS).step(SideEffectsEvent::Cancel);
