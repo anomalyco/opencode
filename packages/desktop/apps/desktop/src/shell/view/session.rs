@@ -206,8 +206,8 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
     let content_inputs = (page_key, header_target, timeline_area_base, header_page_inputs, composer_surfaces_ver, pill_tip_ver);
     let body_key = if page_key == "conversation" { "conversation-body" } else { "session-body" };
     let content = rune::region_with(body_key, content_inputs, || {
-    let (pill_count, pill_list, pills_rev, pill_lift_bits) = match displayed {
-        Some(shown) => {
+    let (pill_count, pill_list, pills_rev) = match displayed {
+        Some(_) => {
             let child = s.session_untracked(id).is_some_and(|i| i.parent.is_some());
             // Pills sit outside `"timeline-fade"` and inside their own `"session-pills-{id}"`
             // region (excluding `shown_stamp` and `s.line_hold`) so job updates never dirty
@@ -235,21 +235,19 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
                 ),
             );
             let pills_inputs = (native_pills_inputs, composer_surfaces_ver, pill_tip_ver);
-            let (pill_count, pill_list, pills_rev) = if child || location_missing {
+            if child || location_missing {
                 (0, Vec::new(), 0)
             } else {
                 pills_region(s, p, id, pills_inputs, native_pills_inputs, pill_tip_ver)
-            };
-            let pill_lift_bits = session_view::jump::pills_lift(s, shown, pill_count > 0).to_bits();
-            (pill_count, pill_list, pills_rev, pill_lift_bits)
+            }
         }
-        None => (0, Vec::new(), 0, 0),
+        None => (0, Vec::new(), 0),
     };
     let has_pills = pill_count > 0;
     let content_prefix = if page_key == "conversation" { "conversation-content-" } else { "session-content-" };
     let (mut content_key_buf, mut content_key_owned) = ([0u8; 160], String::new());
     let content_key = stack_region_key(&mut content_key_buf, &mut content_key_owned, content_prefix, header_target);
-    let timeline_area_inputs = (timeline_area_base, pill_count, pill_lift_bits, pills_rev);
+    let timeline_area_inputs = (timeline_area_base, pill_count, pills_rev);
     let timeline = rune::region_with(content_key, timeline_area_inputs, || {
         let area = match displayed {
             Some(shown) => {
@@ -271,7 +269,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
                             web_gen,
                             device_scale,
                             shown_extras,
-                            (has_pills, pill_lift_bits, timeline_pose),
+                            (has_pills, timeline_pose),
                             (loading, opening_err),
                             session_chrome_id,
                             children_stamp,
@@ -287,7 +285,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
                             .on_focus_change(|s: &mut App, focused, _| {
                                 if focused { crate::panels::blur_side_focus(s); }
                             });
-                        session_view::jump::timeline_scroll_with_top(s, p, shown, scroll, has_pills, top)
+                        session_view::jump::timeline_scroll_with_top(s, p, shown, scroll, top)
                     });
                     // Previous and Next message read the prompt in view from where it lies (`message_nav`).
                     // Scope scrollbar hover to the timeline area above `composer_dock`, matching

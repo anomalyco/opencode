@@ -34,7 +34,7 @@ pub(super) fn crowded_lift() -> f32 { super::lane(true) + 8.0 }
 
 /// Highest occupied point above the composer, including the detached tab's raised pills.
 pub(crate) fn overlay_clearance() -> f32 {
-    let floating = crowded_lift().max(LIFT_DEFAULT) + DISC.max(super::chip_height());
+    let floating = crowded_lift().max(LIFT_DEFAULT) + super::chip_height();
     let rim = TAB_DETACHED_LIFT + TAB_H + 6.0 + super::chip_height();
     floating.max(rim)
 }
@@ -79,18 +79,16 @@ impl JumpStyle {
 
     pub fn next(self) -> Self { Self::from_index((self.index() + 1) % Self::ALL.len()) }
 
-    /// Fallback width estimate (points) used before the button's first layout pass so narrow
-    /// panes avoid any first-frame overlap with the subagent activity capsule.
-    pub const fn approx_width(self, streaming: bool) -> f32 {
-        match self {
-            Self::Today | Self::OpaqueCircle | Self::FrostedCircle => 32.0,
-            Self::SubagentsPill => 78.0,
+    pub(super) fn fixed_width(self) -> Option<f32> {
+        Some(match self {
+            Self::Today => super::chip_height(),
+            Self::OpaqueCircle | Self::FrostedCircle => DISC,
             Self::SoftDome => 30.0,
             Self::SlimSquircle => 28.0,
             Self::WideCapsule => 44.0,
-            Self::LatestPill => if streaming { 92.0 } else { 78.0 },
             Self::ComposerTab => TAB_W,
-        }
+            Self::SubagentsPill | Self::LatestPill => return None,
+        })
     }
 }
 
@@ -212,7 +210,7 @@ pub fn face_styled(
     rim_attached: bool,
 ) -> El {
     match style {
-        JumpStyle::Today => face_today(p, knobs.get(&CAPSULE_RADIUS)),
+        JumpStyle::Today => face_today(p, knobs),
         JumpStyle::SubagentsPill => face_subagents_pill(p, knobs),
         JumpStyle::OpaqueCircle => face_opaque_circle(p),
         JumpStyle::SoftDome => face_soft_dome(p),
@@ -225,15 +223,14 @@ pub fn face_styled(
 }
 
 /// Keep the arrow clear of the last line at rest and legible over scrolling text.
-pub fn face_today(p: &Pal, radius: f32) -> El {
+pub fn face_today(p: &Pal, knobs: &Knobs) -> El {
     let side = super::chip_height();
     let button = attach_button(el(), p, false)
         .size(side, side)
-        .radius(radius)
+        .radius(knobs.get(&CAPSULE_RADIUS))
         .center()
-        .fill(surface_fill(p))
         .child(icon(&ARROW_DOWN_LEGACY, 16.0).color(p.text));
-    forced_or(button, p, |el| el.elevate(p.raised))
+    capsule_surface(button, p, knobs)
 }
 
 /// `1`: `Subagents pill` — matches every surface, radius, `0.5 pt` hairline ring, raised shadow,
@@ -241,13 +238,16 @@ pub fn face_today(p: &Pal, radius: f32) -> El {
 /// crisp `12 pt` muted arrow and muted `12 px` `"Latest"` label shifted onto the exact vertical
 /// glyph baseline of the `"2 subagents"` capsule beside it.
 fn face_subagents_pill(p: &Pal, knobs: &Knobs) -> El {
-    let solid = if p.forced { 1.0 } else { knobs.get(&CAPSULE_FILL) };
-    let bg = surface_fill(p);
     let arrow_ink = if p.forced { p.text } else { p.icon_muted };
     let label_ink = if p.forced { p.text } else { p.muted };
-    let pill = latest_pill_row(p, UI_SMALL, arrow_ink, label_ink, 8.5, 10.0, knobs.get(&CAPSULE_RADIUS))
-        .fill(bg.alpha(bg.a * solid));
-    forced_or(pill, p, |el| {
+    let pill = latest_pill_row(p, UI_SMALL, arrow_ink, label_ink, 8.5, 10.0, knobs.get(&CAPSULE_RADIUS));
+    capsule_surface(pill, p, knobs)
+}
+
+fn capsule_surface(node: El, p: &Pal, knobs: &Knobs) -> El {
+    let solid = if p.forced { 1.0 } else { knobs.get(&CAPSULE_FILL) };
+    let bg = surface_fill(p);
+    forced_or(node.fill(bg.alpha(bg.a * solid)), p, |el| {
         let [far, near, ring, edge] = p.raised;
         let thin = |sh: Shadow| Shadow { color: sh.color.alpha(sh.color.a * solid), ..sh };
         let ring = Shadow { color: p.border_muted.mix(ring.color, knobs.get(&CAPSULE_RING)), ..ring };
