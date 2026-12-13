@@ -238,8 +238,10 @@ function dispatch(
           hasPersistentPtyConnectTicketURL(url) ||
           hasMcpClientTicketURL(url))) ||
         ((request.method === "GET" || request.method === "HEAD") && hasMachineFileTicketURL(url)))
+    const pairingConnect =
+      url !== undefined && (request.method === "GET" || request.method === "POST") && isPairingConnectURL(url)
     if (
-      !(url !== undefined && isPairingConnectURL(url)) &&
+      !pairingConnect &&
       (!ready ||
         (!ticket &&
           !hasBrowserTunnelUpgrade(request) &&

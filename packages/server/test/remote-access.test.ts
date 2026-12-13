@@ -58,6 +58,7 @@ it.live("experimental.server.pair deny refuses pairing, paired devices and other
 
     expect(yield* request("/api/pair", { method: "POST", authorization: password })).toMatchObject(forbidden)
     expect(yield* request("/auth/connect/code")).toMatchObject(forbidden)
+    expect(yield* request("/auth/connect/code", { method: "POST" })).toMatchObject(forbidden)
     expect(yield* request("/api/info", { authorization: session })).toMatchObject(forbidden)
     expect(yield* request("/api/info", { cookie })).toMatchObject(forbidden)
     expect(yield* request("/api/info", { authorization: password, peer: "192.168.1.20" })).toMatchObject(forbidden)

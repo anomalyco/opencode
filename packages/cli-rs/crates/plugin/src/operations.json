@@ -2,6 +2,7 @@
 "server.info":{"method":"GET","path":"/api/info","fields":[],"body":null,"reply":"json"},
 "server.pair":{"method":"POST","path":"/api/pair","fields":[],"body":null,"reply":"json"},
 "server.connect":{"method":"GET","path":"/auth/connect/:code","fields":[["code","params",false,"string"]],"body":null,"reply":"json"},
+"server.connectToken":{"method":"POST","path":"/auth/connect/:code","fields":[["code","params",false,"string"]],"body":null,"reply":"json"},
 "location.get":{"method":"GET","path":"/api/location","fields":[["location","query",true,"{ directory: string? }?"]],"body":null,"reply":"json"},
 "location.reload":{"method":"POST","path":"/api/location/reload","fields":[],"body":null,"reply":"empty"},
 "agent.list":{"method":"GET","path":"/api/agent","fields":[["location","query",true,"{ directory: string? }?"]],"body":null,"reply":"json"},

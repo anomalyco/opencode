@@ -2,6 +2,7 @@
 "server.info":{},
 "server.pair":{},
 "server.connect":{"code":"s0"},
+"server.connectToken":{"code":"s0"},
 "location.get":{"location":{"directory":"s3"}},
 "location.reload":{},
 "agent.list":{"location":{"directory":"s3"}},

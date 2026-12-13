@@ -3951,6 +3951,10 @@ export type ServerConnectInput = { readonly code: string }
 
 export type ServerConnectOutput = PairingSession
 
+export type ServerConnectTokenInput = { readonly code: string }
+
+export type ServerConnectTokenOutput = PairingSession
+
 export type LocationGetInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 
 export type LocationGetOutput = LocationPublicInfo

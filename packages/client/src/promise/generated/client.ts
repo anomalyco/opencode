@@ -3,6 +3,8 @@ import type {
   ServerPairOutput,
   ServerConnectInput,
   ServerConnectOutput,
+  ServerConnectTokenInput,
+  ServerConnectTokenOutput,
   LocationGetInput,
   LocationGetOutput,
   LocationReloadOutput,
@@ -572,6 +574,17 @@ export function make(options: ClientOptions) {
         request<ServerConnectOutput>(
           {
             method: "GET",
+            path: `/auth/connect/${encodeURIComponent(input.code)}`,
+            successStatus: 200,
+            declaredStatuses: [400, 401, 403],
+            empty: false,
+          },
+          requestOptions,
+        ),
+      connectToken: (input: ServerConnectTokenInput, requestOptions?: RequestOptions) =>
+        request<ServerConnectTokenOutput>(
+          {
+            method: "POST",
             path: `/auth/connect/${encodeURIComponent(input.code)}`,
             successStatus: 200,
             declaredStatuses: [400, 401, 403],

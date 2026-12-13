@@ -78,4 +78,18 @@ export const ServerGroup = HttpApiGroup.make("server.server")
       }),
     ),
   )
+  .add(
+    HttpApiEndpoint.post("server.connectToken", PAIRING_CONNECT_PATH, {
+      params: { code: Schema.String },
+      success: PairingSession,
+      error: [UnauthorizedError, ForbiddenError],
+    }).annotateMerge(
+      OpenApi.annotations({
+        identifier: "server.connectToken",
+        summary: "Redeem pairing code for token",
+        description:
+          "Redeem a single-use pairing code and return a session token to send explicitly via Authorization: Basic, without setting a cookie.",
+      }),
+    ),
+  )
   .annotateMerge(OpenApi.annotations({ title: "server" }))

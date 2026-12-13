@@ -9,6 +9,8 @@ import type {
   ServerPairOutput,
   ServerConnectInput,
   ServerConnectOutput,
+  ServerConnectTokenInput,
+  ServerConnectTokenOutput,
   LocationGetInput,
   LocationGetOutput,
   LocationReloadOutput,
@@ -440,10 +442,16 @@ const EndpointServerConnect = (raw: RawClient["server.server"]) => (input: Serve
     raw["server.connect"]({ params: { code: input["code"] } }).pipe(Effect.mapError(mapClientError)),
   )
 
+const EndpointServerConnectToken = (raw: RawClient["server.server"]) => (input: ServerConnectTokenInput) =>
+  preserveEffect<ServerConnectTokenOutput>()(
+    raw["server.connectToken"]({ params: { code: input["code"] } }).pipe(Effect.mapError(mapClientError)),
+  )
+
 const adaptGroupServer = (raw: RawClient["server.server"]) => ({
   info: EndpointServerInfo(raw),
   pair: EndpointServerPair(raw),
   connect: EndpointServerConnect(raw),
+  connectToken: EndpointServerConnectToken(raw),
 })
 
 const EndpointLocationGet = (raw: RawClient["server.location"]) => (input?: LocationGetInput) =>

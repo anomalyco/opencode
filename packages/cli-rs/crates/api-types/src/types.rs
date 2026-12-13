@@ -54,6 +54,15 @@ pub struct PairingSession {
 /// Output of `Client::server_connect`.
 pub type ServerConnectOutput = PairingSession;
 
+/// Input of `Client::server_connect_token`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ServerConnectTokenInput {
+    pub code: String,
+}
+
+/// Output of `Client::server_connect_token`.
+pub type ServerConnectTokenOutput = PairingSession;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct LocationQueryInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]

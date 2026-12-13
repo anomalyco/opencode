@@ -5805,6 +5805,9 @@ declare module "opencode:plugin" {
       connect: (input: {
         code: string
       }) => Promise<PairingSession>
+      connectToken: (input: {
+        code: string
+      }) => Promise<PairingSession>
       info: (input?: {}) => Promise<ServerInfo>
       pair: (input?: {}) => Promise<PairingCode>
     }

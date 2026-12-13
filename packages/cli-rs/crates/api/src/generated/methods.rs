@@ -23,6 +23,7 @@ impl Client {
     endpoint!(" `GET /api/info` (`info`)", server_info, server_info_call, json, ServerInfoOutput);
     endpoint!(" `POST /api/pair` (`pair`)", server_pair, server_pair_call, json, ServerPairOutput);
     endpoint!(" `GET /auth/connect/:code` (`connect`)", server_connect, server_connect_call, json, ServerConnectOutput, input: ServerConnectInput);
+    endpoint!(" `POST /auth/connect/:code` (`connectToken`)", server_connect_token, server_connect_token_call, json, ServerConnectTokenOutput, input: ServerConnectTokenInput);
     endpoint!(" `GET /api/location` (`get`)", location_get, location_get_call, json, LocationGetOutput, input: LocationGetInput);
     endpoint!(" `POST /api/location/reload` (`reload`)", location_reload, location_reload_call, empty, ());
     endpoint!(" `GET /api/agent` (`list`)", agent_list, agent_list_call, json, AgentListOutput, input: AgentListInput);

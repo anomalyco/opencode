@@ -123,7 +123,7 @@ export const authorizationLayer = Layer.effect(
               route.route.path === PERSISTENT_PTY_CONNECT_PATH ||
               route.route.path === MCP_CLIENT_PATH) &&
             singleSearchParam(params, PTY_CONNECT_TICKET_QUERY) !== undefined) ||
-          route.route.path === PAIRING_CONNECT_PATH
+          ((request.method === "GET" || request.method === "POST") && route.route.path === PAIRING_CONNECT_PATH)
         )
           return yield* effect
         // A machine's link takes no server password: a worker holding it could call the whole API. Only a WebSocket

@@ -61,5 +61,15 @@ export const ServerHandler = HttpApiBuilder.group(Api, "server.server", (handler
           )
         }),
       )
+      .handle(
+        "server.connectToken",
+        Effect.fnUntraced(function* (ctx) {
+          yield* allowed
+          const token = (yield* pairing.consume(ctx.params.code)) ? ServerAuth.issueSession(auth) : undefined
+          if (token === undefined)
+            return yield* new UnauthorizedError({ message: "Pairing link expired or already used" })
+          return HttpServerResponse.jsonUnsafe({ token }, { headers: { "cache-control": "no-store" } })
+        }),
+      )
   }),
 )

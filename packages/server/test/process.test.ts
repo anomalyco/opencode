@@ -234,6 +234,69 @@ it.live("pairing links sign in browsers with a cookie and API clients with a tok
   }),
 )
 
+it.live("POST /auth/connect/:code redeems a pairing code for a session token without setting a cookie", () =>
+  Effect.gen(function* () {
+    const server = yield* ServerProcess.start<never, never>({
+      hostname: "127.0.0.1",
+      port: 0,
+      password: "secret",
+      app: { version: "test-version" },
+      database: { path: ":memory:" },
+      models: { fetch: false },
+    })
+    const base = HttpServer.formatAddress(server.address)
+    const request = (pathname: string, init?: RequestInit) =>
+      Effect.promise(() => fetch(new URL(pathname, base), { redirect: "manual", ...init }))
+    const pair = Effect.gen(function* () {
+      const response = yield* request("/api/pair", {
+        method: "POST",
+        headers: { authorization: `Basic ${btoa("opencode:secret")}` },
+      })
+      expect(response.status).toBe(200)
+      return (yield* Effect.promise(() => response.json())) as { code: string; expires_in: number }
+    })
+
+    const issued = yield* pair
+    const preflight = yield* request(`/auth/connect/${issued.code}`, {
+      method: "OPTIONS",
+      headers: {
+        origin: "http://localhost:3000",
+        "access-control-request-method": "POST",
+      },
+    })
+    expect(preflight.status).toBe(204)
+    expect(preflight.headers.get("access-control-allow-origin")).toBe("http://localhost:3000")
+
+    // Methods other than GET/POST do not bypass auth and do not consume the code.
+    expect((yield* request(`/auth/connect/${issued.code}`, { method: "DELETE" })).status).toBe(401)
+
+    // Even when a browser sends Accept: text/html, POST returns JSON { token } with no-store and no Set-Cookie.
+    const redeemed = yield* request(`/auth/connect/${issued.code}`, {
+      method: "POST",
+      headers: { accept: "text/html" },
+    })
+    expect(redeemed.status).toBe(200)
+    expect(redeemed.headers.get("cache-control")).toBe("no-store")
+    expect(redeemed.headers.get("set-cookie")).toBeNull()
+    const session = (yield* Effect.promise(() => redeemed.json())) as { token: string }
+    expect(typeof session.token).toBe("string")
+    expect(session.token.length).toBeGreaterThan(0)
+
+    // The returned token works explicitly via Authorization: Basic.
+    expect(
+      (yield* request("/api/info", { headers: { authorization: `Basic ${btoa(`opencode:${session.token}`)}` } }))
+        .status,
+    ).toBe(200)
+
+    // The pairing code is single-use across both POST and GET.
+    const second = yield* request(`/auth/connect/${issued.code}`, { method: "POST" })
+    expect(second.status).toBe(401)
+    expect(second.headers.get("set-cookie")).toBeNull()
+    expect((yield* request(`/auth/connect/${issued.code}`)).status).toBe(401)
+    expect((yield* request("/auth/connect/unknown", { method: "POST" })).status).toBe(401)
+  }),
+)
+
 async function readUntil(reader: ReadableStreamDefaultReader<Uint8Array>, expected: string) {
   while (true) {
     const next = await reader.read()

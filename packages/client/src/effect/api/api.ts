@@ -68,10 +68,17 @@ export type ServerConnectInput = { readonly code: string }
 export type ServerConnectOutput = { readonly token: string }
 export type ServerConnectOperation<E = never> = (input: ServerConnectInput) => Effect.Effect<ServerConnectOutput, E>
 
+export type ServerConnectTokenInput = { readonly code: string }
+export type ServerConnectTokenOutput = { readonly token: string }
+export type ServerConnectTokenOperation<E = never> = (
+  input: ServerConnectTokenInput,
+) => Effect.Effect<ServerConnectTokenOutput, E>
+
 export interface ServerApi<E = never> {
   readonly info: ServerInfoOperation<E>
   readonly pair: ServerPairOperation<E>
   readonly connect: ServerConnectOperation<E>
+  readonly connectToken: ServerConnectTokenOperation<E>
 }
 
 export type LocationGetInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
