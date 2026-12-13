@@ -3,7 +3,7 @@
 use std::collections::hash_map::Entry;
 
 use opencode_kit::model::Model;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 use super::ModelPrefs;
 
@@ -204,52 +204,4 @@ fn name_version_first(a: &str, b: &str) -> std::cmp::Ordering {
         if o != Ordering::Equal { return o; }
     }
     ta.len().cmp(&tb.len()).then_with(|| rune::text::compare_names(a, b))
-}
-
-/// IDs of OpenCode's pay-as-you-go models that OpenCode Go also serves (`packages/util/src/go-models.ts`
-/// `balanceTwins`, `opencode#70491`). Both copies share a name, but the OpenCode copy always bills
-/// the balance, so with Go connected the model picker labels it. Free models are left out, and
-/// without Go models the set is empty.
-pub(super) fn balance_twins(models: &[Model]) -> FxHashSet<&str> {
-    let go: FxHashSet<&str> = models
-        .iter()
-        .filter(|m| !m.is_speed() && m.provider() == "opencode-go")
-        .map(Model::id)
-        .collect();
-    if go.is_empty() {
-        return go;
-    }
-    models
-        .iter()
-        .filter(|m| !m.is_speed() && m.provider() == "opencode" && !m.free() && go.contains(m.id()))
-        .map(Model::id)
-        .collect()
-}
-
-/// Lists each `opencode-go` model directly ahead of its `opencode` copy where `models` holds
-/// both, keeping every other position (`packages/util/src/go-models.ts` `goFirst`, `opencode#70491`).
-pub(super) fn go_first<'a>(models: Vec<&'a Model>) -> Vec<&'a Model> {
-    if models.len() < 2 {
-        return models;
-    }
-    let index: FxHashMap<(&'a str, &'a str), usize> = models
-        .iter()
-        .enumerate()
-        .map(|(pos, &m)| ((m.provider(), m.id()), pos))
-        .collect();
-    let mut ranked: Vec<(usize, bool, usize, &'a Model)> = models
-        .into_iter()
-        .enumerate()
-        .map(|(pos, m)| {
-            let twin = match m.provider() {
-                "opencode" => index.get(&("opencode-go", m.id())).copied(),
-                "opencode-go" => index.get(&("opencode", m.id())).copied(),
-                _ => None,
-            };
-            let rank = twin.map_or(pos, |t| pos.min(t));
-            (rank, m.provider() != "opencode-go", pos, m)
-        })
-        .collect();
-    ranked.sort_unstable_by_key(|&(rank, not_go, pos, _)| (rank, not_go, pos));
-    ranked.into_iter().map(|(_, _, _, m)| m).collect()
 }

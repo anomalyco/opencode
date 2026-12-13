@@ -1,6 +1,6 @@
 //! Model picker sections and provider ordering.
 
-use crate::pickers::order::{balance_twins, collapse_aliases, dedup_aliases, go_first, newest_first, same_name};
+use crate::pickers::order::{collapse_aliases, dedup_aliases, newest_first, same_name};
 use crate::pickers::{FAVORITES, FREE, Item, Model, Pickers, RECENT, search, workspace};
 
 fn score_model<'a>(query: &str, m: &'a Model) -> Option<(i64, &'a Model)> {
@@ -47,12 +47,10 @@ fn group_by_provider<'a>(models: impl IntoIterator<Item = &'a Model>) -> Vec<(St
 /// With no search, each provider's shown models go newest first and the providers in Desktop's
 /// order (`select-dialog.tsx:85-98`, `:496`): its popular ones first, then the rest by name.
 pub(super) fn model_items(pk: &Pickers, current: &str) -> Vec<Item> {
-    let balance = balance_twins(&pk.catalog.models);
     // Rows are grouped by the provider's id; the header says its name as sent.
     let item = |m: &Model, group: &str, heading: &str, note: bool| Item {
         key: m.key.to_string(), label: m.name.to_string(), group: group.to_owned(), heading: heading.to_owned(),
-        note: if note { m.group.to_string() } else { String::new() }, free: m.free(),
-        balance: m.provider() == "opencode" && balance.contains(m.id()), latest: m.latest(),
+        note: if note { m.group.to_string() } else { String::new() }, free: m.free(), latest: m.latest(),
         workspace: None,
     };
     let current = &pk.standard_key(current);
@@ -101,15 +99,15 @@ pub(super) fn model_items(pk: &Pickers, current: &str) -> Vec<Item> {
             pk.catalog.models.find_key(&std_key).filter(|m| !m.is_speed() && pk.visible(m) && matches_provider(m))
         };
         let cur = find(current);
-        let favorites = go_first(dedup_aliases(prefs.favorites.iter().filter_map(|k| find(k)), current, prefs));
-        let recent = go_first(dedup_aliases(
+        let favorites = dedup_aliases(prefs.favorites.iter().filter_map(|k| find(k)), current, prefs);
+        let recent = dedup_aliases(
             prefs.recent.iter()
                 .filter_map(|k| find(k))
                 .filter(|m| !favorites.iter().any(|f| same_name(m, f)))
                 .map(|m| cur.filter(|c| same_name(m, c)).unwrap_or(m)),
             current,
             prefs,
-        ));
+        );
         let mut rest: Vec<(usize, &Model)> = dedup_aliases(
             pk.catalog.models.iter()
                 .filter(|m| !m.is_speed() && pk.visible(m) && matches_provider(m) && !favorites.iter().chain(&recent).any(|x| same_name(m, x))),
