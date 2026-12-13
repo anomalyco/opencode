@@ -101,7 +101,12 @@ export function SidebarInbox() {
     if (!ready() || !servers.hydrated()) return
 
     const scopes = servers.list.map((conn) => servers.scope(ServerConnection.key(conn)))
-    const next = reconcileInboxServerCutoffs(state.serverCutoffs, scopes, Date.now())
+    const replacements = new Map<string, string>()
+
+    for (const [previous, key] of global.servers.replacements())
+      replacements.set(servers.scope(ServerConnection.Key.make(previous)), servers.scope(key))
+
+    const next = reconcileInboxServerCutoffs(state.serverCutoffs, scopes, Date.now(), replacements)
 
     if (next) setState("serverCutoffs", next)
   })

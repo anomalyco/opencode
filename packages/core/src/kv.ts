@@ -33,6 +33,18 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/KV") {}
 
+/** Concurrent servers opening the same session database must agree on its identity. */
+export const databaseID = Effect.gen(function* () {
+  const kv = yield* Service
+  const key = "database.id"
+  const existing = yield* kv.get(key)
+  if (Schema.is(Schema.String)(existing)) return existing
+
+  const db = (yield* Database.Service).db
+  yield* db.insert(KVTable).values({ key, value: crypto.randomUUID() }).onConflictDoNothing().run().pipe(Effect.orDie)
+  return yield* kv.get(key).pipe(Effect.map(Schema.decodeUnknownSync(Schema.String)))
+})
+
 /** Every entry under `prefix`, following `scan`'s pages in key order. */
 export const scanAll = Effect.fn("KV.scanAll")(function* (kv: Interface, prefix: string, limit?: number) {
   const entries: Entry[] = []

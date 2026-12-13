@@ -230,6 +230,25 @@ it.live("serves the HttpApi and enforces Basic auth like the Node server", () =>
   }),
 )
 
+it.live("server info identifies the session database across restarts", () =>
+  Effect.gen(function* () {
+    const dir = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-server-id-")))
+    const identify = (name: string) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const handler = yield* ServerFetch.make({ ...options, database: { path: path.join(dir.path, name) } })
+          const response = yield* Effect.promise(() => handler(new Request("http://opencode.local/api/info")))
+          const info = yield* Schema.decodeUnknownEffect(ServerInfo)(yield* Effect.promise(() => response.json()))
+          return info.experimental?.databaseID
+        }),
+      )
+    const id = yield* identify("first.db")
+    expect(id).toBeTruthy()
+    expect(yield* identify("first.db")).toBe(id)
+    expect(yield* identify("second.db")).not.toBe(id)
+  }),
+)
+
 it.live("activates credentials through the HttpApi", () =>
   Effect.gen(function* () {
     const handler = yield* ServerFetch.make(options)

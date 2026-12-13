@@ -179,6 +179,34 @@ export function toggleGroup(state: PinsState, groupId: string): PinsState {
   return { ...state, collapsed }
 }
 
+/** Keep pin order and group membership when the same database returns over another connection. */
+export function reconnectPins(state: PinsState, replacements: ReadonlyMap<string, PinRef["server"]>): PinsState {
+  if (!replacements.size || !pinnedRefs(state).some((ref) => replacements.has(ref.server))) return state
+
+  const seen = new Set<string>()
+
+  const restore = <T extends PinRef>(ref: T): T[] => {
+    const server = replacements.get(ref.server)
+    const next = server ? { ...ref, server } : ref
+    const key = pinKey(next)
+
+    if (seen.has(key)) return []
+    seen.add(key)
+
+    return [next]
+  }
+
+  return withItems(
+    state,
+    state.items.flatMap((item): PinItem[] => {
+      if (item.type === "session") return restore(item)
+      const sessions = item.sessions.flatMap(restore)
+
+      return sessions.length ? [{ ...item, sessions }] : []
+    }),
+  )
+}
+
 /** Drops pins whose sessions are gone. */
 export function prunePins(state: PinsState, missing: (ref: PinRef) => boolean): PinsState {
   const gone = pinnedRefs(state).filter(missing)

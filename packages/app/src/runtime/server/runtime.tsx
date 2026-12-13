@@ -23,7 +23,7 @@ import {
 } from "./machine"
 import { pathKey } from "@/workspaces/path-key"
 import { useServerHealth } from "@/runtime/server/health"
-import { selectServerHostname } from "@/runtime/server/health-machine"
+import { serverReplacements } from "@/runtime/server/health-machine"
 import { createServerSdkContext } from "./client"
 import { createServerSyncContext } from "./sync"
 import { createData, createSessionRetention } from "@opencode/client/solid"
@@ -114,14 +114,17 @@ export const { use: useGlobal, provider: GlobalProvider } = createSimpleContext(
     createEffect(() => {
       for (const conn of server.list) {
         const key = ServerConnection.key(conn)
-        const hostname = selectServerHostname(serverHealth.status[key])
+        const info = serverHealth.status[key]
 
-        if (hostname) server.setHostname(key, hostname)
+        if (info?.type === "healthy") server.remember(key, info)
       }
     })
 
     return {
       servers: {
+        replacements: createMemo(() =>
+          serverReplacements(server.databaseIDs, server.list.map(ServerConnection.key), serverHealth.status),
+        ),
         list: () => server.list,
         health: serverHealth.status,
         retry: serverHealth.retry,

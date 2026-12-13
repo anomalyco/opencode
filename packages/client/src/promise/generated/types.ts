@@ -4,6 +4,7 @@ export type ServerInfo = {
   version: string
   pid: number
   hostname?: string | undefined
+  experimental?: { databaseID?: string | undefined } | undefined
   urls: Array<string>
   paths: { tmp: string }
   capabilities?: { persistentPty?: boolean | undefined } | undefined

@@ -242,7 +242,16 @@ export const { use: useServers, provider: ServersProvider } = createSimpleContex
         previousKey: "server.v3",
       },
       ServerState,
-      { list: [], hidden: {}, lastProjectID: {}, usedProjectIDs: {}, closedProjectIDs: {}, hostnames: {}, projects: {} },
+      {
+        list: [],
+        hidden: {},
+        lastProjectID: {},
+        usedProjectIDs: {},
+        closedProjectIDs: {},
+        hostnames: {},
+        databaseIDs: {},
+        projects: {},
+      },
     )
 
     const language = useLanguage()
@@ -367,8 +376,14 @@ export const { use: useServers, provider: ServersProvider } = createSimpleContex
 
         return current(conn) && label(conn) !== text ? text : undefined
       },
-      setHostname(key: ServerConnection.Key, hostname: string) {
-        if (store.hostnames[key] !== hostname) setStore("hostnames", key, hostname)
+      get databaseIDs() {
+        return store.databaseIDs ?? {}
+      },
+      remember(key: ServerConnection.Key, info: { hostname?: string; databaseID?: string }) {
+        if (info.hostname && store.hostnames[key] !== info.hostname) setStore("hostnames", key, info.hostname)
+
+        if (info.databaseID && store.databaseIDs?.[key] !== info.databaseID)
+          setStore("databaseIDs", { [key]: info.databaseID })
       },
       projects: {
         forServer: projectsForServer,
