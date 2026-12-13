@@ -1,0 +1,356 @@
+//! Shared `UpdaterService` bridge, per-window handle, quit-consent hook, and poll loop.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use rune::Tx;
+use rune_update::machine::View;
+use rune_update::policy::{self, Decision, StartInputs};
+use rune_update::service::{QuitDecision, QuitRequester, UpdaterService};
+
+use crate::requests::answer_waiting;
+use crate::state::{Lifecycle, LifecycleEffect, LifecycleEvent, StateView, step};
+use crate::{
+    AUTO_CHECK_PREF, INSTALL_ON_QUIT_PREF, ISOLATED, UpdaterHost, config, config_os, store,
+};
+
+#[derive(Default)]
+pub struct Updater {
+    pub version: String,
+    pub channel: String,
+    state: Lifecycle,
+}
+
+thread_local! {
+    static SHARED: RefCell<Option<Rc<RefCell<UpdaterService>>>> = const { RefCell::new(None) };
+    static WINDOWS: Cell<usize> = const { Cell::new(0) };
+}
+
+static INSTALL_ON_QUIT_ACTIVE: AtomicBool = AtomicBool::new(false);
+static HANDOFF_QUIT: AtomicBool = AtomicBool::new(false);
+static QUIT_INSTALL: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
+
+pub(crate) fn with_shared<R>(f: impl FnOnce(&Rc<RefCell<UpdaterService>>) -> R) -> Option<R> {
+    SHARED.with(|shared| shared.borrow().as_ref().map(f))
+}
+
+impl Updater {
+    pub(crate) fn service_ref(&self) -> Option<&Rc<RefCell<UpdaterService>>> {
+        match &self.state {
+            Lifecycle::Running { service, .. } => Some(service),
+            Lifecycle::Idle | Lifecycle::WaitingProfile => None,
+        }
+    }
+
+    pub fn service(&self) -> Option<Rc<RefCell<UpdaterService>>> {
+        self.service_ref().cloned()
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.service_ref().map_or(0, |s| s.borrow().revision())
+    }
+
+    pub fn progress_revision(&self) -> u64 {
+        self.service_ref()
+            .map_or(0, |s| s.borrow().progress_revision())
+    }
+
+    pub fn manual_check_active(&self) -> bool {
+        self.service_ref()
+            .is_some_and(|s| s.borrow().is_manual_check_active())
+    }
+
+    pub fn closing(&mut self) {
+        let LifecycleEffect::Detach(service) = step(&mut self.state, LifecycleEvent::Closing)
+        else {
+            return;
+        };
+        let left = WINDOWS.get().saturating_sub(1);
+        WINDOWS.set(left);
+        if left == 0 {
+            let started_ioq = service.borrow_mut().quitting();
+            if started_ioq {
+                INSTALL_ON_QUIT_ACTIVE.store(true, Ordering::Release);
+                if let Some(handle) = service.borrow_mut().take_quit_handle() {
+                    *QUIT_INSTALL.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
+                }
+            }
+            SHARED.with(|s| s.borrow_mut().take());
+        }
+    }
+}
+
+pub fn set_auto_check(enabled: bool) {
+    AUTO_CHECK_PREF.store(enabled, Ordering::Release);
+    with_shared(|svc| svc.borrow_mut().set_auto_check_enabled(enabled));
+}
+
+pub fn set_install_on_quit(enabled: bool) {
+    INSTALL_ON_QUIT_PREF.store(enabled, Ordering::Release);
+    with_shared(|svc| svc.borrow_mut().set_install_on_quit(enabled));
+}
+
+pub fn installs_on_quit() -> bool {
+    INSTALL_ON_QUIT_ACTIVE.load(Ordering::Acquire)
+        || QUIT_INSTALL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+        || with_shared(|svc| svc.borrow().installs_on_quit()).unwrap_or(false)
+}
+
+pub fn supports_install_on_quit(s: &dyn UpdaterHost) -> bool {
+    cfg!(any(target_os = "macos", windows))
+        || s.updater()
+            .service_ref()
+            .is_some_and(|svc| svc.borrow().supports_install_on_quit())
+}
+
+pub fn handoff_quit() -> bool {
+    HANDOFF_QUIT.load(Ordering::Acquire)
+}
+
+pub fn finish_quit() {
+    if let Some(handle) = QUIT_INSTALL
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+    {
+        handle.join().ok();
+    }
+}
+
+pub fn shared_enabled() -> bool {
+    with_shared(|svc| svc.borrow().snapshot().state != View::Disabled).unwrap_or(false)
+}
+
+pub fn start_decision() -> Decision {
+    static DECISION: OnceLock<Decision> = OnceLock::new();
+    let Some(cfg) = crate::registered_config() else {
+        return decide_now(config::env("RUNE_DIRS_ROOT").is_some(), false);
+    };
+    *DECISION.get_or_init(|| decide_now((cfg.rooted)(), (cfg.harness_writes)()))
+}
+
+fn decide_now(rooted: bool, harness_writes: bool) -> Decision {
+    policy::decide(StartInputs {
+        headless: rune::is_headless(),
+        rooted,
+        harness_writes,
+        opt_in: config::harness_opt_in(),
+    })
+}
+
+pub fn is_suppressed() -> bool {
+    !start_decision().allowed()
+}
+
+pub(crate) fn disabled_view() -> StateView {
+    let isolated = matches!(
+        start_decision(),
+        Decision::HarnessWindowSuppressed | Decision::ScratchRootSuppressed
+    );
+    StateView::plain("disabled", isolated.then(|| ISOLATED.to_owned()))
+}
+
+fn log_suppressed_once(decision: Decision) {
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    let reason = match decision {
+        Decision::HarnessWindowSuppressed => "harness window (--harness-writes + RUNE_DIRS_ROOT)",
+        Decision::ScratchRootSuppressed => "scratch root (RUNE_DIRS_ROOT)",
+        _ => return,
+    };
+    if !LOGGED.swap(true, Ordering::Relaxed) {
+        eprintln!(
+            "updater: off ({reason}; set OPENCODE_RUNE_ALLOW_HARNESS_UPDATES=1 or debug OPENCODE_RUNE_UPDATE_FEED to opt in)"
+        );
+    }
+}
+
+pub fn poll_owed(s: &mut dyn UpdaterHost) {
+    if !matches!(s.updater().state, Lifecycle::WaitingProfile) {
+        return;
+    }
+    let Some(holds_profile) = opencode_storage::holds_profile() else {
+        return;
+    };
+    let allowed = start_decision().allowed();
+    if matches!(
+        step(
+            &mut s.updater_mut().state,
+            LifecycleEvent::ProfileDecided {
+                allowed,
+                holds_profile
+            }
+        ),
+        LifecycleEffect::Attach
+    ) {
+        attach_service(s);
+    }
+}
+
+pub fn start_if_packaged(s: &mut dyn UpdaterHost) {
+    let decision = start_decision();
+    let allowed = decision.allowed();
+    if !allowed {
+        log_suppressed_once(decision);
+        return;
+    }
+    if matches!(s.updater().state, Lifecycle::Running { .. }) {
+        return;
+    }
+    let holds_profile = opencode_storage::holds_profile();
+    if holds_profile == Some(false) && matches!(s.updater().state, Lifecycle::Idle) {
+        return;
+    }
+    if holds_profile.is_none() && matches!(s.updater().state, Lifecycle::WaitingProfile) {
+        return;
+    }
+    if matches!(
+        step(
+            &mut s.updater_mut().state,
+            LifecycleEvent::StartRequested {
+                allowed,
+                holds_profile
+            }
+        ),
+        LifecycleEffect::Attach
+    ) {
+        attach_service(s);
+    }
+}
+
+fn make_quit_requester() -> Option<QuitRequester> {
+    let req = crate::registered_config()?.request_quit;
+    Some(Arc::new(
+        move |_attempt, reply: Box<dyn FnOnce(QuitDecision) + Send>| {
+            let slot = Arc::new(Mutex::new(Some(reply)));
+            let cb_slot = slot.clone();
+            let started = req(Box::new(move |approved| {
+                if let Some(done) = cb_slot.lock().ok().and_then(|mut g| g.take()) {
+                    done(if approved {
+                        QuitDecision::Approved
+                    } else {
+                        QuitDecision::Cancelled
+                    });
+                }
+            }));
+            if !started && let Some(done) = slot.lock().ok().and_then(|mut g| g.take()) {
+                done(QuitDecision::Approved);
+            }
+        },
+    ))
+}
+
+fn attach_service(s: &mut dyn UpdaterHost) {
+    let waker = s.waker();
+    let shared = SHARED.with(|shared| shared.borrow().clone());
+    let service = match shared {
+        Some(service) => {
+            if let Some(waker) = waker {
+                service.borrow().add_waker(waker);
+            }
+            service
+        }
+        None => {
+            let cfg = config::build_updater_config();
+            let svc = UpdaterService::start(
+                &cfg,
+                Box::new(config_os::make_platform),
+                Some(Arc::new(store::OpenCodeUpdateStore)),
+                Some(Arc::new(config::OpenCodeUpdateHooks)),
+                make_quit_requester(),
+                waker,
+            );
+            let service = Rc::new(RefCell::new(svc));
+            SHARED.with(|shared| *shared.borrow_mut() = Some(service.clone()));
+            service
+        }
+    };
+    WINDOWS.set(WINDOWS.get() + 1);
+    let (version, channel, seen, progress_seen) = {
+        let svc = service.borrow();
+        (
+            svc.snapshot().version.clone(),
+            svc.snapshot().channel.clone(),
+            svc.revision(),
+            svc.progress_revision(),
+        )
+    };
+    let updater = s.updater_mut();
+    updater.version = version;
+    updater.channel = channel;
+    step(
+        &mut updater.state,
+        LifecycleEvent::Attached {
+            service,
+            seen,
+            progress_seen,
+        },
+    );
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Polled {
+    Unchanged,
+    Progress,
+    Changed,
+}
+
+pub fn poll(s: &mut dyn UpdaterHost, tx: &mut Tx) -> Polled {
+    let Lifecycle::Running {
+        service,
+        seen,
+        progress_seen,
+    } = &s.updater().state
+    else {
+        return Polled::Unchanged;
+    };
+    let (service, seen) = (service.clone(), *seen);
+    let focused = s.app_focused();
+    let (quit, relaunch, revision, version) = {
+        let mut service = service.borrow_mut();
+        service.set_app_focused(focused);
+        service.poll();
+        let progressed =
+            progress_seen.replace(service.progress_revision()) != service.progress_revision();
+        if service.revision() == seen && !service.handoff_quit() {
+            if progressed {
+                tx.animated();
+                return Polled::Progress;
+            }
+            return Polled::Unchanged;
+        }
+        // Windows helper always handles relaunch itself (WIN-01); never spawn the old exe via `tx.relaunch()`.
+        let relaunch = !cfg!(windows) && service.relaunches();
+        (
+            service.take_handoff_quit(),
+            relaunch,
+            service.revision(),
+            service.snapshot().version.clone(),
+        )
+    };
+    {
+        let updater = s.updater_mut();
+        updater.version = version;
+        step(&mut updater.state, LifecycleEvent::RevisionSeen(revision));
+    }
+    answer_waiting(&service);
+    if let Some(err) = service.borrow_mut().take_apply_error() {
+        s.toast_fail(opencode_i18n::t!("common.requestFailed").into(), err);
+    }
+    if quit {
+        HANDOFF_QUIT.store(true, Ordering::Release);
+        #[cfg(target_os = "macos")]
+        rune::fast_exit_hide_after_last(true);
+        if relaunch {
+            tx.relaunch();
+        } else {
+            tx.quit();
+        }
+    }
+    tx.animated();
+    Polled::Changed
+}

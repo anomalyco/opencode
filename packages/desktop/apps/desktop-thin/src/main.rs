@@ -71,10 +71,18 @@ mod thin {
     pub fn run() -> i32 {
         let Ok(exe) = std::env::current_exe() else { return fail("Windows did not say where this program is.") };
         let library = exe.with_extension("dll");
-        let module = load(&library).or_else(|| {
-            link_staged(&library)?;
+        // When invoked as `--apply-update`, refresh the companion library from `--staged`
+        // BEFORE loading so an existing stale helper `.dll` beside the helper `.exe` is never
+        // loaded instead of the newly staged build.
+        let module = if std::env::args_os().nth(1).is_some_and(|a| a == "--apply-update") {
+            link_staged(&library);
             load(&library)
-        });
+        } else {
+            load(&library).or_else(|| {
+                link_staged(&library)?;
+                load(&library)
+            })
+        };
         let Some(module) = module else {
             return fail(&format!("{} is missing or could not be loaded ({}). Install the app again.", library.display(), std::io::Error::last_os_error()));
         };

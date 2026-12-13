@@ -1,4 +1,4 @@
-//! CLI for creating, applying, and inspecting `ocpatch-v1` binary delta patches.
+//! CLI for creating, applying, and inspecting `ocpatch-v1` / `rnpatch-v1` binary delta patches.
 
 #![forbid(unsafe_code)]
 
@@ -6,7 +6,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use update_delta::{DiffOptions, Entry, apply_patch, create_patch, inspect_patch, reheader_patch};
+use update_delta::{
+    DiffOptions, Entry, PatchFormat, apply_patch, create_patch, inspect_patch, reheader_patch,
+};
 
 fn main() -> ExitCode {
     match run() {
@@ -39,7 +41,7 @@ fn run() -> Result<(), String> {
 fn usage() -> String {
     concat!(
         "usage:\n",
-        "  update-delta diff <old-dir> <new-dir> <out.ocpatch> [--from-sha256 <hex>] [--to-sha256 <hex>] [--level <1..22>] [--zstd-threads <n>] [--partitions <n>] [--chunk-mb <n|none>]\n",
+        "  update-delta diff <old-dir> <new-dir> <out.ocpatch> [--format ocpatch-v1|rnpatch-v1] [--from-sha256 <hex>] [--to-sha256 <hex>] [--level <1..22>] [--zstd-threads <n>] [--partitions <n>] [--chunk-mb <n|none>]\n",
         "  update-delta reheader <in.ocpatch> <out.ocpatch> [--from-sha256 <hex>] [--to-sha256 <hex>]\n",
         "  update-delta apply <base-dir> <patch.ocpatch> <out-dir> [--expect-from-sha256 <hex>] [--expect-to-sha256 <hex>]\n",
         "  update-delta inspect <patch.ocpatch>",
@@ -49,10 +51,16 @@ fn usage() -> String {
 
 fn run_diff(args: Vec<String>) -> Result<(), String> {
     let mut pos = Vec::new();
-    let mut opts = DiffOptions::default();
+    let mut opts = DiffOptions::ocpatch_v1();
     let mut it = args.into_iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
+            "--format" => {
+                let raw = next_val(&mut it, "--format")?;
+                opts.format = PatchFormat::from_format_name(&raw).ok_or_else(|| {
+                    format!("--format expects ocpatch-v1 or rnpatch-v1, got '{raw}'")
+                })?;
+            }
             "--from-sha256" => opts.from_sha256 = Some(next_val(&mut it, "--from-sha256")?),
             "--to-sha256" => opts.to_sha256 = Some(next_val(&mut it, "--to-sha256")?),
             "--level" => {
@@ -83,7 +91,9 @@ fn run_diff(args: Vec<String>) -> Result<(), String> {
                 opts.scan_chunk_size = if val == "none" {
                     None
                 } else {
-                    let mb: usize = val.parse().map_err(|_| "--chunk-mb expects an integer or 'none'".to_owned())?;
+                    let mb: usize = val
+                        .parse()
+                        .map_err(|_| "--chunk-mb expects an integer or 'none'".to_owned())?;
                     Some(mb.saturating_mul(1024 * 1024))
                 };
             }
@@ -128,10 +138,11 @@ fn run_reheader(args: Vec<String>) -> Result<(), String> {
     }
     let from_sha256 = from_sha256.ok_or_else(|| "reheader requires --from-sha256".to_owned())?;
     let to_sha256 = to_sha256.ok_or_else(|| "reheader requires --to-sha256".to_owned())?;
-    let started = Instant::now();
     let stats = reheader_patch(&pos[0], &pos[1], from_sha256, to_sha256)?;
-    let elapsed = started.elapsed().as_secs_f64();
-    println!("reheader ok in {elapsed:.3}s: patch={} bytes sha256={}", stats.patch_file_bytes, stats.patch_sha256);
+    println!(
+        "reheader ok: patch={} bytes sha256={}",
+        stats.patch_file_bytes, stats.patch_sha256
+    );
     Ok(())
 }
 
@@ -142,7 +153,9 @@ fn run_apply(args: Vec<String>) -> Result<(), String> {
     let mut it = args.into_iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
-            "--expect-from-sha256" => expect_from = Some(next_val(&mut it, "--expect-from-sha256")?),
+            "--expect-from-sha256" => {
+                expect_from = Some(next_val(&mut it, "--expect-from-sha256")?)
+            }
             "--expect-to-sha256" => expect_to = Some(next_val(&mut it, "--expect-to-sha256")?),
             other if other.starts_with('-') => return Err(format!("unknown option {other}")),
             other => pos.push(PathBuf::from(other)),
@@ -152,11 +165,22 @@ fn run_apply(args: Vec<String>) -> Result<(), String> {
         return Err(usage());
     }
     let started = Instant::now();
-    let stats = apply_patch(&pos[0], &pos[1], &pos[2], expect_from.as_deref(), expect_to.as_deref(), None)?;
+    let stats = apply_patch(
+        &pos[0],
+        &pos[1],
+        &pos[2],
+        expect_from.as_deref(),
+        expect_to.as_deref(),
+    )?;
     let elapsed = started.elapsed().as_secs_f64();
     println!(
-        "apply ok in {elapsed:.2}s: total={} bytes (copied={} patched={} replaced={} symlinks={})",
-        stats.total_bytes, stats.copied_files, stats.patched_files, stats.replaced_files, stats.symlinks,
+        "apply ok in {elapsed:.2}s: dirs={} copied={} patched={} replaced={} symlinks={} written={} bytes",
+        stats.dirs,
+        stats.copied_files,
+        stats.patched_files,
+        stats.replaced_files,
+        stats.symlinks,
+        stats.bytes_written,
     );
     Ok(())
 }
@@ -166,12 +190,10 @@ fn run_inspect(args: Vec<String>) -> Result<(), String> {
         return Err(usage());
     }
     let manifest = inspect_patch(&PathBuf::from(&args[0]))?;
-    let mut copied = 0usize;
-    let mut patched = 0usize;
-    let mut replaced = 0usize;
-    let mut symlinks = 0usize;
+    let (mut dirs, mut copied, mut patched, mut replaced, mut symlinks) = (0usize, 0, 0, 0, 0);
     for entry in &manifest.entries {
         match entry {
+            Entry::Dir { .. } => dirs += 1,
             Entry::Copy { .. } => copied += 1,
             Entry::Patch { .. } => patched += 1,
             Entry::Replace { .. } => replaced += 1,
@@ -179,12 +201,12 @@ fn run_inspect(args: Vec<String>) -> Result<(), String> {
         }
     }
     println!(
-        "format={} from={:?} to={:?} dirs={} entries={} (copy={} patch={} replace={} symlink={})",
+        "format={} from_sha256={} to_sha256={} entries={} (dirs={} copied={} patched={} replaced={} symlinks={})",
         manifest.format,
-        manifest.from_sha256,
-        manifest.to_sha256,
-        manifest.dirs.len(),
+        manifest.from_sha256.as_deref().unwrap_or("<none>"),
+        manifest.to_sha256.as_deref().unwrap_or("<none>"),
         manifest.entries.len(),
+        dirs,
         copied,
         patched,
         replaced,

@@ -435,6 +435,8 @@ fn sweep_superseded_updater_bundles(root: &Path, installed_version: &str) {
     let active_receipt = win_install::read_stage_receipt(root);
     let ctx = win_install::ReadySweepContext {
         current_version: installed_version,
+        exe: win_install::EXE,
+        companion_dll: Some(win_install::DLL),
         keep_ready: active_receipt.as_ref().map(|r| (r.dir.as_str(), r.version.as_str())),
         self_pid: std::process::id(),
     };

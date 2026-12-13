@@ -730,6 +730,20 @@ pub fn focused_main() -> Option<(String, WindowHandle, AppHandle<App>)> {
     })
 }
 
+/// Any live window's `AppHandle<App>` (preferring the focused main window), used for
+/// process-wide quit consent requests such as update restarts.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn any_app_handle() -> Option<AppHandle<App>> {
+    focused_main().map(|(_, _, app)| app).or_else(|| {
+        OPEN.with(|o| {
+            o.borrow()
+                .iter()
+                .find(|w| w.life != life::Life::Kept)
+                .map(|w| w.app.clone())
+        })
+    })
+}
+
 /// Window `s`'s view scale (`device_scale`) before or outside `view`: its live OS window's
 /// `scale_factor` (including a second monitor or after a monitor move), else the display it opened
 /// on (Wayland, or before `on_created`), else `--scale` (headless).
