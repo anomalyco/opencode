@@ -70,6 +70,20 @@ impl Server {
     }
 }
 
+/// Notifies the hosting web page (`window.opencodeAuthConfirmed(base, auth)`) once the matching
+/// server confirms credentials so an unverified URL/pairing candidate is promoted to verified storage.
+fn notify_page_auth_confirmed(base: &str, auth: Option<&str>) {
+    let Some(auth) = auth.filter(|a| !a.is_empty()) else { return };
+    let Some(window) = web_sys::window() else { return };
+    let Some(cb) = js_sys::Reflect::get(&window, &JsValue::from_str("opencodeAuthConfirmed"))
+        .ok()
+        .and_then(|v| v.dyn_into::<js_sys::Function>().ok())
+    else {
+        return;
+    };
+    let _ = cb.call2(&window, &JsValue::from_str(base), &JsValue::from_str(auth));
+}
+
 /// Notifies the hosting web page (`window.opencodeAuthRejected(base, auth)`) on a confirmed
 /// runtime credential refusal so the page clears the matching rejected token and legacy cookies
 /// without waiting for manual sign-out (while ignoring stale responses for a different credential).
@@ -654,6 +668,7 @@ async fn fetch_info_once(server: &Server, timeout: Duration) -> InfoAttempt {
         .and_then(|v| ServerInfo::from_json(&v))
         .map(|info| {
             clear_intercepted(&server.base);
+            notify_page_auth_confirmed(&server.base, server.auth.as_deref());
             let pid = info.pid.and_then(|p| u32::try_from(p).ok());
             (ProbeResult::Healthy { version: Some(info.version), hostname: info.hostname.filter(|h| !h.is_empty()) }, pid)
         })

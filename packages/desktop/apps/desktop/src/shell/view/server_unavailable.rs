@@ -194,7 +194,7 @@ impl Recovery {
         match self {
             Self::EditSaved(url) => crate::servers::dialog::open(s, Some(url), tx),
             Self::PageSignIn => {
-                if crate::servers::registry::visible(s).len() > 1 {
+                if crate::servers::registry::list(s).len() > 1 {
                     crate::servers::dialog::open_page_server(s, tx);
                 } else {
                     crate::page_sign_in::sign_out();

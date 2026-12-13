@@ -17,7 +17,7 @@ const playground = process.argv.includes("--playground")
 if (!out) throw new Error("usage: node scripts/web-page.mjs <built folder> [--playground]")
 const root = fileURLToPath(new URL("..", import.meta.url))
 const locales = join(root, "crates", "opencode-i18n", "locales")
-const SHARED = []
+const SHARED = ["server.connect.address.invalid"]
 const PAGE_MARKER = '<script id="page" type="application/json">{}</script>'
 const PRELOAD_MARKER = "<!-- modulepreload -->"
 const WASM_PRELOAD_MARKER = "<!-- wasm-preload -->"

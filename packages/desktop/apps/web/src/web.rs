@@ -136,11 +136,11 @@ pub fn start(server: Option<String>, password: Option<String>) {
     // The page's arguments first: the storage and the app's spec read them.
     let (mut args, open_settings) = page_args();
     #[cfg(not(feature = "playground"))]
-    if let Some(srv) = server.as_deref().map(str::trim).filter(|s| !s.is_empty())
-        && !args.iter().any(|a| a == "--server")
-    {
+    let resolved_server = server.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    #[cfg(not(feature = "playground"))]
+    if let Some(srv) = &resolved_server {
         args.push("--server".into());
-        args.push(srv.to_owned());
+        args.push(srv.clone());
     }
     rune::tooling::set_extra_args(args.clone());
     #[cfg(feature = "playground")]
@@ -207,9 +207,8 @@ pub fn start(server: Option<String>, password: Option<String>) {
     }
     #[cfg(not(feature = "playground"))]
     {
-        if let Some(password) = password.filter(|p| !p.is_empty()) {
-            let server = web_api::arg("--server").unwrap_or_else(|| opencode_kit::client::DEFAULT_SERVER.to_owned());
-            opencode_kit::local_service::remember_page_password(&server, &password);
+        if let (Some(srv), Some(password)) = (&resolved_server, password.filter(|p| !p.is_empty())) {
+            opencode_kit::local_service::remember_page_password(srv, &password);
         }
         // The app's state: the browser's storage, as the database is natively.
         web_api::init_features();
@@ -413,8 +412,10 @@ fn page_args() -> (Vec<String>, bool) {
         let pair = js_sys::Array::from(&entry);
         let (Some(key), value) = (pair.get(0).as_string(), pair.get(1).as_string().unwrap_or_default()) else { continue };
         match key.as_str() {
-            "server" | "session" | "directory" if cfg!(feature = "playground") => {}
-            "server" | "session" | "directory" | "language" | "tab-layout" | "preset" | "ui-font" | "code-font" | "font-smoothing" => {
+            // `?server=` is validated exclusively by `boot.js` and passed via `start(server, password)`.
+            "server" => {}
+            "session" | "directory" if cfg!(feature = "playground") => {}
+            "session" | "directory" | "language" | "tab-layout" | "preset" | "ui-font" | "code-font" | "font-smoothing" => {
                 if !value.is_empty() {
                     out.push(["--", key.as_str()].concat());
                     out.push(value);

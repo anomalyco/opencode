@@ -89,12 +89,11 @@ self.addEventListener('install', event => {
       const cached = await fetch(url, { cache: 'only-if-cached', mode: 'same-origin' }).catch(() => null);
       if (cached?.ok) await cache.put(url, cached).catch(() => {});
     }));
-    // Activate immediately only on first install (no active worker controlling open tabs);
-    // upgrades stay waiting until the user approves reload via `SKIP_WAITING` so an active
-    // session never mixes an older Wasm module with newer lazy assets.
-    if (!self.registration.active) {
-      await self.skipWaiting();
-    }
+    // Activate once the atomic `BUILD`-scoped cache is complete so reloads and new tabs pick up
+    // upgrades without an HTML update banner; existing controlled tabs stay on their loaded build
+    // because `activate` claims only uncontrolled windows and `pruneOldBuildCaches` retains prior
+    // build caches reported via `CLIENT_BUILD`.
+    await self.skipWaiting();
   })());
 });
 
@@ -115,7 +114,10 @@ self.addEventListener('message', event => {
 self.addEventListener('activate', event => {
   event.waitUntil((async () => {
     await pruneOldBuildCaches();
-    await self.clients.claim();
+    // Claim only on fresh install when no controlled tabs exist; upgrades take effect cleanly on
+    // the next navigation/reload without swapping the active worker under an already-running tab.
+    const controlled = await self.clients.matchAll({ type: 'window', includeUncontrolled: false });
+    if (controlled.length === 0) await self.clients.claim();
   })());
 });
 

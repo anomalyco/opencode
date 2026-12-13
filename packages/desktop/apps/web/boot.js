@@ -1,7 +1,10 @@
-// Single strict-CSP boot module for OpenCode Web (Rune): Frame-0 `oc-2` theme/skeleton sync,
-// zero-cookie explicit token auth (`#pair=`, `#token=`, `?auth_token=`, `?password=`), Tier-0
-// prefetch adoption (`window.opencodeStarted`), streaming Wasm + worker warming, quiet SW
-// registration + one-shot `LinkError` self-heal, and `runepanic` recovery.
+// Single strict-CSP boot module for OpenCode Web (Rune):
+// 1. Trailing-slash mount normalization & immediate URL credential stripping (before any storage/UI/locale work).
+// 2. Guarded storage access (works in-memory when localStorage/sessionStorage are disabled).
+// 3. Single validated server target shared with Rust (`app.start(server, token)`).
+// 4. Explicit candidate vs verified credential state machine (zero cookies; preserves working saved tokens).
+// 5. Frame-0 `oc-2` theme/skeleton sync, Tier-0 prefetches (`window.opencodeStarted`), streaming Wasm + warming,
+//    quiet SW registration + one-shot `LinkError` self-heal, and `runepanic` recovery.
 
 /* bounded-response-reader */
 const readBoundedBody = typeof boundedBody === 'function' ? boundedBody : async function (response, url, maxBytes) {
@@ -58,6 +61,52 @@ const skeletonEl = document.querySelector('#shell-skeleton');
 const params = new URLSearchParams(location.search);
 const hasJspi = typeof WebAssembly === 'object' && typeof WebAssembly.Suspending === 'function';
 
+function decodeAuthToken(raw) {
+  if (raw === null) return null;
+  try {
+    const norm = raw.trim().replace(/ /g, '+').replace(/-/g, '+').replace(/_/g, '/');
+    const pad = norm.padEnd(norm.length + (4 - norm.length % 4) % 4, '=');
+    const decoded = new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(atob(pad), c => c.charCodeAt(0)));
+    const colon = decoded.indexOf(':');
+    return colon >= 0 ? decoded.slice(colon + 1) : raw;
+  } catch { return raw; }
+}
+
+// Strip URL credentials FIRST — before any storage access, theme sync, or locale fetches —
+// including in playground mode (where extracted credentials are discarded).
+function extractUrlAuth() {
+  const rawHash = location.hash;
+  const body = rawHash.startsWith('#') ? rawHash.slice(1) : '';
+  const hashParams = new URLSearchParams(body);
+  const pairCode = hashParams.get('pair')?.trim() || null;
+  const hashToken = hashParams.get('token')?.trim() || null;
+  const hashStripped = hashParams.has('pair') || hashParams.has('token');
+  const cleanHash = hashStripped
+    ? (() => {
+        const kept = body.split('&').filter(part => {
+          if (!part) return false;
+          const rawKey = part.includes('=') ? part.slice(0, part.indexOf('=')) : part;
+          let k = rawKey;
+          try { k = decodeURIComponent(rawKey.replace(/\+/g, ' ')); } catch {}
+          return k !== 'pair' && k !== 'token';
+        });
+        return kept.length ? `#${kept.join('&')}` : '';
+      })()
+    : rawHash;
+  const queryPassword = params.get('password')?.trim() || null;
+  const queryAuthToken = decodeAuthToken(params.get('auth_token'))?.trim() || null;
+  const queryStripped = params.has('password') || params.has('auth_token');
+  if (queryStripped) { params.delete('password'); params.delete('auth_token'); }
+  if (hashStripped || queryStripped) {
+    const qs = params.toString();
+    try { history.replaceState(null, '', `${location.pathname}${qs ? `?${qs}` : ''}${cleanHash}`); } catch {}
+  }
+  return isPlayground
+    ? { pairCode: null, directToken: null }
+    : { pairCode, directToken: hashToken ?? queryAuthToken ?? queryPassword };
+}
+const initialUrlAuth = needsSlash ? { pairCode: null, directToken: null } : extractUrlAuth();
+
 const SIGNIN_KEY = 'opencode-rune.signin';
 const SESSION_TOKEN_KEY = 'opencode-rune.session-token';
 const WASM_MISMATCH_KEY = 'opencode-rune.wasm-mismatch-reload';
@@ -72,6 +121,31 @@ const THEME_KEYS = new Set([
   'opencode.global.dat:settings.v3',
   'opencode-color-scheme',
 ]);
+
+// Guarded storage access: never throws when browser storage is disabled (e.g. strict privacy /
+// sandboxed iframes); falls back cleanly to in-memory startup.
+function safeStorage(kind) {
+  try { return window[kind] ?? null; } catch { return null; }
+}
+function safeGetItem(kind, key) {
+  try { return safeStorage(kind)?.getItem(key) ?? null; } catch { return null; }
+}
+function safeSetItem(kind, key, value) {
+  try { safeStorage(kind)?.setItem(key, value); return true; } catch { return false; }
+}
+function safeRemoveItem(kind, key) {
+  try { safeStorage(kind)?.removeItem(key); } catch {}
+}
+const readJson = (kind, key, fallback) => {
+  try {
+    const raw = safeGetItem(kind, key);
+    return raw ? (JSON.parse(raw) ?? fallback) : fallback;
+  } catch { return fallback; }
+};
+const writeJson = (kind, key, value) => {
+  if (value && Object.keys(value).length) safeSetItem(kind, key, JSON.stringify(value));
+  else safeRemoveItem(kind, key);
+};
 
 const parseUrl = (input, base) => { try { return base === undefined ? new URL(input) : new URL(input, base); } catch { return null; } };
 const normalizeBase = at => (at ?? '').trim().replace(/\/+$/, '');
@@ -89,13 +163,26 @@ const isRootKey = key => { const u = parseUrl(key); return !!u && (u.pathname ==
 const loopback = host => ['localhost', '127.0.0.1', '[::1]'].includes(host);
 const isBlockedHttp = base => location.protocol === 'https:' && /^http:\/\//i.test(base) && !loopback(parseUrl(base)?.hostname ?? '');
 const authOf = pw => pw?.trim() ? `Basic ${btoa(String.fromCharCode(...new TextEncoder().encode(`opencode:${pw.trim()}`)))}` : '';
-const readJson = (store, key, fallback) => { try { return JSON.parse(store.getItem(key) ?? 'null') ?? fallback; } catch { return fallback; } };
-const writeJson = (store, key, value) => {
-  try {
-    if (value && Object.keys(value).length) store.setItem(key, JSON.stringify(value));
-    else store.removeItem(key);
-  } catch {}
-};
+
+// Single server target resolution shared by boot and Rust: reject malformed or conflicting
+// explicit `?server=` values instead of silently falling back to the mount base.
+function resolvePageServer() {
+  if (isPlayground) return { kind: 'playground', url: null, explicit: false };
+  const rawServers = params.getAll('server');
+  if (rawServers.length > 0) {
+    let resolved = null;
+    for (const raw of rawServers) {
+      const normalized = normalizeServerBase(raw);
+      if (!normalized || (resolved !== null && resolved !== normalized)) {
+        return { kind: 'invalid', url: null, explicit: true };
+      }
+      resolved = normalized;
+    }
+    return { kind: 'ok', url: resolved, explicit: true };
+  }
+  const mountBase = new URL('./', location.href).href.replace(/\/+$/, '');
+  return { kind: 'ok', url: mountBase, explicit: false };
+}
 
 // ── Explicit Frame-0 & live `oc-2` theme state machine ───────────────────────────────────────
 function normalizeScheme(v) {
@@ -106,7 +193,7 @@ function normalizeScheme(v) {
 function readStoredScheme() {
   for (const key of THEME_KEYS) {
     try {
-      const raw = localStorage.getItem(key);
+      const raw = safeGetItem('localStorage', key);
       if (raw === null) continue;
       const direct = normalizeScheme(raw);
       if (direct) return direct;
@@ -162,9 +249,9 @@ function applyInitialAppearance() {
   if (isPlayground) {
     sidebarOpen = !forcedClosed && (queryLayout === 'vertical' || queryLayout === 'inbox');
   } else {
-    const runeSettings = readJson(localStorage, 'opencode.global.dat:rune.settings', null);
-    const settingsV3 = readJson(localStorage, 'opencode.global.dat:settings.v3', null);
-    const layout = readJson(localStorage, 'opencode.global.dat:layout', null);
+    const runeSettings = readJson('localStorage', 'opencode.global.dat:rune.settings', null);
+    const settingsV3 = readJson('localStorage', 'opencode.global.dat:settings.v3', null);
+    const layout = readJson('localStorage', 'opencode.global.dat:layout', null);
     storedScheme = readStoredScheme();
     const navObj = settingsV3?.navigation ?? runeSettings?.newNavigation;
     const tabLayout = queryLayout ?? settingsV3?.appearance?.tabLayout ?? runeSettings?.tabLayout;
@@ -208,11 +295,11 @@ function applyInitialAppearance() {
     new MutationObserver(() => dispatchTheme({ type: 'attr', value: root.dataset.scheme ?? '', systemDark: !!darkMedia?.matches }))
       .observe(root, { attributes: true, attributeFilter: ['data-scheme'] });
   }
-  if (!isPlayground) {
+  const ls = isPlayground ? null : safeStorage('localStorage');
+  if (ls) {
     const onThemeStorage = () => dispatchTheme({ type: 'storage', query: queryTheme, stored: readStoredScheme(), systemDark: !!darkMedia?.matches });
     window.addEventListener('storage', ev => { if (ev.key === null || THEME_KEYS.has(ev.key)) onThemeStorage(); });
     try {
-      const ls = window.localStorage;
       const proto = Storage.prototype;
       for (const fn of ['setItem', 'removeItem', 'clear']) {
         const orig = proto[fn];
@@ -253,7 +340,7 @@ function detectLocale() {
   const arg = params.get('language');
   if (known(arg)) return arg;
   if (!isPlayground) {
-    const saved = readJson(localStorage, 'opencode.global.dat:language', null)?.locale;
+    const saved = readJson('localStorage', 'opencode.global.dat:language', null)?.locale;
     if (known(saved)) return saved;
   }
   for (const wanted of navigator.languages ?? [navigator.language]) {
@@ -312,13 +399,13 @@ let resolveLocale = null;
 dispatchLocale({ type: 'start', promise: new Promise(r => { resolveLocale = r; }), resolve: resolveLocale });
 if (!needsSlash) setStatus(hasJspi ? { kind: 'loading' } : { kind: 'error', key: 'rune.web.needsJspi' });
 
-// ── Zero-cookie explicit token storage & URL secret stripping ────────────────────────────────
+// ── Zero-cookie explicit token storage & candidate/verified state machine ────────────────────
 const folder = location.pathname.replace(/[^/]*$/, '') || '/';
 function clearLegacyCookies() {
   const secure = location.protocol === 'https:' ? '; Secure' : '';
   for (const name of ['opencode-rune-signin', 'opencode-rune-server']) {
     for (const path of new Set([folder, '/'])) {
-      document.cookie = `${name}=; Path=${path}; Max-Age=0; SameSite=Strict${secure}`;
+      try { document.cookie = `${name}=; Path=${path}; Max-Age=0; SameSite=Strict${secure}`; } catch {}
     }
   }
 }
@@ -334,9 +421,9 @@ function localKeys(at) {
 function readStoredToken(at) {
   const key = serverKey(at);
   if (!key) return null;
-  const sess = readJson(sessionStorage, SESSION_TOKEN_KEY, {})[key];
+  const sess = readJson('sessionStorage', SESSION_TOKEN_KEY, {})[key];
   if (typeof sess === 'string' && sess.trim()) return sess.trim();
-  const page = readJson(localStorage, SIGNIN_KEY, {});
+  const page = readJson('localStorage', SIGNIN_KEY, {});
   for (const k of localKeys(at)) {
     if (typeof page[k] === 'string' && page[k].trim()) return page[k].trim();
   }
@@ -346,82 +433,104 @@ function saveStoredToken(at, token) {
   const key = serverKey(at);
   const val = typeof token === 'string' ? token.trim() : '';
   if (!key || !val) return;
-  const sess = readJson(sessionStorage, SESSION_TOKEN_KEY, {});
+  const sess = readJson('sessionStorage', SESSION_TOKEN_KEY, {});
   sess[key] = val;
-  writeJson(sessionStorage, SESSION_TOKEN_KEY, sess);
-  const page = readJson(localStorage, SIGNIN_KEY, {});
+  writeJson('sessionStorage', SESSION_TOKEN_KEY, sess);
+  const page = readJson('localStorage', SIGNIN_KEY, {});
   for (const k of localKeys(at)) { if (k !== key) delete page[k]; }
   page[key] = val;
-  writeJson(localStorage, SIGNIN_KEY, page);
+  writeJson('localStorage', SIGNIN_KEY, page);
 }
 function revokeMatchingToken(at, expectedAuth) {
   const key = serverKey(at);
   if (key && expectedAuth) {
-    const sess = readJson(sessionStorage, SESSION_TOKEN_KEY, {});
+    const sess = readJson('sessionStorage', SESSION_TOKEN_KEY, {});
     if (typeof sess[key] === 'string' && authOf(sess[key]) === expectedAuth) {
       delete sess[key];
-      writeJson(sessionStorage, SESSION_TOKEN_KEY, sess);
+      writeJson('sessionStorage', SESSION_TOKEN_KEY, sess);
     }
-    const page = readJson(localStorage, SIGNIN_KEY, {});
+    const page = readJson('localStorage', SIGNIN_KEY, {});
     let changed = false;
     for (const k of localKeys(at)) {
       if (typeof page[k] === 'string' && authOf(page[k]) === expectedAuth) { delete page[k]; changed = true; }
     }
-    if (changed) writeJson(localStorage, SIGNIN_KEY, page);
+    if (changed) writeJson('localStorage', SIGNIN_KEY, page);
   }
   clearLegacyCookies();
 }
 function forgetStoredToken(at) {
   const key = serverKey(at);
   if (key) {
-    const sess = readJson(sessionStorage, SESSION_TOKEN_KEY, {});
-    if (key in sess) { delete sess[key]; writeJson(sessionStorage, SESSION_TOKEN_KEY, sess); }
-    const page = readJson(localStorage, SIGNIN_KEY, {});
+    const sess = readJson('sessionStorage', SESSION_TOKEN_KEY, {});
+    if (key in sess) { delete sess[key]; writeJson('sessionStorage', SESSION_TOKEN_KEY, sess); }
+    const page = readJson('localStorage', SIGNIN_KEY, {});
     let changed = false;
     for (const k of localKeys(at)) { if (k in page) { delete page[k]; changed = true; } }
-    if (changed) writeJson(localStorage, SIGNIN_KEY, page);
+    if (changed) writeJson('localStorage', SIGNIN_KEY, page);
   }
   clearLegacyCookies();
 }
 
-function decodeAuthToken(raw) {
-  if (raw === null) return null;
-  try {
-    const norm = raw.trim().replace(/ /g, '+').replace(/-/g, '+').replace(/_/g, '/');
-    const pad = norm.padEnd(norm.length + (4 - norm.length % 4) % 4, '=');
-    const decoded = new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(atob(pad), c => c.charCodeAt(0)));
-    const colon = decoded.indexOf(':');
-    return colon >= 0 ? decoded.slice(colon + 1) : raw;
-  } catch { return raw; }
-}
-function extractUrlAuth() {
-  const rawHash = location.hash;
-  const body = rawHash.startsWith('#') ? rawHash.slice(1) : '';
-  const hashParams = new URLSearchParams(body);
-  const pairCode = hashParams.get('pair')?.trim() || null;
-  const hashToken = hashParams.get('token')?.trim() || null;
-  const hashStripped = hashParams.has('pair') || hashParams.has('token');
-  const cleanHash = hashStripped
-    ? (() => {
-        const kept = body.split('&').filter(part => {
-          if (!part) return false;
-          const rawKey = part.includes('=') ? part.slice(0, part.indexOf('=')) : part;
-          let k = rawKey;
-          try { k = decodeURIComponent(rawKey.replace(/\+/g, ' ')); } catch {}
-          return k !== 'pair' && k !== 'token';
-        });
-        return kept.length ? `#${kept.join('&')}` : '';
-      })()
-    : rawHash;
-  const queryPassword = params.get('password')?.trim() || null;
-  const queryAuthToken = decodeAuthToken(params.get('auth_token'))?.trim() || null;
-  const queryStripped = params.has('password') || params.has('auth_token');
-  if (queryStripped) { params.delete('password'); params.delete('auth_token'); }
-  if (hashStripped || queryStripped) {
-    const qs = params.toString();
-    history.replaceState(null, '', `${location.pathname}${qs ? `?${qs}` : ''}${cleanHash}`);
+// Explicit page credential state machine (`none | candidate | verified`):
+// Unverified URL/pair candidates stay in memory until the matching server confirms success,
+// preserving any existing verified saved sign-in on rejection or transport failure.
+function stepAuth(state, event) {
+  switch (event.type) {
+    case 'init': {
+      const server = serverKey(event.server);
+      const token = typeof event.token === 'string' ? event.token.trim() : '';
+      if (!server || !token) return { state: { kind: 'none', server }, effects: [] };
+      const authHeader = authOf(token);
+      if (event.verified) {
+        return { state: { kind: 'verified', server, token, authHeader }, effects: [] };
+      }
+      return { state: { kind: 'candidate', server, token, authHeader }, effects: [] };
+    }
+    case 'confirmed': {
+      const server = serverKey(event.server);
+      const authHeader = typeof event.authHeader === 'string' ? event.authHeader : '';
+      if (state.kind === 'candidate' && state.server === server && state.authHeader === authHeader) {
+        return {
+          state: { kind: 'verified', server, token: state.token, authHeader },
+          effects: [{ type: 'persist', server, token: state.token }],
+        };
+      }
+      return { state, effects: [] };
+    }
+    case 'setVerified': {
+      const server = serverKey(event.server);
+      const token = typeof event.token === 'string' ? event.token.trim() : '';
+      if (!server || !token) return { state, effects: [] };
+      const effects = [{ type: 'persist', server, token }];
+      if (server === state.server) {
+        return { state: { kind: 'verified', server, token, authHeader: authOf(token) }, effects };
+      }
+      return { state, effects };
+    }
+    case 'rejected': {
+      const server = serverKey(event.server);
+      const authHeader = typeof event.authHeader === 'string' ? event.authHeader : '';
+      if (!server || server !== state.server) return { state, effects: [] };
+      if (state.kind === 'candidate' && state.authHeader === authHeader) {
+        // Candidate was never written to storage: drop it and preserve any existing verified token.
+        return { state: { kind: 'none', server }, effects: [{ type: 'clearFirstReads' }, { type: 'clearLegacyCookies' }] };
+      }
+      if (state.kind === 'verified' && state.authHeader === authHeader) {
+        return {
+          state: { kind: 'none', server },
+          effects: [{ type: 'clearFirstReads' }, { type: 'revokeMatching', server, authHeader }],
+        };
+      }
+      return { state, effects: [] };
+    }
+    case 'signOut':
+      return {
+        state: { kind: 'none', server: state.server },
+        effects: [{ type: 'clearFirstReads' }, { type: 'forgetAll', server: state.server }],
+      };
+    default:
+      return { state, effects: [] };
   }
-  return { pairCode, directToken: hashToken ?? queryAuthToken ?? queryPassword };
 }
 
 async function redeemPairingCode(base, code) {
@@ -468,7 +577,7 @@ function clearFirstReads() {
   firstReadControllers = [];
   delete window.opencodeStarted;
 }
-function startFirstReads(base, token) {
+function startFirstReads(base, token, onConfirmed) {
   const key = serverKey(base);
   if (!key || isBlockedHttp(key)) return;
   clearFirstReads();
@@ -492,6 +601,7 @@ function startFirstReads(base, token) {
         throw new Error(isRedirect ? `redirected: ${r.status || 302}` : `http status: ${r.status}`);
       }
       entry.done = await readBoundedBody(r, url);
+      if (r.ok && auth) onConfirmed?.(key, auth);
       return entry.done;
     });
     entry.promise.catch(() => { if (window.opencodeStarted === map) map.delete(url); });
@@ -566,10 +676,8 @@ function isWasmMismatch(err) {
 }
 async function recoverWasmMismatch(err) {
   if (isPlayground || !navigator.onLine || !isWasmMismatch(err) || !navigator.serviceWorker?.controller) return false;
-  try {
-    if (sessionStorage.getItem(WASM_MISMATCH_KEY) === '1') return false;
-    sessionStorage.setItem(WASM_MISMATCH_KEY, '1');
-  } catch { return false; }
+  if (safeGetItem('sessionStorage', WASM_MISMATCH_KEY) === '1') return false;
+  if (!safeSetItem('sessionStorage', WASM_MISMATCH_KEY, '1')) return false;
   try {
     const scope = new URL('./', location.href);
     const prefix = `rune-v2:${encodeURIComponent(scope.pathname)}:`;
@@ -642,44 +750,36 @@ window.addEventListener('runepanic', event => {
 
 // ── Main boot sequence ───────────────────────────────────────────────────────────────────────
 if (!needsSlash) {
-  const explicitServer = normalizeServerBase(params.get('server'));
-  const mountBase = new URL('./', location.href).href.replace(/\/+$/, '');
-  const pageServer = isPlayground ? null : (explicitServer ?? mountBase);
-  const { pairCode, directToken } = isPlayground ? { pairCode: null, directToken: null } : extractUrlAuth();
-  let activeSession = null;
+  const target = resolvePageServer();
+  const pageServer = target.kind === 'ok' ? target.url : null;
+  let authState = { kind: 'none', server: pageServer ? serverKey(pageServer) : '' };
+  const dispatchAuth = event => {
+    const { state, effects } = stepAuth(authState, event);
+    authState = state;
+    for (const fx of effects) {
+      if (fx.type === 'persist') saveStoredToken(fx.server, fx.token);
+      else if (fx.type === 'clearFirstReads') clearFirstReads();
+      else if (fx.type === 'clearLegacyCookies') clearLegacyCookies();
+      else if (fx.type === 'revokeMatching') revokeMatchingToken(fx.server, fx.authHeader);
+      else if (fx.type === 'forgetAll') { if (fx.server) forgetStoredToken(fx.server); else clearLegacyCookies(); }
+    }
+  };
 
-  if (!isPlayground) {
-    window.opencodeSetPageToken = (base, token) => {
-      const key = serverKey(base);
-      const val = typeof token === 'string' ? token.trim() : '';
-      if (!key || !val) return;
-      saveStoredToken(key, val);
-      if (key === serverKey(pageServer)) {
-        activeSession = { server: key, authHeader: authOf(val) };
-      }
-    };
-    window.opencodeAuthRejected = (rejectedBase, rejectedAuth) => {
-      const target = serverKey(rejectedBase);
-      const expected = typeof rejectedAuth === 'string' ? rejectedAuth : '';
-      if (!activeSession || !target || target !== activeSession.server || expected !== activeSession.authHeader) return;
-      activeSession = null;
-      clearFirstReads();
-      revokeMatchingToken(target, expected);
-    };
+  if (!isPlayground && target.kind === 'ok') {
+    window.opencodeSetPageToken = (base, token) => dispatchAuth({ type: 'setVerified', server: base, token });
+    window.opencodeAuthConfirmed = (base, confirmedAuth) => dispatchAuth({ type: 'confirmed', server: base, authHeader: confirmedAuth });
+    window.opencodeAuthRejected = (rejectedBase, rejectedAuth) => dispatchAuth({ type: 'rejected', server: rejectedBase, authHeader: rejectedAuth });
     window.opencodeSignOut = () => {
-      activeSession = null;
-      clearFirstReads();
-      if (pageServer) forgetStoredToken(pageServer);
-      else clearLegacyCookies();
-      const target = new URL(folder, location.origin);
+      dispatchAuth({ type: 'signOut' });
+      const nextUrl = new URL(folder, location.origin);
       const next = new URLSearchParams(location.search);
       next.delete('password');
       next.delete('auth_token');
       next.delete('settings');
-      if (explicitServer) next.set('server', explicitServer);
+      if (target.explicit && pageServer) next.set('server', pageServer);
       else next.delete('server');
-      target.search = next.toString();
-      location.replace(target.href);
+      nextUrl.search = next.toString();
+      location.replace(nextUrl.href);
     };
   }
 
@@ -687,6 +787,11 @@ if (!needsSlash) {
     if (!hasJspi) {
       await localeState.promise;
       setStatus({ kind: 'error', key: 'rune.web.needsJspi' });
+      return;
+    }
+    if (target.kind === 'invalid') {
+      await localeState.promise;
+      setStatus({ kind: 'error', key: 'server.connect.address.invalid' });
       return;
     }
 
@@ -699,23 +804,28 @@ if (!needsSlash) {
 
     let token = null;
     if (!isPlayground && pageServer) {
-      if (pairCode) {
-        const redeemed = await redeemPairingCode(pageServer, pairCode);
+      const stored = readStoredToken(pageServer);
+      let candidate = null;
+      if (initialUrlAuth.pairCode) {
+        const redeemed = await redeemPairingCode(pageServer, initialUrlAuth.pairCode);
         if (redeemed.kind === 'ok') {
-          token = redeemed.token;
-          saveStoredToken(pageServer, token);
+          candidate = redeemed.token;
         } else {
           window.opencodeInitialPairError = redeemed.kind;
-          token = readStoredToken(pageServer);
         }
-      } else if (directToken) {
-        token = directToken;
-        saveStoredToken(pageServer, token);
-      } else {
-        token = readStoredToken(pageServer);
+      } else if (initialUrlAuth.directToken) {
+        candidate = initialUrlAuth.directToken;
       }
-      activeSession = { server: serverKey(pageServer), authHeader: authOf(token) };
-      startFirstReads(pageServer, token);
+      if (candidate && authOf(candidate) !== authOf(stored)) {
+        token = candidate;
+        dispatchAuth({ type: 'init', server: pageServer, token, verified: false });
+      } else if (stored) {
+        token = stored;
+        dispatchAuth({ type: 'init', server: pageServer, token, verified: true });
+      } else {
+        dispatchAuth({ type: 'init', server: pageServer, token: null, verified: false });
+      }
+      startFirstReads(pageServer, token, (srv, auth) => dispatchAuth({ type: 'confirmed', server: srv, authHeader: auth }));
     }
 
     try {
@@ -725,11 +835,11 @@ if (!needsSlash) {
       stopWarming();
       document.addEventListener('runepresent', () => {
         stopWarming();
-        try { sessionStorage.removeItem(WASM_MISMATCH_KEY); } catch {}
+        safeRemoveItem('sessionStorage', WASM_MISMATCH_KEY);
         setStatus({ kind: 'done' });
         registerQuietSw();
       }, { once: true });
-      app.start(pageServer ?? undefined, token ?? undefined);
+      await app.start(pageServer ?? undefined, token ?? undefined);
     } catch (error) {
       stopWarming();
       clearFirstReads();
