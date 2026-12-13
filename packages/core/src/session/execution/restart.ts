@@ -130,6 +130,23 @@ export const layer = (options?: Options) =>
         if (owner && !owner.revert) yield* execution.wake(sessionID)
       })
 
+      // A notice reconciled with an already promoted message is consumed work: it must not wake the session again.
+      const hasPendingNotice = Effect.fnUntraced(function* (sessionID: SessionSchema.ID, id: SessionMessage.ID) {
+        const row = yield* db
+          .select({ id: SessionInboxTable.id })
+          .from(SessionInboxTable)
+          .where(
+            and(
+              eq(SessionInboxTable.id, id),
+              eq(SessionInboxTable.session_id, sessionID),
+              eq(SessionInboxTable.type, "synthetic"),
+            ),
+          )
+          .get()
+          .pipe(Effect.orDie)
+        return row !== undefined
+      })
+
       // The boot-only Code Mode cleanup depends on data and retained shells that only full_codemode writes.
       const fullCodemode = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
         const session = yield* store.get(sessionID)
@@ -262,7 +279,9 @@ export const layer = (options?: Options) =>
             ),
           )
         if (!delivered) return delivered
-        yield* jobs.completeBackground(background.notificationID)
+        // Transfer the deferred wake to the admitted row before losing the outbox, so a crash before the wake is
+        // replayed from the row's durable mark instead of being lost with the job row.
+        yield* jobs.completeBackground(background.notificationID, notice?.resume ? recovery.sessionID : undefined)
         return delivered
       })
 
@@ -577,14 +596,11 @@ export const layer = (options?: Options) =>
         notices: Notices,
       ) {
         yield* discardCodeModeRun(session, recovery.sessionID, background.id, call)
-        // A running job this boot cannot resume has no execution left to report it, so its interruption notice wakes
-        // an idle non-worker like the job's own delivery would. A worker is never revived, and with the flag off the
-        // notice stays admit-only for every background tool.
+        // A job this boot cannot resume has no execution left to report it, whether it was still running or settled
+        // before its notice was admitted. Its notice wakes an idle non-worker like the job's own delivery would. A
+        // worker is never revived, and with the flag off the notice stays admit-only for every background tool.
         const resume =
-          background.status === "running" &&
-          session !== undefined &&
-          !CodeModeAgents.isWorkerSession(session) &&
-          (yield* fullCodemode(session.id))
+          session !== undefined && !CodeModeAgents.isWorkerSession(session) && (yield* fullCodemode(session.id))
         const delivered = yield* recoverToolJob(background, recovery, { notices, resume })
         if (call === undefined) return
         settled.add(call.callID)
@@ -1126,14 +1142,19 @@ export const layer = (options?: Options) =>
           const notices: Notices = {
             synthetic: (input) =>
               sessions.synthetic({ ...input, resume: false }).pipe(
-                Effect.tap(() => {
-                  // A notice that asks for no wake stays in the inbox; a torn-down or worker session is not revived.
-                  if (input.resume === false) return Effect.void
-                  if (suspended.has(input.sessionID)) return Effect.void
-                  if (!state.defer) return wake(input.sessionID)
-                  wakes.add(input.sessionID)
-                  return Effect.void
-                }),
+                Effect.flatMap((admitted) =>
+                  Effect.gen(function* () {
+                    // A notice that asks for no wake stays in the inbox; a torn-down or worker session is not revived.
+                    if (input.resume === false) return admitted
+                    if (suspended.has(input.sessionID)) return admitted
+                    // Admission may reconcile a notice whose message was already promoted; only a pending row is
+                    // work this boot still owes a wake.
+                    if (!(yield* hasPendingNotice(input.sessionID, admitted.id))) return admitted
+                    if (!state.defer) return yield* wake(input.sessionID).pipe(Effect.as(admitted))
+                    wakes.add(input.sessionID)
+                    return admitted
+                  }),
+                ),
                 Effect.uninterruptible,
               ),
           }
