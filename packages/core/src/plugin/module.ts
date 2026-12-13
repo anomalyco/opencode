@@ -7,7 +7,7 @@ import type { ConfigPolicy } from "@opencode/schema/config/policy"
 import { createPluginSources } from "@opencode/plugin/source"
 import { Hash } from "@opencode/util/hash"
 import { Npm } from "@opencode/util/npm"
-import { Deferred, Effect, FiberSet, PubSub, Schema, Stream } from "effect"
+import { Deferred, Effect, Equal, FiberSet, PubSub, Schema, Stream } from "effect"
 import path from "path"
 import { readFile, stat } from "node:fs/promises"
 import { fileURLToPath, pathToFileURL } from "url"
@@ -18,6 +18,8 @@ import { Config } from "../config.js"
 import { ManagedPolicy } from "../managed-policy.js"
 import { Wildcard } from "../util/wildcard.js"
 import { Watcher } from "../filesystem/watcher.js"
+import { FSUtil } from "@opencode/util/fs-util"
+import os from "os"
 
 export const make = Effect.fn("PluginModule.make")(function* () {
   const config = yield* Config.Service
@@ -25,12 +27,14 @@ export const make = Effect.fn("PluginModule.make")(function* () {
   const scope = yield* Effect.scope
   const runPromise = yield* FiberSet.makeRuntimePromise()
   const changes = yield* PubSub.unbounded<void>()
-  const watched = new Set<string>()
+  const watched = new Map<string, Watcher.WatchInput>()
   const watch = Effect.fn("PluginModule.watch")(function* (file: string) {
-    if (watched.has(file)) return
-    watched.add(file)
-    const ready = yield* Deferred.make<void>()
+    const previous = watched.get(file)
+    if (previous && previous.type !== "entries") return
     const target = yield* Effect.promise(() => watchTarget(file))
+    if (Equal.equals(previous, target)) return
+    watched.set(file, target)
+    const ready = yield* Deferred.make<void>()
     const updates = yield* watcher.subscribe(target, Deferred.succeed(ready, undefined))
     yield* updates.pipe(
       Stream.runForEach(() => PubSub.publish(changes, undefined)),
@@ -81,13 +85,19 @@ export function source(target: string, version?: string): Source {
 }
 
 // A missing dependency may have missing parents too. Watch the nearest existing
-// ancestor recursively so creating the rest of the path can trigger recovery.
-function watchTarget(file: string): Promise<Watcher.WatchInput> {
+// ancestor recursively so creating the rest of the path can trigger recovery,
+// but never recurse through a home directory or filesystem root.
+export function watchTarget(file: string, home = os.homedir(), child?: string): Promise<Watcher.WatchInput> {
   return stat(file).then(
-    (info) => ({ path: file, type: info.isDirectory() ? "directory" : "file" }),
+    (info): Watcher.WatchInput => {
+      if (!info.isDirectory()) return { path: file, type: "file" }
+      if (child && (file === home || path.dirname(file) === file))
+        return { path: file, type: "entries", names: [path.basename(child)] }
+      return { path: file, type: "directory", ignore: FSUtil.ignoreGlobs }
+    },
     (cause) => {
       if (path.dirname(file) === file) throw cause
-      return watchTarget(path.dirname(file))
+      return watchTarget(path.dirname(file), home, file)
     },
   )
 }
