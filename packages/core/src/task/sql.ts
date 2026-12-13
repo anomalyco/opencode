@@ -7,10 +7,6 @@ import { Timestamps } from "../database/schema.sql.js"
 export const TaskStatuses = ["pending", "in_progress", "completed"] as const
 export type Status = (typeof TaskStatuses)[number]
 
-/** The status values task.update accepts: the stored three plus the write-only "deleted" removal. */
-export const UpdateStatuses = [...TaskStatuses, "deleted"] as const
-export type UpdateStatus = (typeof UpdateStatuses)[number]
-
 /** Arbitrary metadata on a task: keys are open, values must be JSON-serializable. */
 export const TaskMetadata = Schema.Record(Schema.String, Schema.Json)
 export type TaskMetadata = typeof TaskMetadata.Type

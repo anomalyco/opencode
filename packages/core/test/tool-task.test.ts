@@ -94,9 +94,11 @@ describe("TaskTools", () => {
       const registry = yield* setup()
       const hookService = yield* PluginHooks.Service
       const events: Array<{ event: "created" | "completed"; status: string }> = []
+      const payloadShapes: string[] = []
       yield* hookService.register("task", "created", (payload) =>
         Effect.sync(() => {
           events.push({ event: "created", status: payload.task.status })
+          payloadShapes.push(`${Array.isArray(payload.task.blockedBy)} ${Array.isArray(payload.task.blocks)}`)
         }),
       )
       yield* hookService.register("task", "completed", (payload) =>
@@ -108,6 +110,8 @@ describe("TaskTools", () => {
       const created = yield* call(registry, "task_create", { subject: "Hooked task" })
       const id = (created.output as Task.Info).id
       expect(events).toEqual([{ event: "created", status: "pending" }])
+      // The payload carries the grown record shape.
+      expect(payloadShapes).toEqual(["true true"])
 
       const updated = yield* call(registry, "task_update", { id, status: "completed" })
       expect(text(updated)).toBe("Task completed. Call task.list now to find your next available task.")
@@ -163,6 +167,22 @@ describe("TaskTools", () => {
 
       const unchanged = yield* call(registry, "task_update", { id, metadata: {} })
       expect((unchanged.output as Task.Info).metadata).toEqual({ pr: null, area: "ledger" })
+      // The asymmetry: create stored the null verbatim; update treats a null as delete.
+      const nulled = yield* call(registry, "task_update", { id, metadata: { pr: null } })
+      expect((nulled.output as Task.Info).metadata).toEqual({ area: "ledger" })
+
+      // activeForm updates pass through.
+      const refilled = yield* call(registry, "task_update", { id, activeForm: "Shipped the ledger" })
+      expect((refilled.output as Task.Info).activeForm).toBe("Shipped the ledger")
+
+      // The null-start branch: merging onto a task created WITHOUT metadata.
+      const bare = yield* call(registry, "task_create", { subject: "Bare task" })
+      const bareID = (bare.output as Task.Info).id
+      expect((bare.output as Task.Info).metadata).toBeUndefined()
+      const merged = yield* call(registry, "task_update", { id: bareID, metadata: { x: 1 } })
+      expect((merged.output as Task.Info).metadata).toEqual({ x: 1 })
+      const emptied = yield* call(registry, "task_update", { id: bareID, metadata: { x: null } })
+      expect((emptied.output as Task.Info).metadata).toEqual({})
     }),
   )
 
@@ -185,27 +205,47 @@ describe("TaskTools", () => {
 
       const listed = yield* call(registry, "task_list", {})
       const lines = text(listed).split("\n")
-      expect(lines.some((entry) => entry.includes(`[blocked by ${aID}]`))).toBe(true)
-      expect(lines.some((entry) => entry.includes(`[${bID}]`) && entry.includes("[blocked by"))).toBe(false)
+      const bLine = lines.find((entry) => entry.includes("Ship B")) ?? ""
+      const aLine = lines.find((entry) => entry.includes("Ship A")) ?? ""
+      expect(bLine).toContain(`[blocked by ${aID}]`)
+      expect(aLine).not.toContain("[blocked by")
+
+      // One update writes both directions.
+      const both = yield* call(registry, "task_update", { id: aID, addBlocks: [bID], addBlockedBy: [bID] })
+      expect((both.output as Task.Info).blocks).toEqual([bID])
+      expect((both.output as Task.Info).blockedBy).toEqual([bID])
+
+      // Dependency-only edits do not bump time_updated; field edits do.
+      const bBefore = (blocked.output as Task.Info).time.updated
+      const poked = yield* call(registry, "task_update", { id: bID, addBlockedBy: [aID] })
+      expect((poked.output as Task.Info).time.updated).toBe(bBefore)
+      const renamed = yield* call(registry, "task_update", { id: bID, subject: "Ship B renamed" })
+      expect((renamed.output as Task.Info).time.updated).toBeGreaterThanOrEqual(bBefore)
 
       // Re-adding the edge is a silent no-op; self-edges are dropped.
       const again = yield* call(registry, "task_update", { id: bID, addBlockedBy: [aID] })
       expect((again.output as Task.Info).blockedBy).toEqual([aID])
       const self = yield* call(registry, "task_update", { id: aID, addBlockedBy: [aID] })
       expect(self.status).toBe("completed")
-      expect((self.output as Task.Info).blockedBy).toEqual([])
+      // The self-edge added nothing: blockedBy still holds only the mutual edge from `both`.
+      expect((self.output as Task.Info).blockedBy).toEqual([bID])
     }),
   )
 
   it.effect("rejects a dependency on a missing task id", () =>
     Effect.gen(function* () {
       const registry = yield* setup()
+      const a = yield* call(registry, "task_create", { subject: "Ship A" })
       const b = yield* call(registry, "task_create", { subject: "Ship B" })
+      const aID = (a.output as Task.Info).id
       const bID = (b.output as Task.Info).id
-      const failed = yield* call(registry, "task_update", { id: bID, addBlockedBy: ["task_nope"] })
+      // The whole update fails closed: a mixed list writes nothing.
+      const failed = yield* call(registry, "task_update", { id: bID, addBlockedBy: [aID, "task_nope"] })
       expect(failed.status).toBe("error")
-      const fetched = yield* call(registry, "task_get", { id: bID })
-      expect((fetched.output as Task.Info).blockedBy).toEqual([])
+      const aAfter = yield* call(registry, "task_get", { id: aID })
+      expect((aAfter.output as Task.Info).blocks).toEqual([])
+      const bAfter = yield* call(registry, "task_get", { id: bID })
+      expect((bAfter.output as Task.Info).blockedBy).toEqual([])
     }),
   )
 
@@ -230,6 +270,14 @@ describe("TaskTools", () => {
       const unblocked = yield* call(registry, "task_get", { id: bID })
       expect((unblocked.output as Task.Info).blockedBy).toEqual([])
 
+      // Reopening the blocker puts it back in its dependents' blockedBy.
+      const reopened = yield* call(registry, "task_update", { id: aID, status: "in_progress" })
+      expect((reopened.output as Task.Info).status).toBe("in_progress")
+      const reblocked = yield* call(registry, "task_get", { id: bID })
+      expect((reblocked.output as Task.Info).blockedBy).toEqual([aID])
+      const relisted = yield* call(registry, "task_list", {})
+      expect(text(relisted)).toContain(`[blocked by ${aID}]`)
+
       // Completing a task with no dependents keeps the base message.
       const plain = yield* call(registry, "task_update", { id: bID, status: "completed" })
       expect(text(plain)).toBe("Task completed. Call task.list now to find your next available task.")
@@ -241,22 +289,30 @@ describe("TaskTools", () => {
       const registry = yield* setup()
       const a = yield* call(registry, "task_create", { subject: "Ship A" })
       const b = yield* call(registry, "task_create", { subject: "Ship B" })
+      const c = yield* call(registry, "task_create", { subject: "Ship C" })
       const aID = (a.output as Task.Info).id
       const bID = (b.output as Task.Info).id
+      const cID = (c.output as Task.Info).id
       yield* call(registry, "task_update", { id: aID, addBlocks: [bID] })
+      yield* call(registry, "task_update", { id: aID, addBlocks: [cID] })
 
-      const deleted = yield* call(registry, "task_update", { id: aID, status: "deleted" })
-      expect(deleted.status).toBe("completed")
-      expect(text(deleted)).toBe(`Deleted task ${aID} Ship A.`)
+      // Deleting the blocked task removes its edge from the blocker, too.
+      const deletedB = yield* call(registry, "task_update", { id: bID, status: "deleted" })
+      expect(deletedB.status).toBe("completed")
+      const aAfter = yield* call(registry, "task_get", { id: aID })
+      expect((aAfter.output as Task.Info).blocks).toEqual([cID])
 
-      const listed = yield* call(registry, "task_list", {})
-      expect((listed.output as { tasks: ReadonlyArray<Task.Info> }).tasks.map((task) => task.id)).toEqual([bID])
-
-      const freed = yield* call(registry, "task_get", { id: bID })
+      // Deleting the blocker unblocks its dependents.
+      const deletedA = yield* call(registry, "task_update", { id: aID, status: "deleted" })
+      expect(deletedA.status).toBe("completed")
+      expect(text(deletedA)).toBe(`Deleted task ${aID} Ship A.`)
+      const freed = yield* call(registry, "task_get", { id: cID })
       expect((freed.output as Task.Info).blockedBy).toEqual([])
 
       const gone = yield* call(registry, "task_get", { id: aID })
       expect(gone.status).toBe("error")
+      const listed = yield* call(registry, "task_list", {})
+      expect((listed.output as { tasks: ReadonlyArray<Task.Info> }).tasks.map((task) => task.id)).toEqual([cID])
     }),
   )
 })

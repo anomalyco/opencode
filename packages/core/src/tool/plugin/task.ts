@@ -49,7 +49,7 @@ const UpdateInput = Schema.Struct({
     description: "New one-line summary. Omitted fields stay unchanged.",
   }),
   description: Schema.optionalKey(Schema.String).annotate({ description: "New longer description." }),
-  status: Schema.optionalKey(Schema.Union([Task.Status, Schema.Literal("deleted")])).annotate({
+  status: Schema.optionalKey(Task.UpdateStatus).annotate({
     description:
       "New status (pending, in_progress, completed, or deleted — setting deleted permanently removes the task). Mark a task completed immediately once it is fully done — never batch completions; when blocked, keep it in_progress and create a task describing the blocker.",
   }),
@@ -183,7 +183,7 @@ export const Plugin = {
         editor.add({
           name: "update",
           description:
-            "Update a task; omitted fields stay unchanged. Metadata merges key-by-key (a null value deletes a key); addBlocks/addBlockedBy add dependency edges — a blocked task is not available until its blockers complete.",
+            "Update a task; read it with task_get first — omitted fields stay unchanged and merges apply to its latest state. Metadata merges key-by-key (a null value deletes a key); addBlocks/addBlockedBy add dependency edges — a blocked task is not available until its blockers complete.",
           input: UpdateInput,
           output: Task.Info,
           options: { namespace, codemode: false },
