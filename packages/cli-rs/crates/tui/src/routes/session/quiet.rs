@@ -397,7 +397,7 @@ pub struct Tail(Rc<Inner>);
 struct Inner {
     app: App,
     line: View,
-    /// The spinner and the text, which a click opens the agents from while the line waits for them.
+    /// The spinner and the text, which a click opens the agents from while the line counts them.
     hit: View,
     /// The spinner's place while the line is live, before the text.
     slot: View,
@@ -413,17 +413,13 @@ struct Inner {
     this: Weak<Inner>,
 }
 
-/// What the live line says, and whether it waits for the session's agents.
+/// What the live line says, and the session's agents at work, whichever reply started them.
 #[derive(Clone, PartialEq)]
 struct Status {
     text: String,
-    agents: bool,
-}
-
-impl Status {
-    fn says(text: &str) -> (Self, Option<f64>) {
-        (Self { text: text.to_owned(), agents: false }, None)
-    }
+    agents: usize,
+    /// The text counts the agents: the session waits for them alone.
+    counted: bool,
 }
 
 struct Live {
@@ -459,8 +455,8 @@ impl Tail {
         });
         let (weak, tui) = (Rc::downgrade(&inner), cx.tui.weak());
         inner.hit.on_click(move |cx, _| {
-            let waiting = weak.upgrade().is_some_and(|inner| inner.waits_for_agents());
-            if !waiting || cx.app().selected_text().is_some_and(|text| !text.is_empty()) {
+            let agents = weak.upgrade().is_some_and(|inner| inner.counts_agents());
+            if !agents || cx.app().selected_text().is_some_and(|text| !text.is_empty()) {
                 return;
             }
             // The agents, as `↓` opens them.
@@ -531,16 +527,19 @@ fn created(message: &SessionMessageInfo) -> f64 {
 
 /// What the session does now, and when that began where the reply's start does not say it.
 fn status(cx: &Context<'_>) -> (Status, Option<f64>) {
+    // The prompt footer's `N working`, which the popup opens on.
+    let agents = Family::read(cx.state, cx.session).active_children(cx.state, cx.session.as_str());
+    let says = |text: &str| (Status { text: text.to_owned(), agents, counted: false }, None);
     if !cx.state.permissions(cx.session.as_str()).is_empty() {
-        return Status::says("Waiting for permission");
+        return says("Waiting for permission");
     }
     if !cx.state.forms(cx.session.as_str(), None).is_empty() {
-        return Status::says("Waiting for your answer");
+        return says("Waiting for your answer");
     }
     if cx.state.status(cx.session) != SessionStatus::Running {
-        let agents = Family::read(cx.state, cx.session).active_children(cx.state, cx.session.as_str());
-        let text = format!("Waiting for {}", plural(agents.max(1), "agent"));
-        return (Status { text, agents: true }, None);
+        let agents = agents.max(1);
+        let text = format!("Waiting for {}", plural(agents, "agent"));
+        return (Status { text, agents, counted: true }, None);
     }
     let messages = cx.lookup.visible;
     let compaction = messages.iter().rev().take(8).find_map(|message| match message {
@@ -548,15 +547,15 @@ fn status(cx: &Context<'_>) -> (Status, Option<f64>) {
         _ => None,
     });
     if compaction.is_some() {
-        return (Status { text: "Compacting".to_owned(), agents: false }, compaction);
+        return (says("Compacting").0, compaction);
     }
     let last = messages.iter().rev().find_map(|message| match message {
         SessionMessageInfo::Assistant(assistant) => Some(assistant),
         _ => None,
     });
-    let Some(last) = last.filter(|last| last.time.completed.is_none()) else { return Status::says("Thinking") };
+    let Some(last) = last.filter(|last| last.time.completed.is_none()) else { return says("Thinking") };
     if last.retry.is_some() {
-        return Status::says("Waiting to retry");
+        return says("Waiting to retry");
     }
     let running: Vec<&SessionMessageAssistantTool> = last
         .content
@@ -582,10 +581,10 @@ fn status(cx: &Context<'_>) -> (Status, Option<f64>) {
             ToolKind::Subagent => "Starting agent",
             ToolKind::Question => "Waiting for your answer",
             ToolKind::Skill => "Loading skill",
-            _ => return Status::says(&format!("Running {}", cut(&tool.name, 24))),
+            _ => return says(&format!("Running {}", cut(&tool.name, 24))),
         },
     };
-    Status::says(label)
+    says(label)
 }
 
 impl Inner {
@@ -645,19 +644,23 @@ impl Inner {
                 }
             }
         }
-        let clauses =
+        let mut clauses =
             vec![(live.status.text.clone(), live.color, true), (clock(now - live.started), live.color, false)];
-        let (line, agents) = (join(clauses, live.color, live.room.max(1)), live.status.agents);
+        // The time goes first where the row is narrow.
+        if live.status.agents > 0 && !live.status.counted {
+            clauses.push((format!("{} running", plural(live.status.agents, "agent")), live.color, true));
+        }
+        let (line, agents) = (join(clauses, live.color, live.room.max(1)), live.status.agents > 0);
         drop(slot);
         self.point(agents);
         self.paint(line);
     }
 
-    fn waits_for_agents(&self) -> bool {
-        self.live.borrow().as_ref().is_some_and(|live| live.status.agents)
+    fn counts_agents(&self) -> bool {
+        self.live.borrow().as_ref().is_some_and(|live| live.status.agents > 0)
     }
 
-    /// The clickable pointer over the line while it waits for agents.
+    /// The clickable pointer over the line while it counts agents.
     fn point(&self, agents: bool) {
         if self.pointing.replace(agents) != agents {
             self.hit.mouse_pointer(if agents { MousePointer::POINTER } else { MousePointer::DEFAULT });
