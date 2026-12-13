@@ -2,8 +2,9 @@
 //!
 //! A reply is everything shown for one request, up to the next real input, with the continuations its agents and
 //! background jobs wake. Its thoughts, calls, agent receipts and per-message footers are hidden, and its
-//! [`Spec::Reply`] row ends it. `session.details` reveals the hidden work as Medium verbosity shows it, in this view
-//! only ([`super::grouping::Settings::revealed`]).
+//! [`Spec::Reply`] row ends it. `session.details` reveals the hidden work in this view only
+//! ([`super::grouping::Settings::revealed`]): each run of it between visible rows is one closed activity group, whose
+//! header opens it in place.
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -15,7 +16,7 @@ use opencode_store::{MessageKey, SessionStatus};
 use opencode_tui_ui::motion::Spinner;
 use opencode_tui_ui::tool_info::{SubagentInput, ToolInput, ToolKind, tool_metadata};
 
-use super::grouping::instruction_paths;
+use super::grouping::{Group, Kind, Node, instruction_paths};
 use super::messages::errors;
 use super::messages::list::{Context, Messages, Spec};
 use crate::prelude::*;
@@ -114,15 +115,29 @@ impl Open {
         self.hidden.iter().any(|spec| matches!(spec, Spec::Message(_) | Spec::Part { .. }))
     }
 
-    /// Drops the hidden rows before a visible one. The footer goes after the work they did.
-    fn flush(&mut self, out: &[Spec]) {
-        if self.worked() {
-            self.end = out.len();
+    /// Drops the hidden rows before a visible one, or with `reveal` folds their work into one group. The footer goes
+    /// after the work they did. A group is `completed` unless the reply still works on it.
+    fn flush(&mut self, out: &mut Vec<Spec>, index: Messages<'_>, reveal: bool, completed: bool) {
+        let hidden = std::mem::take(&mut self.hidden);
+        if !hidden.iter().any(|spec| matches!(spec, Spec::Message(_) | Spec::Part { .. })) {
+            return;
         }
-        self.hidden.clear();
+        // The group's header counts calls, thoughts and instructions; work of nothing else would leave it blank.
+        let counted = |spec: &Spec| match spec {
+            Spec::Part { .. } => true,
+            Spec::Message(key) => !instruction_paths(index.get(*key)).is_empty(),
+            _ => false,
+        };
+        if reveal && hidden.iter().any(counted) {
+            let children: Vec<Node> =
+                hidden.into_iter().filter(|spec| !matches!(spec, Spec::Footer(_))).map(Node::Entry).collect();
+            let size = children.len();
+            out.push(Spec::Group(Group { kind: Kind::Activity, children, size, completed, pending: Vec::new() }));
+        }
+        self.end = out.len();
     }
 
-    fn close(self, out: &mut Vec<Spec>, index: Messages<'_>, live: bool) {
+    fn close(mut self, out: &mut Vec<Spec>, index: Messages<'_>, live: bool, reveal: bool) {
         let mut end = self.end;
         // The footer says an interruption that ended the reply; one its agents went on after keeps its row.
         if !live
@@ -135,22 +150,26 @@ impl Open {
             end = out.len();
         }
         let answered = live || self.messages.iter().any(|key| index.assistant(*key).is_some());
+        let worked = self.worked();
+        if reveal {
+            self.flush(out, index, true, !live);
+        }
         // Work without an answer (instructions read before the first prompt) has no footer to belong to.
         let Some(start) = self.start.or(self.messages.first().copied()).filter(|_| answered) else { return };
-        let end = if live || self.worked() { out.len() } else { end };
+        let end = if live || worked { out.len() } else { end };
         out.insert(end.min(out.len()), Spec::Reply(Reply { start, messages: self.messages, live }));
     }
 }
 
 /// The quiet rows of `rows`. `blocked` are the calls waiting on a permission request, which show; `live` says the
-/// session still works on the newest reply.
-pub fn project(rows: Vec<Spec>, index: Messages<'_>, blocked: &HashSet<&str>, live: bool) -> Vec<Spec> {
+/// session still works on the newest reply; with `reveal` each run of hidden work is a group in its place.
+pub fn project(rows: Vec<Spec>, index: Messages<'_>, blocked: &HashSet<&str>, live: bool, reveal: bool) -> Vec<Spec> {
     let mut out = Vec::with_capacity(rows.len());
     let mut open = Open::default();
     for spec in rows {
         let role = role(&spec, index, blocked);
         if matches!(role, Role::Input) {
-            std::mem::take(&mut open).close(&mut out, index, false);
+            std::mem::take(&mut open).close(&mut out, index, false, reveal);
             open.start = match spec {
                 Spec::Message(key) => Some(key),
                 _ => None,
@@ -179,17 +198,17 @@ pub fn project(rows: Vec<Spec>, index: Messages<'_>, blocked: &HashSet<&str>, li
                 }
             }
             Role::Shown => {
-                open.flush(&out);
+                open.flush(&mut out, index, reveal, true);
                 out.push(spec);
                 open.end = out.len();
             }
             Role::Aside | Role::Input => {
-                open.flush(&out);
+                open.flush(&mut out, index, reveal, true);
                 out.push(spec);
             }
         }
     }
-    open.close(&mut out, index, live);
+    open.close(&mut out, index, live, reveal);
     out
 }
 

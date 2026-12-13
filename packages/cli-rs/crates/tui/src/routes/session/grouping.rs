@@ -138,7 +138,8 @@ pub struct Settings {
     pub expanded: RefCell<HashMap<String, bool>>,
     /// The message that holds Find's current match. A compaction stays open while it does.
     pub found: RefCell<Option<String>>,
-    /// Low shows the work it hides, in this view only, until the reader hides it again or the verbosity changes.
+    /// Low folds the work it hides into groups, in this view only, until the reader hides it again or the verbosity
+    /// changes.
     pub revealed: Cell<bool>,
 }
 
@@ -167,14 +168,9 @@ impl Settings {
         grouping || verbosity
     }
 
-    /// Low shows the prose and hides the work between it ([`super::quiet`]), unless the reader revealed it.
+    /// Low shows the prose and hides the work between it ([`super::quiet`]), or with it revealed folds it.
     pub fn quiet(&self) -> bool {
-        self.verbosity.get() == Verbosity::Low && !self.revealed.get()
-    }
-
-    /// The level the rows group at: revealed work shows as Medium shows it.
-    pub fn level(&self) -> Verbosity {
-        if self.revealed.get() { Verbosity::Medium } else { self.verbosity.get() }
+        self.verbosity.get() == Verbosity::Low
     }
 
     pub fn expanded(&self, id: &str, kind: Kind) -> bool {

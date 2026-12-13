@@ -1244,9 +1244,9 @@ impl Model {
             let working = !self.detached
                 && (state.status(visible.session) == SessionStatus::Running
                     || Family::read(state, visible.session).active_children(state, visible.session.as_str()) > 0);
-            quiet::project(rows, lookup, &blocked, working)
+            quiet::project(rows, lookup, &blocked, working, groups.revealed.get())
         } else {
-            let mut specs = grouping::project(rows, lookup, groups.level());
+            let mut specs = grouping::project(rows, lookup, groups.verbosity.get());
             grouping::partition_pending(&mut specs, &blocked, lookup);
             specs
         };
@@ -1855,7 +1855,7 @@ impl Inner {
             }),
         )
         .title("Toggle activity")
-        .description("Show or hide the thoughts, calls and agent work Low verbosity hides")
+        .description("Fold the thoughts, calls and agent work Low verbosity hides between the prose, or hide it")
         .group("Session")
         .bind(Bind::Off)
         .palette_when(Condition::when(move || groups.verbosity.get() == Verbosity::Low));
