@@ -3075,7 +3075,7 @@ enum Body {
 impl Row {
     pub(crate) fn new(cx: &Context<'_>, spec: &Spec) -> Self {
         let wrapper = View::new(cx.app).column().shrink(0.0).margin_edge(Edge::Top, 1);
-        let body = Body::new(cx, spec);
+        let body = Body::new(cx, spec, &wrapper);
         wrapper.add(body.root());
         Self { wrapper, body, above: Cell::new(1) }
     }
@@ -3178,10 +3178,8 @@ impl Row {
             (Body::Usage(view), Spec::TurnUsage { messages, previous }) => {
                 view.update(cx, messages, previous.as_ref());
             }
-            // A reply that rests with nothing to say leaves no blank row either.
-            (Body::Tail(view), Spec::Reply(reply)) => {
-                self.wrapper.visible(view.update(cx, reply));
-            }
+            // It shows and hides this row, blank row above included, on its own timer as well.
+            (Body::Tail(view), Spec::Reply(reply)) => view.update(cx, reply),
             _ => {}
         }
     }
@@ -3209,7 +3207,7 @@ impl Row {
 }
 
 impl Body {
-    fn new(cx: &Context<'_>, spec: &Spec) -> Self {
+    fn new(cx: &Context<'_>, spec: &Spec, wrapper: &View) -> Self {
         match spec {
             Spec::Message(id) => match cx.message(*id) {
                 Some(SessionMessageInfo::User(_)) => Body::User(user::User::new(cx)),
@@ -3227,7 +3225,7 @@ impl Body {
             Spec::Footer(_) => Body::Footer(footer::Footer::new(cx)),
             Spec::TurnUsage { .. } => Body::Usage(footer::TurnUsage::new(cx)),
             Spec::Group(_) => Body::Group(grouping::GroupView::new(cx, 0)),
-            Spec::Reply(_) => Body::Tail(quiet::Tail::new(cx)),
+            Spec::Reply(_) => Body::Tail(quiet::Tail::new(cx, wrapper)),
         }
     }
 

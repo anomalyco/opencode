@@ -6,8 +6,8 @@
 //! prose with their breaks (errors, interruptions, compactions); only the newest ends in a [`Spec::Reply`] row.
 //! `session.details` reveals the hidden work in this view only ([`super::grouping::Settings::revealed`]): each run
 //! of it between visible rows is one open activity group, with its reads and instructions open inside and its
-//! thoughts folded unless thinking shows. Nothing in the transcript spins but the live line, and that only while the
-//! session waits on its background work alone: while it runs, the prompt's scanner says so.
+//! thoughts folded unless thinking shows. Nothing in the transcript spins but the live line, which comes, changes and
+//! goes only once what it says held for a moment, so a blip shows only in the prompt's scanner.
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -25,9 +25,11 @@ use super::messages::list::{Context, Messages, Spec};
 use crate::prelude::*;
 use crate::subagents::{Busy, cut, subtree, width};
 
-/// The live line's action waits this long before it changes, and holds at least this long; its counts change at once.
-const SETTLE: f64 = 250.0;
-const HOLD: f64 = 500.0;
+/// The live line comes, changes or goes once what it says next held this long, and holds what it says at least
+/// [`HOLD`]; a change that keeps changing shows [`DEFER`] after it began.
+const SETTLE: f64 = 400.0;
+const HOLD: f64 = 400.0;
+const DEFER: f64 = 800.0;
 
 /// The row that ends a reply.
 #[derive(Clone, Debug, PartialEq)]
@@ -423,51 +425,71 @@ pub struct Tail(Rc<Inner>);
 
 struct Inner {
     app: App,
+    /// The reply's row, whose blank row above comes and goes with the line.
+    row: View,
     line: View,
     /// The spinner and the text, which a click opens the session popup from while the line counts background work.
     hit: View,
-    /// The spinner's place before the text, there only while the spinner is.
+    /// The spinner's place in the prose's gutter.
     slot: View,
     spinner: RefCell<Option<Spinner>>,
     text: Text,
-    live: RefCell<Option<Live>>,
-    /// Redraws the action once it settled.
-    settle: Cell<Option<TimerId>>,
+    /// What the row says, and since when.
+    said: RefCell<Say>,
+    since: Cell<f64>,
+    /// What it says once that settled.
+    next: RefCell<Option<Next>>,
+    /// Shows the next once it settled.
+    timer: Cell<Option<TimerId>>,
+    color: Cell<Color>,
+    room: Cell<usize>,
     painted: RefCell<Rich>,
     /// The popup's tab a click opens, while the line counts background work.
     tab: Cell<Option<&'static str>>,
     this: Weak<Inner>,
 }
 
-struct Live {
-    /// What the session does while it runs; `None` while it rests and only its background works.
-    action: Option<String>,
-    /// The action it says next, once it held for [`SETTLE`], and when it was first seen.
-    next: Option<(String, f64)>,
-    since: f64,
-    /// The background work, which the line counts at once.
-    busy: Busy,
-    color: Color,
-    room: usize,
+/// What a reply's last row says.
+#[derive(Clone, PartialEq)]
+enum Say {
+    Nothing,
+    /// The resting reply's closing line.
+    Closing(Vec<(String, Color, bool)>),
+    /// The live line's clauses, and the popup's tab on the background work it counts.
+    Live(Vec<(String, bool)>, Option<&'static str>),
+}
+
+struct Next {
+    say: Say,
+    /// When the row first had something else to say, and when it first had this to say.
+    first: f64,
+    seen: f64,
 }
 
 impl Tail {
-    pub fn new(cx: &Context<'_>) -> Self {
+    /// The last row of a reply, whose `row` it shows and hides.
+    pub fn new(cx: &Context<'_>, row: &View) -> Self {
         let app = cx.app;
-        let slot = View::new(app).row().width(2).shrink(0.0).visible(false);
+        row.visible(false);
+        let slot = View::new(app).row().width(2).shrink(0.0);
         let text = Text::new(app, "").wrap(WrapMode::None).min_width(0);
         let hit = View::new(app).row().min_width(0).child(&slot).child(&text);
-        // The text starts where the prose does.
-        let line = View::new(app).row().height(1).shrink(0.0).padding_edge(Edge::Left, 3).child(&hit);
+        // The text starts where the prose does, the live line's spinner before it.
+        let line = View::new(app).row().height(1).shrink(0.0).padding_edge(Edge::Left, 1).child(&hit);
         let inner = Rc::new_cyclic(|this| Inner {
             app: app.clone(),
+            row: row.clone(),
             line,
             hit,
             slot,
             spinner: RefCell::default(),
             text,
-            live: RefCell::default(),
-            settle: Cell::new(None),
+            said: RefCell::new(Say::Nothing),
+            since: Cell::new(0.0),
+            next: RefCell::default(),
+            timer: Cell::new(None),
+            color: Cell::new(cx.theme.text.muted),
+            room: Cell::new(0),
             painted: RefCell::default(),
             tab: Cell::new(None),
             this: this.clone(),
@@ -490,26 +512,39 @@ impl Tail {
         &self.0.line
     }
 
-    /// Paints the live line or the closing line; false when there is nothing to say.
-    pub fn update(&self, cx: &Context<'_>, reply: &Reply) -> bool {
+    /// Says the live line or the closing line, and hides the row while there is nothing to say. The live line comes,
+    /// changes and goes once that settled, except that it gives way to the prompt's dock at once.
+    pub fn update(&self, cx: &Context<'_>, reply: &Reply) {
         let inner = &self.0;
-        let muted = cx.theme.text.muted;
-        let room = cx.content_width().saturating_sub(4);
-        if reply.live {
-            let shown = status(cx).is_some_and(|(action, busy)| inner.run(action, busy, muted, room));
-            if !shown {
-                inner.rest();
-                inner.line.visible(false);
-            }
-            return shown;
+        inner.color.set(cx.theme.text.muted);
+        inner.room.set(cx.content_width().saturating_sub(4));
+        if !reply.live {
+            let clauses = closing(cx, reply);
+            return inner.want(if clauses.is_empty() { Say::Nothing } else { Say::Closing(clauses) });
         }
-        inner.rest();
-        let clauses = closing(cx, reply);
-        let shown = !clauses.is_empty();
-        inner.line.visible(shown);
-        inner.paint(join(clauses, muted, room));
-        shown
+        match status(cx) {
+            Some((action, busy)) => inner.want(live(action, busy)),
+            None => inner.show(Say::Nothing),
+        }
     }
+}
+
+/// The live line: what the session does while it runs and its most pressing background work, as the footer's pill
+/// names it, `Running command · 9 agents`; while it rests and only its background works, `Waiting for 2 agents` or
+/// `1 script running`.
+fn live(action: Option<String>, busy: Busy) -> Say {
+    let (count, tab) = match busy {
+        Busy { agents: 1.., .. } => (plural(busy.agents, "agent"), "subagents"),
+        Busy { scripts: 1.., .. } => (plural(busy.scripts, "script"), "scripts"),
+        Busy { shells: 1.., .. } => (plural(busy.shells, "shell"), "shell"),
+        _ => return action.map_or(Say::Nothing, |action| Say::Live(vec![(action, true)], None)),
+    };
+    let clauses = match action {
+        Some(action) => vec![(action, true), (count, false)],
+        None if busy.agents > 0 => vec![(format!("Waiting for {count}"), true)],
+        None => vec![(format!("{count} running"), true)],
+    };
+    Say::Live(clauses, Some(tab))
 }
 
 /// A resting reply's closing line, only when it worked, was interrupted or the rate shows: `Worked 14s · 2 files
@@ -638,82 +673,84 @@ fn action(cx: &Context<'_>) -> String {
 }
 
 impl Inner {
-    /// Shows the live line: the action once it settles, the background work at once. False with nothing to say.
-    fn run(&self, action: Option<String>, busy: Busy, color: Color, room: usize) -> bool {
-        if action.is_none() && !busy.any() {
-            return false;
+    /// Shows `say` at once where neither it nor what the row says is the live line, else once it settled.
+    fn want(&self, say: Say) {
+        let said = self.said.borrow();
+        if *said == say || !matches!(*said, Say::Live(..)) && !matches!(say, Say::Live(..)) {
+            drop(said);
+            return self.show(say);
         }
+        drop(said);
         let now = errors::now();
-        self.line.visible(true);
-        // The prompt's scanner spins while the session runs; the line spins only while the background work alone does.
-        self.spin(action.is_none().then_some(color));
-        let mut live = self.live.borrow_mut();
-        match live.as_mut() {
-            Some(live) => {
-                (live.busy, live.color, live.room) = (busy, color, room);
-                match action {
-                    Some(action) if live.action.is_some() => {
-                        if live.action.as_deref() == Some(action.as_str()) {
-                            live.next = None;
-                        } else if live.next.as_ref().is_none_or(|(next, _)| *next != action) {
-                            live.next = Some((action, now));
-                        }
-                    }
-                    // Waking from a rest says what it does at once.
-                    action => (live.action, live.next, live.since) = (action, None, now),
-                }
-            }
-            None => *live = Some(Live { action, next: None, since: now, busy, color, room }),
+        let mut next = self.next.borrow_mut();
+        match next.as_mut() {
+            Some(next) if next.say == say => {}
+            Some(next) => (next.say, next.seen) = (say, now),
+            None => *next = Some(Next { say, first: now, seen: now }),
         }
-        drop(live);
-        self.draw();
-        true
+        drop(next);
+        self.settle();
     }
 
-    /// Takes the next action once it held long enough, else looks again when it will have, and paints the live line:
-    /// `Running command · 9 agents` while the session runs, `Waiting for 2 agents` or `1 script running` while only its
-    /// background works.
-    fn draw(&self) {
-        let now = errors::now();
-        let mut slot = self.live.borrow_mut();
-        let Some(live) = slot.as_mut() else { return };
-        if let Some((next, seen)) = live.next.take() {
-            let wait = (seen + SETTLE - now).max(live.since + HOLD - now);
-            if wait <= 0.0 {
-                (live.action, live.since) = (Some(next), now);
-            } else {
-                live.next = Some((next, seen));
-                if self.settle.get().is_none() {
-                    let wait = Duration::from_millis(wait as u64 + 1);
-                    let timer = self.app.set_timeout(
-                        wait,
-                        bind!(self.this, |inner, _| {
-                            inner.settle.set(None);
-                            inner.draw();
-                        }),
-                    );
-                    self.settle.set(Some(timer));
-                }
+    /// Shows the next once it settled, else looks again when it will have: the live line once it was there for
+    /// [`SETTLE`], and a change to it or its end once the change held as long, or kept changing for [`DEFER`], and
+    /// what the line says held for [`HOLD`].
+    fn settle(&self) {
+        let due = {
+            let next = self.next.borrow();
+            let Some(next) = next.as_ref() else { return };
+            match *self.said.borrow() {
+                Say::Live(..) => (next.seen + SETTLE).min(next.first + DEFER).max(self.since.get() + HOLD),
+                _ => next.first + SETTLE,
             }
+        };
+        let wait = due - errors::now();
+        if wait <= 0.0 {
+            if let Some(next) = self.next.take() {
+                self.show(next.say);
+            }
+            return;
         }
-        let busy = live.busy;
-        // The most pressing background work, as the footer's pill names it.
-        let (count, tab) = match busy {
-            Busy { agents: 1.., .. } => (plural(busy.agents, "agent"), Some("subagents")),
-            Busy { scripts: 1.., .. } => (plural(busy.scripts, "script"), Some("scripts")),
-            Busy { shells: 1.., .. } => (plural(busy.shells, "shell"), Some("shell")),
-            _ => (String::new(), None),
+        if self.timer.get().is_none() {
+            let timer = self.app.set_timeout(
+                Duration::from_millis(wait as u64 + 1),
+                bind!(self.this, |inner, _| {
+                    inner.timer.set(None);
+                    inner.settle();
+                }),
+            );
+            self.timer.set(Some(timer));
+        }
+    }
+
+    /// Says `say` now, dropping what it would have said next.
+    fn show(&self, say: Say) {
+        self.stop();
+        self.next.take();
+        if *self.said.borrow() != say {
+            self.since.set(errors::now());
+            *self.said.borrow_mut() = say;
+        }
+        self.draw();
+    }
+
+    /// Paints what the row says, the live line after its spinner, and shows the row, blank row above included, only
+    /// while it says something.
+    fn draw(&self) {
+        let (color, room) = (self.color.get(), self.room.get().max(1));
+        let said = self.said.borrow();
+        let (line, spins, tab) = match &*said {
+            Say::Nothing => (Rich::new(), false, None),
+            Say::Closing(clauses) => (join(clauses.clone(), color, room), false, None),
+            Say::Live(clauses, tab) => {
+                let clauses = clauses.iter().map(|(text, keep)| (text.clone(), color, *keep)).collect();
+                (join(clauses, color, room), true, *tab)
+            }
         };
-        let clauses = match &live.action {
-            Some(action) if tab.is_some() => vec![(action.clone(), live.color, true), (count, live.color, false)],
-            Some(action) => vec![(action.clone(), live.color, true)],
-            None if busy.agents > 0 => vec![(format!("Waiting for {count}"), live.color, true)],
-            None => vec![(format!("{count} running"), live.color, true)],
-        };
-        // The spinner takes two cells before the text.
-        let room = live.room.saturating_sub(if live.action.is_none() { 2 } else { 0 }).max(1);
-        let line = join(clauses, live.color, room);
-        drop(slot);
+        let shown = !matches!(*said, Say::Nothing);
+        drop(said);
+        self.row.visible(shown);
+        self.spin(spins.then_some(color));
         self.point(tab);
         self.paint(line);
     }
@@ -725,7 +762,7 @@ impl Inner {
         }
     }
 
-    /// Shows the spinner in `color` before the text, or with `None` takes it and its place away.
+    /// Shows the spinner in `color` in its place before the text, or with `None` takes it away.
     fn spin(&self, color: Option<Color>) {
         let mut spinner = self.spinner.borrow_mut();
         match (color, spinner.as_ref()) {
@@ -733,29 +770,18 @@ impl Inner {
             (Some(color), None) => {
                 let shown = Spinner::new(&self.app).color(color);
                 self.slot.add(&shown);
-                self.slot.visible(true);
                 *spinner = Some(shown);
             }
-            (None, Some(_)) => {
+            (None, _) => {
                 if let Some(shown) = spinner.take() {
                     shown.detach();
                 }
-                self.slot.visible(false);
             }
-            (None, None) => {}
         }
     }
 
-    /// Ends the live line, whose row the closing line takes.
-    fn rest(&self) {
-        self.stop();
-        self.live.take();
-        self.point(None);
-        self.spin(None);
-    }
-
     fn stop(&self) {
-        if let Some(timer) = self.settle.take() {
+        if let Some(timer) = self.timer.take() {
             self.app.cancel_timer(timer);
         }
     }
