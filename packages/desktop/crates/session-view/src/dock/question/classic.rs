@@ -178,7 +178,7 @@ pub(super) fn build_custom_input<S: DockHost>(s: &S, p: &Pal, f: &Form, tab: usi
                     on_change(s, &f, place(s, &f).0);
                 }
             })
-            .on_input_key(move |s: &mut S, ev, tx| on_key(s, ev, tx));
+            .on_input_key(move |s: &mut S, ev, tx| s.dock_dictation_key(ev, tx) || on_key(s, ev, tx));
     } else {
         input = input.disabled(true).focusable(false);
     }
