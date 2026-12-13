@@ -217,6 +217,23 @@ describe("generate_video", () => {
     }),
   )
 
+  it.effect("applies experimental.video_generate.duration when caller omits duration and lets explicit duration override it", () =>
+    Effect.gen(function* () {
+      yield* videoModel("test", "director")
+      const { run } = yield* setup()
+      yield* configure({ duration: 30 })
+
+      const defaulted = yield* run({ prompt: "ocean sunset" })
+      expect(defaulted.status).toBe("completed")
+      expect(fixture.starts[0]?.duration).toBe(30)
+
+      fixture.starts.length = 0
+      const explicit = yield* run({ prompt: "short clip", duration: 8 })
+      expect(explicit.status).toBe("completed")
+      expect(fixture.starts[0]?.duration).toBe(8)
+    }),
+  )
+
   it.effect("starts the job, saves every video it returns and lists them all in the notice", () =>
     Effect.gen(function* () {
       yield* videoModel("test", "director")

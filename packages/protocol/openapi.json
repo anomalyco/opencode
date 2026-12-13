@@ -21714,6 +21714,11 @@
                             "additionalProperties": false
                           }
                         ]
+                      },
+                      "duration": {
+                        "type": "integer",
+                        "maximum": 9007199254740991,
+                        "exclusiveMinimum": 0
                       }
                     },
                     "additionalProperties": false

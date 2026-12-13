@@ -373,6 +373,7 @@ export const Plugin = {
                   message: `Invalid aspect "${input.aspect}". Use "width:height", such as "16:9", or "auto".`,
                 })
               const aspect = input.aspect
+              const duration = input.duration ?? configuredDuration(yield* config.entries())
               const target = input.path ? yield* access.resolve({ path: input.path, kind: "file" }) : undefined
               const base = target ? FileAccess.parent(target) : undefined
               const sibling =
@@ -420,7 +421,7 @@ export const Plugin = {
                   start,
                   end,
                   references,
-                  duration: input.duration,
+                  duration,
                   aspect,
                   resolution: input.resolution,
                   sound: input.sound,
@@ -534,6 +535,18 @@ function videoGenerate(entries: readonly Entry[]) {
 function configuredModel(entries: readonly Entry[]) {
   const value = videoGenerate(entries)
   return typeof value === "object" ? value.model : undefined
+}
+
+function configuredDuration(entries: readonly Entry[]) {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i]
+    if (entry?.type !== "document") continue
+    const value = entry.info.experimental?.video_generate
+    if (value === undefined) continue
+    if (typeof value !== "object") return undefined
+    if (value.duration !== undefined) return value.duration
+  }
+  return undefined
 }
 
 function urlType(url: string) {
