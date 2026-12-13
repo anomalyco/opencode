@@ -10,9 +10,10 @@ Desktop and sidecar engine feeds are served per channel from `https://opencode.a
 
 ## Channels
 
-- **latest**: production `OpenCode` (`ai.opencode.desktop`), triggered by a manual `workflow_dispatch` on `dev` with `bump` or `version` plus `release_notes` (and optional `staging_percentage` `0..100`). Publishes all 20 desktop targets, `ocpatch-v1` deltas, `electron-updater` `latest*.yml` compatibility feeds, WinGet manifests, and GitHub Release assets. To adjust staged rollout on the active `latest` release without rebuilding (~5s), dispatch with `version` + `staging_percentage` and empty `bump` / `release_notes` (`set-staging`).
-- **dev**: preview `OpenCode Dev` (`ai.opencode.desktop.dev`), published on schedule or unversioned dispatch on `dev` as `0.0.0-dev-<run>` across all 20 desktop targets plus `ocpatch-v1` deltas. A failed build, signing step, or package check leaves the previous complete release active.
-- **PR builds**: dry-run only; macOS apps are ad-hoc signed, Windows/Linux stay unsigned, and nothing is signed with release credentials or published.
+- **latest**: production `OpenCode` (`ai.opencode.desktop`), triggered by a manual `workflow_dispatch` on `dev` with `bump` (`major`/`minor`/`patch`) or `version` plus `release_notes` (and optional `staging_percentage` `0..100`). Publishes all 20 desktop targets, `ocpatch-v1` deltas, `electron-updater` `latest*.yml` compatibility feeds, WinGet manifests, and GitHub Release assets. To adjust staged rollout on the active `latest` release without rebuilding (workflow completes in ~5s; `services/update` Worker isolates cache reads for up to 60s before clients observe the new percentage), dispatch with `bump=none` (default), `version`, `staging_percentage`, and empty `release_notes`:
+  `gh workflow run release.yml --ref dev -f version=2.6.0 -f staging_percentage=25`
+- **dev**: preview `OpenCode Dev` (`ai.opencode.desktop.dev`), published on schedule or unversioned dispatch on `dev` (`bump=none`) as `0.0.0-dev-<run>` across all 20 desktop targets plus `ocpatch-v1` deltas. A failed build, signing step, or package check leaves the previous complete release active.
+- **Dry-run rehearsal**: opt-in via `gh workflow run release.yml --ref dev -f dry_run=true` (or planner `pull_request` mode); runs the full build/sign/publish pipeline with no `release` environment, ad-hoc macOS signing, unsigned Windows/Linux outputs, and zero external writes.
 
 ## Latest downloads
 
@@ -35,7 +36,7 @@ During `_build-desktop.yml`, the `linux-x64` build compiles `crates/update-delta
 
 Clients stream the matching `.ocpatch`, verify its exact size and SHA-256 against the HTTPS manifest, fail-closed validate `from_sha256` and `to_sha256` in the patch header, reconstruct the new release directly from the running install directory in O(1) RAM while verifying every output file's exact size and SHA-256 (archive container bytes are never reconstructed), confirm the reconstructed app version, and run full OS code-signature verification (`codesign --verify --deep --strict` + Gatekeeper on macOS; Authenticode `WinVerifyTrust` on every `.exe`/`.dll` on Windows). Any failure falls back cleanly into a fresh staging directory to download the full `.tar.zst` archive, then the legacy `.zip`.
 
-Linux packages are built on Ubuntu 24.04. Set the AppImage's executable bit before launching it (`chmod +x`). Dev AppImages embed `gh-releases-zsync` update information and ship sibling `.AppImage.zsync` files on GitHub releases so external AppImage managers (such as AppImageUpdate and Gear Lever) can check for and delta-update to newer dev builds; `.deb` and `.rpm` packages remain manual downloads. The release registry authorizes the artifact and channels; adding a target requires no registry change.
+Linux packages (`.tar.zst`, AppImage, DEB, RPM) are built on Ubuntu 24.04 targeting glibc 2.31 and published via `opencode.ai/update`. Set the AppImage's executable bit before launching it (`chmod +x`). Unpacked `.tar.zst` installs and writable AppImages update through `opencode.ai/update` (preferring `ocpatch-v1` deltas on `.tar.zst`); non-writable AppImages, `.deb`, and `.rpm` installs open external download redirects. Legacy `anomalyco/opencode-rune` `gh-releases-zsync` AppImage embedding is disabled by default unless `OPENCODE_RUNE_APPIMAGE_ZSYNC=1` is set.
 
 ## Packaging & signing summary
 
@@ -43,7 +44,7 @@ Linux packages are built on Ubuntu 24.04. Set the AppImage's executable bit befo
 | --- | --- | --- |
 | macOS (arm64, x64) | DMG, update `.tar.zst`, update ZIP | Apple Developer ID signing and notarization; background delta/full auto-updates |
 | Windows (x64, arm64) | Setup EXE, update `.tar.zst`, update ZIP | Azure Authenticode signing; background delta/full auto-updates |
-| Linux (x64, arm64) | AppImage, DEB, RPM | Unsigned packages; AppImage `.zsync` metadata on GitHub releases, manual DEB/RPM updates |
+| Linux (x64, arm64) | Update `.tar.zst`, AppImage, DEB, RPM | Unsigned packages; `opencode.ai/update` delta/full updates for unpacked `.tar.zst` / writable AppImage, external download links for DEB/RPM |
 
 Every release artifact is verified against the producing build job's `SHA256SUMS` digest before signing and publishing.
 

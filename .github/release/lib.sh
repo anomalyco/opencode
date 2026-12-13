@@ -32,7 +32,32 @@ stage_account() {
 }
 
 sha256() {
-  if command -v sha256sum > /dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi
+  if [ "$(uname -s)" = Darwin ] && [ -x /usr/bin/shasum ]; then
+    /usr/bin/shasum -a 256 "$@"
+  elif command -v sha256sum > /dev/null; then
+    sha256sum "$@"
+  else
+    shasum -a 256 "$@"
+  fi
+}
+
+# Fetches a URL to a file and prints the HTTP status code, retrying transient network, 429, and 5xx errors.
+fetch_url() {
+  local url=$1 out=$2 attempt rc status delay
+  for attempt in 1 2 3; do
+    rc=0
+    status=$(curl -sS --connect-timeout 15 --max-time 30 -w '%{http_code}' "$url" -o "$out") || rc=$?
+    if [ "$rc" = 0 ] && { [ "$status" = 200 ] || [ "$status" = 404 ] || { [ "$status" -ge 400 ] && [ "$status" -lt 500 ] && [ "$status" != 429 ]; }; }; then
+      printf '%s' "$status"; return 0
+    fi
+    echo "::warning::Fetch attempt $attempt failed ($url: rc=$rc status=${status:-none})" >&2
+    if [ "$attempt" = 3 ]; then
+      [ "$rc" = 0 ] || die "Could not fetch $url"
+      printf '%s' "$status"; return 0
+    fi
+    delay=${OPENCODE_FEED_RETRY_DELAY:-$((attempt * 2))}
+    [ "$delay" = 0 ] || sleep "$delay"
+  done
 }
 
 # Windows runners pass D:\a\_temp style paths; Git Bash tools want /d/a/_temp.

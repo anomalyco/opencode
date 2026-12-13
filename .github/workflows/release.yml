@@ -1,5 +1,5 @@
 name: release
-run-name: "${{ format('release {0}{1}', inputs.bump, inputs.version) }}"
+run-name: "${{ format('release {0}{1}', inputs.bump != 'none' && inputs.bump || '', inputs.version) }}"
 
 # Builds are separated from signing and publishing.
 # - build-* jobs run repository code (`bun run build`, `bun run pack`) with no environment, secrets or id-token.
@@ -22,25 +22,18 @@ on:
   workflow_dispatch:
     inputs:
       bump:
-        description: "Bump major, minor, or patch"
+        description: "Bump major, minor, or patch (leave 'none' for dev builds, explicit version, or set-staging)"
         required: false
         type: choice
-        options: [major, minor, patch]
-      version:
-        description: "Override version (optional)"
-        required: false
-        type: string
-      release_notes:
-        description: "Reviewed V2 release notes for CHANGELOG.md and the GitHub release (required with bump or version)"
-        required: false
-        type: string
-      staging_percentage:
-        description: "Staged rollout percentage 0..100 for latest desktop (with version + empty notes, runs 5s set-staging)"
-        required: false
-        type: string
+        default: none
+        options: [none, major, minor, patch]
+      version: { description: "Override version (optional)", required: false, type: string }
+      release_notes: { description: "Reviewed V2 release notes (required with bump or version)", required: false, type: string }
+      staging_percentage: { description: "Staged rollout percentage 0..100 for latest desktop (with version + empty notes, runs set-staging)", required: false, type: string }
+      dry_run: { description: "Run full build/sign/publish dry-run rehearsal without release environment or publishing", required: false, type: boolean, default: false }
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ (inputs.bump || inputs.version) && 'release' || 'build' }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ (!inputs.dry_run && (inputs.bump == '' || inputs.bump == 'none') && inputs.version != '' && inputs.staging_percentage != '' && inputs.release_notes == '') && 'staging' || (((inputs.bump != '' && inputs.bump != 'none') || inputs.version != '') && 'release' || 'build') }}
   # Beta ships only the newest commit to the team. A cancelled beta run can leave unreferenced files in R2, but only
   # publish-desktop records a release, in one request.
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref_name == 'beta' }}
@@ -87,6 +80,7 @@ jobs:
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_RELEASE_NOTES: ${{ inputs.release_notes }}
           INPUT_STAGING_PERCENTAGE: ${{ inputs.staging_percentage }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
 
   # ---- Gate: the full check suite, before anything is published ------------------------------------------------
 
@@ -502,8 +496,7 @@ jobs:
   # ---- Sign: release environment; only .github/release/ is checked out ----------------------------------------
   # Pull requests run sign and publish jobs without an environment, so steps that need a secret skip or dry-run.
 
-  # Signs the macOS CLI; signs the desktop apps inside-out, notarizes them in one submission, staples them, and
-  # only then builds the zip, dmg and .app.tar.gz from the stapled apps.
+  # Signs and notarizes the macOS CLI.
   sign-macos:
     needs: [plan, build-npm]
     if: ${{ !cancelled() && !failure() && needs.plan.outputs.cli == 'true' }}
@@ -554,7 +547,7 @@ jobs:
           rm -f "$RUNNER_TEMP/cert.p12"
           security delete-keychain build.keychain || true
 
-  # Signs the Windows CLI and every executable and native module of the unpacked desktop apps.
+  # Signs the Windows CLI.
   sign-windows:
     needs: [plan, build-npm]
     if: ${{ !cancelled() && !failure() && needs.plan.outputs.cli == 'true' }}
@@ -757,9 +750,7 @@ jobs:
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
     permissions: { contents: read, id-token: write }
     env: *env
-    outputs:
-      digest_arm64: ${{ steps.digest.outputs.digest_arm64 }}
-      digest_x64: ${{ steps.digest.outputs.digest_x64 }}
+    outputs: { digest_arm64: "${{ steps.digest.outputs.digest_arm64 }}", digest_x64: "${{ steps.digest.outputs.digest_x64 }}" }
     steps:
       - *checkout-release
       - uses: ./.github/release/download
@@ -797,8 +788,7 @@ jobs:
       OPENCODE_CHANNEL: ${{ needs.plan.outputs.channel }}
       OPENCODE_DRY_RUN: ${{ needs.plan.outputs.dry_run }}
       AZURE_SIGN_FILTER: exe,dll
-    outputs:
-      digest: ${{ steps.upload.outputs.digest }}
+    outputs: { digest: "${{ steps.upload.outputs.digest }}" }
     steps:
       - *checkout-release
       - uses: ./.github/release/download
@@ -806,14 +796,10 @@ jobs:
           pattern: build-desktop-windows-*
           digests: build-desktop-windows-x64=${{ needs.build-desktop.outputs.digest_windows_x64 }} build-desktop-windows-arm64=${{ needs.build-desktop.outputs.digest_windows_arm64 }}
           require-digests: "true"
-      - name: Unpack and allowlist Windows desktop
-        shell: pwsh
-        run: .github/release/sign-windows-archive.ps1 -Mode UnpackDesktop
+      - { name: Unpack Windows desktop, shell: pwsh, run: .github/release/sign-windows-archive.ps1 -Mode UnpackDesktop }
       - *azure-login
       - *azure-sign
-      - name: Verify signatures and pack Windows desktop
-        shell: pwsh
-        run: .github/release/sign-windows-archive.ps1 -Mode PackDesktop
+      - { name: Pack Windows desktop, shell: pwsh, run: .github/release/sign-windows-archive.ps1 -Mode PackDesktop }
       - id: upload
         uses: ./.github/release/upload
         with: { name: sign-desktop-windows-app, path: "${{ runner.temp }}/out", retention-days: "7" }
@@ -844,8 +830,7 @@ jobs:
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
     permissions: { contents: read, id-token: write }
     env: *env
-    outputs:
-      digest: ${{ steps.upload.outputs.digest }}
+    outputs: { digest: "${{ steps.upload.outputs.digest }}" }
     steps:
       - *checkout-release
       - uses: ./.github/release/download
@@ -853,14 +838,10 @@ jobs:
           pattern: pack-desktop-windows-*
           digests: pack-desktop-windows-x64=${{ needs.pack-desktop.outputs.digest_pack_windows_x64 }} pack-desktop-windows-arm64=${{ needs.pack-desktop.outputs.digest_pack_windows_arm64 }}
           require-digests: "true"
-      - name: Stage Windows setups
-        shell: pwsh
-        run: .github/release/sign-windows-archive.ps1 -Mode StageSetup
+      - { name: Stage Windows setups, shell: pwsh, run: .github/release/sign-windows-archive.ps1 -Mode StageSetup }
       - *azure-login
       - *azure-sign
-      - name: Verify and pack Windows setups
-        shell: pwsh
-        run: .github/release/sign-windows-archive.ps1 -Mode PackSetup
+      - { name: Pack Windows setups, shell: pwsh, run: .github/release/sign-windows-archive.ps1 -Mode PackSetup }
       - id: upload
         uses: ./.github/release/upload
         with: { name: sign-desktop-windows, path: "${{ runner.temp }}/out", retention-days: "7" }
@@ -1165,5 +1146,7 @@ jobs:
       - *checkout-release
       - name: Update desktop staging percentage
         env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           OPENCODE_STAGING_PERCENTAGE: ${{ needs.plan.outputs.staging_percentage }}
         run: bash .github/release/publish-desktop.sh --set-staging
