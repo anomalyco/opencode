@@ -11,7 +11,13 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { BlobStore } from "@opencode/core/blob-store"
 import { SessionBlob } from "@opencode/core/session/blob"
 import { BlobV2Table } from "@opencode/core/blob-store/sql"
+import { Config } from "@opencode/core/config"
+import { Model } from "@opencode/core/model"
+import { Provider } from "@opencode/core/provider"
 import { SessionCompaction } from "@opencode/core/session/compaction"
+import { Document, Info as ConfigInfo } from "@opencode/schema/config"
+import { ConfigCompaction } from "@opencode/schema/config/compaction"
+import { Money } from "@opencode/schema/money"
 import { SessionContext } from "@opencode/core/session/context"
 import { SessionContextUsage } from "@opencode/core/session/context-usage"
 import { routeSystemUpdate } from "@opencode/core/session/context-usage-classify"
@@ -543,5 +549,120 @@ describe("SessionContextUsage", () => {
         ])
         expect(usage.media.count).toBe(4)
       }),
+  )
+
+  itDb.effect("reflects compaction.window (extended, standard on paid and $0 sub, numeric) in window limits", () =>
+    Effect.gen(function* () {
+      const { db } = yield* Database.Service
+      const paidSession = sid("compaction_window_paid")
+      const subSession = sid("compaction_window_sub")
+      const paidRef = Model.Ref.make({ providerID: Provider.ID.make("openai"), id: Model.ID.make("gpt-tiered") })
+      const subRef = Model.Ref.make({ providerID: Provider.ID.make("google-ai-plan"), id: Model.ID.make("gemini-sub") })
+      const usd = Money.USDPerMillionTokens.make
+      const catalog = new Map<string, Model.Info>([
+        [
+          `${paidRef.providerID}/${paidRef.id}`,
+          {
+            ...Model.Info.default(paidRef.providerID, paidRef.id),
+            limit: { context: 1_000_000, standard: 272_000, output: 128_000 },
+            cost: [
+              { input: usd(2.5), output: usd(15), cache: { read: usd(0.25), write: usd(0) } },
+              {
+                tier: { type: "context", size: 272_000 },
+                input: usd(5),
+                output: usd(22.5),
+                cache: { read: usd(0.5), write: usd(0) },
+              },
+            ],
+          },
+        ],
+        [
+          `${subRef.providerID}/${subRef.id}`,
+          {
+            ...Model.Info.default(subRef.providerID, subRef.id),
+            limit: { context: 1_000_000, standard: 200_000, output: 65_536 },
+            cost: [],
+          },
+        ],
+      ])
+      const mockModels = Layer.succeed(
+        Model.Service,
+        Model.Service.of({
+          get: (providerID, id) => Effect.succeed(catalog.get(`${providerID}/${id}`)),
+          all: () => Effect.succeed([...catalog.values()]),
+          available: () => Effect.succeed([...catalog.values()]),
+          default: () => Effect.succeed(undefined),
+          small: () => Effect.succeed(undefined),
+          transform: () => Effect.die("unused"),
+          reload: () => Effect.void,
+        }),
+      )
+      const configLayer = Config.testLayer()
+      yield* db
+        .insert(ProjectTable)
+        .values({ id: Project.ID.global, worktree: directory, sandboxes: [] })
+        .onConflictDoNothing()
+        .run()
+        .pipe(Effect.orDie)
+      for (const [id, model] of [
+        [paidSession, paidRef],
+        [subSession, subRef],
+      ] as const) {
+        yield* db
+          .insert(SessionTable)
+          .values({
+            id,
+            project_id: Project.ID.global,
+            slug: id,
+            directory: "/project",
+            title: id,
+            version: "test",
+            agent: Agent.ID.make("build"),
+            model,
+          })
+          .run()
+          .pipe(Effect.orDie)
+      }
+
+      const query = (sessionID: SessionSchema.ID, entries: Document[]) =>
+        Effect.gen(function* () {
+          const cfg = yield* Config.Test
+          yield* cfg.setEntries(entries)
+          return yield* SessionContextUsage.get({ sessionID })
+        }).pipe(Effect.provide(Layer.mergeAll(mockGlobal, mockModels, configLayer)))
+
+      const doc = (window: ConfigCompaction.Window) =>
+        new Document({ type: "document", info: new ConfigInfo({ compaction: new ConfigCompaction.Info({ window }) }) })
+
+      // Default ("extended"): 85% of 1M = 850k.
+      expect((yield* query(paidSession, [])).window).toMatchObject({
+        limit: 1_000_000,
+        compactionTrigger: 850_000,
+        reserve: 150_000,
+      })
+      // "standard": 85% of 272k = 231.2k on paid tiered model, 85% of 200k = 170k on $0 subscription model.
+      expect((yield* query(paidSession, [doc("standard")])).window).toMatchObject({
+        limit: 1_000_000,
+        compactionTrigger: 231_200,
+        reserve: 768_800,
+      })
+      expect((yield* query(subSession, [doc("standard")])).window).toMatchObject({
+        limit: 1_000_000,
+        compactionTrigger: 170_000,
+        reserve: 830_000,
+      })
+      // Config override: "standard" -> "extended" restores full 850k ceiling.
+      expect((yield* query(paidSession, [doc("standard"), doc("extended")])).window).toMatchObject({
+        limit: 1_000_000,
+        compactionTrigger: 850_000,
+        reserve: 150_000,
+      })
+      // Explicit numeric window: 200k -> 85% = 170k.
+      expect((yield* query(paidSession, [doc(200_000)])).window).toMatchObject({
+        limit: 1_000_000,
+        compactionTrigger: 170_000,
+        reserve: 830_000,
+      })
+    }),
   )
 })

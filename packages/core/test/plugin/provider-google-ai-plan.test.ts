@@ -680,3 +680,19 @@ it.effect("keeps a configured default model", () =>
     expect(yield* models.default()).toMatchObject({ providerID: "google-ai-plan", id: "gemini-4-neon" })
   }),
 )
+
+it.effect("preserves canonical limit.standard while clearing subscription cost", () =>
+  Effect.gen(function* () {
+    const providers = yield* Provider.Service
+    yield* providers.transform((editor) => {
+      editor.models.update(Provider.ID.make("google"), Model.ID.make("gemini-4-neon"), (model) => {
+        model.limit = { context: 1_048_576, standard: 200_000, output: 65_536 }
+      })
+    })
+    yield* fixture
+    const plan = (yield* providers.snapshot()).records.get(Provider.ID.make("google-ai-plan"))
+    const neon = plan?.models.get(Model.ID.make("gemini-4-neon"))
+    expect(neon?.cost).toEqual([])
+    expect(neon?.limit.standard).toBe(200_000)
+  }),
+)

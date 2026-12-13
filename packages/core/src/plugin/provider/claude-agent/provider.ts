@@ -53,6 +53,8 @@ export const register = Effect.fn("ClaudeProvider.register")(function* (
   yield* ctx.provider.transform((editor) => {
     const source = current.catalog.priceSource
     const prices = source ? editor.get(source)?.models : undefined
+    // Subscription plans clear billing cost, but still inherit canonical standard-pricing windows from the catalog.
+    const canonical = editor.get(source ?? Provider.ID.anthropic)?.models
     editor.add({
       info: {
         id: ID,
@@ -60,7 +62,7 @@ export const register = Effect.fn("ClaudeProvider.register")(function* (
         activation: "auto",
         package: Provider.aisdk(PACKAGE),
       },
-      models: current.catalog.models.map((model) => toModel(model, prices)),
+      models: current.catalog.models.map((model) => toModel(model, prices, canonical)),
     })
   })
 
@@ -166,17 +168,31 @@ function modelName(label: string) {
   return FAMILY_LABEL.test(label) ? `Claude ${label}` : label
 }
 
-function toModel(model: CatalogModel, prices: ReadonlyMap<string, Model.Info> | undefined): Model.Info {
+function lookup(models: ReadonlyMap<string, Model.Info> | undefined, id: string) {
+  return models?.get(id) ?? models?.get(id.replace(/^anthropic\./, "")) ?? models?.get(`${id}@default`)
+}
+
+function toModel(
+  model: CatalogModel,
+  prices: ReadonlyMap<string, Model.Info> | undefined,
+  canonical?: ReadonlyMap<string, Model.Info>,
+): Model.Info {
   const defaults = Model.Info.default(ID, Model.ID.make(model.id))
   // The 1M context version's price tiers are on the base model
   const id = (model.resolvedModel ?? model.id).replace(/\[1m\]$/, "")
   // Mantle names models `anthropic.claude-…`, and Vertex lists current models as `claude-…@default`
-  const priced = prices?.get(id) ?? prices?.get(id.replace(/^anthropic\./, "")) ?? prices?.get(`${id}@default`)
+  const priced = lookup(prices, id)
+  const reference = priced ?? lookup(canonical, id)
+  const standard = reference ? Model.standardWindow(reference) : undefined
   return {
     ...defaults,
     name: modelName(model.name),
     // The SDK reports context windows before a prompt, but not output limits. 0 means unknown in OpenCode.
-    limit: { context: model.contextWindow ?? defaults.limit.context, output: 0 },
+    limit: {
+      context: model.contextWindow ?? defaults.limit.context,
+      ...(standard !== undefined ? { standard } : {}),
+      output: 0,
+    },
     // OpenCode picks the title model by family (Model.small).
     family: model.id.includes("haiku") ? Model.Family.make("claude-haiku") : undefined,
     capabilities: { tools: true, input: ["text", "image", "pdf"], output: ["text"] },

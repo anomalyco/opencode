@@ -405,11 +405,7 @@ export const node = makeLocationNode({
 
 // Signed out, only free OpenCode models are enabled. Clients default to the first available model, so keep
 // these free models ahead of each new free launch instead of letting release order pick the default.
-const PREFERRED_FREE = [
-  "big-pickle",
-  "deepseek-v4.1-flash-free",
-  "muse-spark-1.3-contributor-free",
-]
+const PREFERRED_FREE = ["big-pickle", "deepseek-v4.1-flash-free", "muse-spark-1.3-contributor-free"]
 
 function preferFree(models: Info[]) {
   const freeOnly = models.every(
@@ -431,6 +427,43 @@ export function compatibility(input: unknown): Compatibility | undefined {
   if (typeof input === "string") return { reasoningField: input }
   if (typeof input !== "object" || input === null || Array.isArray(input) || !("field" in input)) return undefined
   return typeof input.field === "string" ? { reasoningField: input.field } : undefined
+}
+
+/**
+ * A price tier below this is graduated pricing, not a long-context surcharge. Catalogs tier some models at 32k, and a
+ * window that small holds little beyond the instructions, the tools and the kept tail, so a session held under it
+ * would compact every few steps.
+ */
+export const STANDARD_WINDOW_MIN = 100_000
+
+/**
+ * The prompt size past which the model's long-context prices apply: the smallest context tier of at least
+ * `STANDARD_WINDOW_MIN` with any price above the base ones, or undefined when there is none. A prompt past
+ * `tier.size` is billed at that tier's prices in full, often twice the base ones, so one step across it raises the
+ * price of every token of every later request.
+ */
+export function standardPriceWindow(costs: Info["cost"]): number | undefined {
+  const base = costs.find((cost) => cost.tier === undefined)
+  if (!base) return undefined
+  const sizes = costs
+    .filter(
+      (cost) =>
+        cost.input > base.input ||
+        cost.output > base.output ||
+        cost.cache.read > base.cache.read ||
+        cost.cache.write > base.cache.write,
+    )
+    .flatMap((cost) => (cost.tier?.type === "context" && cost.tier.size >= STANDARD_WINDOW_MIN ? [cost.tier.size] : []))
+  return sizes.length ? Math.min(...sizes) : undefined
+}
+
+/**
+ * The model's standard-pricing context window: explicit `limit.standard` from the catalog or config (preserved on
+ * $0 subscription providers whose `cost` is cleared), or derived from `cost` tiers >= `STANDARD_WINDOW_MIN`.
+ */
+export function standardWindow(model: Pick<Info, "limit" | "cost">): number | undefined {
+  if (model.limit.standard !== undefined && model.limit.standard > 0) return model.limit.standard
+  return standardPriceWindow(model.cost)
 }
 
 export function parse(input: string): { providerID: Provider.ID; modelID: ID } {

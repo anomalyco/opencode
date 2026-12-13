@@ -191,6 +191,7 @@ export const Info = Schema.Struct({
   limit: Schema.Struct({
     context: Schema.Int,
     input: Schema.Int.pipe(optional),
+    standard: Schema.Int.pipe(optional),
     output: Schema.Int,
   }),
 })

@@ -577,6 +577,16 @@ describe("ConfigNormalize", () => {
       expect(result.encoded.compaction).toBeUndefined()
       expect(result.diagnostics.map((item) => [item.kind, item.path])).toEqual([["invalid", ["compaction", "buffer"]]])
     }
+
+    expect(normalized({ compaction: { window: "standard" } }).encoded.compaction).toEqual({ window: "standard" })
+    expect(normalized({ compaction: { window: "extended" } }).encoded.compaction).toEqual({ window: "extended" })
+    expect(normalized({ compaction: { window: 200_000 } }).encoded.compaction).toEqual({ window: 200_000 })
+    // Only "standard", "extended", or a positive integer token ceiling is accepted.
+    for (const window of [0, -1, 1.5, "50%", "auto", "200000", true, false]) {
+      const result = normalized({ compaction: { window } })
+      expect(result.encoded.compaction).toBeUndefined()
+      expect(result.diagnostics.map((item) => [item.kind, item.path])).toEqual([["invalid", ["compaction", "window"]]])
+    }
   })
 
   test("distinguishes empty, mixed, and wholly malformed enabled provider lists", () => {

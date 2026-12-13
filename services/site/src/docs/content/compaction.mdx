@@ -86,7 +86,8 @@ Add `compaction` to any [OpenCode configuration file](/config):
 | `auto` | `true` | Compact automatically near the context limit, and recover once when a provider rejects a request as too long. Manual compaction always works. |
 | `background` | `true` | Write the summary ahead of time so automatic compaction doesn't wait for it. See [Background compaction](#background-compaction). |
 | `keep.tokens` | `15000` | Approximate recent conversation kept beside the summary. Larger values preserve more detail but leave less room for new work. |
-| `buffer` | `"15%"`, at least 16k | Share of the model's context window kept free. Automatic compaction starts once the conversation reaches the rest. Larger values compact earlier. |
+| `buffer` | `"15%"`, at least 16k | Share of the effective context window kept free. Automatic compaction starts once the conversation reaches the rest. Larger values compact earlier. |
+| `window` | `"extended"` | Effective context window for automatic compaction: `"extended"` (full window), `"standard"` (standard-pricing window), or a positive token count. See [Window](#window). |
 
 `keep.tokens` accepts a non-negative integer.
 
@@ -106,9 +107,38 @@ Add `compaction` to any [OpenCode configuration file](/config):
 
 ### Window
 
-The window is the model's input limit (`limit.input`), capped at its context limit (`limit.context`). A model with
-only one of the two uses that one. A model with neither has no automatic compaction; OpenCode compacts once when the
-provider rejects a request as too long.
+The base window is the model's input limit (`limit.input`), capped at its context limit (`limit.context`). A model
+with only one of the two uses that one. A model with neither has no automatic compaction unless `compaction.window`
+is set to a token count; OpenCode still compacts once when the provider rejects a request as too long.
+
+Use `compaction.window` to choose the effective context window for automatic compaction:
+
+| Value | Behavior |
+| --- | --- |
+| `"extended"` (default) | Uses the model's full context window. Also lets a project config override a global `"standard"` or token cap back to the full window. |
+| `"standard"` | Caps the effective window at the model's standard-pricing context window (before long-context pricing tiers of at least 100k tokens where per-token prices increase, such as 200k or 272k). Resolved from the model's price tiers or its canonical `limit.standard`, so subscription plans match paid APIs. Models with flat pricing keep their full window. |
+| Positive integer (e.g. `200000`) | Explicit token ceiling for the effective window, clamped to the model's window when known. Also enables automatic compaction for models whose window is unknown. |
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "compaction": {
+    "window": "standard",
+  },
+}
+```
+
+| Model | `"extended"` (default) compacts at | `"standard"` compacts at | `200000` compacts at |
+| --- | ---: | ---: | ---: |
+| 1M window, priced higher past 272k | 850k | ~231k | 170k |
+| 1M window, priced higher past 200k | 850k | 170k | 170k |
+| 1M window, flat pricing | 850k | 850k | 170k |
+| 128k window | ~109k | ~109k | ~109k |
+
+- `buffer` is reserved below the effective window, and [background compaction](#background-compaction) starts ahead of the resulting trigger.
+- A token-count `buffer` sized for the whole window (such as `800000` on a 1M model) still applies where it compacts sooner, so narrowing `window` never compacts later than `"extended"`.
+- `compaction.window` decides when automatic compaction starts, nothing else. Manual compaction, and recovery when a provider rejects a request as too long, are still sized by the model's full window.
+- Price tiers below 100k tokens are ignored for `"standard"`: staying under graduated low-context tiers would leave too little room to work.
 
 Limit overrides in config replace one field at a time. When the catalog sets both limits, raising only
 `limit.context` leaves the window at the catalog's input limit, so set `limit.input` as well:
@@ -211,7 +241,7 @@ after    [ encrypted checkpoint + recent user messages ]
 | Topic | Behavior |
 | --- | --- |
 | Support | OpenAI Responses models. Support varies by deployment and model. |
-| Threshold | Same `auto` and `buffer` settings as summary compaction. Manual requests work too. |
+| Trigger | Same `auto`, `buffer` and `window` settings as summary compaction. Manual requests work too. |
 | Portability | An encrypted checkpoint only works with the same provider and model. If you switch models, the session continues from the original conversation instead. |
 | Too long | If the provider rejects a compaction as too long, OpenCode retries it with a smaller request. It does not switch to a summary. |
 

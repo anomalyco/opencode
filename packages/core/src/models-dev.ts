@@ -119,6 +119,7 @@ const SourceModel = Schema.Struct({
     Schema.Struct({
       context: Schema.optional(Schema.Finite),
       input: Schema.optional(Schema.Finite),
+      standard: Schema.optional(Schema.Finite),
       output: Schema.optional(Schema.Finite),
     }),
   ),
@@ -788,6 +789,12 @@ function modelInfo(
     ...(source.route.package && COMPATIBLE.has(source.route.package) ? { provider: providerID } : {}),
     ...input.request?.settings,
   }
+  const resolvedCost = (input.cost ?? cost(model.cost)).map((item) => ({
+    ...item,
+    tier: item.tier && { ...item.tier },
+    cache: { ...item.cache },
+  }))
+  const standard = model.limit?.standard ?? Model.standardPriceWindow(resolvedCost)
   return {
     id,
     modelID: Model.ID.make(model.id),
@@ -815,14 +822,15 @@ function modelInfo(
         }
       : {}),
     time: { released: released(model.release_date) },
-    cost: (input.cost ?? cost(model.cost)).map((item) => ({
-      ...item,
-      tier: item.tier && { ...item.tier },
-      cache: { ...item.cache },
-    })),
+    cost: resolvedCost,
     status: Option.getOrElse(decodeStatus(model.status), () => "active" as const),
     enabled: true,
-    limit: { context: model.limit?.context ?? 0, input: model.limit?.input, output: model.limit?.output ?? 0 },
+    limit: {
+      context: model.limit?.context ?? 0,
+      input: model.limit?.input,
+      ...(standard !== undefined ? { standard } : {}),
+      output: model.limit?.output ?? 0,
+    },
     headers: input.request?.headers ? { ...input.request.headers } : undefined,
     body: input.request?.body ? { ...input.request.body } : undefined,
   }

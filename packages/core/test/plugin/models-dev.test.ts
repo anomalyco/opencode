@@ -1383,4 +1383,19 @@ describe("ModelsDevPlugin", () => {
       ])
     }).pipe(Effect.provide(models(path.join(import.meta.dir, "fixtures", "models-dev-reasoning.json")))),
   )
+
+  real.live("derives canonical limit.standard from long-context price tiers in the bundled catalog", () =>
+    Effect.gen(function* () {
+      const catalog = yield* ModelsDev.Service
+      const snapshots = yield* catalog.get()
+      const openai = snapshots.find((s) => s.info.id === Provider.ID.openai)
+      const gpt54 = openai?.models.find((m) => m.id === "gpt-5.4")
+      expect(gpt54?.limit.standard).toBe(272_000)
+      const anthropic = snapshots.find((s) => s.info.id === Provider.ID.anthropic)
+      const haiku55 = anthropic?.models.find((m) => m.id === "claude-haiku-5-5")
+      expect(haiku55?.limit.standard).toBe(100_000)
+      const opus55 = anthropic?.models.find((m) => m.id === "claude-opus-5-5")
+      expect(opus55?.limit.standard).toBeUndefined()
+    }),
+  )
 })

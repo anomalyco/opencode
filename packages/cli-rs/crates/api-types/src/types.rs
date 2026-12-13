@@ -5791,6 +5791,8 @@ pub struct ModelInfoLimit {
     pub context: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standard: Option<i64>,
     pub output: i64,
 }
 
@@ -14039,6 +14041,34 @@ impl ConfigEntryDocumentInfoCompactionBuffer {
     }
 }
 
+/// `Config.Compaction.Window`
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum ConfigCompactionWindow {
+    String(String),
+    Number(i64),
+    /// A shape this client does not know, kept as it arrived.
+    Unknown(serde_json::Value),
+}
+
+impl<'de> Deserialize<'de> for ConfigCompactionWindow {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::de::union(deserializer, Self::from_raw)
+    }
+}
+
+impl ConfigCompactionWindow {
+    fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
+        if let Ok(member) = raw.decode() {
+            return Ok(Self::String(member));
+        }
+        if let Ok(member) = raw.decode() {
+            return Ok(Self::Number(member));
+        }
+        raw.unknown().map(Self::Unknown)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ConfigEntryDocumentInfoCompaction {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -14049,6 +14079,8 @@ pub struct ConfigEntryDocumentInfoCompaction {
     pub keep: Option<ConfigEntryDocumentInfoCompactionKeep>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub buffer: Option<ConfigEntryDocumentInfoCompactionBuffer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<ConfigCompactionWindow>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -14399,6 +14431,8 @@ pub struct ConfigEntryDocumentInfoProvidersValueModelsValueLimit {
     pub context: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standard: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<i64>,
 }

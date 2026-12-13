@@ -247,6 +247,44 @@ describe("ClaudeAgentPlugin models", () => {
     }),
   )
 
+  it.live("inherits canonical standard window for a $0 subscription while keeping cost empty", () =>
+    Effect.gen(function* () {
+      const providers = yield* Provider.Service
+      yield* providers.transform((editor) => {
+        editor.add({
+          info: Provider.Info.empty(Provider.ID.anthropic),
+          models: [
+            {
+              ...Model.Info.default(Provider.ID.anthropic, Model.ID.make("claude-sonnet-5-5")),
+              limit: { context: 1_000_000, standard: 200_000, output: 128_000 },
+              cost: [
+                ...price,
+                {
+                  tier: { type: "context" as const, size: 200_000 },
+                  input: Money.USDPerMillionTokens.make(6),
+                  output: Money.USDPerMillionTokens.make(22.5),
+                  cache: { read: Money.USDPerMillionTokens.make(0.6), write: Money.USDPerMillionTokens.make(7.5) },
+                },
+              ],
+            },
+          ],
+        })
+      })
+      const onConnect = FakeClaude.expectStartup({
+        account: { subscriptionType: "Claude Team", apiProvider: "firstParty" },
+      })
+      const claude = FakeClaude.make([onConnect])
+      yield* addPlugin(FakeIO.make({ claude }))
+      yield* connect
+      yield* Effect.promise(() => claude.reached(onConnect))
+      const models = yield* eventually(claudeModels, (models) => models.length > 0)
+      claude.check()
+      const sonnet = find(models, "sonnet")
+      expect(sonnet.cost).toEqual([])
+      expect(sonnet.limit.standard).toBe(200_000)
+    }),
+  )
+
   it.live("shows Anthropic's prices for an API key login", () =>
     Effect.gen(function* () {
       yield* listPrice(Provider.ID.anthropic, "claude-sonnet-5-5")
