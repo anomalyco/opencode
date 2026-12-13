@@ -567,11 +567,11 @@ impl session_view::TimelineHost for App {
     fn pending_steer_label(&self, item: &opencode_kit::model::InboxItem) -> String {
         queue::pending_label(item)
     }
-    fn turn_tail_extra(&self, p: &palette::Pal, session: &str, lane: bool) -> Option<rune::El> {
+    fn turn_tail_extra(&self, p: &palette::Pal, session: &str, turn: &str) -> Option<rune::El> {
         let _paused = rune::tracked::Paused::new();
-        background::hint(self, p, session, lane)
+        background::hint(self, p, session, turn)
     }
-    fn turn_tail_extra_version(&self, session: &str) -> u64 {
+    fn turn_tail_extra_version(&self, session: &str) -> Option<(&str, u64)> {
         state::turn_tail_extra_version(self, session)
     }
     fn message_footer(&self, p: &palette::Pal, info: &session_view::timeline::MessageFooterInfo<'_>) -> Vec<rune::El> {
