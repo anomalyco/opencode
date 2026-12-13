@@ -2169,12 +2169,12 @@ describe("OpenAI Responses route", () => {
 
       expect(expectToolOutput(prepared.body).output).toEqual([
         { type: "input_text", text: "Image read successfully" },
-        { type: "input_image", image_url: "data:image/png;base64,AAECAw==" },
+        { type: "input_image", image_url: "data:image/png;base64,AAECAw==", detail: "auto" },
       ])
     }),
   )
 
-  it.effect("lowers single-image tool-result content as structured input_image array", () =>
+  it.effect("defaults tool-result image detail to auto without native metadata", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
@@ -2192,7 +2192,7 @@ describe("OpenAI Responses route", () => {
       )
 
       expect(expectToolOutput(prepared.body).output).toEqual([
-        { type: "input_image", image_url: "data:image/png;base64,AAECAw==" },
+        { type: "input_image", image_url: "data:image/png;base64,AAECAw==", detail: "auto" },
       ])
     }),
   )
@@ -2334,7 +2334,7 @@ describe("OpenAI Responses route", () => {
       )
 
       expect(expectToolOutput(prepared.body).output).toEqual([
-        { type: "input_image", image_url: "https://example.com/image.png" },
+        { type: "input_image", image_url: "https://example.com/image.png", detail: "auto" },
         { type: "input_file", file_url: "https://example.com/report.pdf" },
       ])
     }),
@@ -2524,7 +2524,7 @@ describe("OpenAI Responses route", () => {
           call_id: "call_mixed",
           output: [
             { type: "input_text", text: "clip.wav" },
-            { type: "input_image", image_url: "data:image/png;base64,AAECAw==" },
+            { type: "input_image", image_url: "data:image/png;base64,AAECAw==", detail: "auto" },
           ],
         },
         {
@@ -2597,7 +2597,7 @@ describe("OpenAI Responses route", () => {
             role: "user",
             content: [
               { type: "input_text", text: "What is shown here?" },
-              { type: "input_image", image_url: "data:image/png;base64,AAECAw==" },
+              { type: "input_image", image_url: "data:image/png;base64,AAECAw==", detail: "auto" },
             ],
           },
           {
@@ -4643,7 +4643,11 @@ describe("OpenAI Responses route", () => {
       expect(prepared.body.store).toBe(false)
       expect(prepared.body.input).toEqual([
         { type: "message", role: "user", content: [{ type: "input_text", text: "Generate a black triangle." }] },
-        { type: "message", role: "user", content: [{ type: "input_image", image_url: "data:image/png;base64,AQID" }] },
+        {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_image", image_url: "data:image/png;base64,AQID", detail: "auto" }],
+        },
         { type: "message", role: "user", content: [{ type: "input_text", text: "Make it blue." }] },
       ])
     }),
@@ -4680,7 +4684,11 @@ describe("OpenAI Responses route", () => {
       )
 
       expect(prepared.body.input).toEqual([
-        { type: "message", role: "user", content: [{ type: "input_image", image_url: "data:image/png;base64,AQID" }] },
+        {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_image", image_url: "data:image/png;base64,AQID", detail: "auto" }],
+        },
       ])
     }),
   )
@@ -5442,7 +5450,11 @@ describe("OpenAI Responses route", () => {
       expect(prepared.body.input).toMatchObject([
         { type: "message", role: "user" },
         { type: "message", role: "assistant", content: [{ type: "output_text", text: "Here it is." }] },
-        { type: "message", role: "user", content: [{ type: "input_image", image_url: "data:image/png;base64,AQID" }] },
+        {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_image", image_url: "data:image/png;base64,AQID", detail: "auto" }],
+        },
         { type: "message", role: "user" },
       ])
     }),
@@ -5491,14 +5503,14 @@ describe("OpenAI Responses route", () => {
           {
             type: "message",
             role: "user",
-            content: [{ type: "input_image", image_url: "data:image/png;base64,AQID" }],
+            content: [{ type: "input_image", image_url: "data:image/png;base64,AQID", detail: "auto" }],
           },
         ],
         [
           {
             type: "message",
             role: "user",
-            content: [{ type: "input_image", image_url: "data:image/png;base64,AQID" }],
+            content: [{ type: "input_image", image_url: "data:image/png;base64,AQID", detail: "auto" }],
           },
         ],
       ])
@@ -5647,7 +5659,7 @@ describe("OpenAI Responses route", () => {
           type: "message",
           role: "user",
           content: [
-            { type: "input_image", image_url: "data:image/png;base64,AAECAw==" },
+            { type: "input_image", image_url: "data:image/png;base64,AAECAw==", detail: "auto" },
             {
               type: "input_file",
               filename: "report.pdf",
@@ -5738,7 +5750,7 @@ describe("OpenAI Responses route", () => {
           type: "message",
           role: "user",
           content: [
-            { type: "input_image", image_url: "https://example.com/image.png" },
+            { type: "input_image", image_url: "https://example.com/image.png", detail: "auto" },
             { type: "input_file", file_url: "https://example.com/report.pdf" },
           ],
         },

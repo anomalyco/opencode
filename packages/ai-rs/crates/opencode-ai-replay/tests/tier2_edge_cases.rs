@@ -469,7 +469,7 @@ fn meta_lifts_tool_result_audio_but_not_images_on_meta_and_gateways() {
         input[2]["output"],
         json!([
             { "type": "input_text", "text": "clip.wav" },
-            { "type": "input_image", "image_url": "data:image/png;base64,AAECAw==" }
+            { "type": "input_image", "image_url": "data:image/png;base64,AAECAw==", "detail": "auto" }
         ])
     );
     assert_eq!(
