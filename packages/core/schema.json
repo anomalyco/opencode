@@ -1,8 +1,8 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "285820d4-d41a-443c-84e9-2a14490b0975",
-  "prevIds": ["3fcebf04-5dcd-46fb-806e-30a1ea45c6a4"],
+  "id": "3e84a05a-1d39-4b33-a175-ebed91bc9042",
+  "prevIds": ["285820d4-d41a-443c-84e9-2a14490b0975"],
   "ddl": [
     {
       "name": "account_state",
@@ -122,6 +122,10 @@
     },
     {
       "name": "space",
+      "entityType": "tables"
+    },
+    {
+      "name": "task_dependency",
       "entityType": "tables"
     },
     {
@@ -2548,6 +2552,26 @@
     },
     {
       "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "blocked_id",
+      "entityType": "columns",
+      "table": "task_dependency"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "blocking_id",
+      "entityType": "columns",
+      "table": "task_dependency"
+    },
+    {
+      "type": "text",
       "notNull": false,
       "autoincrement": false,
       "default": null,
@@ -2613,6 +2637,26 @@
       "default": null,
       "generated": null,
       "name": "owner",
+      "entityType": "columns",
+      "table": "task"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "active_form",
+      "entityType": "columns",
+      "table": "task"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "metadata",
       "entityType": "columns",
       "table": "task"
     },
@@ -2990,6 +3034,13 @@
       "name": "space_pk",
       "entityType": "pks",
       "table": "space"
+    },
+    {
+      "columns": ["blocked_id", "blocking_id"],
+      "nameExplicit": false,
+      "name": "task_dependency_pk",
+      "entityType": "pks",
+      "table": "task_dependency"
     },
     {
       "columns": ["project_id", "directory"],
@@ -3759,6 +3810,20 @@
       "name": "space_tombstone_idx",
       "entityType": "indexes",
       "table": "space"
+    },
+    {
+      "columns": [
+        {
+          "value": "blocking_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "name": "task_dependency_blocking_idx",
+      "entityType": "indexes",
+      "table": "task_dependency"
     },
     {
       "columns": [

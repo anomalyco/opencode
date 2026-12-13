@@ -78,6 +78,7 @@ import m75 from "./migration/20261209191917_session_media_blobs.js"
 import m76 from "./migration/20261210063519_automation_timeout.js"
 import m77 from "./migration/20261213032904_task_ledger.js"
 import m78 from "./migration/20261213061500_task_status_vocabulary.js"
+import m79 from "./migration/20261213064123_task_shape.js"
 
 export const migrations = [
   m00,
@@ -159,4 +160,5 @@ export const migrations = [
   m76,
   m77,
   m78,
+  m79,
 ] satisfies DatabaseMigration.Migration[]

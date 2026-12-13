@@ -23,6 +23,13 @@ const CreateInput = Schema.Struct({
   status: Schema.optionalKey(Task.Status).annotate({
     description: "Initial status (pending, in_progress or completed). Defaults to pending.",
   }),
+  activeForm: Schema.optionalKey(Schema.Trim.check(Schema.isNonEmpty())).annotate({
+    description:
+      'Present continuous form shown while the task is in_progress (e.g., "Running tests"). Omit to show the subject instead.',
+  }),
+  metadata: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)).annotate({
+    description: "Arbitrary JSON metadata to attach to the task.",
+  }),
 })
 
 const GetInput = Schema.Struct({
@@ -42,18 +49,34 @@ const UpdateInput = Schema.Struct({
     description: "New one-line summary. Omitted fields stay unchanged.",
   }),
   description: Schema.optionalKey(Schema.String).annotate({ description: "New longer description." }),
-  status: Schema.optionalKey(Task.Status).annotate({
+  status: Schema.optionalKey(Schema.Union([Task.Status, Schema.Literal("deleted")])).annotate({
     description:
-      "New status (pending, in_progress or completed). Mark a task completed immediately once it is fully done — never batch completions; when blocked, keep it in_progress and create a task describing the blocker.",
+      "New status (pending, in_progress, completed, or deleted — setting deleted permanently removes the task). Mark a task completed immediately once it is fully done — never batch completions; when blocked, keep it in_progress and create a task describing the blocker.",
   }),
   owner: Schema.optionalKey(Schema.String).annotate({
     description: "Session id that claimed the task, for hand-offs between agents.",
+  }),
+  activeForm: Schema.optionalKey(Schema.Trim.check(Schema.isNonEmpty())).annotate({
+    description: 'New present-continuous form shown while the task is in_progress (e.g., "Running tests").',
+  }),
+  metadata: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)).annotate({
+    description: "Metadata keys to merge into the task. Set a key to null to delete it.",
+  }),
+  addBlocks: Schema.optionalKey(Schema.Array(Schema.String)).annotate({
+    description: "Task IDs that cannot start until this one completes.",
+  }),
+  addBlockedBy: Schema.optionalKey(Schema.Array(Schema.String)).annotate({
+    description: "Task IDs that must complete before this one can start.",
   }),
 })
 
 const failure = (message: string, error?: unknown) => new ToolFailure({ message, error })
 
 const summary = (task: Task.Info) => `${task.id} [${task.status}] ${task.subject}`
+
+/** List lines mark open blockers; "next available" is a pending task with an empty blockedBy. */
+const line = (task: Task.Info) =>
+  task.blockedBy.length > 0 ? `${summary(task)} [blocked by ${task.blockedBy.join(", ")}]` : summary(task)
 
 /** The hook payload for a task event: the task as saved, plus the calling session's context. */
 const event = (context: CallContext, task: Task.Info) => ({
@@ -90,11 +113,12 @@ export const Plugin = {
         editor.namespace({
           name: namespace,
           description:
-            "A shared task ledger for the project. Tasks are visible to every session, subagent and automation in the project, so work can be coordinated and handed off across agents instead of living in one session's todo list. Statuses are pending, in_progress and completed: keep exactly one task in_progress at a time, mark a task complete immediately once it is fully done, and when blocked keep it in_progress and create a task describing the blocker.",
+            "A shared task ledger for the project. Tasks are visible to every session, subagent and automation in the project, so work can be coordinated and handed off across agents instead of living in one session's todo list. Statuses are pending, in_progress and completed: keep exactly one task in_progress at a time, mark a task complete immediately once it is fully done, and when blocked keep it in_progress and create a task describing the blocker. Subjects are imperative (\"Run tests\"); activeForm is the present-continuous form shown while a task is in_progress (\"Running tests\"). Dependencies: task_update's addBlocks/addBlockedBy wire tasks together — a task is available when it is pending and not blocked; status deleted removes a task that is no longer relevant.",
         })
         editor.add({
           name: "create",
-          description: "Create a task in the project's shared task ledger.",
+          description:
+            "Create one task in the project's shared task ledger. Write subject in imperative form (\"Ship the ledger\"); activeForm is its present-continuous form (\"Shipping the ledger\"), shown while the task is in_progress. Dependencies are set afterwards with task_update.",
           input: CreateInput,
           output: Task.Info,
           options: { namespace, codemode: false },
@@ -108,6 +132,8 @@ export const Plugin = {
                 subject: input.subject,
                 description: input.description,
                 status: input.status,
+                activeForm: input.activeForm,
+                metadata: input.metadata,
               })
               yield* hooks.trigger("task", "created", event(context, task))
               if (task.status === "completed")
@@ -121,20 +147,23 @@ export const Plugin = {
         })
         editor.add({
           name: "get",
-          description: "Read one task by id.",
+          description: "Read one task by id, including the tasks it blocks and the tasks blocking it.",
           input: GetInput,
           output: Task.Info,
           options: { namespace, codemode: false },
           execute: (input, context) =>
             Effect.gen(function* () {
               const projectID = yield* projectFor(context)
-              const task = yield* tasks.get({ id: input.id, projectID }).pipe(Effect.mapError((error) => failure(error.message, error)))
+              const task = yield* tasks
+                .get({ id: input.id, projectID })
+                .pipe(Effect.mapError((error) => failure(error.message, error)))
               return { output: task, content: summary(task), metadata: { task } }
             }),
         })
         editor.add({
           name: "list",
-          description: "List the project's tasks, oldest first.",
+          description:
+            "List the project's tasks, oldest first. Blocked tasks carry a [blocked by …] marker; next available work is pending and unblocked.",
           input: ListInput,
           output: Schema.Struct({
             tasks: Schema.Array(Task.Info).annotate({ description: "Matching tasks, oldest first." }),
@@ -146,14 +175,15 @@ export const Plugin = {
               const list = yield* tasks.list({ projectID, status: input.status, limit: input.limit })
               return {
                 output: { tasks: list },
-                content: list.length === 0 ? "No tasks." : list.map(summary).join("\n"),
+                content: list.length === 0 ? "No tasks." : list.map(line).join("\n"),
                 metadata: { tasks: list },
               }
             }),
         })
         editor.add({
           name: "update",
-          description: "Update a task; omitted fields stay unchanged.",
+          description:
+            "Update a task; omitted fields stay unchanged. Metadata merges key-by-key (a null value deletes a key); addBlocks/addBlockedBy add dependency edges — a blocked task is not available until its blockers complete.",
           input: UpdateInput,
           output: Task.Info,
           options: { namespace, codemode: false },
@@ -161,9 +191,12 @@ export const Plugin = {
             Effect.gen(function* () {
               yield* assert(context)
               const projectID = yield* projectFor(context)
-              const before = yield* tasks
-                .get({ id: input.id, projectID })
-                .pipe(Effect.mapError((error) => failure(error.message, error)))
+              const before =
+                input.status !== undefined && input.status !== "deleted"
+                  ? yield* tasks
+                      .get({ id: input.id, projectID })
+                      .pipe(Effect.mapError((error) => failure(error.message, error)))
+                  : undefined
               const task = yield* tasks
                 .update({
                   id: input.id,
@@ -172,14 +205,33 @@ export const Plugin = {
                   description: input.description,
                   status: input.status,
                   owner: input.owner as SessionSchema.ID | undefined,
+                  activeForm: input.activeForm,
+                  metadata: input.metadata,
+                  addBlocks: input.addBlocks,
+                  addBlockedBy: input.addBlockedBy,
                 })
                 .pipe(Effect.mapError((error) => failure(error.message, error)))
-              const completed = task.status === "completed" && before.status !== "completed"
-              if (completed) yield* hooks.trigger("task", "completed", event(context, task))
+              if (input.status === "deleted")
+                return { output: task, content: `Deleted task ${task.id} ${task.subject}.`, metadata: { task } }
+              const completed = before !== undefined && before.status !== "completed" && task.status === "completed"
+              const unblocked: Task.Info[] = []
+              if (completed) {
+                // The update result's `blocks` are the still-open dependents; a dependent whose
+                // blockedBy is now empty was waiting on this completion alone.
+                for (const blockedId of task.blocks) {
+                  const blocked = yield* tasks.get({ id: blockedId, projectID }).pipe(
+                    Effect.orElseSucceed(() => undefined),
+                  )
+                  if (blocked !== undefined && blocked.blockedBy.length === 0) unblocked.push(blocked)
+                }
+                yield* hooks.trigger("task", "completed", event(context, task))
+              }
               return {
                 output: task,
                 content: completed
-                  ? "Task completed. Call task.list now to find your next available task."
+                  ? unblocked.length > 0
+                    ? `Task completed. Unblocked ${unblocked.map((t) => `${t.id} ${t.subject}`).join(", ")}. Call task.list now to find your next available task.`
+                    : "Task completed. Call task.list now to find your next available task."
                   : `Updated task ${summary(task)}`,
                 metadata: { task },
               }

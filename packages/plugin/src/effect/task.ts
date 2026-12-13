@@ -15,6 +15,12 @@ export interface TaskRecord {
   readonly description?: string
   readonly status: "pending" | "in_progress" | "completed"
   readonly owner?: string
+  readonly activeForm?: string
+  readonly metadata?: Readonly<Record<string, unknown>>
+  /** Open blockers only — tasks that must complete before this one can start. */
+  readonly blockedBy: readonly string[]
+  /** Tasks waiting on this one to complete. */
+  readonly blocks: readonly string[]
   readonly time: { readonly created: number; readonly updated: number }
 }
 
