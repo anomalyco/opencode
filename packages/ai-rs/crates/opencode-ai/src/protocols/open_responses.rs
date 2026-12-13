@@ -689,9 +689,10 @@ fn lower_media(
     let mut obj = Map::new();
     obj.insert("type".into(), Value::String("input_image".into()));
     obj.insert("image_url".into(), Value::String(location));
-    if let Some(d) = detail {
-        obj.insert("detail".into(), Value::String(d));
-    }
+    obj.insert(
+        "detail".into(),
+        Value::String(detail.unwrap_or_else(|| "auto".into())),
+    );
     Ok(Value::Object(obj))
 }
 
