@@ -323,7 +323,7 @@ impl App {
                             }, tx);
                         }
                     } else {
-                        session_view::composer::launch_queued(&from, format!("queued-{local}"), tx);
+                        tx.launch(from.as_str(), format!("queued-{local}"));
                     }
                 } else {
                     tx.instant();
