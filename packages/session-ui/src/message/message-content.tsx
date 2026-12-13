@@ -14,6 +14,7 @@ import {
   type ComponentProps,
   type JSX,
 } from "solid-js"
+import { holdScroll } from "@opencode/ui/hold-scroll"
 import { createMediaQuery } from "@solid-primitives/media"
 import { useData } from "../context"
 import { useDialog } from "@opencode/ui/context/dialog"
@@ -767,7 +768,8 @@ function UserMessageFold(props: {
     if (opening || !above || before === undefined || !toggle || !scroller) return
     const moved = before - toggle.getBoundingClientRect().top
 
-    if (moved > 1) scroller.scrollTop -= moved
+    // Through `holdScroll`, so a timeline that follows its end does not take the scroll for the reader leaving it.
+    if (moved > 1) holdScroll(scroller, () => (scroller.scrollTop -= moved))
   }
 
   return (
