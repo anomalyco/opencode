@@ -1581,8 +1581,6 @@ declare module "opencode:plugin" {
       input?: number
       output?: number
     }
-    featuredRank?: number
-    unavailable?: Array<"region" | "training">
   }
 
   export type ConfigModelReasoning = {

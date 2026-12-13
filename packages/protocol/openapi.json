@@ -22151,18 +22151,6 @@
               }
             },
             "additionalProperties": false
-          },
-          "featuredRank": {
-            "type": "integer",
-            "maximum": 9007199254740991,
-            "exclusiveMinimum": 0
-          },
-          "unavailable": {
-            "type": "array",
-            "items": {
-              "type": "string",
-              "enum": ["region", "training"]
-            }
           }
         },
         "additionalProperties": false

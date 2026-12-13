@@ -2,6 +2,7 @@ import { Clock, Duration, Effect, Equal, FiberHandle, Option, Random, Schema, Sc
 import type { IntegrationOAuthMethodRegistration } from "@opencode/plugin/effect/integration"
 import { define } from "@opencode/plugin/effect/plugin"
 import type { SessionHttpResponse } from "@opencode/plugin/effect/session"
+import { PositiveInt } from "@opencode/schema/schema"
 import {
   FetchHttpClient,
   HttpBody,
@@ -77,6 +78,20 @@ const SkillBundle = Schema.Struct({
   files: Schema.Array(Schema.Struct({ path: Schema.String, content: Schema.String })),
 })
 type ConsoleSkill = { readonly skill: Skill.Info; readonly files: Record<string, string> }
+/** Console's model entry keys for the Go hints, which are not part of the config schema a user could set. */
+const GoModelHint = Schema.Struct({
+  featuredRank: Schema.optionalKey(PositiveInt),
+  unavailable: Schema.optionalKey(Schema.Array(Schema.Literals(["region", "training"]))),
+})
+type GoModelHint = typeof GoModelHint.Type
+const GoModelHints = Schema.Struct({
+  providers: Schema.optionalKey(
+    Schema.Record(
+      Schema.String,
+      Schema.Struct({ models: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)) }),
+    ),
+  ),
+})
 type ConsoleConfig = NonNullable<Effect.Success<ReturnType<typeof fetchConfig>>> & {
   readonly instructions: (typeof ConsoleInstructions.Type)["instructions"]
   readonly skills: (typeof ConsoleSkills.Type)["skills"]
@@ -486,6 +501,22 @@ export const OpencodePlugin = define<
     yield* publish(snapshot)
     yield* ctx.provider.transform((providers) => {
       if (integrated) ConfigProviderPlugin.integrate(providers, integrated)
+      // Console sends Go's featured place and availability as extra model keys; the config schema deliberately does not
+      // accept them, so they are copied here from the raw response. A model without a hint keeps its catalog metadata.
+      const hints = snapshot.remote?.goHints
+      if (!hints) return
+      const go = Provider.ID.make("opencode-go")
+      for (const id of [...(providers.get(go)?.models.keys() ?? [])]) {
+        const hint = hints[id]
+        if (!hint) continue
+        providers.models.update(go, id, (model) => {
+          model.experimental = {
+            ...model.experimental,
+            ...(hint.featuredRank === undefined ? {} : { featuredRank: hint.featuredRank }),
+            ...(hint.unavailable === undefined ? {} : { unavailable: [...hint.unavailable] }),
+          }
+        })
+      }
     })
     yield* ctx.provider.transform((providers) => {
       const item = providers.get(Provider.ID.opencode)
@@ -649,6 +680,38 @@ export const OpencodePlugin = define<
   }),
 })
 
+// Console sends Go's featured place and availability as extra keys on `providers["opencode-go"].models[id]`, which the
+// config schema deliberately does not accept. Read them from the raw response: a hint this version cannot read is
+// dropped rather than failing the config, so older and newer Consoles both load.
+function goModelHints(body: unknown): Readonly<Record<string, GoModelHint>> {
+  const document = Schema.decodeUnknownOption(GoModelHints)(body)
+  if (Option.isNone(document)) return {}
+  const models = document.value.providers?.["opencode-go"]?.models
+  if (!models) return {}
+  return Object.fromEntries(
+    Object.entries(models).flatMap(([id, value]) => {
+      const entry = Schema.decodeUnknownOption(
+        Schema.Struct({ featuredRank: Schema.Unknown, unavailable: Schema.Unknown }),
+      )(value)
+      if (Option.isNone(entry)) return []
+      const featuredRank = Schema.decodeUnknownOption(PositiveInt)(entry.value.featuredRank)
+      const unavailable = Schema.decodeUnknownOption(Schema.Array(Schema.Literals(["region", "training"])))(
+        entry.value.unavailable,
+      )
+      if (Option.isNone(featuredRank) && Option.isNone(unavailable)) return []
+      return [
+        [
+          id,
+          {
+            ...(Option.isSome(featuredRank) ? { featuredRank: featuredRank.value } : {}),
+            ...(Option.isSome(unavailable) ? { unavailable: unavailable.value } : {}),
+          },
+        ] as const,
+      ]
+    }),
+  )
+}
+
 function fetchConfig(http: HttpClient.HttpClient, value: Credential.Key | Credential.OAuth) {
   return ConsoleAccess.request(http, {
     url: `${ConsoleAccess.server(value)}/api/v2/config`,
@@ -673,7 +736,13 @@ function fetchConfig(http: HttpClient.HttpClient, value: Credential.Key | Creden
         const lists = response.headers[listsHeader] !== undefined
         const artifacts = response.headers[OpencodeArtifacts.header] !== undefined
         const body = yield* HttpClientResponse.filterStatusOk(response).pipe(Effect.flatMap((ok) => ok.json))
-        return { ...(yield* Schema.decodeUnknownEffect(ConfigIntegration.Remote)(body)), watches, lists, artifacts }
+        return {
+          ...(yield* Schema.decodeUnknownEffect(ConfigIntegration.Remote)(body)),
+          watches,
+          lists,
+          artifacts,
+          goHints: goModelHints(body),
+        }
       }),
     ),
     Effect.scoped,

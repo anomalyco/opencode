@@ -489,8 +489,6 @@ describe("OpencodePlugin", () => {
                         modelID: "api-model",
                         name: "Remote Model",
                         family: "remote",
-                        featuredRank: 2,
-                        unavailable: ["training"],
                         capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
                         settings: {
                           apiKey: "model-secret",
@@ -519,6 +517,16 @@ describe("OpencodePlugin", () => {
                         settings: { baseURL: `${origin}/anthropic` },
                       },
                       disabled: { name: "Disabled", disabled: true },
+                    },
+                  },
+                  "opencode-go": {
+                    name: "OpenCode Go",
+                    models: {
+                      "go-featured": {
+                        name: "Go Featured",
+                        featuredRank: 1,
+                        unavailable: ["training"],
+                      },
                     },
                   },
                 },
@@ -586,7 +594,6 @@ describe("OpencodePlugin", () => {
             name: "Remote Model",
             family: "remote",
             capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
-            experimental: { featuredRank: 2, unavailable: ["training"] },
             cost: [{ input: 1, output: 2, cache: { read: 0.1, write: 0 } }],
             limit: { context: 1000, output: 100 },
             package: "@opencode/ai/providers/openai-compatible",
@@ -616,6 +623,11 @@ describe("OpencodePlugin", () => {
             },
           ])
           expect(required(yield* models.get(Provider.ID.make("remote"), Model.ID.make("disabled"))).enabled).toBe(false)
+          // Console's Go hints are not config keys: they ride the raw model entries and land on the model's metadata.
+          const goFeatured = required(
+            yield* models.get(Provider.ID.make("opencode-go"), Model.ID.make("go-featured")),
+          )
+          expect(goFeatured.experimental).toEqual({ featuredRank: 1, unavailable: ["training"] })
           expect(yield* models.get(Provider.ID.make("remote"), Model.ID.make("stale"))).toBeDefined()
           expect(
             (yield* providers.snapshot()).records.get(Provider.ID.openai)?.models.get(Model.ID.make("api-model"))

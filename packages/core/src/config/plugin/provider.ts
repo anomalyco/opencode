@@ -253,13 +253,6 @@ function overlay(
     if (config.capabilities !== undefined)
       model.capabilities = Model.mergeCapabilities(config.capabilities, model.capabilities)
     if (config.limit !== undefined) model.limit = { ...model.limit, ...config.limit }
-    // Console's Go hints ride the config so the catalog can carry them to onboarding and the TUI's Go upsell.
-    if (config.featuredRank !== undefined || config.unavailable !== undefined)
-      model.experimental = {
-        ...model.experimental,
-        ...(config.featuredRank === undefined ? {} : { featuredRank: config.featuredRank }),
-        ...(config.unavailable === undefined ? {} : { unavailable: [...config.unavailable] }),
-      }
   })
   // Variants are spelled for the final package, which the update above normalizes from `aisdk:*`.
   models.update(providerID, id, (model) => {

@@ -3084,8 +3084,6 @@ export type ConfigEntry =
                     }>
                 disabled?: boolean
                 limit?: { context?: number; input?: number; output?: number }
-                featuredRank?: number
-                unavailable?: Array<"region" | "training">
               }
             }
           }
