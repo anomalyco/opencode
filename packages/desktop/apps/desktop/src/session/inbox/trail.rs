@@ -4,14 +4,6 @@
 //! while that toast shows join it ("3 sessions archived"), so its Undo, or one ⌘Z, puts every one
 //! of them back. ⌘Z takes the newest batch made in the last [`KEEP_SECS`], up to [`DEPTH`] back;
 //! ⇧⌘Z archives the last one undone again, until a new archive starts a new line.
-//!
-//! It also holds the Archive shortcut (⇧⌘S) for [`HOLD_SECS`] after a press. An archive opens
-//! the next session in the open one's place (`inbox-successor.ts`), so a press repeated before
-//! the person has seen what happened archives that one too: four presses 0.7–1.5 s apart once
-//! archived four sessions in 3.5 s. A press while held archives nothing and holds on. Desktop has
-//! no such hold; its repeated press is the same accident, so this one is not copied. Only a press
-//! that archives holds, and an Undo, or a refusal that leaves nothing to undo, lets go: the next
-//! press archives what shows.
 
 use opencode_kit::servers::ServerKey;
 
@@ -21,8 +13,6 @@ pub use super::moves::TabWas;
 pub const KEEP_SECS: f64 = 300.0;
 /// How many batches ⌘Z can walk back through.
 pub const DEPTH: usize = 10;
-/// How long the Archive shortcut waits after a press before it archives again.
-pub const HOLD_SECS: f64 = 2.0;
 
 /// A session archived, on its server.
 pub type Archived = (ServerKey, String);
@@ -38,23 +28,12 @@ pub struct Batch {
     at: f64,
 }
 
-/// The Archive shortcut.
-#[derive(Clone, Copy, Debug, Default)]
-enum Hold {
-    /// A press archives.
-    #[default]
-    Open,
-    /// A press before `until` archives nothing.
-    Held { until: f64 },
-}
-
 #[derive(Default)]
 pub struct Trail {
     /// Batches ⌘Z can take back, oldest first.
     done: Vec<Batch>,
     /// Batches taken back that ⇧⌘Z can archive again, the newest undo last.
     undone: Vec<Batch>,
-    hold: Hold,
 }
 
 pub enum Event {
@@ -70,8 +49,6 @@ pub enum Event {
     Undo { now: f64 },
     /// ⇧⌘Z: the last batch undone is archived again.
     Redo,
-    /// The Archive shortcut was pressed on a session it archives (`repeat`: by a held key).
-    Shortcut { repeat: bool, now: f64 },
 }
 
 #[derive(Debug)]
@@ -82,10 +59,6 @@ pub enum Effect {
     Archive(Vec<Archived>),
     /// Batch `toast` holds `count` sessions now (none: it's gone).
     Count { toast: u64, count: usize },
-    /// The shortcut runs.
-    Shortcut,
-    /// The shortcut is held: nothing is archived.
-    Held,
 }
 
 impl Trail {
@@ -118,8 +91,6 @@ impl Trail {
                 let (toast, count) = (batch.toast, batch.sessions.len());
                 if count == 0 {
                     self.done.remove(at);
-                    // Nothing it held was archived: the next press archives what shows.
-                    self.hold = Hold::Open;
                 }
                 Some(Effect::Count { toast, count })
             }
@@ -134,20 +105,10 @@ impl Trail {
                 Some(self.undo(at, now))
             }
             Event::Redo => self.undone.pop().map(|b| Effect::Archive(b.sessions.into_iter().map(|(s, _)| s).collect())),
-            Event::Shortcut { repeat, now } => {
-                let held = repeat || matches!(self.hold, Hold::Held { until } if now < until);
-                // A held key's repeats don't restart the hold: it ends HOLD_SECS after the press.
-                if !repeat {
-                    self.hold = Hold::Held { until: now + HOLD_SECS };
-                }
-                Some(if held { Effect::Held } else { Effect::Shortcut })
-            }
         }
     }
 
     fn undo(&mut self, at: usize, now: f64) -> Effect {
-        // What the press archived is back: the next press archives what shows.
-        self.hold = Hold::Open;
         let batch = self.done.remove(at);
         let mut redo_entry = batch.clone();
         redo_entry.at = now;

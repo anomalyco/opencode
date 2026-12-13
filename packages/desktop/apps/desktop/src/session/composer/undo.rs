@@ -66,7 +66,7 @@ struct Offer {
 #[derive(Default)]
 pub struct Undos {
     offers: Vec<Offer>,
-    /// The archives ⌘Z and ⇧⌘Z walk through, and the Archive shortcut's hold.
+    /// The archives ⌘Z and ⇧⌘Z walk through.
     trail: archive_trail::Trail,
 }
 
@@ -301,23 +301,6 @@ pub fn undo_chord(ev: &KeyEvent) -> Option<bool> {
         'y' if !cfg!(target_os = "macos") => Some(true),
         _ => None,
     }
-}
-
-/// The Archive shortcut (⇧⌘S) was pressed: it runs unless a press that archived came less than
-/// `archive_trail::HOLD_SECS` before, which would archive the session the last one opened. A
-/// held press says so by showing the archive toast again. One with nothing to archive (Home, a
-/// draft, Settings, a subagent's page, a session archived already) neither waits on the hold nor
-/// starts it. Whether it ran.
-pub fn shortcut(s: &mut App, tx: &mut Tx) -> bool {
-    let archives = matches!(s.open_root_archived(), Some((_, false)));
-    let event = archive_trail::Event::Shortcut { repeat: tx.key_repeat(), now: *s.clock };
-    if archives && let Some(archive_trail::Effect::Held) = s.composer_ext.undos.trail.step(event) {
-        if let Some((toast, count)) = s.composer_ext.undos.trail.newest().filter(|(t, _)| s.composer_ext.undos.offers(*t)) {
-            crate::status_toast::retitle(s, toast, &archived_title(count), SECS);
-        }
-        return true;
-    }
-    crate::commands::run_bind(s, crate::keymap::Bind::ArchiveSession, tx)
 }
 
 /// Brings `batch` back, each session as it showed: a tab behind the page goes back in its
