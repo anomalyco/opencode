@@ -203,6 +203,7 @@ impl EngineManager {
         crate::handlers::clear_macos_tab_accepted_frame(tab_id);
         let (frames, shared_texture, cpu_popup, cpu_shm) = self.new_tab_frame_state(tab_id);
         let awake = Arc::new(AtomicBool::new(true));
+        let selection = Arc::new(Mutex::new(crate::selection::TabSelectionState::default()));
         let render = TabRenderHandler::new(
             tab_id,
             view_state.clone(),
@@ -216,6 +217,7 @@ impl EngineManager {
             self.events.clone(),
             #[cfg(not(target_os = "linux"))]
             (),
+            Some(selection.clone()),
         );
         let prompts = Arc::new(crate::prompts::TabPrompts::default());
         prompts.open_as(agent_driven, preview_grant.is_some());
@@ -327,6 +329,7 @@ impl EngineManager {
                 snap: snap.clone(),
                 passkeys: passkeys.clone(),
                 notification_gate: notification_gate.clone(),
+                selection: selection.clone(),
                 permissions: self.permissions.clone(),
                 scope_id,
                 out_tx: self.out_tx.clone(),
@@ -396,7 +399,7 @@ impl EngineManager {
                 preview: preview_grant,
                 preview_spec,
                 view_state, snap, cdp_id_map, cdp_ledger, passkeys, media_gate, notification_gate,
-                clipboard_gate, input_guard, emulation_scale, internal_picked, pending_clears,
+                selection, clipboard_gate, input_guard, emulation_scale, internal_picked, pending_clears,
                 prompts, menu: menu_state, download_gen, prior_download_gens, download_alive,
                 context: effective_context, last_loading: false, generation: tab_generation,
                 context_ready, deferred_initial, _cdp_reg: None, cdp_armed: false, held_buttons: 0,
@@ -547,14 +550,9 @@ impl EngineManager {
             }
             M::SiteCookies { tab_id, .. }
             | M::ClearSite { tab_id, .. }
-            | M::CopySelection { tab_id, .. }
             | M::ContextMenuAction {
                 tab_id,
-                action: Some(
-                    ContextMenuCommand::CopyImage
-                    | ContextMenuCommand::CopyToHost
-                    | ContextMenuCommand::CutToHost,
-                ),
+                action: Some(ContextMenuCommand::CopyImage),
                 ..
             } => {
                 self.ensure_tab_cdp_observer(*tab_id);

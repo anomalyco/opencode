@@ -102,49 +102,90 @@ impl BrowserHost {
             }
             return KeyForward::Forwarded;
         }
+        let no_extra_mods =
+            !ev.mods.alt && if cfg!(target_os = "macos") { !ev.mods.ctrl } else { !ev.mods.logo };
         if self.uses_host_clipboard() {
-            if ev.key == Key::Delete && ev.mods.shift && !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt {
+            if ev.key == Key::Delete
+                && ev.mods.shift
+                && !ev.mods.ctrl
+                && !ev.mods.cmd
+                && !ev.mods.alt
+                && !ev.mods.logo
+            {
                 if down {
                     self.send(HostMsg::CopySelection { tab_id, cut: true });
                 }
                 return KeyForward::Forwarded;
             }
-            if down && let Key::Command(c) = ev.key && !ev.mods.alt {
+            if ev.key == Key::Insert
+                && ev.mods.ctrl
+                && !ev.mods.shift
+                && !ev.mods.alt
+                && !ev.mods.logo
+            {
+                if down {
+                    self.send(HostMsg::CopySelection { tab_id, cut: false });
+                }
+                return KeyForward::Forwarded;
+            }
+            if ev.key == Key::Insert
+                && ev.mods.shift
+                && !ev.mods.ctrl
+                && !ev.mods.cmd
+                && !ev.mods.alt
+                && !ev.mods.logo
+            {
+                return if down { KeyForward::PasteHost } else { KeyForward::Forwarded };
+            }
+            if let Key::Command(c) = ev.key
+                && no_extra_mods
+            {
                 match c {
                     'c' if !ev.mods.shift => {
-                        self.send(HostMsg::CopySelection { tab_id, cut: false });
+                        if down {
+                            self.send(HostMsg::CopySelection { tab_id, cut: false });
+                        }
                         return KeyForward::Forwarded;
                     }
                     'x' if !ev.mods.shift => {
-                        self.send(HostMsg::CopySelection { tab_id, cut: true });
+                        if down {
+                            self.send(HostMsg::CopySelection { tab_id, cut: true });
+                        }
                         return KeyForward::Forwarded;
                     }
-                    'v' => return KeyForward::PasteHost,
+                    'v' => return if down { KeyForward::PasteHost } else { KeyForward::Forwarded },
                     _ => {}
                 }
             }
         }
-        if down && let Key::Command(c) = ev.key {
+        if let Key::Command(c) = ev.key
+            && no_extra_mods
+        {
+            if c == 'r' {
+                if down {
+                    if ev.mods.shift {
+                        self.reload_ignore_cache(tab_id);
+                    } else {
+                        self.reload(tab_id);
+                    }
+                    return KeyForward::StateChanged;
+                }
+                return KeyForward::Forwarded;
+            }
             let cmd = match c {
-                'a' => Some("select_all"),
-                'c' => Some("copy"),
+                'a' if !ev.mods.shift => Some("select_all"),
+                'c' if !ev.mods.shift => Some("copy"),
                 'v' if ev.mods.shift && self.caps.host_clipboard() => Some("paste_plain"),
-                'v' => Some("paste"),
-                'x' => Some("cut"),
+                'v' if !ev.mods.shift => Some("paste"),
+                'x' if !ev.mods.shift => Some("cut"),
                 'z' if ev.mods.shift => Some("redo"),
                 'z' => Some("undo"),
-                'r' if ev.mods.shift => {
-                    self.reload_ignore_cache(tab_id);
-                    return KeyForward::StateChanged;
-                }
-                'r' => {
-                    self.reload(tab_id);
-                    return KeyForward::StateChanged;
-                }
                 _ => None,
             };
             if let Some(cmd) = cmd {
-                self.send(HostMsg::EditCmd { tab_id, cmd: cmd.into() });
+                if down {
+                    self.send(HostMsg::EditCmd { tab_id, cmd: cmd.into() });
+                }
                 return KeyForward::Forwarded;
             }
         }

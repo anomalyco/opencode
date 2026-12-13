@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 
 use cef::rc::Rc as _;
 use cef::{
-    AcceleratedPaintInfo, Browser, ImplRenderHandler, PaintElementType, Range, Rect, RenderHandler,
-    ScreenInfo, WrapRenderHandler, wrap_render_handler,
+    AcceleratedPaintInfo, Browser, CefString, ImplRenderHandler, PaintElementType, Range, Rect,
+    RenderHandler, ScreenInfo, WrapRenderHandler, wrap_render_handler,
 };
 
 use crate::output::Output;
@@ -343,6 +343,7 @@ wrap_render_handler! {
         frames: FrameRing,
         cpu_popup: Arc<Mutex<crate::popup_paint::CpuPopupState>>,
         failures: Failures,
+        selection: Option<Arc<Mutex<crate::selection::TabSelectionState>>>,
     }
 
     impl RenderHandler {
@@ -496,6 +497,28 @@ wrap_render_handler! {
             if self.awake.load(Ordering::Acquire) {
                 crate::ime_bounds::emit(self.tab_id, &self.view_state, &self.out_tx, character_bounds);
             }
+        }
+
+        fn on_text_selection_changed(
+            &self,
+            _browser: Option<&mut Browser>,
+            selected_text: Option<&CefString>,
+            selected_range: Option<&Range>,
+        ) {
+            let Some(selection) = &self.selection else { return };
+            let raw = selected_text.map(ToString::to_string).unwrap_or_default();
+            let range_non_empty = selected_range
+                .is_some_and(|r| r.from != r.to && r.from != u32::MAX && r.to != u32::MAX);
+            let redacted = raw.is_empty() && range_non_empty;
+            let text = if redacted {
+                String::new()
+            } else {
+                crate::selection::truncate_utf8_prefix(&raw, crate::selection::MAX_COPIED_TEXT_BYTES)
+                    .to_owned()
+            };
+            let mut state = selection.lock().unwrap();
+            state.text = text;
+            state.redacted = redacted;
         }
     }
 }

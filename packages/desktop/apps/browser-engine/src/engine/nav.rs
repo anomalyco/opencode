@@ -297,7 +297,7 @@ impl EngineManager {
                     let _ = self.out_tx.send(EngineMsg::CopiedText { tab_id, text });
                 }
                 Some(crate::menu::MenuFollowUp::CopySelection { cut }) => {
-                    crate::menu_extras::start_copy_selection(t, &self.next_cdp_id, cut);
+                    crate::selection::start_copy_selection(tab_id, t, cut, &self.out_tx);
                 }
                 None => {}
             }
