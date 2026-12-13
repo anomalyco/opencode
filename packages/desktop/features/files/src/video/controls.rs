@@ -3,14 +3,15 @@
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::widgets::button as ui_button;
 use rune::{
-    Anim, Color, Curve, Easing, El, Family, Icon, Key, Shadow, SurfaceFit, TextStyle, Tx, el, icon,
-    row, text,
+    Anim, Color, Curve, Cx, Easing, El, Family, Icon, Key, Shadow, SurfaceFit, TextStyle, Tx, el,
+    icon, row, text,
 };
 use rune_kit::ButtonVariant;
 use rune_theme_opencode::icons as ic;
 
 use super::{
-    FileVideo, Scrub, TRACK_INSET, on_button_press, on_stage_hover_change, on_stage_pointer_move,
+    FileVideo, Scrub, TRACK_INSET, active_fullscreen, enter_fullscreen, exit_fullscreen,
+    is_fullscreen_video, on_button_press, on_stage_hover_change, on_stage_pointer_move,
     on_stage_press, on_timeline_drag, toggle_play,
 };
 use crate::FilesHost;
@@ -68,6 +69,22 @@ pub fn stage<H: FilesHost + 'static>(s: &H, p: &Pal, session_id: &str, path: &st
     // (`max-height: 100%` with `object-fit: contain`).
     let box_w = (w - 48.0).max(0.0);
     let box_h = (box_w * nh as f32 / nw.max(1) as f32).min((h - 48.0).max(0.0)).round();
+    if is_fullscreen_video(s, session_id, path) {
+        return el()
+            .key("artifact-stage")
+            .grow(1.0)
+            .min_h(0.0)
+            .w_full()
+            .fill(p.layer1)
+            .center()
+            .child(
+                el().key("artifact-video-frame")
+                    .w(box_w)
+                    .h(box_h)
+                    .radius(4.0)
+                    .fill(Color::BLACK),
+            );
+    }
     let shown = v.controls_shown();
     let loading = v.is_loading();
     let (press_sid, press_path) = (session_id.to_owned(), path.to_owned());
@@ -80,9 +97,10 @@ pub fn stage<H: FilesHost + 'static>(s: &H, p: &Pal, session_id: &str, path: &st
         .fill(Color::BLACK)
         .on_press(move |s: &mut H, tx: &mut Tx| on_stage_press(s, &press_sid, &press_path, tx))
         .video(&v.player, SurfaceFit::Fit)
-        .children((!loading).then(|| controls::<H>(session_id, path, v, box_w, box_h, shown)));
-    let mut expand = expand_button(p, shown).absolute(box_w - 96.0, box_h - 72.0);
-    if !shown {
+        .children((!loading).then(|| controls::<H>(session_id, path, v, box_w, box_h, shown, false)));
+    let expand_shown = !loading && shown;
+    let mut expand = expand_button::<H>(session_id, path, expand_shown).absolute(box_w - 96.0, box_h - 72.0);
+    if !expand_shown {
         expand = expand.inert();
     }
     // Keep outer ring and drop shadow off the clipped video element so `clip_rounded` does not clip them.
@@ -133,9 +151,64 @@ pub fn stage<H: FilesHost + 'static>(s: &H, p: &Pal, session_id: &str, path: &st
         }))
 }
 
+/// Full-screen presentation of the active side-panel video, filling the host window over solid
+/// black with playback controls and an exit-fullscreen button in the player's control bar.
+pub fn fullscreen_overlay<H: FilesHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
+    let Some((sid, path, v)) = active_fullscreen(s) else {
+        return Vec::new();
+    };
+    let [win_w, win_h] = cx
+        .layout_size("artifact-video-fullscreen-stage")
+        .or_else(|| cx.layout_size("zoomed"))
+        .or_else(|| cx.layout_size("window"))
+        .unwrap_or([1280.0, 820.0]);
+    let shown = v.controls_shown();
+    let loading = v.is_loading();
+    let (press_sid, press_path) = (sid.to_owned(), path.to_owned());
+    let (move_sid, move_path) = (sid.to_owned(), path.to_owned());
+    let (hover_sid, hover_path) = (sid.to_owned(), path.to_owned());
+    let picture = el()
+        .key("artifact-video-fullscreen-media")
+        .w_full()
+        .h_full()
+        .fill(Color::BLACK)
+        .on_press(move |s: &mut H, tx: &mut Tx| on_stage_press(s, &press_sid, &press_path, tx))
+        .video(&v.player, SurfaceFit::Fit)
+        .children((!loading).then(|| controls::<H>(sid, path, v, win_w, win_h, shown, true)));
+    let stage = el()
+        .key("artifact-video-fullscreen-stage")
+        .role("dialog")
+        .label(opencode_kit::path::basename(path).to_owned())
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .fill(Color::BLACK)
+        .modal_tx(false, |s: &mut H, tx: &mut Tx| {
+            exit_fullscreen(s, tx);
+        })
+        .on_pointer_move_local(move |s: &mut H, _, tx| on_stage_pointer_move(s, &move_sid, &move_path, tx))
+        .on_hover_change(move |s: &mut H, inside, tx| on_stage_hover_change(s, &hover_sid, &hover_path, inside, tx))
+        .child(picture)
+        .children(loading.then(|| {
+            el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .center()
+                .inert()
+                .child(rune_kit::Loader::new().size(16.0).build(&kit(p)))
+        }));
+    vec![stage]
+}
+
 /// Chromium's controls over a `w` x `h` clip: the scrim, the button row and the timeline. They
 /// fade out over 1 s when the clip plays on with the pointer resting, and back in at once.
-fn controls<H: FilesHost + 'static>(sid: &str, path: &str, v: &FileVideo, w: f32, h: f32, shown: bool) -> El {
+fn controls<H: FilesHost + 'static>(
+    sid: &str,
+    path: &str,
+    v: &FileVideo,
+    w: f32,
+    h: f32,
+    shown: bool,
+    fullscreen: bool,
+) -> El {
     let player = &v.player;
     let duration = player.duration().unwrap_or(0.0);
     let time = match v.scrub() {
@@ -180,8 +253,9 @@ fn controls<H: FilesHost + 'static>(sid: &str, path: &str, v: &FileVideo, w: f32
                 |v| v.player.set_muted(!v.player.muted()),
             ),
         })
-        // Chromium's fullscreen button keeps its place, hidden; Desktop's expand button lies over it.
-        .child(el().w(BUTTON).h(BUTTON))
+        // In the side panel, Desktop's expand button lies over this slot; in full screen, the
+        // exit-fullscreen button sits directly in the bar so it fades and scales with the controls.
+        .child(if fullscreen { exit_fullscreen_button::<H>() } else { el().w(BUTTON).h(BUTTON) })
         .child(button::<H>(sid, path, "media-more", &MORE, "Show more media controls", |_| {}));
     let bar = el()
         .key("media-controls")
@@ -327,8 +401,8 @@ fn timeline<H: FilesHost + 'static>(sid: &str, path: &str, v: &FileVideo, w: f32
 /// Desktop's expand button (`artifact-video-fullscreen`): a 48 pt hit area 96 in from the clip's
 /// right and 72 up from its bottom, where Chromium's fullscreen button sits, with a 36 pt disc
 /// that darkens to `rgb(0 0 0 / 0.55)` under the pointer and the white `outline-expand` glyph.
-fn expand_button(p: &Pal, shown: bool) -> El {
-    let _ = p;
+fn expand_button<H: FilesHost + 'static>(sid: &str, path: &str, shown: bool) -> El {
+    let (sid, path) = (sid.to_owned(), path.to_owned());
     el().key("artifact-video-fullscreen")
         .size(BUTTON, BUTTON)
         .center()
@@ -336,6 +410,9 @@ fn expand_button(p: &Pal, shown: bool) -> El {
         .role("button")
         .label_static(opencode_i18n::t!("plugin.file.view.fullscreen"))
         .help(opencode_i18n::t!("plugin.file.view.fullscreen").to_owned())
+        .on_press(move |s: &mut H, tx: &mut Tx| {
+            enter_fullscreen(s, &sid, &path, tx);
+        })
         .child(
             el().size(HOVER_DISC, HOVER_DISC)
                 .radius(HOVER_DISC / 2.0)
@@ -344,6 +421,36 @@ fn expand_button(p: &Pal, shown: bool) -> El {
                 .child(icon(&ic::OUTLINE_EXPAND, 20.0).color(Color::WHITE)),
         )
 }
+
+/// Exit full-screen control sitting in the fullscreen slot between mute and the overflow menu.
+fn exit_fullscreen_button<H: FilesHost + 'static>() -> El {
+    el().key("artifact-video-exit-fullscreen")
+        .size(BUTTON, BUTTON)
+        .center()
+        .role("button")
+        .label_static(opencode_i18n::t!("rune.files.video.exitFullscreen"))
+        .help(opencode_i18n::t!("rune.files.video.exitFullscreen").to_owned())
+        .on_press(|s: &mut H, tx: &mut Tx| {
+            exit_fullscreen(s, tx);
+        })
+        .child(
+            el().size(HOVER_DISC, HOVER_DISC)
+                .radius(HOVER_DISC / 2.0)
+                .hover(hover())
+                .hover_motion(
+                    Anim::new(Curve::tween(0.25, Easing::EASE)),
+                    Anim::new(Curve::tween(0.25, Easing::EASE)),
+                )
+                .center()
+                .child(icon(&EXIT_FULLSCREEN, 20.0).color(Color::WHITE)),
+        )
+}
+
+static EXIT_FULLSCREEN: Icon = Icon {
+    name: "media-exit-fullscreen",
+    view: 16.0,
+    body: r#"<path d="M7.5 13V8.75C7.5 8.61193 7.38807 8.5 7.25 8.5H3" stroke-linecap="round" stroke="currentColor"/><path d="M8.5 3V7.25C8.5 7.38807 8.61193 7.5 8.75 7.5H13" stroke-linecap="round" stroke="currentColor"/>"#,
+};
 
 static PLAY: Icon = Icon {
     name: "media-play",

@@ -142,7 +142,7 @@ mod native {
                     if cancel_wake && let Some(tx) = tx {
                         tx.cancel_wake(PLACEMENT_SAVE_WAKE_KEY);
                     }
-                    store::save_frame(&win.id, frame);
+                    store::save_frame(&win.id, self.persistable_frame(frame));
                 }
             }
         }
@@ -203,6 +203,21 @@ mod native {
             }
         }
 
+        /// Clears `full_screen` when temporary video full screen currently owns the window's OS
+        /// full-screen state so closing, quitting, or crashing while watching a side-panel video
+        /// never persists a windowed app as full screen.
+        fn persistable_frame(&self, mut frame: store::Frame) -> store::Frame {
+            if self
+                .kernel
+                .slots
+                .try_untracked(&crate::files::FILES)
+                .is_some_and(crate::files::FilesPane::owns_window_full_screen)
+            {
+                frame.full_screen = false;
+            }
+            frame
+        }
+
         fn apply_placement(&mut self, p: rune::WindowPlacement, minimized: bool) -> (Option<store::Frame>, bool) {
             self.set_browser_window_minimized(minimized);
             let vis_changed = crate::plugin_host::services::app_meta::step_visibility(
@@ -218,7 +233,7 @@ mod native {
             if cur != next {
                 win.placement.set(next);
             }
-            (frame, vis_changed)
+            (frame.map(|f| self.persistable_frame(f)), vis_changed)
         }
 
         /// Final synchronous placement sample used only on close and quit (including macOS Space-only
@@ -248,8 +263,8 @@ mod native {
                 return;
             }
             let save_state = rune::Tracked::untracked(&self.window).placement_save.get();
-            let latest = save_state.latest();
-            let pending = save_state.pending();
+            let latest = save_state.latest().map(|f| self.persistable_frame(f));
+            let pending = save_state.pending().map(|f| self.persistable_frame(f));
             if rune::Tracked::untracked(&self.window).is_settings() {
                 life(&id, life::LifeEvent::Closing { keep: true });
                 life(&id, life::LifeEvent::Closed);
@@ -313,7 +328,11 @@ mod native {
                 super::super::reopen::include_pending_for_quit(&mut ids);
                 store::save_ids(&ids);
             }
-            let pending = rune::Tracked::untracked(&self.window).placement_save.get().pending();
+            let pending = rune::Tracked::untracked(&self.window)
+                .placement_save
+                .get()
+                .pending()
+                .map(|f| self.persistable_frame(f));
             if let Some(frame) = self.window_frame().or(pending) {
                 self.run_placement_save(PlacementSaveEvent::RecordSaved(frame), None);
                 store::save_frame(&id, frame);

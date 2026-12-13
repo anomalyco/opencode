@@ -126,6 +126,10 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(term) = s.kernel.slots.try_untracked(&crate::terminal::TERMINAL) {
         term.a11y_active.set(a11y_active);
     }
+    let full_screen = cx.is_full_screen();
+    if let Some(files) = s.kernel.slots.try_untracked(&crate::files::FILES) {
+        files.observe_window_full_screen(full_screen);
+    }
     let text_scale = sanitize_system_text_scale(cx.system_text_scale());
     SYSTEM_TEXT_SCALE.with(|slot| slot.set(text_scale));
     let zoom = effective_zoom(*s.zoom, text_scale);

@@ -562,7 +562,14 @@ pub fn version(app: &App, session: &str) -> u64 {
         // A picture's decode, its zoom and pan, and the stage it fits.
         hash_path_map(&w.images, |_, img, eh| hash_image_state(img, eh), &mut h);
         // A video's state and controls, and its time at Chromium's `timeupdate` step (0.25 s).
-        hash_path_map(&w.videos, |_, v, eh| v.version_hash(eh), &mut h);
+        hash_path_map(
+            &w.videos,
+            |path, v, eh| {
+                v.version_hash(eh);
+                files.is_fullscreen_video_path(session, path).hash(eh);
+            },
+            &mut h,
+        );
         hash_path_map(&w.pdfs, |path, pdf, eh| hash_pdf_state(app, session, path, pdf, eh), &mut h);
         files.stage_size.get().map(f32::to_bits).hash(&mut h);
     }
@@ -633,6 +640,7 @@ pub fn doc_version(app: &App, session: &str, path: &str) -> u64 {
         }
         if let Some(v) = w.videos.get(path) {
             v.version_hash(&mut h);
+            files.is_fullscreen_video_path(session, path).hash(&mut h);
         }
         if let Some(pdf) = w.pdfs.get(path) {
             hash_pdf_state(app, session, path, pdf, &mut h);
