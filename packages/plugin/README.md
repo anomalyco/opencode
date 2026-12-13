@@ -29,7 +29,7 @@ version = "0.1.0"
 contract = "1.19"
 ```
 
-> Note: `@opencode/plugin/gui-experimental/*` currently ships editor declarations, `tsconfig.json`, and `plugin.schema.json` for authoring. Package-level `./gui-experimental` `plugin.toml` runtime discovery and loading in OpenCode Desktop are pending runtime support.
+> Note: `@opencode/plugin/gui-experimental/*` currently ships editor declarations, `tsconfig.json`, and `plugin.schema.json` for authoring (copied from `packages/desktop/plugins/` during `build` and `pack` so the monorepo keeps a single generated source of truth). Package-level `./gui-experimental` `plugin.toml` runtime discovery and loading in OpenCode Desktop are pending runtime support.
 
 ## Packaging And Runtime `effect`
 

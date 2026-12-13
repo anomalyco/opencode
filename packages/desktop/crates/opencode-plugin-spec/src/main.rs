@@ -26,8 +26,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let include_plugin_pkg = root.join("../plugin/package.json").is_file();
-    let files = match codegen::render(&contract, include_plugin_pkg) {
+    let files = match codegen::render(&contract) {
         Ok(files) => files,
         Err(errors) => {
             for e in errors {
