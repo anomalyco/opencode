@@ -1,0 +1,294 @@
+//! App (the running app's facts, lifecycle signals, options, CLI, badge, dirs) and System
+//! (the clipboard, the browser, the file manager, OS default path opening, and the clock).
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use opencode_plugin_runtime::bindings::{
+    Encoded, TypedCompleter,
+    services::{app as app_binding, system as sys_binding},
+};
+use opencode_plugin_spec as spec;
+use rustc_hash::FxHashMap;
+
+use super::app_meta;
+use super::{
+    Data, HostCtx, JsError, JsResult, Val, arg_opt_str, arg_str, lazy_signals, method, spec_half,
+};
+use crate::plugin_host::cx::{self, Request};
+use crate::plugin_host::vm::Vmx;
+
+pub(crate) fn channel() -> opencode_plugin_spec::Channel {
+    use opencode_plugin_spec::Channel;
+    match crate::updater::build_channel() {
+        "stable" | "prod" | "latest" => Channel::Prod,
+        "beta" => Channel::Beta,
+        "dev" => Channel::Dev,
+        _ => Channel::Local,
+    }
+}
+
+struct SystemHost {
+    plugin: Rc<str>,
+}
+
+impl sys_binding::Service for SystemHost {
+    fn copy_text(&self, _ctx: &mut HostCtx<'_>, text: String) -> JsResult<()> {
+        cx::ask(&self.plugin, Request::CopyText(text));
+        Ok(())
+    }
+
+    fn clipboard_image_async(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        done: TypedCompleter<Data>,
+    ) -> JsResult<()> {
+        if cx::with_app(|_| ()).is_none() {
+            return Err(JsError::runtime("System.ClipboardImageAsync needs a window"));
+        }
+        cx::ask(&self.plugin, Request::ReadClipboardImage { done: done.into_raw() });
+        Ok(())
+    }
+
+    fn open_external(&self, _ctx: &mut HostCtx<'_>, url: String) -> JsResult<()> {
+        cx::ask(&self.plugin, Request::OpenExternal(url));
+        Ok(())
+    }
+
+    fn reveal(&self, _ctx: &mut HostCtx<'_>, path: String) -> JsResult<()> {
+        cx::ask(&self.plugin, Request::Reveal(path));
+        Ok(())
+    }
+
+    fn now(&self, _ctx: &mut HostCtx<'_>) -> JsResult<f64> {
+        Ok(current_now_ms() as f64)
+    }
+
+    fn utc_offset(&self, _ctx: &mut HostCtx<'_>, ms: f64) -> JsResult<f64> {
+        Ok(f64::from(cached_utc_offset(ms as i64, current_now_ms())))
+    }
+
+    fn free_port(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Option<f64>> {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .ok()
+            .and_then(|l| l.local_addr().ok())
+            .map(|a| f64::from(a.port()));
+        Ok(port)
+    }
+
+    fn random_id(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Encoded<String>> {
+        Ok(opencode_plugin_runtime::js::random_id().into())
+    }
+
+    fn open_path(&self, _ctx: &mut HostCtx<'_>, path: String) -> JsResult<bool> {
+        Ok(open_confined_path(&self.plugin, &path))
+    }
+}
+
+struct AppHost {
+    vmx: Rc<Vmx>,
+    badge_token: usize,
+}
+
+impl app_binding::Service for AppHost {
+    fn locale(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Encoded<String>> {
+        cx::read(cx::Dep::Locale);
+        Ok(opencode_i18n::locale().id().to_owned().into())
+    }
+
+    fn arg(&self, _ctx: &mut HostCtx<'_>, name: String) -> JsResult<Option<String>> {
+        Ok(crate::arg(&format!("--{name}")))
+    }
+
+    fn logs_dir(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Option<String>> {
+        Ok(crate::dirs::data().map(|d| d.join("logs").display().to_string()))
+    }
+
+    fn downloads_dir(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Option<String>> {
+        Ok(crate::dirs::downloads().map(|d| d.display().to_string()))
+    }
+
+    fn reduced_motion(&self, _ctx: &mut HostCtx<'_>) -> JsResult<bool> {
+        cx::read(cx::Dep::ReducedMotion);
+        Ok(cx::with_app(|app| *app.appearance_state.reduced_motion)
+            .unwrap_or_else(crate::appearance::reduced_motion_global))
+    }
+
+    fn cli_command(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Encoded<Option<spec::CliCommand>>> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(mut argv) = crate::servers::sidecar::cached_cli_command() else {
+                return Ok(Encoded::Value(None));
+            };
+            if argv.is_empty() {
+                return Ok(Encoded::Value(None));
+            }
+            let program = argv.remove(0);
+            Ok(Encoded::Value(Some(spec::CliCommand { program, args: argv })))
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            Ok(Encoded::Value(None))
+        }
+    }
+
+    fn host_window_count(&self, _ctx: &mut HostCtx<'_>) -> JsResult<i64> {
+        cx::read(cx::Dep::HostWindowCount);
+        let n = crate::windows::host_window_count();
+        let count = if n == 0 && cx::with_app(|_| ()).is_some() { 1 } else { n };
+        Ok(count as i64)
+    }
+
+    fn plugin_options(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+    ) -> JsResult<Encoded<BTreeMap<String, serde_json::Value>>> {
+        let map: BTreeMap<String, serde_json::Value> = match app_meta::plugin_options(&self.vmx.half.id) {
+            serde_json::Value::Object(m) => m.into_iter().collect(),
+            _ => BTreeMap::new(),
+        };
+        Ok(Encoded::Value(map))
+    }
+
+    fn plugin_data_dir(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Encoded<String>> {
+        Ok(app_meta::plugin_data_dir(&self.vmx.half.id).unwrap_or_default().into())
+    }
+
+    fn temp_dir(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Encoded<String>> {
+        Ok(app_meta::plugin_temp_dir(&self.vmx.half.id).unwrap_or_default().into())
+    }
+
+    fn set_badge(&self, _ctx: &mut HostCtx<'_>, count: Option<i64>) -> JsResult<()> {
+        app_meta::set_plugin_badge(
+            self.badge_token,
+            self.vmx.vm.get(),
+            self.vmx.half.id.clone(),
+            count,
+        );
+        Ok(())
+    }
+}
+
+pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str, obj: Val) -> JsResult<()> {
+    let p = vmx.half.id.clone();
+    let half = spec_half(vmx.half.kind);
+    if name == "App" {
+        let v_ver = ctx.new_str(crate::updater::build_version());
+        ctx.obj_set(obj, app_binding::KEY_VERSION, v_ver);
+
+        let v_ch = ctx.new_str(channel().as_str());
+        ctx.obj_set(obj, app_binding::KEY_CHANNEL, v_ch);
+
+        let v_commit = crate::updater::build_commit().map_or(Val::NULL, |s| ctx.new_str(s));
+        ctx.obj_set(obj, app_binding::KEY_COMMIT, v_commit);
+
+        let v_plat = ctx.new_str(if cfg!(target_arch = "wasm32") {
+            "web"
+        } else if cfg!(target_os = "windows") {
+            "windows"
+        } else if cfg!(target_os = "macos") {
+            "macos"
+        } else {
+            "linux"
+        });
+        ctx.obj_set(obj, app_binding::KEY_PLATFORM, v_plat);
+
+        let badge_token = Rc::as_ptr(&vmx.half.token) as usize;
+        app_binding::register(ctx, obj, half, Rc::new(AppHost { vmx: vmx.clone(), badge_token }))?;
+
+        // Handwritten opt-out (`rust: false`): preserves legacy `"App.Announce: invalid politeness ..."` error.
+        method(ctx, obj, app_binding::KEY_ANNOUNCE.as_str(), move |ctx, args| {
+            let message = arg_str(ctx, args, 0)?;
+            let politeness = arg_opt_str(ctx, args, 1)?;
+            let level = match politeness.as_deref() {
+                None => spec::AnnouncePoliteness::Polite,
+                Some(raw) => spec::AnnouncePoliteness::parse(raw).ok_or_else(|| {
+                    JsError::runtime(format!("App.Announce: invalid politeness {raw:?}"))
+                })?,
+            };
+            let trimmed = message.trim();
+            if !trimmed.is_empty() {
+                let capped: String = trimmed.chars().take(512).collect();
+                let assertive = level == spec::AnnouncePoliteness::Assertive;
+                cx::ask(&p, Request::Announce { message: capped, assertive });
+            }
+            Ok(Val::UNDEFINED)
+        });
+        return lazy_signals(ctx, vmx, obj, app_binding::SERVICE, app_binding::signals(half));
+    }
+
+    sys_binding::register(ctx, obj, half, Rc::new(SystemHost { plugin: p }))
+}
+
+struct OffsetCache {
+    now_min: i64,
+    offsets: FxHashMap<i64, i32>,
+}
+
+const OFFSET_CACHE_CAP: usize = 1024;
+
+/// Match `tick.rs`: fixture/story/demo runs use the deterministic `app.now_ms` clock,
+/// while live windows and the `app` half read live integer Unix ms from `wall_ms()`.
+fn current_now_ms() -> i64 {
+    cx::with_app(|app| (!app.live()).then(|| *app.now_ms))
+        .flatten()
+        .unwrap_or_else(opencode_platform::wall_ms)
+}
+
+/// Local UTC offset (seconds east of UTC) at `ms`, cached per UTC minute `ms.div_euclid(60_000)`
+/// and flushed whenever `now_ms` rolls to a new wall-clock minute (or past `OFFSET_CACHE_CAP`).
+/// Keying by `ms`'s own minute preserves DST differences across historical/future timestamps while
+/// picking up OS timezone changes within 60 s.
+fn cached_utc_offset(ms: i64, now_ms: i64) -> i32 {
+    thread_local! {
+        static OFFSET_CACHE: RefCell<OffsetCache> = RefCell::new(OffsetCache {
+            now_min: i64::MIN,
+            offsets: FxHashMap::default(),
+        });
+    }
+    let at_min = ms.div_euclid(60_000);
+    let now_min = now_ms.div_euclid(60_000);
+    OFFSET_CACHE.with_borrow_mut(|cache| {
+        if cache.now_min != now_min || (cache.offsets.len() >= OFFSET_CACHE_CAP && !cache.offsets.contains_key(&at_min)) {
+            cache.offsets.clear();
+            cache.now_min = now_min;
+        }
+        *cache.offsets.entry(at_min).or_insert_with(|| rune::LocalTime::at(ms).offset)
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn open_confined_path(plugin_id: &str, raw_path: &str) -> bool {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let mut roots: Vec<String> = Vec::new();
+    if let Ok(ws_root) = super::workspace::resolve_local_workspace_root() {
+        roots.push(ws_root);
+    }
+    for owned in app_meta::plugin_owned_roots(plugin_id) {
+        if let Some(s) = owned.to_str() {
+            roots.push(s.to_owned());
+        }
+    }
+    for root in &roots {
+        let Ok((canon_root, target)) = opencode_plugin_runtime::watcher::confine_path(root, trimmed, false) else {
+            continue;
+        };
+        let Ok(canon) = std::fs::canonicalize(&target) else {
+            continue;
+        };
+        if !canon.starts_with(&canon_root) {
+            continue;
+        }
+        return opencode_plugin_runtime::open_path::open_local_path(&canon);
+    }
+    false
+}
+
+#[cfg(target_arch = "wasm32")]
+fn open_confined_path(_plugin_id: &str, _raw_path: &str) -> bool {
+    false
+}

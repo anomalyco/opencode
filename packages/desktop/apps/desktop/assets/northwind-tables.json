@@ -1,0 +1,604 @@
+{
+  "now": 1792659400000,
+  "home": "/Users/demo",
+  "agents": [
+    "build",
+    "plan"
+  ],
+  "agent_list": [
+    {
+      "id": "build",
+      "name": "build",
+      "mode": "primary",
+      "description": "The default agent."
+    },
+    {
+      "id": "general",
+      "name": "general",
+      "mode": "subagent",
+      "description": "General-purpose agent for multi-step tasks."
+    },
+    {
+      "id": "explore",
+      "name": "explore",
+      "mode": "subagent",
+      "description": "Fast agent for exploring codebases."
+    },
+    {
+      "id": "title",
+      "name": "title",
+      "mode": "primary",
+      "hidden": true
+    }
+  ],
+  "models": [
+    {
+      "id": "claude-opus-5-5",
+      "provider": "anthropic",
+      "group": "Anthropic",
+      "name": "Claude Opus 5.5",
+      "variants": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "limit": {
+        "context": 1000000
+      }
+    },
+    {
+      "id": "claude-sonnet-5-5",
+      "provider": "anthropic",
+      "group": "Anthropic",
+      "name": "Claude Sonnet 5.5",
+      "variants": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "limit": {
+        "context": 1000000
+      }
+    },
+    {
+      "id": "gpt-6-astra",
+      "provider": "openai",
+      "group": "OpenAI",
+      "name": "GPT-6 Astra",
+      "variants": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "limit": {
+        "context": 400000
+      }
+    },
+    {
+      "id": "gemini-4-argon",
+      "provider": "google",
+      "group": "Google",
+      "name": "Gemini 4 Argon",
+      "variants": [
+        "low",
+        "high"
+      ],
+      "limit": {
+        "context": 1048576
+      }
+    }
+  ],
+  "projects": [
+    {
+      "id": "6c756d656e000000",
+      "canonical": "/Users/demo/code/lumen",
+      "vcs": "git",
+      "time": {
+        "created": 1790067400000,
+        "updated": 1792659280000,
+        "active": 1792659280000
+      },
+      "sandboxes": [
+        "/Users/demo/code/worktrees/lumen/reconnect-fix"
+      ]
+    }
+  ],
+  "sessions": [
+    {
+      "id": "ses_nw0001aaaaaaaaaaaaaaaaaa",
+      "projectID": "6c756d656e000000",
+      "agent": "build",
+      "model": {
+        "id": "claude-opus-5-5",
+        "providerID": "anthropic",
+        "variant": "high"
+      },
+      "cost": 1.84,
+      "tokens": {
+        "input": 6140,
+        "output": 5116,
+        "reasoning": 900,
+        "cache": {
+          "read": 61400,
+          "write": 2400
+        }
+      },
+      "time": {
+        "created": 1792659235000,
+        "updated": 1792659280000
+      },
+      "title": "MCP token ledger",
+      "location": {
+        "directory": "/Users/demo/code/lumen"
+      },
+      "slug": "ses_nw0001aa"
+    },
+    {
+      "id": "ses_nw0002aaaaaaaaaaaaaaaaaa",
+      "projectID": "6c756d656e000000",
+      "agent": "build",
+      "model": {
+        "id": "claude-opus-5-5",
+        "providerID": "anthropic",
+        "variant": "high"
+      },
+      "cost": 1.84,
+      "tokens": {
+        "input": 6140,
+        "output": 5116,
+        "reasoning": 900,
+        "cache": {
+          "read": 61400,
+          "write": 2400
+        }
+      },
+      "time": {
+        "created": 1792658515000,
+        "updated": 1792658560000
+      },
+      "title": "Live RAM scan",
+      "location": {
+        "directory": "/Users/demo/code/lumen"
+      },
+      "slug": "ses_nw0002aa"
+    },
+    {
+      "id": "ses_nw0003aaaaaaaaaaaaaaaaaa",
+      "projectID": "6c756d656e000000",
+      "agent": "build",
+      "model": {
+        "id": "claude-opus-5-5",
+        "providerID": "anthropic",
+        "variant": "high"
+      },
+      "cost": 1.84,
+      "tokens": {
+        "input": 6140,
+        "output": 5116,
+        "reasoning": 900,
+        "cache": {
+          "read": 61400,
+          "write": 2400
+        }
+      },
+      "time": {
+        "created": 1792657195000,
+        "updated": 1792657240000
+      },
+      "title": "Scroll pullback audit",
+      "location": {
+        "directory": "/Users/demo/code/lumen"
+      },
+      "slug": "ses_nw0003aa"
+    },
+    {
+      "id": "ses_nw0004aaaaaaaaaaaaaaaaaa",
+      "projectID": "6c756d656e000000",
+      "agent": "build",
+      "model": {
+        "id": "claude-opus-5-5",
+        "providerID": "anthropic",
+        "variant": "high"
+      },
+      "cost": 1.84,
+      "tokens": {
+        "input": 6140,
+        "output": 5116,
+        "reasoning": 900,
+        "cache": {
+          "read": 61400,
+          "write": 2400
+        }
+      },
+      "time": {
+        "created": 1792654855000,
+        "updated": 1792654900000
+      },
+      "title": "Frame breaches (>5 ms)",
+      "location": {
+        "directory": "/Users/demo/code/lumen"
+      },
+      "slug": "ses_nw0004aa"
+    },
+    {
+      "id": "ses_nw0005aaaaaaaaaaaaaaaaaa",
+      "projectID": "6c756d656e000000",
+      "agent": "build",
+      "model": {
+        "id": "claude-opus-5-5",
+        "providerID": "anthropic",
+        "variant": "high"
+      },
+      "cost": 1.84,
+      "tokens": {
+        "input": 6140,
+        "output": 5116,
+        "reasoning": 900,
+        "cache": {
+          "read": 61400,
+          "write": 2400
+        }
+      },
+      "time": {
+        "created": 1792650955000,
+        "updated": 1792651000000
+      },
+      "title": "Drag frame tiers (11-col)",
+      "location": {
+        "directory": "/Users/demo/code/lumen"
+      },
+      "slug": "ses_nw0005aa"
+    },
+    {
+      "id": "ses_nw0006aaaaaaaaaaaaaaaaaa",
+      "projectID": "6c756d656e000000",
+      "agent": "build",
+      "model": {
+        "id": "claude-opus-5-5",
+        "providerID": "anthropic",
+        "variant": "high"
+      },
+      "cost": 1.84,
+      "tokens": {
+        "input": 6140,
+        "output": 5116,
+        "reasoning": 900,
+        "cache": {
+          "read": 61400,
+          "write": 2400
+        }
+      },
+      "time": {
+        "created": 1792646155000,
+        "updated": 1792646200000
+      },
+      "title": "Attachment MIME matrix",
+      "location": {
+        "directory": "/Users/demo/code/lumen"
+      },
+      "slug": "ses_nw0006aa"
+    }
+  ],
+  "messages": {
+    "ses_nw0001aaaaaaaaaaaaaaaaaa": [
+      {
+        "id": "msg_nw0001aa_u001",
+        "type": "user",
+        "text": "Verify exact rendered MCP instruction tokens from the session state.",
+        "time": {
+          "created": 1792659240000
+        }
+      },
+      {
+        "id": "msg_nw0001aa_a001",
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "claude-opus-5-5",
+          "providerID": "anthropic",
+          "variant": "high"
+        },
+        "content": [
+          {
+            "type": "reasoning",
+            "text": "Checked instructions.ts verbatim renderer against initial_values['core/mcp-guidance'] and summed calibrated token estimates.",
+            "time": {
+              "created": 1792659242000,
+              "completed": 1792659245000
+            }
+          },
+          {
+            "type": "text",
+            "text": "Running `instructions.ts` yields **7,094 exact rendered chars** (99.1% match against the context pane estimate):\n\n| Server (`initial_values`) | Chars | Est. tok (`÷3.42`) | Est. tok (`÷4.0`) |\n| --- | --- | --- | --- |\n| **`media_synth`** | 4,221 | 1,236 | 1,055 |\n| **`artifacts`** | 2,008 | 588 | 502 |\n| **`mesh`** | 297 | 87 | 74 |\n| **`strobe`** | — | 87 | 74 |\n| **`rune`** | 229 | 67 | 57 |\n| **Total** | **7,094** | **~2,074 (`2.0k`)** | **~1,774** |\n\nMatched against the provider prompt total with zero unattributed drift."
+          }
+        ],
+        "time": {
+          "created": 1792659242000,
+          "firstToken": 1792659244000,
+          "streamed": 1792659278000,
+          "completed": 1792659280000
+        },
+        "finish": "stop",
+        "cost": 0.04,
+        "tokens": {
+          "input": 12,
+          "output": 380,
+          "reasoning": 95,
+          "cache": {
+            "read": 42000,
+            "write": 900
+          }
+        }
+      }
+    ],
+    "ses_nw0002aaaaaaaaaaaaaaaaaa": [
+      {
+        "id": "msg_nw0002aa_u001",
+        "type": "user",
+        "text": "Where is the RAM going in live desktop working set?",
+        "time": {
+          "created": 1792658520000
+        }
+      },
+      {
+        "id": "msg_nw0002aa_a001",
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "claude-opus-5-5",
+          "providerID": "anthropic",
+          "variant": "high"
+        },
+        "content": [
+          {
+            "type": "reasoning",
+            "text": "Ran a page-level PTE scan and bucketed arenas, GPU slabs, and OS-shared images.",
+            "time": {
+              "created": 1792658522000,
+              "completed": 1792658525000
+            }
+          },
+          {
+            "type": "text",
+            "text": "Page-level PTE scan on the live desktop process (**354–372 MB** working set):\n\n| Bucket | Commit | Resident | Share | Reality |\n| --- | --- | --- | --- | --- |\n| **`Heap live`** (Rust + JS) | — | **~186 MB** | **~30%** | Grew from `81.9 MB` at launch → `211.4 MB` in `6.8 min` (`+129.5 MB`). |\n| **`mimalloc` retained** | **~224 MB** | **~184 MB** | **~28%** | Arena holds `361.7 MB` commit across `2,654` fragmented slices. |\n| **DX12 / GPU blocks** | **208.7 MB** | **119.1 MB** | **~18%** | `190.6 MB` `gpu_mapped` (`152 MB` VRAM + `82 MB` shared). |\n| **Shared `.dll` images** | 484.8 MB | **130.6 MB** | **~20%** | `124.8 MB` is OS-shared (only `5.7 MB` private). |\n\n`mimalloc` retained overhead accounts for nearly **2× live heap** after repeated heavy tab switches."
+          }
+        ],
+        "time": {
+          "created": 1792658522000,
+          "firstToken": 1792658524000,
+          "streamed": 1792658558000,
+          "completed": 1792658560000
+        },
+        "finish": "stop",
+        "cost": 0.04,
+        "tokens": {
+          "input": 12,
+          "output": 380,
+          "reasoning": 95,
+          "cache": {
+            "read": 42000,
+            "write": 900
+          }
+        }
+      }
+    ],
+    "ses_nw0003aaaaaaaaaaaaaaaaaa": [
+      {
+        "id": "msg_nw0003aa_u001",
+        "type": "user",
+        "text": "Why does scrolling up jump me back to the bottom while streaming?",
+        "time": {
+          "created": 1792657200000
+        }
+      },
+      {
+        "id": "msg_nw0003aa_a001",
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "claude-opus-5-5",
+          "providerID": "anthropic",
+          "variant": "high"
+        },
+        "content": [
+          {
+            "type": "reasoning",
+            "text": "Checked which scroll inputs clear the follow-tail flag on the timeline viewport.",
+            "time": {
+              "created": 1792657202000,
+              "completed": 1792657205000
+            }
+          },
+          {
+            "type": "text",
+            "text": "The timeline only tracks inputs it intercepts itself. After any other scroll up, the next layout change pulls you back to latest:\n\n| How you scroll up from latest | Pulled back |\n| --- | --- |\n| Ctrl+Home | 1,807–1,853 px |\n| PageUp while focus is on a tool header | 673 px |\n| Drag the scrollbar thumb | 421 px |\n| Middle-click and release, then autoscroll | 266 px |\n\nShort 2-column tables make up **29%** of real replies — hugging content eliminates the empty gap between label and value."
+          }
+        ],
+        "time": {
+          "created": 1792657202000,
+          "firstToken": 1792657204000,
+          "streamed": 1792657238000,
+          "completed": 1792657240000
+        },
+        "finish": "stop",
+        "cost": 0.04,
+        "tokens": {
+          "input": 12,
+          "output": 380,
+          "reasoning": 95,
+          "cache": {
+            "read": 42000,
+            "write": 900
+          }
+        }
+      }
+    ],
+    "ses_nw0004aaaaaaaaaaaaaaaaaa": [
+      {
+        "id": "msg_nw0004aa_u001",
+        "type": "user",
+        "text": "Where are the >5 ms frame breaches coming from in the recording?",
+        "time": {
+          "created": 1792654860000
+        }
+      },
+      {
+        "id": "msg_nw0004aa_a001",
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "claude-opus-5-5",
+          "providerID": "anthropic",
+          "variant": "high"
+        },
+        "content": [
+          {
+            "type": "reasoning",
+            "text": "Grouped all 62 frames over 5 ms across the 2,000-frame 12.53 s capture by trigger source.",
+            "time": {
+              "created": 1792654862000,
+              "completed": 1792654865000
+            }
+          },
+          {
+            "type": "text",
+            "text": "Breakdown of all **62 breaches** across 2,000 frames (`12.53 s` capture):\n\n| Category | Count | Share | Range | Mean `view` | Mean `commit+apply` | Mean `paint+submit` | Mean alloc |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n| **Small `view` in heavy tab** | **26** | 42% | `5.09–6.85 ms` | `0.86 ms` | `1.42 ms` | `1.91 ms` | `1.31 MB` |\n| **`plugin:perf` 4 Hz redraws** | **24** | 39% | `5.04–8.55 ms` | `1.40 ms` | `1.37 ms` | `1.93 ms` | `1.52 MB` |\n| **`plugin:external` redraws** | **6** | 10% | `7.93–13.01 ms` | `3.02 ms` | `2.58 ms` | `2.39 ms` | `3.17 MB` |\n| **Full tab switches** (`#1174`) | **3** | 5% | `22.12–28.37 ms` | `7.23 ms` | `7.40 ms` | `2.61 ms` | `11.58 MB` |\n| **Text-shaping bursts** | **2** | 3% | `5.77–8.07 ms` | `0.35 ms` | `1.24 ms` | `2.38 ms` | `1.97 MB` |\n| **`persist_tail` spike** | **1** | 2% | `5.32 ms` | `0` | `0` | `2.14 ms` | `1.00 MB` |\n\nWide 8-column telemetry stays sharp inside the stationary tray with a soft edge fade."
+          }
+        ],
+        "time": {
+          "created": 1792654862000,
+          "firstToken": 1792654864000,
+          "streamed": 1792654898000,
+          "completed": 1792654900000
+        },
+        "finish": "stop",
+        "cost": 0.04,
+        "tokens": {
+          "input": 12,
+          "output": 380,
+          "reasoning": 95,
+          "cache": {
+            "read": 42000,
+            "write": 900
+          }
+        }
+      }
+    ],
+    "ses_nw0005aaaaaaaaaaaaaaaaaa": [
+      {
+        "id": "msg_nw0005aa_u001",
+        "type": "user",
+        "text": "Is text shaping causing drag jank?",
+        "time": {
+          "created": 1792650960000
+        }
+      },
+      {
+        "id": "msg_nw0005aa_a001",
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "claude-opus-5-5",
+          "providerID": "anthropic",
+          "variant": "high"
+        },
+        "content": [
+          {
+            "type": "reasoning",
+            "text": "Bucketed 719 drag frames by view rebuild size and text shaping cost.",
+            "time": {
+              "created": 1792650962000,
+              "completed": 1792650965000
+            }
+          },
+          {
+            "type": "text",
+            "text": "**No** — text averages **`0.32 ms`**. During the 12 s drag (`n = 719` frames), full Rust view rebuilds dominate:\n\n| Drag frame tier | Count | Avg `work` | Max `work` | `view` | `commit` | `apply` | `paint` | `layout` | `text` | Avg alloc |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n| **`noView`** (live) | `255` (`35%`) | **`2.48 ms`** | `4.79 ms` | `0.00` | `0.00` | `0.00` | `0.95` | `0.00` | `0.00` | `0.08 MB` |\n| **`smallView`** | `207` (`29%`) | **`5.64 ms`** | `9.07 ms` | `0.80` | `0.57` | `0.71` | `1.31` | `0.15` | `0.00` | `1.14 MB` |\n| **`bigViewWithText`** | `257` (`36%`) | **`9.44 ms`** | **`19.21 ms`** | **`2.43`** | **`1.45`** | **`1.08`** | `1.46` | `0.52` | `0.32` | **`3.18 MB`** |\n\n212 of 257 heavy frames had zero plugin calls — pure Rust view rebuilds."
+          }
+        ],
+        "time": {
+          "created": 1792650962000,
+          "firstToken": 1792650964000,
+          "streamed": 1792650998000,
+          "completed": 1792651000000
+        },
+        "finish": "stop",
+        "cost": 0.04,
+        "tokens": {
+          "input": 12,
+          "output": 380,
+          "reasoning": 95,
+          "cache": {
+            "read": 42000,
+            "write": 900
+          }
+        }
+      }
+    ],
+    "ses_nw0006aaaaaaaaaaaaaaaaaa": [
+      {
+        "id": "msg_nw0006aa_u001",
+        "type": "user",
+        "text": "Which attachment MIME types actually go over the wire to providers?",
+        "time": {
+          "created": 1792646160000
+        }
+      },
+      {
+        "id": "msg_nw0006aa_a001",
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "claude-opus-5-5",
+          "providerID": "anthropic",
+          "variant": "high"
+        },
+        "content": [
+          {
+            "type": "reasoning",
+            "text": "Traced to-llm-message.ts and model-request.ts across user attachments and MCP tool results.",
+            "time": {
+              "created": 1792646162000,
+              "completed": 1792646165000
+            }
+          },
+          {
+            "type": "text",
+            "text": "Checked against `packages/core/src/session/runner/to-llm-message.ts`:\n\n| MIME / type | Sent over the wire? | Currently shown in `Context` |\n| --- | --- | --- |\n| **`image/{png,jpeg,gif,webp}`** | **Yes** (`MediaPart` on user & tool results; evicted past `25 MiB → 15 MiB`) | Counted in `Images`, separate `media[i]` row, lazy thumbnail (`<= 4 MB`) |\n| **`application/pdf`** | **Yes** (`MediaPart` if model supports `pdf`, else `ERROR` text) | Counted in `Images` (up to `60k` tok/PDF) — gap: clicking shows `(empty)` |\n| **`audio/*` & `video/*`** | **User:** **No**. **Tool results:** **Yes** if `model.capabilities.input` allows | Inline marker `[video/mp4: clip.mp4]`; no media preview card |\n| **`text/plain`** | **Yes** (decoded UTF-8 `TextPart`: `Attached file:`) | Counted in **`Files`** |"
+          }
+        ],
+        "time": {
+          "created": 1792646162000,
+          "firstToken": 1792646164000,
+          "streamed": 1792646198000,
+          "completed": 1792646200000
+        },
+        "finish": "stop",
+        "cost": 0.04,
+        "tokens": {
+          "input": 12,
+          "output": 380,
+          "reasoning": 95,
+          "cache": {
+            "read": 42000,
+            "write": 900
+          }
+        }
+      }
+    ]
+  },
+  "open": "ses_nw0001aaaaaaaaaaaaaaaaaa",
+  "tabs": [
+    "ses_nw0001aaaaaaaaaaaaaaaaaa",
+    "ses_nw0002aaaaaaaaaaaaaaaaaa",
+    "ses_nw0003aaaaaaaaaaaaaaaaaa",
+    "ses_nw0004aaaaaaaaaaaaaaaaaa",
+    "ses_nw0005aaaaaaaaaaaaaaaaaa",
+    "ses_nw0006aaaaaaaaaaaaaaaaaa"
+  ],
+  "running": [],
+  "requests": [],
+  "stream": {
+    "played": true
+  }
+}

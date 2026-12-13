@@ -1,0 +1,429 @@
+//! Matched flights into the queue tray from Pending and the composer's file card.
+//!
+//! A steered prompt rests in the timeline as its Pending bubble (`u-{id}/bubble`). Moving it back
+//! to the queue mounts the tray row in the same commit that unmounts the bubble, handing single
+//! paint ownership of the message words directly across via `El::matched` (`pending-words-{session}-{id}`)
+//! while the empty bubble shell collapses and the tray opens around the row.
+
+use opencode_kit::model::Delivery;
+use rune::Tx;
+
+use super::QueueHost;
+use super::machine::{Operation, Queue};
+
+/// Duration (`s`) over which the `El::matched` `SLIDE` (`Spring::new(0.36, 0.0)`) descent reaches rest.
+pub const FLIGHT_SETTLE_SECS: f32 = 0.56;
+/// Duration (`s`) over which the tray row's actions ease in once the descending face lands.
+pub const CHROME_FADE_SECS: f32 = 0.14;
+
+/// Dual wall-clock (`clock()`) and animation-clock (`tx.t()`) deadline window for a descent phase.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClockWindow {
+    pub until: f64,
+    pub until_t: f64,
+    pub last_t: f64,
+    pub scale: f32,
+}
+
+impl ClockWindow {
+    fn new(now: f64, now_t: f64, secs: f32, scale: f32) -> Self {
+        let dur = f64::from(secs);
+        Self {
+            until: now + dur / wake_scale(scale),
+            until_t: now_t + dur,
+            last_t: now_t,
+            scale,
+        }
+    }
+
+    fn needs_settle(&self, now: f64, now_t: f64, scale: f32, active: bool) -> bool {
+        if active {
+            now_t + 1e-6 >= self.until_t
+                || (scale - self.scale).abs() > 1e-6
+                || (scale > 0.0 && now + 1e-6 >= self.until && now_t > self.last_t + 1e-9)
+        } else {
+            now + 1e-6 >= self.until
+        }
+    }
+
+    fn step(&mut self, now: f64, now_t: f64, scale: f32, active: bool) -> bool {
+        let denom = wake_scale(scale);
+        if active {
+            if now_t + 1e-6 >= self.until_t {
+                return true;
+            }
+            if (scale - self.scale).abs() > 1e-6 {
+                self.scale = scale;
+                self.last_t = now_t;
+                self.until = now + (self.until_t - now_t).max(1e-3) / denom;
+            } else if scale > 0.0 && now + 1e-6 >= self.until && now_t > self.last_t + 1e-9 {
+                self.last_t = now_t;
+                self.until = now + (self.until_t - now_t).max(1e-3) / denom;
+            }
+            false
+        } else {
+            now + 1e-6 >= self.until
+        }
+    }
+}
+
+/// The match only lives until landing. The source generation outlives the flight so
+/// reattaching the same file never reuses a key from a warm composer.
+#[derive(Default)]
+pub struct CardHandoff {
+    generation: u64,
+    flight: CardFlight,
+}
+
+#[derive(Default)]
+enum CardFlight {
+    #[default]
+    Settled,
+    Flying { prompt: String, key: String, window: ClockWindow },
+}
+
+impl CardHandoff {
+    pub fn generation(&self) -> u64 { self.generation }
+
+    pub fn next_key(&self, file: &str) -> String {
+        format!("queue-card:{}:{file}", self.generation)
+    }
+
+    pub(super) fn is_flying(&self) -> bool { matches!(self.flight, CardFlight::Flying { .. }) }
+
+    pub(super) fn key_for(&self, prompt: &str) -> Option<String> {
+        match &self.flight {
+            CardFlight::Flying { prompt: id, key, .. } if id == prompt => Some(key.clone()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn wake_due(&self, now: f64, scale: f32) -> Option<f64> {
+        let CardFlight::Flying { window, .. } = &self.flight else { return None };
+        (scale > 0.0 && window.until > now + 1e-6).then_some(window.until)
+    }
+}
+
+/// Hand the current source key to the count and arm the shared queue wake immediately.
+pub fn enqueue_card(host: &mut dyn QueueHost, prompt: String, file: &str, tx: &mut Tx) {
+    let now = host.clock();
+    let scale = animation_scale(host);
+    let window = ClockWindow::new(now, tx.t(), FLIGHT_SETTLE_SECS, scale);
+    let card = host.queue_card_mut();
+    card.flight = CardFlight::Flying { prompt, key: card.next_key(file), window };
+    card.generation = card.generation.wrapping_add(1);
+    super::arm_timers_wake(host, now, scale, tx);
+}
+
+pub(super) fn settle_card(host: &mut dyn QueueHost, now: f64, now_t: f64, scale: f32) -> bool {
+    // Avoid touching the tracked queue slot on every frame of travel.
+    let CardFlight::Flying { window, .. } = &host.queue_card().flight else { return false };
+    if !window.needs_settle(now, now_t, scale, true) { return false; }
+    let card = host.queue_card_mut();
+    if let CardFlight::Flying { window, .. } = &mut card.flight
+        && window.step(now, now_t, scale, true)
+    {
+        card.flight = CardFlight::Settled;
+        return true;
+    }
+    false
+}
+
+pub(super) fn animation_scale(host: &dyn QueueHost) -> f32 {
+    let scale = host.time_scale();
+    if scale.is_finite() { scale.max(0.0) } else { 1.0 }
+}
+
+/// How far a Pending face has got on its way down into its new tray row.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Phase {
+    /// The row is mounted in this commit; the commit that owns a `Tx` still has to ask.
+    Waiting,
+    /// The `El::matched` flight is airborne (`RowReveal` holds `actions` at `0.0` until `until_t`).
+    Flying(ClockWindow),
+    /// Landed (`RowReveal` eases the row's actions in over `CHROME_FADE_SECS` until `until_t`).
+    Fading(ClockWindow),
+}
+
+#[inline]
+fn wake_scale(scale: f32) -> f64 {
+    f64::from(scale).max(1e-3)
+}
+
+/// One Pending face travelling down into its new tray row.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Descent {
+    /// The inbox id whose face is moving.
+    pub id: String,
+    /// The queue attempt that admitted the move, unique per session.
+    pub serial: u32,
+    /// Where the transfer stands.
+    pub phase: Phase,
+}
+
+impl Descent {
+    /// True while the descending words still own the airborne `El::matched` handover and hold
+    /// the tray row's action controls at `0.0`.
+    #[inline]
+    pub fn is_flying(&self) -> bool {
+        matches!(self.phase, Phase::Waiting | Phase::Flying { .. })
+    }
+}
+
+/// Projects `id` into the tray in this commit, records its descent for the next `flush`, and
+/// returns the new `item_revision(id)` recorded on `inbox`. Called only once the writer (or a
+/// fixture) has accepted the move.
+pub(super) fn admit(host: &mut dyn QueueHost, session: &str, id: &str, serial: u32) -> Option<u64> {
+    let is_steer = host
+        .inboxes()
+        .get(session)
+        .and_then(|i| i.items.iter().find(|i| i.id == id))
+        .is_some_and(|i| i.delivery == Delivery::Steer);
+    if !is_steer {
+        return None;
+    }
+    let rev = host.inboxes_mut().get_mut(session).and_then(|inbox| {
+        inbox.set_delivery(id, Delivery::Queue);
+        inbox.item_revision(id)
+    });
+    let has_text = {
+        let rows = super::edit::rows(host, session);
+        rows.iter().find(|r| r.id == id).is_some_and(|row| !row.text.is_empty() || row.preview.is_some())
+    };
+    if !has_text {
+        return rev;
+    }
+    if let Some(queue) = host.queue_ops_mut().get_mut(session) {
+        queue.begin_descent(Descent {
+            id: id.to_owned(),
+            serial,
+            phase: Phase::Waiting,
+        });
+    }
+    rev
+}
+
+/// Asks this commit's `Tx` to fly every admitted descent whose source and target both exist and
+/// the timeline is in a state to show it. Call from the handler or poll that owns the commit.
+pub fn flush(host: &mut dyn QueueHost, tx: &mut Tx) -> bool {
+    if !host.queue_ops().values().any(Queue::has_waiting_descent) {
+        return false;
+    }
+    let armed: Vec<(String, Descent)> = host
+        .queue_ops()
+        .iter()
+        .flat_map(|(session, queue)| {
+            queue
+                .descents()
+                .filter(|d| d.phase == Phase::Waiting)
+                .map(|d| (session.clone(), d.clone()))
+        })
+        .collect();
+    let now = host.clock();
+    let scale = animation_scale(host);
+    let mut begun = false;
+    for (session, d) in armed {
+        if !host.queue_flights(&session) || host.dock_shown() {
+            if host.active_session_id() == Some(session.as_str()) {
+                tx.instant();
+            }
+            release(host, &session, d.serial);
+            continue;
+        }
+        if let Some(queue) = host.queue_ops_mut().get_mut(&session) {
+            queue.fly_descent(d.serial, now, tx.t(), scale);
+        }
+        begun = true;
+        tx.animated();
+        tx.motion(opencode_ui::roll::SLIDE);
+        tx.follow_edge();
+        tx.unclipped_flights();
+    }
+    begun
+}
+
+/// Drops descents whose admission commit has passed without a `Tx` (a boot read or a sibling
+/// event started the move).
+pub fn expire(host: &mut dyn QueueHost) -> bool {
+    if !host.queue_ops().values().any(Queue::has_waiting_descent) {
+        return false;
+    }
+    let stale: Vec<(String, u32)> = host
+        .queue_ops()
+        .iter()
+        .flat_map(|(session, queue)| {
+            queue
+                .descents()
+                .filter(|d| d.phase == Phase::Waiting)
+                .map(|d| (session.clone(), d.serial))
+        })
+        .collect();
+    for (session, serial) in &stale {
+        release(host, session, *serial);
+    }
+    !stale.is_empty()
+}
+
+/// Transitions landed `El::matched` descents into their `0.14 s` action fade-in, then retires
+/// completed fades cleanly at `0 Hz`.
+pub fn settle(host: &mut dyn QueueHost, now: f64, now_t: f64, scale: f32, active: bool) -> bool {
+    if !host
+        .queue_ops()
+        .values()
+        .any(|q| q.descent_needs_settle(now, now_t, scale, active))
+    {
+        return false;
+    }
+    let sessions: Vec<String> = host.queue_ops().keys().cloned().collect();
+    let mut changed = false;
+    let mut ended = Vec::new();
+    for session in sessions {
+        let Some(queue) = host.queue_ops_mut().get_mut(&session) else { continue };
+        let (advanced, done) = queue.settle_phase(now, now_t, scale, active);
+        changed |= advanced;
+        ended.extend(done.into_iter().map(|serial| (session.clone(), serial)));
+    }
+    for (session, serial) in &ended {
+        release(host, session, *serial);
+    }
+    changed || !ended.is_empty()
+}
+
+/// Drops a descent whose row or bubble no longer stands as the move left it (a server delivery,
+/// a shipped echo, a refused write).
+pub fn reconcile(host: &mut dyn QueueHost, session: &str) {
+    let Some(queue) = host.queue_ops().get(session) else { return };
+    if queue.descents.is_empty() {
+        return;
+    }
+    let stale: Vec<u32> = queue
+        .descents()
+        .filter(|d| {
+            let item = host.inboxes().get(session).and_then(|inbox| inbox.items.iter().find(|i| i.id == d.id));
+            let delivered = host.transcripts().get(session).is_some_and(|t| t.contains_id(&d.id));
+            delivered || item.is_none_or(|i| i.delivery != Delivery::Queue)
+        })
+        .map(|d| d.serial)
+        .collect();
+    for serial in stale {
+        release(host, session, serial);
+    }
+}
+
+/// Clears one descent.
+pub(super) fn release(host: &mut dyn QueueHost, session: &str, serial: u32) {
+    let Some(queue) = host.queue_ops_mut().get_mut(session) else { return };
+    queue.clear_descent(serial);
+}
+
+fn phase_due(phase: &Phase) -> Option<f64> {
+    match phase {
+        Phase::Flying(w) | Phase::Fading(w) => Some(w.until),
+        Phase::Waiting => None,
+    }
+}
+
+impl Queue {
+    /// Every descent this session still owns.
+    pub fn descents(&self) -> impl Iterator<Item = &Descent> { self.descents.iter() }
+
+    /// The descent with `serial`, if it is still this session's.
+    pub fn descent(&self, serial: u32) -> Option<&Descent> {
+        self.descents.iter().find(|d| d.serial == serial)
+    }
+
+    /// The descent carrying `id`'s face.
+    pub fn descent_for(&self, id: &str) -> Option<&Descent> {
+        self.descents.iter().rev().find(|d| d.id == id)
+    }
+
+    /// True when any descent is waiting for a `Tx`.
+    pub fn has_unsettled_descent(&self) -> bool {
+        self.descents.iter().any(|d| d.phase == Phase::Waiting)
+    }
+
+    /// Earliest flight-settle or post-landing action-fade `clock()` deadline across active descents.
+    pub fn fading_due(&self) -> Option<f64> {
+        self.descents.iter().filter_map(|d| phase_due(&d.phase)).reduce(f64::min)
+    }
+
+    /// Earliest active-window flight-settle or action-fade wake deadline (`None` while paused at `0×`).
+    pub fn active_fading_due(&self, now: f64, scale: f32) -> Option<f64> {
+        if !scale.is_finite() || scale <= 0.0 {
+            return None;
+        }
+        self.descents
+            .iter()
+            .filter_map(|d| phase_due(&d.phase))
+            .filter(|&until| until.is_finite() && until > now + 1e-6)
+            .reduce(f64::min)
+    }
+
+    /// Earliest timer or descent deadline on `clock()` (used for parked servers).
+    pub fn wake_due(&self) -> Option<f64> {
+        self.due().into_iter().chain(self.fading_due()).reduce(f64::min)
+    }
+
+    /// Earliest timer or descent deadline on the active window.
+    pub fn active_wake_due(&self, now: f64, scale: f32) -> Option<f64> {
+        self.due().into_iter().chain(self.active_fading_due(now, scale)).reduce(f64::min)
+    }
+
+    /// The id an optimistic Requeue has put in the tray while the write is out.
+    pub(super) fn requeueing(&self) -> Option<&str> {
+        match self.running() {
+            Some((_, Operation::Requeue { id })) => Some(id),
+            _ => None,
+        }
+    }
+
+    pub(super) fn has_waiting_descent(&self) -> bool {
+        self.descents.iter().any(|d| d.phase == Phase::Waiting)
+    }
+
+    pub(super) fn descent_needs_settle(&self, now: f64, now_t: f64, scale: f32, active: bool) -> bool {
+        self.descents.iter().any(|d| match &d.phase {
+            Phase::Waiting => false,
+            Phase::Flying(w) | Phase::Fading(w) => w.needs_settle(now, now_t, scale, active),
+        })
+    }
+
+    pub(super) fn begin_descent(&mut self, descent: Descent) {
+        self.descents.retain(|d| d.id != descent.id);
+        self.descents.push(descent);
+    }
+
+    pub(super) fn fly_descent(&mut self, serial: u32, now: f64, now_t: f64, scale: f32) {
+        if let Some(d) = self.descents.iter_mut().find(|d| d.serial == serial) {
+            d.phase = Phase::Flying(ClockWindow::new(now, now_t, FLIGHT_SETTLE_SECS, scale));
+        }
+    }
+
+    /// Advances settled [`Phase::Flying`] descents into [`Phase::Fading`] and returns serials whose
+    /// `0.14 s` action fade has completed.
+    pub(super) fn settle_phase(&mut self, now: f64, now_t: f64, scale: f32, active: bool) -> (bool, Vec<u32>) {
+        let mut advanced = false;
+        let mut ended = Vec::new();
+        for d in &mut self.descents {
+            match &mut d.phase {
+                Phase::Flying(w) => {
+                    if w.step(now, now_t, scale, active) {
+                        d.phase = Phase::Fading(ClockWindow::new(now, now_t, CHROME_FADE_SECS, scale));
+                        advanced = true;
+                    }
+                }
+                Phase::Fading(w) => {
+                    if w.step(now, now_t, scale, active) {
+                        ended.push(d.serial);
+                    }
+                }
+                Phase::Waiting => {}
+            }
+        }
+        (advanced, ended)
+    }
+
+    pub(super) fn clear_descent(&mut self, serial: u32) {
+        self.descents.retain(|d| d.serial != serial);
+    }
+}

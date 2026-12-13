@@ -1,0 +1,92 @@
+//! Immutable group metadata. Transcript borrows end at construction. Offsets are into
+//! the full plan even when the virtual list is showing just its rising suffix.
+
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+use super::blocks::has_open_thought;
+use super::view::{item_key, plan, step_foot, step_head};
+use super::{Label, Step, file_tool, label};
+use crate::TimelineHost;
+use crate::activity::label as activity;
+use crate::timeline::GroupLocs;
+use crate::timeline::group_hash::plan::Dependencies;
+
+pub(super) enum Heading {
+    Activity(activity::Activity),
+    Used(Label),
+}
+
+impl Heading {
+    pub(super) fn new(steps: &[Step], named: Option<activity::Activity>) -> Self {
+        named.map_or_else(|| Self::Used(label(steps)), Self::Activity)
+    }
+
+    pub(super) fn text(&self) -> String {
+        match self {
+            Self::Activity(a) => a.text(),
+            Self::Used(l) => l.text(),
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        let strings = |v: &Vec<String>| v.capacity() * size_of::<String>() + v.iter().map(String::capacity).sum::<usize>();
+        let clauses = |v: &Vec<activity::Clause>| v.capacity() * size_of::<activity::Clause>()
+            + v.iter().map(|c| c.id.capacity() + c.text.capacity()).sum::<usize>();
+        match self {
+            Self::Used(l) => l.title.len() + l.before.len() + l.between.len() + l.after.len() + l.text.len(),
+            Self::Activity(a) => a.verb.capacity() + a.main.capacity() + strings(&a.chips)
+                + strings(&a.others) + strings(&a.other_chips) + a.other_chips_verb.as_ref().map_or(0, String::capacity)
+                + clauses(&a.main_clauses) + clauses(&a.other_clauses) + a.cars.capacity() * size_of::<activity::Car>()
+                + a.cars.iter().map(|c| c.id.capacity() + c.verb.capacity() + strings(&c.chips) + clauses(&c.clauses)).sum::<usize>(),
+        }
+    }
+}
+
+pub(crate) struct GroupPlan {
+    pub(super) heading: Heading,
+    pub(crate) at: Rc<GroupLocs>,
+    pub(crate) runs: Box<[(usize, usize)]>,
+    pub(super) keys: Box<[String]>,
+    pub(super) edges: Box<[(f32, f32)]>,
+    pub(super) after: HashSet<String>,
+    pub(super) output: HashMap<String, (String, String)>,
+    pub(super) files: bool,
+    pub(super) open_thought: bool,
+    pub(crate) deps: Rc<Dependencies>,
+}
+
+impl GroupPlan {
+    pub(crate) fn new<S: TimelineHost>(
+        s: &S, session: &str, steps: &[Step], at: Rc<GroupLocs>, live: bool, extra: &HashSet<&str>,
+        prefix: &[(usize, usize)],
+    ) -> Self {
+        let scripts = s.full_codemode(session);
+        let heading = Heading::new(steps, activity::activity_with(steps, scripts));
+        let mut placement = super::script_output_for_steps(steps, scripts && !s.flatten_code_mode());
+        placement.after_changes.extend(extra.iter().copied());
+        let runs = plan(steps, prefix).into_boxed_slice();
+        let keys = runs.iter().map(|&(i, _)| item_key(steps, &at, i)).collect();
+        let edges = runs.iter().map(|&(i, n)| {
+            let slice = &steps[i..i + n];
+            (step_head(slice), step_foot(s, session, live, slice, &placement.after_changes, &placement.output_after))
+        }).collect();
+        let files = steps.iter().any(|st| file_tool(st) || matches!(st, Step::Change { msg, file, .. }
+            if crate::tools::script::is_expandable(s, session, msg, file)));
+        Self {
+            heading, at, runs, keys, edges, files, open_thought: has_open_thought(s, steps),
+            after: placement.after_changes.into_iter().map(str::to_owned).collect(),
+            output: placement.output_after.into_iter().map(|(k, (id, text))| (k, (id.to_owned(), text))).collect(),
+            deps: Rc::new(Dependencies::new(s, session, steps)),
+        }
+    }
+
+    pub(crate) fn bytes(&self) -> usize {
+        size_of::<Self>() + self.heading.bytes() + self.deps.bytes() + size_of_val(&self.at[..]) + size_of::<GroupLocs>()
+            + size_of_val(&*self.runs) + size_of_val(&*self.edges) + size_of_val(&*self.keys)
+            + self.keys.iter().map(String::capacity).sum::<usize>()
+            + self.after.capacity() * (size_of::<String>() + 1) + self.after.iter().map(String::capacity).sum::<usize>()
+            + self.output.capacity() * (size_of::<[String; 3]>() + 1)
+            + self.output.iter().map(|(k, (id, text))| k.capacity() + id.capacity() + text.capacity()).sum::<usize>()
+    }
+}
