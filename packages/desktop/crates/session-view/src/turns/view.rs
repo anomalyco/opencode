@@ -232,7 +232,7 @@ fn draw_group<S: TimelineHost>(
                 let at = &items.at;
                 let (i, n) = items.runs[index];
                 let gap = if j == 0 { 0.0 } else { (GROUP_GAP - items.edges[index - 1].1 - items.edges[index].0).max(0.0) };
-                let (built, closing) = s.with_transcript(&session, |t| {
+                let (built, closing, placeholder) = s.with_transcript(&session, |t| {
                     let messages = t.messages.get(span.clone())?;
                     let steps: Vec<Step> = at.get(i..i + n)?.iter().map(|l| l.step(messages, script_diffs)).collect::<Option<_>>()?;
                     let cx = crate::tools::Ctx { session: &session, live, sticky: top + 28.0 + HEADER_PAD };
@@ -247,8 +247,10 @@ fn draw_group<S: TimelineHost>(
                     } else {
                         fade
                     };
-                    Some((step_item(s, &p, cx, &group_key, &items.keys[index], &steps, live, step_fade, &items.after, &items.output), closing_step(s, &group_key, &steps, &items.output)))
-                }).flatten().unwrap_or_else(|| (col(), false));
+                    let placeholder = steps.first().and_then(Step::tool_ref).is_some_and(|tool| tool.summary().input.empty_input);
+                    Some((step_item(s, &p, cx, &group_key, &items.keys[index], &steps, live, step_fade, &items.after, &items.output),
+                        closing_step(s, &group_key, &steps, &items.output), placeholder))
+                }).flatten().unwrap_or_else(|| (col(), false, false));
                 // The gap is the row's own, so the list holds rows alone. Each step is the
                 // innermost owner of the row it opens, so it feathers its own moving edge, and
                 // one folding shut clips at once so its own height drop springs it.
@@ -256,6 +258,10 @@ fn draw_group<S: TimelineHost>(
                 let row = col().w_full().pt(gap)
                     .child(col().key("content").w_full().child(built))
                     .fold_glide(crate::disclosure::fold(s.knobs())).fold_feather(feather);
+                let row = if placeholder && !s.reduced_motion() {
+                    row.transition(rune::Transition::asymmetric(rune::Transition::identity(), rune::Transition::opacity()))
+                        .transition_opacity_motion(crate::style::INSTANT, rune::Curve::tween(crate::working::STATUS_EXIT, rune::Easing::EXIT))
+                } else { row };
                 if closing { row.clip_soft(0.0) } else { row }
             })
             .virtual_rows_version(version)

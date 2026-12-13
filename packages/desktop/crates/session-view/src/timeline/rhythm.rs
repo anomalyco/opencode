@@ -449,6 +449,7 @@ pub(super) fn space_at(t: &Transcript, tiles: bool, out: &mut [RowSpec], at: std
         let gap_slot = i.checked_sub(1).filter(|&g| matches!(out[g].content, RowContent::Gap { .. }));
         let here_divider = is_divider(t, &out[i].content);
         let up_divider = is_divider(t, &out[up].content);
+        let after_active_tail = matches!(out[up].content, RowContent::TurnTail { .. } | RowContent::TurnFooter { reply: None, interrupted: true, .. });
         if here_divider {
             if let RowContent::Notice { pt, .. } = &mut out[i].content {
                 *pt = 0.0;
@@ -456,7 +457,7 @@ pub(super) fn space_at(t: &Transcript, tiles: bool, out: &mut [RowSpec], at: std
             // Stacked dividers sit `DIVIDER_GAP_PT` apart via `compaction::side`, and a divider under
             // an active `TurnTail` carries its own `Over::Tail` gap so the running tail's height
             // stays fixed; any other row above spaces through the `Gap` row (`Over::Above`).
-            let h = if up_divider || matches!(out[up].content, RowContent::TurnTail { .. }) {
+            let h = if up_divider || after_active_tail {
                 0.0
             } else if let (Some(prev), Some(h)) = (prev, here) {
                 (gap(prev, h) - prev.bottom - h.top).max(0.0).round()
@@ -482,7 +483,6 @@ pub(super) fn space_at(t: &Transcript, tiles: bool, out: &mut [RowSpec], at: std
             continue;
         }
         let prompt = matches!(out[i].content, RowContent::User { .. } | RowContent::Pending { .. } | RowContent::UserImages { .. });
-        let after_active_tail = matches!(out[up].content, RowContent::TurnTail { .. });
         if prompt && let Some(g) = gap_slot {
             let h = if after_active_tail {
                 (L - crate::working::LANE_TEXT_BOTTOM).max(0.0).round()

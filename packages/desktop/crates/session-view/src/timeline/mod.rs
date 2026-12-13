@@ -181,7 +181,7 @@ pub enum RowContent {
     /// A finished turn's settled footer (`tail::settled_tail`), under the same `tail-{turn}` key.
     /// `sources`: it leads with the Sources chip, read once here so its spacing (`rhythm`) and
     /// what it draws agree.
-    TurnFooter { reply: Option<u32>, anchor: u32, interrupted: bool, sources: bool },
+    TurnFooter { reply: Option<u32>, anchor: u32, interrupted: bool, sources: bool, extra: f32 },
     /// A prompt's images, and a group's tool-result images (by tool call ids in `start..end`):
     /// built, and so fetched and decoded, only when the row mounts.
     UserImages { id: String, pt: f32 },

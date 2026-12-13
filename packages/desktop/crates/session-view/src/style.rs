@@ -710,14 +710,7 @@ pub fn markdown_with_highlights<S: TimelineHost>(
 /// (`text-part-meta`: 12/18 at 440, tracking 0.05, faint; `message-part.css:608-623`). It rises
 /// out of Working's place as Working goes, so the stop reads as the run settling (Kit's).
 pub fn interrupted_label(p: &Pal) -> El {
-    use crate::working::{COPY, COPY_AT, H, LANE_PAD};
-    use rune::{Spring, SpringPair, Transition};
-    let rise = LANE_PAD + H / 2.0 - (COPY_AT.1 + COPY / 2.0);
-    let arrive = Transition::offset(0.0, rise).combined(Transition::opacity());
-    row()
-        .key("interrupted")
-        .h(COPY)
-        .center_y()
-        .transition(Transition::asymmetric(arrive, Transition::opacity()).springs(SpringPair::new(Spring::new(0.24, 0.0), Spring::new(0.12, 0.0))))
+    // The persistent footer slot owns the entire entrance, including rollback.
+    row().key("interrupted").h(crate::working::COPY).center_y().transition(rune::Transition::none())
         .child(text(opencode_i18n::t!("ui.message.interrupted")).font(TextStyle::new(12.0, 440.0).lh(18.0).tracking(0.05)).color(p.faint))
 }

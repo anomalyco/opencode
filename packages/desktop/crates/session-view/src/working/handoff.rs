@@ -34,7 +34,7 @@ pub enum Handoff {
 }
 
 pub(super) type TurnInfo = (String, Option<LandingOwner>, String);
-type BusyInputs = (bool, bool, bool);
+type BusyInputs = (bool, bool, bool, bool);
 
 pub(super) struct TurnInfoCache {
     source_id: u64,
@@ -65,7 +65,7 @@ fn busy_inputs<S: TimelineHost>(s: &S, session: &str, revert: Option<&str>) -> B
         && s.working_label_for(session).is_none()
         && s.subagents_awaited(session) == 0;
     let blocked = matches!(run.activity(), Some(LiveActivity::WaitingUser(_) | LiveActivity::Retrying));
-    (base, blocked, s.is_session_executing(session))
+    (base, blocked, s.is_session_executing(session), run.stopped())
 }
 
 fn resolve_turn_reply<'a>(
@@ -110,7 +110,7 @@ fn resolve_turn_reply<'a>(
     }
     let start = turn_start?;
     let entries = crate::timeline::entries_in(vis, &vis[start..], detail);
-    let (base_busy, blocked, executing) = busy;
+    let (base_busy, blocked, executing, stopped) = busy;
     let step_live = entries.iter().rev().find_map(|e| match e {
         crate::turns::Entry::Step(a) => Some(
             (!a.has_error() || a.retry().is_some())
@@ -121,7 +121,7 @@ fn resolve_turn_reply<'a>(
         crate::turns::Entry::Notice(_) | crate::turns::Entry::Skip => None,
     }).unwrap_or(false);
     let trailing_live = base_busy && step_live && !(blocked && crate::turns::ends_in_thought(vis, detail, executing));
-    let (entry_off, part, row_key) = crate::turns::last_separate_text((session, start), &entries, !trailing_live, detail)?;
+    let (entry_off, part, row_key) = crate::turns::last_separate_text((session, start), &entries, !trailing_live && !stopped, detail)?;
     let Message::Assistant(a) = vis.get(start + entry_off)? else { return None };
     Some((a.id.as_str(), part, row_key))
 }

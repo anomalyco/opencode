@@ -23,7 +23,8 @@ use fade::{WakeEvent, WakeState, apply_wake};
 pub use handoff::{Handoff, LandingOwner, row_owner};
 use handoff::{STALL, TurnInfoCache, read_turn_info};
 pub(crate) use steady::{Steady, Timing};
-pub(crate) use heading::{IndexedLiveThoughts, live_thoughts_indexed, walk_trailing_thoughts};
+pub(crate) use heading::walk_trailing_thoughts;
+pub(crate) use fade::Activity;
 pub use heading::{
     LiveThoughts, STAGGER as HEADING_STAGGER, heading_row, heading_row_edge, heading_row_with,
     live_thoughts, reasoning_heading,
@@ -69,6 +70,7 @@ pub struct Working {
     poll_clock: std::cell::Cell<f64>,
     /// Explicit armed timer state for this instance's keyed wake on the app clock.
     wake: std::cell::Cell<WakeState>,
+    pub(crate) retry_wake: crate::line_reveal::wake::WakeCell,
     /// Last retry `(attempt, at_ms, countdown_secs)` drawn on this window's open session (`turn_errors::poll`).
     pub(crate) retry_shown: Option<(u32, i64, i64)>,
     /// Monotonic counter incremented on global `relabel` transitions.
@@ -170,11 +172,7 @@ impl Working {
 
     #[inline]
     fn bump_session(&mut self, sid: &str) {
-        if let Some(v) = self.session_transitions.get_mut(sid) {
-            *v = v.wrapping_add(1);
-        } else {
-            self.session_transitions.insert(sid.to_owned(), 1);
-        }
+        landings::bump_map(&mut self.session_transitions, sid);
     }
 
     /// Per-session transition generation isolated from unrelated streaming sessions.
@@ -184,9 +182,13 @@ impl Working {
             ^ self.session_transitions.get(session).copied().unwrap_or(0)
     }
 
-    #[inline]
+    /// A past transition still needs cleanup, but can't keep a settled row on Live tracks.
+    pub fn has_session_data(&self, session: &str) -> bool {
+        self.session_transitions.contains_key(session) || self.has_session_state(session)
+    }
+
     pub fn has_session_state(&self, session: &str) -> bool {
-        self.session_transitions.contains_key(session) || self.since.contains_key(session) || self.landings.has_session(session)
+        self.since.contains_key(session) || self.landings.has_session(session)
     }
 
     pub fn forget_session(&mut self, session: &str) {
@@ -273,7 +275,7 @@ impl Working {
 /// Called from `El::on_growth_settled_tx` on the exact frame the reply row that owns the
 /// handoff finishes landing. An unrelated streaming row's completion releases nothing.
 pub fn on_growth_settled_row<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx, owner: LandingOwner) {
-    if !s.working_state().settling_owner(&owner) {
+    if s.line_hold().is_draining(&owner.session, &owner.reply_id) || !s.working_state().settling_owner(&owner) {
         return;
     }
     let now = s.clock().max(tx.clock());
@@ -285,7 +287,7 @@ pub fn on_growth_settled_row<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx, owne
 }
 
 fn resting_landing_due<S: TimelineHost>(s: &S) -> bool {
-    s.working_state().waiting().any(|owner| s.ends().recall.marks(&owner.session).at_rest(&owner.row_key))
+    s.working_state().waiting().any(|owner| !s.line_hold().is_draining(&owner.session, &owner.reply_id) && s.ends().recall.marks(&owner.session).at_rest(&owner.row_key))
 }
 
 /// A settling reply already at rest acknowledges the handoff at once, since its growth callback
@@ -293,7 +295,7 @@ fn resting_landing_due<S: TimelineHost>(s: &S) -> bool {
 fn release_resting_landing<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx) -> bool {
     if !resting_landing_due(s) { return false; }
     let clock = s.clock().max(tx.clock());
-    let active_resting = matches!(&s.working_state().handoff, Handoff::Settling { owner, .. } if s.ends().recall.marks(&owner.session).at_rest(&owner.row_key));
+    let active_resting = matches!(&s.working_state().handoff, Handoff::Settling { owner, .. } if !s.line_hold().is_draining(&owner.session, &owner.reply_id) && s.ends().recall.marks(&owner.session).at_rest(&owner.row_key));
     let mut released = active_resting && settle_now(s, tx);
     let sealed_released = {
         let mut working = std::mem::take(s.working_state_mut());
@@ -354,9 +356,9 @@ fn eval_sync<S: TimelineHost>(
     turn_info: Option<(&str, Option<&LandingOwner>, &str)>, steady_changed: bool, check_tracked: bool,
 ) -> Option<SyncUpdate> {
     let w = s.working_state();
-    let landing = w.landings.change(turn_info);
+    let active_draining = active_sid.zip(turn_info.and_then(|(_, r, _)| r)).is_some_and(|(id, owner)| s.line_hold().is_draining(id, &owner.reply_id));
+    let landing = w.landing_change(active_sid, turn_info, active_live || active_draining);
     let turn_info = turn_info.map(|(run, owner, _)| (run, owner));
-    let active_draining = active_sid.zip(turn_info.and_then(|(_, r)| r)).is_some_and(|(id, owner)| s.line_hold().is_draining(id, &owner.reply_id));
     let active_has_prose = turn_info.is_some_and(|(_, r)| r.is_some());
     let active_run = active_sid.filter(|_| active_live).map(|id| (id, s.run_state(id)));
     let raw = active_run.and_then(|(id, run)| {
@@ -372,18 +374,18 @@ fn eval_sync<S: TimelineHost>(
             } else { HandoffNext::Active(sid, rk) }
         }
         (Handoff::Active { session, run_key }, Some(sid), Some((rk, r))) if session == sid && run_key == rk => {
-            if let Some(owner) = r && s.ends().at_end(sid) && !s.is_session_stopped(sid) && !quiet {
+            if let Some(owner) = r && s.ends().at_end(sid) && !quiet {
                 HandoffNext::Settling(owner, clock + STALL)
             } else { HandoffNext::Settled(sid, rk) }
         }
         (Handoff::Settling { owner, deadline, height }, Some(sid), Some((rk, r))) if owner.session == sid && owner.run_key == rk => {
-            if !s.ends().at_end(sid) || s.is_session_stopped(sid) || quiet {
+            if !s.ends().at_end(sid) || quiet {
                 HandoffNext::Settled(sid, rk)
             } else if let Some(next) = r && next != owner {
                 HandoffNext::Settling(next, clock + STALL)
             } else if clock < *deadline {
                 HandoffNext::Keep
-            } else if s.ends().recall.marks(sid).height(&owner.row_key) != *height {
+            } else if landings::progress(s, owner) != *height {
                 HandoffNext::Settling(owner, clock + STALL)
             } else { HandoffNext::Settled(sid, rk) }
         }
@@ -449,7 +451,7 @@ fn eval_sync<S: TimelineHost>(
         HandoffNext::Idle => Some(Handoff::Idle),
         HandoffNext::Active(session, run_key) => Some(Handoff::Active { session: session.to_owned(), run_key: run_key.to_owned() }),
         HandoffNext::Settling(owner, deadline) => Some(Handoff::Settling {
-            height: s.ends().recall.marks(&owner.session).height(&owner.row_key), owner: owner.clone(), deadline,
+            height: landings::progress(s, owner), owner: owner.clone(), deadline,
         }),
         HandoffNext::Settled(session, run_key) => Some(Handoff::Settled { session: session.to_owned(), run_key: run_key.to_owned() }),
     };
@@ -512,7 +514,7 @@ pub fn idle_tick<S: TimelineHost>(s: &S, tx: &mut rune::Tx) -> bool {
     let turns_due = crate::turns::next_settle_due();
     let due = steady.is_some_and(|until| clock >= until)
         || settle.is_some_and(|deadline| clock >= deadline)
-        || (!active_live && (!s.line_hold().is_empty() || matches!(w.handoff, Handoff::Active { .. })))
+        || (!active_live && (s.line_hold().next_wake_due().is_some() || matches!(w.handoff, Handoff::Active { .. })))
         || leaving.is_some_and(|u| clock >= u)
         || pass.is_some_and(|end| clock >= end)
         || resting_landing_due(s)
@@ -547,9 +549,10 @@ fn sync_with<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx, check_tracked: bool)
     let labels_settled = crate::turns::settle_due(clock);
     let sr: &S = s;
     let active_sid = sr.active_session_id();
-    let active_live = active_sid.is_some_and(|id| sr.is_session_live(id));
-    let need_turn_info = active_sid.is_some()
-        && (active_live || !sr.line_hold().is_empty() || !matches!(sr.working_state().handoff, Handoff::Idle) || sr.working_state().landings.has_current());
+    let active_live = active_sid.is_some_and(|id| sr.is_session_live(id) && !sr.is_session_stopped(id));
+    let need_turn_info = active_sid.is_some_and(|id| {
+        active_live || sr.working_state().tracks_turn(id) || sr.line_hold().has_draining(id)
+    });
     let update = match active_sid.filter(|_| need_turn_info) {
         Some(sid) => read_turn_info(sr, sid, |info| eval_sync(sr, clock, active_sid, active_live, info, steady_changed, check_tracked)),
         None => eval_sync(sr, clock, active_sid, active_live, None, steady_changed, check_tracked),
@@ -580,7 +583,7 @@ fn sync_with<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx, check_tracked: bool)
     // never replays a stale Working -> Copy transition.
     if handoff_changed
         && let Handoff::Settled { ref session, ref run_key } = working.handoff
-        && !s.ends().at_end(session)
+        && !s.ends().at_end(session) && !s.run_state(session).stopped()
     {
         let tk = format!("{session}\u{0}{run_key}");
         working.fades.working.show(&tk, false, clock, true);

@@ -346,12 +346,6 @@ impl RowSpec {
             // one sequential growth run), and on the disclosure fold spring (matching standalone
             // `th-` thoughts) for as long as its live thinking body is open or shutting.
             match tail_fold.unwrap_or(super::tail::TailFold::Actions) {
-                super::tail::TailFold::Closing => {
-                    row.clip_soft(0.0).fold_glide(crate::disclosure::fold(k)).fold_feather(k.get(&crate::disclosure::FOLD_FEATHER))
-                }
-                super::tail::TailFold::Open => {
-                    row.fold_glide(crate::disclosure::fold(k)).fold_feather(0.0)
-                }
                 super::tail::TailFold::Landing => {
                     row.fold_glide(opencode_ui::roll::SLIDE).fold_feather(0.0)
                 }

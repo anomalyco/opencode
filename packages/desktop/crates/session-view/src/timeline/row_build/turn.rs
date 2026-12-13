@@ -132,7 +132,7 @@ impl RowSpec {
                             return self.wrap(s, turns::group(s, p, &t.session, &self.key, &steps, group, start..range.end, live, fade, &extra_after).pt(pt));
                         }
                         let visible = &t.messages[..t.visible_len(s.session_revert(&t.session))];
-                        let blocks = turns::fold_with_flags((&t.session, start), &entries_in(visible, &t.messages[start..end], &detail), turn_live, &detail, script_diffs, flatten_cm);
+                        let blocks = fold_span(s, t, visible, start..end, turn_live);
                         self.wrap_block(s, &t.session, &blocks, block, turn_live, flat_exec, turns::block_row(s, p, &t.session, &blocks, block, start..end, turn_live, fade, pt, flat_exec))
                     }));
                 }
@@ -383,7 +383,7 @@ impl RowSpec {
             TurnRowKind::Fallback { .. } => {}
         }
         let visible = &t.messages[..t.visible_len(s.session_revert(&t.session))];
-        let blocks = turns::fold_with_flags((&t.session, start), &entries_in(visible, &t.messages[start..end], &detail), turn_live, &detail, script_diffs, flatten_cm);
+        let blocks = fold_span(s, t, visible, start..end, turn_live);
         match blocks.get(block) {
             Some(Block::Text { body, live, msg, part, .. }) => {
                 let mi = start + msg;
@@ -392,4 +392,13 @@ impl RowSpec {
             _ => self.wrap_block(s, &t.session, &blocks, block, turn_live, flat_exec, turns::block_row(s, p, &t.session, &blocks, block, start..end, turn_live, fade, pt, flat_exec)),
         }
     }
+}
+
+fn fold_span<'a, S: TimelineHost>(
+    s: &S, t: &'a Transcript, visible: &'a [Message], span: std::ops::Range<usize>, live: bool,
+) -> Vec<Block<'a>> {
+    let detail = s.timeline_detail();
+    let entries = entries_in(visible, &t.messages[span.clone()], &detail);
+    let phase = turns::Phase::of(&entries, live, span.end == visible.len() && s.is_session_stopped(&t.session));
+    turns::fold_turn((&t.session, span.start), &entries, phase, &detail, s.full_codemode(&t.session), s.flatten_code_mode())
 }

@@ -5,19 +5,26 @@ use std::num::NonZeroU64;
 
 use rustc_hash::FxHashMap;
 
-use super::{Fade, Handoff, LandingOwner, Working, fade, handoff::STALL};
+use super::{Fades, Handoff, LandingOwner, Working, fade, handoff::STALL};
 use crate::TimelineHost;
 
 #[derive(Default)]
 pub(super) struct Landings {
-    current: Option<(Box<str>, LandingOwner)>,
+    current: Option<Turn>,
     sealed: Vec<Sealed>,
 }
 
+pub(super) struct Turn {
+    session: Box<str>,
+    run: Box<str>,
+    prompt: Box<str>,
+    owner: Option<LandingOwner>,
+}
+
 struct Sealed {
-    owner: LandingOwner,
+    turn: Turn,
     key: String,
-    footer: Fade,
+    fades: Fades,
     phase: Phase,
 }
 
@@ -28,7 +35,7 @@ enum Phase {
 
 impl Sealed {
     fn landed(&mut self, now: f64) {
-        self.footer.show(&self.key, true, now, false);
+        self.fades.footer.show(&self.key, true, now, false);
         self.phase = Phase::Showing { until: now + f64::from(fade::HANDOFF_DELAY + fade::FADE_IN) };
     }
 
@@ -42,10 +49,10 @@ impl Sealed {
 
 pub(super) enum Change {
     Same,
-    Replace { current: Option<(Box<str>, LandingOwner)>, seal: bool },
+    Replace { current: Option<Turn>, seal: bool },
 }
 
-fn bump_map(map: &mut FxHashMap<String, u64>, sid: &str) {
+pub(super) fn bump_map(map: &mut FxHashMap<String, u64>, sid: &str) {
     if let Some(v) = map.get_mut(sid) {
         *v = v.wrapping_add(1);
     } else {
@@ -54,17 +61,14 @@ fn bump_map(map: &mut FxHashMap<String, u64>, sid: &str) {
 }
 
 impl Landings {
-    #[inline]
-    pub(super) fn has_current(&self) -> bool { self.current.is_some() }
-
     pub(super) fn has_session(&self, session: &str) -> bool {
-        self.current.as_ref().is_some_and(|(_, o)| o.session == session)
-            || self.sealed.iter().any(|s| s.owner.session == session)
+        self.current.as_ref().is_some_and(|o| &*o.session == session)
+            || self.sealed.iter().any(|s| &*s.turn.session == session)
     }
 
     pub(super) fn has_prunable(&self, keep: &dyn Fn(&str) -> bool) -> bool {
-        self.current.as_ref().is_some_and(|(_, o)| !keep(&o.session))
-            || self.sealed.iter().any(|s| !keep(&s.owner.session))
+        self.current.as_ref().is_some_and(|o| !keep(&o.session))
+            || self.sealed.iter().any(|s| !keep(&s.turn.session))
     }
 
     pub(super) fn session_stamp(&self, session: &str) -> u64 {
@@ -72,12 +76,12 @@ impl Landings {
         let mut h = DefaultHasher::new();
         let mut any = false;
         for item in &self.sealed {
-            if item.owner.session == session {
+            if &*item.turn.session == session {
                 any = true;
                 (
-                    item.owner.reply_id.as_str(),
-                    item.owner.row_key.as_str(),
-                    item.footer.id(),
+                    item.turn.prompt.as_ref(),
+                    item.fades.footer.id(),
+                    item.fades.visible_mask(&item.key),
                     std::mem::discriminant(&item.phase),
                 )
                     .hash(&mut h);
@@ -86,46 +90,77 @@ impl Landings {
         if any { h.finish() } else { 0 }
     }
 
-    pub(super) fn change(&self, turn: Option<(&str, Option<&LandingOwner>, &str)>) -> Change {
-        let next = turn.and_then(|(_, owner, key)| owner.map(|o| (key, o)));
-        if self.current.as_ref().map(|(k, o)| (&**k, o)) == next { return Change::Same; }
-        let seal = self.current.as_ref().is_some_and(|(old, _)| turn.is_some_and(|(_, _, key)| key != &**old));
-        Change::Replace { current: next.map(|(k, o)| (k.into(), o.clone())), seal }
-    }
-
     pub(super) fn retain(&mut self, keep: impl Fn(&str) -> bool) {
-        if self.current.as_ref().is_some_and(|(_, owner)| !keep(&owner.session)) {
+        if self.current.as_ref().is_some_and(|owner| !keep(&owner.session)) {
             self.current = None;
         }
-        self.sealed.retain(|s| keep(&s.owner.session));
+        self.sealed.retain(|s| keep(&s.turn.session));
     }
 
     pub(super) fn bytes(&self) -> usize {
-        let bytes = |o: &LandingOwner| o.session.capacity() + o.run_key.capacity() + o.reply_id.capacity() + o.row_key.capacity();
-        self.current.as_ref().map_or(0, |(k, o)| k.len() + bytes(o))
-            + self.sealed.capacity() * size_of::<Sealed>()
-            + self.sealed.iter().map(|s| bytes(&s.owner) + s.key.capacity() * 2).sum::<usize>()
+        let bytes = |t: &Turn| t.session.len() + t.run.len() + t.prompt.len() + t.owner.as_ref().map_or(0, |o|
+            o.session.capacity() + o.run_key.capacity() + o.reply_id.capacity() + o.row_key.capacity());
+        self.current.as_ref().map_or(0, bytes) + self.sealed.capacity() * size_of::<Sealed>()
+            + self.sealed.iter().map(|s| bytes(&s.turn) + s.key.capacity() * 4 + s.fades.activity_bytes()).sum::<usize>()
     }
+}
+
+/// Whole-point rows: subpixel spring corrections don't restart the stall timer.
+pub(super) fn progress<S: TimelineHost>(s: &S, owner: &LandingOwner) -> Option<f32> {
+    s.ends().recall.marks(&owner.session).height(&owner.row_key).map(f32::round)
 }
 
 fn follows_session<S: TimelineHost>(s: &S, id: &str) -> bool {
     !(s.reduced_motion() || s.software_decorative_reduced())
         && s.active_session_id() == Some(id)
         && s.ends().at_end(id)
-        && !s.is_session_stopped(id)
 }
 
 impl Working {
+    fn handoff_turn(&self) -> Option<(&str, &str)> {
+        match &self.handoff {
+            Handoff::Idle => None,
+            Handoff::Active { session, run_key } | Handoff::Settled { session, run_key } => Some((session, run_key)),
+            Handoff::Settling { owner, .. } => Some((&owner.session, &owner.run_key)),
+        }
+    }
+
+    pub(super) fn tracks_turn(&self, session: &str) -> bool {
+        self.landings.current.as_ref().is_some_and(|t| &*t.session == session)
+            || self.handoff_turn().is_some_and(|(sid, _)| sid == session)
+    }
+
+    pub(super) fn landing_change(
+        &self, sid: Option<&str>, turn: Option<(&str, Option<&LandingOwner>, &str)>, live_or_draining: bool,
+    ) -> Change {
+        let old = self.landings.current.as_ref().map(|t| (&*t.session, &*t.run, t.owner.as_ref(), &*t.prompt));
+        let next = sid.zip(turn).map(|(sid, (run, owner, prompt))| (sid, run, owner, prompt));
+        let seal = old.zip(next).is_some_and(|(a, b)| a.0 == b.0 && a.3 != b.3);
+        // A static Copy on a cold tab also sets its fade target. Visibility can
+        // extend an existing landing, but can't start one on its own.
+        let next = next.filter(|&(sid, run, _, prompt)| {
+            live_or_draining || self.handoff_turn() == Some((sid, run))
+                || (old.is_some_and(|(s, r, _, p)| (s, r, p) == (sid, run, prompt))
+                    && self.fades.visible_for_turn(sid, run))
+        });
+        if old == next { return Change::Same; }
+        let current = next.map(|(sid, run, owner, prompt)| Turn {
+            session: sid.into(), run: run.into(), owner: owner.cloned(), prompt: prompt.into(),
+        });
+        Change::Replace { current, seal }
+    }
+
     pub(super) fn landings_due<S: TimelineHost>(&self, s: &S, now: f64) -> bool {
         self.landings.sealed.iter().any(|item| {
-            let owner = &item.owner;
-            if !follows_session(s, &owner.session) { return true; }
+            if !follows_session(s, &item.turn.session) || item.fades.due(now) { return true; }
             match item.phase {
                 Phase::Showing { until } => now >= until,
                 Phase::Waiting { height, deadline } => {
+                    let Some(owner) = &item.turn.owner else { return true };
+                    if s.line_hold().is_draining(&owner.session, &owner.reply_id) { return false; }
                     if now >= deadline { return true; }
                     let marks = s.ends().recall.marks(&owner.session);
-                    marks.at_rest(&owner.row_key) || marks.height(&owner.row_key) != height
+                    marks.at_rest(&owner.row_key) || progress(s, owner) != height
                 }
             }
         })
@@ -136,55 +171,79 @@ impl Working {
         let transitions = &mut self.session_transitions;
         let mut changed = false;
         pending.sealed.retain_mut(|item| {
-            if !follows_session(s, &item.owner.session) {
-                bump_map(transitions, &item.owner.session);
+            if !follows_session(s, &item.turn.session) {
+                bump_map(transitions, &item.turn.session);
                 changed = true;
                 return false;
+            }
+            if item.fades.settle(now) {
+                bump_map(transitions, &item.turn.session);
+                changed = true;
             }
             match &mut item.phase {
                 Phase::Showing { until } => {
                     if now >= *until {
-                        bump_map(transitions, &item.owner.session);
+                        bump_map(transitions, &item.turn.session);
                         changed = true;
                         return false;
                     }
                 }
                 Phase::Waiting { deadline, height } => {
-                    let marks = s.ends().recall.marks(&item.owner.session);
-                    let drawn = marks.height(&item.owner.row_key);
+                    let Some(owner) = &item.turn.owner else { return false };
+                    if s.line_hold().is_draining(&owner.session, &owner.reply_id) {
+                        *deadline = now + STALL;
+                        return true;
+                    }
+                    let marks = s.ends().recall.marks(&item.turn.session);
+                    let drawn = progress(s, owner);
                     if *height != drawn {
                         *height = drawn;
                         *deadline = now + STALL;
                     }
-                    if marks.at_rest(&item.owner.row_key) || now >= *deadline {
+                    if marks.at_rest(&owner.row_key) || now >= *deadline {
                         item.landed(now);
-                        bump_map(transitions, &item.owner.session);
+                        bump_map(transitions, &item.turn.session);
                         changed = true;
                     }
                 }
             }
             true
         });
-        if let Change::Replace { current, seal } = change
-            && let Some((_, owner)) = std::mem::replace(&mut pending.current, current)
-            && seal && follows_session(s, &owner.session)
-        {
-            let key = format!("{}\0{}", owner.session, owner.run_key);
-            if self.fades.working.is_visible_for(&key) {
-                let working = std::mem::take(&mut self.fades.working);
-                working.show(&key, false, now, false);
-                let footer = std::mem::take(&mut self.fades.footer);
-                let marks = s.ends().recall.marks(&owner.session);
-                let phase = Phase::Waiting { height: marks.height(&owner.row_key), deadline: now + STALL };
-                let mut item = Sealed { owner, key, footer, phase };
-                if marks.at_rest(&item.owner.row_key) { item.landed(now); }
+        let Change::Replace { current, seal } = change else { return changed };
+        let previous = std::mem::replace(&mut pending.current, current);
+        let from = previous.as_ref().map(|t| &*t.session);
+        let to = pending.current.as_ref().map(|t| &*t.session);
+        if from != to {
+            for sid in from.into_iter().chain(to) {
+                bump_map(transitions, sid);
+            }
+            changed = true;
+        }
+        if let Some(turn) = previous && seal && follows_session(s, &turn.session) {
+            let key = format!("{}\0{}", turn.session, turn.run);
+            let [working, interrupted, copy] = self.fades.visible_mask(&key);
+            if working || interrupted || copy {
+                // Move the Live sources, not just their targets. Leave the pending
+                // prompt's launch gate and match epoch on the new lane.
+                let fades = self.fades.take_tracks();
+                fades.working.show(&key, false, now, false);
+                let mut phase = Phase::Showing { until: now + f64::from(fade::HANDOFF_DELAY + fade::FADE_IN) };
+                if let Some(owner) = &turn.owner {
+                    let marks = s.ends().recall.marks(&turn.session);
+                    if !copy && (s.line_hold().is_draining(&turn.session, &owner.reply_id) || !marks.at_rest(&owner.row_key)) {
+                        phase = Phase::Waiting { height: progress(s, owner), deadline: now + STALL };
+                    } else {
+                        fades.footer.show(&key, true, now, false);
+                    }
+                }
+                let item = Sealed { turn, key, fades, phase };
                 // Only the recent tail can still be visible. Bound pending
                 // effects even when replaying a burst of queued prompts.
                 if pending.sealed.len() == 16 {
                     let evicted = pending.sealed.remove(0);
-                    bump_map(transitions, &evicted.owner.session);
+                    bump_map(transitions, &evicted.turn.session);
                 }
-                bump_map(transitions, &item.owner.session);
+                bump_map(transitions, &item.turn.session);
                 pending.sealed.push(item);
                 return true;
             }
@@ -192,17 +251,18 @@ impl Working {
         changed
     }
 
-    pub(crate) fn sealed_footer(&self, session: &str, reply: &str) -> Option<&Fade> {
-        self.landings.sealed.iter().find(|s| s.owner.session == session && s.owner.reply_id == reply).map(|s| &s.footer)
+    pub(crate) fn sealed_footer(&self, session: &str, row: &str) -> Option<(&Fades, &str, bool)> {
+        let turn = row.strip_prefix("tail-")?;
+        let item = self.landings.sealed.iter().find(|s| &*s.turn.session == session && &*s.turn.prompt == turn)?;
+        Some((&item.fades, &item.key, matches!(item.phase, Phase::Showing { .. })))
     }
 
-    #[inline]
-    pub(crate) fn sealed_footer_id(&self, session: &str, reply: &str) -> Option<NonZeroU64> {
-        self.sealed_footer(session, reply).map(Fade::id)
+    pub(crate) fn sealed_footer_id(&self, session: &str, row: &str) -> Option<(NonZeroU64, bool, [bool; 3])> {
+        self.sealed_footer(session, row).map(|(f, k, landed)| (f.footer.id(), landed, f.visible_mask(k)))
     }
 
     pub(super) fn release_sealed(&mut self, owner: &LandingOwner, now: f64) -> bool {
-        let Some(item) = self.landings.sealed.iter_mut().find(|s| s.owner == *owner && matches!(s.phase, Phase::Waiting { .. })) else { return false };
+        let Some(item) = self.landings.sealed.iter_mut().find(|s| s.turn.owner.as_ref() == Some(owner) && matches!(s.phase, Phase::Waiting { .. })) else { return false };
         item.landed(now);
         self.bump_session(&owner.session);
         true
@@ -213,10 +273,12 @@ impl Working {
         let mut any = false;
         for item in &mut self.landings.sealed {
             if matches!(item.phase, Phase::Waiting { .. })
-                && s.ends().recall.marks(&item.owner.session).at_rest(&item.owner.row_key)
+                && let Some(owner) = &item.turn.owner
+                && !s.line_hold().is_draining(&owner.session, &owner.reply_id)
+                && s.ends().recall.marks(&item.turn.session).at_rest(&owner.row_key)
             {
                 item.landed(now);
-                bump_map(transitions, &item.owner.session);
+                bump_map(transitions, &item.turn.session);
                 any = true;
             }
         }
@@ -228,7 +290,11 @@ impl Working {
             Handoff::Settling { owner, .. } => Some(owner),
             _ => None,
         };
-        active.into_iter().chain(self.landings.sealed.iter().filter_map(|s| matches!(s.phase, Phase::Waiting { .. }).then_some(&s.owner)))
+        active.into_iter().chain(self.landings.sealed.iter().filter_map(|s| matches!(s.phase, Phase::Waiting { .. }).then_some(s.turn.owner.as_ref()).flatten()))
+    }
+
+    pub(crate) fn waiting_for_reply(&self, session: &str, reply: &str) -> bool {
+        self.waiting().any(|o| o.session == session && o.reply_id == reply)
     }
 
     pub fn settling_owner(&self, owner: &LandingOwner) -> bool {
@@ -260,6 +326,6 @@ impl Working {
             Handoff::Settling { deadline, .. } => Some(deadline),
             _ => None,
         };
-        active.into_iter().chain(self.landings.sealed.iter().map(Sealed::deadline)).reduce(f64::min)
+        active.into_iter().chain(self.landings.sealed.iter().map(|s| s.fades.leaving_until().map_or(s.deadline(), |u| u.min(s.deadline())))).reduce(f64::min)
     }
 }

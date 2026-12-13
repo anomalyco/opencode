@@ -44,7 +44,7 @@ impl RowSpec {
         let (message, full_len) = (t.messages[mi].id(), body.len());
         let paced = s.line_hold().paced(&t.session, message, part);
         let shown_body = paced.filter(|&n| body.is_char_boundary(n)).map_or(body, |n| &body[..n]);
-        let streaming = live || paced.is_some();
+        let streaming = live || paced.is_some() || s.working_state().settling_row(&t.session, &self.key, message, part);
         let proof = streaming.then(|| t.text_append_proof(mi, part)).flatten();
         let body_scan = text_scan_prefix(scan, (shown_body.len() < full_len).then_some(proof).flatten(), shown_body, full_len);
         let reveal = if streaming { fade } else { 0.0 };
@@ -89,7 +89,11 @@ impl RowSpec {
         // streaming height floor at the close, even before text.ended. The same live
         // tail GrowTrack keeps its velocity and the row's landing callback.
         let row = self.wrap_text(s, max_w, pl, streaming, landing, col().w_full().pt(if shown_body.trim().is_empty() { 0.0 } else { pt }).child(md_el));
-        let row = if facts.release_floor { row.streaming(false) } else { row };
+        // Keep md-tail and its reveal while the last ink lands, but tell the
+        // growth track it has the final target. Otherwise it still paces the
+        // last fraction of a line as if more text were coming.
+        let final_target = !live && shown_body.len() == full_len;
+        let row = if facts.release_floor || final_target { row.streaming(false) } else { row };
         match reply_hover(t, mi, part, live, footer) {
             Some(group) => row.hover_group_shared(group).hover_motion(crate::style::INSTANT, crate::style::INSTANT),
             None => row,
@@ -118,7 +122,8 @@ impl RowSpec {
         let fade = ctx.fade;
         let hold = s.line_hold();
         let paced = (!hold.is_empty()).then(|| hold.paced(&t.session, &a.id, part)).flatten();
-        let streaming = live || paced.is_some();
+        let claiming = s.working_state().settling_row(&t.session, &self.key, &a.id, part);
+        let streaming = live || paced.is_some() || claiming;
         let proof = t.text_append_proof(message, part);
         let (shown_len, body_scan, paced_slice) = if let Some(n) = paced {
             let full = body.as_cow();
@@ -160,7 +165,6 @@ impl RowSpec {
         let inline_media = (!streaming && s.transcript_media() && body_scan.has(FLAG_TICK))
             .then(|| crate::media::turn::text_media_stamp(s, t, message, ctx.media_cfg, ctx.detail));
         let reveal = if streaming { fade } else { 0.0 };
-        let claiming = s.working_state().settling_row(&t.session, &self.key, &a.id, part);
         let ver = (
             cx.base,
             (body_scan.hash, shown_len),

@@ -7,7 +7,7 @@ use rune::{Tx, WakeKey};
 /// Tolerance (seconds) within which an armed wake is treated as due in `watch::poll_watched`,
 /// shared with `drip::WAKE_MARGIN` so boundary, hold, and drain wakes land on or after their
 /// target threshold on the first poll.
-pub(super) const EARLY_WAKE_GUARD: f64 = 1e-4;
+pub(crate) const EARLY_WAKE_GUARD: f64 = 1e-4;
 
 /// Domain-prefixed even `WakeKey` allocator (LSB `0`, disjoint from `cold_pack`'s odd keys and
 /// static ASCII keys) so multiple `Hold` instances in one runtime never collide.
@@ -20,7 +20,7 @@ fn next_wake_key() -> WakeKey {
 /// Explicit timer-arm state on the app clock (deduplicates sub-frame polls and avoids allocating
 /// `TxCold` on idle frames when already disarmed).
 #[derive(Clone, Copy, Debug, Default)]
-pub(super) enum WakeState {
+pub(crate) enum WakeState {
     #[default]
     Disarmed,
     Armed { key: WakeKey, due: f64 },
@@ -39,11 +39,11 @@ impl PartialEq for WakeState {
 /// Interior-mutable wrapper around `WakeState` whose `Clone` starts disarmed so cloned `Hold`
 /// values never alias a live runtime `WakeKey`.
 #[derive(Default)]
-pub(super) struct WakeCell(Cell<WakeState>);
+pub(crate) struct WakeCell(Cell<WakeState>);
 
 impl WakeCell {
     #[inline]
-    pub(super) fn get(&self) -> WakeState {
+    pub(crate) fn get(&self) -> WakeState {
         self.0.get()
     }
 
@@ -66,7 +66,7 @@ impl PartialEq for WakeCell {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum WakeEvent {
+pub(crate) enum WakeEvent {
     Arm { now: f64, wait: f64 },
     Disarm,
 }
@@ -106,7 +106,7 @@ impl WakeState {
     }
 }
 
-pub(super) fn apply_wake(cell: &WakeCell, event: WakeEvent, tx: &mut Tx) {
+pub(crate) fn apply_wake(cell: &WakeCell, event: WakeEvent, tx: &mut Tx) {
     let mut state = cell.get();
     let effect = state.step(event);
     cell.set(state);

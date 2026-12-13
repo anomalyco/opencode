@@ -315,7 +315,7 @@ impl<'a, 'd> GroupAccum<'a, 'd> {
             let stem = if !msg.is_empty() || !id.is_empty() { format!("{msg}-{id}-f{k}") } else { fallback_step_id(self.scope, loc) };
             let step = Step::Change { msg, script: id, index: k, file, payload };
             if placement == Placement::Grouped {
-                if self.group.is_empty() { self.key = Some(format!("c-{stem}")); }
+                if self.key.is_none() { self.key = Some(format!("c-{stem}")); }
                 self.group.push(step);
                 self.at.push(loc);
                 continue;
@@ -409,8 +409,32 @@ pub fn fold_with_flags<'a>(
     script_diffs: bool,
     flatten_code_mode: bool,
 ) -> Vec<Block<'a>> {
+    fold_turn(scope, entries, Phase::of(entries, live, false), detail, script_diffs, flatten_code_mode)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Phase { Live, Interrupted, Settled }
+
+impl Phase {
+    pub(crate) fn of(entries: &[Entry], live: bool, stopped: bool) -> Self {
+        if stopped || aborted(entries) { Self::Interrupted } else if live { Self::Live } else { Self::Settled }
+    }
+}
+
+fn aborted(entries: &[Entry]) -> bool {
+    entries.iter().rev().find_map(|e| match e {
+        Entry::Step(a) => Some(a.failure().is_some_and(|f| crate::timeline::interrupted(&f.kind))),
+        _ => None,
+    }).unwrap_or(false)
+}
+
+pub(crate) fn fold_turn<'a>(
+    scope: (&str, usize), entries: &[Entry<'a>], phase: Phase, detail: &Detail,
+    script_diffs: bool, flatten_code_mode: bool,
+) -> Vec<Block<'a>> {
+    let live = phase == Phase::Live;
     let execute_block = script_diffs && !flatten_code_mode;
-    let commentary = commentary(entries, !live);
+    let commentary = commentary(entries, phase == Phase::Settled);
     let mut acc = GroupAccum::new(scope, detail);
     let last = entries.iter().rposition(|e| matches!(e, Entry::Step(_)));
     let (mut ends_on_thought, mut tail_floor) = (false, 0u32);
@@ -442,7 +466,7 @@ pub fn fold_with_flags<'a>(
                 // `joins` in `packages/session-ui/src/timeline-next/projection.ts:952-970`) so
                 // consecutive silent wakes fold into one `N Notices` row.
                 if all_thoughts(&acc.group) { acc.flush(); }
-                if acc.group.is_empty() {
+                if acc.key.is_none() {
                     let id = if n.id.is_empty() { fallback_step_id(scope, loc) } else { n.id.clone() };
                     acc.key = Some(format!("c-{id}"));
                 }
@@ -451,6 +475,7 @@ pub fn fold_with_flags<'a>(
                 continue;
             }
             Entry::Skip => continue,
+            Entry::Idle if phase == Phase::Interrupted && last.is_some_and(|i| mi > i) => continue,
             Entry::Idle => { ends_on_thought = false; tail_floor = mi as u32 + 1; continue; }
             Entry::Step(a) => *a,
         };
@@ -493,7 +518,7 @@ pub fn fold_with_flags<'a>(
                     // A thought that ended with no words still ends the running turn: it reads as
                     // Thinking until the next part arrives, rather than leaving its row for a
                     // moment before that part takes it. Grouped falls through and `take_tail`
-                    // peels trailing thoughts into `TurnTail`.
+                    // peels nonblank thoughts into their own measured row.
                     if !grouped && is_last && (completed.is_none() || text.is_blank()) {
                         let (mut steps, mut locs, _kept) = acc.take_tail(tail_floor);
                         acc.flush();
@@ -543,6 +568,14 @@ pub fn fold_with_flags<'a>(
                     let rule = rules::rule_summary(name, sum);
                     if rule.hidden { continue; }
                     if rules::stopped_summary(status, sum) && sum.input.empty_input {
+                        // Reserve the original slot even when its first call no longer paints.
+                        if acc.key.is_none() && !rule.alone && rule.category != Category::Subagents
+                            && detail.placement(rule.category) == Placement::Grouped
+                        {
+                            let loc = Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Direct };
+                            let stem = if id.is_empty() { fallback_step_id(scope, loc) } else { id.to_owned() };
+                            acc.key = Some(format!("c-{stem}"));
+                        }
                         if script_diffs { acc.place_changes((mi, pi), (&a.id, id, name, status, payload)); }
                         continue;
                     }
@@ -563,18 +596,17 @@ pub fn fold_with_flags<'a>(
                 }
             }
         }
-        if halted {
+        if halted && !(phase == Phase::Interrupted && Some(mi) == last) {
             ends_on_thought = false;
             tail_floor = mi as u32 + 1;
         }
     }
-    // When Thinking stands apart (Separate), the trailing thoughts read as a live Thinking row.
-    // When Grouped (default), the unified status lane (`TurnTail`) owns and expands the trailing
-    // thoughts in place, so they never duplicate inside the activity group above it.
-    let (tail, tail_at, _kept) = if live && ends_on_thought { acc.take_tail(tail_floor) } else { (Vec::new(), Vec::new(), None) };
+    let (tail, tail_at, _kept) = if phase != Phase::Settled && ends_on_thought { acc.take_tail(tail_floor) } else { (Vec::new(), Vec::new(), None) };
     acc.flush();
-    if !tail.is_empty() && detail.placement(Category::Thinking) == Placement::Separate {
-        acc.out.push(Block::Thought { key: thought_row_key(&tail, &tail_at, scope), steps: tail, at: tail_at, live: true });
+    // A grouped thought with ink owns the same measured disclosure as a separate
+    // thought. Stop only retires its shimmer; the clip and sticky anchor stay put.
+    if !tail.is_empty() {
+        acc.out.push(Block::Thought { key: thought_row_key(&tail, &tail_at, scope), steps: tail, at: tail_at, live });
     }
     acc.out
 }
@@ -674,7 +706,7 @@ fn run_commentary(entries: &[Entry], run: std::ops::Range<usize>, settled: bool,
     let has_answer = parts().any(|(at, p, _)| {
         matches!(p, Part::Text { text } if !text.is_blank()) && slice.binary_search(&at).is_err()
     });
-    if settled && !has_answer {
+    if settled && !has_answer && !aborted(&entries[run.clone()]) {
         let last_visible = parts().rfind(|(_, p, _)| matches!(p, Part::Text { text } if !text.is_blank())).map(|(at, _, _)| at);
         if let Some(answer) = last_visible
             && let Some(i) = out[start..].iter().position(|t| *t == answer)
@@ -755,4 +787,3 @@ fn named_skill(st: &Step) -> bool {
 fn source_call_id<'a>(st: &'a Step<'a>) -> Option<&'a str> {
     st.tool_ref().and_then(|t| t.summary().source_call_id())
 }
-

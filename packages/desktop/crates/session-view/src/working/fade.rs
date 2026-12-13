@@ -21,8 +21,16 @@ pub(super) const FADE_IN: f32 = 0.14;
 /// Kept for callers asking for the leaving duration.
 pub(super) const FADE: f32 = FADE_OUT;
 
-/// The lane's fades.
+/// Last mounted activity, held through the exit even if the transcript changes.
+#[derive(Default, Hash)]
+pub(crate) enum Activity {
+    #[default]
+    Empty,
+    Label { words: &'static str, heading: Option<String>, retry: Option<(String, String)> },
+}
+
 pub struct Fades {
+    pub(crate) activity: RefCell<Activity>,
     /// Working's words + heading wrapper (`timeline::tail::status_row`).
     pub working: Fade,
     /// The stopped turn's footer, Interrupted after Copy (`timeline::tail::turn_tail`).
@@ -50,6 +58,7 @@ struct Launched {
 impl Default for Fades {
     fn default() -> Self {
         Self {
+            activity: RefCell::default(),
             working: Fade::default(),
             interrupted: Fade::default(),
             footer: Fade::default(),
@@ -60,12 +69,37 @@ impl Default for Fades {
 }
 
 impl Fades {
+    pub(super) fn take_tracks(&mut self) -> Self {
+        Self {
+            working: std::mem::take(&mut self.working),
+            interrupted: std::mem::take(&mut self.interrupted),
+            footer: std::mem::take(&mut self.footer),
+            activity: std::mem::take(&mut self.activity),
+            ..Default::default()
+        }
+    }
+
+    pub(super) fn activity_bytes(&self) -> usize {
+        match &*self.activity.borrow() {
+            Activity::Empty => 0,
+            Activity::Label { heading, retry, .. } => heading.as_ref().map_or(0, String::capacity)
+                + retry.as_ref().map_or(0, |(m, i)| m.capacity() + i.capacity()),
+        }
+    }
+
     pub fn visible_mask(&self, key: &str) -> [bool; 3] {
         [
             self.working.is_visible_for(key),
             self.interrupted.is_visible_for(key),
             self.footer.is_visible_for(key),
         ]
+    }
+
+    pub(super) fn visible_for_turn(&self, session: &str, run: &str) -> bool {
+        [&self.working, &self.interrupted, &self.footer].into_iter().any(|fade| {
+            let state = fade.state.borrow();
+            state.phase != Phase::Out && state.key.split_once('\0') == Some((session, run))
+        })
     }
 
     /// Narrow per-session fade state stamp (`0` when no lane fade belongs to `session`).
@@ -99,7 +133,9 @@ impl Fades {
     }
     /// Ends the fades that are out by `now`. True when one did, so the lane builds again.
     pub fn settle(&mut self, now: f64) -> bool {
-        self.working.settle(now) | self.interrupted.settle(now) | self.footer.settle(now)
+        let left = self.working.settle(now);
+        if left { *self.activity.get_mut() = Activity::Empty; }
+        left | self.interrupted.settle(now) | self.footer.settle(now)
     }
     /// Prompt `prompt`'s bubble launches into the timeline: the gate `Tx::launch_gated` holds
     /// at 0 until it lands, noting the prompt so its own turn's lane waits for it ([`Self::launched`]).

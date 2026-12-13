@@ -58,7 +58,8 @@ pub fn press_group<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx, session: &str,
             }
             let slice = visible.get(*start..end.min(visible.len()))?;
             let entries = crate::timeline::entries_in(visible, slice, &detail);
-            let blocks = super::fold_with_flags((session, *start), &entries, turn_live, &detail, script_diffs, flatten_cm);
+            let phase = super::Phase::of(&entries, turn_live, end == visible.len() && s.is_session_stopped(session));
+            let blocks = super::fold_turn((session, *start), &entries, phase, &detail, script_diffs, flatten_cm);
             let placement = super::script_output_for_blocks(&blocks, flat);
             let idx = Some(turn_row.block as usize)
                 .filter(|&bi| matches!(blocks.get(bi), Some(super::Block::Group { key, .. }) if key == group_key))

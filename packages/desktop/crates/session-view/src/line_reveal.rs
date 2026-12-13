@@ -12,7 +12,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 mod bytes;
 mod drip;
 mod snap;
-mod wake;
+pub(crate) mod wake;
 mod watch;
 
 use self::drip::{Drip, DripPhase};
@@ -125,10 +125,10 @@ impl Hold {
         if drip.is_empty() {
             return None;
         }
-        drip.get(session)?.get(message)?.get(&part).map(|d| d.shown)
+        drip.get(session)?.get(message)?.get(&part).filter(|d| d.phase != DripPhase::AwaitingEnd).map(|d| d.shown)
     }
 
-    /// True while Adaptive Drip is still releasing buffered bytes for `message` in `session`, so
+    /// True while Adaptive Drip is releasing bytes or waiting for the last interrupted ink, so
     /// the turn's `Working` status waits until the final word lands before handing off to `Copy`.
     pub fn is_draining(&self, session: &str, message: &str) -> bool {
         let drip = self.drip.borrow();
@@ -136,7 +136,13 @@ impl Hold {
             return false;
         }
         drip.get(session).and_then(|s| s.get(message))
-            .is_some_and(|parts| parts.values().any(|d| d.shown < d.last_len))
+            .is_some_and(|parts| parts.values().any(Drip::draining))
+    }
+
+    pub(crate) fn has_draining(&self, session: &str) -> bool {
+        self.drip.borrow().get(session).is_some_and(|messages| {
+            messages.values().any(|parts| parts.values().any(Drip::draining))
+        })
     }
 
     /// True when no streaming text parts are currently tracked by Adaptive Drip.
@@ -164,7 +170,7 @@ impl Hold {
         for (msg, parts) in msgs {
             for (&part, d) in parts {
                 let mut h = DefaultHasher::new();
-                (msg.as_str(), part, d.shown, d.shown < d.last_len).hash(&mut h);
+                (msg.as_str(), part, d.shown, d.draining()).hash(&mut h);
                 sum = sum.wrapping_add(h.finish());
             }
         }

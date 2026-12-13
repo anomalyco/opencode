@@ -137,6 +137,8 @@ pub(super) fn rows<S: TimelineHost>(
     // The ordinary fold remains the authority for those turns and for unversioned hosts.
     let tiles = s.timeline_tiles();
     let visible = &t.messages[..t.visible_len(s.session_revert(&t.session))];
+    let stopped = end == visible.len() && s.is_session_stopped(&t.session);
+    let phase = turns::Phase::of(steps, live, stopped);
     let can_chunk = total_len >= CHUNK
         && end - start == total_len
         && detail.placement(Category::Commentary) == Placement::Separate;
@@ -148,7 +150,7 @@ pub(super) fn rows<S: TimelineHost>(
         } else {
             steps
         };
-        return turn_rows(&t.session, &mut out.pending, all, start, end, live, detail, script_diffs, flatten, tiles);
+        return phase_rows(&t.session, &mut out.pending, all, start, end, phase, detail, script_diffs, flatten, tiles);
     };
     let source_id = s.transcript_source_id();
     let msg_id = t.messages[start].id();
@@ -220,7 +222,7 @@ pub(super) fn rows<S: TimelineHost>(
         cursor,
         end,
         blocks,
-        live,
+        phase,
         detail,
         script_diffs,
         flatten,
@@ -367,7 +369,7 @@ fn project_chunk(
     tiles: bool,
 ) -> Chunk {
     let mut rows = Vec::new();
-    turn_rows(&t.session, &mut rows, steps, from, end, true, detail, script_diffs, flatten, tiles);
+    phase_rows(&t.session, &mut rows, steps, from, end, turns::Phase::Live, detail, script_diffs, flatten, tiles);
     let count = relocate_rows(&mut rows, start, from, blocks, true);
     rhythm::space(t, tiles, &mut rows);
     let mut last_step = None;
@@ -411,14 +413,14 @@ fn project_tail(
     from: usize,
     end: usize,
     blocks: usize,
-    live: bool,
+    phase: turns::Phase,
     detail: &Detail,
     script_diffs: bool,
     flatten: bool,
     tiles: bool,
 ) {
     let base = out.len();
-    turn_rows(session, out, steps, from, end, live, detail, script_diffs, flatten, tiles);
+    phase_rows(session, out, steps, from, end, phase, detail, script_diffs, flatten, tiles);
     relocate_rows(&mut out[base..], start, from, blocks, false);
 }
 
@@ -488,18 +490,27 @@ fn block_is_settled_prefix(
 /// the transcript and the last one is still running.
 #[allow(clippy::too_many_arguments)]
 pub fn turn_rows(
+    session: &str, out: &mut Vec<RowSpec>, steps: &[Entry], start: usize, end: usize, live: bool,
+    detail: &Detail, script_diffs: bool, flatten_cm: bool, tiles: bool,
+) {
+    phase_rows(session, out, steps, start, end, turns::Phase::of(steps, live, false), detail, script_diffs, flatten_cm, tiles);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn phase_rows(
     session: &str,
     out: &mut Vec<RowSpec>,
     steps: &[Entry],
     start: usize,
     end: usize,
-    live: bool,
+    phase: turns::Phase,
     detail: &Detail,
     script_diffs: bool,
     flatten_cm: bool,
     tiles: bool,
 ) {
-    let blocks = turns::fold_with_flags((session, start), steps, live, detail, script_diffs, flatten_cm);
+    let live = phase == turns::Phase::Live;
+    let blocks = turns::fold_turn((session, start), steps, phase, detail, script_diffs, flatten_cm);
     let script_links = turns::script_placement_locs(&blocks);
     let direct = end - start == steps.len();
     let block_count = blocks.len();

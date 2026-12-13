@@ -507,10 +507,11 @@ pub(super) fn spec_sig<S: TimelineHost>(
                 _ => return None,
             }
         }
-        RowContent::TurnFooter { reply, anchor, interrupted, sources } => {
+        RowContent::TurnFooter { reply, anchor, interrupted, sources, extra } => {
             let keep_copy = reply.is_some() && ctx.latest_copy == reply.map(|i| i as usize);
-            let sealing = reply.and_then(|i| s.working_state().sealed_footer_id(&t.session, t.messages[i as usize].id()));
-            (TAG_TURN_FOOTER, *reply, *anchor, *interrupted, *sources, keep_copy, sealing).hash(&mut h);
+            if reply.is_some_and(|i| s.line_hold().is_draining(&t.session, t.messages[i as usize].id())) { return None; }
+            let sealing = s.working_state().sealed_footer_id(&t.session, &r.key);
+            (TAG_TURN_FOOTER, *reply, *anchor, *interrupted, *sources, keep_copy, sealing, extra.to_bits()).hash(&mut h);
             footer_dynamic_sig(s, t, *reply, ctx.narrow, &mut h);
         }
         _ => return None,
@@ -678,98 +679,43 @@ pub(super) fn turn_tail_ver_hash<S: TimelineHost>(
     anchor: usize,
     tail_detail: &super::TurnTailDetail,
 ) -> u64 {
-    use crate::detail::Category;
-    use crate::run_state::{LiveActivity, TurnTailState};
-    let (run, busy, tail) = (&tail_detail.run, &tail_detail.busy, &tail_detail.tail);
+    let run = &tail_detail.run;
     let session = t.session.as_str();
-    let anchor_msg = &t.messages[anchor];
-    let has_text = reply.is_some();
     let copy_id = t.messages[reply.unwrap_or(anchor)].id();
     let is_active = s.active_session_id() == Some(session);
     let (mut tk_buf, mut tk_owned) = ([0u8; 160], String::new());
     let tk = super::row_build::stack_turn_key(&mut tk_buf, &mut tk_owned, session, run);
-    let draining = reply.is_some_and(|i| s.line_hold().is_draining(session, t.messages[i].id()));
-    let settling = s.working_state().is_settling(session, run);
-    let run_st = s.run_state(session);
-    let tail_state = super::tail::tail_state(s, session, run_st, *busy || draining, settling, anchor_msg);
-    let shown = tail_state.status().is_none() && has_text;
-    let interrupted = matches!(tail_state, TurnTailState::Interrupted);
-    let detail = ctx.detail;
-    let compacting = super::tail::live_compaction(t, s.session_revert(session));
-    let fades_mask = super::tail::sync_fades(s, session, tk, tail_state, &detail, compacting, shown, interrupted, has_text);
-    let footer_vis = fades_mask.is_some_and(|m| m[2]);
-    let words = crate::working::status(s, run_st);
-    let is_thinking = matches!(tail_state, TurnTailState::Live(LiveActivity::Thinking));
-    let live_thought_ver = (is_thinking && detail.placement(Category::Thinking) == crate::detail::Placement::Grouped).then(|| {
-        let lt = super::tail::grouped_live_thoughts_indexed(s, t, *busy, is_thinking, &detail);
-        let default_open = detail.expanded(Category::Thinking);
-        let open = lt.as_ref().is_some_and(|it| it.thoughts.has_details && crate::disclosure::is_open(s, &it.thoughts.key, default_open));
-        let heading = super::tail::thought_heading(s, session, lt.as_ref().map(|it| &it.thoughts), open);
-        let details = lt.map(|it| {
-            let (lt, locs) = (it.thoughts, it.locs);
-            let closing = lt.has_details && !open && crate::disclosure::is_shutting(s, &lt.key);
-            let (body_hash, async_ver) = if open || closing {
-                let mut h = DefaultHasher::new();
-                ctx.fade.to_bits().hash(&mut h);
-                let (mut has_math, mut has_mermaid) = (false, false);
-                for (part, &(mi, pi, _)) in lt.parts.iter().zip(&locs) {
-                    if !part.streaming && part.body.is_settled() {
-                        let m = part.body.may_have_math();
-                        let d = part.body.may_have_mermaid();
-                        has_math |= m;
-                        has_mermaid |= d;
-                        (0u8, part.body.len(), part.body.content_hash(), m, d).hash(&mut h);
-                    } else {
-                        let part_gen = match t.messages.get(mi) {
-                            Some(Message::Assistant(a)) => a.part_gen(pi),
-                            _ => None,
-                        };
-                        let proof = t.reasoning_append_proof(mi, pi);
-                        let cow = part.body.as_cow();
-                        let scan = super::row_height::text_scan(part_gen, proof, cow.as_ref(), part.streaming);
-                        has_math |= scan.has(super::row_height::FLAG_MATH);
-                        has_mermaid |= scan.has(super::row_height::FLAG_MERMAID);
-                        (1u8, scan.hash, part.body.len(), part.streaming).hash(&mut h);
-                    }
-                }
-                super::row_build::hold_math_if(s, has_math);
-                let async_v = (
-                    has_math.then(super::row_height::math_version_tracked),
-                    has_mermaid.then(|| (s.diagrams().open_id(), rune_kit::mermaid::web_ready_generation())),
-                );
-                (Some(h.finish()), Some(async_v))
-            } else {
-                (None, None)
-            };
-            (lt.key, lt.has_details, open, closing, body_hash, async_ver)
-        });
-        (heading, details)
+    let lane = super::tail::lane_state(s, t, tk, reply, anchor, tail_detail);
+    let interrupted = lane.state == crate::run_state::TurnTailState::Interrupted;
+    let shown = lane.copy;
+    let footer_vis = lane.mask.is_some_and(|m| m[1] || m[2]);
+    let w = s.working_state();
+    let fade_ver = lane.mask.map(|[drawn, _, _]| {
+        let f = &w.fades;
+        let landing = row_key.strip_prefix("tail-").is_some_and(|turn| f.launched(turn));
+        let status = super::tail::live_tracks(s, session, f, lane.working || drawn, landing);
+        let footer = super::tail::live_tracks(s, session, f, lane.state.status().is_some(), landing);
+        (landing, f.launches(), status, footer, f.working.id(), f.interrupted.id(), f.footer.id())
     });
-    let launch_ver = is_active.then(|| {
-        let f = &s.working_state().fades;
-        (row_key.strip_prefix("tail-").is_some_and(|turn| f.launched(turn)), f.launches())
-    });
-    let retry_stamp = matches!(tail_state, TurnTailState::Live(LiveActivity::Retrying))
-        .then(|| crate::run_state::open_retry(t, s.session_revert(session)).map(|r| crate::turn_errors::retry_copy_for(s, r)))
-        .flatten();
+    // Only an exiting status reads the previous activity instead of the lane's label.
+    let frozen = (!lane.working && lane.mask.is_some_and(|m| m[0])).then(|| w.fades.activity.borrow());
     let sources = (ctx.sources_enabled && !interrupted).then(|| reply.and_then(|i| super::parts::sources_of(s, t, i))).flatten();
     let favicons = (sources.is_some() && ctx.sources_icons).then(|| s.media_store().markdown.version());
-    let copy_y = super::parts::footer_top(t, reply, sources.is_some());
-    let footer = super::tail::lane_footer(copy_y, has_text, interrupted);
+    let (copy_y, footer) = super::tail::geometry(t, reply, sources.is_some(), interrupted, tail_detail.tail);
     let meta = reply.filter(|_| shown || interrupted || footer_vis).map(|i| super::parts::reply_meta_stamp(s, t, i));
     let copied = crate::copied::is_copied_prefixed(s, "copy-", copy_id);
     let footer_ver = s.message_footer_version();
-    let footer_info = (footer_ver != 0).then(|| super::tail::turn_footer_info(t, reply.unwrap_or(anchor), tail_state.status().is_none())).flatten();
+    let footer_info = (footer_ver != 0).then(|| super::tail::turn_footer_info(t, reply.unwrap_or(anchor), lane.state.status().is_none())).flatten();
     let k = s.knobs();
-    let tail_geom = ([tail.to_bits(), copy_y.to_bits(), footer.to_bits(), crate::knobs::actions_tail(k).duration.to_bits()], crate::knobs::working_knobs_stamp(k));
-    let working_ver = (s.working_state().since(session).map(f64::to_bits), s.working_state().label(), is_active.then(|| s.working_state().transition_gen_for(session)));
+    let tail_geom = ([tail_detail.tail.to_bits(), copy_y.to_bits(), footer.to_bits(), crate::knobs::actions_tail(k).duration.to_bits()], crate::knobs::working_knobs_stamp(k));
+    let working_ver = (w.since(session).map(f64::to_bits), w.label(), is_active.then(|| w.transition_gen_for(session)));
     let turn_media_ver = (shown && !interrupted && s.transcript_media()).then(|| crate::media::turn::turn_media_stamp(s, t, reply.unwrap_or(anchor), ctx.media_cfg, ctx.detail));
     let ver = (
         ctx.turn(base), &**run, copy_id,
-        [*busy, draining, settling, has_text, is_active, copied, compacting],
-        (run_st, tail_state, words, fades_mask, working_ver),
+        [tail_detail.busy, reply.is_some(), is_active, copied],
+        (lane, working_ver, fade_ver, frozen.as_deref()),
         tail_geom,
-        (live_thought_ver, launch_ver, retry_stamp, sources, favicons, meta),
+        (sources, favicons, meta),
         (s.turn_tail_extra_version(session), footer_ver, footer_info, turn_media_ver),
     );
     hash_content_ver(TAG_TURN_TAIL, ver)

@@ -520,7 +520,7 @@ pub(crate) fn on_tab_closed(
         forget_files_session_all(s, sid);
         s.turn_diffs.forget(sid);
         Tracked::untracked(&s.timeline_fx.ends).recall.clear_contacts(sid);
-        if Tracked::untracked(&s.timeline_fx.working).has_session_state(sid) {
+        if Tracked::untracked(&s.timeline_fx.working).has_session_data(sid) {
             s.timeline_fx.working.forget_session(sid);
         }
         if Tracked::untracked(&s.timeline_fx.expanded).has_session_scope(sid) {

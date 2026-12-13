@@ -43,7 +43,10 @@ pub(super) enum DripPhase {
     SupersededFlush { at: f64 },
     /// Turn ended (or hitched past `STALL_SNAP_SECS`) with buffered bytes; drains over [`DRAIN`].
     Draining { started_at: f64, from: usize },
-    /// Fully caught up after the turn ended or a superseded flush retired.
+    /// All bytes have reached layout. Keep the same Markdown tree while the last words fade.
+    Inking { until: f64 },
+    /// A locally stopped, still open step may receive another delta. No wake.
+    AwaitingEnd,
     Done,
 }
 
@@ -67,6 +70,7 @@ pub(super) struct DripEffects {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum DripRole {
     Live,
+    Interrupted,
     Superseded,
     #[default]
     Settled,
@@ -135,7 +139,45 @@ impl Drip {
         }
     }
 
-    /// Advances the drip state machine against `ev.text` at `ev.now`.
+    pub(super) fn draining(&self) -> bool {
+        self.shown < self.last_len || matches!(self.phase, DripPhase::Inking { .. })
+    }
+
+    /// Stop changes the producer, not the cursor. A trailing append after the last
+    /// boundary starts at the displayed prefix, never from zero or the new end.
+    pub(super) fn advance(&mut self, ev: DripEvent<'_>, fade: f64, open: bool) -> DripEffects {
+        if self.role != DripRole::Interrupted || ev.instant || ev.text.len() < self.last_len {
+            return self.step(ev);
+        }
+        let now = ev.now;
+        let until = match self.phase {
+            DripPhase::Inking { .. } | DripPhase::AwaitingEnd if ev.text.len() > self.last_len => {
+                self.phase = DripPhase::Draining { started_at: now, from: self.shown };
+                None
+            }
+            DripPhase::Inking { until } => Some(until),
+            DripPhase::AwaitingEnd => Some(now),
+            _ => None,
+        };
+        let mut fx = if until.is_some() {
+            DripEffects { shown_changed: false, next_wake: None }
+        } else {
+            self.step(DripEvent { coalesce: false, ..ev })
+        };
+        if self.shown == self.last_len {
+            let until = until.unwrap_or(now + fade);
+            self.phase = if now < until {
+                fx.next_wake = Some(until - now);
+                DripPhase::Inking { until }
+            } else if open {
+                DripPhase::AwaitingEnd
+            } else {
+                DripPhase::Done
+            };
+        }
+        fx
+    }
+
     pub(super) fn step(&mut self, ev: DripEvent<'_>) -> DripEffects {
         let DripEvent { text, live, superseded, instant, coalesce, now, step_dt } = ev;
         let len = text.len();
@@ -212,7 +254,7 @@ impl Drip {
                     self.cursor.floor() as usize
                 }
             }
-            DripPhase::SupersededFlush { .. } | DripPhase::Done => {
+            DripPhase::SupersededFlush { .. } | DripPhase::Inking { .. } | DripPhase::AwaitingEnd | DripPhase::Done => {
                 self.cursor = len as f64;
                 len
             }

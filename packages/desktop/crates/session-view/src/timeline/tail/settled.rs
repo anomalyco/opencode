@@ -1,9 +1,9 @@
 //! Settled turn footers (`settled_tail`) and shared footer widgets for `TurnTail` / `TurnFooter`.
 
 use opencode_kit::model::{Message, Part, Transcript};
-use rune::{El, Tx, col, row, text};
+use rune::{El, Tx, row, text};
 
-use super::super::parts::{META, footer_top, reply_meta, settled_hover, sources_of};
+use super::super::parts::{META, reply_meta, settled_hover, sources_of};
 use super::{render_turn_media, turn_footer_info};
 use crate::TimelineHost;
 use crate::focus::FocusExt as _;
@@ -11,65 +11,78 @@ use crate::palette::Pal;
 use crate::style::{INSTANT, interrupted_label};
 use crate::working::{COPY, COPY_AT, COPY_GLYPH};
 
-/// A finished turn's tail under its reply's words (`text-part-copy-wrapper`): 8 under them
-/// (lower by the prose's trimmed half-leading, and past a closing code block), 20 tall, Copy
-/// then "Model · 1s", with Interrupted right after Copy on a stopped turn's and its meta
-/// following on hover. On the latest finished turn (`keep_copy`) Copy stays in view and the
-/// meta waits for the pointer or keyboard focus; earlier turns show the whole footer only then
-/// (anomalyco/opencode#64640). It shares its hover with the words it ends (`parts::reply_hover`).
-/// `sources`: it leads with the Sources chip, as its row was spaced (`RowContent::TurnFooter`).
+/// One lane, one footer, two sibling Live owners. Empty slots are inert but
+/// never leave the tree: Rune follows the node path *and* the Live source.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn footer<S: TimelineHost>(
+    s: &S, p: &Pal, t: &Transcript, reply: Option<usize>, sources: Option<&crate::sources_chip::Chip>,
+    interrupted: bool, shown: bool, keep_copy: bool, tracks: Option<&crate::working::Fades>,
+    mask: Option<[bool; 3]>, y: f32,
+) -> El {
+    let leaving = mask.is_some_and(|m| m[2]);
+    let label = interrupted || mask.is_some_and(|m| m[1]);
+    let mut meta = reply.filter(|_| shown || leaving || label).map_or_else(Vec::new, |i| reply_meta(s, t, i));
+    let mut items = row().key("reply-footer-items").h(COPY).gap(4.0).center_y().frame_motion(INSTANT);
+    if let Some(i) = reply {
+        let chip = sources.filter(|_| shown || leaving).map(|c| crate::sources_chip::chip(s, p, c));
+        let button = copy_button(s, p, &t.session, t.messages[i].id(), shown);
+        let mut content = row().key("actions").h(COPY).gap(4.0).center_y()
+            .child(button.ml(if chip.is_some() { 4.0 } else { COPY_AT.0 }));
+        if !label && !meta.is_empty() {
+            content = content.child(meta_row(p, std::mem::take(&mut meta)));
+        }
+        items = items.children(chip).child(if keep_copy { content } else { crate::style::hover_reveal(content) });
+    }
+    let mut tail = if label { interrupted_tail(p, meta) } else { row().key("tail").h(COPY) };
+    // Meta arriving with the terminal event must not resize the opacity owner.
+    tail = tail.grow(1.0).min_w(0.0).frame_motion(INSTANT);
+    if let Some(f) = tracks {
+        items = items.live_opacity(f.footer.binding_after_fade());
+        tail = tail.live_opacity(f.interrupted.binding_after_fade());
+    } else {
+        items = items.opacity(if shown { 1.0 } else { 0.0 }).opacity_motion(INSTANT);
+        tail = tail.opacity(if interrupted { 1.0 } else { 0.0 }).opacity_motion(INSTANT);
+    }
+    if !shown { items = items.inert().a11y_hidden(); }
+    if !interrupted { tail = tail.inert().a11y_hidden(); }
+    row().key("reply-footer").h(COPY).gap(if reply.is_some() { 4.0 } else { 0.0 }).center_y()
+        .frame_motion(INSTANT).child(items).child(tail).pin(Some(0.0), Some(y), Some(0.0), None)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn settled_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, reply: Option<usize>, anchor: usize, interrupted: bool, sources: bool, keep_copy: bool) -> El {
+    let prompt = t.messages[..=anchor].iter().rev().find(|m| matches!(m, Message::User { .. } | Message::Note { .. }));
+    let key = format!("tail-{}", prompt.unwrap_or(&t.messages[anchor]).id());
+    sealed_row(s, p, t, &key, reply, anchor, interrupted, sources, keep_copy, 0.0)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(in crate::timeline) fn sealed_row<S: TimelineHost>(
+    s: &S, p: &Pal, t: &Transcript, row_key: &str, reply: Option<usize>, anchor: usize,
+    interrupted: bool, sources: bool, keep_copy: bool, extra: f32,
+) -> El {
     let sources = reply.filter(|_| sources && !interrupted).and_then(|i| sources_of(s, t, i));
-    let items = reply.map_or_else(Vec::new, |i| reply_meta(s, t, i));
     let hover_id = t.messages[reply.unwrap_or(anchor)].id();
-    let sealing = reply.and_then(|i| s.working_state().sealed_footer(&t.session, t.messages[i].id()));
-    let button = reply.map(|i| copy_button(s, p, &t.session, t.messages[i].id(), sealing.is_none()));
-    let wrapper = row()
-        .key("reply-footer")
-        .h(COPY)
-        .mt(footer_top(t, reply, sources.is_some()))
-        .gap(4.0)
-        .center_y()
-        .frame_motion(INSTANT);
-    let footer = if interrupted {
-        // The hidden Copy keeps its 20 pt slot so Interrupted stays put when a newer turn
-        // takes `keep_copy` away (no jump left the moment this footer goes quiet).
-        let copy = button.map(|b| {
-            let b = b.ml(COPY_AT.0);
-            if keep_copy { b } else { crate::style::hover_reveal(b) }
-        });
-        // Left-aligned copy footer: Interrupted sits beside Copy, its meta after it on hover
-        // (`message-part.css:645`, `opencode#68044`).
-        wrapper.w_full().children(copy).child(interrupted_tail(p, items))
-    } else {
-        let Some(button) = button else { return col() };
-        let copy = button.ml(if sources.is_some() { 4.0 } else { COPY_AT.0 });
-        let items_row = row().key("reply-footer-items").h(COPY).gap(4.0).center_y().frame_motion(INSTANT).child(copy).children((!items.is_empty()).then(|| meta_row(p, items)));
-        let trailing = if keep_copy { items_row } else { crate::style::hover_reveal(items_row) };
-        wrapper.children(sources.as_ref().map(|c| crate::sources_chip::chip(s, p, c))).child(trailing)
-    };
-    // packages/session-ui/src/timeline-next/row.tsx gates Copy on its
-    // reply. A later prompt can seal this row before its last ink lands.
-    let footer = if let Some(fade) = sealing {
-        footer.live_opacity(fade.binding_after_fade())
-    } else { footer };
+    let sealing = s.working_state().sealed_footer(&t.session, row_key);
+    let tracks = sealing.map(|(f, _, _)| f);
+    let mask = sealing.map(|(f, key, _)| f.visible_mask(key));
+    let shown = reply.is_some() && sealing.is_none_or(|(_, _, landed)| landed)
+        && !s.line_hold().is_draining(&t.session, hover_id);
+    let (y, height) = super::geometry(t, reply, sources.is_some(), interrupted, extra);
+    let h = if reply.is_none() { height } else { y + COPY };
+    let mut lane = rune::el().w_full().h(h).frame_motion(INSTANT).opacity_motion(INSTANT)
+        .hover_group_shared(settled_hover(hover_id)).hover_group_focus().hover_motion(INSTANT, INSTANT);
+    if let Some((f, key, _)) = sealing && f.working.is_visible_for(key) {
+        lane = lane.child(super::status_row(s, p, &t.session, key, &f.activity.borrow(), false, true, false, false, false, Some(f)));
+    }
+    let lane = lane.child(footer(s, p, t, reply, sources.as_ref(), interrupted, shown, keep_copy, tracks, mask, y));
     let plugin_footer = if s.message_footer_version() != 0 {
         turn_footer_info(t, reply.unwrap_or(anchor), true).map_or_else(Vec::new, |info| s.message_footer(p, &info))
     } else {
         Vec::new()
     };
     let turn_media = if !interrupted { reply.and_then(|i| render_turn_media(s, p, t, i)) } else { None };
-    col()
-        .w_full()
-        .hover_group_shared(settled_hover(hover_id))
-        .hover_group_focus()
-        .hover_motion(INSTANT, INSTANT)
-        .children(turn_media)
-        // Under `lane`, as `turn_tail` holds it (`wrap_tail`), so sealing a run's tail into
-        // this footer keeps the lane and its Copy row at rest with zero re-fade.
-        .child(col().key("lane").w_full().frame_motion(INSTANT).child(footer))
-        .children((!plugin_footer.is_empty()).then(|| col().key("plugin-message-footer").w_full().mt(4.0).gap(4.0).children(plugin_footer)))
+    super::wrap_tail(lane, turn_media, plugin_footer)
 }
 
 /// The 20 pt Copy icon button: wired for press when `enabled`, inert placeholder while hidden so
@@ -112,7 +125,8 @@ pub(super) fn meta_row(p: &Pal, items: Vec<(String, bool, Option<String>)>) -> E
     crate::style::hover_reveal(r)
 }
 
-/// Copy on `button`: it copies reply `id`'s words, as they stand when pressed, and ticks.
+/// Match packages/session-ui/src/timeline-next/row.tsx: only copy landed reply text.
+/// Input can be dispatched against the previous frame as a late delta arrives.
 fn copy_press<S: TimelineHost>(s: &S, p: &Pal, button: El, session: &str, id: &str, copy_key: String) -> El {
     let done = crate::copied::is_copied(s, &copy_key);
     let label = if done { opencode_i18n::t!("ui.message.copied") } else { opencode_i18n::t!("ui.message.copyResponse") };
@@ -120,6 +134,7 @@ fn copy_press<S: TimelineHost>(s: &S, p: &Pal, button: El, session: &str, id: &s
     button.label_static(label).help(label).help_above().help_open(done)
         .focus_inset(p).hover(p.hover).press(p.pressed).hover_motion(INSTANT, INSTANT)
         .on_press(move |s: &mut S, tx: &mut Tx| {
+            if s.line_hold().is_draining(&session, &id) || s.working_state().waiting_for_reply(&session, &id) { return; }
             let copied = s
                 .with_transcript(&session, |t| {
                     t.messages.iter().find(|m| m.id() == id).and_then(|m| match m {

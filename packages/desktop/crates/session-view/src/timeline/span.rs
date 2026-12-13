@@ -707,9 +707,8 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
             if let Some(RowSpec { content: RowContent::TurnDiff { detail, .. }, .. }) = out.pending.get_mut(at + 1) {
                 let interrupted = !tail_busy && (inp.stopped() || crate::run_state::aborted(&t.messages[last]));
                 let sources = !tail_busy && open.reply.is_some_and(|i| super::parts::sources_of(s, t, i.get()).is_some());
-                let copy_y = super::parts::footer_top(t, open.reply.map(MsgIx::get), sources && !interrupted);
+                let (copy_y, lane_h) = super::tail::geometry(t, open.reply.map(MsgIx::get), sources && !interrupted, interrupted, tail);
                 let footer = super::tail::lane_footer(copy_y, open.reply.is_some(), interrupted);
-                let lane_h = (tail + crate::working::LANE).max(footer);
                 detail.pt = (detail.pt - (lane_h - footer).max(0.0)).max(0.0);
             }
         }
@@ -766,9 +765,10 @@ fn seal<S: TimelineHost>(s: &S, t: &Transcript, out: &mut SpanBuilder, open: &Op
     out.bump_shells(at, 1);
     let anchor = open.reply.or(open.last_step).map_or(0, MsgIx::get_u32);
     let sources = !open.aborted && open.reply.is_some_and(|i| super::parts::sources_of(s, t, i.get()).is_some());
+    let extra = if open.reply.is_none() { out.tail_extra(t, at) } else { 0.0 };
     out.pending.insert(at, RowSpec {
         key: format!("tail-{}", open.turn),
-        content: RowContent::TurnFooter { reply: open.reply.map(MsgIx::get_u32), anchor, interrupted: open.aborted, sources },
+        content: RowContent::TurnFooter { reply: open.reply.map(MsgIx::get_u32), anchor, interrupted: open.aborted, sources, extra },
         streaming: false,
     });
 }

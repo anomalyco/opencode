@@ -8,7 +8,7 @@
 //! (`timeline::tail`, from [`retry_copy_for`]).
 
 use opencode_kit::model::{
-    Assistant, GoActionKind, GoFundingSource, GoProduct, GoReason, GoWindow, Notice, NoticeKind,
+    Assistant, GoActionKind, GoFundingSource, GoProduct, GoReason, GoWindow, Message, Notice, NoticeKind,
     Retry, StepError, capitalize, decode_go_refusal, effort_label, has_raw_go_action,
     is_default_effort,
 };
@@ -489,48 +489,49 @@ pub fn retry_copy_for<S: TimelineHost>(s: &S, r: &Retry) -> (String, String) {
         .working_state()
         .retry_shown
         .filter(|&(attempt, at, _)| attempt == r.attempt && at == r.at)
-        .map_or_else(|| countdown(r, s.now_ms_untracked()), |(_, _, secs)| secs);
+        .map_or_else(|| countdown(r.at, s.now_ms_untracked()), |(_, _, secs)| secs);
     retry_copy_secs(r, secs)
 }
 
 /// Whole seconds to the next attempt, as Desktop rounds them.
-fn countdown(r: &Retry, now: i64) -> i64 {
-    if now >= r.at {
+fn countdown(at: i64, now: i64) -> i64 {
+    if now >= at {
         return 0;
     }
-    ((r.at - now) as f64 / 1000.0).round().max(0.0) as i64
+    ((at - now) as f64 / 1000.0).round().max(0.0) as i64
 }
 
 /// Redraws the open session's countdown when its rounded second count changes, waking right after
 /// each `.5s` rounding boundary (and `r.at`) so `poll` and `retry_copy_for` agree with zero
 /// whole-second floor lag.
 pub fn poll<S: TimelineHost>(s: &mut S, tx: &mut Tx) -> bool {
-    let Some(id) = s.active_session_id() else {
-        if s.working_state().retry_shown.is_some() {
-            s.working_state_mut().retry_shown = None;
-            return true;
+    use crate::line_reveal::wake::{WakeEvent, apply_wake};
+    use crate::run_state::{LiveActivity, open_retry};
+    // Only the displayed retry owns a deadline. The outgoing hint is a frozen
+    // copy inside the activity fade, even if the transcript is still busy.
+    let retrying = s.active_session_id().filter(|_| s.is_timeline_visible() && tx.window_visible()).and_then(|id| {
+        let revert = s.session_revert(id);
+        if revert.is_some() || s.is_session_stopped(id) { return None; }
+        let (attempt, at) = s.with_transcript(id, |t| {
+            let r = open_retry(t, revert)?;
+            if !t.busy() || t.messages.iter().rev().find(|m| !matches!(m, Message::Notice(_))).is_some_and(crate::run_state::aborted) { return None; }
+            Some((r.attempt, r.at))
+        })??;
+        if s.run_state(id).activity() != Some(LiveActivity::Retrying) { return None; }
+        let now = s.now_ms_untracked();
+        Some((attempt, at, countdown(at, now), now))
+    });
+    let shown = retrying.map(|(n, at, secs, _)| (n, at, secs));
+    let changed = s.working_state().retry_shown != shown;
+    if changed { s.working_state_mut().retry_shown = shown; }
+    let event = match retrying {
+        Some((_, at, secs, now)) if secs > 0 => {
+            let next = (at - (secs * 1_000 - 500) + 1).min(at);
+            WakeEvent::Arm { now: tx.clock(), wait: (next - now).max(1) as f64 / 1000.0 }
         }
-        return false;
+        _ => WakeEvent::Disarm,
     };
-    let now_ms = s.now_ms();
-    let retrying = s
-        .with_transcript(id, |t| if t.busy() { t.retrying().map(|r| (r.attempt, r.at, countdown(r, now_ms))) } else { None })
-        .flatten();
-    let changed = s.working_state().retry_shown != retrying;
-    if changed {
-        s.working_state_mut().retry_shown = retrying;
-    }
-    if let Some((_, at, secs)) = retrying
-        && at > now_ms
-    {
-        let next_ms = if secs > 0 {
-            (at - (secs * 1_000 - 500) + 1).min(at)
-        } else {
-            at
-        };
-        let wait_ms = (next_ms - now_ms).max(1) as u64;
-        tx.wake_after(std::time::Duration::from_millis(wait_ms));
-    }
+    apply_wake(&s.working_state().retry_wake, event, tx);
     changed
 }
 
