@@ -238,6 +238,18 @@ rustPlatform.buildRustPackage (finalAttrs: {
 
   postPatch = ''
     patchShebangs apps/desktop/scripts scripts
+    # nixpkgs' importCargoLock only vendors [[package]] entries, omitting [[patch.unused]].
+    # Strip unused [patch.crates-io] git patches listed in Cargo.lock so offline Cargo succeeds.
+    awk '
+      /^\[\[patch\.unused\]\]/ { in_unused = 1; next }
+      /^\[\[/ { in_unused = 0 }
+      in_unused && /^name = "/ {
+        sub(/^name = "/, ""); sub(/"$/, "");
+        print
+      }
+    ' Cargo.lock | while IFS= read -r pkg; do
+      sed -i "/^$pkg = { git = /d" Cargo.toml
+    done
   '';
 
   preBuild = ''
