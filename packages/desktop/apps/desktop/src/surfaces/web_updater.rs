@@ -24,7 +24,7 @@ enum Phase {
     /// if the user has not dismissed it yet.
     Ready { toast: Option<u64> },
     /// `SKIP_WAITING` was requested; the page is reloading into the new build.
-    Applying { toast: Option<u64> },
+    Applying,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,24 +56,27 @@ fn step(state: &mut Phase, event: Event) -> Vec<Effect> {
             vec![Effect::ShowReadyToast { replace: None }]
         }
         (Phase::Idle, Event::JsChanged(JsPhase::Applying)) => {
-            *state = Phase::Applying { toast: None };
+            *state = Phase::Applying;
             Vec::new()
         }
-        (Phase::Ready { toast }, Event::JsChanged(JsPhase::Idle))
-        | (Phase::Applying { toast }, Event::JsChanged(JsPhase::Idle)) => {
+        (Phase::Ready { toast }, Event::JsChanged(JsPhase::Idle)) => {
             *state = Phase::Idle;
             toast.into_iter().map(Effect::DismissToast).collect()
         }
-        (Phase::Ready { toast }, Event::JsChanged(JsPhase::Applying)) => {
-            *state = Phase::Applying { toast };
+        (Phase::Applying, Event::JsChanged(JsPhase::Idle)) => {
+            *state = Phase::Idle;
             Vec::new()
         }
-        (Phase::Applying { toast }, Event::JsChanged(JsPhase::Ready)) => {
+        (Phase::Ready { toast }, Event::JsChanged(JsPhase::Applying)) => {
+            *state = Phase::Applying;
+            toast.into_iter().map(Effect::DismissToast).collect()
+        }
+        (Phase::Applying, Event::JsChanged(JsPhase::Ready)) => {
             *state = Phase::Ready { toast: None };
-            vec![Effect::ShowReadyToast { replace: toast }]
+            vec![Effect::ShowReadyToast { replace: None }]
         }
         (Phase::Ready { toast }, Event::Apply) => {
-            *state = Phase::Applying { toast: None };
+            *state = Phase::Applying;
             let mut fx = Vec::new();
             if let Some(id) = toast {
                 fx.push(Effect::DismissToast(id));
@@ -87,10 +90,6 @@ fn step(state: &mut Phase, event: Event) -> Vec<Effect> {
         }
         (Phase::Ready { toast: Some(cur) }, Event::ToastClosed(id)) if cur == id => {
             *state = Phase::Ready { toast: None };
-            Vec::new()
-        }
-        (Phase::Applying { toast: Some(cur) }, Event::ToastClosed(id)) if cur == id => {
-            *state = Phase::Applying { toast: None };
             Vec::new()
         }
         _ => Vec::new(),
@@ -218,7 +217,7 @@ pub(super) fn pill(app: &App) -> Option<WebUpdatePill> {
             title: t!("plugin.updater.action.reload").to_owned(),
             busy: false,
         }),
-        Phase::Applying { .. } => Some(WebUpdatePill {
+        Phase::Applying => Some(WebUpdatePill {
             label: t!("plugin.updater.status.label").to_owned(),
             title: t!("plugin.updater.action.reloading").to_owned(),
             busy: true,

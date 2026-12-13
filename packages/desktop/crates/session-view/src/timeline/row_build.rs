@@ -238,8 +238,10 @@ impl RowSpec {
                 Message::Notice(n) => self.notice_el(s, p, t, n, (*alongside, *from, *run, *pt)),
                 _ => unreachable!(),
             },
-            RowContent::PendingNotice(id, _, pt) => {
+            RowContent::PendingNotice(id, subagent, pt) => {
                 match s.inbox_for(&t.session).and_then(|i| i.waiting_notices().find(|n| n.id == **id)) {
+                    // Keep the delivered row's path so its title doesn't exit over a second copy.
+                    Some(n) if *subagent => crate::turns::subagent_row(s, p, &t.session, &crate::turns::Step::Notice(n), 0).pt(*pt),
                     Some(n) => col().w_full().pt(*pt).child(crate::turn_errors::notice_in_row(s, p, &self.key, n, None, None, crate::compaction::Run::default())),
                     None => col(),
                 }

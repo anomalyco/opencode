@@ -524,14 +524,14 @@ pub fn desired(s: &App) -> ServerKey {
 /// `App::turn_scope`: the turn starts checked out on the page's server.
 pub fn enter(s: &mut App) {
     let want = desired(s);
-    if want != s.checkout.slot.active && s.live() {
-        peer::enter(s);
-        snap::snap(s);
-        peer::leave(s);
+    let switched = want != s.checkout.slot.active && s.live();
+    if switched {
+        peer::enter(s); snap::snap(s); peer::leave(s);
         swap_to(s, &want, true);
     }
     set_current(&s.checkout.slot.active);
     peer::enter(s);
+    if switched && is_local_sidecar(&want) { crate::plugin_host::on_sidecar_plugins_updated(s, &want); }
 }
 
 /// `App::turn_scope`: the turn ends; the copy goes back.
@@ -543,16 +543,11 @@ pub fn leave(s: &mut App) {
 /// The window works against `key` from now on, mid-turn (a tab or a session of another server
 /// opens).
 pub fn switch(s: &mut App, key: &ServerKey) {
-    if *key == s.checkout.slot.active || !s.live() {
-        return;
-    }
+    if *key == s.checkout.slot.active || !s.live() { return; }
     crate::plugin_host::dormant::bump_goal_epoch(s);
-    s.pages.set_active(None);
-    snap::snap(s);
-    peer::leave(s);
-    swap_to(s, key, true);
-    set_current(key);
-    peer::enter(s);
+    s.pages.set_active(None); snap::snap(s); peer::leave(s);
+    swap_to(s, key, true); set_current(key); peer::enter(s);
+    if is_local_sidecar(key) { crate::plugin_host::on_sidecar_plugins_updated(s, key); }
 }
 
 /// Restores the window's prior server checkout when `with_server_inner` exits or unwinds.

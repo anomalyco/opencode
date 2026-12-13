@@ -41,9 +41,11 @@ pub struct Prepared {
     pub hash: String,
 }
 
-/// What the watcher's thread saw, in order: a save, then what compiling it gave.
+/// What the watcher's thread saw, in order: a save, then what compiling it gave, keyed by
+/// `(plugin_id, watched_dir)` so dynamic removal or tier replacement never routes events to a
+/// different plugin sharing the same ID.
 #[cfg(not(target_arch = "wasm32"))]
-type Ready = Arc<Mutex<Vec<(usize, HotEvent)>>>;
+type Ready = Arc<Mutex<Vec<(String, PathBuf, HotEvent)>>>;
 
 pub struct Watcher {
     #[cfg(not(target_arch = "wasm32"))]
@@ -58,8 +60,8 @@ pub struct Watcher {
 }
 
 impl Watcher {
-    /// Watches `dirs` (plugin index, folder) for `.js`, `.jsx`, `.ts`, `.tsx`, `.toml`, `.json`, and `.svg` saves.
-    pub fn spawn(dirs: Vec<(usize, PathBuf)>, waker: Option<rune::Waker>) -> Option<Watcher> {
+    /// Watches `dirs` (`(plugin_id, folder)`) for `.js`, `.jsx`, `.ts`, `.tsx`, `.toml`, `.json`, and `.svg` saves.
+    pub fn spawn(dirs: Vec<(String, PathBuf)>, waker: Option<rune::Waker>) -> Option<Watcher> {
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (dirs, waker);
@@ -72,7 +74,7 @@ impl Watcher {
             }
             let ready: Ready = Arc::default();
             let has_ready = Arc::new(AtomicBool::new(false));
-            let (saves, saved) = channel::<(usize, PathBuf)>();
+            let (saves, saved) = channel::<(String, PathBuf)>();
             let watched = dirs.clone();
             let mut watcher =
                 notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
@@ -84,8 +86,8 @@ impl Watcher {
                         return;
                     }
                     for path in event.paths {
-                        if let Some((i, _)) = watched.iter().find(|(_, dir)| path.starts_with(dir)) {
-                            saves.send((*i, path)).ok();
+                        if let Some((id, _)) = watched.iter().find(|(_, dir)| path.starts_with(dir)) {
+                            saves.send((id.clone(), path)).ok();
                         }
                     }
                 })
@@ -120,8 +122,8 @@ impl Watcher {
         }
     }
 
-    /// What the watcher's thread saw since the last call.
-    pub fn take(&self) -> Vec<(usize, HotEvent)> {
+    /// What the watcher's thread saw since the last call, keyed by `(plugin_id, watched_dir)`.
+    pub fn take(&self) -> Vec<(String, PathBuf, HotEvent)> {
         #[cfg(target_arch = "wasm32")]
         {
             Vec::new()
@@ -161,17 +163,27 @@ pub fn parse_manifest_from_files(
     Ok(manifest)
 }
 
-/// Returns `false` for events strictly inside ignored subdirectories (`node_modules`, `target`,
-/// or dot-directories) so noisy VCS/package-manager writes never trigger unnecessary folder scans.
+/// Returns `false` for events inside ignored directories (`node_modules`, `target`, or dot-directories
+/// in ancestor components) while still letting kept dotfiles such as `.config.json` trigger reloads.
 #[cfg(not(target_arch = "wasm32"))]
-fn path_may_affect_snapshot(dir: &std::path::Path, path: &std::path::Path) -> bool {
+pub(super) fn path_may_affect_snapshot(dir: &std::path::Path, path: &std::path::Path) -> bool {
     if path == dir {
         return true;
     }
     let Some(rel) = sources::relative(dir, path) else {
         return false;
     };
-    !rel.split('/').any(|seg| seg.starts_with('.') || matches!(seg, "node_modules" | "target"))
+    let mut parts = rel.split('/');
+    let Some(leaf) = parts.next_back() else {
+        return false;
+    };
+    if parts.any(|seg| seg.starts_with('.') || matches!(seg, "node_modules" | "target")) {
+        return false;
+    }
+    if matches!(leaf, "node_modules" | "target") {
+        return false;
+    }
+    !leaf.starts_with('.') || sources::kept(&rel)
 }
 
 /// The watcher's thread: one save is several file events (an editor truncates, writes,
@@ -180,8 +192,8 @@ fn path_may_affect_snapshot(dir: &std::path::Path, path: &std::path::Path) -> bo
 /// unless the files read as they did at the last accepted compile.
 #[cfg(not(target_arch = "wasm32"))]
 fn compile_saves(
-    folders: &[(usize, PathBuf)],
-    saved: &Receiver<(usize, PathBuf)>,
+    folders: &[(String, PathBuf)],
+    saved: &Receiver<(String, PathBuf)>,
     slot: &Ready,
     has_ready: &AtomicBool,
     waker: Option<&rune::Waker>,
@@ -189,16 +201,16 @@ fn compile_saves(
     // What each folder compiled to last (`(hash, expected_id, compiled)`), so a save recompiles
     // only the modules it changed and rejects manifest ID drift or cap violations while keeping
     // the previous accepted snapshot intact.
-    let mut last: HashMap<usize, (String, String, Compiled)> = folders
+    let mut last: HashMap<String, (String, String, Compiled)> = folders
         .iter()
-        .filter_map(|(i, dir)| {
+        .filter_map(|(plugin_id, dir)| {
             let list = sources::read_files_checked(dir).ok()?;
-            let prepared = compile_folder(dir, &list, None, None).ok()?;
+            let prepared = compile_folder(dir, &list, Some(plugin_id.as_str()), None).ok()?;
             let id = prepared.manifest.as_ref()?.id.clone();
-            Some((*i, (prepared.hash, id, prepared.compiled)))
+            Some((plugin_id.clone(), (prepared.hash, id, prepared.compiled)))
         })
         .collect();
-    let push = |events: Vec<(usize, HotEvent)>| {
+    let push = |events: Vec<(String, PathBuf, HotEvent)>| {
         {
             let mut r = slot.lock().unwrap_or_else(|e| e.into_inner());
             r.extend(events);
@@ -215,10 +227,10 @@ fn compile_saves(
         while let Ok(more) = saved.recv_timeout(Duration::from_millis(40)) {
             changed.push(more);
         }
-        for (i, dir) in folders {
+        for (plugin_id, dir) in folders {
             let relevant = changed
                 .iter()
-                .filter(|(j, _)| j == i)
+                .filter(|(id, _)| id == plugin_id)
                 .any(|(_, p)| path_may_affect_snapshot(dir, p));
             if !relevant {
                 continue;
@@ -226,24 +238,34 @@ fn compile_saves(
             let list = match sources::read_files_checked(dir) {
                 Ok(list) => list,
                 Err(e) => {
-                    push(vec![(*i, HotEvent::Changed), (*i, HotEvent::Compiled(Err(e)))]);
+                    push(vec![
+                        (plugin_id.clone(), dir.clone(), HotEvent::Changed),
+                        (plugin_id.clone(), dir.clone(), HotEvent::Compiled(Err(e))),
+                    ]);
                     continue;
                 }
             };
             let hash = sources::content_hash(&list);
-            if last.get(i).is_some_and(|(h, _, _)| *h == hash) {
+            if last.get(plugin_id).is_some_and(|(h, _, _)| *h == hash) {
                 continue;
             }
-            push(vec![(*i, HotEvent::Changed)]);
-            let expected_id = last.get(i).map(|(_, id, _)| id.as_str());
-            let prev = last.get(i).map(|(_, _, c)| c);
+            push(vec![(plugin_id.clone(), dir.clone(), HotEvent::Changed)]);
+            let expected_id = last
+                .get(plugin_id)
+                .map(|(_, id, _)| id.as_str())
+                .or(Some(plugin_id.as_str()));
+            let prev = last.get(plugin_id).map(|(_, _, c)| c);
             let prepared = compile_folder(dir, &list, expected_id, prev);
             if let Ok(p) = &prepared
                 && let Some(m) = &p.manifest
             {
-                last.insert(*i, (hash, m.id.clone(), p.compiled.clone()));
+                last.insert(plugin_id.clone(), (hash, m.id.clone(), p.compiled.clone()));
             }
-            push(vec![(*i, HotEvent::Compiled(prepared.map(Box::new)))]);
+            push(vec![(
+                plugin_id.clone(),
+                dir.clone(),
+                HotEvent::Compiled(prepared.map(Box::new)),
+            )]);
         }
     }
 }
@@ -324,3 +346,7 @@ pub fn prepare(origin: &Origin, m: &Manifest) -> Result<Prepared, String> {
         origin.scripts(f, &folder, &entry)
     })
 }
+
+mod dir_resync;
+
+pub use self::dir_resync::DirResyncWatcher;

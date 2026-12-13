@@ -11,11 +11,15 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionInbox } from "@opencode/core/session/inbox"
 import { SessionMessage } from "@opencode/core/session/message"
+import { Shell } from "@opencode/core/shell"
+import { ShellResult } from "@opencode/core/shell/result"
 import { Tool } from "@opencode/core/tool"
 import { modelTools } from "@opencode/core/tool/model-policy"
+import { ShellTool } from "@opencode/core/tool/plugin/shell"
 import { WaitTool } from "@opencode/core/tool/plugin/wait"
 import { ToolOutput } from "@opencode/core/tool-output"
 import { SessionEvent } from "@opencode/schema/session-event"
+import { ID } from "@opencode/schema/shell"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
 import { DateTime, Deferred, Effect, Fiber, Layer, Scope } from "effect"
@@ -324,6 +328,115 @@ describe("WaitTool", () => {
 
       const remaining = yield* sessions.inbox(session.id)
       expect(remaining.map((item) => item.id)).toEqual([SessionMessage.ID.make("msg_shell_error")])
+    }),
+  )
+
+  env.it.live("keeps the shell exit after a character-limited preview claimed during wait", () =>
+    Effect.gen(function* () {
+      const wait = yield* registerWait
+      const sessions = yield* Session.Service
+      const jobs = yield* Job.Service
+      const session = yield* sessions.create({ location: { directory: AbsolutePath.make("/project") } })
+      const started = yield* Deferred.make<void>()
+      const finish = yield* Deferred.make<void>()
+      const output = "x".repeat(8_100) + "\n\nExit code: 0"
+      const info = {
+        id: ID.create(),
+        status: "exited" as const,
+        command: "build",
+        shell: "sh",
+        cwd: "/project",
+        file: "/project/build.log",
+        metadata: {},
+        time: { started: 0, completed: 1 },
+        exit: 7,
+      }
+      const shell = yield* Shell.Service.pipe(
+        Effect.provide(
+          Layer.mock(Shell.Service, {
+            handoffPrepared: () => false,
+            get: () => Effect.succeed(info),
+            result: () =>
+              Deferred.succeed(started, undefined).pipe(
+                Effect.andThen(Deferred.await(finish)),
+                Effect.as({ info, capture: { output, truncated: false } }),
+              ),
+            release: () => Effect.void,
+            stop: () => Effect.succeed(info),
+          }),
+        ),
+      )
+      const notifying = yield* Effect.forkChild(
+        ShellTool.reattach({ shell, jobs, sessions, sessionID: session.id, info }),
+      )
+      yield* Deferred.await(started)
+      const result = yield* wait!
+        .execute({}, ctxFor(session.id))
+        .pipe(Effect.provideService(WaitTool.OnHolding, Deferred.succeed(finish, undefined)))
+      yield* Fiber.join(notifying)
+      const saved = env.saved.at(-1)!
+      expect(saved.text).toBe(`${output}\n\nExit code: 7`)
+      expect(String(result.output)).not.toContain("x".repeat(8_000))
+      expect(String(result.output)).toEndWith(
+        `[output truncated to preview; full output saved to ${saved.path}]\n\nExit code: 7`,
+      )
+      expect(yield* sessions.inbox(session.id)).toHaveLength(0)
+    }),
+  )
+
+  const preview = Effect.fnUntraced(function* (printed: string, outcome: Parameters<typeof ShellResult.notice>[0]) {
+    const wait = yield* registerWait
+    const sessions = yield* Session.Service
+    const inbox = yield* SessionInbox.Service
+    const session = yield* sessions.create({ location: { directory: AbsolutePath.make("/project") } })
+    const id = ID.create()
+    const notice = ShellResult.notice(outcome)
+    const message = ShellResult.notification({
+      jobID: id,
+      shellID: id,
+      command: "build",
+      state: "completed",
+      text: [printed, notice].filter(Boolean).join("\n\n"),
+      output: { ...outcome, truncated: true, output: printed },
+    })
+    yield* inbox.admit({
+      id: SessionMessage.ID.create(),
+      sessionID: session.id,
+      item: { type: "synthetic", delivery: "steer", payload: SessionInbox.SyntheticPayload.make(message) },
+    })
+    return String((yield* wait!.execute({}, ctxFor(session.id))).output)
+  })
+  const marker = "[output truncated to preview; full output saved to /project/build.log]"
+  const log = "[full output saved to /project/build.log]\n" + "line\n".repeat(150) + "\nExit code: 99"
+
+  env.it.live("keeps the shell exit code, never one printed by the command", () =>
+    Effect.gen(function* () {
+      expect(yield* preview(log, { exit: 7 })).toEndWith(marker + "\n\nExit code: 7")
+      expect(yield* preview(log, { exit: 0 })).toEndWith(marker)
+    }),
+  )
+
+  env.it.live("keeps a multiline shell notice together across the line cap", () =>
+    Effect.gen(function* () {
+      const printed = "[full output saved to /project/build.log]\n" + "line\n".repeat(146) + "end"
+      const timeout = yield* preview(printed, { timeout: true, signal: "unknown" })
+      expect(timeout).toEndWith(
+        marker +
+          "\n\nCommand timed out. If it needs longer and isn't waiting for input, rerun with a larger timeout.\nExit code: unknown",
+      )
+      expect(timeout.split("Command timed out")).toHaveLength(2)
+
+      const killed = "Command was killed: connection closed\n\nWorker stopped."
+      const result = yield* preview(printed, { killed, timeout: true })
+      expect(result).toEndWith(marker + "\n\nCommand was killed: connection closed\n\nWorker stopped.")
+      expect(result.split("Command was killed")).toHaveLength(2)
+    }),
+  )
+
+  env.it.live("falls back to the plain preview if the notice alone exceeds either limit", () =>
+    Effect.gen(function* () {
+      expect(yield* preview(log, { killed: "x".repeat(8_001) })).toEndWith(marker)
+      expect(yield* preview(log, { killed: "lost\n".repeat(151) })).toEndWith(marker)
     }),
   )
 

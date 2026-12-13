@@ -646,7 +646,9 @@ pub(crate) fn markdown_styled_wrap_split<S: TimelineHost, H: rune_kit::markdown:
         // A Markdown root key takes precedence over the transient append proof in Rune's
         // FenceId, keeping one stable document owner through EOF and across table or host
         // rewrites (Rune hashes `(index, offset)` into `FenceId` and checks `extends_lines`).
-        let base = if has_fence && !code_wrap.scope.is_empty() {
+        let split = split_opts.table_key.is_some_and(|key| matches!(key.role,
+            crate::table_fmt::StreamRole::Prefix | crate::table_fmt::StreamRole::Tail));
+        let base = if !split && !code_wrap.scope.is_empty() {
             base.key(format!("{}-markdown", code_wrap.scope))
         } else {
             base
@@ -667,8 +669,8 @@ pub(crate) fn markdown_styled_wrap_split<S: TimelineHost, H: rune_kit::markdown:
             },
             split_opts.code_index_offset,
         );
-        // Leave `Markdown`'s `-1.0` sentinel untouched when `fade <= 0.0` so settled
-        // replies never register word-reveal state (`rune-kit/src/markdown/render/inline.rs:247`).
+        // Rune seeds streaming text at reveal(0) even without an explicit
+        // duration. Settled documents don't register a reveal.
         if animate && fade > 0.0 { md = md.reveal(fade); }
         // Each block reads the way its own words do, code always left to right; until a reply's
         // first words arrive it reads the way its prompt does.

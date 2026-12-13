@@ -6,7 +6,7 @@ use rune::{El, col};
 use super::RowShell;
 use super::super::group_hash::{self, RowMemoContext};
 use super::super::row_height::{
-    FLAG_FENCE, FLAG_IMG, FLAG_LINK, FLAG_MATH, FLAG_MERMAID, FLAG_PIPE, FLAG_SES, FLAG_TICK,
+    FLAG_FENCE, FLAG_IMG, FLAG_LINK, FLAG_MATH, FLAG_MERMAID, FLAG_SES, FLAG_TICK,
     FLAG_UI, FLAG_VIDEO, TextScan, reply_facts, text_scan, text_scan_prefix, text_scan_prose,
 };
 use super::super::stamp_cache::{self, CacheWrite, TimelineRowCtx};
@@ -42,12 +42,11 @@ impl RowSpec {
         scan: Option<TextScan>,
     ) -> El {
         let (message, full_len) = (t.messages[mi].id(), body.len());
-        let paced = s.line_hold().paced(&t.session, message, part);
+        let (paced, reveal) = s.line_hold().presentation(&t.session, message, part, fade);
         let shown_body = paced.filter(|&n| body.is_char_boundary(n)).map_or(body, |n| &body[..n]);
         let streaming = live || paced.is_some() || s.working_state().settling_row(&t.session, &self.key, message, part);
         let proof = streaming.then(|| t.text_append_proof(mi, part)).flatten();
         let body_scan = text_scan_prefix(scan, (shown_body.len() < full_len).then_some(proof).flatten(), shown_body, full_len);
-        let reveal = if streaming { fade } else { 0.0 };
         self.text_row_shown(s, p, t, mi, part, shown_body, full_len, reveal, live, streaming, pt, footer, body_scan, proof)
     }
 
@@ -76,12 +75,10 @@ impl RowSpec {
             && crate::media::Config::read(true, s.knobs()).dedupe == crate::media::Dedupe::Tools {
             crate::media::turn::turn_tool_media(&t.messages[crate::media::turn::turn_range(t, mi)], s.timeline_detail())
         } else { Vec::new() };
-        let (md_el, max_w, pl) = markdown_view_top(s, p, &t.session, &self.key, shown_body, reveal, streaming, Some(message), prompt, body_scan, &media_skip, stream_key);
-        // Retire the outgoing split wrappers synchronously when this becomes
-        // a table. Matched document rows keep their own reveal tracks.
-        let md_el = if body_scan.is_some_and(|sc| sc.has(FLAG_PIPE)) {
-            md_el.child_exit(rune::Transition::none())
-        } else { md_el };
+        let (md_el, max_w, pl) = markdown_view_top(s, p, &t.session, &self.key, shown_body, reveal, streaming, (message, part), prompt, body_scan, &media_skip, stream_key);
+        // A late delimiter (or EOF) can replace prefix + tail with one document.
+        // Keep its parent stable and retire the old blocks in the same paint.
+        let md_el = md_el.key(format!("{}-markdown", self.key)).child_exit(rune::Transition::none());
         let md_el = if facts.trim > 0.0 { md_el.mb(-facts.trim) } else { md_el };
         let landing = s.working_state().settling_owner_for(&t.session, &self.key, message, part)
             .or_else(|| streaming.then(|| crate::working::row_owner(s, &t.session, &self.key, message, part)).flatten());
@@ -120,8 +117,7 @@ impl RowSpec {
             return None;
         };
         let fade = ctx.fade;
-        let hold = s.line_hold();
-        let paced = (!hold.is_empty()).then(|| hold.paced(&t.session, &a.id, part)).flatten();
+        let (paced, reveal) = s.line_hold().presentation(&t.session, &a.id, part, fade);
         let claiming = s.working_state().settling_row(&t.session, &self.key, &a.id, part);
         let streaming = live || paced.is_some() || claiming;
         let proof = t.text_append_proof(message, part);
@@ -164,7 +160,6 @@ impl RowSpec {
             .then(|| (s.media_store().videos.version(), s.session_directory(&t.session)));
         let inline_media = (!streaming && s.transcript_media() && body_scan.has(FLAG_TICK))
             .then(|| crate::media::turn::text_media_stamp(s, t, message, ctx.media_cfg, ctx.detail));
-        let reveal = if streaming { fade } else { 0.0 };
         let ver = (
             cx.base,
             (body_scan.hash, shown_len),

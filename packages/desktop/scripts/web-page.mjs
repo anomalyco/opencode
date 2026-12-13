@@ -21,12 +21,16 @@ const SHARED = ["server.connect.address.invalid"]
 const PAGE_MARKER = '<script id="page" type="application/json">{}</script>'
 const PRELOAD_MARKER = "<!-- modulepreload -->"
 const WASM_PRELOAD_MARKER = "<!-- wasm-preload -->"
+const BOOT_PRELOAD_MARKER = '<link rel="modulepreload" href="boot.js">'
+const APP_PRELOAD_MARKER = '<link rel="modulepreload" href="app.js">'
+const BOOT_SCRIPT_MARKER = '<script type="module" blocking="render" src="boot.js"></script>'
 const BODY_MARKER = "/* bounded-response-reader */"
+const SNIPPET_IMPORT_RE = /((?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)['"]\.\/snippets\/[^'"?]+\.js)(?:\?v=[0-9a-f]{12})?(['"])/g
 
-// Verify the packaged wasm bindings match the requested mode so -SkipCargo cannot mix
-// a production opencode_web.wasm with a playground HTML shell or vice versa.
-const appJs = readFileSync(join(out, "app.js"), "utf8")
-const hasPlaygroundExport = /\bexport\s+function\s+playground_mode\s*\(/.test(appJs)
+// Strip any prior `?v=<build>` stamp from `app.js` snippet imports before mode checks and
+// hashing so `-SkipCargo` re-runs stay idempotent and produce the exact same build hash.
+const rawAppJs = readFileSync(join(out, "app.js"), "utf8").replace(SNIPPET_IMPORT_RE, "$1$2")
+const hasPlaygroundExport = /\bexport\s+function\s+playground_mode\s*\(/.test(rawAppJs)
 if (playground && !hasPlaygroundExport) {
   throw new Error("built wasm does not include the `playground` feature; rebuild with -Playground (without -SkipCargo)")
 }
@@ -48,14 +52,17 @@ const snippets = files(join(out, "snippets"))
 
 const wasm = readFileSync(join(out, "app_bg.wasm"))
 const htmlTemplate = readFileSync(join(root, "apps", "web", "index.html"), "utf8")
-if (!htmlTemplate.includes(PAGE_MARKER)) {
-  throw new Error("apps/web/index.html is missing the page JSON placeholder")
-}
-if (!htmlTemplate.includes(PRELOAD_MARKER)) {
-  throw new Error("apps/web/index.html is missing the modulepreload placeholder")
-}
-if (!htmlTemplate.includes(WASM_PRELOAD_MARKER)) {
-  throw new Error("apps/web/index.html is missing the wasm-preload placeholder")
+for (const [marker, label] of [
+  [PAGE_MARKER, "page JSON placeholder"],
+  [PRELOAD_MARKER, "modulepreload placeholder"],
+  [WASM_PRELOAD_MARKER, "wasm-preload placeholder"],
+  [BOOT_PRELOAD_MARKER, "boot.js modulepreload tag"],
+  [APP_PRELOAD_MARKER, "app.js modulepreload tag"],
+  [BOOT_SCRIPT_MARKER, "boot.js script tag"],
+]) {
+  if (!htmlTemplate.includes(marker)) {
+    throw new Error(`apps/web/index.html is missing the ${label}`)
+  }
 }
 const warmJs = readFileSync(join(root, "apps", "web", "warm.js"), "utf8")
 const swTemplate = readFileSync(join(root, "apps", "web", "sw.js"), "utf8")
@@ -73,7 +80,7 @@ const bootJs = bootTemplate.replace(BODY_MARKER, () => bodyJs)
 const hasher = createHash("sha256")
   .update(wasm)
   .update("\0app.js\0")
-  .update(appJs)
+  .update(rawAppJs)
   .update("\0index.html\0")
   .update(htmlTemplate)
   .update("\0boot.js\0")
@@ -122,16 +129,39 @@ const page = {
 }
 // `</` can't end the script element early: JSON never needs it raw.
 const json = JSON.stringify(page).replaceAll("</", "<\\/")
+// Stamp `?v=${build}` on every build-coupled script, modulepreload, and wasm-bindgen snippet
+// import so an in-process PWA reload never pairs a new Wasm binary with a stale JS module from
+// Blink/WebKit's renderer MemoryCache or an upstream URL-keyed proxy cache.
+const stampedAppJs = rawAppJs.replace(SNIPPET_IMPORT_RE, `$1?v=${build}$2`)
 const wasmPreload = `<link rel="preload" href="app_bg.wasm?v=${build}" as="fetch" type="application/wasm" crossorigin>`
 const preloads = snippets
-  .map((f) => `<link rel="modulepreload" href="${f.replaceAll("&", "&amp;").replaceAll('"', "&quot;")}">`)
+  .map((f) => `<link rel="modulepreload" href="${f.replaceAll("&", "&amp;").replaceAll('"', "&quot;")}?v=${build}">`)
   .join("\n")
 const html = (preloads ? htmlTemplate.replace(PRELOAD_MARKER, () => preloads) : htmlTemplate.replace(/\r?\n<!-- modulepreload -->/, ""))
+  .replace(BOOT_PRELOAD_MARKER, () => `<link rel="modulepreload" href="boot.js?v=${build}">`)
+  .replace(APP_PRELOAD_MARKER, () => `<link rel="modulepreload" href="app.js?v=${build}">`)
+  .replace(BOOT_SCRIPT_MARKER, () => `<script type="module" blocking="render" src="boot.js?v=${build}"></script>`)
   .replace(WASM_PRELOAD_MARKER, () => wasmPreload)
   .replace(PAGE_MARKER, () => `<script id="page" type="application/json">${json}</script>`)
+writeFileSync(join(out, "app.js"), stampedAppJs)
 writeFileSync(join(out, "index.html"), html)
 writeFileSync(join(out, "boot.js"), bootJs)
 writeFileSync(join(out, "warm.js"), warmJs)
+
+// Compute exact SHA-256 digests strictly for build-coupled JS and Wasm artifacts so `sw.js`
+// verifies every script/Wasm response before writing it into Cache Storage (preventing
+// mixed-version installs or pathname-routed cache-miss refills during rolling deploys) while
+// allowing reverse proxies and CDNs to transform `index.html` (verified by build marker + `?v=`).
+const sha256Hex = (data) => createHash("sha256").update(data).digest("hex")
+const digests = {
+  "boot.js": sha256Hex(Buffer.from(bootJs, "utf8")),
+  "warm.js": sha256Hex(Buffer.from(warmJs, "utf8")),
+  "app.js": sha256Hex(Buffer.from(stampedAppJs, "utf8")),
+  "app_bg.wasm": sha256Hex(wasm),
+}
+for (const snippet of snippets) {
+  digests[snippet] = sha256Hex(readFileSync(join(out, snippet)))
+}
 
 // Keep SHELL minimal: `sw.js` caches `SHELL` and `app_bg.wasm?v=<build>` atomically during install
 // (reusing the browser's byte-0 preload HTTP cache for Wasm), while heavy lazy assets (`icons/*`,
@@ -147,5 +177,6 @@ const shell = [
 const worker = swTemplate
   .replace("'__BUILD__'", () => JSON.stringify(build))
   .replace("__SHELL__", () => JSON.stringify(shell))
+  .replace("__DIGESTS__", () => JSON.stringify(digests))
 writeFileSync(join(out, "sw.js"), worker)
 console.log(`web page: build ${build}, ${Object.keys(english).length} messages, ${snippets.length} preloaded snippets, ${shell.length} files in the shell`)
