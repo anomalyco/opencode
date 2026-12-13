@@ -39,11 +39,6 @@ on:
         required: false
         type: string
         default: ""
-      init_engine_feed:
-        description: "Bootstrap: allow creating a missing sidecar engine feed (HTTP 404) with empty history/revocations (requires rollout duration = 0h)"
-        required: false
-        type: boolean
-        default: false
 
 concurrency:
   # Give each revoke dispatch its own workflow-level group so dev/latest revokes never block each other or builds;
@@ -445,8 +440,6 @@ jobs:
         name: Plan sidecar engines
         env:
           OPENCODE_CHANNEL: ${{ needs.plan.outputs.channel }}
-          OPENCODE_DRY_RUN: ${{ needs.plan.outputs.dry_run }}
-          OPENCODE_ALLOW_INIT_ENGINE_FEED: ${{ inputs.init_engine_feed }}
         run: bash .github/release/engine-feed.sh --plan-all | tee -a "$GITHUB_OUTPUT"
 
   build-engines:
@@ -627,7 +620,6 @@ jobs:
     env: &engine-env
       OPENCODE_CHANNEL: ${{ needs.plan.outputs.channel }}
       OPENCODE_DRY_RUN: ${{ needs.plan.outputs.dry_run }}
-      OPENCODE_ALLOW_INIT_ENGINE_FEED: ${{ inputs.init_engine_feed }}
       AZURE_SIGN_FILTER: exe,dll
       BROWSER_ENGINE: ${{ needs.plan-engines.outputs.browser_engine }}
       BROWSER_CEF: ${{ needs.plan-engines.outputs.browser_cef }}
