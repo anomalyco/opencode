@@ -40,7 +40,7 @@ jobs:
           nix flake show --all-systems
 
           SYSTEMS="x86_64-linux aarch64-linux aarch64-darwin"
-          PACKAGES="opencode"
+          PACKAGES="opencode desktop"
 
           echo ""
           echo "=== Evaluating packages for all systems ==="
