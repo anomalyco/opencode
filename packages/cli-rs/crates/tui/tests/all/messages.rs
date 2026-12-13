@@ -607,8 +607,10 @@ fn a_theme_switch_restyles_these_rows_in_place() {
         |h| {
             h.wait_for_all(&["$ seq 15", "Compaction queued", "1 message reverted", "+1 more", "to the background"]);
             h.app.click(10, h.row("$ seq 15"));
+            let (x, y) = h.find("+ Compaction");
+            h.app.click(x, y);
         },
-        |screen| screen.contains("out 1\n") && screen.contains("Usage limit reached"),
+        |screen| screen.contains("out 1\n") && screen.contains("Usage limit reached") && screen.contains("parsing"),
     );
 }
 

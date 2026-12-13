@@ -66,5 +66,8 @@ export default defineApp({
       checkpoint: "open",
       until: "message reverted",
     },
+    // A click on the folded compaction opens its summary.
+    { click: [36, 6] },
+    { checkpoint: "summary", until: "fixing the parser" },
   ],
 })

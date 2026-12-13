@@ -17,7 +17,9 @@
   {"path":"/api/session/ses_b/inbox","json":{"data":[]}}
  ],
  "steps": [
-  {"checkpoint":"open","until":"message reverted","fixture":"E.6b/messages/open"}
+  {"checkpoint":"open","until":"message reverted","fixture":"E.6b/messages/open"},
+  {"click":[36,6]},
+  {"checkpoint":"summary","until":"fixing the parser","fixture":"E.6b/messages/summary"}
  ],
  "requests": {
   "writes": [],
