@@ -285,6 +285,8 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
             let was_blurred = rune::Tracked::untracked(&s.plugins).window_blurred.replace(!focused);
             let mut changed = false;
             if !focused {
+                #[cfg(not(target_arch = "wasm32"))]
+                crate::dictation::window_left(s, false, tx);
                 changed |= crate::key_sequence::disarm_leader(s, tx) | crate::panels::disarm_close_guard(s);
                 crate::tabs::navigation::cancel(s);
                 *crate::shell::navigation::state(s).deferred_focus.borrow_mut() = crate::shell::navigation::DeferredFocus::Idle;

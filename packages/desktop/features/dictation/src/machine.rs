@@ -1,4 +1,4 @@
-//! Explicit dictation state machine (`Idle` → `Starting` → `Listening` → `Finishing` → `Idle`
+//! Explicit dictation state machine (`Idle` → `Starting` → `Listening` → `Finishing` → `Ready` → `Idle`
 //! or `Failed`), matching the iOS composer dictation phases.
 
 use std::sync::mpsc::Sender;
@@ -17,8 +17,8 @@ pub(crate) struct Hold {
 }
 
 /// Where a dictation is, the machine every press, key and word from Hex goes through ([`step`]).
-/// A press goes `Idle` (or `Failed`) → `Starting` → `Listening` → `Finishing` → `Idle` with the
-/// words at the caret; Esc goes back to `Idle` from any of the three, and Hex or the microphone
+/// A press starts capture. After finishing, the words wait in `Ready` until the same editor
+/// can accept them. Esc goes back to `Idle` from any active phase, and Hex or the microphone
 /// refusing goes to `Failed`. Desktop has no dictation of its own; the phases are the iOS
 /// app's, and each carries only what it needs: a recording's attempt fences what an earlier
 /// one's thread still says, and a held shortcut's press time and key live only while the
@@ -34,9 +34,17 @@ pub(crate) enum Phase {
     /// Stopped at `stopped`; the words are coming, and go out with a send when Send or ⏎ (`Some`)
     /// finished it. The words so far stay until they land.
     Finishing { rec: Rec, heard: Option<Words>, stopped: f64, send: Option<SubmitKind> },
+    /// The worker is done. Keep its answer, without a timer, until its own editor can take it.
+    Ready { target: Box<DictationTarget<'static>>, words: String, delivery: Delivery },
     /// What went wrong, until dismissed, typed over, retried, sent, or (when `until` is set for
     /// transient no-fix errors like "Hex heard nothing") expired.
     Failed { problem: Problem, until: Option<f64> },
+}
+
+pub(crate) enum Delivery {
+    Final { send: Option<SubmitKind>, preview_drawn: bool },
+    /// The finish deadline expired. Recover the partial as a draft only.
+    TimedOut,
 }
 
 /// Words so far: `stable` won't change, `tentative` may.
@@ -61,6 +69,7 @@ pub(crate) struct Rec {
     pub(crate) attempt: Attempt,
     pub(crate) target: Box<DictationTarget<'static>>,
     pub(crate) since: f64,
+    pub(crate) covered_until: Option<f64>,
     pub(crate) backend: RecBackend,
     /// Remains zero if the partial and final transcript arrived before a preview was drawn.
     pub(crate) preview: rune::Live<[f32; 4]>,
@@ -137,10 +146,6 @@ pub(crate) enum Effect {
     Stop,
     /// Cancel a recording's Hex thread after leaving an active phase.
     Cancel(Sender<Cmd>),
-    /// Put the words at the caret, then send them when `Some`.
-    Words { words: String, send: Option<SubmitKind>, preview_drawn: bool },
-    /// Finish timed out: cancel the Hex thread if any and insert any partial words heard so far.
-    TimedOut { words: String, cancel: Option<Sender<Cmd>> },
 }
 
 /// Whether [`Event::Tick`] at `now` would transition `d` (lets `poll` skip mutating `Tracked`).
@@ -173,6 +178,7 @@ pub(crate) fn step(d: &mut Dictation, event: Event) -> (bool, Option<Effect>) {
             let rec = Rec {
                 attempt,
                 since: now,
+                covered_until: None,
                 target,
                 preview: rune::Live::new([0.0; 4]),
                 backend: if fake { RecBackend::Fake } else { RecBackend::Starting },
@@ -206,7 +212,15 @@ pub(crate) fn step(d: &mut Dictation, event: Event) -> (bool, Option<Effect>) {
             d.phase = Phase::Finishing { rec, heard, stopped, send: send.or(Some(kind)) };
             (true, None)
         }
-        (phase @ Phase::Finishing { .. }, Event::Stop { .. }) => {
+        (Phase::Ready { target, words, mut delivery }, Event::Submit { kind, .. }) => {
+            if let Delivery::Final { send, .. } = &mut delivery {
+                send.get_or_insert(kind);
+            }
+            d.phase = Phase::Ready { target, words, delivery };
+            (true, None)
+        }
+        (Phase::Ready { .. }, Event::Escape) => (true, None),
+        (phase @ (Phase::Finishing { .. } | Phase::Ready { .. }), Event::Stop { .. }) => {
             d.phase = phase;
             (true, None)
         }
@@ -216,7 +230,7 @@ pub(crate) fn step(d: &mut Dictation, event: Event) -> (bool, Option<Effect>) {
         (phase, Event::Fail(problem)) => {
             let cancel = match phase {
                 Phase::Starting { rec, .. } | Phase::Listening { rec, .. } | Phase::Finishing { rec, .. } => rec.into_cmd(),
-                Phase::Idle | Phase::Failed { .. } => None,
+                Phase::Idle | Phase::Failed { .. } | Phase::Ready { .. } => None,
             };
             d.phase = Phase::Failed { problem, until: None };
             (true, cancel.map(Effect::Cancel))
@@ -262,13 +276,12 @@ pub(crate) fn step(d: &mut Dictation, event: Event) -> (bool, Option<Effect>) {
                 }
                 None => String::new(),
             };
-            let says = if words.trim().is_empty() {
-                opencode_i18n::t!("rune.dictation.timedOutEmpty")
-            } else {
-                opencode_i18n::t!("rune.dictation.timedOut")
+            d.phase = Phase::Ready { target: rec.target, words, delivery: Delivery::TimedOut };
+            let cancel = match rec.backend {
+                RecBackend::Hex { cmd, .. } => Some(Effect::Cancel(cmd)),
+                _ => None,
             };
-            d.phase = Phase::Failed { problem: Problem { says: says.to_owned(), fix: None }, until: None };
-            (true, Some(Effect::TimedOut { words, cancel: rec.into_cmd() }))
+            (true, cancel)
         }
         (phase, Event::Heard { attempt, heard, now }) => {
             if d_attempt(&phase) != Some(attempt) {
@@ -293,7 +306,7 @@ fn finish(d: &mut Dictation, rec: Rec, heard: Option<Words>, now: f64, send: Opt
 fn d_attempt(phase: &Phase) -> Option<Attempt> {
     match phase {
         Phase::Starting { rec, .. } | Phase::Listening { rec, .. } | Phase::Finishing { rec, .. } => Some(rec.attempt),
-        Phase::Idle | Phase::Failed { .. } => None,
+        Phase::Idle | Phase::Failed { .. } | Phase::Ready { .. } => None,
     }
 }
 
@@ -307,16 +320,14 @@ fn hear(d: &mut Dictation, phase: Phase, h: Heard, now: f64) -> (bool, Option<Ef
         (Phase::Finishing { rec, stopped, send, .. }, Heard::Partial { stable, tentative }) => {
             Phase::Finishing { heard: rec.partial(stable, tentative), rec, stopped, send }
         }
-        (phase, Heard::Words(words)) => {
-            let (send, preview_drawn) = match phase {
-                Phase::Finishing { rec, send, .. } => {
-                    let [_, _, w, h] = rec.preview.get();
-                    let send = send.filter(|_| matches!(*rec.target, DictationTarget::Prompt { .. }));
-                    (send, w > 0.0 && h > 0.0)
-                }
-                _ => (None, false),
-            };
-            return (true, Some(Effect::Words { words, send, preview_drawn }));
+        (Phase::Finishing { rec, send, .. }, Heard::Words(words)) => {
+            let [_, _, w, h] = rec.preview.get();
+            let delivery = Delivery::Final { send, preview_drawn: w > 0.0 && h > 0.0 };
+            Phase::Ready { target: rec.target, words, delivery }
+        }
+        (Phase::Starting { rec, .. } | Phase::Listening { rec, .. }, Heard::Words(words)) => {
+            let delivery = Delivery::Final { send: None, preview_drawn: false };
+            Phase::Ready { target: rec.target, words, delivery }
         }
         (_, Heard::Failed(problem)) => {
             let until = problem.fix.is_none().then_some(now + ERROR_TIMEOUT);

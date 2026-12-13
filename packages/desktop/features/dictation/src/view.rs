@@ -55,6 +55,8 @@ fn toolbar_button(host: &dyn DictationHost, p: &Pal) -> Option<(El, bool)> {
         // Inside the composer's clip its keyboard ring sits 2 in (`editor.css:70-73`).
         .focus_inset(p);
     b = match &d.phase {
+        // The finished take waits behind a cover, with no spinner to keep the window awake.
+        Phase::Ready { .. } => return None,
         Phase::Idle | Phase::Failed { .. } => b
             .label_static(opencode_i18n::t!("rune.command.prompt.dictate"))
             .help(opencode_i18n::t!("rune.command.prompt.dictate"))

@@ -125,9 +125,10 @@ impl DictationHost for App {
         use opencode_kit::model::Pending;
         use session_view::dock::DockHost as _;
 
-        if self.window.is_settings() || self.settings_open()
+        if self.plugins.window_blurred.get() || !crate::plugin_host::services::app_meta::window_visible(self)
+            || self.window.is_settings() || self.settings_open()
             || (self.narrow() && self.narrow_view() != crate::narrow::CONVERSATION)
-            || crate::plugin_host::services::ui::any_dialog_open(self)
+            || self.plugins.overlay.is_open() || crate::plugin_host::services::ui::any_dialog_open(self)
         {
             return None;
         }
@@ -152,6 +153,25 @@ impl DictationHost for App {
             editing: self.queue_editing().map(Into::into),
             shell: self.kernel.slots.get(&crate::add_menu::ADD_MENU).shell(),
         })
+    }
+
+    fn dictation_target_valid(&self, target: &DictationTarget<'_>) -> bool {
+        use opencode_kit::model::Pending;
+        let current = rune::Tracked::version(&self.route);
+        match target {
+            DictationTarget::Prompt { route, editing, shell } => {
+                current == *route && self.has_composer()
+                    && self.queue_editing() == editing.as_deref()
+                    && self.kernel.slots.get(&crate::add_menu::ADD_MENU).shell() == *shell
+            }
+            DictationTarget::Question { route, form, field } => {
+                current == *route && self.pending.iter().any(|p| {
+                    matches!(p, Pending::Form { id, fields, secret: None, .. }
+                        if id.as_str() == form.as_ref() && fields.iter().any(|f|
+                            f.key == field.as_ref() && session_view::dock::question::has_custom(f)))
+                })
+            }
+        }
     }
 
     fn dictation_editor(&mut self) -> Option<&mut TextEdit> {
@@ -215,6 +235,9 @@ impl Feature<App> for DictationFeature {
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_slot(&DICTATION);
+        builder.add_visibility("dictation.visibility", |s, shown, tx| {
+            if !shown { window_left(s, true, tx); }
+        });
         builder.register_escape_layer(
             opencode_kernel::EscapeLayer::<App>::new(
                 "escape.dictation_error",
