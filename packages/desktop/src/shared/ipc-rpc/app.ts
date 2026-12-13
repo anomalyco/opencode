@@ -76,6 +76,10 @@ export const AppSetNativeTranslations = Rpc.make("AppSetNativeTranslations", {
   payload: { value: Schema.Unknown },
 })
 
+// The installed font families, for the appearance font pickers. Enumerated in the main process so every
+// platform lists the system's fonts without a renderer permission prompt.
+export const AppListFonts = Rpc.make("AppListFonts", { success: Schema.Array(Schema.String) })
+
 export const AppRelaunch = Rpc.make("AppRelaunch")
 
 export const AppRpcs = RpcGroup.make(
@@ -97,5 +101,6 @@ export const AppRpcs = RpcGroup.make(
   AppSetKeepServiceRunning,
   AppRecordFatalRendererError,
   AppSetNativeTranslations,
+  AppListFonts,
   AppRelaunch,
 )
