@@ -8,9 +8,8 @@ use rune_update::config::{
     DEFAULT_CHECK_INTERVAL, DEFAULT_INITIAL_DELAY, DEFAULT_MANIFEST_TIMEOUT,
     UpdaterConfig as RuneUpdaterConfig,
 };
-use rune_update::feed::{
-    AnomalyFeed, AnomalyProtocol, DEFAULT_SERVICE_URL, Feed, allowed_update_url, is_loopback_http,
-};
+use rune_update::feed::anomaly::DEFAULT_SERVICE_URL;
+use rune_update::feed::{AnomalyFeed, AnomalyProtocol, Feed, allowed_update_url, is_loopback_http};
 use rune_update::hooks::{ExternalOpen, ProfileLease, UpdateHooks};
 use rune_update::model::BuildChannel;
 use rune_update::trust::{MacTeamPolicy, SignatureMode, TrustPolicy, WindowsPublisherPolicy};
@@ -29,6 +28,13 @@ const MAC_SIGNING_TEAM: &str = "5NZ4Q7NXJ4";
 pub(crate) const LEGACY_ENV_PREFIX: &str = "OPENCODE_UPDATE";
 const HELPER_PREFIX: &str = "opencode-update-helper-";
 
+pub(crate) const GUI_EXE_NAMES: &[&str] = &[
+    "opencode-desktop",
+    "opencode-dev",
+    "opencode-dev-local",
+    "opencode-rune",
+];
+
 pub(crate) const EXCLUDED_SIBLING_BINARIES: &[&str] = &[
     "opencode-cli",
     "opencode-pty",
@@ -36,6 +42,7 @@ pub(crate) const EXCLUDED_SIBLING_BINARIES: &[&str] = &[
     "opencode-office-engine",
 ];
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) const PREWARM_DATA_FILES: &[&str] = &[
     "opencode.sqlite",
     "opencode.sqlite-wal",
@@ -138,9 +145,10 @@ fn wire_channel_for<'a>(service_base: &str, feed_channel: &'a str) -> &'a str {
 }
 
 fn initial_delay() -> Duration {
+    // Clamp `0 ms` to `1 ms` until `D-R3` stops treating `Duration::ZERO` as tick-disabled.
     env("OPENCODE_RUNE_UPDATE_INITIAL_DELAY_MS")
         .and_then(|v| v.parse::<u64>().ok())
-        .map_or(DEFAULT_INITIAL_DELAY, Duration::from_millis)
+        .map_or(DEFAULT_INITIAL_DELAY, |ms| Duration::from_millis(ms.max(1)))
 }
 
 fn manifest_timeout() -> Duration {
@@ -180,15 +188,18 @@ pub(crate) fn build_updater_config() -> RuneUpdaterConfig {
     let service = active_service_url();
     let build_ch = BuildChannel::parse(crate::build_channel());
     let feed_ch = feed_channel_for(&service, effective_build_channel());
-    let wire_ch = wire_channel_for(&service, &feed_ch);
     let version = crate::build_version();
+    let user_agent = format!(
+        "opencode/{}/{version}/desktop",
+        wire_channel_for(&service, &feed_ch)
+    );
     let loopback_debug = cfg!(debug_assertions) && is_loopback_http(&service);
 
     let mut cfg = RuneUpdaterConfig::new(crate::build_info().product_name, version)
         .with_channels(build_ch, feed_ch)
         .with_legacy_env_prefix(LEGACY_ENV_PREFIX)
         .with_helper_prefix(HELPER_PREFIX)
-        .with_user_agent(format!("opencode/{wire_ch}/{version}/desktop"))
+        .with_user_agent(user_agent)
         .with_manifest_timeout(manifest_timeout());
 
     cfg.app_slug = "opencode-rune".to_owned();
@@ -199,13 +210,7 @@ pub(crate) fn build_updater_config() -> RuneUpdaterConfig {
     cfg.auto_install_on_ready = env("OPENCODE_RUNE_AUTO_INSTALL_ON_READY").as_deref() == Some("1");
     cfg.install_on_quit = crate::install_on_quit_enabled();
     cfg.updates_dir = crate::updates_dir();
-    cfg.gui_exe_names = vec![
-        "opencode-desktop".to_owned(),
-        "opencode-dev".to_owned(),
-        "opencode-dev-local".to_owned(),
-        "opencode-rune".to_owned(),
-        "opencode".to_owned(),
-    ];
+    cfg.gui_exe_names = GUI_EXE_NAMES.iter().map(|s| (*s).to_owned()).collect();
     cfg.excluded_sibling_binaries = EXCLUDED_SIBLING_BINARIES
         .iter()
         .map(|s| (*s).to_owned())
@@ -235,6 +240,7 @@ pub(crate) fn build_updater_config() -> RuneUpdaterConfig {
         }
         #[cfg(not(target_os = "macos"))]
         {
+            let _ = loopback_debug;
             MacTeamPolicy::TeamId(MAC_SIGNING_TEAM.to_owned())
         }
     };
@@ -259,13 +265,11 @@ pub(crate) fn build_updater_config() -> RuneUpdaterConfig {
         }
     };
 
+    // Keep Ed25519 verification disabled until Anomaly embeds a real verifying public key so
+    // enabling manifest signing server-side never bricks installed clients.
     cfg.trust = TrustPolicy {
         ed25519_public_keys: Vec::new(),
-        signature_mode: if loopback_debug {
-            SignatureMode::Disabled
-        } else {
-            SignatureMode::WhenPresent
-        },
+        signature_mode: SignatureMode::Disabled,
         enforce_monotonic_sequence: false,
         mac_team,
         windows_publisher,
@@ -282,6 +286,23 @@ pub(crate) fn build_feed(service: &str, feed_channel: &str) -> Arc<dyn Feed> {
         AnomalyProtocol::Auto
     };
     Arc::new(AnomalyFeed::new(service, "opencode", artifact, feed_channel).with_protocol(protocol))
+}
+
+/// Formats a raw apply-failure message through OpenCode's localized `rune.updater.applyFailed`
+/// template when it carries a version and reason (`"Could not install <ver>: <why>"`), or cleans
+/// it via `plain_error` otherwise.
+pub(crate) fn format_apply_error(err: &str) -> String {
+    if let Some(rest) = err.strip_prefix("Could not install ")
+        && let Some((version, why)) = rest.split_once(": ")
+    {
+        return opencode_i18n::t!(
+            "rune.updater.applyFailed",
+            version = version,
+            why = crate::plain_error(why)
+        )
+        .to_string();
+    }
+    crate::plain_error(err)
 }
 
 /// Host hooks wiring profile lease, URL policy, `harness_log`, and user-facing error formatting.
@@ -313,6 +334,6 @@ impl UpdateHooks for OpenCodeUpdateHooks {
     }
 
     fn format_error(&self, err: &str) -> String {
-        crate::plain_error(err)
+        format_apply_error(err)
     }
 }

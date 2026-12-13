@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use rune_update::feed::allowed_update_url;
 use rune_update::hooks::UpdateHooks;
-use rune_update::platform::Platform;
+use rune_update::machine::Target;
+use rune_update::platform::{Platform, Report};
 use rune_update::store::UpdateStore;
 use rune_update::transport::Transport;
 
@@ -16,11 +17,86 @@ use rune_update::config::UpdaterConfig as RuneUpdaterConfig;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use crate::config::PREWARM_DATA_FILES;
+#[cfg(target_os = "linux")]
+use crate::config::debug_feed;
 #[cfg(target_os = "macos")]
-use crate::config::{EXCLUDED_SIBLING_BINARIES, LEGACY_ENV_PREFIX, debug_skip_gatekeeper};
-use crate::config::{OpenCodeUpdateHooks, active_service_url, build_feed, build_updater_config};
+use crate::config::{
+    EXCLUDED_SIBLING_BINARIES, GUI_EXE_NAMES, LEGACY_ENV_PREFIX, debug_skip_gatekeeper,
+};
+use crate::config::{
+    OpenCodeUpdateHooks, active_service_url, build_feed, build_updater_config, format_apply_error,
+};
 use crate::store::OpenCodeUpdateStore;
 use crate::transport::NetTrustTransport;
+
+/// Thin `Platform` decorator preserving OpenCode's localized user-facing check/apply errors
+/// (`rune.updater.checkFailed` / `rune.updater.applyFailed`) while logging raw technical errors.
+struct LocalizedPlatform(Arc<dyn Platform>);
+
+impl Platform for LocalizedPlatform {
+    fn version(&self) -> &str {
+        self.0.version()
+    }
+
+    fn check(&self) -> Result<Option<Target>, String> {
+        self.0.check().map_err(|why| {
+            eprintln!("updater: check failed: {why}");
+            opencode_i18n::t!("rune.updater.checkFailed").into()
+        })
+    }
+
+    fn stage(&self, report: Report<'_>) -> Result<(), String> {
+        self.0.stage(report)
+    }
+
+    fn install(&self) -> Result<(), String> {
+        self.0.install()
+    }
+
+    fn relaunches(&self) -> bool {
+        self.0.relaunches()
+    }
+
+    fn supports_install_on_quit(&self) -> bool {
+        self.0.supports_install_on_quit()
+    }
+
+    fn installs_on_quit(&self) -> bool {
+        self.0.installs_on_quit()
+    }
+
+    fn install_on_quit(&self) {
+        self.0.install_on_quit();
+    }
+
+    fn auto_install(&self) -> bool {
+        self.0.auto_install()
+    }
+
+    fn external(&self) -> bool {
+        self.0.external()
+    }
+
+    fn external_install(&self, url: &str) -> Result<(), String> {
+        self.0.external_install(url)
+    }
+
+    fn external_install_system(&self, url: &str) -> Result<(), String> {
+        self.0.external_install_system(url)
+    }
+
+    fn fallback_download_url(&self) -> Option<String> {
+        self.0.fallback_download_url()
+    }
+
+    fn has_staged(&self) -> bool {
+        self.0.has_staged()
+    }
+
+    fn take_last_error(&self) -> Option<String> {
+        self.0.take_last_error().map(|raw| format_apply_error(&raw))
+    }
+}
 
 #[cfg(target_os = "macos")]
 pub(crate) fn mac_warm_config() -> rune_update::macos::WarmConfig {
@@ -39,16 +115,18 @@ pub(crate) fn mac_warm_config() -> rune_update::macos::WarmConfig {
 
 #[cfg(target_os = "macos")]
 pub(crate) fn macos_supervisor_options() -> rune_update::macos::SupervisorOptions {
-    // TODO(D-RM): use `SupervisorOptions::merge_env` and set `launch_mode_env` once `PR D-RM` merges.
-    let mut opts = rune_update::macos::SupervisorOptions::from_env();
-    opts.legacy_env_prefix = Some(LEGACY_ENV_PREFIX.to_owned());
-    opts.gui_exe_names = vec!["opencode-desktop".to_owned()];
-    opts.excluded_sibling_binaries = EXCLUDED_SIBLING_BINARIES
-        .iter()
-        .map(|s| (*s).to_owned())
-        .collect();
-    opts.warm = mac_warm_config();
-    opts
+    let defaults = rune_update::macos::SupervisorOptions {
+        legacy_env_prefix: Some(LEGACY_ENV_PREFIX.to_owned()),
+        gui_exe_names: GUI_EXE_NAMES.iter().map(|s| (*s).to_owned()).collect(),
+        excluded_sibling_binaries: EXCLUDED_SIBLING_BINARIES
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect(),
+        warm: mac_warm_config(),
+        launch_mode_env: Some("OPENCODE_RUNE_UPDATE_LAUNCH".to_owned()),
+        ..rune_update::macos::SupervisorOptions::default()
+    };
+    defaults.merge_env()
 }
 
 #[cfg(target_os = "linux")]
@@ -94,23 +172,32 @@ fn linux_url_scheme() -> String {
 pub(crate) fn build_linux_config(
     updater: &RuneUpdaterConfig,
 ) -> rune_update::linux::LinuxUpdateConfig {
+    let pkg = linux_package_name();
     let mut linux = rune_update::linux::LinuxUpdateConfig::from_updater(updater)
-        .with_package_name(linux_package_name())
+        .with_package_name(pkg)
         .with_wm_class(linux_wm_class())
         .with_url_scheme(linux_url_scheme())
-        .with_stage_root_prefix(".opencode-rune.updates")
-        .with_legacy_stage_root_prefix(".opencode-rune.updates")
+        .with_stage_root_prefix("opencode-rune")
         .with_version_banner_prefix("opencode-rune")
         .with_managed_desktop_marker("X-OpenCode-Managed=true")
-        .with_legacy_desktop_marker("X-OpenCode-Managed=true")
-        .with_legacy_desktop_prefix_key("X-OpenCode-Prefix=")
         .with_legacy_stage_warm_env("OPENCODE_STAGE_WARM")
+        .with_appimage_inner_bin(Some(pkg.to_owned()))
         .with_user_data_sentinel("storage")
         .with_user_data_sentinel("opencode.sqlite")
         .with_user_data_sentinel("opencode.db")
+        .with_forbidden_data_dirs(vec![
+            "opencode".to_owned(),
+            "rune-opencode".to_owned(),
+            "rune-opencode-stable".to_owned(),
+            "rune-opencode-beta".to_owned(),
+        ])
+        .with_allow_local_channel(debug_feed().is_some())
         .with_prewarm_data_files(PREWARM_DATA_FILES.iter().map(|s| (*s).to_owned()).collect());
-    linux.extra_share_files = vec!["opencode-cli".to_owned(), "opencode-cli.version".to_owned()];
-    // TODO(D-RL): populate `linux.forbidden_data_dirs` once `PR D-RL` lands.
+    linux.desktop_prefix_key = "X-OpenCode-Prefix".to_owned();
+    linux.extra_share_files = vec![
+        format!("{pkg}/opencode-cli.version"),
+        format!("{pkg}/apparmor-profile"),
+    ];
     linux
 }
 
@@ -122,62 +209,75 @@ pub(crate) fn linux_apply_config() -> rune_update::linux::LinuxUpdateConfig {
 
 /// Constructs the active OS platform updater backend on the background worker thread.
 pub(crate) fn make_platform() -> Option<Arc<dyn Platform>> {
-    let exe = std::env::current_exe().ok()?;
+    let (exe, updates) = (std::env::current_exe().ok()?, crate::updates_dir()?);
     let service = active_service_url();
     if !allowed_update_url(&service) {
         eprintln!("updater: off: refusing insecure feed URL {service}");
         return None;
     }
-    let cfg = build_updater_config();
+    let mut cfg = build_updater_config();
+    cfg.updates_dir = Some(updates);
     let feed = build_feed(&service, &cfg.feed_channel);
     let transport: Arc<dyn Transport> = Arc::new(NetTrustTransport::new());
     let store: Arc<dyn UpdateStore> = Arc::new(OpenCodeUpdateStore);
     let hooks: Arc<dyn UpdateHooks> = Arc::new(OpenCodeUpdateHooks);
 
-    #[cfg(windows)]
-    {
-        let force_owned = cfg!(debug_assertions) && is_loopback_http(&service);
-        crate::windows::build_platform(
-            &exe,
-            cfg,
-            feed,
-            transport,
-            store,
-            hooks,
-            crate::windows_product(),
-            force_owned,
-        )
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let engine = Arc::new(rune_update::engine::UpdateEngine::new(
-            cfg.clone(),
-            feed,
-            transport,
-            store.clone(),
-        ));
-        let mac_cfg = rune_update::macos::MacUpdateConfig {
-            warm: mac_warm_config(),
-            legacy_stage_slug: Some("OpenCode-Rune".to_owned()),
-            skip_gatekeeper: debug_skip_gatekeeper() && is_loopback_http(&service),
-            auto_install_env: Some("OPENCODE_RUNE_AUTO_INSTALL_ON_READY".to_owned()),
-            allow_any_bundle_id: false,
-            // TODO(D-RM): set `allowed_bundle_ids`, `preferred_targets`, `require_gatekeeper` once `PR D-RM` lands.
-        };
-        // Pass `store` directly via `from_bundle` so macOS shares `OpenCodeUpdateStore` with `engine`.
-        rune_update::macos::MacPlatform::from_bundle(&exe, cfg, mac_cfg, Some(engine), store, hooks)
-            .map(|p| Arc::new(p) as Arc<dyn Platform>)
-    }
-    #[cfg(target_os = "linux")]
-    {
-        // TODO(D-RL): switch to `Linux::with_engine` once `PR D-RL` lands if desired.
-        let linux_cfg = build_linux_config(&cfg);
-        rune_update::linux::Linux::new(&exe, linux_cfg, feed, transport, store, hooks)
-            .map(|p| Arc::new(p) as Arc<dyn Platform>)
-    }
-    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-    {
-        let _ = (exe, cfg, feed, transport, store, hooks);
-        None
-    }
+    let inner: Option<Arc<dyn Platform>> = {
+        #[cfg(windows)]
+        {
+            let force_owned = cfg!(debug_assertions) && is_loopback_http(&service);
+            crate::windows::build_platform(crate::windows::WindowsBuildArgs {
+                exe: &exe,
+                config: cfg,
+                feed,
+                transport,
+                store,
+                hooks,
+                product: crate::windows_product(),
+                force_owned,
+            })
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let engine = Arc::new(rune_update::engine::UpdateEngine::new(
+                cfg.clone(),
+                feed,
+                transport,
+                store,
+            ));
+            let skip_gk = debug_skip_gatekeeper() && is_loopback_http(&service);
+            let mac_cfg = rune_update::macos::MacUpdateConfig {
+                warm: mac_warm_config(),
+                legacy_stage_slug: Some("OpenCode-Rune".to_owned()),
+                skip_gatekeeper: skip_gk,
+                require_gatekeeper: Some(!skip_gk),
+                auto_install_env: Some("OPENCODE_RUNE_AUTO_INSTALL_ON_READY".to_owned()),
+                allow_any_bundle_id: false,
+                allowed_bundle_ids: Vec::new(),
+                preferred_targets: Vec::new(),
+                external_target_suffix: rune_update::macos::DEFAULT_EXTERNAL_TARGET_SUFFIX
+                    .to_owned(),
+            };
+            rune_update::macos::MacPlatform::with_engine(&exe, cfg, mac_cfg, engine, hooks)
+                .map(|p| Arc::new(p) as Arc<dyn Platform>)
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let engine = Arc::new(rune_update::engine::UpdateEngine::new(
+                cfg.clone(),
+                feed,
+                transport,
+                store,
+            ));
+            let linux_cfg = build_linux_config(&cfg);
+            rune_update::linux::Linux::with_engine(&exe, linux_cfg, engine, hooks)
+                .map(|p| Arc::new(p) as Arc<dyn Platform>)
+        }
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+        {
+            let _ = (exe, cfg, feed, transport, store, hooks);
+            None
+        }
+    };
+    inner.map(|p| Arc::new(LocalizedPlatform(p)) as Arc<dyn Platform>)
 }

@@ -46,7 +46,17 @@ pub(crate) fn answer_waiting(service: &Rc<RefCell<UpdaterService>>) {
                         ready.push(Settled::Check(done, Some(projected)));
                     }
                     (Waiting::Install(_, done), Answer::Installed(result)) => {
-                        ready.push(Settled::Install(done, result.err()));
+                        let err = match result {
+                            Err(why)
+                                if why == "Update cancelled"
+                                    && matches!(svc.snapshot().state, View::Ready(_)) =>
+                            {
+                                None
+                            }
+                            Err(why) => Some(why),
+                            Ok(()) => None,
+                        };
+                        ready.push(Settled::Install(done, err));
                     }
                     (Waiting::Check(_, done), _) => ready.push(Settled::Check(done, None)),
                     (Waiting::Install(_, done), _) => ready.push(Settled::Install(done, None)),

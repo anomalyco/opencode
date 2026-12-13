@@ -171,16 +171,19 @@ fn run_apply(args: Vec<String>) -> Result<(), String> {
         &pos[2],
         expect_from.as_deref(),
         expect_to.as_deref(),
+        None,
     )?;
     let elapsed = started.elapsed().as_secs_f64();
     println!(
-        "apply ok in {elapsed:.2}s: dirs={} copied={} patched={} replaced={} symlinks={} written={} bytes",
-        stats.dirs,
+        "apply ok in {elapsed:.2}s: copied={} cloned={} patched={} replaced={} symlinks={} written={} total={} cow_reused={} bytes",
         stats.copied_files,
+        stats.cloned_files,
         stats.patched_files,
         stats.replaced_files,
         stats.symlinks,
-        stats.bytes_written,
+        stats.written_bytes,
+        stats.total_bytes,
+        stats.cow_reused_bytes,
     );
     Ok(())
 }
@@ -190,10 +193,10 @@ fn run_inspect(args: Vec<String>) -> Result<(), String> {
         return Err(usage());
     }
     let manifest = inspect_patch(&PathBuf::from(&args[0]))?;
-    let (mut dirs, mut copied, mut patched, mut replaced, mut symlinks) = (0usize, 0, 0, 0, 0);
+    let dirs = manifest.dirs.len();
+    let (mut copied, mut patched, mut replaced, mut symlinks) = (0usize, 0, 0, 0);
     for entry in &manifest.entries {
         match entry {
-            Entry::Dir { .. } => dirs += 1,
             Entry::Copy { .. } => copied += 1,
             Entry::Patch { .. } => patched += 1,
             Entry::Replace { .. } => replaced += 1,

@@ -13,30 +13,36 @@ pub use authenticode::ACCEPTED_PUBLISHERS;
 pub(crate) const POLICY_KEY: &str = r"SOFTWARE\Policies\Anomaly\OpenCode";
 
 #[cfg(windows)]
+pub(crate) struct WindowsBuildArgs<'a> {
+    pub exe: &'a std::path::Path,
+    pub config: rune_update::config::UpdaterConfig,
+    pub feed: std::sync::Arc<dyn rune_update::feed::Feed>,
+    pub transport: std::sync::Arc<dyn rune_update::transport::Transport>,
+    pub store: std::sync::Arc<dyn rune_update::store::UpdateStore>,
+    pub hooks: std::sync::Arc<dyn rune_update::hooks::UpdateHooks>,
+    pub product: Option<win_install::Product>,
+    pub force_owned: bool,
+}
+
+#[cfg(windows)]
 pub(crate) fn build_platform(
-    exe: &std::path::Path,
-    config: rune_update::config::UpdaterConfig,
-    feed: std::sync::Arc<dyn rune_update::feed::Feed>,
-    transport: std::sync::Arc<dyn rune_update::transport::Transport>,
-    store: std::sync::Arc<dyn rune_update::store::UpdateStore>,
-    hooks: std::sync::Arc<dyn rune_update::hooks::UpdateHooks>,
-    product: Option<win_install::Product>,
-    force_owned: bool,
+    args: WindowsBuildArgs<'_>,
 ) -> Option<std::sync::Arc<dyn rune_update::platform::Platform>> {
+    // TODO(D-RW): wire `external_installer_url` / `ready_timeout` once `PR D-RW` merges.
     let opts = rune_update::windows::WindowsOptions {
         policy_key: Some(POLICY_KEY.to_owned()),
-        product: product.map(|p| p.to_spec()),
+        product: args.product.map(|p| p.to_spec()),
         preferred_targets: Vec::new(),
         relaunch_args: None,
-        force_owned,
+        force_owned: args.force_owned,
     };
     rune_update::windows::WindowsPlatform::build(
-        exe,
-        config,
-        feed,
-        transport,
-        Some(store),
-        Some(hooks),
+        args.exe,
+        args.config,
+        args.feed,
+        args.transport,
+        Some(args.store),
+        Some(args.hooks),
         opts,
     )
     .map(|p| p as std::sync::Arc<dyn rune_update::platform::Platform>)
@@ -46,11 +52,15 @@ pub(crate) fn build_platform(
 pub(crate) fn supervisor_config(
     product: &win_install::Product,
 ) -> rune_update::windows::supervisor::SupervisorConfig {
+    // `--apply-update` exits before `storage::start()`, so pass `store: None` instead of an
+    // unconfigured `OpenCodeUpdateStore`.
+    // TODO(D-R3): wire `on_post_publish_refresh` (legacy Rune adoption + `hand_back_opencode`)
+    // and `ProductSpec::shortcut_basename` once `PR D-R3` merges.
     rune_update::windows::supervisor::SupervisorConfig {
         companion_dll: Some(win_install::DLL.to_owned()),
         product: Some(product.to_spec()),
         registry_base: None,
-        store: Some(std::sync::Arc::new(crate::store::OpenCodeUpdateStore)),
+        store: None,
         exit_wait_ms: None,
     }
 }

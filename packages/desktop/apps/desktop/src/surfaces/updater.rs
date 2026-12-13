@@ -325,6 +325,7 @@ pub fn start_if_packaged(s: &mut App) {
     #[cfg(not(target_arch = "wasm32"))]
     {
         sync_auto_check_pref();
+        sync_install_on_quit_pref();
         opencode_feature_updater::start_if_packaged(s);
     }
     #[cfg(target_arch = "wasm32")]
@@ -539,6 +540,9 @@ pub(crate) fn display_version(s: &App) -> String {
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub mod apply {
     pub fn run_if_asked() {
+        // Populate build provenance and updates_dir before early `--apply-update` / Linux CLI
+        // handlers build host `LinuxUpdateConfig` or `SupervisorOptions`.
+        super::init();
         #[cfg(windows)]
         {
             // The helper is the new version's own executable (a hard link to it): what it reads of

@@ -164,21 +164,24 @@ impl Product {
         } else {
             "dev"
         };
-        let mut protected_data_dirs = Vec::new();
         #[cfg(windows)]
-        {
+        let protected_data_dirs = {
+            let mut dirs = Vec::new();
             if let Some(roaming) = rune_update::win_install::folders::roaming_app_data() {
-                protected_data_dirs.push(roaming.join(STABLE_ID));
-                protected_data_dirs.push(roaming.join(DEV_ID));
+                dirs.push(roaming.join(STABLE_ID));
+                dirs.push(roaming.join(DEV_ID));
             }
             if let Some(env_roaming) = std::env::var_os("APPDATA")
                 .map(std::path::PathBuf::from)
                 .filter(|p| p.is_absolute())
             {
-                protected_data_dirs.push(env_roaming.join(STABLE_ID));
-                protected_data_dirs.push(env_roaming.join(DEV_ID));
+                dirs.push(env_roaming.join(STABLE_ID));
+                dirs.push(env_roaming.join(DEV_ID));
             }
-        }
+            dirs
+        };
+        #[cfg(not(windows))]
+        let protected_data_dirs = Vec::new();
         ProductSpec::new(&self.name, &self.id, EXE, &self.version)
             .with_folder(&self.folder)
             .with_family(
