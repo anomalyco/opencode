@@ -568,7 +568,6 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     // An equation finished rendering: this window's rows that drew it build again.
     b.schedule(stage::DERIVE_TIMELINE, "timeline.math", |s, _, _| session_view::poll_math(s));
     b.schedule(stage::DERIVE_TIMELINE, "model_picker.hover", |s, now, tx| crate::model_picker::hover::poll(s, now, tx));
-    b.schedule(stage::DERIVE_TIMELINE, "background.poll", |s, _, tx| crate::background::poll(s, tx));
 
     // ── Phase 3: React ───────────────────────────────────────────────────────────────────────────
     // Precaution: `browser.poll` fires `Browser.Picked` into plugins; run after review/files/terminal.
@@ -733,6 +732,8 @@ fn poll_dock_morph(s: &mut App, tx: &mut rune::Tx) -> bool {
 /// Stamp-gates `working::sync` so steady/animation/drip frames skip tracked-session scans and
 /// transcript-only SSE deltas inspect only edited session IDs via `TranscriptEdits`.
 fn poll_working(s: &mut App, tx: &mut rune::Tx) -> bool {
+    // Seal a turn only after its last hint has seen this frame's stream events.
+    let hint_changed = crate::background::poll(s, tx);
     let cur = working_stamp(s);
     rune::Tracked::untracked(&s.timeline_fx.working).sync_knobs_version(
         cell_tv(&s.diag.knobs),
@@ -772,10 +773,10 @@ fn poll_working(s: &mut App, tx: &mut rune::Tx) -> bool {
         },
     };
     let changed = match mode {
-        WorkingSyncMode::Idle if crate::working::idle_tick(s, tx) => false,
+        WorkingSyncMode::Idle if !hint_changed && crate::working::idle_tick(s, tx) => false,
         WorkingSyncMode::Idle | WorkingSyncMode::ActiveOnly => crate::working::sync_active(s, tx),
         WorkingSyncMode::Full => crate::working::sync(s, tx),
-    };
+    } || hint_changed;
     let mut stored = cur;
     stored.active.working = rune::Tracked::version(&s.timeline_fx.working);
     s.kernel.slots.untracked(&WORKING_STAMP).0.set(Some(stored));

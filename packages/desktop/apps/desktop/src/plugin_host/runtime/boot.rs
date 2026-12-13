@@ -342,12 +342,21 @@ pub fn first_frame(app: &mut App) -> bool {
     later
 }
 
+/// Both first-frame boot and the last macOS window can start a plugin before its window half.
+pub(super) fn start_deferred_app_half(app: &App, found: &sources::Found, entry: &str) {
+    let catalogs = found.origin.own_catalogs();
+    let folder = super::lifecycle::plugin_folder(&found.origin, &found.manifest.id);
+    let sources = found.origin.own_scripts(&folder, entry);
+    let opts = std::sync::Arc::new(found.options.clone().unwrap_or_else(|| serde_json::Value::Object(Default::default())));
+    app_half::ensure(app, found.tier, &found.manifest, catalogs, &found.origin, sources, None, opts, found.provenance.clone());
+}
+
 /// Advances deferred post-first-frame boot by one piece: starts the front plugin's `app_half`
 /// first when needed, otherwise pops and adopts the front plugin (putting newly-recorded bundled
 /// built-ins straight to sleep and persisting partial records immediately on `wasm32`).
 fn step_one_later(app: &mut App, tx: &mut Tx) {
     let Some(first) = app.plugins.boot.later().first() else { return };
-    if let Some(entry) = first.manifest.app.clone()
+    if let Some(entry) = first.manifest.app.as_deref()
         && first.error.is_none()
         && runs_here(&first.manifest)
         && !app.plugins.disabled.contains(&first.manifest.id)
@@ -362,13 +371,8 @@ fn step_one_later(app: &mut App, tx: &mut Tx) {
         && !app_half::runs(&first.manifest.id)
         && stores::answers_for(&first.manifest.id)
     {
-        let (manifest, catalogs) = (first.manifest.clone(), first.origin.own_catalogs());
-        first_screen::migrate_pairing_keep_screen_active(app, &manifest.id);
-        let folder = super::lifecycle::plugin_folder(&first.origin, &manifest.id);
-        let sources = first.origin.own_scripts(&folder, &entry);
-        let opts = std::sync::Arc::new(first.options.clone().unwrap_or_else(|| serde_json::Value::Object(Default::default())));
-        let prov = first.provenance.clone();
-        app_half::ensure(app, first.tier, &manifest, catalogs, &first.origin, sources, None, opts, prov);
+        first_screen::migrate_pairing_keep_screen_active(app, &first.manifest.id);
+        start_deferred_app_half(app, first, entry);
         tx.instant();
         return;
     }
@@ -426,6 +430,7 @@ fn start_one_later(app: &mut App, tx: &mut Tx) {
     if !app.plugins.boot.later().is_empty() {
         app.later(Box::new(start_one_later));
     } else {
+        super::poll_state::mark_dirty(app);
         crate::purge_free_pages_soft();
     }
 }
@@ -438,6 +443,7 @@ fn spawn_read_folders(app: &mut App) {
             adopt(app, found);
             folders_read(app);
             app.plugins.boot.step(BootEvent::FoldersLoaded);
+            super::poll_state::mark_dirty(app);
             tx.instant();
         }));
     });
@@ -657,11 +663,19 @@ pub(super) fn adopt_one(
     if existing.is_some() && replaces.is_none() && !shadows {
         return;
     }
-    let trust = Trust::at_launch(
+    let mut trust = Trust::at_launch(
         found.tier.needs_trust(),
         found.hash.as_deref().unwrap_or_default(),
         app.plugins.trusted.get(&id),
     );
+    if matches!(
+        &trust,
+        Trust::Unknown { hash }
+            if super::lifecycle::sync::is_trust_deferred(&id, found.tier, found.origin.dir(), hash)
+    ) {
+        let (deferred, _) = trust.step(crate::plugin_host::TrustEvent::Later);
+        trust = deferred;
+    }
     let first = if let Some(e) = found.error {
         LifeEvent::Refuse(e)
     } else if shadows || id == "opencode" {
@@ -709,18 +723,36 @@ pub(super) fn adopt_one(
     }
 }
 
+/// Rebuilds the folder hot-reload watcher keyed by `plugin_id` over only the live non-refused
+/// non-package owner of each plugin ID (`Tier::Package` directories—including failed reads—are
+/// watched by the coordinator's resync-only watcher in `runtime::sidecar`).
+pub(super) fn refresh_watcher(app: &mut App) {
+    if !(crate::flag("--plugin-hot") || (cfg!(debug_assertions) && !crate::headless())) {
+        app.plugins.watcher = None;
+        return;
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut dirs = Vec::new();
+    for p in &app.plugins.list {
+        if matches!(p.life, Life::Refused(_)) {
+            continue;
+        }
+        if !seen.insert(p.manifest.id.as_str()) {
+            continue;
+        }
+        if p.tier == Tier::Package {
+            continue;
+        }
+        if let Some(dir) = p.origin.dir() {
+            dirs.push((p.manifest.id.clone(), dir.to_owned()));
+        }
+    }
+    app.plugins.watcher = hot::spawn(dirs, app.plugins.waker.clone());
+}
+
 /// Every plugin is in: save-to-reload watches their folders, and `--plugin-index` lists them.
 fn folders_read(app: &mut App) {
-    if crate::flag("--plugin-hot") || (cfg!(debug_assertions) && !crate::headless()) {
-        let dirs = app
-            .plugins
-            .list
-            .iter()
-            .enumerate()
-            .filter_map(|(i, p)| Some((i, p.origin.dir()?.to_owned())))
-            .collect();
-        app.plugins.watcher = hot::spawn(dirs, app.plugins.waker.clone());
-    }
+    refresh_watcher(app);
     if crate::flag("--plugin-index") {
         contrib::print_index(app);
     }

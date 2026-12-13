@@ -33,7 +33,7 @@ use rune::Tracked;
 mod heard;
 mod vault;
 
-pub use heard::heard;
+pub use heard::{StreamPendingStats, discard_member_backlog, discard_server_backlog, heard, pending_stream_stats, take_resync_owed};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use vault::browser_rpc_ver;
@@ -57,6 +57,7 @@ struct Member {
     /// Stream events applied to the copy that it hasn't reacted to yet, in order.
     heard: VecDeque<Rc<Heard>>,
     view: View,
+    resync_owed: bool,
     /// Whether this window's plugins (or fixture recorder) currently listen for
     /// `session.tool.progress` metadata; updated on `join`, `leave`, and `heard`.
     wants_tool_progress_meta: bool,
@@ -119,7 +120,7 @@ impl ServerPeer {
     pub(crate) fn has_pending_events(&self, token: u64) -> bool {
         self.stream.events.has_pending()
             || !self.stream.pending.borrow().is_empty()
-            || self.members.borrow().iter().any(|m| m.token == token && !m.heard.is_empty())
+            || self.members.borrow().iter().any(|m| m.token == token && (!m.heard.is_empty() || m.resync_owed))
     }
 
     /// Approximate heap bytes retained by queued SSE events (`stream.events`, `stream.pending`)
@@ -435,6 +436,7 @@ fn push_member(
         wake,
         heard: VecDeque::new(),
         view: View::Current,
+        resync_owed: false,
         wants_tool_progress_meta,
         wants_tool_event_data,
     });

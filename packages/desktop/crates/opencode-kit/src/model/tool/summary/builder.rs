@@ -2,7 +2,7 @@ use std::num::NonZeroU64;
 
 use super::{
     BIT_BG_PLACEHOLDER, BIT_FROM_EXECUTE, BIT_HAS_CLEAN_OUTPUT, BIT_HAS_RAN, BIT_OUTPUT_HAS_URLS,
-    BIT_WIRE_RAN, CountKind, ExecuteFilesMeta, FileChangeStatus, InputScanResult, JobIdField,
+    BIT_WIRE_RAN, WAIT_SHIFT, CountKind, ExecuteFilesMeta, FileChangeStatus, InputScanResult, JobIdField,
     JobIdState, KnownStatus, MetaDetail, MetaFields, SummaryBits, ToolFileSummary, ToolSummary,
 };
 use crate::model::tool::output_scan::OutputFacts;
@@ -153,6 +153,7 @@ impl MetaSummaryBuilder {
         if out.has_clean_output { bits |= BIT_HAS_CLEAN_OUTPUT; }
         if out.has_urls { bits |= BIT_OUTPUT_HAS_URLS; }
         if out.is_bg_placeholder { bits |= BIT_BG_PLACEHOLDER; }
+        bits |= (out.wait as u8) << WAIT_SHIFT;
         ToolSummary {
             input,
             metadata_hash,

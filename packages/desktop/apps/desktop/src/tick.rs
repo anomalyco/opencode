@@ -503,6 +503,7 @@ impl Drop for SpanBatch<'_> { fn drop(&mut self) { self.finish(); } }
 fn run_poll_tail(s: &mut App, tx: &mut Tx, app_changed: bool) -> bool {
     crate::shell::memory_reclaim::poll(s, tx, app_changed);
     let pc = crate::shell::perf::poll(s, app_changed, tx);
+    incoming::flush_resync_sound(s);
     s.finish_tail_change(tx);
     crate::panels::state::flight::end_poll(s, tx);
     pc
@@ -517,6 +518,7 @@ fn run_poll_tail_profiled(batch: &mut SpanBatch<'_>, s: &mut App, tx: &mut Tx, a
         crate::shell::perf::poll(s, app_changed, tx)
     });
     batch.run_regular(tail_span, "poll.tail", || {
+        incoming::flush_resync_sound(s);
         s.finish_tail_change(tx);
         crate::panels::state::flight::end_poll(s, tx);
     });
@@ -735,6 +737,7 @@ fn hide_snapshot_due(s: &mut App, now: f64) -> bool {
 /// A window shown or hidden: hidden flushes restore/draft state asynchronously (obeying
 /// [`HIDE_SNAPSHOT_COOLDOWN_SECS`] and skipping forced mid-turn preview rewrites); `wasm32` also runs full rest.
 pub(crate) fn visibility(s: &mut App, shown: bool, tx: &mut Tx) {
+    incoming::on_visibility(s, shown, tx);
     let scheduler = s.kernel.scheduler.clone();
     scheduler.run_visibility(s, shown, tx);
     if !shown && s.persists() {

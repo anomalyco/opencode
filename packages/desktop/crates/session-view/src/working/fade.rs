@@ -41,17 +41,15 @@ pub struct Fades {
     /// (`timeline::tail::status_row`): held at `0.0` by `Tx::launch_gated` while the prompt
     /// bubble opening that turn flies into the timeline, then released to `1.0` on landing.
     pub pending_gate: Live<f32>,
-    /// The prompt whose bubble `Tx::launch_gated` last flew into the timeline (see [`Self::launch`]).
-    launched: RefCell<Launched>,
+    /// Only the delivered prompt owns the status gate. Image matches also happen
+    /// on undelivered steers and must not change that owner.
+    launched: RefCell<String>,
+    attachments: RefCell<Attachments>,
 }
 
-/// The last prompt bubble launched into the timeline, and how many launches there have been.
-/// The count keys the status line's match (`timeline::tail::status_row`), so a launch never
-/// pairs the last turn's line with the turn it opens and flies it across the rising bubble,
-/// while a steer delivered with nothing in flight still glides it down.
 #[derive(Debug, Default)]
-struct Launched {
-    count: u64,
+struct Attachments {
+    epoch: u64,
     prompt: String,
 }
 
@@ -64,6 +62,7 @@ impl Default for Fades {
             footer: Fade::default(),
             pending_gate: Live::new(1.0),
             launched: RefCell::default(),
+            attachments: RefCell::default(),
         }
     }
 }
@@ -133,41 +132,29 @@ impl Fades {
     }
     /// Ends the fades that are out by `now`. True when one did, so the lane builds again.
     pub fn settle(&mut self, now: f64) -> bool {
-        let left = self.working.settle(now);
-        if left { *self.activity.get_mut() = Activity::Empty; }
-        left | self.interrupted.settle(now) | self.footer.settle(now)
+        // The lane releases its label after the adjacent hint finishes leaving.
+        self.working.settle(now) | self.interrupted.settle(now) | self.footer.settle(now)
     }
     /// Prompt `prompt`'s bubble launches into the timeline: the gate `Tx::launch_gated` holds
     /// at 0 until it lands, noting the prompt so its own turn's lane waits for it ([`Self::launched`]).
     pub fn launch(&self, prompt: &str) -> Live<f32> {
-        let mut l = self.launched.borrow_mut();
-        l.count += 1;
-        l.prompt.clear();
-        l.prompt.push_str(prompt);
+        prompt.clone_into(&mut self.launched.borrow_mut());
         self.pending_gate.clone()
     }
-    /// Whether `prompt`'s bubble was the last launched: its turn's lane follows the gate, unseen
-    /// until it lands.
     pub fn launched(&self, prompt: &str) -> bool {
-        self.launched.borrow().prompt == prompt
+        self.launched.borrow().as_str() == prompt
     }
-    /// Takeoff epoch for `prompt` when it is the active launched prompt, pairing composer and
-    /// timeline `El::matched` image thumbnails without colliding across consecutive turns.
+    pub(crate) fn launch_attachments(&self, prompt: &str) {
+        let mut a = self.attachments.borrow_mut();
+        a.epoch = a.epoch.wrapping_add(1);
+        prompt.clone_into(&mut a.prompt);
+    }
+    pub(crate) fn attachment_epoch(&self) -> u64 {
+        self.attachments.borrow().epoch
+    }
     pub fn launched_epoch(&self, prompt: &str) -> Option<u64> {
-        let l = self.launched.borrow();
-        (l.prompt == prompt).then(|| l.count.saturating_sub(1))
-    }
-    /// Bumps the status-line match epoch without holding [`Self::pending_gate`]: for a
-    /// scrolled-up submit that cuts the timeline straight to the bottom while the composer
-    /// shrinks smoothly.
-    pub fn cut(&self) {
-        let mut l = self.launched.borrow_mut();
-        l.count += 1;
-        l.prompt.clear();
-    }
-    /// How many bubbles have launched, which keys the status line's match.
-    pub fn launches(&self) -> u64 {
-        self.launched.borrow().count
+        let a = self.attachments.borrow();
+        (a.prompt == prompt).then(|| a.epoch.wrapping_sub(1))
     }
     /// Opacity binding for a newly launched turn's `TurnTail` status lane (`tail::status_row`):
     /// stays hidden while the turn's opening prompt bubble flies in, then eases in over `140 ms`.

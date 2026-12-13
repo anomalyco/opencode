@@ -27,7 +27,7 @@ use opencode_kit::servers::ServerKey;
 use rune::{Tx, Waker};
 
 pub use actions::{Ask, Choice, Outcome};
-pub use events::notify_event;
+pub use events::{notify_event, notify_resync_request, notify_resync_session};
 pub use extensions::{
     EXT_CAP, clear_all_extensions, clear_extension, extension_notifications_allowed,
     has_extension_notifications, post_extension, strip_bidi, take_extension_evicted,
@@ -643,8 +643,7 @@ pub fn identify(product: &win_install::Product, headless: bool) {
     }
     #[cfg(target_os = "linux")]
     {
-        let entry = if matches!(option_env!("OPENCODE_RUNE_BUILD_CHANNEL"), Some("stable")) { win_install::STABLE_ID } else { "opencode-rune" };
-        if let Err(e) = rune_notify::register(&rune_notify::Identity::new(entry, product.name())) {
+        if let Err(e) = rune_notify::register(&rune_notify::Identity::new(product.linux_id(), product.name())) {
             eprintln!("notifications: {e}");
         }
         // Install the permission-change observer and start the non-blocking D-Bus backend probe

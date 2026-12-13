@@ -120,3 +120,28 @@ pub fn target_of(path: &Path) -> Option<PathBuf> {
         Some(PathBuf::from(String::from_utf16_lossy(&buf[..len])))
     }
 }
+
+/// The AppUserModelID (`PKEY_AppUserModel_ID`) stamped on the shortcut at `path`, if present.
+pub fn app_id_of(path: &Path) -> Option<String> {
+    if !path.is_file() {
+        return None;
+    }
+    com();
+    // SAFETY: COM calls on an object this function made; the returned `PROPVARIANT` is always
+    // released with `PropVariantClear` before returning.
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        let file: IPersistFile = link.cast().ok()?;
+        file.Load(&HSTRING::from(path.as_os_str()), STGM_READ).ok()?;
+        let store: IPropertyStore = link.cast().ok()?;
+        let mut value = store.GetValue(&PKEY_AppUserModel_ID).ok()?;
+        let inner = &value.Anonymous.Anonymous;
+        let id = if inner.vt == VT_LPWSTR && !inner.Anonymous.pwszVal.is_null() {
+            inner.Anonymous.pwszVal.to_string().ok()
+        } else {
+            None
+        };
+        _ = PropVariantClear(&mut value);
+        id
+    }
+}

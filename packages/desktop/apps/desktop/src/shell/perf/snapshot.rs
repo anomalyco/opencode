@@ -144,6 +144,10 @@ fn stage_name(s: FrameStage) -> &'static str {
         FrameStage::Input => "input",
         FrameStage::Motion => "motion",
         FrameStage::A11y => "a11y",
+        FrameStage::Poll => "poll",
+        FrameStage::Damage => "damage",
+        FrameStage::Occlude => "occlude",
+        FrameStage::Layers => "layers",
         _ => "other",
     }
 }

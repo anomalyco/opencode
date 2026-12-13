@@ -277,7 +277,14 @@ fn draw_group<S: TimelineHost>(
         // The rail only collapses open groups: while shutting it goes inert without changing its
         // `rail` -> `rail-line` node tree, so closing never morphs the 14 pt hover strip into a
         // 1 pt filled bar (`nested-rail.ts`, #460).
-        let rail = crate::style::nested_rail(&p, rail_top, rail_bottom, crate::disclosure::collapse_group::<S>(key.to_owned()));
+        // Keep the inset through step arrivals and folds. A rising tail already rides the
+        // bottom as a unit; a shutting group's steps hang outside its zero-height box.
+        let collapse = crate::disclosure::collapse_group::<S>(key.to_owned());
+        let rail = if open && !rising_tail && !settling_tail {
+            crate::style::growing_rail(&p, rail_top, rail_bottom, collapse)
+        } else {
+            crate::style::nested_rail(&p, rail_top, rail_bottom, collapse)
+        };
         let rail = if open { rail } else { rail.inert() };
         let list = col().key("steps").w_full().pt(top_gap).pb(pb).pl(14.0).transition(rune::Transition::none()).child(rail).child(list);
         // While rising open at the pinned end (or reversing shut from a partial rise), anchor

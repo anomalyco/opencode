@@ -305,6 +305,8 @@
   "rune.session.offlineCopy": "No se puede conectar con este servidor · se muestra lo que se cargó",
   "rune.session.reconnecting": "Reconectando…",
   "rune.session.slowCopy": "Este servidor tarda en responder · se muestra lo que se guardó",
+  "rune.session.jobResult": "Resultado en segundo plano",
+  "rune.session.status.waitingBackground": "Esperando a que termine el trabajo en segundo plano",
   "rune.session.status.waitingSubagent": "Esperando al subagente",
   "rune.session.status.waitingSubagents": "Esperando a los subagentes",
   "rune.session.untitled": "Sesión sin título",

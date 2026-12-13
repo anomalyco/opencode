@@ -72,9 +72,15 @@ pub(in crate::timeline) fn sealed_row<S: TimelineHost>(
     let h = if reply.is_none() { height } else { y + COPY };
     let mut lane = rune::el().w_full().h(h).frame_motion(INSTANT).opacity_motion(INSTANT)
         .hover_group_shared(settled_hover(hover_id)).hover_group_focus().hover_motion(INSTANT, INSTANT);
-    if let Some((f, key, _)) = sealing && f.working.is_visible_for(key) {
-        lane = lane.child(super::status_row(s, p, &t.session, key, &f.activity.borrow(), false, true, false, false, false, Some(f)));
+    if let Some((f, key, _)) = sealing {
+        let activity = f.activity.borrow();
+        let drawn = f.working.is_visible_for(key);
+        let hint = super::status_hint(s, p, &t.session, row_key, &activity);
+        if drawn || hint.is_some() {
+            lane = lane.child(super::status_row(s, p, &t.session, row_key, &activity, false, drawn, false, hint, false, Some(f)));
+        }
     }
+    if reply.is_none() && !interrupted { return super::wrap_tail(lane, None, Vec::new()); }
     let lane = lane.child(footer(s, p, t, reply, sources.as_ref(), interrupted, shown, keep_copy, tracks, mask, y));
     let plugin_footer = if s.message_footer_version() != 0 {
         turn_footer_info(t, reply.unwrap_or(anchor), true).map_or_else(Vec::new, |info| s.message_footer(p, &info))

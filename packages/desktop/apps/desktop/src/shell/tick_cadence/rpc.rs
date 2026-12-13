@@ -49,10 +49,10 @@ pub(crate) struct LineRevealStamp {
     flags: u8,
 }
 
-/// Matches `session_view::line_reveal::wake::EARLY_WAKE_GUARD`.
-pub(crate) const LINE_REVEAL_EARLY_WAKE_GUARD: f64 = 1e-4;
-/// Matches `session_view::line_reveal::drip::MAX_ARMED_SPAN` (guards against backward clock jumps).
-pub(crate) const LINE_REVEAL_MAX_ARMED_SPAN: f64 = 0.25;
+pub(crate) use session_view::line_reveal::{
+    EARLY_WAKE_GUARD as LINE_REVEAL_EARLY_WAKE_GUARD,
+    MAX_ARMED_SPAN as LINE_REVEAL_MAX_ARMED_SPAN,
+};
 
 /// Explicit settle state machine for `"line_reveal.poll"` (`SKIP_LINE_REVEAL_QUIET`).
 #[derive(Clone, Copy, Default)]
@@ -119,8 +119,8 @@ pub(crate) fn step_line_reveal_quiet(state: &mut LineRevealQuiet, event: LineRev
 /// zero allocations, direct `Hold::next_wake_due()` read).
 pub(crate) fn capture_line_reveal_stamp(s: &App, tx: &Tx) -> (LineRevealStamp, Option<f64>) {
     let drip_enabled = session_view::experiments::drip(Tracked::untracked(&s.diag.knobs).as_ref());
-    let visible =
-        drip_enabled && tx.window_visible() && session_view::TimelineHost::is_timeline_visible(s);
+    // Even without pacing, the watched view owns the boundary between restored and live ink.
+    let visible = tx.window_visible() && session_view::TimelineHost::is_timeline_visible(s);
     let active_route = if visible {
         match Tracked::untracked(&s.route) {
             crate::Route::Session { server, id }

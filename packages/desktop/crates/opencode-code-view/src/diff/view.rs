@@ -21,6 +21,7 @@ use crate::{BAR_W, CodeLook, GAP_H, HEADER_H, LINE_H, NOTE_H, expand_tabs};
 
 type Get<S> = Rc<dyn Fn(&S) -> &DiffDocState>;
 type GetMut<S> = Rc<dyn Fn(&mut S) -> &mut DiffDocState>;
+type FileCounts<S> = Rc<dyn Fn(&S, usize, &FileDiff) -> (usize, usize)>;
 
 const STATUS_TY: TextStyle = TextStyle::new(11.0, 530.0).lh(11.0).tracking(-0.04).features("'tnum' 1, 'lnum' 1");
 const NAME_TY: TextStyle = TextStyle::new(13.0, 530.0).lh(16.0).tracking(-0.04).features("'tnum' 1, 'lnum' 1");
@@ -56,12 +57,13 @@ pub struct DiffViewer<S> {
     whole: bool,
     overview: bool,
     on_fetch_text: Option<Rc<dyn Fn(&mut S, usize)>>,
+    file_counts: Option<FileCounts<S>>,
     notes: Option<Rc<dyn LineNotes<S>>>,
 }
 
 impl<S: 'static> DiffViewer<S> {
     pub fn new(key: impl Into<String>, get: impl Fn(&S) -> &DiffDocState + 'static, get_mut: impl Fn(&mut S) -> &mut DiffDocState + 'static) -> Self {
-        Self { key: key.into(), get: Rc::new(get), get_mut: Rc::new(get_mut), sticky_headers: true, whole: false, overview: false, on_fetch_text: None, notes: None }
+        Self { key: key.into(), get: Rc::new(get), get_mut: Rc::new(get_mut), sticky_headers: true, whole: false, overview: false, on_fetch_text: None, file_counts: None, notes: None }
     }
 
     pub fn notes(mut self, notes: Rc<dyn LineNotes<S>>) -> Self { self.notes = Some(notes); self }
@@ -70,6 +72,7 @@ impl<S: 'static> DiffViewer<S> {
     /// Enables the right-edge Review overview & hunk navigator rail (default `false`).
     pub fn overview(mut self, enabled: bool) -> Self { self.overview = enabled; self }
     pub fn on_fetch_text(mut self, f: impl Fn(&mut S, usize) + 'static) -> Self { self.on_fetch_text = Some(Rc::new(f)); self }
+    pub fn file_counts(mut self, f: impl Fn(&S, usize, &FileDiff) -> (usize, usize) + 'static) -> Self { self.file_counts = Some(Rc::new(f)); self }
 
     pub fn build(self, s: &S, p: &Pal) -> El {
         let (k, st) = (kit(p), (self.get)(s));
@@ -86,7 +89,7 @@ impl<S: 'static> DiffViewer<S> {
             .header_height(if hide_hdr { 0.0 } else { HEADER_H })
             .scroll_bar_styled(crate::scroll_bar(p))
             .marks(move |s: &S, f, at| (mg)(s).find_marks(f, at));
-        if !hide_hdr { dv = bind_file_header(dv, *p, get.clone(), get_mut.clone()); }
+        if !hide_hdr { dv = bind_file_header(dv, *p, get.clone(), get_mut.clone(), self.file_counts); }
         if let Some(cb) = self.on_fetch_text { dv = dv.on_fetch_text(move |s: &mut S, f, _| cb(s, f)); }
         if show_overview {
             let vp = st.overview.viewport_handle();
@@ -142,12 +145,15 @@ impl<S: 'static> DiffViewer<S> {
     }
 }
 
-fn bind_file_header<S: 'static>(dv: DiffView<S>, pal: Pal, get: Get<S>, get_mut: GetMut<S>) -> DiffView<S> {
+fn bind_file_header<S: 'static>(dv: DiffView<S>, pal: Pal, get: Get<S>, get_mut: GetMut<S>, file_counts: Option<FileCounts<S>>) -> DiffView<S> {
     dv.file_header(move |s: &S, f, collapsed| {
         let Some(file) = (get)(s).files().get(f) else { return el() };
         let (pm, pg) = (get_mut.clone(), get.clone());
         let lbl = if collapsed { opencode_i18n::t!("rune.diff.expandFile") } else { opencode_i18n::t!("rune.diff.collapseFile") };
-        default_file_header(&pal, file.path(), file.status, file.additions(), file.deletions())
+        let (adds, dels) = file_counts
+            .as_ref()
+            .map_or_else(|| (file.additions(), file.deletions()), |counts| counts(s, f, file));
+        default_file_header(&pal, file.path(), file.status, adds, dels)
             .role("button").label(lbl).expanded(!collapsed)
             .on_press(move |s: &mut S, tx: &mut Tx| {
                 tx.instant();

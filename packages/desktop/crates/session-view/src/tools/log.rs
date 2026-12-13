@@ -305,6 +305,12 @@ pub fn visible<S: TimelineHost>(
     linked: bool,
     height: f32,
 ) -> El {
+    rows::<S>(p, raw, font, ink, linked, height).w_full()
+}
+
+/// Let a folding command stretch its virtual list past the clip's trailing
+/// margin until the open section's width is available.
+pub(super) fn rows<S: TimelineHost>(p: &Pal, raw: &str, font: TextStyle, ink: Color, linked: bool, height: f32) -> El {
     let show = move |p: &Pal, line: &str| {
         let line = if linked {
             super::plain::clean(line)
@@ -329,7 +335,6 @@ pub fn visible<S: TimelineHost>(
     let p = *p;
     let row_count = chunks.ends.len();
     col()
-        .w_full()
         .key("log-rows")
         .growth(GrowthSpec::default())
         .virtual_rows(

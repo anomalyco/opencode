@@ -341,6 +341,7 @@ enum HandoffNext<'a> {
 struct SyncUpdate {
     active_sid: Option<String>,
     active_has_prose: bool,
+    steady_changed: bool,
     handoff: Option<Handoff>,
     landing: landings::Change,
     shown: Option<Option<(String, &'static str)>>,
@@ -352,11 +353,14 @@ struct SyncUpdate {
 
 fn eval_sync<S: TimelineHost>(
     s: &S, clock: f64, active_sid: Option<&str>, active_live: bool,
-    turn_info: Option<(&str, Option<&LandingOwner>, &str)>, steady_changed: bool, check_tracked: bool,
+    turn_info: Option<(&str, Option<&LandingOwner>, &str)>, check_tracked: bool,
 ) -> Option<SyncUpdate> {
     let w = s.working_state();
     let active_draining = active_sid.zip(turn_info.and_then(|(_, r, _)| r)).is_some_and(|(id, owner)| s.line_hold().is_draining(id, &owner.reply_id));
     let landing = w.landing_change(active_sid, turn_info, active_live || active_draining);
+    let steady_changed = step_steady(s, clock, matches!(landing, landings::Change::Replace { seal: true, .. }));
+    let gated = active_live && w.fades.pending_gate.get() == 0.0
+        && turn_info.is_some_and(|(_, _, prompt)| w.fades.launched(prompt));
     let turn_info = turn_info.map(|(run, owner, _)| (run, owner));
     let active_has_prose = turn_info.is_some_and(|(_, r)| r.is_some());
     let active_run = active_sid.filter(|_| active_live).map(|id| (id, s.run_state(id)));
@@ -406,7 +410,7 @@ fn eval_sync<S: TimelineHost>(
     let same_activity = w.last_activity.as_ref().map(|(sid, act)| (sid.as_str(), *act)) == next_activity;
     let words = raw;
     let same_words = w.shown.as_ref().map(|(a, x)| (a.as_str(), *x)) == words;
-    let clear_relabel = quiet && w.relabeled != Relabel::Steady;
+    let clear_relabel = (quiet || gated) && w.relabeled != Relabel::Steady;
     // Collect newly ended and started tracked sessions in a single pass so `sync_with` applies
     // the exact delta without running a second `for_each_tracked_session` + `subtree_busy` scan.
     let (mut ended_sessions, mut started_sessions) = (Vec::new(), Vec::new());
@@ -438,7 +442,7 @@ fn eval_sync<S: TimelineHost>(
     // New words on the same run: the pass under way carries on from where it was rather than
     // the sweep starting afresh (`Relabel::Finishing`), so its light never jumps.
     // No visible pass to finish if the launch gate is still holding these words back.
-    let relabel = if w.fades.pending_gate.get() == 0.0 { Some(Relabel::Steady) } else if quiet {
+    let relabel = if gated || quiet {
         clear_relabel.then_some(Relabel::Steady)
     } else {
         match (&w.shown, words) {
@@ -457,8 +461,7 @@ fn eval_sync<S: TimelineHost>(
     };
     Some(SyncUpdate {
         active_sid: active_sid.map(str::to_owned),
-        active_has_prose,
-        handoff,
+        active_has_prose, steady_changed, handoff,
         landing,
         shown: (!same_words).then(|| words.map(|(id, words)| (id.to_owned(), words))),
         relabel,
@@ -545,7 +548,6 @@ fn sync_with<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx, check_tracked: bool)
     let clock = s.clock();
     let landing_acked = release_resting_landing(s, tx);
     s.working_state().poll_clock.set(clock);
-    let steady_changed = step_steady(s, clock);
     let labels_settled = crate::turns::settle_due(clock);
     let sr: &S = s;
     let active_sid = sr.active_session_id();
@@ -554,8 +556,8 @@ fn sync_with<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx, check_tracked: bool)
         active_live || sr.working_state().tracks_turn(id) || sr.line_hold().has_draining(id)
     });
     let update = match active_sid.filter(|_| need_turn_info) {
-        Some(sid) => read_turn_info(sr, sid, |info| eval_sync(sr, clock, active_sid, active_live, info, steady_changed, check_tracked)),
-        None => eval_sync(sr, clock, active_sid, active_live, None, steady_changed, check_tracked),
+        Some(sid) => read_turn_info(sr, sid, |info| eval_sync(sr, clock, active_sid, active_live, info, check_tracked)),
+        None => eval_sync(sr, clock, active_sid, active_live, None, check_tracked),
     };
     let Some(update) = update else {
         if labels_settled {
@@ -576,7 +578,7 @@ fn sync_with<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx, check_tracked: bool)
     if let Some(handoff) = update.handoff { working.handoff = handoff; }
     if let Some(shown) = update.shown { working.shown = shown; }
     if let Some(next_activity) = update.next_activity { working.last_activity = next_activity; }
-    let mut may_start_fade = words_changed || steady_changed || handoff_changed || activity_changed;
+    let mut may_start_fade = words_changed || update.steady_changed || handoff_changed || activity_changed;
     let mut active_changed = may_start_fade || fades_settled || labels_settled || landing_acked;
     let mut changed = active_changed;
     // Advance fades in background when a turn settles while scrolled offscreen so scrolling back
@@ -632,23 +634,24 @@ fn sync_with<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx, check_tracked: bool)
 /// Steps the active session's [`Steady`] line by what its run reads as now without dirtying
 /// `Tracked<Working>`. True only when the line's visible output (`(session, shown, heading)`)
 /// changed; suppressed blips mutate pending settle timing inside `RefCell<Steady>` and return false.
-fn step_steady<S: TimelineHost>(s: &S, clock: f64) -> bool {
+fn step_steady<S: TimelineHost>(s: &S, clock: f64, new_turn: bool) -> bool {
+    if new_turn { *s.working_state().steady.borrow_mut() = Steady::Idle; }
     let seen = s.active_session_id().and_then(|id| crate::run_state::derive_raw(s, id).activity().map(|a| (id, a)));
     let detail = s.timeline_detail();
     let separate = detail.placement(crate::detail::Category::Thinking) == crate::detail::Placement::Separate;
     let holds = seen.is_some_and(|(id, a)| s.working_state().steady.borrow().holds_thinking(id, a, separate));
     let thought_folded = holds && seen.is_some_and(|(id, _)| crate::run_state::thought_folded_in_group(s, id, &detail));
-    // The heading only shows where thoughts group into the status line (`tail::turn_tail`).
-    let heading = seen.filter(|(_, a)| *a == LiveActivity::Thinking).and_then(|(id, _)| {
-        s.with_transcript(id, |t| crate::timeline::tail::grouped_live_thoughts(s, t, true, true, &detail).and_then(|lt| lt.heading)).flatten()
-    });
     let w = s.working_state();
     let timing = w.timing_for(s.knobs());
     let mut steady = w.steady.borrow_mut();
-    let fx = steady::step(
-        &mut steady,
-        steady::Event::Seen { active: seen, heading, now: clock, timing, separate, thought_folded },
-    );
+    let event = steady::Event::Seen { active: seen, now: clock, timing, separate, thought_folded };
+    let fx = steady::step(&mut steady, event, |shown| match (seen, shown) {
+        (Some((id, LiveActivity::Thinking)), LiveActivity::Thinking) => s.with_transcript(id, |t| {
+            crate::timeline::tail::grouped_live_thoughts(s, t, true, true, &detail).and_then(|lt| lt.heading)
+        }).flatten(),
+        (Some((id, _)), LiveActivity::WaitingBackground) => s.background_wait_detail(id),
+        _ => None,
+    });
     w.steady_due.set(steady.due(timing));
     fx.changed
 }

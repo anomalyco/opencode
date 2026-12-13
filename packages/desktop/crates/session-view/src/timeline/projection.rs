@@ -111,7 +111,7 @@ pub(super) struct Tail {
     pub(super) queued: Option<String>,
     inbox: u64,
     actions: Option<MsgIx>,
-    /// Bit 0 = `older`, bit 1 = `busy`, bits 2..=8 = newest-span status flags.
+    /// Bit 0 = `older`, bit 1 = `busy`, bits 2..=9 = newest-span status flags.
     flags: u16,
 }
 
@@ -334,7 +334,8 @@ fn tail_of<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs) -> Tail {
         | (u16::from(!inp.pending.is_empty()) << 5)
         | (u16::from(s.working_label_for(sid).is_some()) << 6)
         | (u16::from(s.session_waiting(sid).is_some()) << 7)
-        | (u16::from(s.subagents_awaited(sid) > 0) << 8);
+        | (u16::from(s.subagents_awaited(sid) > 0) << 8)
+        | (u16::from(inp.hint_footer.is_some()) << 9);
     Tail { queued: inp.queued.map(str::to_owned), inbox: inbox_hash(s, t, inp.shown), actions: inp.actions, flags }
 }
 
@@ -343,7 +344,7 @@ fn tail_of<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs) -> Tail {
 #[allow(clippy::too_many_arguments)]
 fn first<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, global: Global, version: u64, tail: Tail, partial: bool) -> Session {
     let messages = &t.messages[..inp.shown];
-    let start = newest_start(messages, 0);
+    let start = newest_start(messages, 0, inp.hint_footer);
     let newest = (start..inp.shown, span::project(s, t, inp, start..inp.shown, true));
     let mut spans = Vec::new();
     let mut top = start;
@@ -435,7 +436,7 @@ fn update<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session, 
     if from > messages.len() || (from > 0 && !span::boundary(messages, from)) {
         return Err(k.global);
     }
-    let start = newest_start(messages, from);
+    let start = newest_start(messages, from, inp.hint_footer);
     if from < start {
         let mut added = Vec::new();
         while from < start {
@@ -506,8 +507,11 @@ fn fill<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session) ->
 fn next_heights_generation() -> u64 { let n = HEIGHTS_GENERATION.get().wrapping_add(1); HEIGHTS_GENERATION.set(n); n }
 
 /// Where the newest span starts: the last prompt after `from` a span can start at, else `from`.
-fn newest_start(messages: &[Message], from: usize) -> usize {
-    (from + 1..messages.len()).rev().find(|&c| span::boundary(messages, c)).unwrap_or(from)
+fn newest_start(messages: &[Message], from: usize, hint: Option<MsgIx>) -> usize {
+    // Keep the temporary footer out of frozen history. At fade end the
+    // next prompt can split the span normally, dropping the empty footer.
+    let end = hint.map_or(messages.len(), |i| i.get() + 1);
+    (from + 1..end).rev().find(|&c| span::boundary(messages, c)).unwrap_or(from)
 }
 
 /// The span just above message `top`: from the latest prompt a span can start at, at or above

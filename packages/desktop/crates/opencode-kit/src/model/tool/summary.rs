@@ -232,6 +232,17 @@ const BIT_WIRE_RAN: u8 = 1 << 2;
 const BIT_HAS_CLEAN_OUTPUT: u8 = 1 << 3;
 const BIT_OUTPUT_HAS_URLS: u8 = 1 << 4;
 const BIT_BG_PLACEHOLDER: u8 = 1 << 5;
+const WAIT_SHIFT: u32 = 6;
+
+/// A claimed job result is delivered here instead of in a separate notice.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum WaitOutput {
+    #[default]
+    StatusOnly,
+    Result,
+    FailedResult,
+}
 
 #[derive(Clone, Copy, Debug, Default, Eq)]
 struct SummaryBits(u8);
@@ -311,6 +322,13 @@ impl ToolSummary {
     pub fn output_has_urls(&self) -> bool { self.bits.0 & BIT_OUTPUT_HAS_URLS != 0 }
     /// Whether settled output matches the server's backgrounded `execute` placeholder for `jobID`.
     pub fn is_bg_placeholder(&self) -> bool { self.bits.0 & BIT_BG_PLACEHOLDER != 0 }
+    pub fn wait_output(&self) -> WaitOutput {
+        match self.bits.0 >> WAIT_SHIFT {
+            1 => WaitOutput::Result,
+            2 => WaitOutput::FailedResult,
+            _ => WaitOutput::StatusOnly,
+        }
+    }
     /// Precomputed `\n`-delimited line count of cleaned, trimmed output for collapsed `execute` rows.
     pub fn clean_output_lines(&self) -> Option<usize> {
         let n = match &self.meta {

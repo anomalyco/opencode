@@ -76,6 +76,12 @@ impl Transcript {
 
     /// Verified append-only lineage proof for `Part::Text` at `(message, part)`.
     pub fn text_append_proof(&self, message: usize, part: usize) -> Option<TextAppendProof> {
+        self.text_append_lineage(message, part).map(|(proof, _)| proof)
+    }
+
+    /// Verified append proof and the byte length *before* this epoch. Unlike
+    /// `prev_len`, that boundary survives several appends between paints.
+    pub fn text_append_lineage(&self, message: usize, part: usize) -> Option<(TextAppendProof, usize)> {
         let Message::Assistant(a) = self.messages.get(message)? else { return None };
         let Some(Part::Text { text }) = a.parts.get(part) else { return None };
         let part_gen = a.part_gen(part)?;
@@ -87,10 +93,10 @@ impl Transcript {
         let Message::Assistant(a) = self.messages.get(message)? else { return None };
         let Some(Part::Reasoning { text, .. }) = a.parts.get(part) else { return None };
         let part_gen = a.part_gen(part)?;
-        self.append_proofs.proof_for(&a.id, part, part_gen, text.len())
+        self.append_proofs.proof_for(&a.id, part, part_gen, text.len()).map(|(proof, _)| proof)
     }
 
-    /// Owned heap bytes retained by the per-transcript streaming append-proof sidecar (`0` when idle).
+    /// Owned heap bytes retained by the per-transcript streaming append-proof sidecar (including the final delivery).
     pub fn append_proof_bytes(&self) -> usize { self.append_proofs.heap_bytes() }
 
     fn last_assistant_mut(&mut self, pred: impl Fn(&Assistant) -> bool) -> Option<(usize, &mut Assistant)> {
@@ -322,10 +328,10 @@ impl Transcript {
                     retain_streaming_parts(m.id(), &keep_streaming);
                 }
                 if message_eq(slot, &m) { continue; }
-                if is_assistant || matches!(*slot, Message::Assistant(_)) {
-                    self.append_proofs.step(AppendEvent::InvalidateMessage { msg_id: m.id() });
-                }
                 restamp_message(&mut m);
+                if is_assistant || matches!(*slot, Message::Assistant(_)) {
+                    self.append_proofs.step(AppendEvent::Refresh { old: slot, new: &m });
+                }
                 let old = std::mem::replace(&mut self.messages[index], m);
                 self.index.get_mut().on_replace(index, &old, &self.messages, self.structural_rev);
                 changed = changed.min(index);
@@ -577,10 +583,10 @@ impl Transcript {
                 let was_synced = self.index.get_mut().is_synced(&self.messages, self.structural_rev);
                 let before = self.messages.len();
                 clear_streaming_transcript(&self.messages);
-                self.append_proofs.step(AppendEvent::ClearAll);
                 self.advance_structural_rev();
                 self.index.get_mut().on_meta_only(was_synced, &self.messages, self.structural_rev);
                 let ending = !(ty == "session.execution.interrupted" && d["reason"] == "shutdown");
+                if ending { self.append_proofs.step(AppendEvent::Finish(&self.messages)); }
                 let pushed_idle = ending && self.apply_idle(d);
                 let mut low = pushed_idle.then_some(before);
                 if let Some((idx, a)) = self.last_assistant_mut(|_| true) {
@@ -686,27 +692,25 @@ impl Transcript {
                 unmark_streaming(&mid, want_text, stream_ordinal(&a.parts, want_text, ordinal));
                 let idx = slot(&a.parts, want_text, ordinal).or_else(|| slot(&a.parts, want_text, None));
                 if let Some(k) = idx {
-                    let (before_gen, had_full) = (a.part_gen(k), full.is_some());
-                    let mut final_len = 0usize;
-                    a.parts.update(k, |part| match part {
-                        Part::Text { text } => {
-                            if let Some(f) = full { text.replace_live(f.to_owned()); }
-                            text.shrink_live_slack();
-                            final_len = text.len();
-                        }
-                        Part::Reasoning { text, completed, .. } => {
+                    let before_gen = a.part_gen(k);
+                    let replaced = if want_text {
+                        let changed = a.parts.finish_text(k, full);
+                        if let Some(phase) = super::TextPhase::parse(&d["native"]["phase"]) { a.set_text_phase(k, phase); }
+                        changed
+                    } else {
+                        let len = a.parts.update(k, |part| {
+                            let Part::Reasoning { text, completed, .. } = part else { unreachable!() };
                             if let Some(f) = full { text.set_settled(f); } else { text.settle(); }
                             *completed = OptTimestamp::some(now);
-                            final_len = text.len();
+                            text.len()
+                        })?;
+                        if full.is_none() && let Some(after_gen) = a.part_gen(k) {
+                            self.append_proofs.step(AppendEvent::NoopGenBump { msg_id: &mid, part_idx: k, before_gen, after_gen, len });
                         }
-                        Part::Tool(_) => {}
-                    });
-                    if want_text && let Some(phase) = super::TextPhase::parse(&d["native"]["phase"]) { a.set_text_phase(k, phase); }
-                    let after_gen = (!had_full).then(|| a.part_gen(k)).flatten();
-                    if had_full {
+                        full.is_some()
+                    };
+                    if replaced {
                         self.append_proofs.step(AppendEvent::InvalidatePart { msg_id: &mid, part_idx: k });
-                    } else if let Some(after_gen) = after_gen {
-                        self.append_proofs.step(AppendEvent::NoopGenBump { msg_id: &mid, part_idx: k, before_gen, after_gen, len: final_len });
                     }
                 } else {
                     let f = full?;
@@ -772,7 +776,7 @@ impl Transcript {
                 };
                 let was_synced = self.index.get_mut().is_synced(&self.messages, self.structural_rev);
                 clear_streaming_transcript(&self.messages[at..]);
-                self.append_proofs.step(AppendEvent::InvalidateMessages(&self.messages[at..]));
+                self.append_proofs.step(AppendEvent::ClearAll);
                 if was_synced {
                     self.index.get_mut().before_truncate(at, &self.messages);
                 }
