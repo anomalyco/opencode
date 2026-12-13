@@ -84,7 +84,7 @@ if [ "$assemble_only" = 1 ]; then
   [ -n "$out" ] || { echo "Missing output zip path for --assemble-only" >&2; exit 1; }
   mkdir -p "$(dirname "$out")"
   rm -f "$out"
-  /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$app" "$out"
+  /usr/bin/ditto -c -k --norsrc --keepParent "$app" "$out"
   echo "Assembled unsigned macOS $arch office engine at $out"
   exit 0
 fi
@@ -95,7 +95,7 @@ codesign --force --sign - "$app"
 name="OpenCode-Office-Engine-$version-macos-$arch.zip"
 zip="$out/$name"
 rm -f "$zip"
-/usr/bin/ditto -c -k --sequesterRsrc --keepParent "$app" "$zip"
+/usr/bin/ditto -c -k --norsrc --keepParent "$app" "$zip"
 size=$(stat -f %z "$zip")
 sha=$(shasum -a 256 "$zip" | awk '{print $1}')
 printf '{"release":{"version":"%s","targets":{"macos-%s":{"url":"%s","size":%s,"sha256":"%s"}}}}\n' \

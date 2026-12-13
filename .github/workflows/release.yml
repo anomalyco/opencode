@@ -414,6 +414,53 @@ jobs:
           name: build-docker
           path: dist/docker
 
+  # Plans sidecar engines independently from the CLI release plan so engine feed outages never block CLI releases.
+  # Runs only on dev (schedule or unversioned dispatch, serialized under one concurrency group) and pr dry-runs.
+  plan-engines:
+    needs: [plan]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.plan.outputs.channel == 'dev' || needs.plan.outputs.channel == 'pr') }}
+    runs-on: ubuntu-24.04
+    permissions: { contents: read }
+    outputs:
+      browser_engine: ${{ steps.plan.outputs.browser_engine }}
+      browser_cef: ${{ steps.plan.outputs.browser_cef }}
+      cef_version: ${{ steps.plan.outputs.cef_version }}
+      browser_version: ${{ steps.plan.outputs.browser_version }}
+      browser_release_version: ${{ steps.plan.outputs.browser_release_version }}
+      office_engine: ${{ steps.plan.outputs.office_engine }}
+      office_version: ${{ steps.plan.outputs.office_version }}
+      office_release_version: ${{ steps.plan.outputs.office_release_version }}
+    steps:
+      - name: Check out release scripts and engine versions
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: |
+            /.github/release/
+            /packages/desktop/apps/browser-engine/Cargo.lock
+            /packages/desktop/crates/browser-pane/src/installer.rs
+            /packages/desktop/apps/office-engine/Cargo.lock
+            /packages/desktop/features/office/src/engine/installer.rs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - id: plan
+        name: Plan sidecar engines
+        run: bash .github/release/engine-feed.sh --plan-all | tee -a "$GITHUB_OUTPUT"
+
+  build-engines:
+    needs: [plan-engines, tag]
+    if: ${{ !cancelled() && needs.tag.result == 'success' && (needs.plan-engines.outputs.browser_engine == 'true' || needs.plan-engines.outputs.office_engine == 'true') }}
+    permissions: { contents: read }
+    uses: ./.github/workflows/_build-engines.yml
+    with:
+      sha: ${{ needs.tag.outputs.sha }}
+      browser_engine: ${{ needs.plan-engines.outputs.browser_engine == 'true' }}
+      browser_cef: ${{ needs.plan-engines.outputs.browser_cef == 'true' }}
+      cef_version: ${{ needs.plan-engines.outputs.cef_version }}
+      browser_version: ${{ needs.plan-engines.outputs.browser_version }}
+      office_engine: ${{ needs.plan-engines.outputs.office_engine == 'true' }}
+      office_version: ${{ needs.plan-engines.outputs.office_version }}
+
   # Desktop release jobs are paused while Electron is replaced by OpenCode (Rune); the unified Rune desktop release
   # pipeline lands in a follow-up PR.
 
@@ -508,7 +555,7 @@ jobs:
           signing-account-name: ${{ vars.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME }}
           certificate-profile-name: ${{ vars.AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE }}
           files-folder: ${{ runner.temp }}\work
-          files-folder-filter: exe,node
+          files-folder-filter: ${{ env.AZURE_SIGN_FILTER || 'exe,node' }}
           files-folder-recurse: true
           exclude-environment-credential: true
           exclude-workload-identity-credential: true
@@ -562,6 +609,121 @@ jobs:
         with:
           name: sign-windows-helpers
           path: ${{ runner.temp }}/work
+
+  sign-engines-macos:
+    needs: [plan, plan-engines, build-engines]
+    if: ${{ !cancelled() && !failure() && needs.build-engines.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix: { arch: [arm64, x64] }
+    runs-on: macos-26
+    timeout-minutes: 90
+    environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
+    permissions: { contents: read, id-token: write }
+    env: &engine-env
+      OPENCODE_DRY_RUN: ${{ needs.plan.outputs.dry_run }}
+      BROWSER_ENGINE: ${{ needs.plan-engines.outputs.browser_engine }}
+      BROWSER_CEF: ${{ needs.plan-engines.outputs.browser_cef }}
+      CEF_VERSION: ${{ needs.plan-engines.outputs.cef_version }}
+      BROWSER_VERSION: ${{ needs.plan-engines.outputs.browser_version }}
+      BROWSER_RELEASE_VERSION: ${{ needs.plan-engines.outputs.browser_release_version }}
+      OFFICE_ENGINE: ${{ needs.plan-engines.outputs.office_engine }}
+      OFFICE_VERSION: ${{ needs.plan-engines.outputs.office_version }}
+      OFFICE_RELEASE_VERSION: ${{ needs.plan-engines.outputs.office_release_version }}
+    outputs:
+      digest_arm64: ${{ steps.digest.outputs.digest_arm64 }}
+      digest_x64: ${{ steps.digest.outputs.digest_x64 }}
+    steps:
+      - *checkout-release
+      - uses: ./.github/release/download
+        with:
+          pattern: build-engines-macos-${{ matrix.arch }}
+          digests: build-engines-macos-${{ matrix.arch }}=${{ needs.build-engines.outputs[format('digest_macos_{0}', matrix.arch)] }}
+          require-digests: "true"
+      - *configure-release-role
+      - name: Import certificate
+        if: needs.plan.outputs.dry_run != 'true'
+        env: *aws-step
+        run: bash .github/release/with-secrets.sh APPLE_SIGNING_CERTIFICATE=shared/APPLE_SIGNING_CERTIFICATE -- bash .github/release/import-certificate.sh
+      - name: Sign and notarize engines
+        env:
+          AWS_ACCESS_KEY_ID: ${{ steps.aws.outputs.aws-access-key-id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.aws.outputs.aws-secret-access-key }}
+          AWS_SESSION_TOKEN: ${{ steps.aws.outputs.aws-session-token }}
+          APPLE_NOTARY_KEY_ID: ${{ vars.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ vars.APPLE_NOTARY_ISSUER_ID }}
+          ARCH: ${{ matrix.arch }}
+        run: bash .github/release/with-secrets.sh APPLE_NOTARY_KEY=shared/APPLE_NOTARY_KEY -- bash .github/release/sign-macos-bundle.sh --sign-engines "$ARCH" "$RUNNER_TEMP/in/build-engines-macos-$ARCH" "$RUNNER_TEMP/out"
+      - id: upload
+        uses: ./.github/release/upload
+        with: { name: "sign-engines-macos-${{ matrix.arch }}", path: "${{ runner.temp }}/out", retention-days: "7" }
+      - id: digest
+        run: echo "digest_${{ matrix.arch }}=${{ steps.upload.outputs.digest }}" >> "$GITHUB_OUTPUT"
+      - name: Delete keychain
+        if: always() && needs.plan.outputs.dry_run != 'true'
+        run: rm -f "$RUNNER_TEMP/cert.p12"; security delete-keychain build.keychain || true
+
+  sign-engines-windows:
+    needs: [plan, plan-engines, build-engines]
+    if: ${{ !cancelled() && !failure() && needs.build-engines.result == 'success' }}
+    runs-on: windows-2025
+    timeout-minutes: 90
+    environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
+    permissions: { contents: read, id-token: write }
+    env:
+      OPENCODE_DRY_RUN: ${{ needs.plan.outputs.dry_run }}
+      AZURE_SIGN_FILTER: exe,dll
+      BROWSER_ENGINE: ${{ needs.plan-engines.outputs.browser_engine }}
+      BROWSER_CEF: ${{ needs.plan-engines.outputs.browser_cef }}
+      CEF_VERSION: ${{ needs.plan-engines.outputs.cef_version }}
+      BROWSER_VERSION: ${{ needs.plan-engines.outputs.browser_version }}
+      BROWSER_RELEASE_VERSION: ${{ needs.plan-engines.outputs.browser_release_version }}
+      OFFICE_ENGINE: ${{ needs.plan-engines.outputs.office_engine }}
+      OFFICE_VERSION: ${{ needs.plan-engines.outputs.office_version }}
+      OFFICE_RELEASE_VERSION: ${{ needs.plan-engines.outputs.office_release_version }}
+    outputs:
+      digest: ${{ steps.upload.outputs.digest }}
+    steps:
+      - *checkout-release
+      - uses: ./.github/release/download
+        with:
+          pattern: build-engines-windows-*
+          digests: build-engines-windows-x64=${{ needs.build-engines.outputs.digest_windows_x64 }} build-engines-windows-arm64=${{ needs.build-engines.outputs.digest_windows_arm64 }}
+          require-digests: "true"
+      - name: Unpack and allowlist Windows engines
+        shell: pwsh
+        run: .github/release/sign-windows-archive.ps1 -Mode UnpackEngines
+      - *azure-login
+      - *azure-sign
+      - name: Verify signatures and pack Windows engines
+        shell: pwsh
+        run: .github/release/sign-windows-archive.ps1 -Mode PackEngines
+      - id: upload
+        uses: ./.github/release/upload
+        with: { name: sign-engines-windows, path: "${{ runner.temp }}/out", retention-days: "7" }
+
+  verify-engines:
+    needs: [plan, plan-engines, sign-engines-macos, sign-engines-windows]
+    if: ${{ !cancelled() && !failure() && needs.plan.outputs.dry_run != 'true' && needs.sign-engines-macos.result == 'success' && needs.sign-engines-windows.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos, host: blacksmith-6vcpu-macos-26, art: sign-engines-macos-arm64 }
+          - { os: windows, host: blacksmith-4vcpu-windows-2025, art: sign-engines-windows }
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 30
+    permissions: { contents: read }
+    env: *engine-env
+    steps:
+      - *checkout-release
+      - uses: ./.github/release/download
+        with:
+          pattern: ${{ matrix.art }}
+          digests: ${{ matrix.os == 'macos' && format('sign-engines-macos-arm64={0}', needs.sign-engines-macos.outputs.digest_arm64) || format('sign-engines-windows={0}', needs.sign-engines-windows.outputs.digest) }}
+          require-digests: "true"
+      - name: Verify signed engine runtime and sandbox
+        run: bash .github/release/verify-engine-runtime.sh "${{ matrix.os }}" "$RUNNER_TEMP/in/${{ matrix.art }}"
 
   # ---- Publish: release environment; only .github/release/ is checked out -------------------------------------
   # Destinations, names and channels come from plan and the scripts, never from artifacts.
@@ -643,6 +805,37 @@ jobs:
         env: &cloudflare
           CLOUDFLARE_ACCOUNT_ID: 15d29c8639fd3733b1b5486a2acfd968
           CLOUDFLARE_API_TOKEN: ${{ steps.cloudflare-token.outputs.token }}
+
+  publish-engines:
+    needs: [plan, plan-engines, build-engines, sign-engines-macos, sign-engines-windows, verify-engines]
+    if: ${{ !cancelled() && !failure() && needs.build-engines.result == 'success' && needs.sign-engines-macos.result == 'success' && needs.sign-engines-windows.result == 'success' && (needs.verify-engines.result == 'success' || needs.verify-engines.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
+    permissions: { contents: read, id-token: write }
+    env: *engine-env
+    steps:
+      - *checkout-release
+      - uses: ./.github/release/download
+        with:
+          pattern: "{build-engines-linux-*,sign-engines-macos-*,sign-engines-windows}"
+          digests: >-
+            build-engines-linux-x64=${{ needs.build-engines.outputs.digest_linux_x64 }}
+            build-engines-linux-arm64=${{ needs.build-engines.outputs.digest_linux_arm64 }}
+            sign-engines-macos-arm64=${{ needs.sign-engines-macos.outputs.digest_arm64 }}
+            sign-engines-macos-x64=${{ needs.sign-engines-macos.outputs.digest_x64 }}
+            sign-engines-windows=${{ needs.sign-engines-windows.outputs.digest }}
+          require-digests: "true"
+      - *configure-release-role
+      - *cloudflare-token
+      - name: Publish sidecar engines
+        env: *cloudflare
+        run: |
+          if [ "$BROWSER_ENGINE" = true ]; then
+            BUILD_CEF="$BROWSER_CEF" bash .github/release/engine-feed.sh --publish browser "$RUNNER_TEMP/in"
+          fi
+          if [ "$OFFICE_ENGINE" = true ]; then
+            bash .github/release/engine-feed.sh --publish office "$RUNNER_TEMP/in"
+          fi
 
   publish-docker:
     needs: [plan, build-docker, verify]
