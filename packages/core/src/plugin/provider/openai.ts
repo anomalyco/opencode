@@ -1,7 +1,7 @@
 import type { IntegrationOAuthMethodRegistration } from "@opencode/plugin/effect/integration"
 import { define } from "@opencode/plugin/effect/plugin"
 import type { SessionRequest, SessionStep } from "@opencode/plugin/effect/session"
-import { Clock, Context, Deferred, Effect, Exit, Option, Schema, Semaphore } from "effect"
+import { Clock, Context, Deferred, Effect, Exit, Option, Schema, Semaphore, Stream } from "effect"
 import type { Server } from "node:http"
 import { App } from "../../app.js"
 import { Credential } from "../../credential.js"
@@ -249,12 +249,14 @@ Before finishing, consider what you would do if the user said “keep going”. 
 </persistent_mode>`
 
 const day = 86_400_000
-const persistentStep = Effect.fnUntraced(function* (event: SessionStep) {
+type Deadlines = Map<SessionStep["sessionID"], number>
+const persistentStep = Effect.fnUntraced(function* (deadlines: Deadlines, event: SessionStep) {
   if (event.model.id !== "gpt-6.3-astra" || event.parentID) return
   const last = (key: string) => event.history.findLast((item) => item.metadata?.[key] !== undefined)?.metadata?.[key]
-  const deadline = last("openai.deadline")
+  const visible = last("openai.deadline")
   if (event.model.variant !== "persistent") {
-    if (typeof deadline === "number")
+    deadlines.delete(event.sessionID)
+    if (typeof visible === "number")
       event.system.push({
         text: "Persistent mode is disabled. Its instructions and deadline no longer apply.",
         metadata: { "openai.deadline": null },
@@ -263,9 +265,14 @@ const persistentStep = Effect.fnUntraced(function* (event: SessionStep) {
   }
 
   const at = yield* Clock.currentTimeMillis
-  const activate = typeof deadline !== "number"
-  if (activate || event.wake || at >= deadline - day / 2) {
-    const until = at + day
+  // A compacted window loses the grant. Only fall back to memory when history has no answer;
+  // a recorded deactivation (null) must win over a cached deadline.
+  const deadline = visible === undefined ? deadlines.get(event.sessionID) : visible
+  const activate = typeof visible !== "number"
+  const renew = event.wake || typeof deadline !== "number" || at >= deadline - day / 2
+  const until = renew ? at + day : deadline
+  deadlines.set(event.sessionID, until)
+  if (activate || renew) {
     const text = `Advisory deadline: ${new Date(until).toISOString()}. Respect earlier user limits.`
     event.system.push({ text: activate ? persistent + "\n" + text : text, metadata: { "openai.deadline": until } })
   }
@@ -383,7 +390,23 @@ export const OpenAIPlugin = define({
         }),
       { providerID: Provider.ID.openai },
     )
-    yield* ctx.session.hook("experimental.step", persistentStep, { providerID: Provider.ID.openai })
+    const deadlines: Deadlines = new Map()
+    yield* ctx.event
+      .subscribe({
+        types: [
+          "session.execution.succeeded",
+          "session.execution.failed",
+          "session.execution.interrupted",
+          "session.deleted",
+        ],
+      })
+      .pipe(
+        Stream.runForEach((event) => Effect.sync(() => deadlines.delete(event.data.sessionID))),
+        Effect.forkScoped({ startImmediately: true }),
+      )
+    yield* ctx.session.hook("experimental.step", (event) => persistentStep(deadlines, event), {
+      providerID: Provider.ID.openai,
+    })
     // The ChatGPT backend rejects a requested output limit, and OpenAI counts one against rate limits.
     const omitOutputLimit = (evt: SessionRequest) =>
       Effect.sync(() => {
