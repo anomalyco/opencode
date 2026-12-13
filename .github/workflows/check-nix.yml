@@ -117,7 +117,7 @@ jobs:
       - name: Build desktop package (x86_64-linux sandboxed)
         run: |
           set -euo pipefail
-          nix show-config | grep -E '^sandbox ' || true
+          nix config show | grep -E '^sandbox ' || true
           nix build .#desktop -L
 
       - name: Smoke-test desktop binary and bundled CLI
