@@ -69,8 +69,10 @@ function tagForChannel(channel) {
 
 class NotPublished extends Error {}
 
-async function fetchOnce(url, signal) {
-  const res = await fetch(url, { redirect: "follow", signal });
+async function fetchOnce(url, signal, noCache = false) {
+  const opts = { redirect: "follow", signal };
+  if (noCache) opts.headers = { "cache-control": "no-cache" };
+  const res = await fetch(url, opts);
   if (res.ok) return res;
   const message = `HTTP ${res.status} for ${url}`;
   if (res.status === 404) throw new NotPublished(message);
@@ -112,7 +114,9 @@ async function fetchForVersion(url, wait, read = (res) => res) {
   const elapsed = () => (performance.now() - wait.start) / 1000;
   const timeout = () => new Error(`Timed out after waiting ${wait.seconds}s for ${wait.label}`);
   let finalAttempt = false;
+  let attempt = 0;
   for (;;) {
+    attempt++;
     const leftBefore = wait.seconds - elapsed();
     const reqMs = leftBefore > 0 && !finalAttempt ? leftBefore * 1000 : 15_000;
     const controller = new AbortController();
@@ -120,7 +124,7 @@ async function fetchForVersion(url, wait, read = (res) => res) {
     const timer = reqMs <= 2 ** 31 - 1 ? setTimeout(() => controller.abort(), reqMs) : undefined;
     let reason;
     try {
-      return await read(await fetchOnce(url, controller.signal), wait.version);
+      return await read(await fetchOnce(url, controller.signal, attempt > 1), wait.version);
     } catch (err) {
       if (controller.signal.aborted) throw timeout();
       controller.abort();
@@ -137,6 +141,41 @@ async function fetchForVersion(url, wait, read = (res) => res) {
     console.error(`fetch-cli: ${wait.label}: ${reason}; ${spent.toFixed(1)}s elapsed, ${left.toFixed(1)}s remaining; waiting ${delay.toFixed(1)}s`);
     await sleep(delay * 1000);
     if (delay === left) finalAttempt = true;
+  }
+}
+
+// npm's CDN edges can return HTTP 404 for a freshly published tarball for 15-60s after the
+// package metadata JSON already resolves the new version. Wait out propagation with no-cache
+// retries while preserving standard 4-try retries for transient non-404 errors.
+async function fetchTarball(url, wait, label) {
+  if (wait) return fetchForVersion(url, wait);
+  const raw = process.env.OPENCODE_CLI_TARBALL_WAIT_SECONDS;
+  const maxSeconds = raw && raw.trim() ? Number(raw) : 90;
+  const waitSeconds = Number.isFinite(maxSeconds) && maxSeconds > 0 ? maxSeconds : 0;
+  if (!waitSeconds) return fetchRetry(url);
+
+  const start = performance.now();
+  const delays = [2, 4, 6, 10, 15];
+  let notFoundTries = 0;
+  let otherTries = 0;
+  for (;;) {
+    try {
+      return await fetchOnce(url, undefined, notFoundTries > 0);
+    } catch (err) {
+      if (err instanceof NotPublished) {
+        const spent = (performance.now() - start) / 1000;
+        const left = waitSeconds - spent;
+        if (left <= 0) throw err;
+        const delay = Math.min(delays[Math.min(notFoundTries, delays.length - 1)], left);
+        notFoundTries++;
+        console.error(`fetch-cli: ${label}: ${err.message}; ${spent.toFixed(1)}s elapsed, ${left.toFixed(1)}s remaining; retrying in ${delay.toFixed(1)}s`);
+        await sleep(delay * 1000);
+        continue;
+      }
+      otherTries++;
+      if (otherTries >= 4) throw err;
+      await sleep(1000 * otherTries);
+    }
   }
 }
 
@@ -190,7 +229,7 @@ async function main() {
   }
 
   console.error(`fetch-cli: downloading ${spec.pkg}@${version}`);
-  const tgzRes = await fetchForVersion(tarballUrl, wait);
+  const tgzRes = await fetchTarball(tarballUrl, wait, `${spec.pkg}@${version}`);
   if (!tgzRes.body) throw new Error("Empty tarball response");
 
   const work = mkdtempSync(join(tmpdir(), "opencode-cli-"));
