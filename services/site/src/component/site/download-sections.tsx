@@ -9,7 +9,7 @@ import type { DownloadPlatform } from "~/routes/download/types"
 import { downloadContent, productDownloads } from "~/lib/download-content"
 import { localize } from "~/i18n/content"
 import { productDownloadsSource } from "~/i18n/content/areas/product-downloads"
-import { NewTab } from "./icons"
+import { ExternalArrow, NewTab } from "./icons"
 import { PairPanel } from "./pair-panel"
 import { SectionHeading } from "./on-this-page"
 import type { PageSlug } from "./product-data"
@@ -357,8 +357,17 @@ export function ProductDownload(props: { slug: PageSlug }) {
         </Show>
         <Show when={details().more}>
           {(more) => (
-            <a href={more().href} data-slot="more">
+            <a
+              href={more().href}
+              target={more().external ? "_blank" : undefined}
+              rel={more().external ? "noopener" : undefined}
+              data-slot="more"
+            >
               {more().label}
+              <Show when={more().external}>
+                <ExternalArrow />
+                <NewTab />
+              </Show>
             </a>
           )}
         </Show>

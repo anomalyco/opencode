@@ -5,6 +5,7 @@ import {
   sdkDocs,
   type PageSlug,
 } from "~/component/site/product-data"
+import { config } from "~/config"
 import type { Translate } from "~/i18n"
 import { v1DocsUrl } from "~/lib/docs"
 import { desktopBuilds, desktopInstall, getDownloadHref } from "~/lib/download"
@@ -82,23 +83,32 @@ export function productDownloads(slug: PageSlug, route: (path: string) => string
     commandsLead?: string
     commands: readonly { id: string; command: string }[]
     links: readonly { label: string; href: string; external?: boolean }[]
-    more?: { label: string; href: string }
+    more?: { label: string; href: string; external?: boolean }
   } =
-    slug === "mobile"
+    slug === "desktop"
       ? {
           ...none,
+          more: {
+            label: "Download legacy Electron build (v2.5.1)",
+            href: `${config.github.repoUrl}/releases/tag/v2.5.1`,
+            external: true,
+          },
         }
-      : slug === "terminal"
-        ? { ...none, commands: installs }
-        : slug === "sdk"
-          ? { ...none, commands: sdkInstalls, more: { label: "Read the SDK docs", href: route(sdkDocs) } }
-          : slug === "mini"
-            ? {
-                ...none,
-                lead: "Mini comes with the OpenCode CLI. Install it with any of these, then run opencode mini.",
-                commands: [...installs, { id: "run", command: "opencode mini" }],
-              }
-            : none
+      : slug === "mobile"
+        ? {
+            ...none,
+          }
+        : slug === "terminal"
+          ? { ...none, commands: installs }
+          : slug === "sdk"
+            ? { ...none, commands: sdkInstalls, more: { label: "Read the SDK docs", href: route(sdkDocs) } }
+            : slug === "mini"
+              ? {
+                  ...none,
+                  lead: "Mini comes with the OpenCode CLI. Install it with any of these, then run opencode mini.",
+                  commands: [...installs, { id: "run", command: "opencode mini" }],
+                }
+              : none
   return result
 }
 

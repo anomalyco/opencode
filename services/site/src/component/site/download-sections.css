@@ -114,6 +114,12 @@
 
   [data-slot="more"] {
     align-self: flex-start;
+    gap: 0.5rem;
+
+    [data-slot="external"] {
+      flex-shrink: 0;
+      translate: 0 -2px;
+    }
   }
 }
 
