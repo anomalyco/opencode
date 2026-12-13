@@ -3,7 +3,7 @@ import { internal } from "../../src/api-internal.js"
 import { expect, test } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { Headers } from "effect/http"
-import { ai, Message, ReasoningPart, ToolDefinition } from "../../src/effect.js"
+import { ai, Media, Message, ReasoningPart, ToolDefinition } from "../../src/effect.js"
 import { Auth } from "../../src/route/auth.js"
 import { Alibaba } from "../../src/providers/alibaba.js"
 import { compileRequest } from "../../src/route/client.js"
@@ -25,6 +25,19 @@ const bases = {
   messages: "/apps/anthropic/v1",
   responses: "/compatible-mode/v1",
 }
+
+it.effect("Alibaba Chat takes input_audio data URLs", () =>
+  Effect.gen(function* () {
+    const model = Alibaba.alibaba({ region: "ap-southeast-1", apiKey: "fixture" }).model("qwen-omni-turbo")
+    const audio = Media.base64("UklGRg==", "audio/wav")
+    const prepared = yield* compileRequest(
+      ai.request({ model, messages: [Message.user({ type: "media", media: audio })] }),
+    )
+    expect(prepared.body.messages[0].content).toEqual([
+      { type: "input_audio", input_audio: { data: "data:audio/wav;base64,UklGRg==", format: "wav" } },
+    ])
+  }),
+)
 
 it.effect("Alibaba owns regional shared and workspace-specific endpoints", () =>
   Effect.gen(function* () {
