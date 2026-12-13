@@ -17,6 +17,8 @@ use rune::{
 };
 use rune_theme_opencode::icons as ic;
 
+use opencode_ui::style::DICTATION_HEARD;
+
 use crate::TimelineHost;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
@@ -27,6 +29,23 @@ pub const COMPOSER_MAX_H: f32 = 180.0;
 pub const PROMPT: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0);
 /// Shell mode's editor (`editor.tsx:322`): the prompt's 13/20 at 440 in the mono face, -0.04 tracking.
 pub const SHELL_PROMPT: TextStyle = TextStyle::new(13.0, 440.0).mono().lh(20.0).tracking(-0.04);
+
+// The recording knows whether its preview ever painted. Only the previous frame knows
+// whether it is still visible. Defer the flight alone, never the edit or the send.
+fn preview_origin(drawn: Option<([f32; 4], f32)>) -> &'static str {
+    match drawn {
+        Some(([_, _, w, h], opacity)) if w > 0.0 && h > 0.0 && opacity > 0.0 => DICTATION_HEARD,
+        _ => "prompt",
+    }
+}
+
+pub fn launch_queued(from: &str, target: String, tx: &mut Tx) {
+    if from == DICTATION_HEARD {
+        tx.read_presented_erased(from, move |_, drawn, tx| tx.launch(preview_origin(drawn), target));
+    } else {
+        tx.launch(from, target);
+    }
+}
 
 /// Follow the timeline to its end (packages/app/src/session/timeline/virtualizer.tsx).
 /// While catching up, let the new row rise with the scroll rather than launching
@@ -45,7 +64,6 @@ pub fn land<S: TimelineHost>(s: &mut S, session: &str, local: &str, from: &str, 
         }
     }
     if !smooth {
-        s.working_state().fades.cut();
         // An instant commit would also cancel the independent scroll glide.
         if !at_end && smooth_scroll { tx.animated(); } else { tx.instant(); }
         return;
@@ -55,9 +73,14 @@ pub fn land<S: TimelineHost>(s: &mut S, session: &str, local: &str, from: &str, 
     tx.follow_edge();
     if at_end && s.ends().can_launch_prompt(session) {
         tx.unclipped_flights();
-        attachments::launch_prompt(s, session, local, from, tx);
-    } else {
-        s.working_state().fades.cut();
+        if from == DICTATION_HEARD {
+            let (session, local) = (session.to_owned(), local.to_owned());
+            tx.read_presented(from, move |s: &mut S, drawn, tx| {
+                attachments::launch_prompt(s, &session, &local, preview_origin(drawn), tx);
+            });
+        } else {
+            attachments::launch_prompt(s, session, local, from, tx);
+        }
     }
 }
 
@@ -66,7 +89,6 @@ pub fn land_in_place<S: TimelineHost>(s: &mut S, session: &str, local: &str, fro
     if s.ends().at_end(session) {
         land(s, session, local, from, tx);
     } else if s.smooth_timeline() && !s.reduced_motion() {
-        s.working_state().fades.cut();
         tx.animated();
         tx.motion(opencode_ui::roll::SLIDE);
     } else {

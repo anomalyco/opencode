@@ -35,6 +35,13 @@ impl App {
     /// Sends the composer's prompt with explicit [`SubmitMode`] (`Default`, `Alternate`, or
     /// `QueueFirst`).
     pub fn submit_mode(&mut self, mode: SubmitMode, tx: &mut Tx) {
+        // Finish before capturing a draft or confirming a queue edit. The final
+        // transcript resumes at submit_mode_from with the original delivery mode.
+        if crate::dictation::submit_mode(self, mode, tx) { return; }
+        self.submit_mode_from(mode, None, tx);
+    }
+
+    pub(crate) fn submit_mode_from(&mut self, mode: SubmitMode, launch_from: Option<&str>, tx: &mut Tx) {
         let alternate = mode == SubmitMode::Alternate;
         if !self.kernel.slots.get(&crate::add_menu::ADD_MENU).shell() && attachments::stage_incompatible_audio(self) {
             crate::status_toast::say(self, opencode_i18n::t!("rune.send.uploading.title"), opencode_i18n::t!("rune.send.uploading.description"));
@@ -50,7 +57,7 @@ impl App {
                 return;
             }
             if q.editing().is_some() {
-                let from = self.composer_launch_from(&self.composer.text);
+                let from = launch_from.map_or_else(|| self.composer_launch_from(&self.composer.text), str::to_owned);
                 match self.confirm_queue_edit(alternate) {
                     crate::queue::ConfirmedEdit::Steered { id: steered } => {
                         let stay_in_place =
@@ -69,7 +76,7 @@ impl App {
                             tx.motion(opencode_ui::roll::SLIDE);
                             tx.follow_edge();
                             if let crate::queue::ConfirmedEdit::Queued { target } = other {
-                                tx.launch(from.as_str(), target);
+                                session_view::composer::launch_queued(&from, target, tx);
                             }
                         } else {
                             tx.instant();
@@ -84,7 +91,6 @@ impl App {
         // parked sessions, and shell mode leave the queue alone.
         if mode == SubmitMode::Alternate
             && !self.kernel.slots.get(&crate::add_menu::ADD_MENU).shell()
-            && !crate::dictation::is_active(self)
             && self.composer.text.trim().is_empty()
             && !self.composer_ext.attach.any()
             && self.composer_ext.attach.context.is_empty()
@@ -111,7 +117,7 @@ impl App {
         }
         let typed = !self.composer.text.is_empty();
         rune::marks::mark("send.submit");
-        self.record_sent(|s| s.send_prompt(mode, None, tx));
+        self.record_sent(|s| s.send_prompt(mode, launch_from, true, tx));
         rune::marks::mark("send.handled");
         // A narrow window lets go of the composer once it sends (`submit.ts:436`).
         if self.narrow() && typed && self.composer.text.is_empty() {
@@ -119,15 +125,10 @@ impl App {
         }
     }
 
-    fn send_prompt(&mut self, mode: SubmitMode, launch_from: Option<&str>, tx: &mut Tx) {
-        self.send_prompt_inner(mode, launch_from, true, tx);
-    }
-
-    fn send_prompt_inner(&mut self, mode: SubmitMode, launch_from: Option<&str>, clear_draft: bool, tx: &mut Tx) {
+    fn send_prompt(&mut self, mode: SubmitMode, launch_from: Option<&str>, clear_draft: bool, tx: &mut Tx) {
         let alternate = mode == SubmitMode::Alternate;
         // Held, not dropped, while the session still opens (`submit.rs`).
         if self.hold_submit(mode) { return; }
-        if crate::dictation::submit_mode(self, mode, tx) { return; }
         if self.kernel.slots.get(&crate::add_menu::ADD_MENU).shell() {
             if clear_draft {
                 self.flush_pending_draft();
@@ -323,7 +324,7 @@ impl App {
                             }, tx);
                         }
                     } else {
-                        tx.launch(from.as_str(), format!("queued-{local}"));
+                        session_view::composer::launch_queued(&from, format!("queued-{local}"), tx);
                     }
                 } else {
                     tx.instant();
@@ -489,7 +490,7 @@ impl App {
         let saved_secrets = crate::session::composer::secrets::capture(self);
         crate::session::composer::secrets::clear_attached(self);
         let mode = if alternate { SubmitMode::Alternate } else { SubmitMode::Default };
-        self.send_prompt_inner(mode, launch_from, false, tx);
+        self.send_prompt(mode, launch_from, false, tx);
         if let Some((sid, list)) = saved_lc
             && let Some(session) = self.kernel.slots.get_mut(&crate::line_comments::LINE_COMMENTS).sessions.get_mut(&sid)
         {

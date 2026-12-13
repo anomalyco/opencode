@@ -329,6 +329,8 @@ pub fn timeline_top() -> f32 {
 pub const BUBBLE_MAX: f32 = 570.5;
 
 pub const ACTIVE_KEY: &str = "find-active";
+/// Key of the painted partial transcript, shared by the microphone and send animations.
+pub const DICTATION_HEARD: &str = "dictation-heard";
 
 /// What a reply's file-naming inline code links to: this, then the code as written.
 pub const CODE_LINK: &str = "opencode-code-path:";

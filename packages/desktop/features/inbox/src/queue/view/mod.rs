@@ -412,7 +412,8 @@ pub fn launch_row_steer(
             .and_then(|q| q.descent_for(id))
             .is_some_and(super::transfer::Descent::is_flying);
         if !reversing_descent {
-            if let Some(gate) = host.pending_launch_gate(id) {
+            host.prepare_file_delivery(from, target, id, tx);
+            if let Some(gate) = host.turn_launch_gate(session, id) {
                 tx.launch_gated(from.to_owned(), target.to_owned(), gate);
             } else {
                 tx.launch(from.to_owned(), target.to_owned());

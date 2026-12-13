@@ -118,6 +118,7 @@ pub(crate) fn capture_timeline_quiet_input(s: &crate::App, now: f64) -> Timeline
         || disclosure_due
         || active_sid.is_some_and(|sid| working.settling_row_key(sid).is_some())
         || crate::working::has_due_timer(s, now)
+        || crate::background::has_due_timer(s, now_ms)
         || agent_rows_due
         || todos_filling
         || store.viewing.is_some()
