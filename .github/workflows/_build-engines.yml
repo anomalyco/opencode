@@ -170,20 +170,11 @@ jobs:
               cef_arc="$RUNNER_TEMP/live-cef.tar.zst"
               bash ../../.github/release/engine-feed.sh --resolve-cef "linux-$ARCH-cef" --cef-version "$CEF_VERSION" --download "$cef_arc" > /dev/null
             fi
-            mkdir -p "$RUNNER_TEMP/combo/stage"
-            tar --zstd -xf "$cef_arc" -C "$RUNNER_TEMP/combo/stage"
-            tar --zstd -xf "$wrapper_arc" -C "$RUNNER_TEMP/combo/stage"
-            libcef="$RUNNER_TEMP/combo/stage/OpenCode Browser Engine/libcef.so"
-            [ -f "$libcef" ] || { echo "::error::Missing $libcef"; exit 1; }
-            while IFS= read -r v; do
-              [ -n "$v" ] || continue
-              [ "$(printf '%s\n%s\n' "$OPENCODE_RUNE_MAX_GLIBC" "$v" | sort -V | tail -n1)" = "$OPENCODE_RUNE_MAX_GLIBC" ] ||
-                { echo "::error::$libcef requires GLIBC_$v > $OPENCODE_RUNE_MAX_GLIBC"; exit 1; }
-            done < <(readelf -dV "$libcef" | grep -Eo 'GLIBC_[0-9]+(\.[0-9]+)+' | sed 's/^GLIBC_//' | sort -uV || true)
-            tar --format=ustar --sort=name --mtime=@0 --owner=0 --group=0 -C "$RUNNER_TEMP/combo/stage" -cf - "OpenCode Browser Engine" |
-              zstd -T2 -10 -o "$RUNNER_TEMP/out/OpenCode-Browser-Engine-$BROWSER_VERSION-linux-$ARCH.tar.zst"
+            bash apps/browser-engine/scripts/package-linux.sh --arch "$ARCH" --combine "$cef_arc" "$wrapper_arc" "$RUNNER_TEMP/out"
             if unshare -Ur true 2>/dev/null; then
-              bash ../../.github/release/verify-engine-runtime.sh linux-bin "$RUNNER_TEMP/combo/stage/OpenCode Browser Engine/opencode-browser-engine"
+              mkdir -p "$RUNNER_TEMP/probe"
+              tar --zstd -xf "$RUNNER_TEMP/out/OpenCode-Browser-Engine-$BROWSER_VERSION-linux-$ARCH.tar.zst" -C "$RUNNER_TEMP/probe"
+              bash ../../.github/release/verify-engine-runtime.sh linux-bin "$RUNNER_TEMP/probe/OpenCode Browser Engine/opencode-browser-engine"
             fi
           fi
           if [ "$BUILD_OFFICE" = true ]; then
@@ -226,18 +217,13 @@ jobs:
           $out = Join-Path $env:RUNNER_TEMP 'out'
           $stage = Join-Path $env:RUNNER_TEMP 'stage'
           New-Item -ItemType Directory -Force -Path $out, $stage | Out-Null
-          if ($env:BUILD_CEF -eq 'true') {
-            apps/browser-engine/scripts/package-windows.ps1 -Arch $env:ARCH -Component Cef -Out $stage -StageOnly
-            [IO.Compression.ZipFile]::CreateFromDirectory((Join-Path $stage "stage-cef-$env:ARCH"), (Join-Path $out "unsigned-browser-cef-windows-$env:ARCH.zip"), [IO.Compression.CompressionLevel]::Fastest, $false)
+          function Stage-Zip([string]$Script, [string[]]$ScriptArgs, [string]$SubDir, [string]$ZipName) {
+            & $Script @ScriptArgs
+            [IO.Compression.ZipFile]::CreateFromDirectory((Join-Path $stage $SubDir), (Join-Path $out $ZipName), [IO.Compression.CompressionLevel]::Fastest, $false)
           }
-          if ($env:BUILD_BROWSER -eq 'true') {
-            apps/browser-engine/scripts/package-windows.ps1 -Arch $env:ARCH -Component Wrapper -Out $stage -StageOnly
-            [IO.Compression.ZipFile]::CreateFromDirectory((Join-Path $stage "stage-wrapper-$env:ARCH"), (Join-Path $out "unsigned-browser-wrapper-windows-$env:ARCH.zip"), [IO.Compression.CompressionLevel]::Fastest, $false)
-          }
-          if ($env:BUILD_OFFICE -eq 'true') {
-            apps/office-engine/scripts/package-windows.ps1 -Arch $env:ARCH -Out $stage -StageOnly
-            [IO.Compression.ZipFile]::CreateFromDirectory((Join-Path $stage "stage-$env:ARCH"), (Join-Path $out "unsigned-office-windows-$env:ARCH.zip"), [IO.Compression.CompressionLevel]::Fastest, $false)
-          }
+          if ($env:BUILD_CEF -eq 'true') { Stage-Zip 'apps/browser-engine/scripts/package-windows.ps1' @('-Arch', $env:ARCH, '-Component', 'Cef', '-Out', $stage, '-StageOnly') "stage-cef-$env:ARCH" "unsigned-browser-cef-windows-$env:ARCH.zip" }
+          if ($env:BUILD_BROWSER -eq 'true') { Stage-Zip 'apps/browser-engine/scripts/package-windows.ps1' @('-Arch', $env:ARCH, '-Component', 'Wrapper', '-Out', $stage, '-StageOnly') "stage-wrapper-$env:ARCH" "unsigned-browser-wrapper-windows-$env:ARCH.zip" }
+          if ($env:BUILD_OFFICE -eq 'true') { Stage-Zip 'apps/office-engine/scripts/package-windows.ps1' @('-Arch', $env:ARCH, '-Out', $stage, '-StageOnly') "stage-$env:ARCH" "unsigned-office-windows-$env:ARCH.zip" }
 
       - id: upload
         name: Upload

@@ -495,7 +495,8 @@ jobs:
         with: *release-role
       # The certificate has no password, which apple-actions/import-codesign-certs rejects. The sign scripts look up
       # the identity in build.keychain, and codesign finds the key through the user search list.
-      - name: Import certificate
+      - &import-macos-cert
+        name: Import certificate
         if: needs.plan.outputs.dry_run != 'true'
         env: &aws-step
           AWS_ACCESS_KEY_ID: ${{ steps.aws.outputs.aws-access-key-id }}
@@ -511,7 +512,8 @@ jobs:
         with:
           name: sign-macos
           path: ${{ runner.temp }}/out
-      - name: Delete keychain
+      - &delete-macos-keychain
+        name: Delete keychain
         if: always() && needs.plan.outputs.dry_run != 'true'
         run: |
           rm -f "$RUNNER_TEMP/cert.p12"
@@ -642,10 +644,7 @@ jobs:
           digests: build-engines-macos-${{ matrix.arch }}=${{ needs.build-engines.outputs[format('digest_macos_{0}', matrix.arch)] }}
           require-digests: "true"
       - *configure-release-role
-      - name: Import certificate
-        if: needs.plan.outputs.dry_run != 'true'
-        env: *aws-step
-        run: bash .github/release/with-secrets.sh APPLE_SIGNING_CERTIFICATE=shared/APPLE_SIGNING_CERTIFICATE -- bash .github/release/import-certificate.sh
+      - *import-macos-cert
       - name: Sign and notarize engines
         env:
           AWS_ACCESS_KEY_ID: ${{ steps.aws.outputs.aws-access-key-id }}
@@ -660,9 +659,7 @@ jobs:
         with: { name: "sign-engines-macos-${{ matrix.arch }}", path: "${{ runner.temp }}/out", retention-days: "7" }
       - id: digest
         run: echo "digest_${{ matrix.arch }}=${{ steps.upload.outputs.digest }}" >> "$GITHUB_OUTPUT"
-      - name: Delete keychain
-        if: always() && needs.plan.outputs.dry_run != 'true'
-        run: rm -f "$RUNNER_TEMP/cert.p12"; security delete-keychain build.keychain || true
+      - *delete-macos-keychain
 
   sign-engines-windows:
     needs: [plan, plan-engines, build-engines]
