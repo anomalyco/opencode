@@ -65,7 +65,7 @@ elif [ "$live_status" != 404 ]; then
   die "Live browser-engine index $INDEX_URL answered HTTP $live_status"
 fi
 
-if [ "${ENGINES_FORCE:-false}" != true ] && ! dry_run; then
+if ! dry_run; then
   check_args=(--assert-not-complete --version "$ENGINE_RELEASE_VERSION" --cef-version "$CEF_VERSION")
   case "$INDEX_URL" in http://127.0.0.1:*) check_args+=(--index-url "$INDEX_URL") ;; esac
   bash "$release_dir/check-browser-engine.sh" "${check_args[@]}"

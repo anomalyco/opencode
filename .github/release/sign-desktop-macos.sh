@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# sign-desktop-macos.sh <unsigned.app.zip> <out dir> <arch>: signs OpenCode.app (latest) or
-# OpenCode Dev.app (dev/pr) inside-out with Developer ID identity from build.keychain (hardened
-# runtime, secure timestamp, desktop-cli.plist on bundled opencode-cli, desktop.plist on the app),
-# notarizes and staples it, then writes canonical release artifacts:
+# sign-desktop-macos.sh <unsigned.app.zip> <out dir> <arch>: validates zip entry safety,
+# tree safety (no special files or escaping/broken symlinks), and strict Mach-O allowlist,
+# signs OpenCode.app (latest) or OpenCode Dev.app (dev/pr) inside-out with Developer ID
+# identity from build.keychain (hardened runtime, secure timestamp, desktop-cli.plist on
+# bundled opencode-cli, desktop.plist on the app), notarizes and staples it, then writes:
 #   opencode-desktop-mac-<arch>.tar.zst  (preferred auto-updater archive, xattrs stripped)
 #   opencode-desktop-mac-<arch>.zip      (Electron/legacy auto-updater archive)
 #   opencode-desktop-mac-<arch>.dmg      (APFS ULFO DMG with /Applications link; signed, notarized, stapled)
@@ -31,6 +32,7 @@ case "${OPENCODE_CHANNEL:?Missing OPENCODE_CHANNEL}" in
 esac
 
 command -v zstd > /dev/null || die "zstd is required to create opencode-desktop-mac-$arch.tar.zst."
+command -v python3 > /dev/null || die "python3 is required to validate $input."
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -40,11 +42,36 @@ zip="$out/opencode-desktop-mac-$arch.zip"
 tar_zst="$out/opencode-desktop-mac-$arch.tar.zst"
 dmg="$out/opencode-desktop-mac-$arch.dmg"
 
+# Pre-extract zip validation: reject zip-slip, backslashes, symlinks, and entries outside <app_name>.app/.
+python3 - "$input" "$app_name.app" <<'PY' || die "Refusing unsafe macOS build archive: $input"
+import sys, zipfile
+
+archive, root_app = sys.argv[1], sys.argv[2]
+prefix = root_app + "/"
+with zipfile.ZipFile(archive, "r") as zf:
+    infos = zf.infolist()
+    if not infos:
+        raise SystemExit("empty zip archive")
+    for info in infos:
+        name = info.filename
+        if not name or name.startswith("/") or "\\" in name or ".." in name.split("/"):
+            raise SystemExit(f"unsafe zip entry path: {name!r}")
+        if (info.external_attr >> 16) & 0o170000 == 0o120000:
+            raise SystemExit(f"disallowed symlink zip entry: {name!r}")
+        if name != prefix and not name.startswith(prefix):
+            raise SystemExit(f"unexpected zip entry outside {root_app}: {name!r}")
+PY
+
 /usr/bin/ditto -x -k "$input" "$work/unpacked"
 app="$work/unpacked/$app_name.app"
 if [ ! -d "$app" ] || [ -L "$app" ] || [ "$(find "$work/unpacked" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" != 1 ]; then
   die "The macOS build archive must hold exactly $app_name.app."
 fi
+
+# Verify tree safety: no special files, no symlinks (absolute, broken, or escaping).
+special=$(find "$app" ! -type d ! -type f)
+[ -z "$special" ] || die "$app_name.app contains unexpected symlinks or special files: $special"
+
 [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")" = "$bundle_id" ] ||
   die "$app_name.app has the wrong bundle identifier (expected $bundle_id)."
 [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$OPENCODE_VERSION" ] ||

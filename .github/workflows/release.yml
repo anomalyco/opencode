@@ -37,19 +37,23 @@ on:
         required: false
         type: string
       staging_percentage:
-        description: "Desktop latest*.yml stagingPercentage (0/5/25/50, or 100 for full rollout). Alone on dev: 5s live dial update."
+        description: "Electron desktop latest*.yml stagingPercentage (0/5/25/50, or 100 for full rollout). Alone on dev: live dial update (requires staging_version)."
         required: false
         type: choice
         options: ["0", "5", "25", "50", "100"]
+      staging_version:
+        description: "Expected active latest desktop version when updating staging_percentage alone (prevents stale-cache rollback)"
+        required: false
+        type: string
       engines:
-        description: "Sidecar engines (browser-engine, office-engine): auto (if missing/changed), force (rebuild), or only (engines only)"
+        description: "Sidecar engines (browser-engine, office-engine): auto (if missing/changed) or only (engines only, releasers only)"
         required: false
         type: choice
-        options: [auto, force, only]
+        options: [auto, only]
         default: auto
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ (inputs.bump || inputs.version) && 'release' || (inputs.staging_percentage && 'staging') || 'build' }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ (inputs.bump || inputs.version || inputs.staging_percentage) && 'release' || 'build' }}
   # Beta ships only the newest commit to the team. A cancelled beta run can leave unreferenced files in R2, but only
   # publish-desktop records a release, in one request.
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref_name == 'beta' }}
@@ -78,7 +82,7 @@ jobs:
       dry_run: ${{ steps.plan.outputs.dry_run }}
       staging_only: ${{ steps.plan.outputs.staging_only }}
       staging_percentage: ${{ steps.plan.outputs.staging_percentage }}
-      redispatch: ${{ steps.plan.outputs.redispatch }}
+      staging_version: ${{ steps.plan.outputs.staging_version }}
       cli: ${{ steps.plan.outputs.cli }}
       desktop: ${{ steps.plan.outputs.desktop }}
       node: ${{ steps.plan.outputs.node }}
@@ -100,7 +104,6 @@ jobs:
       build_office_engine: ${{ steps.plan.outputs.build_office_engine }}
       office_linux_x64_sha256: ${{ steps.plan.outputs.office_linux_x64_sha256 }}
       office_linux_arm64_sha256: ${{ steps.plan.outputs.office_linux_arm64_sha256 }}
-      engines_force: ${{ steps.plan.outputs.engines_force }}
     steps:
       - name: Check out release scripts and engine version pins
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
@@ -123,24 +126,11 @@ jobs:
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_RELEASE_NOTES: ${{ inputs.release_notes }}
           INPUT_STAGING_PERCENTAGE: ${{ inputs.staging_percentage }}
+          INPUT_STAGING_VERSION: ${{ inputs.staging_version }}
           INPUT_ENGINES: ${{ inputs.engines }}
 
-  # Upgrades a scheduled dev run to workflow_dispatch on dev when a sidecar engine needs to be
-  # published to channel=latest (services/update allows latest only on workflow_dispatch).
-  redispatch:
-    needs: plan
-    if: needs.plan.outputs.redispatch == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      actions: write
-    steps:
-      - name: Dispatch release workflow on dev
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref dev
-
-  # 5-second live stagingPercentage dial on the active latest desktop release with zero rebuilds.
+  # Live Electron latest*.yml stagingPercentage dial on the active latest desktop release (no rebuilds).
+  # Serialized in the release concurrency group and gated on staging_version to prevent stale-cache rollback.
   publish-desktop-staging:
     needs: plan
     if: needs.plan.outputs.staging_only == 'true'
@@ -152,6 +142,7 @@ jobs:
       id-token: write
     env:
       OPENCODE_STAGING_PERCENTAGE: ${{ needs.plan.outputs.staging_percentage }}
+      OPENCODE_EXPECTED_VERSION: ${{ needs.plan.outputs.staging_version }}
       OPENCODE_DRY_RUN: ${{ needs.plan.outputs.dry_run }}
     steps:
       - &checkout-release
@@ -186,7 +177,7 @@ jobs:
   # tagged v<version>. Runs git only. Waits for verify, so a stable release is tagged only after the gate passes.
   tag:
     needs: [plan, verify]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.staging_only != 'true' && needs.plan.outputs.redispatch != 'true' && (needs.verify.result == 'success' || needs.verify.result == 'skipped') }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.staging_only != 'true' && (needs.verify.result == 'success' || needs.verify.result == 'skipped') }}
     runs-on: ubuntu-24.04
     # Stable tags are pushed with the release deploy key, the only non-releasers actor the v* tag ruleset admits.
     environment: ${{ needs.plan.outputs.channel == 'latest' && needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
@@ -446,6 +437,9 @@ jobs:
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
     env: *env
+    outputs:
+      npm-digest: ${{ steps.upload-npm.outputs.digest }}
+      archives-digest: ${{ steps.upload-archives.outputs.digest }}
     steps:
       - *checkout
       - name: Set up Bun
@@ -465,12 +459,14 @@ jobs:
           merge-multiple: true
       - name: Pack
         run: rm packages/cli/dist/SHA256SUMS && bun run pack
-      - name: Upload
+      - id: upload-npm
+        name: Upload
         uses: ./.github/release/upload
         with:
           name: build-npm
           path: dist/npm
-      - name: Upload archives
+      - id: upload-archives
+        name: Upload archives
         uses: ./.github/release/upload
         with:
           name: build-archives
@@ -481,6 +477,8 @@ jobs:
     if: ${{ !cancelled() && !failure() && needs.tag.result == 'success' && needs.plan.outputs.release == 'true' }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     env: *env
+    outputs:
+      digest: ${{ steps.upload.outputs.digest }}
     steps:
       - *checkout
       - *download-cli
@@ -493,7 +491,8 @@ jobs:
       - name: Pack
         working-directory: packages/cli
         run: bun run pack:docker
-      - name: Upload
+      - id: upload
+        name: Upload
         uses: ./.github/release/upload
         with:
           name: build-docker
@@ -519,6 +518,8 @@ jobs:
         uses: ./.github/release/download
         with:
           pattern: build-npm
+          digests: build-npm=${{ needs.build-npm.outputs.npm-digest }}
+          require-digests: "true"
       - &configure-release-role
         id: aws
         name: Configure AWS credentials
@@ -566,6 +567,8 @@ jobs:
         uses: ./.github/release/download
         with:
           pattern: build-npm
+          digests: build-npm=${{ needs.build-npm.outputs.npm-digest }}
+          require-digests: "true"
       - name: Unpack
         run: bash .github/release/unpack-windows.sh "$RUNNER_TEMP/in" "$RUNNER_TEMP/work"
       - &azure-login
@@ -657,6 +660,8 @@ jobs:
         uses: ./.github/release/download
         with:
           pattern: "{build-npm,build-archives}"
+          digests: build-npm=${{ needs.build-npm.outputs.npm-digest }} build-archives=${{ needs.build-npm.outputs.archives-digest }}
+          require-digests: "true"
       - name: Sign
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -665,7 +670,7 @@ jobs:
             ${{ runner.temp }}/in/build-archives/opencode*
 
   publish-npm:
-    needs: [plan, sign-macos, sign-windows, publish-attestations, verify]
+    needs: [plan, build-npm, sign-macos, sign-windows, publish-attestations, verify]
     if: ${{ !cancelled() && !failure() && needs.plan.outputs.cli == 'true' }}
     runs-on: ubuntu-24.04
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
@@ -685,14 +690,19 @@ jobs:
         uses: ./.github/release/download
         with:
           pattern: "{build-npm,build-archives,sign-macos,sign-windows}"
-          digests: sign-macos=${{ needs.sign-macos.outputs.digest }} sign-windows=${{ needs.sign-windows.outputs.digest }}
+          digests: >-
+            build-npm=${{ needs.build-npm.outputs.npm-digest }}
+            build-archives=${{ needs.build-npm.outputs.archives-digest }}
+            sign-macos=${{ needs.sign-macos.outputs.digest }}
+            sign-windows=${{ needs.sign-windows.outputs.digest }}
+          require-digests: "true"
       - name: Publish
         run: bash .github/release/publish-npm.sh "$RUNNER_TEMP/in/build-npm" "$RUNNER_TEMP/in/sign-macos" "$RUNNER_TEMP/in/sign-windows"
         env:
           GH_TOKEN: ${{ github.token }}
 
   publish-cli:
-    needs: [plan, sign-macos, sign-windows, publish-npm, verify]
+    needs: [plan, build-npm, sign-macos, sign-windows, publish-npm, verify]
     if: ${{ !cancelled() && !failure() && needs.plan.outputs.cli == 'true' }}
     runs-on: ubuntu-24.04
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
@@ -735,13 +745,15 @@ jobs:
         uses: ./.github/release/download
         with:
           pattern: build-docker
+          digests: build-docker=${{ needs.build-docker.outputs.digest }}
+          require-digests: "true"
       - name: Publish
         run: bash .github/release/publish-docker.sh "$RUNNER_TEMP/in/build-docker"
         env:
           GH_TOKEN: ${{ github.token }}
 
   publish-homebrew:
-    needs: [plan, sign-macos, sign-windows, publish-cli, verify]
+    needs: [plan, build-npm, sign-macos, sign-windows, publish-cli, verify]
     if: ${{ !cancelled() && !failure() && needs.plan.outputs.release == 'true' }}
     runs-on: ubuntu-24.04
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
@@ -759,7 +771,7 @@ jobs:
 
   # The AUR package installs the published npm tarballs, so it follows the npm publish.
   publish-aur:
-    needs: [plan, sign-macos, sign-windows, publish-npm, verify]
+    needs: [plan, build-npm, sign-macos, sign-windows, publish-npm, verify]
     if: ${{ !cancelled() && !failure() && needs.plan.outputs.release == 'true' }}
     runs-on: ubuntu-24.04
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
@@ -1205,6 +1217,7 @@ jobs:
       CEF_VERSION: ${{ needs.plan.outputs.cef_version }}
       ENGINE_VERSION: ${{ needs.plan.outputs.engine_version }}
       BUILD_CEF: ${{ needs.plan.outputs.build_cef }}
+      OPENCODE_RUNE_MAX_GLIBC: "2.31"
       LIVE_CEF_SHA256: ${{ needs.plan.outputs[format('cef_linux_{0}_sha256', matrix.arch)] }}
     outputs:
       digest-x64: ${{ steps.digest.outputs.digest-x64 }}
@@ -1287,16 +1300,16 @@ jobs:
           tar --zstd -xf "$RUNNER_TEMP/engine/OpenCode-Browser-Engine-Wrapper-$ENGINE_VERSION-linux-${{ matrix.arch }}.tar.zst" -C "$combo/stage"
           combined_name="OpenCode-Browser-Engine-$ENGINE_VERSION-linux-${{ matrix.arch }}.tar.zst"
           tar --format=ustar --sort=name --mtime=@0 --owner=0 --group=0 -C "$combo/stage" -cf - "OpenCode Browser Engine" | zstd -T2 -10 -o "$RUNNER_TEMP/engine/$combined_name"
-      - name: Verify split Linux ${{ matrix.arch }} wrapper + CEF boots and loads a page
+      - name: Verify split Linux ${{ matrix.arch }} wrapper + CEF boots with active OS sandbox
         run: |
           if ! unshare -Ur true 2>/dev/null; then
-            echo "Linux unprivileged user namespaces are restricted on this runner; skipping live sandbox probe." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
+          unshare -Ur true || { echo "::error::Linux runner cannot create unprivileged user namespaces required to verify browser-engine Seccomp sandbox." >&2; exit 1; }
           probe=$(mktemp -d)
           trap 'rm -rf "$probe"' EXIT
           tar --zstd -xf "$RUNNER_TEMP/engine/OpenCode-Browser-Engine-$ENGINE_VERSION-linux-${{ matrix.arch }}.tar.zst" -C "$probe"
-          python3 .github/release/verify-browser-engine-sandbox.py linux "$probe/OpenCode Browser Engine/opencode-browser-engine"
+          python3 .github/release/verify-browser-engine-sandbox.py linux "$probe/OpenCode Browser Engine/opencode-browser-engine" --require-sandbox
       - id: upload
         if: ${{ always() && steps.package-linux.outcome == 'success' }}
         uses: ./.github/release/upload
@@ -1512,7 +1525,22 @@ jobs:
           if [ "$OPENCODE_DRY_RUN" != true ]; then
             codesign --verify --deep --strict -R="anchor apple generic and certificate leaf[subject.OU] = \"$SEER_TEAM_ID\"" "$fw"
           fi
+          python3 - "$wrapper_unsigned" <<'PY'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as zf:
+              for info in zf.infolist():
+                  name = info.filename
+                  if not name or name.startswith("/") or "\\" in name or ".." in name.split("/"):
+                      raise SystemExit(f"unsafe wrapper zip entry path: {name!r}")
+                  if (info.external_attr >> 16) & 0o170000 == 0o120000:
+                      raise SystemExit(f"symlink wrapper zip entry: {name!r}")
+                  if name != "OpenCode Browser Engine.app/" and not name.startswith("OpenCode Browser Engine.app/"):
+                      raise SystemExit(f"unexpected wrapper zip entry outside app: {name!r}")
+          PY
           /usr/bin/ditto -x -k "$wrapper_unsigned" "$combo/app"
+          for req_dir in "$combo/app/OpenCode Browser Engine.app" "$combo/app/OpenCode Browser Engine.app/Contents" "$combo/app/OpenCode Browser Engine.app/Contents/Frameworks"; do
+            [ -d "$req_dir" ] && [ ! -L "$req_dir" ] || { echo "::error::Missing or symlink directory in wrapper bundle: $req_dir" >&2; exit 1; }
+          done
           /usr/bin/ditto "$fw" "$combo/app/OpenCode Browser Engine.app/Contents/Frameworks/Chromium Embedded Framework.framework"
           /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$combo/app/OpenCode Browser Engine.app" "$RUNNER_TEMP/combined-unsigned.zip"
       - *configure-release-role
@@ -1754,7 +1782,6 @@ jobs:
       ENGINE_VERSION: ${{ needs.plan.outputs.engine_version }}
       ENGINE_RELEASE_VERSION: ${{ needs.plan.outputs.engine_release_version }}
       BUILD_CEF: ${{ needs.plan.outputs.build_cef }}
-      ENGINES_FORCE: ${{ needs.plan.outputs.engines_force }}
       LINUX_X64_SHA256: ${{ needs.build-engine-linux.outputs.sha256-x64 }}
       LINUX_ARM64_SHA256: ${{ needs.build-engine-linux.outputs.sha256-arm64 }}
       LINUX_X64_COMBINED_SHA256: ${{ needs.build-engine-linux.outputs.combined-sha256-x64 }}
@@ -1900,6 +1927,7 @@ jobs:
     timeout-minutes: 60
     env:
       OFFICE_VERSION: ${{ needs.plan.outputs.office_version }}
+      OPENCODE_RUNE_MAX_GLIBC: "2.31"
     outputs:
       digest-x64: ${{ steps.digest.outputs.digest-x64 }}
       digest-arm64: ${{ steps.digest.outputs.digest-arm64 }}
@@ -2153,7 +2181,6 @@ jobs:
       OPENCODE_DRY_RUN: ${{ needs.plan.outputs.dry_run }}
       OFFICE_VERSION: ${{ needs.plan.outputs.office_version }}
       OFFICE_RELEASE_VERSION: ${{ needs.plan.outputs.office_release_version }}
-      ENGINES_FORCE: ${{ needs.plan.outputs.engines_force }}
       LINUX_X64_SHA256: ${{ needs.build-office-linux.outputs.sha256-x64 }}
       LINUX_ARM64_SHA256: ${{ needs.build-office-linux.outputs.sha256-arm64 }}
       NOTES_URL: https://github.com/${{ github.repository }}/commit/${{ needs.tag.outputs.sha }}
@@ -2289,7 +2316,7 @@ jobs:
           path: ${{ runner.temp }}/macos
           retention-days: "7"
       - *report-digest
-      - name: Upload private macOS dSYM symbols
+      - name: Upload macOS dSYM symbols
         if: needs.plan.outputs.desktop_symbols == '1'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -2462,7 +2489,7 @@ jobs:
           path: ${{ runner.temp }}/windows
           retention-days: "7"
       - *report-digest
-      - name: Upload private Windows PDB symbols
+      - name: Upload Windows PDB symbols
         if: needs.plan.outputs.desktop_symbols == '1'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -2498,17 +2525,14 @@ jobs:
             build-desktop-windows-x64=${{ needs.build-desktop-windows.outputs.digest-x64 }}
             build-desktop-windows-arm64=${{ needs.build-desktop-windows.outputs.digest-arm64 }}
           require-digests: "true"
-      - name: Unpack install folders
+      - name: Unpack and enforce Windows desktop PE allowlist (before Azure login)
         shell: pwsh
-        run: |
-          foreach ($arch in $env:ARCHES -split ' ') {
-            Expand-Archive -LiteralPath "$env:RUNNER_TEMP/in/build-desktop-windows-$arch/opencode-desktop-win-$arch.zip" -DestinationPath "$env:RUNNER_TEMP/work/windows-$arch"
-          }
+        run: .github/release/stage-desktop-windows.ps1 -Mode UnpackApp -InDir "$env:RUNNER_TEMP/in" -WorkDir "$env:RUNNER_TEMP/work" -Arches ($env:ARCHES -split ' ')
       - *azure-login
       - *azure-sign-pe
       - name: Check signatures
         shell: pwsh
-        run: .github/release/verify-windows-authenticode.ps1 -Folders "$env:RUNNER_TEMP/work"
+        run: .github/release/verify-windows-authenticode.ps1 -Folders "$env:RUNNER_TEMP/work" -Publisher "Anomaly Innovations, Inc https://anoma.ly/"
       - name: Archive signed install folders (.zip and .tar.zst)
         shell: pwsh
         run: |
@@ -2598,15 +2622,14 @@ jobs:
           digests: sign-desktop-windows-app=${{ needs.sign-desktop-windows.outputs.digest }}
           require-digests: "true"
           folder: app
-      - name: Gather setups
-        run: |
-          temp=$(cygpath -u "$RUNNER_TEMP")
-          mkdir -p "$temp/work" && cp "$temp"/setups/setup-desktop-windows-*/*.exe "$temp/work/"
+      - name: Stage exact Windows setup installers (before Azure login)
+        shell: pwsh
+        run: .github/release/stage-desktop-windows.ps1 -Mode StageSetups -InDir "$env:RUNNER_TEMP/setups" -WorkDir "$env:RUNNER_TEMP/work"
       - *azure-login
       - *azure-sign-pe
       - name: Check setup signatures
         shell: pwsh
-        run: .github/release/verify-windows-authenticode.ps1 -Folders "$env:RUNNER_TEMP/work"
+        run: .github/release/verify-windows-authenticode.ps1 -Folders "$env:RUNNER_TEMP/work" -Publisher "Anomaly Innovations, Inc https://anoma.ly/"
       - name: Gather signed release files
         run: |
           temp=$(cygpath -u "$RUNNER_TEMP")
@@ -2794,7 +2817,7 @@ jobs:
             zstd -T0 -19 -q "$RUNNER_TEMP/symbols/opencode-desktop-${{ matrix.arch }}.debug" -o "$RUNNER_TEMP/symbols/opencode-desktop-${{ matrix.arch }}.debug.zst"
             rm -f "$RUNNER_TEMP/symbols/opencode-desktop-${{ matrix.arch }}.debug"
           fi
-          apps/desktop/scripts/package-linux.sh "$bin" "$RUNNER_TEMP/linux"
+          bash apps/desktop/scripts/package-linux.sh "$bin" "$RUNNER_TEMP/linux"
       - id: upload
         uses: ./.github/release/upload
         with:
@@ -2802,7 +2825,7 @@ jobs:
           path: ${{ runner.temp }}/linux
           retention-days: "7"
       - *report-digest
-      - name: Upload private Linux debug symbols
+      - name: Upload Linux debug symbols
         if: needs.plan.outputs.desktop_symbols == '1'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -2914,7 +2937,7 @@ jobs:
 
   generate-deltas-macos:
     needs: [plan, build-update-delta, sign-desktop-macos]
-    if: ${{ !cancelled() && needs.build-update-delta.result == 'success' && needs.sign-desktop-macos.result == 'success' }}
+    if: ${{ !cancelled() && needs.build-update-delta.result == 'success' && needs.build-update-delta.outputs.digest != '' && needs.sign-desktop-macos.result == 'success' }}
     continue-on-error: true
     strategy:
       fail-fast: false
@@ -2961,7 +2984,7 @@ jobs:
 
   generate-deltas-windows:
     needs: [plan, build-update-delta, sign-desktop-windows]
-    if: ${{ !cancelled() && needs.build-update-delta.result == 'success' && needs.sign-desktop-windows.result == 'success' }}
+    if: ${{ !cancelled() && needs.build-update-delta.result == 'success' && needs.build-update-delta.outputs.digest != '' && needs.sign-desktop-windows.result == 'success' }}
     continue-on-error: true
     strategy:
       fail-fast: false
@@ -3008,7 +3031,7 @@ jobs:
 
   generate-deltas-linux:
     needs: [plan, build-update-delta, build-desktop-linux]
-    if: ${{ !cancelled() && needs.build-update-delta.result == 'success' && needs.build-desktop-linux.result == 'success' }}
+    if: ${{ !cancelled() && needs.build-update-delta.result == 'success' && needs.build-update-delta.outputs.digest != '' && needs.build-desktop-linux.result == 'success' }}
     continue-on-error: true
     strategy:
       fail-fast: false
@@ -3109,54 +3132,88 @@ jobs:
             build-desktop-linux-arm64=${{ needs.build-desktop-linux.outputs.digest-arm64 }}
           require-digests: "true"
           folder: linux
-      - name: Download macOS deltas (optional)
-        if: needs.generate-deltas-macos.outputs.digest-arm64 != '' || needs.generate-deltas-macos.outputs.digest-x64 != ''
+      - id: dl-deltas-macos-arm64
+        name: Download macOS arm64 deltas (optional)
+        if: needs.generate-deltas-macos.outputs.digest-arm64 != ''
         continue-on-error: true
         uses: ./.github/release/download
         with:
-          pattern: deltas-desktop-macos-*
-          digests: >-
-            deltas-desktop-macos-arm64=${{ needs.generate-deltas-macos.outputs.digest-arm64 }}
-            deltas-desktop-macos-x64=${{ needs.generate-deltas-macos.outputs.digest-x64 }}
+          pattern: deltas-desktop-macos-arm64
+          digests: deltas-desktop-macos-arm64=${{ needs.generate-deltas-macos.outputs.digest-arm64 }}
           require-digests: "true"
-          folder: deltas-macos
-      - name: Download Windows deltas (optional)
-        if: needs.generate-deltas-windows.outputs.digest-x64 != '' || needs.generate-deltas-windows.outputs.digest-arm64 != ''
+          folder: deltas-macos-arm64
+      - id: dl-deltas-macos-x64
+        name: Download macOS x64 deltas (optional)
+        if: needs.generate-deltas-macos.outputs.digest-x64 != ''
         continue-on-error: true
         uses: ./.github/release/download
         with:
-          pattern: deltas-desktop-windows-*
-          digests: >-
-            deltas-desktop-windows-x64=${{ needs.generate-deltas-windows.outputs.digest-x64 }}
-            deltas-desktop-windows-arm64=${{ needs.generate-deltas-windows.outputs.digest-arm64 }}
+          pattern: deltas-desktop-macos-x64
+          digests: deltas-desktop-macos-x64=${{ needs.generate-deltas-macos.outputs.digest-x64 }}
           require-digests: "true"
-          folder: deltas-windows
-      - name: Download Linux deltas (optional)
-        if: needs.generate-deltas-linux.outputs.digest-x64 != '' || needs.generate-deltas-linux.outputs.digest-arm64 != ''
+          folder: deltas-macos-x64
+      - id: dl-deltas-windows-x64
+        name: Download Windows x64 deltas (optional)
+        if: needs.generate-deltas-windows.outputs.digest-x64 != ''
         continue-on-error: true
         uses: ./.github/release/download
         with:
-          pattern: deltas-desktop-linux-*
-          digests: >-
-            deltas-desktop-linux-x64=${{ needs.generate-deltas-linux.outputs.digest-x64 }}
-            deltas-desktop-linux-arm64=${{ needs.generate-deltas-linux.outputs.digest-arm64 }}
+          pattern: deltas-desktop-windows-x64
+          digests: deltas-desktop-windows-x64=${{ needs.generate-deltas-windows.outputs.digest-x64 }}
           require-digests: "true"
-          folder: deltas-linux
+          folder: deltas-windows-x64
+      - id: dl-deltas-windows-arm64
+        name: Download Windows arm64 deltas (optional)
+        if: needs.generate-deltas-windows.outputs.digest-arm64 != ''
+        continue-on-error: true
+        uses: ./.github/release/download
+        with:
+          pattern: deltas-desktop-windows-arm64
+          digests: deltas-desktop-windows-arm64=${{ needs.generate-deltas-windows.outputs.digest-arm64 }}
+          require-digests: "true"
+          folder: deltas-windows-arm64
+      - id: dl-deltas-linux-x64
+        name: Download Linux x64 deltas (optional)
+        if: needs.generate-deltas-linux.outputs.digest-x64 != ''
+        continue-on-error: true
+        uses: ./.github/release/download
+        with:
+          pattern: deltas-desktop-linux-x64
+          digests: deltas-desktop-linux-x64=${{ needs.generate-deltas-linux.outputs.digest-x64 }}
+          require-digests: "true"
+          folder: deltas-linux-x64
+      - id: dl-deltas-linux-arm64
+        name: Download Linux arm64 deltas (optional)
+        if: needs.generate-deltas-linux.outputs.digest-arm64 != ''
+        continue-on-error: true
+        uses: ./.github/release/download
+        with:
+          pattern: deltas-desktop-linux-arm64
+          digests: deltas-desktop-linux-arm64=${{ needs.generate-deltas-linux.outputs.digest-arm64 }}
+          require-digests: "true"
+          folder: deltas-linux-arm64
       - name: Verify ocpatch-v1 delta headers against signed archives
+        env:
+          OK_MACOS_ARM64: ${{ steps.dl-deltas-macos-arm64.outcome }}
+          OK_MACOS_X64: ${{ steps.dl-deltas-macos-x64.outcome }}
+          OK_WINDOWS_X64: ${{ steps.dl-deltas-windows-x64.outcome }}
+          OK_WINDOWS_ARM64: ${{ steps.dl-deltas-windows-arm64.outcome }}
+          OK_LINUX_X64: ${{ steps.dl-deltas-linux-x64.outcome }}
+          OK_LINUX_ARM64: ${{ steps.dl-deltas-linux-arm64.outcome }}
         run: |
           merge_args=()
-          for pair in \
-            "macos-arm64=$RUNNER_TEMP/deltas-macos/deltas-desktop-macos-arm64" \
-            "macos-x64=$RUNNER_TEMP/deltas-macos/deltas-desktop-macos-x64" \
-            "windows-x64=$RUNNER_TEMP/deltas-windows/deltas-desktop-windows-x64" \
-            "windows-arm64=$RUNNER_TEMP/deltas-windows/deltas-desktop-windows-arm64" \
-            "linux-x64=$RUNNER_TEMP/deltas-linux/deltas-desktop-linux-x64" \
-            "linux-arm64=$RUNNER_TEMP/deltas-linux/deltas-desktop-linux-arm64"; do
-            dir=${pair#*=}
-            if [ -f "$dir/patches-manifest.json" ]; then
-              merge_args+=(--merge-dir "$pair")
+          add_if_verified() {
+            local outcome=$1 plat=$2 dir=$3
+            if [ "$outcome" = success ] && [ -f "$dir/patches-manifest.json" ]; then
+              merge_args+=(--merge-dir "$plat=$dir")
             fi
-          done
+          }
+          add_if_verified "$OK_MACOS_ARM64" macos-arm64 "$RUNNER_TEMP/deltas-macos-arm64/deltas-desktop-macos-arm64"
+          add_if_verified "$OK_MACOS_X64" macos-x64 "$RUNNER_TEMP/deltas-macos-x64/deltas-desktop-macos-x64"
+          add_if_verified "$OK_WINDOWS_X64" windows-x64 "$RUNNER_TEMP/deltas-windows-x64/deltas-desktop-windows-x64"
+          add_if_verified "$OK_WINDOWS_ARM64" windows-arm64 "$RUNNER_TEMP/deltas-windows-arm64/deltas-desktop-windows-arm64"
+          add_if_verified "$OK_LINUX_X64" linux-x64 "$RUNNER_TEMP/deltas-linux-x64/deltas-desktop-linux-x64"
+          add_if_verified "$OK_LINUX_ARM64" linux-arm64 "$RUNNER_TEMP/deltas-linux-arm64/deltas-desktop-linux-arm64"
           if [ "${#merge_args[@]}" -gt 0 ]; then
             python3 .github/release/verify-deltas.py \
               "${merge_args[@]}" \
@@ -3206,7 +3263,6 @@ jobs:
       && needs.sign-windows.result == 'success'
       && needs.sign-desktop-windows-setup.result == 'success' }}
     runs-on: ubuntu-24.04
-    environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
     permissions:
       contents: read
     env: *env
@@ -3235,19 +3291,14 @@ jobs:
           path: ${{ runner.temp }}/winget
 
   publish-github-release:
-    needs: [plan, sign-macos, sign-windows, sign-desktop-macos, sign-desktop-windows-setup, build-desktop-linux, publish-cli, publish-desktop, verify]
+    needs: [plan, build-npm, sign-macos, sign-windows, sign-desktop-macos, sign-desktop-windows-setup, build-desktop-linux, publish-cli, publish-desktop, verify]
     if: >-
       ${{ !cancelled()
       && needs.plan.outputs.release == 'true'
       && (needs.verify.result == 'success' || needs.verify.result == 'skipped')
       && needs.sign-macos.result == 'success'
       && needs.sign-windows.result == 'success'
-      && needs.publish-cli.result == 'success'
-      && (needs.plan.outputs.desktop != 'true' || (
-           needs.sign-desktop-macos.result == 'success'
-        && needs.sign-desktop-windows-setup.result == 'success'
-        && needs.build-desktop-linux.result == 'success'
-        && needs.publish-desktop.result == 'success')) }}
+      && needs.publish-cli.result == 'success' }}
     runs-on: ubuntu-24.04
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
     permissions:
@@ -3259,10 +3310,14 @@ jobs:
         uses: ./.github/release/download
         with:
           pattern: "{build-archives,sign-macos,sign-windows}"
-          digests: sign-macos=${{ needs.sign-macos.outputs.digest }} sign-windows=${{ needs.sign-windows.outputs.digest }}
+          digests: >-
+            build-archives=${{ needs.build-npm.outputs.archives-digest }}
+            sign-macos=${{ needs.sign-macos.outputs.digest }}
+            sign-windows=${{ needs.sign-windows.outputs.digest }}
+          require-digests: "true"
           folder: cli
       - name: Download signed macOS desktop
-        if: needs.plan.outputs.desktop == 'true'
+        if: needs.plan.outputs.desktop == 'true' && needs.publish-desktop.result == 'success'
         uses: ./.github/release/download
         with:
           pattern: sign-desktop-macos-*
@@ -3272,7 +3327,7 @@ jobs:
           require-digests: "true"
           folder: macos
       - name: Download signed Windows desktop
-        if: needs.plan.outputs.desktop == 'true'
+        if: needs.plan.outputs.desktop == 'true' && needs.publish-desktop.result == 'success'
         uses: ./.github/release/download
         with:
           pattern: sign-desktop-windows
@@ -3280,7 +3335,7 @@ jobs:
           require-digests: "true"
           folder: windows
       - name: Download Linux desktop
-        if: needs.plan.outputs.desktop == 'true'
+        if: needs.plan.outputs.desktop == 'true' && needs.publish-desktop.result == 'success'
         uses: ./.github/release/download
         with:
           pattern: build-desktop-linux-*
@@ -3292,18 +3347,23 @@ jobs:
       - name: Publish
         run: |
           dirs=("$RUNNER_TEMP"/cli/*)
-          if [ -d "$RUNNER_TEMP/macos" ]; then dirs+=("$RUNNER_TEMP"/macos/*); fi
-          if [ -d "$RUNNER_TEMP/windows" ]; then dirs+=("$RUNNER_TEMP"/windows/*); fi
-          if [ -d "$RUNNER_TEMP/linux" ]; then dirs+=("$RUNNER_TEMP"/linux/*); fi
+          if [ "$DESKTOP_PUBLISHED" = true ]; then
+            dirs+=("$RUNNER_TEMP"/macos/* "$RUNNER_TEMP"/windows/* "$RUNNER_TEMP"/linux/*)
+          elif [ "$DESKTOP_PLANNED" = true ]; then
+            echo "::warning::publish-desktop did not succeed; publishing CLI GitHub release assets so the published npm/CLI release is not stranded." >&2
+            echo "Warning: Desktop assets were omitted from v$OPENCODE_VERSION because publish-desktop did not succeed." >> "$GITHUB_STEP_SUMMARY"
+          fi
           bash .github/release/publish-github-release.sh "${dirs[@]}"
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           OPENCODE_RELEASE_NOTES: ${{ inputs.release_notes }}
+          DESKTOP_PLANNED: ${{ needs.plan.outputs.desktop }}
+          DESKTOP_PUBLISHED: ${{ needs.plan.outputs.desktop == 'true' && needs.publish-desktop.result == 'success' }}
 
   publish-discord:
     needs: [plan, publish-github-release, verify]
-    if: ${{ !cancelled() && !failure() && needs.plan.outputs.release == 'true' }}
+    if: ${{ !cancelled() && needs.plan.outputs.release == 'true' && needs.publish-github-release.result == 'success' && (needs.verify.result == 'success' || needs.verify.result == 'skipped') }}
     runs-on: ubuntu-24.04
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
     permissions:
@@ -3332,7 +3392,6 @@ jobs:
       && needs.tag.result == 'success'
       && needs.publish-npm.result == 'success'
       && needs.publish-cli.result == 'success'
-      && needs.publish-desktop.result == 'success'
       && needs.publish-github-release.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:

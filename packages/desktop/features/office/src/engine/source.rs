@@ -182,7 +182,14 @@ pub(crate) fn latest() -> Result<Release, Fault> {
                 }
                 return Err(Fault::Incompatible { expected: OFFICE_ENGINE_REVISION, served: version });
             }
-            parse_release(metadata, version, &final_url, &trust)
+            match parse_release(metadata, version, &final_url, &trust) {
+                Ok(release) => Ok(release),
+                Err(Fault::Untrusted(Distrust::Rule)) => {
+                    find_compatible_in_metadata_history(metadata, &revoked, &final_url, &trust)
+                        .ok_or(Fault::Untrusted(Distrust::Rule))
+                }
+                Err(err) => Err(err),
+            }
         }
         Envelope::Legacy { release, version: raw_version } => {
             let version = Version::parse(raw_version).ok_or(Fault::NotPublished)?;
