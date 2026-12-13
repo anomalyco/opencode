@@ -489,7 +489,7 @@ impl Engine {
         clone_file: Option<update_delta::CloneFileFn<'_>>,
         report: Report<'_>,
         verify: impl FnOnce(&Path) -> Result<(), String>,
-    ) -> Result<(), String> {
+    ) -> Result<update_delta::ApplyStats, String> {
         let mut resp = self.open_stream(&patch.url, "delta patch")?;
         let download_done = std::cell::Cell::new(false);
         let on_download = |done: u64, total: u64| {
@@ -533,7 +533,7 @@ impl Engine {
             stats.cow_reused_bytes,
             stats.written_bytes,
         );
-        Ok(())
+        Ok(stats)
     }
 
     /// Streams `.tar.zst` archives directly from HTTP into `dirs.1` through [`VerifiedBodyReader`]

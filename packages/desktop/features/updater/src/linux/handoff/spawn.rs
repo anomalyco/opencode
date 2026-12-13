@@ -477,15 +477,21 @@ fn is_positive_gui_exe(exe: &Path, canonical_dest: Option<&Path>) -> bool {
         && clean.ends_with("/usr/bin/opencode")
 }
 
-/// Sweeps any stale same-UID desktop GUI siblings carrying `APPIMAGE=<dest>` in `/proc/<pid>/environ`,
-/// requiring positive GUI executable identification (`opencode-desktop`, `opencode-rune`, mounted
-/// `usr/bin/opencode`, or exact canonical `$APPIMAGE`) so user terminals, shells, tools, and
-/// `opencode-cli` inheriting `APPIMAGE` are never touched.
-pub(super) fn sweep_stale_siblings(old_pid: u32, child_pid: u32, dest: &Path) -> usize {
+/// Sweeps any stale same-UID desktop GUI siblings: for AppImage installs, matches
+/// `APPIMAGE=<dest>` in `/proc/<pid>/environ` plus positive GUI exe identity; for unpacked
+/// installs, matches `/proc/<pid>/exe` pointing to the displaced old binary (`old_exe`) or
+/// `dest`, never touching user terminals, `opencode-cli`, or `--apply-update`.
+pub(super) fn sweep_stale_siblings(
+    old_pid: u32,
+    child_pid: u32,
+    dest: &Path,
+    unpacked_old_exe: Option<&Path>,
+) -> usize {
     let Ok(entries) = fs::read_dir("/proc") else { return 0 };
     let self_pid = std::process::id();
     let uid = dirfd::effective_uid();
     let canonical_dest = dest.canonicalize().ok();
+    let canonical_old = unpacked_old_exe.and_then(|p| p.canonicalize().ok());
     let mut needle = Vec::with_capacity(9 + dest.as_os_str().as_bytes().len());
     needle.extend_from_slice(b"APPIMAGE=");
     needle.extend_from_slice(dest.as_os_str().as_bytes());
@@ -511,12 +517,21 @@ pub(super) fn sweep_stale_siblings(old_pid: u32, child_pid: u32, dest: &Path) ->
             continue;
         }
         let Ok(exe) = fs::read_link(proc_dir.join("exe")) else { continue };
-        if !is_positive_gui_exe(&exe, canonical_dest.as_deref()) {
-            continue;
-        }
-        let Ok(env_bytes) = read_bounded(&proc_dir.join("environ"), 64 * 1024) else { continue };
-        if !env_bytes.split(|&b| b == 0).any(|kv| kv == needle.as_slice()) {
-            continue;
+        if let Some(old_exe) = unpacked_old_exe {
+            let raw = exe.to_string_lossy();
+            let clean = Path::new(raw.strip_suffix(" (deleted)").unwrap_or(raw.as_ref()));
+            let matches_old = clean == old_exe || canonical_old.as_deref() == Some(clean);
+            if !matches_old || !is_positive_gui_exe(&exe, Some(old_exe)) {
+                continue;
+            }
+        } else {
+            if !is_positive_gui_exe(&exe, canonical_dest.as_deref()) {
+                continue;
+            }
+            let Ok(env_bytes) = read_bounded(&proc_dir.join("environ"), 64 * 1024) else { continue };
+            if !env_bytes.split(|&b| b == 0).any(|kv| kv == needle.as_slice()) {
+                continue;
+            }
         }
         if let Ok(cmd_bytes) = read_bounded(&proc_dir.join("cmdline"), 8 * 1024) {
             let mut parts = cmd_bytes.split(|&b| b == 0);
@@ -611,6 +626,7 @@ pub fn spawn_supervisor(
     updates: &Path,
     relaunch: bool,
     extract_and_run: bool,
+    unpacked_bin_name: Option<&str>,
     args: &[OsString],
 ) -> Result<(), String> {
     let ctrl_pipe = if relaunch {
@@ -645,6 +661,9 @@ pub fn spawn_supervisor(
     }
     if extract_and_run {
         cmd.arg("--extract-and-run");
+    }
+    if let Some(bin_name) = unpacked_bin_name {
+        cmd.arg("--unpacked").arg("--bin-name").arg(bin_name);
     }
     cmd.arg("--").args(args).current_dir(&safe_cwd)
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());

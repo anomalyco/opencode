@@ -6,7 +6,7 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use super::{appimage, dirfd};
+use super::{appimage, dirfd, unpacked};
 use crate::engine::Engine;
 use crate::feed;
 
@@ -16,6 +16,10 @@ const PACKAGED_EXE: &str = if feed::STABLE { "/usr/bin/opencode" } else { "/usr/
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InstallKind {
+    /// Writable unpacked user install (`<root>/bin/<slug>` + `<root>/install.json`): supports
+    /// zero-temp `ocpatch-v1` CoW delta / `.tar.zst` staging, atomic directory `RENAME_EXCHANGE`,
+    /// overlapped `'M'`/`'G'`/`'R'` handoff, and install-on-quit.
+    UnpackedInPlace { root: PathBuf, parent_id: (u64, u64) },
     /// Writable regular AppImage at `$APPIMAGE`: supports full in-app stage, swap, and relaunch.
     /// Stores the verified parent directory `(dev, ino)` recorded at launch.
     AppImageInPlace { path: PathBuf, parent_id: (u64, u64) },
@@ -28,6 +32,7 @@ pub enum InstallKind {
 impl InstallKind {
     pub fn suffix(&self) -> &'static str {
         match self {
+            InstallKind::UnpackedInPlace { .. } => "zst",
             InstallKind::AppImageInPlace { .. } | InstallKind::AppImageExternal => "appimage",
             InstallKind::Deb => "deb",
             InstallKind::Rpm => "rpm",
@@ -36,6 +41,7 @@ impl InstallKind {
 
     pub fn label(&self) -> &'static str {
         match self {
+            InstallKind::UnpackedInPlace { .. } => "Unpacked (in-place)",
             InstallKind::AppImageInPlace { .. } => "AppImage (in-place)",
             InstallKind::AppImageExternal => "AppImage (download link)",
             InstallKind::Deb => "Deb (download link)",
@@ -111,6 +117,9 @@ pub fn detect_install(exe: &Path) -> Option<InstallKind> {
                 Some(InstallKind::AppImageExternal)
             }
         };
+    }
+    if let Some((root, parent_id)) = unpacked::detect_unpacked(exe) {
+        return Some(InstallKind::UnpackedInPlace { root, parent_id });
     }
     let canonical = exe.canonicalize().ok();
     let is_packaged =

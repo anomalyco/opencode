@@ -86,26 +86,29 @@ pub fn check_writable(path: &Path) -> Result<(u64, u64), String> {
     Ok(parent_id)
 }
 
-/// Validates outer ELF64 magic, little-endian host `e_machine`, and SquashFS `hsqs` magic at the
-/// end of the Type-2 AppImage ELF runtime before executing anything.
-pub fn validate_appimage_header(path: &Path) -> Result<(), String> {
+/// Validates 64-bit little-endian ELF magic and host `e_machine` (`EM_X86_64` / `EM_AARCH64`),
+/// returning the open file, total length, and 64-byte ELF header.
+pub(super) fn validate_elf64_host_header(
+    path: &Path,
+    label: &str,
+) -> Result<(File, u64, [u8; 64]), String> {
     let mut f = File::open(path)
-        .map_err(|e| format!("could not open staged AppImage for header check: {e}"))?;
+        .map_err(|e| format!("could not open {label} for header check: {e}"))?;
     let file_len = f
         .metadata()
-        .map_err(|e| format!("could not stat staged AppImage: {e}"))?
+        .map_err(|e| format!("could not stat {label}: {e}"))?
         .len();
-    if file_len < 68 {
-        return Err("staged AppImage is too small to be an ELF64 Type-2 AppImage".into());
+    if file_len < 64 {
+        return Err(format!("{label} is too small to be an ELF64 executable"));
     }
     let mut ehdr = [0u8; 64];
     f.read_exact(&mut ehdr)
-        .map_err(|e| format!("could not read ELF64 header: {e}"))?;
+        .map_err(|e| format!("could not read {label} ELF64 header: {e}"))?;
     if &ehdr[0..4] != b"\x7fELF" {
-        return Err("staged AppImage is missing ELF magic".into());
+        return Err(format!("{label} is missing ELF magic"));
     }
     if ehdr[4] != 2 || ehdr[5] != 1 {
-        return Err("staged AppImage is not a 64-bit little-endian ELF".into());
+        return Err(format!("{label} is not a 64-bit little-endian ELF"));
     }
     let e_machine = u16::from_le_bytes([ehdr[18], ehdr[19]]);
     let expected_machine: u16 = if cfg!(target_arch = "x86_64") {
@@ -117,8 +120,18 @@ pub fn validate_appimage_header(path: &Path) -> Result<(), String> {
     };
     if e_machine != expected_machine {
         return Err(format!(
-            "staged AppImage ELF machine {e_machine} does not match host {expected_machine}"
+            "{label} ELF machine {e_machine} does not match host {expected_machine}"
         ));
+    }
+    Ok((f, file_len, ehdr))
+}
+
+/// Validates outer ELF64 magic, little-endian host `e_machine`, and SquashFS `hsqs` magic at the
+/// end of the Type-2 AppImage ELF runtime before executing anything.
+pub fn validate_appimage_header(path: &Path) -> Result<(), String> {
+    let (mut f, file_len, ehdr) = validate_elf64_host_header(path, "staged AppImage")?;
+    if file_len < 68 {
+        return Err("staged AppImage is too small to be an ELF64 Type-2 AppImage".into());
     }
     let read_u64 = |b: &[u8]| u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
     let e_phoff = read_u64(&ehdr[32..40]);
@@ -401,6 +414,30 @@ fn run_version_probe(
         ];
         // SAFETY: `pfds` is a valid 2-element `pollfd` array.
         let _ = unsafe { libc::poll(pfds.as_mut_ptr(), 2, rem_ms) };
+    }
+}
+
+/// Verifies an unpacked native ELF binary via `--version` with scrubbed environment, isolated
+/// process group, strictly bounded non-blocking pipe drain, and hard timeout.
+pub(super) fn probe_binary_version(
+    staged_bin: &Path,
+    cwd: &Path,
+    expected_version: &str,
+    expected_channel: &str,
+    allow_any_channel: bool,
+) -> Result<(), String> {
+    validate_elf64_host_header(staged_bin, "staged binary")?;
+    match run_version_probe(
+        staged_bin,
+        cwd,
+        expected_version,
+        expected_channel,
+        allow_any_channel,
+        None,
+        FUSE_VERIFY_TIMEOUT,
+    ) {
+        VerifyOutcome::Matched => Ok(()),
+        VerifyOutcome::VersionMismatch(err) | VerifyOutcome::ExecFailed(err) => Err(err),
     }
 }
 

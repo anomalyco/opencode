@@ -3,7 +3,8 @@
 //! same-volume staging root selection, and dead-PID workspace sweeping.
 
 use std::ffi::OsStr;
-use std::fs::{self, DirBuilder, Permissions};
+use std::fs::{self, DirBuilder, OpenOptions, Permissions};
+use std::io::Write as _;
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
@@ -26,8 +27,18 @@ pub struct StagedMeta {
     pub ctime_nsec: i64,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StagedKind {
+    #[default]
+    AppImage,
+    Unpacked,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct StagedLinux {
+    #[serde(default)]
+    pub kind: StagedKind,
     pub version: String,
     pub sha256: String,
     pub dir: String,
@@ -193,6 +204,81 @@ pub fn verify_ready_meta(
         return Err("staged payload inode, size, or ctime changed since verification".into());
     }
     Ok(())
+}
+
+/// O(1) verification of a `0700` `ready-*` directory containing a staged unpacked tree
+/// (`ready_dir/<subdir>/bin/<bin_name>` + `install.json`) against `expected`.
+pub fn verify_ready_unpacked(
+    ready_dir: &Path,
+    subdir: &str,
+    bin_name: &str,
+    expected: StagedMeta,
+    expected_uid: u32,
+) -> Result<(), String> {
+    let dir = VerifiedDir::open_private_0700(ready_dir, expected_uid)?;
+    let sub_c = dirfd::entry_name_cstring(OsStr::new(subdir), "staged unpacked dir")?;
+    let sub_dir = dir.open_subdir(&sub_c, expected_uid)?;
+    let receipt_st = sub_dir
+        .stat_entry(c"install.json")
+        .map_err(|e| format!("staged install.json missing: {e}"))?;
+    if !receipt_st.is_regular || (expected_uid != 0 && receipt_st.uid != expected_uid) {
+        return Err("staged install.json is not a user-owned regular file".into());
+    }
+    let bin_dir = sub_dir.open_subdir(c"bin", expected_uid)?;
+    let bin_c = dirfd::entry_name_cstring(OsStr::new(bin_name), "staged binary")?;
+    let st = bin_dir
+        .stat_entry(&bin_c)
+        .map_err(|e| format!("could not inspect staged binary: {e}"))?;
+    if !st.is_regular {
+        return Err("staged binary is not a regular file".into());
+    }
+    if expected_uid != 0 && st.uid != expected_uid {
+        return Err("staged binary is owned by another user".into());
+    }
+    let actual = StagedMeta {
+        dev: st.dev,
+        ino: st.ino,
+        size: st.size,
+        ctime_nsec: st.ctime_nsec,
+    };
+    if actual != expected {
+        return Err("staged binary inode, size, or ctime changed since verification".into());
+    }
+    Ok(())
+}
+
+/// Stats `ready_dir/<subdir>/bin/<bin_name>` through pinned non-symlink directory descriptors.
+pub fn stat_staged_unpacked_bin(
+    ready_dir: &Path,
+    subdir: &str,
+    bin_name: &str,
+) -> Result<StagedMeta, String> {
+    let uid = dirfd::effective_uid();
+    let dir = VerifiedDir::open_private_0700(ready_dir, uid)?;
+    let sub_c = dirfd::entry_name_cstring(OsStr::new(subdir), "staged unpacked dir")?;
+    let sub_dir = dir.open_subdir(&sub_c, uid)?;
+    let bin_dir = sub_dir.open_subdir(c"bin", uid)?;
+    let bin_c = dirfd::entry_name_cstring(OsStr::new(bin_name), "staged binary")?;
+    let st = bin_dir
+        .stat_entry(&bin_c)
+        .map_err(|e| format!("could not stat staged binary: {e}"))?;
+    if !st.is_regular || (uid != 0 && st.uid != uid) {
+        return Err("staged binary is not a user-owned regular file".into());
+    }
+    Ok(StagedMeta {
+        dev: st.dev,
+        ino: st.ino,
+        size: st.size,
+        ctime_nsec: st.ctime_nsec,
+    })
+}
+
+/// Appends a single stage telemetry line (e.g. delta/CoW reuse metrics) to `updates/apply.log`.
+pub fn append_stage_log(updates: &Path, line: &str) {
+    fs::create_dir_all(updates).ok();
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(updates.join("apply.log")) {
+        writeln!(f, "[pid {}] stage: {line}", std::process::id()).ok();
+    }
 }
 
 pub fn stat_staged_payload(ready_dir: &Path, payload_name: &str) -> Result<StagedMeta, String> {
@@ -415,11 +501,14 @@ pub fn sweep_swap_leftovers(appimage: &Path, expected_parent: (u64, u64)) {
             continue;
         }
         let Ok(c_name) = dirfd::entry_name_cstring(&n, "swap leftover") else { continue };
-        if dir
-            .stat_entry(&c_name)
-            .is_ok_and(|st| st.is_regular && (uid == 0 || st.uid == uid))
+        if let Ok(st) = dir.stat_entry(&c_name)
+            && (uid == 0 || st.uid == uid)
         {
-            dir.unlink_entry(&c_name).ok();
+            if st.is_regular {
+                dir.unlink_entry(&c_name).ok();
+            } else if st.is_dir {
+                fs::remove_dir_all(entry.path()).ok();
+            }
         }
     }
 }

@@ -18,7 +18,14 @@
 pub use crate::mac::handoff::{drain_prev_pid_asn, run_if_asked};
 
 #[cfg(target_os = "linux")]
-pub use crate::linux::handoff::run_if_asked;
+pub fn run_if_asked(data_dir: impl FnOnce() -> Option<std::path::PathBuf>) {
+    match std::env::args().nth(1).as_deref() {
+        Some("--apply-update") => crate::linux::handoff::run_if_asked(data_dir),
+        Some("--install-linux") => std::process::exit(crate::linux::unpacked::run_install_cli()),
+        Some("--uninstall-linux") => std::process::exit(crate::linux::unpacked::run_uninstall_cli()),
+        _ => {}
+    }
+}
 
 #[cfg(windows)]
 pub use self::windows_apply::run_if_asked;

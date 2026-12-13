@@ -109,7 +109,7 @@ fn compute_is_upg(uid: u32, gid: u32) -> bool {
 /// Returns `true` when `mode` permits safe ownership-bound writes: world-write (`0o002`) is always
 /// forbidden; group-write (`0o020`) is allowed ONLY when the directory is owned by `(expected_uid,
 /// effective_gid())` and that GID is a verified User Private Group with zero foreign members.
-fn has_disallowed_write_bits(mode: u32, dir_uid: u32, dir_gid: u32, expected_uid: u32) -> bool {
+pub(super) fn has_disallowed_write_bits(mode: u32, dir_uid: u32, dir_gid: u32, expected_uid: u32) -> bool {
     if mode & 0o002 != 0 {
         return true;
     }
@@ -392,6 +392,26 @@ impl VerifiedDir {
         if (st.st_mode & 0o777) != 0o700 {
             rustix::fs::fchmod(&fd, Mode::from_raw_mode(0o700))
                 .map_err(|e| format!("cannot set 0700 on private subdir: {}", io::Error::from(e)))?;
+        }
+        Ok(Self { fd })
+    }
+
+    /// Opens a direct non-symlink child directory via `openat(O_DIRECTORY | O_NOFOLLOW)` and
+    /// confirms ownership by `expected_uid` and safe write bits (0700 / 0755 / 0775 UPG).
+    pub fn open_subdir(&self, name: &CStr, expected_uid: u32) -> Result<Self, String> {
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let fd = retry_on_intr(|| rustix::fs::openat(&self.fd, name, flags, Mode::empty()))
+            .map_err(|e| format!("cannot open subdirectory {}: {}", name.to_string_lossy(), io::Error::from(e)))?;
+        let st = rustix::fs::fstat(&fd)
+            .map_err(|e| format!("cannot stat subdirectory {}: {}", name.to_string_lossy(), io::Error::from(e)))?;
+        if FileType::from_raw_mode(st.st_mode) != FileType::Directory {
+            return Err(format!("{} is not a real directory", name.to_string_lossy()));
+        }
+        if st.st_uid != expected_uid {
+            return Err(format!("{} is owned by another user", name.to_string_lossy()));
+        }
+        if has_disallowed_write_bits(st.st_mode, st.st_uid, st.st_gid, expected_uid) {
+            return Err(format!("{} is writable by group or others", name.to_string_lossy()));
         }
         Ok(Self { fd })
     }
