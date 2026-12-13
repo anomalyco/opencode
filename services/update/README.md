@@ -44,25 +44,40 @@ exists, it is omitted from listings and individual artifact requests return 404.
 
 Minimum releases bypass rollout for clients that need them, and identified clients
 are not sent a fallback below their configured minimum. Standalone engines
-(`browser-engine` and `office-engine`) are also exempt from time-ramp rollout and
-always serve the active release immediately. Rollout applies to all other JSON
-endpoints and desktop manifests. Responses, including unavailable artifacts, are not cached.
+(`browser-engine` and `office-engine`) are also exempt from the `duration_hours`
+time ramp so they are never delayed or 404ed by a channel ramp. Rollout applies to
+all other JSON endpoints and desktop manifests. HTTP responses, including unavailable
+artifacts, are not cached at the edge, though D1 lookups are cached per isolate as
+described below.
 
 Each channel also configures an integer desktop `staging_percentage` (`0`–`100`, default
 `100`). When below `100`, desktop YAML feeds (`latest*.yml`) emit `stagingPercentage`
-for `electron-updater`; at `100`, `stagingPercentage` is omitted so every machine UUID
-is eligible. `staging_percentage` does not affect 3-segment JSON endpoints or 4-segment
-direct file 302 redirects, but the channel time ramp (`duration_hours`) still applies to
-both routes (except for `browser-engine` and `office-engine`). Set `duration_hours = 0`
-when direct website downloads must immediately serve the active release.
+for `electron-updater` on active non-minimum releases (ignoring legacy `minimum` markers
+outside `latest`); at `100`, `stagingPercentage` is omitted so every machine UUID is
+eligible. Active `latest` minimums and inactive fallback releases also omit
+`stagingPercentage` so required upgrades are never blocked at `0%`. `staging_percentage`
+does not affect 3-segment JSON endpoints or 4-segment direct file 302 redirects, but the
+channel time ramp (`duration_hours`) still applies to both routes (except for
+`browser-engine` and `office-engine`). Set `duration_hours = 0` when direct website
+downloads must not be delayed by the time ramp.
 
-Each Worker isolate caches `channel_rollout` reads for 60 seconds. Saving rollout changes
-invalidates the handling isolate immediately, and other edge isolates pick up the update
-within 60 seconds (including a `0%` desktop halt). Before activating a staged desktop
-release, set `staging_percentage` (and `duration_hours = 0` if website downloads must be
-immediate) and wait at least 60 seconds for all isolates to refresh. Manual activation uses
-the original publication time too; set `duration_hours = 0` to make it immediate.
-Apply the `0004_channel_rollout.sql` and `0006_staging_percentage.sql` migrations before deploying.
+Each Worker isolate maintains two independent 60-second D1 read caches: one for
+`channel_rollout` rows and one for `artifact` candidate queries (including empty
+results). Saving rollout settings invalidates the handling isolate's rollout cache
+immediately and propagates to other edge isolates within 60 seconds (including a `0%`
+desktop halt); publishing or activating an artifact propagates across isolate artifact
+caches within 60 seconds. For a staged desktop cutover:
+1. Set `duration_hours = 0` and `staging_percentage` (e.g. `0` or `5`) and wait at least
+   60 seconds for rollout caches to refresh across isolates.
+2. Publish any required `browser-engine` / `office-engine` builds and wait at least
+   60 seconds for isolate artifact caches to refresh before activating a dependent desktop
+   release.
+3. Activate the desktop release and allow up to 60 seconds for isolate artifact caches to
+   refresh before expecting every isolate to redirect website downloads to the new build.
+
+Manual activation uses the original publication time too; set `duration_hours = 0` to
+disable the time ramp. Apply the `0004_channel_rollout.sql` and
+`0006_staging_percentage.sql` migrations before deploying.
 
 ## Minimum releases
 

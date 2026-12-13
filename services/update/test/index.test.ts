@@ -427,6 +427,26 @@ test("emits desktop stagingPercentage below 100, omits it at 100, and leaves JSO
   )
   expect(activeHaltedYml).toEqual({ path: "opencode-desktop-win-x64.exe", version: "2.6.0", stagingPercentage: 0 })
 
+  // A retained minimum marker on an active preview release (outside latest) must NOT bypass a 0% halt.
+  db.sqlite
+    .query("INSERT INTO channel_rollout (channel, duration_hours, staging_percentage) VALUES ('beta', 0, 0)")
+    .run()
+  db.insert({
+    channel: "beta",
+    name: "desktop",
+    version: "0.0.0-beta-20100",
+    metadata,
+    time: 1,
+    active: true,
+    minimum: true,
+  })
+  const previewHaltedYml = parse(await (await lookup(db.env, "beta/desktop/opencode/latest.yml")).text())
+  expect(previewHaltedYml).toEqual({
+    path: "opencode-desktop-win-x64.exe",
+    version: "0.0.0-beta-20100",
+    stagingPercentage: 0,
+  })
+
   // 5% emits stagingPercentage: 5 across all desktop YAML manifest filenames.
   for (const manifest of ["latest.yml", "latest-mac.yml", "latest-linux.yml", "latest-linux-arm64.yml"]) {
     const parsed = parse(await (await lookup(db.env, `stage-5/desktop/opencode/${manifest}`)).text())

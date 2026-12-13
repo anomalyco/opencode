@@ -186,9 +186,11 @@ async function artifactDistribution(
       const { stagingPercentage: _, ...rest } = value
       // electron-updater checks `uint32 / 0xffffffff < stagingPercentage / 100`, which fails `1 < 1`
       // for UUID 0xffffffff at 100%, so omit stagingPercentage completely when staging === 100.
-      // Minimum and fallback releases also bypass staging so required upgrades are never blocked at 0%.
+      // Active latest minimums and inactive fallbacks also bypass staging so required upgrades are never blocked at 0%.
+      // Outside latest, preview minimum markers are ignored (matching selectArtifacts) so they cannot bypass a 0% halt.
+      const latestMinimum = artifact.channel === "latest" && artifact.minimum === 1
       const body =
-        artifact.active === 1 && artifact.minimum === 0 && staging < 100
+        artifact.active === 1 && !latestMinimum && staging < 100
           ? { ...rest, version: artifact.version, stagingPercentage: staging }
           : { ...rest, version: artifact.version }
       return new Response(stringify(body), {
@@ -439,7 +441,7 @@ export async function admin(request: Request, env: Env) {
       <span class="badge" data-variant="outline">${escape(request.headers.get("Cf-Access-Authenticated-User-Email") ?? "Cloudflare Access pending")}</span>
     </header>
     <article class="card" style="margin-bottom: 2rem">
-      <header><h2>Channel rollouts</h2><p>Hours from publication to full availability (0 disables the time ramp and is required for immediate website downloads) and desktop YAML staging percentage (0–100; 100 omits <code>stagingPercentage</code>). Rollout changes propagate across edge isolates within 60 seconds—set staging and wait 60 seconds before activating a new desktop release.</p></header>
+      <header><h2>Channel rollouts</h2><p>Hours from publication to full availability (0 disables the time ramp; required so website downloads are not delayed by the ramp) and desktop YAML staging percentage (0–100; 100 omits <code>stagingPercentage</code>). Rollout and artifact reads are each cached per edge isolate for 60 seconds: set staging and wait 60 seconds before activating a release, and allow 60 seconds after publishing or activating for all isolates to serve the new artifact.</p></header>
       <section>
         ${
           rollouts.results
