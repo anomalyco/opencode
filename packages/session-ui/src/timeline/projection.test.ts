@@ -5,7 +5,10 @@ import type {
   SessionMessageAssistantTool,
   SessionMessageInfo,
 } from "@opencode/client/promise"
+import { Predicate } from "effect"
 import { createStore } from "solid-js/store"
+import { subagentReport } from "../lab/current-session-fixtures"
+import { timelinePresets } from "./detail"
 import {
   createTimelineProjection,
   reasoningHeading,
@@ -254,6 +257,80 @@ describe("reuseTimelineRows", () => {
 })
 
 describe("createTimelineProjection", () => {
+  // Rows under a report stand one step below it: the turn's first group, a group a grouped notice starts, and the
+  // first group of a page that starts at a report.
+  test("every activity row under a report is spaced from it", () => {
+    const compact = timelinePresets.find((preset) => preset.id === "compact")!.value
+
+    const spacingUnderReports = (messages: SessionMessageInfo[]) => {
+      const rows = createTimelineProjection({
+        sessionMessages: messages,
+        status: { type: "idle" },
+        reasoningMode: "full",
+        timelineDetail: compact,
+      }).rows
+
+      return rows.flatMap((row, index) =>
+        Predicate.isTagged(rows[index - 1], "Notice") && Predicate.isTagged(row, "AssistantPart") ? [row.spacing] : [],
+      )
+    }
+
+    const prompt = { id: "user", type: "user", text: "Go", time: { created: 0 } } satisfies SessionMessageInfo
+
+    const report = (id: string, created: number) =>
+      subagentReport(id, created, {
+        childID: `child-${id}`,
+        agent: "general",
+        state: "completed",
+        description: "Trace the bug",
+        body: "Found it.",
+      })
+
+    const step = (id: string, created: number): SessionMessageAssistant => ({
+      id,
+      type: "assistant",
+      agent: "build",
+      model: { id: "model", providerID: "provider" },
+      content: [
+        {
+          id: `${id}-read`,
+          type: "tool",
+          name: "read",
+          state: { status: "completed", input: {}, content: [{ type: "text", text: "" }], metadata: {} },
+          time: { created },
+        },
+      ],
+      time: { created, completed: created },
+    })
+
+    // A background script's report is grouped, so it starts the group the calls after it join.
+    const script = {
+      id: "script",
+      type: "synthetic",
+      text: "Script finished",
+      description: "Script",
+      metadata: { source: "codemode", state: "completed", jobID: "job" },
+      time: { created: 3 },
+    } satisfies SessionMessageInfo
+
+    expect(spacingUnderReports([prompt, report("report", 1), step("first", 2)])).toEqual(["content"])
+    // A page of history that starts at the report, before its prompt has loaded.
+    expect(spacingUnderReports([report("report", 1), step("first", 2)])).toEqual(["content"])
+    expect(spacingUnderReports([prompt, step("before", 1), report("report", 2), script, step("after", 4)])).toEqual([
+      "content",
+    ])
+
+    // A divider keeps its own room: the row under it takes none.
+    const switched = {
+      id: "switched",
+      type: "model-switched",
+      model: { id: "other", providerID: "provider" },
+      time: { created: 1 },
+    } satisfies SessionMessageInfo
+
+    expect(spacingUnderReports([prompt, switched, step("first", 2)])).toEqual([undefined])
+  })
+
   test("builds current message, parent, context, and row indexes", () => {
     const selectedModel = { id: "selected", providerID: "provider" } satisfies ModelRef
     const assistantModel = { id: "assistant", providerID: "provider", variant: "fast" } satisfies ModelRef

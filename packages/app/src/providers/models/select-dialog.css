@@ -22,11 +22,6 @@
     padding-inline: 12px;
   }
 
-  .settings-models-console-groups {
-    --console-rail-strip: 8px;
-    margin-inline-start: 4px;
-  }
-
   .provider-model-group-trigger,
   .provider-model-group-models {
     padding-inline: 12px;
@@ -209,6 +204,49 @@
     [data-slot="icon-svg"] {
       color: var(--v2-icon-icon-muted);
       translate: 0 0.5px;
+    }
+  }
+}
+
+/* OpenCode's header in the picker: the provider, then the active account and its plan. */
+.model-dialog {
+  [data-slot="model-dialog-header-line"] {
+    min-height: 18px;
+  }
+
+  [data-slot="model-dialog-account"] {
+    display: inline-flex;
+    min-width: 0;
+    max-width: 220px;
+    height: 20px;
+    flex-shrink: 1;
+    align-items: center;
+    gap: 4px;
+    margin-inline: -2px;
+    padding-inline: 4px 2px;
+    border-radius: 4px;
+    color: var(--v2-text-text-base);
+  }
+
+  button[data-slot="model-dialog-account"] {
+    border: none;
+    background: none;
+    font: inherit;
+    cursor: default;
+
+    /* Inset, so the ring clears the title beside it and the row below. */
+    &:focus-visible {
+      outline-offset: -2px;
+    }
+
+    &:hover,
+    &[data-expanded] {
+      background: var(--v2-overlay-simple-overlay-hover);
+    }
+
+    [data-slot="icon-svg"] {
+      flex-shrink: 0;
+      color: var(--v2-icon-icon-muted);
     }
   }
 }

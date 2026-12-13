@@ -11,8 +11,8 @@ test("the radar's dots fit the viewBox and light within one loop", () => {
     expect(dot.x + dot.size).toBeLessThanOrEqual(16)
     expect(dot.at).toBeGreaterThanOrEqual(0)
     expect(dot.at).toBeLessThan(1)
-    expect(dot.still).toBeGreaterThanOrEqual(0.2)
-    expect(dot.still).toBeLessThanOrEqual(1)
+    expect(radarOpacity(dot, 0.22)).toBeGreaterThanOrEqual(0.2)
+    expect(radarOpacity(dot, 0.22)).toBeLessThanOrEqual(1)
   })
 })
 
@@ -34,7 +34,7 @@ test("the radar's brightest dot is never more than half a dot from its head", ()
     const top = Math.max(...lit)
     const brightest = ring.filter((_, index) => lit[index]! > top - 1e-9)
 
-    expect(top).toBeGreaterThan(centre.still)
+    expect(top).toBeGreaterThan(radarOpacity(centre, head))
     brightest.forEach((dot) => {
       const offset = wrap(dot.at - head)
 

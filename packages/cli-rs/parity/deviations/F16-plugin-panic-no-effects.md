@@ -15,9 +15,9 @@ it made stays written.
 
 ## Rust
 
-A plugin call runs as one unit, on every carrier (built-ins in process, Luau and the JS host), and through every
-entry point: setup, commands, event handlers, fetch replies, wakes, slot and route mount handlers, and slot, route
-and fence renders.
+A plugin call runs as one unit, on every carrier (built-ins in process, script plugins, and the JS host),
+and through every entry point: setup, commands, event handlers, fetch replies, wakes, slot and route mount handlers,
+and slot, route and fence renders.
 
 - What the call asked for waits until it returns. When it panics, all of it is dropped: toasts, attention, routes,
   navigation, dispatches, fetches, dialogs and copies. Storage writes still show to reads at once inside the call;
@@ -28,6 +28,9 @@ and fence renders.
   and its fences fall back to the code view. The plugin manager lists it as failed with `<call> panicked: <message>`,
   and the toast `Plugin failed: <id>` says so, as for an external plugin that did not load. Enabling it again starts
   a new instance.
+- An uncaught error of a script plugin, and a stop at its CPU or memory limit, is such a panic. One case is
+  not: in a script plugin, a failed or cancelled wait that a task lets escape ends that task alone. The plugin stays
+  active, and what the call asked for before that applies (`F16-script-plugins`).
 
 Built-ins were not covered before this change: only their setup caught a panic. A panic in a built-in's command,
 render or handler unwound into the host.

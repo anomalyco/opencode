@@ -3,9 +3,9 @@ import {
   JsonSchema,
   ToolDefinition,
   type Freeform,
-  type LLMEvent,
+  type StreamEvent,
   type LLMRequest,
-  type ProviderMetadata,
+  type NativeMetadata,
 } from "../schema/index.js"
 import { encodeJson, flattenTools, isRecord } from "./shared.js"
 import { ToolStream } from "./utils/tool-stream.js"
@@ -40,15 +40,15 @@ interface OptionField {
 export const PREFIX = "// @options:"
 
 /**
- * How a tool goes out: a custom tool when it declares `freeform` in a format the model accepts (`formats`, every
- * format when unset), with its required string parameter. Other parameters need a grammar for their values, and a raw
+ * How a tool goes out: a custom tool when it declares `freeform` in a format the model accepts (`formats`; none when
+ * unset), with its required string parameter. Other parameters need a grammar for their values, and a raw
  * text body when the model can't take Lark; otherwise the tool stays a JSON tool.
  */
-export const resolve = (tool: ToolDefinition, formats?: ReadonlyArray<Freeform["type"]>): Custom | undefined => {
+export const resolve = (tool: ToolDefinition, formats: ReadonlyArray<Freeform["type"]> = []): Custom | undefined => {
   const field = ToolDefinition.freeformField(tool.inputSchema, tool.freeform)
   if (tool.freeform === undefined || tool.native !== undefined || field === undefined) return undefined
-  if (formats !== undefined && !formats.includes(tool.freeform.type)) return undefined
-  const lark = formats === undefined || formats.includes("lark")
+  if (!formats.includes(tool.freeform.type)) return undefined
+  const lark = formats.includes("lark")
   const required = Array.isArray(tool.inputSchema.required) ? tool.inputSchema.required : []
   const fields = Object.entries(Schema.is(JsonSchema)(tool.inputSchema.properties) ? tool.inputSchema.properties : {})
     .filter(([name]) => name !== field)
@@ -232,7 +232,7 @@ export const close = <K extends string | number>(
   metadataKey: string,
   final?: string,
 ) =>
-  [...keys].reduce<{ readonly tools: ToolStream.State<K>; readonly events: ReadonlyArray<LLMEvent> }>(
+  [...keys].reduce<{ readonly tools: ToolStream.State<K>; readonly events: ReadonlyArray<StreamEvent> }>(
     (result, key) => {
       const pending = result.tools[key]
       if (!pending) return result
@@ -267,9 +267,9 @@ const settle = (
   return {
     ...tool,
     input: parsed.input,
-    providerMetadata: {
-      ...tool.providerMetadata,
-      [metadataKey]: { ...tool.providerMetadata?.[metadataKey], header: parsed.header },
+    native: {
+      ...tool.native,
+      [metadataKey]: { ...tool.native?.[metadataKey], header: parsed.header },
     },
   }
 }
@@ -281,7 +281,7 @@ export const metadata = (itemId: string, custom: boolean) => (custom ? { itemId,
  * Whether a replayed call keeps its item id: only when it goes out as the type it arrived as, since OpenAI item ids
  * name their type (`fc_`, `ctc_`). The `call_id` always survives.
  */
-export const keepsItemID = (providerMetadata: ProviderMetadata | undefined, key: string, custom: boolean) =>
-  (providerMetadata?.[key]?.custom === true) === custom
+export const keepsItemID = (native: NativeMetadata | undefined, key: string, custom: boolean) =>
+  (native?.[key]?.custom === true) === custom
 
 export * as OpenAIFreeform from "./openai-freeform.js"

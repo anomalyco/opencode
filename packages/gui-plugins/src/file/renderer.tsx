@@ -12,7 +12,7 @@ import {
 } from "solid-js"
 import { createStore, produce, unwrap } from "solid-js/store"
 import { Icon } from "@opencode/ui/icon"
-import { encodeFilePath, getFilename } from "@opencode/util/path"
+import { encodeFilePath, getFilename, isMachinePath } from "@opencode/util/path"
 import {
   Command,
   createKeyed,
@@ -702,7 +702,12 @@ const setup: Plugin.Setup<typeof File> = (ctx) => {
   const resolve = (files: Files, value: string, base?: string) => {
     const root = files.root.replaceAll("\\", "/").replace(/\/+$/, "")
 
-    if (/^skill:\/\//i.test(value) || /^[a-z]:\//i.test(value) || /^(?:\/|~(?:\/|$))/.test(value))
+    if (
+      /^skill:\/\//i.test(value) ||
+      /^[a-z]:\//i.test(value) ||
+      /^(?:\/|~(?:\/|$))/.test(value) ||
+      isMachinePath(value)
+    )
       return files.resolve(value)
 
     const relative = resolveArtifactPath(base ?? "", value)

@@ -15,17 +15,18 @@ import {
   untrack,
 } from "solid-js"
 import { notifySessionTabsRemoved } from "@/shell/titlebar/session-events"
-import { useCommand } from "@/shell/commands/command"
 import { HOME_SESSION_LIMIT, mergeHomeSessionIndex, retainHomeSessions } from "@/home/sessions/index"
 import { useLanguage } from "@/runtime/i18n/language"
 import { ServerConnection } from "@/runtime/server/registry"
 import { useGlobal } from "@/runtime/server/runtime"
+import { mergeRootSessionIndex } from "@/runtime/server/session-index"
 import { sessionHasOpenTab, useTabs } from "@/shell/tabs/tabs"
 import { errorMessage } from "@/shell/layout/helpers"
 import { useSessionTabAvatarState } from "@/shell/layout/project-avatar-state"
 import { sessionTreeIDs } from "@/session/requests/session-request-tree"
 import { pathKey } from "@/workspaces/path-key"
 import { createSessionExporter } from "@/session/commands/export-session"
+import { useSessionTitleRegenerator } from "@/session/commands/regenerate-title"
 import {
   createSessionDeleteState,
   selectSessionDeleteView,
@@ -65,7 +66,6 @@ export type OpenSessionOptions = { background?: boolean }
 
 export function createHomeSessionsController(home: HomeController) {
   const tabs = useTabs()
-  const command = useCommand()
   const dialog = useDialog()
   const language = useLanguage()
   const platform = usePlatform()
@@ -239,25 +239,43 @@ export function createHomeSessionsController(home: HomeController) {
     if (!ctx || !conn) return []
 
     return retainHomeSessions(
-      ctx.data.session.apply(
-        mergeHomeSessionIndex(
-          [...fetchedSessions(), ...(scoped.isPending ? [] : (scoped.data?.().sessions ?? []))],
-          ctx.data.session.known(),
-        ),
-      ),
+      ctx.data.session
+        .apply(
+          mergeHomeSessionIndex(
+            [...fetchedSessions(), ...(scoped.isPending ? [] : (scoped.data?.().sessions ?? []))],
+            ctx.data.session.known(),
+          ),
+        )
+        .filter((session) => session.time.archived === undefined),
       HOME_SESSION_LIMIT,
       Date.now(),
     )
   })
 
-  const allRecords = createMemo(() =>
+  const recordsFor = (sessions: () => SessionInfo[]) =>
     buildHomeSessionRecords({
-      sessions: indexedSessions,
+      sessions,
       projectDirectories,
       projects: home.project.list,
       resolveProject: (session) => home.server.focusedContext()?.projects.forSession(session),
-    }),
-  )
+    })
+
+  const allRecords = createMemo(() => recordsFor(indexedSessions))
+
+  // Search adds the server's title matches to the index. They read through the live store like the index, so a rename,
+  // archive or delete since the request shows; archived matches stay only when the search asked for them.
+  const searchRecords = (found: readonly SessionInfo[] = [], archived = false) => {
+    const ctx = home.server.focusedContext()
+
+    if (!ctx || found.length === 0) return allRecords()
+    const ids = new Set(found.map((session) => session.id))
+
+    const matches = ctx.data.session
+      .apply(mergeRootSessionIndex(found, ctx.data.session.known().filter((session) => ids.has(session.id))))
+      .filter((session) => archived || session.time.archived === undefined)
+
+    return recordsFor(() => [...matches, ...indexedSessions()])
+  }
 
   const records = createMemo(() => allRecords().slice(0, HOME_SESSION_LIMIT))
   const groups = createMemo(() => groupSessions(records(), language))
@@ -307,39 +325,6 @@ export function createHomeSessionsController(home: HomeController) {
       })
   })
 
-  command.register("palette", () => [
-    {
-      id: "command.palette",
-      title: language.t("command.palette"),
-      hidden: true,
-      onSelect: async () => {
-        const conn = home.server.focused()
-
-        if (!conn) return
-        const ctx = home.server.focusedContext()
-
-        if (!ctx) return
-        const { HomeCommandPalette } = await import("../start/command-palette")
-        void dialog.show(() => (
-          <HomeCommandPalette
-            server={conn}
-            onSelectSession={(entry) => {
-              if (!entry.sessionID || !entry.directory || !entry.server) return
-              const sessionID = entry.sessionID
-              const server = entry.server
-              const directory = entry.project?.worktree ?? entry.directory
-              ctx.projects.touch(directory)
-              void startTransition(() => {
-                const tab = tabs.addSessionTab({ server, sessionId: sessionID })
-                tabs.select(tab)
-              })
-            }}
-          />
-        ))
-      },
-    },
-  ])
-
   // A save the caller cancelled still updates the list if the server took it.
   const rename = async (server: ServerConnection.Key, session: SessionInfo, title: string, signal?: AbortSignal) => {
     const conn = home.server.list().find((item) => ServerConnection.key(item) === server)
@@ -373,6 +358,7 @@ export function createHomeSessionsController(home: HomeController) {
   }
 
   const exporter = createSessionExporter()
+  const titleRegenerator = useSessionTitleRegenerator()
 
   const serverContext = (server: ServerConnection.Key) => {
     const conn = home.server.list().find((item) => ServerConnection.key(item) === server)
@@ -494,7 +480,9 @@ export function createHomeSessionsController(home: HomeController) {
       listView: createMemo(() => selectHomeSessionsListView(load(), groups().length > 0)),
       loading: () => selectHomeSessionsSearchLoading(load()),
       retry: () => dispatchLoad({ type: "retry" }),
-      searchRecords: allRecords,
+      searchRecords,
+      /** The selected project's directories, which scope the server's title search; none searches the whole server. */
+      searchDirectories: projectDirectories,
     },
     platform: {
       desktop: platform.platform === "desktop",
@@ -566,6 +554,10 @@ export function createHomeSessionsController(home: HomeController) {
         })
       },
       rename,
+      regenerateTitle: (server: ServerConnection.Key, session: SessionInfo) =>
+        titleRegenerator.regenerate({ server, sessionID: session.id, previousTitle: session.title }),
+      regeneratingTitle: (server: ServerConnection.Key, session: SessionInfo) =>
+        titleRegenerator.regenerating({ server, sessionID: session.id }),
       export: (server: ServerConnection.Key, session: SessionInfo) =>
         exporter.export({ server, sessionID: session.id }),
       exporting: (server: ServerConnection.Key, session: SessionInfo) =>

@@ -51,7 +51,7 @@ impl View {
         on_mount: Option<MountFn>,
         charge: crate::node::Charge,
     ) -> (Self, Rc<Mount>) {
-        let mount = Mount::new(host, owner, "", &SlotInput::default(), render, on_mount, false, charge);
+        let mount = Mount::new(host, owner, "", (&SlotInput::default(), None), render, on_mount, false, charge);
         (Self::wrap(host, Box::new(mount.clone()), commands), mount)
     }
 

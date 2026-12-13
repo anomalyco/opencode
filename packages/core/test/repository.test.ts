@@ -11,7 +11,6 @@ describe("Repository", () => {
       host: "github.com",
       path: "owner/repo",
       segments: ["owner", "repo"],
-      owner: "owner",
       repo: "repo",
       remote: "https://github.com/owner/repo.git",
       label: "owner/repo",

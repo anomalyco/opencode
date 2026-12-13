@@ -1,0 +1,214 @@
+/* New navigation Sessions list. Rows are the tab rows (tab-nav.css); only what the list adds is styled here. */
+
+/* The Customize button sits at the end of the New session row, so the label stops short of it. */
+[data-slot="navigation-new-session-row"] > [data-titlebar-tab-action] {
+  padding-inline-end: 32px;
+}
+
+[data-slot="navigation-row"][data-archived] [data-titlebar-tab] {
+  opacity: 0.5;
+}
+
+[data-slot="navigation-row"][data-archived]:is(:hover, :focus-within, [data-selected]) [data-titlebar-tab] {
+  opacity: 1;
+}
+
+/* The shelf's divider runs the sidebar's full width, past the list's insets. */
+[data-slot="navigation-running-divider"] {
+  position: absolute;
+  top: 0;
+  inset-inline: calc(1px - var(--sidebar-inset-start, 11px)) calc(1px - var(--sidebar-inset-end, 3px));
+  height: 1px;
+  background: var(--v2-border-border-muted);
+  pointer-events: none;
+}
+
+/* Detailed rows number their project icon while ⌘ is held, as tab rows do. */
+[data-slot="navigation-row-icon"] :is([data-slot="project-avatar-initial"], [data-slot="project-avatar-label"]) {
+  transition:
+    opacity 160ms ease-out,
+    transform 160ms ease-out,
+    filter 160ms ease-out,
+    visibility 160ms;
+}
+
+[data-slot="navigation-row-icon"] [data-slot="project-avatar-label"] {
+  opacity: 0;
+  transform: translateY(6px);
+  filter: blur(1px);
+}
+
+[data-shortcut-hints] [data-slot="navigation-row-icon"] [data-slot="project-avatar-label"] {
+  visibility: visible;
+  opacity: 1;
+  transform: none;
+  filter: none;
+}
+
+[data-shortcut-hints]
+  [data-slot="navigation-row-icon"]
+  [data-slot="project-avatar-initial"]:has(~ [data-slot="project-avatar-label"]) {
+  opacity: 0;
+  transform: translateY(-6px);
+  filter: blur(1px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-slot="navigation-row-icon"] :is([data-slot="project-avatar-initial"], [data-slot="project-avatar-label"]) {
+    transition: none;
+  }
+}
+
+/*
+ * Inline row actions take the status mark's place while the pointer or focus is on the row. Behind them the row's own
+ * fill fades in, so the title fades out under the buttons instead of being cut. The fade widens with more buttons.
+ */
+[data-slot="navigation-row"] {
+  --navigation-row-fill: transparent;
+  --navigation-row-fade: 16px;
+}
+
+[data-slot="navigation-row"]:has(> [data-slot="navigation-row-actions"]:not([data-count="1"])) {
+  --navigation-row-fade: 24px;
+}
+
+[data-slot="navigation-row"]:is(:hover, :focus-within) {
+  --navigation-row-fill: var(--v2-overlay-simple-overlay-hover);
+}
+
+[data-slot="navigation-row"][data-selected] {
+  --navigation-row-fill: var(--v2-overlay-simple-overlay-pressed);
+}
+
+[data-slot="navigation-row-actions"] {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 28px;
+  margin-block: auto;
+  padding-inline: var(--navigation-row-fade) 4px;
+  border-start-end-radius: 6px;
+  border-end-end-radius: 6px;
+  background:
+    linear-gradient(to right, transparent, var(--navigation-row-fill) var(--navigation-row-fade)),
+    linear-gradient(to right, transparent, var(--v2-background-bg-deep) var(--navigation-row-fade));
+  opacity: 0;
+  pointer-events: none;
+}
+
+[data-slot="navigation-row-actions"]:dir(rtl) {
+  background:
+    linear-gradient(to left, transparent, var(--navigation-row-fill) var(--navigation-row-fade)),
+    linear-gradient(to left, transparent, var(--v2-background-bg-deep) var(--navigation-row-fade));
+}
+
+/* On a two-line row they sit on the first line, over the time. */
+[data-slot="navigation-row"][data-details="detailed"] > [data-slot="navigation-row-actions"] {
+  inset-block: 0 auto;
+  height: 32px;
+  border-end-end-radius: 0;
+}
+
+[data-slot="navigation-row"]:is(:hover, :focus-within):not(:has([data-editing="true"], [data-slot="navigation-rename"]))
+  > [data-slot="navigation-row-actions"] {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: hover) {
+  [data-slot="navigation-row"]:has(> [data-slot="navigation-row-actions"]):is(:hover, :focus-within)
+    :is(
+      [data-slot="tab-status"],
+      [data-slot="tab-label"],
+      [data-slot="navigation-row-age"],
+      [data-slot="navigation-row-status"]
+    ) {
+    opacity: 0;
+  }
+}
+
+/* Group squares in menus line up with menu icons. */
+[data-component="menu-v2-item"] [data-slot="pinned-group-rect"] {
+  margin: 3px;
+}
+
+@media (forced-colors: active) {
+  [data-slot="navigation-row-link"][data-state="active"] {
+    background: Highlight;
+    color: HighlightText;
+  }
+}
+
+/* Under a project heading the hidden avatar takes no room; holding the mod key brings its slot back for the number. */
+[data-slot="navigation-row"][data-under-project] [data-slot="project-avatar-slot"] {
+  width: 0;
+  margin-inline-end: -8px;
+}
+
+[data-shortcut-hints] [data-slot="navigation-row"][data-under-project] [data-slot="project-avatar-slot"] {
+  width: 16px;
+  margin-inline-end: 0;
+}
+
+/* Session names are regular weight in text-base; rows sit with no gap between them. */
+[data-slot="navigation-row"] [data-slot="tab-link"] {
+  font-weight: var(--font-weight-regular);
+  color: var(--v2-text-text-base);
+}
+
+/* The current session's title is medium, so it stands out from the rest without a second colour. */
+[data-slot="navigation-row"][data-selected] :is([data-slot="tab-link"], [data-slot="navigation-row-title"]) {
+  font-weight: var(--font-weight-medium);
+}
+
+[data-component="navigation-list"] [data-titlebar-tab-list][data-orientation="vertical"] {
+  gap: 0;
+}
+
+/* With a server line under the project's name, the line would cross the server icon, so it starts at the first child. */
+[data-slot="navigation-row"]:has([data-slot="navigation-row-lines"][data-lines="3"])
+  > [data-slot="navigation-subagent-stem"][data-nesting="named"] {
+  display: none;
+}
+
+/* A group you made: its colour square alone, at the start edge where project avatars sit, as far before the group's
+   name as an avatar is before a title. */
+[data-slot="navigation-section-leading"]:has(> [data-slot="navigation-group-mark"]) {
+  width: auto;
+  justify-content: flex-start;
+}
+
+[data-slot="navigation-group-mark"] {
+  display: flex;
+}
+
+/* A group's sessions sit under its marker, with a line from the marker down to the last title, as subagents sit under
+   their parent. They indent to the group's name, so the line runs through the marker's centre. */
+[data-titlebar-tab-list][data-group-rail] {
+  position: relative;
+  padding-inline-start: 18px;
+}
+
+[data-titlebar-tab-list][data-group-rail]::before {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  inset-inline-start: 12.5px;
+  inset-block: 0 6px;
+  width: 1px;
+  background: var(--v2-border-border-strong);
+  pointer-events: none;
+}
+
+[data-titlebar-tab-list][data-group-rail="detailed"]::before {
+  inset-block-end: 8px;
+}
+
+/* Groups folded down to their headings sit 6px apart, half the gap between sections, so they read as one list. */
+[data-kind="group"][data-collapsed] + [data-kind="group"] {
+  margin-block-start: -6px;
+}

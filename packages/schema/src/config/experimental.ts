@@ -1,6 +1,7 @@
 export * as ConfigExperimental from "./experimental.js"
 
 import { Record, Schema } from "effect"
+import { Machine } from "../machine.js"
 import { NonNegativeInt, optional } from "../schema.js"
 import { ConfigFlag } from "./flag.js"
 import { ConfigModel } from "./model.js"
@@ -58,13 +59,19 @@ export class Info extends Schema.Class<Info>("ConfigExperimental.Info")({
         "Settings for the generate_image tool, which is offered while a connected provider has an image model.",
     }),
   subagent_depth: NonNegativeInt.pipe(optional).annotate({
-    description: "Maximum subagent nesting depth. Defaults to 1.",
+    description: "Maximum subagent nesting depth. Defaults to 2.",
   }),
   location_idle_timeout: Schema.Union([Schema.DurationFromString, Schema.Literal(false)])
     .pipe(optional)
     .annotate({
       description:
         'How long a location can go without session activity before its services are unloaded. Running sessions and background jobs keep a location loaded. Set to false to never unload (default: "60 minutes")',
+    }),
+  machine_relays: Schema.Union([Schema.Array(Machine.RelayUrl), Schema.Literal(false)])
+    .pipe(optional)
+    .annotate({
+      description:
+        "Iroh relay server URLs (`http://` or `https://`) for machine connections. Omit to use n0's public relays, set to `false` or `[]` to disable relays (direct UDP only), or provide one or more custom relay URLs. Changes take effect on server restart.",
     }),
   policies: ConfigPolicy.Info.pipe(Schema.Array, optional).annotate({
     description: "Deprecated: use top-level policies. Ordered policies controlling access to configured resources",

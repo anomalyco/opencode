@@ -1,0 +1,135 @@
+/* The media a reply names: images and video in a bento sized by script, audio players under that */
+[data-markdown-gallery] {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin: 0.75rem 0 1.25rem;
+  unicode-bidi: normal;
+  user-select: none;
+
+  [data-slot="markdown-gallery-bento"] {
+    position: relative;
+    width: 100%;
+  }
+
+  [data-slot="markdown-gallery-bento"] > :is(img, video) {
+    position: absolute;
+    max-width: none;
+    margin: 0;
+    border-radius: 4px;
+    background: var(--v2-background-bg-layer-01, var(--background-stronger));
+  }
+
+  [data-slot="markdown-gallery-bento"] > img {
+    cursor: zoom-in;
+  }
+
+  /* How many more files a cut gallery has, over its last tile; it opens the gallery to all of them */
+  [data-slot="markdown-gallery-more"] {
+    position: absolute;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border: none;
+    border-radius: 4px;
+    /* Over a picture in either theme, so a dark scrim with light text */
+    background: var(--v2-alpha-dark-60);
+    color: var(--v2-text-text-contrast);
+    font: inherit;
+    font-size: 1.5rem;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+
+    &:hover {
+      background: var(--v2-alpha-dark-50);
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--v2-border-border-focus);
+      outline-offset: -2px;
+    }
+  }
+
+  /* The bento's width, watched without the height its layout sets */
+  [data-slot="markdown-gallery-width"] {
+    position: absolute;
+    inset-inline: 0;
+    top: 0;
+    height: 0;
+    pointer-events: none;
+  }
+
+  /* A file waits out of sight until its shape is known, or while it is past the limit. */
+  [data-slot="markdown-gallery-bento"] > :is(img, video):not([data-placed]) {
+    visibility: hidden;
+    width: 0;
+    height: 0;
+  }
+
+  audio {
+    display: block;
+    width: 36rem;
+    max-width: 100%;
+  }
+}
+
+[data-markdown-gallery][hidden] {
+  display: none;
+}
+
+/* After a path whose media shows under its line: folds that media away, and back */
+[data-slot="markdown-gallery-toggle"] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  /* 24px to hit, with the margin keeping the line as tall as before */
+  width: 1.5rem;
+  height: 1.5rem;
+  margin-block: -0.25rem;
+  margin-inline-start: 0.125rem;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: none;
+  color: var(--v2-text-text-muted);
+  vertical-align: middle;
+  cursor: pointer;
+  user-select: none;
+
+  &::before {
+    content: "";
+    border-inline: 4px solid transparent;
+    border-block-start: 5px solid currentColor;
+    transition: rotate 0.12s ease;
+  }
+
+  /* Folded, it points along the line: to the right, or to the left in right-to-left text */
+  &[aria-expanded="false"]::before {
+    rotate: -90deg;
+  }
+
+  &[aria-expanded="false"]:dir(rtl)::before {
+    rotate: 90deg;
+  }
+
+  &:hover {
+    background: var(--v2-background-bg-layer-02);
+    color: var(--v2-text-text-base);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--v2-border-border-focus);
+    outline-offset: 2px;
+  }
+}
+
+/* The gallery of a whole turn, between its last reply and the footer */
+[data-component="turn-media"]:has(> [data-markdown-gallery]:not([hidden])) {
+  margin-block: 0.25rem 0.75rem;
+}
+
+[data-component="turn-media"] > [data-markdown-gallery] {
+  margin: 0;
+}

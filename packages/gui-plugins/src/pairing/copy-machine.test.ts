@@ -36,7 +36,7 @@ describe("transitionCopy", () => {
     expect(viewCopy(failed, undefined).error).toBe(false)
   })
 
-  test("a copy that finishes after Refresh code never shows Copied", () => {
+  test("a copy that finishes after Refresh never shows Copied", () => {
     const copying = replay([{ type: "copy.requested", url: FIRST }])
     const reset = transitionCopy(copying, { type: "reset" })
 

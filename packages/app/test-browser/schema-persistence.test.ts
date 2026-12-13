@@ -263,6 +263,8 @@ describe("schema-backed persistence", () => {
   })
 
   test("cross-window updates use the same migration and validation boundary", async () => {
+    const previousUrl = location.href
+    window.happyDOM.setURL("http://localhost:4444/server/local/session/ses_1")
     const target = { ...Persist.global("schema-sync-channel"), sync: true }
     const channel = new BroadcastChannel(`opencode.persist:${target.storage}:${target.key}`)
     const received = Promise.withResolvers<void>()
@@ -280,15 +282,26 @@ describe("schema-backed persistence", () => {
     })
 
     try {
-      channel.postMessage({ key: target.key, newValue: JSON.stringify({ enabled: "false", label: "recovered" }) })
+      channel.postMessage({
+        key: target.key,
+        url: "https://other.example/settings",
+        newValue: JSON.stringify({ enabled: true, label: "ignored cross-origin" }),
+      })
+      channel.postMessage({
+        key: target.key,
+        url: "http://localhost:4444/settings?tab=appearance",
+        newValue: JSON.stringify({ enabled: "false", label: "recovered" }),
+      })
       channel.postMessage({ key: target.key, newValue: JSON.stringify({ oldLabel: "from another window" }) })
       await received.promise
       expect(root.state).toEqual({ enabled: true, label: "from another window" })
+      expect(values).not.toContainEqual({ enabled: true, label: "ignored cross-origin" })
       expect(values).toContainEqual({ enabled: true, label: "recovered" })
       expect(values).toContainEqual({ enabled: true, label: "from another window" })
     } finally {
       channel.close()
       root.dispose()
+      window.happyDOM.setURL(previousUrl)
     }
   })
 })

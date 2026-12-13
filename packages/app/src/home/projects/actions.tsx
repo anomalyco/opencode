@@ -182,7 +182,7 @@ export function createProjectActions() {
       directories(project).forEach((directory) => notification?.project.markViewed(directory))
     },
     hide: (conn: ServerConnection.Any, project: LocalProject) =>
-      global.serverCtx(ServerConnection.key(conn))?.projects.hide(project),
+      sessions.closeProject(ServerConnection.key(conn), project),
     canReveal: revealProject.available,
     reveal: revealProject.reveal,
   }

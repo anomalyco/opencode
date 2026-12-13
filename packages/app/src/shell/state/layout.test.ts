@@ -7,7 +7,7 @@ import { createSignal } from "solid-js"
 import { createSessionKeyReader, ensureSessionKey, pruneSessionKeys, sessionKeyOpen } from "./helpers"
 import { ServerScope, SessionRouteKey, SessionStateKey } from "@/runtime/server/scope"
 
-test.each(["settings", "connect"] as const)("%s has its own layout route", (type) => {
+test.each(["automations", "settings", "connect"] as const)("%s has its own layout route", (type) => {
   expect(currentRoute(`/${type}`, "")).toEqual({ type })
 })
 
@@ -63,6 +63,14 @@ describe("layout persistence", () => {
     const current = decode({ review: { panelOpened: false }, fileTree: { opened: true, width: 260, tab: "all" } })
     expect(current.review).toEqual({ panelOpened: false })
     expect(current.fileTree).toEqual({ opened: true, width: 260, tab: "all" })
+  })
+
+  test("keeps the vertical tabs sidebar's width apart from the legacy sidebar's", () => {
+    const value = decode({ sidebar: { width: 420 }, tabsSidebarWidth: 320 })
+    expect(value.tabsSidebarWidth).toBe(320)
+    expect(decode(Schema.encodeSync(schema)(value)).tabsSidebarWidth).toBe(320)
+    expect(decode({ sidebar: { width: 420 } }).tabsSidebarWidth).toBeUndefined()
+    expect(decode({ tabsSidebarWidth: "bad" }).tabsSidebarWidth).toBeUndefined()
   })
 
   test("distinguishes an invalid panel field from an invalid review section", () => {

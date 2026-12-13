@@ -3,10 +3,12 @@ import { Tooltip } from "@opencode/ui/tooltip"
 import { Show } from "solid-js"
 
 /**
- * A divider with its label, such as a model switch or Interrupted. Rows are spaced by block, so it is only as tall as its
- * text. A provider without its own icon shows none, rather than the generic fallback.
+ * A divider with its label, such as a model switch or Interrupted. A `lead` comes first, such as the agent switched to
+ * alongside the model. Rows are spaced by block, so it is only as tall as its text. A provider without its own icon
+ * shows none, rather than the generic fallback.
  */
 export function Separator(props: {
+  lead?: string
   label: string
   value?: string
   tooltip?: string
@@ -29,6 +31,16 @@ export function Separator(props: {
     <div class="flex h-4 w-full items-center gap-3 text-v2-text-text-faint">
       <span class="h-px min-w-0 flex-1 bg-v2-border-border-muted" />
       <span class="flex min-w-0 items-center gap-1 text-[13px] font-[440] leading-text-compact tracking-[-0.04px]">
+        <Show when={props.lead}>
+          {(lead) => (
+            <span class="me-0.5 flex shrink-0 items-center gap-1.5">
+              <bdi data-slot="session-timeline-notice-lead" dir="auto">
+                {lead()}
+              </bdi>
+              <Dot />
+            </span>
+          )}
+        </Show>
         <Show when={props.providerID && hasProviderIcon(props.providerID) ? props.providerID : undefined}>
           {(providerID) => <ProviderIcon id={providerID()} class="text-v2-icon-icon-faint" aria-hidden="true" />}
         </Show>
@@ -56,9 +68,7 @@ export function Separator(props: {
           <Show when={props.variant && props.variant !== "default" ? props.variant : undefined}>
             {(variant) => (
               <>
-                <span class="flex size-1.5 shrink-0 items-center justify-center" aria-hidden="true">
-                  <span class="size-[2.25px] rounded-full bg-current" />
-                </span>
+                <Dot />
                 <span data-slot="session-timeline-notice-variant" class="shrink-0 capitalize">
                   {variant()}
                 </span>
@@ -69,5 +79,13 @@ export function Separator(props: {
       </span>
       <span class="h-px min-w-0 flex-1 bg-v2-border-border-muted" />
     </div>
+  )
+}
+
+function Dot() {
+  return (
+    <span class="flex size-1.5 shrink-0 items-center justify-center" aria-hidden="true">
+      <span class="size-[2.25px] rounded-full bg-current" />
+    </span>
   )
 }

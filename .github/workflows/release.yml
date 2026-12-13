@@ -84,9 +84,10 @@ jobs:
   # ---- Gate: the full check suite, before anything is published ------------------------------------------------
 
   # release.yml does not wait for the check-test push run on the same commit, so a stable release would publish
-  # whatever that run later says. This gate runs the whole suite — unit tests on both OSes, the compiled builds and
-  # the Linux browser suites — before any publish job below. Dev and beta builds skip it: check-test already
-  # runs on pushes to those branches.
+  # whatever that run later says. This gate runs the suite — the compiled builds on both OSes, and the unit tests and
+  # browser suites on Linux — before the release is tagged or anything is published. Windows unit tests are left
+  # out while Bun crashes in the file watcher on Windows runners; pushes still run them. Dev and beta builds skip
+  # the gate: check-test already runs on pushes to those branches.
   verify:
     needs: plan
     if: needs.plan.outputs.channel == 'latest'
@@ -98,9 +99,10 @@ jobs:
       release_gate: true
 
   # A versioned release builds from a commit with its versions and changelog on the dispatched dev commit,
-  # tagged v<version>. Runs git only.
+  # tagged v<version>. Runs git only. Waits for verify, so a stable release is tagged only after the gate passes.
   tag:
-    needs: plan
+    needs: [plan, verify]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.verify.result == 'success' || needs.verify.result == 'skipped') }}
     runs-on: ubuntu-24.04
     # Stable tags are pushed with the release deploy key, the only non-releasers actor the v* tag ruleset admits.
     environment: ${{ needs.plan.outputs.channel == 'latest' && needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
@@ -143,10 +145,13 @@ jobs:
           OPENCODE_RELEASE_NOTES: ${{ inputs.release_notes }}
 
   # ---- Build: repository code; no environment, secrets or id-token --------------------------------------------
+  # verify is skipped outside stable releases, and a skipped job skips every job below it whose condition has no
+  # status check, so the jobs below tag check its result.
 
   # Fetches the models.dev catalog once per run, so every CLI bundles the same copy.
   models-catalog:
     needs: [plan, tag]
+    if: ${{ !cancelled() && needs.tag.result == 'success' }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 10
     env: *env
@@ -168,8 +173,34 @@ jobs:
           path: .cache/models-catalog/api.json
           if-no-files-found: error
 
+  # Stages the Windows helper executables (rg.exe, opencode-pty.exe) so sign-windows-helpers can
+  # Authenticode-sign them before build-cli and build-node embed them inside opencode.exe.
+  build-windows-helpers:
+    needs: [plan, tag]
+    if: ${{ !cancelled() && needs.tag.result == 'success' }}
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 10
+    env: *env
+    outputs:
+      digest: ${{ steps.upload.outputs.digest }}
+    steps:
+      - *checkout
+      - name: Set up Bun
+        uses: ./.github/actions/setup-bun
+        with:
+          bun-version: 1.4.4
+      - name: Stage Windows helpers
+        run: bun packages/cli/script/stage-windows-helpers.ts --outdir="$RUNNER_TEMP/windows-helpers"
+      - id: upload
+        name: Upload
+        uses: ./.github/release/upload
+        with:
+          name: build-windows-helpers
+          path: ${{ runner.temp }}/windows-helpers
+
   build-cli:
-    needs: [plan, tag, models-catalog]
+    needs: [plan, tag, models-catalog, sign-windows-helpers]
+    if: ${{ !cancelled() && !failure() && needs.tag.result == 'success' && needs.sign-windows-helpers.result == 'success' }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
     env: *env
@@ -185,12 +216,19 @@ jobs:
         with:
           name: models-catalog
           path: .cache/models-catalog
+      - name: Download signed Windows helpers
+        uses: ./.github/release/download
+        with:
+          pattern: sign-windows-helpers
+          digests: sign-windows-helpers=${{ needs.sign-windows-helpers.outputs.digest }}
+          require-digests: "true"
       - name: Build
         working-directory: packages/cli
         run: bun run build && rm -rf dist/.bun
         env:
           BUN_COMPILE_RELEASE: bun-v1.4.4
           OPENCODE_MODELS_SNAPSHOT: ${{ github.workspace }}/.cache/models-catalog/api.json
+          OPENCODE_SIGNED_HELPERS_DIR: ${{ runner.temp }}/in/sign-windows-helpers
           OPENCODE_RELEASE_NOTES: ${{ needs.plan.outputs.channel == 'latest' && inputs.release_notes || '' }}
           GH_TOKEN: ${{ github.token }} # read-only; raises the rate limit for Bun release downloads
       - name: Verify bundled models catalog
@@ -204,8 +242,8 @@ jobs:
           path: packages/cli/dist
 
   build-node:
-    needs: [plan, tag, models-catalog]
-    if: needs.plan.outputs.node == 'true'
+    needs: [plan, tag, models-catalog, sign-windows-helpers]
+    if: ${{ !cancelled() && !failure() && needs.tag.result == 'success' && needs.sign-windows-helpers.result == 'success' && needs.plan.outputs.node == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -226,12 +264,20 @@ jobs:
         with:
           node-version: "26.4.0"
       - *download-models-catalog
+      - name: Download signed Windows helpers
+        if: startsWith(matrix.target, 'windows')
+        uses: ./.github/release/download
+        with:
+          pattern: sign-windows-helpers
+          digests: sign-windows-helpers=${{ needs.sign-windows-helpers.outputs.digest }}
+          require-digests: "true"
       - name: Build
         working-directory: packages/cli
         run: bun run build:node
         env:
           OPENCODE_TARGET: ${{ matrix.target }}
           OPENCODE_MODELS_SNAPSHOT: ${{ github.workspace }}/.cache/models-catalog/api.json
+          OPENCODE_SIGNED_HELPERS_DIR: ${{ startsWith(matrix.target, 'windows') && format('{0}/in/sign-windows-helpers', runner.temp) || '' }}
       - name: Test
         if: matrix.target != 'windows-arm64'
         working-directory: packages/cli
@@ -289,7 +335,7 @@ jobs:
 
   build-docker:
     needs: [plan, tag, build-cli]
-    if: needs.plan.outputs.release == 'true'
+    if: ${{ !cancelled() && !failure() && needs.tag.result == 'success' && needs.plan.outputs.release == 'true' }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     env: *env
     steps:
@@ -315,7 +361,7 @@ jobs:
   # afterPack rejects a bundle whose CLI or node-pty does not match the target CPU.
   build-desktop:
     needs: [plan, tag, build-cli]
-    if: needs.plan.outputs.desktop == 'true'
+    if: ${{ !cancelled() && !failure() && needs.tag.result == 'success' && needs.plan.outputs.desktop == 'true' }}
     permissions:
       contents: read
     strategy:
@@ -545,6 +591,39 @@ jobs:
         with:
           name: sign-desktop-windows-x64
           path: ${{ runner.temp }}/work/desktop-windows-x64
+
+  # Signs the Windows helper executables (rg.exe, opencode-pty.exe) before build-cli and build-node embed them.
+  sign-windows-helpers:
+    needs: [plan, tag, build-windows-helpers]
+    if: ${{ !cancelled() && !failure() && needs.tag.result == 'success' }}
+    runs-on: windows-2025
+    environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
+    permissions:
+      contents: read
+      id-token: write
+    env: *env
+    outputs:
+      digest: ${{ steps.upload.outputs.digest }}
+    steps:
+      - *checkout-release
+      - name: Download
+        uses: ./.github/release/download
+        with:
+          pattern: build-windows-helpers
+          digests: build-windows-helpers=${{ needs.build-windows-helpers.outputs.digest }}
+          require-digests: "true"
+      - name: Stage
+        run: bash .github/release/stage-windows-helpers.sh "$RUNNER_TEMP/in" "$RUNNER_TEMP/work"
+      - *azure-login
+      - *azure-sign
+      - name: Verify signatures
+        run: bash .github/release/verify-signatures-windows.sh "$RUNNER_TEMP/work"
+      - id: upload
+        name: Upload
+        uses: ./.github/release/upload
+        with:
+          name: sign-windows-helpers
+          path: ${{ runner.temp }}/work
 
   sign-desktop-windows-installer:
     needs: [plan, build-desktop-windows-installer]

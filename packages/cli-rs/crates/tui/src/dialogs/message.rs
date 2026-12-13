@@ -23,7 +23,8 @@ pub fn show(tui: &Tui, session: SessionID, message: String) {
     tui.dialogs.replace(
         move |cx| {
             let mut props = SelectProps::new("Message Actions", options.clone());
-            props.render_filter = false;
+            props.search_in_title = true;
+            props.title_placeholder = Some("Search actions".to_owned());
             select::select(cx, props).0
         },
         None,
@@ -57,7 +58,7 @@ fn revert(tui: &Tui, dialogs: &Dialogs, session: &SessionID, message: &str) {
         async move { client.session_revert_stage(&input).await },
         bind!(weak, |tui, _, result| {
             match (result, restored) {
-                (Ok(_), Some(prompt)) => crate::routes::session::actions::append_prompt(&tui, &session, prompt),
+                (Ok(_), Some(prompt)) => crate::routes::session::actions::append_prompt(&tui, &session, prompt, true),
                 (Ok(_), None) => {}
                 (Err(error), _) => tui
                     .toasts

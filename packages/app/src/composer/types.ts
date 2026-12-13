@@ -1,5 +1,6 @@
 import type {
   AgentPart,
+  AttachmentMentionPart,
   ComposerStore,
   FileAttachmentPart,
   ImageAttachmentPart,
@@ -16,6 +17,8 @@ export type ComposerAgentPart = AgentPart
 export type ComposerSkillPart = SkillPart
 
 export type ComposerSessionPart = SessionPart
+
+export type ComposerAttachmentMentionPart = AttachmentMentionPart
 
 export type ComposerAttachment = ImageAttachmentPart | PathAttachmentPart
 
@@ -47,7 +50,7 @@ export type ComposerOption = {
 
 export type ComposerSuggestion = {
   id: string
-  kind: "agent" | "command" | "file" | "reference" | "resource" | "skill" | "session" | "history"
+  kind: "agent" | "attachment" | "command" | "file" | "reference" | "resource" | "skill" | "session" | "history"
   label: string
   title?: string
   trigger?: string
@@ -56,5 +59,11 @@ export type ComposerSuggestion = {
   keybind?: string[]
   recent?: boolean
   history?: ComposerHistoryEntry
-  mention?: ComposerFilePart | ComposerAgentPart | ComposerSkillPart | ComposerSessionPart
+  attachment?: ComposerAttachment
+  mention?:
+    | ComposerFilePart
+    | ComposerAgentPart
+    | ComposerSkillPart
+    | ComposerSessionPart
+    | ComposerAttachmentMentionPart
 }

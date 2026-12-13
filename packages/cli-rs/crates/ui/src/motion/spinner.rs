@@ -7,6 +7,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 pub const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+/// [`SPINNER_FRAMES`] one dot row lower (rows 2 to 4 of the braille cell rather than 1 to 3), so the spinner sits on
+/// the line of the text beside it instead of floating above it: the same ten steps.
+pub const SPINNER_FRAMES_LOW: [&str; 10] = ["⠖", "⠲", "⢲", "⢰", "⣰", "⣠", "⣄", "⣆", "⡆", "⡖"];
 pub const SPINNER_INTERVAL: Duration = Duration::from_millis(80);
 
 /// The frame index a spinner shows after running for `elapsed`.
@@ -147,8 +150,9 @@ impl Spinner {
     }
 
     pub fn set_label(&self, label: Option<String>) {
-        // A labeled spinner may shrink to wrap its text; a bare one must not round to zero width beside a sibling.
-        self.widget.shrink(if label.is_some() { 1.0 } else { 0.0 });
+        // A labeled spinner may shrink to wrap its text; a bare one, or one with an empty label, must not round to zero
+        // width beside a sibling.
+        self.widget.shrink(if label.as_deref().is_some_and(|label| !label.is_empty()) { 1.0 } else { 0.0 });
         self.widget.update(|view| view.label = label);
     }
 

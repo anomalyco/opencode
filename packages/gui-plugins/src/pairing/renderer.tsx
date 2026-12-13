@@ -10,6 +10,15 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const servers = ctx.servers
   const pairing = ctx.use(Pairing)
   const Page = lazy(() => import("./page"))
+  const stored = ctx.stores.address
+
+  const address = {
+    get value() {
+      return stored.value.url ?? undefined
+    },
+    set: (url: string | undefined) => stored.set({ url: url ?? null }),
+  }
+
   // Settings rows are small; load them while idle so settings opens without a blank row.
   onCleanup(onIdle(() => void Page.preload()))
 
@@ -50,7 +59,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     },
     render: () => (
       <Suspense>
-        <Page server={local} pairing={pairing} />
+        <Page server={local} pairing={pairing} address={address} />
       </Suspense>
     ),
   })

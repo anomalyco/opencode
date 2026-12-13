@@ -1,5 +1,3 @@
-import { consoleProviderGroup, consoleProviderName } from "@/providers/catalog/console"
-
 export type ComposerModelLabel = { provider?: string; model: string }
 
 type Provider = {
@@ -14,8 +12,8 @@ export function composerModelLabelKey(providerID: string, modelID: string) {
   return JSON.stringify([providerID, modelID])
 }
 
-// Native Console models need no provider. A managed provider drops its workspace, and says it routes through
-// OpenCode only when the same provider is also connected directly.
+// Native Console models need no provider. A managed provider says it routes through OpenCode only when the same
+// provider is also connected directly.
 export function composerProviderName(
   providerID: string,
   catalog: ReadonlyMap<string, Provider>,
@@ -26,16 +24,11 @@ export function composerProviderName(
   if (!provider) return providerID
 
   if (native(provider)) return
-  const all = [...catalog.values()]
-  const group = consoleProviderGroup(all)
 
-  const name =
-    provider.integrationID === "opencode" && group ? consoleProviderName(group, provider.name) : provider.name
-
-  if (provider.integrationID !== "opencode" || !provider.canonical) return name
+  if (provider.integrationID !== "opencode" || !provider.canonical) return provider.name
   const active = connected && new Set(connected)
 
-  const direct = all.some(
+  const direct = [...catalog.values()].some(
     (item) =>
       !native(item) &&
       item.integrationID !== "opencode" &&
@@ -43,7 +36,7 @@ export function composerProviderName(
       (item.integrationID ?? item.id) === provider.canonical,
   )
 
-  return direct ? `OpenCode / ${name}` : name
+  return direct ? `OpenCode / ${provider.name}` : provider.name
 }
 
 export function composerModelLabels(

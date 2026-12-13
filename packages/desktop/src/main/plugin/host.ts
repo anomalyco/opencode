@@ -59,7 +59,7 @@ import {
 import { SidecarCredentials } from "../service/sidecar-credentials"
 import type { Database } from "../storage/database"
 import type { StateStore } from "../storage/state"
-import { getLastFocusedWindow, getMainWindows, onMainWindow } from "../windows"
+import { getLastFocusedWindow, getMainWindows, getRendererWindows, onMainWindow, onRendererWindow } from "../windows"
 import { PluginError } from "./error"
 import { createLifecycle, type ErrorLog, type Instance, type Revision } from "./lifecycle"
 import { createManager } from "./manager"
@@ -231,7 +231,7 @@ export function createHost(input: {
   const closed = new Set<(win: BrowserWindow) => void>()
   let nextEntry = 0
 
-  const broadcast = (event: DesktopEvent) => getMainWindows().forEach((win) => emitIpcEvent(win.webContents, event))
+  const broadcast = (event: DesktopEvent) => getRendererWindows().forEach((win) => emitIpcEvent(win.webContents, event))
   const changed = () => broadcast(new PluginsChanged({ list: installed() }))
 
   const subscribers = (ipc: string, window?: number) => {
@@ -940,7 +940,7 @@ export function createHost(input: {
     })),
   ]
 
-  const wire = (win: BrowserWindow) => {
+  const wire = (win: BrowserWindow, main: boolean) => {
     const window = win.id
     const forget = () => input.subscriptions.forEach((ids) => ids.delete(window))
     win.webContents.on(
@@ -956,13 +956,15 @@ export function createHost(input: {
       embeds.releaseWindow(window)
       forget()
       input.servers.delete(window)
-      closed.forEach((listener) => listener(win))
+
+      if (main) closed.forEach((listener) => listener(win))
     })
   }
 
   // The host lives as long as the app, so it never stops following windows and the locale.
-  getMainWindows().forEach(wire)
-  onMainWindow(wire)
+  const mainWindows = new Set(getMainWindows())
+  getRendererWindows().forEach((win) => wire(win, mainWindows.has(win)))
+  onRendererWindow((win, id) => wire(win, id !== "settings"))
 
   onNativeTranslations(() => dispatch({ type: "locale.changed", locale: nativeLocale() }))
 

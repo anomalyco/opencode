@@ -5,14 +5,12 @@ use opencode_ui::keymap::{Keybinds, Options};
 use opencode_ui::theme::{Catalog, ThemeMode};
 use opentui::testing::TestApp;
 
-use super::slot::{self, Placed, Placement, Resolution};
+use super::slot::{self, Placement};
 use super::*;
 
 pub(crate) struct TestHost {
     pub(crate) app: TestApp,
     keymap: DialogKeymap,
-    /// The registry nested slots mount from.
-    registry: std::cell::RefCell<std::rc::Weak<Registry>>,
     /// How many times the host was told a plugin failed.
     failed: Cell<usize>,
 }
@@ -30,13 +28,23 @@ impl Host for TestHost {
         &self.keymap
     }
 
-    fn slot(&self, parent: &View, path: &str, input: &SlotInput) -> Option<SlotMount> {
-        Some(self.registry.borrow().upgrade()?.mount(self, parent, path, input, |_| {}))
-    }
-
     fn failed(&self, _: &str) {
         self.failed.set(self.failed.get() + 1);
     }
+}
+
+/// Mounts slot `path` after the other children of `parent`, with what `content` adds as its own.
+fn mount(
+    registry: &Registry,
+    host: &TestHost,
+    parent: &View,
+    path: &str,
+    content: impl FnOnce(&Fragment),
+) -> SlotMount {
+    let mount = registry.mount(host, path, &SlotInput::default());
+    parent.add(&mount);
+    content(mount.content());
+    mount
 }
 
 /// `host` as the registry takes it.
@@ -48,7 +56,6 @@ pub(crate) fn host() -> Rc<TestHost> {
     Rc::new(TestHost {
         app: TestApp::new(40, 6),
         keymap: DialogKeymap::new(Keybinds::defaults(), Options::default()),
-        registry: Default::default(),
         failed: Cell::new(0),
     })
 }
@@ -59,63 +66,11 @@ fn claiming(id: &str, placements: Vec<Placement>) -> Definition {
     Definition::new(id.clone(), move |cx: &mut Setup<'_>| {
         for (index, placement) in placements.iter().enumerate() {
             let label = format!("{id}{index}");
-            cx.slot(placement.clone(), move |host, _| {
+            cx.slot(placement.clone(), move |host, _, _| {
                 Box::new(View::new(host.app()).child(&Text::new(host.app(), label.clone())))
             });
         }
     })
-}
-
-fn placed(build: impl FnOnce(&mut Placed)) -> Placed {
-    let mut placed = Placed::default();
-    build(&mut placed);
-    placed
-}
-
-#[test]
-fn replacing_a_path_suppresses_its_contents_regardless_of_registration_order() {
-    let paths = ["side", "side.child", "sidebar"];
-    let claims = [
-        Placement::replace("side"),
-        Placement::replace("side.child"),
-        Placement::append("side"),
-        Placement::before("side"),
-        Placement::append("sidebar"),
-    ];
-    for first in 0..claims.len() {
-        let mut order = (0..claims.len()).cycle().skip(first).take(claims.len()).collect::<Vec<_>>();
-        order.push(0);
-        let input = order.iter().map(|&i| claims[i].clone()).collect::<Vec<_>>();
-        let resolved = slot::resolve(&paths, &input);
-        let boundary = &resolved.placed["side"];
-        let winner = input.len() - 1;
-        assert_eq!(boundary.replace, Some(winner));
-        assert!(boundary.append.is_empty() && !resolved.placed.contains_key("side.child"));
-        assert_eq!(boundary.before.iter().map(|&i| order[i]).collect::<Vec<_>>(), [3]);
-        assert_eq!(resolved.placed["sidebar"].append.iter().map(|&i| order[i]).collect::<Vec<_>>(), [4]);
-        assert_eq!(resolved.suppressed.len(), 3);
-        for (i, by) in resolved.suppressed {
-            assert!(order[i] < 3 && by == Some(winner));
-        }
-    }
-}
-
-#[test]
-fn resolve_degrades_missing_targets_to_the_nearest_ancestor() {
-    let claims = [
-        Placement::prepend("home.footer.version.left"),
-        Placement::replace("home.footer.gone"),
-        Placement::after("nowhere.at.all"),
-    ];
-    let resolution = slot::resolve(&slot::PATHS, &claims);
-    assert_eq!(
-        resolution,
-        Resolution {
-            placed: [("home.footer".to_owned(), placed(|placed| placed.append = vec![0]))].into(),
-            suppressed: vec![(1, None), (2, None)],
-            degraded: vec![(0, "home.footer".to_owned())],
-        }
-    );
 }
 
 #[test]
@@ -152,7 +107,7 @@ fn mount_orders_claims_around_the_content() {
     );
     registry.activate(&dynamic(&host));
     let parent = View::new(host.app()).column();
-    let mount = registry.mount(&*host, &parent, slot::HOME_FOOTER, &SlotInput::default(), |parent| {
+    let mount = mount(&registry, &host, &parent, slot::HOME_FOOTER, |parent| {
         parent.add(&Text::new(host.app(), "content"));
     });
     host.app().root().add(&parent);
@@ -173,7 +128,7 @@ fn a_replacement_drops_the_content_and_inside_claims() {
     );
     registry.activate(&dynamic(&host));
     let parent = View::new(host.app()).column();
-    registry.mount(&*host, &parent, slot::HOME_FOOTER, &SlotInput::default(), |parent| {
+    mount(&registry, &host, &parent, slot::HOME_FOOTER, |parent| {
         parent.add(&Text::new(host.app(), "content"));
     });
     host.app().root().add(&parent);
@@ -189,7 +144,7 @@ fn an_external_plugin_replaces_a_built_in_of_its_id_in_place() {
     registry.activate(&dynamic(&host));
     let rows = |registry: &Registry| {
         let parent = View::new(host.app()).column();
-        let _mount = registry.mount(&*host, &parent, slot::HOME_FOOTER, &SlotInput::default(), |_| {});
+        let _mount = mount(registry, &host, &parent, slot::HOME_FOOTER, |_| {});
         host.app().root().clear();
         host.app().root().add(&parent);
         let text = host.app.render().text();
@@ -200,7 +155,7 @@ fn an_external_plugin_replaces_a_built_in_of_its_id_in_place() {
         let label = label.to_owned();
         Definition::new("b", move |cx: &mut Setup<'_>| {
             let label = label.clone();
-            cx.slot(Placement::append("home.footer"), move |host, _| {
+            cx.slot(Placement::append("home.footer"), move |host, _, _| {
                 Box::new(View::new(host.app()).child(&Text::new(host.app(), label.clone())))
             });
         })
@@ -243,7 +198,7 @@ fn a_plugin_keeps_its_place_across_a_reload_and_a_toggle() {
     registry.load(&dynamic(&host), external("c", "c.so"));
     let rows = || {
         let parent = View::new(host.app()).column();
-        let _mount = registry.mount(&*host, &parent, slot::HOME_FOOTER, &SlotInput::default(), |_| {});
+        let _mount = mount(&registry, &host, &parent, slot::HOME_FOOTER, |_| {});
         host.app().root().clear();
         host.app().root().add(&parent);
         let text = host.app.render().text();
@@ -314,7 +269,7 @@ fn a_claim_root_shrinks_in_a_row_slot() {
     let registry = Registry::define(vec![shrink], []);
     registry.activate(&dynamic(&host));
     let parent = View::new(host.app()).row().width(20);
-    let _mount = registry.mount(&*host, &parent, slot::PROMPT_FOOTER, &SlotInput::default(), |parent| {
+    let _mount = mount(&registry, &host, &parent, slot::PROMPT_FOOTER, |parent| {
         parent.add(&Text::new(host.app(), "0123456789").shrink(0.0));
     });
     host.app().root().add(&parent);
@@ -339,7 +294,7 @@ fn a_replaced_hover_text_drops_its_handlers() {
     let registry = Registry::define(vec![text], []);
     registry.activate(&dynamic(&host));
     let parent = View::new(host.app()).column();
-    let mount = registry.mount(&*host, &parent, slot::SIDEBAR_CONTENT, &SlotInput::default(), |_| {});
+    let mount = mount(&registry, &host, &parent, slot::SIDEBAR_CONTENT, |_| {});
     host.app().root().add(&parent);
     host.app.render();
     let weak = Rc::weak_count(&host);
@@ -366,13 +321,12 @@ fn a_claim_on_an_unmounted_child_slot_degrades_to_its_parent() {
         Render::Show(Node::text([Span::new("status")]))
     });
     let registry = Rc::new(Registry::define(vec![footer, status], []));
-    *host.registry.borrow_mut() = Rc::downgrade(&registry);
     registry.activate(&dynamic(&host));
     let mount = |registry: &Registry| {
         let parent = View::new(host.app()).column();
         host.app().root().clear();
         host.app().root().add(&parent);
-        registry.mount(&*host, &parent, slot::HOME_FOOTER, &SlotInput::default(), |parent| {
+        mount(registry, &host, &parent, slot::HOME_FOOTER, |parent| {
             parent.add(&Text::new(host.app(), "content"));
         })
     };
@@ -418,11 +372,10 @@ fn a_claim_on_a_child_slot_moves_when_a_wake_or_an_invalidation_redraws_its_pare
         Render::Show(Node::text([Span::new("status")]))
     });
     let registry = Rc::new(Registry::define(vec![footer, status], []));
-    *host.registry.borrow_mut() = Rc::downgrade(&registry);
     registry.activate(&dynamic(&host));
     let parent = View::new(host.app()).column();
     host.app().root().add(&parent);
-    let _mounted = registry.mount(&*host, &parent, slot::HOME_FOOTER, &SlotInput::default(), |parent| {
+    let _mounted = mount(&registry, &host, &parent, slot::HOME_FOOTER, |parent| {
         parent.add(&Text::new(host.app(), "content"));
     });
     let activation = activation.borrow().clone().unwrap();
@@ -519,7 +472,7 @@ fn a_claim_root_takes_each_layout_as_mounted_fresh() {
         registry.activate(&dynamic(&host));
         let parent = View::new(host.app()).column().height(6).width(20);
         // The slot's own content comes after the claim, where the claim's height moves it.
-        let mount = registry.mount(&*host, &parent, slot::SIDEBAR_CONTENT, &SlotInput::default(), |parent| {
+        let mount = mount(&registry, &host, &parent, slot::SIDEBAR_CONTENT, |parent| {
             parent.add(&Text::new(host.app(), "after").shrink(0.0));
         });
         host.app().root().add(&parent);
@@ -564,7 +517,7 @@ thread_local! {
 }
 
 #[test]
-fn a_rebuilt_nested_slot_unmounts_before_it_mounts() {
+fn a_nested_slot_stays_mounted_as_its_siblings_move() {
     use abi::v2;
     fn outer(setup: &mut abi::Setup) -> Result<(), String> {
         setup.surface(v2::Surface::new("outer", v2::Place::Slot(abi::Placement::append(slot::HOME_FOOTER)), |_| {
@@ -572,7 +525,7 @@ fn a_rebuilt_nested_slot_unmounts_before_it_mounts() {
             OUTER_VIEWS.set(views + 1);
             let text = v2::Node::text(vec![abi::Span::new("outer")]);
             let nested = v2::Node::Slot { path: "home.footer.status".into() };
-            // Each view puts the slot on the other side of the text, so it is built again.
+            // Each view puts the slot on the other side of the text: it moves, with its claims mounted.
             v2::Node::row(if views.is_multiple_of(2) { vec![text, nested] } else { vec![nested, text] })
         }));
         Ok(())
@@ -593,15 +546,46 @@ fn a_rebuilt_nested_slot_unmounts_before_it_mounts() {
         ],
         [],
     ));
-    *host.registry.borrow_mut() = Rc::downgrade(&registry);
     registry.activate(&dynamic(&host));
     let parent = View::new(host.app()).column().width(30);
-    let mount = registry.mount(&*host, &parent, slot::HOME_FOOTER, &SlotInput::default(), |_| {});
+    let mount = mount(&registry, &host, &parent, slot::HOME_FOOTER, |_| {});
     host.app().root().add(&parent);
     assert_eq!(MOUNTS.with(|mounts| mounts.borrow().clone()), [true]);
     mount.sync(&*host, Some(&abi::Changed::default()));
     assert_eq!(OUTER_VIEWS.get(), 2);
-    assert_eq!(MOUNTS.with(|mounts| mounts.borrow().clone()), [true, false, true]);
+    assert_eq!(MOUNTS.with(|mounts| mounts.borrow().clone()), [true]);
+    assert!(rows(&host)[0].starts_with("outer"), "{:?}", rows(&host));
+}
+
+#[test]
+fn a_malformed_slot_path_fails_the_plugins_activation() {
+    use abi::{Node, Render, Span};
+    fn bad(setup: &mut abi::Setup) -> Result<(), String> {
+        setup.slot(abi::Placement::append(slot::HOME_FOOTER), |_, _, _| Render::Show(Node::text([Span::new("bad")])));
+        setup.slot(abi::Placement::append("home..footer"), |_, _, _| Render::Show(Node::text([Span::new("nope")])));
+        Ok(())
+    }
+    let host = host();
+    let registry = Registry::define(
+        vec![
+            claiming("good", vec![Placement::append(slot::HOME_FOOTER)]),
+            abi::Plugin { id: "bad", setup: bad }.into(),
+        ],
+        [],
+    );
+    registry.activate(&dynamic(&host));
+    let entries = registry.entries();
+    assert_eq!(entries[0].status, Status::Active);
+    assert!(
+        matches!(&entries[1].status, Status::Failed(error) if error.contains("home..footer")) && !entries[1].active,
+        "{:?}",
+        entries[1]
+    );
+    let parent = View::new(host.app()).column();
+    let _mount = mount(&registry, &host, &parent, slot::HOME_FOOTER, |_| {});
+    host.app().root().add(&parent);
+    let shown: Vec<String> = rows(&host).into_iter().filter(|row| !row.is_empty()).collect();
+    assert_eq!(shown, ["good0"]);
 }
 
 // The wake and the mailbox as a model with fault operators. A real in-process activation runs; its wake is handled in

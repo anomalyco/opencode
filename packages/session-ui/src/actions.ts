@@ -32,6 +32,7 @@ export type SessionUserAttachmentReference = {
   name: string
   mime: string
   path: string
+  mentions?: ReadonlyArray<{ start: number; end: number; text: string }>
 }
 
 export type SessionUserActions = {

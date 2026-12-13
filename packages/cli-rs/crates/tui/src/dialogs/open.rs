@@ -9,10 +9,12 @@ use opencode_ui::motion::Spinner;
 use opencode_ui::path::abbreviate_home;
 use opencode_ui::prompt::{Prompt, PromptProps, prompt};
 use opencode_ui::select::{FooterHint, Gutter, Select};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use unicode_width::UnicodeWidthStr;
 
-use super::session_list::{attention, basename, dialog_theme, now_ms, project_name, running, status_gutter, title};
+use super::session_list::{
+    attention, basename, dialog_theme, now_ms, project_name, running, session_label, status_gutter, title,
+};
 use crate::features::events::Handled;
 use crate::prelude::*;
 use crate::routes::session::form::quiet;
@@ -294,21 +296,27 @@ impl Open {
         let known: HashSet<&SessionID> = state.sessions.iter().map(|session| &session.id).collect();
         let (active, roots) = tui.data.read(|store| {
             let active: Vec<SessionID> = store.active_sessions().into_iter().cloned().collect();
-            let waiting = store.permission_sessions().into_iter().cloned();
-            let forms = store.form_sessions().into_iter().map(|id| SessionID(id.to_owned()));
-            let recent = if state.recent == Some(true) { active.clone() } else { Vec::new() };
-            let roots: HashSet<SessionID> = waiting
-                .chain(forms)
-                .chain(recent)
-                .map(|id| SessionID::from(store.root(&id)))
+            let recent = if state.recent == Some(true) { active.as_slice() } else { &[] };
+            let roots: HashSet<SessionID> = store
+                .permission_sessions()
+                .chain(store.form_sessions())
+                .chain(recent.iter().map(SessionID::as_str))
+                .map(|id| SessionID::from(store.root(id)))
                 .filter(|root| !known.contains(root) && store.session(root).is_none())
                 .collect();
             (active, roots)
         });
-        for id in &active {
-            quiet(&tui, tui.data.permission_sync(id));
-            quiet(&tui, tui.data.form_sync(&id.0, None));
-        }
+        // A running session's info says where its requests wait.
+        let infos: Vec<_> = active.iter().map(|id| tui.data.session_sync(id, false)).collect();
+        tui.app.spawn(
+            futures_util::future::join_all(infos),
+            bind!(tui, |tui, _, _| {
+                for location in tui.data.read(|store| store.session_locations(&active)) {
+                    quiet(&tui, tui.data.permission_sync(&location));
+                    quiet(&tui, tui.data.form_sync(&location));
+                }
+            }),
+        );
         for root in roots {
             quiet(&tui, tui.data.session_sync(&root, false));
         }
@@ -316,23 +324,25 @@ impl Open {
 
     fn find_exact(self: &Rc<Self>, value: &str) {
         let Some(tui) = self.tui() else { return };
-        let exact =
-            value.len() == 30 && value.starts_with("ses_") && value[4..].chars().all(|c| c.is_ascii_alphanumeric());
-        if !exact {
+        let Some(id) = crate::features::session_links::parse_id(value) else {
             self.state.borrow_mut().matched = None;
             return;
-        }
+        };
         let client = tui.data.client().clone();
-        let id = SessionID(value.to_owned());
+        let id = SessionID(id.to_owned());
+        let query = id.clone();
         tui.app.spawn(
             async move {
                 client
-                    .session_get(&SessionGetInput { session_id: id.clone() })
+                    .session_get(&SessionGetInput { session_id: query.clone() })
                     .await
                     .ok()
-                    .filter(|session| session.id == id)
+                    .filter(|session| session.id == query)
             },
             bind!(self, |open, _, session| {
+                if crate::features::session_links::parse_id(&open.state.borrow().filter) != Some(id.as_str()) {
+                    return;
+                }
                 open.state.borrow_mut().matched = session;
                 open.refresh();
             }),
@@ -465,7 +475,10 @@ impl Open {
         let current = tui.tabs.current(&tui);
         let mut options: Vec<SelectOption<Target>> = tui.data.read(|store| {
             let mut seen = HashSet::new();
-            let matched = state.matched.as_ref();
+            let matched = state
+                .matched
+                .as_ref()
+                .filter(|matched| crate::features::session_links::parse_id(&state.filter) == Some(matched.id.as_str()));
             let mut sessions: Vec<&SessionInfo> = store
                 .sessions()
                 .into_iter()
@@ -483,8 +496,11 @@ impl Open {
                     true
                 })
                 .collect();
+            // Each mark walks the session's whole family, so it is read once per session, not per comparison.
+            let marks: HashMap<&SessionID, Option<char>> =
+                sessions.iter().map(|session| (&session.id, attention(store, &session.id))).collect();
             sessions.sort_by(|a, b| {
-                let (x, y) = (attention(store, &a.id).is_some(), attention(store, &b.id).is_some());
+                let (x, y) = (marks[&a.id].is_some(), marks[&b.id].is_some());
                 y.cmp(&x).then(b.time.updated.total_cmp(&a.time.updated))
             });
             // With an empty query the recents leave out open tabs, which the strip shows, unless a
@@ -494,11 +510,10 @@ impl Open {
                 .copied()
                 .filter(|session| {
                     !tabs.contains(&session.id.0)
-                        || (attention(store, &session.id).is_some()
-                            && current.as_deref() != Some(session.id.0.as_str()))
+                        || (marks[&session.id].is_some() && current.as_deref() != Some(session.id.0.as_str()))
                 })
                 .collect();
-            let attention_count = candidates.iter().filter(|session| attention(store, &session.id).is_some()).count();
+            let attention_count = candidates.iter().filter(|session| marks[&session.id].is_some()).count();
             let recent: Vec<&SessionInfo> = if state.filter.trim().is_empty() {
                 candidates.into_iter().take(RECENT_LIMIT.max(attention_count)).collect()
             } else {
@@ -507,21 +522,8 @@ impl Open {
             recent
                 .into_iter()
                 .map(|session| {
-                    let project = store.project(&session.project_id);
-                    let name = project_name(project).unwrap_or_default();
-                    let base = basename(session.location.directory.as_str());
-                    let label = if !name.is_empty()
-                        && Some(session.location.directory.as_str())
-                            != project.map(|project| project.canonical.as_str())
-                        && name.to_lowercase() != base.to_lowercase()
-                    {
-                        format!("{name} · {base}")
-                    } else if name.is_empty() {
-                        base.to_owned()
-                    } else {
-                        name
-                    };
-                    let mark = attention(store, &session.id);
+                    let label = session_label(session, store.project(&session.project_id));
+                    let mark = marks[&session.id];
                     let mut option = SelectOption::new(title(session), Target::Session(session.id.clone()))
                         .search_text(format!("{} {}", session.id.0, session.location.directory.0))
                         .category("Sessions")

@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod automations;
 pub mod debug;
 pub mod error_details;
 pub mod execute;
@@ -17,6 +18,7 @@ pub mod message;
 pub mod model;
 pub mod open;
 pub mod pair;
+pub mod palette;
 pub mod pending_steer;
 pub mod queued;
 pub mod rename;
@@ -24,7 +26,6 @@ pub mod session_list;
 pub mod settings;
 pub mod shell_output;
 pub mod skill;
-pub mod speed;
 pub mod stash;
 pub mod status;
 pub mod theme_list;
@@ -36,3 +37,15 @@ pub mod variant;
 pub mod working_directory;
 pub mod worktree_name;
 pub mod worktrees;
+
+use opencode_local::cli_config::Info;
+use opencode_ui::scroll;
+
+/// TS `getScrollAcceleration(config)`: `scroll.acceleration` first, then `scroll.speed`, else 3 rows a step.
+pub fn scroll_config(info: &Info) -> scroll::Config {
+    let config = info.scroll.as_ref();
+    scroll::Config {
+        speed: config.and_then(|config| config.speed).map_or(3.0, |speed| speed.0),
+        acceleration: config.and_then(|config| config.acceleration) == Some(true),
+    }
+}

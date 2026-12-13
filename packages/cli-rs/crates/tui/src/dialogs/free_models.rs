@@ -23,7 +23,7 @@ pub fn show(local: &Rc<Local>) {
             props.description = Some("Connect a provider for access to more models".to_owned());
             props.flat = true;
             props.skip_filter = true;
-            props.current = local.standard();
+            props.current = local.current();
             props.on_select =
                 Some(Rc::new(bind!(local, |local, option: &SelectOption<Model>| model::choose(&local, &option.value))));
             let connect = Rc::new(bind!(local, |local| model::connect(&local)));
@@ -64,8 +64,6 @@ fn options(
         models
             .iter()
             .filter(|model| !matches!(model.status, ModelInfoStatus::Deprecated) && is_free(model))
-            // A model's faster and slower speeds are chosen with the speed selector.
-            .filter(|model| !crate::local::is_speed_in(models, model))
             .map(|model| {
                 let value = Model::new(&model.provider_id.0, &model.id);
                 let mut option = SelectOption::new(model.name.clone(), value.clone());
@@ -81,11 +79,16 @@ fn options(
     let favored = |option: &SelectOption<Model>| !favorites.contains(&option.value.key());
     let needle = query.trim();
     if !needle.is_empty() {
-        let mut found: Vec<SelectOption<Model>> =
-            fuzzy::go(needle, &all, |option| [Some(option.title.as_str())], |s| s[0], 0.0)
-                .into_iter()
-                .map(|index| all[index].clone())
-                .collect();
+        let scores = vec![std::cell::Cell::new(0.0); all.len()];
+        let record = |keys: &[f64; 1], _: f64, index: usize| {
+            scores[index].set(keys[0]);
+            keys[0]
+        };
+        let mut matches =
+            fuzzy::go_scored(needle, &all, |option| [Some(option.title.as_str())], record, 0.0, usize::MAX);
+        // fuzzysort returns equal scores in heap order; keep the server's order, which is newest first.
+        matches.sort_by(|&a, &b| scores[b].get().total_cmp(&scores[a].get()).then(a.cmp(&b)));
+        let mut found: Vec<SelectOption<Model>> = matches.into_iter().map(|index| all[index].clone()).collect();
         found.sort_by_key(favored);
         return found;
     }

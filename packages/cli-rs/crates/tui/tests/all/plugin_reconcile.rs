@@ -95,7 +95,7 @@ fn apply_in(
     fence: Option<&dyn Fn(Option<opentui::style::Color>) -> Option<AnyWidget>>,
 ) -> Result<(), Refused> {
     let theme = host.theme();
-    let slot = |_: &View, _: &str| -> Option<SlotMount> { None };
+    let slot = |_: &str| -> Option<SlotMount> { None };
     let source = |source: &v2::Source| match source {
         v2::Source::Text(text) => Some(Rc::from(text.as_str())),
         _ => None,

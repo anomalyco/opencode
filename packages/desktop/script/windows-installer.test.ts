@@ -36,7 +36,7 @@ async function harness() {
   }
 
   // Compiles the custom include with the template's flags and messages around one section body.
-  const compile = async (name: string, section: string) => {
+  const compile = async (name: string, section: string, unpackedSize = 1) => {
     const script = path.join(dir, `${name}.nsi`)
     const exe = path.join(dir, `${name}.exe`)
     await Bun.write(
@@ -49,6 +49,7 @@ OutFile "${exe}"
 !addincludedir "${path.join(nsisTemplatesDir, "include")}"
 !include LogicLib.nsh
 !include StdUtils.nsh
+!include FileFunc.nsh
 ${flags.build()}
 LoadLanguageFile "\${NSISDIR}\\Contrib\\Language files\\English.nlf"
 LangString appRunning \${LANG_ENGLISH} "running"
@@ -62,7 +63,7 @@ LangString appCannotBeClosed \${LANG_ENGLISH} "cannot close"
 !define SHORTCUT_NAME "OpenCode Installer Test"
 !define APP_64 "${path.join(dir, "app.7z")}"
 !define APP_64_HASH "${payloadHash}"
-!define APP_64_UNPACKED_SIZE 1
+!define APP_64_UNPACKED_SIZE ${unpackedSize}
 !include "${config.nsis?.include}"
 Section
 ${section}
@@ -75,7 +76,7 @@ SectionEnd
     return exe
   }
 
-  return { dir, run, compile, cleanup: () => rm(dir, { recursive: true, force: true }) }
+  return { dir, run, compile, compiler, plugins, nsisTemplatesDir, config, cleanup: () => rm(dir, { recursive: true, force: true }) }
 }
 
 windows(
@@ -209,6 +210,135 @@ windows(
   120_000,
 )
 
+// The running app stages its downloaded update with --stage on every start until the update installs. A complete
+// copy of this payload is kept, even when the disk is too full to unpack it again; anything else beside the install
+// directory is replaced with a fresh one.
+const staged = `update-${payloadHash.slice(0, 16)}`
+
+const stageCases = [
+  {
+    name: "unpacks a payload that is not staged yet",
+    install: "app",
+    full: false,
+    staged: {},
+    code: 0,
+    expected: { [`app.${staged}`]: "new" },
+  },
+  {
+    name: "keeps the payload an earlier start staged",
+    install: "app",
+    full: false,
+    staged: { [`app.${staged}`]: "kept" },
+    code: 0,
+    expected: { [`app.${staged}`]: "kept" },
+  },
+  {
+    name: "replaces an update staged from another payload",
+    install: "app",
+    full: false,
+    staged: { "app.update-FEDCBA9876543210": "other" },
+    code: 0,
+    expected: { [`app.${staged}`]: "new" },
+  },
+  {
+    name: "replaces staging that never finished",
+    install: "app",
+    full: false,
+    staged: { "app.staging": "partial" },
+    code: 0,
+    expected: { [`app.${staged}`]: "new" },
+  },
+  {
+    name: "keeps the payload staged beside the directory a shared install moves to",
+    install: "@opencodedesktop",
+    full: false,
+    staged: { [`@opencodedesktop.${staged}`]: "old", [`ai.opencode.desktop.${staged}`]: "kept" },
+    code: 0,
+    expected: { [`ai.opencode.desktop.${staged}`]: "kept" },
+  },
+  {
+    name: "keeps the payload staged when the disk is too full to unpack it",
+    install: "app",
+    full: true,
+    staged: { [`app.${staged}`]: "kept" },
+    code: 0,
+    expected: { [`app.${staged}`]: "kept" },
+  },
+  {
+    name: "stages nothing when the disk is too full",
+    install: "app",
+    full: true,
+    staged: { "app.update-FEDCBA9876543210": "other" },
+    code: 2,
+    expected: { "app.update-FEDCBA9876543210": "other" },
+  },
+]
+
+windows(
+  "stages each payload once beside the install directory",
+  async () => {
+    const installer = await harness()
+    const registry = (args: string[]) => installer.run(["reg.exe", ...args, "/f"])
+    const payload = path.join(installer.dir, "payload")
+
+    try {
+      await Bun.write(path.join(payload, "OpenCode.exe"), "new")
+      await Bun.write(path.join(payload, "resources/app.asar"), "new")
+
+      // Git Bash puts GNU tar first on PATH in CI, and only Windows' bsdtar writes 7z.
+      const archive = await installer.run([
+        path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe"),
+        "-c",
+        "-f",
+        path.join(installer.dir, "app.7z"),
+        "--format",
+        "7zip",
+        "--options",
+        "7zip:compression=store",
+        "-C",
+        payload,
+        "OpenCode.exe",
+        "resources",
+      ])
+
+      expect(archive.code, archive.stderr).toBe(0)
+
+      const section = `  !define INSTALL_REGISTRY_KEY "${uninstallKey}"
+  !insertmacro preInit
+  SetErrorLevel 3`
+
+      const exe = await installer.compile("stage", section)
+      // Needs about 4 TB free, more than any test machine has.
+      const full = await installer.compile("stage-full", section, 2_147_483_647)
+
+      for (const item of stageCases) {
+        const root = path.join(installer.dir, item.name.replaceAll(" ", "-"))
+        const install = path.join(root, item.install)
+        await Bun.write(path.join(install, "OpenCode.exe"), "old")
+        await Promise.all(
+          Object.entries(item.staged).map(([name, content]) =>
+            Bun.write(path.join(root, name, "OpenCode.exe"), content),
+          ),
+        )
+
+        await registry(["add", `HKCU\\${uninstallKey}`, "/v", "InstallLocation", "/d", install])
+
+        expect((await installer.run([item.full ? full : exe, "--stage"])).code, item.name).toBe(item.code)
+        expect((await readdir(root)).toSorted(), item.name).toEqual(
+          [item.install, ...Object.keys(item.expected)].toSorted(),
+        )
+
+        for (const [name, content] of Object.entries(item.expected))
+          expect(await Bun.file(path.join(root, name, "OpenCode.exe")).text(), item.name).toBe(content)
+      }
+    } finally {
+      await installer.run(["reg.exe", "delete", `HKCU\\${uninstallKey}`, "/f"])
+      await installer.cleanup()
+    }
+  },
+  120_000,
+)
+
 // Every channel used to install into one directory named after the package. Each channel now installs into
 // a directory named after its app ID and leaves the shared one without touching the other channels' files.
 const directoryCases = [
@@ -279,10 +409,12 @@ windows(
         expect(await Bun.file(path.join(installer.dir, "instdir.txt")).text(), item.name).toBe(
           path.join(root, item.expected),
         )
+
         const left = (await readdir(from, { recursive: true, withFileTypes: true }).catch(() => undefined))
           ?.filter((entry) => entry.isFile())
           .map((entry) => path.relative(from, path.join(entry.parentPath, entry.name)).replaceAll("\\", "/"))
           .toSorted()
+
         expect(left, item.name).toEqual(item.left)
         const query = await installer.run(["reg.exe", "query", `HKCU\\${uninstallKey}`, "/v", "UninstallString"])
         expect(query.code === 0, item.name).toBe(item.uninstallKept)
@@ -336,6 +468,213 @@ windows(
           await Promise.all([app.exited, other.exited])
         }
       }
+    } finally {
+      await installer.cleanup()
+    }
+  },
+  120_000,
+)
+
+// One-click updates used to flicker backwards during CHECK_APP_RUNNING loops and reset to 0% when
+// Nsis7z::Extract ran. Verify the patched installer template compiles cleanly with zero warnings, and
+// deterministically verify the monotonic progress controller, control re-IDing, 64-bit extraction math,
+// and localized status updates against SpiderBanner without timing-sensitive window polling.
+windows(
+  "one-click installer progress controller stays strictly monotonic with localized status text",
+  async () => {
+    const installer = await harness()
+    const { NsisScriptGenerator } = await import("app-builder-lib/out/targets/nsis/nsisScriptGenerator")
+
+    const { LangConfigurator, addCustomMessageFileInclude, createAddLangsMacro } = await import(
+      "app-builder-lib/out/targets/nsis/nsisLang"
+    )
+
+    const langEn = "$" + "{LANG_ENGLISH}"
+    const flags = new NsisScriptGenerator()
+    flags.flags(["updated", "force-run", "delete-app-data", "no-desktop-shortcut"])
+
+    const compileStdin = async (script: string) => {
+      const proc = Bun.spawn([installer.compiler.path, "-"], {
+        cwd: installer.nsisTemplatesDir,
+        env: { ...process.env, ...installer.compiler.env },
+        stdin: new TextEncoder().encode(script),
+        stdout: "pipe",
+        stderr: "pipe",
+      })
+
+      const [stdout, stderr, code] = await Promise.all([
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+        proc.exited,
+      ])
+
+      expect(code, `${stdout}\n${stderr}`).toBe(0)
+
+      return stdout
+    }
+
+    try {
+      // 1. Real patched ONE_CLICK installer + messages.yml compile cleanly with zero warnings.
+      const dummyPayload = path.join(installer.dir, "app.7z")
+      const uninstExe = path.join(installer.dir, "uninst.exe")
+      const instExe = path.join(installer.dir, "inst.exe")
+      await Bun.write(dummyPayload, new Uint8Array([0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c]))
+      await compileStdin(
+        ["Unicode true", "RequestExecutionLevel user", "SilentInstall silent", `OutFile "${uninstExe}"`, "Section", "SectionEnd"].join(
+          "\n",
+        ),
+      )
+
+      const langConfig = new LangConfigurator({ multiLanguageInstaller: false })
+      const langGen = new NsisScriptGenerator()
+      createAddLangsMacro(langGen, langConfig)
+      await addCustomMessageFileInclude(
+        "messages.yml",
+        { getTempFile: async (name: string) => path.join(installer.dir, name) },
+        langGen,
+        langConfig,
+      )
+
+      const compileOut = await compileStdin(
+        [
+          "Unicode true",
+          `OutFile "${instExe}"`,
+          `InstallDir "${path.join(installer.dir, "app")}"`,
+          "!define ONE_CLICK",
+          '!define PRODUCT_NAME "OpenCode"',
+          '!define PRODUCT_FILENAME "OpenCode"',
+          '!define VERSION "2.0.0"',
+          '!define APP_ID "ai.opencode.desktop.progress-test"',
+          '!define APP_FILENAME "opencode-progress-test"',
+          '!define SHORTCUT_NAME "OpenCode Progress Test"',
+          `!define INSTALL_REGISTRY_KEY "${uninstallKey}"`,
+          `!define UNINSTALL_REGISTRY_KEY "${uninstallKey}"`,
+          '!define UNINSTALL_APP_KEY "opencode-progress-test"',
+          '!define UNINSTALL_DISPLAY_NAME "OpenCode Progress Test"',
+          `!define UNINSTALLER_OUT_FILE "${uninstExe}"`,
+          '!define APP_GUID "opencode-progress-test"',
+          `!define APP_64 "${dummyPayload}"`,
+          `!define APP_64_HASH "${payloadHash}"`,
+          "!define APP_64_UNPACKED_SIZE 3000",
+          "!define ESTIMATED_SIZE 3000",
+          '!define APP_INSTALLER_STORE_FILE "opencode-progress-test.exe"',
+          '!define COMPRESSION_METHOD "7z"',
+          "!define DO_NOT_CREATE_START_MENU_SHORTCUT",
+          "!define DO_NOT_CREATE_DESKTOP_SHORTCUT",
+          `!addplugindir /x86-unicode "${path.join(installer.plugins, "x86-unicode")}"`,
+          `!addincludedir "${installer.nsisTemplatesDir}"`,
+          `!addincludedir "${path.join(installer.nsisTemplatesDir, "include")}"`,
+          "!include LogicLib.nsh",
+          "!include StdUtils.nsh",
+          "!include FileFunc.nsh",
+          "!include MUI2.nsh",
+          flags.build(),
+          langGen.build(),
+          `!include "${installer.config.nsis?.include}"`,
+          '!include "installer.nsi"',
+        ].join("\n"),
+      )
+
+      expect(compileOut.split("\n").filter((line) => /warning/i.test(line))).toEqual([])
+
+      // 2. Deterministic runtime check of the real patched progress functions against SpiderBanner.
+      // Extract the patched progress block directly from installer.nsi so we test production code as shipped.
+      const nsiSource = await Bun.file(path.join(installer.nsisTemplatesDir, "installer.nsi")).text()
+      const start = nsiSource.indexOf("Var /GLOBAL progressBarHwnd")
+      const end = nsiSource.indexOf("Function runInstallSection")
+      expect(start).toBeGreaterThan(-1)
+      expect(end).toBeGreaterThan(start)
+      const progressBlock = nsiSource.slice(start, end)
+
+      const traceFile = path.join(installer.dir, "trace.txt")
+      const checkExe = path.join(installer.dir, "check-progress.exe")
+      await compileStdin(
+        [
+          "Unicode true",
+          "RequestExecutionLevel user",
+          `OutFile "${checkExe}"`,
+          `!addplugindir /x86-unicode "${path.join(installer.plugins, "x86-unicode")}"`,
+          `!addincludedir "${path.join(installer.nsisTemplatesDir, "include")}"`,
+          "!include MUI2.nsh",
+          "!include LogicLib.nsh",
+          "!insertmacro MUI_PAGE_INSTFILES",
+          '!insertmacro MUI_LANGUAGE "English"',
+          `LangString extracting ${langEn} "Extracting..."`,
+          progressBlock,
+          "Var LogH",
+          "Var BannerPb",
+          "Function Record",
+          "  Exch $0",
+          "  Push $1",
+          "  Push $2",
+          "  SendMessage $BannerPb 0x0408 0 0 $1",
+          '  System::Call "user32::GetWindowTextW(p $bannerTextHwnd, t .r2, i 256)"',
+          '  FileWrite $LogH "$0|$1|$2$\\r$\\n"',
+          "  Pop $2",
+          "  Pop $1",
+          "  Pop $0",
+          "FunctionEnd",
+          "Function RunCheck",
+          `  FileOpen $LogH "${traceFile}" w`,
+          "  SpiderBanner::Show /MODERN",
+          '  FindWindow $0 "#32770" "" $HWNDPARENT',
+          '  FindWindow $1 "#32770" "" $HWNDPARENT $0',
+          '  System::Call "user32::SetWindowPos(p $1, p 0, i -32000, i -32000, i 0, i 0, i 0x15)"',
+          '  FindWindow $BannerPb "msctls_progress32" "" $1',
+          "  Call initInstallProgress",
+          // Verify original control ID 1004 is gone so Nsis7z cannot look it up and reset the bar.
+          "  GetDlgItem $2 $0 1004",
+          '  FileWrite $LogH "id1004|$2|$\\r$\\n"',
+          "  !insertmacro setInstallProgress 13500",
+          '  Push "set13500"',
+          "  Call Record",
+          // Backwards update must be ignored.
+          "  !insertmacro setInstallProgress 6000",
+          '  Push "back6000"',
+          "  Call Record",
+          // Monotonic creep respects cap.
+          "  !insertmacro advanceInstallProgress 300 14000",
+          '  Push "adv1"',
+          "  Call Record",
+          "  !insertmacro advanceInstallProgress 300 14000",
+          '  Push "adv2"',
+          "  Call Record",
+          // 64-bit extraction callback: 350 MiB of 700 MiB -> exact midpoint 19500 (13500 + 6000).
+          "  Push 734003200",
+          "  Push 367001600",
+          "  Call onExtractProgress",
+          '  Push "extract50"',
+          "  Call Record",
+          // Upper clamp at 30000.
+          "  !insertmacro setInstallProgress 99999",
+          '  Push "clamp"',
+          "  Call Record",
+          "  FileClose $LogH",
+          "  SetErrorLevel 0",
+          "  Quit",
+          "FunctionEnd",
+          "Section",
+          "  Call RunCheck",
+          "SectionEnd",
+        ].join("\n"),
+      )
+
+      expect((await installer.run([checkExe])).code).toBe(0)
+
+      const rows = (await Bun.file(traceFile).text())
+        .trim()
+        .split(/\r?\n/)
+        .map((line) => line.split("|"))
+
+      expect(rows).toEqual([
+        ["id1004", "0", ""],
+        ["set13500", "13500", "Installing, Please Wait..."],
+        ["back6000", "13500", "Installing, Please Wait..."],
+        ["adv1", "13800", "Installing, Please Wait..."],
+        ["adv2", "14000", "Installing, Please Wait..."],
+        ["extract50", "19500", "Extracting... 350 / 700 MB"],
+        ["clamp", "30000", "Extracting... 350 / 700 MB"],
+      ])
     } finally {
       await installer.cleanup()
     }

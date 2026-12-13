@@ -1,9 +1,16 @@
-import type { FileAttachmentPart, ImageAttachmentPart, PathAttachmentPart, Prompt } from "@/composer/state"
+import type {
+  AttachmentMentionPart,
+  FileAttachmentPart,
+  ImageAttachmentPart,
+  PathAttachmentPart,
+  Prompt,
+} from "@/composer/state"
 import { createLegacyBlobReference } from "@/runtime/persistence/drafts"
 import type { PromptAttachment, SessionMessageUser } from "@opencode/client/promise"
 import { commentContextItem, readPromptPresentation } from "./comment-note"
 import { buildPromptRequest } from "./request"
 import { contextItemKey, type FileContextItem } from "./schema"
+import { getFilename } from "@opencode/util/path"
 import { createPathHelpers, decodeFilePath, stripFileProtocol, stripQueryAndHash } from "@/workspaces/files/path"
 import { Skill } from "@opencode/schema/skill"
 import { Session } from "@opencode/schema/session"
@@ -42,6 +49,15 @@ type Inline =
       value: string
       id: Skill.ID
       name: Skill.Name
+    }
+  | {
+      type: "attachment"
+      start: number
+      end: number
+      value: string
+      attachmentID: string
+      filename: string
+      mime: string
     }
 
 function selectionFromFileUrl(url: string): Extract<Inline, { type: "file" }>["selection"] {
@@ -104,6 +120,7 @@ export function extractPromptFromMessage(
 
   const trailing: Inline[] = []
   const attachments: (ImageAttachmentPart | PathAttachmentPart)[] = []
+  const restoredInline = new Map<string, ImageAttachmentPart>()
 
   for (const file of message.files ?? []) {
     const mention = file.mention
@@ -119,6 +136,56 @@ export function extractPromptFromMessage(
           : fileData !== undefined
             ? `data:${file.mime};base64,${fileData}`
             : ""
+
+    // Stored files carry their bytes or a media ref, and an empty file has empty data; only a local handoff row
+    // leaves data empty because its bytes live at a blob URL.
+    const stored = source.type === "inline" || !!fileData
+
+    const dataUrl =
+      source.type === "uri" && source.uri.startsWith("data:")
+        ? source.uri
+        : (fileUri ?? (stored ? `data:${file.mime};base64,${fileData ?? ""}` : undefined))
+
+    const isInlineMedia =
+      (file.mime.startsWith("image/") || file.mime === "application/pdf") &&
+      (source.type === "inline" ||
+        (source.type === "uri" && (source.uri.startsWith("data:") || source.uri.startsWith("blob:"))))
+
+    if (mention && isInlineMedia) {
+      if (!dataUrl) continue
+      const key = JSON.stringify([file.mime, file.name ?? null, file.description ?? null, mention.text, dataUrl])
+      const existing = restoredInline.get(key)
+
+      const rawName = file.name ?? attachmentName
+      const basename = getFilename(rawName) || rawName
+
+      const createdImage: ImageAttachmentPart = {
+        type: "image",
+        id: `${message.id}:file:${attachments.length}`,
+        filename: basename,
+        mime: file.mime,
+        blob: createLegacyBlobReference(dataUrl),
+      }
+
+      if (basename !== rawName) createdImage.sourcePath = rawName
+      const image = existing ?? createdImage
+
+      if (!existing) {
+        restoredInline.set(key, image)
+        attachments.push(image)
+      }
+
+      inline.push({
+        type: "attachment",
+        start: mention.start,
+        end: mention.end,
+        value: mention.text,
+        attachmentID: image.id,
+        filename: image.filename,
+        mime: image.mime,
+      })
+      continue
+    }
 
     if (mention) {
       inline.push({
@@ -138,15 +205,6 @@ export function extractPromptFromMessage(
 
     // A file reference returns as a context chip through extractPromptContext.
     if (source.type === "uri" && source.uri.startsWith("file:")) continue
-
-    // Stored files carry their bytes or a media ref, and an empty file has empty data; only a local handoff row
-    // leaves data empty because its bytes live at a blob URL.
-    const stored = source.type === "inline" || !!fileData
-
-    const dataUrl =
-      source.type === "uri" && source.uri.startsWith("data:")
-        ? source.uri
-        : (fileUri ?? (stored ? `data:${file.mime};base64,${fileData ?? ""}` : undefined))
 
     if (!dataUrl) continue
     attachments.push({
@@ -176,17 +234,28 @@ export function extractPromptFromMessage(
     if (mention) inline.push({ ...part, start: mention.start, end: mention.end, value: mention.text })
   }
 
-  attachments.push(
-    ...(presentation?.attachments ?? []).map(
-      (file, index): PathAttachmentPart => ({
-        type: "path",
-        id: `${message.id}:path:${index}`,
+  for (const [index, file] of (presentation?.attachments ?? []).entries()) {
+    const id = `${message.id}:path:${index}`
+    attachments.push({
+      type: "path",
+      id,
+      filename: file.name,
+      mime: file.mime,
+      path: file.path,
+    })
+
+    for (const mention of file.mentions ?? []) {
+      inline.push({
+        type: "attachment",
+        start: mention.start,
+        end: mention.end,
+        value: mention.text,
+        attachmentID: id,
         filename: file.name,
         mime: file.mime,
-        path: file.path,
-      }),
-    ),
-  )
+      })
+    }
+  }
 
   return buildPrompt(text, inline, trailing, attachments)
 }
@@ -282,6 +351,18 @@ function buildPrompt(
 
     if (item.type === "skill") {
       result.push({ type: "skill", id: item.id, name: item.name, ...span })
+
+      return
+    }
+
+    if (item.type === "attachment") {
+      result.push({
+        type: "attachment",
+        attachmentID: item.attachmentID,
+        filename: item.filename,
+        mime: item.mime,
+        ...span,
+      } satisfies AttachmentMentionPart)
 
       return
     }

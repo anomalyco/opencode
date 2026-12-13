@@ -5,6 +5,7 @@ import path from "path"
 import { Clock, Context, Effect, Fiber, Layer, Schema, Scope } from "effect"
 import { FileDiff } from "@opencode/schema/file-diff"
 import { FSUtil } from "@opencode/util/fs-util"
+import { Environment } from "./environment/index.js"
 import { Git } from "./git.js"
 import { Global } from "@opencode/util/global"
 import { Location } from "./location.js"
@@ -69,9 +70,20 @@ export interface Interface extends State.Transformable<Editor> {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Snapshot") {}
 
+const noop: Interface = {
+  transform: () => Effect.succeed({ dispose: Effect.void }),
+  reload: () => Effect.void,
+  capture: () => Effect.undefined,
+  files: () => Effect.succeed([]),
+  diff: () => Effect.succeed([]),
+  restore: () => Effect.void,
+}
+
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
+    const environment = yield* Environment.Service
+    if (!environment.local) return Service.of(noop)
     const fs = yield* FSUtil.Service
     const git = yield* Git.Service
     const global = yield* Global.Service
@@ -118,6 +130,25 @@ const layer = Layer.effect(
 
     const enabled = () => location.vcs?.type === "git" && state.get().enabled
 
+    // A home folder or the filesystem root, opened as a Git worktree (a dotfiles repository), would be copied into the
+    // store on every turn, the store's own files included. Such a folder isn't snapshotted.
+    const tooBroad = yield* Effect.cached(
+      Effect.gen(function* () {
+        const real = (value: string) => fs.realPath(value).pipe(Effect.orElseSucceed(() => path.resolve(value)))
+        const directory = yield* real(location.directory)
+        const reason =
+          directory === path.parse(directory).root
+            ? "the filesystem root"
+            : directory === (yield* real(global.home))
+              ? "the home folder"
+              : FSUtil.contains(directory, yield* real(global.data))
+                ? "a folder that holds OpenCode's own data"
+                : undefined
+        if (reason) yield* Effect.logWarning(`snapshots are off because ${directory} is ${reason}`)
+        return reason !== undefined
+      }),
+    )
+
     // `objects.pack` takes a cross-process lock, so a run that outlasts the interval never overlaps the next.
     let lastPackCheck = Number.NEGATIVE_INFINITY
     const packWhenDue = Effect.fnUntraced(function* (repository: Git.Repository) {
@@ -131,7 +162,7 @@ const layer = Layer.effect(
     })
 
     const capture = Effect.fn("Snapshot.capture")(function* () {
-      if (!enabled()) return undefined
+      if (!enabled() || (yield* tooBroad)) return undefined
       return yield* Effect.gen(function* () {
         const repo = yield* repository
         const tree = yield* git.tree.capture({
@@ -223,20 +254,10 @@ const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [FSUtil.node, Git.node, Global.node, Location.node],
+  deps: [Environment.node, FSUtil.node, Git.node, Global.node, Location.node],
 })
 
-export const noopLayer = Layer.succeed(
-  Service,
-  Service.of({
-    transform: () => Effect.succeed({ dispose: Effect.void }),
-    reload: () => Effect.void,
-    capture: () => Effect.undefined,
-    files: () => Effect.succeed([]),
-    diff: () => Effect.succeed([]),
-    restore: () => Effect.void,
-  }),
-)
+export const noopLayer = Layer.succeed(Service, Service.of(noop))
 
 function failure(operation: Error["operation"], cause: unknown) {
   if (cause instanceof Error && cause.operation === operation) return cause

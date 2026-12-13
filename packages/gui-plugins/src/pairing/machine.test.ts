@@ -610,3 +610,166 @@ describe("the display sleep setting", () => {
     ).toEqual({ type: "screen.read.failed", attempt: 2 })
   })
 })
+
+describe("an address the user chose", () => {
+  const ADDRESS = "https://computer.example.com"
+
+  // Started as `started` is, with the address remembered from an earlier pairing.
+  const remembered = replay(
+    [
+      { type: "server.changed", available: true },
+      { type: "main.changed", main: { status: "active", generation: 1 } },
+    ],
+    createPairingState(ADDRESS),
+  ).state
+
+  const touchesRemote = (effects: readonly PairingEffect[]) =>
+    effects.some((effect) => effect.type === "set-remote" || effect.type === "poll-tunnel")
+
+  test("opening the dialog pairs through it without turning remote access on", () => {
+    const opened = replay(
+      [
+        { type: "read.succeeded", attempt: 1, enabled: false },
+        { type: "dialog.opened" },
+        { type: "code.loaded", attempt: 3, code: "abc", expiresIn: 60, now: 1_000 },
+      ],
+      remembered,
+    )
+
+    expect(opened.effects).toEqual([
+      { type: "abort", attempt: 1 },
+      { type: "open-dialog" },
+      { type: "fetch-code", attempt: 3, timeoutMs: CODE_TIMEOUT_MS },
+      { type: "abort", attempt: 3 },
+    ])
+    expect(viewDialog(opened.state.dialog)).toEqual({
+      kind: "ready",
+      url: `${ADDRESS}/auth/connect/abc`,
+      qr: JSON.stringify({ code: "abc", urls: [ADDRESS] }),
+      refreshing: false,
+    })
+    expect(opened.state.remote).toEqual({ status: "ready", generation: 1, enabled: false })
+  })
+
+  test("a failed remote access setting is left alone", () => {
+    const failed = failReads(remembered).state
+    const opened = step(failed, { type: "dialog.opened" })
+
+    expect(touchesRemote(opened.effects)).toBe(false)
+    expect(opened.state.dialog).toEqual({ status: "code", attempt: failed.issued + 1, address: ADDRESS })
+  })
+
+  test("changes to remote access never move the dialog", () => {
+    const shown = replay(
+      [
+        { type: "read.succeeded", attempt: 1, enabled: true },
+        { type: "dialog.opened" },
+        { type: "code.loaded", attempt: 3, code: "abc", expiresIn: 60, now: 1_000 },
+        { type: "toggled", enabled: false },
+        { type: "change.succeeded", attempt: 4 },
+        { type: "main.changed", main: { status: "inactive" } },
+      ],
+      remembered,
+    )
+
+    expect(touchesRemote(shown.effects.filter((effect) => effect.type !== "set-remote" || effect.enabled))).toBe(false)
+    expect(shown.state.dialog).toMatchObject({ status: "ready", address: ADDRESS, code: "abc" })
+  })
+
+  test("saving one in place of the tunnel ends the refresh in flight and pairs through it", () => {
+    const refreshing = step(ready, { type: "code.refresh" }).state
+    const saved = step(refreshing, { type: "address.saved", address: ADDRESS })
+
+    expect(saved.effects).toEqual([
+      { type: "abort", attempt: 5 },
+      { type: "store-address", address: ADDRESS },
+      { type: "fetch-code", attempt: 6, timeoutMs: CODE_TIMEOUT_MS },
+    ])
+    expect(saved.state.address).toBe(ADDRESS)
+    expect(saved.state.dialog).toEqual({ status: "code", attempt: 6, address: ADDRESS })
+
+    const loaded = step(saved.state, { type: "code.loaded", attempt: 6, code: "def", expiresIn: 60, now: 2_000 })
+
+    expect(dialogUrl(loaded.state.dialog)).toBe(`${ADDRESS}/auth/connect/def`)
+  })
+
+  test("saving the address already shown does nothing", () => {
+    const shown = step(ready, { type: "address.saved", address: ADDRESS }).state
+
+    expect(step(shown, { type: "address.saved", address: ADDRESS }).state).toBe(shown)
+    expect(step(ready, { type: "address.saved", address: undefined }).state).toBe(ready)
+  })
+
+  test("clearing it returns to remote access", () => {
+    const shown = step(ready, { type: "address.saved", address: ADDRESS }).state
+    const cleared = step(shown, { type: "address.saved", address: undefined })
+
+    expect(cleared.effects).toEqual([
+      { type: "abort", attempt: 5 },
+      { type: "store-address", address: undefined },
+      { type: "poll-tunnel", attempt: 6, timeoutMs: TUNNEL_TIMEOUT_MS },
+    ])
+    expect(cleared.state.address).toBeUndefined()
+  })
+
+  test("clearing it while remote access is off turns it on", () => {
+    const off = replay(
+      [
+        { type: "read.succeeded", attempt: 1, enabled: false },
+        { type: "dialog.opened" },
+        { type: "code.loaded", attempt: 3, code: "abc", expiresIn: 60, now: 1_000 },
+        { type: "address.saved", address: undefined },
+      ],
+      remembered,
+    )
+
+    expect(off.effects).toContainEqual(setRemote(4, true, false))
+    expect(viewDialog(off.state.dialog)).toEqual({ kind: "loading", setup: true })
+  })
+
+  test("saving one after remote access failed pairs through it", () => {
+    const failed = replay(
+      [
+        { type: "read.succeeded", attempt: 1, enabled: false },
+        { type: "dialog.opened" },
+        { type: "change.failed", attempt: 3 },
+      ],
+      started,
+    ).state
+
+    expect(failed.dialog).toEqual({ status: "failed", reason: "remote" })
+
+    const saved = step(failed, { type: "address.saved", address: ADDRESS })
+
+    expect(saved.effects).toEqual([
+      { type: "store-address", address: ADDRESS },
+      { type: "fetch-code", attempt: 4, timeoutMs: CODE_TIMEOUT_MS },
+    ])
+  })
+
+  test("the dialog waits for the server and then pairs through it again", () => {
+    const opened = replay(
+      [
+        { type: "dialog.opened" },
+        { type: "server.changed", available: false },
+        { type: "server.changed", available: true },
+      ],
+      remembered,
+    )
+
+    expect(opened.effects).toEqual([
+      { type: "open-dialog" },
+      { type: "fetch-code", attempt: 3, timeoutMs: CODE_TIMEOUT_MS },
+      { type: "abort", attempt: 3 },
+      { type: "fetch-code", attempt: 4, timeoutMs: CODE_TIMEOUT_MS },
+    ])
+  })
+
+  test("a closed dialog ignores a save", () => {
+    expect(step(started, { type: "address.saved", address: ADDRESS }).state).toBe(started)
+  })
+
+  test("a store that fails to write ends nothing", () => {
+    expect(pairingEffectFailed({ type: "store-address", address: ADDRESS })).toBeUndefined()
+  })
+})

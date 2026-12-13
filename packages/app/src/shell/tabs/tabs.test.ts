@@ -328,4 +328,26 @@ describe("closed tab stack", () => {
     expect(nextTabAfterClose(tabs, 1, true)).toEqual(sessionTab("c"))
     expect(nextTabAfterClose([sessionTab("a")], 0, true)).toBeNull()
   })
+
+  test("skips hidden servers when reopening closed tabs or picking the next tab after close", () => {
+    const hiddenServer = ServerConnection.Key.make("https://hidden.example.test")
+    const hiddenTab = (sessionId: string): SessionTab => ({ type: "session", server: hiddenServer, sessionId })
+    const skipHidden = (entry: { tab: SessionTab }) => entry.tab.server === hiddenServer
+
+    const stack = [
+      { tab: sessionTab("a"), index: 0, closed: 10 },
+      { tab: hiddenTab("h1"), index: 1, closed: 20 },
+    ]
+
+    const result = takeClosedTab(stack, [], undefined, skipHidden)
+    expect(result.entry?.tab).toEqual(sessionTab("a"))
+    // The hidden server's closed tab stays in the stack so unhiding restores it.
+    expect(result.stack.map((entry) => entry.tab)).toEqual([hiddenTab("h1")])
+
+    const tabs = [sessionTab("a"), sessionTab("b"), hiddenTab("h1")]
+    expect(nextTabAfterClose(tabs, 1, true, (tab) => tab.server === hiddenServer)).toEqual(sessionTab("a"))
+    expect(
+      nextTabAfterClose([sessionTab("a"), hiddenTab("h1")], 0, true, (tab) => tab.server === hiddenServer),
+    ).toBeNull()
+  })
 })

@@ -1,8 +1,10 @@
 import { and, asc, desc, eq, gte, inArray, lt, or, sql } from "drizzle-orm"
 import { Message } from "@opencode/ai/effect"
-import { Effect, Option, Schema } from "effect"
+import { Effect, Option, Schema, SchemaGetter } from "effect"
+import type { Credential } from "@opencode/schema/credential"
 import type { Model } from "@opencode/schema/model"
 import { SessionLegacy } from "@opencode/schema/session-legacy"
+import { isRecord } from "@opencode/util/record"
 import { Database } from "../database/database.js"
 import { DatabaseBatch } from "../database/batch.js"
 import { MessageDecodeError } from "./error.js"
@@ -27,9 +29,17 @@ export const encodePart = Schema.encodeSync(SessionMessage.AssistantContent)
 /**
  * Which completed compactions bound a history read. Local summaries always do. Native
  * windows do for model-neutral readers (`latest`), never for the original transcript
- * (`local`), and only when the target model can replay them.
+ * (`local`), and only when the target model and its credential can replay them.
  */
-export type Boundary = "latest" | "local" | Model.Ref
+export type Boundary = "latest" | "local" | { readonly ref: Model.Ref; readonly credentialID?: Credential.ID }
+
+/**
+ * Provider state (item IDs, encrypted reasoning, signatures, native windows) belongs to the account that produced it,
+ * so it is withheld only when both credentials are known and differ. A record from before credentials were recorded,
+ * and a request served by an environment key or an identity token, replay as they always have.
+ */
+export const sameCredential = (recorded: Credential.ID | undefined, current: Credential.ID | undefined) =>
+  recorded === undefined || current === undefined || recorded === current
 
 /** A completed provider compaction, which replays `native.messages` instead of a summary. */
 export const isNativeCompaction = (
@@ -37,10 +47,37 @@ export const isNativeCompaction = (
 ): message is SessionMessage.CompactionCompleted & { readonly native: { readonly messages: unknown } } =>
   message.type === "compaction" && message.status === "completed" && message.native?.messages !== undefined
 
-/** A native compaction's window: canonical AI messages, stored as JSON. */
-export const NativeWindow = Schema.toCodecJson(Schema.Array(Message))
+/**
+ * A native compaction's window: canonical AI messages, stored as JSON. Windows stored before `@opencode/ai` named
+ * provider metadata `native` keep it as `providerMetadata`, so it moves before decoding; stored rows stay as written.
+ */
+export const NativeWindow = Schema.Unknown.pipe(
+  Schema.decodeTo(Schema.Unknown, {
+    decode: SchemaGetter.transform((messages) => (Array.isArray(messages) ? messages.map(upgradeMessage) : messages)),
+    encode: SchemaGetter.passthrough({ strict: false }),
+  }),
+  Schema.decodeTo(Schema.toCodecJson(Schema.Array(Message))),
+)
 const decodeNativeWindow = Schema.decodeUnknownOption(NativeWindow)
 const decodesWindow = (messages: unknown) => Option.isSome(decodeNativeWindow(messages))
+
+function upgradeMessage(message: unknown) {
+  if (!isRecord(message) || !Array.isArray(message.content)) return message
+  return { ...renameMetadata(message), content: message.content.map(upgradePart) }
+}
+
+function upgradePart(part: unknown) {
+  if (!isRecord(part)) return part
+  const renamed = renameMetadata(part)
+  return part.type === "media" && isRecord(part.media) ? { ...renamed, media: renameMetadata(part.media) } : renamed
+}
+
+// The current name wins when a value carries both.
+function renameMetadata(value: Record<string, unknown>) {
+  if (!("providerMetadata" in value)) return value
+  const { providerMetadata, ...rest } = value
+  return "native" in rest ? rest : { ...rest, native: providerMetadata }
+}
 
 // Like other native data, a window only replays on the model that made it. One that no longer decodes, for example
 // a malformed one from a compaction hook, is skipped the same way instead of failing the session.
@@ -48,8 +85,9 @@ const replayable = (message: SessionMessage.Info, boundary: Boundary) =>
   !isNativeCompaction(message) ||
   boundary === "latest" ||
   (boundary !== "local" &&
-    message.model?.providerID === boundary.providerID &&
-    message.model.id === boundary.id &&
+    message.model?.providerID === boundary.ref.providerID &&
+    message.model.id === boundary.ref.id &&
+    sameCredential(message.credentialID, boundary.credentialID) &&
     decodesWindow(message.native.messages))
 
 const latestCompaction = Effect.fnUntraced(function* (
@@ -75,8 +113,8 @@ const latestCompaction = Effect.fnUntraced(function* (
               boundary === "local"
                 ? undefined
                 : and(
-                    sql`json_extract(${SessionMessageTable.data}, '$.model.providerID') = ${boundary.providerID}`,
-                    sql`json_extract(${SessionMessageTable.data}, '$.model.id') = ${boundary.id}`,
+                    sql`json_extract(${SessionMessageTable.data}, '$.model.providerID') = ${boundary.ref.providerID}`,
+                    sql`json_extract(${SessionMessageTable.data}, '$.model.id') = ${boundary.ref.id}`,
                   ),
             ),
       ),
@@ -155,9 +193,15 @@ export const decodeMessageRows = Effect.fnUntraced(function* (
   db: DatabaseService,
   rows: ReadonlyArray<typeof SessionMessageTable.$inferSelect>,
 ) {
-  return yield* Effect.forEach(yield* SessionBlob.hydrate(db, yield* withParts(db, rows)), decodeMessageRow, {
-    concurrency: 1,
-  })
+  const stored = yield* withParts(db, rows)
+  return yield* Effect.forEach(
+    yield* SessionBlob.hydrate(db, stored),
+    (row, index) =>
+      decodeMessageRow(row).pipe(
+        Effect.tap((message) => Effect.sync(() => SessionBlob.noteStored(stored[index]!.data, message))),
+      ),
+    { concurrency: 1 },
+  )
 })
 
 /** {@link decodeMessageRows} for one row. */
@@ -165,8 +209,11 @@ export const loadMessageRow = Effect.fnUntraced(function* (
   db: DatabaseService,
   row: typeof SessionMessageTable.$inferSelect,
 ) {
-  const [hydrated = row] = yield* SessionBlob.hydrate(db, yield* withParts(db, [row]))
-  return yield* decodeMessageRow(hydrated)
+  const [stored = row] = yield* withParts(db, [row])
+  const [hydrated = stored] = yield* SessionBlob.hydrate(db, [stored])
+  const message = yield* decodeMessageRow(hydrated)
+  SessionBlob.noteStored(stored.data, message)
+  return message
 })
 
 /** Decodes rows for clients that fetch media themselves, so files stored in `blob` stay `media:` refs. */
@@ -212,9 +259,16 @@ const messageEntries = Effect.fnUntraced(function* (
     .orderBy(asc(SessionMessageTable.seq))
     .all()
     .pipe(Effect.orDie)
+  const stored = yield* withParts(db, rows)
   const decoded = yield* Effect.forEach(
-    yield* SessionBlob.hydrate(db, yield* withParts(db, rows)),
-    (row) => decodeMessageRow(row).pipe(Effect.map((message) => ({ seq: row.seq, message }))),
+    yield* SessionBlob.hydrate(db, stored),
+    (row, index) =>
+      decodeMessageRow(row).pipe(
+        Effect.map((message) => {
+          SessionBlob.noteStored(stored[index]!.data, message)
+          return { seq: row.seq, message }
+        }),
+      ),
     { concurrency: 1 },
   )
   // A window that cannot replay leaves nothing to start from, so read from the compaction before it.
@@ -397,6 +451,7 @@ export const firstUserMessage = Effect.fn("SessionHistory.firstUserMessage")(fun
     .from(SessionMessageTable)
     .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.type, "user")))
     .orderBy(asc(SessionMessageTable.seq))
+    .limit(1)
     .get()
     .pipe(Effect.orDie)
   return row && Schema.is(Schema.String)(row.text) ? { id: row.id, text: row.text } : undefined

@@ -438,6 +438,9 @@ const EARLY: usize = 256;
 const RELOADS: usize = 64;
 const RELOAD_WINDOW: Duration = Duration::from_secs(5);
 
+/// How long the JS host runs with no work before it ends ([`Scripts::end_when_idle`]).
+const IDLE: Duration = Duration::from_secs(10);
+
 /// What a reload of a plugin's registrations comes to ([`Scripts::admit_reload`]).
 pub(crate) enum Reload {
     /// Its load runs as the sending activation: it is taken.
@@ -477,6 +480,9 @@ enum Waiting {
     /// A mount's or an input's view.
     View(Weak<Guest>),
     Ping,
+    /// A ping sent as the first tree of opening dialog `token` showed with no focus taken: the focus that view asked
+    /// for comes before its answer ([`Scripts::await_opening`]).
+    Opening(u64),
 }
 
 /// A handler's call as the host sent it.
@@ -698,6 +704,8 @@ pub struct Scripts {
     /// shut`]): an end asked for one child never ends the one that replaced it, and one child ends once.
     generation: Cell<u64>,
     ending: Cell<u64>,
+    /// The end of the JS host scheduled while it has no work ([`Scripts::end_when_idle`]).
+    idle_end: Cell<Option<TimerId>>,
     /// The directory of the written script, while the JS host may run.
     script: RefCell<Option<opencode_util::temp::TempDir>>,
     seq: Cell<u64>,
@@ -743,9 +751,9 @@ pub struct Scripts {
     /// Each plugin's listeners of every key that can take a key now, as its JS activation said; the others only
     /// hear a key, which goes on at once. Its JS state's, so it goes with the activation or the JS host.
     taking: RefCell<HashMap<String, HashSet<proto::Listener>>>,
-    /// A key command's hold ran out and the JS host has sent nothing since: a key that runs a JS command goes on at once
-    /// as declined, and the command runs late, so typing never waits on a JS host that is stalled.
-    stalled: Cell<bool>,
+    /// The call whose key's hold ran out and which the JS host has not answered: a key that runs a JS command goes on
+    /// at once as declined, and the command runs late, so typing never waits on a JS host that is stalled.
+    stalled: Cell<Option<u64>>,
     /// What the JS host sent while the tests hold it ([`Scripts::hold_answers`]), in order.
     held: RefCell<Option<Vec<Up>>>,
     /// The fault armed for the next handler's message, and a message a swap holds back.
@@ -904,6 +912,7 @@ impl Scripts {
             child: RefCell::default(),
             generation: Cell::new(0),
             ending: Cell::new(0),
+            idle_end: Cell::new(None),
             script: RefCell::default(),
             seq: Cell::new(0),
             read: Cell::new((0, 0)),
@@ -933,7 +942,7 @@ impl Scripts {
             replayed: RefCell::default(),
             recent: RefCell::default(),
             taking: RefCell::default(),
-            stalled: Cell::new(false),
+            stalled: Cell::new(None),
             held: RefCell::default(),
             fault: Cell::new(None),
             swapped: RefCell::default(),
@@ -1029,7 +1038,8 @@ impl Scripts {
         self.waiting.borrow().contains_key(&seq)
     }
 
-    /// Whether nothing waits for the JS host: no load, setup, handler or view is unanswered (a ping is left out).
+    /// Whether nothing waits for the JS host: no load, setup, handler, view or opening dialog's focus is unanswered (a
+    /// test's ping is left out).
     pub fn idle(&self) -> bool {
         self.waiting.borrow().values().all(|waiting| matches!(waiting, Waiting::Ping))
     }
@@ -1068,6 +1078,15 @@ impl Scripts {
             .flatten()
             .map(|up| serde_json::to_value(up).ok().and_then(|value| value["type"].as_str().map(str::to_owned)));
         types.map(Option::unwrap_or_default).collect()
+    }
+
+    /// Holds what the host sends the JS host, as one that reads nothing does, while `held`: the child's queue stays
+    /// full, so the host's overflow does not drain behind a test that needs it full.
+    #[doc(hidden)]
+    pub fn hold_input(&self, held: bool) {
+        if let Some(child) = self.child.borrow().as_ref() {
+            child.hold_input(held);
+        }
     }
 
     /// Holds what the JS host sends, unhandled and in order, while `held`; then handles it. A test closes a mount
@@ -1231,6 +1250,8 @@ impl Scripts {
             states: RefCell::default(),
         };
         (load.state, load.registered) = (Loading::Loaded(Rc::new(loaded)), false);
+        drop(loads);
+        self.end_when_idle();
     }
 
     /// Forgets `target`, which the loader removed: the JS host drops what it has of it.
@@ -1242,6 +1263,46 @@ impl Scripts {
         if self.child.borrow().is_some() {
             self.write(&Down::Forget { target: target.to_owned() });
         }
+        self.end_when_idle();
+    }
+
+    /// Ends the JS host once it has had no work for [`IDLE`] ([`Scripts::busy`]): another call starts the wait again.
+    /// Nothing fails, and the next load or setup starts a new JS host.
+    pub(crate) fn end_when_idle(&self) {
+        let Some(host) = self.host.upgrade() else { return };
+        if self.child.borrow().is_none() || self.busy() {
+            return self.cancel(self.idle_end.take());
+        }
+        let this = self.this.clone();
+        let timer = host.app().set_timeout(IDLE, move |_| {
+            let Some(scripts) = this.upgrade() else { return };
+            scripts.idle_end.set(None);
+            if scripts.child.borrow().is_none() || scripts.busy() {
+                return;
+            }
+            log::info!("js host: it had no work for {} s; it ends", IDLE.as_secs());
+            drop(scripts.child.borrow_mut().take());
+            // Its generation is over: an end scheduled for it ends nothing more ([`Scripts::shut`]).
+            scripts.generation.set(scripts.generation.get() + 1);
+            // What it ran outside sequenced work, and the commands it lingered on, went with it.
+            scripts.entered.take();
+            scripts.retiring.set(false);
+        });
+        self.cancel(self.idle_end.replace(Some(timer)));
+    }
+
+    /// Whether the JS host has work: a plugin runs on it, an answer or a load is unsettled, what was sent has not gone
+    /// yet, or input waits for it. A load's setup that ran on it and that no plugin has taken yet is work too.
+    fn busy(&self) -> bool {
+        self.guests.borrow().values().filter_map(Weak::upgrade).any(|guest| !guest.ended())
+            || !self.waiting.borrow().is_empty()
+            || self.backed_up()
+            || self.holds_input()
+            || self.loads.borrow().values().any(|load| match &load.state {
+                Loading::Waiting(_) | Loading::Described(..) => true,
+                Loading::Loaded(loaded) => loaded.effects.borrow().is_some(),
+                Loading::Unsupported(_) | Loading::Failed(_) => false,
+            })
     }
 
     /// Tells the JS host the theme's mode and colors, when they changed.
@@ -1261,6 +1322,8 @@ impl Scripts {
     /// waits in the host's overflow, in order, until the JS host reads; past the overflow's bound it is refused. A JS
     /// host that reads nothing is ended by the progress rule ([`child`]), once.
     fn send(&self, message: Down, waiting: Option<Waiting>) {
+        // Work for the JS host: an end scheduled for its idle time waits for the next.
+        self.cancel(self.idle_end.take());
         let seq = message.seq();
         if let (Some(seq), Some(waiting)) = (seq, waiting) {
             self.waiting.borrow_mut().insert(seq, waiting);
@@ -1468,6 +1531,11 @@ impl Scripts {
 
     /// Whether `message` goes in parts the overflow has room for now ([`Scripts::admit`]), measured without building them.
     fn admits(&self, message: &Down) -> bool {
+        self.admits_within(message, self.config.limits.inbox.saturating_sub(self.overflow.borrow().1))
+    }
+
+    /// Whether `message` goes in parts within `room` bytes of the inbox; past an empty overflow's, it never goes.
+    fn admits_within(&self, message: &Down, room: usize) -> bool {
         let Some(parted) = Parted::of(message) else { return false };
         let envelope = json_len(&parted.part(String::new()));
         let chunk = self.chunk(envelope);
@@ -1482,7 +1550,7 @@ impl Scripts {
             .saturating_mul(envelope + base64(chunk))
             .saturating_add(last)
             .saturating_add(json_len(&parted.closing(message)));
-        bytes <= self.config.limits.inbox.saturating_sub(self.overflow.borrow().1)
+        bytes <= room
     }
 
     /// The bytes of JSON a part carries at most: what a frame of the queue takes, past its header and the part's
@@ -1752,6 +1820,7 @@ impl Scripts {
                 }
             }
         }
+        self.end_when_idle();
     }
 
     fn guest(&self, id: &str) -> Option<Rc<Guest>> {
@@ -1759,11 +1828,6 @@ impl Scripts {
     }
 
     fn up(self: &Rc<Self>, up: Up) {
-        // The JS host answers again: a key's command is sent to it again. Not by an acknowledgement or a start, which it
-        // sends as it reads a message, before the handler that stalls it runs.
-        if !matches!(up, Up::Ack { .. } | Up::Started { .. }) {
-            self.stalled.set(false);
-        }
         match up {
             Up::Hello { .. } | Up::Ack { .. } => {}
             Up::Started { seq } => {
@@ -1808,6 +1872,12 @@ impl Scripts {
             Up::Described { seq, id } => self.answered_load(seq, Loading::Described(seq, id)),
             Up::Entered { id } => *self.entered.borrow_mut() = id,
             Up::Done { seq, effects, mounts, error, declined } => {
+                // The call whose hold ran out is answered: a key's command is held again. Not by an entry or a log the
+                // JS host sends as it begins the handler that stalls it, so the keys typed while that handler runs
+                // do not start fresh holds.
+                if self.stalled.get() == Some(seq) {
+                    self.stalled.set(None);
+                }
                 // A call that threw has no answer for its key: it goes on, as for an end of the JS host.
                 let error_seen = error.is_some();
                 self.started.borrow_mut().remove(&seq);
@@ -1833,7 +1903,7 @@ impl Scripts {
                         // effects, which are deferred. A key whose deadline passed went on then.
                         self.answered(seq, declined || error_seen);
                     }
-                    Some(Waiting::View(_) | Waiting::Ping) | None => {}
+                    Some(Waiting::View(_) | Waiting::Ping | Waiting::Opening(_)) | None => {}
                 }
             }
             up @ (Up::Effects { .. }
@@ -1844,7 +1914,9 @@ impl Scripts {
             | Up::Manifest { .. }) => self.from_plugin(up),
             Up::Pong { seq, waiting, retiring } => {
                 self.retiring.set(retiring);
-                self.take_waiting(seq);
+                if let Some(Waiting::Opening(token)) = self.take_waiting(seq) {
+                    self.opened_later(token);
+                }
                 self.pong.set(Some((seq, waiting)));
             }
             Up::Log { id, level, message } => {
@@ -1967,6 +2039,7 @@ impl Scripts {
         loaded.effects.borrow_mut().take();
         let seq = self.next();
         self.send(Down::Deactivate { seq, id: loaded.id.clone(), activation: loaded.seq }, None);
+        self.end_when_idle();
     }
 
     /// What `seq` waited for, now answered.
@@ -1985,6 +2058,7 @@ impl Scripts {
         (load.state, load.registered) = (state, false);
         drop(loads);
         self.reconcile();
+        self.end_when_idle();
     }
 
     /// Whether a reload of the registrations of the activation that `loaded` set up, now `js`, is taken at `now`: only
@@ -2034,6 +2108,7 @@ impl Scripts {
     /// of ends, every plugin on it fails.
     fn ended(self: &Rc<Self>, why: String, blame: Blame) {
         drop(self.child.borrow_mut().take());
+        self.cancel(self.idle_end.take());
         // Its generation is over: an end scheduled for it ends nothing more ([`Scripts::shut`]).
         self.generation.set(self.generation.get() + 1);
         *self.overflow.borrow_mut() = Default::default();
@@ -2088,7 +2163,7 @@ impl Scripts {
                         guest.fail(format!("its new version ended the JS host: {why}"));
                     }
                 }
-                Some(Waiting::Ping) => {}
+                Some(Waiting::Ping | Waiting::Opening(_)) => {}
                 // No sequenced work ran: the plugin whose code ran for another message, if any.
                 None => {
                     let entered = self.entered.borrow().clone().and_then(|id| self.guest(&id));
@@ -2207,7 +2282,7 @@ impl Scripts {
         let (guest, bound) = (Rc::downgrade(guest), key.clone());
         let call = Call { guest, plugin: id, activation, export, user, request, owner, mount, key };
         // The owner is in place before the send: a send refused at once ends it as a refusal, once.
-        let stalled = self.stalled.get();
+        let stalled = self.stalled.get().is_some();
         if (hold || bound.is_some()) && !(stalled && bound.is_some()) {
             self.hold_for(seq, bound.clone());
         }
@@ -2216,9 +2291,9 @@ impl Scripts {
         if self.stopped.borrow().is_some() && self.waiting.borrow_mut().remove(&seq).is_some() {
             self.refused(seq);
         }
-        // The JS host has not answered since a hold ran out: the key goes on at once, as declined, after the turn, and
-        // the input after it waits for it. The command still runs, late, in its order on the JS host; nothing owns its
-        // answer.
+        // The JS host has not answered the call whose hold ran out: the key goes on at once, as declined, after the
+        // turn, and the input after it waits for it. The command still runs, late, in its order on the JS host; nothing
+        // owns its answer.
         if stalled && let Some(keyed) = bound {
             let mut held = self.hold.borrow_mut();
             held.put_back(keyed);
@@ -2322,6 +2397,7 @@ impl Scripts {
             hold.owners.drain(..).filter_map(|owner| owner.timer).chain(opening).collect()
         };
         self.cancel(timers);
+        self.end_when_idle();
     }
 
     /// Whether the key put back now goes past command `entry` (`<plugin>\0<name>`), which declined it before, or
@@ -2350,6 +2426,10 @@ impl Scripts {
 
     /// Owner `seq`'s call never reaches the JS host: it declines its key, which goes on after the turn.
     fn refused(&self, seq: u64) {
+        // A call the JS host never runs cannot be what stalls it.
+        if self.stalled.get() == Some(seq) {
+            self.stalled.set(None);
+        }
         let timer = {
             let mut hold = self.hold.borrow_mut();
             let Some(timer) = hold.end(seq, true) else { return };
@@ -2384,18 +2464,24 @@ impl Scripts {
             hold.end(seq, true);
             bound
         };
-        if bound && !self.stalled.replace(true) {
-            log::warn!(
-                "the JS host did not answer a key's command within {} ms: its key went on, and keys are not held \
-                 until it answers",
-                self.config.hold.as_millis()
-            );
+        if bound {
+            let first = self.stalled.get().is_none();
+            self.stalled.set(Some(seq));
+            if first {
+                log::warn!(
+                    "the JS host did not answer a key's command within {} ms: its key went on, and keys are not held \
+                     until it answers",
+                    self.config.hold.as_millis()
+                );
+            }
         }
         self.release();
     }
 
     /// The JS host ended: every owner ends, its key back as declined, and the input goes on (after what settles).
     fn end_holds(&self) {
+        // Its call never answers: the next JS host holds a key's command again.
+        self.stalled.set(None);
         let timers: Vec<TimerId> = {
             let mut hold = self.hold.borrow_mut();
             let owners = std::mem::take(&mut hold.owners);
@@ -2447,6 +2533,7 @@ impl Scripts {
             *self.replayed.borrow_mut() = Past::default();
             self.hold.borrow_mut().replaying = false;
         }
+        self.end_when_idle();
     }
 
     /// Whether the input waits for a plugin's dialog surface on top to show its first tree: one that just opened, whose
@@ -2472,18 +2559,28 @@ impl Scripts {
             }
         });
         self.hold.borrow_mut().opening = Some((token, timer));
-        let (focused, owner_host) = (self.this.clone(), self.host.clone());
-        owner.when_focused(Box::new(move || {
-            // After the focus applied, in the order of what the effects did.
-            if let Some(host) = owner_host.upgrade() {
-                host.app().defer(move |_| {
-                    if let Some(scripts) = focused.upgrade() {
-                        scripts.opened(token);
-                    }
-                });
+        let focused = self.this.clone();
+        owner.when_focused(Box::new(move |shown| {
+            let Some(scripts) = focused.upgrade() else { return };
+            // Its first tree showed and took no focus yet: the JS host sends the focus that view asks for after the tree,
+            // which a loaded machine reads a turn later. The answer to a ping sent now comes after that focus.
+            if shown {
+                let seq = scripts.next();
+                return scripts.send(Down::Ping { seq }, Some(Waiting::Opening(token)));
             }
+            scripts.opened_later(token);
         }));
         true
+    }
+
+    /// [`Scripts::opened`] after the turn: after the focus applied, in the order of what the effects did.
+    fn opened_later(&self, token: u64) {
+        let (Some(host), this) = (self.host.upgrade(), self.this.clone()) else { return };
+        host.app().defer(move |_| {
+            if let Some(scripts) = this.upgrade() {
+                scripts.opened(token);
+            }
+        });
     }
 
     /// The wait for an opening dialog `token` ended: the input goes on.
@@ -2514,6 +2611,7 @@ impl InputHold for Scripts {
 
 impl Drop for Scripts {
     fn drop(&mut self) {
+        self.cancel(self.idle_end.take());
         if let Some(host) = self.host.upgrade() {
             for handler in [self._handler.get(), self._walked.get()].into_iter().flatten() {
                 host.app().remove_handler(handler);
@@ -3015,6 +3113,30 @@ mod tests {
         assert_eq!((scripts.ends.borrow().len(), scripts.pid()), (1, None));
     }
 
+    #[test]
+    fn a_js_host_with_no_work_ends_after_its_grace() {
+        let host = crate::tests::host();
+        let dynamic: Rc<dyn Host> = host.clone();
+        let scripts = Scripts::new(Config::new("bun".into()), &dynamic);
+        silent(&scripts, &dynamic);
+        scripts.end_when_idle();
+        // A load within the grace is work: it keeps the JS host, and cancels the wait from before it.
+        scripts.waiting.borrow_mut().insert(1, Waiting::Load("t".into()));
+        host.app.advance(IDLE);
+        assert!(scripts.pid().is_some(), "it ended while a load waited");
+        scripts.waiting.borrow_mut().clear();
+        scripts.end_when_idle();
+        scripts.waiting.borrow_mut().insert(1, Waiting::Load("t".into()));
+        scripts.end_when_idle();
+        scripts.waiting.borrow_mut().clear();
+        host.app.advance(IDLE);
+        scripts.end_when_idle();
+        host.app.advance(IDLE - Duration::from_millis(1));
+        assert!(scripts.pid().is_some(), "it ended before its grace, or on the wait from before the load");
+        host.app.advance(Duration::from_millis(1));
+        assert_eq!((scripts.pid(), scripts.ends.borrow().len()), (None, 0), "it kept running, or ended as a crash");
+    }
+
     /// A JS host that says hello, reads nothing for a while, then writes all it reads to `recv`, for `scripts`.
     #[cfg(unix)]
     fn recorder(scripts: &Rc<Scripts>, host: &Rc<crate::tests::TestHost>, dir: &Path) {
@@ -3428,6 +3550,28 @@ mod tests {
 
     fn typed(typed: &Rc<RefCell<Vec<String>>>) -> Vec<String> {
         std::mem::take(&mut *typed.borrow_mut())
+    }
+
+    /// A stall is remembered until the call it ran out on is answered: what the JS host sends as it begins that call's
+    /// handler, or while it runs, does not make the next bound key wait again.
+    #[test]
+    fn a_stall_is_remembered_until_its_call_is_answered() {
+        let (host, scripts, seen) = holding();
+        scripts.hold_for(1, Some(bound("%")));
+        host.app.press("a");
+        host.app.advance(Duration::from_millis(51));
+        assert_eq!(typed(&seen), ["%", "a"]);
+        assert_eq!(scripts.stalled.get(), Some(1));
+        // The host begins the handler that stalls it, and says so: its entry, and a log line from it.
+        scripts.up(Up::Entered { id: Some("p".into()) });
+        scripts.up(Up::Log { id: Some("p".into()), level: opencode_plugin_abi::Level::Info, message: "x".into() });
+        assert_eq!(scripts.stalled.get(), Some(1), "a message that is not its answer ended the stall");
+        // Another call's answer is not its own.
+        scripts.up(Up::Done { seq: 2, effects: Vec::new(), mounts: Vec::new(), error: None, declined: false });
+        assert_eq!(scripts.stalled.get(), Some(1));
+        // Its answer ends the stall: the next bound key waits for its command again.
+        scripts.up(Up::Done { seq: 1, effects: Vec::new(), mounts: Vec::new(), error: None, declined: true });
+        assert_eq!(scripts.stalled.get(), None);
     }
 
     #[test]

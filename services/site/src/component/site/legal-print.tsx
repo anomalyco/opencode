@@ -128,7 +128,9 @@ export function LegalPrint(props: {
           <Colophon style={props.style} info={info()} references={props.references} labelCase={props.labelCase} />
         }
       >
-        <style>{rules()}</style>
+        {/* Print only by the element's media, not @media print: Safari 18 drops nested rules under
+            @media print when it prints. */}
+        <style media="print">{rules()}</style>
         <div
           lang="en"
           data-component="legal-print-cover"
@@ -331,7 +333,7 @@ function architectRules(layout: ArchitectLayout, info: Facts, divider: Divider, 
 
 /**
  * Where text sits in a line box of `row` mm: the Inter value's baseline and cap height, and how far
- * the OpenTUI Mono label (at --mono-optical × the size) must move down to share that baseline. Measured
+ * the OpenMono label (at --mono-optical × the size) must move down to share that baseline. Measured
  * with the fonts the page has loaded, so the rules land where the text really is.
  */
 export function measureRow(size: number, row: number): RowMetrics {
@@ -349,7 +351,7 @@ export function measureRow(size: number, row: number): RowMetrics {
     }
   }
   const sans = baseline(`${px(size)}px Inter`)
-  const mono = baseline(`${px(size * 1.05)}px "OpenTUI Mono", "OpenTUI Mono Menlo", monospace`)
+  const mono = baseline(`${px(size * 1.05)}px "OpenMono", "OpenMono Menlo", monospace`)
   return { baseline: mm(sans.baseline), cap: mm(sans.cap), shift: mm(sans.baseline - mono.baseline) }
 }
 
@@ -577,7 +579,7 @@ function Colophon(props: {
           </div>
           <div>
             <dt>Type</dt>
-            <dd>Inter and OpenTUI Mono. Marks: the OpenCode logo, wordmark and font.</dd>
+            <dd>Inter and OpenMono. Marks: the OpenCode logo, wordmark and font.</dd>
           </div>
         </dl>
       </div>
@@ -653,7 +655,7 @@ function QrCode(props: { text: string }) {
  */
 function pageRules(style: LegalPrintStyle, info: Facts) {
   const text = (value: string) => JSON.stringify(value)
-  const mono = `font: 7pt "OpenTUI Mono", "OpenTUI Mono Menlo", ui-monospace, monospace; color: #000;`
+  const mono = `font: 7pt "OpenMono", "OpenMono Menlo", ui-monospace, monospace; color: #000;`
   const sans = `font: 7pt "Inter", ui-sans-serif, system-ui, sans-serif; color: #000;`
   const page = `counter(page) " / " counter(pages)`
   const boxes: Record<Exclude<LegalPrintStyle, "current">, { margin: string; boxes: string }> = {
@@ -694,8 +696,6 @@ function pageRules(style: LegalPrintStyle, info: Facts) {
   }
   if (style === "current") return ""
   const chosen = boxes[style]
-  return `@media print {
-  @page { margin: ${chosen.margin}; ${chosen.boxes} }
-  @page legal-cover { margin: 0; @top-left { content: none } @top-center { content: none } @top-right { content: none } @bottom-left { content: none } @bottom-center { content: none } @bottom-right { content: none } }
-}`
+  return `@page { margin: ${chosen.margin}; ${chosen.boxes} }
+  @page legal-cover { margin: 0; @top-left { content: none } @top-center { content: none } @top-right { content: none } @bottom-left { content: none } @bottom-center { content: none } @bottom-right { content: none } }`
 }

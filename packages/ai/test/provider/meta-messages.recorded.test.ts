@@ -1,12 +1,12 @@
 import { expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, LLMEvent, Message, ToolChoice, ToolDefinition } from "../../src/effect.js"
+import { ai, StreamEvent, Message, ToolDefinition } from "../../src/effect.js"
 import { Meta } from "../../src/providers/meta.js"
-import { LLMClient } from "../../src/route.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
+import { generateResponse } from "../lib/response.js"
 
-const model = Meta.configure({ apiKey: process.env.META_API_KEY ?? "fixture" }).messages("muse-spark-1.3")
+const model = Meta.meta({ apiKey: process.env.META_API_KEY ?? "fixture" }).model("muse-spark-1.3", { api: "messages" })
 const recorded = recordedTests({
   prefix: "meta-messages",
   provider: "meta",
@@ -25,7 +25,7 @@ for (const mode of ["adaptive", "enabled"] as const) {
           model,
           prompt: "What is 173 multiplied by 219? Reply with only the final integer.",
           maxTokens: 2048,
-          providerOptions: {
+          native: {
             thinking:
               mode === "adaptive"
                 ? { type: "adaptive", display: "omitted" }
@@ -41,14 +41,14 @@ for (const mode of ["adaptive", "enabled"] as const) {
           output_config: { effort: "low" },
         })
         if (mode === "enabled") expect(compiled.body.thinking.budget_tokens).toBe(1024)
-        const response = yield* LLMClient.generate(request)
+        const response = yield* generateResponse(request)
         expect(response.text.replaceAll(",", "").trim()).toBe("37887")
-        expect(response.finishReason.normalized).toBe("stop")
-        expect(response.events.some(LLMEvent.is.textDelta)).toBe(true)
-        expect(response.events.filter(LLMEvent.is.finish)).toHaveLength(1)
-        expect(
-          response.message.content.find((part) => part.type === "reasoning")?.providerMetadata?.meta?.redactedData,
-        ).toEqual(expect.stringMatching(/\S/))
+        expect(response.finish.reason).toBe("stop")
+        expect(response.events.some((event) => event.type === "text-delta")).toBe(true)
+        expect(response.events.filter((event) => event.type === "finish")).toHaveLength(1)
+        expect(response.message.content.find((part) => part.type === "reasoning")?.native?.meta?.redactedData).toEqual(
+          expect.stringMatching(/\S/),
+        )
         expect(response.usage?.reasoningTokens).toBeGreaterThan(0)
       }),
     90_000,
@@ -78,21 +78,20 @@ recorded.effect.with(
         ],
         toolChoice: "auto",
         maxTokens: 1024,
-        providerOptions: { effort: "low" },
+        native: { effort: "low" },
       })
       const compiled = yield* compileRequest(request)
       expect(compiled.body.tool_choice).toEqual({ type: "auto" })
-      const first = yield* LLMClient.generate(request)
-      expect(first.finishReason.normalized).toBe("tool-calls")
+      const first = yield* generateResponse(request)
+      expect(first.finish.reason).toBe("tool-calls")
       expect(first.toolCalls).toHaveLength(1)
       expect(first.toolCalls[0]).toMatchObject({ name: "lookup_weather", input: { city: "Paris" } })
-      expect(first.events.some(LLMEvent.is.toolInputDelta)).toBe(true)
-      const encrypted = first.message.content.find((part) => part.type === "reasoning")?.providerMetadata?.meta
-        ?.redactedData
+      expect(first.events.some((event) => event.type === "tool-input-delta")).toBe(true)
+      const encrypted = first.message.content.find((part) => part.type === "reasoning")?.native?.meta?.redactedData
       expect(encrypted).toEqual(expect.stringMatching(/\S/))
       const next = {
         ...request,
-        toolChoice: ToolChoice.make("none"),
+        toolChoice: { type: "none" },
         messages: [
           ...request.messages,
           first.message,
@@ -112,10 +111,10 @@ recorded.effect.with(
         { type: "tool_result", tool_use_id: first.toolCalls[0]?.id, content: '{"condition":"sunny"}' },
       ])
       expect(replay.body.tool_choice).toEqual({ type: "none" })
-      const second = yield* LLMClient.generate(next)
+      const second = yield* generateResponse(next)
       expect(second.text.toLowerCase()).toContain("sunny")
       expect(second.toolCalls).toHaveLength(0)
-      expect(second.finishReason.normalized).toBe("stop")
+      expect(second.finish.reason).toBe("stop")
     }),
   90_000,
 )

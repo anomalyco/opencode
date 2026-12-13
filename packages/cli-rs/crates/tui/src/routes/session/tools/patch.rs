@@ -3,7 +3,9 @@
 use opencode_local::cli_config::{DiffView as ConfigDiffView, DiffWrap};
 use opentui::widget::DiffView;
 
-use super::dispatch::{Block, BlockColors, BlockTool, Header, Props, Status, content_width, format_path, number};
+use super::dispatch::{
+    Block, BlockColors, BlockTool, Header, Props, Status, content_width, fingerprint, format_path, number,
+};
 use crate::dialogs::open::truncate_file_path;
 use crate::prelude::*;
 use crate::routes::session::messages::list::Context;
@@ -17,9 +19,23 @@ pub struct Patch {
 
 #[derive(Clone, Debug, PartialEq)]
 enum Shown {
-    Files { files: Vec<File>, view: DiffView, wrap: WrapMode, common: Common },
-    Applied { applied: Vec<(String, String)>, common: Common },
-    Pending { targets: Vec<String>, status: Status, error: Option<String>, common: Common },
+    /// The files by [`fingerprint`]: a patch row keeps no copy of the patches its diffs show.
+    Files {
+        files: u64,
+        view: DiffView,
+        wrap: WrapMode,
+        common: Common,
+    },
+    Applied {
+        applied: Vec<(String, String)>,
+        common: Common,
+    },
+    Pending {
+        targets: Vec<String>,
+        status: Status,
+        error: Option<String>,
+        common: Common,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -28,13 +44,24 @@ struct Common {
     width: i64,
 }
 
+/// A changed file, borrowed from the call's metadata.
 #[derive(Clone, Debug, PartialEq)]
-pub struct File {
-    pub kind: String,
-    pub relative_path: String,
-    pub patch: String,
+pub struct File<'a> {
+    pub kind: &'a str,
+    pub relative_path: &'a str,
+    pub patch: &'a str,
     pub additions: Option<f64>,
     pub deletions: Option<f64>,
+}
+
+/// A fingerprint of what [`file_blocks`] shows for `files`.
+pub fn files_fingerprint(files: &[File<'_>]) -> u64 {
+    let counts = |count: Option<f64>| count.map(f64::to_bits);
+    let shown: Vec<_> = files
+        .iter()
+        .map(|file| (file.kind, file.relative_path, file.patch, counts(file.additions), counts(file.deletions)))
+        .collect();
+    fingerprint(&shown)
 }
 
 impl Patch {
@@ -64,15 +91,16 @@ impl Patch {
     }
 
     pub fn update(&self, cx: &Context<'_>, props: &Props<'_>) {
-        let shown = shown(cx, props);
+        let files = parse_files(props.metadata.get("files"));
+        let shown = shown(cx, props, &files);
         if self.shown.borrow().as_ref() == Some(&shown) {
             return;
         }
         self.root.clear();
         self.paints.clear();
         let blocks = match &shown {
-            Shown::Files { files, view, wrap, common } => {
-                file_blocks(cx, files, *view, *wrap, common.permission, common.width, &self.paints)
+            Shown::Files { view, wrap, common, .. } => {
+                file_blocks(cx, &files, *view, *wrap, common.permission, common.width, &self.paints)
             }
             Shown::Applied { applied, common } => applied
                 .iter()
@@ -122,7 +150,7 @@ impl Patch {
 /// path.
 pub fn file_blocks(
     cx: &Context<'_>,
-    files: &[File],
+    files: &[File<'_>],
     view: DiffView,
     wrap: WrapMode,
     permission: bool,
@@ -132,15 +160,15 @@ pub fn file_blocks(
     files
         .iter()
         .map(|file| {
-            let block = path_block(cx, permission, width, label(&file.kind), &file.relative_path);
+            let block = path_block(cx, permission, width, label(file.kind), file.relative_path);
             let child = if file.kind != "delete" && file.patch.contains("@@") {
                 let diff = opencode_ui::diff::view_painted(
                     cx.app,
                     cx.theme,
                     cx.syntax,
-                    &file.patch,
+                    file.patch,
                     view,
-                    opentui::syntax::filetype_for_path(&file.relative_path),
+                    opentui::syntax::filetype_for_path(file.relative_path),
                     wrap,
                     0,
                     paints,
@@ -236,12 +264,11 @@ fn pending_colors(theme: &Theme, failed: bool) -> BlockColors {
     BlockColors { header: failed.then_some(theme.text.feedback.error.base), error: failed.then_some(theme.text.muted) }
 }
 
-fn shown(cx: &Context<'_>, props: &Props<'_>) -> Shown {
+fn shown(cx: &Context<'_>, props: &Props<'_>, files: &[File<'_>]) -> Shown {
     let common = Common { permission: props.permission, width: content_width(cx) };
-    let files = parse_files(props.metadata.get("files"));
     if !files.is_empty() {
         let (view, wrap) = diff_layout(cx, common.width);
-        return Shown::Files { files, view, wrap, common };
+        return Shown::Files { files: files_fingerprint(files), view, wrap, common };
     }
     let applied = applied(props.metadata.get("applied"));
     if !applied.is_empty() {
@@ -263,7 +290,7 @@ fn label(kind: &str) -> &'static str {
     }
 }
 
-pub fn parse_files(value: Option<&Value>) -> Vec<File> {
+pub fn parse_files(value: Option<&Value>) -> Vec<File<'_>> {
     value
         .and_then(Value::as_array)
         .into_iter()
@@ -286,9 +313,9 @@ pub fn parse_files(value: Option<&Value>) -> Vec<File> {
                 return None;
             }
             Some(File {
-                kind: kind.to_owned(),
-                relative_path: relative.to_owned(),
-                patch: text("patch")?.to_owned(),
+                kind,
+                relative_path: relative,
+                patch: text("patch")?,
                 additions: Some(additions),
                 deletions: Some(deletions),
             })
@@ -298,7 +325,7 @@ pub fn parse_files(value: Option<&Value>) -> Vec<File> {
 
 /// `parseScriptChanges`: a script's changes, like a patch's files, but a change may have no patch and, where nothing
 /// could be derived without reading the file, no counts.
-pub fn parse_script_changes(value: Option<&Value>) -> Vec<File> {
+pub fn parse_script_changes(value: Option<&Value>) -> Vec<File<'_>> {
     value
         .and_then(Value::as_array)
         .into_iter()
@@ -315,9 +342,9 @@ pub fn parse_script_changes(value: Option<&Value>) -> Vec<File> {
             };
             let relative = text("file").filter(|file| !file.is_empty())?;
             Some(File {
-                kind: kind.to_owned(),
-                relative_path: relative.to_owned(),
-                patch: text("patch").unwrap_or_default().to_owned(),
+                kind,
+                relative_path: relative,
+                patch: text("patch").unwrap_or_default(),
                 additions: number("additions"),
                 deletions: number("deletions"),
             })
@@ -381,10 +408,7 @@ mod tests {
         ]);
         let files = parse_files(Some(&files));
         assert_eq!(
-            files
-                .iter()
-                .map(|file| (file.kind.as_str(), file.relative_path.as_str(), file.deletions))
-                .collect::<Vec<_>>(),
+            files.iter().map(|file| (file.kind, file.relative_path, file.deletions)).collect::<Vec<_>>(),
             [("add", "a.rs", Some(0.0)), ("delete", "b.rs", Some(3.0))]
         );
         assert_eq!(

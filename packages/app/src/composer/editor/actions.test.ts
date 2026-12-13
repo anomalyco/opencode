@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { createStore } from "solid-js/store"
+import { createStore, unwrap } from "solid-js/store"
 import { Skill } from "@opencode/schema/skill"
 import type { ComposerPersistedState } from "../types"
 import { createComposerEditorActions } from "./actions"
@@ -123,7 +123,7 @@ describe("Composer store", () => {
       },
       { start: 0, end: 0 },
     )
-    expect(prompt.state.prompt).toMatchObject([
+    expect(unwrap(prompt.state.prompt)).toMatchObject([
       { type: "skill", id: "show-me", content: "@show-me", start: 0, end: 8 },
       { type: "text", content: " ", start: 8, end: 9 },
       { type: "file", path: "one", content: "@one", start: 9, end: 13 },
@@ -172,5 +172,46 @@ describe("Composer store", () => {
       { type: "text", content: " ", start: 18, end: 19 },
     ])
     expect(prompt.state.cursor).toBe(19)
+  })
+
+  test("degrades linked attachment mention pills to plain text when their attachment is removed", () => {
+    const prompt = createPromptStore()
+
+    prompt.addText(" @not")
+    prompt.addMention({
+      type: "attachment",
+      attachmentID: "attachment-1",
+      filename: "notes.txt",
+      mime: "text/plain",
+      content: "@notes.txt",
+      start: 0,
+      end: 0,
+    })
+    prompt.addText("done")
+
+    expect(prompt.state.prompt).toEqual([
+      { type: "text", content: "old ", start: 0, end: 4 },
+      {
+        type: "attachment",
+        attachmentID: "attachment-1",
+        filename: "notes.txt",
+        mime: "text/plain",
+        content: "@notes.txt",
+        start: 4,
+        end: 14,
+      },
+      { type: "text", content: " done", start: 14, end: 19 },
+      {
+        type: "image",
+        id: "attachment-1",
+        filename: "notes.txt",
+        mime: "text/plain",
+        blob: { id: "a", url: "blob:a" },
+      },
+    ])
+
+    prompt.removeAttachment("attachment-1")
+
+    expect(prompt.state.prompt).toEqual([{ type: "text", content: "old @notes.txt done", start: 0, end: 19 }])
   })
 })

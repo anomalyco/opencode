@@ -207,6 +207,7 @@ function createServerController(
   const language = useLanguage()
   const settings = useSettings()
   const tabs = useTabs()
+  const servers = useServers()
   const currentRoute = useCurrentRoute()
   const connKey = ServerConnection.key(conn)
   const sdk = createServerSdkContext(conn, scope)
@@ -267,6 +268,7 @@ function createServerController(
     key: connKey,
     coordinator: notificationCoordinator,
     muted: (id) => sessionPreferences.muted(connKey, id),
+    hidden: () => servers.isHidden(connKey),
     preferencesLoaded: sessionPreferences.ready.promise,
   })
 
@@ -370,6 +372,7 @@ function createServerController(
 
         if (id) projects.touch(id)
       },
+      closed: () => projects.closed(),
       // Removes a project from this client's used projects until it is used again; the server keeps it.
       hide(project: Pick<Project, "worktree">) {
         const key = pathKey(project.worktree)

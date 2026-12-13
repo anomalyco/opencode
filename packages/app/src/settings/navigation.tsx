@@ -16,6 +16,7 @@ import {
 import { useLanguage } from "@/runtime/i18n/language"
 import { ErrorPage } from "@/shell/errors/error"
 import { CollapsedSidebarToggleSpace } from "@/shell/sidebar-toggle"
+import { useSettingsOpenWindowCommand } from "./command"
 import { useSettingsSurface } from "./surface"
 import { SettingsSearch } from "./search"
 import { trackTabHeader } from "./tab-header"
@@ -52,6 +53,7 @@ export function SettingsNavigation(props: {
   value: string
   groups: readonly SettingsNavGroup[]
   backLabel: string
+  hideBack?: boolean
   onBack: () => void
   onChange: (value: string) => void
   mobileAction?: JSX.Element
@@ -60,6 +62,10 @@ export function SettingsNavigation(props: {
   const surface = useSettingsSurface()
   const searchable = () => surface.view().type === "root"
   const language = useLanguage()
+
+  useSettingsOpenWindowCommand()
+
+  const showBack = () => surface.search.canReturn() || !props.hideBack
 
   const back = () => {
     if (surface.search.canReturn()) return surface.search.back()
@@ -116,10 +122,12 @@ export function SettingsNavigation(props: {
           {/* Starts after the shell's 8px inset and this row's 16px padding. Its 32px height makes the row 48px tall,
               like the session header, so the back button centers on the collapsed sidebar toggle's line. */}
           <CollapsedSidebarToggleSpace start={24} class="h-8" />
-          <button type="button" class="settings-back" onClick={back}>
-            <Icon name="arrow-left" class="settings-back-icon" />
-            <span>{backLabel()}</span>
-          </button>
+          <Show when={showBack()}>
+            <button type="button" class="settings-back" onClick={back}>
+              <Icon name="arrow-left" class="settings-back-icon" />
+              <span>{backLabel()}</span>
+            </button>
+          </Show>
         </div>
         <div class="settings-mobile-actions">
           {props.mobileAction}
@@ -165,10 +173,12 @@ export function SettingsNavigation(props: {
       </div>
       <aside class="settings-sidebar" data-searchable={searchable()}>
         <div class="settings-nav">
-          <button type="button" class="settings-back" onClick={back}>
-            <Icon name="arrow-left" class="settings-back-icon" />
-            <span>{backLabel()}</span>
-          </button>
+          <Show when={showBack()}>
+            <button type="button" class="settings-back" onClick={back}>
+              <Icon name="arrow-left" class="settings-back-icon" />
+              <span>{backLabel()}</span>
+            </button>
+          </Show>
           <Show when={searchable()}>
             <SettingsSearch />
           </Show>

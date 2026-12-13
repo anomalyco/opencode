@@ -1,6 +1,6 @@
 import { afterEach, expect, jest, test } from "bun:test"
 import { createRoot } from "solid-js"
-import { createStore } from "solid-js/store"
+import { createStore, unwrap } from "solid-js/store"
 import type { ComposerPersistedState, ComposerSuggestion } from "@/composer/types"
 import { createComposerEditor } from "@/composer/editor/interaction"
 import { composerPopoverActiveID } from "@/composer/suggestions/machine"
@@ -113,9 +113,122 @@ test("moving the @ highlight reuses the current query results", async () => {
   }
 })
 
+test("ranks attached media first, selects it immediately on Enter, and matches spaced attachment names", async () => {
+  const shot: ComposerSuggestion = {
+    id: "attachment:att_1",
+    kind: "attachment",
+    label: "Screenshot 2026.png",
+    mention: {
+      type: "attachment",
+      attachmentID: "att_1",
+      filename: "Screenshot 2026.png",
+      mime: "image/png",
+      content: "@Screenshot 2026.png",
+      start: 0,
+      end: 0,
+    },
+  }
+
+  const hero: ComposerSuggestion = {
+    id: "attachment:att_2",
+    kind: "attachment",
+    label: "hero.png",
+    mention: {
+      type: "attachment",
+      attachmentID: "att_2",
+      filename: "hero.png",
+      mime: "image/png",
+      content: "@hero.png",
+      start: 0,
+      end: 0,
+    },
+  }
+
+  const value = setup({ he: ["src/hero.png"] }, { context: () => [shot, hero] })
+
+  try {
+    await value.type("@he", { search: false })
+    expect(activeID(value)).toBe("attachment:att_2")
+    await value.search()
+    expect(value.editor.suggestions().map((item) => item.id)).toEqual(["attachment:att_2", "file:src/hero.png"])
+
+    await value.type("@Screenshot 2026", { search: false })
+    expect(value.editor.state.popover.type).toBe("context")
+    expect(value.editor.suggestions().map((item) => item.id)).toEqual(["attachment:att_1"])
+
+    value.editor.onKeyDown(new KeyboardEvent("keydown", { key: "Enter" }))
+    expect(unwrap(value.editor.parts())).toMatchObject([
+      {
+        type: "attachment",
+        attachmentID: "att_1",
+        filename: "Screenshot 2026.png",
+        content: "@Screenshot 2026.png",
+        start: 0,
+        end: 20,
+      },
+      { type: "text", content: " ", start: 20, end: 21 },
+    ])
+
+    await value.type("@hero world", { search: false })
+    expect(value.editor.state.popover.type).toBe("closed")
+  } finally {
+    value.dispose()
+  }
+})
+
+test("mentionAttachment replaces an active @query, closes the popover, and ignores detached items", async () => {
+  const first = { type: "path" as const, id: "att_1", filename: "shot.png", mime: "image/png", path: "/a/shot.png" }
+  const second = { type: "path" as const, id: "att_2", filename: "shot.png", mime: "image/png", path: "/b/shot.png" }
+
+  const detached = {
+    type: "path" as const,
+    id: "att_gone",
+    filename: "gone.png",
+    mime: "image/png",
+    path: "/c/gone.png",
+  }
+
+  const value = setup({})
+
+  try {
+    value.editor.onInput(
+      "Look at @sh",
+      [{ type: "text", content: "Look at @sh", start: 0, end: 11 }, first, second],
+      11,
+    )
+    await flush()
+    expect(value.editor.state.popover.type).toBe("context")
+
+    value.editor.mentionAttachment(detached)
+    expect(value.editor.state.popover.type).toBe("context")
+
+    value.editor.mentionAttachment(second)
+    expect(value.editor.state.popover.type).toBe("closed")
+
+    expect(unwrap(value.editor.parts())).toEqual([
+      { type: "text", content: "Look at ", start: 0, end: 8 },
+      {
+        type: "attachment",
+        attachmentID: "att_2",
+        filename: "shot.png",
+        mime: "image/png",
+        content: "@shot-2.png",
+        start: 8,
+        end: 19,
+      },
+      { type: "text", content: " ", start: 19, end: 20 },
+      first,
+      second,
+    ])
+  } finally {
+    value.dispose()
+  }
+})
+
 function setup(
   results: Record<string, string[]>,
   options?: {
+    context?: () => ComposerSuggestion[]
     searchSessions?: (query: string) => ComposerSuggestion[]
     requestSessionSearch?: (word: string, signal: AbortSignal) => Promise<void>
   },
@@ -132,7 +245,7 @@ function setup(
     const editor = createComposerEditor({
       store,
       commands: () => [],
-      context: () => [],
+      context: () => options?.context?.() ?? [],
       searchContextFiles: (query) => {
         const paths = results[query]
 

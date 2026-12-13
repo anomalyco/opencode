@@ -1,7 +1,13 @@
-import { expect, test } from "bun:test"
+import { afterEach, expect, jest, test } from "bun:test"
 import { ACTIVATION_DELAY_MS, actionGuard, activationAllowed, guardActivation } from "./activation-delay"
 
+afterEach(() => {
+  jest.useRealTimers()
+})
+
 test("a prompt that shows again, as for a repeated request, starts its delay over", () => {
+  // Fake timers hold performance.now(), so the shown times read here are the ones the guard stamped.
+  jest.useFakeTimers()
   const root = document.createElement("section")
   const allow = document.createElement("button")
   allow.dataset.activationGuard = ""

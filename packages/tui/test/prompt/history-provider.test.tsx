@@ -1,11 +1,17 @@
 /** @jsxImportSource @opentui/solid */
 import { testRender } from "@opentui/solid"
 import { expect, test } from "bun:test"
-import { mkdir } from "node:fs/promises"
+import FastCheck from "fast-check"
+import { mkdir, readdir, utimes } from "node:fs/promises"
 import path from "node:path"
+import { pathToFileURL } from "node:url"
+import { ClientProvider } from "../../src/context/client"
 import { TuiPathsProvider } from "../../src/context/runtime"
-import { PromptHistoryProvider, usePromptHistory } from "../../src/prompt/history"
+import { persistablePrompt, PromptHistoryProvider, usePromptHistory } from "../../src/prompt/history"
+import { PromptStashProvider, usePromptStash } from "../../src/prompt/stash"
 import { tmpdir } from "../fixture/fixture"
+import { createApi, createFetch } from "../fixture/tui-client"
+import { TestTuiContexts } from "../fixture/tui-environment"
 
 test("down rejects at the newest history item with an empty prompt", async () => {
   await using tmp = await tmpdir()
@@ -106,3 +112,71 @@ async function waitForHistory(history: ReturnType<typeof usePromptHistory>) {
     await Bun.sleep(1)
   }
 }
+
+test("history and the stash save each entry for the client's server, and prune old videos when they load and drop one", async () => {
+  await using tmp = await tmpdir()
+  let run = 0
+  // Nearly full files whose entries each name an old kept video or not; then prompts for the stash or history.
+  const seeded = FastCheck.array(FastCheck.boolean(), { minLength: 45, maxLength: 50 })
+  const added = FastCheck.array(FastCheck.tuple(FastCheck.boolean(), FastCheck.base64String({ maxLength: 8 })), {
+    maxLength: 8,
+  })
+  await FastCheck.assert(
+    FastCheck.asyncProperty(FastCheck.tuple(seeded, seeded, added), async ([historySeed, stashSeed, prompts]) => {
+      const state = path.join(tmp.path, String(run++))
+      const media = path.join(state, "prompt-media")
+      const read = (list: string) => Bun.file(path.join(state, `prompt-${list}.jsonl`)).text()
+      const day = new Date(Date.now() - 25 * 3_600_000)
+      for (const [list, seed] of Object.entries({ history: historySeed, stash: stashSeed })) {
+        const lines = seed.map(async (named, index) => {
+          const file = path.join(media, `${list}-${index}.mp4`)
+          await Bun.write(file, "").then(() => utimes(file, day, day))
+          const prompt = entry(...(named ? [{ uri: pathToFileURL(file).href, path: file }] : []))
+          return JSON.stringify(list === "history" ? prompt : { prompt, timestamp: 1 }) + "\n"
+        })
+        await Bun.write(path.join(state, `prompt-${list}.jsonl`), (await Promise.all(lines)).join(""))
+      }
+      const old = await readdir(media)
+      // An old video is on disk exactly when an entry names it.
+      const pruned = async () => {
+        const [listed, text] = [await readdir(media), (await read("history")) + (await read("stash"))]
+        expect(old.filter((name) => listed.includes(name) !== text.includes(name))).toEqual([])
+      }
+      let history: ReturnType<typeof usePromptHistory> | undefined
+      let stash: ReturnType<typeof usePromptStash> | undefined
+      function Consumer() {
+        history = usePromptHistory()
+        stash = usePromptStash()
+        return <box />
+      }
+      const app = await testRender(() => (
+        <TestTuiContexts paths={{ cwd: tmp.path, home: tmp.path, state, worktree: tmp.path }}>
+          <ClientProvider api={createApi(createFetch().fetch)} url={`${SERVER}/base/`}>
+            <PromptHistoryProvider>
+              <PromptStashProvider>
+                <Consumer />
+              </PromptStashProvider>
+            </PromptHistoryProvider>
+          </ClientProvider>
+        </TestTuiContexts>
+      ))
+      try {
+        await Promise.all([history!.loaded, stash!.loaded])
+        await pruned()
+        for (const [toStash, data] of prompts) {
+          const prompt = entry({ uri: `data:video/mp4;base64,${data}` }, { uri: "file:///srv/a" })
+          await (toStash ? stash!.push({ prompt }) : history!.append(prompt))
+          const last = JSON.parse((await read(toStash ? "stash" : "history")).trimEnd().split("\n").at(-1)!)
+          expect(toStash ? last.prompt : last).toEqual(persistablePrompt(prompt, state, SERVER))
+          await pruned()
+        }
+      } finally {
+        app.renderer.destroy()
+      }
+    }),
+    { numRuns: 20 },
+  )
+})
+
+const SERVER = "https://devbox.example:4096"
+const entry = (...files: { uri: string; path?: string }[]) => ({ text: "", files, agents: [], pasted: [] })

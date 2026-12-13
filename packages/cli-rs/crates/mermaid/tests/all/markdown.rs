@@ -18,7 +18,10 @@ fn renderer(theme: &Theme) -> impl Fn(&CodeBlock<'_>) -> Option<AnyWidget> + use
     let (language, render) = setup.fences()[0].clone();
     assert_eq!(language, "mermaid");
     let (theme, fences) = (theme.clone(), Fences::default());
-    move |block| fences.render(block, &theme, |fence| render(&Reader::new(&theme, ThemeMode::Dark), &fence))
+    move |block| {
+        let (render, dark) = (render.clone(), theme.clone());
+        fences.render(block, &theme, move |fence| render(&Reader::new(&dark, ThemeMode::Dark), fence))
+    }
 }
 
 /// `createMermaidCodeBlockRenderer`'s fallbacks while a fence streams: the previous diagram of the same kind,
@@ -109,4 +112,23 @@ fn markdown_diagrams_match_typescript() {
         std::fs::write(&path, actual.to_json()).unwrap();
         panic!("P-COMP P.3/markdown: {comparison}\nactual cells: {}", path.display());
     }
+}
+
+/// A diagram of the lines before an unsupported last statement folds to a new width, as a whole one does.
+#[test]
+fn a_resize_folds_a_partial_diagram() {
+    let theme = Catalog::default().load("opencode", ThemeMode::Dark).unwrap().theme;
+    let shown = |widths: &[u16]| {
+        let app = TestApp::new(widths[0], 20);
+        let mut renderers = markdown::CodeBlockRenderers::default();
+        renderers.register("mermaid", Rc::new(renderer(&theme)));
+        let view = markdown::view(&app, &theme, &code::syntax_theme(&theme), &renderers, true, false);
+        app.root().add(&view.set_markdown("```mermaid\nflowchart LR\n  Alpha --> Bravo --> Charlie\n  C((cir\n```"));
+        for width in widths {
+            app.resize(*width, 20);
+            app.render();
+        }
+        app.text()
+    };
+    assert_eq!(shown(&[80, 20]), shown(&[20]));
 }

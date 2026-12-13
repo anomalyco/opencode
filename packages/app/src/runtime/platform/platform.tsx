@@ -140,6 +140,18 @@ type PlatformBase = {
   /** Turn the native spellchecker on or off (desktop only) */
   setSpellcheckEnabled?(enabled: boolean): Promise<void>
 
+  /** Get whether mouse-wheel scrolling animates; read at launch (desktop on Linux only) */
+  getSmoothScrollingEnabled?(): Promise<boolean>
+
+  /** Save whether mouse-wheel scrolling animates; applies after a relaunch (desktop on Linux only) */
+  setSmoothScrollingEnabled?(enabled: boolean): Promise<void>
+
+  /** Get whether the background service keeps running after the app quits (desktop only) */
+  getKeepServiceRunning?(): Promise<boolean>
+
+  /** Keep the background service running after the app quits, or stop it on quit (desktop only) */
+  setKeepServiceRunning?(enabled: boolean): Promise<void>
+
   /** Run a desktop-only menu action from the app chrome */
   runDesktopMenuAction?(action: DesktopMenuAction): Promise<void> | void
 
@@ -160,6 +172,12 @@ type PlatformBase = {
 
   /** Record a fatal renderer error in platform logs (desktop only) */
   recordFatalRendererError?(error: FatalRendererErrorLog): Promise<void>
+
+  /** Whether this window is a dedicated popped-out Settings window. */
+  settingsWindow?: boolean
+
+  /** Open (or focus and navigate) Settings in a separate window. Returns true if opened. */
+  openSettingsWindow?(url: string): Promise<boolean> | boolean
 
   /** GUI plugin bridge to the main-process plugin host (desktop only). */
   plugins?: Bridge

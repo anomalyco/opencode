@@ -1,9 +1,11 @@
 import { describe, expect, test } from "bun:test"
 import type { SessionInboxInfo } from "@opencode/client/promise"
+import { Session } from "@opencode/schema/session"
 import { extractPromptFromMessage } from "@/composer/prompt"
 import { blobDataUrl, setMediaBlobLoader } from "@/runtime/persistence/drafts"
+import { buildPromptRequest } from "@/composer/request"
 import { undoQueuedPrompt } from "./queue"
-import { queuedPromptAttachments, queuedPromptRows, type SentEdit } from "./queue-machine"
+import { isPristine, queuedPrompt, queuedPromptAttachments, queuedPromptRows, type SentEdit } from "./queue-machine"
 
 const queued = [
   {
@@ -43,11 +45,12 @@ const sent = (change: Partial<SentEdit> = {}): SentEdit => ({
 const row = (item: (typeof queued)[number], pending?: boolean) => ({
   id: item.id,
   text: item.payload.text,
+  quotes: 0,
   attachments: 0,
   pending,
 })
 
-const edited = (id: string) => ({ id, text: "edited", attachments: 1, pending: true })
+const edited = (id: string) => ({ id, text: "edited", quotes: 0, attachments: 1, pending: true })
 
 // One edit's life in the strip: sent from the composer, re-admitted by the server, its originals
 // cancelled last first, then settled once the server's queue reflects it, or rolled back on failure.
@@ -80,28 +83,28 @@ describe("queuedPromptRows", () => {
       displayText: "Summarize this",
       comments: [quote],
       files: [],
-      visible: { text: "Summarize this", attachments: 1 },
+      visible: { text: "Summarize this", quotes: 1, attachments: 0 },
     },
     {
       name: "text with an annotation without a comment",
       displayText: "Inspect this",
       comments: [annotation],
       files: [],
-      visible: { text: "Inspect this", attachments: 1 },
+      visible: { text: "Inspect this", quotes: 1, attachments: 0 },
     },
     {
       name: "quote-only context without model framing",
       displayText: "",
       comments: [quote],
       files: [],
-      visible: { text: "", attachments: 1 },
+      visible: { text: "", preview: { type: "quote", text: "Earlier answer" }, quotes: 0, attachments: 0 },
     },
     {
       name: "trimmed text with mixed comments without double counting the context file",
       displayText: "  Check these\n",
       comments: [quote, annotation, file],
       files,
-      visible: { text: "Check these", attachments: 3 },
+      visible: { text: "Check these", quotes: 2, attachments: 1 },
     },
     {
       name: "pending edited text with the original preserved comments",
@@ -109,7 +112,7 @@ describe("queuedPromptRows", () => {
       comments: [quote, annotation, file],
       files,
       pending: true,
-      visible: { text: "edited", attachments: 3 },
+      visible: { text: "edited", quotes: 2, attachments: 1 },
     },
     {
       name: "pending context-only edit retains its raw edited text",
@@ -117,7 +120,38 @@ describe("queuedPromptRows", () => {
       comments: [quote],
       files: [],
       pending: true,
-      visible: { text: "edited", attachments: 1 },
+      visible: { text: "edited", quotes: 0, attachments: 1 },
+    },
+    {
+      name: "a quote's comment with the quote",
+      displayText: "",
+      comments: [{ ...quote, comment: " Is this still true? " }],
+      files: [],
+      visible: {
+        text: "",
+        preview: { type: "quote", text: "Earlier answer", comment: "Is this still true?" },
+        quotes: 0,
+        attachments: 0,
+      },
+    },
+    {
+      name: "a note in place of text",
+      displayText: "",
+      comments: [annotation],
+      files: [],
+      visible: {
+        text: "",
+        preview: { type: "note", label: "Save button", icon: "select-element" },
+        quotes: 0,
+        attachments: 0,
+      },
+    },
+    {
+      name: "the first quote in place of text, with the other quotes and notes counted",
+      displayText: "",
+      comments: [annotation, quote, { ...quote, text: "Later answer" }],
+      files,
+      visible: { text: "", preview: { type: "quote", text: "Earlier answer" }, quotes: 2, attachments: 1 },
     },
   ])("shows $name", ({ displayText, comments, files, pending, visible }) => {
     const item = {
@@ -176,7 +210,7 @@ describe("queuedPromptRows", () => {
 
     expect(queuedPromptRows([queued[0], other, later], [sent(), second])).toEqual([
       edited("msg_original"),
-      { id: "msg_other", text: "other edited", attachments: 1, pending: true },
+      { id: "msg_other", text: "other edited", quotes: 0, attachments: 1, pending: true },
       row(later, true),
     ])
   })
@@ -195,6 +229,20 @@ describe("queuedPromptAttachments", () => {
         files: [
           { data: "aGk=", mime: "image/png", source: { type: "inline" as const }, name: "shot.png" },
           { data: "aGk=", mime: "application/pdf", source: { type: "inline" as const } },
+          {
+            data: "YmJi",
+            mime: "image/png",
+            source: { type: "inline" as const },
+            name: "hero.png",
+            mention: { start: 0, end: 9, text: "@hero.png" },
+          },
+          {
+            data: "YmJi",
+            mime: "image/png",
+            source: { type: "inline" as const },
+            name: "hero.png",
+            mention: { start: 14, end: 23, text: "@hero.png" },
+          },
         ],
       },
     } satisfies SessionInboxInfo
@@ -214,7 +262,111 @@ describe("queuedPromptAttachments", () => {
         mime: "application/pdf",
         blob: { id: "data:application/pdf;base64,aGk=", url: "data:application/pdf;base64,aGk=" },
       },
+      {
+        type: "image",
+        id: "msg_original:file:2",
+        filename: "hero.png",
+        mime: "image/png",
+        blob: { id: "data:image/png;base64,YmJi", url: "data:image/png;base64,YmJi" },
+      },
     ])
+    expect(queuedPromptRows([item])[0]?.attachments).toBe(3)
+  })
+
+  test("restores app, TUI, and path attachment mentions as structured pills for queue edits", () => {
+    const sessionID = Session.ID.make("ses_0123456789abcdefghijklmnop")
+    const prefix = `@session:${sessionID} `
+    const displayText = `${prefix}@shot-2.png and [Image 1] with @clip-2.mp4`
+
+    const item = {
+      ...queued[0],
+      payload: {
+        text: displayText + "\nAttached file (@clip-2.mp4): `/tmp/clip.mp4`",
+        files: [
+          {
+            data: "AAA",
+            mime: "image/png",
+            source: { type: "inline" as const },
+            name: "shot.png",
+            mention: { start: prefix.length, end: prefix.length + 11, text: "@shot-2.png" },
+          },
+          {
+            data: "BBB",
+            mime: "image/png",
+            source: { type: "inline" as const },
+            name: "tui.png",
+            mention: { start: prefix.length + 16, end: prefix.length + 25, text: "[Image 1]" },
+          },
+        ],
+        metadata: {
+          displayText,
+          comments: [],
+          attachments: [
+            {
+              name: "clip.mp4",
+              mime: "video/mp4",
+              path: "/tmp/clip.mp4",
+              mentions: [{ start: prefix.length + 31, end: prefix.length + 42, text: "@clip-2.mp4" }],
+            },
+          ],
+        },
+      },
+    } satisfies SessionInboxInfo
+
+    const restored = queuedPrompt(item)
+    expect(isPristine(item, restored)).toBe(true)
+
+    // Degrading a pill to plain text is no longer pristine and does not re-link on buildPromptRequest.
+    const plain = restored.map((part) =>
+      part.type === "attachment" && part.content === "@shot-2.png"
+        ? { type: "text" as const, content: part.content, start: part.start, end: part.end }
+        : part,
+    )
+
+    expect(isPristine(item, plain)).toBe(false)
+
+    const request = buildPromptRequest({
+      prompt: restored,
+      context: [],
+      images: restored.flatMap((part) => (part.type === "image" ? [{ ...part, dataUrl: part.blob.url }] : [])),
+      text: displayText,
+      sessionDirectory: "/repo",
+    })
+
+    expect(request.displayText).toBe(displayText)
+    expect(request.files).toEqual([
+      {
+        uri: "data:image/png;base64,AAA",
+        mime: "image/png",
+        name: "shot.png",
+        mention: { start: prefix.length, end: prefix.length + 11, text: "@shot-2.png" },
+      },
+      {
+        uri: "data:image/png;base64,BBB",
+        mime: "image/png",
+        name: "tui.png",
+        mention: { start: prefix.length + 16, end: prefix.length + 25, text: "[Image 1]" },
+      },
+    ])
+    expect(request.attachments).toEqual([
+      {
+        name: "clip.mp4",
+        mime: "video/mp4",
+        path: "/tmp/clip.mp4",
+        mentions: [{ start: prefix.length + 31, end: prefix.length + 42, text: "@clip-2.mp4" }],
+      },
+    ])
+    expect(request.text).toContain("Attached file (@clip-2.mp4): `/tmp/clip.mp4`")
+
+    const unlinked = buildPromptRequest({
+      prompt: plain,
+      context: [],
+      images: plain.flatMap((part) => (part.type === "image" ? [{ ...part, dataUrl: part.blob.url }] : [])),
+      text: displayText,
+      sessionDirectory: "/repo",
+    })
+
+    expect(unlinked.files[0]).toEqual({ uri: "data:image/png;base64,AAA", mime: "image/png", name: "shot.png" })
   })
 
   test("undoQueuedPrompt pins media:<hash> attachments locally before inbox.cancel sweeps the server blob", async () => {

@@ -94,6 +94,16 @@ test("recovers project metadata after the connection to the server is dropped", 
   })
 
   const transport = createServerTransport({ http: { url: `http://127.0.0.1:${server.port}` } })
+  const originalSetTimeout = globalThis.setTimeout
+
+  const fastRetryTimeout = (fn: TimerHandler, ms?: number, ...args: unknown[]) => {
+    const delay = ms ?? 0
+
+    return originalSetTimeout(fn, delay >= 400 && delay <= 1_200 ? 0 : ms, ...args)
+  }
+
+  // SAFETY: test-only wrapper preserving the setTimeout signature while collapsing retry() backoff (500ms / 1000ms).
+  globalThis.setTimeout = Object.assign(fastRetryTimeout, originalSetTimeout) as typeof setTimeout
 
   try {
     const result = await new QueryClient({ defaultOptions: { queries: { retry: false } } }).fetchQuery(
@@ -105,6 +115,7 @@ test("recovers project metadata after the connection to the server is dropped", 
     expect(requests.filter((method) => method === "GET")).toHaveLength(1)
     expect(result).toMatchObject([{ id: "project", worktree: "/repo" }])
   } finally {
+    globalThis.setTimeout = originalSetTimeout
     server.stop(true)
   }
 })

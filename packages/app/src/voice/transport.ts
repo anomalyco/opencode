@@ -57,6 +57,8 @@ export class VoiceTransport {
       event: (event: VoiceEvent) => void
       levels: (input: number, output: number) => void
       dropped: () => void
+      outputVoice?: string
+      delegatorModel?: string
     },
   ) {
     // A media element pulls the remote track in Chromium. A Web Audio-only
@@ -252,23 +254,31 @@ export class VoiceTransport {
   }
 
   private async negotiate(viewing: VoiceJoinTarget, tail: string) {
+    const baseResponses = {
+      instructions: delegatorInstructions(viewing, tail),
+      tools,
+      reasoning: { effort: "low" as const },
+    }
+
+    // OpenAI's own GPT-Live models keep their tuned voice and delegator; other live servers pick their own defaults.
+    const openai = /^(?:opencode\/)?gpt-live/.test(this.model)
+    const delegatorModel = this.inputOptions.delegatorModel ?? (openai ? "gpt-6.1-sol" : undefined)
+    const outputVoice = this.inputOptions.outputVoice ?? (openai ? "marin" : undefined)
+
+    const responses = delegatorModel ? { model: delegatorModel, ...baseResponses } : baseResponses
+
+    const baseSession = {
+      model: this.model,
+      instructions: liveInstructions,
+      delegation: { type: "responses" as const, responses },
+    }
+
+    const session = outputVoice ? { ...baseSession, audio: { output: { voice: outputVoice } } } : baseSession
+
     const response = await this.inputOptions.voice.session(
       {
         model: this.model,
-        session: {
-          model: this.model,
-          instructions: liveInstructions,
-          audio: { output: { voice: "marin" } },
-          delegation: {
-            type: "responses",
-            responses: {
-              model: "gpt-6.1-sol",
-              instructions: delegatorInstructions(viewing, tail),
-              tools,
-              reasoning: { effort: "low" },
-            },
-          },
-        },
+        session,
         transport: { type: "webrtc", sdp: this.peer.localDescription!.sdp, dcid: 4 },
       },
       { signal: this.abort.signal },

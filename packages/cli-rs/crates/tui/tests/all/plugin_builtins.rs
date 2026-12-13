@@ -393,32 +393,23 @@ fn a_surface_hears_its_mounts_begin_and_end_in_order() {
     harness.app.press("escape");
     harness.wait_gone("exit shell mode");
     settle(&harness);
-    // The reads started as the two mounts ended are the plugin's: both answer, after their mounts went.
-    harness
-        .wait("the replies", || HEARD.with(|heard| heard.borrow().iter().filter(|line| *line == "reply").count()) == 2);
-    let log = mounts_and_first_views();
-    let views: Vec<u64> = log.iter().filter(|line| line.starts_with("view")).map(|line| generation(line)).collect();
-    assert!(views.len() == 2 && views[0] > opened && views[1] > views[0], "{log:?}");
-    let expected = [
-        format!("mount true {} ses_a shell true details true", views[0]),
-        format!("view {} shell true all", views[0]),
-        format!("mount false {opened} ses_a shell false details true"),
-        format!("mount true {} ses_a shell false details true", views[1]),
-        format!("view {} shell false all", views[1]),
-        format!("mount false {} ses_a shell true details true", views[0]),
-    ];
-    assert_eq!(log, expected);
+    // The mount takes each new input in place: it views again with it and hears no mount.
+    let log = heard();
+    assert!(!log.iter().any(|line| line.starts_with("mount")), "{log:?}");
+    let all = |line: &&String| line.split(' ').nth(4).is_some_and(|said| said.split(',').any(|heard| heard == "all"));
+    let shells: Vec<&str> = log.iter().filter(all).filter_map(|line| line.split(' ').nth(3)).collect();
+    assert_eq!(shells, ["true", "false"], "{log:?}");
     // The route mounts again: a mount of equal input, which only the notice's mount tells from the one it replaces.
     harness.tui.navigate((*harness.tui.route()).clone());
     settle(&harness);
     harness.wait("the reply", || HEARD.with(|heard| heard.borrow().iter().any(|line| line == "reply")));
     let log = mounts_and_first_views();
     let again = log.iter().find(|line| line.starts_with("view")).map(|line| generation(line)).unwrap_or_default();
-    assert!(again > views[1], "{log:?}");
+    assert!(again > opened, "{log:?}");
     let mut sorted = log.clone();
     sorted.sort();
     let mut expected = [
-        format!("mount false {} ses_a shell false details true", views[1]),
+        format!("mount false {opened} ses_a shell false details true"),
         format!("mount true {again} ses_a shell false details true"),
         format!("view {again} shell false all"),
     ];

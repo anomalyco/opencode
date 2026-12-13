@@ -76,7 +76,7 @@ impl Home {
 }
 
 fn footer_slot(tui: &Tui, footer: &View) -> opencode_plugin::SlotMount {
-    crate::plugins::host::slot(tui, footer, opencode_plugin::slot::HOME_FOOTER, &Default::default(), |_| {})
+    crate::plugins::host::slot(tui, footer, opencode_plugin::slot::HOME_FOOTER, &Default::default())
 }
 
 impl RouteView for Home {

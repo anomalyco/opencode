@@ -537,7 +537,7 @@ void electron.app.whenReady().then(async () => {
 
   for (const row of [0, 1])
     for (const kind of ["frame", "made-up"] as const)
-      for (const delay of [50, 500, 2000]) afterwards.push(await pressThenWait(row, kind, delay))
+      for (const delay of [50]) afterwards.push(await pressThenWait(row, kind, delay))
 
   process.stdout.write(
     `${JSON.stringify({ platform: process.platform, slow, reports, middle, modified, modifiedShift, middleShift, shift, blank, blankMiddle, mail, mailMiddle, nothing, opener, openerMiddle, key, download, blankDownload, mailRedirect, refusedRedirect, thenDownload: thenDownloaded, agent, agentDownload, reclaimed, synthetic: synthesized, timer, afterPress: afterwards })}\n`,

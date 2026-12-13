@@ -3,10 +3,13 @@ import type { SessionInfo } from "@opencode/client/promise"
 import type { HomeSessionRecord } from "./records"
 import {
   HOME_SESSION_LOOKUP_TIMEOUT_MS,
+  HOME_SESSION_SEARCH_DEBOUNCE_MS,
   INITIAL_HOME_SESSION_SEARCH_STATE,
   selectSearchExact,
   selectSearchLookingUp,
   selectSearchOpen,
+  selectSearchRemote,
+  selectSearchRemotePending,
   selectSearchValue,
   transitionHomeSessionSearch,
   type HomeSessionSearchEffect,
@@ -74,7 +77,7 @@ describe("home session search machine", () => {
 
   test("a session ID is looked up only while the server is connected", () => {
     const text = replay([scope("a\0", true), { type: "input.changed", value: "jump" }])
-    expect(text.effects).toEqual([])
+    expect(text.effects.some((effect) => effect.type === "lookup.start")).toBe(false)
     expect(selectSearchLookingUp(text.state)).toBe(false)
 
     const waiting = replay([scope("a\0", false), { type: "input.changed", value: SESSION_ID }])
@@ -109,9 +112,50 @@ describe("home session search machine", () => {
     expect(closed.effects).toEqual([{ type: "lookup.abort" }])
 
     const disposed = replay([{ type: "disposed" }], looking.state)
-    expect(disposed.effects).toEqual([{ type: "lookup.abort" }])
+    expect(disposed.effects).toEqual([{ type: "lookup.abort" }, { type: "remote.cancel" }])
     expect(
       transitionHomeSessionSearch(disposed.state, { type: "lookup.resolved", attempt: 1, record: record("/a") }).state,
     ).toBe(disposed.state)
+  })
+
+  test("typed text searches the server's titles once the user pauses, keeping the last search meanwhile", () => {
+    const typed = replay([scope("a\0"), { type: "input.changed", value: "au" }])
+    expect(typed.effects).toEqual([{ type: "remote.schedule", query: "au", delayMs: HOME_SESSION_SEARCH_DEBOUNCE_MS }])
+    expect(selectSearchRemotePending(typed.state)).toBe(true)
+
+    const searched = replay([{ type: "remote.due", query: "au" }], typed.state)
+    expect(selectSearchRemote(searched.state)).toBe("au")
+    expect(selectSearchRemotePending(searched.state)).toBe(false)
+
+    const longer = replay([{ type: "input.changed", value: "auth " }], searched.state)
+    expect(selectSearchRemote(longer.state)).toBe("au")
+    expect(longer.effects).toEqual([
+      { type: "remote.schedule", query: "auth", delayMs: HOME_SESSION_SEARCH_DEBOUNCE_MS },
+    ])
+
+    // A pause that ended for text the user has since changed is ignored.
+    expect(transitionHomeSessionSearch(longer.state, { type: "remote.due", query: "aut" }).state).toBe(longer.state)
+    expect(selectSearchRemote(replay([{ type: "remote.due", query: "auth" }], longer.state).state)).toBe("auth")
+  })
+
+  test("clearing the text or typing a session ID stops searching the server's titles", () => {
+    const searched = replay([scope("a\0"), { type: "input.changed", value: "au" }, { type: "remote.due", query: "au" }])
+
+    const cleared = replay([{ type: "input.changed", value: "" }], searched.state)
+    expect(selectSearchRemote(cleared.state)).toBe("")
+    expect(selectSearchRemotePending(cleared.state)).toBe(false)
+
+    const id = replay([{ type: "input.changed", value: SESSION_ID }], searched.state)
+    expect(selectSearchRemote(id.state)).toBe("")
+    expect(selectSearchRemotePending(id.state)).toBe(false)
+    expect(id.effects.some((effect) => effect.type === "remote.schedule")).toBe(false)
+  })
+
+  test("another server or project keeps the search text without waiting for another pause", () => {
+    const searched = replay([scope("a\0"), { type: "input.changed", value: "au" }, { type: "remote.due", query: "au" }])
+
+    const moved = replay([scope("b\0")], searched.state)
+    expect(selectSearchRemote(moved.state)).toBe("au")
+    expect(moved.effects).toEqual([])
   })
 })

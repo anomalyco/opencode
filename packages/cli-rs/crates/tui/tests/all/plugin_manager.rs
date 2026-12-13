@@ -427,15 +427,15 @@ fn the_managers_own_commands_open_nothing() {
 }
 
 #[test]
-fn the_slow_manager_cannot_be_disabled_from_its_toast() {
+fn a_slow_built_in_gets_no_toast_and_an_added_plugin_does() {
     let (harness, _) = open(&[]);
+    opencode_tui::plugins::host::add(&harness.tui, slowly().into());
     while harness.tui.toasts.current().is_some() {
         harness.tui.toasts.dismiss();
     }
-    opencode_plugin::Host::slow(&*harness.tui, ID, "2.0 ms a frame");
-    assert!(harness.tui.toasts.current().is_some_and(|toast| toast.action.is_none()));
-    harness.tui.toasts.dismiss();
     opencode_plugin::Host::slow(&*harness.tui, "opencode.stats", "2.0 ms a frame");
+    assert!(harness.tui.toasts.current().is_none());
+    opencode_plugin::Host::slow(&*harness.tui, "test.slowly", "2.0 ms a frame");
     assert!(harness.tui.toasts.current().is_some_and(|toast| toast.action.is_some()));
 }
 

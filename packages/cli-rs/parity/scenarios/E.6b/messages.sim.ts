@@ -2,7 +2,7 @@
 // one finished turn; `/compact` runs a real compaction (its summary must use the template's headings); a prompt
 // whose step fails with a provider error; another prompt, then `/undo` shows the revert banner. The step waiting to
 // retry is left out: a retry waits for its backoff in real time.
-import { defineSim } from "../../sim/scenario"
+import { defineSim, started } from "../../sim/scenario"
 
 const duration = { line: "· \\d.*", reason: "the turn duration depends on timing, also in length; the row ends there" }
 
@@ -21,8 +21,7 @@ export default defineSim({
     { items: [{ type: "textDelta", text: "Rewrote the lexer." }] },
   ],
   steps: [
-    // The TS footer shows "Finishing startup…" until startup ends, then the working directory.
-    { until: "/work " },
+    ...started("/work "),
     { until: "Simulated Model" },
     { type: "/compact" },
     { until: "/compact" },

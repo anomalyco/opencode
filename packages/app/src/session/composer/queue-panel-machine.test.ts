@@ -11,7 +11,7 @@ import {
   type QueuePanelState,
 } from "./queue-panel-machine"
 
-const row = (id: string): QueueRow => ({ id, text: `${id} text`, attachments: 0 })
+const row = (id: string): QueueRow => ({ id, text: `${id} text`, quotes: 0, attachments: 0 })
 
 const sync = (
   ids: string[],

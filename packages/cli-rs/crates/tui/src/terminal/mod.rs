@@ -396,7 +396,8 @@ fn apply_layer(tui: &Tui) {
     let weak = tui.weak();
     let command =
         |id: &str, run: fn(&Tui)| TuiCommand::new(id, bind!(weak, |tui, _, _| run(&tui))).group("Session").palette();
-    let in_session = Condition::when(bind!(weak, |tui| session(&tui).is_some()));
+    // Not while the media viewer covers the pane: it shows one session's media, over that session.
+    let in_session = Condition::when(bind!(weak, |tui| session(&tui).is_some() && !tui.media.viewer_open()));
     let commands = vec![
         command("terminal.toggle", toggle).title(if shown { "Hide terminal pane" } else { "Show terminal pane" }),
         command("terminal.select", pick).title("Select terminal"),

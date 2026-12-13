@@ -1,6 +1,10 @@
-import { expect, test } from "bun:test"
+import { afterEach, expect, jest, test } from "bun:test"
 import { Virtualizer } from "@tanstack/solid-virtual"
 import { observeElementOffsetReconnectAware } from "./observe-element-offset"
+
+afterEach(() => {
+  jest.useRealTimers()
+})
 
 test("restores a view observed before its first attachment", async () => {
   const frame = openFrame()
@@ -166,6 +170,7 @@ test("settles on the live offset after a write whose scroll event is still pendi
   route.append(viewport)
   document.body.append(route)
 
+  jest.useFakeTimers()
   const instance = attachedVirtualizer(viewport, { scrollOffset: 0, isScrollingResetDelay: 10 })
 
   const calls: [number, boolean][] = []
@@ -180,7 +185,7 @@ test("settles on the live offset after a write whose scroll event is still pendi
     viewport.dispatchEvent(new Event("scroll"))
     // A prepend anchor write lands before the reset delay; the browser has not dispatched its scroll event.
     viewport.scrollTop = 2_500
-    await new Promise((resolve) => setTimeout(resolve, 25))
+    jest.advanceTimersByTime(10)
 
     expect(calls).toEqual([
       [100, true],

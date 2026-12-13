@@ -75,7 +75,7 @@ fn load(tui: &Tui, loaded: Loaded, shown: Shown) {
             Ok::<_, opencode_api::error::Error>(pairing(&server?, &code?))
         },
         move |_, result| {
-            *loaded.borrow_mut() = Some(result.map_err(|error| error.to_string()));
+            *loaded.borrow_mut() = Some(result.map_err(|error| error.tui_message()));
             let Some((cx, body)) = shown.borrow().clone() else { return };
             let Some(cx) = cx.upgrade() else { return };
             fill(&cx, &body, loaded.borrow().as_ref());
@@ -162,7 +162,7 @@ fn content(cx: &DialogCx, value: &Pairing) -> View {
         return row;
     }
     let scroll =
-        ScrollBox::new(app).scrollbars(false).height((8.max(i32::from(height) - i32::from(height) / 4 - 6)) as u32);
+        cx.scroll_box().scrollbars(false).height((8.max(i32::from(height) - i32::from(height) / 4 - 6)) as u32);
     scroll.add(&row);
     cx.keep_scroll(&scroll);
     View::new(app).child(&scroll)

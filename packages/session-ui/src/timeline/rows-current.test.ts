@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import { Predicate } from "effect"
 import type { SessionMessageAssistant, SessionMessageAssistantTool, SessionMessageInfo } from "@opencode/client/promise"
-import { commentaryRuns } from "../storybook/current-session-fixtures"
-import { storyDocument, storyTool } from "../storybook/current-session-scenarios"
+import { commentaryRuns } from "../lab/current-session-fixtures"
+import { labDocument, labTool } from "../lab/current-session-scenarios"
 import { timelinePresets } from "./detail"
 import { createTimelineProjection, Timeline, TimelineRow } from "./projection"
 
@@ -257,14 +257,14 @@ describe("current session timeline rows", () => {
       { content: [active, { type: "text", text: "Answer" }], thinking: false },
       ...(["streaming", "running", "completed", "error"] as const).flatMap((status) =>
         ["shell", "read", "subagent", "question"].map((name) => ({
-          content: [active, storyTool("tool", name, status, {})],
+          content: [active, labTool("tool", name, status, {})],
           thinking: false,
         })),
       ),
     ]
 
     cases.forEach((profile) => {
-      const document = storyDocument(profile.content, true)
+      const document = labDocument(profile.content, true)
 
       const result = createTimelineProjection({
         sessionMessages: document.messages,
@@ -283,7 +283,7 @@ describe("current session timeline rows", () => {
 
     const rows = (content: SessionMessageAssistant["content"], busy: boolean) =>
       createTimelineProjection({
-        sessionMessages: storyDocument(content, busy).messages,
+        sessionMessages: labDocument(content, busy).messages,
         status: { type: busy ? "busy" : "idle" },
         reasoningMode: "compact",
         timelineDetail: timelinePresets[2].value,
@@ -304,11 +304,11 @@ describe("current session timeline rows", () => {
       "AssistantPart",
     ])
     expect(
-      rows([thought, storyTool("read", "read", "running", { filePath: "package.json" })], true).map((row) => row._tag),
+      rows([thought, labTool("read", "read", "running", { filePath: "package.json" })], true).map((row) => row._tag),
     ).toEqual(["UserMessage", "AssistantPart"])
     expect(rows([thought], false).map((row) => row._tag)).toEqual(["UserMessage", "AssistantPart"])
 
-    const failed = storyDocument([thought], true)
+    const failed = labDocument([thought], true)
 
     const messages = failed.messages.map((message) =>
       message.type === "assistant" ? { ...message, error: { type: "provider.error", message: "Failed" } } : message,
@@ -336,7 +336,7 @@ describe("current session timeline rows", () => {
   })
 
   test("stops thinking on idle, message completion, errors and retries", () => {
-    const document = storyDocument([{ type: "reasoning", text: "Current thought" }], true)
+    const document = labDocument([{ type: "reasoning", text: "Current thought" }], true)
     expect(
       Timeline.constructSessionMessageRows(document.messages, true, { type: "idle" }).rows.map((row) => row._tag),
     ).toEqual(["UserMessage", "AssistantPart"])
@@ -361,10 +361,10 @@ describe("current session timeline rows", () => {
   })
 
   test("uses the latest reasoning part and groups earlier thoughts with tools", () => {
-    const document = storyDocument(
+    const document = labDocument(
       [
         { type: "reasoning", text: "Old thought", time: { created: 1, completed: 2 } },
-        storyTool("read", "read", "completed", {}),
+        labTool("read", "read", "completed", {}),
         { type: "reasoning", text: "New thought", time: { created: 3 } },
       ],
       true,
@@ -379,7 +379,7 @@ describe("current session timeline rows", () => {
   })
 
   test("keeps actual thinking with the active prompt above an undelivered prompt", () => {
-    const document = storyDocument([{ type: "reasoning", text: "Active thought" }], true)
+    const document = labDocument([{ type: "reasoning", text: "Active thought" }], true)
 
     const result = Timeline.constructSessionMessageRows(
       [...document.messages, { type: "user", id: "queued", text: "Next task", time: { created: 10 } }],
@@ -399,7 +399,7 @@ describe("current session timeline rows", () => {
   })
 
   test("places live status, then a queued compaction, after the active turn and before undelivered prompts", () => {
-    const document = storyDocument([{ type: "text", text: "Working" }], true)
+    const document = labDocument([{ type: "text", text: "Working" }], true)
 
     const result = Timeline.constructSessionMessageRows(
       [...document.messages, { type: "user", id: "queued", text: "Next task", time: { created: 10 } }],
@@ -425,7 +425,7 @@ describe("current session timeline rows", () => {
   })
 
   test("places a queued compaction ahead of a pending notice, which the server delivers after it", () => {
-    const document = storyDocument([{ type: "text", text: "Working" }], true)
+    const document = labDocument([{ type: "text", text: "Working" }], true)
 
     const notice = {
       id: "notice",
@@ -457,7 +457,7 @@ describe("current session timeline rows", () => {
   })
 
   test("keeps a grouped undelivered notice out of accepted work and spaced from it", () => {
-    const document = storyDocument([{ type: "text", text: "Working" }], true)
+    const document = labDocument([{ type: "text", text: "Working" }], true)
 
     const notice = {
       id: "notice",
@@ -486,7 +486,7 @@ describe("current session timeline rows", () => {
   })
 
   test("keeps live thinking above a notice that arrives while it streams", () => {
-    const document = storyDocument([{ type: "reasoning", text: "Active thought" }], true)
+    const document = labDocument([{ type: "reasoning", text: "Active thought" }], true)
 
     const notice = {
       id: "notice",
@@ -511,10 +511,10 @@ describe("current session timeline rows", () => {
   })
 
   test.each(["shell", "execute", "subagent"])("does not hide active %s behind a preceding thought", (name) => {
-    const document = storyDocument(
+    const document = labDocument(
       [
         { type: "reasoning", text: "Finished thought", time: { created: 1, completed: 2 } },
-        storyTool("active", name, "running", {}),
+        labTool("active", name, "running", {}),
       ],
       true,
     )
@@ -534,7 +534,7 @@ describe("current session timeline rows", () => {
         type: "assistant",
         agent: "build",
         model: { id: "model", providerID: "provider" },
-        content: [storyTool("tool_read", "read", "completed", {})],
+        content: [labTool("tool_read", "read", "completed", {})],
         time: { created: 2, completed: 3 },
       },
       { id: "msg_moved", type: "location-switched", location: { directory: "/tmp/next" }, time: { created: 4 } },
@@ -573,7 +573,7 @@ describe("current session timeline rows", () => {
         type: "assistant",
         agent: "build",
         model: { id: "model", providerID: "provider" },
-        content: [storyTool(`${messageID}_read`, "read", "completed", {})],
+        content: [labTool(`${messageID}_read`, "read", "completed", {})],
         time: { created, completed: created },
       }) satisfies SessionMessageInfo
 
@@ -639,13 +639,13 @@ describe("current session timeline rows", () => {
 
     const source = [
       { id: "msg_user", type: "user", text: "fix", time: { created: 1 } },
-      step("msg_a1", [{ type: "text", text: "Checking." }, storyTool("tool_read", "read", "completed", {})]),
+      step("msg_a1", [{ type: "text", text: "Checking." }, labTool("tool_read", "read", "completed", {})]),
       step("msg_a2", [
         { type: "text", text: "Checks pass.", native: { phase: "commentary" } },
         { type: "text", text: "Fixed." },
       ]),
       { id: "msg_stop", type: "user", text: "stop", time: { created: 4 } },
-      step("msg_a3", [{ type: "text", text: "Looking." }, storyTool("tool_grep", "grep", "completed", {})]),
+      step("msg_a3", [{ type: "text", text: "Looking." }, labTool("tool_grep", "grep", "completed", {})]),
     ] satisfies SessionMessageInfo[]
 
     const rows = Timeline.constructSessionMessageRows(
@@ -1224,20 +1224,25 @@ describe("current session timeline rows", () => {
     {
       name: "default",
       grouped: false,
-      groups: [["context", "read", "grep"], ["part", "agent_1"], ["part", "agent_2"], ["context", "glob", "read_2"]],
+      groups: [
+        ["context", "read", "grep"],
+        ["part", "agent_1"],
+        ["part", "agent_2"],
+        ["context", "glob", "read_2"],
+      ],
     },
     { name: "opted in", grouped: true, groups: [["context", "read", "grep", "agent_1", "agent_2", "glob", "read_2"]] },
   ])("gives each subagent its own row unless subagent grouping is enabled ($name)", (input) => {
     const compact = timelinePresets.find((preset) => preset.id === "compact")!.value
 
     const rows = Timeline.constructSessionMessageRows(
-      storyDocument([
-        storyTool("read", "read", "completed", { path: "src/a.ts" }),
-        storyTool("grep", "grep", "completed", { pattern: "agent" }),
-        storyTool("agent_1", "subagent", "completed", { agent: "explore", description: "Map the code" }),
-        storyTool("agent_2", "subagent", "completed", { agent: "general", description: "Check the tests" }),
-        storyTool("glob", "glob", "completed", { pattern: "*.ts" }),
-        storyTool("read_2", "read", "completed", { path: "src/b.ts" }),
+      labDocument([
+        labTool("read", "read", "completed", { path: "src/a.ts" }),
+        labTool("grep", "grep", "completed", { pattern: "agent" }),
+        labTool("agent_1", "subagent", "completed", { agent: "explore", description: "Map the code" }),
+        labTool("agent_2", "subagent", "completed", { agent: "general", description: "Check the tests" }),
+        labTool("glob", "glob", "completed", { pattern: "*.ts" }),
+        labTool("read_2", "read", "completed", { path: "src/b.ts" }),
       ]).messages,
       true,
       { type: "idle" },
@@ -1264,17 +1269,17 @@ describe("current session timeline rows", () => {
 
   test("merges adjacent separate reads into one read row split by other parts", () => {
     const rows = Timeline.constructSessionMessageRows(
-      storyDocument([
-        storyTool("read_1", "read", "completed", { path: "src/a.ts" }),
-        storyTool("read_2", "read", "running", { path: "src/b.ts", limit: 120 }),
+      labDocument([
+        labTool("read_1", "read", "completed", { path: "src/a.ts" }),
+        labTool("read_2", "read", "running", { path: "src/b.ts", limit: 120 }),
         { type: "reasoning", text: "Keep reading." },
-        storyTool("read_3", "read", "completed", { path: "src/c.ts" }),
-        storyTool("read_image", "read", "completed", { path: "src/logo.png" }),
-        storyTool("read_failed", "read", "error", { path: "src/missing.ts" }),
-        storyTool("read_4", "read", "completed", { path: "src/d.ts" }),
-        storyTool("read_5", "read", "completed", { path: "src/e.ts" }),
-        storyTool("glob", "glob", "completed", { pattern: "*.ts" }),
-        storyTool("read_6", "read", "completed", { path: "src/f.ts" }),
+        labTool("read_3", "read", "completed", { path: "src/c.ts" }),
+        labTool("read_image", "read", "completed", { path: "src/logo.png" }),
+        labTool("read_failed", "read", "error", { path: "src/missing.ts" }),
+        labTool("read_4", "read", "completed", { path: "src/d.ts" }),
+        labTool("read_5", "read", "completed", { path: "src/e.ts" }),
+        labTool("glob", "glob", "completed", { pattern: "*.ts" }),
+        labTool("read_6", "read", "completed", { path: "src/f.ts" }),
       ]).messages,
       true,
       { type: "idle" },
@@ -1310,7 +1315,7 @@ describe("current session timeline rows", () => {
 
   test.each(["shell", "execute", "subagent"])("keeps %s in an existing group throughout execution", (name) => {
     const initial = createTimelineProjection({
-      sessionMessages: storyDocument([storyTool("earlier", "read", "completed", {})]).messages,
+      sessionMessages: labDocument([labTool("earlier", "read", "completed", {})]).messages,
       status: { type: "busy" },
       reasoningMode: "hidden",
     })
@@ -1326,9 +1331,9 @@ describe("current session timeline rows", () => {
     phases.reduce((previousRows, phase, index) => {
       const result = createTimelineProjection({
         sessionMessages: [
-          ...storyDocument([storyTool("earlier", "read", "completed", {})]).messages,
-          ...storyDocument([
-            storyTool("active", name, phase.status, {}, "metadata" in phase ? { metadata: phase.metadata } : {}),
+          ...labDocument([labTool("earlier", "read", "completed", {})]).messages,
+          ...labDocument([
+            labTool("active", name, phase.status, {}, "metadata" in phase ? { metadata: phase.metadata } : {}),
           ])
             .messages.filter((message) => message.type === "assistant")
             .map((message) => ({ ...message, id: "next-step" })),
@@ -1364,13 +1369,13 @@ describe("current session timeline rows", () => {
     { name: "shell", separator: "reasoning", showReasoning: false, types: ["context"] },
   ] as const)("respects active tool grouping boundaries: %j", (profile) => {
     const content = [
-      storyTool("earlier", "read", "completed", {}),
+      labTool("earlier", "read", "completed", {}),
       ...(profile.separator ? [{ type: profile.separator, text: "Visible boundary" }] : []),
-      storyTool("active", profile.name, "running", {}),
+      labTool("active", profile.name, "running", {}),
     ]
 
     const rows = Timeline.constructSessionMessageRows(
-      storyDocument(content).messages,
+      labDocument(content).messages,
       profile.showReasoning ?? false,
       { type: "busy" },
       undefined,
@@ -1585,7 +1590,7 @@ describe("current session timeline rows", () => {
         type: "assistant",
         agent: "build",
         model: { id: "model", providerID: "provider" },
-        content: [storyTool("tool_read", "read", "completed", {})],
+        content: [labTool("tool_read", "read", "completed", {})],
         finish: "tool-calls",
         time: { created: 2, completed: 3 },
       },
@@ -1779,6 +1784,219 @@ describe("current session timeline rows", () => {
     expect(refused("provider.budget-limit")).toEqual(
       new TimelineRow.Error({ userMessageID: "msg_user", text: "Budget reached.", kind: "budget-limit" }),
     )
+  })
+
+  test("marks OpenCode Go refusing for its standing when Console offers a step", () => {
+    const user = { id: "msg_user", type: "user", text: "prompt", time: { created: 1 } } satisfies SessionMessageInfo
+    const message = "An active OpenCode Go subscription is required to use OpenCode Go models."
+
+    const refused = (metadata: {
+      workspace: string
+      reason: string
+      product?: string
+      resumesAt?: string
+      action?: { kind: string; url: string }
+    }) =>
+      Timeline.constructSessionMessageRows(
+        [
+          user,
+          {
+            id: "msg_assistant",
+            type: "assistant",
+            agent: "build",
+            model: { id: "glm-5", providerID: "opencode-go" },
+            content: [],
+            finish: "error",
+            error: {
+              type: "provider.go-access",
+              message,
+              status: 403,
+              response: { body: JSON.stringify({ error: { type: "permission_error", message }, metadata }) },
+            },
+            time: { created: 2, completed: 3 },
+          },
+        ],
+        true,
+        { type: "idle" },
+      ).rows.at(-1)
+
+    const action = { kind: "renew", url: "https://opencode.ai/console/wrk_go/go?comeback=1" }
+
+    expect(refused({ workspace: "wrk_go", reason: "ended", action })).toEqual(
+      new TimelineRow.Error({
+        userMessageID: "msg_user",
+        text: message,
+        kind: "go-ended",
+        goActionKind: "renew",
+        goActionURL: "https://opencode.ai/console/wrk_go/go?comeback=1",
+      }),
+    )
+    // The step is kept so the line links it after a reload, but only when it opens OpenCode Console over HTTPS.
+    expect(
+      refused({
+        workspace: "wrk_go",
+        reason: "lapsed",
+        action: { kind: "pay", url: "https://opencode.ai/console/wrk_go/go?pay=next-month" },
+      }),
+    ).toMatchObject({
+      kind: "go-lapsed",
+      goActionKind: "pay",
+      goActionURL: "https://opencode.ai/console/wrk_go/go?pay=next-month",
+    })
+    expect(
+      refused({ workspace: "wrk_go", reason: "ended", action: { kind: "renew", url: "https://example.com/go" } }),
+    ).toEqual(new TimelineRow.Error({ userMessageID: "msg_user", text: message }))
+    expect(refused({ workspace: "wrk_go", reason: "lapsed", action })).toMatchObject({ kind: "go-lapsed" })
+    expect(refused({ workspace: "wrk_go", reason: "ended", product: "go-teams", action })).toMatchObject({
+      kind: "go-ended",
+      goProduct: "go-teams",
+    })
+    expect(refused({ workspace: "wrk_go", reason: "ended", product: "go-plus", action })).toMatchObject({
+      kind: "go-ended",
+      goProduct: "go-plus",
+    })
+    expect(refused({ workspace: "wrk_go", reason: "ended", product: "go", action })).toEqual(
+      new TimelineRow.Error({
+        userMessageID: "msg_user",
+        text: message,
+        kind: "go-ended",
+        goActionKind: "renew",
+        goActionURL: "https://opencode.ai/console/wrk_go/go?comeback=1",
+      }),
+    )
+    expect(
+      refused({ workspace: "wrk_go", reason: "paused", resumesAt: "2027-01-10T00:00:00.000Z", action }),
+    ).toMatchObject({ kind: "go-paused", resetAt: Date.UTC(2027, 0, 10) })
+    // Without an offered step it stays the plain error.
+    expect(refused({ workspace: "wrk_go", reason: "none" })).toEqual(
+      new TimelineRow.Error({ userMessageID: "msg_user", text: message }),
+    )
+  })
+
+  test("reads OpenCode Console's empty balance as a line with its Add balance step, and other 402s as errors", () => {
+    const user = { id: "msg_user", type: "user", text: "prompt", time: { created: 1 } } satisfies SessionMessageInfo
+    const message = "Your OpenCode Go limit is used up. Use balance is on, but your balance is empty."
+    const billing = "https://opencode.ai/console/wrk_go/billing?credits=1"
+
+    const refused = (metadata: { workspace?: string; source?: string; action?: { kind: string; url: string } }) =>
+      Timeline.constructSessionMessageRows(
+        [
+          user,
+          {
+            id: "msg_assistant",
+            type: "assistant",
+            agent: "build",
+            model: { id: "glm-5", providerID: "opencode-go" },
+            content: [],
+            finish: "error",
+            error: {
+              type: "provider.quota",
+              message,
+              status: 402,
+              response: {
+                body: JSON.stringify({ type: "error", error: { type: "CreditsError", message }, metadata }),
+              },
+            },
+            time: { created: 2, completed: 3 },
+          },
+        ],
+        true,
+        { type: "idle" },
+      ).rows.at(-1)
+
+    expect(
+      refused({ workspace: "wrk_go", source: "go_balance", action: { kind: "add_balance", url: billing } }),
+    ).toEqual(
+      new TimelineRow.Error({
+        userMessageID: "msg_user",
+        text: message,
+        kind: "go-balance",
+        goActionKind: "add_balance",
+        goActionURL: billing,
+      }),
+    )
+    expect(refused({ workspace: "wrk_go", source: "balance" })).toEqual(
+      new TimelineRow.Error({ userMessageID: "msg_user", text: message, kind: "balance" }),
+    )
+    // A step this client doesn't know, a link off OpenCode Console or a body without Console's metadata stays an error.
+    expect(refused({ workspace: "wrk_go", source: "go_balance", action: { kind: "top_up", url: billing } })).toEqual(
+      new TimelineRow.Error({ userMessageID: "msg_user", text: message }),
+    )
+    expect(
+      refused({ source: "go_balance", action: { kind: "add_balance", url: "https://example.com/billing" } }),
+    ).toEqual(new TimelineRow.Error({ userMessageID: "msg_user", text: message }))
+    expect(refused({ workspace: "wrk_go" })).toEqual(
+      new TimelineRow.Error({ userMessageID: "msg_user", text: message }),
+    )
+  })
+
+  test("keeps both steps a Go usage limit offers, Use balance and Go Plus, for its line", () => {
+    const user = { id: "msg_user", type: "user", text: "prompt", time: { created: 1 } } satisfies SessionMessageInfo
+    const page = "https://opencode.ai/console/wrk_go/go"
+
+    const limited = (metadata: {
+      workspace: string
+      limitName: string
+      product: string
+      action?: { kind: string; url: string }
+      secondary?: { kind: string; url: string }
+    }) =>
+      Timeline.constructSessionMessageRows(
+        [
+          user,
+          {
+            id: "msg_assistant",
+            type: "assistant",
+            agent: "build",
+            model: { id: "glm-5", providerID: "opencode-go" },
+            content: [],
+            finish: "error",
+            error: {
+              type: "provider.go-limit",
+              message: "OpenCode Go usage limit reached",
+              status: 429,
+              response: {
+                body: JSON.stringify({
+                  type: "error",
+                  error: { type: "GoUsageLimitError", message: "OpenCode Go usage limit reached" },
+                  metadata,
+                }),
+              },
+            },
+            time: { created: 2, completed: 3 },
+          },
+        ],
+        true,
+        { type: "idle" },
+      ).rows.at(-1)
+
+    expect(
+      limited({
+        workspace: "wrk_go",
+        limitName: "5 hour",
+        product: "go",
+        action: { kind: "extra_usage", url: `${page}?use_balance=1` },
+        secondary: { kind: "upgrade", url: `${page}?upgrade=1` },
+      }),
+    ).toMatchObject({
+      kind: "go-limit",
+      goWindow: "5 hour",
+      goUseBalance: `${page}?use_balance=1`,
+      goUpgrade: `${page}?upgrade=1`,
+    })
+    // Go Plus and Go Teams owners get Use balance alone; a plain member or service key gets neither.
+    expect(
+      limited({
+        workspace: "wrk_go",
+        limitName: "weekly",
+        product: "go-teams",
+        action: { kind: "extra_usage", url: `${page}?use_balance=1` },
+      }),
+    ).toMatchObject({ goUseBalance: `${page}?use_balance=1`, goUpgrade: undefined, goProduct: "go-teams" })
+    expect(limited({ workspace: "wrk_go", limitName: "monthly", product: "go" })).toMatchObject({
+      goUseBalance: undefined,
+      goUpgrade: undefined,
+    })
   })
 
   test("summarizes a turn's changed files after the idle marker that ends it", () => {

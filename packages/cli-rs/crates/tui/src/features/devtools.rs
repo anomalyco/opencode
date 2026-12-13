@@ -645,10 +645,7 @@ impl Bar {
                 if let Some(map) = value.as_object_mut() {
                     map.insert("id".into(), json!(id.0));
                     map.insert("status".into(), json!(format!("{:?}", data.status(id)).to_lowercase()));
-                    map.insert(
-                        "permissions".into(),
-                        serde_json::to_value(data.permissions(id).unwrap_or_default()).unwrap_or_default(),
-                    );
+                    map.insert("permissions".into(), serde_json::to_value(data.permissions(id)).unwrap_or_default());
                 }
                 value
             })

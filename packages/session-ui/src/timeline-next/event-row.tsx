@@ -6,6 +6,7 @@ import { useData } from "../context/data"
 import { taskAgentName } from "../tools/tool-renderer"
 import { factsOf, summarize } from "../timeline/facts"
 import { verbKeys, type TimelineEvent } from "./events"
+import { RepeatBadge } from "./tools/codemode-tools"
 
 /**
  * A run of background shells. Opening its summary lists each command and links back to its call.
@@ -160,6 +161,7 @@ export function TimelineEventItem(props: { event: TimelineEvent; onRevealShell?:
           {props.event.title}
         </bdi>
       </Show>
+      <RepeatBadge count={props.event.count} />
       <Show when={props.event.failed && props.event.kind === "shell"}>
         <Badge variant="danger">{i18n.t("ui.toolErrorCard.failed")}</Badge>
       </Show>

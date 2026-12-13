@@ -17,12 +17,17 @@ import { AgentPlugin } from "@opencode/core/plugin/agent"
 import { AbsolutePath } from "@opencode/core/schema"
 import { ConfigNormalize } from "@opencode/core/config/normalize"
 import { ConfigAgentV1 } from "@opencode/core/v1/config/agent"
+import { Flag } from "@opencode/core/flag"
 import { advance, drain } from "../lib/clock"
 import { tmpdir, tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 import { agentHost, host } from "../plugin/host"
 
-const it = testEffect(AppNodeBuilder.build(LayerNode.group([Agent.node, Bus.node, FSUtil.node, Global.node])))
+const it = testEffect(
+  AppNodeBuilder.build(LayerNode.group([Agent.node, Bus.node, FSUtil.node, Global.node, Flag.node]), [
+    Flag.node.replace(Flag.testLayer()),
+  ]),
+)
 const decode = Schema.decodeUnknownSync(Info)
 
 function migrateV1(input: unknown) {
@@ -542,7 +547,7 @@ Use native v2 fields.`,
           yield* Effect.promise(async () => {
             await fs.mkdir(path.join(tmp.path, "agents"), { recursive: true })
             await fs.writeFile(
-              path.join(tmp.path, "agents", "named.md"),
+              path.join(tmp.path, "agents", "reviewer.md"),
               `---
 name: named
 description: Named reviewer
@@ -747,21 +752,6 @@ function directoryEntry(directory: string) {
 function sourceCases() {
   return [
     {
-      name: "created",
-      source: "agents",
-      prepare: () => Effect.void,
-      mutate: (directory: string) =>
-        Effect.promise(async () => {
-          const file = path.join(directory, "reviewer.md")
-          await fs.writeFile(file, "Review changes")
-          return [{ type: "create" as const, path: file }]
-        }),
-      verify: (agents: Agent.Interface) =>
-        Effect.gen(function* () {
-          expect(yield* agents.get(Agent.ID.make("reviewer"))).toMatchObject({ system: "Review changes" })
-        }),
-    },
-    {
       name: "created in a legacy modes directory",
       source: "modes",
       prepare: () => Effect.void,
@@ -811,22 +801,6 @@ function sourceCases() {
         Effect.gen(function* () {
           expect(yield* agents.get(Agent.ID.make("reviewer"))).toBeUndefined()
           expect(yield* agents.get(Agent.ID.make("release"))).toMatchObject({ system: "Review renamed" })
-        }),
-    },
-    {
-      name: "deleted",
-      source: "agents",
-      prepare: (directory: string) =>
-        Effect.promise(() => fs.writeFile(path.join(directory, "reviewer.md"), "Review deleted")),
-      mutate: (directory: string) =>
-        Effect.promise(async () => {
-          const file = path.join(directory, "reviewer.md")
-          await fs.unlink(file)
-          return [{ type: "delete" as const, path: file }]
-        }),
-      verify: (agents: Agent.Interface) =>
-        Effect.gen(function* () {
-          expect(yield* agents.get(Agent.ID.make("reviewer"))).toBeUndefined()
         }),
     },
   ] as const

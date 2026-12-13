@@ -228,6 +228,31 @@ function without(entries: Readonly<Record<string, SessionTabLoad>>, key: string)
   return Object.keys(next).length === 0 ? EMPTY_ENTRIES : next
 }
 
+export function sameSessionTabSnapshot(a: SessionTabSnapshot, b: SessionTabSnapshot) {
+  return (
+    a.key === b.key &&
+    a.server === b.server &&
+    a.sessionID === b.sessionID &&
+    a.active === b.active &&
+    a.pending === b.pending &&
+    a.cached === b.cached &&
+    a.missing === b.missing &&
+    a.persistedTitle === b.persistedTitle &&
+    a.serverReady === b.serverReady &&
+    a.connected === b.connected
+  )
+}
+
+export function sameSessionTabView(a: SessionTabView, b: SessionTabView) {
+  return (
+    a.phase === b.phase &&
+    a.visible === b.visible &&
+    a.session === b.session &&
+    a.fallbackTitle === b.fallbackTitle &&
+    a.fallbackDirectory === b.fallbackDirectory
+  )
+}
+
 function unchanged(state: SessionTabLoadsState): SessionTabLoadsTransition {
   return { state, effects: [] }
 }

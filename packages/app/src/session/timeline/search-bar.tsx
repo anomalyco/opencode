@@ -64,29 +64,31 @@ export function TimelineSearchBar(props: { controller: TimelineSearchController 
               {c.result.activeDisplay()}/{c.result.count()}
             </span>
           </Show>
-          <For each={[-1, 1]}>
-            {(delta) => (
-              <button
-                type="button"
-                class="flex size-5 shrink-0 self-center items-center justify-center rounded-[4px] border-0 bg-transparent p-0 text-v2-icon-icon-muted hover:bg-v2-overlay-simple-overlay-hover active:bg-v2-overlay-simple-overlay-pressed focus-visible:-outline-offset-2 disabled:pointer-events-none disabled:opacity-40"
-                disabled={c.result.count() === 0}
-                aria-label={delta < 0 ? c.result.previousLabel() : c.result.nextLabel()}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => c.result.move(delta)}
-              >
-                <Icon name="chevron-down" classList={{ "rotate-180": delta < 0 }} />
-              </button>
-            )}
-          </For>
-          <button
-            type="button"
-            class="-me-1 flex size-5 shrink-0 self-center items-center justify-center rounded-[4px] border-0 bg-transparent p-0 text-v2-icon-icon-muted hover:bg-v2-overlay-simple-overlay-hover active:bg-v2-overlay-simple-overlay-pressed focus-visible:-outline-offset-2"
-            aria-label={c.query.placeholder()}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => c.query.close()}
-          >
-            <Icon name="close" />
-          </button>
+          <div class="flex shrink-0 self-center items-center">
+            <For each={[-1, 1]}>
+              {(delta) => (
+                <button
+                  type="button"
+                  class="flex size-5 shrink-0 self-center items-center justify-center rounded-[4px] border-0 bg-transparent p-0 text-v2-icon-icon-muted hover:bg-v2-overlay-simple-overlay-hover active:bg-v2-overlay-simple-overlay-pressed focus-visible:-outline-offset-2 disabled:pointer-events-none disabled:opacity-40"
+                  disabled={c.result.count() === 0}
+                  aria-label={delta < 0 ? c.result.previousLabel() : c.result.nextLabel()}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => c.result.move(delta)}
+                >
+                  <Icon name="chevron-down" classList={{ "rotate-180": delta < 0 }} />
+                </button>
+              )}
+            </For>
+            <button
+              type="button"
+              class="-me-1 flex size-5 shrink-0 self-center items-center justify-center rounded-[4px] border-0 bg-transparent p-0 text-v2-icon-icon-muted hover:bg-v2-overlay-simple-overlay-hover active:bg-v2-overlay-simple-overlay-pressed focus-visible:-outline-offset-2"
+              aria-label={c.query.placeholder()}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => c.query.close()}
+            >
+              <Icon name="close" />
+            </button>
+          </div>
         </div>
       </div>
     </Show>

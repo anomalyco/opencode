@@ -4,8 +4,6 @@ import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { Session } from "@opencode/schema/session"
 import { Effect, Schema } from "effect"
-import { Config } from "../../config.js"
-import { ConfigEntryObserver } from "../../config/plugin/entry-observer.js"
 import { Flag } from "../../flag.js"
 import { SessionMessage } from "../../session/message.js"
 import { SessionSearch } from "../../session/search.js"
@@ -54,12 +52,9 @@ export const ReadInput = Schema.Struct({
 export const Plugin = {
   id: "opencode.tool.session-search",
   effect: Effect.fn("SessionSearchTools.Plugin")(function* (ctx: Context) {
-    const config = yield* Config.Service
     const search = yield* SessionSearch.Service
-    // Internal plugins are not re-run on config changes, so reload the tool transform instead.
-    const loaded = yield* ConfigEntryObserver.observe(config, ctx.event, ctx.tool.reload())
     const flags = yield* Flag.Service
-    const enabled = () => flags.resolve(loaded.entries).sqlite_fts.enabled
+    const enabled = () => flags.current().sqlite_fts.enabled
     const failure = (error: { readonly message: string }) => new ToolFailure({ message: error.message, error })
 
     yield* ctx.tool
@@ -71,14 +66,12 @@ export const Plugin = {
             'Find the user\'s past sessions, in this project unless scope is "all". With query: full-text search over session titles, user and assistant messages, and compaction summaries. Matches any query word, ranked so messages with more and rarer words come first; supports "exact phrase", prefix*, AND, OR, NOT. Returns the best-matching sessions with up to 3 snippets and messageIDs each. Without query: lists sessions, most recently updated first. Filter either way by directory. Follow up with opencode.session.read({ sessionID, messageID }).',
           input: SearchInput,
           output: SessionSearch.SearchOutput,
-          options: { namespace: "opencode.session", codemode: true },
+          options: { namespace: "opencode.session", codemode: { idempotent: true } },
           execute: (input) =>
-            search
-              .search({ ...input, projectID: input.scope === "all" ? undefined : ctx.location.project.id })
-              .pipe(
-                Effect.map((output) => ({ output })),
-                Effect.mapError(failure),
-              ),
+            search.search({ ...input, projectID: input.scope === "all" ? undefined : ctx.location.project.id }).pipe(
+              Effect.map((output) => ({ output })),
+              Effect.mapError(failure),
+            ),
         })
         editor.add({
           name: "read",
@@ -86,7 +79,7 @@ export const Plugin = {
             'Read messages from one session, including history from before compaction. With messageID (from opencode.session.search), returns messages around it; direction "before" or "after" reads only one side. Without messageID, reads the newest messages, or the oldest with direction "after". Tool calls are one-line summaries in calls unless full is true. To keep reading, pass older as messageID with direction "before", or newer with direction "after"; pages never repeat.',
           input: ReadInput,
           output: SessionSearch.ReadOutput,
-          options: { namespace: "opencode.session", codemode: true },
+          options: { namespace: "opencode.session", codemode: { idempotent: true } },
           execute: (input) =>
             search.read(input).pipe(
               Effect.map((output) => ({ output })),

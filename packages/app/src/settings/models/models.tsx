@@ -1,9 +1,9 @@
 import { useFilteredList } from "@opencode/ui/hooks"
 import { Switch } from "@opencode/ui/switch"
 import {
+  batch,
   type Component,
   createEffect,
-  createMemo,
   createSignal,
   For,
   type JSX,
@@ -15,13 +15,13 @@ import {
 import { Schema } from "effect"
 import { Persistence } from "@/runtime/persistence/schema"
 import { useLanguage } from "@/runtime/i18n/language"
-import { useModels } from "@/providers/models/models"
+import { isFreeModel, useModels } from "@/providers/models/models"
 import { useServerSDK } from "@/runtime/server/client"
 import { popularProviders } from "@/providers/catalog/providers"
 import { Persist, persisted } from "@/runtime/persistence/storage"
 import { SettingsList } from "@/settings/list"
 import { SettingsRow } from "@/settings/row"
-import { CONSOLE_GROUP_KEY, consoleModelGroup, ProviderModelSections } from "@/providers/models/provider-group"
+import { ProviderModelSections } from "@/providers/models/provider-group"
 import { SettingsSearchEmpty } from "@/settings/search-empty"
 import { SettingsSearchField } from "@/settings/search-field"
 import { settingsScroller } from "@/settings/scroller"
@@ -31,6 +31,8 @@ import {
   transitionModelsReveal,
   type ModelsRevealEvent,
 } from "./machine"
+import { createModelPaint, modelPaintKey } from "@/providers/models/paint"
+import { TitleModelPreference } from "@/settings/roles/roles"
 
 import "@/settings/settings.css"
 
@@ -42,6 +44,8 @@ export const ModelProvidersSchema = Schema.Struct({
 
 export const SettingsModels: Component<{
   active?: boolean
+  directory?: string
+  showTitleModel?: boolean
   /** A provider to reveal, picked on the Providers page. */
   provider?: string
   /** The reveal of `provider` ended: it was shown, gave up, or the user moved on. */
@@ -85,15 +89,16 @@ export const SettingsModels: Component<{
     },
   })
 
-  const managed = createMemo(() => consoleModelGroup(models.listed()))
   const searching = () => list.filter().length > 0
   const expanded = (key: string) => searching() || !store.collapsed[key]
 
-  const setProviderVisibility = (providerID: string, visible: boolean) =>
-    models
-      .list()
-      .filter((item) => item.provider.id === providerID)
-      .forEach((item) => models.setVisibility({ providerID, modelID: item.id }, visible))
+  const setProviderVisibility = (providerID: string, visible: boolean, free: boolean) =>
+    batch(() => {
+      models
+        .list()
+        .filter((item) => item.provider.id === providerID && isFreeModel(item) === free)
+        .forEach((item) => models.setVisibility({ providerID, modelID: item.id }, visible))
+    })
 
   function ModelRows(props: { items: ModelItem[] }) {
     return (
@@ -104,7 +109,7 @@ export const SettingsModels: Component<{
 
             return (
               <SettingsRow title={item.name} description="">
-                <div>
+                <div data-model-paint-key={modelPaintKey(key)}>
                   <Switch
                     checked={models.visible(key)}
                     onChange={(checked) => models.setVisibility(key, checked)}
@@ -121,6 +126,11 @@ export const SettingsModels: Component<{
     )
   }
 
+  const paint = createModelPaint({
+    visible: models.visible,
+    setVisibility: models.setVisibility,
+  })
+
   const [reveal, setReveal] = createSignal(createModelsRevealState())
   let revealTimer: ReturnType<typeof setTimeout> | undefined
   let revealFrame: number | undefined
@@ -134,7 +144,6 @@ export const SettingsModels: Component<{
 
         // Expand only the path to the target so the saved layout of other providers is kept.
         if (effect.type === "section.expand") {
-          if (effect.expandConsole) setStore("collapsed", CONSOLE_GROUP_KEY, false)
           setStore("collapsed", effect.provider, false)
 
           return
@@ -192,7 +201,6 @@ export const SettingsModels: Component<{
       type: "catalog.synced",
       hasFilter: !!list.filter(),
       inCatalog: list.grouped.latest.some((group) => group.category === provider),
-      inConsoleGroup: !!managed()?.providers.some((item) => item.id === provider),
       sectionReady: !!sections.get(provider)?.isConnected,
     })
   })
@@ -220,7 +228,14 @@ export const SettingsModels: Component<{
         />
       </div>
 
-      <div class="settings-tab-body settings-models">
+      <div
+        ref={paint.ref}
+        class="settings-tab-body settings-models"
+        data-model-paint={paint.painting() ? "painting" : ""}
+      >
+        <Show when={props.showTitleModel}>
+          <TitleModelPreference directory={props.directory} />
+        </Show>
         <Show
           when={!list.grouped.loading}
           fallback={
@@ -245,7 +260,6 @@ export const SettingsModels: Component<{
           >
             <ProviderModelSections
               groups={list.grouped.latest}
-              managed={managed()}
               expanded={expanded}
               disabled={searching()}
               onExpandedChange={(key, value) => setStore("collapsed", key, !value)}

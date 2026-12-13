@@ -2,6 +2,10 @@ import { type Accessor, createMemo } from "solid-js"
 import { createSimpleContext } from "@opencode/ui/context"
 import { useProviders } from "@/providers/catalog/providers"
 import { useGlobal } from "@/runtime/server/runtime"
+import { isFreeModel } from "./free"
+import type { Speed } from "./presets"
+
+export { isFreeModel } from "./free"
 
 type ModelKey = { providerID: string; modelID: string }
 
@@ -15,9 +19,6 @@ const sixMonths = 6 * 30.436875 * 24 * 60 * 60 * 1000
 function modelKey(model: ModelKey) {
   return `${model.providerID}:${model.modelID}`
 }
-
-export const isFreeModel = (model: { provider: { id: string }; cost?: { input: number } }) =>
-  model.provider.id === "opencode" && (!model.cost || model.cost.input === 0)
 
 // The newest release of each family per provider. A free model shares its family and release date with its paid twin,
 // so the two are grouped apart. A tie keeps the first model listed.
@@ -111,7 +112,25 @@ const createModelsController = (directory: Accessor<string | undefined>) => {
     })),
   )
 
-  const find = (key: ModelKey) => list().find((m) => m.id === key.modelID && m.provider.id === key.providerID)
+  // Indexes built once per catalog change, so looking a model or its speeds up costs the same whatever the catalog's size.
+  const byKey = createMemo(
+    () => new Map(list().map((m) => [modelKey({ providerID: m.provider.id, modelID: m.id }), m])),
+  )
+
+  const speedsByBase = createMemo(() => {
+    const index = new Map<string, ReturnType<typeof list>>()
+
+    for (const m of list()) {
+      if (!m.speed) continue
+      const key = modelKey({ providerID: m.provider.id, modelID: m.speed.base })
+
+      index.set(key, [...(index.get(key) ?? []), m])
+    }
+
+    return index
+  })
+
+  const find = (key: ModelKey) => byKey().get(modelKey(key))
 
   // A model that is another model served faster or slower ("gpt-5.5-fast") is offered as a speed of that model
   // instead of as an entry of its own. This is the model whose entry stands for it.
@@ -128,10 +147,15 @@ const createModelsController = (directory: Accessor<string | undefined>) => {
   const speeds = (key: ModelKey) => {
     const base = standard(key)
 
-    return list().filter((item) => item.provider.id === base.providerID && item.speed?.base === base.modelID)
+    return speedsByBase().get(modelKey(base)) ?? []
   }
 
-  const listed = createMemo(() => list().filter((item) => !isSpeed({ providerID: item.provider.id, modelID: item.id })))
+  // A model is listed unless it is the speed of another model the catalog has.
+  const listed = createMemo(() =>
+    list().filter(
+      (item) => !item.speed || !byKey().has(modelKey({ providerID: item.provider.id, modelID: item.speed.base })),
+    ),
+  )
 
   // Saved entries may name a model at any of its speeds; the lists show each model once.
   const recent = createMemo(() => uniqueModels(models.recent().map(standard)))
@@ -140,8 +164,25 @@ const createModelsController = (directory: Accessor<string | undefined>) => {
   const speed = {
     /** The speed the model runs at; none is its standard speed. */
     of: (key: ModelKey) => (isSpeed(key) ? find(key)?.speed?.id : undefined),
-    list: (key: ModelKey) =>
-      speeds(key).flatMap((item) => (item.speed ? [{ id: item.speed.id, faster: item.speed.faster }] : [])),
+    /** Each speed with its price as a multiple of the standard speed's, when both have one. */
+    list: (key: ModelKey): Speed[] => {
+      const base = find(standard(key))?.cost?.input
+
+      return speeds(key).flatMap((item) => {
+        if (!item.speed) return []
+        const factor = base && item.cost?.input ? item.cost.input / base : undefined
+
+        return [{ id: item.speed.id, faster: item.speed.faster, factor, promotion: item.promotion }]
+      })
+    },
+    /** The speed a favorite was saved at: one saved on "gpt-5.5-fast" is GPT-5.5 at fast. */
+    favorite: (key: ModelKey) => {
+      const saved = store.favorite.find((item) => modelKey(standard(item)) === modelKey(key))
+
+      return saved && speed.of(saved)
+    },
+    /** The entry that stands for `key` and the speed `key` runs at, for an ID saved for one of its speeds. */
+    resolve: (key: ModelKey) => ({ ...standard(key), speed: speed.of(key) }),
     /** The model that is `key` at a speed; none is its standard speed. */
     model: (key: ModelKey, value: string | undefined): ModelKey | undefined => {
       if (value === undefined) return standard(key)

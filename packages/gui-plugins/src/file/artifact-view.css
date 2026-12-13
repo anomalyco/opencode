@@ -27,15 +27,38 @@
 }
 
 [data-slot="artifact-filename"] {
+  display: flex;
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--v2-text-text-base);
   font-size: 13px;
   font-weight: var(--font-weight-medium);
   line-height: var(--line-height-compact);
+}
+
+/* The folder gives up its space before the file name starts to truncate. */
+[data-slot="artifact-filename-directory"] {
+  display: flex;
+  flex: 0 9999 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--v2-text-text-faint);
+}
+
+/* Truncate the folders but keep the trailing slash before the file name. */
+[data-slot="artifact-filename-directory"] > bdi {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+[data-slot="artifact-filename-name"] {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 [data-slot="artifact-toolbar-trailing"],

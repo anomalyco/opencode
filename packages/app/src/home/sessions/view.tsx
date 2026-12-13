@@ -29,6 +29,7 @@ import { ServerConnection } from "@/runtime/server/registry"
 import { SessionTabAvatarView } from "@/shell/layout/session-tab-avatar"
 import { showToast } from "@/shell/notifications/toast"
 import { sessionLabel } from "@/session/title"
+import { SessionCopyMenu } from "@/session/session-copy-menu"
 import { SessionReadMenuItem } from "@/session/session-read-menu-item"
 import { shouldOpenSessionInBackground } from "./open"
 import { createAltHold } from "./alt-hold"
@@ -110,6 +111,8 @@ export type HomeSessionsViewProps = {
     title: string,
     signal: AbortSignal,
   ) => Promise<boolean>
+  onRegenerateSessionTitle: (server: ServerConnection.Key, session: SessionInfo) => void
+  isRegeneratingSessionTitle: (server: ServerConnection.Key, session: SessionInfo) => boolean
   onExportSession: (server: ServerConnection.Key, session: SessionInfo) => void
   isExportingSession: (server: ServerConnection.Key, session: SessionInfo) => boolean
   onDeleteSession: (server: ServerConnection.Key, session: SessionInfo) => void
@@ -919,17 +922,28 @@ function HomeSessionRow(
             </Menu.Item>
             <Menu.Separator />
             <Menu.Item
+              disabled={props.isRegeneratingSessionTitle(props.server, props.record.session)}
               onSelect={() => props.onRowEvent({ type: "rename.start", sessionID: sessionID(), title: title() })}
             >
               {props.language.t("common.rename")}
             </Menu.Item>
+            <Menu.Item
+              disabled={
+                !!props.record.session.parentID || props.isRegeneratingSessionTitle(props.server, props.record.session)
+              }
+              onSelect={() => props.onRegenerateSessionTitle(props.server, props.record.session)}
+            >
+              {props.language.t("common.regenerateTitle")}
+            </Menu.Item>
+            <SessionReadMenuItem server={props.server} session={props.record.session} />
+            <Menu.Separator />
+            <SessionCopyMenu server={props.server} session={props.record.session} />
             <Menu.Item
               disabled={props.isExportingSession(props.server, props.record.session)}
               onSelect={() => props.onExportSession(props.server, props.record.session)}
             >
               {props.language.t("common.export")}…
             </Menu.Item>
-            <SessionReadMenuItem server={props.server} session={props.record.session} />
             <Menu.Separator />
             <Menu.Item onSelect={() => props.onDeleteSession(props.server, props.record.session)}>
               {props.language.t("common.delete")}…

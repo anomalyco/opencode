@@ -1,13 +1,13 @@
 import { ai } from "../../src/effect.js"
-import { Azure } from "../../src/providers.js"
+import { Azure } from "../../src/providers/azure.js"
 
-const model = Azure.configure({ resourceName: "example" }).responses("deployment")
+const model = Azure.model("deployment", { resourceName: "example" })
 
-ai.request({ model, prompt: "Hello", providerOptions: { store: false } })
+ai.request({ model, prompt: "Hello", native: { store: false } })
 
 ai.request({
   model,
   prompt: "Hello",
   // @ts-expect-error Azure OpenAI store must be boolean.
-  providerOptions: { store: "false" },
+  native: { store: "false" },
 })

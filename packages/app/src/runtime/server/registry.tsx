@@ -47,11 +47,22 @@ export function createServerProjects(input: {
 }) {
   const used = () => input.store.usedProjectIDs[input.scope()] ?? []
 
+  const closed = () => input.store.closedProjectIDs[input.scope()] ?? []
+
   const use = (projectIDs: string[]) => {
     const current = used()
     const next = [...new Set([...current, ...projectIDs])]
 
-    if (next.length !== current.length) input.setStore("usedProjectIDs", input.scope(), next)
+    batch(() => {
+      if (next.length !== current.length) input.setStore("usedProjectIDs", input.scope(), next)
+
+      if (closed().some((id) => projectIDs.includes(id)))
+        input.setStore(
+          "closedProjectIDs",
+          input.scope(),
+          closed().filter((id) => !projectIDs.includes(id)),
+        )
+    })
   }
 
   return {
@@ -66,12 +77,16 @@ export function createServerProjects(input: {
     },
     used,
     use,
+    closed,
     hide(projectIDs: string[]) {
-      input.setStore(
-        "usedProjectIDs",
-        input.scope(),
-        used().filter((id) => !projectIDs.includes(id)),
-      )
+      batch(() => {
+        input.setStore(
+          "usedProjectIDs",
+          input.scope(),
+          used().filter((id) => !projectIDs.includes(id)),
+        )
+        input.setStore("closedProjectIDs", input.scope(), [...new Set([...closed(), ...projectIDs])])
+      })
     },
     /** Directories an older build listed for this server, until `migrate` consumes them. */
     legacy() {
@@ -227,7 +242,7 @@ export const { use: useServers, provider: ServersProvider } = createSimpleContex
         previousKey: "server.v3",
       },
       ServerState,
-      { list: [], hidden: {}, lastProjectID: {}, usedProjectIDs: {}, hostnames: {}, projects: {} },
+      { list: [], hidden: {}, lastProjectID: {}, usedProjectIDs: {}, closedProjectIDs: {}, hostnames: {}, projects: {} },
     )
 
     const language = useLanguage()
@@ -344,7 +359,7 @@ export const { use: useServers, provider: ServersProvider } = createSimpleContex
       label,
       /** The name a list row shows next to its item: nothing for the current server or when it is the only one. */
       tag(conn: ServerConnection.Any) {
-        return allServers().length < 2 || current(conn) ? undefined : label(conn)
+        return visibleServers().length < 2 || current(conn) ? undefined : label(conn)
       },
       /** "This computer" beside the current server's name, unless the name already says it. */
       hint(conn: ServerConnection.Any) {

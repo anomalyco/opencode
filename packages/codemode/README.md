@@ -132,16 +132,16 @@ type Suspended = {
 const runtime = CodeMode.make({ tools })
 
 // inline
-const outcome = yield* runtime.program(code).run()
+const outcome = yield * runtime.program(code).run()
 
 // in the background, suspended from another fiber
 const program = runtime.program(code, undefined, { runId: "run-1" })
-const fiber = yield* Effect.forkChild(program.run())
-const suspended = yield* program.suspend() // the same Suspended that run() returns
-const outcome = yield* Fiber.join(fiber)
+const fiber = yield * Effect.forkChild(program.run())
+const suspended = yield * program.suspend() // the same Suspended that run() returns
+const outcome = yield * Fiber.join(fiber)
 
 // later, in this process or another one built from the same version
-yield* runtime.resume(CodeMode.toBytes(suspended.state)).run()
+yield * runtime.resume(CodeMode.toBytes(suspended.state)).run()
 ```
 
 A program runs once: running it again is a defect, so make another with `runtime.program` or
@@ -200,9 +200,10 @@ Tool.make({
   passes it to `Promise.all`, chains `.then`, or keeps the unawaited promise in a variable and awaits it later).
 
 `program.suspend(options?)` saves the run's state and stops it at once, and `run()` returns the same `Suspended`.
-Suspend is allowed only when every in-flight call is queued, `Tool.idempotent`, or `Tool.durable` in `started`. When
-any other host call is in progress — a plain tool, a durable tool still in `start`, `search`, or an async or
-synchronous extension call — `suspend` fails with a `CodeMode.SuspendError` naming each blocking call in `running` by
+Suspend is allowed only when every in-flight call is queued, idempotent (`Tool.idempotent`, or a `Host.fn` marked
+`{ type: "async", idempotent: true }`), or durable and in `started` (`Tool.durable` or `Host.durableFn`). When any
+other host call is in progress — a plain tool, a durable call still in `start`, `search`, or a plain extension call —
+`suspend` fails with a `CodeMode.SuspendError` naming each blocking call in `running` by
 its `key` and `path` (`tools.x.y`, `search`, `fetch`), and the run goes on untouched. Tool calls queued but not started
 don't block: they start on resume. Outcomes already waiting in the inbox are part of the state. A suspend after the run
 ended gives its result; one issued before `run()` has started waits for it to start (and for ever if it never runs).
@@ -228,79 +229,79 @@ const web = Extension.make({ name: "web", globals: { fetch: async (url: string) 
 const runtime = CodeMode.make({ tools, extensions: [web] })
 ```
 
-A global is synchronous unless it is an `async` function or is marked with `Extension.async`. Mark a plain function
-that returns a Promise or an Effect, so a denied call rejects its promise like any other failure:
-
-```ts
-Extension.make({ name: "web", globals: { fetch: Extension.async((url: string) => globalThis.fetch(url)) } })
-```
-
-A global may return a value, a Promise, or an Effect. A synchronous global's Effect runs to completion before the call
-returns, so the host can offer blocking calls such as `fs.readFileSync`. An Effect's requirements join the runtime's
+A plain function is the shorthand for a synchronous `Host.fn`: it may return a value, a Promise, or an Effect. A
+synchronous global's Effect runs to completion before the call returns, so the host can offer blocking calls such as
+`fs.readFileSync`; an `async` function hands the program a promise. Use `Host.fn` for anything the shorthand cannot
+say: an asynchronous function that isn't declared `async`, an idempotent call that is safe to run again after a
+suspend, a function with snapshot hooks, or a constructible one. An Effect's requirements join the runtime's
 environment the same way a tool's do, so the host can provide per-execution services such as the calling session:
 
 ```ts
+import { Extension, Host } from "@opencode/codemode"
+
 const web = Extension.make({
   name: "web",
   globals: {
-    fetch: Extension.async((url: string) =>
-      Effect.gen(function* () {
-        const session = yield* Session
-        yield* session.authorize(url)
-        return yield* Effect.promise(() => globalThis.fetch(url))
-      }),
+    fetch: Host.fn(
+      (args) =>
+        Effect.gen(function* () {
+          const session = yield* Session
+          yield* session.authorize(args[0] as string)
+          return yield* Effect.promise(() => globalThis.fetch(args[0] as string))
+        }),
+      { type: "async" },
     ),
   },
 })
-const result = yield* CodeMode.make({ extensions: [web] }).execute(code).pipe(Effect.provideService(Session, session))
+const runtime = CodeMode.make({ extensions: [web] })
+const result = yield * runtime.execute(code).pipe(Effect.provideService(Session, session))
 ```
 
+`Host.fn` keeps the rest of psychoscript's options. `constructible: true` lets programs call the function with `new`,
+as they would a class such as `Bun.Glob`; `new` calls it the same way a plain call does, and the program gets what it
+returns. `takesFunctions: true` lets a function from a result cross back inside an argument, so
+`copy(dest, file(src))` can tell what it was given; without it, functions in arguments are left out, as in tool
+arguments. `{ type: "async", idempotent: true }` marks a call safe to rerun after a suspend, and `Host.durableFn`
+makes a call that outlives a suspended run, like `Tool.durable`: `start` begins the work and returns JSON `data`,
+`wait` reconnects to it (again after a resume), and `cancel` stops it when the run ends for real. `Host.namespace`
+lazily resolves host functions by path, like a tool namespace.
+
 Every value crossing in either direction is converted, never shared: arguments come in as copies (a program getter runs
-and crosses as its value; a setter-only property is left out), results go out as copies, and a function inside a result is callable the same way. When the program passes such a function back to an
-extension, it arrives as the host function itself, so `copy(dest, file(src))` can tell what it was given. Globals and
+and crosses as its value; a setter-only property is left out), results go out as copies, and a function inside a result is callable the same way. Globals and
 the program's own functions never cross back: they are left out, as in tool arguments. A global that shadows a
 built-in or another extension throws at `CodeMode.make`.
 
-Mark a global with `Extension.constructible` to let programs call it with `new`, as they would a class. `new` calls
-it the same way a plain call does, and the program gets what it returns:
-
-```ts
-Extension.make({ name: "glob", globals: { Glob: Extension.constructible((pattern: string) => makeGlob(pattern)) } })
-```
-
 Functions inside a result have no data form, so a suspended run loses them by default: after a resume, calling one
-throws a `TypeError`. An extension can preserve them across suspend and resume with `snapshot` hooks. `encode` receives
-a value one of the extension's functions returned, as the host function returned it, and returns plain data (JSON
-values and `Uint8Array`s); on resume, `decode` receives that data once per value and returns a host value of the same
-shape, whose functions the restored program copies call from then on:
+throws a `TypeError`. A host function can preserve them across suspend and resume with its own `snapshot` hooks.
+`encode` receives a value the function returned, as it returned it, and returns plain data (JSON values and
+`Uint8Array`s); on resume, `decode` receives that data once per value and returns a host value of the same shape,
+whose functions the restored program copies call from then on:
 
 ```ts
-const saved = Symbol("saved")
-const makeResponse = (data: { url: string; body: Uint8Array }) => ({
-  [saved]: data,
-  url: data.url,
-  text: async () => new TextDecoder().decode(data.body),
-  bytes: async () => data.body,
-})
 const web = Extension.make({
   name: "web",
   globals: {
-    fetch: Extension.async(async (url: string) =>
-      makeResponse({ url, body: await (await globalThis.fetch(url)).bytes() }),
+    fetch: Host.fn(
+      async (args) =>
+        makeResponse({ url: args[0] as string, body: await (await globalThis.fetch(args[0] as string)).bytes() }),
+      {
+        type: "async",
+        snapshot: {
+          encode: (value) => (value as Response & { [saved]: { url: string; body: Uint8Array } })[saved],
+          decode: (data) => makeResponse(data as { url: string; body: Uint8Array }),
+        },
+      },
     ),
-  },
-  snapshot: {
-    encode: (value) => (value as { [saved]: { url: string; body: Uint8Array } })[saved],
-    decode: (data) => makeResponse(data as { url: string; body: Uint8Array }),
   },
 })
 ```
 
-A suspend fails (and the run continues) when `encode` throws or returns non-plain data. A snapshot saved with an
-extension's hooks resumes only in a runtime whose globals of the same names also have `snapshot` hooks.
+A suspend fails (and the run continues) when `encode` throws or returns non-plain data. A snapshot saved with a host
+function's hooks resumes only in a runtime whose globals of the same names also have `snapshot` hooks.
 
-A global can also be an object of functions, such as `fs`. Every function reachable from it is an entry point like a
-global, so calls fire the `extension` hooks with their path as the name (`fs.readFile`, `fs.promises.readFile`).
+A global can also be an object of functions, such as `fs`, or plain data such as `path.sep`. Every host function
+reachable from it is an entry point like a global, so calls fire the `extension` hooks with their path as the name
+(`fs.readFile`, `fs.promises.readFile`).
 
 Programs load globals the way Node code loads modules. `import` and `require` take a global by its Node module name,
 with or without `node:`; `fs/promises`, `url`, `util`, and `buffer` resolve to the globals that provide them, and an

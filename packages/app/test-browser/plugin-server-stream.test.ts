@@ -78,11 +78,7 @@ test("a plugin server's event stream follows the endpoint the plugin reports", a
   }
 })
 
-async function until(check: () => boolean, timeout = 3_000) {
-  const deadline = Date.now() + timeout
-
-  while (!check()) {
-    if (Date.now() > deadline) throw new Error("Timed out waiting for condition")
-    await new Promise((resolve) => setTimeout(resolve, 5))
-  }
+// Checks again after each turn of the event loop; a condition that never holds hangs until the test timeout.
+async function until(check: () => boolean) {
+  while (!check()) await new Promise((resolve) => setImmediate(resolve))
 }

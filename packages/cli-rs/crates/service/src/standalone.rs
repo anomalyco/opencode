@@ -43,9 +43,14 @@ pub async fn start(command: &[OsString], cwd: &Path, print_logs: bool) -> Result
         command.split_first().ok_or_else(|| Error("Failed to resolve standalone server command".to_owned()))?;
     let password = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>());
     let mut command = Command::new(program);
-    // `detached: true`: its own process group, so Ctrl+Z, which stops this client's group, leaves it running.
+    // `detached: true`: its own session, as libuv's `setsid`, so it has no controlling terminal and Ctrl+Z, which stops
+    // this client's group, leaves it running. It still ends with its lease, and `shutdown` signals its pid.
     #[cfg(unix)]
-    command.process_group(0);
+    #[allow(unsafe_code)]
+    // SAFETY: `setsid` is async-signal-safe and the only call between fork and exec.
+    unsafe {
+        command.pre_exec(crate::spawn::own_session);
+    }
     // On Windows it shares the console, as `detached: false` does. libuv's `windowsHide` adds `CREATE_NO_WINDOW` only
     // when the child inherits no stdio.
     #[cfg(windows)]

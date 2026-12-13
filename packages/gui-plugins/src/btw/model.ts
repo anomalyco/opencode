@@ -15,8 +15,8 @@ const instructions = [
 /** One-shot side questions per session, one tab each, stored until the tab closes. */
 export function createBtw(ctx: SetupContext<typeof Btw>) {
   const [state, setState] = createSignal(createBtwState())
-  // Driver handles only: the machine decides which attempt runs, these end its request and timeout.
-  const inFlight = new Map<number, { controller: AbortController; timer: ReturnType<typeof setTimeout> }>()
+  // Driver handles only: the machine decides which attempt runs, these end its request.
+  const inFlight = new Map<number, AbortController>()
   // Tabs whose answer or failure arrived while they were open but not shown, by `${session key}\n${tab id}`.
   const [unread, setUnread] = createStore<Record<string, boolean | undefined>>({})
 
@@ -39,12 +39,9 @@ export function createBtw(ctx: SetupContext<typeof Btw>) {
 
   const run = (effect: BtwEffect, session: MountedSession | undefined) => {
     if (effect.type === "abort") {
-      const handle = inFlight.get(effect.attempt)
+      const controller = inFlight.get(effect.attempt)
       inFlight.delete(effect.attempt)
-
-      if (!handle) return
-      clearTimeout(handle.timer)
-      handle.controller.abort()
+      controller?.abort()
 
       return
     }
@@ -119,10 +116,8 @@ export function createBtw(ctx: SetupContext<typeof Btw>) {
         setUnread(`${key}\n${effect.id}`, true)
     }
 
-    inFlight.set(effect.attempt, {
-      controller,
-      timer: setTimeout(() => settle({ type: "generate.timed-out", ...result }), effect.timeout),
-    })
+    // No client deadline: the server ends a stalled request with the provider's timeouts and answers it as a failure.
+    inFlight.set(effect.attempt, controller)
 
     session.server.client.session
       .generate(
