@@ -84,7 +84,7 @@
     z-index: 1;
     box-sizing: border-box;
     display: flex;
-    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) var(--safe-area-inset-bottom, env(safe-area-inset-bottom)) env(safe-area-inset-left);
     background: var(--bg-deep);
     pointer-events: none;
     user-select: none;
@@ -224,7 +224,7 @@
     }
     .sk-head-inner { padding: 0 12px; }
     .sk-foot {
-      padding: 8px max(12px, env(safe-area-inset-right)) max(12px, min(21px, env(safe-area-inset-bottom))) max(12px, env(safe-area-inset-left));
+      padding: 8px max(12px, env(safe-area-inset-right)) max(12px, min(21px, var(--safe-area-inset-bottom, env(safe-area-inset-bottom)))) max(12px, env(safe-area-inset-left));
     }
     .sk-composer { max-width: none; height: 52px; flex-direction: row; align-items: center; padding: 0 12px; }
     .sk-bar { flex: 0 0 auto; }
@@ -233,7 +233,7 @@
       order: 3;
       border-bottom: 0;
       border-top: 1px solid var(--border);
-      padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+      padding: 0 env(safe-area-inset-right) var(--safe-area-inset-bottom, env(safe-area-inset-bottom)) env(safe-area-inset-left);
     }
     :root[data-mobile-titlebar="bottom"] .sk-body { padding-top: env(safe-area-inset-top); }
     :root[data-mobile-titlebar="bottom"] .sk-foot { padding-bottom: 8px; }
