@@ -32,24 +32,25 @@ cmd_set_staging() {
     jq -e '.updated == 1' "$resp" > /dev/null || die "Conditional staging endpoint did not update exactly one active row: $(cat "$resp" 2>/dev/null)"
     return 0
   fi
-  if [ "${OPENCODE_ALLOW_UNCONDITIONAL_STAGING:-false}" != true ]; then
-    die "set-staging requires an uncached conditional staging endpoint (vars.OPENCODE_STAGING_ENDPOINT) in services/update so cached public reads cannot reactivate an older release; adjust rollout via /update/admin until deployed"
+  local live="$work/live.json" status live_ver updated
+  status=$(fetch_url "$feed_url" "$live")
+  [ "$status" = 200 ] || die "Could not fetch live latest desktop feed (HTTP $status)"
+  jq -e '
+    type == "object" and (.version | type == "string") and (.metadata | type == "object")
+    and .channel == "latest" and .name == "desktop" and .distribution == "opencode"
+  ' "$live" > /dev/null 2>&1 ||
+    die "Malformed or mismatched HTTP 200 JSON from live latest desktop feed $feed_url (expected latest/desktop/opencode)"
+  if jq -e '.active == false' "$live" > /dev/null 2>&1; then
+    die "Live latest desktop feed $feed_url returned an inactive rollout fallback (.active == false, version=$(jq -r '.version // "unknown"' "$live")). Set the 'latest' rollout duration to 0 hours (duration_hours=0) in https://opencode.ai/update/admin and retry."
   fi
-  local live="$work/live.json" status live_ver updated deadline=$(($(date +%s) + ${OPENCODE_STAGING_WAIT_SECONDS:-70}))
-  while :; do
-    status=$(fetch_url "$feed_url" "$live")
-    [ "$status" = 200 ] || die "Could not fetch live latest desktop feed (HTTP $status)"
-    jq -e 'type == "object" and (.metadata | type == "object")' "$live" > /dev/null 2>&1 ||
-      die "Malformed HTTP 200 JSON from live latest desktop feed $feed_url"
-    live_ver=$(jq -r '.version // empty' "$live" | tr -d '\r')
-    if [ "$live_ver" = "$OPENCODE_VERSION" ] && jq -e '.active == true' "$live" > /dev/null; then
-      break
-    fi
-    if [ "$(date +%s)" -ge "$deadline" ]; then
-      die "Live latest desktop row is not active for '$OPENCODE_VERSION' (got version='${live_ver:-<missing>}' active=$(jq -r '.active' "$live" 2>/dev/null)); refusing set-staging"
-    fi
-    sleep "${OPENCODE_STAGING_POLL_INTERVAL:-5}"
-  done
+  jq -e '.active == true' "$live" > /dev/null 2>&1 ||
+    die "Live latest desktop feed $feed_url is missing authoritative .active == true state; refusing set-staging"
+  live_ver=$(jq -r '.version // empty' "$live" | tr -d '\r')
+  [ "$live_ver" = "$OPENCODE_VERSION" ] ||
+    die "Live latest desktop version is '$live_ver' (expected '$OPENCODE_VERSION'); refusing set-staging"
+  if jq -e --arg v "$OPENCODE_VERSION" '[(.metadata.revoked_versions // []), (.metadata.revokedVersions // []), (.revoked_versions // []), (.revokedVersions // [])] | add | index($v) != null' "$live" > /dev/null 2>&1; then
+    die "Refusing set-staging for revoked desktop version $OPENCODE_VERSION"
+  fi
   jq -e '.metadata | type == "object" and (.targets | type == "object") and (.files | type == "object") and (.manifests | type == "object")' "$live" > /dev/null ||
     die "Live latest desktop metadata is missing targets/files/manifests"
   updated=$(jq -c --argjson pct "$rollout_percent" '

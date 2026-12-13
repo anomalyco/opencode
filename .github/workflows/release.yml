@@ -749,8 +749,7 @@ jobs:
   sign-desktop-macos:
     needs: [plan, build-desktop]
     if: ${{ !cancelled() && !failure() && needs.build-desktop.result == 'success' }}
-    strategy:
-      matrix: { arch: [arm64, x64] }
+    strategy: { matrix: { arch: [arm64, x64] } }
     runs-on: macos-26
     timeout-minutes: 90
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
@@ -790,11 +789,7 @@ jobs:
     timeout-minutes: 90
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
     permissions: { contents: read, id-token: write }
-    env:
-      OPENCODE_VERSION: ${{ needs.plan.outputs.version }}
-      OPENCODE_CHANNEL: ${{ needs.plan.outputs.channel }}
-      OPENCODE_DRY_RUN: ${{ needs.plan.outputs.dry_run }}
-      AZURE_SIGN_FILTER: exe,dll
+    env: { OPENCODE_VERSION: "${{ needs.plan.outputs.version }}", OPENCODE_CHANNEL: "${{ needs.plan.outputs.channel }}", OPENCODE_DRY_RUN: "${{ needs.plan.outputs.dry_run }}", AZURE_SIGN_FILTER: exe,dll }
     outputs: { digest: "${{ steps.upload.outputs.digest }}" }
     steps:
       - *checkout-release
@@ -983,7 +978,7 @@ jobs:
       group: release-engines-${{ startsWith(inputs.revoke_engine, 'latest:') && 'latest' || 'dev' }}
       cancel-in-progress: false
     runs-on: ubuntu-24.04
-    environment: release
+    environment: ${{ !inputs.dry_run && 'release' || '' }}
     permissions:
       contents: read
       id-token: write
@@ -995,13 +990,16 @@ jobs:
           TRIGGERING_ACTOR: ${{ github.triggering_actor }}
           INPUT_BUMP: ${{ inputs.bump }}
           INPUT_VERSION: ${{ inputs.version }}
+          INPUT_STAGING_PERCENTAGE: ${{ inputs.staging_percentage }}
+          INPUT_RELEASE_NOTES: ${{ inputs.release_notes }}
+          OPENCODE_DRY_RUN: ${{ inputs.dry_run }}
         run: |
           if [ -z "$TRIGGERING_ACTOR" ] || ! (shopt -s nocasematch; [[ "$TRIGGERING_ACTOR" = thdxr || "$TRIGGERING_ACTOR" = Hona || "$TRIGGERING_ACTOR" = rekram1-node ]]); then
             echo "::error::${TRIGGERING_ACTOR:-unknown} is not allowed to revoke sidecar engines" >&2
             exit 1
           fi
-          if [ -n "$INPUT_BUMP" ] || [ -n "$INPUT_VERSION" ]; then
-            echo "::error::Do not combine revoke_engine with bump or version" >&2
+          if { [ -n "$INPUT_BUMP" ] && [ "$INPUT_BUMP" != none ]; } || [ -n "$INPUT_VERSION" ] || [ -n "$INPUT_STAGING_PERCENTAGE" ] || [ -n "$INPUT_RELEASE_NOTES" ]; then
+            echo "::error::Do not combine revoke_engine with bump, version, staging_percentage, or release_notes" >&2
             exit 1
           fi
           if ! [[ "$REVOKE_ENGINE" =~ ^(dev|latest):(browser|office):([0-9]+\.[0-9]+\.[0-9]+-[0-9]+(,[0-9]+\.[0-9]+\.[0-9]+-[0-9]+)*)$ ]]; then
@@ -1097,6 +1095,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: 15d29c8639fd3733b1b5486a2acfd968
           CLOUDFLARE_API_TOKEN: ${{ steps.cloudflare-token.outputs.token }}
           OPENCODE_STAGING_PERCENTAGE: ${{ needs.plan.outputs.staging_percentage }}
+          OPENCODE_ALLOW_EMPTY_DESKTOP_FEED: ${{ vars.OPENCODE_ALLOW_EMPTY_DESKTOP_FEED }}
         run: bash .github/release/publish-desktop.sh --publish "$RUNNER_TEMP/in"
 
   publish-winget:

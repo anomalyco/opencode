@@ -188,9 +188,9 @@ cmd_resolve_cef() {
 
   status=$(fetch_url "$BROWSER_INDEX_URL" "$idx")
   [ "$status" = 200 ] || die "Could not resolve CEF $cef_ver: $BROWSER_INDEX_URL returned HTTP $status"
+  assert_authoritative_envelope browser-engine "$BROWSER_INDEX_URL" "$idx"
   entry=$(jq -e --arg t "$target" --arg cef "$cef_ver" "$JQ_VER_LIB"'
-    (if valid_envelope then . else error("invalid envelope") end)
-    | select_cef_entry($cef) as $e
+    select_cef_entry($cef) as $e
     | if $e == null then error("no non-revoked CEF entry") else $e.targets[$t] end
     | select(.url | test("^(https://opencode\\.ai/files/|http://127\\.0\\.0\\.1:)"))
   ' "$idx") || die "No trusted non-revoked '$target' entry for CEF $cef_ver in $BROWSER_INDEX_URL"
@@ -368,7 +368,7 @@ cmd_resolve_linux_pins() {
   if [ "${RESOLVE_BROWSER:-true}" = true ] || [ "${RESOLVE_CEF:-true}" = true ]; then
     status=$(fetch_url "$BROWSER_INDEX_URL" "$b_idx")
     [ "$status" = 200 ] || die "Could not resolve Linux browser pins: $BROWSER_INDEX_URL returned HTTP $status"
-    jq -e "$JQ_VER_LIB valid_envelope" "$b_idx" > /dev/null || die "Invalid browser index JSON from $BROWSER_INDEX_URL"
+    assert_authoritative_envelope browser-engine "$BROWSER_INDEX_URL" "$b_idx"
     if [ "${RESOLVE_BROWSER:-true}" = true ] && [ "${RESOLVE_CEF:-true}" = true ]; then
       check_not_revoked browser "$browser_rel" "$b_idx"
       jq -er --arg want "$browser_rel" --arg cef "$cef_ver" --arg wk "linux-$arch-wrapper" --arg ck "linux-$arch-cef" "$JQ_VER_LIB"'
@@ -392,7 +392,7 @@ cmd_resolve_linux_pins() {
   if [ "${RESOLVE_OFFICE:-true}" = true ]; then
     status=$(fetch_url "$OFFICE_INDEX_URL" "$o_idx")
     [ "$status" = 200 ] || die "Could not resolve Linux office pin: $OFFICE_INDEX_URL returned HTTP $status"
-    jq -e "$JQ_VER_LIB valid_envelope" "$o_idx" > /dev/null || die "Invalid office index JSON from $OFFICE_INDEX_URL"
+    assert_authoritative_envelope office-engine "$OFFICE_INDEX_URL" "$o_idx"
     check_not_revoked office "$office_rel" "$o_idx"
     sha=$(jq -er --arg want "$office_rel" --arg k "linux-$arch" "$JQ_VER_LIB"'
       ($want | norm_ver) as $wn | [live_entries[] | select((.version | norm_ver) == $wn and valid_target(.targets; $k))] | first | .targets[$k].sha256
@@ -402,7 +402,7 @@ cmd_resolve_linux_pins() {
 }
 
 cmd_verify_linux_pins() {
-  local x64_json=$(posix "${1:?}") arm64_json=$(posix "${2:?}") status b_idx="$work/vb.json" o_idx="$work/vo.json" a f pw pc po
+  local x64_json=$(posix "${1:?}") arm64_json=$(posix "${2:?}") status b_idx="$work/vb.json" o_idx="$work/vo.json" h
   local px_w px_c px_o pa_w pa_c pa_o
   px_w=$(jq -er '.browser_wrapper_sha256' "$x64_json" | tr -d '\r')
   px_c=$(jq -er '.browser_cef_sha256' "$x64_json" | tr -d '\r')
@@ -410,12 +410,21 @@ cmd_verify_linux_pins() {
   pa_w=$(jq -er '.browser_wrapper_sha256' "$arm64_json" | tr -d '\r')
   pa_c=$(jq -er '.browser_cef_sha256' "$arm64_json" | tr -d '\r')
   pa_o=$(jq -er '.office_sha256' "$arm64_json" | tr -d '\r')
+  for h in "$px_w" "$px_c" "$px_o" "$pa_w" "$pa_c" "$pa_o"; do
+    [[ "$h" =~ ^[0-9a-f]{64}$ ]] || die "Pre-publish Linux pin check: invalid pin sha256 '$h'"
+  done
+
+  # Always verify browser-engine live feed (coordinates, active state, revocations, non-downgrade, and pin hash consistency).
+  status=$(fetch_url "$BROWSER_INDEX_URL" "$b_idx")
   if [ "${BUILD_BROWSER:-false}" != true ] || [ "${BUILD_CEF:-false}" != true ]; then
-    status=$(fetch_url "$BROWSER_INDEX_URL" "$b_idx")
     [ "$status" = 200 ] || die "Pre-publish Linux pin check: $BROWSER_INDEX_URL returned HTTP $status"
-    jq -e "$JQ_VER_LIB valid_envelope" "$b_idx" > /dev/null || die "Invalid browser index JSON from $BROWSER_INDEX_URL"
-    if [ "${BUILD_BROWSER:-false}" != true ]; then
-      check_not_revoked browser "$BROWSER_RELEASE_VERSION" "$b_idx"
+  elif [ "$status" != 200 ] && [ "$status" != 404 ]; then
+    die "Pre-publish Linux pin check: $BROWSER_INDEX_URL returned HTTP $status"
+  fi
+  if [ "$status" = 200 ]; then
+    assert_authoritative_envelope browser-engine "$BROWSER_INDEX_URL" "$b_idx"
+    check_not_revoked browser "$BROWSER_RELEASE_VERSION" "$b_idx"
+    if [ "${BUILD_BROWSER:-false}" != true ] || jq -e --arg want "$BROWSER_RELEASE_VERSION" --arg cef "$CEF_VERSION" "$JQ_VER_LIB browser_complete(\$want; \$cef)" "$b_idx" > /dev/null; then
       jq -e --arg want "$BROWSER_RELEASE_VERSION" --arg cef "$CEF_VERSION" --arg xw "$px_w" --arg xc "$px_c" --arg aw "$pa_w" --arg ac "$pa_c" "$JQ_VER_LIB"'
         ($want | norm_ver) as $wn
         | any(live_entries[]; (.version | norm_ver) == $wn and valid_cef_targets(.targets; $cef)
@@ -423,23 +432,40 @@ cmd_verify_linux_pins() {
             and .targets["linux-arm64-wrapper"].sha256 == $aw and .targets["linux-arm64-cef"].sha256 == $ac)
       ' "$b_idx" > /dev/null || die "Pre-publish Linux pin check: live browser-engine $BROWSER_RELEASE_VERSION does not match compiled desktop pins"
     else
-      jq -e --arg cef "$CEF_VERSION" --arg xc "$px_c" --arg ac "$pa_c" "$JQ_VER_LIB"'
-        ($cef | norm_cef) as $cn
-        | any(live_entries[]; (.version | ver_prefix) == $cn and valid_cef_targets(.targets; $cef)
-            and .targets["linux-x64-cef"].sha256 == $xc and .targets["linux-arm64-cef"].sha256 == $ac)
-      ' "$b_idx" > /dev/null || die "Pre-publish Linux pin check: live CEF $CEF_VERSION does not match compiled desktop pins"
+      if jq -e --arg cur "$BROWSER_RELEASE_VERSION" "$JQ_VER_LIB"'(.version | parse_ver) as $lv | ($cur | parse_ver) as $cv | $lv != null and $cv != null and $lv > $cv' "$b_idx" > /dev/null; then
+        die "Pre-publish Linux pin check: live browser-engine version $(jq -r '.version' "$b_idx") is newer than $BROWSER_RELEASE_VERSION; refusing to downgrade"
+      fi
+      if [ "${BUILD_CEF:-false}" != true ]; then
+        jq -e --arg cef "$CEF_VERSION" --arg xc "$px_c" --arg ac "$pa_c" "$JQ_VER_LIB"'
+          ($cef | norm_cef) as $cn
+          | any(live_entries[]; (.version | ver_prefix) == $cn and valid_cef_targets(.targets; $cef)
+              and .targets["linux-x64-cef"].sha256 == $xc and .targets["linux-arm64-cef"].sha256 == $ac)
+        ' "$b_idx" > /dev/null || die "Pre-publish Linux pin check: live CEF $CEF_VERSION does not match compiled desktop pins"
+      fi
     fi
   fi
+
+  # Always verify office-engine live feed (coordinates, active state, revocations, non-downgrade, and pin hash consistency).
+  status=$(fetch_url "$OFFICE_INDEX_URL" "$o_idx")
   if [ "${BUILD_OFFICE:-false}" != true ]; then
-    status=$(fetch_url "$OFFICE_INDEX_URL" "$o_idx")
     [ "$status" = 200 ] || die "Pre-publish Linux pin check: $OFFICE_INDEX_URL returned HTTP $status"
-    jq -e "$JQ_VER_LIB valid_envelope" "$o_idx" > /dev/null || die "Invalid office index JSON from $OFFICE_INDEX_URL"
+  elif [ "$status" != 200 ] && [ "$status" != 404 ]; then
+    die "Pre-publish Linux pin check: $OFFICE_INDEX_URL returned HTTP $status"
+  fi
+  if [ "$status" = 200 ]; then
+    assert_authoritative_envelope office-engine "$OFFICE_INDEX_URL" "$o_idx"
     check_not_revoked office "$OFFICE_RELEASE_VERSION" "$o_idx"
-    jq -e --arg want "$OFFICE_RELEASE_VERSION" --arg xo "$px_o" --arg ao "$pa_o" "$JQ_VER_LIB"'
-      ($want | norm_ver) as $wn
-      | any(live_entries[]; (.version | norm_ver) == $wn
-          and .targets["linux-x64"].sha256 == $xo and .targets["linux-arm64"].sha256 == $ao)
-    ' "$o_idx" > /dev/null || die "Pre-publish Linux pin check: live office-engine $OFFICE_RELEASE_VERSION does not match compiled desktop pins"
+    if [ "${BUILD_OFFICE:-false}" != true ] || jq -e --arg want "$OFFICE_RELEASE_VERSION" "$JQ_VER_LIB office_complete(\$want)" "$o_idx" > /dev/null; then
+      jq -e --arg want "$OFFICE_RELEASE_VERSION" --arg xo "$px_o" --arg ao "$pa_o" "$JQ_VER_LIB"'
+        ($want | norm_ver) as $wn
+        | any(live_entries[]; (.version | norm_ver) == $wn
+            and .targets["linux-x64"].sha256 == $xo and .targets["linux-arm64"].sha256 == $ao)
+      ' "$o_idx" > /dev/null || die "Pre-publish Linux pin check: live office-engine $OFFICE_RELEASE_VERSION does not match compiled desktop pins"
+    else
+      if jq -e --arg cur "$OFFICE_RELEASE_VERSION" "$JQ_VER_LIB"'(.version | parse_ver) as $lv | ($cur | parse_ver) as $cv | $lv != null and $cv != null and $lv > $cv' "$o_idx" > /dev/null; then
+        die "Pre-publish Linux pin check: live office-engine version $(jq -r '.version' "$o_idx") is newer than $OFFICE_RELEASE_VERSION; refusing to downgrade"
+      fi
+    fi
   fi
   echo "ok - pre-publish Linux engine pins verified against live feeds" >&2
 }

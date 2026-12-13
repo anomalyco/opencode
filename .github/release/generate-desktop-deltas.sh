@@ -5,9 +5,6 @@
 
 : "${OPENCODE_VERSION:?OPENCODE_VERSION required}"
 : "${OPENCODE_CHANNEL:?OPENCODE_CHANNEL required}"
-: "${UPDATE_DELTA_BIN:?UPDATE_DELTA_BIN required}"
-: "${IN_DIR:?IN_DIR required}"
-: "${OUT_DIR:?OUT_DIR required}"
 
 case "$OPENCODE_CHANNEL" in
   latest) wire_channel=latest ;;
@@ -16,6 +13,19 @@ case "$OPENCODE_CHANNEL" in
 esac
 
 feed_url="${OPENCODE_UPDATE_BASE_URL:-https://opencode.ai/update}/api/$wire_channel/desktop/opencode"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+if [ "${1:-}" = --preflight ]; then
+  feed_kind=$(read_desktop_feed "$feed_url" "$work/feed.json" "$wire_channel" "$OPENCODE_VERSION")
+  echo "ok - pre-publish desktop feed verified (kind=$feed_kind)" >&2
+  exit 0
+fi
+
+: "${UPDATE_DELTA_BIN:?UPDATE_DELTA_BIN required}"
+: "${IN_DIR:?IN_DIR required}"
+: "${OUT_DIR:?OUT_DIR required}"
+
 history_k=${DELTA_HISTORY_COUNT:-3}
 max_percent=${DELTA_MAX_PERCENT:-75}
 url_re=${DELTA_ALLOWED_URL_RE:-'^(https://opencode\.ai/files/|http://127\.0\.0\.1:)'}
@@ -25,9 +35,8 @@ delta_bin=$(posix "$UPDATE_DELTA_BIN")
 js=$(command -v node || command -v bun) || die "node or bun is required"
 
 mkdir -p "$out_dir"
-printf '[]\n' > "$out_dir/patches.json"
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+printf '[]\n' > "$out_dir/patches.json.tmp"
+mv -f "$out_dir/patches.json.tmp" "$out_dir/patches.json"
 
 
 
@@ -74,7 +83,7 @@ if [ "$feed_kind" != rune ]; then
   exit 0
 fi
 
-total_budget=${DELTA_DEADLINE_SECS:-900}
+total_budget=${DELTA_DEADLINE_SECS:-840}
 deadline=$(($(date +%s) + total_budget))
 run_bounded() {
   local sec=$1; shift
@@ -159,12 +168,14 @@ for spec in "${target_specs[@]}"; do
     rm -rf "$verify_dir" "$work/old-$key"
 
     fname="opencode-desktop-${key%-zst}-${from_sha:0:12}-to-${to_sha:0:12}.ocpatch"
-    mv -f "$patch" "$out_dir/$fname"
+    cp -f "$patch" "$out_dir/$fname.tmp"
+    mv -f "$out_dir/$fname.tmp" "$out_dir/$fname"
+    rm -f "$patch"
     jq --arg target_key "$key" --arg file "$fname" --arg from_version "$from_ver" \
       --arg from_sha256 "$from_sha" --arg to_sha256 "$to_sha" --argjson size "$psize" --arg sha256 "$psha" \
       '. + [{target_key: $target_key, file: $file, from_version: $from_version, from_sha256: $from_sha256, to_sha256: $to_sha256, size: $size, sha256: $sha256}]' \
-      "$out_dir/patches.json" > "$work/patches.tmp"
-    mv -f "$work/patches.tmp" "$out_dir/patches.json"
+      "$out_dir/patches.json" > "$out_dir/patches.json.tmp"
+    mv -f "$out_dir/patches.json.tmp" "$out_dir/patches.json"
     echo "deltas: verified $fname ($psize B, $((psize * 100 / to_size))% of $to_size B)" >&2
   done < <(jq -r --arg k "$key" '.[] | select(.targets[$k] | type == "object") | [.version, (.targets[$k].url // ""), (.targets[$k].size // 0 | tostring), (.targets[$k].sha256 // "")] | @tsv' <<< "$priors" | tr -d '\r')
 

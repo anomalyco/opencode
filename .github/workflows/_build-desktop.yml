@@ -172,21 +172,12 @@ jobs:
       - name: Install Rust toolchain
         working-directory: packages/desktop
         shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
           rustup toolchain install
-          if [ "${{ matrix.target }}" = macos-x64 ]; then rustup target add x86_64-apple-darwin; fi
-          if [ "${{ matrix.target }}" = windows-arm64 ]; then rustup target add aarch64-pc-windows-msvc; fi
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: packages/desktop -> target
-          key: desktop-${{ matrix.target }}-${{ inputs.channel }}
-          save-if: ${{ github.ref == 'refs/heads/dev' }}
-
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ${{ matrix.os == 'windows' && '~/AppData/Local/seer/ghostty-vt' || '~/.cache/seer/ghostty-vt' }}
-          key: ghostty-vt-${{ matrix.target }}-${{ hashFiles('packages/desktop/crates/terminal/build.rs', 'packages/desktop/crates/terminal/build_support.rs') }}
+          if [ "$TARGET" = macos-x64 ]; then rustup target add x86_64-apple-darwin; fi
+          if [ "$TARGET" = windows-arm64 ]; then rustup target add aarch64-pc-windows-msvc; fi
 
       - name: Install Linux build dependencies
         if: matrix.os == 'linux'
@@ -286,12 +277,15 @@ jobs:
         if: matrix.os == 'windows'
         working-directory: packages/desktop
         shell: pwsh
+        env:
+          ARCH: ${{ matrix.arch }}
+          CLI_DIR: ${{ matrix.cli_dir }}
         run: |
           Add-Type -AssemblyName System.IO.Compression.FileSystem
-          $env:OPENCODE_RUNE_CLI_BIN = "$env:RUNNER_TEMP\in\build-cli\${{ matrix.cli_dir }}\bin\opencode.exe"
-          apps/installer/scripts/package.ps1 -Out "$env:RUNNER_TEMP/stage" -Arch ${{ matrix.arch }} -StageOnly
+          $env:OPENCODE_RUNE_CLI_BIN = "$env:RUNNER_TEMP\in\build-cli\$env:CLI_DIR\bin\opencode.exe"
+          apps/installer/scripts/package.ps1 -Out "$env:RUNNER_TEMP/stage" -Arch $env:ARCH -StageOnly
           New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP/out" | Out-Null
-          [IO.Compression.ZipFile]::CreateFromDirectory("$env:RUNNER_TEMP\stage\stage", "$env:RUNNER_TEMP\out\unsigned-desktop-windows-${{ matrix.arch }}.zip", [IO.Compression.CompressionLevel]::Fastest, $false)
+          [IO.Compression.ZipFile]::CreateFromDirectory("$env:RUNNER_TEMP\stage\stage", "$env:RUNNER_TEMP\out\unsigned-desktop-windows-$env:ARCH.zip", [IO.Compression.CompressionLevel]::Fastest, $false)
 
       - id: upload
         uses: ./.github/release/upload
@@ -310,14 +304,20 @@ jobs:
 
       - id: digest
         shell: bash
+        env:
+          OS: ${{ matrix.os }}
+          ARCH: ${{ matrix.arch }}
+          TARGET: ${{ matrix.target }}
+          UPLOAD_DIGEST: ${{ steps.upload.outputs.digest }}
+          DELTA_DIGEST: ${{ steps.upload-delta.outputs.digest }}
         run: |
-          echo "digest_${{ matrix.os }}_${{ matrix.arch }}=${{ steps.upload.outputs.digest }}" >> "$GITHUB_OUTPUT"
-          if [ "${{ matrix.os }}" = linux ]; then
+          echo "digest_${OS}_${ARCH}=${UPLOAD_DIGEST}" >> "$GITHUB_OUTPUT"
+          if [ "$OS" = linux ]; then
             pins=$(jq -r '[.browser_wrapper_sha256, .browser_cef_sha256, .office_sha256] | join(":")' "$RUNNER_TEMP/out/linux-engine-pins.json")
-            echo "linux_pins_${{ matrix.arch }}=$pins" >> "$GITHUB_OUTPUT"
+            echo "linux_pins_${ARCH}=$pins" >> "$GITHUB_OUTPUT"
           fi
-          if [ "${{ matrix.target }}" = linux-x64 ]; then
-            echo "digest_update_delta=${{ steps.upload-delta.outputs.digest }}" >> "$GITHUB_OUTPUT"
+          if [ "$TARGET" = linux-x64 ]; then
+            echo "digest_update_delta=${DELTA_DIGEST}" >> "$GITHUB_OUTPUT"
           fi
 
   pack-windows:
@@ -342,21 +342,20 @@ jobs:
       - name: Install Rust toolchain
         working-directory: packages/desktop
         shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
         run: |
           rustup toolchain install
-          if [ "${{ matrix.arch }}" = arm64 ]; then rustup target add aarch64-pc-windows-msvc; fi
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: packages/desktop -> target
-          key: pack-windows-${{ matrix.arch }}-${{ inputs.channel }}
-          save-if: ${{ github.ref == 'refs/heads/dev' }}
+          if [ "$ARCH" = arm64 ]; then rustup target add aarch64-pc-windows-msvc; fi
       - name: Build Windows setup around signed payload
         working-directory: packages/desktop
         shell: pwsh
+        env:
+          ARCH: ${{ matrix.arch }}
         run: |
-          apps/installer/scripts/package.ps1 -Out "$env:RUNNER_TEMP/raw" -Arch ${{ matrix.arch }} -Payload "$env:RUNNER_TEMP/in/sign-desktop-windows-app/opencode-desktop-win-${{ matrix.arch }}.tar.zst"
+          apps/installer/scripts/package.ps1 -Out "$env:RUNNER_TEMP/raw" -Arch $env:ARCH -Payload "$env:RUNNER_TEMP/in/sign-desktop-windows-app/opencode-desktop-win-$env:ARCH.tar.zst"
           New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP/out" | Out-Null
-          Copy-Item -LiteralPath "$env:RUNNER_TEMP/raw/OpenCode-Rune-$env:OPENCODE_RUNE_VERSION-windows-${{ matrix.arch }}-setup.exe" -Destination "$env:RUNNER_TEMP/out/opencode-desktop-win-${{ matrix.arch }}.exe" -Force
+          Copy-Item -LiteralPath "$env:RUNNER_TEMP/raw/OpenCode-Rune-$env:OPENCODE_RUNE_VERSION-windows-$env:ARCH-setup.exe" -Destination "$env:RUNNER_TEMP/out/opencode-desktop-win-$env:ARCH.exe" -Force
       - id: upload
         uses: ./.github/release/upload
         with:
@@ -365,7 +364,10 @@ jobs:
           retention-days: "7"
       - id: digest
         shell: bash
-        run: echo "digest_${{ matrix.arch }}=${{ steps.upload.outputs.digest }}" >> "$GITHUB_OUTPUT"
+        env:
+          ARCH: ${{ matrix.arch }}
+          UPLOAD_DIGEST: ${{ steps.upload.outputs.digest }}
+        run: echo "digest_${ARCH}=${UPLOAD_DIGEST}" >> "$GITHUB_OUTPUT"
 
   verify-signed:
     if: inputs.phase == 'post-sign' && !inputs.dry_run
@@ -477,13 +479,12 @@ jobs:
             build-desktop-linux-x64=${{ inputs.linux_x64_digest }}
             build-desktop-linux-arm64=${{ inputs.linux_arm64_digest }}
           require-digests: "true"
-      - name: Verify Linux engine pins and generate self-verified ocpatch-v1 deltas
+      - name: Verify live desktop feed and Linux engine pins
         shell: bash
         env:
           IN_DIR: ${{ runner.temp }}/in
-          OUT_DIR: ${{ runner.temp }}/out
-          UPDATE_DELTA_BIN: ${{ runner.temp }}/in/build-update-delta/update-delta
           OPENCODE_DRY_RUN: ${{ inputs.dry_run }}
+          OPENCODE_ALLOW_EMPTY_DESKTOP_FEED: ${{ vars.OPENCODE_ALLOW_EMPTY_DESKTOP_FEED }}
           BUILD_BROWSER: ${{ inputs.browser_engine }}
           BUILD_CEF: ${{ inputs.browser_cef }}
           BUILD_OFFICE: ${{ inputs.office_engine }}
@@ -491,10 +492,32 @@ jobs:
           BROWSER_RELEASE_VERSION: ${{ inputs.browser_release_version }}
           OFFICE_RELEASE_VERSION: ${{ inputs.office_release_version }}
         run: |
+          bash .github/release/generate-desktop-deltas.sh --preflight
           bash .github/release/engine-feed.sh --verify-linux-pins "$IN_DIR/build-desktop-linux-x64/linux-engine-pins.json" "$IN_DIR/build-desktop-linux-arm64/linux-engine-pins.json"
+      - name: Generate self-verified ocpatch-v1 deltas
+        shell: bash
+        env:
+          IN_DIR: ${{ runner.temp }}/in
+          OUT_DIR: ${{ runner.temp }}/out
+          UPDATE_DELTA_BIN: ${{ runner.temp }}/in/build-update-delta/update-delta
+          OPENCODE_DRY_RUN: ${{ inputs.dry_run }}
+          OPENCODE_ALLOW_EMPTY_DESKTOP_FEED: ${{ vars.OPENCODE_ALLOW_EMPTY_DESKTOP_FEED }}
+        run: |
           command -v zstd > /dev/null || { sudo apt-get update && sudo apt-get install -y --no-install-recommends zstd; }
           chmod +x "$UPDATE_DELTA_BIN"
-          bash .github/release/generate-desktop-deltas.sh
+          mkdir -p "$OUT_DIR"
+          printf '[]\n' > "$OUT_DIR/patches.json"
+          rc=0
+          timeout --kill-after=30s 900 bash .github/release/generate-desktop-deltas.sh || rc=$?
+          if [ "$rc" = 124 ] || [ "$rc" = 137 ]; then
+            echo "::warning::Delta generation hit 15m wall-clock timeout (rc=$rc); keeping completed verified patches" >&2
+          elif [ "$rc" != 0 ]; then
+            echo "::warning::Optional delta generation exited $rc; keeping completed verified patches" >&2
+          fi
+          rm -f "$OUT_DIR"/*.tmp
+          if ! jq -e 'type == "array"' "$OUT_DIR/patches.json" > /dev/null 2>&1; then
+            printf '[]\n' > "$OUT_DIR/patches.json"
+          fi
       - id: upload
         uses: ./.github/release/upload
         with:

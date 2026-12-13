@@ -76,12 +76,13 @@ read_desktop_feed() {
   [ "$status" = 200 ] || die "Live desktop feed $url returned HTTP $status"
   jq -e --arg ch "$expected_ch" '
     type == "object" and (.version | type == "string") and (.metadata | type == "object")
-    and (if has("channel") then .channel == $ch else true end)
-    and (if has("name") then .name == "desktop" else true end)
-    and (if has("distribution") then .distribution == "opencode" else true end)
-  ' "$out" > /dev/null 2>&1 || die "Malformed or mismatched HTTP 200 JSON from live desktop feed $url"
-  jq -e 'if has("active") then .active == true else true end' "$out" > /dev/null ||
-    die "Live desktop feed $url returned an inactive rollout-fallback row (.active != true)"
+    and .channel == $ch and .name == "desktop" and .distribution == "opencode"
+  ' "$out" > /dev/null 2>&1 || die "Malformed or mismatched HTTP 200 JSON from live desktop feed $url (expected channel=$expected_ch, name=desktop, distribution=opencode)"
+  if jq -e '.active == false' "$out" > /dev/null 2>&1; then
+    die "Live desktop feed $url returned an inactive rollout fallback (.active == false, version=$(jq -r '.version // "unknown"' "$out")) on channel '$expected_ch'. Set the '$expected_ch' rollout duration to 0 hours (duration_hours=0) in https://opencode.ai/update/admin and retry."
+  fi
+  jq -e '.active == true' "$out" > /dev/null 2>&1 ||
+    die "Live desktop feed $url is missing authoritative .active == true state; refusing to proceed"
   jq -e '
     def slot_ok($o; $k): ($o | has($k) | not) or (($o[$k] | type == "array") and ($o[$k] | all(type == "string")));
     slot_ok(.metadata; "revoked_versions") and slot_ok(.metadata; "revokedVersions") and slot_ok(.; "revoked_versions") and slot_ok(.; "revokedVersions")
