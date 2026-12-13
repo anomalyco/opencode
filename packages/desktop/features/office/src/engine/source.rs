@@ -1,6 +1,8 @@
 //! Where a new office engine comes from and which engines this build accepts: the two inputs a
 //! release sets, [`SOURCE`] and [`TRUST`], and the release this platform picks from the source's
-//! index. Mirrors `crates/browser-pane/src/source.rs`.
+//! index (both `opencode.ai/update` 3-segment envelopes with in-manifest `metadata.history` and
+//! legacy `anoma.ly/release` indexes with `/history/<seq>.json`). Mirrors
+//! `crates/browser-pane/src/source.rs`.
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::{Duration, Instant};
@@ -8,7 +10,7 @@ use std::time::{Duration, Instant};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use net_trust::sidecar::SidecarTrust as Trust;
 #[cfg(not(target_arch = "wasm32"))]
-use net_trust::sidecar::{SmallFetchError, is_local_source, resolve_relative_url};
+use net_trust::sidecar::{CheckedFetchError, is_loopback_or_local_url, resolve_relative_url};
 #[cfg(not(target_arch = "wasm32"))]
 use serde_json::Value;
 
@@ -123,6 +125,26 @@ pub fn source_url() -> String {
     inputs().0
 }
 
+/// Parsed manifest envelope: either the `opencode.ai/update` 3-segment JSON envelope or the
+/// legacy `anoma.ly/release` manifest.
+#[cfg(not(target_arch = "wasm32"))]
+enum Envelope<'a> {
+    Update { version: &'a str, metadata: &'a Value },
+    Legacy { release: &'a Value, version: &'a str },
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn parse_envelope(index: &Value) -> Option<Envelope<'_>> {
+    if let Some(metadata) = index.get("metadata").filter(|v| v.is_object())
+        && let Some(version) = index.get("version").and_then(Value::as_str)
+    {
+        return Some(Envelope::Update { version, metadata });
+    }
+    let release = index.get("release").filter(|v| v.is_object())?;
+    let version = release.get("version").and_then(Value::as_str)?;
+    Some(Envelope::Legacy { release, version })
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn latest() -> Result<Release, Fault> {
     let (source, trust) = inputs();
@@ -134,19 +156,47 @@ pub(crate) fn latest() -> Result<Release, Fault> {
     if !trust.allows_url(source) {
         return Err(Fault::Untrusted(Distrust::Rule));
     }
-    let index: Value = serde_json::from_slice(&fetch_small(source, Duration::from_secs(15))?)
-        .map_err(|_| Fault::Unexpected { host: Fault::host(source) })?;
-    let release = &index["release"];
-    let version = release["version"].as_str().and_then(Version::parse).ok_or(Fault::NotPublished)?;
-    if !version.accepted() {
-        if version.revision > OFFICE_ENGINE_REVISION
-            && let Some(compatible) = find_compatible_in_history(&index, source, &trust)
-        {
-            return Ok(compatible);
+    let (final_url, bytes) = fetch_small(source, Duration::from_secs(15), &trust)?;
+    let index: Value = serde_json::from_slice(&bytes)
+        .map_err(|_| Fault::Unexpected { host: Fault::host(&final_url) })?;
+    match parse_envelope(&index).ok_or(Fault::NotPublished)? {
+        Envelope::Update { version: raw_version, metadata } => {
+            let version = Version::parse(raw_version).ok_or(Fault::NotPublished)?;
+            let revoked = collect_revoked_versions(
+                &[
+                    metadata.get("revoked_versions"),
+                    metadata.get("revokedVersions"),
+                    index.get("revoked_versions"),
+                    index.get("revokedVersions"),
+                ],
+                false,
+            )
+            .ok_or_else(|| Fault::Unexpected { host: Fault::host(&final_url) })?;
+            let current_revoked = is_revoked_version(&revoked, raw_version, version);
+            if !version.accepted() || current_revoked {
+                if let Some(compatible) = find_compatible_in_metadata_history(metadata, &revoked, &final_url, &trust) {
+                    return Ok(compatible);
+                }
+                if current_revoked && version.accepted() {
+                    return Err(Fault::Untrusted(Distrust::Rule));
+                }
+                return Err(Fault::Incompatible { expected: OFFICE_ENGINE_REVISION, served: version });
+            }
+            parse_release(metadata, version, &final_url, &trust)
         }
-        return Err(Fault::Incompatible { expected: OFFICE_ENGINE_REVISION, served: version });
+        Envelope::Legacy { release, version: raw_version } => {
+            let version = Version::parse(raw_version).ok_or(Fault::NotPublished)?;
+            if !version.accepted() {
+                if version.revision > OFFICE_ENGINE_REVISION
+                    && let Some(compatible) = find_compatible_in_history(&index, source, &trust)
+                {
+                    return Ok(compatible);
+                }
+                return Err(Fault::Incompatible { expected: OFFICE_ENGINE_REVISION, served: version });
+            }
+            parse_release(release, version, &final_url, &trust)
+        }
     }
-    parse_release(release, version, source, &trust)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -161,8 +211,9 @@ fn parse_release(release: &Value, version: Version, source: &str, trust: &Trust)
     let sha256 = trust.validate_sha256(sha256).ok_or(Fault::Untrusted(Distrust::Rule))?;
     let resolved = resolve_relative_url(source, url);
     // Never let a remote index redirect an archive download to a local file:/UNC or loopback URL.
-    if (resolved.starts_with("file:") && !source.starts_with("file:"))
-        || (!is_local_source(source) && is_local_source(&resolved))
+    if (resolved.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:"))
+        && !source.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:")))
+        || (!is_loopback_or_local_url(source) && is_loopback_or_local_url(&resolved))
         || !trust.allows_url(&resolved)
     {
         return Err(Fault::Untrusted(Distrust::Rule));
@@ -194,16 +245,16 @@ fn history_spec<'a>(source: &'a str, index: &Value) -> Option<(&'a str, &'a str,
     (seq > 1).then_some((app_prefix, app, artifact, channel, seq))
 }
 
-/// Extracts the explicit revocation list from the live channel manifest. Fails closed (`None`)
-/// unless at least one of `index["release"]["revoked_versions"]` or `index["revoked_versions"]`
-/// is an explicit JSON array of strings, and rejects any non-array or non-string entry.
+/// Extracts revocation entries from `slots`. Fails closed (`None`) if any present slot is not a
+/// JSON array of strings (including explicit `null`) or if `require_explicit` is true and no
+/// array slot is present.
 #[cfg(not(target_arch = "wasm32"))]
-fn parse_revoked_versions(index: &Value) -> Option<Vec<String>> {
+fn collect_revoked_versions(slots: &[Option<&Value>], require_explicit: bool) -> Option<Vec<String>> {
     let mut revoked = Vec::new();
     let mut has_array = false;
-    for slot in [index["release"].get("revoked_versions"), index.get("revoked_versions")] {
+    for slot in slots {
         match slot {
-            None | Some(Value::Null) => {}
+            None => {}
             Some(Value::Array(arr)) => {
                 has_array = true;
                 for entry in arr {
@@ -213,7 +264,43 @@ fn parse_revoked_versions(index: &Value) -> Option<Vec<String>> {
             Some(_) => return None,
         }
     }
-    has_array.then_some(revoked)
+    (!require_explicit || has_array).then_some(revoked)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn is_revoked_version(revoked: &[String], raw_version: &str, version: Version) -> bool {
+    revoked.iter().any(|e| e == raw_version || Version::parse(e) == Some(version))
+}
+
+/// Searches in-manifest `metadata.history` entries from an `opencode.ai/update` envelope for the
+/// newest non-revoked compatible revision satisfying this build's trust rule, with zero extra
+/// HTTP requests.
+#[cfg(not(target_arch = "wasm32"))]
+fn find_compatible_in_metadata_history(
+    metadata: &Value,
+    revoked: &[String],
+    final_url: &str,
+    trust: &Trust,
+) -> Option<Release> {
+    let history = metadata.get("history")?.as_array()?;
+    let mut best: Option<Release> = None;
+    for entry in history {
+        if !entry.is_object() {
+            continue;
+        }
+        let Some(raw_version) = entry["version"].as_str() else { continue };
+        let Some(version) = Version::parse(raw_version) else { continue };
+        if !version.accepted() || is_revoked_version(revoked, raw_version, version) {
+            continue;
+        }
+        if best.as_ref().is_some_and(|cur| cur.version >= version) {
+            continue;
+        }
+        if let Ok(found) = parse_release(entry, version, final_url, trust) {
+            best = Some(found);
+        }
+    }
+    best
 }
 
 /// Walks immutable history manifests (`<app_prefix>/history/<artifact>/<channel>/<seq>.json`)
@@ -222,7 +309,15 @@ fn parse_revoked_versions(index: &Value) -> Option<Vec<String>> {
 #[cfg(not(target_arch = "wasm32"))]
 fn find_compatible_in_history(index: &Value, source: &str, trust: &Trust) -> Option<Release> {
     let (app_prefix, app, artifact, channel, latest_seq) = history_spec(source, index)?;
-    let revoked = parse_revoked_versions(index)?;
+    let revoked = collect_revoked_versions(
+        &[
+            index["release"].get("revoked_versions"),
+            index["release"].get("revokedVersions"),
+            index.get("revoked_versions"),
+            index.get("revokedVersions"),
+        ],
+        true,
+    )?;
     let min_seq = latest_seq.saturating_sub(MAX_HISTORY_LOOKBACK).max(1);
     let started = Instant::now();
 
@@ -232,8 +327,8 @@ fn find_compatible_in_history(index: &Value, source: &str, trust: &Trust) -> Opt
         if !trust.allows_url(&history_url) {
             break;
         }
-        let bytes = match fetch_small(&history_url, remaining.min(Duration::from_secs(5))) {
-            Ok(bytes) => bytes,
+        let (final_hist_url, bytes) = match fetch_small(&history_url, remaining.min(Duration::from_secs(5)), trust) {
+            Ok(fetched) => fetched,
             Err(Fault::Unreachable { .. } | Fault::Blocked { .. }) => break,
             Err(_) => continue,
         };
@@ -247,11 +342,10 @@ fn find_compatible_in_history(index: &Value, source: &str, trust: &Trust) -> Opt
         if version.revision < OFFICE_ENGINE_REVISION {
             break;
         }
-        let is_revoked = revoked.iter().any(|e| e == raw_version || Version::parse(e) == Some(version));
-        if !version.accepted() || is_revoked {
+        if !version.accepted() || is_revoked_version(&revoked, raw_version, version) {
             continue;
         }
-        if let Ok(found) = parse_release(release, version, source, trust) {
+        if let Ok(found) = parse_release(release, version, &final_hist_url, trust) {
             return Some(found);
         }
     }
@@ -263,11 +357,14 @@ pub(crate) fn accepts_install(version_dir: &std::path::Path) -> bool {
     Trust::parse(&inputs().1).is_some_and(|t| t.accepts_dir(version_dir, TRUST_MARKER))
 }
 
+/// The index, whole (it's a few hundred bytes; at most 1 MB is read), validating every redirect
+/// hop against `trust` under one shared whole-request `timeout` and returning `(final_url, bytes)`.
 #[cfg(not(target_arch = "wasm32"))]
-fn fetch_small(url: &str, timeout: Duration) -> Result<Vec<u8>, Fault> {
-    net_trust::sidecar::fetch_small(url, || net_trust::sidecar::sidecar_index_agent(timeout)).map_err(|err| match err {
-        SmallFetchError::FileNotFound => Fault::NotPublished,
-        SmallFetchError::Request(e) => super::download::request_fault(url, *e),
-        SmallFetchError::Io(e) => super::download::io_fault(url, &e),
+fn fetch_small(url: &str, timeout: Duration, trust: &Trust) -> Result<(String, Vec<u8>), Fault> {
+    net_trust::sidecar::fetch_small_checked(url, timeout, trust).map_err(|err| match err {
+        CheckedFetchError::FileNotFound => Fault::NotPublished,
+        CheckedFetchError::Untrusted => Fault::Untrusted(Distrust::Rule),
+        CheckedFetchError::Request(e) => super::download::request_fault(url, *e),
+        CheckedFetchError::Io(e) => super::download::io_fault(url, &e),
     })
 }

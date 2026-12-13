@@ -1,8 +1,9 @@
 //! Where a new engine comes from and which engines this build accepts: the inputs a release
 //! sets (`SOURCE`, `TRUST`, `CEF_TRUST`), and the release this platform picks from the index.
 //!
-//! The single index (`browser-engine/stable.json`) carries `release.version` and per-platform
-//! targets under `release.targets`:
+//! Supports both the `opencode.ai/update` 3-segment envelope (`version` + `metadata.{targets,
+//! revoked_versions, history}`) and the legacy `anoma.ly/release` index (`release.version` +
+//! `release.targets` + `/history/<seq>.json`). Per-platform targets carry:
 //! - Split release (preferred): `<os>-<arch>-cef` (CEF runtime, cached once under
 //!   `browser-engine/cef/<cef>/`) and `<os>-<arch>-wrapper` (lightweight ~1.8–3.4 MB wrapper),
 //!   published atomically in the same manifest.
@@ -211,6 +212,24 @@ fn parse_release(release: &Value, version: Version, source: &str, trust: &Trust)
     Ok(Release { version, payload: Payload::Combined(combined) })
 }
 
+/// Parsed manifest envelope: either the `opencode.ai/update` 3-segment JSON envelope or the
+/// legacy `anoma.ly/release` manifest.
+enum Envelope<'a> {
+    Update { version: &'a str, metadata: &'a Value },
+    Legacy { release: &'a Value, version: &'a str },
+}
+
+fn parse_envelope(index: &Value) -> Option<Envelope<'_>> {
+    if let Some(metadata) = index.get("metadata").filter(|v| v.is_object())
+        && let Some(version) = index.get("version").and_then(Value::as_str)
+    {
+        return Some(Envelope::Update { version, metadata });
+    }
+    let release = index.get("release").filter(|v| v.is_object())?;
+    let version = release.get("version").and_then(Value::as_str)?;
+    Some(Envelope::Legacy { release, version })
+}
+
 /// Reads the index and picks this platform's release: preferring the atomic split pair
 /// (`<TARGET>-cef` + `<TARGET>-wrapper`) when configured and present, with fallback to `<TARGET>`.
 pub(crate) fn latest() -> Result<Release, Fault> {
@@ -226,17 +245,44 @@ pub(crate) fn latest() -> Result<Release, Fault> {
     let (final_url, bytes) = fetch_small(source, Duration::from_secs(15), &trust)?;
     let index: Value = serde_json::from_slice(&bytes)
         .map_err(|_| Fault::Unexpected { host: Fault::host(&final_url) })?;
-    let release = &index["release"];
-    let version = release["version"].as_str().and_then(Version::parse).ok_or(Fault::NotPublished)?;
-    if !version.accepted() {
-        if version.revision > ENGINE_REVISION
-            && let Some(compatible) = find_compatible_in_history(&index, source, &trust)
-        {
-            return Ok(compatible);
+    match parse_envelope(&index).ok_or(Fault::NotPublished)? {
+        Envelope::Update { version: raw_version, metadata } => {
+            let version = Version::parse(raw_version).ok_or(Fault::NotPublished)?;
+            let revoked = collect_revoked_versions(
+                &[
+                    metadata.get("revoked_versions"),
+                    metadata.get("revokedVersions"),
+                    index.get("revoked_versions"),
+                    index.get("revokedVersions"),
+                ],
+                false,
+            )
+            .ok_or_else(|| Fault::Unexpected { host: Fault::host(&final_url) })?;
+            let current_revoked = is_revoked_version(&revoked, raw_version, version);
+            if !version.accepted() || current_revoked {
+                if let Some(compatible) = find_compatible_in_metadata_history(metadata, &revoked, &final_url, &trust) {
+                    return Ok(compatible);
+                }
+                if current_revoked && version.accepted() {
+                    return Err(Fault::Untrusted(Distrust::Rule));
+                }
+                return Err(Fault::Incompatible { expected: ENGINE_REVISION, served: version });
+            }
+            parse_release(metadata, version, &final_url, &trust)
         }
-        return Err(Fault::Incompatible { expected: ENGINE_REVISION, served: version });
+        Envelope::Legacy { release, version: raw_version } => {
+            let version = Version::parse(raw_version).ok_or(Fault::NotPublished)?;
+            if !version.accepted() {
+                if version.revision > ENGINE_REVISION
+                    && let Some(compatible) = find_compatible_in_history(&index, source, &trust)
+                {
+                    return Ok(compatible);
+                }
+                return Err(Fault::Incompatible { expected: ENGINE_REVISION, served: version });
+            }
+            parse_release(release, version, &final_url, &trust)
+        }
     }
-    parse_release(release, version, &final_url, &trust)
 }
 
 fn matches_manifest_coords(doc: &Value, app: &str, artifact: &str, channel: &str) -> bool {
@@ -261,19 +307,13 @@ fn history_spec<'a>(source: &'a str, index: &Value) -> Option<(&'a str, &'a str,
     (seq > 1).then_some((app_prefix, app, artifact, channel, seq))
 }
 
-/// Extracts the explicit revocation list from the live channel manifest. Fails closed (`None`)
-/// unless at least one of `revoked_versions` / `revokedVersions` (on `index["release"]` or
-/// `index`) is an explicit JSON array of strings, and rejects any present non-array value
-/// (including explicit `null`) or non-string entry.
-fn parse_revoked_versions(index: &Value) -> Option<Vec<String>> {
+/// Extracts revocation entries from `slots`. Fails closed (`None`) if any present slot is not a
+/// JSON array of strings (including explicit `null`) or if `require_explicit` is true and no
+/// array slot is present.
+fn collect_revoked_versions(slots: &[Option<&Value>], require_explicit: bool) -> Option<Vec<String>> {
     let mut revoked = Vec::new();
     let mut has_array = false;
-    for slot in [
-        index["release"].get("revoked_versions"),
-        index["release"].get("revokedVersions"),
-        index.get("revoked_versions"),
-        index.get("revokedVersions"),
-    ] {
+    for slot in slots {
         match slot {
             None => {}
             Some(Value::Array(arr)) => {
@@ -285,7 +325,41 @@ fn parse_revoked_versions(index: &Value) -> Option<Vec<String>> {
             Some(_) => return None,
         }
     }
-    has_array.then_some(revoked)
+    (!require_explicit || has_array).then_some(revoked)
+}
+
+fn is_revoked_version(revoked: &[String], raw_version: &str, version: Version) -> bool {
+    revoked.iter().any(|e| e == raw_version || Version::parse(e) == Some(version))
+}
+
+/// Searches in-manifest `metadata.history` entries from an `opencode.ai/update` envelope for the
+/// newest non-revoked compatible revision satisfying this build's trust rule, with zero extra
+/// HTTP requests.
+fn find_compatible_in_metadata_history(
+    metadata: &Value,
+    revoked: &[String],
+    final_url: &str,
+    trust: &Trust,
+) -> Option<Release> {
+    let history = metadata.get("history")?.as_array()?;
+    let mut best: Option<Release> = None;
+    for entry in history {
+        if !entry.is_object() {
+            continue;
+        }
+        let Some(raw_version) = entry["version"].as_str() else { continue };
+        let Some(version) = Version::parse(raw_version) else { continue };
+        if !version.accepted() || is_revoked_version(revoked, raw_version, version) {
+            continue;
+        }
+        if best.as_ref().is_some_and(|cur| cur.version >= version) {
+            continue;
+        }
+        if let Ok(found) = parse_release(entry, version, final_url, trust) {
+            best = Some(found);
+        }
+    }
+    best
 }
 
 /// Walks immutable history manifests (`<app_prefix>/history/<artifact>/<channel>/<seq>.json`)
@@ -293,7 +367,15 @@ fn parse_revoked_versions(index: &Value) -> Option<Vec<String>> {
 /// compatible engine satisfying this build's trust rule. Fails closed if `revoked_versions` is absent.
 fn find_compatible_in_history(index: &Value, source: &str, trust: &Trust) -> Option<Release> {
     let (app_prefix, app, artifact, channel, latest_seq) = history_spec(source, index)?;
-    let revoked = parse_revoked_versions(index)?;
+    let revoked = collect_revoked_versions(
+        &[
+            index["release"].get("revoked_versions"),
+            index["release"].get("revokedVersions"),
+            index.get("revoked_versions"),
+            index.get("revokedVersions"),
+        ],
+        true,
+    )?;
     let min_seq = latest_seq.saturating_sub(MAX_HISTORY_LOOKBACK).max(1);
     let started = Instant::now();
 
@@ -318,8 +400,7 @@ fn find_compatible_in_history(index: &Value, source: &str, trust: &Trust) -> Opt
         if version.revision < ENGINE_REVISION {
             break;
         }
-        let is_revoked = revoked.iter().any(|e| e == raw_version || Version::parse(e) == Some(version));
-        if !version.accepted() || is_revoked {
+        if !version.accepted() || is_revoked_version(&revoked, raw_version, version) {
             continue;
         }
         if let Ok(found) = parse_release(release, version, &final_hist_url, trust) {
