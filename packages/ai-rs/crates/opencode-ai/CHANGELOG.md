@@ -6,6 +6,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- **Cohere Chat:** tool results can include images alongside text, keeping each image with its tool call.
+- **Inline audio input:** Chat Completions, Mistral Chat and Meta Responses encode user and tool-result audio as native `input_audio` parts, including Alibaba Chat's data URL format.
+- **Bedrock Converse:** user messages and tool results now accept inline video and `s3://` video URLs.
+- **Persistent reasoning on OpenAI Responses (experimental):** `OpenAiResponsesOptions::persistent_reasoning(PersistentReasoning::new("24h"))` turns on OpenAI's persistent reasoning (beta). Requests and `/responses/compact` send `reasoning.experimental.persistent` without an effort, add the hosted `clock` tool, and reject `truncation: "auto"`. The `reasoning_deadline`, `current_time_reminder`, `clock_call` and `clock_call_output` items decode as provider-executed tool calls whose results keep the whole item for stateless replay (and drop when persistent reasoning is off). `incomplete_details.reason: "reasoning_deadline_exceeded"` maps to `FinishReason::Stop` (or `FinishReason::ToolCalls` when a function call completed) with the raw reason preserved.
+
+### Fixed
+
+- Enable prompt cache breakpoints for Claude on Microsoft Foundry through Azure Messages.
+- Default Responses image detail to `auto` for user messages and tool results so strict providers accept them.
+- **Open Responses:** the shared parser now streams raw reasoning as `response.reasoning_text.delta` events arrive instead of waiting for `response.reasoning_text.done`.
+- **Cancelling dropped queued generations:** dropping a polling `generate` future or `stream` while a queued media job is still running now spawns a best-effort upstream `cancel` (bounded at 5s on the client `Clock`).
+- **Bodiless POST requests:** sent `Content-Length: 0` in `ReqwestTransport` when a `POST` request has no body (such as Google Interactions job cancellations), preventing HTTP 411 responses.
+
+## [0.1.1] - 2026-12-11
+
+### Fixed
+
+- **OpenCode speech language:** OpenCode speech models send `SpeechRequest::language` to OpenCode's inference instead of rejecting it; OpenAI speech still rejects it.
+- **Crate license file:** bundled a copy of the MIT `LICENSE` file in the published `opencode-ai` crate tarball.
+
 ## [0.1.0] - 2026-12-11
 
 Initial `0.1.0` release of `opencode-ai`, the async Rust port of `@opencode/ai` (Rust 2024 edition, MSRV 1.88). It shares wire formats, defaults, error classification, and recorded replay cassettes with `@opencode/ai`.
@@ -17,6 +39,7 @@ Initial `0.1.0` release of `opencode-ai`, the async Rust port of `@opencode/ai` 
 - **Bundled model catalogs:** the `catalog` feature (on by default) bundles models.dev catalogs for OpenAI, Anthropic, and OpenCode.
 - **OpenAI Responses WebSockets and async tools:** pooled WebSocket streaming (`websocket` feature) with automatic rotation, idle eviction, and HTTP fallback, plus async tool calls on Responses models (other protocols fold the final result into the running slot).
 - **Audio input on OpenAI Responses:** inline audio parts are sent as `input_audio` data URLs, and `audio/pcm` parts include `format: { type: "audio/pcm", sample_rate }` from `MediaInfo::sample_rate`.
+- **Video understanding on OpenAI Responses:** `openai::video_read()` declares OpenAI's hosted `video_read` tool (server execution). A video part built with `MediaAsset::from_provider_ref("openai", file_id).media_type("video/mp4")` is sent as `input_video_reference`, and the `video_metadata_call`, `video_metadata_call_output`, `video_read_call` and `video_read_call_output` items come back as provider-executed `video_read` tool calls whose results keep the whole item, so stateless follow-ups replay them unchanged.
 - **Custom providers and HTTP hooks:** build custom providers with `Provider::builder` and reusable wire APIs in `opencode_ai::apis`, attach client-wide or per-call `HttpMiddleware`, and configure per-phase HTTP timeouts (`total`, `headers`, `chunk`).
 - **Incremental streaming:** pull-based incremental SSE, AWS event-stream, and WebSocket decoders.
 - **Intentional Rust API divergences from `@opencode/ai`:**

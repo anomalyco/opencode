@@ -12,7 +12,7 @@ use crate::api::ApiImpl;
 use crate::client::{Client, RunOptions};
 use crate::error::{AiError, Result};
 use crate::media::job::{
-    AwaitOptions, Clock, Job, JobOptions, JobStatus, ProgressEvent, StartedJob,
+    AwaitOptions, BoxCancelFn, Clock, Job, JobOptions, JobStatus, ProgressEvent, StartedJob,
     poll_stream_with_clock, poll_wait_with_clock, retry_read,
 };
 use crate::media::{MediaBody, MediaMode, MediaSender, SentBodyMeta, execute_media_http};
@@ -618,6 +618,8 @@ impl<'a> TranscriptionClient<'a> {
                 let r_status = run.clone();
                 let id_status = id.clone();
 
+                let cancel = queued_cancel_fn(&exec, &protocol, &model, &id, &http, &api_key, &run);
+
                 let p_result = protocol;
                 let m_result = model;
                 let h_result = http;
@@ -669,6 +671,7 @@ impl<'a> TranscriptionClient<'a> {
                         )
                         .await
                     },
+                    cancel,
                 )
                 .await
             }
@@ -729,6 +732,8 @@ impl<'a> TranscriptionClient<'a> {
                 let r_status = run.clone();
                 let id_status = id.clone();
 
+                let cancel = queued_cancel_fn(&exec, &protocol, &model, &id, &http, &api_key, &run);
+
                 let p_result = protocol;
                 let m_result = model;
                 let h_result = http;
@@ -784,6 +789,7 @@ impl<'a> TranscriptionClient<'a> {
                             .await
                         })
                     },
+                    cancel,
                 );
                 Ok(TranscriptionEventStream::new(stream))
             }
@@ -936,19 +942,17 @@ impl<'a> TranscriptionClient<'a> {
                 ),
             ));
         };
-        execute_media_http(
+        send_queued_cancel(
             self.client.executor()?,
+            protocol.as_ref(),
             model,
             method,
             &path,
-            None,
-            protocol.fixed_headers(),
             model.http(),
             options.api_key.as_ref(),
             &options.run,
         )
-        .await?;
-        Ok(())
+        .await
     }
 
     async fn run_stream_protocol(
@@ -1075,6 +1079,65 @@ fn resolve_path(
         .path
         .clone()
         .unwrap_or_else(|| protocol.path(request, mode))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn send_queued_cancel(
+    exec: &crate::transport::RequestExecutor,
+    protocol: &dyn TranscriptionProtocol,
+    model: &Model,
+    method: &str,
+    path: &str,
+    http: &HttpOptions,
+    api_key: Option<&Secret>,
+    run: &RunOptions,
+) -> Result<()> {
+    execute_media_http(
+        exec,
+        model,
+        method,
+        path,
+        None,
+        protocol.fixed_headers(),
+        http,
+        api_key,
+        run,
+    )
+    .await?;
+    Ok(())
+}
+
+fn queued_cancel_fn(
+    exec: &crate::transport::RequestExecutor,
+    protocol: &std::sync::Arc<dyn TranscriptionProtocol>,
+    model: &Model,
+    id: &str,
+    http: &HttpOptions,
+    api_key: &Option<Secret>,
+    run: &RunOptions,
+) -> Option<BoxCancelFn> {
+    let (method, path) = protocol.cancel_endpoint(id)?;
+    let exec = exec.clone();
+    let protocol = protocol.clone();
+    let model = model.clone();
+    let http = http.clone();
+    let api_key = api_key.clone();
+    let run = run.clone();
+    Some(Box::new(move || {
+        Box::pin(async move {
+            send_queued_cancel(
+                &exec,
+                protocol.as_ref(),
+                &model,
+                method,
+                &path,
+                &http,
+                api_key.as_ref(),
+                &run,
+            )
+            .await
+        })
+    }))
 }
 
 #[allow(clippy::too_many_arguments)]

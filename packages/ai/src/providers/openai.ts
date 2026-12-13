@@ -51,6 +51,19 @@ export const imageGeneration = (options: ImageGenerationOptions = {}) =>
     },
   })
 
+/**
+ * OpenAI's hosted `video_read` tool. OpenAI reads the metadata, frames and audio of videos referenced in user
+ * messages: a video `Media.ref("openai", fileID, "video/mp4")` whose `fileID` is a Files API upload with
+ * `purpose: "user_data"`. Responses only.
+ */
+export const videoRead = () =>
+  ToolDefinition.make({
+    name: "video_read",
+    description: "Read metadata, frames and audio from referenced videos using OpenAI's hosted video_read tool.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    native: { openai: { type: "video_read", execution: "server" } },
+  })
+
 type CatalogEntry = { readonly capabilities?: Capabilities }
 const catalogCapabilities = (modelID: string) =>
   (

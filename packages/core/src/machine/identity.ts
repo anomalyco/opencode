@@ -161,7 +161,8 @@ const makeService = (loadKey: Effect.Effect<Loaded, InvalidKey>) => {
 }
 
 const loadFromKv = Effect.fnUntraced(function* (kv: KV.Interface) {
-  const existing = yield* kv.get(KV_KEY)
+  // Only a genuinely absent key may be generated. A damaged key must fail validation.
+  const existing = yield* kv.get(KV_KEY, { onInvalid: null })
   if (existing === undefined) {
     const seed = generateSeed()
     yield* kv.set(KV_KEY, Buffer.from(seed).toString("base64url"))

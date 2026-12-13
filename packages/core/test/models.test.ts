@@ -10,6 +10,7 @@ import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNodePlatform } from "@opencode/util/effect/app-node-platform"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Bus } from "@opencode/core/bus"
+import { Database } from "@opencode/core/database/database"
 import { KV } from "@opencode/core/kv"
 import { Location } from "@opencode/core/location"
 import { Model } from "@opencode/core/model"
@@ -1364,6 +1365,34 @@ describe("ModelsDev Service", () => {
       const final = yield* Ref.get(state)
       expect(final.calls).toEqual([])
     }),
+  )
+
+  it.live("serves the bundled catalog and repairs malformed JSON despite fresh metadata", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const kv = yield* KV.Service
+      const digest = bodyDigest(initialState.body)
+      yield* database.db.run(`INSERT INTO kv VALUES ('${cacheKey}', '{"digest":"\\&"}', 0, 0)`)
+      yield* kv.set(metaKey, { updatedAt: Date.now(), digest, version: "unknown", etag: "old" })
+      const state = yield* Ref.make<MockState>({ ...initialState, etag: "new" })
+      const layer = AppNodeBuilder.build(LayerNode.group([ModelsDev.node, Bus.node]), [
+        KV.node.replace(Layer.succeed(KV.Service, kv)),
+        LayerNodePlatform.httpClient.replace(Layer.succeed(HttpClient.HttpClient, makeMockClient(state))),
+      ])
+      yield* Effect.gen(function* () {
+        const bus = yield* Bus.Service
+        const models = yield* ModelsDev.Service
+        const refreshed = yield* bus
+          .subscribe(ModelsDev.Event.Refreshed)
+          .pipe(Stream.runHead, Effect.forkChild({ startImmediately: true }))
+        expect((yield* models.get()).length).toBeGreaterThan(1)
+        yield* Fiber.join(refreshed)
+        expect(yield* models.get()).toEqual(fixtureSnapshot)
+      }).pipe(Effect.provide(layer))
+      expect((yield* Ref.get(state)).calls.map((call) => call.ifNoneMatch)).toEqual([undefined])
+      expect(yield* kv.get(cacheKey)).toMatchObject({ digest, base: expect.any(String) })
+      expect(yield* kv.get(metaKey)).toMatchObject({ digest, etag: "new" })
+    }).pipe(Effect.provide(LayerNode.compile(LayerNode.group([KV.node, Database.node])))),
   )
 
   it.live("get() recovers from a corrupted KV entry by fetching a fresh catalog", () =>

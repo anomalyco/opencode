@@ -28,6 +28,8 @@ const KINDS: Record<string, string> = {
 }
 
 const root = path.join(import.meta.dir, "..")
+const scan = (pattern: string) =>
+  [...new Bun.Glob(pattern).scanSync(root)].map((name) => name.replaceAll("\\", "/")).sort()
 const read = (name: string) =>
   Bun.file(path.join(root, name))
     .text()
@@ -36,7 +38,7 @@ const read = (name: string) =>
 /** Every generated file's contents, by its path in the package, and the entry files that name no API. */
 export async function generate() {
   const modules = await Promise.all(
-    [...new Bun.Glob("src/providers/*.ts").scanSync(root)].sort().map(async (name) => {
+    scan("src/providers/*.ts").map(async (name) => {
       const module: Record<string, unknown> = await import(path.join(root, name))
       const provider = Object.entries(module).flatMap(([key, value]) => {
         const built = key !== "model" && typeof value === "function" ? attempt(() => value({})) : undefined
@@ -54,7 +56,7 @@ export async function generate() {
   const providers = new Map(
     modules.flatMap((module) => (module.provider ? [[module.key, module.provider] as const] : [])),
   )
-  const entries = [...new Bun.Glob("src/providers/*/**/*.ts").scanSync(root)].sort()
+  const entries = scan("src/providers/*/**/*.ts")
   const keys = [...modules.filter((module) => module.path).map((module) => module.key), ...entries.map(keyOf)].sort()
   const manifest = await Bun.file(path.join(root, "package.json")).json()
   manifest.exports = Object.fromEntries([

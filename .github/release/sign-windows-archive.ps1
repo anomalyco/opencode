@@ -1,0 +1,206 @@
+# sign-windows-archive.ps1: shared release-boundary unpack/allowlist preflight (-Mode Unpack) and
+# Authenticode verification + deterministic .tar.zst/.zip packing (-Mode Pack) for Windows artifacts.
+[CmdletBinding()]
+param(
+  [Parameter(Mandatory)][ValidateSet('Unpack', 'Pack', 'UnpackEngines', 'PackEngines')][string]$Mode,
+  [string]$StageDir = '',
+  [string]$BundleRoot = '',
+  [string]$InputArchive = '',
+  [ValidateSet('', 'x64', 'arm64')][string]$Arch = '',
+  [string[]]$AllowPE = @(),
+  [string[]]$AllowData = @(),
+  [switch]$AllowLocales,
+  [switch]$AllowAnyData,
+  [string]$RequireMinStackExe = '',
+  [string]$OverlayFrom = '',
+  [string]$OutTarZst = '',
+  [string]$OutZip = '',
+  [string]$Publisher = 'Anomaly Innovations, Inc https://anoma.ly/'
+)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+function Assert-NoReparse([string]$Path) {
+  if (((Get-Item -LiteralPath $Path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+    throw "Unexpected reparse point: $Path"
+  }
+  foreach ($item in @(Get-ChildItem -LiteralPath $Path -Recurse -Force)) {
+    if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+      throw "Unexpected reparse point: $($item.FullName)"
+    }
+  }
+}
+
+if ($Mode -eq 'UnpackEngines') {
+  $cefData = @('CREDITS.html','LICENSE.txt','chrome_100_percent.pak','chrome_200_percent.pak','icudtl.dat','resources.pak','v8_context_snapshot.bin')
+  foreach ($a in 'x64', 'arm64') {
+    $in = Join-Path $env:RUNNER_TEMP "in\build-engines-windows-$a"
+    if ($env:BROWSER_CEF -eq 'true') {
+      & $PSCommandPath -Mode Unpack -Arch $a -BundleRoot 'OpenCode Browser Engine' -InputArchive "$in\unsigned-browser-cef-windows-$a.zip" -StageDir "$env:RUNNER_TEMP\work\cef-$a" -AllowPE @('libcef.dll','dxcompiler.dll') -AllowData $cefData -AllowLocales
+    }
+    if ($env:BROWSER_ENGINE -eq 'true') {
+      & $PSCommandPath -Mode Unpack -Arch $a -BundleRoot 'OpenCode Browser Engine' -InputArchive "$in\unsigned-browser-wrapper-windows-$a.zip" -StageDir "$env:RUNNER_TEMP\work\wrapper-$a" -AllowPE @('opencode-browser-engine.exe','chrome_elf.dll','opencode-browser-engine.dll') -RequireMinStackExe 'opencode-browser-engine.exe'
+      if ($env:BROWSER_CEF -ne 'true') {
+        $cefTar = "$env:RUNNER_TEMP\live-cef-$a.tar.zst"; $cDir = "$env:RUNNER_TEMP\combined\$a"
+        $bash = if (Test-Path 'C:\Program Files\Git\bin\bash.exe') { 'C:\Program Files\Git\bin\bash.exe' } else { 'bash' }
+        & $bash (Join-Path $PSScriptRoot 'engine-feed.sh').Replace('\', '/') --resolve-cef "windows-$a-cef" --cef-version "$env:CEF_VERSION" --download "$cefTar" > $null
+        if ($LASTEXITCODE -ne 0) { throw "Failed to resolve windows-$a-cef" }
+        if (Test-Path -LiteralPath $cDir) { Remove-Item -Recurse -Force -LiteralPath $cDir }
+        New-Item -ItemType Directory -Force -Path $cDir | Out-Null
+        & "$env:SystemRoot\System32\tar.exe" -xf $cefTar -C $cDir
+        if ($LASTEXITCODE -ne 0) { throw "Failed to unpack live windows-$a-cef" }
+      }
+    }
+    if ($env:OFFICE_ENGINE -eq 'true') {
+      & $PSCommandPath -Mode Unpack -Arch $a -BundleRoot 'OpenCode Office Engine' -InputArchive "$in\unsigned-office-windows-$a.zip" -StageDir "$env:RUNNER_TEMP\work\office-$a" -AllowPE @('opencode-office-engine.exe')
+    }
+  }
+  return
+}
+if ($Mode -eq 'PackEngines') {
+  $out = Join-Path $env:RUNNER_TEMP 'out'
+  foreach ($a in 'x64', 'arm64') {
+    if ($env:BROWSER_CEF -eq 'true') {
+      & $PSCommandPath -Mode Pack -BundleRoot 'OpenCode Browser Engine' -StageDir "$env:RUNNER_TEMP\work\cef-$a" -OutTarZst "$out\OpenCode-Browser-CEF-$env:CEF_VERSION-windows-$a.tar.zst"
+    }
+    if ($env:BROWSER_ENGINE -eq 'true') {
+      & $PSCommandPath -Mode Pack -BundleRoot 'OpenCode Browser Engine' -StageDir "$env:RUNNER_TEMP\work\wrapper-$a" -OutTarZst "$out\OpenCode-Browser-Engine-Wrapper-$env:BROWSER_VERSION-windows-$a.tar.zst"
+      $cDir = "$env:RUNNER_TEMP\combined\$a"
+      if ($env:BROWSER_CEF -eq 'true') {
+        if (Test-Path -LiteralPath $cDir) { Remove-Item -Recurse -Force -LiteralPath $cDir }
+        Copy-Item -Recurse -Force "$env:RUNNER_TEMP\work\cef-$a" $cDir
+      }
+      & $PSCommandPath -Mode Pack -BundleRoot 'OpenCode Browser Engine' -StageDir $cDir -OverlayFrom "$env:RUNNER_TEMP\work\wrapper-$a\OpenCode Browser Engine" -OutTarZst "$out\OpenCode-Browser-Engine-$env:BROWSER_VERSION-windows-$a.tar.zst"
+    }
+    if ($env:OFFICE_ENGINE -eq 'true') {
+      & $PSCommandPath -Mode Pack -BundleRoot 'OpenCode Office Engine' -StageDir "$env:RUNNER_TEMP\work\office-$a" -OutTarZst "$out\OpenCode-Office-Engine-$env:OFFICE_VERSION-windows-$a.tar.zst"
+    }
+  }
+  return
+}
+
+if ($Mode -eq 'Unpack') {
+  if (-not $InputArchive -or -not (Test-Path -LiteralPath $InputArchive)) { throw "Missing -InputArchive '$InputArchive'." }
+  if (-not $Arch) { throw '-Arch (x64 or arm64) is required for -Mode Unpack.' }
+  $zip = [IO.Compression.ZipFile]::OpenRead($InputArchive)
+  try {
+    if ($zip.Entries.Count -eq 0) { throw "Empty zip archive: $InputArchive" }
+    foreach ($entry in $zip.Entries) {
+      $raw = $entry.FullName
+      if ($raw.StartsWith('/') -or $raw.StartsWith('\') -or $raw.Contains('\') -or $raw.Contains(':')) {
+        throw "Refusing unsafe zip path: $raw"
+      }
+      $norm = $raw.TrimEnd('/')
+      $segs = $norm.Split('/')
+      if (($segs -contains '') -or ($segs -contains '.') -or ($segs -contains '..')) {
+        throw "Refusing unsafe zip path segment: $raw"
+      }
+      $modeBits = ($entry.ExternalAttributes -shr 16) -band 0xF000
+      if ($modeBits -notin @(0, 0x8000, 0x4000)) { throw "Refusing non-regular zip entry (0x$($modeBits.ToString('x'))): $raw" }
+      if ($BundleRoot -ne '.' -and $norm -ne $BundleRoot -and -not $norm.StartsWith("$BundleRoot/")) {
+        throw "Refusing zip entry outside '$BundleRoot': $raw"
+      }
+    }
+  } finally { $zip.Dispose() }
+
+  if (Test-Path -LiteralPath $StageDir) { Remove-Item -Recurse -Force -LiteralPath $StageDir }
+  New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
+  [IO.Compression.ZipFile]::ExtractToDirectory($InputArchive, $StageDir)
+  $root = if ($BundleRoot -eq '.') { $StageDir } else {
+    $top = @(Get-ChildItem -LiteralPath $StageDir -Force)
+    if ($top.Count -ne 1 -or $top[0].Name -ne $BundleRoot -or -not $top[0].PSIsContainer) {
+      throw "Expected single top-level directory '$BundleRoot' in $StageDir."
+    }
+    $top[0].FullName
+  }
+  Assert-NoReparse $root
+
+  $expectedMachine = if ($Arch -eq 'arm64') { [uint16]0xAA64 } else { [uint16]0x8664 }
+  $peFiles = @()
+  foreach ($f in @(Get-ChildItem -LiteralPath $root -Recurse -File -Force)) {
+    $rel = $f.FullName.Substring($root.Length + 1).Replace('\', '/')
+    if ($rel -match '\.(exe|dll)$') {
+      $peFiles += $rel
+      $b = [IO.File]::ReadAllBytes($f.FullName)
+      if ($b.Length -lt 0x100) { throw "Truncated PE image: $rel" }
+      $off = [BitConverter]::ToInt32($b, 0x3C)
+      if ($off -lt 0 -or ($off + 104) -gt $b.Length -or [BitConverter]::ToUInt32($b, $off) -ne 0x00004550) {
+        throw "Invalid PE header: $rel"
+      }
+      $machine = [BitConverter]::ToUInt16($b, $off + 4)
+      $optMagic = [BitConverter]::ToUInt16($b, $off + 24)
+      if ($machine -ne $expectedMachine -or $optMagic -ne 0x20B) {
+        throw "$rel PE arch/magic mismatch (machine=0x$($machine.ToString('x4')) magic=0x$($optMagic.ToString('x')))"
+      }
+      if ($RequireMinStackExe -and $rel -eq $RequireMinStackExe) {
+        $stack = [BitConverter]::ToUInt64($b, $off + 24 + 72)
+        if ($stack -lt 8388608) { throw "$rel SizeOfStackReserve=$stack (< 8 MiB required)" }
+      }
+    } elseif ($AllowAnyData -or ($AllowData -contains $rel) -or ($AllowLocales -and $rel -match '^locales/[A-Za-z0-9_-]+\.pak$')) {
+      continue
+    } else {
+      throw "Unexpected non-PE file in $BundleRoot`: $rel"
+    }
+  }
+  $sortedPE = @($peFiles | Sort-Object)
+  $expectedPE = @($AllowPE | Sort-Object)
+  if (($sortedPE -join "`n") -ne ($expectedPE -join "`n")) {
+    throw "PE allowlist mismatch in $BundleRoot. Expected: [$($expectedPE -join ', ')]. Found: [$($sortedPE -join ', ')]."
+  }
+  Write-Output "ok - unpacked $BundleRoot ($Arch; $($sortedPE.Count) PEs verified)"
+  return
+}
+
+$root = if ($BundleRoot -eq '.') { $StageDir } else { Join-Path $StageDir $BundleRoot }
+if (-not (Test-Path -LiteralPath $root -PathType Container)) { throw "Missing stage bundle directory: $root" }
+Assert-NoReparse $root
+if ($OverlayFrom) {
+  if (-not (Test-Path -LiteralPath $OverlayFrom -PathType Container)) { throw "Missing -OverlayFrom '$OverlayFrom'." }
+  foreach ($f in @(Get-ChildItem -LiteralPath $OverlayFrom -File | Where-Object { $_.Name -match '\.(exe|dll)$' })) {
+    Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $root $f.Name) -Force
+  }
+}
+
+if ($env:OPENCODE_DRY_RUN -ne 'true') {
+  $pes = @(Get-ChildItem -LiteralPath $root -Recurse -File | Where-Object { $_.Name -match '\.(exe|dll)$' })
+  if ($pes.Count -eq 0) { throw "No PE files found under $root to verify." }
+  $thumbs = @{}
+  foreach ($pe in $pes) {
+    $sig = Get-AuthenticodeSignature -LiteralPath $pe.FullName
+    if ($sig.Status -ne 'Valid') { throw "Invalid Authenticode signature on $($pe.FullName): $($sig.Status)" }
+    if ($null -eq $sig.TimeStamperCertificate) { throw "Missing RFC 3161 timestamp on $($pe.FullName)" }
+    $cn = $sig.SignerCertificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
+    if ($cn -notin @($Publisher, 'Anomaly Innovations, Inc')) { throw "Unexpected signer CN '$cn' on $($pe.FullName)" }
+    if ($pe.Name -in @('opencode-browser-engine.exe', 'chrome_elf.dll', 'opencode-browser-engine.dll')) {
+      $thumbs[$pe.Name] = $sig.SignerCertificate.Thumbprint
+    }
+  }
+  if ($thumbs.Count -gt 0) {
+    $unique = @($thumbs.Values | Sort-Object -Unique)
+    if ($thumbs.Count -ne 3 -or $unique.Count -ne 1) {
+      throw "CEF CheckDllCodeSigning leaf thumbprint mismatch across wrapper PEs: $($thumbs | ConvertTo-Json -Compress)"
+    }
+  }
+}
+
+if ($OutTarZst) {
+  $tarExe = Join-Path $env:SystemRoot 'System32\tar.exe'
+  $parent = Split-Path -Parent $OutTarZst
+  if ($parent) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
+  if (Test-Path -LiteralPath $OutTarZst) { Remove-Item -Force -LiteralPath $OutTarZst }
+  $rels = @(Get-ChildItem -LiteralPath $root -Recurse -File -Force | ForEach-Object { $_.FullName.Substring($root.Length + 1).Replace('\', '/') })
+  $priority = @('libcef.dll', 'dxcompiler.dll')
+  $ordered = @($priority | Where-Object { $rels -contains $_ }) + @($rels | Where-Object { $priority -notcontains $_ } | Sort-Object)
+  [string[]]$entries = @(if ($BundleRoot -eq '.') { $ordered } else { $ordered | ForEach-Object { "$BundleRoot/$_" } })
+  if ($entries.Count -eq 0) { throw "No files found under $root to pack" }
+  & $tarExe --format ustar --zstd --options 'zstd:compression-level=19' -cf $OutTarZst -C $StageDir @entries
+  if ($LASTEXITCODE -ne 0) { throw "tar failed creating $OutTarZst" }
+  Write-Output "ok - packed $OutTarZst ($(Get-Item -LiteralPath $OutTarZst | ForEach-Object Length) bytes)"
+}
+if ($OutZip) {
+  $parent = Split-Path -Parent $OutZip
+  if ($parent) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
+  if (Test-Path -LiteralPath $OutZip) { Remove-Item -Force -LiteralPath $OutZip }
+  [IO.Compression.ZipFile]::CreateFromDirectory($StageDir, $OutZip, [IO.Compression.CompressionLevel]::Optimal, $false)
+  Write-Output "ok - packed $OutZip ($(Get-Item -LiteralPath $OutZip | ForEach-Object Length) bytes)"
+}

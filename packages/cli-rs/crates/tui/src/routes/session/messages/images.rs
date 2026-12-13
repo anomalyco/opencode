@@ -5,7 +5,7 @@ use opencode_api::generated::{
     SessionMessageAssistantToolState, ToolContent,
 };
 use opencode_store::Data;
-use opencode_ui::prompt_input::attach::data_uri;
+use opencode_tui_ui::prompt_input::attach::data_uri;
 use opentui::native::ImageFit;
 use opentui::widget::ImageView;
 

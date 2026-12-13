@@ -5,7 +5,7 @@ Core's `MarkdownRenderable`: the `marked` parser, `conceal` from `session.markdo
 mode, shown otherwise), every span styled through the syntax style (`markup.*` scopes), `renderNode` for code
 fences (LaTeX, Mermaid), `streaming`, `internalBlockMode: "top-level"`, and grid tables with `cellPaddingX: 1`.
 
-Rust: `opencode_ui::markdown::view` wraps opentui-rust's `Markdown` widget
+Rust: `opencode_tui_ui::markdown::view` wraps opentui-rust's `Markdown` widget
 (`opentui:packages/rust/crates/opentui/src/widget/markdown.rs`), which has its own parser and lays out like Core's top-level mode
 (G.3). Conceal, streaming, the code-block renderer hook, grid tables, and scope styles (G.11,
 `Markdown::scope_styles`) are set as in TypeScript. `parity/fixtures/U.4a/markdown-prose.json`,

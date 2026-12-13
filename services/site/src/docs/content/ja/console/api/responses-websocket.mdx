@@ -1,0 +1,213 @@
+---
+title: "Responses WebSocket"
+description: "OpenCode Models または Go で 1 つの WebSocket 上で OpenAI Responses のターンを実行し、previous_response_id で続行し、実行中のレスポンスを中断します。"
+---
+
+Responses WebSocket は、ターンごとに新しい HTTP リクエストを送る代わりに、1 つの会話に対して接続を 1 つ開いたままにします。各ターンは通常の Responses リクエストであるため、モデルのルーティング、プロトコル変換、課金、使用量は [OpenAI Responses](/console/api/inference#openai-responses) エンドポイントと同様に動作します。会話のコンテキストは、接続を閉じた後に保存されません。
+
+独自のクライアントから、[OpenCode Models](/console/models) の有料モデルまたは [Go](/console/go) のサブスクリプションで使用します。無料のチャットモデルは OpenCode 内でのみ利用できます。
+
+## エンドポイント
+
+| モデル          | URL                                                  |
+| --------------- | ---------------------------------------------------- |
+| OpenCode Models | `wss://opencode.ai/inference/openai/v1/responses`    |
+| Go              | `wss://opencode.ai/inference/go/openai/v1/responses` |
+
+どちらのエンドポイントも同じフレームとヘッダーを受け付けます。Go のモデルは Go の URL で使用します。Go のモデル ID は [Go のエンドポイント](/console/go#endpoints)を参照してください。
+
+フルフレームは `previous_response_id` を省略するか `null` に設定し、新しいコンテキストを開始します。接続の最初のフレームはフルフレームである必要があり、フルフレームには `model` が必要です。デルタは `previous_response_id` を含み、接続上で最後に完了したレスポンスを続行します。どちらも `response.create` フレームです。
+
+## 認証
+
+ベアラートークンとして[パーソナル API キー](/console/api#personal-api-keys)または[サービスアカウントキー](/console/api#service-accounts)を送信し、会話用の固定セッション ID も送信します。
+
+```text
+Authorization: Bearer oc_sk_...
+x-opencode-session: conversation-1
+```
+
+ゲートウェイはセッション ID を使用して、会話のルーティングとプロンプトキャッシュのアフィニティを安定させます。セッション ID は会話のコンテキストではありません。セッション ID を再利用しても、新しい接続はチェックポイントなしで開始します。会話を維持するには、再接続して以前の入力を含むフルフレームを送信します。
+
+ハンドシェイクは両方のヘッダーが存在することを確認します。キーがない場合は HTTP `401`、セッションがない場合は `400`、容量がない場合は `503` を返します。キーが存在しても無効な場合はハンドシェイクを通過し、最初のターンでステータス `401` の `error` イベントを返して閉じます。
+
+## 接続してターンを送信する
+
+`ws` をインストールし、例を `example.mjs` として保存し、API キーで実行します。これは 1 つのターンを送信し、そのターンが終わるとソケットを閉じる 1 回限りの例です。
+
+```bash
+npm install ws
+```
+
+```js
+import WebSocket from "ws"
+
+const apiKey = process.env.OPENCODE_API_KEY
+if (!apiKey) throw new Error("Set OPENCODE_API_KEY before running this example.")
+
+const socket = new WebSocket("wss://opencode.ai/inference/openai/v1/responses", {
+  headers: {
+    Authorization: `Bearer ${apiKey}`,
+    "x-opencode-session": "conversation-1",
+  },
+})
+
+socket.on("open", () => {
+  socket.send(
+    JSON.stringify({
+      type: "response.create",
+      model: "gpt-6.1-sol",
+      instructions: "Answer in one sentence.",
+      input: "Say hi",
+    }),
+  )
+})
+
+socket.on("message", (data) => {
+  const event = JSON.parse(data.toString())
+
+  if (event.type === "keepalive") return
+  if (event.type === "response.output_text.delta") process.stdout.write(event.delta)
+  if (event.type === "response.completed") {
+    console.log()
+    console.log(event.response.id)
+    socket.close()
+  }
+  if (event.type === "response.incomplete") {
+    console.error(event.response.incomplete_details?.reason)
+    socket.close()
+  }
+  if (event.type === "error" || event.type === "response.failed") {
+    console.error(event)
+    socket.close()
+  }
+})
+
+socket.on("error", (error) => console.error(error))
+```
+
+```bash
+OPENCODE_API_KEY=oc_sk_... node example.mjs
+```
+
+同じ接続で続行するには、次のセクションを使用します。
+
+<Callout>
+  ブラウザーの `WebSocket` は `Authorization` や `x-opencode-session`
+  を設定できません。ハンドシェイクヘッダーを設定できる Node と `ws`、Bun、または別のクライアントを使用してください。
+</Callout>
+
+モデルのターンは `response.create` フレームです。`type` の隣に、`model`、`input`、`instructions`、`tools` などの Responses リクエストのフィールドを含めます。他のフレームタイプは `response.interrupt` だけです。
+
+すべての Responses メッセージは、ストリームからの 1 つの JSON イベントです。`response.created` はレスポンス ID を、`response.output_text.delta` はテキストを、`response.completed` は使用量とコストを含む最終レスポンスを返します。ターンは終了イベントで終わり、`[DONE]` は送信されません。
+
+ソケットは常にストリーミングし、会話を保存しないため、`stream`、`store`、`background`、`stream_options` は動作を変えません。
+
+`response.completed` の `usage` には、HTTP レスポンスと同じコストのフィールドがあります。[コスト](/console/api/inference#cost)を参照してください。
+
+## 会話を続行する
+
+前のレスポンスが完了した後にデルタを送信します。デルタの入力は、以前の入力と完了したレスポンスの出力を保持する接続のチェックポイントに追加されます。上記の例の `response.completed` ハンドラーで `socket.close()` を削除し、受け取ったばかりの ID で次のターンを送信します。
+
+```js
+const responseID = event.response.id
+
+socket.send(
+  JSON.stringify({
+    type: "response.create",
+    previous_response_id: responseID,
+    input: "And in one word?",
+  }),
+)
+```
+
+`previous_response_id` は、この接続で最後に完了したレスポンスを指す必要があります。ID は `response.created` または `response.completed` の `response.id` で、`resp_ws_...` のような形式です。
+
+- `previous_response_id` のないフルフレームは新しいコンテキストを開始します。フルフレームのターンが失敗しても、以前のチェックポイントは引き続き使用できます。
+- デルタはモデルを変更できません。`previous_response_not_found` を返し、`param` を `model` に設定して、接続は開いたままにします。
+- 他のフィールドはチェックポイントから継承されます。`client_metadata` はターンごとで、継承されることはありません。変更する値だけを送信します。`text` や `reasoning` などのネストしたオブジェクトはオブジェクト全体を置き換えるため、完全なオブジェクトを送信します。ツールをクリアするには `"tools": []` を送信します。
+- 古い ID、別の接続の ID、別のレスポンスの ID は `previous_response_not_found` を返し、接続は開いたままにします。最初からやり直すにはフルフレームを送信します。
+- 新しいソケットは `previous_response_id` を決して受け付けません。フルフレームで開始します。
+- 次のチェックポイントになるのは完了したレスポンスだけです。失敗したターンと中断されたターンは、以前のチェックポイントをそのまま残します。
+
+## レスポンスを中断する
+
+レスポンスの実行中に `response.interrupt` フレームを送信します。`response.created` の `response.id` を使用します。
+
+```json
+{
+  "type": "response.interrupt",
+  "response_id": "resp_ws_..."
+}
+```
+
+`response.created` を発行済みで、まだ終了イベントに達していないレスポンスへの最初の中断は、`response.interrupt.accepted` を受け取り、続いて `incomplete_details.reason` が `interrupted` に設定された `response.incomplete` を受け取ります。繰り返しの中断と、終了イベントの後の中断は、`response.interrupt.accepted` だけを受け取ります。`response.created` より前は、accepted イベントが `"response_id": null` を含むことがあります。
+
+中断は配信を停止してターンを確定しますが、上流での即時キャンセルを保証するものではありません。
+
+`response_id` を省略すると、フレームは進行中のレスポンスを対象にします。ターンが進行中のとき、別の `response_id` を指定すると `previous_response_not_found` を返し、接続は開いたままにします。進行中のターンがない場合、ターンを開始せずにフレームを受け付けます。
+
+## 接続を維持する
+
+サーバーは、ターン中に他のイベントがない状態が 25 秒続くと `{"type":"keepalive"}` を送信します。これは無視してください。`sequence_number` がなく、レスポンスやその使用量を変更しません。
+
+次のターンを送信する前に、`response.completed`、`response.failed`、`response.incomplete` を待ちます。その終了イベントより前に送ったフレームは、コード `response_in_progress` の `error` イベントを受け取り、キューに入りません。
+
+| 制限                         | 値      |
+| ---------------------------- | ------- |
+| 最初のフレーム               | 30 秒   |
+| アイドル接続                 | 3 分    |
+| Keepalive                    | 25 秒   |
+| 接続ごとのコンテキスト       | 32 MiB  |
+| ターンごとの出力             | 8 MiB   |
+| 最大の受信フレーム           | 32 MiB  |
+| 終了イベント後のフレーム待機 | 256 KiB |
+
+終了イベントの後も、ゲートウェイがそのターンを終えている途中である場合があります。次のフレームは 1 つのスロットで待機し、256 KiB 以下である必要があります。256 KiB を超え 32 MiB 以下のフレームは `websocket_connection_limit_reached` を受け取り、キューに入りません。少し待ってから再度送信するか、フルフレームで再接続してください。32 MiB を超えるフレームはコード `1009` で閉じます。ターンを終えている最中でない場合も、32 MiB の受信制限は適用されます。
+
+アイドル接続はコード `1000` で閉じます。ソケットを閉じるとコンテキストは破棄されます。`GET /responses/{id}` ルートはなく、再開できる保存済みの会話もありません。
+
+## エラー
+
+接続レベルのエラーは、`code`、`message`、`param`、`status` を持つ `error` イベントで、同じ `code`、`message`、`param` を持つネストした `error` オブジェクトを伴います。たとえば、レスポンスの実行中に送信したフレームはこのイベントを返します。
+
+```json
+{
+  "type": "error",
+  "sequence_number": 0,
+  "code": "response_in_progress",
+  "message": "A response is already in progress on this connection.",
+  "param": null,
+  "status": 400,
+  "error": {
+    "type": "invalid_request_error",
+    "code": "response_in_progress",
+    "message": "A response is already in progress on this connection.",
+    "param": null
+  }
+}
+```
+
+ストリームの開始後に発生したプロバイダーの失敗は `response.failed` です。
+
+| 発生したこと                              | 受け取るもの                                                                     |
+| ----------------------------------------- | -------------------------------------------------------------------------------- |
+| 接続時のキー欠落                          | HTTP `401`                                                                       |
+| 接続時のセッション欠落                    | HTTP `400`                                                                       |
+| 接続時の容量不足                          | HTTP `503`                                                                       |
+| 無効なキー                                | ステータス `401` の `error` イベント、その後クローズ                             |
+| プロバイダーが `401` または `403` を返す  | そのステータスの `error` イベント、その後クローズ                                |
+| 終了イベントより前のフレーム              | コード `response_in_progress` の `error`                                         |
+| 古い、または誤った `previous_response_id` | コード `previous_response_not_found` の `error`                                  |
+| デルタでのモデル変更                      | `param` が `model` に設定された `previous_response_not_found`                    |
+| 無効な JSON またはフレームタイプ          | `error`、その後 `1008` でクローズ                                                |
+| 30 秒以内に最初のフレームがない           | コード `websocket_connection_limit_reached` の `error`、その後 `1008` でクローズ |
+| 32 MiB を超えるフレーム                   | `1009` でクローズ                                                                |
+| コンテキストまたは出力が予算超過          | `1009` でクローズ                                                                |
+| 共有容量の枯渇                            | `1009` でクローズ                                                                |
+| 3 分間のアイドル                          | `1000` でクローズ                                                                |
+| プロバイダーがストリーム途中で失敗        | `response.failed`                                                                |
+
+接続は推論ゲートウェイの容量を共有します。接続時の `503` やターン途中の `1009` は、この接続が独自の制限内であっても、その共有容量に起因することがあります。
+
+その他のストリーム前の拒否は、接続と以前のチェックポイントを維持します。失敗または中断されたターンは出力を確定しません。

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use futures_core::Stream;
 
 use crate::error::Result;
-use crate::media::job::{StartedJob, poll_stream_with_clock, poll_wait_with_clock};
+use crate::media::job::{BoxCancelFn, StartedJob, poll_stream_with_clock, poll_wait_with_clock};
 use crate::transport::BoxFuture;
 
 pub use crate::media::job::{
@@ -68,6 +68,10 @@ pub async fn wait<R: Send + 'static>(
     clock: &Arc<dyn Clock>,
 ) -> Result<R> {
     let route = started.route;
+    let cancel: Option<BoxCancelFn> = route
+        .cancel_fn
+        .clone()
+        .map(|cancel_fn| Box::new(move || cancel_fn()) as BoxCancelFn);
     poll_wait_with_clock(
         StartedJob {
             id: started.id,
@@ -77,6 +81,7 @@ pub async fn wait<R: Send + 'static>(
         clock,
         || route.status(),
         || route.result(),
+        cancel,
     )
     .await
 }
@@ -97,6 +102,10 @@ where
 {
     let status_route = started.route.status_fn;
     let result_route = started.route.result_fn;
+    let cancel: Option<BoxCancelFn> = started
+        .route
+        .cancel_fn
+        .map(|cancel_fn| Box::new(move || cancel_fn()) as BoxCancelFn);
     poll_stream_with_clock(
         StartedJob {
             id: started.id,
@@ -108,5 +117,6 @@ where
         expand,
         move || status_route(),
         move || result_route(),
+        cancel,
     )
 }

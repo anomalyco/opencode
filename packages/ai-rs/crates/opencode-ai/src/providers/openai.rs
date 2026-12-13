@@ -22,8 +22,9 @@ pub use crate::protocols::openai_embeddings::OpenAiEmbeddingOptions;
 #[cfg(feature = "image")]
 pub use crate::protocols::openai_images::OpenAiImageOptions;
 pub use crate::protocols::openai_responses::{
-    AllowedTools, ContextManagementEntry, OpenAiResponsesOptions, ReasoningContext, ReasoningMode,
-    ServiceTier, StreamOptions, TextVerbosity, Truncation,
+    AllowedTools, ContextManagementEntry, OpenAiResponsesExperimental, OpenAiResponsesOptions,
+    PersistentReasoning, ReasoningContext, ReasoningMode, ServiceTier, StreamOptions,
+    TextVerbosity, Truncation,
 };
 #[cfg(feature = "speech")]
 pub use crate::protocols::openai_speech::OpenAiSpeechOptions;
@@ -350,6 +351,20 @@ pub fn image_generation(options: ImageGenerationOptions) -> ToolDefinition {
         }),
     )
     .with_hosted_native(native)
+}
+
+/// Build OpenAI's hosted `video_read` [`ToolDefinition`] for OpenAI Responses.
+///
+/// OpenAI reads the metadata, frames and audio of videos referenced in user messages: a
+/// `MediaAsset::from_provider_ref("openai", file_id).media_type("video/mp4")` whose `file_id` is a
+/// Files API upload with `purpose: "user_data"`.
+pub fn video_read() -> ToolDefinition {
+    ToolDefinition::hosted(
+        "video_read",
+        "Read metadata, frames and audio from referenced videos using OpenAI's hosted video_read tool.",
+        "openai",
+        serde_json::json!({ "type": "video_read", "execution": "server" }),
+    )
 }
 
 fn catalog_reasoning_supported(model_id: &str) -> Option<bool> {
