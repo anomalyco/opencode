@@ -699,9 +699,8 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         super::sidecar::poll_notice(s, tx);
     }
     sync(s);
-    if s.checkout.state_untracked().synced != version() {
+    if s.checkout.state_untracked().synced != version() && refit::refit(s) {
         s.checkout.state.synced = version();
-        refit::refit(s);
     }
     if is_server_waiting(s, &s.checkout.slot.active) {
         start_waiting(s, tx);

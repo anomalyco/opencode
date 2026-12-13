@@ -15,6 +15,22 @@ use std::time::Duration;
 #[cfg(unix)]
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Looks up `key` in an explicit service env map (case-insensitively on Windows), or the process env.
+pub(super) fn lookup_env(env: Option<&BTreeMap<String, String>>, key: &str) -> Option<OsString> {
+    let Some(map) = env else {
+        return std::env::var_os(key);
+    };
+    map.get(key)
+        .or_else(|| {
+            if cfg!(windows) {
+                map.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v)
+            } else {
+                None
+            }
+        })
+        .map(OsString::from)
+}
+
 /// Cached login-shell environment on Unix (probed at most once per process, off the UI thread).
 #[cfg(unix)]
 static SHELL_ENV: OnceLock<Option<BTreeMap<String, String>>> = OnceLock::new();

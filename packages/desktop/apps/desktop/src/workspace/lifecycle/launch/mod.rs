@@ -639,6 +639,18 @@ pub(super) fn flush_pending_beta_tabs(s: &mut App, tx: &mut Tx) {
     crate::view::splash::reveal_now(s, tx);
 }
 
+fn queue_beta_tabs(s: &mut App, tabs: Vec<crate::tabs::Tab>, tx: &mut Tx) {
+    s.launch.pending_beta_tabs = Some(tabs);
+    if crate::storage::is_ready() {
+        flush_pending_beta_tabs(s, tx);
+    } else {
+        // Flush pending beta tabs once Stage B reports its seed disposition. Any successful
+        // connection schedules its own onboarding callback (which flushes pending tabs first).
+        let deliver = s.deliverer();
+        crate::storage::with_storage(move |_| deliver(Box::new(flush_pending_beta_tabs)));
+    }
+}
+
 /// The first reads land at once (nothing animates in on the first load), then connect.
 fn first_reads(s: &mut App, tx: &mut Tx) -> bool {
     if s.launch.network_change.as_ref().is_some_and(|n| n.take()) { network_available(s, tx); }
@@ -668,6 +680,16 @@ fn first_reads(s: &mut App, tx: &mut Tx) -> bool {
         Err(TryRecvError::Empty) => return slow,
         Err(TryRecvError::Disconnected) => Ready { first: Some(Err("The first server reads stopped".into())), ..Default::default() },
     };
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(server_id) = window_server(s) {
+        let grace = probe_grace(s, &server_id);
+        let defer_plugins = matches!(window_phase(s), Some(Phase::Probing { defer_plugins: true, .. }));
+        if let Some((rx, accepted)) = boot::supersede_stale_sidecar(s, &ready, grace, tx) {
+            if let Some(tabs) = ready.beta_tabs { queue_beta_tabs(s, tabs, tx); }
+            s.launch.set_phase(&server_id, Phase::Probing { rx, again: None, accepted, defer_plugins });
+            return true;
+        }
+    }
     let reached = ready.first.as_ref().map(Result::is_ok);
     s.launch.early_page = ready.page;
     // A launch that reached nobody must not read as one whose server answered: the reads that
@@ -690,20 +712,11 @@ fn first_reads(s: &mut App, tx: &mut Tx) -> bool {
         && !crate::servers::local_server_disabled()
         && let (Some(actual), Source::Live { server, .. }) = (ready.server, &mut *s.source)
     {
-        *server = actual.clone();
+        *server = actual.clone().with_scope(opencode_kit::servers::ServerKey::SIDECAR);
         crate::servers::runtime::moved(s, &actual);
+        s.open_outbox();
     }
-    if let Some(tabs) = ready.beta_tabs {
-        s.launch.pending_beta_tabs = Some(tabs);
-        if crate::storage::is_ready() {
-            flush_pending_beta_tabs(s, tx);
-        } else {
-            // Flush pending beta tabs once Stage B reports its seed disposition. Any successful
-            // connection schedules its own onboarding callback (which flushes pending tabs first).
-            let deliver = s.deliverer();
-            crate::storage::with_storage(move |_| deliver(Box::new(flush_pending_beta_tabs)));
-        }
-    }
+    if let Some(tabs) = ready.beta_tabs { queue_beta_tabs(s, tabs, tx); }
     match result {
         Ok(first) => {
             s.apply_first(first);
