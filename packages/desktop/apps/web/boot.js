@@ -48,9 +48,27 @@ const readBoundedBody = typeof boundedBody === 'function' ? boundedBody : async 
   return { status: response.status, headers: [...response.headers], body, type: response.type ?? 'default', redirected: !!response.redirected, exceeded, limit, length };
 };
 
-// Redirect bare mount paths (`/rune` -> `/rune/`) before kicking off any fetches.
+// Normalize bare mount paths (`/rune` -> `/rune/`) and legacy slashless SPA routes
+// (`/settings` -> `/?settings=`, `/server/local/session/ses_...` -> `/?session=ses_...`)
+// before kicking off any fetches.
+const mountPath = new URL('.', import.meta.url).pathname;
 const needsSlash = !/\/$|\.html$/.test(location.pathname);
-if (needsSlash) location.replace(`${location.pathname}/${location.search}${location.hash}`);
+if (needsSlash) {
+  if (location.pathname !== mountPath && location.pathname.startsWith(mountPath)) {
+    const relPath = location.pathname.slice(mountPath.length).replace(/^\/+|\/+$/g, '');
+    const nextParams = new URLSearchParams(location.search);
+    const sessionMatch = relPath.match(/(?:^|\/)session\/(ses_[A-Za-z0-9_-]+)(?:\/|$)/);
+    if (sessionMatch && !nextParams.has('session')) {
+      nextParams.set('session', sessionMatch[1]);
+    } else if ((relPath === 'settings' || relPath.startsWith('settings/')) && !nextParams.has('settings')) {
+      nextParams.set('settings', '');
+    }
+    const qs = nextParams.toString();
+    location.replace(`${mountPath}${qs ? `?${qs}` : ''}${location.hash}`);
+  } else {
+    location.replace(`${location.pathname}/${location.search}${location.hash}`);
+  }
+}
 
 const PAGE = JSON.parse(document.querySelector('#page')?.textContent ?? '{}');
 const isPlayground = PAGE.playground === true;
@@ -610,7 +628,9 @@ function startFirstReads(base, token) {
 }
 
 // ── Streaming Wasm + desktop worker warming ──────────────────────────────────────────────────
-const wasmUrl = PAGE.build ? `app_bg.wasm?v=${encodeURIComponent(PAGE.build)}` : 'app_bg.wasm';
+const buildSuffix = PAGE.build ? `?v=${encodeURIComponent(PAGE.build)}` : '';
+const wasmUrl = `app_bg.wasm${buildSuffix}`;
+const appUrl = new URL(`app.js${buildSuffix}`, import.meta.url).href;
 let warmState = { kind: 'idle' };
 function stopWarming() {
   if (warmState.kind !== 'active') { warmState = { kind: 'stopped' }; return; }
@@ -623,7 +643,7 @@ function startWarming(compiledPromise) {
   const enabled = !needsSlash && hasJspi && !!navigator.userAgentData && !(navigator.deviceMemory < 4) && cores >= 4;
   if (!enabled) return;
   const count = Math.min(3, Math.max(1, (cores >> 1) - 1));
-  const warmerUrl = new URL('warm.js', import.meta.url);
+  const warmerUrl = new URL(`warm.js${buildSuffix}`, import.meta.url);
   const spawn = () => { try { return new Worker(warmerUrl, { name: 'warm' }); } catch { return null; } };
   const lanes = Array.from({ length: count }, spawn).filter(Boolean);
   if (!lanes.length) return;
@@ -666,71 +686,197 @@ function startWarming(compiledPromise) {
   }, () => stopWarming());
 }
 
-// ── Quiet SW registration & one-shot `WebAssembly.LinkError` recovery ────────────────────────
+// ── Quiet SW registration & one-shot JS/Wasm mismatch recovery ───────────────────────────────
+const SW_CHECK_SPACING_MS = 60_000;
+const SW_CHECK_INTERVAL_MS = 10 * 60_000;
+const SW_APPLY_TIMEOUT_MS = 10_000;
+const SW_ACTIVATE_TIMEOUT_MS = 3_000;
+
 function isWasmMismatch(err) {
   if (typeof WebAssembly === 'object' && typeof WebAssembly.LinkError === 'function' && err instanceof WebAssembly.LinkError) return true;
-  if (err && typeof err === 'object' && err.name === 'LinkError') return true;
+  const name = err && typeof err === 'object' ? String(err.name ?? '') : '';
+  if (name === 'LinkError' || name === 'SyntaxError') return true;
   const msg = err instanceof Error ? err.message : String(err ?? '');
-  return /import function .* must be callable|function import requires a callable|WebAssembly\.instantiate(?:Streaming)?\(\): Import #|incompatible import type/i.test(msg);
+  if (
+    /import function .* must be callable|function import requires a callable|import object field .* is not a function|WebAssembly\.instantiate(?:Streaming)?\(\): Import #|incompatible import type|does not provide an export named|failed to fetch dynamically imported module|error loading dynamically imported module|importing a module script failed|expected a javascript(?:-or-wasm)? module script/i.test(msg)
+  ) {
+    return true;
+  }
+  return (err instanceof TypeError || name === 'TypeError') && /\bis not a function\b/i.test(msg);
 }
+
+function waitForWorkerState(worker, targetStates, timeoutMs) {
+  if (!worker) return Promise.resolve(false);
+  if (targetStates.includes(worker.state)) return Promise.resolve(true);
+  return new Promise(resolve => {
+    let settled = false;
+    const done = ok => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      worker.removeEventListener('statechange', onState);
+      resolve(ok);
+    };
+    const onState = () => {
+      if (targetStates.includes(worker.state)) done(true);
+      else if (worker.state === 'redundant') done(false);
+    };
+    const timer = setTimeout(() => done(false), timeoutMs);
+    worker.addEventListener('statechange', onState);
+    onState();
+  });
+}
+
+function waitForActivation(worker, timeoutMs) {
+  const sw = navigator.serviceWorker;
+  if (!sw || !worker) return Promise.resolve(false);
+  const ready = () => worker.state === 'activated' && sw.controller === worker;
+  if (ready()) return Promise.resolve(true);
+  return new Promise(resolve => {
+    let settled = false;
+    const done = ok => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      worker.removeEventListener('statechange', check);
+      sw.removeEventListener('controllerchange', check);
+      resolve(ok);
+    };
+    const check = () => {
+      if (ready()) done(true);
+      else if (worker.state === 'redundant') done(false);
+    };
+    const timer = setTimeout(() => done(false), timeoutMs);
+    worker.addEventListener('statechange', check);
+    sw.addEventListener('controllerchange', check);
+    check();
+  });
+}
+
 async function recoverWasmMismatch(err) {
-  if (isPlayground || !navigator.onLine || !isWasmMismatch(err) || !navigator.serviceWorker?.controller) return false;
+  const sw = navigator.serviceWorker;
+  if (isPlayground || !navigator.onLine || !isWasmMismatch(err) || !sw) return false;
+  const reg = await sw.getRegistration('./').catch(() => null);
+  if (!reg && !sw.controller) return false;
   if (safeGetItem('sessionStorage', WASM_MISMATCH_KEY) === '1') return false;
   if (!safeSetItem('sessionStorage', WASM_MISMATCH_KEY, '1')) return false;
   try {
     const scope = new URL('./', location.href);
     const prefix = `rune-v2:${encodeURIComponent(scope.pathname)}:`;
-    for (const name of await caches.keys()) {
-      if (name.startsWith(prefix) || LEGACY_SW_CACHE_RE.test(name)) await caches.delete(name);
-    }
-    const reg = await navigator.serviceWorker.getRegistration('./');
+    const workboxLegacy = `workbox-precache-v2-${scope.href}`;
+    const isLegacy = name =>
+      LEGACY_SW_CACHE_RE.test(name) || name === workboxLegacy || name.startsWith(`${workboxLegacy}-`);
+
+    const prevActive = reg?.active ?? null;
     await reg?.update().catch(() => {});
-    reg?.waiting?.postMessage({ type: 'SKIP_WAITING' });
+    if (reg?.installing) {
+      await waitForWorkerState(reg.installing, ['installed', 'activated'], SW_APPLY_TIMEOUT_MS);
+    }
+    const waiting = reg?.waiting ?? null;
+    if (waiting) {
+      // Preserve `waiting`'s freshly installed cache: delete only the broken build's cache and legacy caches.
+      const brokenCache = PAGE.build ? `${prefix}${PAGE.build}` : null;
+      for (const name of await caches.keys()) {
+        if (name === brokenCache || isLegacy(name)) await caches.delete(name);
+      }
+      const activation = waitForActivation(waiting, SW_ACTIVATE_TIMEOUT_MS);
+      try { waiting.postMessage({ type: 'SKIP_WAITING' }); } catch {}
+      await activation;
+    } else if (reg?.active && reg.active !== prevActive) {
+      await waitForActivation(reg.active, SW_ACTIVATE_TIMEOUT_MS);
+    } else {
+      await reg?.unregister().catch(() => {});
+      for (const name of await caches.keys()) {
+        if (name.startsWith(prefix) || isLegacy(name)) await caches.delete(name);
+      }
+    }
   } catch {}
   location.reload();
   return true;
 }
-// Explicit service-worker update machine (`idle | ready | applying | reloading`, matching
-// `packages/gui-plugins/src/updater/web-driver.ts` & `web-machine.ts`): keeps upgrades waiting
-// until the user clicks Reload in the in-app `oc-2` toast/pill, then reloads every controlled tab.
-const SW_CHECK_SPACING_MS = 60_000;
-const SW_CHECK_INTERVAL_MS = 10 * 60_000;
-const SW_APPLY_TIMEOUT_MS = 10_000;
+
+// Explicit service-worker update machine (`idle | ready | applying | activating | reloading`,
+// matching `packages/gui-plugins/src/updater/web-driver.ts` & `web-machine.ts`): keeps upgrades
+// waiting until the user clicks Reload in the in-app `oc-2` toast/pill, waits for the replacing
+// worker to reach `state === 'activated'` after `controllerchange`, then reloads cleanly.
 let swUpdateState = { kind: 'idle' };
 let swApplyTimer = null;
+let watchSwWorker = null;
 function publishSwUpdateState(kind) {
-  window.opencodeWebUpdateState = kind === 'reloading' ? 'applying' : kind;
+  window.opencodeWebUpdateState = kind === 'activating' || kind === 'reloading' ? 'applying' : kind;
   window.dispatchEvent(new CustomEvent('opencodewebupdate', { detail: { state: window.opencodeWebUpdateState } }));
 }
 function stepSwUpdate(state, event) {
   if (state.kind === 'reloading') return { state, effects: [] };
   switch (event.type) {
     case 'waiting':
-      if (!event.worker || state.kind === 'applying') return { state, effects: [] };
+      if (!event.worker || state.kind === 'applying' || state.kind === 'activating') return { state, effects: [] };
       if (state.kind === 'ready' && state.worker === event.worker) return { state, effects: [] };
       return { state: { kind: 'ready', worker: event.worker }, effects: [{ type: 'publish', kind: 'ready' }] };
     case 'redundant':
+      if (state.kind === 'activating' && state.worker === event.worker) {
+        return { state: { kind: 'reloading' }, effects: [{ type: 'clearTimer' }, { type: 'reload' }] };
+      }
       if ((state.kind === 'ready' || state.kind === 'applying') && state.worker === event.worker) {
         return { state: { kind: 'idle' }, effects: [{ type: 'clearTimer' }, { type: 'publish', kind: 'idle' }] };
       }
       return { state, effects: [] };
     case 'apply':
       if (state.kind !== 'ready') return { state, effects: [] };
-      if (state.worker.state === 'activated' || event.controller === state.worker) {
-        return { state: { kind: 'reloading' }, effects: [{ type: 'reload' }] };
+      if (state.worker.state === 'activated') {
+        return {
+          state: { kind: 'reloading' },
+          effects: [{ type: 'clearTimer' }, { type: 'publish', kind: 'applying' }, { type: 'reload' }],
+        };
+      }
+      if (event.controller === state.worker) {
+        return {
+          state: { kind: 'activating', worker: state.worker },
+          effects: [
+            { type: 'publish', kind: 'applying' },
+            { type: 'armTimer', ms: SW_ACTIVATE_TIMEOUT_MS },
+            { type: 'watchWorker', worker: state.worker },
+          ],
+        };
       }
       return {
         state: { kind: 'applying', worker: state.worker },
-        effects: [{ type: 'publish', kind: 'applying' }, { type: 'skipWaiting', worker: state.worker }],
+        effects: [
+          { type: 'publish', kind: 'applying' },
+          { type: 'armTimer', ms: SW_APPLY_TIMEOUT_MS },
+          { type: 'watchWorker', worker: state.worker },
+          { type: 'skipWaiting', worker: state.worker },
+        ],
       };
     case 'controllerchange':
-      return event.wasControlled
-        ? { state: { kind: 'reloading' }, effects: [{ type: 'clearTimer' }, { type: 'reload' }] }
-        : { state, effects: [] };
+      if (state.kind !== 'applying' && state.kind !== 'activating' && !event.replaced) return { state, effects: [] };
+      if (!event.controller || event.controller.state === 'activated') {
+        return {
+          state: { kind: 'reloading' },
+          effects: [{ type: 'clearTimer' }, { type: 'publish', kind: 'applying' }, { type: 'reload' }],
+        };
+      }
+      return {
+        state: { kind: 'activating', worker: event.controller },
+        effects: [
+          { type: 'publish', kind: 'applying' },
+          { type: 'armTimer', ms: SW_ACTIVATE_TIMEOUT_MS },
+          { type: 'watchWorker', worker: event.controller },
+        ],
+      };
+    case 'activated':
+      if (
+        (state.kind === 'activating' && state.worker === event.worker) ||
+        (state.kind === 'applying' && state.worker === event.worker && event.controller === event.worker)
+      ) {
+        return { state: { kind: 'reloading' }, effects: [{ type: 'clearTimer' }, { type: 'reload' }] };
+      }
+      return { state, effects: [] };
     case 'applyTimeout':
-      return state.kind === 'applying'
-        ? { state: { kind: 'reloading' }, effects: [{ type: 'reload' }] }
-        : { state, effects: [] };
+      if (state.kind === 'applying' || state.kind === 'activating') {
+        return { state: { kind: 'reloading' }, effects: [{ type: 'reload' }] };
+      }
+      return { state, effects: [] };
     default:
       return { state, effects: [] };
   }
@@ -741,10 +887,15 @@ function dispatchSwUpdate(event) {
   for (const fx of effects) {
     if (fx.type === 'publish') publishSwUpdateState(fx.kind);
     else if (fx.type === 'clearTimer') { if (swApplyTimer !== null) { clearTimeout(swApplyTimer); swApplyTimer = null; } }
-    else if (fx.type === 'skipWaiting') {
-      try { fx.worker.postMessage({ type: 'SKIP_WAITING' }); } catch { location.reload(); return; }
+    else if (fx.type === 'armTimer') {
       if (swApplyTimer !== null) clearTimeout(swApplyTimer);
-      swApplyTimer = setTimeout(() => { swApplyTimer = null; dispatchSwUpdate({ type: 'applyTimeout' }); }, SW_APPLY_TIMEOUT_MS);
+      if (swUpdateState.kind !== 'reloading') {
+        swApplyTimer = setTimeout(() => { swApplyTimer = null; dispatchSwUpdate({ type: 'applyTimeout' }); }, fx.ms);
+      }
+    } else if (fx.type === 'watchWorker') {
+      watchSwWorker?.(fx.worker);
+    } else if (fx.type === 'skipWaiting') {
+      try { fx.worker.postMessage({ type: 'SKIP_WAITING' }); } catch { location.reload(); return; }
     } else if (fx.type === 'reload') {
       location.reload();
     }
@@ -753,31 +904,41 @@ function dispatchSwUpdate(event) {
 function registerWebSw() {
   if (isPlayground || !navigator.serviceWorker) return;
   const sw = navigator.serviceWorker;
-  const wasControlled = !!sw.controller;
+  let activeController = sw.controller ?? null;
   const tracked = new WeakSet();
   const reportBuild = controller => {
     if (controller && PAGE.build) {
       try { controller.postMessage({ type: 'CLIENT_BUILD', build: PAGE.build }); } catch {}
     }
   };
-  reportBuild(sw.controller);
+  reportBuild(activeController);
   window.opencodeWebUpdateState = 'idle';
   window.opencodeApplyWebUpdate = () => dispatchSwUpdate({ type: 'apply', controller: sw.controller ?? null });
-  sw.addEventListener('controllerchange', () => {
-    reportBuild(sw.controller);
-    dispatchSwUpdate({ type: 'controllerchange', wasControlled });
-  });
   const watchWorker = worker => {
     if (!worker || tracked.has(worker)) return;
     tracked.add(worker);
     const onState = () => {
       if (worker.state === 'installed' && sw.controller) dispatchSwUpdate({ type: 'waiting', worker });
+      else if (worker.state === 'activated') dispatchSwUpdate({ type: 'activated', worker, controller: sw.controller ?? null });
       else if (worker.state === 'redundant') dispatchSwUpdate({ type: 'redundant', worker });
     };
     worker.addEventListener('statechange', onState);
     onState();
   };
-  sw.register('sw.js', { scope: './' })
+  watchSwWorker = watchWorker;
+  sw.addEventListener('controllerchange', () => {
+    const prev = activeController;
+    const next = sw.controller ?? null;
+    activeController = next;
+    const replaced = prev !== null && next !== null && next !== prev;
+    // Report `PAGE.build` only on initial first-install claim; never post the outgoing build ID
+    // to an activating replacement worker right before reloading.
+    if (prev === null && next !== null && swUpdateState.kind !== 'applying' && swUpdateState.kind !== 'activating') {
+      reportBuild(next);
+    }
+    dispatchSwUpdate({ type: 'controllerchange', controller: next, replaced });
+  });
+  sw.register('sw.js', { scope: './', updateViaCache: 'none' })
     .then(reg => {
       reportBuild(sw.controller ?? reg.active);
       if (reg.waiting && sw.controller) { watchWorker(reg.waiting); dispatchSwUpdate({ type: 'waiting', worker: reg.waiting }); }
@@ -889,11 +1050,13 @@ if (!needsSlash) {
       return;
     }
 
-    const appPromise = import('./app.js');
+    const appPromise = import(appUrl);
+    appPromise.catch(() => {});
     const fetchedWasm = fetch(wasmUrl);
     const compiledWasm = typeof WebAssembly.compileStreaming === 'function'
       ? WebAssembly.compileStreaming(fetchedWasm).catch(() => fetch(wasmUrl))
       : fetchedWasm;
+    compiledWasm.catch(() => {});
     startWarming(compiledWasm);
 
     let token = null;
