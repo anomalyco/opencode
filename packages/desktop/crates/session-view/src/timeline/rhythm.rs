@@ -37,6 +37,12 @@ pub const L: f32 = 32.0;
 /// (packages/app/src/session/timeline/message-timeline.tsx, StatusLane). Keep it on
 /// one growth track: a folding tail can shed it faster than streaming text opens.
 pub(super) const PROMPT_LEAD: f32 = L - M;
+
+/// A wordless tail directly under a prompt keeps the same landing motion even
+/// when an empty completion folds the gap away before Working finishes fading.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PromptLead { None, Present, Retiring }
+
 /// A notice's room over it where nothing here spaces it (under a divider or a footer).
 pub const NOTICE_PT: f32 = 12.0;
 
@@ -439,7 +445,7 @@ pub(super) fn insert_gaps(t: &Transcript, has_above: bool, out: &mut Vec<RowSpec
         if let Some(key) = last_prompt_key(out) {
             match &mut row.content {
                 first if starts_reply(first) => out.push(prompt_lead(key)),
-                RowContent::TurnTail { detail, .. } if detail.prompt_lead => out.push(prompt_lead(key)),
+                RowContent::TurnTail { detail, .. } if detail.prompt_lead == PromptLead::Present => out.push(prompt_lead(key)),
                 RowContent::TurnFooter { reply: None, extra, .. } => {
                     out.push(prompt_lead(key));
                     *extra -= PROMPT_LEAD;

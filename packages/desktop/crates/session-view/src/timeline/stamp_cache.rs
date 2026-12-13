@@ -712,7 +712,7 @@ pub(super) fn turn_tail_ver_hash<S: TimelineHost>(
     let turn_media_ver = (shown && !interrupted && s.transcript_media()).then(|| crate::media::turn::turn_media_stamp(s, t, reply.unwrap_or(anchor), ctx.media_cfg, ctx.detail));
     let ver = (
         ctx.turn(base), &**run, copy_id,
-        [tail_detail.busy, tail_detail.prompt_lead, reply.is_some(), is_active, copied],
+        (tail_detail.prompt_lead, [tail_detail.busy, reply.is_some(), is_active, copied]),
         (lane, working_ver, fade_ver, frozen.as_deref()),
         tail_geom,
         (sources, favicons, meta),

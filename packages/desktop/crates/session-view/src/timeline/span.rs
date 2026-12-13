@@ -694,7 +694,13 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
             let interrupted = !tail_busy && (inp.stopped() || crate::run_state::aborted(&t.messages[last]));
             // When an empty turn finishes, the gap folds away during the last
             // Working fade. Do not move its height back into the fading row.
-            let after_prompt = open.reply.is_none() && rhythm::last_prompt_key(&out.pending[..at]).is_some();
+            let prompt_lead = if open.reply.is_some() || rhythm::last_prompt_key(&out.pending[..at]).is_none() {
+                rhythm::PromptLead::None
+            } else if tail_busy || interrupted {
+                rhythm::PromptLead::Present
+            } else {
+                rhythm::PromptLead::Retiring
+            };
             out.pending.insert(at, RowSpec {
                 key: format!("tail-{}", open.turn),
                 content: RowContent::TurnTail {
@@ -702,8 +708,8 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
                     anchor: last_ix.get_u32(),
                     detail: Box::new(super::TurnTailDetail {
                         run: run_key(t, shown, &open.turn).into_boxed_str(),
-                        tail: if after_prompt { tail - rhythm::PROMPT_LEAD } else { tail },
-                        prompt_lead: after_prompt && (tail_busy || interrupted),
+                        tail: if prompt_lead == rhythm::PromptLead::None { tail } else { tail - rhythm::PROMPT_LEAD },
+                        prompt_lead,
                         busy: tail_busy,
                     }),
                 },
