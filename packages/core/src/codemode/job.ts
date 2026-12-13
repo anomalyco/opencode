@@ -4,7 +4,6 @@ import { Identifier } from "@opencode/schema/identifier"
 import { Cause, Context, Deferred, Duration, Effect, Exit, Option, type Scope, Semaphore } from "effect"
 import { extension } from "mime-types"
 import { Flag } from "../flag.js"
-import { waitOffered } from "../tool/wait-guidance.js"
 import { Job } from "../job.js"
 import { CodeModeAgents } from "./agents.js"
 import { CodeModeJobRun } from "./job-run.js"
@@ -327,7 +326,7 @@ export const make = Effect.fnUntraced(function* (
         const status = options?.background
           ? `Script ${id} started in the background.`
           : `Script ${id} is still running after ${waited(options?.timeout)} and moved to the background.`
-        const text = waitOffered(flags)
+        const text = (yield* flags.enabled("codemode_wait"))
           ? `${status} Do other work meanwhile, or call \`wait\` when you have nothing else to do; don't poll, sleep, or run it again.`
           : `${status} You'll be notified when it finishes. Don't poll, sleep, or run it again.`
         return {

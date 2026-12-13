@@ -667,6 +667,7 @@ export const create = (options: {
   readonly db?: Database.Interface["db"]
   /** Scoped REPL service when `mode.repl` is enabled. */
   readonly repl?: CodeModeRepl.Interface
+  readonly wait?: boolean
   readonly offers?: (id: string) => boolean
 }) => {
   const locationInfo =
@@ -1066,11 +1067,7 @@ export const create = (options: {
 
   const created = {
     name: "execute",
-    description: description(
-      options.mode.full,
-      options.mode.full && options.mode.repl === true,
-      options.offers?.("wait") ?? true,
-    ),
+    description: description(options.mode.full, options.mode.full && options.mode.repl === true, options.wait ?? true),
     input: options.mode.full ? FullInput : CodeMode.Input,
     freeform: { type: "text", field: "code" },
     output: ExecuteOutput,
