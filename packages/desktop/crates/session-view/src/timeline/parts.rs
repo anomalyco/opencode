@@ -237,15 +237,17 @@ pub fn user_bubble<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, bod
     let quotes_below = quotes.is_some() && has_body;
     let words = if has_body { match_pending(words) } else { words };
     let (words, folded) = crate::fold::view(s, p, session, id, fold_src, words, fold, quotes_below, surface, if quotes_below { 0.0 } else { 8.0 });
-    // The fold lays out at eight lines immediately on close. Keep the rounded surface
-    // behind the still-visible lines and both gutters until the growth clip catches up.
-    if folded && matches!(s.expanded().get_prefixed(crate::fold::KEY_PREFIX, id), Some(crate::disclosure::Disclosure::Shutting { .. })) {
-        bubble = bubble.reflow_motion(crate::disclosure::fold(s.knobs()));
+    // One presented edge for the surface, its corners and the riding footer.
+    // The final layout may be hundreds of points taller or shorter mid-fold.
+    let moving_fold = folded && s.expanded().get_prefixed(crate::fold::KEY_PREFIX, id).is_some();
+    let at_edge = |e: El| if moving_fold { e.ride_bottom(0.0) } else { e };
+    if moving_fold {
+        bubble = bubble.stretch_bottom().clip_y();
     }
     let mut face = match quotes {
         Some(quotes) if inline => bubble.pb(8.0).child(match_pending(quotes)),
         Some(cards) if !has_body => match_pending(cards.key("bubble")),
-        Some(cards) if folded => bubble.w(342.0).child(words).child(col().w_full().pb(12.0).fill(surface).ride_bottom(0.0).child(cards)),
+        Some(cards) if folded => bubble.w(342.0).child(words).child(at_edge(col().w_full().pb(12.0).fill(surface).child(cards))),
         Some(cards) => bubble.w(342.0).pb(12.0).child(words).child(cards),
         None if folded => bubble.child(words),
         None => bubble.pb(8.0).child(words),
@@ -272,7 +274,7 @@ pub fn user_bubble<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, bod
     match status {
         Some(status) => {
             let act = row().key("actions").w_full().h(20.0).mt(8.0).justify_end().child(status);
-            c.child(if folded { act.ride_bottom(0.0) } else { act })
+            c.child(at_edge(act))
         }
         None => c,
     }
