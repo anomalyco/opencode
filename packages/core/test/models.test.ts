@@ -376,7 +376,7 @@ describe("ModelsDev Service", () => {
     }),
   )
 
-  it.live("keeps non-chat models with their type, maps MIME modalities, and skips malformed models", () =>
+  it.live("keeps non-chat models, preserves audio formats, and skips malformed models", () =>
     Effect.gen(function* () {
       const cache = makeCache()
       writeCache(cache, {
@@ -403,6 +403,9 @@ describe("ModelsDev Service", () => {
               experimental: { modes: { fast: {} } },
               future_field: { anything: true },
             }),
+            "acme-audio": sourceModel("acme-audio", {
+              modalities: { input: ["text", "audio/wav", "audio/mpeg"], output: ["text"] },
+            }),
             "acme-broken": { id: "acme-broken", type: "chat" },
             "acme-sdk-image": sourceModel("acme-sdk-image", {
               type: "image",
@@ -421,9 +424,15 @@ describe("ModelsDev Service", () => {
         ["acme-1", "chat"],
         ["acme-image", "image"],
         ["acme-image-fast", "image"],
+        ["acme-audio", "chat"],
       ])
       expect(acme?.models[1]?.capabilities).toMatchObject({ input: ["text", "image", "pdf"], output: ["image"] })
       expect(acme?.models[1]?.package).toBe("@opencode/ai/providers/openai-compatible/images")
+      expect(acme?.models.find((model) => model.id === "acme-audio")?.capabilities.input).toEqual([
+        "text",
+        "audio/wav",
+        "audio/mpeg",
+      ])
       // Without an opencode package a non-chat model is left out ("acme-sdk-image" above).
     }),
   )

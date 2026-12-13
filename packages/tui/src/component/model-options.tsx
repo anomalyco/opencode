@@ -63,7 +63,7 @@ export function ModelDetail(props: {
   }
   const facts = () =>
     [
-      props.model.capabilities.input.map(modality).join(", "),
+      [...new Set(props.model.capabilities.input.map(modality))].join(", "),
       tokens(props.model.limit.context),
       ...(props.model.variants.length > 0 ? ["Reasoning"] : []),
     ].filter(Boolean)
@@ -111,6 +111,7 @@ function dollars(value: number) {
 
 function modality(value: string) {
   if (value === "pdf") return "PDF"
+  if (value.startsWith("audio/")) return "Audio"
   return value.charAt(0).toUpperCase() + value.slice(1)
 }
 

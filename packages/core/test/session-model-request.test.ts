@@ -358,6 +358,18 @@ describe("SessionModelRequest.unsupportedParts audio and video", () => {
       TextPart.make('ERROR: Cannot read "clip.mp4" (this model does not support video input). Inform the user.'),
     ])
   })
+
+  test("checks exact audio MIME formats while retaining broad audio capabilities", () => {
+    const wav = Message.user({ type: "media", media: Media.base64("AAAA", "audio/wav"), filename: "clip.wav" })
+    const flac = Message.user({ type: "media", media: Media.base64("AAAA", "audio/flac"), filename: "clip.flac" })
+
+    const formats = capabilities(["text", "audio/wav", "audio/mpeg"])
+    expect(unsupportedParts([wav], formats, "openai", "responses")[0]).toBe(wav)
+    expect(unsupportedParts([flac], formats, "openai", "responses")[0]?.content).toEqual([
+      TextPart.make('ERROR: Cannot read "clip.flac" (this model does not support audio/flac input). Inform the user.'),
+    ])
+    expect(unsupportedParts([flac], capabilities(["text", "audio"]), "openai", "responses")[0]).toBe(flac)
+  })
 })
 
 describe("SessionModelRequest.boundMedia", () => {

@@ -636,7 +636,18 @@ pub fn detail(model: &ModelInfo, price: bool) -> select::Detail {
                 .map_or(String::new(), |cost| format!("${}/${}", dollars(cost.input), dollars(cost.output)))
         };
         let mut facts: Vec<String> = vec![
-            model.capabilities.input.iter().map(|value| modality(value)).collect::<Vec<_>>().join(", "),
+            model
+                .capabilities
+                .input
+                .iter()
+                .map(|value| modality(value))
+                .fold(Vec::<String>::new(), |mut values, value| {
+                    if !values.contains(&value) {
+                        values.push(value);
+                    }
+                    values
+                })
+                .join(", "),
             tokens(model.limit.context),
         ];
         if !model.variants.is_empty() {
@@ -672,6 +683,9 @@ fn dollars(value: f64) -> String {
 fn modality(value: &str) -> String {
     if value == "pdf" {
         return "PDF".to_owned();
+    }
+    if value.starts_with("audio/") {
+        return "Audio".to_owned();
     }
     let mut chars = value.chars();
     chars.next().map_or(String::new(), |first| first.to_uppercase().chain(chars).collect())
