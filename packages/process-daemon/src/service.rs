@@ -282,9 +282,30 @@ pub struct CreatePipe {
     /// Absolute. Truncated on open; receives every output byte.
     pub output_path: PathBuf,
     pub metadata: PipeMetadata,
-    /// Stop whatever the command left running once it exits, however it
-    /// exited: its process group on Unix, its job on Windows.
-    pub reap: bool,
+    /// Whose the processes the command starts are.
+    pub scope: PipeScope,
+}
+
+/// Whose the processes a pipe command starts are: structured concurrency for
+/// its process group on Unix, its job on Windows.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PipeScope {
+    /// The daemon's. They are detached from the command: what a successful
+    /// command left running keeps running, and only a failed command's are
+    /// stopped.
+    #[default]
+    Daemon,
+    /// The command's own. They run in its scope, which closes when the
+    /// command exits, however it exits: whatever still runs there is stopped,
+    /// and the exit is published only once nothing does.
+    Command,
+}
+
+impl PipeScope {
+    pub fn is_daemon(&self) -> bool {
+        *self == Self::Daemon
+    }
 }
 
 pub struct TerminalService {

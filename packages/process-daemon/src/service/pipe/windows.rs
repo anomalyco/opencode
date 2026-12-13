@@ -56,7 +56,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use super::{DRAIN_AFTER_EXIT, Exit, OutputSink, exit_message, start_pipe};
-use crate::service::{CreatePipe, ProcessSignal, TerminalHandle, TerminalId};
+use crate::service::{CreatePipe, PipeScope, ProcessSignal, TerminalHandle, TerminalId};
 use crate::transport::retained::Retained;
 use crate::transport::windows::{event, owned_handle, security::PrivateSecurity, wide};
 
@@ -114,8 +114,9 @@ impl TerminalHandle {
 #[derive(Debug)]
 pub(in crate::service) struct Process {
     pid: u32,
-    /// Whether the waiter terminates the job however the process exited.
-    stops_tree: bool,
+    /// Whose the job's other processes are. The command's own end with it,
+    /// however it exited.
+    scope: PipeScope,
     state: Mutex<State>,
 }
 
@@ -245,7 +246,7 @@ fn spawn(
         .with_context(|| format!("failed to start {}", request.program))?;
     Ok(Process {
         pid,
-        stops_tree: request.reap,
+        scope: request.scope,
         state: Mutex::new(State {
             handles: Some(Handles {
                 process: Arc::new(process),
@@ -371,7 +372,8 @@ fn wait_exit(process: &Process) -> io::Result<Exit> {
         return Err(io::Error::last_os_error());
     }
     if let Some(job) = handles.and_then(|handles| handles.job)
-        && let Err(error) = job.finish((process.stops_tree || code != 0) && state.killed.is_none())
+        && let Err(error) =
+            job.finish((process.scope == PipeScope::Command || code != 0) && state.killed.is_none())
     {
         eprintln!("pipe process {}: job cleanup failed: {error}", process.pid);
     }
@@ -1040,7 +1042,7 @@ mod tests {
                 rand::random::<u128>()
             )),
             metadata: PipeMetadata::new(),
-            reap: false,
+            scope: PipeScope::Daemon,
         }
     }
 

@@ -76,8 +76,9 @@ const description = (shell?: string, codeMode = false, codeModeTimeout = false) 
           codeModeTimeout
             ? "A command still running after its timeout is stopped and the call throws."
             : "Commands run until they exit, unless a timeout is passed: it stops the command and the call throws.",
-          // Only the process daemon stops them, so not a command the server spawned or one in another environment,
-          // and never on Windows, where its job would also take what a command launched to stay.
+          // What a command starts is the command's own (`scope: "command"`). Only the process daemon closes that
+          // scope, so not for a command the server spawned or one in another environment, and never on Windows,
+          // where its job would also take what a command launched to stay.
           ...(process.platform === "win32"
             ? []
             : [
@@ -633,8 +634,10 @@ export const Plugin = {
                   ...(background ? { background: true } : {}),
                 },
                 waited: timeoutBackgrounds,
-                // A script has no way to say a command's processes should outlive its call, so none are meant to.
-                reap: context.codemode === true,
+                // Structured concurrency for what the command starts. A script has no way to say a command's
+                // processes should outlive its call, so they are the command's own and end with it. A direct
+                // call's are detached from it: `background: true` or `&` starts what is meant to stay.
+                scope: context.codemode === true ? "command" : "daemon",
                 // With full_codemode the call waits for the result, possibly in a later server after a restart.
                 ...(flags.current().full_codemode.enabled ? { retain: true } : {}),
                 toolCall: {

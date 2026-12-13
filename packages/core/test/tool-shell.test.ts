@@ -1254,20 +1254,20 @@ describe("ShellTool", () => {
       Effect.map((request) => request!),
     )
 
-  const reapRequestTest = isWindows ? fakeDaemonCodeModeIt.live.skip : fakeDaemonCodeModeIt.live
-  reapRequestTest("asks the daemon to stop what a Code Mode shell command leaves running", () =>
+  const scopeRequestTest = isWindows ? fakeDaemonCodeModeIt.live.skip : fakeDaemonCodeModeIt.live
+  scopeRequestTest("runs what a Code Mode shell command starts in the command's own scope", () =>
     withTempDir((tmp) => {
       reset()
       return withSession(tmp.path, (registry) =>
         Effect.gen(function* () {
-          const run = yield* runScript(registry, "call-reap-asked", {
-            code: `return await tools.shell({ command: "work-reaped" })`,
+          const run = yield* runScript(registry, "call-scope-command", {
+            code: `return await tools.shell({ command: "work-scoped" })`,
           }).pipe(Effect.forkScoped)
-          const request = yield* createdPipe("work-reaped")
-          expect(request.reap).toBe(true)
-          // The daemon keeps the request with the command, so a server that takes the command back has nothing to redo.
-          expect(request.metadata).not.toHaveProperty("reap")
-          const info = yield* runningShell("work-reaped")
+          const request = yield* createdPipe("work-scoped")
+          expect(request.scope).toBe("command")
+          // The daemon keeps the scope with the command, so a server that takes the command back has nothing to redo.
+          expect(request.metadata).not.toHaveProperty("scope")
+          const info = yield* runningShell("work-scoped")
           fake?.exit(fake.processes.find((item) => item.pipe?.output_path === info.file)!.id, 0)
           expect((yield* Fiber.join(run)).status).toBe("completed")
         }),
@@ -1275,7 +1275,7 @@ describe("ShellTool", () => {
     }),
   )
 
-  fakeDaemonIt.live("does not ask the daemon to stop what a direct shell command leaves running", () =>
+  fakeDaemonIt.live("leaves what a direct shell command starts in the daemon's scope", () =>
     withTempDir((tmp) => {
       reset()
       return withSession(tmp.path, (registry) =>
@@ -1283,9 +1283,9 @@ describe("ShellTool", () => {
           const jobs = yield* Job.Service
           const settled = yield* executeTool(
             registry,
-            call({ command: "work-kept", background: true }, "call-reap-not-asked"),
+            call({ command: "work-detached", background: true }, "call-scope-daemon"),
           )
-          expect(yield* createdPipe("work-kept")).not.toHaveProperty("reap")
+          expect(yield* createdPipe("work-detached")).not.toHaveProperty("scope")
           yield* jobs.cancel(ID.make(String(settled.metadata?.shellID)))
         }),
       )
@@ -1294,14 +1294,14 @@ describe("ShellTool", () => {
 
   // The server reaps a command it spawned as soon as the command exits, and the ID of a process group nobody is left
   // in can then go to another process. A signal sent to the group from here could reach that process, so the server
-  // sends none: only the daemon, which still holds the exited command, stops what it left running.
+  // sends none: only the daemon, which still holds the exited command, closes the command's scope.
   const spawnedTest = isWindows ? noCodeModeTimeoutIt.live.skip : noCodeModeTimeoutIt.live
   spawnedTest("never signals the process group of a Code Mode shell command the server itself spawned", () =>
     withTempDir((tmp) => {
       reset()
       return withSession(tmp.path, (registry) =>
         Effect.gen(function* () {
-          const result = yield* runScript(registry, "call-reap-spawned", {
+          const result = yield* runScript(registry, "call-scope-spawned", {
             code: `return await tools.shell({ command: ${JSON.stringify(leftRunning)} })`,
           })
           expect(result.status).toBe("completed")
@@ -1325,23 +1325,23 @@ describe("ShellTool", () => {
     }).pipe(Effect.orElseSucceed((): string[] => []))
   })
 
-  // A daemon without the `reap` feature ignores the request, and so does the server's own spawner when no daemon
+  // A daemon without the `scope` feature ignores the request, and so does the server's own spawner when no daemon
   // runs: the command's processes are then left as a direct call's are.
-  const daemonReapTest = isWindows ? daemonCodeModeIt.live.skip : daemonCodeModeIt.live
-  daemonReapTest("stops what a Code Mode shell command left running when it exits (daemon)", () =>
+  const daemonScopeTest = isWindows ? daemonCodeModeIt.live.skip : daemonCodeModeIt.live
+  daemonScopeTest("stops what a Code Mode shell command left running before its call settles (daemon)", () =>
     withTempDir((tmp) => {
       reset()
       return withSession(tmp.path, (registry) =>
         Effect.gen(function* () {
-          const result = yield* runScript(registry, "call-reap-exit-daemon", {
+          const result = yield* runScript(registry, "call-scope-exit-daemon", {
             code: `return await tools.shell({ command: ${JSON.stringify(leftRunning)} })`,
           })
           expect(result.status).toBe("completed")
           expect(JSON.parse(result.output.output)).toMatchObject({ exitCode: 0 })
           const pid = yield* leaderPid(tmp.path)
           expect(pid).toBeGreaterThan(0)
-          if ((yield* daemonFeatures).includes("reap")) {
-            // Stopped before the call settled: nothing is left in the group.
+          if ((yield* daemonFeatures).includes("scope")) {
+            // The scope closed before the call settled: nothing is left in the group.
             expect(() => process.kill(-pid, 0)).toThrow()
             return
           }

@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use opencode_pty::service::{
-    CreatePipe, MAX_METADATA_BYTES, PipeMetadata, ProcessExit, ProcessInfo, ProcessMode,
+    CreatePipe, MAX_METADATA_BYTES, PipeMetadata, PipeScope, ProcessExit, ProcessInfo, ProcessMode,
     ProcessSignal, TerminalId, TerminalLifecycle, TerminalService,
 };
 use windows_sys::Win32::Foundation::{ERROR_PRIVILEGE_NOT_HELD, WAIT_OBJECT_0};
@@ -92,7 +92,7 @@ fn pipe(
         group_id: "pipe".into(),
         output_path: output.to_path_buf(),
         metadata: PipeMetadata::new(),
-        reap: false,
+        scope: PipeScope::Daemon,
     }
 }
 
@@ -693,11 +693,11 @@ fn a_failed_exit_terminates_the_grandchild() {
 }
 
 #[test]
-fn a_reaped_command_terminates_the_grandchild_at_a_successful_exit() {
+fn a_scoped_command_terminates_the_grandchild_at_a_successful_exit() {
     let service = TerminalService::default();
-    let tree = grandchild_tree("reaped", Some(0));
+    let tree = grandchild_tree("scoped", Some(0));
     let (info, _file) = start(&service, |file| CreatePipe {
-        reap: true,
+        scope: PipeScope::Command,
         ..cmd(&tree.outer.0.display().to_string(), file)
     });
     let grandchild = read_pid(&tree.pid_file.0);

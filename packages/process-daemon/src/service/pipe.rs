@@ -2,8 +2,8 @@
 //! stdout and stderr sharing one pipe so their bytes keep their order.
 //!
 //! The platform waiters clean up the tree of a failed command, or of any
-//! command created with `reap`, and release the child at exit. The actor
-//! keeps its record available for late waiters.
+//! command that owns what it starts (`PipeScope::Command`), and release the
+//! child at exit. The actor keeps its record available for late waiters.
 //!
 //! - The reader writes every byte to the output file before handing it to the
 //!   actor, which keeps no replay buffer: the file is the only copy of the
@@ -128,7 +128,7 @@ fn new_pipe_info(id: TerminalId, pid: u32, request: CreatePipe) -> ProcessInfo {
         group_id,
         output_path,
         metadata,
-        reap: _,
+        scope: _,
     } = request;
     ProcessInfo {
         pipe: Some(PipeInfo {

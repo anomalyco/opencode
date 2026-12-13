@@ -135,8 +135,9 @@ unknown id. Both refresh a PTY's foreground process first.
 PTY. `create_pipe { program, args, cwd, env, group_id, output_path, metadata }`
 starts a pipe process: any command without a terminal. Both return
 `Created { process }`. Pipe processes work on Unix and Windows. `create_pipe`
-also takes an optional `reap` (feature `reap`, default false), described
-below.
+also takes an optional `scope` (feature `scope`), which says whose the
+processes the command starts are: `"daemon"`, the default, or `"command"`,
+both described below.
 
 - The child gets exactly `env`: the daemon's own environment is not
   inherited, and no `TERM` or `COLORTERM` is added. `cwd` must be absolute.
@@ -189,14 +190,18 @@ below.
   survives. A signal death has no numeric exit code and does not trigger this
   cleanup. On Windows a non-zero exit terminates the job immediately. The
   waiter clears kill-on-close and releases the job and process handles at exit.
-- With `reap: true` nothing the command left running outlives it, however it
-  exited. On Unix the waiter sends SIGTERM to the process group, then SIGKILL
-  if a member still runs after three seconds, and reaps the leader only once
-  the group is empty or a second after the SIGKILL. The unreaped leader keeps
-  the group ID from being reused, so no signal can reach another process, and
-  the exit is published only after that: a waiter never sees the exit while
-  the command's processes still run. A descendant that left the process group
-  is not stopped. `terminate` during the wait kills the group at once. On
+- The above is `scope: "daemon"`: what a command starts is detached from it
+  and the daemon's. With `scope: "command"` it is the command's own, as in
+  structured concurrency: the process group is a scope that closes when the
+  command exits, however it exits, and nothing the command left running
+  outlives it. On Unix the waiter holds the exited leader unreaped, sends
+  SIGTERM to the process group, then SIGKILL if a member still runs after
+  three seconds, and reaps the leader only once the group is empty or a
+  second after the SIGKILL. The unreaped leader keeps the group ID from being
+  reused, so no signal can reach another process, and the exit is published
+  only after that: a waiter never sees the exit while the command's processes
+  still run. A descendant that left the process group left the scope and is
+  not stopped. `terminate` during the wait kills the group at once. On
   Windows any exit terminates the job immediately, which no descendant can
   leave.
 - The finished record (including exit status, output path and metadata) stays
@@ -287,8 +292,8 @@ a request.
 capabilities. Additive changes, such as a new request or a field older
 daemons ignore, extend `features` and keep the protocol version:
 
-- `reap`: `create_pipe` takes `reap`. A daemon without the feature ignores
-  the field and leaves a successful command's background processes running.
+- `scope`: `create_pipe` takes `scope`. A daemon without the feature ignores
+  the field, so what a successful command left running keeps running.
 
 Everything else in protocol 9 needs no feature. Only breaking changes bump
 `PROTOCOL_VERSION`, which clients reject on mismatch.

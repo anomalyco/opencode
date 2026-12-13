@@ -105,22 +105,26 @@ describe("Shell on the process daemon", () => {
     }),
   )
 
-  it.live("asks the daemon to stop what a command leaves running only when the caller wants it", () =>
+  it.live("gives a command its own scope for what it starts only when the caller wants it", () =>
     Effect.gen(function* () {
       const env = yield* daemonShells()
       yield* env.withShell(env.directory, (shell) =>
         Effect.gen(function* () {
-          yield* shell.create({ shell: "/bin/sh", command: "kept" })
-          yield* shell.create({ shell: "/bin/sh", command: "reaped", reap: true })
-          const [kept, reaped] = env.created()
-          expect(kept).toMatchObject({ args: ["-c", "kept"] })
-          expect(kept).not.toHaveProperty("reap")
-          expect(reaped).toMatchObject({ args: ["-c", "reaped"] })
+          yield* shell.create({ shell: "/bin/sh", command: "detached" })
+          yield* shell.create({ shell: "/bin/sh", command: "detached too", scope: "daemon" })
+          yield* shell.create({ shell: "/bin/sh", command: "scoped", scope: "command" })
+          const [detached, explicit, scoped] = env.created()
+          // The daemon's scope is its default, so it is never named.
+          expect(detached).toMatchObject({ args: ["-c", "detached"] })
+          expect(detached).not.toHaveProperty("scope")
+          expect(explicit).toMatchObject({ args: ["-c", "detached too"] })
+          expect(explicit).not.toHaveProperty("scope")
+          expect(scoped).toMatchObject({ args: ["-c", "scoped"] })
           // The daemon's Windows job would also take what a command launched to stay, so it is never asked there.
-          if (process.platform === "win32") expect(reaped).not.toHaveProperty("reap")
-          else expect(reaped?.reap).toBe(true)
-          // The daemon keeps the request with the command: nothing about it is stored for the next server.
-          expect(reaped?.metadata).not.toHaveProperty("reap")
+          if (process.platform === "win32") expect(scoped).not.toHaveProperty("scope")
+          else expect(scoped?.scope).toBe("command")
+          // The daemon keeps the scope with the command: nothing about it is stored for the next server.
+          expect(scoped?.metadata).not.toHaveProperty("scope")
           expect(env.spawned()).toBe(0)
         }),
       )
