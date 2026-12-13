@@ -1982,6 +1982,55 @@ describe("Bedrock Converse route", () => {
     }),
   )
 
+  it.effect("sends Voxtral audio in user messages and after parallel tool results", () =>
+    Effect.gen(function* () {
+      const uri = "s3://example-bucket/interview.wav"
+      const prepared = yield* compileRequest(
+        ai.request({
+          model: AmazonBedrock.amazonBedrock({ region: "us-east-1", apiKey: "fixture" }).model(
+            "mistral.voxtral-small-24b-2507",
+          ),
+          cache: "none",
+          messages: [
+            Message.user([
+              { type: "media", media: Media.bytes(new Uint8Array([1, 2, 3]), "audio/x-wav") },
+              { type: "text", text: "Compare the recordings." },
+            ]),
+            Message.assistant([
+              ToolCallPart.make({ id: "readClip1", name: "read", input: {} }),
+              ToolCallPart.make({ id: "readClip2", name: "read", input: {} }),
+            ]),
+            Message.tool({
+              id: "readClip1",
+              name: "read",
+              resultType: "content",
+              result: [{ type: "file", mime: "audio/mpeg", uri: "data:audio/mpeg;base64,SUQz" }],
+            }),
+            Message.tool({
+              id: "readClip2",
+              name: "read",
+              resultType: "content",
+              result: [
+                { type: "text", text: "Interview" },
+                { type: "file", mime: "audio/wav", uri },
+              ],
+            }),
+          ],
+        }),
+      )
+      expect(prepared.body.messages[0].content).toEqual([
+        { audio: { format: "wav", source: { bytes: "AQID" } } },
+        { text: "Compare the recordings." },
+      ])
+      expect(prepared.body.messages[2].content).toEqual([
+        { toolResult: { toolUseId: "readClip1", status: "success", content: [{ text: "Audio retrieved." }] } },
+        { toolResult: { toolUseId: "readClip2", status: "success", content: [{ text: "Interview" }] } },
+        { audio: { format: "mp3", source: { bytes: "SUQz" } } },
+        { audio: { format: "wav", source: { s3Location: { uri } } } },
+      ])
+    }),
+  )
+
   it.effect("sends inline and S3 video and places tool videos after all parallel results", () =>
     Effect.gen(function* () {
       const uri = "s3://example-bucket/clip.mov"
@@ -2033,9 +2082,12 @@ describe("Bedrock Converse route", () => {
     }),
   )
 
-  it.effect("rejects unsupported video formats, invalid base64 and non-S3 URLs", () =>
+  it.effect("rejects unsupported audio and video formats, invalid base64 and non-S3 URLs", () =>
     Effect.gen(function* () {
       for (const media of [
+        Media.base64("AQID", "audio/aiff"),
+        Media.base64("not base64!", "audio/mpeg"),
+        Media.url("https://example.com/interview.wav", { mediaType: "audio/wav" }),
         Media.base64("AQID", "video/x-msvideo"),
         Media.base64("not base64!", "video/mp4"),
         Media.url("https://example.com/clip.mp4", { mediaType: "video/mp4" }),
