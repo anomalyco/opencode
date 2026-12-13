@@ -220,7 +220,11 @@ const layer = Layer.effect(
       const delegate =
         !Permission.Policy.isActionDenied(policy, "subagent") &&
         (yield* SubagentDepth.reached(session, store, config)) === undefined
-      if (!delegate) available.hidden.add("subagent")
+      if (!delegate) {
+        available.hidden.add("subagent")
+        // An independent session would otherwise reset the depth chain or escape this agent's deny rules.
+        available.hidden.add("opencode_session_create")
+      }
       const tools = yield* registry.snapshot(policy, {
         mode,
         services,
@@ -233,6 +237,19 @@ const layer = Layer.effect(
         // An agent that can't run `execute` keeps every tool direct, so give it the flag-off policy.
         tools: available,
       })
+      // Only non-hidden, non-primary agents this session's effective policy may start, including ones it may ask about.
+      const targets =
+        codeModeAgents && tools.codeModeCatalog !== undefined && delegate
+          ? (yield* agents.list())
+              .flatMap((info) =>
+                info.hidden ||
+                info.mode === "primary" ||
+                Permission.Policy.evaluate(policy, "subagent", info.id).effect === "deny"
+                  ? []
+                  : [info.id],
+              )
+              .toSorted()
+          : []
       const cwd = yield* sessionCwd.current(session.id)
       const loaded = yield* Effect.all(
         {
@@ -256,7 +273,7 @@ const layer = Layer.effect(
         // the date and environment, which vary by day and directory.
         instructions: Instructions.combine([
           CodeModeInstructions.make(tools.codeModeCatalog),
-          CodeModeAgents.instructions(codeModeAgents && tools.codeModeCatalog !== undefined, delegate),
+          CodeModeAgents.instructions(codeModeAgents && tools.codeModeCatalog !== undefined, targets),
           loaded.mcp,
           loaded.references,
           loaded.skills,

@@ -234,10 +234,10 @@ export const node = makeLocationNode({ service: Service, layer, deps: [] })
 export const unavailable = Service.of({ register: () => Effect.void, current: Effect.succeed(undefined) })
 
 // prettier-ignore
-const guide = `## agent(), agent.start() and llm() in Code Mode
+const guide = (targets = `default \`"general"\`, use \`"explore"\` for read-only work`) => `## agent(), agent.start() and llm() in Code Mode
 
 Scripts you run with \`execute\` also have these globals:
-- \`await agent(prompt, { schema?, agent?, model?, label?, retries? })\` starts a subagent (default \`"general"\`, use \`"explore"\` for read-only work) in its own child session, waits for it, returns its final text or a value checked against \`schema\` (a JSON Schema object), and stops anything it left running.
+- \`await agent(prompt, { schema?, agent?, model?, label?, retries? })\` starts a subagent (${targets}) in its own child session, waits for it, returns its final text or a value checked against \`schema\` (a JSON Schema object), and stops anything it left running.
 - \`await agent.start({ agent?, model?, label? })\` starts a reusable worker handle (\`id\`, \`await ask(message, { schema?, retries? })\`, \`await jobs()\`, \`await stop()\`, \`await close()\`). Handles close automatically when \`execute\` returns — put multi-turn \`w.ask()\` calls in the same \`execute\` script; closed workers stay readable in history, not promptable.
 - \`await llm(prompt, { schema?, system?, model?, label?, retries? })\` makes one fast model call with no tools and no history (defaults to the model's low variant). Use it whenever the script already has the text to classify, extract, summarize or verify.
 
@@ -251,15 +251,34 @@ const llmOnlyGuide = `## llm() in Code Mode
 Scripts you run with \`execute\` also have this global:
 - \`await llm(prompt, { schema?, system?, model?, label?, retries? })\` makes one fast model call with no tools and no history (defaults to the model's low variant; pass \`model: "providerID/modelID#variant"\` to pick another, see \`tools.opencode.models\`). Use it whenever the script already has the text to classify, extract, summarize or verify. After any usage/rate limit, no more calls start.`
 
+/** Describes eligible targets, or undefined for the unchanged general/explore guide. */
+const guideTargets = (targets: ReadonlyArray<string>) => {
+  const general = targets.includes("general")
+  if (general && targets.includes("explore")) return undefined
+  const available = targets.map((id) => `\`"${id}"\``).join(", ")
+  return general
+    ? `default \`"general"\`; this session can start: ${available}`
+    : `\`agent\` option is required: the default \`"general"\` agent is not available; this session can start: ${available}`
+}
+
+const guideFor = (targets: ReadonlyArray<string>) => {
+  const detail = guideTargets(targets)
+  return detail === undefined ? guide() : guide(detail)
+}
+
 const instructionsKey = Instructions.Key.make("core/codemode-agents")
 const instructionsCodec = Schema.toCodecJson(Schema.String)
 
-/** The short guide to agent(), agent.start() and llm(), sent while the session's Code Mode has them. */
-export const instructions = (enabled: boolean, canSpawnAgents = true): Instructions.List =>
-  Instructions.make({
+/**
+ * The short guide to agent(), agent.start() and llm(), sent while the session's Code Mode has them.
+ * The spawn boolean is the older form: false means no targets, true keeps the general/explore guide.
+ */
+export const instructions = (enabled: boolean, targets: ReadonlyArray<string> | boolean): Instructions.List => {
+  const eligible = typeof targets === "boolean" ? (targets ? ["general", "explore"] : []) : targets
+  return Instructions.make({
     key: instructionsKey,
     codec: instructionsCodec,
-    read: Effect.succeed(!enabled ? Instructions.removed : canSpawnAgents ? guide : llmOnlyGuide),
+    read: Effect.succeed(!enabled ? Instructions.removed : eligible.length === 0 ? llmOnlyGuide : guideFor(eligible)),
     render: {
       initial: (text) => text,
       changed: (previous, current) =>
@@ -269,6 +288,7 @@ export const instructions = (enabled: boolean, canSpawnAgents = true): Instructi
       removed: () => "agent(), agent.start() and llm() are no longer available in Code Mode scripts.",
     },
   })
+}
 
 /** The script's `agent` (including `agent.start`) and `llm` globals. */
 export const extension = Extension.make({

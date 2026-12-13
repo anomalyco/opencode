@@ -13,6 +13,7 @@ import { FileAccess } from "../../file-access.js"
 import { Flag } from "../../flag.js"
 import { Location } from "../../location.js"
 import { Model } from "../../model.js"
+import { Permission } from "../../permission.js"
 import { Session } from "../../session.js"
 import { SubagentDepth } from "../../session/subagent-depth.js"
 import { toolFailure } from "../runtime.js"
@@ -86,6 +87,16 @@ export const Plugin = {
         return session
       })
     const metadata = (sessionID: Session.ID) => ({ [originKey]: { sessionID } })
+    // A session whose whole subagent action is denied must not create a root session as a way around it.
+    const cannotDelegate = (session: { readonly agent?: Agent.ID; readonly permissions?: Permission.Ruleset }) =>
+      Effect.gen(function* () {
+        const agent = yield* agents.resolve(session.agent)
+        if (agent === undefined) return false
+        return Permission.Policy.isActionDenied(
+          Permission.Policy.fromRules(agent.permissions, session.permissions ?? []),
+          "subagent",
+        )
+      })
 
     yield* ctx.tool
       .transform((editor) => {
@@ -101,6 +112,11 @@ export const Plugin = {
           execute: (input, context) =>
             Effect.gen(function* () {
               const from = yield* caller(context.sessionID)
+              if (yield* cannotDelegate(from))
+                return yield* new ToolFailure({
+                  message:
+                    "This session can't start subagents, so it can't create another session to do that work. Do the work here, or use session.prompt with an existing session.",
+                })
               const directory = AbsolutePath.make(
                 FileAccess.resolvePath(from.location.directory, input.directory?.trim() ?? "."),
               )

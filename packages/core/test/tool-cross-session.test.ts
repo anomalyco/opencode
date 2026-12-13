@@ -2,6 +2,7 @@ import { describe, expect } from "bun:test"
 import { Message } from "@opencode/ai/effect"
 import { Agent } from "@opencode/core/agent"
 import { Config } from "@opencode/core/config"
+import { Permission } from "@opencode/core/permission"
 import { Database } from "@opencode/core/database/database"
 import { Flag } from "@opencode/core/flag"
 import { Location } from "@opencode/core/location"
@@ -43,7 +44,8 @@ const setup = Effect.gen(function* () {
   const registry = yield* Tool.Service
   yield* CrossSessionTools.Plugin.effect(yield* PluginHost.make(yield* Plugin.Service, "test"))
   yield* agents.transform((editor) => editor.update(Agent.defaultID, (agent) => void (agent.mode = "primary")))
-  const root = () => sessions.create({ location: ref })
+  const root = (input?: { agent?: Agent.ID; permissions?: Permission.Ruleset }) =>
+    sessions.create({ location: ref, ...input })
   const child = (parentID: Session.ID) => sessions.create({ parentID })
   // Runs a Code Mode call from `sessionID` and returns its result, or the error message it threw.
   const run = (sessionID: Session.ID, code: string) =>
@@ -127,6 +129,30 @@ describe("cross-session tools", () => {
       expect(yield* create(subagent.id)).toContain(
         "Subagent depth limit reached (1), so this session can't reach other sessions.",
       )
+    }),
+  )
+
+  it.effect("refuses session creation from an agent that can't delegate, but still prompts another session", () =>
+    Effect.gen(function* () {
+      const { root, run } = yield* setup
+      const agents = yield* Agent.Service
+      yield* agents.transform((editor) =>
+        editor.update(Agent.ID.make("lead"), (agent) => {
+          agent.mode = "primary"
+          agent.permissions = [
+            { action: "*", resource: "*", effect: "allow" },
+            { action: "subagent", resource: "*", effect: "deny" },
+          ]
+        }),
+      )
+      const caller = yield* root({ agent: Agent.ID.make("lead") })
+      const target = yield* root()
+      expect(yield* run(caller.id, "tools.opencode.session.create({})")).toContain(
+        "can't start subagents, so it can't create another session",
+      )
+      expect(
+        JSON.parse(yield* run(caller.id, `tools.opencode.session.prompt({ sessionID: "${target.id}", text: "hi" })`)),
+      ).toEqual({ delivered: true })
     }),
   )
 
