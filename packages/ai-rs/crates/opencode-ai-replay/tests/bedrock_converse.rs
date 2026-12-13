@@ -1310,7 +1310,7 @@ fn enforces_bedrock_cache_policy_ttls_arn_overrides_and_4_breakpoint_cap() {
 }
 
 #[test]
-fn sends_inline_and_s3_video_in_user_messages_and_tool_results() {
+fn sends_inline_and_s3_video_and_places_tool_videos_after_parallel_results() {
     let uri = "s3://example-bucket/clip.mov";
     let request = Request::messages(
         test_model("us.amazon.nova-pro-v1:0"),
@@ -1320,9 +1320,10 @@ fn sends_inline_and_s3_video_in_user_messages_and_tool_results() {
                 MediaPart::new(MediaAsset::from_bytes(vec![1, 2, 3], "video/mp4")).into(),
                 MediaPart::new(MediaAsset::from_url(uri).media_type("video/quicktime")).into(),
             ]),
-            Message::assistant(AssistantMessage::new(vec![AssistantContentPart::ToolCall(
-                ToolCallPart::new("clip", "read", json!({})),
-            )])),
+            Message::assistant(AssistantMessage::new(vec![
+                AssistantContentPart::ToolCall(ToolCallPart::new("clip", "read", json!({}))),
+                AssistantContentPart::ToolCall(ToolCallPart::new("other", "read", json!({}))),
+            ])),
             Message::tool(ToolResultPart::new(
                 "clip",
                 "read",
@@ -1340,6 +1341,18 @@ fn sends_inline_and_s3_video_in_user_messages_and_tool_results() {
                     ],
                 },
             )),
+            Message::tool(ToolResultPart::new(
+                "other",
+                "read",
+                ToolResultValue::Content {
+                    value: vec![ToolResultContentPart::File {
+                        uri: Some(uri.into()),
+                        data: None,
+                        mime: "video/quicktime".into(),
+                        filename: None,
+                    }],
+                },
+            )),
         ],
     )
     .cache(CachePolicy::None);
@@ -1354,16 +1367,12 @@ fn sends_inline_and_s3_video_in_user_messages_and_tool_results() {
     );
     assert_eq!(
         body["messages"][2]["content"],
-        json!([{
-            "toolResult": {
-                "toolUseId": "clip",
-                "status": "success",
-                "content": [
-                    { "text": "Third clip" },
-                    { "video": { "format": "three_gp", "source": { "bytes": "BAUG" } } }
-                ]
-            }
-        }])
+        json!([
+            { "toolResult": { "toolUseId": "clip", "status": "success", "content": [{ "text": "Third clip" }] } },
+            { "toolResult": { "toolUseId": "other", "status": "success", "content": [{ "text": "Video retrieved." }] } },
+            { "video": { "format": "three_gp", "source": { "bytes": "BAUG" } } },
+            { "video": { "format": "mov", "source": { "s3Location": { "uri": uri } } } }
+        ])
     );
 }
 

@@ -1982,7 +1982,7 @@ describe("Bedrock Converse route", () => {
     }),
   )
 
-  it.effect("sends inline and S3 video in user messages and native tool results", () =>
+  it.effect("sends inline and S3 video and places tool videos after all parallel results", () =>
     Effect.gen(function* () {
       const uri = "s3://example-bucket/clip.mov"
       const prepared = yield* compileRequest(
@@ -1997,7 +1997,10 @@ describe("Bedrock Converse route", () => {
               { type: "media", media: Media.bytes(new Uint8Array([1, 2, 3]), "video/mp4") },
               { type: "media", media: Media.url(uri, { mediaType: "video/quicktime" }) },
             ]),
-            Message.assistant([ToolCallPart.make({ id: "clip", name: "read", input: {} })]),
+            Message.assistant([
+              ToolCallPart.make({ id: "clip", name: "read", input: {} }),
+              ToolCallPart.make({ id: "other", name: "read", input: {} }),
+            ]),
             Message.tool({
               id: "clip",
               name: "read",
@@ -2006,6 +2009,12 @@ describe("Bedrock Converse route", () => {
                 { type: "text", text: "Third clip" },
                 { type: "file", mime: "video/3gpp", uri: "data:video/3gpp;base64,BAUG" },
               ],
+            }),
+            Message.tool({
+              id: "other",
+              name: "read",
+              resultType: "content",
+              result: [{ type: "file", mime: "video/quicktime", uri }],
             }),
           ],
         }),
@@ -2016,13 +2025,10 @@ describe("Bedrock Converse route", () => {
         { video: { format: "mov", source: { s3Location: { uri } } } },
       ])
       expect(prepared.body.messages[2].content).toEqual([
-        {
-          toolResult: {
-            toolUseId: "clip",
-            status: "success",
-            content: [{ text: "Third clip" }, { video: { format: "three_gp", source: { bytes: "BAUG" } } }],
-          },
-        },
+        { toolResult: { toolUseId: "clip", status: "success", content: [{ text: "Third clip" }] } },
+        { toolResult: { toolUseId: "other", status: "success", content: [{ text: "Video retrieved." }] } },
+        { video: { format: "three_gp", source: { bytes: "BAUG" } } },
+        { video: { format: "mov", source: { s3Location: { uri } } } },
       ])
     }),
   )

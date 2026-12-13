@@ -1131,9 +1131,10 @@ fn lower_messages(
         .then(|| MistralIdNormalizer::from_messages(normalized));
     let metadata_key = request.model.metadata_key();
     let hoist_images = !keep_tool_images_inline(request.model.id());
-    let mut pending_images: Vec<Value> = Vec::new();
+    // Nova and GLM reject video inside toolResult. Keep all parallel results before their media.
+    let mut pending_media: Vec<Value> = Vec::new();
 
-    let flush_images = |messages: &mut Vec<Value>, pending: &mut Vec<Value>| {
+    let flush_media = |messages: &mut Vec<Value>, pending: &mut Vec<Value>| {
         if pending.is_empty() {
             return;
         }
@@ -1148,7 +1149,7 @@ fn lower_messages(
 
     for message in normalized {
         if !matches!(message, Message::Tool(_)) {
-            flush_images(&mut messages, &mut pending_images);
+            flush_media(&mut messages, &mut pending_media);
         }
 
         match message {
@@ -1240,48 +1241,25 @@ fn lower_messages(
                 for part in &tool_msg.content {
                     let (tool_use_id, items, status) =
                         lower_tool_result(part, &mut document_names, &mut mistral)?;
-                    if hoist_images {
-                        let mut non_images = Vec::new();
-                        let mut images = Vec::new();
-                        for item in items {
-                            if item.as_object().is_some_and(|o| o.contains_key("image")) {
-                                images.push(item);
-                            } else {
-                                non_images.push(item);
-                            }
-                        }
-                        if images.is_empty() {
-                            content.push(json!({
-                                "toolResult": {
-                                    "toolUseId": tool_use_id,
-                                    "content": non_images,
-                                    "status": status,
-                                }
-                            }));
+                    let (moved, mut kept): (Vec<_>, Vec<_>) = items.into_iter().partition(|item| {
+                        item.get("video").is_some() || (hoist_images && item.get("image").is_some())
+                    });
+                    if kept.is_empty() && !moved.is_empty() {
+                        let text = if moved.iter().any(|item| item.get("video").is_some()) {
+                            "Video retrieved."
                         } else {
-                            let effective = if non_images.is_empty() {
-                                vec![json!({ "text": "See attached image." })]
-                            } else {
-                                non_images
-                            };
-                            content.push(json!({
-                                "toolResult": {
-                                    "toolUseId": tool_use_id,
-                                    "content": effective,
-                                    "status": status,
-                                }
-                            }));
-                            pending_images.extend(images);
-                        }
-                    } else {
-                        content.push(json!({
-                            "toolResult": {
-                                "toolUseId": tool_use_id,
-                                "content": items,
-                                "status": status,
-                            }
-                        }));
+                            "See attached image."
+                        };
+                        kept.push(json!({ "text": text }));
                     }
+                    pending_media.extend(moved);
+                    content.push(json!({
+                        "toolResult": {
+                            "toolUseId": tool_use_id,
+                            "content": kept,
+                            "status": status,
+                        }
+                    }));
                     if let Some(cp) = breakpoints.block(part.cache.as_ref()) {
                         content.push(cp);
                     }
@@ -1291,7 +1269,7 @@ fn lower_messages(
         }
     }
 
-    flush_images(&mut messages, &mut pending_images);
+    flush_media(&mut messages, &mut pending_media);
     Ok(messages)
 }
 
