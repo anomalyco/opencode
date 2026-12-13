@@ -123,6 +123,7 @@ const ORDER: &[&str] = &[
     "tab-overflow",
     "status",
     "tab-badges",
+    "quote-long-selector",
     "demo",
 ];
 
@@ -247,6 +248,54 @@ rune_register::register!(SCENE_LIST: Scene = [
         open_settled(s);
         for e in s.fixture_run.fixture["status_events"].as_array().cloned().unwrap_or_default() {
             s.fixture_run.playback.push_back((e["t"].as_f64().unwrap_or(0.0), e["type"].as_str().unwrap_or("").into(), e["data"].clone()));
+        }
+    }),
+    // User bubble with normal wrapping prose plus a long browser "Select element" note selector
+    // and a long file line reference (#4041): both references truncate cleanly inside the bubble.
+    ("quote-long-selector", |s| {
+        open_settled(s);
+        let id = crate::stories::sid(s);
+        let msg_id = "msg_quote_long_selector";
+        let selector = r#"div.tp-x.3.py-2\.5 > div.flex.items-center > a.p-1\.5.min-w-\[44px\] > span.material-symbols-outlined"#;
+        opencode_kit::model::set_user_comments(
+            msg_id,
+            vec![
+                opencode_kit::model::NoteComment {
+                    origin: "browser".into(),
+                    label: "Selected element".into(),
+                    title: Some(selector.into()),
+                    subtitle: Some("http://localhost:3000/dashboard".into()),
+                    icon: Some("select-element".into()),
+                    subject: format!("element `{selector}`"),
+                    comment: "Center the icon vertically inside this button and keep the 44px tap target.".into(),
+                    ..Default::default()
+                }
+                .into(),
+                opencode_kit::model::FileComment {
+                    path: "packages/session-ui/src/components/navigation/header_action_toolbar_button_layout.tsx".into(),
+                    lines: Some((118, 142)),
+                    comment: "Keep the icon alignment consistent with the toolbar button styles.".into(),
+                    ..Default::default()
+                }
+                .into(),
+            ],
+        );
+        if let Some(t) = s.transcripts.get_mut(&id) {
+            t.messages = vec![
+                Message::User {
+                    id: msg_id.into(),
+                    text: "Normal paragraph text in the same user bubble wraps cleanly across multiple lines while the attached browser element selector and file reference below truncate inside the bubble width.".into(),
+                },
+                Message::Assistant(opencode_kit::model::Assistant {
+                    id: "msg_quote_long_selector_reply".into(),
+                    completed: Some(1).into(),
+                    parts: vec![opencode_kit::model::Part::Text {
+                        text: "Updated the button alignment and verified the 44px minimum target size.".into(),
+                    }]
+                    .into(),
+                    ..Default::default()
+                }),
+            ];
         }
     }),
 ]);
