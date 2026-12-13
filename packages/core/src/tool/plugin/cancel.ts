@@ -1,7 +1,7 @@
 export * as CancelTool from "./cancel.js"
 
 import type { Context } from "@opencode/plugin/effect/plugin"
-import { Effect, Option, Schema } from "effect"
+import { Clock, Deferred, Effect, Option, Ref, Schema, Scope } from "effect"
 import { Flag } from "../../flag.js"
 import { Job } from "../../job.js"
 import type { JobList } from "../../job/list.js"
@@ -28,7 +28,28 @@ const lines = {
   cancelled: (id: string) => `Cancelled ${id}.`,
   finished: (id: string) => `${id} had already finished.`,
   missing: (id: string) => `No running background work with id ${id}.`,
+  stopping: (id: string) => `Stopping ${id}. Cleanup is still running.`,
 }
+
+/** How long the caller waits for committed cleanup before reporting that it is still stopping. */
+const STOP_BUDGET_MS = 2_000
+
+type StopOutcome = "cancelled" | "finished" | "missing"
+
+type PendingStop = {
+  readonly owner: Session.ID
+  readonly group: "job" | "tree"
+  readonly id: string
+  readonly token: string
+  readonly done: Deferred.Deferred<StopOutcome>
+}
+
+type StopAttempt =
+  | { readonly id: string; readonly outcome: StopOutcome }
+  | { readonly id: string; readonly pending: PendingStop["done"] }
+
+const isPending = (attempt: StopAttempt): attempt is { readonly id: string; readonly pending: PendingStop["done"] } =>
+  "pending" in attempt
 
 export const Plugin = {
   id: "opencode.tool.cancel",
@@ -37,12 +58,84 @@ export const Plugin = {
     const sessions = yield* Session.Service
     const flags = yield* Flag.Service
     const { stopTree } = SessionStopTree.make(sessions, jobs)
+    // Cancellation is committed before its slow hook and scope finalizers run. Keep that cleanup attached to the
+    // plugin lifetime, not the tool call, so a caller can report progress without interrupting or stranding it.
+    const supervisor = yield* Scope.fork(yield* Effect.scope)
+    const pending = yield* Ref.make(new Map<string, PendingStop>())
+
+    const findPending = (owner: Session.ID, group: PendingStop["group"], id: string) =>
+      Ref.get(pending).pipe(
+        Effect.map((entries) =>
+          [...entries.values()].find((entry) => entry.owner === owner && entry.group === group && entry.id === id),
+        ),
+      )
+
+    // At most one cleanup runs for a job generation. A repeated cancel joins it, and a later generation with the same
+    // id gets its own entry instead of adopting this one.
+    const supervise = Effect.fnUntraced(function* (input: {
+      readonly owner: Session.ID
+      readonly group: PendingStop["group"]
+      readonly id: string
+      readonly token: string
+      readonly stop: Effect.Effect<StopOutcome>
+    }) {
+      const key = `${input.owner}:${input.group}:${input.id}:${input.token}`
+      const [entry, created] = yield* Ref.modify(
+        pending,
+        (entries): readonly [readonly [PendingStop, boolean], Map<string, PendingStop>] => {
+          const existing = entries.get(key)
+          if (existing) return [[existing, false], entries]
+          const created: PendingStop = {
+            owner: input.owner,
+            group: input.group,
+            id: input.id,
+            token: input.token,
+            done: Deferred.makeUnsafe<StopOutcome>(),
+          }
+          return [[created, true], new Map(entries).set(key, created)]
+        },
+      )
+      if (created)
+        yield* input.stop.pipe(
+          Effect.onExit((exit) =>
+            Deferred.done(entry.done, exit).pipe(
+              Effect.ensuring(
+                Ref.update(pending, (entries) => {
+                  if (entries.get(key) !== entry) return entries
+                  const next = new Map(entries)
+                  next.delete(key)
+                  return next
+                }),
+              ),
+            ),
+          ),
+          Effect.forkIn(supervisor, { startImmediately: true }),
+        )
+      return entry.done
+    })
 
     // Only the caller's own running work; another session's jobs read as missing.
-    const cancelJob = Effect.fnUntraced(function* (job: JobList.Item) {
-      const info = yield* jobs.cancel(job.id, { quiet: true })
-      // It finished, started reporting or was cancelled by someone else first, so its <background-result> still follows.
-      return info?.quiet ? ("cancelled" as const) : ("finished" as const)
+    const cancelJob = Effect.fnUntraced(function* (owner: Session.ID, job: JobList.Item) {
+      const generation = yield* jobs.currentGeneration(job.id)
+      if (!generation) {
+        const info = yield* jobs.cancel(job.id, { quiet: true })
+        // It finished, started reporting or was cancelled by someone else first, so its <background-result> still follows.
+        return { id: job.id, outcome: info?.quiet ? ("cancelled" as const) : ("finished" as const) }
+      }
+      const token = String(generation.generation)
+      const existing = yield* findPending(owner, "job", job.id)
+      if (existing?.token === token) return { id: job.id, pending: existing.done }
+      const cleanup = Effect.gen(function* () {
+        const current = yield* jobs.currentGeneration(job.id)
+        // A reused id belongs to another generation now, so its old cleanup must not touch it.
+        if (current?.generation !== generation.generation) return "finished" as const
+        const info = yield* jobs.cancel(job.id, { quiet: true })
+        return info?.quiet ? ("cancelled" as const) : ("finished" as const)
+      })
+      return {
+        id: job.id,
+        pending: yield* supervise({ owner, group: "job", id: job.id, token, stop: cleanup }),
+      }
     })
 
     // A subagent is a child session of the caller. Its job entry goes once it reports while its own work still runs, so
@@ -77,6 +170,21 @@ export const Plugin = {
       return (yield* reported) ? ("finished" as const) : ("cancelled" as const)
     })
 
+    const stopSubagentAttempt = Effect.fnUntraced(function* (owner: Session.ID, id: string) {
+      const existing = yield* findPending(owner, "tree", id)
+      if (existing) return { id, pending: existing.done }
+      return {
+        id,
+        pending: yield* supervise({
+          owner,
+          group: "tree",
+          id,
+          token: "tree",
+          stop: stopSubagent(owner, id),
+        }),
+      }
+    })
+
     yield* ctx.tool
       .transform((editor) => {
         if (!flags.current().full_codemode.enabled) return
@@ -88,17 +196,63 @@ export const Plugin = {
           options: { codemode: false },
           execute: (input, context) =>
             Effect.gen(function* () {
+              const startedAt = yield* Clock.currentTimeMillis
               // Read per id: an earlier id's stop can take a while, and work finishes meanwhile.
-              const outcome = Effect.fnUntraced(function* (id: string) {
+              const attempt = Effect.fnUntraced(function* (id: string): Effect.fn.Return<StopAttempt> {
                 const job = (yield* jobs.backgroundJobs).find(
-                  (job) => job.id === id && job.sessionID === context.sessionID && job.status === "running",
+                  (job) => job.id === id && job.sessionID === context.sessionID,
                 )
-                if (job && job.kind !== "subagent") return yield* cancelJob(job)
-                return yield* stopSubagent(context.sessionID, id)
+                if (job && job.kind !== "subagent") {
+                  if (job.status === "running") return yield* cancelJob(context.sessionID, job)
+                  // A committed cancel keeps its entry while hook, scope and consumption finish. Join it even after it
+                  // stopped reading as running, so a repeated call confirms progress instead of reporting it missing.
+                  const current = yield* jobs.currentGeneration(id)
+                  const existing = yield* findPending(context.sessionID, "job", id)
+                  if (existing && (current === undefined || existing.token === String(current.generation)))
+                    return { id, pending: existing.done }
+                  return { id, outcome: "finished" as const }
+                }
+                return yield* stopSubagentAttempt(context.sessionID, id)
               })
-              const output = yield* Effect.forEach([...new Set(input.ids)], (id) =>
-                outcome(id).pipe(Effect.map((result) => lines[result](id))),
-              )
+              const attempts = yield* Effect.forEach([...new Set(input.ids)], attempt)
+              const pendingAttempts = attempts.filter(isPending)
+              const outcomes = new Map<string, StopOutcome>()
+              if (pendingAttempts.length > 0) {
+                const remaining = STOP_BUDGET_MS - ((yield* Clock.currentTimeMillis) - startedAt)
+                const settled =
+                  remaining > 0
+                    ? yield* Effect.timeoutOption(
+                        Effect.forEach(pendingAttempts, (item) =>
+                          Deferred.await(item.pending).pipe(Effect.map((outcome) => [item.id, outcome] as const)),
+                        ),
+                        remaining,
+                      )
+                    : Option.none()
+                if (Option.isSome(settled)) {
+                  for (const [id, outcome] of settled.value) outcomes.set(id, outcome)
+                } else {
+                  // A batch may finish some cleanups while another holds the shared budget. Report those truthfully.
+                  yield* Effect.forEach(
+                    pendingAttempts,
+                    (item) =>
+                      Deferred.isDone(item.pending).pipe(
+                        Effect.flatMap((done) =>
+                          done
+                            ? Deferred.await(item.pending).pipe(
+                                Effect.map((outcome) => void outcomes.set(item.id, outcome)),
+                              )
+                            : Effect.void,
+                        ),
+                      ),
+                    { discard: true },
+                  )
+                }
+              }
+              const output = attempts.map((item) => {
+                if (!isPending(item)) return lines[item.outcome](item.id)
+                const outcome = outcomes.get(item.id)
+                return outcome ? lines[outcome](item.id) : lines.stopping(item.id)
+              })
               return { output: output.join("\n") }
             }),
         })
