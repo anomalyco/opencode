@@ -6,7 +6,7 @@ import { isScrollKeyTarget, scrollKey, scrollKeyOwner } from "@opencode/ui/scrol
 import { makeEventListener } from "@solid-primitives/event-listener"
 import { useNavigate } from "@solidjs/router"
 import { Match } from "effect"
-import { createEffect, createMemo, mapArray, on, onCleanup, onMount, Show, type Accessor } from "solid-js"
+import { createEffect, createMemo, mapArray, on, onCleanup, onMount, Show, untrack, type Accessor } from "solid-js"
 import { Composer } from "@/composer/composer"
 import { VoiceComposer } from "@/voice/composer"
 import { useComposerState } from "@/composer/persistence"
@@ -38,7 +38,7 @@ import { useSessionFork } from "../fork"
 import { SessionComposerRegion } from "./session-composer-region"
 import { createSessionComposerController, type SessionComposerController } from "./controller"
 import { SessionQueuePanel } from "./queue-panel"
-import { SessionGoLimitTray } from "./go-limit-tray"
+import { claimFailure, recentFailure, SessionGoLimitTray } from "./go-limit-tray"
 import { SessionFreeLimitPanel, useFreeLimit } from "./free-limit-panel"
 import {
   reuseActivityItems,
@@ -253,45 +253,57 @@ export function createActiveSessionRegion(input: {
   const fork = useSessionFork()
   const forkMessage: NonNullable<SessionUserActions["fork"]> = (target) => fork(target).then(() => undefined)
 
-  const recalled = new Set<string>()
-
   // The free allowance, a Go usage limit or Go's standing stops a prompt after it was sent. Hand its text back so
   // switching models and resending is one step, unless the user has already started typing something else.
-  onCleanup(
-    location().event.on("session.step.failed", (event) => {
-      const sessionID = input.session.identity.params.id
-      const type = event.data.error.type
+  const recall = (event: Parameters<typeof claimFailure>[1]) => {
+    const sessionID = input.session.identity.params.id
+    const type = event.data.error.type
 
-      if (!sessionID || event.data.sessionID !== sessionID) return
+    if (!sessionID || event.data.sessionID !== sessionID) return
 
-      if (type !== "provider.free-limit" && type !== "provider.go-limit" && type !== "provider.go-access") return
+    if (
+      type !== "provider.free-limit" &&
+      type !== "provider.go-limit" &&
+      type !== "provider.go-access" &&
+      type !== "provider.go-active"
+    )
+      return
 
-      if (recalled.has(event.data.assistantMessageID)) return
-      recalled.add(event.data.assistantMessageID)
+    const messages = input.session.history.messages()
+    const end = messages.findIndex((item) => item.id === event.data.assistantMessageID)
 
-      if (
-        !prompt.ready() ||
-        !prompt.current().every((part) => part.type === "text" && part.content.length === 0) ||
-        prompt.context.items().length > 0
-      )
+    // The history may not hold the refused step yet; the effect below tries again once it does.
+    if (end < 0 || !claimFailure("recall", event)) return
+
+    if (
+      !prompt.ready() ||
+      !prompt.current().every((part) => part.type === "text" && part.content.length === 0) ||
+      prompt.context.items().length > 0
+    )
+      return
+
+    for (let i = end - 1; i >= 0; i--) {
+      const item = messages[i]
+
+      if (!item || item.type === "shell" || item.type === "idle") return
+
+      if (item.type === "user" && !data.session.input.has(sessionID, item.id)) {
+        revert.recall(item)
+
         return
-
-      const messages = input.session.history.messages()
-      const end = messages.findIndex((item) => item.id === event.data.assistantMessageID)
-
-      for (let i = end - 1; i >= 0; i--) {
-        const item = messages[i]
-
-        if (!item || item.type === "shell" || item.type === "idle") return
-
-        if (item.type === "user" && !data.session.input.has(sessionID, item.id)) {
-          revert.recall(item)
-
-          return
-        }
       }
-    }),
-  )
+    }
+  }
+
+  onCleanup(location().event.on("session.step.failed", recall))
+
+  // A new session's first prompt can be refused before this view listens for the session, while the draft is still
+  // becoming the session; its history still has the refusal.
+  createEffect(() => {
+    const failure = recentFailure(input.session.identity.params.id, input.session.history.messages())
+
+    if (failure && prompt.ready()) untrack(() => recall(failure))
+  })
 
   const notifyFailed = () => {
     showToast({ title: language.t("common.requestFailed") })
@@ -676,6 +688,7 @@ export function ActiveSessionComposerRegion(props: {
           <SessionQueuePanel queue={props.model.queue} hidden={props.model.region.state.blocked()} />
           <SessionGoLimitTray
             sessionID={props.session.identity.params.id}
+            messages={props.session.history.messages}
             selection={() => props.model.composer.model.selection}
           />
         </Show>

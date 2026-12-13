@@ -29,6 +29,8 @@ export {
   type SuspendOptions,
   type TrimOptions,
   type TrimResult,
+  type Unlisted,
   type UnloadResult,
 } from "./codemode/codemode.js"
 export { ToolError, toolError } from "./codemode/tool-error.js"
+export { jsonSchemaToTypeScript } from "./codemode/tool-schema.js"

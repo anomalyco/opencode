@@ -45,6 +45,7 @@ import { CodeModeSnapshots } from "./codemode/snapshots.js"
 import { Database } from "./database/database.js"
 import { CodeModeTool } from "./codemode/tool.js"
 import { Flag } from "./flag.js"
+import { waitOffered } from "./tool/wait-guidance.js"
 import { Image } from "./image.js"
 import { Mime } from "./mime.js"
 import { Permission } from "./permission.js"
@@ -645,7 +646,8 @@ const layer = Layer.effect(
           const codemode = !codeModeEnabled
             ? undefined
             : (() => {
-                const key = `${mode.full ? "1" : "0"}${mode.repl ? "1" : "0"}\0${codemodeEntries.map(([name]) => name).join("\0")}`
+                const wait = waitOffered(flags)
+                const key = `${mode.full ? "1" : "0"}${mode.repl ? "1" : "0"}${wait ? "1" : "0"}\0${codemodeEntries.map(([name]) => name).join("\0")}`
                 // Discovery is immutable for a registry revision and visible tool set. Keep executors
                 // fresh, but share the inventory, whose prepared runtime and much larger rendered catalog
                 // are cached by identity, and the execute tool's definition across steps.
@@ -654,24 +656,26 @@ const layer = Layer.effect(
                   catalogs.delete(key)
                   catalogs.set(key, cached)
                 }
-                const inventory = cached?.inventory ?? {
+                const inventory: CodeModeTool.Inventory = cached?.inventory ?? {
                   tools: new Map(codemodeEntries),
+                  registry: data.tools,
                   namespaces: data.namespaces,
                   definitions: data.definitions,
                 }
                 const tool = CodeModeTool.create({
+                  wait,
                   inventory,
                   mode,
-                  executeTool: (name, item, input, context) =>
-                    run(inventory.tools, item, name, input, context, reachable),
+                  executeTool: (name, item, input, context) => run(reachable, item, name, input, context, reachable),
                   permission,
                   services: options?.services,
                   api: options?.api,
                   agents: options?.agents,
-                  durable: durableRunner(inventory.tools, reachable),
+                  durable: durableRunner(reachable, reachable),
                   handoff,
                   db: database?.db,
                   repl,
+                  offers: (id) => direct.has(id),
                 })
                 const entry = cached ?? {
                   inventory,
@@ -735,11 +739,23 @@ const layer = Layer.effect(
                 // background receipt could start a job its script would never get to run.
                 if (mode.full && handoff.active()) return yield* new Tool.Error({ message: ServerHandoff.REFUSED })
                 // Like an execute program, it moves to the background when it runs long.
+                let advertised: Set<string> | undefined
+                const directOffers =
+                  found || !input.definitions
+                    ? undefined
+                    : (id: string) => {
+                        if (!direct.has(id)) return false
+                        advertised ??= new Set(Array.from(input.definitions!.values(), (item) => item.name))
+                        return advertised.has(id)
+                      }
                 const run = (ctx: Tool.Context) =>
                   (found
                     ? executeTool(found.registration, found.id, event.input, { ...ctx, codemode: true }, reachable)
                     : executeTool(codemode.tool, name, event.input, ctx, reachable)
-                  ).pipe(Effect.provideService(CodeModeSnapshots.Service, snapshots))
+                  ).pipe(
+                    Effect.provideService(CodeModeSnapshots.Service, snapshots),
+                    Effect.provideService(CodeModeTool.DirectOffers, directOffers),
+                  )
                 const background = yield* CodeModeJob.Current
                 if (!background) return yield* run(context)
                 if (found) return yield* background(context, run)

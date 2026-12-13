@@ -176,11 +176,13 @@ const scan = Effect.fn("ConfigPluginSource.scan")(function* (
         const resolved = yield* fs.resolve(fileURLToPath(entrypoint))
         if (!FSUtil.contains(root, resolved)) return []
       }
+      // The `./gui-experimental` bundle is left out: its content keys the GUI's own revision, so rebuilding it reloads
+      // the GUI without restarting this and every later server plugin.
       const times = yield* Effect.forEach(
         [
-          ...Object.values(entrypoints)
-            .filter((entry) => entry !== undefined)
-            .map((entry) => fileURLToPath(entry)),
+          ...Object.entries(entrypoints).flatMap(([kind, entry]) =>
+            kind === "gui" || entry === undefined ? [] : [fileURLToPath(entry)],
+          ),
           path.join(directory ? operation.target : path.dirname(operation.target), "package.json"),
         ],
         (entry) =>

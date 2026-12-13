@@ -605,7 +605,7 @@ test("the original managed service contender binds when the occupied port is rel
   const contender = Bun.spawn([process.execPath, path.join(import.meta.dir, "../src/index.ts"), "serve", "--service"], {
     env: isolatedEnv(root),
     stderr: "pipe",
-    stdout: "ignore",
+    stdout: "pipe",
   })
   const stderr = new Response(contender.stderr).text()
   try {
@@ -614,11 +614,11 @@ test("the original managed service contender binds when the occupied port is rel
     expect(requests).toEqual(["/api/info", "/api/info"])
     await listener.stop(true)
 
-    const info = await Promise.race([
-      waitForInfo(registration, (info) => info.pid === contender.pid),
-      contender.exited.then(() => undefined),
-    ])
-    expect(info?.pid, contender.exitCode === null ? undefined : await stderr).toBe(contender.pid)
+    // Polling the registration here would hold the stale file open while the contender renames its own over it,
+    // which Windows refuses with EPERM.
+    const ready = await listening(contender.stdout)
+    expect(ready, ready ? undefined : await stderr).toBe(true)
+    expect((await waitForInfo(registration)).pid).toBe(contender.pid)
     const endpoint = await Effect.runPromise(
       Service.discover({ file: registration }).pipe(
         Effect.filterOrFail((value) => value !== undefined),
@@ -774,17 +774,30 @@ test.concurrent("a failed service stays registered and owns the selected port un
 // A state that never comes hangs until the test timeout.
 const turn = () => new Promise((resolve) => setImmediate(resolve))
 
-async function waitForInfo(file: string, accept: (info: Info) => boolean = () => true) {
+// Only for a registration that does not exist yet: each check fails to open it until it appears. Polling one the
+// service will rename over holds it open, and Windows then refuses the rename with EPERM.
+async function waitForInfo(file: string) {
   while (true) {
     const value = await Bun.file(file)
       .json()
       .catch(() => undefined)
-    if (value !== undefined) {
-      const info = await Schema.decodeUnknownPromise(Service.Info)(value)
-      if (accept(info)) return info
-    }
+    if (value !== undefined) return Schema.decodeUnknownPromise(Service.Info)(value)
     await turn()
   }
+}
+
+// A service prints this once it has registered and booted; false if it exits first. The stream is left open rather
+// than cancelled, so a later write by the child cannot fail on a closed pipe.
+async function listening(stdout: ReadableStream<Uint8Array>) {
+  const reader = stdout.getReader()
+  const decoder = new TextDecoder()
+  let text = ""
+  while (!text.includes("server listening on ")) {
+    const chunk = await reader.read()
+    if (chunk.done) return false
+    text += decoder.decode(chunk.value, { stream: true })
+  }
+  return true
 }
 
 // The registration is written once the port is bound, before the server has booted. Until then /api/info answers

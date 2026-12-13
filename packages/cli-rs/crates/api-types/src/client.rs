@@ -738,6 +738,59 @@ pub fn experimental_generate_image(input: &ExperimentalGenerateImageInput) -> Ca
     call
 }
 
+/// `POST /api/experimental/generate/speech` (`speech`)
+pub fn experimental_generate_speech(input: &ExperimentalGenerateSpeechInput) -> Call<bytes::Bytes> {
+    let mut call = Call::new(
+        "POST",
+        "/api/experimental/generate/speech".to_owned(),
+        Reply::Binary,
+        200,
+        &[400, 401, 404, 422, 502, 503],
+    );
+    call.object();
+    call.field("model", &input.model);
+    call.field("text", &input.text);
+    if let Some(value) = &input.voice {
+        call.field("voice", value);
+    }
+    if let Some(value) = &input.format {
+        call.field("format", value);
+    }
+    if let Some(value) = &input.speed {
+        call.field("speed", value);
+    }
+    if let Some(value) = &input.language {
+        call.field("language", value);
+    }
+    if let Some(value) = &input.instructions {
+        call.field("instructions", value);
+    }
+    call
+}
+
+/// `POST /api/experimental/generate/transcription` (`transcription`)
+pub fn experimental_generate_transcription(
+    input: &ExperimentalGenerateTranscriptionInput,
+) -> Call<ExperimentalGenerateTranscriptionOutput> {
+    let mut call = Call::new(
+        "POST",
+        "/api/experimental/generate/transcription".to_owned(),
+        Reply::Data,
+        200,
+        &[400, 401, 404, 422, 502, 503],
+    );
+    call.object();
+    call.field("model", &input.model);
+    call.field("audio", &input.audio);
+    if let Some(value) = &input.language {
+        call.field("language", value);
+    }
+    if let Some(value) = &input.prompt {
+        call.field("prompt", value);
+    }
+    call
+}
+
 /// `POST /api/experimental/generate/video` (`video.create`)
 pub fn experimental_generate_video_create(
     input: &ExperimentalGenerateVideoCreateInput,
@@ -1679,7 +1732,7 @@ pub fn experimental_blob_update(input: &ExperimentalBlobUpdateInput) -> Call<Exp
 
 /// `DELETE /api/experimental/blob/:blobID` (`blob.remove`)
 pub fn experimental_blob_remove(input: &ExperimentalBlobRemoveInput) -> Call<()> {
-    let mut call = Call::new("DELETE", String::new(), Reply::Empty, 204, &[400, 401, 404]);
+    let mut call = Call::new("DELETE", String::new(), Reply::Empty, 204, &[400, 401, 404, 409]);
     call.path = format!("/api/experimental/blob/{}", call.param(&input.blob_id));
     call
 }
@@ -1708,6 +1761,12 @@ pub fn experimental_automation_create(
     if let Some(value) = &input.expires {
         call.field("expires", value);
     }
+    if let Some(value) = &input.timeout {
+        call.field("timeout", value);
+    }
+    if let Some(value) = &input.state {
+        call.field("state", value);
+    }
     call
 }
 
@@ -1727,6 +1786,34 @@ pub fn experimental_automation_list(input: &ExperimentalAutomationListInput) -> 
 pub fn experimental_automation_get(input: &ExperimentalAutomationGetInput) -> Call<ExperimentalAutomationGetOutput> {
     let mut call = Call::new("GET", String::new(), Reply::Data, 200, &[400, 401, 403, 404]);
     call.path = format!("/api/experimental/automation/{}", call.param(&input.automation_id));
+    call
+}
+
+/// `PATCH /api/experimental/automation/:automationID` (`automation.update`)
+pub fn experimental_automation_update(
+    input: &ExperimentalAutomationUpdateInput,
+) -> Call<ExperimentalAutomationUpdateOutput> {
+    let mut call = Call::new("PATCH", String::new(), Reply::Data, 200, &[400, 401, 403, 404]);
+    call.path = format!("/api/experimental/automation/{}", call.param(&input.automation_id));
+    call.object();
+    if let Some(value) = &input.name {
+        call.field("name", value);
+    }
+    if let Some(value) = &input.trigger {
+        call.field("trigger", value);
+    }
+    if let Some(value) = &input.action {
+        call.field("action", value);
+    }
+    if let Some(value) = &input.expires {
+        call.field("expires", value);
+    }
+    if let Some(value) = &input.timeout {
+        call.field("timeout", value);
+    }
+    if let Some(value) = &input.state {
+        call.field("state", value);
+    }
     call
 }
 
@@ -2852,6 +2939,27 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
             })
             .cast())
         })()),
+        "experimental.generate.speech" => Some((|| {
+            Ok(experimental_generate_speech(&ExperimentalGenerateSpeechInput {
+                model: field(input, "model")?,
+                text: field(input, "text")?,
+                voice: field(input, "voice")?,
+                format: field(input, "format")?,
+                speed: field(input, "speed")?,
+                language: field(input, "language")?,
+                instructions: field(input, "instructions")?,
+            })
+            .cast())
+        })()),
+        "experimental.generate.transcription" => Some((|| {
+            Ok(experimental_generate_transcription(&ExperimentalGenerateTranscriptionInput {
+                model: field(input, "model")?,
+                audio: field(input, "audio")?,
+                language: field(input, "language")?,
+                prompt: field(input, "prompt")?,
+            })
+            .cast())
+        })()),
         "experimental.generate.video.create" => Some((|| {
             Ok(experimental_generate_video_create(&ExperimentalGenerateVideoCreateInput {
                 model: field(input, "model")?,
@@ -3331,6 +3439,8 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
                 trigger: field(input, "trigger")?,
                 action: field(input, "action")?,
                 expires: field(input, "expires")?,
+                timeout: field(input, "timeout")?,
+                state: field(input, "state")?,
             })
             .cast())
         })()),
@@ -3344,6 +3454,18 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
         "experimental.automation.get" => Some((|| {
             Ok(experimental_automation_get(&ExperimentalAutomationGetInput {
                 automation_id: field(input, "automationID")?,
+            })
+            .cast())
+        })()),
+        "experimental.automation.update" => Some((|| {
+            Ok(experimental_automation_update(&ExperimentalAutomationUpdateInput {
+                automation_id: field(input, "automationID")?,
+                name: field(input, "name")?,
+                trigger: field(input, "trigger")?,
+                action: field(input, "action")?,
+                expires: field(input, "expires")?,
+                timeout: field(input, "timeout")?,
+                state: field(input, "state")?,
             })
             .cast())
         })()),

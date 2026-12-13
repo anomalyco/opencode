@@ -10,14 +10,16 @@ description: "تحكّم في النماذج والمزوّدين والتكام
 
 ضع السياسات في ملف إعدادات النظام:
 
-| المنصة | الملف                                                  |
-| -------- | ----------------------------------------------------- |
-| macOS    | `/Library/Application Support/opencode/opencode.json` |
-| Linux    | `/etc/opencode/opencode.json`                         |
-| Windows  | `%ProgramData%\opencode\opencode.json`                |
+| المنصة  | الملف                                                  |
+| ------- | ------------------------------------------------------ |
+| macOS   | `/Library/Application Support/opencode/opencode.json` |
+| Linux   | `/etc/opencode/opencode.json`                         |
+| Windows | `C:\ProgramData\opencode\opencode.json`               |
 
-وعلى macOS، يمكنك أيضًا نشرها بـ MDM كتفضيلات مُدارة لنطاق `ai.opencode.managed`. راجع
-[مواقع الإعدادات](/config#locations).
+وعلى macOS، يمكنك أيضًا نشرها بـ MDM كتفضيلات مُدارة لنطاق `ai.opencode.managed`. وعلى Windows، انشرها بدلًا من ذلك
+باستخدام Intune أو Group Policy كقيمة السلسلة `Config` في `HKLM\SOFTWARE\Policies\opencode`: لا يمكن تغييرها إلا
+للمسؤولين، بينما يمكن لأي مستخدم الكتابة إلى `C:\ProgramData\opencode` ما لم تقيّد أذوناته.
+راجع [مواقع الإعدادات](/config#locations).
 
 ```jsonc title="/etc/opencode/opencode.json"
 {
@@ -93,6 +95,422 @@ description: "تحكّم في النماذج والمزوّدين والتكام
 
 ويُزال المزوّد المرفوض حتى عندما يملك أحدهم بيانات اعتماد له. راجع [المزوّدون](/policies#providers).
 
+## تقديم الإعدادات من نطاقك
+
+وجّه OpenCode لكل مطوّر عبر بوابة AI الداخلية لشركتك، من دون OpenCode Console. استضف بيانًا على
+`https://<company>/.well-known/opencode`، وليُسجّل كل مطوّر الدخول مرة واحدة.
+
+```bash
+opencode auth login https://ai.company.example
+```
+
+يجلب OpenCode البيان، ويشغّل أمر تسجيل الدخول الخاص به، ويحفظ مخرجات الأمر كبيانات اعتماد للمطوّر.
+وطالما بقي مسجّلًا للدخول، تُطبّق الإعدادات التي يقدّمها البيان على جهازه.
+
+### البيان
+
+قدّم البيان بصيغة JSON مع الحالة 200.
+
+```json title="https://ai.company.example/.well-known/opencode"
+{
+  "auth": {
+    "command": ["company-ai", "token"],
+    "env": "COMPANY_AI_KEY"
+  },
+  "config": {
+    "model": "company/coder"
+  },
+  "remote_config": {
+    "url": "https://ai.company.example/opencode.json",
+    "headers": { "Authorization": "Bearer {env:COMPANY_AI_KEY}" }
+  }
+}
+```
+
+| الحقل                   | الغرض                                                                                          |
+| ----------------------- | ---------------------------------------------------------------------------------------------- |
+| `auth.command`          | مطلوب. البرنامج والوسائط التي تطبع بيانات اعتماد المطوّر.                                     |
+| `auth.env`              | مطلوب. الاسم الذي تستخدمه مراجع `{env:NAME}` لبيانات الاعتماد.                                 |
+| `config`                | إعدادات OpenCode، بالتنسيق نفسه المستخدم في `opencode.json`.                                   |
+| `remote_config.url`     | عنوان URL يعيد إعدادات OpenCode، إما مباشرة وإما بالشكل `{ "config": { ... } }`.                |
+| `remote_config.headers` | الترويسات المُرسلة مع ذلك الطلب.                                                               |
+
+عند ضبط كل من `config` و`remote_config`، تتجاوز الإعدادات البعيدة الإعدادات المطابقة. ويُرفض البيان الذي لا يحتوي
+على `auth`، ويفشل `opencode auth login` بالرسالة `No authentication method found`.
+
+البيان عام، لذا يستطيع أي شخص قراءة `config`. لا تحتاج معظم الإعدادات إلا إلى `config`، لأن عنوان URL للبوابة
+والسياسات ليسا سريين، ويملأ `{env:NAME}` بيانات اعتماد كل مطوّر. استخدم `remote_config` عندما تكون الإعدادات نفسها
+خاصة أو تختلف باختلاف المطوّر أو الفريق، إذ يمكن لعنوان URL وترويساتها حمل بيانات اعتماد المطوّر.
+
+يغيّر البيان والإعداد البعيد إعدادات OpenCode على كل جهاز يسجّل الدخول، ويمكن لـ`remote_config` إرسال بيانات
+الاعتماد إلى عنوان URL الخاص به. قدّمهما عبر HTTPS من خوادم تتحكم فيها.
+
+### بيانات الاعتماد
+
+يشغّل OpenCode الأمر `auth.command` مباشرة، من دون shell أو طرفية، لذا لا يمكن للأمر طلب إدخال.
+
+- تصبح مخرجاته القياسية، بعد إزالة المسافات المحيطة، بيانات الاعتماد.
+- يظهر الخطأ القياسي للمطوّر أثناء تشغيله.
+- يؤدي رمز خروج غير صفري، أو مخرجات فارغة، أو تشغيل يستمر أكثر من 10 دقائق إلى فشل تسجيل الدخول.
+
+يُستبدل كل `{env:NAME}` يطابق اسمه `auth.env` ببيانات الاعتماد، في `remote_config` وفي كلا الإعدادين.
+استخدمه لمفتاح المزوّد.
+
+```jsonc
+{
+  "providers": {
+    "company": {
+      "settings": { "apiKey": "{env:COMPANY_AI_KEY}" },
+    },
+  },
+}
+```
+
+يحفظ OpenCode بيانات الاعتماد مرة واحدة ولا يشغّل الأمر مجددًا. وعندما تنتهي صلاحية المفتاح، يشغّل المطوّر
+`opencode auth login` مرة أخرى.
+
+### السلوك
+
+- لا تُطبّق الإعدادات إلا أثناء تسجيل دخول المطوّر. يزيلها `opencode auth logout https://ai.company.example`،
+  وتعود عند أول جلب ناجح بعد تسجيل الدخول مجددًا.
+- يجلب OpenCode الإعداد البعيد بعد كل تسجيل دخول، ثم يجلب البيان والإعداد البعيد مجددًا كل 10 دقائق تقريبًا.
+- إذا فشل التحديث، تبقى آخر إعدادات حلّها OpenCode سارية.
+- إذا تعذّر الوصول إلى البيان، يستخدم OpenCode آخر بيان جلبه، حتى بعد إعادة التشغيل.
+
+ترتيب إعداداتك أدنى من إعدادات المطوّر، بينما ترتيب سياساتك أعلى من سياساته.
+
+- تتجاوز إعدادات المستخدم والمشروع إعداداتك، لكنها لا تستطيع رفع سياساتك.
+- تتجاوز الإعدادات المُدارة إعداداتك، وتعلو سياساتها على سياساتك.
+
+لجعل بوابتك الخيار الوحيد، اجمع نقطة النهاية مع السياسات المُدارة. معرّف التكامل هو عنوان URL الذي يسجّل
+المطوّر الدخول إليه.
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "policies": [
+    { "action": "integration.connect", "resource": "*", "effect": "deny" },
+    { "action": "integration.connect", "resource": "https://ai.company.example", "effect": "allow" },
+    { "action": "integration.use", "resource": "*", "effect": "deny" },
+    { "action": "integration.use", "resource": "https://ai.company.example", "effect": "allow" },
+  ],
+}
+```
+
+### الإعداد المُدار أم نقطة نهاية
+
+|                 | الإعداد المُدار                            | نقطة النهاية well-known                    |
+| --------------- | ------------------------------------------ | ------------------------------------------- |
+| التقديم         | ملف أو ملف تعريف MDM على كل جهاز           | HTTPS من نطاقك                              |
+| التحديثات       | إعادة النشر إلى كل جهاز                    | تُلتقط خلال نحو 10 دقائق                    |
+| بيانات الاعتماد | يوفّر المطوّرون بيانات اعتمادهم بأنفسهم    | بيانات كل مطوّر، من أمر تسجيل الدخول الخاص بك |
+| الإنفاذ         | لا يمكن للمستخدمين تغييره أو إزالته        | يُطبّق أثناء تسجيل دخول المطوّر             |
+
+استخدم الإعداد المُدار للقواعد التي يجب أن يتبعها كل جهاز، ونقطة النهاية لتوزيع إعدادات البوابة ومفاتيح كل مطوّر
+من مكان واحد.
+
+### مثال
+
+يرسل هذا البيان OpenCode عبر بوابة داخلية للشركة متوافقة مع OpenAI على `ai.company.example`.
+ويمثّل `company-ai token` أداتك التي تسجّل دخول المطوّر وتطبع مفتاحه.
+
+```json title="https://ai.company.example/.well-known/opencode"
+{
+  "auth": {
+    "command": ["company-ai", "token"],
+    "env": "COMPANY_AI_KEY"
+  },
+  "config": {
+    "model": "company/coder",
+    "providers": {
+      "company": {
+        "name": "Company AI",
+        "package": "@opencode/ai/providers/openai-compatible",
+        "settings": {
+          "baseURL": "https://ai.company.example/v1",
+          "apiKey": "{env:COMPANY_AI_KEY}"
+        },
+        "models": {
+          "coder": { "name": "Coder" },
+          "fast": { "name": "Fast" }
+        }
+      }
+    },
+    "policies": [
+      { "action": "provider.use", "resource": "*", "effect": "deny" },
+      { "action": "provider.use", "resource": "company", "effect": "allow" }
+    ]
+  }
+}
+```
+
+- يطبع `company-ai token` المفتاح وحده في المخرجات القياسية، وأي تقدّم في الخطأ القياسي.
+- يمثّل كل مفتاح في `models` معرّف نموذج تقدّمه بوابتك. راجع [البوابات](/providers#gateways) لحقول المزوّد الأخرى.
+- تخفي `policies` جميع المزوّدين الآخرين، ولا تستطيع إعدادات المستخدم والمشروع رفعها.
+- إذا قرأت البوابة المفتاح من ترويسة أخرى، فاضبطها في `headers` الخاصة بالمزوّد باستخدام `{env:COMPANY_AI_KEY}`.
+
+## تسجيل الدخول إلى الشركة
+
+اسمح للأشخاص بتسجيل الدخول مرة واحدة باستخدام مزوّد الهوية الخاص بشركتك بدلًا من لصق مفاتيح API. يرسل المزوّدون
+وخوادم MCP البعيدة التي تسمّي الهوية رمزها مع كل طلب، وتتحقق منه بوابتك. يعمل أي مزوّد OpenID Connect؛ ويعرض
+[Okta](#okta) أدناه إعدادًا مختبرًا.
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "identities": {
+    "acme": {
+      "type": "oidc",
+      "name": "Acme SSO",
+      "issuer": "https://acme.okta.com/oauth2/<auth-server-id>",
+      "client_id": "<client-id>",
+      "scope": "openid profile email offline_access",
+      "callback_port": 51121,
+    },
+  },
+  "providers": {
+    "litellm": { "identity": "acme", "settings": { "baseURL": "https://ai.company.example" } },
+  },
+  "mcp": {
+    "servers": {
+      "jira": { "type": "remote", "url": "https://mcp.company.example/jira", "identity": "acme" },
+    },
+  },
+}
+```
+
+قدّمه مثل أي إعداد آخر: في ملف إعدادات النظام أو باستخدام MDM (راجع [النشر](#deploy))، أو في `config`
+ضمن بيانك (راجع [تقديم الإعدادات من نطاقك](#serve-config-from-your-domain)).
+
+### تسجيل الدخول
+
+- في `/connect`، لا يقدّم كل مزوّد يستخدم الهوية إلا **Sign in with Acme SSO**. ويقدّم خادم MCP البعيد الذي
+  يستخدمها تسجيل الدخول نفسه في `/mcps`.
+- يغطي تسجيل دخول واحد كل مزوّد وخادم MCP يستخدم الهوية. ويظهر كل منها متصلًا بالشكل
+  `alice@acme.com · Acme SSO`.
+- يجدّد OpenCode الرمز قبل انتهاء صلاحيته. ومع `offline_access`، لا يحتاج الأشخاص إلى تسجيل الدخول مجددًا إلا
+  عندما يطلب منهم مزوّد الهوية ذلك.
+- تؤدي إزالة تسجيل الدخول من أي منها إلى تسجيل الخروج من جميعها. وحتى يسجّل أحدهم الدخول مجددًا، تفشل الطلبات
+  بالرسالة `Sign in to Acme SSO in /connect.`
+- عندما يعمل OpenCode عبر SSH، أو داخل حاوية، أو على خادم بعيد، لا تُحمّل الصفحة بعد تسجيل الدخول. انسخ عنوان URL
+  الخاص بها والصقه في مطالبة تسجيل الدخول. راجع [المتصفح على جهاز آخر](/mcp-servers#browser-on-another-machine).
+
+### الهويات
+
+كل إدخال ضمن `identities` هو طريقة مسمّاة للحصول على رمز. تسجّل هوية `oidc` الدخول باستخدام OpenID Connect
+عبر تدفق رمز التفويض مع PKCE.
+
+| الحقل           | الغرض                                                                                                      |
+| --------------- | ---------------------------------------------------------------------------------------------------------- |
+| `name`          | مطلوب. يظهر في تسجيل الدخول، مثل **Sign in with Acme SSO**، وفي الرسائل.                                   |
+| `issuer`        | مطلوب. عنوان URL للمُصدر. يقرأ OpenCode نقاط نهايته من `/.well-known/openid-configuration`.                |
+| `client_id`     | مطلوب. العميل المسجّل لدى مزوّد الهوية. سجّل عميلًا عامًا.                                                |
+| `client_secret` | لمزوّدي الهوية الذين يطلبونه فقط.                                                                         |
+| `scope`         | القيمة الافتراضية `openid`. أضف `offline_access` كي يتمكن OpenCode من تجديد الرموز.                        |
+| `token`         | ترسل `access` (الافتراضية) رمز الوصول، وترسل `id` رمز ID، للبوابات التي تتحقق من رموز ID.                 |
+| `callback_port` | منفذ إعادة التوجيه `http://127.0.0.1:<port>/callback` عندما يحتاج المزوّد إلى منفذ ثابت.                  |
+| `redirect_uri`  | عنوان URI المسجّل لإعادة التوجيه عندما لا يكون `http://127.0.0.1:<port>/callback`.                        |
+
+تشغّل هوية `command` برنامجًا يطبع رمزًا، وذلك عندما تسجّل أداة تنشرها بالفعل دخول الأشخاص. ولا تحتاج إلى
+تسجيل دخول في `/connect`.
+
+```jsonc
+{
+  "identities": {
+    "acme": { "type": "command", "name": "Acme SSO", "command": ["acme-auth", "token", "--audience", "ai-gateway"] },
+  },
+}
+```
+
+يطبع البرنامج الرمز المجرّد، أو JSON يتضمن `token` و`expires_at` اختياريًا (ISO 8601 أو ثواني Unix).
+ويعمل على الجهاز الذي يشغّل OpenCode، من دون shell. يحتفظ OpenCode بالرمز حتى `expires_at`، أو لمدة 5 دقائق
+في غيابه.
+
+### استخدام هوية
+
+- `providers.<id>.identity`: يرسل المزوّد رمز الهوية بالشكل `Authorization: Bearer <token>`، بدلًا من أي مفتاح
+  محفوظ أو مضبوط له.
+- `mcp.servers.<name>.identity`: يتلقى خادم MCP البعيد الرمز بالطريقة نفسها، بدلًا من OAuth الخاص به.
+- `{identity:<id>}` في `headers` الخاصة بمزوّد أو نموذج: لبوابة تقرأ الرمز من ترويسة أخرى. سمِّ الهوية أيضًا
+  في `identity` كي يقدّم `/connect` تسجيل الدخول الخاص بها. وعندها لا يُرسل الرمز إلا في تلك الترويسة.
+
+```jsonc
+{
+  "providers": {
+    "portkey": { "identity": "acme", "headers": { "x-portkey-api-key": "{identity:acme}" } },
+  },
+}
+```
+
+### Okta
+
+اختُبر هذا الإعداد مع LiteLLM وKong أدناه. في وحدة إدارة Okta:
+
+1. أنشئ تكامل تطبيق OIDC من النوع **Native Application**، مع منحتي **Authorization Code** و
+   **Refresh Token** واشتراط PKCE. أضف `http://127.0.0.1:51121/callback` كعنوان URI لإعادة توجيه تسجيل الدخول،
+   واستخدم المنفذ نفسه في `callback_port`.
+2. أنشئ خادم تفويض مخصصًا له جمهور بوابتك، مثل `api://ai-gateway`. واستخدم مُصدره،
+   `https://<okta-domain>/oauth2/<auth-server-id>`، كقيمة `issuer`.
+3. أضف سياسة وصول للتطبيق، مع قاعدة تسمح بمنحتي Authorization Code وRefresh Token.
+4. أضف مطالبتي `email` و`groups` إلى رمز الوصول، كي تعرف البوابة من سجّل الدخول والفرق التي ينتمي إليها.
+5. عيّن التطبيق للمجموعات التي يُسمح لها بتسجيل الدخول. يرفض Okta أي شخص آخر برسالة "User is not assigned to the client
+   application".
+
+استخدم معرّف عميل التطبيق كقيمة `client_id` و`openid profile email offline_access` كقيمة `scope`.
+
+## بوابات AI
+
+وجّه OpenCode عبر بوابة AI الخاصة بشركتك، واسمح لكل مطوّر بالوصول إليها من خلال تسجيل دخوله. يدعم OpenCode
+[LiteLLM](/providers#litellm) و[Kong AI Gateway](/providers#kong-ai-gateway) مباشرة، مع حدود نماذجهما
+وقدراتها؛ ويسرد LiteLLM أيضًا النماذج التي يمكن لكل شخص استخدامها. وتعمل البوابات الأخرى المتوافقة مع OpenAI
+بصفتها [مزوّدين مخصصين](/providers#gateways) يسمّون هوية.
+
+### LiteLLM
+
+باستخدام [تسجيل الدخول إلى الشركة](#company-sign-in)، يتحقق LiteLLM من رمز كل شخص، وتحدد مجموعاته النماذج
+التي يمكنه استخدامها. قدّم هذه الإعدادات إلى كل جهاز:
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "identities": {
+    "acme": {
+      "type": "oidc",
+      "name": "Acme SSO",
+      "issuer": "https://acme.okta.com/oauth2/<auth-server-id>",
+      "client_id": "<client-id>",
+      "scope": "openid profile email offline_access",
+      "callback_port": 51121,
+    },
+  },
+  "providers": {
+    "litellm": { "identity": "acme", "settings": { "baseURL": "https://ai.company.example" } },
+  },
+  "policies": [
+    { "action": "provider.use", "resource": "*", "effect": "deny" },
+    { "action": "provider.use", "resource": "litellm", "effect": "allow" },
+  ],
+}
+```
+
+فعّل مصادقة JWT على الوسيط. تتطلب ترخيص LiteLLM Enterprise؛ وقد اختُبر هذا باستخدام LiteLLM 1.113.1.
+
+```yaml title="config.yaml"
+general_settings:
+  enable_jwt_auth: true
+  litellm_jwtauth:
+    public_key_url: https://<okta-domain>/oauth2/<auth-server-id>/v1/keys
+    audience: api://ai-gateway
+    user_id_jwt_field: email
+    user_email_jwt_field: email
+    team_ids_jwt_field: groups
+    user_id_upsert: true
+    enforce_team_based_model_access: true
+```
+
+اضبط `JWT_ISSUER` على الوسيط ليطابق المُصدر نفسه. ثم أنشئ فريق LiteLLM واحدًا لكل مجموعة، باستخدام اسم المجموعة
+كمعرّف للفريق والنماذج التي يمكن لتلك المجموعة استخدامها:
+
+```bash
+curl https://ai.company.example/team/new \
+  -H "Authorization: Bearer $LITELLM_MASTER_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"team_id": "platform", "models": ["platform-coder", "platform-vision"]}'
+```
+
+- بعد تسجيل الدخول، لا يسرد OpenCode إلا نماذج فرق الشخص. ويفشل طلب نموذج آخر برسالة LiteLLM
+  `team_model_access_denied`.
+- ينشئ LiteLLM المستخدم عند أول استخدام ويحسب الإنفاق للمستخدم والفريق.
+- امنح كل مجموعة تسجّل الدخول فريقًا. عندما لا تطابق أي من مجموعات الشخص فريقًا، يسرد LiteLLM كل النماذج لكنه
+  يرفض الطلبات إليها جميعًا.
+
+### Kong AI Gateway
+
+اختُبر هذا الإعداد مع AI Gateway 2.x في Kong Konnect ومستوى بيانات مُدار ذاتيًا. باستخدام
+[تسجيل الدخول إلى الشركة](#company-sign-in)، يتحقق Kong من رمز كل شخص، ويمكن لمجموعاته تحديد النماذج التي
+يُسمح له باستخدامها. قدّم هذه الإعدادات إلى كل جهاز، مع النماذج التي تقدّمها بوابتك:
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "identities": {
+    "acme": {
+      "type": "oidc",
+      "name": "Acme SSO",
+      "issuer": "https://acme.okta.com/oauth2/<auth-server-id>",
+      "client_id": "<client-id>",
+      "scope": "openid profile email offline_access",
+      "callback_port": 51121,
+    },
+  },
+  "providers": {
+    "kong": {
+      "identity": "acme",
+      "settings": { "baseURL": "https://ai-gateway.company.example/v1" },
+      "models": { "gpt-5.4": {}, "claude-sonnet-4-6": {} },
+    },
+  },
+  "policies": [
+    { "action": "provider.use", "resource": "*", "effect": "deny" },
+    { "action": "provider.use", "resource": "kong", "effect": "allow" },
+  ],
+}
+```
+
+في Konnect:
+
+1. أنشئ بوابة AI باستخدام `deployment_type: hybrid` وشغّل مستوى بيانات (`kong/kong-ai-gateway`) على بنيتك
+   التحتية، مع تسجيل شهادة مستوى البيانات في البوابة. تحتاج API إلى `title` للشهادة.
+2. أضف AI Model Provider من النوع `openai` (أو نوع خدمتك العليا) يحتفظ ببيانات اعتماد الخدمة العليا.
+   لا يرسلها العملاء أبدًا.
+3. أضف AI Auth Strategy من النوع `openid-connect` للتحقق من رموز مزوّد الهوية:
+
+   ```json
+   {
+     "type": "openid-connect",
+     "name": "okta-oidc",
+     "display_name": "Okta",
+     "config": {
+       "issuer": "https://<okta-domain>/oauth2/<auth-server-id>",
+       "auth_methods": ["bearer"],
+       "audience_required": ["api://ai-gateway"],
+       "consumer_claims": [["email"]],
+       "consumer_by": ["custom_id"],
+       "authenticated_groups_claim": ["groups"],
+       "cache_tokens_salt": "<random string>"
+     }
+   }
+   ```
+
+4. أنشئ AI Consumer لكل شخص، من النوع `oauth`، باستخدام بريده الإلكتروني كقيمة `custom_id`. ويُرفض الرمز الصالح
+   الذي لا يرتبط بأي مستهلك.
+5. أضف AI Model واحدًا لكل نموذج، كلها على المسار `/v1` ويختارها `model` في الطلب. أرفق استراتيجية المصادقة،
+   واسمح اختياريًا لبعض المجموعات فقط:
+
+   ```json
+   {
+     "type": "model",
+     "name": "claude-sonnet-4-6",
+     "display_name": "claude-sonnet-4-6",
+     "capabilities": ["generate"],
+     "formats": [{ "type": "openai" }],
+     "config": { "route": { "paths": ["/v1"], "model": { "body_param": "model", "values": ["claude-sonnet-4-6"] } } },
+     "targets": [{ "name": "claude-sonnet-4-6", "provider": "<provider-name>", "config": { "type": "openai" } }],
+     "access": { "auth_strategies": ["okta-oidc"], "acls": { "allow": ["platform"] } }
+   }
+   ```
+
+- يفشل الطلب الذي لا يحمل رمزًا صالحًا بالحالة `401`. ويفشل النموذج الذي لا يُسمح لمجموعات الشخص باستخدامه برسالة
+  `Kong AI Gateway denied access to this model: You cannot consume this service.`
+- يرسل Kong بيانات اعتماد المزوّد إلى الخدمة العليا، لا رمز الشخص، ويسجّل كل طلب مع AI Consumer الخاص به،
+  والنموذج، والرموز، والتكلفة.
+- لا تتضمن AI Gateway 2.x نقطة نهاية تسرد النماذج، لذا اسردها ضمن `models` كما ورد أعلاه. أو أضف AI Agent من النوع
+  `http` يقدّم `GET /v1/models` بقائمة نماذج OpenAI خلف استراتيجية المصادقة نفسها؛ وعندها يسرد OpenCode تلك
+  النماذج بعد تسجيل الدخول. لا تُرشّح تلك القائمة حسب الوصول، لذا قد يرى الأشخاص نماذج لا يمكنهم استخدامها،
+  كما تمرّر استراتيجية المصادقة رمز الشخص افتراضيًا إلى الخدمة العليا للوكيل.
+- بالنسبة إلى البرامج النصية وCI، يمكن لمسار استخدام AI Auth Strategy من النوع `key-auth` بدلًا من ذلك. في
+  `/connect`، يُدخل الأشخاص المفتاح، ويرسله OpenCode في ترويسة `apikey` التي يقرأها key-auth؛ ولا يقبله Kong
+  كرمز bearer.
+
 ## تقييد خوادم MCP والأدوات
 
 اسمح فقط بخوادم MCP المعتمدة، واحجب الأدوات التي لا تريد أن يشغّلها الوكلاء.
@@ -110,17 +528,124 @@ description: "تحكّم في النماذج والمزوّدين والتكام
 
 راجع [خوادم MCP والمهارات والملحقات](/policies#mcp-servers-skills-and-plugins) و[الأدوات](/policies#tools).
 
+## قالب التحصين
+
+ضع هذا القالب في ملف إعدادات النظام (راجع [النشر](#deploy)).
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "policies": [
+    { "action": "tool.use", "resource": "browser:*", "effect": "deny" },
+    { "action": "mcp.use", "resource": "*", "effect": "deny" },
+    { "action": "mcp.use", "resource": "github", "effect": "allow" },
+    { "action": "plugin.use", "resource": "*", "effect": "deny" },
+  ],
+}
+```
+
+- يحجب `tool.use` على `browser:*` الوكلاء عن المتصفح المضمّن في تطبيق سطح المكتب. ويظل بإمكان الأشخاص استخدام
+  المتصفح بأنفسهم.
+- لا يسمح `mcp.use` إلا بخوادم MCP التي تسمّيها. استبدل `github` بأسماء الخوادم التي تعتمدها.
+- يحجب `plugin.use` الملحقات من حزم npm والمسارات المحلية. أضف `allow` بعده لكل ملحق تعتمدُه.
+
+لا تستخدم [المتغيّرات](/config#variables) من النوع `{env:…}` أو `{file:~/…}` في ملفات الإعدادات المُدارة.
+يضبط المستخدمون بيئتهم ومجلدهم الرئيسي بأنفسهم، لذا يتحكمون في القيم التي تُحل إليها.
+
+لاشتراط موافقة الشخص أيضًا على كل أمر shell، أضف هذه العبارات.
+
+```jsonc
+{
+  "policies": [
+    { "action": "experimental.permission.save", "resource": "*", "effect": "deny" },
+    { "action": "experimental.tool.auto", "resource": "shell:*", "effect": "deny" },
+  ],
+}
+```
+
+- يعطّل `experimental.permission.save` الخيار **Allow always** ويتجاهل الموافقات المحفوظة.
+- يجعل `experimental.tool.auto` كل أمر shell يطلب الموافقة، حتى عندما تسمح به قواعد الوكيل.
+
+على Windows، يمكن لأي مستخدم افتراضيًا إضافة ملفات إلى المجلدات ضمن `C:\ProgramData`. وإذا أضاف مستخدم ملف
+`opencode.jsonc` أو مجلد `plugins` بجانب ملفك، فسيُحمّل كإعداد مُدار. قبل نسخ إعداداتك، شغّل هذه الأوامر في
+Command Prompt بصلاحيات مرتفعة. تحذف المجلد وكل ما وضعه المستخدم فيه (تُزال الوصلة ولا تُتبع)، ثم تنشئه مجددًا،
+وتمنح SYSTEM وAdministrators التحكم الكامل والمستخدمين الآخرين حق القراءة. تعمل معرّفات SID المعروفة في أي لغة
+لـWindows.
+
+```cmd
+rmdir /S /Q "C:\ProgramData\opencode" & mkdir "C:\ProgramData\opencode" ^
+  && icacls "C:\ProgramData\opencode" /setowner "*S-1-5-32-544" /Q ^
+  && icacls "C:\ProgramData\opencode" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)(F)" /grant:r "*S-1-5-32-544:(OI)(CI)(F)" /grant:r "*S-1-5-32-545:(OI)(CI)(RX)" /Q
+```
+
+لا تُضبط الأذونات إلا على المجلد الذي أنشأته هذه الأوامر للتو. إذا ذكر `mkdir` أن المجلد موجود بالفعل، فهذا يعني
+تعذّر حذف ملفات المستخدم ولم يتغيّر شيء. تولّ ملكية المجلد، واحذفه، ثم شغّل الأوامر مجددًا.
+
+شغّلها حتى إذا كنت تدير السياسات فقط من خلال مساحة عمل Console، كي لا يستطيع المستخدمون إنشاء المجلد بأنفسهم.
+
+### الوصول البعيد
+
+تستمع خدمة الخلفية على `127.0.0.1` وتتطلب كلمة مرور تنشئها عند أول تشغيل. يظل الوصول البعيد معطّلًا حتى يشغّل
+أحدهم `opencode pair --remote` أو `opencode service set remote true`. يقدّم كلا الأمرين OpenCode على الإنترنت
+من خلال عنوان OpenTunnel ضمن `opentunnel.xyz`.
+
+لتعطيل الوصول البعيد، أضف هذه العبارة إلى ملف إعدادات النظام أو تفضيلات MDM المُدارة
+(راجع [النشر](#deploy)):
+
+```jsonc
+{
+  "policies": [{ "action": "experimental.server.pair", "resource": "*", "effect": "deny" }],
+}
+```
+
+بعد ذلك يرفض OpenCode روابط الإقران، والأجهزة المقترنة بالفعل، والاتصالات من الأجهزة الأخرى، ولا يشغّل النفق.
+ويستمر عمل CLI وتطبيق سطح المكتب والمحررات على الجهاز نفسه.
+
+تسري الإعدادات المُدارة منذ لحظة بدء الخدمة، قبل اتصالها بـConsole، وتمنع تشغيل النفق. تُحمّل سياسة مساحة عمل
+Console بصورة غير متزامنة بعد بدء التشغيل: وبمجرد تحميلها تحجب الإقران، والجلسات المقترنة، والاتصالات غير
+loopback، لكنها لن تمنع بدء النفق عند إعادة التشغيل — استخدم الإعدادات المُدارة لذلك. بعد نشر عبارة مُدارة أو
+تغييرها، شغّل `opencode service restart` بصفتك كل مستخدم كي توقف نفقًا يعمل وتغلق الاتصالات المفتوحة.
+
+يتجاهل العملاء الأقدم العبارة، وتوجد إعدادات الخدمة في مجلد إعدادات كل مستخدم، حيث يمكن للمستخدمين تغييرها.
+شغّل ما يلي بصفتك كل مستخدم أيضًا:
+
+1. شغّل `opencode service get remote`. إذا طبع `true`، فشغّل `opencode service set remote false`.
+2. شغّل `opencode service get hostname`. إذا طبع عنوانًا غير `127.0.0.1`، فشغّل
+   `opencode service unset hostname`. وبموجب السياسة، ترفض الخدمة المرتبطة بعنوان شبكة حتى عملاءها المحليين.
+3. احجب `opentunnel.xyz` و`*.opentunnel.xyz` في عناصر تحكم الشبكة أو نقاط النهاية لديك. يظل هذا ساريًا حتى إذا
+   أعاد مستخدم تشغيل الوصول البعيد.
+
+احجب خدمات الأنفاق الأخرى، مثل ngrok وCloudflare Tunnel، بالطريقة نفسها. يمكنها إتاحة أي منفذ محلي،
+بما في ذلك منفذ OpenCode.
+
+### مساحة عمل Console
+
+يمكن لـ[مساحة عمل Console](/console#policies) حجب المتصفح أيضًا. في صفحة Policies لمساحة العمل، أضف قاعدة Tools
+لـ`browser`.
+
+أبقِ ملف النظام خط أساس. يؤدي فصل مساحة العمل إلى مسح سياساتها (راجع [Console](/policies#console))، بينما يظل
+ملف النظام في مكانه. وللسماح بمساحة عملك فقط، انشر أيضًا
+[اشتراط مساحة عمل Console](#require-your-console-workspace).
+
+لا تغطي قاعدة Console التي تحصر الأعضاء في خوادم MCP المعتمدة إلا الخوادم التي توفرها مساحة العمل. احتفظ
+بـ`mcp.use` في ملف النظام للخوادم المضبوطة على الجهاز.
+
 ## التحقق من عمله
 
 - شغّل `/connect` و`/models` كمستخدم وتأكد من أن ما سمحت به وحده يظهر.
 - تحقق من سجل الخادم بحثًا عن تحذيرات. فالعبارة التي تفشل في التحقق تُسقط وتبقى البقية سارية.
-- ويفشل استدعاء الأداة المحجوب بـ`Blocked by configuration policy`.
+- يفشل استدعاء الأداة المحجوب بـ`Blocked by configuration policy`، أو بـ`Blocked by <workspace>'s policy` عندما
+  تأتي القاعدة من مساحة عمل Console. ولاختبار حجب المتصفح، اطلب من وكيل في تطبيق سطح المكتب فتح صفحة ويب.
+- شغّل `opencode debug config` لطباعة كل مصدر إعدادات حمّله OpenCode، مع `policies` الخاصة به.
 
 ## الإصدارات
 
-| الإجراء                                                                    | يتطلب |
-| ------------------------------------------------------------------------- | -------- |
-| `integration.connect` و`integration.use` و`mcp.use` و`skill.use` و`plugin.use` | 2.2.3    |
-| `websearch.use`                                                           | 2.2.6    |
+| الإجراء                                                                        | يتطلب         |
+| ------------------------------------------------------------------------------ | ------------- |
+| `integration.connect` و`integration.use` و`mcp.use` و`skill.use` و`plugin.use` | 2.2.3         |
+| `websearch.use`                                                                | 2.2.6         |
+| `tool.use` للمتصفح المضمّن                                                     | 2.4.0         |
+| `experimental.tool.auto` و`experimental.permission.save`                       | 2.4.4         |
+| `experimental.server.pair`                                                     | الإصدار القادم |
 
 يتجاهل العملاء الأقدم هذه العبارات.

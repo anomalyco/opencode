@@ -245,3 +245,20 @@ describe.skipIf(process.platform === "win32")("blob hash upgrade", () => {
     }),
   )
 })
+
+it.effect("removes a released file only once no row names its bytes", () =>
+  Effect.gen(function* () {
+    const dir = (yield* tmpdirScoped("opencode-blob-store-")).path
+    const files = () => Effect.promise(() => fs.readdir(path.join(dir, "data", BlobStore.DIRECTORY)))
+    yield* Effect.gen(function* () {
+      const blobs = yield* BlobStore.Service
+      yield* blobs.write(Stream.make(png))
+      const loose = BlobStore.Bytes.of(new Uint8Array([1, 2, 3]))
+      yield* blobs.stage(loose)
+      // Staged bytes no row names, and bytes a row still names, both released.
+      yield* blobs.release([loose.hash, BlobStore.Bytes.of(png).hash])
+    }).pipe(Effect.provide(app(dir)))
+    // The store reclaims what it was handed when it shuts down, if not before.
+    expect(yield* files()).toEqual([sha256(png)])
+  }),
+)

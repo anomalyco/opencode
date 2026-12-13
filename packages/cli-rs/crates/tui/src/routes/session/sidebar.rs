@@ -64,7 +64,7 @@ pub fn mount(tui: &Tui, row: &View, session: &SessionID) -> Sidebar {
         .width(width)
         .height(Length::percent(100.0))
         .shrink(0.0)
-        .padding_y(1)
+        .padding_edge(Edge::Top, 1)
         .padding_x(2)
         .child(&View::new(app).shrink(0.0).padding_edge(Edge::Right, 2).padding_edge(Edge::Bottom, 1).child(&title))
         .child(&scroll)
@@ -246,11 +246,7 @@ impl Inner {
         if terminal.is_none() {
             self.terminal.replace(None);
         }
-        let child =
-            tui.data.read(|state| state.session(&self.session).is_some_and(|session| session.parent_id.is_some()));
-        if child {
-            return false;
-        }
+        // A child view keeps the sidebar where the root would show it, with its own numbers.
         // A drag of the sidebar's handle shows or hides it as it goes.
         if let Some(hidden) = crate::frame::sidebar_collapsed(tui) {
             return !hidden;

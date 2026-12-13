@@ -107,6 +107,16 @@ fn run(recording: &Recording) -> (bool, String) {
             ..Args::default()
         },
     );
+    // TypeScript keeps a blank row under the footers of a session, its sidebar and the home screen (Q01-quiet-chrome).
+    // Keeping it under the route lays every route out as TypeScript's does at the recorded height; dialogs, toasts
+    // and the rail still take the whole screen.
+    // A plugin route fills the screen in TypeScript too, so the row goes while one shows.
+    let (padded, allowed) = fit(&recording.scenario);
+    let pad = || {
+        let plugin = matches!(*tui.route(), Route::Plugin { .. });
+        tui.frame.main().padding_edge(Edge::Bottom, u16::from(padded && !plugin));
+    };
+    pad();
     let still = std::time::Instant::now();
     tui.plugins.monitor().set_clock(move || still);
     match recording.env.get("OPENCODE_PARITY_PLUGIN").map(String::as_str) {
@@ -209,8 +219,11 @@ fn run(recording: &Recording) -> (bool, String) {
             }
             Step::Pty { .. } => {}
             Step::Checkpoint(checkpoint) => {
-                let compare =
-                    |capture: Fixture| app::compare_checkpoint(&footer_masked(checkpoint, &tui, &capture), capture);
+                pad();
+                let checkpoint = &with_allowance(checkpoint, allowed);
+                let compare = |capture: Fixture| {
+                    app::compare_checkpoint(&footer_masked(checkpoint, &recording.scenario, &tui, &capture), capture)
+                };
                 let capture = settle(&app, &|| memory.in_flight(), checkpoint.until.as_deref(), |capture| {
                     compare(capture.clone()).is_ok_and(|result| {
                         result.comparison.is_equal() || app::allows(&checkpoint.deviation, &result.comparison)
@@ -308,15 +321,50 @@ fn run(recording: &Recording) -> (bool, String) {
     (passed, report)
 }
 
-/// In a session, the checkpoint without the footer's row, which differs by design (Q01-quiet-chrome).
-fn footer_masked(checkpoint: &app::Checkpoint, tui: &opencode_tui::Tui, capture: &Fixture) -> app::Checkpoint {
+/// Whether a recording keeps the row under the route, and the cells each of its checkpoints may differ by
+/// (Q01-quiet-chrome), for the screens that row does not fit.
+fn fit(scenario: &str) -> (bool, usize) {
+    match scenario {
+        // The terminal's PTY gets the whole height; the session's prompt sits a row lower (`footer_masked`).
+        "E.13a/terminal" => (false, 0),
+        // A plugin's line under the home footer keeps its place, and the footer's row sits a row lower.
+        "P.1/slot" | "P.1/p0a-composer" | "P.1/p0a-dialogs" | "P.8/select-search" => (false, 8),
+        // The fullscreen diff viewer fills the screen in TypeScript; in the shorter route its help sits a row higher.
+        "E.15a/viewer" => (true, 12),
+        _ => (true, 0),
+    }
+}
+
+fn with_allowance(checkpoint: &app::Checkpoint, cells: usize) -> app::Checkpoint {
+    let mut checkpoint = checkpoint.clone();
+    if cells > 0 {
+        let file = "Q01-quiet-chrome".to_owned();
+        checkpoint.deviation.push(app::Deviation { file, cells, style_only: false });
+    }
+    checkpoint
+}
+
+/// In a session, the checkpoint without the footer's row, which differs by design, and the row under it
+/// (Q01-quiet-chrome). E.13a/terminal runs without the row under the route, so its prompt's five rows sit a row lower
+/// too: it leaves those out as well, over the session column only, the whole width or the half the terminal leaves.
+fn footer_masked(
+    checkpoint: &app::Checkpoint,
+    scenario: &str,
+    tui: &opencode_tui::Tui,
+    capture: &Fixture,
+) -> app::Checkpoint {
     let mut checkpoint = checkpoint.clone();
     if matches!(*tui.route(), Route::Session { .. }) {
+        let (width, height) = match (scenario, checkpoint.checkpoint.as_str()) {
+            ("E.13a/terminal", "session" | "closed") => (capture.width, 7),
+            ("E.13a/terminal", _) => (50, 7),
+            _ => (capture.width, 2),
+        };
         checkpoint.masks.push(app::Mask::Rect {
             x: 0,
-            y: capture.height.saturating_sub(2),
-            width: capture.width,
-            height: 1,
+            y: capture.height.saturating_sub(height),
+            width,
+            height,
             reason: "the footer differs by design (Q01-quiet-chrome)".to_owned(),
         });
     }

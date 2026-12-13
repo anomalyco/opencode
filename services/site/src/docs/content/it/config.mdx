@@ -640,8 +640,8 @@ Imposta `todo` su `true` per dare agli agenti uno strumento `todowrite` per tene
 
 ### Profondità dei subagenti
 
-`subagent_depth` imposta quanto in profondità i subagenti possono avviare propri subagenti. Il valore predefinito è `1`, quindi un subagente non può
-avviare un altro subagente.
+`subagent_depth` imposta quanto in profondità i subagenti possono avviare propri subagenti. Il valore predefinito è `2`, quindi un subagente può
+avviare propri subagenti, ma questi non possono avviarne altri. Il subagente integrato `general` può avviare subagenti fino a questo limite, mentre `explore` no.
 
 ### Generazione di immagini
 

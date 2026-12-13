@@ -2271,6 +2271,46 @@ test("providers: Back from a Claude Agent check started by Add account returns t
   held.release()
 })
 
+test("providers: Anthropic offers Claude Agent ahead of its API key, and Back returns to that choice", async ({
+  page,
+}) => {
+  const { settings } = await open(page, {
+    integrations: [
+      { id: "anthropic", name: "Anthropic", methods: [{ type: "key", label: "API key" }], connections: [] },
+      {
+        id: "claude-agent",
+        name: "Claude Agent",
+        methods: [{ id: "claude-login", type: "external", label: "Claude Agent" }],
+        connections: [],
+      },
+    ],
+  })
+
+  await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+  await settings.getByRole("button", { name: "Show more providers", exact: true }).click()
+  const dialog = page.getByRole("dialog")
+  await expect(dialog.locator("[data-provider-id]")).toHaveAttribute("data-provider-id", "anthropic")
+
+  await dialog.locator('[data-provider-id="anthropic"]').click()
+  await expect(dialog.locator("[data-provider-id]")).toHaveText([/^Claude Agent/, /^API key/])
+
+  // Enter picks the focused first row, not the row the pointer was on in the full list.
+  await expect(dialog.locator('[data-provider-id="claude-agent"]')).toBeFocused()
+  await page.keyboard.press("Enter")
+  await expect(dialog.getByRole("textbox", { name: "Sign-in command", exact: true })).toBeVisible()
+  await dialog.getByRole("navigation").getByRole("button", { name: "Anthropic", exact: true }).click()
+  await expect(dialog.locator('[data-provider-id="claude-agent"]')).toBeFocused()
+
+  // Enter follows the focus to the second row, whose step names Anthropic once and leads back too.
+  await page.keyboard.press("Tab")
+  await expect(dialog.locator('[data-provider-id="anthropic"]')).toBeFocused()
+  await page.keyboard.press("Enter")
+  await expect(dialog.getByPlaceholder("API key")).toBeVisible()
+  await expect(dialog.getByRole("navigation").getByText("Anthropic", { exact: true })).toHaveCount(1)
+  await dialog.getByRole("navigation").getByRole("button", { name: "Anthropic", exact: true }).click()
+  await expect(dialog.locator("[data-provider-id]")).toHaveText([/^Claude Agent/, /^API key/])
+})
+
 test("providers: Back from a Console connection without models returns to its sign-in methods", async ({
   page,
   context,

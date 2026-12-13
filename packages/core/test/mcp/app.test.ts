@@ -197,7 +197,7 @@ describe("MCP Apps", () => {
 
   it.live("leave tools and calls as they were while the flag is off", () =>
     Effect.gen(function* () {
-      const { place, initialized, call } = yield* setup("mcp_skills")
+      const { place, initialized, call } = yield* setup("-mcp_apps")
       expect(JSON.stringify(initialized)).not.toContain("io.modelcontextprotocol/ui")
       expect((yield* place.tools.snapshot()).definitions.map((tool) => tool.name)).toContain("charts_refresh")
       expect((yield* call("charts_chart")).metadata).toBeUndefined()

@@ -1490,7 +1490,7 @@ export function createSessionTimelineRowRenderer(input: {
           : ({ title: "ui.sessionTurn.freeLimit.title", lineReset: "ui.sessionTurn.freeLimit.lineReset" } as const)
 
       const at = current().resetAt
-      const window = kind === "go-limit" && data.flag("go_notices") ? goWindowLabel(current(), i18n) : undefined
+      const window = kind === "go-limit" ? goWindowLabel(current(), i18n) : undefined
 
       if (at === undefined || !Number.isFinite(at) || Number.isNaN(new Date(at).getTime()))
         return window
@@ -1510,12 +1510,13 @@ export function createSessionTimelineRowRenderer(input: {
         : i18n.t(keys.lineReset, { time })
     })
 
-    // With `go_notices`, a Go plan's limit offers Go Plus beside its line, as the composer's tray does.
-    const goUpgrade = () => (data.flag("go_notices") ? current().goUpgrade : undefined)
+    // A Go limit offers the steps the composer's tray does beside its line: Use balance, then Go Plus.
+    const goUseBalance = () => current().goUseBalance
+    const goUpgrade = () => current().goUpgrade
 
-    // With `go_notices`, OpenCode Go refusing for its subscription's standing reads as a status line; the composer's tray
-    // offers the step OpenCode Console sent.
-    const goAccess = createMemo(() => (data.flag("go_notices") ? goAccessLine(current(), i18n) : undefined))
+    // OpenCode Go refusing for its subscription's standing reads as a status line; the composer's tray offers the step
+    // OpenCode Console sent.
+    const goAccess = createMemo(() => goAccessLine(current(), i18n))
 
     // The step stays on the line, so a reload or a dismissed tray still leaves a way to act.
     const goAction = createMemo(() => {
@@ -1608,6 +1609,21 @@ export function createSessionTimelineRowRenderer(input: {
                           class="font-[530] text-v2-text-text-base hover:underline focus-visible:underline focus-visible:outline-none"
                         >
                           {action().label}
+                        </a>
+                      </>
+                    )}
+                  </Show>
+                  <Show when={goUseBalance()}>
+                    {(href) => (
+                      <>
+                        <span aria-hidden="true">{" · "}</span>
+                        <a
+                          href={href()}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          class="font-[530] text-v2-text-text-base hover:underline focus-visible:underline focus-visible:outline-none"
+                        >
+                          {i18n.t("ui.sessionTurn.goLimit.useBalance")}
                         </a>
                       </>
                     )}

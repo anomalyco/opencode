@@ -11,7 +11,7 @@ import {
   type Section,
   type ViewInput,
 } from "./model"
-import { familyRequests, navigationView, runningDescendants } from "./view"
+import { familyRequests, localeWeekStart, navigationView, runningDescendants } from "./view"
 
 const NOW = 1_800_000_000_000
 
@@ -399,6 +399,107 @@ describe("navigationView", () => {
 
     expect(main?.unread.toSorted()).toEqual([key("failed"), key("new")].toSorted())
     expect(main?.read).toEqual([key("seen")])
+  })
+
+  describe("Group by Date", () => {
+    // Wednesday 18 November 2026, 14:00 local time; the week starts on Monday the 16th.
+    const now = new Date(2026, 10, 18, 14).getTime()
+
+    const at = (...parts: [number, number, number?]) => new Date(2026, parts[0], parts[1], parts[2] ?? 12).getTime()
+
+    const dated = [
+      session("today", { activity: at(10, 18, 9) }),
+      session("yesterday", { activity: at(10, 17) }),
+      session("monday", { activity: at(10, 16) }),
+      session("lastWeek", { activity: at(10, 11) }),
+      session("month", { activity: at(10, 3) }),
+      session("older", { activity: at(9, 20) }),
+    ]
+
+    const grouped = (patch: Partial<ViewInput> = {}, settings: Partial<NavigationSettings> = {}) =>
+      view({ sessions: dated, now, weekStart: 1, ...patch }, { groupBy: "date", show: "all", ...settings })
+
+    test("splits sessions into calendar sections by last activity", () => {
+      const result = grouped()
+
+      expect(result.sections.map((item) => [item.id, keys(item)])).toEqual([
+        ["date:today", [key("today")]],
+        ["date:yesterday", [key("yesterday")]],
+        ["date:week", [key("monday")]],
+        ["date:lastWeek", [key("lastWeek")]],
+        ["date:month", [key("month")]],
+        ["date:older", [key("older")]],
+      ])
+      expect(result.sections[0]?.heading).toEqual({ type: "date", date: "today" })
+    })
+
+    test("the week starts where the locale says, and empty sections don't show", () => {
+      const sunday = grouped({ weekStart: 0 }).sections.map((item) => item.id)
+
+      expect(sunday).toContain("date:week")
+
+      // On Monday the week has no earlier days, so Earlier this week can't hold anything.
+      const monday = grouped({ now: new Date(2026, 10, 16, 14).getTime() }).sections.map((item) => item.id)
+
+      expect(monday).not.toContain("date:week")
+    })
+
+    test("Show lists whole sections: those reaching into the window show in full, Show more opens the next", () => {
+      const day = grouped({}, { show: "day" })
+
+      expect(day.sections.map((item) => item.id)).toEqual(["date:today"])
+      expect(day.sections[0]?.more).toBe(5)
+
+      // Just after midnight the last 24 hours reach into yesterday, so both show, each in full.
+      const night = grouped(
+        {
+          now: new Date(2026, 10, 19, 0, 10).getTime(),
+          sessions: [...dated, session("late", { activity: at(10, 19, 0) })],
+        },
+        { show: "day" },
+      )
+
+      expect(night.sections.map((item) => [item.id, keys(item)])).toEqual([
+        ["date:today", [key("late")]],
+        ["date:yesterday", [key("today")]],
+      ])
+
+      const more = grouped({ view: { collapsed: {}, expanded: { "date:today": 1 } } }, { show: "day" })
+
+      expect(more.sections.map((item) => item.id)).toEqual(["date:today", "date:yesterday"])
+      expect(more.sections[0]?.more).toBe(0)
+      expect(more.sections[1]?.more).toBe(4)
+    })
+
+    test("with nothing in the window the newest section still shows, and sections past it keep what must show", () => {
+      const sessions = [
+        session("old", { activity: at(10, 3) }),
+        session("asks", { status: "question", requestSince: now - minute, activity: at(9, 20) }),
+      ]
+
+      const result = grouped({ sessions }, { show: "day" })
+
+      expect(result.sections.map((item) => [item.id, keys(item)])).toEqual([
+        ["date:month", [key("old")]],
+        ["date:older", [key("asks")]],
+      ])
+    })
+
+    test("Today can't collapse; the other sections can", () => {
+      const result = grouped({ view: { collapsed: { "date:today": true, "date:older": true }, expanded: {} } })
+
+      expect(section(result.sections, "date:today")).toMatchObject({ collapsible: false, collapsed: false })
+      expect(section(result.sections, "date:older")).toMatchObject({ collapsible: true, collapsed: true })
+    })
+  })
+
+  test("localeWeekStart reads the locale's first day of the week", () => {
+    expect(localeWeekStart("en-US")).toBe(0)
+    expect(localeWeekStart("de-DE")).toBe(1)
+  })
+
+  test("localeWeekStart falls back to Monday for a locale Intl rejects", () => {
+    expect(["", "C", "C.UTF-8", "en_US"].map(localeWeekStart)).toEqual([1, 1, 1, 1])
   })
 
   test("familyRequests only gives roots their family's requests with Subagents off", () => {

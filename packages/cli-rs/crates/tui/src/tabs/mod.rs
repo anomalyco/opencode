@@ -324,9 +324,14 @@ fn install_commands(tui: &Rc<Tui>) {
     );
 }
 
-/// While tabs are on and the media viewer is closed: it shows one session's media, over that session.
+/// While tabs are on and the media viewer is closed: it shows one session's media, over that session. The session
+/// popup keeps `Tab` and `Shift+Tab` for its own tabs, whatever the session tab keys are bound to.
 fn enabled(weak: &std::rc::Weak<Tui>) -> Condition {
-    Condition::when(bind!(weak, |tui| Tabs::enabled(&tui) && !tui.media.viewer_open()))
+    Condition::when(bind!(weak, |tui| {
+        Tabs::enabled(&tui)
+            && !tui.media.viewer_open()
+            && tui.dialogs.key().as_deref() != Some(crate::subagents::popup::KEY)
+    }))
 }
 
 /// After a route change: admit the routed session as a tab and record it in the history.
