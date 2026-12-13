@@ -40,7 +40,7 @@ on:
         description: "Desktop latest*.yml stagingPercentage (0/5/25/50, or 100 for full rollout). Alone on dev: 5s live dial update."
         required: false
         type: choice
-        options: ["", "0", "5", "25", "50", "100"]
+        options: ["0", "5", "25", "50", "100"]
       engines:
         description: "Sidecar engines (browser-engine, office-engine): auto (if missing/changed), force (rebuild), or only (engines only)"
         required: false
@@ -891,7 +891,10 @@ jobs:
       contents: read
       id-token: write
     env:
-      <<: *env
+      OPENCODE_VERSION: ${{ needs.plan.outputs.version }}
+      OPENCODE_CHANNEL: ${{ needs.plan.outputs.channel }}
+      OPENCODE_NPM_TAG: ${{ needs.plan.outputs.npm_tag }}
+      OPENCODE_DRY_RUN: ${{ needs.plan.outputs.dry_run }}
       CEF_VERSION: ${{ needs.plan.outputs.cef_version }}
       ARCHES: x64 arm64
     outputs:
@@ -975,7 +978,10 @@ jobs:
       contents: read
       id-token: write
     env:
-      <<: *env
+      OPENCODE_VERSION: ${{ needs.plan.outputs.version }}
+      OPENCODE_CHANNEL: ${{ needs.plan.outputs.channel }}
+      OPENCODE_NPM_TAG: ${{ needs.plan.outputs.npm_tag }}
+      OPENCODE_DRY_RUN: ${{ needs.plan.outputs.dry_run }}
       CEF_VERSION: ${{ needs.plan.outputs.cef_version }}
     outputs: *arch-digests
     steps:
@@ -990,7 +996,9 @@ jobs:
       - *import-apple-cert
       - name: Sign and notarize macOS ${{ matrix.arch }} CEF framework
         env:
-          <<: *aws-step
+          AWS_ACCESS_KEY_ID: ${{ steps.aws.outputs.aws-access-key-id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.aws.outputs.aws-secret-access-key }}
+          AWS_SESSION_TOKEN: ${{ steps.aws.outputs.aws-session-token }}
           APPLE_NOTARY_KEY_ID: ${{ vars.APPLE_NOTARY_KEY_ID }}
           APPLE_NOTARY_ISSUER_ID: ${{ vars.APPLE_NOTARY_ISSUER_ID }}
         run: >-
@@ -1322,7 +1330,10 @@ jobs:
       contents: read
       id-token: write
     env:
-      <<: *env
+      OPENCODE_VERSION: ${{ needs.plan.outputs.version }}
+      OPENCODE_CHANNEL: ${{ needs.plan.outputs.channel }}
+      OPENCODE_NPM_TAG: ${{ needs.plan.outputs.npm_tag }}
+      OPENCODE_DRY_RUN: ${{ needs.plan.outputs.dry_run }}
       CEF_VERSION: ${{ needs.plan.outputs.cef_version }}
       ENGINE_VERSION: ${{ needs.plan.outputs.engine_version }}
       BUILD_CEF: ${{ needs.plan.outputs.build_cef }}
@@ -1439,7 +1450,10 @@ jobs:
       contents: read
       id-token: write
     env:
-      <<: *env
+      OPENCODE_VERSION: ${{ needs.plan.outputs.version }}
+      OPENCODE_CHANNEL: ${{ needs.plan.outputs.channel }}
+      OPENCODE_NPM_TAG: ${{ needs.plan.outputs.npm_tag }}
+      OPENCODE_DRY_RUN: ${{ needs.plan.outputs.dry_run }}
       CEF_VERSION: ${{ needs.plan.outputs.cef_version }}
       ENGINE_VERSION: ${{ needs.plan.outputs.engine_version }}
       BUILD_CEF: ${{ needs.plan.outputs.build_cef }}
@@ -1505,7 +1519,9 @@ jobs:
       - *import-apple-cert
       - name: Sign, notarize, and staple macOS ${{ matrix.arch }} wrapper and legacy combined bundle
         env:
-          <<: *aws-step
+          AWS_ACCESS_KEY_ID: ${{ steps.aws.outputs.aws-access-key-id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.aws.outputs.aws-secret-access-key }}
+          AWS_SESSION_TOKEN: ${{ steps.aws.outputs.aws-session-token }}
           APPLE_NOTARY_KEY_ID: ${{ vars.APPLE_NOTARY_KEY_ID }}
           APPLE_NOTARY_ISSUER_ID: ${{ vars.APPLE_NOTARY_ISSUER_ID }}
         run: |
@@ -1730,7 +1746,10 @@ jobs:
       contents: read
       id-token: write
     env:
-      <<: *env
+      OPENCODE_VERSION: ${{ needs.plan.outputs.version }}
+      OPENCODE_CHANNEL: ${{ needs.plan.outputs.channel }}
+      OPENCODE_NPM_TAG: ${{ needs.plan.outputs.npm_tag }}
+      OPENCODE_DRY_RUN: ${{ needs.plan.outputs.dry_run }}
       CEF_VERSION: ${{ needs.plan.outputs.cef_version }}
       ENGINE_VERSION: ${{ needs.plan.outputs.engine_version }}
       ENGINE_RELEASE_VERSION: ${{ needs.plan.outputs.engine_release_version }}
@@ -1937,7 +1956,10 @@ jobs:
       contents: read
       id-token: write
     env:
-      <<: *env
+      OPENCODE_VERSION: ${{ needs.plan.outputs.version }}
+      OPENCODE_CHANNEL: ${{ needs.plan.outputs.channel }}
+      OPENCODE_NPM_TAG: ${{ needs.plan.outputs.npm_tag }}
+      OPENCODE_DRY_RUN: ${{ needs.plan.outputs.dry_run }}
       OFFICE_VERSION: ${{ needs.plan.outputs.office_version }}
       ARCHES: x64 arm64
     outputs:
@@ -1998,7 +2020,10 @@ jobs:
       contents: read
       id-token: write
     env:
-      <<: *env
+      OPENCODE_VERSION: ${{ needs.plan.outputs.version }}
+      OPENCODE_CHANNEL: ${{ needs.plan.outputs.channel }}
+      OPENCODE_NPM_TAG: ${{ needs.plan.outputs.npm_tag }}
+      OPENCODE_DRY_RUN: ${{ needs.plan.outputs.dry_run }}
       OFFICE_VERSION: ${{ needs.plan.outputs.office_version }}
     outputs: *arch-digests
     steps:
@@ -2013,7 +2038,9 @@ jobs:
       - *import-apple-cert
       - name: Sign, notarize, and staple macOS ${{ matrix.arch }} office engine
         env:
-          <<: *aws-step
+          AWS_ACCESS_KEY_ID: ${{ steps.aws.outputs.aws-access-key-id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.aws.outputs.aws-secret-access-key }}
+          AWS_SESSION_TOKEN: ${{ steps.aws.outputs.aws-session-token }}
           APPLE_NOTARY_KEY_ID: ${{ vars.APPLE_NOTARY_KEY_ID }}
           APPLE_NOTARY_ISSUER_ID: ${{ vars.APPLE_NOTARY_ISSUER_ID }}
         run: >-
@@ -2120,7 +2147,10 @@ jobs:
       contents: read
       id-token: write
     env:
-      <<: *env
+      OPENCODE_VERSION: ${{ needs.plan.outputs.version }}
+      OPENCODE_CHANNEL: ${{ needs.plan.outputs.channel }}
+      OPENCODE_NPM_TAG: ${{ needs.plan.outputs.npm_tag }}
+      OPENCODE_DRY_RUN: ${{ needs.plan.outputs.dry_run }}
       OFFICE_VERSION: ${{ needs.plan.outputs.office_version }}
       OFFICE_RELEASE_VERSION: ${{ needs.plan.outputs.office_release_version }}
       ENGINES_FORCE: ${{ needs.plan.outputs.engines_force }}
@@ -2291,7 +2321,9 @@ jobs:
       - *import-apple-cert
       - name: Sign, notarize, and staple
         env:
-          <<: *aws-step
+          AWS_ACCESS_KEY_ID: ${{ steps.aws.outputs.aws-access-key-id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.aws.outputs.aws-secret-access-key }}
+          AWS_SESSION_TOKEN: ${{ steps.aws.outputs.aws-session-token }}
           APPLE_NOTARY_KEY_ID: ${{ vars.APPLE_NOTARY_KEY_ID }}
           APPLE_NOTARY_ISSUER_ID: ${{ vars.APPLE_NOTARY_ISSUER_ID }}
         run: >-
@@ -2447,7 +2479,10 @@ jobs:
       contents: read
       id-token: write
     env:
-      <<: *env
+      OPENCODE_VERSION: ${{ needs.plan.outputs.version }}
+      OPENCODE_CHANNEL: ${{ needs.plan.outputs.channel }}
+      OPENCODE_NPM_TAG: ${{ needs.plan.outputs.npm_tag }}
+      OPENCODE_DRY_RUN: ${{ needs.plan.outputs.dry_run }}
       ARCHES: x64 arm64
     outputs:
       digest: ${{ steps.upload.outputs.digest }}
@@ -2886,7 +2921,10 @@ jobs:
     runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 30
     env:
-      <<: *env
+      OPENCODE_VERSION: ${{ needs.plan.outputs.version }}
+      OPENCODE_CHANNEL: ${{ needs.plan.outputs.channel }}
+      OPENCODE_NPM_TAG: ${{ needs.plan.outputs.npm_tag }}
+      OPENCODE_DRY_RUN: ${{ needs.plan.outputs.dry_run }}
       DELTA_TARGETS: macos-${{ matrix.arch }}
     outputs: *arch-digests
     steps:
@@ -2930,7 +2968,10 @@ jobs:
     runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 30
     env:
-      <<: *env
+      OPENCODE_VERSION: ${{ needs.plan.outputs.version }}
+      OPENCODE_CHANNEL: ${{ needs.plan.outputs.channel }}
+      OPENCODE_NPM_TAG: ${{ needs.plan.outputs.npm_tag }}
+      OPENCODE_DRY_RUN: ${{ needs.plan.outputs.dry_run }}
       DELTA_TARGETS: windows-${{ matrix.arch }}
     outputs: *arch-digests
     steps:
@@ -2974,7 +3015,10 @@ jobs:
     runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 30
     env:
-      <<: *env
+      OPENCODE_VERSION: ${{ needs.plan.outputs.version }}
+      OPENCODE_CHANNEL: ${{ needs.plan.outputs.channel }}
+      OPENCODE_NPM_TAG: ${{ needs.plan.outputs.npm_tag }}
+      OPENCODE_DRY_RUN: ${{ needs.plan.outputs.dry_run }}
       DELTA_TARGETS: linux-${{ matrix.arch }}
     outputs: *arch-digests
     steps:
@@ -3030,7 +3074,10 @@ jobs:
       contents: read
       id-token: write
     env:
-      <<: *env
+      OPENCODE_VERSION: ${{ needs.plan.outputs.version }}
+      OPENCODE_CHANNEL: ${{ needs.plan.outputs.channel }}
+      OPENCODE_NPM_TAG: ${{ needs.plan.outputs.npm_tag }}
+      OPENCODE_DRY_RUN: ${{ needs.plan.outputs.dry_run }}
       OPENCODE_STAGING_PERCENTAGE: ${{ needs.plan.outputs.staging_percentage }}
       NOTES_URL: ${{ needs.plan.outputs.channel == 'latest' && format('https://github.com/{0}/releases/tag/v{1}', github.repository, needs.plan.outputs.version) || format('https://github.com/{0}/commit/{1}', github.repository, needs.tag.outputs.sha) }}
     steps:
