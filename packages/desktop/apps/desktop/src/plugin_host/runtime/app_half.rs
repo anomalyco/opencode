@@ -770,7 +770,9 @@ pub(super) fn ensure_menubar_halves(app: &mut App) {
         let catalogs = found.origin.own_catalogs();
         let folder = super::lifecycle::plugin_folder(&found.origin, id);
         let sources = found.origin.own_scripts(&folder, entry);
-        ensure(app_ref, found.tier, &found.manifest, catalogs, &found.origin, sources, None);
+        let opts = Arc::new(found.options.clone().unwrap_or_else(|| serde_json::Value::Object(Default::default())));
+        let prov = found.provenance.clone();
+        ensure(app_ref, found.tier, &found.manifest, catalogs, &found.origin, sources, None, opts, prov);
         started |= runs(id);
     }
     if started {
