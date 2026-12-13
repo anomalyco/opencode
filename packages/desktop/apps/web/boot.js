@@ -78,6 +78,9 @@ const statusEl = document.querySelector('#status');
 const skeletonEl = document.querySelector('#shell-skeleton');
 const params = new URLSearchParams(location.search);
 const hasJspi = typeof WebAssembly === 'object' && typeof WebAssembly.Suspending === 'function';
+// Capture the controller at boot start so mismatch recovery can detect a replacement worker
+// that another tab began activating while this page was loading.
+const bootController = !needsSlash && navigator.serviceWorker ? (navigator.serviceWorker.controller ?? null) : null;
 
 function decodeAuthToken(raw) {
   if (raw === null) return null;
@@ -695,7 +698,7 @@ const SW_ACTIVATE_TIMEOUT_MS = 3_000;
 function isWasmMismatch(err, phase = 'start') {
   if (typeof WebAssembly === 'object' && typeof WebAssembly.LinkError === 'function' && err instanceof WebAssembly.LinkError) return true;
   const name = err && typeof err === 'object' ? String(err.name ?? '') : '';
-  if (name === 'LinkError') return true;
+  if (name === 'LinkError' || name === 'BuildMismatchError') return true;
   const msg = err instanceof Error ? err.message : String(err ?? '');
   if (
     /import function .* must be callable|function import requires a callable|import object field .* is not a function|WebAssembly\.instantiate(?:Streaming)?\(\): Import #|incompatible import type|does not provide an export named|failed to fetch dynamically imported module|error loading dynamically imported module|importing a module script failed|expected a javascript(?:-or-wasm)? module script/i.test(msg)
@@ -707,6 +710,50 @@ function isWasmMismatch(err, phase = 'start') {
     return true;
   }
   return false;
+}
+
+function queryWorkerBuild(worker, timeoutMs = 1_000) {
+  if (!worker || worker.state === 'redundant') return Promise.resolve(null);
+  return new Promise(resolve => {
+    let settled = false;
+    const done = value => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(value);
+    };
+    const timer = setTimeout(() => done(null), timeoutMs);
+    try {
+      const channel = new MessageChannel();
+      channel.port1.onmessage = ev => done(typeof ev.data?.build === 'string' && ev.data.build ? ev.data.build : null);
+      worker.postMessage({ type: 'GET_BUILD' }, [channel.port2]);
+    } catch {
+      done(null);
+    }
+  });
+}
+
+async function isReplacementWorker(worker) {
+  if (!worker || worker.state === 'redundant') return false;
+  if (bootController && worker !== bootController) return true;
+  if (worker.state === 'activating') return true;
+  if (PAGE.build) {
+    const build = await queryWorkerBuild(worker);
+    if (build && build !== PAGE.build) return true;
+  }
+  return false;
+}
+
+async function isConfirmedBrokenWorker(worker) {
+  if (!worker || worker.state === 'redundant') return true;
+  if (worker.state === 'activating') return false;
+  if (bootController && worker !== bootController) return false;
+  if (PAGE.build) {
+    const build = await queryWorkerBuild(worker);
+    if (build && build !== PAGE.build) return false;
+    if (build === PAGE.build) return true;
+  }
+  return !!bootController && worker === bootController;
 }
 
 function waitForWorkerState(worker, targetStates, timeoutMs) {
@@ -759,7 +806,7 @@ function waitForActivation(worker, timeoutMs) {
   });
 }
 
-async function activateReplacementForRecovery(worker, prevActive, cleanupBrokenCache) {
+async function activateReplacementForRecovery(worker, cleanupBrokenCache) {
   const sw = navigator.serviceWorker;
   if (!sw || !worker) return false;
   await cleanupBrokenCache();
@@ -781,7 +828,7 @@ async function activateReplacementForRecovery(worker, prevActive, cleanupBrokenC
   // Honor activation outcome: only reload if a replacement worker is confirmed both activated
   // and controlling; if it is still activating on a slow device, wait for it instead of reloading early.
   const current = sw.controller ?? null;
-  if (current && current !== prevActive) {
+  if (current && (await isReplacementWorker(current))) {
     if (current.state === 'activated') {
       location.reload();
       return true;
@@ -805,18 +852,54 @@ async function recoverWasmMismatch(err, phase, onFatalError) {
   if (safeGetItem('sessionStorage', WASM_MISMATCH_KEY) === '1') return false;
   if (!safeSetItem('sessionStorage', WASM_MISMATCH_KEY, '1')) return false;
   const scope = new URL('./', location.href);
-  const prefix = `rune-v2:${encodeURIComponent(scope.pathname)}:`;
+  const scopePart = encodeURIComponent(scope.pathname);
+  const prefix = `rune-v2:${scopePart}:`;
+  const stagePrefix = `rune-v2-stage:${scopePart}:`;
   const workboxLegacy = `workbox-precache-v2-${scope.href}`;
   const isLegacy = name =>
     LEGACY_SW_CACHE_RE.test(name) || name === workboxLegacy || name.startsWith(`${workboxLegacy}-`);
-  const brokenCache = PAGE.build ? `${prefix}${PAGE.build}` : null;
+  const brokenCaches = new Set(PAGE.build ? [`${prefix}${PAGE.build}`, `${stagePrefix}${PAGE.build}`] : []);
   const cleanupBrokenCache = async () => {
     for (const name of await caches.keys()) {
-      if (name === brokenCache || isLegacy(name)) await caches.delete(name).catch(() => {});
+      if (brokenCaches.has(name) || isLegacy(name)) await caches.delete(name).catch(() => {});
     }
   };
+  const observePendingInstall = pending => {
+    setStatus({ kind: 'loading' });
+    const finishPending = () => {
+      if (pending.state === 'installed' || pending.state === 'activated') {
+        pending.removeEventListener('statechange', finishPending);
+        activateReplacementForRecovery(pending, cleanupBrokenCache).then(reloaded => {
+          if (!reloaded) {
+            safeRemoveItem('sessionStorage', WASM_MISMATCH_KEY);
+            onFatalError?.(err);
+          }
+        });
+      } else if (pending.state === 'redundant') {
+        pending.removeEventListener('statechange', finishPending);
+        safeRemoveItem('sessionStorage', WASM_MISMATCH_KEY);
+        onFatalError?.(err);
+      }
+    };
+    pending.addEventListener('statechange', finishPending);
+    finishPending();
+  };
   try {
-    const prevActive = reg?.active ?? null;
+    // Check first whether another tab has already started activating or switched to a replacement
+    // worker while this tab was loading the old build.
+    const existingReplacement =
+      sw.controller && (await isReplacementWorker(sw.controller))
+        ? sw.controller
+        : reg?.active && (await isReplacementWorker(reg.active))
+          ? reg.active
+          : null;
+    if (existingReplacement) {
+      const reloaded = await activateReplacementForRecovery(existingReplacement, cleanupBrokenCache);
+      if (reloaded) return true;
+      safeRemoveItem('sessionStorage', WASM_MISMATCH_KEY);
+      return false;
+    }
+
     await reg?.update().catch(() => {});
     const installing = reg?.installing ?? null;
     if (installing) {
@@ -824,53 +907,70 @@ async function recoverWasmMismatch(err, phase, onFatalError) {
       if (outcome === 'timeout' && (installing.state === 'installing' || installing.state === 'activating')) {
         // Slow Wasm download in progress: preserve registration and staged cache, and observe
         // the pending worker to completion instead of destroying the repair build.
-        setStatus({ kind: 'loading' });
-        const finishPending = () => {
-          if (installing.state === 'installed' || installing.state === 'activated') {
-            installing.removeEventListener('statechange', finishPending);
-            activateReplacementForRecovery(installing, prevActive, cleanupBrokenCache).then(reloaded => {
-              if (!reloaded) {
-                safeRemoveItem('sessionStorage', WASM_MISMATCH_KEY);
-                onFatalError?.(err);
-              }
-            });
-          } else if (installing.state === 'redundant') {
-            installing.removeEventListener('statechange', finishPending);
-            safeRemoveItem('sessionStorage', WASM_MISMATCH_KEY);
-            onFatalError?.(err);
-          }
-        };
-        installing.addEventListener('statechange', finishPending);
-        finishPending();
+        observePendingInstall(installing);
         return true;
       }
     }
     const waiting = reg?.waiting ?? null;
     if (waiting) {
-      const reloaded = await activateReplacementForRecovery(waiting, prevActive, cleanupBrokenCache);
+      const reloaded = await activateReplacementForRecovery(waiting, cleanupBrokenCache);
       if (reloaded) return true;
       safeRemoveItem('sessionStorage', WASM_MISMATCH_KEY);
       return false;
     }
-    if (reg?.active && reg.active !== prevActive) {
-      const reloaded = await activateReplacementForRecovery(reg.active, prevActive, cleanupBrokenCache);
+    const postUpdateReplacement =
+      sw.controller && (await isReplacementWorker(sw.controller))
+        ? sw.controller
+        : reg?.active && (await isReplacementWorker(reg.active))
+          ? reg.active
+          : null;
+    if (postUpdateReplacement) {
+      const reloaded = await activateReplacementForRecovery(postUpdateReplacement, cleanupBrokenCache);
       if (reloaded) return true;
       safeRemoveItem('sessionStorage', WASM_MISMATCH_KEY);
       return false;
     }
     if (reg?.installing) {
-      // A newer install started while we waited: preserve it and let the user retry cleanly.
+      observePendingInstall(reg.installing);
+      return true;
+    }
+    // No replacement found yet: remove only the confirmed broken build's caches, then recheck
+    // registration and controller identity after async cleanup before unregistering anything.
+    await cleanupBrokenCache();
+    const freshReg = await sw.getRegistration('./').catch(() => null);
+    if (freshReg?.waiting) {
+      const reloaded = await activateReplacementForRecovery(freshReg.waiting, async () => {});
+      if (reloaded) return true;
       safeRemoveItem('sessionStorage', WASM_MISMATCH_KEY);
       return false;
     }
-    // No replacement exists: restrict cleanup to the confirmed broken build and legacy caches,
-    // unregister only when no replacement is installing or waiting, then reload from network.
-    await cleanupBrokenCache();
-    if (reg && !reg.installing && !reg.waiting) {
-      await reg.unregister().catch(() => {});
+    if (freshReg?.installing) {
+      observePendingInstall(freshReg.installing);
+      return true;
     }
-    location.reload();
-    return true;
+    const freshReplacement =
+      sw.controller && (await isReplacementWorker(sw.controller))
+        ? sw.controller
+        : freshReg?.active && (await isReplacementWorker(freshReg.active))
+          ? freshReg.active
+          : null;
+    if (freshReplacement) {
+      const reloaded = await activateReplacementForRecovery(freshReplacement, async () => {});
+      if (reloaded) return true;
+      safeRemoveItem('sessionStorage', WASM_MISMATCH_KEY);
+      return false;
+    }
+    if (!freshReg && !sw.controller) {
+      location.reload();
+      return true;
+    }
+    if (freshReg && !freshReg.installing && !freshReg.waiting && (!freshReg.active || (await isConfirmedBrokenWorker(freshReg.active)))) {
+      await freshReg.unregister().catch(() => {});
+      location.reload();
+      return true;
+    }
+    safeRemoveItem('sessionStorage', WASM_MISMATCH_KEY);
+    return false;
   } catch {
     safeRemoveItem('sessionStorage', WASM_MISMATCH_KEY);
     return false;
@@ -1203,9 +1303,20 @@ if (!needsSlash) {
 
     const appPromise = import(appUrl);
     appPromise.catch(() => {});
-    const fetchedWasm = fetch(wasmUrl);
+    const checkWasmResponse = response => {
+      if (response.headers.get('x-opencode-build-mismatch') === '1') {
+        const err = new Error(`Build version mismatch while fetching ${wasmUrl} (${response.status})`);
+        err.name = 'BuildMismatchError';
+        throw err;
+      }
+      return response;
+    };
+    const fetchedWasm = fetch(wasmUrl).then(checkWasmResponse);
     const compiledWasm = typeof WebAssembly.compileStreaming === 'function'
-      ? WebAssembly.compileStreaming(fetchedWasm).catch(() => fetch(wasmUrl))
+      ? WebAssembly.compileStreaming(fetchedWasm).catch(err => {
+          if (err && typeof err === 'object' && err.name === 'BuildMismatchError') throw err;
+          return fetch(wasmUrl).then(checkWasmResponse);
+        })
       : fetchedWasm;
     compiledWasm.catch(() => {});
     startWarming(compiledWasm);

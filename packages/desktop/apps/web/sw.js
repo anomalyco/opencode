@@ -20,8 +20,10 @@ const COMPLETE_KEY = new URL('./.rune-complete', scope);
 // with sibling mounts like `/:preview/`.
 const PREFIX = `rune-v2:${encodeURIComponent(scope.pathname)}:`;
 const CACHE = `${PREFIX}${BUILD}`;
-// Upgrades stage into a separate namespace (`rune-v2-stage:...`) that active older workers
-// never prune on `CLIENT_BUILD` messages; `activate` promotes it atomically into `CACHE`.
+// Upgrades stage directly into `STAGE_CACHE` (`rune-v2-stage:...`) so active older workers never
+// prune an installing or waiting build on `CLIENT_BUILD` messages. Once activated, this worker
+// serves directly from `STAGE_CACHE` with zero copy overhead (keeping peak storage at 2x rather
+// than 3x so offline reload cannot fail under tight storage quotas).
 const STAGE_PREFIX = `rune-v2-stage:${encodeURIComponent(scope.pathname)}:`;
 const STAGE_CACHE = `${STAGE_PREFIX}${BUILD}`;
 // Pre-scoped legacy caches (`rune-v2-<12-hex-build>`) and prior Workbox precache caches cleaned
@@ -31,6 +33,11 @@ const WORKBOX_LEGACY_CACHE = `workbox-precache-v2-${scope.href}`;
 // Active window client IDs -> reported build ID (`CLIENT_BUILD` message), used to prune old
 // build caches once no live window clients remain on an older build.
 const clientBuilds = new Map();
+// Prior-build `STAGE_PREFIX` caches that already existed when this worker activated and were
+// deferred because older tabs were still open; only these may be pruned on later `CLIENT_BUILD`
+// messages so a newly installing future upgrade can never be deleted.
+const deferredPriorStageCaches = new Set();
+let servingCachePromise = null;
 
 const isVersionedAsset = path =>
   path === 'boot.js' || path === 'warm.js' || path === 'app.js' || path === 'app_bg.wasm' || path.startsWith('snippets/');
@@ -68,12 +75,24 @@ async function verifyAndWrapResponse(digestPath, response) {
   return new Response(buffer, { status: response.status, statusText: response.statusText, headers });
 }
 
-async function hasCompleteMarker(cacheName) {
+async function hasCompleteMarker(cacheName, expectedBuild = BUILD) {
   if (!(await caches.has(cacheName))) return false;
   const cache = await caches.open(cacheName);
   const marker = await cache.match(COMPLETE_KEY);
   if (!marker) return false;
-  return (await marker.text()).trim() === BUILD;
+  return (await marker.text()).trim() === expectedBuild;
+}
+
+function openServingCache() {
+  if (!servingCachePromise) {
+    servingCachePromise = (async () => {
+      if (await hasCompleteMarker(CACHE, BUILD)) return caches.open(CACHE);
+      if (await hasCompleteMarker(STAGE_CACHE, BUILD)) return caches.open(STAGE_CACHE);
+      if (await caches.has(STAGE_CACHE)) return caches.open(STAGE_CACHE);
+      return caches.open(CACHE);
+    })();
+  }
+  return servingCachePromise;
 }
 
 function spaTargetUrl(url, path) {
@@ -106,33 +125,7 @@ async function fetchVerifiedIndex(isUpgrade) {
   }
 }
 
-async function promoteStageCache() {
-  if (!(await hasCompleteMarker(CACHE)) && (await hasCompleteMarker(STAGE_CACHE))) {
-    await caches.delete(CACHE);
-    const [stage, active] = await Promise.all([caches.open(STAGE_CACHE), caches.open(CACHE)]);
-    const keys = await stage.keys();
-    const dataKeys = keys.filter(req => req.url !== COMPLETE_KEY.href);
-    await Promise.all(
-      dataKeys.map(async req => {
-        const res = await stage.match(req);
-        if (res) await active.put(req, res);
-      }),
-    );
-    await active.put(COMPLETE_KEY, new Response(BUILD, { headers: { 'content-type': 'text/plain; charset=utf-8' } }));
-  }
-  await caches.delete(STAGE_CACHE);
-  // Clean abandoned stage caches from superseded upgrades only when no other worker is
-  // currently installing or waiting.
-  if (!self.registration.installing && !self.registration.waiting) {
-    for (const name of await caches.keys()) {
-      if (name.startsWith(STAGE_PREFIX) && name !== STAGE_CACHE) {
-        await caches.delete(name);
-      }
-    }
-  }
-}
-
-async function pruneOldBuildCaches() {
+async function pruneOldBuildCaches(fromActivate = false) {
   const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
   const liveIds = new Set(windows.map(w => w.id));
   for (const id of [...clientBuilds.keys()]) {
@@ -142,35 +135,48 @@ async function pruneOldBuildCaches() {
   for (const [id, build] of clientBuilds) {
     if (liveIds.has(id) && build && build !== BUILD) {
       activeOtherBuilds.add(`${PREFIX}${build}`);
+      activeOtherBuilds.add(`${STAGE_PREFIX}${build}`);
     }
   }
   // If multiple window clients exist and none have reported yet (during initial activate), wait
   // to prune the single most recent prior cache until tabs report their active build.
   const keepRecentPrior = windows.length > 1 && clientBuilds.size < windows.length;
+  const canPruneUnknownStages = fromActivate && !self.registration.installing && !self.registration.waiting;
   const priorBuilds = [];
   for (const name of await caches.keys()) {
     if (isLegacyCacheName(name)) {
       await caches.delete(name);
     } else if (name.startsWith(PREFIX) && name !== CACHE) {
-      // Only active-namespace caches (`PREFIX`) are candidates; staged builds (`STAGE_PREFIX`)
-      // for installing or waiting replacements are never touched here.
       priorBuilds.push(name);
+    } else if (name.startsWith(STAGE_PREFIX) && name !== STAGE_CACHE) {
+      if (canPruneUnknownStages || deferredPriorStageCaches.has(name)) {
+        priorBuilds.push(name);
+      }
     }
   }
   const latestPrior = keepRecentPrior ? priorBuilds[priorBuilds.length - 1] : null;
   for (const name of priorBuilds) {
-    if (activeOtherBuilds.has(name) || name === latestPrior) continue;
+    const isStage = name.startsWith(STAGE_PREFIX);
+    if (activeOtherBuilds.has(name) || name === latestPrior) {
+      if (fromActivate && isStage) deferredPriorStageCaches.add(name);
+      continue;
+    }
+    if (isStage && !deferredPriorStageCaches.has(name) && (self.registration.installing || self.registration.waiting)) {
+      continue;
+    }
     await caches.delete(name);
+    deferredPriorStageCaches.delete(name);
   }
 }
 
 self.addEventListener('install', event => {
   event.waitUntil((async () => {
     const isUpgrade = !!self.registration.active;
-    // Stage upgrades in `STAGE_CACHE` so an active older worker can never prune them when new
-    // tabs open; write first installs directly into `CACHE` with zero copy overhead.
+    // Stage upgrades directly in `STAGE_CACHE` so an active older worker can never prune them
+    // when new tabs open, and serve directly from `STAGE_CACHE` after activate (zero copy);
+    // write first installs directly into `CACHE`.
     const targetCacheName = isUpgrade ? STAGE_CACHE : CACHE;
-    if (await hasCompleteMarker(targetCacheName)) {
+    if (await hasCompleteMarker(targetCacheName, BUILD)) {
       if (!isUpgrade) await self.skipWaiting();
       return;
     }
@@ -240,19 +246,21 @@ self.addEventListener('message', event => {
   if (type === 'SKIP_WAITING') {
     const wait = self.skipWaiting();
     if (typeof event.waitUntil === 'function') event.waitUntil(wait);
+  } else if (type === 'GET_BUILD') {
+    event.ports?.[0]?.postMessage({ build: BUILD });
   } else if (type === 'CLIENT_BUILD' && event.source?.id) {
     if (typeof event.data.build === 'string' && event.data.build) {
       clientBuilds.set(event.source.id, event.data.build);
     }
-    const wait = pruneOldBuildCaches();
+    const wait = pruneOldBuildCaches(false);
     if (typeof event.waitUntil === 'function') event.waitUntil(wait);
   }
 });
 
 self.addEventListener('activate', event => {
   event.waitUntil((async () => {
-    await promoteStageCache();
-    await pruneOldBuildCaches();
+    servingCachePromise = null;
+    await pruneOldBuildCaches(true);
     await self.clients.claim();
   })());
 });
@@ -309,21 +317,29 @@ self.addEventListener('fetch', event => {
   const requestedBuild = url.searchParams.get('v');
   if (isAsset && requestedBuild && requestedBuild !== BUILD) {
     event.respondWith((async () => {
-      const otherCacheName = `${PREFIX}${requestedBuild}`;
-      if (await caches.has(otherCacheName)) {
-        const otherCache = await caches.open(otherCacheName);
+      for (const otherName of [`${PREFIX}${requestedBuild}`, `${STAGE_PREFIX}${requestedBuild}`]) {
+        if (otherName.startsWith(STAGE_PREFIX)) {
+          if (!(await hasCompleteMarker(otherName, requestedBuild))) continue;
+        } else if (!(await caches.has(otherName))) {
+          continue;
+        }
+        const otherCache = await caches.open(otherName);
         const kept = await otherCache.match(key);
         if (kept) return kept;
       }
       return new Response('Requested build asset is no longer cached', {
         status: 404,
-        headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+        headers: {
+          'content-type': 'text/plain; charset=utf-8',
+          'cache-control': 'no-store',
+          'x-opencode-build-mismatch': '1',
+        },
       });
     })());
     return;
   }
 
-  const cachePromise = caches.open(CACHE);
+  const cachePromise = openServingCache();
   let writePromise = Promise.resolve();
   const responsePromise = (async () => {
     const cache = await cachePromise;
@@ -347,11 +363,15 @@ self.addEventListener('fetch', event => {
         return verified;
       } catch {
         // Server has rolled past `BUILD` while this cache entry was missing: trigger SW update
-        // and refuse to serve mismatched bytes into the running build.
+        // and return an explicit build-mismatch signal so `boot.js` routes into one-shot recovery.
         self.registration.update().catch(() => {});
         return new Response('Build version mismatch; updating service worker', {
           status: 503,
-          headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+          headers: {
+            'content-type': 'text/plain; charset=utf-8',
+            'cache-control': 'no-store',
+            'x-opencode-build-mismatch': '1',
+          },
         });
       }
     }
