@@ -110,6 +110,13 @@ describe("WaitTool", () => {
     }),
   )
 
+  const disabled = makeEnv("full_codemode,-codemode_wait")
+  disabled.it.live("can disable wait while keeping full Code Mode", () =>
+    Effect.gen(function* () {
+      expect(yield* registerWait).toBeUndefined()
+    }),
+  )
+
   const env = codemodeEnv("full_codemode")
   env.it.live("waits for the next result, returns it inline, and skips its notice", () =>
     Effect.gen(function* () {

@@ -231,7 +231,7 @@ describe("Flag.enabled", () => {
       yield* config.setEntries([document({ artifacts: false, full_codemode: true })])
       yield* bus.publish(Event.Updated, {})
       yield* drain
-      expect(changes).toEqual([new Set(["artifacts", "full_codemode"])])
+      expect(changes).toEqual([new Set(["artifacts", "full_codemode", "codemode_wait"])])
       expect(flags.current().full_codemode.enabled).toBe(true)
       yield* bus.publish(Event.Updated, {})
       yield* drain

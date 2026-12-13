@@ -5,6 +5,7 @@ import { SessionEvent } from "@opencode/schema/session-event"
 import { Clock, Context as EffectContext, Deferred, Duration, Effect, Schema, Stream } from "effect"
 import { Bus } from "../../bus.js"
 import { Flag } from "../../flag.js"
+import { waitOffered } from "../wait-guidance.js"
 import { Job } from "../../job.js"
 import type { JobList } from "../../job/list.js"
 import { Session } from "../../session.js"
@@ -103,7 +104,7 @@ export const Plugin = {
 
     yield* ctx.tool
       .transform((editor) => {
-        if (!flags.current().full_codemode.enabled) return
+        if (!waitOffered(flags)) return
         editor.add({
           name,
           description,

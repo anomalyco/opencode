@@ -14,6 +14,7 @@ import { CodeModeAgents } from "../../codemode/agents.js"
 import { CodeModeTool } from "../../codemode/tool.js"
 import { Environment } from "../../environment/index.js"
 import { Flag } from "../../flag.js"
+import { waitOffered } from "../wait-guidance.js"
 import { Job } from "../../job.js"
 import { FileAccess } from "../../file-access.js"
 import { Machine } from "../../machine/index.js"
@@ -719,7 +720,7 @@ export const Plugin = {
               context.codemode === true && flags.current().codemode_shell_timeout.enabled,
             ),
           })
-        return toolResult(output, flags.current().full_codemode.enabled, timeout.value)
+        return toolResult(output, waitOffered(flags), timeout.value)
       }).pipe(
         // Shell spans, including the job that waits for a backgrounded command, name the call that started them.
         Effect.annotateSpans({
@@ -880,7 +881,7 @@ export const Plugin = {
               }
             : { codemode: false },
           description: description(shellName),
-          input: input(flags.current().full_codemode.enabled),
+          input: input(waitOffered(flags)),
           output: StructuredOutput,
           execute,
         })

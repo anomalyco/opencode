@@ -21632,6 +21632,9 @@
               "full_codemode": {
                 "type": "boolean"
               },
+              "codemode_wait": {
+                "type": "boolean"
+              },
               "codemode_repl": {
                 "type": "boolean"
               },
