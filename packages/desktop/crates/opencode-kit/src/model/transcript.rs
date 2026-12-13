@@ -582,10 +582,10 @@ impl Transcript {
                 let was_synced = self.index.get_mut().is_synced(&self.messages, self.structural_rev);
                 let before = self.messages.len();
                 clear_streaming_transcript(&self.messages);
-                self.append_proofs.step(AppendEvent::Finish);
                 self.advance_structural_rev();
                 self.index.get_mut().on_meta_only(was_synced, &self.messages, self.structural_rev);
                 let ending = !(ty == "session.execution.interrupted" && d["reason"] == "shutdown");
+                if ending { self.append_proofs.step(AppendEvent::Finish(&self.messages)); }
                 let pushed_idle = ending && self.apply_idle(d);
                 let mut low = pushed_idle.then_some(before);
                 if let Some((idx, a)) = self.last_assistant_mut(|_| true) {
@@ -775,7 +775,7 @@ impl Transcript {
                 };
                 let was_synced = self.index.get_mut().is_synced(&self.messages, self.structural_rev);
                 clear_streaming_transcript(&self.messages[at..]);
-                self.append_proofs.step(AppendEvent::InvalidateMessages(&self.messages[at..]));
+                self.append_proofs.step(AppendEvent::ClearAll);
                 if was_synced {
                     self.index.get_mut().before_truncate(at, &self.messages);
                 }

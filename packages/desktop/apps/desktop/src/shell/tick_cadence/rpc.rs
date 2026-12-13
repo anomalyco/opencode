@@ -49,10 +49,10 @@ pub(crate) struct LineRevealStamp {
     flags: u8,
 }
 
-/// Matches `session_view::line_reveal::wake::EARLY_WAKE_GUARD`.
-pub(crate) const LINE_REVEAL_EARLY_WAKE_GUARD: f64 = 1e-4;
-/// Matches `session_view::line_reveal::drip::MAX_ARMED_SPAN` (guards against backward clock jumps).
-pub(crate) const LINE_REVEAL_MAX_ARMED_SPAN: f64 = 0.25;
+pub(crate) use session_view::line_reveal::{
+    EARLY_WAKE_GUARD as LINE_REVEAL_EARLY_WAKE_GUARD,
+    MAX_ARMED_SPAN as LINE_REVEAL_MAX_ARMED_SPAN,
+};
 
 /// Explicit settle state machine for `"line_reveal.poll"` (`SKIP_LINE_REVEAL_QUIET`).
 #[derive(Clone, Copy, Default)]

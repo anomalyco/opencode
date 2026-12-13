@@ -18,8 +18,8 @@ const MAX_BOUNDARY_WAIT: f64 = 0.12;
 /// Small margin above [`EARLY_WAKE_GUARD`] so boundary, hold, and drain wakes land on or after
 /// their target threshold on the first poll.
 const WAKE_MARGIN: f64 = EARLY_WAKE_GUARD + 0.5e-4;
-/// Upper bound on a legitimately armed wake horizon (matches `STALL_SNAP_SECS`, guards against backward clock jumps).
-pub(super) const MAX_ARMED_SPAN: f64 = STALL_SNAP_SECS;
+/// Cover even the longest 0.4 s ink fade and its wake margin, but reject clock jumps.
+pub const MAX_ARMED_SPAN: f64 = 0.45;
 /// Settled-software streaming reveal interval (`<= 30 Hz`, ~33.3 ms) when `smoothTimelineV2` is
 /// not explicitly overridden, coalescing rapid mid-stream arrivals to latest-content while still
 /// emitting the first chunk and final completed text immediately.
@@ -200,7 +200,7 @@ impl Drip {
         if self.shown == self.last_len && self.shown > self.history {
             let until = until.unwrap_or(now + fade);
             self.phase = if now < until {
-                fx.next_wake = Some(until - now);
+                fx.next_wake = Some(until - now + WAKE_MARGIN);
                 DripPhase::Inking { until }
             } else if open {
                 DripPhase::AwaitingEnd

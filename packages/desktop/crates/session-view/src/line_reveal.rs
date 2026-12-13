@@ -16,6 +16,7 @@ mod snap;
 pub(crate) mod wake;
 mod watch;
 
+pub use self::{drip::MAX_ARMED_SPAN, wake::EARLY_WAKE_GUARD};
 use self::drip::{Drip, DripPhase};
 use self::wake::{WakeCell, WakeEvent, WakeState, apply_wake};
 use crate::TimelineHost;

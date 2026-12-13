@@ -2,7 +2,7 @@
 //!
 //! Stored as a tiny, strictly bounded sidecar on [`super::Transcript`] (never on `Part`,
 //! `Assistant`, `Message`, or `SessionInfo` — `0 B` growth on historical parts and `0 B` heap
-//! allocation on loaded transcripts; one proof survives the final live delivery).
+//! allocation on loaded transcripts; only the final run's text proofs survive idle).
 //!
 //! # Soundness invariant
 //! Every returned [`TextAppendProof`] guarantees that the `Part::Text` or `Part::Reasoning` at `(msg_id, part_idx)`
@@ -122,7 +122,7 @@ pub(in crate::model) enum AppendEvent<'a> {
     /// A fetched assistant was restamped; retain only proven identical text.
     Refresh { old: &'a Message, new: &'a Message },
     /// The run ended, possibly in the same batch as the last append.
-    Finish,
+    Finish(&'a [Message]),
     /// The entire transcript was replaced.
     ClearAll,
 }
@@ -180,12 +180,19 @@ impl TextAppendTracker {
                     self.collapse_if_empty();
                 }
             }
-            AppendEvent::Finish => {
-                // Idle can arrive in the same delivery as the last words.
-                // Keep just the tail proof, not the run's full allocation.
+            AppendEvent::Finish(messages) => {
+                // Idle, reasoning and an empty final part can all arrive with
+                // the last delta. Keep the text still draining from this run.
                 if let Self::Active(b) = self {
-                    b.entries.drain(..b.entries.len().saturating_sub(1));
+                    let end = messages.iter().rposition(|m| matches!(m, Message::Assistant(_) | Message::User { .. }))
+                        .map_or(0, |i| i + 1);
+                    let run = messages[..end].iter().rev().take_while(|m| !matches!(m, Message::User { .. })
+                        && !matches!(m, Message::Notice(n) if n.kind == super::super::NoticeKind::Idle));
+                    b.entries.retain(|slot| run.clone().any(|m| matches!(m, Message::Assistant(a)
+                        if a.id == slot.msg_id.as_ref()
+                            && matches!(a.parts.get(slot.part_idx as usize), Some(Part::Text { text }) if !text.is_blank()))));
                     b.entries.shrink_to_fit();
+                    self.collapse_if_empty();
                 }
             }
             AppendEvent::ClearAll => *self = Self::Empty,
