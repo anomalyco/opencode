@@ -1,7 +1,7 @@
 import { createEffect, type Accessor } from "solid-js"
 import type { createData } from "@opencode/client/solid"
 import type { ConfigFlag } from "@opencode/schema/config/flag"
-import { useData } from "@/runtime/server/current"
+import { useData } from "./current"
 
 type FlagData = Pick<ReturnType<typeof createData>, "location">
 

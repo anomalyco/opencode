@@ -1,11 +1,9 @@
 import type { UsageLimitsInfo } from "@opencode/client/promise"
 import { Button } from "@opencode/ui/button"
 import { useDialog } from "@opencode/ui/context/dialog"
-import { createSignal, onMount } from "solid-js"
-import { createLabFetch, createMemoryStorage, DialogLabRuntime } from "@/lab/dialog-runtime"
-import { useLocal } from "@/providers/models/selection"
-import type { Platform } from "@/runtime/platform/platform"
-import { GoOnboardingView, openGoOnboarding } from "./go-dialog"
+import { onMount } from "solid-js"
+import { DialogLabRuntime } from "@/lab/dialog-runtime"
+import { GoOnboardingView } from "./go-dialog"
 import { createGoMachine, type GoMachineState } from "./go-machine"
 
 const context = createGoMachine({ windowID: "lab-window" })
@@ -92,66 +90,3 @@ export const ActiveChooseModel = page({
   usage,
   needsModelChoice: true,
 })
-
-type Driven = "signed-out" | "browser-failed" | "signed-in"
-
-// The driven dialog against the Lab server: usage limits answer from `paid`, so a test can finish checkout.
-function DrivenLab(props: { scenario: Driven }) {
-  const [paid, setPaid] = createSignal(false)
-
-  const limits = () =>
-    props.scenario === "signed-in" ? { ...usage, go: paid() ? usage.go : undefined } : null
-
-  const platform: Platform = {
-    platform: "web",
-    openExternal() {},
-    openBrowser: async () => props.scenario !== "browser-failed",
-    restart: async () => {},
-    notify: async () => {},
-    storage: createMemoryStorage(),
-    fetch: Object.assign((input: RequestInfo | URL, init?: RequestInit) => createLabFetch([], limits())(input, init), {
-      preconnect: globalThis.fetch.preconnect,
-    }),
-  }
-
-  return (
-    <DialogLabRuntime platform={platform}>
-      <DrivenPage onPay={() => setPaid(true)} />
-    </DialogLabRuntime>
-  )
-}
-
-function DrivenPage(props: { onPay: () => void }) {
-  const dialog = useDialog()
-  const local = useLocal()
-
-  const open = () => openGoOnboarding(dialog, { selection: local.model })
-
-  onMount(() => {
-    local.model.set({ providerID: "opencode", modelID: "big-pickle" })
-    open()
-  })
-
-  return (
-    <div class="flex min-h-[560px] flex-col items-center justify-end gap-2">
-      <span data-testid="go-lab-model">{local.model.current()?.name}</span>
-      <Button variant="ghost-muted" data-testid="go-lab-pay" onClick={() => props.onPay()}>
-        Pay in Console
-      </Button>
-      <Button variant="ghost-muted" onClick={open}>
-        Open
-      </Button>
-    </div>
-  )
-}
-
-const driven = (scenario: Driven) => ({ render: () => <DrivenLab scenario={scenario} /> })
-
-/** The dialog with its driver, signed out. */
-export const Driven = driven("signed-out")
-
-/** Signed out, and the browser doesn't open for sign-in. */
-export const DrivenBrowserFailed = driven("browser-failed")
-
-/** Signed in to a workspace without Go; Pay in Console turns Go on. */
-export const DrivenSignedIn = driven("signed-in")

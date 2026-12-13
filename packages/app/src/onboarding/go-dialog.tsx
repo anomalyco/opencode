@@ -1,18 +1,15 @@
 import { Badge } from "@opencode/ui/badge"
 import { Button } from "@opencode/ui/button"
-import { useDialog } from "@opencode/ui/context/dialog"
 import { Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitleGroup } from "@opencode/ui/dialog"
 import { Icon } from "@opencode/ui/icon"
 import { Loader } from "@opencode/ui/loader"
 import { For, Match, Show, Switch, type JSX } from "solid-js"
 import { GoUpsellHero } from "@/providers/connect/go-upsell-hero"
 import { ProviderModelIcon } from "@/providers/models/provider-group"
-import type { ModelSelection } from "@/providers/models/selection"
 import { useLanguage } from "@/runtime/i18n/language"
 import { Track } from "@/usage/dialog"
 import { useUsageFormat } from "@/usage/format"
 import { goRows } from "@/usage/limits"
-import { createGoOnboarding } from "./go-driver"
 import type { GoMachineState, GoWorkspace } from "./go-machine"
 
 export type GoOnboardingAction =
@@ -25,30 +22,6 @@ export type GoOnboardingAction =
   | "switchWorkspace"
   | "viewUsage"
   | "chooseModel"
-  | "openSignIn"
-  | "copySignIn"
-
-/** Opens the Go dialog: sign-in, checkout in the browser, then "You're on Go". */
-export function openGoOnboarding(
-  dialog: ReturnType<typeof useDialog>,
-  options: { directory?: string; selection?: ModelSelection },
-) {
-  void dialog.show(() => <DialogGoOnboarding directory={options.directory} selection={options.selection} />)
-}
-
-export function DialogGoOnboarding(props: { directory?: string; selection?: ModelSelection }) {
-  const go = createGoOnboarding({ directory: props.directory, selection: props.selection })
-
-  return (
-    <GoOnboardingView
-      state={go.state()}
-      signedIn={go.signedIn()}
-      signInHelp={go.signInHelp()}
-      model={go.model()}
-      on={go.act}
-    />
-  )
-}
 
 const TEXT = "text-[13px] font-[440] leading-text-base tracking-[-0.04px] text-v2-text-text-muted"
 
@@ -58,8 +31,6 @@ export function GoOnboardingView(props: {
   state: GoMachineState
   /** The signed-in workspace's name, shown on the intro. */
   signedIn?: string
-  /** Set when sign-in's browser didn't open, so the dialog offers the sign-in link. */
-  signInHelp?: { copied: boolean }
   /** The selected Go model's name, shown once Go is active. */
   model?: string
   on: (action: GoOnboardingAction) => void
@@ -123,25 +94,8 @@ export function GoOnboardingView(props: {
           <Match when={narrow("signing-in")}>
             <Waiting
               title={language.t("go.onboarding.signingIn.title")}
-              body={language.t(
-                props.signInHelp ? "provider.connect.console.browserFailed" : "go.onboarding.signingIn.body",
-              )}
-              actions={
-                <>
-                  {action("common.cancel", "cancel")}
-                  <Show when={props.signInHelp}>
-                    {(help) => (
-                      <>
-                        {action(
-                          help().copied ? "provider.connect.console.linkCopied" : "provider.connect.console.copyLink",
-                          "copySignIn",
-                        )}
-                        {action("provider.connect.console.openBrowserAgain", "openSignIn", true)}
-                      </>
-                    )}
-                  </Show>
-                </>
-              }
+              body={language.t("go.onboarding.signingIn.body")}
+              actions={action("common.cancel", "cancel")}
             />
           </Match>
           <Match when={narrow("checking")}>
