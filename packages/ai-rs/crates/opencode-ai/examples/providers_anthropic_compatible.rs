@@ -11,7 +11,7 @@ mod example {
 
     pub async fn run_text(client: &Client) -> Result<String> {
         // #region anthropic-compatible
-        let model = anthropic_compatible::provider_with_id(
+        let model = anthropic_compatible::AnthropicCompatible::with_id(
             "minimax",
             "https://api.minimax.io/anthropic/v1",
         )
@@ -32,7 +32,7 @@ mod example {
     }
 
     pub async fn run_tool_loop(client: &Client) -> Result<String> {
-        let model = anthropic_compatible::provider_with_id(
+        let model = anthropic_compatible::AnthropicCompatible::with_id(
             "minimax",
             "https://api.minimax.io/anthropic/v1",
         )

@@ -1,4 +1,4 @@
-//! Google Vertex AI provider (`google_vertex::provider()`).
+//! Google Vertex AI provider ([`GoogleVertex`]).
 //!
 //! Port of `packages/ai/src/providers/google-vertex.ts` supporting all six Vertex language APIs:
 //! - `"generate-content"` (default): Gemini on Vertex (publisher models, tuned `endpoints/{id}`,
@@ -40,7 +40,7 @@ use crate::schema::finish::{FinishDetails, FinishReason};
 use crate::schema::messages::{AssistantContentPart, Message, UserContentPart};
 use crate::schema::options::{
     ExplicitCacheCapability, HttpOptions, NativeMetadata, NativeOptions, TimeoutConfig,
-    ToolSchemaSanitizer, ToolUpdateKind, deep_merge_json,
+    ToolSchemaSanitizer, ToolUpdateKind,
 };
 use crate::schema::request::Request;
 use crate::schema::tools::{ToolChoice, ToolDefinition, ToolEntry};
@@ -48,18 +48,28 @@ use crate::secret::Secret;
 use crate::transport::sse::{SseOptions, SseStream};
 use crate::transport::{BoxFuture, ExecutedResponse, RequestExecutor};
 
-pub const PROVIDER_ID: &str = "google-vertex";
-pub const METADATA_KEY: &str = "vertex";
-pub const EXPRESS_BASE_URL: &str = "https://aiplatform.googleapis.com/v1/publishers/google";
-const VERTEX_ANTHROPIC_VERSION: &str = "vertex-2023-10-16";
+pub(crate) const PROVIDER_ID: &str = "google-vertex";
+pub(crate) const METADATA_KEY: &str = "vertex";
+pub(crate) const EXPRESS_BASE_URL: &str = "https://aiplatform.googleapis.com/v1/publishers/google";
 
-const VERTEX_GEMINI_NATIVE_KEYS: &[&str] = &[
-    "cachedContent",
-    "safetySettings",
-    "serviceTier",
-    "thinkingConfig",
-    "labels",
-];
+pub use crate::protocols::gemini::{GeminiOptions, GeminiThinkingConfig, SafetySetting};
+#[cfg(feature = "image")]
+pub use crate::protocols::google_images::GoogleImageOptions;
+pub use crate::protocols::google_interactions::GoogleInteractionsOptions;
+#[cfg(feature = "image")]
+pub use crate::protocols::google_interactions_images::{
+    GoogleInteractionsImageAnnotation, GoogleInteractionsImageOptions,
+    GoogleInteractionsImageResponseFormat,
+};
+#[cfg(feature = "speech")]
+pub use crate::protocols::google_speech::GoogleSpeechOptions;
+#[cfg(feature = "transcription")]
+pub use crate::protocols::google_transcription::GoogleTranscriptionOptions;
+#[cfg(feature = "embedding")]
+pub use crate::protocols::google_vertex_embed_content::GoogleVertexEmbeddingOptions;
+#[cfg(feature = "embedding")]
+pub use crate::protocols::google_vertex_predict_embeddings::GoogleVertexPredictEmbeddingOptions;
+const VERTEX_ANTHROPIC_VERSION: &str = "vertex-2023-10-16";
 
 /// Compute the Vertex AI API hostname for `location`.
 pub(crate) fn vertex_host(location: &str) -> String {
@@ -77,10 +87,12 @@ fn is_tuned_model(model_id: &str) -> bool {
 }
 
 fn config_error(message: impl Into<String>) -> AiError {
-    AiError::new(AiErrorReason::ProviderConfiguration {
-        message: message.into(),
-        provider: PROVIDER_ID.into(),
-    })
+    AiError::new(
+        AiErrorReason::ProviderConfiguration {
+            provider: PROVIDER_ID.into(),
+        },
+        message.into(),
+    )
 }
 
 fn service_tier_header(request: &Request) -> BTreeMap<String, String> {
@@ -94,14 +106,166 @@ fn service_tier_header(request: &Request) -> BTreeMap<String, String> {
     headers
 }
 
-/// Start configuring a Google Vertex AI provider.
-pub fn provider() -> VertexProviderBuilder {
-    VertexProviderBuilder::default()
+define_provider_handle! {
+    /// Typed Google Vertex AI provider handle serving Gemini GenerateContent, Interactions,
+    /// OpenAI Chat/Responses, Anthropic Messages, Mistral, images, embeddings, speech, and
+    /// transcription.
+    ///
+    /// Model constructors return `Result<Model>` because Vertex resolves regional/project/Express
+    /// endpoints per model ID and validates configuration (e.g. missing project or tuned model
+    /// under Express Mode) without panicking.
+    pub struct GoogleVertex;
+}
+impl_provider_default_from_env!(GoogleVertex);
+
+impl GoogleVertex {
+    /// Build a Google Vertex AI provider using ambient GCP environment settings
+    /// (`GOOGLE_VERTEX_PROJECT`, `GOOGLE_VERTEX_LOCATION`, `GOOGLE_VERTEX_API_KEY`, or ADC).
+    pub fn from_env() -> Self {
+        Self::builder().build()
+    }
+
+    /// Start configuring a Google Vertex AI provider (`project`, `location`, `api_key`, `access_token`, ...).
+    pub fn builder() -> GoogleVertexBuilder {
+        GoogleVertexBuilder::default()
+    }
+
+    /// Build a default (`generate-content`) Vertex language [`Model`].
+    pub fn model(&self, model_id: impl Into<crate::schema::ids::ModelId>) -> Result<Model> {
+        self.inner.try_model(model_id)
+    }
+
+    /// Build a Vertex language [`Model`] with explicit API selection and/or overrides.
+    pub fn model_with(
+        &self,
+        model_id: impl Into<crate::schema::ids::ModelId>,
+        definition: ModelDefinition,
+    ) -> Result<Model> {
+        self.inner.try_model_with(model_id, definition)
+    }
+
+    /// Build a Vertex Gemini GenerateContent [`Model`].
+    pub fn gemini(&self, model_id: impl Into<crate::schema::ids::ModelId>) -> Result<Model> {
+        self.inner
+            .try_model_with(model_id, ModelDefinition::api("generate-content"))
+    }
+
+    /// Build a Vertex Google Interactions [`Model`].
+    pub fn interactions(&self, model_id: impl Into<crate::schema::ids::ModelId>) -> Result<Model> {
+        self.inner
+            .try_model_with(model_id, ModelDefinition::api("interactions"))
+    }
+
+    /// Build a Vertex OpenAI-compatible Chat Completions [`Model`].
+    pub fn chat(&self, model_id: impl Into<crate::schema::ids::ModelId>) -> Result<Model> {
+        self.inner
+            .try_model_with(model_id, ModelDefinition::api("chat-completions"))
+    }
+
+    /// Build a Vertex Open Responses [`Model`].
+    pub fn responses(&self, model_id: impl Into<crate::schema::ids::ModelId>) -> Result<Model> {
+        self.inner
+            .try_model_with(model_id, ModelDefinition::api("responses"))
+    }
+
+    /// Build a Vertex Anthropic Messages (Claude on Vertex) [`Model`].
+    pub fn messages(&self, model_id: impl Into<crate::schema::ids::ModelId>) -> Result<Model> {
+        self.inner
+            .try_model_with(model_id, ModelDefinition::api("messages"))
+    }
+
+    /// Build a Vertex Mistral [`Model`].
+    pub fn mistral(&self, model_id: impl Into<crate::schema::ids::ModelId>) -> Result<Model> {
+        self.inner
+            .try_model_with(model_id, ModelDefinition::api("mistral-chat"))
+    }
+
+    /// Build a Vertex default image [`Model`].
+    #[cfg(feature = "image")]
+    pub fn image(&self, model_id: impl Into<crate::schema::ids::ModelId>) -> Result<Model> {
+        self.inner.try_image(model_id)
+    }
+
+    /// Build a Vertex Google Interactions image [`Model`].
+    #[cfg(feature = "image")]
+    pub fn interactions_image(
+        &self,
+        model_id: impl Into<crate::schema::ids::ModelId>,
+    ) -> Result<Model> {
+        self.inner
+            .try_image_with(model_id, ModelDefinition::api("interactions-images"))
+    }
+
+    /// Build a Vertex image [`Model`] with explicit API selection and/or overrides.
+    #[cfg(feature = "image")]
+    pub fn image_with(
+        &self,
+        model_id: impl Into<crate::schema::ids::ModelId>,
+        definition: ModelDefinition,
+    ) -> Result<Model> {
+        self.inner.try_image_with(model_id, definition)
+    }
+
+    /// Build a Vertex embedding [`Model`]: selects `google-vertex-embed-content` for
+    /// `gemini-embedding-2*` and `google-vertex-predict-embeddings` for all other models.
+    #[cfg(feature = "embedding")]
+    pub fn embedding(&self, model_id: impl Into<crate::schema::ids::ModelId>) -> Result<Model> {
+        let id = model_id.into();
+        let api_name = if id.as_str().starts_with("gemini-embedding-2") {
+            "google-vertex-embed-content"
+        } else {
+            "google-vertex-predict-embeddings"
+        };
+        self.inner
+            .try_embedding_with(id, ModelDefinition::api(api_name))
+    }
+
+    /// Build a Vertex embedding [`Model`] with explicit API selection and/or overrides.
+    #[cfg(feature = "embedding")]
+    pub fn embedding_with(
+        &self,
+        model_id: impl Into<crate::schema::ids::ModelId>,
+        definition: ModelDefinition,
+    ) -> Result<Model> {
+        self.inner.try_embedding_with(model_id, definition)
+    }
+
+    /// Build a Vertex speech [`Model`].
+    #[cfg(feature = "speech")]
+    pub fn speech(&self, model_id: impl Into<crate::schema::ids::ModelId>) -> Result<Model> {
+        self.inner.try_speech(model_id)
+    }
+
+    /// Build a Vertex speech [`Model`] with explicit overrides.
+    #[cfg(feature = "speech")]
+    pub fn speech_with(
+        &self,
+        model_id: impl Into<crate::schema::ids::ModelId>,
+        definition: ModelDefinition,
+    ) -> Result<Model> {
+        self.inner.try_speech_with(model_id, definition)
+    }
+
+    /// Build a Vertex transcription [`Model`].
+    #[cfg(feature = "transcription")]
+    pub fn transcription(&self, model_id: impl Into<crate::schema::ids::ModelId>) -> Result<Model> {
+        self.inner.try_transcription(model_id)
+    }
+
+    /// Build a Vertex transcription [`Model`] with explicit overrides.
+    #[cfg(feature = "transcription")]
+    pub fn transcription_with(
+        &self,
+        model_id: impl Into<crate::schema::ids::ModelId>,
+        definition: ModelDefinition,
+    ) -> Result<Model> {
+        self.inner.try_transcription_with(model_id, definition)
+    }
 }
 
-/// Hand-written builder for the Google Vertex AI [`Provider`].
+/// Hand-written builder for the Google Vertex AI [`GoogleVertex`] provider.
 #[derive(Clone, Default)]
-pub struct VertexProviderBuilder {
+pub struct GoogleVertexBuilder {
     project: Option<String>,
     location: Option<String>,
     base_url: Option<String>,
@@ -113,37 +277,47 @@ pub struct VertexProviderBuilder {
     native_defaults: NativeOptions,
 }
 
-impl VertexProviderBuilder {
+impl GoogleVertexBuilder {
+    /// Set project.
     pub fn project(mut self, project: impl Into<String>) -> Self {
         self.project = Some(project.into());
         self
     }
 
+    /// Set location.
     pub fn location(mut self, location: impl Into<String>) -> Self {
         self.location = Some(location.into());
         self
     }
 
+    /// Set base URL.
     pub fn base_url(mut self, base_url: impl Into<String>) -> Self {
         self.base_url = Some(base_url.into());
         self
     }
 
+    /// Set access token.
     pub fn access_token(mut self, token: impl Into<Secret>) -> Self {
         self.access_token = Some(token.into());
         self
     }
 
+    /// Set API key.
     pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
-        self.api_key = Some(key.into());
+        let secret = key.into();
+        if !secret.expose().is_empty() {
+            self.api_key = Some(secret);
+        }
         self
     }
 
+    /// Set auth.
     pub fn auth(mut self, auth: AuthSource) -> Self {
         self.custom_auth = Some(auth);
         self
     }
 
+    /// Set labels.
     pub fn labels(
         mut self,
         labels: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
@@ -157,30 +331,28 @@ impl VertexProviderBuilder {
         self
     }
 
+    /// Set service tier.
     pub fn service_tier(mut self, tier: impl Into<String>) -> Self {
         self.native_defaults
             .insert("serviceTier".into(), Value::String(tier.into()));
         self
     }
 
+    /// Set header.
     pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.headers
             .insert(name.into().to_ascii_lowercase(), value.into());
         self
     }
 
+    /// Set HTTP.
     pub fn http(mut self, http: HttpOptions) -> Self {
         self.http = self.http.merge(&http);
         self
     }
 
-    pub fn native(mut self, defaults: impl Into<NativeOptions>) -> Self {
-        deep_merge_json(&mut self.native_defaults, defaults.into());
-        self
-    }
-
-    /// Build a Vertex [`Provider`] serving all 6 language APIs.
-    pub fn build(self) -> Provider {
+    /// Build a Vertex [`GoogleVertex`] provider serving all 6 language APIs.
+    pub fn build(self) -> GoogleVertex {
         let read_env = |name: &str| std::env::var(name).ok();
 
         let invalid: Option<&'static str> = if self.api_key.is_some()
@@ -371,7 +543,7 @@ impl VertexProviderBuilder {
 
         let interactions_api = Api::language("interactions", Arc::new(VertexInteractionsProtocol))
             .with(|o| {
-                o.base_url_fn = Some(interactions_url);
+                o.base_url_fn = Some(interactions_url.clone());
                 o.auth = Some(express_or_oauth_auth.clone());
                 o.query.insert("alt".into(), "sse".into());
             });
@@ -410,6 +582,53 @@ impl VertexProviderBuilder {
             .http(self.http)
             .native_defaults(self.native_defaults);
 
+        #[cfg(feature = "image")]
+        {
+            let google_img_api = crate::protocols::google_images::api().with(|o| {
+                o.base_url_fn = Some(publisher_url.clone());
+                o.auth = Some(express_or_oauth_auth.clone());
+            });
+            let interactions_img_api =
+                crate::protocols::google_interactions_images::api().with(|o| {
+                    o.base_url_fn = Some(interactions_url.clone());
+                    o.auth = Some(express_or_oauth_auth.clone());
+                });
+            builder = builder.api(google_img_api).api(interactions_img_api);
+        }
+        #[cfg(feature = "embedding")]
+        {
+            let is_express = express_key.is_some();
+            let has_explicit_base = base_url_opt.is_some();
+            let publisher_for_embed = publisher_url.clone();
+            let embed_content_url: BaseUrlFn = Arc::new(move |model_id: &str| {
+                if let Some(msg) = invalid {
+                    return Err(config_error(msg));
+                }
+                if is_express && !has_explicit_base && !is_tuned_model(model_id) {
+                    return Err(config_error(
+                        "Google Vertex embedContent does not support Express Mode API keys; use project credentials",
+                    ));
+                }
+                publisher_for_embed(model_id)
+            });
+            let predict_api = crate::protocols::google_vertex_predict_embeddings::api().with(|o| {
+                o.base_url_fn = Some(publisher_url.clone());
+                o.auth = Some(express_or_oauth_auth.clone());
+                o.max_values = Some(Arc::new(|model_id| {
+                    Some(if model_id.starts_with("gemini-embedding-001") {
+                        1
+                    } else {
+                        crate::protocols::google_vertex_predict_embeddings::MAX_INSTANCES
+                    })
+                }));
+            });
+            let embed_content_api =
+                crate::protocols::google_vertex_embed_content::api().with(|o| {
+                    o.base_url_fn = Some(embed_content_url);
+                    o.auth = Some(express_or_oauth_auth.clone());
+                });
+            builder = builder.api(predict_api).api(embed_content_api);
+        }
         #[cfg(feature = "speech")]
         {
             let speech_api = crate::protocols::google_speech::api().with(|o| {
@@ -431,21 +650,7 @@ impl VertexProviderBuilder {
             builder = builder.header(k, v);
         }
 
-        builder.build_builtin()
-    }
-
-    /// Convenience: build and return a default (`generate-content`) Vertex [`Model`].
-    pub fn model(self, model_id: impl Into<crate::schema::ids::ModelId>) -> Model {
-        self.build().model(model_id)
-    }
-
-    /// Convenience: build and return a Vertex [`Model`] on a specific API.
-    pub fn model_with(
-        self,
-        model_id: impl Into<crate::schema::ids::ModelId>,
-        def: ModelDefinition,
-    ) -> Result<Model> {
-        self.build().model_with(model_id, def)
+        GoogleVertex::from_provider(builder.build_builtin())
     }
 }
 
@@ -464,27 +669,11 @@ impl AuthResolver for VertexHybridAuth {
     ) -> BoxFuture<'a, Result<Vec<(String, String)>>> {
         Box::pin(async move {
             if let Some(key) = override_key {
-                let raw = key.expose();
-                if raw.trim().is_empty() {
-                    return Err(AiError::new(AiErrorReason::Authentication {
-                        message: "Explicit API key is empty".into(),
-                        body: None,
-                        http: None,
-                        code: Some(format!("missing_{provider}_api_key")),
-                    }));
-                }
+                let raw = crate::provider::validate_explicit_key(provider, key)?;
                 return Ok(vec![("x-goog-api-key".into(), raw.to_owned())]);
             }
             if let Some(key) = &self.express_key {
-                let raw = key.expose();
-                if raw.trim().is_empty() {
-                    return Err(AiError::new(AiErrorReason::Authentication {
-                        message: "Explicit API key is empty".into(),
-                        body: None,
-                        http: None,
-                        code: Some(format!("missing_{provider}_api_key")),
-                    }));
-                }
+                let raw = crate::provider::validate_explicit_key(provider, key)?;
                 return Ok(vec![("x-goog-api-key".into(), raw.to_owned())]);
             }
             self.oauth.resolve_async(provider, None).await
@@ -497,27 +686,11 @@ impl AuthResolver for VertexHybridAuth {
         override_key: Option<&Secret>,
     ) -> Result<Vec<(String, String)>> {
         if let Some(key) = override_key {
-            let raw = key.expose();
-            if raw.trim().is_empty() {
-                return Err(AiError::new(AiErrorReason::Authentication {
-                    message: "Explicit API key is empty".into(),
-                    body: None,
-                    http: None,
-                    code: Some(format!("missing_{provider}_api_key")),
-                }));
-            }
+            let raw = crate::provider::validate_explicit_key(provider, key)?;
             return Ok(vec![("x-goog-api-key".into(), raw.to_owned())]);
         }
         if let Some(key) = &self.express_key {
-            let raw = key.expose();
-            if raw.trim().is_empty() {
-                return Err(AiError::new(AiErrorReason::Authentication {
-                    message: "Explicit API key is empty".into(),
-                    body: None,
-                    http: None,
-                    code: Some(format!("missing_{provider}_api_key")),
-                }));
-            }
+            let raw = crate::provider::validate_explicit_key(provider, key)?;
             return Ok(vec![("x-goog-api-key".into(), raw.to_owned())]);
         }
         Ok(self.oauth.resolve(provider, None)?.into_iter().collect())
@@ -546,14 +719,6 @@ impl LanguageProtocol for VertexGeminiProtocol {
         } else {
             Cow::Owned(format!("/models/{model}:streamGenerateContent?alt=sse"))
         }
-    }
-
-    fn native_keys(&self) -> &'static [&'static str] {
-        VERTEX_GEMINI_NATIVE_KEYS
-    }
-
-    fn native_field(&self) -> Option<&'static str> {
-        Some("generationConfig")
     }
 
     fn extra_headers(
@@ -618,10 +783,6 @@ impl LanguageProtocol for VertexInteractionsProtocol {
 
     fn path(&self) -> &'static str {
         "/interactions"
-    }
-
-    fn native_keys(&self) -> &'static [&'static str] {
-        google_interactions::NATIVE_KEYS
     }
 
     fn extra_headers(
@@ -694,10 +855,6 @@ impl LanguageProtocol for VertexMessagesProtocol {
         Cow::Owned(format!("/{}:streamRawPredict", request.model.id()))
     }
 
-    fn native_keys(&self) -> &'static [&'static str] {
-        anthropic_messages::AnthropicMessagesProtocol.native_keys()
-    }
-
     fn fixed_headers(&self) -> &'static [(&'static str, &'static str)] {
         anthropic_messages::AnthropicMessagesProtocol.fixed_headers()
     }
@@ -741,18 +898,6 @@ impl LanguageProtocol for VertexMessagesProtocol {
 // 4. Vertex OpenAI Responses Protocol (`/responses`, stateless `store: false`)
 // =============================================================================
 
-const VERTEX_RESPONSES_NATIVE_KEYS: &[&str] = &[
-    "store",
-    "reasoningEffort",
-    "reasoningSummary",
-    "textVerbosity",
-    "serviceTier",
-    "parallelToolCalls",
-    "metadata",
-    "include",
-    "previousResponseId",
-];
-
 struct VertexResponsesProtocol;
 
 impl LanguageProtocol for VertexResponsesProtocol {
@@ -762,10 +907,6 @@ impl LanguageProtocol for VertexResponsesProtocol {
 
     fn path(&self) -> &'static str {
         "/responses"
-    }
-
-    fn native_keys(&self) -> &'static [&'static str] {
-        VERTEX_RESPONSES_NATIVE_KEYS
     }
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
@@ -1196,17 +1337,15 @@ impl LanguageProtocol for VertexResponsesProtocol {
                                         .and_then(Value::as_str)
                                         .unwrap_or("Vertex Responses stream error")
                                         .to_owned();
-                                    let err = AiError::new(classify_provider_failure(
-                                        ProviderFailureInput {
-                                            message: msg,
-                                            status: None,
-                                            raw_body: Some(frame.data),
-                                            data: Some(val),
-                                            http: Some(st.http.clone()),
-                                            retry_after_ms: None,
-                                            rate_limit: None,
-                                        },
-                                    ));
+                                    let err = classify_provider_failure(ProviderFailureInput {
+                                        message: msg,
+                                        status: None,
+                                        raw_body: Some(frame.data),
+                                        data: Some(val),
+                                        http: Some(st.http.clone()),
+                                        retry_after_ms: None,
+                                        rate_limit: None,
+                                    });
                                     return Some((Err(err), (sse, st, pending, include_raw)));
                                 }
                                 _ => {}
@@ -1219,16 +1358,14 @@ impl LanguageProtocol for VertexResponsesProtocol {
                         None => {
                             st.finished = true;
                             return Some((
-                                Err(AiError::new(AiErrorReason::Provider {
-                                    message:
-                                        "Vertex Responses stream ended without response.completed"
-                                            .into(),
-                                    body: None,
-                                    http: Some(st.http.clone()),
-                                    code: None,
-                                    problem: ProviderProblem::IncompleteStream,
-                                    retry_after_ms: None,
-                                })),
+                                Err(AiError::new(
+                                    AiErrorReason::Provider {
+                                        problem: ProviderProblem::IncompleteStream,
+                                        retry_after: None,
+                                    },
+                                    "Vertex Responses stream ended without response.completed",
+                                )
+                                .with_http(Some(st.http.clone()))),
                                 (sse, st, pending, include_raw),
                             ));
                         }
@@ -1243,16 +1380,6 @@ impl LanguageProtocol for VertexResponsesProtocol {
 // =============================================================================
 // 5. Vertex Mistral Chat Protocol (`:streamRawPredict`, omits `prompt_cache_key`)
 // =============================================================================
-
-const VERTEX_MISTRAL_NATIVE_KEYS: &[&str] = &[
-    "safePrompt",
-    "documentImageLimit",
-    "documentPageLimit",
-    "parallelToolCalls",
-    "reasoningEffort",
-    "promptMode",
-    "promptCacheKey",
-];
 
 fn normalize_mistral_tool_id(id: &str) -> String {
     let mut cleaned: String = id
@@ -1279,10 +1406,6 @@ impl LanguageProtocol for VertexMistralProtocol {
 
     fn path_for(&self, request: &Request) -> Cow<'static, str> {
         Cow::Owned(format!("/{}:streamRawPredict", request.model.id()))
-    }
-
-    fn native_keys(&self) -> &'static [&'static str] {
-        VERTEX_MISTRAL_NATIVE_KEYS
     }
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
@@ -1592,16 +1715,15 @@ impl LanguageProtocol for VertexMistralProtocol {
                                     .get("code")
                                     .and_then(Value::as_u64)
                                     .and_then(|n| u16::try_from(n).ok());
-                                let err =
-                                    AiError::new(classify_provider_failure(ProviderFailureInput {
-                                        message: msg,
-                                        status,
-                                        raw_body: Some(frame.data),
-                                        data: Some(val),
-                                        http: Some(st.http.clone()),
-                                        retry_after_ms: None,
-                                        rate_limit: None,
-                                    }));
+                                let err = classify_provider_failure(ProviderFailureInput {
+                                    message: msg,
+                                    status,
+                                    raw_body: Some(frame.data),
+                                    data: Some(val),
+                                    http: Some(st.http.clone()),
+                                    retry_after_ms: None,
+                                    rate_limit: None,
+                                });
                                 return Some((Err(err), (sse, st, pending, include_raw)));
                             }
                             if let Some(u) = val.get("usage").and_then(Value::as_object) {
@@ -1709,23 +1831,23 @@ impl LanguageProtocol for VertexMistralProtocol {
                                         "content_filter" => FinishReason::ContentFilter,
                                         "error" | "network_error" => {
                                             st.finished = true;
-                                            let err = AiError::new(AiErrorReason::Provider {
-                                                message: format!(
-                                                    "Mistral Chat stopped with {raw_reason}"
-                                                ),
-                                                body: Some(frame.data.clone()),
-                                                http: Some(st.http.clone()),
-                                                code: reported_code(
-                                                    Some(&frame.data),
-                                                    Some(&st.http),
-                                                ),
-                                                problem: if raw_reason == "network_error" {
-                                                    ProviderProblem::Internal
-                                                } else {
-                                                    ProviderProblem::Unknown
+                                            let err = AiError::new(
+                                                AiErrorReason::Provider {
+                                                    problem: if raw_reason == "network_error" {
+                                                        ProviderProblem::Internal
+                                                    } else {
+                                                        ProviderProblem::Unknown
+                                                    },
+                                                    retry_after: None,
                                                 },
-                                                retry_after_ms: None,
-                                            });
+                                                format!("Mistral Chat stopped with {raw_reason}"),
+                                            )
+                                            .with_body(Some(frame.data.clone()))
+                                            .with_http(Some(st.http.clone()))
+                                            .with_code(reported_code(
+                                                Some(&frame.data),
+                                                Some(&st.http),
+                                            ));
                                             return Some((
                                                 Err(err),
                                                 (sse, st, pending, include_raw),
@@ -1756,14 +1878,14 @@ impl LanguageProtocol for VertexMistralProtocol {
 
         fn finalize_mistral(st: &mut State, pending: &mut VecDeque<StreamEvent>) -> Result<()> {
             let Some(mut finish) = st.finish.take() else {
-                return Err(AiError::new(AiErrorReason::Provider {
-                    message: "Mistral Chat stream ended without finish_reason".into(),
-                    body: None,
-                    http: Some(st.http.clone()),
-                    code: None,
-                    problem: ProviderProblem::IncompleteStream,
-                    retry_after_ms: None,
-                }));
+                return Err(AiError::new(
+                    AiErrorReason::Provider {
+                        problem: ProviderProblem::IncompleteStream,
+                        retry_after: None,
+                    },
+                    "Mistral Chat stream ended without finish_reason",
+                )
+                .with_http(Some(st.http.clone())));
             };
             if st.text_started {
                 st.text_started = false;

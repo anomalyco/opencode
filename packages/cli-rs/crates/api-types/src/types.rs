@@ -552,7 +552,8 @@ pub struct PluginGuiInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct PluginGuiBundle {
-    pub code: String,
+    pub directory: String,
+    pub manifest: String,
     pub revision: String,
     pub options: IndexMap<String, serde_json::Value>,
 }
@@ -5642,6 +5643,31 @@ pub struct ModelCompatibility {
     pub media_input: Option<ModelMediaInput>,
 }
 
+literal_enum! {
+ModelRealtimeTransportsItem {
+    Webrtc => "webrtc",
+    Websocket => "websocket",
+}
+}
+
+literal_enum! {
+/// `Model.RealtimeAuth`
+ModelRealtimeAuth {
+    Ephemeral => "ephemeral",
+    None => "none",
+    Direct => "direct",
+}
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ModelRealtime {
+    pub protocol: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transports: Option<Vec<ModelRealtimeTransportsItem>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<ModelRealtimeAuth>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ModelSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5787,6 +5813,8 @@ pub struct ModelInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub package: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub realtime: Option<ModelRealtime>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<ModelSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub headers: Option<IndexMap<String, String>>,
@@ -5890,6 +5918,45 @@ pub struct GenerateImageResult {
 
 /// Output of `Client::experimental_generate_image`.
 pub type ExperimentalGenerateImageOutput = GenerateImageResult;
+
+/// Input of `Client::experimental_generate_speech`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalGenerateSpeechInput {
+    pub model: ModelRef,
+    pub text: String,
+    pub voice: Option<String>,
+    pub format: Option<String>,
+    pub speed: Option<f64>,
+    pub language: Option<String>,
+    pub instructions: Option<String>,
+}
+
+/// Input of `Client::experimental_generate_transcription`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalGenerateTranscriptionInput {
+    pub model: ModelRef,
+    pub audio: GenerateFile,
+    pub language: Option<String>,
+    pub prompt: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct GenerateTranscriptionResult {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
+    pub duration: Option<f64>,
+    #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
+    pub cost: Option<MoneyUSD>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<GenerateUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native: Option<GenerateNative>,
+}
+
+/// Output of `Client::experimental_generate_transcription`.
+pub type ExperimentalGenerateTranscriptionOutput = GenerateTranscriptionResult;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct GenerateImageFile {
@@ -9183,6 +9250,27 @@ pub struct JobTime {
     pub completed: Option<f64>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct JobProgress {
+    #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
+    pub progress: Option<f64>,
+    #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
+    pub total: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+    #[serde(
+        rename = "etaSeconds",
+        default,
+        serialize_with = "crate::ser::option_number",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub eta_seconds: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previews: Option<Vec<String>>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct JobShell {
     pub kind: tag::Shell,
@@ -9193,6 +9281,8 @@ pub struct JobShell {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub time: JobTime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<JobProgress>,
     #[serde(rename = "shellID")]
     pub shell_id: String,
     pub command: String,
@@ -9208,6 +9298,8 @@ pub struct JobSubagent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub time: JobTime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<JobProgress>,
     #[serde(rename = "childSessionID")]
     pub child_session_id: SessionID,
     pub agent: String,
@@ -9224,6 +9316,8 @@ pub struct JobImage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub time: JobTime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<JobProgress>,
     pub path: String,
     pub model: String,
 }
@@ -9238,6 +9332,8 @@ pub struct JobVideo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub time: JobTime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<JobProgress>,
     pub path: String,
 }
 
@@ -9251,6 +9347,8 @@ pub struct JobCodeMode {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub time: JobTime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<JobProgress>,
 }
 
 /// `Job.Info`, tagged by `kind`.
@@ -9380,6 +9478,18 @@ impl JobInfo {
             Self::Image(value) => value.time.completed,
             Self::Video(value) => value.time.completed,
             Self::Codemode(value) => value.time.completed,
+            Self::Unknown(_) => None,
+        }
+    }
+
+    /// The `progress` field, of the members that have it.
+    pub fn progress(&self) -> Option<&JobProgress> {
+        match self {
+            Self::Shell(value) => value.progress.as_ref(),
+            Self::Subagent(value) => value.progress.as_ref(),
+            Self::Image(value) => value.progress.as_ref(),
+            Self::Video(value) => value.progress.as_ref(),
+            Self::Codemode(value) => value.progress.as_ref(),
             Self::Unknown(_) => None,
         }
     }
@@ -14310,6 +14420,8 @@ pub struct ConfigEntryDocumentInfoProvidersValueModelsValue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub package: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub realtime: Option<ModelRealtime>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<ConfigModelSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub headers: Option<IndexMap<String, String>>,
@@ -14433,6 +14545,8 @@ impl ConfigEntryDocumentInfoIdentitiesValue {
 pub struct ConfigEntryDocumentInfoExperimentalVideoGenerateObject {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<ConfigEntryDocumentInfoModel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -14451,6 +14565,39 @@ impl<'de> Deserialize<'de> for ConfigEntryDocumentInfoExperimentalVideoGenerate 
 }
 
 impl ConfigEntryDocumentInfoExperimentalVideoGenerate {
+    fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
+        if let Ok(member) = raw.decode() {
+            return Ok(Self::Bool(member));
+        }
+        if let Ok(member) = raw.decode() {
+            return Ok(Self::Object(member));
+        }
+        raw.unknown().map(Self::Unknown)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ConfigEntryDocumentInfoExperimentalImageGenerateObject {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<ConfigEntryDocumentInfoModel>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum ConfigEntryDocumentInfoExperimentalImageGenerate {
+    Bool(bool),
+    Object(ConfigEntryDocumentInfoExperimentalImageGenerateObject),
+    /// A shape this client does not know, kept as it arrived.
+    Unknown(serde_json::Value),
+}
+
+impl<'de> Deserialize<'de> for ConfigEntryDocumentInfoExperimentalImageGenerate {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::de::union(deserializer, Self::from_raw)
+    }
+}
+
+impl ConfigEntryDocumentInfoExperimentalImageGenerate {
     fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
         if let Ok(member) = raw.decode() {
             return Ok(Self::Bool(member));
@@ -14539,6 +14686,8 @@ pub struct ConfigEntryDocumentInfoExperimental {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full_codemode: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codemode_wait: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codemode_repl: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codemode_shell_timeout: Option<bool>,
@@ -14559,15 +14708,9 @@ pub struct ConfigEntryDocumentInfoExperimental {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sqlite_fts: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub litellm: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub portkey: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kong: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser_stream_tunnel: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub identities: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rich_media: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -14581,7 +14724,7 @@ pub struct ConfigEntryDocumentInfoExperimental {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub part_rows: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub image_generate: Option<ConfigEntryDocumentInfoExperimentalVideoGenerate>,
+    pub image_generate: Option<ConfigEntryDocumentInfoExperimentalImageGenerate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent_depth: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

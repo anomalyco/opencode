@@ -2,8 +2,9 @@ import type { Effect, Schema, Stream } from "effect"
 import type * as PromiseModule from "../src/index.js"
 import type { Client, GenerationStatus, Poll, PromiseRequest, RunOptions } from "../src/index.js"
 import type * as EffectModule from "../src/effect.js"
-import type { ai } from "../src/effect.js"
+import type { ai, Media } from "../src/effect.js"
 import type { Json, JsonObject } from "../src/schema/options.js"
+import type { deepgram, elevenlabs, openai, xai } from "../src/providers.js"
 
 // The Promise `ai` mirrors the Effect `ai`: same namespaces, methods, arguments and results. The only allowed differences
 // are `RunOptions` (`signal`, `middleware`) in place of the Effect-typed `http` middleware, polling and request `http` time
@@ -131,3 +132,65 @@ export type Checks = [
   Assert<Drift<PromiseAI["speech"], EffectAI["speech"]>>,
   Assert<Drift<PromiseAI["transcription"], EffectAI["transcription"]>>,
 ]
+
+declare const promiseAI: PromiseAI
+declare const openaiImage: ReturnType<ReturnType<typeof openai>["image"]>
+declare const xaiVideo: ReturnType<ReturnType<typeof xai>["video"]>
+declare const elevenlabsSpeech: ReturnType<ReturnType<typeof elevenlabs>["speech"]>
+declare const deepgramTranscription: ReturnType<ReturnType<typeof deepgram>["transcription"]>
+declare const audioAsset: Media.Asset
+
+// Pre-built media requests remain accepted by Promise media calls.
+void promiseAI.image.generate(promiseAI.image.request({ model: openaiImage, prompt: "cat" }))
+void promiseAI.image.stream(promiseAI.image.request({ model: openaiImage, prompt: "cat" }))
+void promiseAI.image.start(promiseAI.image.request({ model: openaiImage, prompt: "cat" }))
+void promiseAI.video.generate(promiseAI.video.request({ model: xaiVideo, prompt: "cat" }))
+void promiseAI.video.stream(promiseAI.video.request({ model: xaiVideo, prompt: "cat" }))
+void promiseAI.video.start(promiseAI.video.request({ model: xaiVideo, prompt: "cat" }))
+void promiseAI.speech.generate(promiseAI.speech.request({ model: elevenlabsSpeech, text: "hi" }))
+void promiseAI.speech.stream(promiseAI.speech.request({ model: elevenlabsSpeech, text: "hi" }))
+void promiseAI.transcription.generate(
+  promiseAI.transcription.request({ model: deepgramTranscription, audio: "https://example.com/a.mp3" }),
+)
+void promiseAI.transcription.stream(
+  promiseAI.transcription.request({ model: deepgramTranscription, audio: "https://example.com/a.mp3" }),
+)
+void promiseAI.transcription.start(
+  promiseAI.transcription.request({ model: deepgramTranscription, audio: "https://example.com/a.mp3" }),
+)
+
+// Promise media calls infer and check model-specific `native` options (not widened by an unparameterized request union).
+// @ts-expect-error quality must match the image model's native options
+void promiseAI.image.generate({ model: openaiImage, prompt: "cat", native: { quality: 12345 } })
+// @ts-expect-error quality must match the image model's native options
+void promiseAI.image.stream({ model: openaiImage, prompt: "cat", native: { quality: 12345 } })
+// @ts-expect-error quality must match the image model's native options
+void promiseAI.image.start({ model: openaiImage, prompt: "cat", native: { quality: 12345 } })
+// @ts-expect-error mode must match the video model's native options
+void promiseAI.video.generate({ model: xaiVideo, prompt: "cat", native: { mode: 12345 } })
+// @ts-expect-error mode must match the video model's native options
+void promiseAI.video.stream({ model: xaiVideo, prompt: "cat", native: { mode: 12345 } })
+// @ts-expect-error mode must match the video model's native options
+void promiseAI.video.start({ model: xaiVideo, prompt: "cat", native: { mode: 12345 } })
+void promiseAI.speech.generate({
+  model: elevenlabsSpeech,
+  text: "hi",
+  // @ts-expect-error voice_settings.stability must be a number
+  native: { voice_settings: { stability: "high" } },
+})
+// @ts-expect-error voice_settings.stability must be a number
+void promiseAI.speech.stream({ model: elevenlabsSpeech, text: "hi", native: { voice_settings: { stability: "high" } } })
+void promiseAI.transcription.generate({
+  model: deepgramTranscription,
+  audio: audioAsset,
+  // @ts-expect-error keyterm must be a string array
+  native: { keyterm: "OpenCode" },
+})
+void promiseAI.transcription.stream({
+  model: deepgramTranscription,
+  audio: audioAsset,
+  // @ts-expect-error keyterm must be a string array
+  native: { keyterm: "OpenCode" },
+})
+// @ts-expect-error keyterm must be a string array
+void promiseAI.transcription.start({ model: deepgramTranscription, audio: audioAsset, native: { keyterm: "OpenCode" } })

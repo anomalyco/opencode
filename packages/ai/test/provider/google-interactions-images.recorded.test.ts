@@ -9,7 +9,7 @@ import { recordedTests } from "../recorded-test.js"
 // `gemini-nano-banana-3`, Google's closest GA image model on `/v1beta/interactions`.
 const model = Google.google({
   apiKey: process.env.GEMINI_API_KEY ?? "fixture",
-}).image("gemini-nano-banana-3", { api: "google-interactions-images" })
+}).image("gemini-nano-banana-3", { api: "interactions-images" })
 
 const pollInterval = process.env.RECORD === "true" ? "3 seconds" : 0
 

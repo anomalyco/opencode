@@ -30,22 +30,27 @@ const MULTIPART_MODEL_PREFIX: &str = "@cf/black-forest-labs/flux-2-";
 /// Typed native options for Cloudflare Workers AI Run API image models.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CloudflareWorkersAiImageOptions {
+    /// Width.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub width: Option<u32>,
+    /// Height.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub height: Option<u32>,
+    /// Best-effort deterministic sampling seed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seed: Option<i64>,
+    /// Completed step responses in execution order.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub steps: Option<u32>,
+    /// Num steps.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub num_steps: Option<u32>,
+    /// Guidance.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub guidance: Option<f64>,
+    /// Negative prompt.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub negative_prompt: Option<String>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl From<CloudflareWorkersAiImageOptions> for NativeOptions {
@@ -91,8 +96,8 @@ impl ImageRouteProtocol for CloudflareWorkersAiImagesProtocol {
         }
 
         let shape = Shape {
-            aspect: request.aspect.as_deref(),
-            resolution: request.resolution.as_deref(),
+            aspect: request.aspect.as_ref().map(|a| a.as_str()),
+            resolution: request.resolution.as_ref().map(|r| r.as_str()),
         };
         let size = image_sizing::exact(
             ROUTE,
@@ -120,7 +125,7 @@ impl ImageRouteProtocol for CloudflareWorkersAiImagesProtocol {
                 native_overlay.insert(k.clone(), v.clone());
             }
         }
-        if let Some(http_body) = &request.http.body {
+        if let Some(http_body) = request.http.body_object()? {
             deep_merge_json(&mut native_overlay, http_body.clone());
         }
 
@@ -168,7 +173,7 @@ impl ImageRouteProtocol for CloudflareWorkersAiImagesProtocol {
             if !is_json {
                 let bytes = response.bytes().await?;
                 return Ok(ImageResponse {
-                    images: vec![MediaAsset::bytes_sniffed(bytes, None)],
+                    images: vec![MediaAsset::bytes_opt(bytes, None)],
                     usage: None,
                     native: None,
                     warnings: None,

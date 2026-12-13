@@ -5,7 +5,6 @@ import { Config } from "@opencode/core/config"
 import { ConfigIdentityPlugin } from "@opencode/core/config/plugin/identity"
 import { ConfigProviderPlugin } from "@opencode/core/config/plugin/provider"
 import { Credential } from "@opencode/core/credential"
-import { Flag } from "@opencode/core/flag"
 import { Identity } from "@opencode/core/identity"
 import { Integration } from "@opencode/core/integration"
 import { Model } from "@opencode/core/model"
@@ -26,11 +25,7 @@ import { tmpdir } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { makePluginTestLayer } from "./plugin/fixture"
 
-const it = testEffect(
-  makePluginTestLayer(undefined, undefined, [Flag.node.replace(Flag.testLayer([], { overrides: "identities" }))]),
-)
-// Tests run on a channel that leaves flags off by default.
-const off = testEffect(makePluginTestLayer(undefined, undefined, [Flag.node.replace(Flag.testLayer([]))]))
+const it = testEffect(makePluginTestLayer())
 
 const decode = Schema.decodeUnknownSync(Info)
 const document = (info: unknown) => new Document({ type: "document", info: decode(info) })
@@ -584,21 +579,6 @@ describe("Identity", () => {
         accept: "json",
         Authorization: "Bearer t1",
       })
-    }),
-  )
-
-  off.effect("does nothing while the identities flag is off", () =>
-    Effect.gen(function* () {
-      yield* configure(oidc("https://sso.acme.test"), {
-        providers: { "acme-ai": { package: "@opencode/ai/providers/openai-compatible", identity: "acme" } },
-      })
-      const identities = yield* Identity.Service
-      const integrations = yield* Integration.Service
-      const providers = yield* Provider.Service
-      expect(yield* identities.get("acme")).toBeUndefined()
-      expect(yield* identities.headers({ key: "{identity:acme}" })).toEqual({ key: "{identity:acme}" })
-      expect((yield* integrations.get(acmeAI))?.methods).toEqual([{ type: "key", label: "Manually enter API Key" }])
-      expect((yield* providers.get(Provider.ID.make("acme-ai")))?.experimental?.identity).toBeUndefined()
     }),
   )
 })

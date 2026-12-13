@@ -1,7 +1,7 @@
 /** @jsxImportSource @opentui/solid */
 // P-COMP fixtures of highlighted code, one per grammar of the default build but TypeScript (U.4a has it): each snippet
 // of the corpus below (written to parity/fixtures/U.4b/corpus.json for Rust) in <code conceal={false} fg={text.base}>,
-// with the TUI's parsers registered as routes/session/index.tsx registers them. crates/ui/tests/all/grammars.rs compares opencode_ui::code::view with them.
+// with the TUI's parsers registered as routes/session/index.tsx registers them. crates/ui/tests/all/grammars.rs compares opencode_tui_ui::code::view with them.
 import { addDefaultParsers } from "@opentui/core"
 import parsers from "../../../tui/src/parsers-config"
 import { useTheme, useThemes } from "../../../tui/src/context/theme"

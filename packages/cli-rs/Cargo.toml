@@ -39,7 +39,7 @@ opencode-plugin-abi = { path = "crates/plugin-abi", features = ["host"] }
 opencode-service = { path = "crates/service" }
 opencode-store = { path = "crates/store" }
 opencode-tui = { path = "crates/tui", default-features = false }
-opencode-ui = { path = "crates/ui" }
+opencode-tui-ui = { path = "crates/ui" }
 opencode-util = { path = "crates/util" }
 
 # OpenTUI's Rust crates (`packages/rust` of anomalyco/opentui), pinned exactly to a release on crates.io. The crate
@@ -96,7 +96,7 @@ url = "2"
 # Win32 calls, for opencode-util's `win` module only (DW1); each use adds its features there.
 windows-sys = "0.61"
 
-# Tree-sitter grammars for opencode-ui's `grammars` feature (crates/ui/src/grammars), pinned to
+# Tree-sitter grammars for opencode-tui-ui's `grammars` feature (crates/ui/src/grammars), pinned to
 # the WASM releases packages/tui/src/parsers-config.ts loads where crates.io has them. The five opentui bundles take
 # its versions.
 tree-sitter-javascript = "0.25"

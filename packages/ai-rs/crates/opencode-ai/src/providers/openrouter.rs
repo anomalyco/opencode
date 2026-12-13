@@ -1,4 +1,4 @@
-//! OpenRouter inference provider (`openrouter::provider()`).
+//! OpenRouter inference provider ([`OpenRouter`]).
 //!
 //! Port of `packages/ai/src/providers/openrouter.ts`:
 //! - Default `"chat-completions"` API with `gateway_cache`, `usage: { include: true }` default,
@@ -27,60 +27,11 @@ use crate::schema::options::Capabilities;
 use crate::schema::request::Request;
 use crate::transport::ExecutedResponse;
 
-pub const DEFAULT_BASE_URL: &str = "https://openrouter.ai/api/v1";
+pub(crate) const DEFAULT_BASE_URL: &str = "https://openrouter.ai/api/v1";
 
-const OPENROUTER_CHAT_NATIVE_KEYS: &[&str] = &[
-    // OpenAI Chat native keys
-    "store",
-    "metadata",
-    "safetyIdentifier",
-    "streamOptions",
-    "topLogprobs",
-    "reasoningEffort",
-    "reasoningSummary",
-    "include",
-    "textVerbosity",
-    "serviceTier",
-    "truncation",
-    "allowedTools",
-    "maxToolCalls",
-    "parallelToolCalls",
-    "contextManagement",
-    "reasoningMode",
-    "reasoningContext",
-    // OpenRouter options (+ promptCacheKey consumed/dropped so only affinity sets prompt_cache_key)
-    "models",
-    "provider",
-    "plugins",
-    "debug",
-    "user",
-    "usage",
-    "web_search_options",
-    "reasoning",
-    "promptCacheKey",
-];
-
-const OPENROUTER_RESPONSES_NATIVE_KEYS: &[&str] = &[
-    "store",
-    "metadata",
-    "safetyIdentifier",
-    "streamOptions",
-    "topLogprobs",
-    "reasoningEffort",
-    "reasoningSummary",
-    "include",
-    "textVerbosity",
-    "serviceTier",
-    "truncation",
-    "allowedTools",
-    "maxToolCalls",
-    "parallelToolCalls",
-    "models",
-    "provider",
-    "plugins",
-    "debug",
-    "user",
-];
+#[cfg(feature = "video")]
+pub use crate::protocols::openrouter_video::OpenRouterVideoOptions;
+pub use crate::schema::provider_options::OpenRouterOptions;
 
 fn apply_shared_options(native: &Map<String, Value>, body: &mut Map<String, Value>) {
     if let Some(arr) = native.get("models").and_then(Value::as_array)
@@ -113,10 +64,6 @@ impl LanguageProtocol for OpenRouterChatProtocol {
 
     fn path(&self) -> &'static str {
         "/chat/completions"
-    }
-
-    fn native_keys(&self) -> &'static [&'static str] {
-        OPENROUTER_CHAT_NATIVE_KEYS
     }
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
@@ -203,8 +150,8 @@ impl LanguageProtocol for OpenRouterResponsesProtocol {
         open_responses::PATH
     }
 
-    fn native_keys(&self) -> &'static [&'static str] {
-        OPENROUTER_RESPONSES_NATIVE_KEYS
+    fn supports_effort_updates(&self, request: &Request) -> bool {
+        open_responses::OpenResponsesProtocol.supports_effort_updates(request)
     }
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
@@ -231,14 +178,89 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
         Api::language("responses", Arc::new(OpenRouterResponsesProtocol)).with(|o| {
             o.native_defaults = open_responses::stateless_responses();
         });
-    Provider::builder("openrouter")
+    let mut pb = Provider::builder("openrouter")
         .base_url(DEFAULT_BASE_URL)
         .auth(AuthSource::bearer_env(["OPENROUTER_API_KEY"]))
         .api(chat_api)
-        .api(responses_api)
-        .build_builtin()
+        .api(responses_api);
+    #[cfg(feature = "image")]
+    {
+        const OPENROUTER_IMAGE_RESOLUTIONS: &[&str] = &["512", "768", "1K", "1.5K", "2K", "4K"];
+        let sizing = Arc::new(
+            |request: &crate::media::image::ImageRequest| -> Option<Map<String, Value>> {
+                let mut map = Map::new();
+                if let Some(aspect) = &request.aspect {
+                    map.insert(
+                        "aspect_ratio".into(),
+                        Value::String(aspect.as_str().to_owned()),
+                    );
+                }
+                if let Some(res) = &request.resolution {
+                    let upper = res.as_str().to_ascii_uppercase();
+                    let mapped = match upper.as_str() {
+                        "0.5K" => "512",
+                        "0.75K" => "768",
+                        other => other,
+                    };
+                    if OPENROUTER_IMAGE_RESOLUTIONS.contains(&mapped) {
+                        map.insert("resolution".into(), Value::String(mapped.to_owned()));
+                    }
+                }
+                (!map.is_empty()).then_some(map)
+            },
+        );
+        pb = pb.api(crate::protocols::openai_images::variant(
+            Some(sizing),
+            crate::protocols::openai_images::OpenAiImageInput::References,
+            crate::protocols::openai_images::OpenAiImageField::ImageArray,
+        ));
+    }
+    #[cfg(feature = "video")]
+    {
+        pb = pb.api(crate::protocols::openrouter_video::api());
+    }
+    #[cfg(feature = "embedding")]
+    {
+        pb = pb.api(crate::protocols::openai_embeddings::api());
+    }
+    #[cfg(feature = "decision")]
+    {
+        pb = pb.api(crate::protocols::system_one::api().with(|o| {
+            o.compatibility.media_input = Some(crate::schema::options::MediaInput::State);
+        }));
+    }
+    pb.build_builtin()
 });
 
-pub fn provider() -> Provider {
-    PROVIDER.clone()
+define_provider_handle! {
+    /// Typed OpenRouter inference provider handle serving Chat Completions, Responses, images,
+    /// video, embeddings, and decisions.
+    pub struct OpenRouter;
+}
+impl_provider_default_from_env!(OpenRouter);
+impl_provider_language!(OpenRouter);
+impl_provider_named_api!(
+    OpenRouter,
+    chat,
+    crate::api::ApiKind::Language,
+    "chat-completions",
+    "Build an OpenRouter Chat Completions model."
+);
+impl_provider_named_api!(
+    OpenRouter,
+    responses,
+    crate::api::ApiKind::Language,
+    "responses",
+    "Build an OpenRouter Open Responses model."
+);
+impl_provider_image!(OpenRouter);
+impl_provider_video!(OpenRouter);
+impl_provider_embedding!(OpenRouter);
+impl_provider_decision!(OpenRouter);
+
+impl OpenRouter {
+    /// Build the OpenRouter provider reading `OPENROUTER_API_KEY` lazily on each request.
+    pub fn from_env() -> Self {
+        Self::from_provider(PROVIDER.clone())
+    }
 }

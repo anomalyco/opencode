@@ -12,19 +12,19 @@ mod app {
 
     use opencode_ai::{
         ChoiceOption, Client, DecisionAnswer, DecisionPart, DecisionQuestion, DecisionRequest,
-        MediaAsset, Provider, Result, ScoreLevel,
+        MediaAsset, Result, ScoreLevel,
     };
     // #region decisions
-    use opencode_ai::providers::decisions;
+    use opencode_ai::providers::openai;
     // #endregion
 
     pub async fn run(
         client: &Client,
-        provider: Provider,
+        provider: openai::OpenAi,
         photo_path: &Path,
     ) -> Result<Vec<DecisionAnswer>> {
         // #region decisions
-        let photo = MediaAsset::from_file(photo_path)?;
+        let photo = MediaAsset::from_file(photo_path).await?;
         let response = client
             .decide(DecisionRequest::new(
                 provider.decision("gpt-6-luna"),
@@ -60,8 +60,8 @@ mod app {
         Ok(response.answers)
     }
 
-    pub fn default_provider() -> Provider {
-        decisions::openai()
+    pub fn default_provider() -> openai::OpenAi {
+        openai::OpenAi::from_env()
     }
 }
 

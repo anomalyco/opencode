@@ -16,7 +16,7 @@ use crate::api::{Api, LanguageProtocol};
 use crate::classify::{ProviderFailureInput, classify_provider_failure};
 use crate::error::{AiError, Result};
 use crate::protocols::openai_chat::{self, LoweringHooks};
-use crate::protocols::shared::json_number_f64;
+use crate::protocols::shared::{json_number_f64, sends_prompt_cache_key};
 use crate::schema::events::{EventStream, RawEvent, ReasoningDeltaEvent, StreamEvent};
 use crate::schema::messages::{AssistantContentPart, AssistantMessage};
 use crate::schema::options::{Capabilities, Compatibility, MaxTokensField, NativeMetadata};
@@ -26,42 +26,6 @@ use crate::transport::sse::{SseOptions, SseStream};
 
 const ADAPTER: &str = "venice-chat";
 const MARKER: &str = "__ENCRYPTED_REASONING__";
-
-pub const NATIVE_KEYS: &[&str] = &[
-    // OpenAI Chat native keys
-    "store",
-    "metadata",
-    "safetyIdentifier",
-    "streamOptions",
-    "topLogprobs",
-    "reasoningEffort",
-    "reasoningSummary",
-    "include",
-    "textVerbosity",
-    "serviceTier",
-    "truncation",
-    "allowedTools",
-    "maxToolCalls",
-    "parallelToolCalls",
-    "contextManagement",
-    "reasoningMode",
-    "reasoningContext",
-    // Venice-specific native keys
-    "reasoning",
-    "veniceParameters",
-    "promptCacheKey",
-    "promptCacheRetention",
-    "maxCompletionTokens",
-    "maxTokens",
-    "minP",
-    "repetitionPenalty",
-    "stopTokenIds",
-    "logprobs",
-    "maxTemp",
-    "minTemp",
-    "responseFormat",
-    "user",
-];
 
 pub fn default_compatibility() -> Compatibility {
     Compatibility {
@@ -94,10 +58,6 @@ impl LanguageProtocol for VeniceChatProtocol {
 
     fn path(&self) -> &'static str {
         "/chat/completions"
-    }
-
-    fn native_keys(&self) -> &'static [&'static str] {
-        NATIVE_KEYS
     }
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
@@ -218,6 +178,11 @@ impl LanguageProtocol for VeniceChatProtocol {
         );
         body.insert("venice_parameters".into(), Value::Object(vp));
 
+        if !sends_prompt_cache_key(request) {
+            body.remove("prompt_cache_key");
+        } else if let Some(key) = opts.prompt_cache_key {
+            body.insert("prompt_cache_key".into(), Value::String(key));
+        }
         if let Some(ret) = opts.prompt_cache_retention {
             body.insert("prompt_cache_retention".into(), Value::String(ret));
         }
@@ -402,17 +367,15 @@ impl VeniceParserState {
                     }
                 }
             }
-            return Err(AiError::new(classify_provider_failure(
-                ProviderFailureInput {
-                    message: parts.join("; "),
-                    status: None,
-                    raw_body: Some(raw_str.to_owned()),
-                    data: None,
-                    http: None,
-                    retry_after_ms: None,
-                    rate_limit: None,
-                },
-            )));
+            return Err(classify_provider_failure(ProviderFailureInput {
+                message: parts.join("; "),
+                status: None,
+                raw_body: Some(raw_str.to_owned()),
+                data: None,
+                http: None,
+                retry_after_ms: None,
+                rate_limit: None,
+            }));
         }
 
         let mut normalized = raw.clone();
@@ -604,6 +567,7 @@ struct VeniceOptions {
     reasoning_effort: Option<String>,
     reasoning: Option<Map<String, Value>>,
     venice_parameters: Option<Map<String, Value>>,
+    prompt_cache_key: Option<String>,
     prompt_cache_retention: Option<String>,
     parallel_tool_calls: Option<bool>,
     max_completion_tokens: Option<u64>,
@@ -674,6 +638,15 @@ fn parse_options(native: &Map<String, Value>) -> Result<VeniceOptions> {
             AiError::invalid_request("Venice `veniceParameters` must be an object")
         })?;
         opts.venice_parameters = Some(obj.clone());
+    }
+    if let Some(v) = native.get("promptCacheKey") {
+        opts.prompt_cache_key = Some(
+            v.as_str()
+                .ok_or_else(|| {
+                    AiError::invalid_request("Venice `promptCacheKey` must be a string")
+                })?
+                .to_owned(),
+        );
     }
     if let Some(v) = native.get("promptCacheRetention") {
         opts.prompt_cache_retention = Some(
@@ -763,4 +736,36 @@ fn parse_options(native: &Map<String, Value>) -> Result<VeniceOptions> {
         );
     }
     Ok(opts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::providers::Venice;
+    use crate::schema::options::CachePolicy;
+    use crate::schema::provider_options::VeniceOptions as PublicVeniceOptions;
+
+    #[test]
+    fn forwards_typed_prompt_cache_key_unless_cache_disabled() {
+        let model = Venice::from_env().api_key("fixture").model("qwen3-6-27b");
+
+        let req = Request::prompt(model.clone(), "Hello")
+            .affinity("session-123")
+            .provider_options(PublicVeniceOptions::new().prompt_cache_key("explicit-key"));
+        let body = crate::client::compile_request_standalone(&req)
+            .expect("compiled")
+            .body;
+        assert_eq!(
+            body.get("prompt_cache_key").and_then(Value::as_str),
+            Some("explicit-key")
+        );
+
+        let disabled = Request::prompt(model, "Hello")
+            .cache(CachePolicy::None)
+            .provider_options(PublicVeniceOptions::new().prompt_cache_key("explicit-key"));
+        let body = crate::client::compile_request_standalone(&disabled)
+            .expect("compiled")
+            .body;
+        assert!(body.get("prompt_cache_key").is_none());
+    }
 }

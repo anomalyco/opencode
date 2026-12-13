@@ -106,7 +106,7 @@ const INDEX_HEADER = [
   "",
   'Call any endpoint below from Code Mode with `fetch("opencode:///api/...")`. Each group\'s file lists its parameters, bodies and responses.',
   "",
-  "- `current` in place of a session ID names the calling session, as in `opencode:///api/session/current`.",
+  "- Use the `sessionID` global for the calling session's ID in paths and request bodies.",
   "- Requests use the session's directory unless the `location[directory]` query or `x-opencode-directory` header sets one.",
   "- Failed requests return a non-2xx status with `{ _tag, message }`.",
   "- `opencode:///` resolves to the current server and is already authenticated, so requests need no host, port, or `Authorization` header.",

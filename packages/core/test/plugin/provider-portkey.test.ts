@@ -4,7 +4,6 @@ import { Config } from "@opencode/core/config"
 import { ConfigIdentityPlugin } from "@opencode/core/config/plugin/identity"
 import { ConfigProviderPlugin } from "@opencode/core/config/plugin/provider"
 import { Credential } from "@opencode/core/credential"
-import { Flag } from "@opencode/core/flag"
 import { Identity } from "@opencode/core/identity"
 import { Integration } from "@opencode/core/integration"
 import { Model } from "@opencode/core/model"
@@ -24,13 +23,9 @@ import { withEnv } from "../fixture/env"
 import { advance, drain } from "../lib/clock"
 import { eventually } from "../lib/eventually"
 import { testEffect } from "../lib/effect"
-import { makePluginTestLayer, PluginTestLayer } from "./fixture"
+import { PluginTestLayer } from "./fixture"
 
 const it = testEffect(PluginTestLayer)
-// The identity plugin reads the identities flag as the app started with it, not from each test's config.
-const withIdentities = testEffect(
-  makePluginTestLayer(undefined, undefined, [Flag.node.replace(Flag.testLayer([], { overrides: "identities" }))]),
-)
 const providerID = Provider.ID.make("portkey")
 const integrationID = Integration.ID.make("portkey")
 const decode = Schema.decodeUnknownSync(Info)
@@ -154,7 +149,7 @@ const configureIdentity = Effect.fn(function* (portkey: Record<string, unknown>,
     new Document({
       type: "document",
       info: decode({
-        experimental: { portkey: true, identities: true },
+        experimental: { portkey: true },
         identities: { corp: identity },
         providers: { portkey },
       }),
@@ -451,7 +446,7 @@ describe("PortkeyPlugin", () => {
     ),
   )
 
-  withIdentities.live(
+  it.live(
     "offers only the identity's sign-in and drops the models while it is signed out, keeping configured ones",
     () =>
       withEnv(unset, () =>

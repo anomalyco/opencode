@@ -330,6 +330,7 @@ ID sent to the provider.
 | `type` | What the model produces: `chat`, `decision`, `image`, `video`, `realtime`, `embedding` or `transcription`. Defaults to `chat`; only chat models are offered for sessions. Realtime models that answer in speech are offered for voice, and set to `disabled: true` they aren't. |
 | `releaseDate` | Release date as `YYYY-MM-DD` or `YYYY-MM`. |
 | `package` | Runtime override for this model. A transcription model names its transcription protocol, such as `@opencode/ai/protocols/openai-transcription`; a realtime model takes none, since voice sessions start through its API. |
+| `realtime` | Voice protocol (`openai-realtime`, `openai-live`, `xai-realtime`, or `gemini-live`), optional supported `transports` (`webrtc`, `websocket`), and optional WebSocket `auth` mode (`ephemeral`, `none`, or `direct`) for custom gateway or local realtime models. |
 | `settings` | Model-level OpenCode controls and package-specific JSON settings. |
 | `headers` | Additional string-valued request headers. |
 | `body` | Additional JSON request body fields. |
@@ -560,17 +561,13 @@ and whenever the active Copilot account changes.
 
 ## Kong AI Gateway
 
-<Callout type="warning">
-  Kong AI Gateway support is experimental and may change in any release. It is on in dev builds; in releases, turn it
-  on with `"experimental": { "kong": true }` or `OPENCODE_FLAGS=kong`.
-</Callout>
-
 Point OpenCode at a Kong route that runs the [AI Proxy](https://developer.konghq.com/plugins/ai-proxy/) or AI Proxy
 Advanced plugin in its default OpenAI format. Use the route's URL as Kong serves it, without `/chat/completions`. Run
 `/connect`, select Kong AI Gateway, and enter the route URL and your key; the URL is skipped when config or
 `KONG_BASE_URL` sets it. You can also provide `KONG_API_KEY` to the OpenCode server. The key goes in the `apikey` header
 that Kong's [key-auth](https://developer.konghq.com/plugins/key-auth/) plugin reads by default; for a route whose
-`key_names` name another header, set that header in `headers` instead of saving a key.
+`key_names` name another header, set that header in `headers` instead of saving a key. A `kong` provider that sets its
+own `package`, as one written before Kong support had to, keeps sending its key as `Authorization: Bearer`.
 
 Kong has no endpoint that lists models. When a route answers `GET <route>/models` with an OpenAI model list, as Kong's
 guides set up for clients that need one, OpenCode adds those models and refreshes them every 10 minutes. Otherwise list
@@ -581,7 +578,6 @@ configured values win.
 ```jsonc title="opencode.jsonc"
 {
   "$schema": "https://opencode.ai/config.json",
-  "experimental": { "kong": true },
   "providers": {
     "kong": {
       "settings": { "baseURL": "https://kong.example.com/openai" },
@@ -598,8 +594,9 @@ Coding agents send large requests. Raise the AI Proxy plugin's `max_request_body
 8 KB in Kong 3.9; a request over it fails with "request body doesn't contain valid prompts".
 
 Discovery authenticates like chat requests. For a route behind Kong's OpenID Connect plugin, set the provider's
-`identity` to one of your `identities` (experimental): `/connect` then offers only its sign-in, and discovery and chat
-send its token. A token in `headers` works too, for example `"Authorization": "Bearer {env:KONG_TOKEN}"`.
+`identity` to one of your [identities](/enterprise#company-sign-in): `/connect` then offers only its sign-in, and discovery and chat
+send its token. A token in `headers` works too, for example `"Authorization": "Bearer {env:KONG_TOKEN}"`. For Kong
+Konnect's AI Gateway with company sign-in, see [AI gateways](/enterprise#kong-ai-gateway).
 
 ## Ollama
 
@@ -690,7 +687,7 @@ add `"x-portkey-fetch-integrated-models": "true"` to keep the catalog's. The key
 `completions.write` scope. A rejected key shows as needing a new key in `/connect`.
 
 Portkey Enterprise also accepts a JWT from your identity provider as the key. Define the identity under `identities`
-(behind the `identities` flag), name it as the provider's `identity`, and put its token in Portkey's header, as below.
+(see [company sign-in](/enterprise#company-sign-in)), name it as the provider's `identity`, and put its token in Portkey's header, as below.
 Without the header, the token goes as the bearer token, which Portkey reads too. Discovery and chat send the same token,
 `/connect` offers only **Sign in with** that identity, and while it is signed out the discovered models are hidden.
 
@@ -763,18 +760,12 @@ The configuration key becomes the provider prefix and each `models` key becomes 
 
 ## LiteLLM
 
-<Callout type="warning">
-  LiteLLM support is experimental and may change in any release. It's on in development builds; in releases, turn it on
-  with `"experimental": { "litellm": true }` or `OPENCODE_FLAGS=litellm`.
-</Callout>
-
 For a team, put the proxy's URL in the [system config](/config#locations) on every machine. Add
 [policies](/policies#providers) if LiteLLM should be the only provider:
 
 ```jsonc title="/Library/Application Support/opencode/opencode.json"
 {
   "$schema": "https://opencode.ai/config.json",
-  "experimental": { "litellm": true },
   "providers": {
     "litellm": { "settings": { "baseURL": "https://ai.company.example" } },
   },
@@ -789,6 +780,9 @@ Each developer then runs `/connect`, selects LiteLLM, and picks **Sign in with L
 sign-in page: your identity provider when LiteLLM has SSO set up, otherwise LiteLLM's username and password. After
 signing in, they pick a team and approve. OpenCode lists the models that user and team can use, and renews the
 sign-in by itself, so nobody pastes a key or signs in daily. Removing the connection signs it out on the proxy too.
+
+To have people sign in with your company's identity provider instead, through LiteLLM's JWT auth, see
+[AI gateways](/enterprise#litellm).
 
 Browser sign-in needs LiteLLM v1.99.0 or later. See LiteLLM's
 [CLI sign-in](https://docs.litellm.ai/docs/proxy/cli_sso#browser-sign-in-with-pkce) docs for the proxy side, including
@@ -805,7 +799,6 @@ set on the provider.
 ```jsonc title="opencode.jsonc"
 {
   "$schema": "https://opencode.ai/config.json",
-  "experimental": { "litellm": true },
   "providers": {
     "litellm": {
       "settings": {
@@ -821,8 +814,9 @@ OpenCode reads the proxy's `/v1/model/info` and adds its chat models with their 
 image and PDF input, reasoning efforts, and prices. Embedding, image, audio and other non-chat models are left out. Tools
 and images stay off for a model unless LiteLLM reports them. Claude models get Anthropic prompt-cache breakpoints. When a
 model name has several deployments, OpenCode uses the smallest limits among them. A key that may not read model info
-falls back to `/v1/models`, which gives limits but no capabilities. Without a cache price, cached tokens are priced as
-input. The list refreshes every 10 minutes and when the key or config changes, and the last list stays during an outage.
+falls back to `/v1/models`, which gives limits but no capabilities, so models you list under `models` keep their own.
+Without a cache price, cached tokens are priced as input. The list refreshes every 10 minutes and when the key or config
+changes, and the last list stays during an outage.
 
 Override a discovered model under `models`; your values win and the rest comes from LiteLLM. LiteLLM reports no type
 for some image models, so disable one that shows up as a chat model:

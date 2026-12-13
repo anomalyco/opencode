@@ -299,6 +299,8 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
               return pty.input(ctx.params.ptyID, attachmentID, cols, rows, data.subarray(5)).pipe(Effect.ignore)
             },
             detach: () => attachment?.detach(),
+            // Clients ignore text messages they do not know, so this only keeps a proxy from dropping an idle terminal.
+            keepalive: { frame: JSON.stringify({ type: "keepalive" }), interval: "20 seconds" },
           })
           return HttpServerResponse.empty()
         }),

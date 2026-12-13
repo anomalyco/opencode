@@ -9,7 +9,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
 use opencode_ai::error::{AiError, Result};
-use opencode_ai::transport::ws_trait::{
+use opencode_ai::transport::{
     WebSocketChannel, WebSocketConnector, WebSocketFrame, WebSocketHandshake, WsBoxFuture,
 };
 use serde_json::Value;

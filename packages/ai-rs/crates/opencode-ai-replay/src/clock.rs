@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use opencode_ai::generation::Clock;
+use opencode_ai::Clock;
 use opencode_ai::transport::BoxFuture;
 use tokio::sync::{Notify, oneshot};
 

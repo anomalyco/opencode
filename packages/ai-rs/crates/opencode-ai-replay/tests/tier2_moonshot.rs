@@ -8,7 +8,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
-use futures_util::StreamExt;
 use opencode_ai::providers::moonshot;
 use opencode_ai::transport::BoxFuture;
 use opencode_ai::{
@@ -90,16 +89,10 @@ fn restroom_png() -> Vec<u8> {
 }
 
 async fn collect_events(client: &Client, req: Request) -> (TextResponse, Vec<StreamEvent>) {
-    let mut stream = client.stream(req).await.expect("stream opens");
-    let mut events = Vec::new();
-    let mut fold = opencode_ai::response::ResponseFold::new();
-    while let Some(ev) = stream.next().await {
-        let ev = ev.expect("stream event ok");
-        fold.push(ev.clone());
-        events.push(ev);
-    }
-    let response = fold.complete().expect("response finished");
-    (response, events)
+    let stream = client.stream(req).await.expect("stream opens");
+    opencode_ai_replay::collect_stream_events(stream)
+        .await
+        .expect("response finished")
 }
 
 fn assert_usage(res: &TextResponse) {
@@ -115,7 +108,7 @@ fn assert_usage(res: &TextResponse) {
 #[test]
 fn moonshot_composes_shared_protocols_with_explicit_endpoints_and_bearer_auth() {
     let client = offline_client();
-    let provider = moonshot::provider().api_key("primary");
+    let provider = moonshot::Moonshot::from_env().api_key("primary");
     assert_eq!(provider.model("kimi-k3").api().name(), "chat-completions");
 
     for (model, expected_url) in [
@@ -124,11 +117,11 @@ fn moonshot_composes_shared_protocols_with_explicit_endpoints_and_bearer_auth() 
             "https://api.moonshot.ai/v1/chat/completions",
         ),
         (
-            moonshot::messages_model(&provider, "kimi-k3"),
+            provider.messages("kimi-k3"),
             "https://api.moonshot.ai/anthropic/v1/messages",
         ),
         (
-            moonshot::responses_model(&provider, "kimi-k3"),
+            provider.responses("kimi-k3"),
             "https://api.moonshot.ai/v1/responses",
         ),
     ] {
@@ -159,7 +152,7 @@ fn moonshot_composes_shared_protocols_with_explicit_endpoints_and_bearer_auth() 
 #[test]
 fn moonshot_preserves_default_reasoning_across_model_ids_on_custom_endpoints() {
     let client = offline_client();
-    let provider = moonshot::provider()
+    let provider = moonshot::Moonshot::from_env()
         .base_url("https://gateway.example/v1")
         .auth(AuthSource::header("x-api-key", "fixture"));
 
@@ -207,19 +200,24 @@ async fn moonshot_honors_overlays_and_http_responses_execution() {
         .build()
         .unwrap();
 
-    let mut overlay = Map::new();
-    overlay.insert("reasoning".into(), json!({ "effort": "max" }));
-    overlay.insert("future_option".into(), json!(true));
-
-    let provider = moonshot::provider()
+    let model = moonshot::Moonshot::from_env()
         .api_key("fallback")
-        .native_default("reasoningEffort", "high");
-    let model = moonshot::responses_model(&provider, "kimi-k3");
+        .model_with(
+            "kimi-k3",
+            ModelDefinition::api("responses").provider_options(
+                opencode_ai::providers::openai::OpenAiResponsesOptions::default()
+                    .reasoning_effort(opencode_ai::ReasoningEffort::High),
+            ),
+        )
+        .unwrap();
     client
         .generate(
             Request::prompt(model, "Hello")
-                .native_entry("reasoningEffort", "low")
-                .http(HttpOptions::default().body(overlay)),
+                .reasoning_effort(opencode_ai::ReasoningEffort::Low)
+                .http(HttpOptions::default().body(json!({
+                    "reasoning": { "effort": "max" },
+                    "future_option": true
+                }))),
         )
         .await
         .unwrap();
@@ -239,7 +237,7 @@ async fn moonshot_honors_overlays_and_http_responses_execution() {
 #[test]
 fn moonshot_lowers_api_specific_reasoning_options() {
     let client = offline_client();
-    let provider = moonshot::provider().api_key("fixture");
+    let provider = moonshot::Moonshot::from_env().api_key("fixture");
 
     for thinking in [
         json!({ "type": "disabled" }),
@@ -248,8 +246,9 @@ fn moonshot_lowers_api_specific_reasoning_options() {
     ] {
         let compiled = client
             .compile_request(
-                &Request::prompt(provider.model("kimi-k2.6"), "Hello")
-                    .native_entry("thinking", thinking.clone()),
+                &Request::prompt(provider.model("kimi-k2.6"), "Hello").provider_options(
+                    moonshot::MoonshotChatOptions::new().thinking(thinking.clone()),
+                ),
             )
             .unwrap();
         assert_eq!(compiled.body["thinking"], thinking);
@@ -259,20 +258,17 @@ fn moonshot_lowers_api_specific_reasoning_options() {
     for effort in ["low", "high", "max", "future-effort"] {
         let chat = client
             .compile_request(
-                &Request::prompt(provider.model("kimi-k3"), "Hello")
-                    .native_entry("reasoningEffort", effort),
+                &Request::prompt(provider.model("kimi-k3"), "Hello").reasoning_effort(effort),
             )
             .unwrap();
         let messages = client
             .compile_request(
-                &Request::prompt(moonshot::messages_model(&provider, "kimi-k3"), "Hello")
-                    .native_entry("effort", effort),
+                &Request::prompt(provider.messages("kimi-k3"), "Hello").reasoning_effort(effort),
             )
             .unwrap();
         let responses = client
             .compile_request(
-                &Request::prompt(moonshot::responses_model(&provider, "kimi-k3"), "Hello")
-                    .native_entry("reasoningEffort", effort),
+                &Request::prompt(provider.responses("kimi-k3"), "Hello").reasoning_effort(effort),
             )
             .unwrap();
         assert_eq!(chat.body["reasoning_effort"], effort);
@@ -289,24 +285,28 @@ fn moonshot_lowers_api_specific_reasoning_options() {
 #[test]
 fn moonshot_validates_native_chat_thinking_options() {
     let client = offline_client();
-    let model = moonshot::provider()
+    let model = moonshot::Moonshot::from_env()
         .api_key("fixture")
-        .native_default("thinking", json!({ "type": "enabled", "keep": 42 }))
-        .model("kimi-k2.6");
+        .model_with(
+            "kimi-k2.6",
+            ModelDefinition::default().provider_options(
+                moonshot::MoonshotChatOptions::new()
+                    .thinking(json!({ "type": "enabled", "keep": 42 })),
+            ),
+        )
+        .unwrap();
     let err = client
         .compile_request(&Request::prompt(model, "Hello"))
         .unwrap_err();
-    assert!(matches!(
-        err.reason(),
-        AiErrorReason::InvalidRequest { message, .. } if message.contains("keep")
-    ));
+    assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
+    assert!(err.message().contains("keep"));
 }
 
 #[test]
 fn moonshot_retains_unsigned_and_signed_messages_reasoning_and_projects_tool_schemas() {
     let client = offline_client();
-    let provider = moonshot::provider().api_key("fixture");
-    let model = moonshot::messages_model(&provider, "kimi-k3");
+    let provider = moonshot::Moonshot::from_env().api_key("fixture");
+    let model = provider.messages("kimi-k3");
 
     let mut signed = ReasoningPart::new("Signed");
     let mut inner = Map::new();
@@ -433,27 +433,19 @@ async fn replays_all_moonshot_k3_effort_cassettes() {
     for &(slug, api, effort) in cases {
         {
             let (client, transport) = client_for(slug);
-            let mut provider = moonshot::provider().api_key("fixture");
-            if let Some(e) = effort {
-                let key = if api == "messages" {
-                    "effort"
-                } else {
-                    "reasoningEffort"
-                };
-                provider = provider.native_default(key, e);
-            }
+            let provider = moonshot::Moonshot::from_env().api_key("fixture");
             let model = provider
                 .model_with("kimi-k3", ModelDefinition::api(api))
                 .unwrap();
-            let (res, events) = collect_events(
-                &client,
-                Request::prompt(
-                    model,
-                    "What is 173 multiplied by 219? Reply with only the final integer.",
-                )
-                .max_tokens(4096),
+            let mut req = Request::prompt(
+                model,
+                "What is 173 multiplied by 219? Reply with only the final integer.",
             )
-            .await;
+            .max_tokens(4096);
+            if let Some(e) = effort {
+                req = req.reasoning_effort(e);
+            }
+            let (res, events) = collect_events(&client, req).await;
             assert!(
                 res.message.text().replace(',', "").contains("37887"),
                 "{slug}"
@@ -508,11 +500,12 @@ async fn replays_all_moonshot_k2_chat_thinking_cassettes() {
 
     for (slug, model_id, thinking, expect_reasoning) in cases {
         let (client, transport) = client_for(slug);
-        let mut provider = moonshot::provider().api_key("fixture");
+        let provider = moonshot::Moonshot::from_env().api_key("fixture");
+        let mut def = ModelDefinition::api("chat-completions");
         if let Some(t) = thinking {
-            provider = provider.native_default("thinking", t.clone());
+            def = def.provider_options(moonshot::MoonshotChatOptions::new().thinking(t.clone()));
         }
-        let model = moonshot::chat_model(&provider, *model_id);
+        let model = provider.model_with(*model_id, def).unwrap();
         let (res, _) = collect_events(
             &client,
             Request::prompt(
@@ -583,13 +576,39 @@ async fn replays_all_moonshot_tool_loop_and_follow_up_cassettes() {
 
     for (slug, api, model_id, opt) in cases {
         let (client, transport) = client_for(slug);
-        let mut provider = moonshot::provider().api_key("fixture");
+        let provider = moonshot::Moonshot::from_env().api_key("fixture");
+        let mut def = ModelDefinition::api(*api);
         if let Some((k, v)) = opt {
-            provider = provider.native_default(*k, v.clone());
+            match *k {
+                "thinking" => {
+                    def = def
+                        .provider_options(moonshot::MoonshotChatOptions::new().thinking(v.clone()));
+                }
+                "effort" => {
+                    def = def.provider_options(
+                        opencode_ai::providers::anthropic::AnthropicOptions::new()
+                            .effort(v.as_str().unwrap()),
+                    );
+                }
+                "reasoningEffort" if *api == "responses" => {
+                    def = def.provider_options(
+                        opencode_ai::providers::openai::OpenAiResponsesOptions::default()
+                            .reasoning_effort(opencode_ai::ReasoningEffort::from(
+                                v.as_str().unwrap(),
+                            )),
+                    );
+                }
+                "reasoningEffort" => {
+                    def = def.provider_options(
+                        moonshot::MoonshotChatOptions::new().reasoning_effort(
+                            opencode_ai::ReasoningEffort::from(v.as_str().unwrap()),
+                        ),
+                    );
+                }
+                other => panic!("unexpected key {other}"),
+            }
         }
-        let model = provider
-            .model_with(*model_id, ModelDefinition::api(*api))
-            .unwrap();
+        let model = provider.model_with(*model_id, def).unwrap();
         let make_req = |messages: Vec<Message>| {
             Request::messages(model.clone(), messages)
                 .tools([paris_weather_tool()])
@@ -672,15 +691,23 @@ async fn replays_all_moonshot_k3_capability_cassettes() {
     ];
 
     for (api, req_slug, none_slug, img_slug, struct_slug) in apis {
-        let mut provider = moonshot::provider().api_key("fixture");
-        if api == "messages" {
-            provider = provider.native_default("effort", "low");
+        let provider = moonshot::Moonshot::from_env().api_key("fixture");
+        let def = if api == "messages" {
+            ModelDefinition::api(api).provider_options(
+                opencode_ai::providers::anthropic::AnthropicOptions::new().effort("low"),
+            )
+        } else if api == "responses" {
+            ModelDefinition::api(api).provider_options(
+                opencode_ai::providers::openai::OpenAiResponsesOptions::default()
+                    .reasoning_effort(opencode_ai::ReasoningEffort::Low),
+            )
         } else {
-            provider = provider.native_default("reasoningEffort", "low");
-        }
-        let model = provider
-            .model_with("kimi-k3", ModelDefinition::api(api))
-            .unwrap();
+            ModelDefinition::api(api).provider_options(
+                moonshot::MoonshotChatOptions::new()
+                    .reasoning_effort(opencode_ai::ReasoningEffort::Low),
+            )
+        };
+        let model = provider.model_with("kimi-k3", def).unwrap();
 
         // Tool choice required & none (6 cassettes, including 2 HTTP 400 error cassettes on responses!)
         for (choice_name, choice, slug) in [
@@ -736,7 +763,7 @@ async fn replays_all_moonshot_k3_capability_cassettes() {
                     UserContentPart::from(
                         "Read the three words in this image. Reply only with those words in order.",
                     ),
-                    UserContentPart::Media(MediaPart::new(MediaAsset::bytes(
+                    UserContentPart::Media(MediaPart::new(MediaAsset::from_bytes(
                         png.clone(),
                         "image/png",
                     ))),

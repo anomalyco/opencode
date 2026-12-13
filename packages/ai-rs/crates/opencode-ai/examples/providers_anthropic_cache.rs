@@ -9,7 +9,7 @@ mod example {
 
     pub async fn run(client: &Client) -> Result<u64> {
         // #region anthropic-cache
-        let model = anthropic::provider()
+        let model = anthropic::Anthropic::from_env()
             .api_key("fixture")
             .model("claude-haiku-4-5-20251001");
 

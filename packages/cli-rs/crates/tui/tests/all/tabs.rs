@@ -459,14 +459,14 @@ fn a_busy_tab_paints_on_its_own_and_stops_when_idle() {
         assert!((busy.saturating_sub(1)..=busy + 2).contains(&idle.frames), "{name}: idle loop, {idle:?}");
         assert!(idle.wakeups <= idle.frames + rest.wakeups, "{name}: idle loop, {idle:?}, at rest {rest:?}");
         if busy > 0 {
-            let frames = opencode_ui::motion::SPINNER_FRAMES;
+            let frames = opencode_tui_ui::motion::SPINNER_FRAMES;
             let glyph = || {
                 let text = h.app.text();
                 let glyph = text.chars().find(|glyph| ('⠁'..='⣿').contains(glyph));
                 glyph.and_then(|glyph| frames.iter().position(|frame| frame.starts_with(glyph)))
             };
             let first = glyph().unwrap_or_else(|| panic!("{name}: no spinner"));
-            h.app.advance(opencode_ui::motion::SPINNER_INTERVAL * 5);
+            h.app.advance(opencode_tui_ui::motion::SPINNER_INTERVAL * 5);
             assert_eq!(glyph(), Some((first + 5) % frames.len()), "{name}: a late frame");
             if name.contains("rail") {
                 // Only the setting switches the rail and the strip; each starts its spinner again when shown.
@@ -478,7 +478,7 @@ fn a_busy_tab_paints_on_its_own_and_stops_when_idle() {
                 };
                 layout("horizontal");
                 h.app.render();
-                h.app.advance(opencode_ui::motion::SPINNER_INTERVAL * 3);
+                h.app.advance(opencode_tui_ui::motion::SPINNER_INTERVAL * 3);
                 assert_eq!(glyph(), Some(3), "{name}: the strip");
                 layout("vertical");
                 assert_eq!(glyph(), Some(0), "{name}: the rail shown again");

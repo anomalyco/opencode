@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use opencode_tui::Deps;
-use opencode_ui::path::Flavor;
-use opencode_ui::prompt_input::parse::file_url;
+use opencode_tui_ui::path::Flavor;
+use opencode_tui_ui::prompt_input::parse::file_url;
 use serde_json::{Value, json};
 
 fn fake() -> Fake {
@@ -327,7 +327,7 @@ fn a_mention_keeps_its_part_through_a_theme_switch() {
     assert_eq!(after.len(), 1);
     assert_eq!(after[0].range(), before.range());
     assert!(after[0].options.atomic);
-    let style = opencode_ui::code::syntax_theme(&setup.tui.page()).get("extmark.agent");
+    let style = opencode_tui_ui::code::syntax_theme(&setup.tui.page()).get("extmark.agent");
     assert_eq!(after[0].options.style, style);
     assert_ne!(after[0].options.style, before.options.style);
     setup.app.type_text("now");

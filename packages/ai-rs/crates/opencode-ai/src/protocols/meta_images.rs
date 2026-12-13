@@ -20,25 +20,26 @@ use crate::schema::media::MediaInfo;
 use crate::schema::options::{NativeMetadata, NativeOptions, deep_merge_json};
 use crate::transport::{BoxFuture, ExecutedResponse};
 
-pub const DEFAULT_BASE_URL: &str = "https://api.meta.ai/v1";
-
 const ROUTE: MediaIdentity = MediaIdentity::new("meta-images", "Meta Images", "meta");
 
 /// Typed native options for Meta Images.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MetaImageOptions {
+    /// Size.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size: Option<String>,
+    /// Output format.
     #[serde(rename = "outputFormat", skip_serializing_if = "Option::is_none")]
     pub output_format: Option<String>,
+    /// Response format.
     #[serde(rename = "responseFormat", skip_serializing_if = "Option::is_none")]
     pub response_format: Option<String>,
+    /// Reasoning strength.
     #[serde(rename = "reasoningStrength", skip_serializing_if = "Option::is_none")]
     pub reasoning_strength: Option<String>,
+    /// Tool enablement.
     #[serde(rename = "toolEnablement", skip_serializing_if = "Option::is_none")]
-    pub tool_enablement: Option<Map<String, Value>>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
+    pub tool_enablement: Option<Value>,
 }
 
 impl From<MetaImageOptions> for NativeOptions {
@@ -136,7 +137,7 @@ impl ImageRouteProtocol for MetaImagesProtocol {
             }
         }
         deep_merge_json(&mut body, rest);
-        if let Some(overlay) = &request.http.body {
+        if let Some(overlay) = request.http.body_object()? {
             deep_merge_json(&mut body, overlay.clone());
         }
         Ok(MediaBody::json(body))

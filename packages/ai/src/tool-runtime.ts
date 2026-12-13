@@ -7,7 +7,7 @@ import {
   ToolResultValue,
   type ToolResultValue as ToolResultValueType,
 } from "./schema/index.js"
-import { compiled, executeOf, project, type AnyTool, type ToolExecute, type ToolExecuteContext } from "./tool.js"
+import { compiled, project, type AnyTool, type ToolExecuteContext } from "./tool.js"
 
 const isToolResultValue = Schema.is(ToolResultValue)
 
@@ -31,7 +31,7 @@ export const dispatch = (tools: ReadonlyArray<AnyTool>, call: ToolCallPart): Eff
         value: `No tool named "${name}" is currently available. Please use a tool from the available tool list.`,
       }),
     )
-  const execute = executeOf(tool)
+  const execute = tool.execute as ExecuteFn | undefined
   if (!execute) return Effect.succeed(result(call, { type: "error", value: `Tool has no execute handler: ${name}` }))
 
   return decodeAndExecute(tool, execute, call).pipe(
@@ -40,22 +40,20 @@ export const dispatch = (tools: ReadonlyArray<AnyTool>, call: ToolCallPart): Eff
   )
 }
 
-/** A call the loop answers after a step. With `error` or `result`, it is not run and the model gets that back. */
+/** A call the loop answers after a step. With `error`, it is not run and the model gets that back. */
 export interface PendingCall {
   readonly call: ToolCallPart
   readonly error?: string
-  readonly result?: ToolResultValueType
 }
 
 /** Run a step's tool calls concurrently, with results in call order. */
 export const runTools = (tools: ReadonlyArray<AnyTool>, calls: ReadonlyArray<PendingCall>) =>
   Effect.forEach(
     calls,
-    (item) => {
-      if (item.error !== undefined) return Effect.succeed(result(item.call, { type: "error", value: item.error }))
-      if (item.result !== undefined) return Effect.succeed(result(item.call, item.result))
-      return dispatch(tools, item.call)
-    },
+    (item) =>
+      item.error !== undefined
+        ? Effect.succeed(result(item.call, { type: "error", value: item.error }))
+        : dispatch(tools, item.call),
     { concurrency: "unbounded" },
   )
 
@@ -68,21 +66,27 @@ const isPromiseLike = (value: unknown): value is PromiseLike<unknown> =>
   "then" in value &&
   typeof value.then === "function"
 
-const invoke = (
-  execute: ToolExecute<any, any>,
-  input: unknown,
-  context: ToolExecuteContext,
-): Effect.Effect<unknown, ToolFailure> =>
-  Effect.try({ try: () => execute(input, context), catch: toToolFailure }).pipe(
-    Effect.flatMap((output) => {
-      if (Effect.isEffect(output)) return output as Effect.Effect<unknown, ToolFailure>
-      if (isPromiseLike(output))
-        return Effect.tryPromise({ try: () => Promise.resolve(output), catch: toToolFailure })
-      return Effect.succeed(output)
-    }),
-  )
+type ExecuteFn = (input: unknown, context: ToolExecuteContext & { readonly signal: AbortSignal }) => unknown
 
-const decodeAndExecute = (tool: AnyTool, execute: ToolExecute<any, any>, call: ToolCallPart) => {
+// `execute` may be a Promise tool's, which reads `context.signal`; it is aborted when the call is interrupted.
+const invoke = (execute: ExecuteFn, input: unknown, context: ToolExecuteContext): Effect.Effect<unknown, ToolFailure> =>
+  Effect.suspend(() => {
+    const controller = new AbortController()
+    return Effect.try({
+      try: () => execute(input, { ...context, signal: controller.signal }),
+      catch: toToolFailure,
+    }).pipe(
+      Effect.flatMap((output) => {
+        if (Effect.isEffect(output)) return output as Effect.Effect<unknown, ToolFailure>
+        if (isPromiseLike(output))
+          return Effect.tryPromise({ try: () => Promise.resolve(output), catch: toToolFailure })
+        return Effect.succeed(output)
+      }),
+      Effect.onInterrupt(() => Effect.sync(() => controller.abort())),
+    )
+  })
+
+const decodeAndExecute = (tool: AnyTool, execute: ExecuteFn, call: ToolCallPart) => {
   const codecs = compiled(tool)
   return codecs.decode(call.input).pipe(
     Effect.mapError((error) => new ToolFailure({ message: `Invalid tool input: ${error.message}` })),

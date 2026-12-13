@@ -6,6 +6,7 @@ import type { Server } from "node:http"
 import { App } from "../../app.js"
 import { Credential } from "../../credential.js"
 import { Integration } from "../../integration.js"
+import { Model } from "../../model.js"
 import { OauthLoopback } from "../../oauth/loopback.js"
 import { OauthCallbackPage } from "../../oauth/page.js"
 import { OauthRedirect } from "../../oauth/redirect.js"
@@ -295,6 +296,20 @@ export const OpenAIPlugin = define({
         // ChatGPT-plan tokens only authorize codex-eligible models, and the
         // subscription covers usage, so hide the rest and zero the cost.
         models.update(model.providerID, model.id, (draft) => {
+          const apiID = draft.modelID ?? draft.id
+          if (apiID === "gpt-6.3-astra" && !draft.variants.some((variant) => variant.id === "persistent")) {
+            draft.variants = [
+              ...draft.variants,
+              {
+                id: Model.VariantID.make("persistent"),
+                settings: {
+                  reasoningEffort: "disabled",
+                  reasoningSummary: "auto",
+                  include: ["reasoning.encrypted_content"],
+                },
+              },
+            ]
+          }
           if (!chatgpt) return
           if (plan.current) {
             if (plan.current.has(draft.id)) draft.cost = []
@@ -305,7 +320,6 @@ export const OpenAIPlugin = define({
             draft.enabled = false
             return
           }
-          const apiID = draft.modelID ?? draft.id
           if (draft.type === "image") {
             if (codexImageModels.has(apiID)) draft.cost = []
             else draft.enabled = false

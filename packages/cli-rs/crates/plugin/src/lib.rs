@@ -55,10 +55,10 @@ use std::sync::Arc;
 use activation::{Activation, Drawn};
 pub use opencode_plugin_abi as abi;
 use opencode_plugin_abi::types::kinds::EventKinds;
-use opencode_ui::dialog::DialogKeymap;
-use opencode_ui::keymap::{Bind, Slash, TuiCommand};
-use opencode_ui::markdown::{CodeBlockDraws, CodeBlockRenderers};
-use opencode_ui::theme::Theme;
+use opencode_tui_ui::dialog::DialogKeymap;
+use opencode_tui_ui::keymap::{Bind, Slash, TuiCommand};
+use opencode_tui_ui::markdown::{CodeBlockDraws, CodeBlockRenderers};
+use opencode_tui_ui::theme::Theme;
 use opentui::keymap::{Condition, Disposer};
 use opentui::prelude::*;
 use opentui::widget::CodeBlock;
@@ -216,7 +216,7 @@ pub trait Host: 'static {
     /// Sets the terminal title ([`abi::Host::set_title`]). Called outside every plugin callback.
     fn set_title(&self, title: &str) {
         // A title OpenTUI refuses would end the app.
-        self.app().set_title(&opencode_ui::terminal_title(title));
+        self.app().set_title(&opencode_tui_ui::terminal_title(title));
     }
     /// Selects theme `name`, once [`Staged::theme_known`] allowed it ([`abi::Host::set_theme`]). Called outside every plugin
     /// callback.
@@ -233,9 +233,9 @@ pub trait Host: 'static {
     /// The widget of an [`abi::Node::Markdown`]. By default, Markdown in the page theme without plugin fences.
     fn markdown(&self, text: &str) -> opentui::widget::Markdown {
         let theme = self.theme();
-        let syntax = opencode_ui::code::syntax_theme(&theme);
+        let syntax = opencode_tui_ui::code::syntax_theme(&theme);
         let renderers = CodeBlockRenderers::default();
-        let markdown = opencode_ui::markdown::view(self.app(), &theme, &syntax, &renderers, true, false);
+        let markdown = opencode_tui_ui::markdown::view(self.app(), &theme, &syntax, &renderers, true, false);
         markdown.set_markdown(text)
     }
 
@@ -1738,7 +1738,7 @@ impl Staged {
     /// Whether [`abi::Host::install_theme`] installs `theme` as `name`: a name that is a plain file name, and a theme
     /// document (one the TUI's theme catalog would keep). One it installs is staged.
     pub(crate) fn install_theme(&mut self, name: &str, theme: &serde_json::Value) -> bool {
-        let valid = theme_file_name(name) && opencode_ui::theme::is_theme_source(theme);
+        let valid = theme_file_name(name) && opencode_tui_ui::theme::is_theme_source(theme);
         if !valid {
             log::warn!("a plugin installs a theme that is not one, or not as a plain file name: {name:?}");
         } else if !self.themes.iter().any(|known| known == name) {

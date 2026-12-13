@@ -376,11 +376,7 @@ fn recovery(mode: Mode, error: &AiError) -> Option<Mode> {
         }
     }
     if code.is_none() && error.status() == Some(400) {
-        let combined = format!(
-            "{} {}",
-            error.message(),
-            error.reason().body().unwrap_or("")
-        );
+        let combined = format!("{} {}", error.message(), error.body().unwrap_or(""));
         if combined.to_ascii_lowercase().contains("thread") {
             return Some(Mode::None);
         }
@@ -389,7 +385,7 @@ fn recovery(mode: Mode, error: &AiError) -> Option<Mode> {
 }
 
 fn thread_code(error: &AiError) -> Option<String> {
-    let raw = error.reason().body()?;
+    let raw = error.body()?;
     let value: Value = serde_json::from_str(raw).ok()?;
     value
         .as_object()?

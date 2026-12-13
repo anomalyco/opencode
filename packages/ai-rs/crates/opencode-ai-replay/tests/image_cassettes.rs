@@ -4,8 +4,11 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use futures_util::StreamExt;
-use opencode_ai::providers::images;
+use opencode_ai::providers::{
+    alibaba,
+    cloudflare_workers_ai::{self, CloudflareWorkersAiConfig},
+    google, meta, minimax, openai, openrouter, vercel_ai_gateway, xai, zai,
+};
 use opencode_ai::{Client, ImageEvent, ImageRequest, MediaAsset, MediaSource};
 use opencode_ai_replay::{CassetteTransport, RedactOptions, ReplayOptions};
 use serde_json::json;
@@ -15,7 +18,7 @@ fn edit_source_jpeg() -> MediaAsset {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../../ai/test/fixtures/images/edit-source.jpg");
     let bytes = std::fs::read(&path).expect("edit-source.jpg fixture exists");
-    MediaAsset::bytes(bytes, "image/jpeg")
+    MediaAsset::from_bytes(bytes, "image/jpeg")
 }
 
 fn client_for(cassette: &str, options: ReplayOptions) -> (Client, CassetteTransport) {
@@ -94,7 +97,7 @@ fn image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
 async fn replays_openai_images_generates_an_image() {
     let (client, transport) =
         client_for("openai-images/generates-an-image", ReplayOptions::default());
-    let model = images::openai()
+    let model = openai::OpenAi::from_env()
         .api_key("fixture")
         .image("gpt-image-1-mini");
 
@@ -106,9 +109,12 @@ async fn replays_openai_images_generates_an_image() {
                 "A simple flat black circle centered on a plain white background.",
             )
             .aspect("1:1")
-            .native_entry("outputFormat", "jpeg")
-            .native_entry("quality", "low")
-            .native_entry("outputCompression", 10),
+            .provider_options(
+                opencode_ai::providers::openai::OpenAiImageOptions::default()
+                    .output_format("jpeg")
+                    .quality("low")
+                    .output_compression(10),
+            ),
         )
         .await
         .unwrap();
@@ -119,7 +125,14 @@ async fn replays_openai_images_generates_an_image() {
     assert_eq!(info.format.as_deref(), Some("jpeg"));
     assert_eq!(info.width, Some(1024));
     assert_eq!(info.height, Some(1024));
-    assert!(!client.bytes(&response.images[0]).await.unwrap().is_empty());
+    assert!(
+        !client
+            .media()
+            .bytes(&response.images[0])
+            .await
+            .unwrap()
+            .is_empty()
+    );
     let meta = &response.native.as_ref().unwrap()["openai"];
     assert_eq!(meta["outputFormat"], "jpeg");
     assert_eq!(meta["size"], "1024x1024");
@@ -137,7 +150,7 @@ async fn replays_openai_images_edits_an_image() {
         ..ReplayOptions::default()
     };
     let (client, transport) = client_for("openai-images/edits-an-image", opts);
-    let model = images::openai()
+    let model = openai::OpenAi::from_env()
         .api_key("fixture")
         .image("gpt-image-1-mini");
 
@@ -149,16 +162,19 @@ async fn replays_openai_images_edits_an_image() {
                 "Keep the simple shape and change it from black to bright green.",
             )
             .image(edit_source_jpeg())
-            .native_entry("size", "1024x1024")
-            .native_entry("outputFormat", "jpeg")
-            .native_entry("quality", "low")
-            .native_entry("outputCompression", 10),
+            .provider_options(
+                opencode_ai::providers::openai::OpenAiImageOptions::default()
+                    .size("1024x1024")
+                    .output_format("jpeg")
+                    .quality("low")
+                    .output_compression(10),
+            ),
         )
         .await
         .unwrap();
 
     assert_eq!(response.images[0].media_type, "image/jpeg");
-    let bytes = client.bytes(&response.images[0]).await.unwrap();
+    let bytes = client.media().bytes(&response.images[0]).await.unwrap();
     assert_eq!(image_dimensions(&bytes), Some((1024, 1024)));
     transport.assert_exhausted();
 }
@@ -172,7 +188,7 @@ async fn replays_openai_images_streams_a_partial_image_before_the_final_image() 
             ..ReplayOptions::default()
         },
     );
-    let model = images::openai()
+    let model = openai::OpenAi::from_env()
         .api_key("fixture")
         .image("gpt-image-1-mini");
 
@@ -185,10 +201,13 @@ async fn replays_openai_images_streams_a_partial_image_before_the_final_image() 
             )
             .aspect("1:1")
             .resolution("1K")
-            .native_entry("outputFormat", "jpeg")
-            .native_entry("quality", "low")
-            .native_entry("outputCompression", 10)
-            .native_entry("partialImages", 1),
+            .provider_options(
+                opencode_ai::providers::openai::OpenAiImageOptions::default()
+                    .output_format("jpeg")
+                    .quality("low")
+                    .output_compression(10)
+                    .partial_images(1),
+            ),
         )
         .await
         .unwrap();
@@ -209,7 +228,7 @@ async fn replays_openai_images_streams_a_partial_image_before_the_final_image() 
         .unwrap();
     assert_eq!(final_img.media_type, "image/jpeg");
     assert_eq!(
-        image_dimensions(&client.bytes(final_img).await.unwrap()),
+        image_dimensions(&client.media().bytes(final_img).await.unwrap()),
         Some((1024, 1024))
     );
 
@@ -247,7 +266,7 @@ async fn replays_openai_images_streams_a_partial_image_before_the_final_image() 
 async fn replays_google_images_generates_an_image() {
     let (client, transport) =
         client_for("google-images/generates-an-image", ReplayOptions::default());
-    let model = images::google()
+    let model = google::Google::from_env()
         .api_key("fixture")
         .image("gemini-3.1-flash-image");
 
@@ -275,14 +294,21 @@ async fn replays_google_images_generates_an_image() {
             .unwrap_or(0)
             > 0
     );
-    assert!(!client.bytes(&response.images[0]).await.unwrap().is_empty());
+    assert!(
+        !client
+            .media()
+            .bytes(&response.images[0])
+            .await
+            .unwrap()
+            .is_empty()
+    );
     transport.assert_exhausted();
 }
 
 #[tokio::test]
 async fn replays_google_images_edits_an_image() {
     let (client, transport) = client_for("google-images/edits-an-image", ReplayOptions::default());
-    let model = images::google()
+    let model = google::Google::from_env()
         .api_key("fixture")
         .image("gemini-3.1-flash-image");
 
@@ -300,7 +326,7 @@ async fn replays_google_images_edits_an_image() {
         .unwrap();
 
     assert_eq!(response.images[0].media_type, "image/jpeg");
-    let bytes = client.bytes(&response.images[0]).await.unwrap();
+    let bytes = client.media().bytes(&response.images[0]).await.unwrap();
     assert_eq!(image_dimensions(&bytes), Some((1024, 1024)));
     transport.assert_exhausted();
 }
@@ -315,7 +341,8 @@ async fn replays_alibaba_images_qwen_image() {
         "alibaba-images/generates-qwen-image-images",
         ReplayOptions::default(),
     );
-    let model = images::alibaba_for_region("ap-southeast-1")
+    let model = alibaba::Alibaba::region("ap-southeast-1")
+        .unwrap()
         .api_key("fixture")
         .image("qwen-image-2.0");
 
@@ -329,9 +356,12 @@ async fn replays_alibaba_images_qwen_image() {
             .n(NonZeroU32::new(2).unwrap())
             .aspect("1:1")
             .resolution("0.5K")
-            .native_entry("seed", 7)
-            .native_entry("promptExtend", false)
-            .native_entry("watermark", false),
+            .provider_options(opencode_ai::providers::alibaba::AlibabaImageOptions {
+                seed: Some(7),
+                prompt_extend: Some(false),
+                watermark: Some(false),
+                ..Default::default()
+            }),
         )
         .await
         .unwrap();
@@ -363,7 +393,8 @@ async fn replays_alibaba_images_wan() {
         "alibaba-images/generates-wan-images",
         ReplayOptions::default(),
     );
-    let model = images::alibaba_for_region("ap-southeast-1")
+    let model = alibaba::Alibaba::region("ap-southeast-1")
+        .unwrap()
         .api_key("fixture")
         .image("wan2.7-image");
 
@@ -376,7 +407,10 @@ async fn replays_alibaba_images_wan() {
             )
             .n(NonZeroU32::new(2).unwrap())
             .resolution("0.75K")
-            .native_entry("thinkingMode", false),
+            .provider_options(opencode_ai::providers::alibaba::AlibabaImageOptions {
+                thinking_mode: Some(false),
+                ..Default::default()
+            }),
         )
         .await
         .unwrap();
@@ -400,7 +434,8 @@ async fn replays_alibaba_images_wan() {
 #[tokio::test]
 async fn replays_alibaba_images_edits_an_image() {
     let (client, transport) = client_for("alibaba-images/edits-an-image", ReplayOptions::default());
-    let model = images::alibaba_for_region("ap-southeast-1")
+    let model = alibaba::Alibaba::region("ap-southeast-1")
+        .unwrap()
         .api_key("fixture")
         .image("qwen-image-2.0");
 
@@ -412,7 +447,10 @@ async fn replays_alibaba_images_edits_an_image() {
                 "Keep the simple shape and change it from black to bright purple.",
             )
             .image(edit_source_jpeg())
-            .native_entry("size", "512*512"),
+            .provider_options(opencode_ai::providers::alibaba::AlibabaImageOptions {
+                size: Some("512*512".into()),
+                ..Default::default()
+            }),
         )
         .await
         .unwrap();
@@ -455,9 +493,12 @@ async fn replays_cloudflare_workers_ai_raw_binary_image() {
             ..ReplayOptions::default()
         },
     );
-    let model = images::cloudflare_workers_ai_for_account("fixture-account")
-        .api_key("fixture")
-        .image("@cf/bytedance/stable-diffusion-xl-lightning");
+    let model = cloudflare_workers_ai::CloudflareWorkersAi::from_config(
+        CloudflareWorkersAiConfig::account("fixture-account"),
+    )
+    .api_key("fixture")
+    .image("@cf/bytedance/stable-diffusion-xl-lightning")
+    .unwrap();
 
     let response = client
         .image()
@@ -465,14 +506,19 @@ async fn replays_cloudflare_workers_ai_raw_binary_image() {
             ImageRequest::new(model, "A red apple on a wooden table")
                 .aspect("1:1")
                 .resolution("0.25K")
-                .native_entry("seed", 3)
-                .native_entry("num_steps", 1),
+                .provider_options(
+                    opencode_ai::providers::cloudflare_workers_ai::CloudflareWorkersAiImageOptions {
+                        seed: Some(3),
+                        num_steps: Some(1),
+                        ..Default::default()
+                    },
+                ),
         )
         .await
         .unwrap();
 
     assert_eq!(response.images[0].media_type, "image/jpeg");
-    let bytes = client.bytes(&response.images[0]).await.unwrap();
+    let bytes = client.media().bytes(&response.images[0]).await.unwrap();
     assert_eq!(image_dimensions(&bytes), Some((256, 256)));
     transport.assert_exhausted();
 }
@@ -483,24 +529,31 @@ async fn replays_cloudflare_workers_ai_flux_2_multipart() {
         "cloudflare-workers-ai-images/generates-a-flux-2-image-from-multipart-fields",
         cf_replay_options(),
     );
-    let model = images::cloudflare_workers_ai_for_account("fixture-account")
-        .api_key("fixture")
-        .image("@cf/black-forest-labs/flux-2-klein-4b");
+    let model = cloudflare_workers_ai::CloudflareWorkersAi::from_config(
+        CloudflareWorkersAiConfig::account("fixture-account"),
+    )
+    .api_key("fixture")
+    .image("@cf/black-forest-labs/flux-2-klein-4b")
+    .unwrap();
 
     let response = client
         .image()
         .generate(
-            ImageRequest::new(model, "A red apple on a wooden table")
-                .native_entry("width", 64)
-                .native_entry("height", 64)
-                .native_entry("seed", 3)
-                .native_entry("steps", 1),
+            ImageRequest::new(model, "A red apple on a wooden table").provider_options(
+                opencode_ai::providers::cloudflare_workers_ai::CloudflareWorkersAiImageOptions {
+                    width: Some(64),
+                    height: Some(64),
+                    seed: Some(3),
+                    steps: Some(1),
+                    ..Default::default()
+                },
+            ),
         )
         .await
         .unwrap();
 
     assert_eq!(response.images[0].media_type, "image/jpeg");
-    let bytes = client.bytes(&response.images[0]).await.unwrap();
+    let bytes = client.media().bytes(&response.images[0]).await.unwrap();
     assert_eq!(image_dimensions(&bytes), Some((64, 64)));
     transport.assert_exhausted();
 }
@@ -515,7 +568,9 @@ async fn replays_meta_images_generates_default_webp() {
         "meta-images/generates-default-webp-bytes",
         ReplayOptions::default(),
     );
-    let model = images::meta().api_key("fixture").image("muse-image-1.0");
+    let model = meta::Meta::from_env()
+        .api_key("fixture")
+        .image("muse-image-1.0");
 
     let response = client
         .image()
@@ -525,23 +580,23 @@ async fn replays_meta_images_generates_default_webp() {
                 "A flat black square centered on a plain white background. No text.",
             )
             .n(NonZeroU32::new(1).unwrap())
-            .native_entry("reasoningStrength", "low")
-            .native_entry(
-                "toolEnablement",
-                json!({
+            .provider_options(opencode_ai::providers::meta::MetaImageOptions {
+                reasoning_strength: Some("low".into()),
+                tool_enablement: Some(json!({
                     "enable_image_search": false,
                     "enable_web_search": false,
                     "enable_shell": false
-                }),
-            )
-            .native_entry("size", "256x256"),
+                })),
+                size: Some("256x256".into()),
+                ..Default::default()
+            }),
         )
         .await
         .unwrap();
 
     assert_eq!(response.images.len(), 1);
     assert_eq!(response.images[0].media_type, "image/webp");
-    let bytes = client.bytes(&response.images[0]).await.unwrap();
+    let bytes = client.media().bytes(&response.images[0]).await.unwrap();
     assert_eq!(&bytes[0..4], b"RIFF");
     assert_eq!(&bytes[8..12], b"WEBP");
     assert!(
@@ -561,7 +616,9 @@ async fn replays_meta_images_edits_and_returns_png() {
         "meta-images/edits-image-bytes-and-returns-png",
         ReplayOptions::default(),
     );
-    let model = images::meta().api_key("fixture").image("muse-image-1.0");
+    let model = meta::Meta::from_env()
+        .api_key("fixture")
+        .image("muse-image-1.0");
 
     let response = client
         .image()
@@ -572,23 +629,23 @@ async fn replays_meta_images_edits_and_returns_png() {
             )
             .image(edit_source_jpeg())
             .n(NonZeroU32::new(1).unwrap())
-            .native_entry("reasoningStrength", "low")
-            .native_entry(
-                "toolEnablement",
-                json!({
+            .provider_options(opencode_ai::providers::meta::MetaImageOptions {
+                reasoning_strength: Some("low".into()),
+                tool_enablement: Some(json!({
                     "enable_image_search": false,
                     "enable_web_search": false,
                     "enable_shell": false
-                }),
-            )
-            .native_entry("size", "256x256")
-            .native_entry("outputFormat", "png"),
+                })),
+                size: Some("256x256".into()),
+                output_format: Some("png".into()),
+                ..Default::default()
+            }),
         )
         .await
         .unwrap();
 
     assert_eq!(response.images[0].media_type, "image/png");
-    let bytes = client.bytes(&response.images[0]).await.unwrap();
+    let bytes = client.media().bytes(&response.images[0]).await.unwrap();
     assert_eq!(&bytes[0..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
     transport.assert_exhausted();
 }
@@ -603,7 +660,9 @@ async fn replays_minimax_images_generates_an_image() {
         "minimax-images/generates-an-image",
         ReplayOptions::default(),
     );
-    let model = images::minimax().api_key("fixture").image("image-01");
+    let model = minimax::MiniMax::from_env()
+        .api_key("fixture")
+        .image("image-01");
 
     let response = client
         .image()
@@ -623,7 +682,7 @@ async fn replays_minimax_images_generates_an_image() {
         response.images[0].media_type.as_str(),
         "image/jpeg" | "image/png"
     ));
-    let bytes = client.bytes(&response.images[0]).await.unwrap();
+    let bytes = client.media().bytes(&response.images[0]).await.unwrap();
     assert_eq!(image_dimensions(&bytes), Some((512, 512)));
     assert!(response.native.as_ref().unwrap().contains_key("minimax"));
     transport.assert_exhausted();
@@ -635,7 +694,9 @@ async fn replays_minimax_images_subject_reference() {
         "minimax-images/generates-from-a-subject-reference",
         ReplayOptions::default(),
     );
-    let model = images::minimax().api_key("fixture").image("image-01");
+    let model = minimax::MiniMax::from_env()
+        .api_key("fixture")
+        .image("image-01");
 
     let response = client
         .image()
@@ -644,7 +705,7 @@ async fn replays_minimax_images_subject_reference() {
                 model,
                 "The same woman reading a book in a quiet library, soft window light.",
             )
-            .image(MediaAsset::url_only(
+            .image(MediaAsset::from_url(
                 "https://cdn.hailuoai.com/prod/2025-08-12-17/video_cover/1754990600020238321-411603868533342214-cover.jpg",
             ))
             .resolution("0.5K"),
@@ -653,7 +714,7 @@ async fn replays_minimax_images_subject_reference() {
         .unwrap();
 
     assert_eq!(response.images.len(), 1);
-    let bytes = client.bytes(&response.images[0]).await.unwrap();
+    let bytes = client.media().bytes(&response.images[0]).await.unwrap();
     assert_eq!(image_dimensions(&bytes), Some((512, 512)));
     transport.assert_exhausted();
 }
@@ -668,7 +729,7 @@ async fn replays_openrouter_images_gemini_2k() {
         "openrouter-images/renders-gemini-at-the-requested-2k-tier",
         ReplayOptions::default(),
     );
-    let model = images::openrouter()
+    let model = openrouter::OpenRouter::from_env()
         .api_key("fixture")
         .image("google/gemini-3.1-flash-image");
 
@@ -685,7 +746,7 @@ async fn replays_openrouter_images_gemini_2k() {
         .await
         .unwrap();
 
-    let bytes = client.bytes(&response.images[0]).await.unwrap();
+    let bytes = client.media().bytes(&response.images[0]).await.unwrap();
     assert_eq!(image_dimensions(&bytes), Some((2752, 1536)));
     transport.assert_exhausted();
 }
@@ -696,7 +757,7 @@ async fn replays_openrouter_images_flux_3() {
         "openrouter-images/renders-flux-3-from-an-aspect-ratio-and-tier",
         ReplayOptions::default(),
     );
-    let model = images::openrouter()
+    let model = openrouter::OpenRouter::from_env()
         .api_key("fixture")
         .image("black-forest-labs/flux-3-image-klein");
 
@@ -713,7 +774,7 @@ async fn replays_openrouter_images_flux_3() {
         .await
         .unwrap();
 
-    let bytes = client.bytes(&response.images[0]).await.unwrap();
+    let bytes = client.media().bytes(&response.images[0]).await.unwrap();
     assert_eq!(image_dimensions(&bytes), Some((1360, 768)));
     transport.assert_exhausted();
 }
@@ -724,7 +785,7 @@ async fn replays_openrouter_images_edits_via_input_references() {
         "openrouter-images/edits-an-image-through-input-references",
         ReplayOptions::default(),
     );
-    let model = images::openrouter()
+    let model = openrouter::OpenRouter::from_env()
         .api_key("fixture")
         .image("openai/gpt-image-1-mini");
 
@@ -738,15 +799,18 @@ async fn replays_openrouter_images_edits_via_input_references() {
             .image(edit_source_jpeg())
             .aspect("1:1")
             .resolution("1K")
-            .native_entry("outputFormat", "jpeg")
-            .native_entry("quality", "low")
-            .native_entry("outputCompression", 10),
+            .provider_options(
+                opencode_ai::providers::openai::OpenAiImageOptions::default()
+                    .output_format("jpeg")
+                    .quality("low")
+                    .output_compression(10),
+            ),
         )
         .await
         .unwrap();
 
     assert_eq!(response.images[0].media_type, "image/jpeg");
-    let bytes = client.bytes(&response.images[0]).await.unwrap();
+    let bytes = client.media().bytes(&response.images[0]).await.unwrap();
     assert_eq!(image_dimensions(&bytes), Some((1024, 1024)));
     transport.assert_exhausted();
 }
@@ -761,7 +825,7 @@ async fn replays_vercel_ai_gateway_generates_an_image() {
         "vercel-ai-gateway-images/generates-an-image",
         ReplayOptions::default(),
     );
-    let model = images::vercel_ai_gateway()
+    let model = vercel_ai_gateway::VercelAiGateway::from_env()
         .api_key("fixture")
         .image("meta/muse-image-1.0");
 
@@ -772,14 +836,16 @@ async fn replays_vercel_ai_gateway_generates_an_image() {
                 model.clone(),
                 "A simple flat black circle centered on a plain white background.",
             )
-            .native_entry("outputFormat", "webp"),
+            .provider_options(
+                opencode_ai::providers::openai::OpenAiImageOptions::default().output_format("webp"),
+            ),
         )
         .await
         .unwrap();
 
     assert_eq!(response.images.len(), 1);
     assert_eq!(response.images[0].media_type, "image/webp");
-    let bytes = client.bytes(&response.images[0]).await.unwrap();
+    let bytes = client.media().bytes(&response.images[0]).await.unwrap();
     assert_eq!(&bytes[8..12], b"WEBP");
     assert_eq!(model.provider(), "vercel-ai-gateway");
     assert!(
@@ -804,7 +870,7 @@ async fn replays_vercel_ai_gateway_sizes_grok_via_xai_provider_options() {
         "vercel-ai-gateway-images/sizes-grok-through-xai-provider-options",
         ReplayOptions::default(),
     );
-    let model = images::vercel_ai_gateway()
+    let model = vercel_ai_gateway::VercelAiGateway::from_env()
         .api_key("fixture")
         .image("spacexai/grok-imagine-image");
 
@@ -821,7 +887,7 @@ async fn replays_vercel_ai_gateway_sizes_grok_via_xai_provider_options() {
         .await
         .unwrap();
 
-    let bytes = client.bytes(&response.images[0]).await.unwrap();
+    let bytes = client.media().bytes(&response.images[0]).await.unwrap();
     assert_eq!(image_dimensions(&bytes), Some((1280, 720)));
     transport.assert_exhausted();
 }
@@ -833,7 +899,9 @@ async fn replays_vercel_ai_gateway_sizes_grok_via_xai_provider_options() {
 #[tokio::test]
 async fn replays_xai_images_generates_an_image() {
     let (client, transport) = client_for("xai-images/generates-an-image", ReplayOptions::default());
-    let model = images::xai().api_key("fixture").image("grok-imagine-image");
+    let model = xai::Xai::from_env()
+        .api_key("fixture")
+        .image("grok-imagine-image");
 
     let response = client
         .image()
@@ -856,14 +924,23 @@ async fn replays_xai_images_generates_an_image() {
         .and_then(|u| u.cost.as_ref())
         .unwrap();
     assert!((cost.usd - 0.02).abs() < 1e-9);
-    assert!(!client.bytes(&response.images[0]).await.unwrap().is_empty());
+    assert!(
+        !client
+            .media()
+            .bytes(&response.images[0])
+            .await
+            .unwrap()
+            .is_empty()
+    );
     transport.assert_exhausted();
 }
 
 #[tokio::test]
 async fn replays_xai_images_edits_an_image() {
     let (client, transport) = client_for("xai-images/edits-an-image", ReplayOptions::default());
-    let model = images::xai().api_key("fixture").image("grok-imagine-image");
+    let model = xai::Xai::from_env()
+        .api_key("fixture")
+        .image("grok-imagine-image");
 
     let response = client
         .image()
@@ -889,7 +966,7 @@ async fn replays_xai_images_edits_an_image() {
         .and_then(|u| u.cost.as_ref())
         .unwrap();
     assert!((cost.usd - 0.022).abs() < 1e-9);
-    let bytes = client.bytes(&response.images[0]).await.unwrap();
+    let bytes = client.media().bytes(&response.images[0]).await.unwrap();
     assert_eq!(image_dimensions(&bytes), Some((1024, 1024)));
     transport.assert_exhausted();
 }
@@ -901,7 +978,9 @@ async fn replays_xai_images_edits_an_image() {
 #[tokio::test]
 async fn replays_zai_images_generates_an_image() {
     let (client, transport) = client_for("zai-images/generates-an-image", ReplayOptions::default());
-    let model = images::zai().api_key("fixture").image("cogview-4-250304");
+    let model = zai::Zai::from_env()
+        .api_key("fixture")
+        .image("cogview-4-250304");
 
     let response = client
         .image()
@@ -911,8 +990,11 @@ async fn replays_zai_images_generates_an_image() {
                 "A simple flat red circle centered on a plain white background.",
             )
             .aspect("1:1")
-            .native_entry("quality", "standard")
-            .native_entry("userID", "opencode-image-test"),
+            .provider_options(opencode_ai::providers::zai::ZaiImageOptions {
+                quality: Some("standard".into()),
+                user_id: Some("opencode-image-test".into()),
+                ..Default::default()
+            }),
         )
         .await
         .unwrap();
@@ -946,11 +1028,11 @@ fn interactions_image_client(cassette: &str) -> (Client, CassetteTransport) {
 async fn replays_google_interactions_images_generates_an_image() {
     let (client, transport) =
         interactions_image_client("google-interactions-images/generates-an-image");
-    let model = images::google()
+    let model = google::Google::from_env()
         .api_key("fixture")
         .image_with(
             "gemini-nano-banana-3",
-            opencode_ai::ModelDefinition::api("google-interactions-images"),
+            opencode_ai::ModelDefinition::api("interactions-images"),
         )
         .unwrap();
 
@@ -963,8 +1045,13 @@ async fn replays_google_interactions_images_generates_an_image() {
             )
             .aspect("1:1")
             .resolution("1K")
-            .native_entry("response_format", json!({ "mime_type": "image/jpeg" }))
-            .native_entry("generation_config", json!({ "thinking_level": "minimal" })),
+            .provider_options(
+                opencode_ai::providers::google::GoogleInteractionsImageOptions {
+                    response_format: Some(json!({ "mime_type": "image/jpeg" })),
+                    generation_config: Some(json!({ "thinking_level": "minimal" })),
+                    ..Default::default()
+                },
+            ),
         )
         .await
         .unwrap();
@@ -983,7 +1070,7 @@ async fn replays_google_interactions_images_generates_an_image() {
     assert_eq!(response.images.len(), 1);
     assert_eq!(response.images[0].media_type, "image/jpeg");
     assert_eq!(
-        image_dimensions(&client.bytes(&response.images[0]).await.unwrap()),
+        image_dimensions(&client.media().bytes(&response.images[0]).await.unwrap()),
         Some((1024, 1024))
     );
     assert!(
@@ -1008,11 +1095,11 @@ async fn replays_google_interactions_images_chains_stateful_edit() {
     let (client, transport) = interactions_image_client(
         "google-interactions-images/chains-a-stateful-edit-with-previous-interaction-id",
     );
-    let model = images::google()
+    let model = google::Google::from_env()
         .api_key("fixture")
         .image_with(
             "gemini-nano-banana-3",
-            opencode_ai::ModelDefinition::api("google-interactions-images"),
+            opencode_ai::ModelDefinition::api("interactions-images"),
         )
         .unwrap();
 
@@ -1025,9 +1112,14 @@ async fn replays_google_interactions_images_chains_stateful_edit() {
             )
             .aspect("1:1")
             .resolution("1K")
-            .native_entry("store", true)
-            .native_entry("response_format", json!({ "mime_type": "image/jpeg" }))
-            .native_entry("generation_config", json!({ "thinking_level": "minimal" })),
+            .provider_options(
+                opencode_ai::providers::google::GoogleInteractionsImageOptions {
+                    store: Some(true),
+                    response_format: Some(json!({ "mime_type": "image/jpeg" })),
+                    generation_config: Some(json!({ "thinking_level": "minimal" })),
+                    ..Default::default()
+                },
+            ),
         )
         .await
         .unwrap();
@@ -1045,16 +1137,28 @@ async fn replays_google_interactions_images_chains_stateful_edit() {
             )
             .aspect("1:1")
             .resolution("1K")
-            .native_entry("previous_interaction_id", first_id.clone())
-            .native_entry("store", true)
-            .native_entry("response_format", json!({ "mime_type": "image/jpeg" }))
-            .native_entry("generation_config", json!({ "thinking_level": "minimal" })),
+            .provider_options(
+                opencode_ai::providers::google::GoogleInteractionsImageOptions {
+                    previous_interaction_id: Some(first_id.clone()),
+                    store: Some(true),
+                    response_format: Some(json!({ "mime_type": "image/jpeg" })),
+                    generation_config: Some(json!({ "thinking_level": "minimal" })),
+                    ..Default::default()
+                },
+            ),
         )
         .await
         .unwrap();
     assert_eq!(edited.images.len(), 1);
     assert_eq!(edited.images[0].media_type, "image/jpeg");
-    assert!(!client.bytes(&edited.images[0]).await.unwrap().is_empty());
+    assert!(
+        !client
+            .media()
+            .bytes(&edited.images[0])
+            .await
+            .unwrap()
+            .is_empty()
+    );
     assert_ne!(
         edited.native.as_ref().unwrap()["google"]["interactionId"].as_str(),
         Some(first_id.as_str())
@@ -1066,11 +1170,11 @@ async fn replays_google_interactions_images_chains_stateful_edit() {
 async fn replays_google_interactions_images_edits_an_input_image() {
     let (client, transport) =
         interactions_image_client("google-interactions-images/edits-an-input-image");
-    let model = images::google()
+    let model = google::Google::from_env()
         .api_key("fixture")
         .image_with(
             "gemini-nano-banana-3",
-            opencode_ai::ModelDefinition::api("google-interactions-images"),
+            opencode_ai::ModelDefinition::api("interactions-images"),
         )
         .unwrap();
 
@@ -1084,15 +1188,18 @@ async fn replays_google_interactions_images_edits_an_input_image() {
             .image(edit_source_jpeg())
             .aspect("1:1")
             .resolution("1K")
-            .native_entry("response_format", json!({ "mime_type": "image/jpeg" }))
-            .native_entry("generation_config", json!({ "thinking_level": "minimal" })),
+            .provider_options(opencode_ai::providers::google::GoogleInteractionsImageOptions {
+                response_format: Some(json!({ "mime_type": "image/jpeg" })),
+                generation_config: Some(json!({ "thinking_level": "minimal" })),
+                ..Default::default()
+            }),
         )
         .await
         .unwrap();
     assert_eq!(response.images.len(), 1);
     assert_eq!(response.images[0].media_type, "image/jpeg");
     assert_eq!(
-        image_dimensions(&client.bytes(&response.images[0]).await.unwrap()),
+        image_dimensions(&client.media().bytes(&response.images[0]).await.unwrap()),
         Some((1024, 1024))
     );
     assert!(
@@ -1112,11 +1219,11 @@ async fn replays_google_interactions_images_edits_an_input_image() {
 async fn replays_google_interactions_images_cancels_a_background_generation() {
     let (client, transport) =
         interactions_image_client("google-interactions-images/cancels-a-background-generation");
-    let model = images::google()
+    let model = google::Google::from_env()
         .api_key("fixture")
         .image_with(
             "gemini-nano-banana-3",
-            opencode_ai::ModelDefinition::api("google-interactions-images"),
+            opencode_ai::ModelDefinition::api("interactions-images"),
         )
         .unwrap();
 
@@ -1129,8 +1236,13 @@ async fn replays_google_interactions_images_cancels_a_background_generation() {
             )
             .aspect("1:1")
             .resolution("2K")
-            .native_entry("response_format", json!({ "mime_type": "image/jpeg" }))
-            .native_entry("generation_config", json!({ "thinking_level": "high" })),
+            .provider_options(
+                opencode_ai::providers::google::GoogleInteractionsImageOptions {
+                    response_format: Some(json!({ "mime_type": "image/jpeg" })),
+                    generation_config: Some(json!({ "thinking_level": "high" })),
+                    ..Default::default()
+                },
+            ),
         )
         .await
         .unwrap();
