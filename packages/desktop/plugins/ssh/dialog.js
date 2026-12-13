@@ -65,7 +65,7 @@ dialog.transition = function transition(s, e) {
         return [s, []];
     }
     if (e.type === "disposed") {
-        return [patch(s, { status: "closed" }), s.status === "active" ? [{ type: "cancel" }] : []];
+        return [patch(s, { status: "closed" }), s.status === "active" ? [{ type: "cancel", id: s.id }] : []];
     }
     if (e.type === "target.changed") {
         return [s.target === e.value ? s : patch(s, { target: e.value }), []];
@@ -74,12 +74,17 @@ dialog.transition = function transition(s, e) {
         return [s.name === e.value ? s : patch(s, { name: e.value }), []];
     }
     if (e.type === "submitted") {
-        if (isBusy(s, e.snapshot) || s.target.trim().length === 0 || (s.status === "active" && s.challenge)) {
+        const nextId = s.mode === "add" ? e.resolvedId || s.freshId : s.id;
+        const switching = s.status === "active" && s.id !== nextId;
+        if (
+            s.target.trim().length === 0 ||
+            (s.status === "active" && s.challenge) ||
+            (isBusy(s, e.snapshot) && (!switching || e.snapshot.submitting))
+        ) {
             return [s, []];
         }
-        const nextId = s.mode === "add" ? e.resolvedId || s.freshId : s.id;
         const effects = [];
-        if (s.status !== "idle" && s.id !== nextId) {
+        if (switching) {
             effects.push({ type: "cancel", id: s.id });
         }
         // Each start forgets the prompts shown before it.
