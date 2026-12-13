@@ -113,8 +113,7 @@ const file = (handle: Handle, type: string, size: number, lastModified: number) 
       ),
     ),
     bytes,
-    // The runtime has no ArrayBuffer: one crosses to a program as a Uint8Array.
-    arrayBuffer: later(() => read(handle)),
+    arrayBuffer: later(() => read(handle).pipe(Effect.map((bytes) => bytes.slice().buffer))),
     exists: later(() => exists(handle)),
     stat: later(() => stat(handle)),
     slice: (...args: ReadonlyArray<number | string | undefined>): unknown => {
@@ -295,7 +294,7 @@ const contents = (data: unknown) => {
 }
 
 const unwritable = () =>
-  new TypeError("Bun.write expects a string, a Uint8Array, a BunFile, or a Response as the data to write.")
+  new TypeError("Bun.write expects a string, ArrayBuffer, typed-array view, BunFile, or Response as the data to write.")
 
 // A value from a program is a plain copy, so its functions are among its own entries.
 const method = (value: unknown, key: string) => {
@@ -311,6 +310,7 @@ const toBytes = (value: unknown) => {
   if (typeof value === "number" || typeof value === "boolean") return Buffer.from(String(value))
   if (value instanceof Uint8Array) return value
   if (value instanceof ArrayBuffer) return new Uint8Array(value)
+  if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
 }
 
 // As `text()` does in Bun: UTF-8 without a leading byte order mark.
@@ -340,8 +340,11 @@ const writer = (handle: Handle, options?: { readonly highWaterMark?: number }) =
     })
   return {
     write: (chunk: unknown) => {
-      const bytes = typeof chunk === "string" || chunk instanceof Uint8Array ? toBytes(chunk) : undefined
-      if (!bytes) throw new TypeError("A file writer takes a string or a Uint8Array.")
+      const bytes =
+        typeof chunk === "string" || chunk instanceof ArrayBuffer || ArrayBuffer.isView(chunk)
+          ? toBytes(chunk)
+          : undefined
+      if (!bytes) throw new TypeError("A file writer takes a string, ArrayBuffer, or typed-array view.")
       chunks.push(bytes)
       buffered += bytes.byteLength
       return buffered < (options?.highWaterMark ?? Infinity) ? bytes.byteLength : Effect.as(flush(), bytes.byteLength)

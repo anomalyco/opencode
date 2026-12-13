@@ -1,0 +1,13 @@
+diff --git a/dist/runtime/extensions.js b/dist/runtime/extensions.js
+index ce9888f748e70fac0f2cd5bd25c37031c4c15180..ed7b3b18f85714e0bfe80b14097e51f01d579a77 100644
+--- a/dist/runtime/extensions.js
++++ b/dist/runtime/extensions.js
+@@ -388,7 +388,7 @@
+                 // Only a real buffer has bytes to view; anything else would be read as array-like and lose them silently.
+                 if (view.buffer !== value)
+                     throw typeError(`${label} produced ${describeHost(value)}, which the program cannot hold.`);
+-                return new Bytes(builtins.Uint8Array, new Uint8Array(view));
++                return new Bytes(builtins.Uint8Array, new Uint8Array(view)).bufferObj(builtins);
+             }
+             if (value instanceof Error) {
+                 if (seen.has(value))
