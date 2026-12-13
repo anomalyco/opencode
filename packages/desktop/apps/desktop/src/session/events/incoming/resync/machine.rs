@@ -618,22 +618,17 @@ pub(super) fn step<B>(state: &mut State<B>, event: Event<B>) -> Vec<Effect<B>> {
                         state.mode = Mode::Obstructed { obstruction: next, clock };
                     } else {
                         state.mode = Mode::Live { clock };
+                        // Alerts were live while obstructed; drop hide-time Armed baselines so runs
+                        // that already notified while hidden never alert again, while any
+                        // DiscardAndResyncServer captures a fresh pre-discard baseline for
+                        // genuinely unapplied post-gap runs.
+                        drop_unheld_armed_baselines(state, &mut effects);
                         for probe in probes {
                             if probe.shared_unpolled >= UNPOLLED_GAP_THRESHOLD {
                                 effects.push(Effect::DiscardAndResyncServer(probe.server));
                             } else if probe.member_unpolled >= UNPOLLED_GAP_THRESHOLD || probe.phase_busy {
-                                if matches!(state.servers.get(&probe.server), Some(ServerSync::Armed { .. }))
-                                    && let Some(ServerSync::Armed { baseline }) = state.servers.remove(&probe.server)
-                                {
-                                    effects.push(Effect::DropArmedBaseline(baseline));
-                                }
                                 effects.push(Effect::DiscardAndResyncMember(probe.server));
                             } else {
-                                if matches!(state.servers.get(&probe.server), Some(ServerSync::Armed { .. }))
-                                    && let Some(ServerSync::Armed { baseline }) = state.servers.remove(&probe.server)
-                                {
-                                    effects.push(Effect::DropArmedBaseline(baseline));
-                                }
                                 effects.push(Effect::SettleView(probe.server));
                             }
                         }
