@@ -92,6 +92,10 @@ import { QuestionTool } from "../tool/plugin/question.js"
 import { ReadTool } from "../tool/plugin/read.js"
 import { ArtifactTools } from "../tool/plugin/artifact.js"
 import { AutomationTools } from "../tool/plugin/automation.js"
+import { Task } from "../task.js"
+import { TaskTools } from "../tool/plugin/task.js"
+import { MonitorTool } from "../tool/plugin/monitor.js"
+import { ShellOutputTool } from "../tool/plugin/shell-output.js"
 import { CrossSessionTools } from "../tool/plugin/cross-session.js"
 import { SessionInterruptTool } from "../tool/plugin/session-interrupt.js"
 import { CancelTool } from "../tool/plugin/cancel.js"
@@ -187,6 +191,7 @@ const nodes = [
   Ripgrep.node,
   RipgrepBinary.node,
   Automation.node,
+  Task.node,
   Session.node,
   SessionCompaction.node,
   SessionInstructions.node,
@@ -251,6 +256,9 @@ const pre = [
   ReadTool.Plugin,
   ArtifactTools.Plugin,
   AutomationTools.Plugin,
+  MonitorTool.Plugin,
+  ShellOutputTool.Plugin,
+  TaskTools.Plugin,
   CancelTool.Plugin,
   WaitTool.Plugin,
   CdTool.Plugin,
