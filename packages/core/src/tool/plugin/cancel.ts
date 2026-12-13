@@ -45,7 +45,7 @@ export const Plugin = {
     const { stopTree } = SessionStopTree.make(sessions, jobs)
     // Cancellation is committed before its slow hook and scope finalizers run. Keep that cleanup attached to the
     // plugin lifetime, not the tool call, so a caller can report progress without interrupting or stranding it.
-    const supervisor = yield* Scope.fork(yield* Effect.scope)
+    const supervisor = yield* Scope.fork(yield* Effect.scope, "parallel")
     // One cleanup per owner, group and job generation. A repeated cancel joins it; a reused id gets its own entry.
     const pending = new Map<string, Deferred.Deferred<StopOutcome>>()
 
@@ -169,14 +169,13 @@ export const Plugin = {
                   return yield* cancelJob(context.sessionID, id, current.generation)
                 }
                 // A committed cancel keeps its entry while hook, scope and consumption finish, even after the job
-                // leaves the listing. Join that generation's cleanup instead of reporting missing.
-                const existing =
-                  findPending(
-                    context.sessionID,
-                    "job",
-                    id,
-                    current === undefined ? undefined : String(current.generation),
-                  ) ?? findPending(context.sessionID, "job", id)
+                // leaves the listing. Join that generation's cleanup instead of reporting missing. Only fall back to
+                // any generation when the live entry cannot tell which generation the caller's cancel belongs to.
+                const token =
+                  current === undefined || current.sessionID !== context.sessionID
+                    ? undefined
+                    : String(current.generation)
+                const existing = findPending(context.sessionID, "job", id, token)
                 if (existing) return existing
                 if (
                   current &&
@@ -206,7 +205,7 @@ export const Plugin = {
                 { discard: true },
               )
               yield* collect
-              const waiting = attempts.filter(({ done }) => !Deferred.isDoneUnsafe(done))
+              const waiting = attempts.filter(({ id }) => !outcomes.has(id))
               if (waiting.length > 0) {
                 // One budget covers the whole batch, so later ids cannot extend the caller's stop.
                 const remaining = STOP_BUDGET_MS - ((yield* Clock.currentTimeMillis) - startedAt)

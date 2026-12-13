@@ -25,15 +25,27 @@ import { executeTool, registerToolPlugin, toolNodeReplacements } from "./lib/too
 
 const owner = Session.ID.make("ses_cancel_tool")
 const treeChild = Session.ID.make("ses_cancel_tree_child")
+const treeGrandchild = Session.ID.make("ses_cancel_tree_grandchild")
 const tree = {
   active: false,
+  interrupts: 0,
   entered: Deferred.makeUnsafe<void>(),
+  grandchildEntered: Deferred.makeUnsafe<void>(),
+  grandchildWaited: Deferred.makeUnsafe<void>(),
   release: Deferred.makeUnsafe<void>(),
-  waited: Deferred.makeUnsafe<void>(),
 }
 const treeChildInfo = Session.Info.make({
   id: treeChild,
   parentID: owner,
+  projectID: Project.ID.global,
+  cost: Money.USD.zero,
+  tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+  time: { created: DateTime.makeUnsafe(0), updated: DateTime.makeUnsafe(0) },
+  location: Location.Ref.make({ directory: AbsolutePath.make("/project") }),
+})
+const treeGrandchildInfo = Session.Info.make({
+  id: treeGrandchild,
+  parentID: treeChild,
   projectID: Project.ID.global,
   cost: Money.USD.zero,
   tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
@@ -53,19 +65,31 @@ const it = testEffect(
     ...toolNodeReplacements(),
     Session.node.replace(
       Layer.mock(Session.Service, {
-        get: (sessionID) =>
-          sessionID === treeChild
-            ? Effect.succeed(treeChildInfo)
-            : Effect.fail(new Session.NotFoundError({ sessionID })),
-        list: () => Effect.succeed({ data: [], cursor: {} }),
-        active: Effect.sync(() => (tree.active ? new Set<Session.ID>([treeChild]) : new Set<Session.ID>())),
+        get: (sessionID) => {
+          if (sessionID === treeChild) return Effect.succeed(treeChildInfo)
+          if (sessionID === treeGrandchild) return Effect.succeed(treeGrandchildInfo)
+          return Effect.fail(new Session.NotFoundError({ sessionID }))
+        },
+        list: (input) =>
+          Effect.succeed({ data: input?.parentID === treeChild ? [treeGrandchildInfo] : [], cursor: {} }),
+        active: Effect.sync(() =>
+          tree.active ? new Set<Session.ID>([treeChild, treeGrandchild]) : new Set<Session.ID>(),
+        ),
         inbox: () => Effect.succeed([]),
-        interrupt: () =>
+        interrupt: (sessionID) =>
           Effect.sync(() => {
+            tree.interrupts += 1
+            if (sessionID === treeGrandchild) {
+              Deferred.doneUnsafe(tree.grandchildEntered, Effect.void)
+              return
+            }
             tree.active = false
             Deferred.doneUnsafe(tree.entered, Effect.void)
           }).pipe(Effect.andThen(Deferred.await(tree.release)), Effect.as(true)),
-        wait: () => Effect.sync(() => Deferred.doneUnsafe(tree.waited, Effect.void)),
+        wait: (sessionID) =>
+          Effect.sync(() => {
+            if (sessionID === treeGrandchild) Deferred.doneUnsafe(tree.grandchildWaited, Effect.void)
+          }),
         revert: {
           stage: () => Effect.die(new Error("unused session.revert.stage")),
           clear: () => Effect.die(new Error("unused session.revert.clear")),
@@ -307,6 +331,38 @@ describe("cancel tool stopping", () => {
     }),
   )
 
+  it.effect("reports a reused job that finished instead of joining an older stalled cleanup", () => {
+    const release = Deferred.makeUnsafe<void>()
+    return withRelease(
+      release,
+      Effect.gen(function* () {
+        const jobs = yield* Job.Service
+        const tools = yield* Tool.Service
+        const entered = yield* Deferred.make<void>()
+        const hookDone = yield* Deferred.make<void>()
+        const old = yield* backgroundJob(jobs, "job_reused_finished", {
+          run: Effect.never,
+          cancel: stall(entered, release).pipe(Effect.ensuring(Deferred.succeed(hookDone, undefined))),
+        })
+        expect(yield* stopAfterBudget(tools, [old.id], entered)).toMatchObject({
+          output: `Stopping ${old.id}. Cleanup is still running.`,
+        })
+
+        const replacement = yield* backgroundJob(jobs, old.id, { run: Effect.succeed("done") })
+        yield* jobs.wait({ id: old.id })
+        expect(yield* jobs.get(old.id)).toMatchObject({ status: "completed", started_at: replacement.started_at })
+
+        expect(yield* stopAfterBudget(tools, [old.id], entered, "call-reused-finished")).toMatchObject({
+          output: `${old.id} had already finished.`,
+        })
+
+        yield* Deferred.succeed(release, undefined)
+        yield* Deferred.await(hookDone)
+        yield* Effect.yieldNow
+      }),
+    )
+  })
+
   it.effect("joins the newest stalled generation when a job id is reused", () => {
     const releaseOne = Deferred.makeUnsafe<void>()
     const releaseTwo = Deferred.makeUnsafe<void>()
@@ -319,9 +375,10 @@ describe("cancel tool stopping", () => {
           const tools = yield* Tool.Service
           const enteredOne = yield* Deferred.make<void>()
           const enteredTwo = yield* Deferred.make<void>()
+          const oneDone = yield* Deferred.make<void>()
           const old = yield* backgroundJob(jobs, "job_two_generations", {
             run: Effect.never,
-            cancel: stall(enteredOne, releaseOne),
+            cancel: stall(enteredOne, releaseOne).pipe(Effect.ensuring(Deferred.succeed(oneDone, undefined))),
           })
           expect(yield* stopAfterBudget(tools, [old.id], enteredOne, "call-generation-one")).toMatchObject({
             output: `Stopping ${old.id}. Cleanup is still running.`,
@@ -332,11 +389,13 @@ describe("cancel tool stopping", () => {
             output: `Stopping ${old.id}. Cleanup is still running.`,
           })
 
+          // Gen 1's hook has finished by the repeated call, so only joining gen 2 can still report Stopping.
+          yield* Deferred.succeed(releaseOne, undefined)
+          yield* Deferred.await(oneDone)
           expect(yield* stopAfterBudget(tools, [old.id], enteredTwo, "call-generation-again")).toMatchObject({
             output: `Stopping ${old.id}. Cleanup is still running.`,
           })
 
-          yield* Deferred.succeed(releaseOne, undefined)
           yield* Deferred.succeed(releaseTwo, undefined)
           yield* untilGone(jobs, old.id)
         }),
@@ -353,20 +412,26 @@ describe("cancel tool stopping", () => {
         const tools = yield* Tool.Service
         const firstEntered = yield* Deferred.make<void>()
         const secondEntered = yield* Deferred.make<void>()
+        const fastEntered = yield* Deferred.make<void>()
+        const fastRelease = yield* Deferred.make<void>()
         const stalls: string[] = []
-        const start = (id: string, entered: Deferred.Deferred<void>) =>
+        const start = (id: string, entered: Deferred.Deferred<void>, release: Deferred.Deferred<void>) =>
           backgroundJob(jobs, id, {
             run: Effect.never,
             cancel: Effect.sync(() => void stalls.push(id)).pipe(Effect.andThen(stall(entered, release))),
           })
-        const first = yield* start("job_budget_one", firstEntered)
-        const fast = yield* backgroundJob(jobs, "job_batch_fast", { run: Effect.never, cancel: Effect.void })
-        const second = yield* start("job_budget_two", secondEntered)
+        const first = yield* start("job_budget_one", firstEntered, release)
+        const fast = yield* start("job_batch_fast", fastEntered, fastRelease)
+        const second = yield* start("job_budget_two", secondEntered, release)
         const fiber = yield* cancelTool(tools, [first.id, fast.id, second.id]).pipe(
           Effect.forkChild({ startImmediately: true }),
         )
         yield* Deferred.await(firstEntered)
         yield* Deferred.await(secondEntered)
+        yield* Deferred.await(fastEntered)
+        yield* Deferred.succeed(fastRelease, undefined)
+        yield* Effect.yieldNow
+        expect(fiber.pollUnsafe()).toBeUndefined()
         yield* pastBudget
         expect(fiber.pollUnsafe()).toBeDefined()
         expect(yield* Fiber.join(fiber)).toMatchObject({
@@ -377,7 +442,7 @@ describe("cancel tool stopping", () => {
         yield* untilGone(jobs, first.id)
         yield* untilGone(jobs, second.id)
         expect(yield* jobs.get(fast.id)).toBeUndefined()
-        expect(stalls.sort()).toEqual([first.id, second.id])
+        expect(stalls.sort()).toEqual([fast.id, first.id, second.id])
       }),
     )
   })
@@ -399,11 +464,13 @@ describe("cancel tool stopping", () => {
     }),
   )
 
-  it.effect("stops a nested subagent tree under the same budget", () => {
+  it.effect("stops a nested subagent tree under the same budget and joins a repeated stop", () => {
     tree.active = true
+    tree.interrupts = 0
     tree.entered = Deferred.makeUnsafe<void>()
+    tree.grandchildEntered = Deferred.makeUnsafe<void>()
+    tree.grandchildWaited = Deferred.makeUnsafe<void>()
     tree.release = Deferred.makeUnsafe<void>()
-    tree.waited = Deferred.makeUnsafe<void>()
     return withRelease(
       tree.release,
       Effect.gen(function* () {
@@ -411,15 +478,26 @@ describe("cancel tool stopping", () => {
         expect(yield* stopAfterBudget(tools, [treeChild], tree.entered)).toMatchObject({
           output: `Stopping ${treeChild}. Cleanup is still running.`,
         })
+        expect(yield* stopAfterBudget(tools, [treeChild], tree.entered, "call-tree-again")).toMatchObject({
+          output: `Stopping ${treeChild}. Cleanup is still running.`,
+        })
+        expect(tree.interrupts).toBe(1)
 
         yield* Deferred.succeed(tree.release, undefined)
-        yield* Deferred.await(tree.waited)
+        yield* Deferred.await(tree.grandchildEntered)
+        yield* Deferred.await(tree.grandchildWaited)
         yield* Effect.yieldNow
-        yield* TestClock.adjust("2 seconds")
+        expect(tree.interrupts).toBe(2)
         expect(yield* cancelTool(tools, [treeChild], "call-tree-finished")).toMatchObject({
           output: `No running background work with id ${treeChild}.`,
         })
-      }),
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            tree.active = false
+          }),
+        ),
+      ),
     )
   })
 })
