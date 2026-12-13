@@ -149,28 +149,21 @@ fn step_cold_pack_probe(state: &mut ColdPackProbe, event: ColdPackProbeEvent) {
 }
 
 impl crate::App {
-    /// True when `near_top` is `Far` and cannot transition on this frame (non-session route,
-    /// bottom-pinned / returning, or scrolled past `NEAR_TOP_PT`), skipping `borrow_mut()` and
-    /// `load_older` on idle frames.
+    /// True when neither a top scroll nor a short pinned page can request history.
     #[inline]
     fn near_top_idle_far(&self) -> bool {
-        if !matches!(
-            *Tracked::untracked(&self.pages).near_top.borrow(),
-            NearTopState::Far
-        ) {
-            return false;
-        }
         let crate::Route::Session { id, .. } = Tracked::untracked(&self.route) else {
             return true;
         };
+        let pages = Tracked::untracked(&self.pages);
+        let near = pages.near_top.borrow();
+        if near.wants_poll(id) { return false; }
         let ends = Tracked::untracked(&self.timeline_fx.ends);
         if ends.at_end(id) || ends.due(id) {
-            return true;
+            return !self.needs_history_fill(id, false);
         }
-        !ends
-            .recall
-            .scroll_offset(id)
-            .is_some_and(|y| y < session_view::timeline::NEAR_TOP_PT)
+        !matches!(&*near, NearTopState::AtBottomNear(s) if s == id)
+            && !ends.recall.scroll_offset(id).is_some_and(|y| y < session_view::timeline::NEAR_TOP_PT)
     }
 
     /// True when `cold_pack` is known to have no due poll for the current untracked stamp with
@@ -253,7 +246,7 @@ impl crate::App {
             pages.stall != Stall::Quiet || pages.pool.as_ref().is_some_and(Pages::is_stalled);
 
         // O(1) idle fast exit: no delivered pages, no opening/stalled/timed state, shown session
-        // already settled, `near_top` is `Far`, and `cold_pack` has no due poll.
+        // already settled, no history request is due, and `cold_pack` has no due poll.
         if !pool_pending && !opening_active && !has_timed && !stalled {
             let launch = Tracked::untracked(&self.launch);
             let shown_idle = matches!(

@@ -317,9 +317,8 @@ impl Ends {
         let place = self.place(id);
         returning::step(&mut self.returning, returning::Event::Reopen { session: id, place: place.as_ref().map(|(row, at)| (row.as_str(), *at)) });
         if place.is_none() {
-            // Like Desktop's retained timeline (`session/timeline/cache.ts`), keep this
-            // tab's measured geometry even when it follows the end. Only its scroll
-            // follower remounts; discarding recall here made every visit estimate again.
+            // Reuse row measurements, but never page against the last visit’s viewport.
+            self.recall.clear_viewport(id);
             self.reset_follow(id);
         }
     }

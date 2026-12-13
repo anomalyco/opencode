@@ -294,8 +294,7 @@ impl App {
         unpacked_any
     }
 
-    /// Unpacks one local cold chunk or reads the page before `id`'s oldest loaded message (Find
-    /// opened on a message not loaded yet).
+    /// Unpack one cold chunk first, then use the same older-page request for Find and scrolling.
     pub(crate) fn read_older(&mut self, id: &str, tx: &mut rune::Tx) -> bool {
         if self.unpack_one_cold(id, tx) {
             return true;
@@ -304,6 +303,20 @@ impl App {
             return false;
         }
         self.step_history(id, HistoryEvent::NearTop { now: Instant::now() }, tx)
+    }
+
+    /// A pinned page with nowhere to scroll still needs history. Leave the spinner and
+    /// context-window reads tied to a real top scroll. The history machine owns retries.
+    pub(super) fn needs_history_fill(&self, id: &str, landed: bool) -> bool {
+        let pages = Tracked::untracked(&self.pages);
+        let ends = Tracked::untracked(&self.timeline_fx.ends);
+        !ends.due(id)
+            && ends.at_end(id)
+            && (landed || ends.recall.fits_viewport(id))
+            && (Tracked::untracked(&self.transcripts).get(id).is_some_and(Transcript::has_cold)
+                || (pages.pool.is_some() && matches!(pages.histories.get(pages.server(), id),
+                    Some(History::Idle { .. } | History::Failed { .. }))))
+            && crate::view::session_timeline_visible(self)
     }
 
     /// Unpacks one local cold chunk FIRST before sending an older HTTP history request when the
@@ -333,17 +346,17 @@ impl App {
                     .get(id)
                     .is_some_and(|t| t.visible_len(Some(b)) == 0)
             });
-        if !is_near && !revert_blank {
-            return false;
-        }
+        let fill = !is_near && !revert_blank;
+        if fill && !self.needs_history_fill(id, landed_this_poll) { return false; }
         let id = id.clone();
-        if self.unpack_one_cold(&id, tx) {
-            return true;
+        if !fill { return self.read_older(&id, tx); }
+        // Multiple polls can run before a paint. Never use a pre-prepend height twice.
+        let changed = !landed_this_poll && self.read_older(&id, tx);
+        if landed_this_poll || changed {
+            Tracked::untracked(&self.timeline_fx.ends).recall.clear_viewport(&id);
+            tx.wake_after(Duration::ZERO);
         }
-        if self.pages.pool.is_none() {
-            return false;
-        }
-        self.step_history(&id, HistoryEvent::NearTop { now: Instant::now() }, tx)
+        changed
     }
 
     /// Calm-tick incremental driver: packs **at most ONE** `~64 KiB` chunk of complete turns from

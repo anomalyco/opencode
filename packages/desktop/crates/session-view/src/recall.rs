@@ -6,6 +6,7 @@
 //! row showing under the viewport's top and how far above that top it starts, so what lands
 //! below it while you're away doesn't move what you were reading.
 mod bytes;
+mod viewport;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -303,12 +304,6 @@ impl Recall {
             let [_, y, _, h] = rows.get(key)?.drawn.get();
             (h > 0.0 && y + h > top + 0.5).then(|| (key.clone(), y, top))
         })
-    }
-
-    /// Current vertical scroll offset of `session`'s timeline from quiet `drawn_rect_into` rects.
-    pub fn scroll_offset(&self, session: &str) -> Option<f32> {
-        let marks = self.marks.borrow().get(session)?.clone();
-        marks.scroll_offset()
     }
 
     pub fn forget(&self, session: &str) {

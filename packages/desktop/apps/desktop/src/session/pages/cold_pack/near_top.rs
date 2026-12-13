@@ -16,7 +16,7 @@ pub(in crate::session::pages) enum NearTopState {
     /// Actively near top and off bottom (`!at_end && !due`).
     Near(String),
     /// A history page / cold unpack just landed; wait one post-layout frame before reconciling.
-    Settling { session: String, raw_still_near: bool },
+    Settling(String),
 }
 
 impl NearTopState {
@@ -24,7 +24,7 @@ impl NearTopState {
     pub(in crate::session::pages) fn active_str(&self) -> &str {
         match self {
             Self::Near(s) => s.as_str(),
-            Self::Far | Self::AtBottomNear(_) | Self::Settling { .. } => "",
+            Self::Far | Self::AtBottomNear(_) | Self::Settling(_) => "",
         }
     }
 
@@ -35,7 +35,7 @@ impl NearTopState {
 
     #[inline]
     pub(in crate::session::pages) fn wants_poll(&self, id: &str) -> bool {
-        matches!(self, Self::Near(s) | Self::Settling { session: s, .. } if s == id)
+        matches!(self, Self::Near(s) | Self::Settling(s) if s == id)
     }
 
     /// Updates from an `El::on_near_top_if` crossing; returns whether `active_str()` changed.
@@ -53,15 +53,9 @@ impl NearTopState {
 
     /// Enters `Settling` after a history page or cold chunk lands; returns whether active changed.
     pub(in crate::session::pages) fn on_page_landed(&mut self, id: &str) -> bool {
-        let was_active = self.is_active_for(id);
-        let raw_still_near = matches!(
-            self,
-            Self::Near(s) | Self::AtBottomNear(s) if s == id
-        ) || matches!(self, Self::Settling { session: s, raw_still_near: true } if s == id);
-        if raw_still_near || was_active {
-            *self = Self::Settling { session: id.to_owned(), raw_still_near };
-        }
-        was_active
+        if !self.is_active_for(id) { return false; }
+        *self = Self::Settling(id.to_owned());
+        true
     }
 
     /// Clears state for `id` (or all sessions when `None`); returns whether active changed.
@@ -90,42 +84,20 @@ impl NearTopState {
     ) -> (bool, bool) {
         let was_active = self.is_active_for(id);
         if at_end_or_due {
-            if matches!(self, Self::Near(s) if s == id) {
-                *self = Self::AtBottomNear(id.to_owned());
+            if self.wants_poll(id) {
+                *self = if rect_near == Some(false) { Self::Far } else { Self::AtBottomNear(id.to_owned()) };
             }
-            return (false, self.is_active_for(id) != was_active);
+            return (false, was_active);
         }
-        match self {
-            Self::Near(s) if s == id => (true, false),
-            Self::AtBottomNear(s) if s == id => {
-                if rect_near != Some(false) {
-                    *self = Self::Near(id.to_owned());
-                    (true, true)
-                } else {
-                    *self = Self::Far;
-                    (false, false)
-                }
-            }
-            Self::Settling { session, raw_still_near } if session == id => {
-                if landed_this_poll {
-                    return (false, false);
-                }
-                if rect_near.unwrap_or(*raw_still_near) {
-                    *self = Self::Near(id.to_owned());
-                    (true, true)
-                } else {
-                    *self = Self::Far;
-                    (false, false)
-                }
-            }
-            _ => {
-                if !landed_this_poll && rect_near == Some(true) {
-                    *self = Self::Near(id.to_owned());
-                    (true, true)
-                } else {
-                    (false, false)
-                }
-            }
+        if was_active { return (true, false); }
+        if landed_this_poll { return (false, false); }
+        let reported = self.matches_session(id);
+        if rect_near.unwrap_or(reported) {
+            *self = Self::Near(id.to_owned());
+            (true, true)
+        } else {
+            if reported { *self = Self::Far; }
+            (false, false)
         }
     }
 
@@ -133,7 +105,7 @@ impl NearTopState {
     fn matches_session(&self, id: &str) -> bool {
         matches!(
             self,
-            Self::Near(s) | Self::AtBottomNear(s) | Self::Settling { session: s, .. } if s == id
+            Self::Near(s) | Self::AtBottomNear(s) | Self::Settling(s) if s == id
         )
     }
 }
