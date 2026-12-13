@@ -225,3 +225,47 @@ test("retry with no server to probe resolves at once", () => {
     transitionServerHealth(replay([synced(staged("ssh", "auth"))]).state, { type: "retry.requested", resolve }).effects,
   ).toEqual([{ type: "waiters.resolve", resolvers: [resolve] }])
 })
+
+test("consecutive unreachable probes back off up to 6 poll ticks while healthy servers keep polling", () => {
+  let state = replay([
+    synced(endpoint("offline"), endpoint("online")),
+    answered("online", 1, { type: "healthy" }),
+  ]).state
+
+  const ticksUntilNextProbe = (attempt: number) => {
+    state = transitionServerHealth(state, answered("offline", attempt, { type: "unreachable" })).state
+    let ticks = 0
+
+    while (ticks < 10) {
+      ticks += 1
+      const step = transitionServerHealth(state, poll)
+      state = step.state
+
+      const fired = probes(step.effects)
+
+      // Healthy server probes on every tick, unaffected by the offline server's cooldown.
+      expect(fired.some((item) => item.startsWith("http://online #"))).toBe(true)
+      const onlineAttempt = state.entries.get(key("online"))?.attempt ?? 0
+      state = transitionServerHealth(state, answered("online", onlineAttempt, { type: "healthy" })).state
+
+      if (fired.includes(`http://offline #${attempt + 1}`)) return ticks
+    }
+
+    return ticks
+  }
+
+  expect([1, 2, 3, 4, 5].map(ticksUntilNextProbe)).toEqual([1, 2, 4, 6, 6])
+  expect(health(state, "offline")).toEqual({ type: "unreachable" })
+
+  // A manual retry probes immediately mid-cooldown and resets the backoff schedule.
+  const settled = transitionServerHealth(state, answered("offline", 6, { type: "unreachable" })).state
+  const retried = transitionServerHealth(settled, { type: "retry.requested", resolve: () => {} })
+  expect(probes(retried.effects)).toContain("http://offline #7")
+
+  const stillDown = transitionServerHealth(retried.state, answered("offline", 7, { type: "unreachable" })).state
+  const nextAfterRetry = transitionServerHealth(stillDown, poll)
+  expect(probes(nextAfterRetry.effects)).toContain("http://offline #8")
+
+  const recovered = transitionServerHealth(nextAfterRetry.state, answered("offline", 8, { type: "healthy" })).state
+  expect(probes(transitionServerHealth(recovered, poll).effects)).toContain("http://offline #9")
+})

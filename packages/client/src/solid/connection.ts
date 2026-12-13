@@ -32,6 +32,11 @@ export type ClientConnectionOptions = {
 
 const connectTimeout = 2_000
 const defaultReconnectDelay = 1_000
+// Cap the backoff so an unreachable server does not pile up aborted CORS preflights in Chromium
+// (whose NetworkService holds them until OS TCP SYN timeout against the 2700 per-process loader
+// limit). A deliberate resync (online, foreground return, system resume, endpoint change) ends
+// the pause immediately.
+const maxReconnectDelay = 60_000
 const connectionHistoryLimit = 50
 export const defaultIdleTimeout = 45_000
 // Longer than one server keepalive interval: a stream that is silent this long when the page
@@ -53,6 +58,7 @@ export function createClientConnection(initialApi: OpenCodeClient, options: Clie
   let flushTimer: ReturnType<typeof setTimeout> | undefined
   let stream: AbortController | undefined
   let current: AbortController | undefined
+  let pause: AbortController | undefined
   let run: Promise<void> | undefined
   let started = false
   let generation = 0
@@ -180,7 +186,9 @@ export function createClientConnection(initialApi: OpenCodeClient, options: Clie
         forced = false
         continue
       }
-      await wait(reconnectDelay, controller.signal)
+      pause = new AbortController()
+      await wait(reconnectBackoff(reconnectDelay, attempt), controller.signal, pause.signal)
+      pause = undefined
     }
   }
 
@@ -211,8 +219,13 @@ export function createClientConnection(initialApi: OpenCodeClient, options: Clie
   }
 
   // Drop the live request so the reconnect loop replaces it now instead of waiting for the idle watchdog.
+  // Between failed attempts, end the backoff pause so the next attempt starts immediately.
   function resync(reason: string) {
-    if (!started || connection.status !== "connected") return
+    if (!started) return
+    if (connection.status !== "connected") {
+      pause?.abort()
+      return
+    }
     options.log?.info?.("event stream resync", { reason, idle: Date.now() - lastActivity })
     forced = true
     current?.abort(new Error(reason))
@@ -225,6 +238,7 @@ export function createClientConnection(initialApi: OpenCodeClient, options: Clie
     // dies while the page is suspended, and the browser may never report that on the hung read.
     const visibility = () => {
       if (document.visibilityState !== "visible") return
+      if (connection.status !== "connected") return
       if (Date.now() - lastActivity < foregroundIdleThreshold) return
       resync("Page returned to the foreground after the event stream went quiet")
     }
@@ -260,19 +274,26 @@ export function createClientConnection(initialApi: OpenCodeClient, options: Clie
   }
 }
 
+function reconnectBackoff(base: number, attempt: number) {
+  return Math.min(base * 2 ** Math.min(attempt - 1, 20), Math.max(base, maxReconnectDelay))
+}
+
 function errorMessage(error: unknown) {
   if (error === undefined) return undefined
   if (error instanceof Error) return error.message
   return String(error)
 }
 
-function wait(delay: number, signal: AbortSignal) {
+function wait(delay: number, signal: AbortSignal, wake?: AbortSignal) {
+  if (signal.aborted || wake?.aborted) return Promise.resolve()
   return new Promise<void>((resolve) => {
     const timer = setTimeout(done, delay)
     signal.addEventListener("abort", done, { once: true })
+    wake?.addEventListener("abort", done, { once: true })
     function done() {
       clearTimeout(timer)
       signal.removeEventListener("abort", done)
+      wake?.removeEventListener("abort", done)
       resolve()
     }
   })
