@@ -1,3 +1,4 @@
+import { TestClock } from "effect/testing"
 import { Money } from "@opencode/schema/money"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/core/session"
@@ -506,6 +507,56 @@ describe("OpenAIPlugin", () => {
       ])
       expect(yield* prepare("high", first)).toEqual(first)
       expect(yield* prepare("persistent", first, "gpt-6.2-astra")).toEqual(first)
+    }),
+  )
+
+  it.effect("keeps clock reminders in place across retries and renews from a late wake", () =>
+    Effect.gen(function* () {
+      yield* addPlugin()
+      const sessions = yield* Session.Service
+      const location = yield* Location.Service
+      const parent = yield* sessions.create({ location: { directory: location.directory } })
+      const child = yield* sessions.create({ parentID: parent.id })
+      const hooks = yield* PluginHooks.Service
+      const prepare = (messages: Message[], sessionID = parent.id) =>
+        hooks
+          .trigger("session", "context", {
+            sessionID,
+            agent: Agent.ID.make("build"),
+            model: Model.Ref.make({
+              providerID: Provider.ID.openai,
+              id: Model.ID.make("gpt-6.3-astra"),
+              variant: Model.VariantID.make("persistent"),
+            }),
+            messages: [...messages],
+            system: [],
+            tools: {},
+            options: {},
+          })
+          .pipe(Effect.map((e) => e.messages))
+      const first = [Message.make({ id: "one", role: "user", content: "go" })]
+      const next = [...first, Message.make({ id: "two", role: "assistant", content: "progress" })]
+      const start = yield* prepare(first)
+      expect(JSON.stringify(start)).toContain("1970-01-02T00:00:00.000Z")
+      expect(JSON.stringify(yield* prepare(first, child.id))).not.toContain("deadline is")
+      yield* TestClock.adjust("2 seconds")
+      expect(yield* prepare(first)).toEqual(start)
+      const second = yield* prepare(next)
+      expect(second.slice(0, start.length)).toEqual(start)
+      expect(JSON.stringify(second.at(-1))).toContain("00:00:02.000Z")
+      expect(JSON.stringify(second.at(-1))).not.toContain("deadline is")
+      yield* TestClock.adjust("13 hours")
+      const late = yield* prepare([...next, Message.make({ id: "three", role: "assistant", content: "more" })])
+      expect(JSON.stringify(late.at(-1))).toContain("1970-01-02T13:00:02.000Z")
+      yield* TestClock.adjust("1 hour")
+      const summary = Message.make({ id: "summary", role: "user", content: "summary" })
+      const compacted = yield* prepare([summary])
+      expect(JSON.stringify(compacted)).toContain("1970-01-02T13:00:02.000Z")
+      expect(JSON.stringify(compacted)).not.toContain("1970-01-02T00:00:00.000Z")
+      yield* hooks.trigger("session", "experimental.idle", { sessionID: parent.id, background: [] })
+      const fresh = yield* prepare([summary, Message.make({ id: "new", role: "user", content: "next task" })])
+      expect(fresh.slice(0, compacted.length)).toEqual(compacted)
+      expect(JSON.stringify(fresh.at(-1))).toContain("1970-01-02T14:00:02.000Z")
     }),
   )
 

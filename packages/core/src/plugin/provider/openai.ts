@@ -2,7 +2,7 @@ import { Message } from "@opencode/ai/effect"
 import type { IntegrationOAuthMethodRegistration } from "@opencode/plugin/effect/integration"
 import { define } from "@opencode/plugin/effect/plugin"
 import type { SessionRequest } from "@opencode/plugin/effect/session"
-import { Context, Deferred, Effect, Exit, Option, Schema, Semaphore } from "effect"
+import { Clock, Context, Deferred, Effect, Exit, Option, Schema, Semaphore, Stream } from "effect"
 import type { Server } from "node:http"
 import { App } from "../../app.js"
 import { Credential } from "../../credential.js"
@@ -251,7 +251,6 @@ Before finishing, consider what you would do if the user said “keep going”. 
 
 // Replay instructions beside the effort changes that introduced them, keeping the earlier prefix cacheable.
 function persistentInstructions(event: SessionRequest) {
-  if (event.model.id !== "gpt-6.3-astra") return
   let active = event.model.variant === "persistent"
   // Walk back from the selected variant. Compaction can leave a window with no switches.
   for (let i = event.messages.length - 1; i >= 0; i--) {
@@ -263,11 +262,47 @@ function persistentInstructions(event: SessionRequest) {
     event.messages.splice(
       i + 1,
       0,
-      Message.system(active ? persistent : "Persistent mode is disabled. Its instructions no longer apply."),
+      Message.system(
+        active ? persistent : "Persistent mode is disabled. Its instructions and deadline no longer apply.",
+      ),
     )
     active = previous
   }
   if (active) event.messages.unshift(Message.system(persistent))
+}
+
+type Reminder = { after: number; anchor: number; id: string; text: string; at: number }
+type Timing = { reminders: Reminder[]; granted?: number }
+
+function replay(event: SessionRequest, timing: Timing, now: number) {
+  const messages = event.messages
+  const reminders = timing.reminders
+  // A rewritten or compacted window no longer contains the original insertion points.
+  const stale = reminders.findIndex((r) => r.after > messages.length || messages[r.anchor]?.id !== r.id)
+  if (stale !== -1) reminders.length = stale
+  const last = reminders.at(-1)
+  const anchor = messages.findLastIndex((m) => m.id !== undefined)
+  const id = messages[anchor]?.id
+  if (event.model.variant === "persistent" && id && last?.after !== messages.length) {
+    const hour = 3_600_000
+    const renew = timing.granted === undefined || now - timing.granted >= 12 * hour
+    if (renew) timing.granted = now
+    if (renew || !last || now - last.at >= 1000) {
+      const deadline = new Date((timing.granted ?? now) + 24 * hour).toISOString()
+      const clock = `<current_time_reminder>It is ${new Date(now).toISOString()}.</current_time_reminder>`
+      const text = renew || !last ? `The task deadline is ${deadline}. An earlier user limit applies.\n${clock}` : clock
+      reminders.push({ after: messages.length, anchor, id, text, at: now })
+    }
+  }
+  if (!reminders.length) return
+  const result: SessionRequest["messages"] = []
+  let index = 0
+  for (const reminder of reminders) {
+    while (index < reminder.after) result.push(messages[index++])
+    result.push(Message.system(reminder.text))
+  }
+  while (index < messages.length) result.push(messages[index++])
+  event.messages = result
 }
 
 export const OpenAIPlugin = define({
@@ -379,9 +414,49 @@ export const OpenAIPlugin = define({
         }),
       { providerID: Provider.ID.openai },
     )
-    yield* ctx.session.hook("context", (event) => Effect.sync(() => persistentInstructions(event)), {
-      providerID: Provider.ID.openai,
-    })
+    const timings = new Map<string, Timing>()
+    yield* ctx.session.hook(
+      "context",
+      Effect.fn(function* (event) {
+        if (event.model.id !== "gpt-6.3-astra") return
+        persistentInstructions(event)
+        const prior = timings.get(event.sessionID)
+        if (!prior) {
+          if (event.model.variant !== "persistent") return
+          const session = yield* ctx.session
+            .get({ sessionID: event.sessionID })
+            .pipe(Effect.orElseSucceed(() => undefined))
+          if (!session || session.parentID) return
+        }
+        const timing = prior ?? { reminders: [] }
+        timings.set(event.sessionID, timing)
+        replay(event, timing, yield* Clock.currentTimeMillis)
+        if (event.model.variant !== "persistent") timing.granted = undefined
+      }),
+      { providerID: Provider.ID.openai },
+    )
+    yield* ctx.session.hook("experimental.idle", (event) =>
+      Effect.sync(() => {
+        const timing = timings.get(event.sessionID)
+        if (timing) timing.granted = undefined
+      }),
+    )
+    yield* ctx.event
+      .subscribe({ types: ["session.deleted", "session.execution.interrupted", "session.execution.failed"] })
+      .pipe(
+        Stream.runForEach((event) =>
+          Effect.sync(() => {
+            const id = event.data.sessionID
+            if (event.type === "session.deleted") {
+              timings.delete(id)
+              return
+            }
+            const timing = timings.get(id)
+            if (timing) timing.granted = undefined
+          }),
+        ),
+        Effect.forkScoped({ startImmediately: true }),
+      )
     // The ChatGPT backend rejects a requested output limit, and OpenAI counts one against rate limits.
     const omitOutputLimit = (evt: SessionRequest) =>
       Effect.sync(() => {
