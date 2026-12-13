@@ -227,8 +227,29 @@ pub fn rows_after(weights: &[usize], start: usize, budget: usize) -> usize {
 
 pub fn project(rows: Vec<Spec>, index: Messages<'_>, verbosity: Verbosity) -> Vec<Spec> {
     let mut nodes: Vec<(Node, bool)> = Vec::new();
+    let mut activity_shells = HashMap::new();
     for spec in rows {
-        let (path, closes) = path(&spec, index, verbosity);
+        let (mut path, closes) = path(&spec, index, verbosity);
+        if path.first() == Some(&Kind::Activity)
+            && let Spec::Part { message, part: part @ Part::Tool(_) } = &spec
+            && let Some(shell_id) = tool(index, *message, part).and_then(tool_shell_id)
+            && let Some(position) = index.position(*message)
+        {
+            activity_shells.insert(shell_id, position);
+        }
+        if verbosity == Verbosity::Low
+            && let Spec::Message(key) = &spec
+            && let Some(shell_id) = index.get(*key).and_then(shell_notice_id)
+            && let Some(&origin) = activity_shells.get(shell_id)
+            && let Some(position) = index.position(*key)
+            && let Some(between) = index.visible.get(origin + 1..position)
+            && !between.iter().any(|message| matches!(message, SessionMessageInfo::Idle(_)))
+        {
+            path = &[Kind::Activity];
+        }
+        if path.first() != Some(&Kind::Activity) {
+            activity_shells.clear();
+        }
         append(&mut nodes, spec, path, closes);
     }
     let count = nodes.len();
@@ -250,6 +271,28 @@ pub fn project(rows: Vec<Spec>, index: Messages<'_>, verbosity: Verbosity) -> Ve
         }
     }
     out
+}
+
+pub(super) fn tool_shell_id(tool: &SessionMessageAssistantTool) -> Option<&str> {
+    if ToolKind::of_ignore_ascii_case(&tool.name) != ToolKind::Shell {
+        return None;
+    }
+    let metadata = match &tool.state {
+        SessionMessageAssistantToolState::Running(state) => Some(&state.metadata),
+        SessionMessageAssistantToolState::Completed(state) => state.metadata.as_ref(),
+        SessionMessageAssistantToolState::Error(state) => state.metadata.as_ref(),
+        _ => None,
+    }?;
+    metadata.get("shellID")?.as_str().filter(|id| !id.is_empty())
+}
+
+pub(super) fn shell_notice_id(message: &SessionMessageInfo) -> Option<&str> {
+    let SessionMessageInfo::Synthetic(notice) = message else { return None };
+    let metadata = notice.metadata.as_ref()?;
+    if metadata.get("source")?.as_str()? != "shell" {
+        return None;
+    }
+    metadata.get("shellID")?.as_str().filter(|id| !id.is_empty())
 }
 
 /// `partitionPending`: moves the exploration tools waiting on a permission request (by tool call ID) to the end
@@ -1394,6 +1437,36 @@ mod tests {
         assert_eq!((activity.kind, activity.size), (Kind::Activity, 5));
         assert!(matches!(&activity.children[0], Node::Group(group) if group.kind == Kind::Reasoning));
         assert!(matches!(&activity.children[2], Node::Entry(_)));
+    }
+
+    #[test]
+    fn shell_notices_join_their_current_activity_only() {
+        let mut shell = tool("call", "shell");
+        shell["state"]["metadata"] = json!({ "shellID": "sh_match" });
+        let notice = |id, shell| {
+            json!({
+                "id": id, "type": "synthetic", "text": "Done", "description": "Finished",
+                "time": { "created": 3 }, "metadata": { "source": "shell", "shellID": shell, "state": "completed" },
+            })
+        };
+        let list = messages(json!([
+            {
+                "id": "msg_assistant", "type": "assistant", "agent": "build",
+                "model": { "providerID": "p", "id": "m" }, "time": { "created": 1 }, "content": [shell],
+            },
+            notice("msg_match", "sh_match"),
+            { "id": "msg_idle", "type": "idle", "outcome": "succeeded", "time": { "created": 4 } },
+            notice("msg_late", "sh_match"),
+            notice("msg_other", "sh_other"),
+        ]));
+        let lookup = Messages::of(&list);
+        let project_at = |verbosity| project(super::super::messages::list::reduce(lookup, false), lookup, verbosity);
+        let low = project_at(Verbosity::Low);
+        let [Spec::Group(group), late, other] = low.as_slice() else { panic!("Unexpected rows: {low:?}") };
+        assert_eq!(group.children, [Node::Entry(part(0, Part::Tool(0))), Node::Entry(Spec::Message(MessageKey(1)))]);
+        assert_eq!(*late, Spec::Message(MessageKey(3)));
+        assert_eq!(*other, Spec::Message(MessageKey(4)));
+        assert_eq!(project_at(Verbosity::Medium)[1], Spec::Message(MessageKey(1)));
     }
 
     #[test]

@@ -9,6 +9,7 @@ import { Predicate } from "effect"
 import { createRoot } from "solid-js"
 import { commentaryRuns, subagentReport } from "../lab/current-session-fixtures"
 import { timelinePresets, type TimelineDetail } from "../timeline/detail"
+import { createTimelineProjection } from "../timeline/projection"
 import { TimelineRow } from "../timeline/timeline-row"
 import { createNextTimelineProjection, workedDuration } from "./projection"
 import { replayScript, scenarios } from "./lab/session-replay"
@@ -28,6 +29,75 @@ const step = (id: string, created: number, rest: Partial<SessionMessageAssistant
 })
 
 describe("New timeline projection", () => {
+  test.each(["current", "next"])("%s timeline groups only same-activity shell completions", (timeline) => {
+    const compact = timelinePresets.find((preset) => preset.id === "compact")!.value
+    const prompt: SessionMessageInfo = { id: "user", type: "user", text: "Run", time: { created: 0 } }
+
+    const shell = step("step", 1, {
+      finish: "tool-calls",
+      content: [
+        {
+          id: "call",
+          type: "tool",
+          name: "shell",
+          state: {
+            status: "completed",
+            input: { command: "echo done", background: true },
+            content: [{ type: "text", text: "Running" }],
+            metadata: { shellID: "sh_match", status: "running" },
+          },
+          time: { created: 1, completed: 2 },
+        },
+      ],
+      time: { created: 1, completed: 2 },
+    })
+
+    const idle: SessionMessageInfo = { type: "idle", id: "idle", outcome: "succeeded", time: { created: 3 } }
+
+    const notice = (shellID: string, exit = 0): SessionMessageInfo => ({
+      id: "notice",
+      type: "synthetic",
+      text: "Shell finished",
+      description: "echo done",
+      metadata: { source: "shell", state: "completed", shellID, exit },
+      time: { created: 4 },
+    })
+
+    const joined = (messages: SessionMessageInfo[]) =>
+      createRoot((dispose) => {
+        const rows =
+          timeline === "next"
+            ? createNextTimelineProjection({
+                sessionMessages: () => messages,
+                status: () => ({ type: "idle" }),
+                timelineDetail: () => compact,
+              }).rows()
+            : createTimelineProjection({
+                sessionMessages: messages,
+                status: { type: "idle" },
+                reasoningMode: "full",
+                timelineDetail: compact,
+              }).rows
+
+        const result = rows.some(
+          (row) =>
+            Predicate.isTagged(row, "AssistantPart") &&
+            row.group.type === "context" &&
+            row.group.refs.some((ref) => ref.partID === "call") &&
+            row.group.refs.some((ref) => ref.messageID === "notice"),
+        )
+
+        dispose()
+
+        return result
+      })
+
+    expect(joined([prompt, shell, notice("sh_match")])).toBe(true)
+    expect(joined([prompt, shell, notice("sh_other")])).toBe(false)
+    expect(joined([prompt, shell, idle, notice("sh_match")])).toBe(false)
+    expect(joined([prompt, shell, notice("sh_match", 1)])).toBe(false)
+  })
+
   test("a stopped turn says how long it worked where the work stopped, above Interrupted and what followed", () => {
     const document = replayScript(scenarios["Feature work"], Number.MAX_SAFE_INTEGER, 0).document
 

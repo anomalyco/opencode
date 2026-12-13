@@ -3,8 +3,101 @@ import { type Renderable, ScrollBoxRenderable } from "@opentui/core"
 import { createTestRenderer } from "@opentui/core/testing"
 import { Effect, FileSystem } from "effect"
 import { Global } from "@opencode/util/global"
+import { createAppFixture } from "./fixture/app"
 import { createEventStream, createFetch, directory, json } from "./fixture/tui-client"
 import { tmpdir } from "./fixture/fixture"
+
+test("a live shell completion is disclosed with its current activity group", async () => {
+  const session = {
+    id: "ses_shell_activity",
+    title: "Shell activity",
+    projectID: "project",
+    location: { directory },
+    cost: 0,
+    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    time: { created: 0, updated: 0 },
+  }
+  await using setup = await createAppFixture({
+    args: { sessionID: session.id },
+    config: { animations: false, session: { verbosity: "low" } },
+    fetch(url) {
+      if (url.pathname === "/api/session") return json({ data: [session], cursor: {} })
+      if (url.pathname === `/api/session/${session.id}`) return json({ data: session })
+      if (
+        url.pathname === `/api/session/${session.id}/inbox` ||
+        url.pathname === `/api/session/${session.id}/permission`
+      )
+        return json({ data: [] })
+      if (url.pathname === `/api/session/${session.id}/message`)
+        return json({
+          data: [
+            {
+              id: "msg_shell",
+              type: "assistant",
+              agent: "build",
+              model: { providerID: "test", id: "test" },
+              content: [
+                {
+                  type: "tool",
+                  id: "call_shell",
+                  name: "shell",
+                  state: {
+                    status: "completed",
+                    input: { command: "echo done", background: true },
+                    content: [{ type: "text", text: "Running" }],
+                    metadata: { shellID: "sh_current", status: "running" },
+                  },
+                  time: { created: 1, completed: 2 },
+                },
+              ],
+              time: { created: 1, completed: 2 },
+            },
+          ],
+          cursor: {},
+        })
+    },
+  })
+  await setup.waitForFrame((frame) => frame.includes("1 command"))
+  const payload = {
+    text: "Done",
+    description: "current command",
+    metadata: { source: "shell", shellID: "sh_current", state: "completed" },
+  }
+  const inboxID = "msg_notice"
+  setup.events.emit({
+    id: "evt_admit",
+    created: 3,
+    type: "session.inbox.enqueued",
+    durable: { aggregateID: session.id, seq: 1, version: 1 },
+    data: { sessionID: session.id, inboxID, item: { type: "synthetic", payload, delivery: "steer" } },
+  })
+  setup.events.emit({
+    id: "evt_deliver",
+    created: 4,
+    type: "session.inbox.delivered",
+    durable: { aggregateID: session.id, seq: 2, version: 1 },
+    data: { sessionID: session.id, inboxID },
+  })
+  setup.events.emit({
+    id: "evt_unmatched",
+    created: 5,
+    type: "session.synthetic",
+    durable: { aggregateID: session.id, seq: 3, version: 1 },
+    data: {
+      sessionID: session.id,
+      ...payload,
+      description: "other command",
+      metadata: { ...payload.metadata, shellID: "sh_other" },
+    },
+  })
+  await setup.waitForFrame((frame) => frame.includes("Shell finished · other command"))
+  expect(setup.captureCharFrame()).not.toContain("Shell finished · current command")
+  const lines = setup.captureCharFrame().split("\n")
+  const row = lines.findIndex((line) => line.includes("1 command"))
+  await setup.mockMouse.click(lines[row].indexOf("1 command"), row)
+  const expanded = await setup.waitForFrame((frame) => frame.includes("Shell finished · current command"))
+  expect(expanded.match(/Shell finished · current command/g)).toHaveLength(1)
+})
 
 test.each([40])("shell completion notices do not navigate at width %s", async (width) => {
   await using state = await tmpdir()

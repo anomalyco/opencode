@@ -23,7 +23,6 @@ import {
   type TurnThinkingPlacement,
 } from "../timeline/turn-phase-machine"
 import { errorInfo } from "./errors"
-import { launchOf } from "../timeline/facts"
 import {
   hidesActivity,
   placeNotice,
@@ -33,14 +32,14 @@ import {
   type Place,
   type PlaceFactOf,
 } from "../timeline/place"
-import { placeFacts } from "../timeline/projection"
+import { placeFacts, shellCompletionGrouper } from "../timeline/projection"
 import {
   executeFlattenedSignature,
   flattenExecuteParts,
   resolveExecutePart,
   type FlattenedExecuteResult,
 } from "./codemode"
-import { noticeEvent, workKey, type TimelineEvent } from "./events"
+import { noticeEvent, type TimelineEvent } from "./events"
 import { echoesUserShell, liveThinkingShows, movedInPlace, textShows } from "./rules"
 
 type Notice = Exclude<SessionMessageInfo, { type: "user" | "assistant" | "shell" | "idle" }>
@@ -447,7 +446,10 @@ function constructRows(input: Input) {
   return {
     activeMessageID,
     turnPhaseByID,
-    rows: pairSwitches(groupNotices(rows, input.detail, messageByID), messageByID),
+    rows: pairSwitches(
+      groupNotices(rows, input.detail, messageByID, shellCompletionGrouper(input.messages, resolveContent)),
+      messageByID,
+    ),
   }
 }
 
@@ -884,31 +886,22 @@ function groupNotices(
   rows: TimelineRow.TimelineRow[],
   detail: TimelineDetail,
   messageByID: ReadonlyMap<string, SessionMessageInfo>,
+  groupShellCompletion: ReturnType<typeof shellCompletionGrouper>,
 ) {
   return rows.reduce<TimelineRow.TimelineRow[]>((result, row) => {
     const previous = result.at(-1)
+    const shellGroup = groupShellCompletion(previous, row)
+
+    if (shellGroup) {
+      result[result.length - 1] = shellGroup
+
+      return result
+    }
+
     // Live status renders nothing while other feedback shows, so a group below it spaces from the content above it.
     const above = Predicate.isTagged(previous, "Activity") ? result.at(-2) : previous
     const message = Predicate.isTagged(row, "Notice") ? messageByID.get(row.messageID) : undefined
     const event = message && noticeEvent(message)
-
-    // Work that reports back right after the activity group that started it, with nothing between, finishes there.
-    if (
-      message &&
-      event?.kind === "shell" &&
-      !event.failed &&
-      Predicate.isTagged(previous, "AssistantPart") &&
-      previous.group.type === "context" &&
-      previous.userMessageID === row.userMessageID &&
-      launches(previous.group, event, messageByID)
-    ) {
-      result[result.length - 1] = new TimelineRow.AssistantPart({
-        ...previous,
-        group: { ...previous.group, refs: [...previous.group.refs, { messageID: message.id, partID: message.id }] },
-      })
-
-      return result
-    }
 
     const type = message ? noticeGroup(detail, message, event) : undefined
 
@@ -967,24 +960,6 @@ function joins(
     return !((notices(previous) && thoughts(current)) || (thoughts(previous) && notices(current)))
 
   return previous.type === "events" && current.type === "events" && notices(previous) && notices(current)
-}
-
-// Whether an activity group started the work an event is about.
-function launches(
-  group: Exclude<PartGroup, { type: "part" }>,
-  event: TimelineEvent,
-  messageByID: ReadonlyMap<string, SessionMessageInfo>,
-) {
-  const key = workKey(event)
-
-  return (
-    key !== undefined &&
-    group.refs.some((ref) => {
-      const content = resolveContent(messageByID.get(ref.messageID), ref.partID)
-
-      return content?.type === "tool" && launchOf(content)?.key === key
-    })
-  )
 }
 
 function noticeGroup(detail: TimelineDetail, message: SessionMessageInfo, event?: TimelineEvent) {
