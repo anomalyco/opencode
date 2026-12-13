@@ -131,8 +131,8 @@ export function useOpenInApp(input: { session: MountedSession; path: () => strin
 
   const copyPath = (target = input.path()) => {
     if (!target) return
-    navigator.clipboard
-      .writeText(target)
+    ctx.system
+      .copy(target)
       .then(() => {
         showToast({
           variant: "success",
@@ -159,6 +159,22 @@ export function useOpenInApp(input: { session: MountedSession; path: () => strin
 }
 
 type OpenInAppState = ReturnType<typeof useOpenInApp>
+
+function CopyPathMenuItem(props: { state: OpenInAppState; path: () => string | undefined; close?: () => void }) {
+  const ctx = usePlugin()
+
+  return (
+    <Menu.Item
+      onSelect={() => {
+        props.close?.()
+        props.state.copyPath(props.path())
+      }}
+    >
+      <Icon name="copy" class="text-icon-weak" />
+      {ctx.t("open.copyPath")}
+    </Menu.Item>
+  )
+}
 
 export function OpenInAppMenuItem(props: { session: MountedSession }) {
   const ctx = usePlugin()
@@ -295,15 +311,7 @@ export function OpenInAppMenuItemsV2(props: {
       </Menu.Group>
       <Show when={props.copyPath !== false}>
         <Menu.Separator />
-        <Menu.Item
-          onSelect={() => {
-            props.close?.()
-            props.state.copyPath(path())
-          }}
-        >
-          <Icon name="copy" class="text-icon-weak" />
-          {ctx.t("open.copyPath")}
-        </Menu.Item>
+        <CopyPathMenuItem state={props.state} path={path} close={props.close} />
       </Show>
     </>
   )
@@ -338,58 +346,65 @@ export function OpenInAppContextMenuV2(
   }
 
   return (
-    <Show when={state.canOpen()} fallback={props.children}>
-      <Menu.Context
-        modal={false}
-        onOpenChange={(next) => {
-          setOpen(next)
+    <Menu.Context
+      modal={false}
+      onOpenChange={(next) => {
+        setOpen(next)
 
-          if (!next) clearHover()
-        }}
-      >
-        <Menu.Context.Trigger
-          as="div"
-          class="h-full w-full flex flex-col min-h-0 flex-1"
-          classList={{ "min-w-max": !props.fit, "min-w-0": props.fit }}
-          data-slot="file-tree-v2-context-trigger"
-          data-context-menu-open={open() ? "" : undefined}
-          on:contextmenu={{
-            capture: true,
-            handleEvent(event: MouseEvent) {
-              clearHover()
-              const next = props.resolvePath(event)
+        if (!next) clearHover()
+      }}
+    >
+      <Menu.Context.Trigger
+        as="div"
+        class="h-full w-full flex flex-col min-h-0 flex-1"
+        classList={{ "min-w-max": !props.fit, "min-w-0": props.fit }}
+        data-slot="file-tree-v2-context-trigger"
+        data-context-menu-open={open() ? "" : undefined}
+        on:contextmenu={{
+          capture: true,
+          handleEvent(event: MouseEvent) {
+            clearHover()
+            const next = props.resolvePath(event)
 
-              if (!next) {
-                closeMenu()
+            if (!next) {
+              closeMenu()
+              // On web, the native context menu is still useful when no file was hit (directories, empty space).
+
+              if (state.canOpen()) {
                 event.preventDefault()
                 event.stopPropagation()
-
-                return
               }
 
-              for (const target of event.composedPath()) {
-                if (
-                  target instanceof HTMLElement &&
-                  (target.dataset.type === "item" || target.dataset.slot === "file-tree-v2-row")
-                ) {
-                  hoveredRow = target
-                  target.dataset.itemContextHover = "true"
-                  break
-                }
-              }
+              return
+            }
 
-              setPath(next)
-            },
-          }}
-        >
-          {props.children}
-        </Menu.Context.Trigger>
-        <Menu.Context.Portal>
-          <Menu.Context.Content class="open-in-app-v2-menu">
+            for (const target of event.composedPath()) {
+              if (
+                target instanceof HTMLElement &&
+                (target.dataset.type === "item" || target.dataset.slot === "file-tree-v2-row")
+              ) {
+                hoveredRow = target
+                target.dataset.itemContextHover = "true"
+                break
+              }
+            }
+
+            setPath(next)
+          },
+        }}
+      >
+        {props.children}
+      </Menu.Context.Trigger>
+      <Menu.Context.Portal>
+        <Menu.Context.Content class="open-in-app-v2-menu">
+          <Show
+            when={state.canOpen()}
+            fallback={<CopyPathMenuItem state={state} path={path} close={closeMenu} />}
+          >
             <OpenInAppMenuItemsV2 state={state} path={path} reveal selection={false} close={closeMenu} />
-          </Menu.Context.Content>
-        </Menu.Context.Portal>
-      </Menu.Context>
-    </Show>
+          </Show>
+        </Menu.Context.Content>
+      </Menu.Context.Portal>
+    </Menu.Context>
   )
 }

@@ -72,6 +72,7 @@ export function SessionFileBrowserTab(props: {
   const sidebarOpened = () => props.placeholder || props.state.opened()
   const query = createMemo(() => filter().trim())
 
+  // Only feeds openInShown(), which already requires canOpen(), so unlike the trees it needs no web state.
   const openIn = ctx.desktop
     ? useOpenInApp({
         get session() {
