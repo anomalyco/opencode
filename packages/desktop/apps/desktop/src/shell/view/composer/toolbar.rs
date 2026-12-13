@@ -347,6 +347,9 @@ fn items_inner(
     out
 }
 
+// The mic and Submit share one trailing cluster, outside the toolbar's 2 pt gaps.
+const MIC_GAP: f32 = 6.0;
+
 fn trailing_inner(s: &App, p: &Pal, scope: &str, meta: &ToolbarModelMeta) -> Vec<El> {
     let shell = s.kernel.slots.get(&crate::add_menu::ADD_MENU).shell();
     let mic = crate::dictation::toolbar(s, p);
@@ -360,7 +363,7 @@ fn trailing_inner(s: &App, p: &Pal, scope: &str, meta: &ToolbarModelMeta) -> Vec
     if let Some(m) = mic {
         let show_mic = dictating || (!shell && fold_for_mic(s, scope, dictating, meta).mic);
         if show_mic {
-            out.push(m.mr(2.0).transition(rune::Transition::none()));
+            out.push(m.mr(MIC_GAP));
         }
     }
     out
@@ -402,15 +405,15 @@ fn folds(
         let picker_chev = t.chevrons;
         // The add button and its 2 pt margin, the room, and Send.
         let (mut sum, mut count) = (30.0 + 0.0 + 28.0_f32, 3usize);
+        if mic && (dictating || (shell_w.is_none() && t.mic)) {
+            sum += 28.0 + MIC_GAP;
+        }
         let mut push = |w: f32| {
             sum += w;
             count += 1;
         };
         if let Some(w) = shell_w {
             push(w);
-        }
-        if mic && (t.mic || dictating) {
-            push(28.0);
         }
         match (agent_w, t.agent) {
             (Some(w), Agent::Name) => push(chip(w, picker_chev)),
