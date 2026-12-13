@@ -451,9 +451,11 @@ pub fn trigger<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, d: Display, t
     let id = format!("tool-{}", c.id);
     let gap = if t.compact { 6.0 } else { 8.0 };
     // A row reads like a group's label (`timeline-next.css`, rows in an opened group): the tool
-    // muted, what it worked on bright, counts muted, all at one weight. `child_exit(none)` drops
-    // a collapsed shell/execute subtitle on the press frame instead of leaving a fading duplicate.
+    // muted, what it worked on bright, counts muted, all at one weight.
     let mut words = row().key("words").gap(gap).center_y().shrink().min_w(0.0).child_exit(rune::Transition::none()).child(title(s, p, &t.title, UI, d));
+    if t.console_command {
+        words = words.child(el().key("command-slot").grow(1.0).min_w(0.0).h(TOOL_CODE.line_px()));
+    }
     // Match official `basic-tool.css:107-110, 152-155` (`white-space: nowrap; overflow: hidden`)
     // by collapsing line breaks before `truncate_fade`, so multi-line inputs (such as MCP/plugin
     // tool args) cannot expand vertically out of this fixed 28 pt row and paint over neighbours.
@@ -468,7 +470,6 @@ pub fn trigger<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, d: Display, t
         // Intentionally align the monospace command onto the sans label's baseline (`basic-tool.css:79`,
         // `shell-submessage.css:5`) rather than copying `timeline-next.css:713-717`'s `vertical-align: top`
         // CSS line-box workaround, which leaves OpenMono sitting 1-2 px above Inter.
-        let sub_el = if t.console_command { console::command_ink(s, sub_el, !d.open()) } else { sub_el };
         words = words.child(if t.code { crate::style::align_baseline(sub_el, UI, font) } else { sub_el });
     }
     for (k, a) in t.args.into_iter().enumerate() {
@@ -492,13 +493,39 @@ pub fn trigger<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, d: Display, t
     if let Some(badge) = codemode::repeat_badge(p, c.summary().repeat_count()) {
         words = words.child(badge);
     }
-    let mut button = row().key(id.clone()).h(28.0).gap(if t.compact { 6.0 } else { 0.0 }).center_y().shrink().min_w(0.0).frame_motion(INSTANT).child(words);
+    let mut button = row().key(id.clone()).h(28.0).gap(if t.compact { 6.0 } else { 0.0 }).center_y().shrink().min_w(0.0).frame_motion(INSTANT);
+    // packages/session-ui/src/timeline-next/tools/shell.tsx moves the command into
+    // the open console. Unlike basic-tool.css's content-sized trigger, keep its
+    // arrow at the trailing edge: the command returning under a fading chevron
+    // would otherwise move the chevron a command's width in one frame.
+    if t.console_command {
+        button = button.grow(1.0);
+        // A growth row carries its first child's top shift to its siblings. Reserve the
+        // command's line height even with only the shorter title left in the trigger.
+        words = words.grow(1.0).h(TOOL_CODE.line_px());
+    }
+    button = button.child(words);
     if let Press::Toggle(k) = press {
-        let a = el().key("arrow").w(if t.compact { 16.0 } else { 24.0 }).h(24.0).center().frame_motion(INSTANT).child(arrow(p, d.open()));
+        let glyph = if t.console_command && crate::disclosure::springing(s) {
+            let angle = if d.open() { 0.0 } else { -std::f32::consts::FRAC_PI_2 };
+            crate::style::turn_icon_spring(arrow(p, true), angle, crate::disclosure::fold(s.knobs()))
+        } else {
+            arrow(p, d.open())
+        };
+        let a = el().key("arrow").w(if t.compact { 16.0 } else { 24.0 }).h(24.0).center().frame_motion(INSTANT).child(glyph);
+        // The closed command is painted through an inert viewport. Give the
+        // disclosure its visible context without mounting another text node.
+        let mut label = t.title.into_owned();
+        if t.console_command && !d.open() && let Some(command) = c.summary().command() {
+            let (preview, more) = plain::one_line_prefix(command, 256);
+            label.push_str(": ");
+            label.push_str(&preview);
+            if more { label.push('…'); }
+        }
         button = button
             .child(a.group_opacity(if d.open() || crate::style::hover_none() { 1.0 } else { 0.0 }, 1.0))
             .role("button")
-            .label(t.title.into_owned())
+            .label(label)
             .expanded(d.open())
             .radius(4.0)
             .focus_default(p)
@@ -509,8 +536,6 @@ pub fn trigger<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, d: Display, t
     let code_act = source_execute_code_action(s, p, cx.session, c);
     let host = s.tool_row_action(p, cx.session, c);
     let actions: Vec<El> = action.into_iter().chain(code_act).chain(host).collect();
-    // Snap trigger layout when a shell or execute drops its inline command on open so the
-    // chevron lands beside "Shell" at once instead of gliding across the width of the row.
     action_line(row().key("line").w_full().h(28.0).gap(2.0).center_y(), button, actions)
 }
 
