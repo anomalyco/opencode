@@ -112,6 +112,8 @@ pub trait QueueHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn write_quiet(&mut self, write: Write) -> Offered {
         if self.write(write) { Offered::Sent } else { Offered::NoWriter }
     }
+    /// A composer card can reach the visible tray even while reading older messages.
+    fn tray_flights(&self, _session: &str) -> bool { false }
     /// Whether a steered row in `session` flies out of the tray into its bubble.
     fn queue_flights(&self, _session: &str) -> bool { false }
     /// Optional flight gate holding `Pending` invisible while a steered bubble flies into place.
