@@ -78,6 +78,21 @@ fn titlebar_pills(app: &App, p: &Pal, vertical: bool) -> Vec<El> {
         })
         .into_iter()
         .collect();
+    if let Some(web) = crate::updater::web_update_pill(app) {
+        let icon = (&titlebar_pill::DOWNLOAD).into();
+        let pill = titlebar_pill::Pill {
+            key: "updater.web",
+            label: web.label,
+            title: Some(web.title),
+            icon,
+            busy: web.busy,
+            working: false,
+            pressed: false,
+            popover_backed: false,
+            popover_open: false,
+        };
+        out.push(titlebar_pill::view(app, p, vertical, pill, Some(crate::updater::web_update_pill_pressed)));
+    }
     let plugins = rune::Tracked::untracked(&app.plugins);
     if !sync_answer_vms!(plugins, titlebar_items, titlebar_vms, titlebar_answers, k, k) {
         return out;

@@ -21,6 +21,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- **OpenCode speech language:** OpenCode speech models send `SpeechRequest::language` to OpenCode's inference instead of rejecting it; OpenAI speech still rejects it.
 - **Crate license file:** bundled a copy of the MIT `LICENSE` file in the published `opencode-ai` crate tarball.
 
 ## [0.1.0] - 2026-12-11

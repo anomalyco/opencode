@@ -15,7 +15,7 @@ use super::{react_heard, reply};
 use crate::{App, windows};
 
 const MAX_REPLIES: usize = 12;
-const MAX_HEARD: usize = 16;
+pub(super) const MAX_HEARD: usize = 16;
 const STREAM_SLICE: Duration = Duration::from_micros(800);
 
 /// Explicit frame-shared stream-drain slice state across the active server (`tick.stream`),
@@ -112,7 +112,7 @@ fn step_stream_slice(state: &mut StreamSliceState, event: StreamSliceEvent) -> S
 /// Explicit per-server stream-drain phase so bursts of replies and SSE events share one tight
 /// frame budget without starving either lane or mixing items across server/peer switches.
 #[derive(Default)]
-enum DrainPhase {
+pub(super) enum DrainPhase {
     #[default]
     Idle,
     /// Replies hit the slice budget before checking `peer::heard`; pull `heard` first next frame.
@@ -178,19 +178,48 @@ impl DrainPhase {
 }
 
 #[derive(Default)]
-struct StreamBacklog {
-    phases: RefCell<HashMap<ServerKey, DrainPhase>>,
+pub(super) struct StreamBacklog {
+    pub(super) phases: RefCell<HashMap<ServerKey, DrainPhase>>,
     slice: Cell<StreamSliceState>,
+    pub(super) catch_up: RefCell<super::resync::StreamCatchUp>,
 }
 
-static STREAM_BACKLOG: opencode_kernel::Slot<StreamBacklog> = opencode_kernel::Slot::new();
+pub(super) static STREAM_BACKLOG: opencode_kernel::Slot<StreamBacklog> = opencode_kernel::Slot::new();
+
+pub(super) fn take_phase(s: &App, key: &ServerKey) -> DrainPhase {
+    s.kernel
+        .slots
+        .try_untracked(&STREAM_BACKLOG)
+        .and_then(|slot| slot.phases.borrow_mut().remove(key))
+        .unwrap_or_default()
+}
+
+pub(super) fn phase_stats(s: &App, key: &ServerKey) -> (bool, usize) {
+    s.kernel
+        .slots
+        .try_untracked(&STREAM_BACKLOG)
+        .and_then(|slot| {
+            slot.phases.borrow().get(key).map(|p| match p {
+                DrainPhase::Idle => (false, 0),
+                DrainPhase::HeardFirst => (true, 0),
+                DrainPhase::DrainingHeard { queued, .. } => (true, queued.len()),
+            })
+        })
+        .unwrap_or((false, 0))
+}
 
 /// Advances the frame-shared [`StreamSliceState`] at `tick::poll` entry: resets only when `now`
 /// advances to a new frame (`now.to_bits()` changes), preserving the remaining `800 µs` slice
 /// across same-frame multi-polls (`pollCount = 2` on input frames).
 pub(crate) fn begin_frame_slice(s: &mut App, now: f64) {
+    let live = s.live();
+    let bounded = !crate::headless() || crate::harness_writes();
     let slot = s.kernel.slots.get_or_default_untracked(&STREAM_BACKLOG);
     let mut state = slot.slice.get();
+    let new_frame = !matches!(
+        state,
+        StreamSliceState::Active { frame_clock_bits, .. } if frame_clock_bits == now.to_bits()
+    );
     let _ = step_stream_slice(
         &mut state,
         StreamSliceEvent::BeginFrame {
@@ -198,6 +227,9 @@ pub(crate) fn begin_frame_slice(s: &mut App, now: f64) {
         },
     );
     slot.slice.set(state);
+    if new_frame {
+        slot.catch_up.borrow_mut().note_frame_clock(live, bounded, now, crate::wall_ms());
+    }
 }
 
 /// True when the current frame's shared `800 µs` stream slice has already applied at least 1 item
@@ -383,12 +415,13 @@ pub(crate) fn poll_background(s: &mut App, tx: &mut Tx) -> bool {
 
 fn poll_with_mode(s: &mut App, tx: &mut Tx, background: bool) -> bool {
     // O(1) empty-stream fast exit: zero `Instant::now()`, zero `ServerKey` clone, zero map lookup.
-    let has_phases = s
+    let (has_phases, has_catch_up) = s
         .kernel
         .slots
         .try_untracked(&STREAM_BACKLOG)
-        .is_some_and(|slot| !slot.phases.borrow().is_empty());
+        .map_or((false, false), |slot| (!slot.phases.borrow().is_empty(), slot.catch_up.borrow().needs_poll()));
     if !has_phases
+        && !has_catch_up
         && !rune::Tracked::untracked(&s.inbox)
             .as_ref()
             .is_some_and(crate::servers::runtime::InboxRx::has_pending)
@@ -407,6 +440,7 @@ fn poll_with_mode(s: &mut App, tx: &mut Tx, background: bool) -> bool {
     let entered_at = rune::time::Instant::now();
     let bounded = !crate::headless() || crate::harness_writes();
     let server_key = crate::servers::runtime::active(s).clone();
+    let poll_action = super::resync::before_poll(s, &server_key, background, tx);
     let peer_token = windows::peer::token(s);
     let prev = s
         .kernel
@@ -467,7 +501,11 @@ fn poll_with_mode(s: &mut App, tx: &mut Tx, background: bool) -> bool {
     };
     let mut phase = DrainPhase::Idle;
 
-    let wake_now = match prev {
+    let wake_now = if poll_action == super::resync::PollAction::SkipHeard {
+        drop(prev);
+        matches!(b.drain_replies(s, tx), DrainStop::Budget | DrainStop::Switched)
+    } else {
+    match prev {
         DrainPhase::DrainingHeard { token, mut queued } if token == b.peer_token => {
             let stop = b.drain_heard(s, tx, &mut queued);
             if !queued.is_empty() || stop != DrainStop::Empty {
@@ -502,6 +540,7 @@ fn poll_with_mode(s: &mut App, tx: &mut Tx, background: bool) -> bool {
         DrainPhase::Idle | DrainPhase::DrainingHeard { .. } => {
             b.replies_then_heard(s, tx, &mut phase)
         }
+    }
     };
 
     {

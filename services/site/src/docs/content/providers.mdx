@@ -566,7 +566,8 @@ Advanced plugin in its default OpenAI format. Use the route's URL as Kong serves
 `/connect`, select Kong AI Gateway, and enter the route URL and your key; the URL is skipped when config or
 `KONG_BASE_URL` sets it. You can also provide `KONG_API_KEY` to the OpenCode server. The key goes in the `apikey` header
 that Kong's [key-auth](https://developer.konghq.com/plugins/key-auth/) plugin reads by default; for a route whose
-`key_names` name another header, set that header in `headers` instead of saving a key.
+`key_names` name another header, set that header in `headers` instead of saving a key. A `kong` provider that sets its
+own `package`, as one written before Kong support had to, keeps sending its key as `Authorization: Bearer`.
 
 Kong has no endpoint that lists models. When a route answers `GET <route>/models` with an OpenAI model list, as Kong's
 guides set up for clients that need one, OpenCode adds those models and refreshes them every 10 minutes. Otherwise list
@@ -813,8 +814,9 @@ OpenCode reads the proxy's `/v1/model/info` and adds its chat models with their 
 image and PDF input, reasoning efforts, and prices. Embedding, image, audio and other non-chat models are left out. Tools
 and images stay off for a model unless LiteLLM reports them. Claude models get Anthropic prompt-cache breakpoints. When a
 model name has several deployments, OpenCode uses the smallest limits among them. A key that may not read model info
-falls back to `/v1/models`, which gives limits but no capabilities. Without a cache price, cached tokens are priced as
-input. The list refreshes every 10 minutes and when the key or config changes, and the last list stays during an outage.
+falls back to `/v1/models`, which gives limits but no capabilities, so models you list under `models` keep their own.
+Without a cache price, cached tokens are priced as input. The list refreshes every 10 minutes and when the key or config
+changes, and the last list stays during an outage.
 
 Override a discovered model under `models`; your values win and the rest comes from LiteLLM. LiteLLM reports no type
 for some image models, so disable one that shows up as a chat model:

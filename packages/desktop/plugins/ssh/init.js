@@ -149,7 +149,10 @@ module.exports = plugin.defineWindow((ctx) => {
                 answered[nextState.id] = effect.prompt;
                 request("respond", { id: nextState.id, prompt: effect.prompt, value: effect.value });
             } else if (effect.type === "cancel") {
-                request("cancel", { id: nextState.id });
+                const id = effect.id || nextState.id;
+                delete started[id];
+                delete answered[id];
+                request("cancel", { id });
             } else if (effect.type === "complete") {
                 // A ready server joins the app's registry of servers; no window switches to it.
                 // Opened from the palette, the dialog then asks for a folder on it (`onOpenProject`).
@@ -167,9 +170,31 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     controller.submit = () => {
-        dispatch({ type: "target.changed", value: target.Text() });
+        const rawTarget = target.Text();
+        dispatch({ type: "target.changed", value: rawTarget });
         dispatch({ type: "name.changed", value: name.Text() });
-        dispatch({ type: "submitted", snapshot: controller.snapshot() });
+        let resolvedId = null;
+        const s = controller.state;
+        if (s && s.mode === "add") {
+            const a = api();
+            const list = a && Array.isArray(a.forgotten) ? a.forgotten : [];
+            const key = getCommand().targetKey(rawTarget);
+            if (key.length > 0) {
+                for (let i = list.length - 1; i >= 0; i -= 1) {
+                    const f = list[i];
+                    const fKey =
+                        f && (f.targetKey || (typeof f.target === "string" ? getCommand().targetKey(f.target) : ""));
+                    if (fKey === key) {
+                        const it = item(f.id);
+                        if (it === null || (!it.saved && f.id === s.id)) {
+                            resolvedId = f.id;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        dispatch({ type: "submitted", snapshot: controller.snapshot(), resolvedId });
     };
 
     controller.respond = () => {

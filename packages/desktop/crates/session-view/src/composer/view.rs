@@ -340,7 +340,7 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
                 // layout spring that moves the editor below ComposerAttachments
                 // (packages/app/src/composer/editor/editor.tsx), including on reversal.
                 .child(
-                    col().key("attachment-slot").w_full().clip_y()
+                    col().key("attachment-slot").w_full().clip_fade(0.0, 0.0, 0.0, 4.0)
                         .children(if s.composer_shell_mode() { None } else { attachments::chips(s, p) }),
                 )
                 .child(editor)

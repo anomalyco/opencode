@@ -412,10 +412,23 @@ impl svc_bindings::links::Service for LinksHost {
     }
 }
 
-struct CommandsHost(Rc<str>);
+struct CommandsHost(Rc<crate::plugin_host::plugin::Half>);
 
 impl svc_bindings::commands::Service for CommandsHost {
     fn run(&self, _ctx: &mut HostCtx<'_>, id: String, input: Option<String>) -> JsResult<bool> {
+        if !opencode_plugin_runtime::capabilities::is_privileged_tier(self.0.tier) {
+            // Non-privileged plugins may only run their own contributed commands so they cannot
+            // escalate privileges through built-in plugins or kernel commands.
+            let own = self.0.contribs.borrow().commands.iter().any(|c| c.key == id);
+            if !own {
+                return Err(super::JsError::runtime(format!(
+                    "Commands.Run: plugin {:?} may only run its own commands (denied {id:?})",
+                    self.0.id
+                )));
+            }
+            cx::ask(&self.0.id, Request::RunCommand { id, input });
+            return Ok(true);
+        }
         let known = with_app("Commands.Run", |app| {
             let builtin = app.kernel.commands.iter_with_chords().any(|(c, _)| c.id == id);
             let plugin = !builtin
@@ -425,7 +438,7 @@ impl svc_bindings::commands::Service for CommandsHost {
             Ok(builtin || plugin)
         })?;
         if known {
-            cx::ask(&self.0, Request::RunCommand { id, input });
+            cx::ask(&self.0.id, Request::RunCommand { id, input });
         }
         Ok(known)
     }
@@ -497,6 +510,11 @@ pub(super) fn register_links(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, 
     svc_bindings::links::register(ctx, obj, half, Rc::new(LinksHost(plugin)))
 }
 
-pub(super) fn register_commands(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, plugin: Rc<str>) -> JsResult<()> {
-    svc_bindings::commands::register(ctx, obj, half, Rc::new(CommandsHost(plugin)))
+pub(super) fn register_commands(
+    ctx: &mut HostCtx<'_>,
+    obj: Val,
+    half: spec::Half,
+    owner: Rc<crate::plugin_host::plugin::Half>,
+) -> JsResult<()> {
+    svc_bindings::commands::register(ctx, obj, half, Rc::new(CommandsHost(owner)))
 }

@@ -4,17 +4,53 @@
 // `authentication` at its first. A saved server that fails for a reason another try can fix
 // reconnects by itself, five times, 3 s apart. `step` changes the state and returns the effects.
 
+const command = require("./command");
+
 const machine = {};
 
 machine.RETRY_LIMIT = 5;
 machine.RETRY_DELAY = 3;
+machine.FORGOTTEN_LIMIT = 64;
 
-machine.create = function create(configs) {
+function validId(id) {
+    return typeof id === "string" && id.length > 0 && id.length <= 80 && /^[A-Za-z0-9-]+$/.test(id);
+}
+
+machine.create = function create(configs, forgotten) {
     const servers = [];
+    const activeIds = new Set();
     for (const c of configs) {
         servers.push({ config: c, saved: { ...c }, destination: null, phase: { kind: "disconnected" } });
+        activeIds.add(c.id);
     }
-    return { issued: 0, servers };
+    const tombstones = [];
+    if (Array.isArray(forgotten)) {
+        for (const f of forgotten) {
+            if (
+                f === null ||
+                typeof f !== "object" ||
+                !validId(f.id) ||
+                activeIds.has(f.id) ||
+                typeof f.target !== "string"
+            ) {
+                continue;
+            }
+            const target = f.target.trim();
+            if (target.length === 0) {
+                continue;
+            }
+            const targetKey = command.targetKey(target);
+            const prev = tombstones.findIndex((entry) => entry.id === f.id);
+            if (prev !== -1) {
+                tombstones.splice(prev, 1);
+            }
+            tombstones.push({ id: f.id, target, targetKey });
+        }
+    }
+    if (tombstones.length > machine.FORGOTTEN_LIMIT) {
+        tombstones.splice(0, tombstones.length - machine.FORGOTTEN_LIMIT);
+    }
+    return { issued: 0, servers, forgotten: tombstones };
 };
 
 // What windows see of a server (`SshItem.stage`).
@@ -62,6 +98,14 @@ function save(s) {
         }
     }
     return { type: "save", configs: list };
+}
+
+function saveForgotten(s) {
+    const list = [];
+    for (const f of s.forgotten) {
+        list.push({ id: f.id, target: f.target, targetKey: f.targetKey });
+    }
+    return { type: "save.forgotten", forgotten: list };
 }
 
 // Stops whatever runs for a server: its connect, its tunnel, its retry.
@@ -134,7 +178,7 @@ machine.step = function step(s, e) {
     if (t === "start") {
         const config = e.config;
         const id = config.id;
-        if (id.length === 0 || id.length > 80 || !/^[A-Za-z0-9-]+$/.test(id)) {
+        if (!validId(id)) {
             return [];
         }
         const at = find(s, id);
@@ -174,11 +218,15 @@ machine.step = function step(s, e) {
             return [];
         }
         const [attempt, , resting] = active(s.servers[i].phase);
+        const saved = s.servers[i].saved;
         if (attempt === null) {
+            if (saved === null || saved === undefined) {
+                const r = s.servers.splice(i, 1)[0];
+                return halt(r.phase);
+            }
             return [];
         }
         // A server the window was adding is gone with its attempt.
-        const saved = s.servers[i].saved;
         if (saved === null || saved === undefined) {
             s.servers.splice(i, 1);
         } else {
@@ -195,7 +243,19 @@ machine.step = function step(s, e) {
         const r = s.servers.splice(i, 1)[0];
         const effects = halt(r.phase);
         if (r.saved !== null && r.saved !== undefined) {
+            const target = r.saved.target.trim();
+            if (validId(r.saved.id) && target.length > 0) {
+                const prev = s.forgotten.findIndex((f) => f.id === r.saved.id);
+                if (prev !== -1) {
+                    s.forgotten.splice(prev, 1);
+                }
+                s.forgotten.push({ id: r.saved.id, target, targetKey: command.targetKey(target) });
+                if (s.forgotten.length > machine.FORGOTTEN_LIMIT) {
+                    s.forgotten.splice(0, s.forgotten.length - machine.FORGOTTEN_LIMIT);
+                }
+            }
             effects.push(save(s));
+            effects.push(saveForgotten(s));
         }
         return effects;
     }
@@ -333,7 +393,15 @@ machine.step = function step(s, e) {
         const r = s.servers[i];
         r.saved = { ...r.config };
         r.phase = { kind: "ready", attempt: e.attempt, http: e.http };
-        return [save(s)];
+        const effects = [save(s)];
+        const before = s.forgotten.length;
+        if (before > 0) {
+            s.forgotten = s.forgotten.filter((f) => f.id !== r.config.id);
+            if (s.forgotten.length !== before) {
+                effects.push(saveForgotten(s));
+            }
+        }
+        return effects;
     }
     return [];
 };

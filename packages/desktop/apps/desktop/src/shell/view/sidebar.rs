@@ -1,4 +1,4 @@
-use rune::Shadow;
+use rune::{AnimExt as _, Shadow};
 use rune_kit::headless::split_drag::{
     self, DragDirection, SplitDragConfig, SplitDragEffect, SplitDragEvent, SplitDragState,
 };
@@ -117,6 +117,16 @@ pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
         return aside.w(GAP_ROOM).clip_soft(0.0);
     }
     let dragging = matches!(*s.gestures.sidebar_drag, Resize::Dragging(_));
+    let flight_token = if switching || dragging { 0 } else { s.sidebar_flight_token() };
+    let aside = if flight_token != 0 {
+        aside
+            .frame_motion(SIDEBAR_SPRING.completion(flight_token))
+            .on_anim_complete(|s: &mut App, token, _finished, _| {
+                s.on_sidebar_flight_settled(token);
+            })
+    } else {
+        aside
+    };
     let (w, open, peek) = (effective_w(s), *s.sidebar_open, s.peek_state());
     let peek_shown = peek.shown();
     let reduced = *s.appearance_state.reduced_motion;
@@ -184,16 +194,23 @@ pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
             .box_shadow(Shadow { color: tint(p.floating[2].color), ..p.floating[2] });
     }
     // Out of sight it's out of reach: no Tab stops past the window's edge and nothing in
-    // `A11yTree` (matching Desktop's `guardClosingFocus`). A leaving peek (`away && peek_shown`)
-    // is still visibly sliding out over the panel, so keep pointer shielding intact and apply
-    // only `.a11y_hidden()` rather than `.inert()`. `contents_region` stays mounted inside
-    // `sidebar-inner` while closed so Rune preserves sidebar scrollers' `ScrollState` across
-    // close/reopen, `SIDEBAR_SPRING` close slides never clip (target layout width snaps
-    // immediately), and hover-peek slides out the single cached layer without remounting rows.
+    // `A11yTree` once settled (matching Desktop's `guardClosingFocus`). On a docked close
+    // (`away && !peek_shown`), apply `.inert()` immediately on Frame 0 so keyboard focus, Tab stops,
+    // and pointer hits clear at once, while deferring `.a11y_hidden()` until `SIDEBAR_SPRING`
+    // settles so Frame 0 avoids a synchronous Windows UIA `StructureChanged` subtree teardown.
+    // A leaving peek (`away && peek_shown`) is still visibly sliding out over the panel, so keep
+    // pointer shielding intact and apply only `.a11y_hidden()` rather than `.inert()`.
+    // `contents_region` stays mounted inside `sidebar-inner` while closed so Rune preserves
+    // sidebar scrollers' `ScrollState` across close/reopen, `SIDEBAR_SPRING` close slides never
+    // clip, and hover-peek slides out the single cached layer without remounting rows.
     if away {
-        inner = inner.a11y_hidden();
         if !peek_shown {
             inner = inner.inert();
+            if !s.sidebar_a11y_deferred() {
+                inner = inner.a11y_hidden();
+            }
+        } else {
+            inner = inner.a11y_hidden();
         }
     }
     let mut aside = aside.w(if open { w } else { 0.0 } + GAP_ROOM);
@@ -304,7 +321,8 @@ pub(super) fn region_inputs(s: &App, p: &Pal) -> impl std::hash::Hash {
         sidebar_sessions_stamp(s),
         super::inbox::restore_stamp(s),
         (
-            crate::servers::version(),
+            crate::servers::runtime::servers_semantic_digest(),
+            crate::servers::runtime::snaps_digest(s),
             crate::servers::health::version(),
             crate::servers::runtime::sidecar_stamp(),
             crate::plugin_host::server_sources::version(),
@@ -569,15 +587,19 @@ pub(super) fn resize_handle(s: &App, w: f32) -> El {
             match d.phase {
                 Phase::Down => {
                     s.kernel.slots.untracked(&SIDEBAR_LIVE).drag.set(next_state);
-                    if !drag_changed {
+                    let cleared_hold = s.clear_sidebar_width_hold();
+                    if !drag_changed && !cleared_hold {
                         return tx.live_only();
                     }
-                    *s.gestures.sidebar_drag = next_drag;
+                    if drag_changed {
+                        *s.gestures.sidebar_drag = next_drag;
+                    }
                     tx.instant();
                 }
                 Phase::Move => {
+                    let cleared_hold = s.clear_sidebar_width_hold();
                     let next_w = effects.live();
-                    if !drag_changed && next_w.is_none() {
+                    if !drag_changed && !cleared_hold && next_w.is_none() {
                         return tx.live_only();
                     }
                     let width = next_w.or_else(|| next_state.current_value()).unwrap_or(stored_w);
@@ -632,7 +654,7 @@ pub(super) fn resize_handle(s: &App, w: f32) -> El {
                                 crate::panels::SessionPane::Bottom,
                             ) && crate::panels::width::drag_bucket_crossed(&side.bottom_drag_w, pane_w));
                     }
-                    if need_commit { tx.instant(); } else { tx.live_only(); }
+                    if need_commit || cleared_hold { tx.instant(); } else { tx.live_only(); }
                 }
                 Phase::Up => {
                     s.kernel.slots.untracked(&SIDEBAR_LIVE).drag.set(next_state);

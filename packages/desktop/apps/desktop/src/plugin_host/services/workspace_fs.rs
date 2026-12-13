@@ -7,7 +7,6 @@
 #![forbid(unsafe_code)]
 
 use std::path::Path;
-use std::rc::Rc;
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::workspace::rename_with_retry;
@@ -19,6 +18,7 @@ use opencode_plugin_spec as spec;
 use super::Data;
 use crate::App;
 use crate::plugin_host::cx;
+use crate::plugin_host::plugin::Half;
 
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_READ_BYTES: u64 = 32 << 20;
@@ -30,7 +30,14 @@ fn fs_result(res: Result<(), String>) -> spec::WriteFileResult {
     }
 }
 
-fn require_writable_root() -> Result<String, String> {
+fn require_writable_root(half: &Half, api: &str) -> Result<String, String> {
+    if !half.allows(spec::Capability::WorkspaceWrite) {
+        return Err(opencode_plugin_runtime::capabilities::denied_error(
+            &half.id,
+            api,
+            spec::Capability::WorkspaceWrite,
+        ));
+    }
     let persists = cx::with_app(App::persists).unwrap_or(false);
     if !persists {
         return Err("this window does not persist workspace writes".into());
@@ -39,11 +46,12 @@ fn require_writable_root() -> Result<String, String> {
 }
 
 pub(super) fn create_dir_spec(
+    half: &Half,
     path: String,
     recursive: bool,
     done: TypedCompleter<spec::WriteFileResult>,
 ) {
-    let root = match require_writable_root() {
+    let root = match require_writable_root(half, "Workspace.CreateDirAsync") {
         Ok(r) => r,
         Err(e) => {
             done.resolve(fs_result(Err(e)));
@@ -98,11 +106,12 @@ fn create_dir_confined(root: &str, raw_path: &str, recursive: bool) -> Result<()
 }
 
 pub(super) fn delete_file_spec(
+    half: &Half,
     path: String,
     recursive: bool,
     done: TypedCompleter<spec::WriteFileResult>,
 ) {
-    let root = match require_writable_root() {
+    let root = match require_writable_root(half, "Workspace.DeleteFileAsync") {
         Ok(r) => r,
         Err(e) => {
             done.resolve(fs_result(Err(e)));
@@ -168,12 +177,13 @@ fn delete_confined(root: &str, raw_path: &str, recursive: bool) -> Result<(), St
 }
 
 pub(super) fn rename_file_spec(
+    half: &Half,
     from: String,
     to: String,
     overwrite: bool,
     done: TypedCompleter<spec::WriteFileResult>,
 ) {
-    let root = match require_writable_root() {
+    let root = match require_writable_root(half, "Workspace.RenameFileAsync") {
         Ok(r) => r,
         Err(e) => {
             done.resolve(fs_result(Err(e)));
@@ -379,11 +389,15 @@ pub(super) fn read_bytes_confined_limit(
 }
 
 pub(super) fn save_file_as_spec(
+    half: &Half,
     name: String,
     bytes: Vec<u8>,
     done: TypedCompleter<bool>,
-    plugin: &Rc<str>,
 ) {
+    if !half.allows(spec::Capability::WorkspaceWrite) {
+        done.resolve(false);
+        return;
+    }
     let persists = cx::with_app(App::persists).unwrap_or(false);
     if !persists {
         done.resolve(false);
@@ -400,5 +414,5 @@ pub(super) fn save_file_as_spec(
         directory: crate::dirs::downloads(),
         ..Default::default()
     };
-    cx::ask(plugin, cx::Request::SaveFileAs { options, bytes, done: done.into_raw() });
+    cx::ask(&half.id, cx::Request::SaveFileAs { options, bytes, done: done.into_raw() });
 }

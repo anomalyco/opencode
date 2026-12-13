@@ -1,7 +1,7 @@
 //! Nine `Jump to latest` button styles (`0`..=`8`) and their bottom-edge placement over the
 //! timeline and composer (`⌥⇧⌘K › Jump to latest › Style`).
 //!
-//! Default `0` (`Today`) is pixel-identical to `dev` and mounts zero `backdrop_blur` surfaces so
+//! Default `0` (`Today`) shares the activity capsule's surface without `backdrop_blur` so
 //! `CAMetalLayer.framebufferOnly` and Apple Silicon AFBC compression stay active. Choice `8`
 //! (`Frosted circle`) is strictly opt-in and attaches `.backdrop_blur` only while visible on GPU
 //! canvases outside forced-colors mode.
@@ -32,18 +32,11 @@ const DISC: f32 = 32.0;
 /// The centred button clears even a full activity lane in a narrow pane.
 pub(super) fn crowded_lift() -> f32 { super::lane(true) + 8.0 }
 
-/// Highest occupied point above the composer, including the detached tab's raised pills.
-pub(crate) fn overlay_clearance() -> f32 {
-    let floating = crowded_lift().max(LIFT_DEFAULT) + DISC;
-    let rim = TAB_DETACHED_LIFT + TAB_H + 6.0 + super::chip_height();
-    floating.max(rim)
-}
-
 /// Visual surface and placement choice for `Jump to latest` (`session_view::knobs::JUMP_STYLE`).
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum JumpStyle {
-    /// `0`: Current `32×28` `92%`-opaque `p.frost` squircle (`dev` default).
+    /// `0`: A square, the activity capsule's height, on the same centre line.
     #[default]
     Today = 0,
     /// `1`: `28 pt` composer-matched pill sharing every surface/border/shadow/hover token and the
@@ -79,18 +72,16 @@ impl JumpStyle {
 
     pub fn next(self) -> Self { Self::from_index((self.index() + 1) % Self::ALL.len()) }
 
-    /// Fallback width estimate (points) used before the button's first layout pass so narrow
-    /// panes avoid any first-frame overlap with the subagent activity capsule.
-    pub const fn approx_width(self, streaming: bool) -> f32 {
-        match self {
-            Self::Today | Self::OpaqueCircle | Self::FrostedCircle => 32.0,
-            Self::SubagentsPill => 78.0,
+    pub(super) fn fixed_width(self) -> Option<f32> {
+        Some(match self {
+            Self::Today => super::chip_height(),
+            Self::OpaqueCircle | Self::FrostedCircle => DISC,
             Self::SoftDome => 30.0,
             Self::SlimSquircle => 28.0,
             Self::WideCapsule => 44.0,
-            Self::LatestPill => if streaming { 92.0 } else { 78.0 },
             Self::ComposerTab => TAB_W,
-        }
+            Self::SubagentsPill | Self::LatestPill => return None,
+        })
     }
 }
 
@@ -109,7 +100,8 @@ fn capsule_band_lift(height: f32) -> f32 {
 
 pub fn placement(style: JumpStyle) -> Placement {
     match style {
-        JumpStyle::Today | JumpStyle::OpaqueCircle | JumpStyle::SoftDome | JumpStyle::SlimSquircle | JumpStyle::FrostedCircle => {
+        JumpStyle::Today => Placement::Floating { lift: super::GAP },
+        JumpStyle::OpaqueCircle | JumpStyle::SoftDome | JumpStyle::SlimSquircle | JumpStyle::FrostedCircle => {
             Placement::Floating { lift: LIFT_DEFAULT }
         }
         JumpStyle::SubagentsPill | JumpStyle::LatestPill => Placement::Floating { lift: capsule_band_lift(28.0) },
@@ -211,7 +203,7 @@ pub fn face_styled(
     rim_attached: bool,
 ) -> El {
     match style {
-        JumpStyle::Today => face_today(p, knobs.get(&CAPSULE_RADIUS)),
+        JumpStyle::Today => face_today(p, knobs),
         JumpStyle::SubagentsPill => face_subagents_pill(p, knobs),
         JumpStyle::OpaqueCircle => face_opaque_circle(p),
         JumpStyle::SoftDome => face_soft_dome(p),
@@ -223,18 +215,15 @@ pub fn face_styled(
     }
 }
 
-/// `0`: `Today` — pixel-identical to `dev`'s `jump::face`.
-pub fn face_today(p: &Pal, radius: f32) -> El {
-    // `w-8 h-7 rounded-lg` (`packages/app/src/session/timeline/virtualizer.tsx:1194`).
-    // Bottom shadow first: CSS paints its first shadow on top (`Elevate::elevate`).
-    attach_button(el(), p, false)
-        .size(32.0, 28.0)
-        .radius(radius)
+/// Keep the arrow clear of the last line at rest and legible over scrolling text.
+pub fn face_today(p: &Pal, knobs: &Knobs) -> El {
+    let side = super::chip_height();
+    let button = attach_button(el(), p, false)
+        .size(side, side)
+        .radius(knobs.get(&CAPSULE_RADIUS))
         .center()
-        .fill(p.frost)
-        .shadow(2.0, 8.0, p.bg_base)
-        .elevate(p.raised)
-        .child(icon(&ARROW_DOWN_LEGACY, 16.0).color(p.text))
+        .child(icon(&ARROW_DOWN_LEGACY, 16.0).color(p.text));
+    capsule_surface(button, p, knobs)
 }
 
 /// `1`: `Subagents pill` — matches every surface, radius, `0.5 pt` hairline ring, raised shadow,
@@ -242,13 +231,16 @@ pub fn face_today(p: &Pal, radius: f32) -> El {
 /// crisp `12 pt` muted arrow and muted `12 px` `"Latest"` label shifted onto the exact vertical
 /// glyph baseline of the `"2 subagents"` capsule beside it.
 fn face_subagents_pill(p: &Pal, knobs: &Knobs) -> El {
-    let solid = if p.forced { 1.0 } else { knobs.get(&CAPSULE_FILL) };
-    let bg = surface_fill(p);
     let arrow_ink = if p.forced { p.text } else { p.icon_muted };
     let label_ink = if p.forced { p.text } else { p.muted };
-    let pill = latest_pill_row(p, UI_SMALL, arrow_ink, label_ink, 8.5, 10.0, knobs.get(&CAPSULE_RADIUS))
-        .fill(bg.alpha(bg.a * solid));
-    forced_or(pill, p, |el| {
+    let pill = latest_pill_row(p, UI_SMALL, arrow_ink, label_ink, 8.5, 10.0, knobs.get(&CAPSULE_RADIUS));
+    capsule_surface(pill, p, knobs)
+}
+
+fn capsule_surface(node: El, p: &Pal, knobs: &Knobs) -> El {
+    let solid = if p.forced { 1.0 } else { knobs.get(&CAPSULE_FILL) };
+    let bg = surface_fill(p);
+    forced_or(node.fill(bg.alpha(bg.a * solid)), p, |el| {
         let [far, near, ring, edge] = p.raised;
         let thin = |sh: Shadow| Shadow { color: sh.color.alpha(sh.color.a * solid), ..sh };
         let ring = Shadow { color: p.border_muted.mix(ring.color, knobs.get(&CAPSULE_RING)), ..ring };

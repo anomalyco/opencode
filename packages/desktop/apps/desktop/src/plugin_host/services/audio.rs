@@ -195,6 +195,7 @@ fn remove_capture_level_signal(vmx: &Vmx, capture_id: u64) {
 }
 
 fn start_capture(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer, vmx: &Rc<Vmx>) -> JsResult<()> {
+    vmx.half.require(spec::Capability::Microphone, "Audio.StartCaptureAsync")?;
     let raw_opts = arg_val(args, 0);
     let opts = if raw_opts.is_nullish() {
         CaptureConfig::default()

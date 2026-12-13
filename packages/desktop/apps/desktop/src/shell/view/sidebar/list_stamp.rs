@@ -171,7 +171,7 @@ pub(super) fn stamp(s: &App, surface: NavSurface) -> (u8, u64, u64) {
     } else {
         None
     };
-    let here = crate::servers::runtime::active(s);
+    let here = s.checkout.active_untracked();
     let inbox_cutoff = if surface == NavSurface::Inbox {
         s.kernel
             .slots
@@ -189,9 +189,9 @@ pub(super) fn stamp(s: &App, surface: NavSurface) -> (u8, u64, u64) {
         Some(oh.finish())
     } else if surface == NavSurface::NewNavSessions {
         let parked = s.checkout.parked_nav_stamp(s);
-        let runtime_ver = crate::servers::runtime::version();
-        (parked != 0 || runtime_ver != 0)
-            .then(|| parked ^ runtime_ver.wrapping_mul(0x9e37_79b9_7f4a_7c15))
+        let servers_digest = crate::servers::runtime::servers_semantic_digest();
+        (parked != 0 || servers_digest != 0)
+            .then(|| parked ^ servers_digest.wrapping_mul(0x9e37_79b9_7f4a_7c15))
     } else {
         None
     };

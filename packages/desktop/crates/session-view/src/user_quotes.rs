@@ -125,11 +125,12 @@ fn quote_tier<S: TimelineHost>(s: &S, session: &str, quoted: &str, icon: bool) -
             t_def
         }
     };
-    match s.timeline_frame() {
-        Some(frame) => rune::memo::layout_with(frame, pred),
-        None => rune::memo::layout_with(&format!("scroll-{session}"), pred),
-    }
-    .unwrap_or(t_def)
+    rune::memo::layout_with("timeline-area", pred)
+        .or_else(|| match s.timeline_frame() {
+            Some(frame) => rune::memo::layout_with(frame, pred),
+            None => rune::memo::layout_with(&format!("scroll-{session}"), pred),
+        })
+        .unwrap_or(t_def)
 }
 
 /// Prompt `id`'s quotes and comments as the bubble holds them, when it has any. `pending`: a

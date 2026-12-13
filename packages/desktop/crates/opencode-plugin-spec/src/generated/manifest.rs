@@ -32,6 +32,9 @@ pub struct Manifest {
     /// The app channels it loads in. Omit it for all.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub channels: Vec<Channel>,
+    /// Privileged host capabilities this plugin requests. Third-party and package plugins are default-deny and must declare every privileged capability they call.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<Capability>,
     /// Its authors.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub authors: Vec<String>,

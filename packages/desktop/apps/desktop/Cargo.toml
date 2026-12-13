@@ -118,7 +118,7 @@ opencode-feature-notifications = { path = "../../features/notifications" }
 opencode-feature-open-in = { path = "../../features/open-in" }
 opencode-feature-updater = { path = "../../features/updater" }
 procwatch.workspace = true
-rune = { workspace = true, features = ["accessibility", "avif", "bmp", "dbus", "gif", "icc", "ico", "jpeg", "keys-overlay", "metal-backend", "native-file-dialog", "png", "svg", "tooling", "webp", "x11"] }
+rune = { workspace = true, features = ["accessibility", "avif", "bmp", "dbus", "gif", "icc", "ico", "jpeg", "keys-overlay", "metal-backend", "native-file-dialog", "png", "svg", "svg-raster", "tooling", "webp", "x11"] }
 rune-mac.workspace = true
 rune-notify.workspace = true
 rune-psychoscript = { workspace = true, default-features = false, features = ["runtime", "compiler", "serde"] }
@@ -140,6 +140,7 @@ mimalloc = { version = "0.1", default-features = false }
 getrandom = { version = "0.3", features = ["wasm_js"] }
 js-sys = "0.3"
 ureq-web = { path = "../../crates/ureq-web" }
+rqrr = { version = "0.11", default-features = false }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = ["EventTarget", "HtmlAudioElement", "HtmlMediaElement", "Performance", "Window"] }

@@ -228,7 +228,6 @@ pub fn build() -> Kernel<App> {
     b.with_feature(&crate::surfaces::egg::EggFeature);
     #[cfg(feature = "office")]
     b.with_feature(&crate::surfaces::office::OfficeFeature);
-    #[cfg(not(target_arch = "wasm32"))]
     b.with_feature(&crate::surfaces::updater::UpdaterFeature);
     #[cfg(not(target_arch = "wasm32"))]
     b.with_feature(&crate::surfaces::browser::BrowserFeature);
@@ -353,7 +352,7 @@ pub fn build() -> Kernel<App> {
     crate::commands::register_shell_commands(&mut b);
     macro_rules! reg_slots { ($($s:path),+ $(,)?) => { $(b.register_slot(&$s);)+ }; }
     reg_slots!(
-        crate::layout_state::PEEK, crate::layout_state::PEEK_INPUT,
+        crate::layout_state::PEEK, crate::layout_state::PEEK_INPUT, crate::layout_state::SIDEBAR_A11Y_DEFER, crate::layout_state::SIDEBAR_WIDTH_HOLD,
         crate::app::VIEW_RUNS, crate::app::DISPLAY_HZ, crate::app::ACTIVE_RENDERER, crate::app::OUTPUT_ERRORS,
         crate::app::CODE_WRAP, crate::app::MATH, crate::app::FRAMED,
         crate::app::FIXTURE_SENDS, crate::app::AGENT_HOVER,
@@ -363,7 +362,7 @@ pub fn build() -> Kernel<App> {
         crate::events::TAIL_CHANGE,
         crate::speech::SPEECH, crate::crash_notice::CRASH_NOTICE, crate::deep_links::LOOKUPS,
         crate::diag_capture::DIAG_CAPTURE, crate::export_logs::EXPORT_LOGS, crate::install_cli::INSTALL_CLI,
-        crate::key_sequence::SEQUENCE, crate::servers::dialog::DIALOG, crate::servers::remove::REMOVE,
+        crate::key_sequence::SEQUENCE, crate::servers::connect_screen::CONNECT_SCREEN, crate::servers::dialog::DIALOG, crate::servers::remove::REMOVE,
         crate::shell::memory_reclaim::SWEEP, crate::shell::tab_hibernate::HIBERNATE,
         crate::servers::health::HEALTH_WAKE, crate::plugin_host::native::embeds::EMBEDS,
         crate::plugin_host::aux_windows::AUX_MANAGER, crate::plugin_host::aux_windows::AUX_HOST,
@@ -425,6 +424,8 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     // Known: `servers.runtime::sync` creates controllers before `servers.health` calls `runtime::reported`.
     b.schedule(stage::INGEST_SERVERS, "servers.health", |s, _, tx| crate::servers::health::poll(s, tx))
         .after("servers.runtime");
+    b.schedule(stage::INGEST_SERVERS, "servers.connect_screen", |s, _, tx| crate::servers::connect_screen::poll(s, tx))
+        .after("servers.health");
     // Precaution: `launch.poll` mutates `source`, `tabs`, `route`, `sessions`, `projects`, and `transcripts`.
     b.schedule(stage::INGEST_SERVERS, "launch.poll", |s, _, tx| crate::launch::poll(s, tx))
         .after(if cfg!(target_arch = "wasm32") { "project_switcher.poll" } else { "dictation.poll" })
@@ -516,9 +517,9 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
         })
         .per_server(|s, _, tx| { s.poll_server_jobs(tx); false });
 
-    b.schedule(stage::INGEST_STREAM, "tick.stream", crate::tick::poll_stream).per_server(|s, now, tx| {
+    b.schedule(stage::INGEST_STREAM, "tick.stream", crate::tick::poll_stream).per_server(|s, _, tx| {
         crate::incoming::poll_background(s, tx);
-        crate::stop::poll(s, now, tx);
+        crate::stop::poll(s);
         false
     });
     // Active server finishes `INGEST_STREAM` in one contiguous `POLL_STREAM` span before parked servers share the remaining frame slice (`POLL_BG_SERVERS`).

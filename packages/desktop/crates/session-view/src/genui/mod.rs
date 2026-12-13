@@ -290,12 +290,12 @@ fn pane_inner_bits(r: [f32; 4]) -> u32 {
 /// wide-table bleed modes (`TableWidth::BleedRight`, `TableWidth::BleedSymmetric`).
 pub(crate) fn pane_width<S: TimelineHost>(s: &S) -> f32 {
     let col_w = crate::style::content_w().max(0.0);
-    let bits = match s.timeline_frame() {
+    let bits = rune::memo::layout_with("timeline-area", pane_inner_bits).or_else(|| match s.timeline_frame() {
         Some(frame) => rune::memo::layout_with(frame, pane_inner_bits),
         None => s.active_session_id().and_then(|id| {
             rune::memo::layout_with(&format!("scroll-{id}"), pane_inner_bits)
         }),
-    };
+    });
     bits.map_or(col_w, f32::from_bits)
 }
 
@@ -315,24 +315,24 @@ pub(crate) fn column_frame_key<S: TimelineHost>(s: &S) -> Option<std::rc::Rc<str
 /// row memos. Layout rects are in the zoomed shell's points already.
 pub fn width<S: TimelineHost>(s: &S) -> f32 {
     let max_w = crate::style::content_w();
-    let bits = match s.timeline_frame() {
+    let bits = rune::memo::layout_with("timeline-area", clamped_column_bits).or_else(|| match s.timeline_frame() {
         Some(frame) => rune::memo::layout_with(frame, clamped_column_bits),
         None => s.active_session_id().and_then(|id| {
             rune::memo::layout_with(&format!("scroll-{id}"), clamped_column_bits)
         }),
-    };
+    });
     bits.map_or(max_w, f32::from_bits)
 }
 
 /// Like [`width`], floor-bucketed to [`DIAGRAM_STEP`] below `content_w` for Mermaid diagram sizing.
 pub fn diagram_width<S: TimelineHost>(s: &S) -> f32 {
     let max_w = crate::style::content_w();
-    let bits = match s.timeline_frame() {
+    let bits = rune::memo::layout_with("timeline-area", bucketed_diagram_bits).or_else(|| match s.timeline_frame() {
         Some(frame) => rune::memo::layout_with(frame, bucketed_diagram_bits),
         None => s.active_session_id().and_then(|id| {
             rune::memo::layout_with(&format!("scroll-{id}"), bucketed_diagram_bits)
         }),
-    };
+    });
     bits.map_or(max_w, f32::from_bits)
 }
 

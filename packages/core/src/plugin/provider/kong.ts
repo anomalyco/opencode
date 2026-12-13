@@ -184,9 +184,12 @@ export const KongPlugin = define({
         // Its requests will fail too, so the list stays as it was rather than showing an empty provider.
         if (Result.isFailure(resolved) || Result.isFailure(filled)) return { connection, value: current, poll: true }
         const token = resolved.success?.type === "key" ? resolved.success.key : undefined
+        const apiKey = token ?? request.apiKey
         const headers = named
           ? Identity.bearer(filled.success, token ?? "")
-          : { ...filled.success, ...((token ?? request.apiKey) ? { [keyHeader]: token ?? request.apiKey } : {}) }
+          : configured.package !== undefined && apiKey
+            ? Identity.bearer(filled.success, apiKey)
+            : { ...filled.success, ...(apiKey ? { [keyHeader]: apiKey } : {}) }
         // An identity's token changes on every renewal, but the user it names stays the same.
         const secret = named ? `identity:${named}` : fingerprint(JSON.stringify(headers))
         const key = `kong:${IntegrationConnection.key(connection) ?? "settings"}:${secret}:${fingerprint(JSON.stringify(request.headers))}:${baseURL}`
@@ -300,13 +303,15 @@ export const KongPlugin = define({
 
     // The OpenAI-compatible package sends the key as `Authorization: Bearer`; key-auth reads it from `apikey`. Only a key
     // OpenCode knows is moved, so an identity's token or one set in the provider's headers is left as it is. Saved keys
-    // other than the active one count too: a session resolved before a switch still sends the key it resolved.
+    // other than the active one count too: a session resolved before a switch still sends the key it resolved. A
+    // provider that sets its own package was written by hand for a route that takes a bearer token, as every
+    // `providers.kong` was before Kong was built in, so its key stays a bearer token, in discovery too.
     yield* ctx.session.hook(
       "http.request",
       (event) =>
         Effect.gen(function* () {
           const authorization = event.request.headers.get("authorization")
-          if (!authorization?.startsWith("Bearer ")) return
+          if (configured.package !== undefined || !authorization?.startsWith("Bearer ")) return
           const active = yield* activeKey()
           const saved = (yield* credentials.list(integrationID)).flatMap((item) =>
             item.value.type === "key" ? [item.value.key] : [],

@@ -29,6 +29,7 @@ pub use heading::{
     LiveThoughts, STAGGER as HEADING_STAGGER, heading_row, heading_row_edge, heading_row_with,
     live_thoughts, reasoning_heading,
 };
+pub(crate) use sweep::reveal;
 pub use sweep::{Band, Run, band, colors, shimmer, width};
 use sweep::{band_of, finish_pass, finishing, pass_phase, sheen, sheen_slide};
 
@@ -39,7 +40,6 @@ use crate::run_state::{LiveActivity, SessionRunState};
 use crate::knobs::WORKING_INTENSITY;
 use crate::palette::Pal;
 use crate::style::{UI, UI_MED};
-
 
 #[derive(Default)]
 pub struct Working {
@@ -93,7 +93,6 @@ struct CachedTiming {
     knobs_key: (u64, u64),
     timing: Timing,
 }
-
 
 /// The sweep across a change of the label's words (Kit's design: Desktop's `TextShimmer` starts
 /// a new text's sweep afresh, `text-shimmer/machine.ts` has no such phase).
@@ -438,7 +437,8 @@ fn eval_sync<S: TimelineHost>(
     if unchanged { return None; }
     // New words on the same run: the pass under way carries on from where it was rather than
     // the sweep starting afresh (`Relabel::Finishing`), so its light never jumps.
-    let relabel = if quiet {
+    // No visible pass to finish if the launch gate is still holding these words back.
+    let relabel = if w.fades.pending_gate.get() == 0.0 { Some(Relabel::Steady) } else if quiet {
         clear_relabel.then_some(Relabel::Steady)
     } else {
         match (&w.shown, words) {
@@ -638,16 +638,19 @@ fn step_steady<S: TimelineHost>(s: &S, clock: f64) -> bool {
     let separate = detail.placement(crate::detail::Category::Thinking) == crate::detail::Placement::Separate;
     let holds = seen.is_some_and(|(id, a)| s.working_state().steady.borrow().holds_thinking(id, a, separate));
     let thought_folded = holds && seen.is_some_and(|(id, _)| crate::run_state::thought_folded_in_group(s, id, &detail));
-    // The heading only shows where thoughts group into the status line (`tail::turn_tail`).
-    let heading = seen.filter(|(_, a)| *a == LiveActivity::Thinking).and_then(|(id, _)| {
-        s.with_transcript(id, |t| crate::timeline::tail::grouped_live_thoughts(s, t, true, true, &detail).and_then(|lt| lt.heading)).flatten()
-    });
     let w = s.working_state();
     let timing = w.timing_for(s.knobs());
     let mut steady = w.steady.borrow_mut();
     let fx = steady::step(
         &mut steady,
-        steady::Event::Seen { active: seen, heading, now: clock, timing, separate, thought_folded },
+        steady::Event::Seen { active: seen, now: clock, timing, separate, thought_folded },
+        |shown| match (seen, shown) {
+            (Some((id, LiveActivity::Thinking)), LiveActivity::Thinking) => s.with_transcript(id, |t| {
+                crate::timeline::tail::grouped_live_thoughts(s, t, true, true, &detail).and_then(|lt| lt.heading)
+            }).flatten(),
+            (Some((id, _)), LiveActivity::WaitingBackground) => s.background_wait_detail(id),
+            _ => None,
+        },
     );
     w.steady_due.set(steady.due(timing));
     fx.changed

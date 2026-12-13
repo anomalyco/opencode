@@ -103,13 +103,32 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
     changed |= images_changed;
     should_trim_images |= images_landed;
     changed |= video::poll(host, tx);
-    let vis_stamp = host.visibility_stamp();
-    let vis_quiet = vis_stamp.is_some()
-        && vis_stamp == host.files().last_vis_stamp.get()
-        && host.files().shown == host.files().shown_watched
-        && !should_trim_images
-        && !should_trim_caches
-        && host.files().pending_mounted_images.borrow().is_empty();
+    let route_deferred = host.is_route_side_effects_armed();
+    let mut deferred = host.files_untracked().deferred_trims.get();
+    if route_deferred {
+        if should_trim_images || should_trim_caches {
+            let _ = step_trim_deferred(
+                &mut deferred,
+                TrimEvent::Defer { images: should_trim_images, caches: should_trim_caches },
+            );
+            host.files_untracked().deferred_trims.set(deferred);
+            host.files().last_vis_stamp.set(None);
+        }
+    } else if let TrimEffect::Run { images, caches } =
+        step_trim_deferred(&mut deferred, TrimEvent::Take)
+    {
+        host.files_untracked().deferred_trims.set(deferred);
+        should_trim_images |= images;
+        should_trim_caches |= caches;
+    }
+    let vis_stamp = if route_deferred { None } else { host.visibility_stamp() };
+    let vis_quiet = route_deferred
+        || (vis_stamp.is_some()
+            && vis_stamp == host.files().last_vis_stamp.get()
+            && host.files().shown == host.files().shown_watched
+            && !should_trim_images
+            && !should_trim_caches
+            && host.files().pending_mounted_images.borrow().is_empty());
     if !vis_quiet {
         // A session that comes on screen reads what changed while it was off.
         if host.active_session_id() != host.files().shown_session.as_deref() {
@@ -324,6 +343,56 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
         host.files_mut().spoken_match = None;
     }
     changed
+}
+
+/// Pending image/cache trims latched on `FilesPane` while route side effects are armed so an
+/// `A -> B -> A` cycle never drops background image or hidden cache trimming.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum TrimDeferred {
+    #[default]
+    None,
+    Images,
+    Caches,
+    Both,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TrimEvent {
+    Defer { images: bool, caches: bool },
+    Take,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TrimEffect {
+    None,
+    Run { images: bool, caches: bool },
+}
+
+fn step_trim_deferred(state: &mut TrimDeferred, event: TrimEvent) -> TrimEffect {
+    match event {
+        TrimEvent::Defer { images, caches } => {
+            *state = match (*state, images, caches) {
+                (TrimDeferred::Both, _, _)
+                | (TrimDeferred::Images, _, true)
+                | (TrimDeferred::Caches, true, _)
+                | (TrimDeferred::None, true, true) => TrimDeferred::Both,
+                (TrimDeferred::Images, _, false) | (TrimDeferred::None, true, false) => {
+                    TrimDeferred::Images
+                }
+                (TrimDeferred::Caches, false, _) | (TrimDeferred::None, false, true) => {
+                    TrimDeferred::Caches
+                }
+                (TrimDeferred::None, false, false) => TrimDeferred::None,
+            };
+            TrimEffect::None
+        }
+        TrimEvent::Take => match std::mem::take(state) {
+            TrimDeferred::None => TrimEffect::None,
+            TrimDeferred::Images => TrimEffect::Run { images: true, caches: false },
+            TrimDeferred::Caches => TrimEffect::Run { images: false, caches: true },
+            TrimDeferred::Both => TrimEffect::Run { images: true, caches: true },
+        },
+    }
 }
 
 thread_local! {

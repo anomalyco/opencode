@@ -405,6 +405,13 @@ pub fn fetch_live_vcs(server: &Server, directory: &str) -> Option<FetchedVcs> {
 /// Matches `REVIEW_DIFF_TIMEOUT_MS = 30_000` (`packages/gui-plugins/src/review/model.ts`).
 const REVIEW_DIFF_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Explicit full-file unified diff context requested from `/api/vcs/diff` and
+/// `/api/session/:id/diff`. Well below Windows Git's 32-bit `long` `2 * ctxlen` overflow while
+/// still producing a single whole-file hunk starting at line 1 so `full_context_header` and
+/// `parse_folded` preserve `Sources::Both`, expandable gaps, "Show all lines", and syntax
+/// highlighting.
+pub const FULL_DIFF_CONTEXT: u32 = 1_000_000;
+
 /// Fetches and prepares only lightweight summary metadata (`meta`, `listed`, `tree`, `folders`,
 /// `count`) without decoding patches or allocating `Vec<FileDiff>`, `DiffDocState`,
 /// `PreparedDiff`, or `DiffSyntaxData`.
@@ -420,10 +427,14 @@ pub fn fetch_live_diff_only(server: &Server, spec: ReviewFetchSpec) -> FetchedDi
 
 fn fetch_live_review(server: &Server, spec: ReviewFetchSpec, scope: ReviewFetchScope) -> FetchedDiffs {
     let loc = format!("location%5Bdirectory%5D={}", encode_uri_component(&spec.directory));
+    let ctx = match scope {
+        ReviewFetchScope::SummaryOnly => 0,
+        ReviewFetchScope::Full => FULL_DIFF_CONTEXT,
+    };
     let url = match spec.mode {
-        ChangeMode::Turn => format!("/api/session/{}/diff", encode_uri_component(&spec.session_id)),
-        ChangeMode::Branch => format!("/api/vcs/diff?{loc}&mode=branch&untracked=folders"),
-        ChangeMode::Git => format!("/api/vcs/diff?{loc}&mode=working&untracked=folders"),
+        ChangeMode::Turn => format!("/api/session/{}/diff?context={ctx}", encode_uri_component(&spec.session_id)),
+        ChangeMode::Branch => format!("/api/vcs/diff?{loc}&mode=branch&untracked=folders&context={ctx}"),
+        ChangeMode::Git => format!("/api/vcs/diff?{loc}&mode=working&untracked=folders&context={ctx}"),
     };
     let raw_diff = match scope {
         ReviewFetchScope::SummaryOnly => {

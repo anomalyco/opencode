@@ -52,6 +52,7 @@ use regions::{
 };
 pub(crate) use settings_window::window_title as settings_window_title;
 pub(crate) use tab_strip::tab_strip;
+pub(crate) use window_slots::has_right_edge as has_right_window_slot;
 pub(super) use window_slots::resolve_window_slots;
 pub use composer::*;
 pub(crate) use draft::*;
@@ -237,6 +238,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
             crate::stories::page(s, p, st)
         }
         None if s.window.is_settings() => settings_window::shell(s, cx),
+        None if crate::servers::connect_screen::should_show(s) => crate::servers::connect_screen::view(s, p, cx),
         None => shell(s, cx, zoom),
     };
     inner = inner
@@ -332,7 +334,8 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
             #[cfg(target_arch = "wasm32")]
             let closed_popup = false;
             let flipped = s.observe_app_link_window_rect(rect, tx);
-            if !crate::narrow::settle(s, tx) && !flipped && !closed_popup { tx.live_only(); }
+            let released_hold = s.observe_window_width_for_sidebar_hold(rect[2]);
+            if !crate::narrow::settle(s, tx) && !flipped && !closed_popup && !released_hold { tx.live_only(); }
         });
     // Only attach root magnify when pinch-to-zoom is enabled so Ctrl + scroll (e.g. a Ctrl+Opt
     // push-to-talk hotkey) is not routed into pinch_wheel and swallowed before scrolling.
@@ -518,7 +521,7 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     } else {
         panel_body.clip_corners([top_r, top_r, bot_r, bot_r])
     };
-    let panel_body = panel_body
+    let panel_body = draft_handoff(s, panel_body)
         .child(if s.settings_open() { settings_region(s, p, settings_sz) } else { match &*s.route {
             Route::Home => home_region(
                 s,

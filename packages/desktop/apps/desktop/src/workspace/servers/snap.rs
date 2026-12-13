@@ -2,8 +2,9 @@
 
 #![forbid(unsafe_code)]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use opencode_kit::model::Project;
 use opencode_kit::servers::ServerKey;
@@ -11,7 +12,7 @@ use rune::Tracked;
 use rustc_hash::FxHashMap;
 
 use crate::layout_state::TabLayout;
-use crate::{App, TabStatus};
+use crate::{App, Source, TabStatus};
 
 pub(crate) type CellVer = (u64, u64);
 
@@ -108,9 +109,8 @@ struct InboxSnapStamp {
 
 fn hash_asked(asked: &HashMap<String, i64>) -> u64 {
     if asked.is_empty() { return 0; }
-    use std::hash::{Hash, Hasher};
     asked.iter().fold(0u64, |acc, (k, v)| {
-        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let mut h = DefaultHasher::new();
         (k, v).hash(&mut h);
         acc ^ h.finish()
     })
@@ -123,6 +123,7 @@ fn hash_asked(asked: &HashMap<String, i64>) -> u64 {
 pub(super) struct Stamps {
     tabs: RefCell<FxHashMap<ServerKey, TabSnapStamp>>,
     inbox: RefCell<FxHashMap<ServerKey, InboxSnapStamp>>,
+    snaps_digest: Cell<u64>,
 }
 
 impl Stamps {
@@ -326,11 +327,172 @@ fn snap_tabs(s: &mut App, key: &ServerKey) -> bool {
     changed
 }
 
+fn hash_snap_entry(server: &ServerKey, id: &str, snap: &Snap) -> u64 {
+    let mut h = DefaultHasher::new();
+    (server.as_str(), id, snap.read_menu, snap.status, snap.known, snap.busy).hash(&mut h);
+    if let Some(p) = &snap.project {
+        let Project { id, name, directory, active, icon } = p;
+        (
+            true,
+            id.as_str(),
+            name.as_str(),
+            directory.as_str(),
+            *active,
+            icon.url.as_str(),
+            icon.override_url.as_str(),
+            icon.color.as_str(),
+        )
+            .hash(&mut h);
+    } else {
+        false.hash(&mut h);
+    }
+    h.finish()
+}
+
+/// Order-independent content hash of `s.checkout.state.snaps` (`read_menu`, `status`,
+/// `project`, `known`, `busy`), maintained in O(1) only when a tab snapshot actually changes
+/// (never bumped by cursor-only `s.checkout.touch()` switches).
+#[inline]
+pub(crate) fn snaps_digest(s: &App) -> u64 {
+    s.checkout.state_untracked().snap_stamps.snaps_digest.get()
+}
+
+/// Content-hashed digest of the listed and saved server registries (endpoints, names, auth
+/// presence, local-server toggle, and signed-out state), cached in O(1) until a server registry
+/// or runtime version moves.
+pub(crate) fn servers_semantic_digest() -> u64 {
+    type Stamp = (u64, u64, u64, u64);
+    thread_local! {
+        static CACHE: Cell<Option<(Stamp, u64)>> = const { Cell::new(None) };
+    }
+    let stamp = (
+        super::version(),
+        super::runtime::version(),
+        super::runtime::sidecar_stamp(),
+        super::local_server_version(),
+    );
+    if let Some((cached, digest)) = CACHE.get()
+        && cached == stamp
+    {
+        return digest;
+    }
+    let mut h = DefaultHasher::new();
+    super::local_server_disabled().hash(&mut h);
+    super::runtime::with_runtime_listed(|listed, own| {
+        own.map(|o| (o.base.as_str(), o.auth_header(), o.is_local())).hash(&mut h);
+        listed.len().hash(&mut h);
+        for l in listed {
+            (
+                l.key.as_str(),
+                l.name.as_str(),
+                l.signed_out,
+                l.server.base.as_str(),
+                l.server.auth_header(),
+                l.server.is_local(),
+            )
+                .hash(&mut h);
+        }
+    });
+    let saved = super::list();
+    saved.len().hash(&mut h);
+    for x in &saved {
+        (
+            x.url.as_str(),
+            x.username.as_deref(),
+            x.password.as_deref(),
+            x.name.as_deref(),
+            x.label.as_deref(),
+            x.auth_token,
+        )
+            .hash(&mut h);
+    }
+    let digest = h.finish();
+    CACHE.set(Some((stamp, digest)));
+    digest
+}
+
+/// Header connection-status classification for the active server's `Link` state.
+/// Shared by [`active_server_semantic_stamp`], `session_state::status`, and the session header so
+/// adding a new `Link` variant cannot drift across call sites.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum LinkStatusKind {
+    SignedOut,
+    Incompatible,
+    Intercepted,
+    Offline,
+    Slow,
+    Reconnecting,
+}
+
+/// Classifies the active server's `Link` state without subscribing to monotonic `s.checkout.state`,
+/// returning `None` when no header connection status should show.
+pub(crate) fn active_link_status_kind(s: &App) -> Option<LinkStatusKind> {
+    use opencode_kit::servers::link::Link;
+    let key = s.checkout.active_untracked();
+    match crate::reconnect::link_of(s, key.as_str()) {
+        Link::SignedOut => Some(LinkStatusKind::SignedOut),
+        Link::Incompatible => Some(LinkStatusKind::Incompatible),
+        Link::Intercepted { .. } => Some(LinkStatusKind::Intercepted),
+        Link::Offline { .. } => Some(LinkStatusKind::Offline),
+        Link::Slow { .. } => Some(LinkStatusKind::Slow),
+        Link::Reopening { shown: true, .. } | Link::Suspect { shown: true, .. } => {
+            Some(LinkStatusKind::Reconnecting)
+        }
+        Link::Connecting
+        | Link::Online
+        | Link::Reopening { shown: false, .. }
+        | Link::Suspect { shown: false, .. } => None,
+    }
+}
+
+/// Semantic stamp of the window's active server properties (`ServerKey`, live/write/local flags,
+/// endpoint base, connection link status, signed-out state, listed name, and health) without
+/// subscribing to monotonic `s.checkout.state` so multi-server tab switches keep per-session
+/// headers warm.
+pub(crate) fn active_server_semantic_stamp(s: &App) -> u64 {
+    let key = s.checkout.active_untracked();
+    let mut h = DefaultHasher::new();
+    let (is_live, allow_send, is_local, base) = match Tracked::untracked(&s.source) {
+        Source::Live { server, allow_send, .. } => {
+            (true, *allow_send, server.is_local(), server.base.as_str())
+        }
+        Source::Fixture => (false, false, false, ""),
+    };
+    let link_kind = active_link_status_kind(s);
+    let local_disabled = key.is_sidecar() && super::local_server_disabled();
+    (
+        key.as_str(),
+        is_live,
+        allow_send,
+        is_local,
+        base,
+        link_kind,
+        super::runtime::signed_out(key),
+        local_disabled,
+        s.fixture_run.stage.is_none(),
+        super::health::get(key),
+    )
+        .hash(&mut h);
+    super::runtime::with_runtime_listed(|listed, _| {
+        listed
+            .iter()
+            .find(|l| l.key == *key)
+            .map(|l| (l.name.as_str(), l.signed_out))
+            .hash(&mut h);
+    });
+    h.finish()
+}
+
 fn upsert_snap(s: &mut App, key: &ServerKey, id: String, next: Snap) -> bool {
     let snap_key = (key.clone(), id);
-    if s.checkout.state_untracked().snaps.get(&snap_key) == Some(&next) {
-        return false;
-    }
+    let prev_hash = match s.checkout.state_untracked().snaps.get(&snap_key) {
+        Some(existing) if *existing == next => return false,
+        Some(existing) => hash_snap_entry(&snap_key.0, &snap_key.1, existing),
+        None => 0,
+    };
+    let next_hash = hash_snap_entry(&snap_key.0, &snap_key.1, &next);
+    let digest = &s.checkout.state_untracked().snap_stamps.snaps_digest;
+    digest.set(digest.get() ^ prev_hash ^ next_hash);
     s.checkout.state.snaps.insert(snap_key, next);
     true
 }

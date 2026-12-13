@@ -50,6 +50,7 @@ thread_local! {
     };
     static PAGE_SLOTS_EPOCH: Cell<u64> = const { Cell::new(0) };
     static WINDOW_SLOTS_EPOCH: Cell<u64> = const { Cell::new(0) };
+    static COMPOSER_PILL_CONTRIB_EPOCH: Cell<u64> = const { Cell::new(0) };
 }
 
 fn bump_mask(mask: u8) {
@@ -78,6 +79,7 @@ pub(crate) fn bump_scope(scope: SurfaceScope) {
 
 /// Bumps every scoped surface epoch alongside global `plugin_host::EPOCH` (for locale/theme/app-half changes).
 pub(crate) fn bump_all_scopes() {
+    COMPOSER_PILL_CONTRIB_EPOCH.set(COMPOSER_PILL_CONTRIB_EPOCH.get().wrapping_add(1));
     bump_mask(MASK_ALL);
 }
 
@@ -99,6 +101,9 @@ pub(crate) fn bump_for_plugin(app: &App, plugin_id: &str) {
 
 /// Bumps only the surface scopes affected by adding or withdrawing contribution `kind` (and optional `slot`).
 pub(crate) fn bump_contribution(kind: ContributionKind, slot: Option<SlotName>) {
+    if kind == ContributionKind::ComposerPill {
+        COMPOSER_PILL_CONTRIB_EPOCH.set(COMPOSER_PILL_CONTRIB_EPOCH.get().wrapping_add(1));
+    }
     let mask = match kind {
         ContributionKind::Panel | ContributionKind::FileViewer | ContributionKind::MenuItem => MASK_PANELS,
         ContributionKind::TitlebarItem => MASK_TITLEBAR | MASK_SIDEBAR,
@@ -304,21 +309,11 @@ fn surfaces_version_for(app: &App, scope: SurfaceScope, include_titlebar_hover: 
     if scope == SurfaceScope::Panels {
         panels::hash_cached_deps(app, plugins, &mut dedup, &mut h);
     }
-    if scope == SurfaceScope::Composer {
-        let open_pill = match &plugins.overlay {
-            Overlay::PillMenu { plugin, id, anchor, .. } => Some((plugin.as_ref(), id.as_str(), anchor.as_str())),
-            _ => None,
-        };
-        open_pill.hash(&mut h);
-        for ((_, sid), entry) in plugins.pill_answers.borrow().iter() {
-            if active_sid.is_none_or(|a| sid == a || Some(sid.as_str()) == shown_sid) {
-                for dep in &entry.deps { dedup.hash_dep(app, plugins, dep, &mut h); }
-            }
-        }
-    }
+
     if matches!(scope, SurfaceScope::Titlebar | SurfaceScope::Sidebar) {
-        // The updater's native progress pill: its words move with whole percents only.
+        // The updater's native progress pill and browser/PWA update pill.
         crate::updater::progress_pill(app).hash(&mut h);
+        crate::updater::web_update_pill(app).hash(&mut h);
     }
     if matches!(scope, SurfaceScope::Titlebar | SurfaceScope::Sidebar) && has_titlebar {
         let answers = plugins.titlebar_answers.borrow();
@@ -362,7 +357,126 @@ pub fn header_surfaces_version(app: &App) -> u64 {
     surfaces_version_for(app, SurfaceScope::Header, false)
 }
 
-/// Scoped plugin surface version for the composer dock region (`composer-dock`).
+/// Scoped plugin surface version for the composer dock region (`composer-dock` and
+/// `draft-composer`): tracks `SurfaceScope::Composer` epoch, contribution epoch, locale,
+/// reduced motion, and slash-command contributions without monotonic `composer_pills`
+/// `surface_version` churn (per-session pills use `session_composer_pills_semantic_hash`).
 pub fn composer_surfaces_version(app: &App) -> u64 {
-    surfaces_version_for(app, SurfaceScope::Composer, false)
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    let mut h = std::hash::DefaultHasher::new();
+    (
+        scope_epoch(SurfaceScope::Composer),
+        super::contrib::epoch(),
+        opencode_i18n::locale().id(),
+        *app.appearance_state.reduced_motion,
+    )
+        .hash(&mut h);
+    for p in plugins.list.iter() {
+        let c = p.half.contribs.borrow();
+        let mut has_slash = false;
+        for cmd in &c.commands {
+            if let Some(slash) = cmd.spec.slash.as_ref() {
+                if !has_slash {
+                    has_slash = true;
+                    (p.half.id.as_ref(), p.life.listed(), p.running(), p.half.adopted_vm.get()).hash(&mut h);
+                }
+                (
+                    cmd.key,
+                    slash.name.as_str(),
+                    slash.arguments,
+                    slash.after.as_deref(),
+                    cmd.spec.title.as_str(),
+                    cmd.spec.description.as_deref(),
+                )
+                    .hash(&mut h);
+            }
+        }
+    }
+    h.finish()
+}
+
+/// Deterministic per-session semantic hash of visible plugin composer pills for `session`,
+/// refreshing stale `pill_answers` on demand so `plugin:goal` route churn leaves unaffected
+/// sessions' `session-body-{id}` and `session-pills-{id}` caches 100% warm while any real pill
+/// text, icon, tone, rows, menu, visibility, VM, or `pill:` tooltip change updates immediately.
+pub(in crate::plugin_host) fn session_composer_pills_semantic_hash(
+    app: &App,
+    session: &str,
+    pill_tip_ver: u64,
+) -> u64 {
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    let has_any = plugins
+        .listed()
+        .any(|(_, pl)| !pl.half.contribs.borrow().composer_pills.is_empty());
+    if !has_any {
+        return 0;
+    }
+    let directory = app.session_untracked(session).map_or("", |s| s.directory.as_str());
+    let mut h = std::hash::DefaultHasher::new();
+    let mut any_shown = false;
+    for (i, pl) in plugins.listed() {
+        let count = pl.half.contribs.borrow().composer_pills.len();
+        if count == 0 {
+            continue;
+        }
+        if !pl.running() {
+            if pl.tier != super::Tier::Bundled
+                || pl.manifest.id != "goal"
+                || super::dormant::goal_needs_wake(app, session)
+            {
+                super::dormant::want_now(app, &pl.manifest.id);
+            }
+            continue;
+        }
+        let Some(script) = pl.adopted_script() else { continue };
+        let vm = script.vm_id();
+        for idx in 0..count {
+            let meta = {
+                let c = pl.half.contribs.borrow();
+                c.composer_pills.get(idx).map(|cp| {
+                    (cp.key, cp.spec.id.clone(), cp.f("renderMenu").is_some(), cp.f("run").is_some())
+                })
+            };
+            let Some((key, cp_id, has_menu, has_run)) = meta else { continue };
+            let Some(view) = ui::surfaces::composer_pill_view(app, pl, script, key, session, directory, || {
+                pl.half.contribs.borrow().composer_pills.get(idx).and_then(|cp| cp.f("show").cloned())
+            }) else {
+                continue;
+            };
+            any_shown = true;
+            let open = matches!(
+                &plugins.overlay,
+                Overlay::PillMenu { plugin: pl_id, id: pill_id, anchor: a, .. }
+                    if *pl_id == pl.half.id
+                        && *pill_id == cp_id
+                        && a.strip_prefix("plugin-pill-")
+                            .and_then(|rest| rest.strip_prefix(session))
+                            .and_then(|rest| rest.strip_prefix('-'))
+                            == Some(key)
+            );
+            (
+                (i, pl.half.id.as_ref(), key, cp_id.as_str(), vm, has_menu, has_run, open),
+                (view.label.as_str(), view.title.as_deref(), view.icon.as_deref(), view.tone.map(|t| t.as_str())),
+            )
+                .hash(&mut h);
+            if let Some(rows) = view.rows.as_ref() {
+                rows.len().hash(&mut h);
+                for row in rows {
+                    (
+                        row.id.as_str(),
+                        row.label.as_str(),
+                        row.icon.as_deref(),
+                        row.tone.map(|t| t.as_str()),
+                        row.detail.as_deref(),
+                    )
+                        .hash(&mut h);
+                }
+            }
+        }
+    }
+    if !any_shown {
+        return 0;
+    }
+    (COMPOSER_PILL_CONTRIB_EPOCH.get(), pill_tip_ver).hash(&mut h);
+    h.finish().max(1)
 }

@@ -375,8 +375,12 @@ mod native {
             })
         });
 
-        method(ctx, out, "canOpen", |ctx, args| {
+        let v_can = vmx.clone();
+        method(ctx, out, "canOpen", move |ctx, args| {
             cx::read(Dep::Browser);
+            if !v_can.half.allows(opencode_plugin_spec::Capability::Embeds) {
+                return Ok(Val::bool(false));
+            }
             let Some(arg) = parse_session_arg(ctx, arg_val(args, 0)) else {
                 return Ok(Val::bool(false));
             };
@@ -408,6 +412,7 @@ mod native {
             let pid = plugin_id.clone();
             let vmx = vmx.clone();
             method(ctx, out, name, move |ctx, args| {
+                vmx.half.require(opencode_plugin_spec::Capability::Embeds, &format!("browser.{name}"))?;
                 let arg = parse_session_arg(ctx, arg_val(args, 0)).ok_or_else(|| {
                     JsError::runtime(format!("browser.{name} requires a session reference."))
                 })?;
@@ -447,6 +452,7 @@ mod native {
         let v_open = vmx.clone();
         let pid_exp_open = plugin_id.clone();
         method(ctx, exp, "open", move |ctx, args| {
+            v_open.half.require(opencode_plugin_spec::Capability::Embeds, "browser.experimental.open")?;
             let arg = parse_session_arg(ctx, arg_val(args, 0)).ok_or_else(|| {
                 JsError::runtime("browser.experimental.open requires a session reference.")
             })?;
@@ -525,6 +531,7 @@ mod native {
         let v_close = vmx.clone();
         let pid_exp_close = plugin_id;
         method(ctx, exp, "close", move |ctx, args| {
+            v_close.half.require(opencode_plugin_spec::Capability::Embeds, "browser.experimental.close")?;
             let handle = arg_str(ctx, args, 0)?;
             let vm_id = v_close.vm.get();
             let entry = OWNED_TABS.with_borrow(|tabs| {

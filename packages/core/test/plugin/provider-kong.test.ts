@@ -419,6 +419,53 @@ describe("KongPlugin", () => {
     ),
   )
 
+  it.effect("keeps sending the key as a bearer token for a provider written with its own package", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const kong = yield* gateway
+        // A `providers.kong` written by hand before Kong was built in, for a route that takes a bearer token.
+        yield* configure({
+          kong: {
+            package: "@opencode/ai/providers/openai-compatible",
+            settings: { baseURL: kong.route, apiKey: "config-key" },
+            models: { "gpt-test": {} },
+          },
+        })
+        yield* install({ config: true })
+        yield* model("gpt-test")
+
+        const configured = yield* chatRequest({ authorization: "Bearer config-key" })
+        expect(configured.get("authorization")).toBe("Bearer config-key")
+        expect(configured.has("apikey")).toBe(false)
+
+        // So does a key saved in /connect, which offered "Manually enter API Key" for such a provider.
+        yield* connect("saved-key")
+        const saved = yield* chatRequest({ authorization: "Bearer saved-key" })
+        expect(saved.get("authorization")).toBe("Bearer saved-key")
+        expect(saved.has("apikey")).toBe(false)
+      }),
+    ),
+  )
+
+  it.effect("discovers with a bearer token for a provider written with its own package", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const kong = yield* gateway
+        kong.state.key = { header: "authorization", value: "Bearer config-key" }
+        yield* configure({
+          kong: {
+            package: "@opencode/ai/providers/openai-compatible",
+            settings: { baseURL: kong.route, apiKey: "config-key" },
+          },
+        })
+        yield* install({ config: true })
+
+        expect(yield* model("house-model")).toBeDefined()
+        expect(kong.state.requests[0]?.headers.has("apikey")).toBe(false)
+      }),
+    ),
+  )
+
   it.effect("serves configured models with Kong's package before the first discovery ends", () =>
     withEnv(unset, () =>
       Effect.gen(function* () {

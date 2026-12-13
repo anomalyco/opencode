@@ -63,10 +63,10 @@ pub(crate) fn session_page(s: &App, p: &Pal, id: &str) -> El {
 /// The session page: the timeline with its header stuck over it (`with_header`), and what sits
 /// under it.
 ///
-/// The header, timeline, and pills live in their own `"session-body"` / `"conversation-body"`
-/// `region_with` sibling above `composer_dock_with`, keeping `composer_dock` strictly outside the
-/// body region so composer keystrokes hit `"session-body"` cache 100% of the time with zero
-/// `has_retained` propagation onto the timeline. Inside, the per-session cold timeline region
+/// The header, timeline, and pills live in their own per-session `"session-body-{target}"` /
+/// `"conversation-body-{target}"` `region_with` sibling above `composer_dock_with`, keeping
+/// `composer_dock` strictly outside the body region so composer keystrokes and tab switches hit
+/// cache 100% of the time with zero `has_retained` propagation onto the timeline. Inside, the per-session cold timeline region
 /// (`session-content-{target}` / `conversation-content-{target}`) excludes `header_overlay`
 /// (which subscribes to `checkout.state`) and `location_missing` (which reads `s.route`) so
 /// returning to a parked tab — even across server switches — reuses the timeline subtree whole
@@ -129,28 +129,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
         let t = rune::Tracked::untracked(&s.transcripts).get(header_target).filter(|_| !loading);
         super::header::plugins::context_snapshot(s, header_target, t)
     });
-    let header_page_inputs = with_header.then(|| {
-        let chrome_target = if header_target == id { session_chrome_id } else { session_chrome_stamp(s, header_target) };
-        (
-            header_target,
-            loading,
-            opening_inert,
-            toggle_in_strip,
-            (
-                session_view::style::touch_controls(),
-                opencode_kit::model::project_sandboxes_version(),
-                s.kernel.slots.version(&crate::new_worktree::NEW_WORKTREE),
-                crate::servers::version(),
-                chrome_target,
-            ),
-            (
-                super::header::plugins::version(s),
-                header_ctx.map(|c| c.stamp),
-                crate::plugin_host::header_surfaces_version(s),
-                crate::plugin_host::ui::tooltip::slot_version_any(s, &["slot:session.header:"]),
-            ),
-        )
-    });
+
     let knobs_ref = rune::Tracked::untracked(&s.diag.knobs);
     let jump_knobs = session_view::knobs::jump_knobs_stamp(knobs_ref.as_ref());
     let composer_rim = session_view::jump::styles::JumpStyle::from_knob(
@@ -172,6 +151,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
     // once `goal` is running, settling `{ output: null }` never changes the timeline or pills;
     // while dormant, waking it only needs `dormant::want_now` until the VM starts and bumps
     // `composer_surfaces_ver`.
+    let child = s.session_untracked(id).is_some_and(|i| i.parent.is_some());
     let plugins_untracked = rune::Tracked::untracked(&s.plugins);
     let dormant_goal_wake = !plugins_untracked.is_builtin_plugin("goal")
         && !plugins_untracked.is_disabled("goal")
@@ -183,15 +163,20 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
             || plugins_untracked.is_deferred("goal"))
         && displayed.is_some()
         && !location_missing
-        && !s.session_untracked(id).is_some_and(|i| i.parent.is_some())
+        && !child
         && crate::plugin_host::dormant::goal_needs_wake(s, id);
     if dormant_goal_wake {
         crate::plugin_host::dormant::want_now(s, "goal");
     }
-    // Exclude `composer_surfaces_ver` and `pill_tip_ver` from `timeline_area_base`:
-    // `pills_region` evaluates them in its own isolated `session-pills-{id}` region so
-    // `plugin:goal` `changed.Fire()` route churn that leaves a session with zero pills never
-    // invalidates `session-content-{target}`.
+    let plugin_pills_hash = if displayed.is_some() && !child && !location_missing {
+        crate::plugin_host::surfaces::session_composer_pills_semantic_hash(s, id, pill_tip_ver)
+    } else {
+        0
+    };
+    // Exclude `plugin_pills_hash` from `timeline_area_base`: `pills_region` evaluates it in its
+    // own isolated `session-pills-{id}` region so `plugin:goal` `changed.Fire()` route churn
+    // leaves unchanged tabs' `session-body-{target}`, `session-pills-{id}`, and
+    // `session-content-{target}` regions warm.
     let timeline_area_base = (
         (id, displayed, loading, loading_older, with_header, opening_inert, opening_err, jump_knobs, composer_rim, timeline_pose, shown_far),
         palette_key,
@@ -203,12 +188,13 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
         (s.own_transcript_version(id), shown_stamp, shown_fx, shown_extras, capsule_seen, capsule_stamp, (sessions_lineage, children_stamp, id_children_stamp)),
         (session_chrome_id, crate::keymap::overrides::version(), s.narrow(), s.layout.narrow.sm()),
     );
-    let content_inputs = (page_key, header_target, timeline_area_base, header_page_inputs, composer_surfaces_ver, pill_tip_ver);
-    let body_key = if page_key == "conversation" { "conversation-body" } else { "session-body" };
+    let content_inputs = (page_key, header_target, timeline_area_base, plugin_pills_hash);
+    let body_prefix = if page_key == "conversation" { "conversation-body-" } else { "session-body-" };
+    let (mut body_key_buf, mut body_key_owned) = ([0u8; 160], String::new());
+    let body_key = stack_region_key(&mut body_key_buf, &mut body_key_owned, body_prefix, header_target);
     let content = rune::region_with(body_key, content_inputs, || {
-    let (pill_count, pill_list, pills_rev, pill_lift_bits) = match displayed {
-        Some(shown) => {
-            let child = s.session_untracked(id).is_some_and(|i| i.parent.is_some());
+    let (pill_count, pill_list, pills_rev) = match displayed {
+        Some(_) => {
             // Pills sit outside `"timeline-fade"` and inside their own `"session-pills-{id}"`
             // region (excluding `shown_stamp` and `s.line_hold`) so job updates never dirty
             // the timeline while `has_pills` stays constant (`ours.md` §3.2) and 1-line
@@ -234,22 +220,20 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
                     (s.kernel.slots.cell_id(&crate::todos::TODO_OPEN), s.kernel.slots.version(&crate::todos::TODO_OPEN)),
                 ),
             );
-            let pills_inputs = (native_pills_inputs, composer_surfaces_ver, pill_tip_ver);
-            let (pill_count, pill_list, pills_rev) = if child || location_missing {
+            let pills_inputs = (native_pills_inputs, plugin_pills_hash);
+            if child || location_missing {
                 (0, Vec::new(), 0)
             } else {
-                pills_region(s, p, id, pills_inputs, native_pills_inputs, pill_tip_ver)
-            };
-            let pill_lift_bits = session_view::jump::pills_lift(s, shown, pill_count > 0).to_bits();
-            (pill_count, pill_list, pills_rev, pill_lift_bits)
+                pills_region(s, p, id, pills_inputs, native_pills_inputs, plugin_pills_hash)
+            }
         }
-        None => (0, Vec::new(), 0, 0),
+        None => (0, Vec::new(), 0),
     };
     let has_pills = pill_count > 0;
     let content_prefix = if page_key == "conversation" { "conversation-content-" } else { "session-content-" };
     let (mut content_key_buf, mut content_key_owned) = ([0u8; 160], String::new());
     let content_key = stack_region_key(&mut content_key_buf, &mut content_key_owned, content_prefix, header_target);
-    let timeline_area_inputs = (timeline_area_base, pill_count, pill_lift_bits, pills_rev);
+    let timeline_area_inputs = (timeline_area_base, pill_count, pills_rev);
     let timeline = rune::region_with(content_key, timeline_area_inputs, || {
         let area = match displayed {
             Some(shown) => {
@@ -271,7 +255,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
                             web_gen,
                             device_scale,
                             shown_extras,
-                            (has_pills, pill_lift_bits, timeline_pose),
+                            (has_pills, timeline_pose),
                             (loading, opening_err),
                             session_chrome_id,
                             children_stamp,
@@ -287,7 +271,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
                             .on_focus_change(|s: &mut App, focused, _| {
                                 if focused { crate::panels::blur_side_focus(s); }
                             });
-                        session_view::jump::timeline_scroll_with_top(s, p, shown, scroll, has_pills, top)
+                        session_view::jump::timeline_scroll_with_top(s, p, shown, scroll, top)
                     });
                     // Previous and Next message read the prompt in view from where it lies (`message_nav`).
                     // Scope scrollbar hover to the timeline area above `composer_dock`, matching
@@ -325,9 +309,17 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
             .w_full()
             .child(area)
     });
-    // Mounted outside `session-content-{target}` as a sibling overlay ahead of `timeline`
-    // (preserving Tab order) with `paint_order(1)` so `header.rs`'s `checkout.state` read and
-    // active-family `session.usage.updated` ticks never invalidate the per-session cold timeline.
+    // Omit inner `.key(...)`: `rune::region_with` keys the returned flex root with `body_key`.
+    col()
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
+        .w_full()
+        .child(timeline)
+    });
+    // Mounted outside `session-body` and outside any transcript width hold as a full-width sibling
+    // overlay ahead of `timeline-width-frame` (preserving Tab order) with `paint_order(1)` so the
+    // header always fits live panel width without clipping and never invalidates the cold timeline.
     let header_overlay = with_header.then(|| {
         let t = rune::Tracked::untracked(&s.transcripts).get(header_target).filter(|_| !loading);
         // A session its server hasn't listed yet (a launch offline) is named by what its tab saved.
@@ -366,30 +358,35 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
         }
         wrap
     });
+    // Latch pre-toggle transcript width strictly on `timeline-width-frame` during a docked sidebar
+    // `SIDEBAR_SPRING` flight on narrower viewports so header and composer always fit live panel
+    // width while the transcript avoids Frame-0 reflow, committing one reflow on spring settle.
+    let held_w = s.sidebar_held_transcript_width(with_header, id);
+    let transcript_wrap = col()
+        .key("timeline-width-frame")
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0);
+    let transcript_wrap = match held_w {
+        Some(w) => transcript_wrap.w(w),
+        None => transcript_wrap.w_full(),
+    };
     let timeline_stack = col()
         .key("timeline-stack")
         .grow(1.0)
         .shrink()
+        .min_w(0.0)
         .min_h(0.0)
         .w_full()
         .children(header_overlay)
-        .child(timeline);
+        .child(transcript_wrap.child(content));
     // In the narrow layout the wide sticky header (which hosts `find-bar`) is hidden, so mount
     // the Find bar as a full-width strip directly above the timeline (#2792).
     let narrow_find = (s.narrow() && !with_header)
         .then(|| narrow_find_bar(s, p, chrome_now.hairline))
         .flatten()
         .map(|bar| if opening_inert { bar.inert() } else { bar });
-    // Omit inner `.key(...)`: `rune::region_with` keys the returned flex root with `body_key`.
-    col()
-        .grow(1.0)
-        .shrink()
-        .min_h(0.0)
-        .w_full()
-        .children(narrow_find)
-        .child(timeline_stack)
-    });
-    let composer_hash = composer_dock_hash(s, p, composer_surfaces_ver, pill_tip_ver, Some((id, session_chrome_id)));
+    let composer_hash = composer_dock_hash(s, p, composer_surfaces_ver, Some((id, session_chrome_id)));
     // Unconditional `.shrink().min_h(0.0)` keeps the flex spine above `scroll-{id}` definite under
     // Flexbox §4.5 so Rune's bounded `CommitKind::Remount` validates 100% of timeline scrollports.
     let page = col()
@@ -397,6 +394,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
         .transition(rune::Transition::none())
         .grow(1.0)
         .shrink()
+        .min_w(0.0)
         .min_h(0.0)
         .w_full()
         .on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
@@ -404,9 +402,12 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
             if nav.page.get() != Some(r) {
                 nav.page.set(Some(r));
             }
-            tx.live_only();
+            if !s.sync_sidebar_width_hold() {
+                tx.live_only();
+            }
         })
-        .child(content)
+        .children(narrow_find)
+        .child(timeline_stack)
         .child(composer_dock_with(s, p, composer_hash));
     if *s.diag.debug {
         col()
@@ -444,45 +445,6 @@ fn narrow_find_bar(s: &App, p: &Pal, hairline: f32) -> Option<El> {
     )
 }
 
-/// Deterministic semantic fingerprint of visible plugin composer pills for `id` (label, title,
-/// icon, tone, rows, VM id, open menu state, and — only when a plugin pill is shown —
-/// `pill_tip_ver`), keeping `session-content-{target}` warm across unchanged `plugin:goal` churn.
-fn plugin_pills_semantic_hash(s: &App, id: &str, pill_tip_ver: u64) -> u64 {
-    use std::hash::{DefaultHasher, Hash, Hasher};
-    let plugins = rune::Tracked::untracked(&s.plugins);
-    let mut h = DefaultHasher::new();
-    let mut any_shown = false;
-    for ((key, sid), entry) in plugins.pill_answers.borrow().iter() {
-        if sid != id {
-            continue;
-        }
-        let Some(view) = entry.value.as_ref() else {
-            continue;
-        };
-        any_shown = true;
-        (*key, entry.vm, view.label.as_str(), view.title.as_deref(), view.icon.as_deref(), view.tone.map(|t| t.as_str()))
-            .hash(&mut h);
-        if let Some(rows) = view.rows.as_ref() {
-            rows.len().hash(&mut h);
-            for row in rows {
-                (row.id.as_str(), row.label.as_str(), row.icon.as_deref(), row.tone.map(|t| t.as_str()), row.detail.as_deref())
-                    .hash(&mut h);
-            }
-        }
-    }
-    if !any_shown {
-        return 0;
-    }
-    let open_pill = match &plugins.overlay {
-        crate::plugin_host::Overlay::PillMenu { plugin, id: pill_id, anchor, .. } => {
-            Some((plugin.as_ref(), pill_id.as_str(), anchor.as_str()))
-        }
-        _ => None,
-    };
-    (open_pill, pill_tip_ver).hash(&mut h);
-    h.finish().max(1)
-}
-
 /// Isolates [`pills`] in its own `"session-pills-{id}"` region keyed without `shown_stamp` or
 /// `s.line_hold` while LRU-caching exact pill count and semantic revision so empty frames skip
 /// mounting an empty pill group and unchanged pill frames keep `session-content-{target}` warm.
@@ -492,7 +454,7 @@ fn pills_region(
     id: &str,
     pills_inputs: impl std::hash::Hash,
     native_pills_inputs: impl std::hash::Hash,
-    pill_tip_ver: u64,
+    plugin_pills_hash: u64,
 ) -> (usize, Vec<El>, u64) {
     use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
@@ -516,7 +478,7 @@ fn pills_region(
             return 0;
         }
         let mut sh = DefaultHasher::new();
-        (n, &native_pills_inputs, plugin_pills_semantic_hash(s, id, pill_tip_ver)).hash(&mut sh);
+        (n, &native_pills_inputs, plugin_pills_hash).hash(&mut sh);
         sh.finish().max(1)
     };
     // Keep enclosing `page` subscribed to `SHELLS` and `TODO_OPEN` even on cached-empty

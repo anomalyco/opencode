@@ -58,7 +58,7 @@
       }
     },
     {
-      "files": ["packages/plugin/src/gui/**", "packages/ui/**"],
+      "files": ["packages/ui/**"],
       "rules": {
         "oxc/no-accumulating-spread": "warn",
         "anti-slop/no-array-filter-map": "warn",
@@ -82,16 +82,6 @@
       }
     },
     {
-      "files": ["packages/plugin/src/gui/**"],
-      "rules": {
-        "anti-slop-effect/no-manual-effect-error-tag": "warn",
-        "anti-slop-effect/no-manual-tag-comparison": "warn",
-        "anti-slop-effect/no-manual-tagged-construction": "warn",
-        "anti-slop-effect/no-service-constructor-imports": "warn",
-        "anti-slop-effect/prefer-effect-match": "warn"
-      }
-    },
-    {
       "files": ["packages/tui/src/**"],
       "rules": {
         "no-restricted-imports": [
@@ -102,30 +92,6 @@
                 "name": "@opentui/solid",
                 "importNames": ["useTerminalDimensions", "onResize"],
                 "message": "Each call adds a renderer resize listener. Use useTerminalDimensions from src/util/terminal-dimensions, which shares one listener per renderer."
-              }
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "files": ["packages/plugin/src/gui/**"],
-      "rules": {
-        "no-restricted-imports": [
-          "error",
-          {
-            "patterns": [
-              {
-                "regex": "^@opencode/(app|desktop)(/|$)",
-                "message": "The GUI SDK never imports the app or desktop packages; the hosts implement it."
-              },
-              {
-                "regex": "^@opencode/gui-plugins(/|$)",
-                "message": "The GUI SDK never imports the built-in plugins; they import the SDK."
-              },
-              {
-                "regex": "^@/",
-                "message": "The GUI SDK never imports app internals."
               }
             ]
           }

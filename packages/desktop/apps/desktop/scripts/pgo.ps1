@@ -120,7 +120,7 @@ try {
             throw "no language files in $i18nSrc"
         }
         Copy-Item -LiteralPath $i18nSrc -Destination (Join-Path $stageDir 'i18n') -Recurse -Force
-        Copy-Item -LiteralPath (Join-Path $root 'apps/desktop/assets/icon/art-512.png') -Destination (Join-Path $stageDir 'notification-icon.png') -Force
+        Copy-Item -LiteralPath (Join-Path $root 'apps/desktop/assets/icon-dev/art-512.png') -Destination (Join-Path $stageDir 'notification-icon.png') -Force
         Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $stageDir 'LICENSE') -Force
         Copy-Item -LiteralPath (Join-Path $root 'THIRD_PARTY_NOTICES.md') -Destination (Join-Path $stageDir 'THIRD_PARTY_NOTICES.md') -Force
         $instrumentedBinary = $dll

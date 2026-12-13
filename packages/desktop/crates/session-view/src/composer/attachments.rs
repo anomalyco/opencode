@@ -494,17 +494,25 @@ pub fn chips<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
             FADE_RIGHT.with(|o| o.set(if at.max[0] > 0.0 && at.offset[0] < at.max[0] - 1.0 { 1.0 } else { 0.0 }));
         })
         .child(r);
+    // Let the slot open before the first card becomes legible. The slot's
+    // feather ends in the strip's 4 pt bottom padding, clear of the resting card.
+    let arrival = if s.smooth_timeline() && !s.reduced_motion() {
+        let mut tr = Transition::opacity().springs(rune::SpringPair::new(opencode_ui::roll::SLIDE, rune::Spring::NONE));
+        tr.insertion.opacity_window = (0.35, 1.0);
+        tr
+    } else {
+        Transition::none()
+    };
     Some(
         el().key("attachments")
-            .transition(Transition::none())
-            // The first chip mounts whole on frame 0, with no 180 ms fade under Reduce Motion.
-            .instant_entrances()
+            .transition(arrival)
             .w_full()
             // The fades keep to the composer's rounded top corners.
             .clip_corners([10.0, 10.0, 0.0, 0.0])
-            .child(strip)
-            .child(fade("attachments-fade-left", &FADE_LEFT, std::f32::consts::FRAC_PI_2))
-            .child(fade("attachments-fade-right", &FADE_RIGHT, -std::f32::consts::FRAC_PI_2)),
+            // Only the outer strip fades in. The individual chips mount whole.
+            .child(strip.instant_entrances())
+            .child(fade("attachments-fade-left", &FADE_LEFT, std::f32::consts::FRAC_PI_2).instant_entrances())
+            .child(fade("attachments-fade-right", &FADE_RIGHT, -std::f32::consts::FRAC_PI_2).instant_entrances()),
     )
 }
 
@@ -582,14 +590,16 @@ fn attachment_chip(
 }
 
 fn card_frame(p: &Pal, fill: rune::Color, title: &str, subtitle: El) -> El {
+    card_ink(p, title, subtitle).fill(fill).box_shadow(Pal::ring_in(p.border))
+}
+
+fn card_ink(p: &Pal, title: &str, subtitle: El) -> El {
     col()
         .key("card")
         .w(160.0)
         .padding(8.0)
         .gap(6.0)
         .radius(6.0)
-        .fill(fill)
-        .box_shadow(Pal::ring_in(p.border))
         .child(text(title.to_owned()).font(CARD_TITLE).color(p.text).truncate_fade().w_full())
         .child(subtitle)
 }
@@ -603,10 +613,8 @@ fn card_icon_subtitle(p: &Pal, glyph: &'static rune::Icon, label: String) -> El 
 /// Card for a path-referenced attachment: directories (`application/x-directory`) render a
 /// folder glyph beside the localized `Folder` subtitle; files use [`card`] with [`type_label`].
 pub fn path_card(p: &Pal, r: &opencode_kit::prompt::PathAttachment) -> El {
-    if r.mime != opencode_kit::prompt::DIRECTORY_MIME {
-        return card(p, &r.name, type_label(&r.name));
-    }
-    card_frame(p, p.hover, &r.name, card_icon_subtitle(p, &ic::FOLDER, opencode_i18n::t!("deepLink.open.folder").to_owned()))
+    file_caption(p, &r.name, r.mime == opencode_kit::prompt::DIRECTORY_MIME)
+        .fill(p.hover).box_shadow(Pal::ring_in(p.border))
 }
 
 /// Card for an attached write-only environment secret (`editor.tsx:957-983`, `message-content.tsx:539-548`).
@@ -624,8 +632,19 @@ pub fn secret_card(p: &Pal, name: &str, scope: opencode_kit::model::EnvSecretSco
 /// apart (the subtitle's line at least 16 tall), on the hover overlay with a 0.5 hairline in
 /// `border-base`.
 pub fn card(p: &Pal, title: &str, subtitle: String) -> El {
-    let sub = row().key("subtitle").w_full().min_h(16.0).center_y().child(text(subtitle).font(CARD_SUBTITLE).color(p.muted).truncate_fade());
-    card_frame(p, p.hover, title, sub)
+    card_frame(p, p.hover, title, file_subtitle(p, subtitle))
+}
+
+fn file_subtitle(p: &Pal, subtitle: String) -> El {
+    row().key("subtitle").w_full().min_h(16.0).center_y()
+        .child(text(subtitle).font(CARD_SUBTITLE).color(p.muted).truncate_fade())
+}
+
+/// Reuse the composer's exact two lines while its surface morphs into a queue row.
+pub fn file_caption(p: &Pal, name: &str, folder: bool) -> El {
+    if !folder { return card_ink(p, name, file_subtitle(p, type_label(name))); }
+    let sub = card_icon_subtitle(p, &ic::FOLDER, opencode_i18n::t!("deepLink.open.folder").to_owned());
+    card_ink(p, name, sub)
 }
 
 /// An upload's card (`editor.tsx:880-890`): its file's name over the progress ring and the

@@ -329,6 +329,10 @@ pub(super) fn stage_name(s: FrameStage) -> &'static str {
         FrameStage::Input => 17,
         FrameStage::Motion => 18,
         FrameStage::A11y => 19,
+        FrameStage::Poll => 20,
+        FrameStage::Damage => 21,
+        FrameStage::Occlude => 22,
+        FrameStage::Layers => 23,
         _ => STAGE_NAMES.len() - 1,
     };
     STAGE_NAMES[idx]

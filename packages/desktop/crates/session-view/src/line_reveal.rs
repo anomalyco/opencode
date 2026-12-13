@@ -173,6 +173,11 @@ impl PollOutcome {
     }
 }
 
+/// Retire the old cursor. The first poll after resync paints the entire snapshot settled.
+pub fn settle<S: TimelineHost>(s: &mut S, tx: &mut Tx) {
+    let _ = reset_unwatched(s, tx);
+}
+
 /// Advances Adaptive Drip for the watched session's live turn with zero allocations on seen parts.
 pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
     poll_outcome(s, now, tx).changed()

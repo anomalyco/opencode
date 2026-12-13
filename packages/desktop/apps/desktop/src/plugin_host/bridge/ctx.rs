@@ -9,9 +9,11 @@ use std::sync::OnceLock;
 use opencode_plugin_runtime::contribs::allowed;
 use opencode_plugin_runtime::js::{
     Data, HostCtx, JsError, JsObj, JsResult, Val, arg_fn, arg_i64, arg_opt_bool, arg_opt_str,
-    arg_str, arg_val, call_fn_val, method,
+    arg_str, arg_val, call_fn_val, json_to_val, method,
 };
-use opencode_plugin_spec::{self as spec, ContributionKind, Half as SpecHalf, ServiceName};
+use opencode_plugin_spec::{
+    self as spec, Capability, ContributionKind, Half as SpecHalf, ServiceName,
+};
 
 use crate::plugin_host::icons::intern;
 use crate::plugin_host::plugin::{Contribs, Kind};
@@ -65,6 +67,26 @@ return (function(ctx, namesCsv, getService) {
       });
       return out;
     },
+  });
+});
+"#;
+
+/// Deep-freezes `opts` and installs it as read-only `ctx.options` (`contract 1.20`).
+const FREEZE_OPTIONS_JS: &str = r#"
+return (function(ctx, obj) {
+  function freeze(v) {
+    if (v && typeof v === "object" && !Object.isFrozen(v)) {
+      Object.freeze(v);
+      const vals = Array.isArray(v) ? v : Object.values(v);
+      for (let i = 0; i < vals.length; i++) freeze(vals[i]);
+    }
+    return v;
+  }
+  Object.defineProperty(ctx, "options", {
+    value: freeze(obj),
+    enumerable: true,
+    writable: false,
+    configurable: false,
   });
 });
 "#;
@@ -168,6 +190,14 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, hot: &JsObj) -> JsResult<Val>
     let v_contract = ctx.new_str(spec::CONTRACT);
     ctx.obj_set(obj, k_contract, v_contract);
 
+    let opts_val = json_to_val(ctx, &half.resolved_options());
+    opencode_plugin_runtime::chunk::eval_call(
+        ctx,
+        "=ctx.options",
+        FREEZE_OPTIONS_JS,
+        &[obj, opts_val],
+    )?;
+
     let v = vmx.clone();
     let get_service = ctx.new_local_fn("GetService", move |ctx, args| {
         let name = arg_str(ctx, args, 0).map_err(|e| e.to_val(ctx))?;
@@ -268,6 +298,11 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, hot: &JsObj) -> JsResult<Val>
 
 fn add(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, kind: ContributionKind, spec_val: Val) -> JsResult<Val> {
     let half = &vmx.half;
+    match kind {
+        ContributionKind::ServerSource => half.require(Capability::Servers, "ctx.AddServerSource")?,
+        ContributionKind::Window => half.require(Capability::Windows, "ctx.AddWindow")?,
+        _ => {}
+    }
     let id_key = ctx.key(if kind == ContributionKind::McpTool { "name" } else { "id" });
     let id = ctx
         .obj_get(spec_val, id_key)

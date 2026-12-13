@@ -315,8 +315,13 @@ fn find_bundled_cli(isolated: bool) -> Option<PathBuf> {
     candidates.push(exe_dir.join(name));
     #[cfg(target_os = "linux")]
     if let Some(prefix) = exe_dir.parent() {
+        if let Some(stem) = exe.file_stem().and_then(|s| s.to_str()) {
+            candidates.push(prefix.join("share").join(stem).join(name));
+        }
         if build_channel() == "stable" {
             candidates.push(prefix.join("share").join("opencode").join(name));
+        } else {
+            candidates.push(prefix.join("share").join("opencode-dev").join(name));
         }
         candidates.push(prefix.join("share").join("opencode-rune").join(name));
     }
@@ -468,11 +473,11 @@ fn is_desktop_self_or_packaged_gui(path: &Path, current_exe: Option<&Path>) -> b
     }
     #[cfg(target_os = "linux")]
     for p in [Some(path), canonical.as_deref()].into_iter().flatten() {
-        if p.file_name().is_some_and(|n| n == "opencode")
+        if let Some(slug) = p.file_name().and_then(|n| n.to_str()).filter(|n| matches!(*n, "opencode" | "opencode-dev" | "opencode-dev-local"))
             && let Some(bin) = p.parent().filter(|b| b.file_name().is_some_and(|n| n == "bin"))
             && let Some(prefix) = bin.parent()
         {
-            let share = prefix.join("share").join("opencode");
+            let share = prefix.join("share").join(slug);
             if share.join("apparmor-profile").is_file() || share.join("opencode-cli").is_file() {
                 return true;
             }
