@@ -237,6 +237,26 @@ test("the web session header leaves window dragging to the browser", async ({ pa
   await expect(page.locator('[data-slot="shell-drag-inset"]')).toHaveCount(0)
 })
 
+// A letter typed in the options menu picks an item by its name; it must not send focus, and then Enter, to the composer.
+test("typing a letter in the session options menu picks the item and Enter runs it", async ({ page }) => {
+  await mockStressTimeline(page)
+  await seed(page, { tabs: [fixture.targetID] })
+  await page.goto(sessionHref(fixture.targetID))
+  const header = page.locator("[data-session-title]")
+  await expect(header.getByRole("heading")).toHaveText(fixture.expected.targetTitle)
+
+  await header.getByRole("button", { name: "More options", exact: true }).click()
+  const actions = page.getByRole("menu").filter({ has: page.getByRole("menuitem", { name: "Rename", exact: true }) })
+  await expect(actions).toBeVisible()
+
+  await page.keyboard.press("d")
+  await expect(actions.getByRole("menuitem", { name: "Delete…", exact: true })).toBeFocused()
+
+  await page.keyboard.press("Enter")
+  await expect(actions).toBeHidden()
+  await expect(page.getByRole("dialog").filter({ hasText: "Delete session" })).toBeVisible()
+})
+
 // The header fits its controls again, with a forced layout, whenever one of them is rebuilt.
 test("the header keeps its controls while the transcript changes", async ({ page }) => {
   const messages = [

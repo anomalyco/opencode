@@ -161,6 +161,10 @@ export function createActiveSessionRegion(input: {
     return /^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(target.tagName) || target.isContentEditable
   }
 
+  // Menus and listboxes use printable keys for typeahead, so a letter typed there picks an item and must stay there.
+  const typeahead = (element: Element | null | undefined) =>
+    !!element?.closest('[role="menu"], [role="menubar"], [role="listbox"]')
+
   const activeElement = () => {
     let current: Element | null = document.activeElement
 
@@ -198,7 +202,8 @@ export function createActiveSessionRegion(input: {
     if (
       path.some((item) => item instanceof HTMLElement && item.closest("[data-prevent-autofocus]") !== null) ||
       editable(target) ||
-      (active && (active.closest("[data-prevent-autofocus]") || editable(active))) ||
+      typeahead(target) ||
+      (active && (active.closest("[data-prevent-autofocus]") || editable(active) || typeahead(active))) ||
       dialog.active
     ) {
       return
