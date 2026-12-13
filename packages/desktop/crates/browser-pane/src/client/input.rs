@@ -19,8 +19,10 @@ fn host_is_wayland() -> bool {
     })
 }
 
-/// Normalized key identity for swallowing matching key-ups after an intercepted shortcut key-down,
-/// even if the user releases modifier keys (`Ctrl`/`Cmd`/`Shift`) before releasing the main key.
+/// Normalized logical key identity for swallowing matching key-ups after an intercepted shortcut
+/// key-down, even if modifiers (`Ctrl`/`Cmd`/`Shift`) are released first. Matches logical keys
+/// only (`rune::KeyEvent` carries no physical scancode, so non-Latin layouts releasing `Ctrl`
+/// before the character key may still emit a logical key-up).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum SuppressedKey {
     Char(char),
@@ -78,6 +80,15 @@ impl BrowserHost {
             return;
         }
         self.send(HostMsg::PasteText { tab_id, text: text.to_owned() });
+    }
+
+    /// Confirms that the host wrote a cut selection to the OS clipboard so the engine may delete it.
+    pub fn confirm_cut(&mut self, tab_id: u64, token: u64) {
+        let known = self.has_tab(tab_id) || self.popup_tab_id() == Some(tab_id);
+        if !known {
+            return;
+        }
+        self.send(HostMsg::ConfirmCut { tab_id, token });
     }
 
     pub fn ime(&mut self, ime: &Ime) -> bool {

@@ -100,8 +100,8 @@ pub use protocol::{
 pub use preview::{PreviewFetchRequest, PreviewResponder};
 pub use protocol::PickedElement;
 pub use prompts::{
-    BlockedGuardReason, PermissionDecision, PermissionStore, SiteDecision, SitePermissions,
-    SiteSetting, TabDriver,
+    BlockedGuardReason, CopiedText, PermissionDecision, PermissionStore, SiteDecision,
+    SitePermissions, SiteSetting, TabDriver,
 };
 pub use residency::{ExtensionWakeRequest, ResidencyEffects, ResidencyEvent, TabResidency};
 pub use site_zoom::ZoomStore;

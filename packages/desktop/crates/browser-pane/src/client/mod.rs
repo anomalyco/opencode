@@ -317,7 +317,7 @@ pub struct BrowserHost {
     /// The person's Copy image results (`Ok(png_b64)` or `Err(reason)`), drained by the app.
     pub(crate) copied_images: VecDeque<Result<String, String>>,
     /// Host-bridged text copy/cut results, drained by the app for its clipboard (#1308).
-    pub(crate) copied_texts: VecDeque<String>,
+    pub(crate) copied_texts: VecDeque<crate::prompts::CopiedText>,
     /// Tabs whose first navigation became the person's download, now placed: drained by the app.
     pub(crate) download_only_tabs: VecDeque<u64>,
     pub(crate) app_links: VecDeque<(u64, String)>,

@@ -421,10 +421,13 @@ impl App {
     /// results (`EngineMsg::CopiedImage`) to Rune's host clipboard.
     pub(super) fn copy_browser_clipboard(&mut self) {
         if rune::Tracked::untracked(&self.workspace_panes.browser).host.has_copied_texts() {
-            let texts: Vec<String> = self.workspace_panes.browser.host.drain_copied_texts().collect();
-            for text in texts {
-                self.later(Box::new(move |_s: &mut App, tx: &mut Tx| {
-                    tx.copy(text);
+            let entries: Vec<_> = self.workspace_panes.browser.host.drain_copied_texts().collect();
+            for entry in entries {
+                self.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+                    tx.copy(entry.text);
+                    if let Some(token) = entry.cut_token {
+                        s.workspace_panes.browser.host.confirm_cut(entry.tab_id, token);
+                    }
                 }));
             }
         }

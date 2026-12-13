@@ -129,6 +129,8 @@ pub enum HostMsg {
     /// Reads the focused frame's selected text (and deletes it when `cut` and editable) without
     /// touching CEF's OS clipboard; emits `EngineMsg::CopiedText` (#1308).
     CopySelection { tab_id: u64, cut: bool },
+    /// Confirms the host wrote a cut selection to the OS clipboard so the engine may delete it.
+    ConfirmCut { tab_id: u64, token: u64 },
     /// Inserts plain text from the host clipboard into the focused frame without reading CEF's
     /// OS clipboard (#1308).
     PasteText { tab_id: u64, text: String },

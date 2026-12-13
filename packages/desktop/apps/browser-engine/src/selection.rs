@@ -35,6 +35,13 @@ pub(crate) struct PendingCopyRequest {
     pub selection_seq: u64,
 }
 
+#[derive(Clone)]
+pub(crate) struct PendingCut {
+    pub token: u64,
+    pub frame_id: String,
+    pub selection_seq: u64,
+}
+
 #[derive(Default)]
 pub(crate) struct TabSelectionState {
     pub text: String,
@@ -42,6 +49,8 @@ pub(crate) struct TabSelectionState {
     pub seq: u64,
     pub next_request_id: u64,
     pub pending: Option<PendingCopyRequest>,
+    pub next_cut_token: u64,
+    pub pending_cut: Option<PendingCut>,
 }
 
 pub(crate) fn truncate_utf8_prefix(s: &str, max_bytes: usize) -> &str {
@@ -206,11 +215,12 @@ pub(crate) fn start_copy_selection(tab_id: u64, t: &ManagedTab, cut: bool, out_t
                 let mut state = t.selection.lock().unwrap();
                 let id = state.next_request_id.wrapping_add(1);
                 state.next_request_id = id;
+                let selection_seq = state.seq;
                 let prev = state.pending.replace(PendingCopyRequest {
                     request_id: id,
                     cut,
                     frame_id,
-                    selection_seq: state.seq,
+                    selection_seq,
                 });
                 (id, prev.is_some())
             };
@@ -228,7 +238,10 @@ pub(crate) fn start_copy_selection(tab_id: u64, t: &ManagedTab, cut: bool, out_t
         (state.text.clone(), state.redacted)
     };
     if !cut && !redacted && !cached_text.is_empty() {
-        if out_tx.send(EngineMsg::CopiedText { tab_id, text: cached_text }).is_err() {
+        if out_tx
+            .send(EngineMsg::CopiedText { tab_id, text: cached_text, cut_token: None })
+            .is_err()
+        {
             emit_copy_diagnostic(tab_id, &t.snap, "host-send-failed", cut, out_tx);
         }
     } else {
@@ -307,7 +320,10 @@ pub(crate) fn handle_browser_reply(
             .is_some_and(|p| p.request_id == request_id && p.frame_id == frame_id);
         if is_match {
             let pending = state.pending.take();
-            pending.map(|p| (p, state.text.clone(), state.redacted, state.seq))
+            let cached_text = state.text.clone();
+            let redacted = state.redacted;
+            let current_seq = state.seq;
+            pending.map(|p| (p, cached_text, redacted, current_seq))
         } else {
             None
         }
@@ -379,9 +395,33 @@ pub(crate) fn handle_browser_reply(
             emit_copy_diagnostic(bridge.tab_id, &bridge.snap, "cut-frame-invalid", true, &bridge.out_tx);
             return true;
         }
-        if bridge.out_tx.send(EngineMsg::CopiedText { tab_id: bridge.tab_id, text: dom_text }).is_ok() {
-            frame.del();
-        } else {
+        let token = {
+            let mut state = bridge.selection.lock().unwrap();
+            let next = state.next_cut_token.wrapping_add(1);
+            let tok = if next == 0 { 1 } else { next };
+            state.next_cut_token = tok;
+            state.pending_cut = Some(PendingCut {
+                token: tok,
+                frame_id: pending.frame_id,
+                selection_seq: current_seq,
+            });
+            tok
+        };
+        if bridge
+            .out_tx
+            .send(EngineMsg::CopiedText {
+                tab_id: bridge.tab_id,
+                text: dom_text,
+                cut_token: Some(token),
+            })
+            .is_err()
+        {
+            {
+                let mut state = bridge.selection.lock().unwrap();
+                if state.pending_cut.as_ref().is_some_and(|p| p.token == token) {
+                    state.pending_cut = None;
+                }
+            }
             emit_copy_diagnostic(bridge.tab_id, &bridge.snap, "host-send-failed", true, &bridge.out_tx);
         }
         return true;
@@ -390,11 +430,23 @@ pub(crate) fn handle_browser_reply(
         if truncated {
             emit_copy_diagnostic(bridge.tab_id, &bridge.snap, "copy-truncated", false, &bridge.out_tx);
         }
-        if bridge.out_tx.send(EngineMsg::CopiedText { tab_id: bridge.tab_id, text: dom_text }).is_err() {
+        if bridge
+            .out_tx
+            .send(EngineMsg::CopiedText { tab_id: bridge.tab_id, text: dom_text, cut_token: None })
+            .is_err()
+        {
             emit_copy_diagnostic(bridge.tab_id, &bridge.snap, "host-send-failed", false, &bridge.out_tx);
         }
     } else if !redacted && !cached_text.is_empty() {
-        if bridge.out_tx.send(EngineMsg::CopiedText { tab_id: bridge.tab_id, text: cached_text }).is_err() {
+        if bridge
+            .out_tx
+            .send(EngineMsg::CopiedText {
+                tab_id: bridge.tab_id,
+                text: cached_text,
+                cut_token: None,
+            })
+            .is_err()
+        {
             emit_copy_diagnostic(bridge.tab_id, &bridge.snap, "host-send-failed", false, &bridge.out_tx);
         }
     } else {
@@ -402,4 +454,42 @@ pub(crate) fn handle_browser_reply(
         emit_copy_diagnostic(bridge.tab_id, &bridge.snap, cause, false, &bridge.out_tx);
     }
     true
+}
+
+pub(crate) fn confirm_cut(tab_id: u64, t: &ManagedTab, token: u64, out_tx: &Output) {
+    let confirmed = {
+        let mut state = t.selection.lock().unwrap();
+        let current_seq = state.seq;
+        let matches = state
+            .pending_cut
+            .as_ref()
+            .is_some_and(|p| p.token == token && p.selection_seq == current_seq);
+        if matches {
+            state.pending_cut.take()
+        } else {
+            if state.pending_cut.as_ref().is_some_and(|p| p.token == token) {
+                state.pending_cut = None;
+            }
+            None
+        }
+    };
+    let Some(pending_cut) = confirmed else {
+        emit_copy_diagnostic(tab_id, &t.snap, "cut-confirm-stale", true, out_tx);
+        return;
+    };
+    let frame = t
+        .browser
+        .focused_frame()
+        .or_else(|| t.browser.main_frame())
+        .filter(|f| f.is_valid() != 0);
+    let Some(frame) = frame else {
+        emit_copy_diagnostic(tab_id, &t.snap, "cut-confirm-no-frame", true, out_tx);
+        return;
+    };
+    let live_frame_id = CefString::from(&frame.identifier()).to_string();
+    if live_frame_id != pending_cut.frame_id {
+        emit_copy_diagnostic(tab_id, &t.snap, "cut-confirm-frame-mismatch", true, out_tx);
+        return;
+    }
+    frame.del();
 }
