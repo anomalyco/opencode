@@ -516,9 +516,9 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
         })
         .per_server(|s, _, tx| { s.poll_server_jobs(tx); false });
 
-    b.schedule(stage::INGEST_STREAM, "tick.stream", crate::tick::poll_stream).per_server(|s, now, tx| {
+    b.schedule(stage::INGEST_STREAM, "tick.stream", crate::tick::poll_stream).per_server(|s, _, tx| {
         crate::incoming::poll_background(s, tx);
-        crate::stop::poll(s, now, tx);
+        crate::stop::poll(s);
         false
     });
     // Active server finishes `INGEST_STREAM` in one contiguous `POLL_STREAM` span before parked servers share the remaining frame slice (`POLL_BG_SERVERS`).

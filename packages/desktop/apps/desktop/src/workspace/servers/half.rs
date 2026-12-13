@@ -336,6 +336,12 @@ impl Checkout {
         Tracked::untracked(&self.state)
     }
 
+    pub(crate) fn parked_stop_timeout(&self, now_ms: i64) -> Option<f64> {
+        self.slot.parked.iter()
+            .filter_map(|(_, _, half)| Tracked::untracked(&half.store).next_stop_timeout(now_ms))
+            .reduce(f64::min)
+    }
+
     pub(crate) fn read_menu(&self, server: &ServerKey, id: &str) -> Option<bool> {
         self.state.snaps.get(&(server.clone(), id.to_owned()))?.read_menu
     }

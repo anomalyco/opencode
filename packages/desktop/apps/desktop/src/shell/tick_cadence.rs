@@ -154,7 +154,7 @@ pub(crate) enum WakeEffect { None, At(f64), Cancel }
 pub(crate) enum CadenceWake { #[default] Idle, Armed(f64) }
 
 #[inline]
-fn want_wake(armed: &mut CadenceWake, want: WakeEffect) -> WakeEffect {
+pub(crate) fn want_wake(armed: &mut CadenceWake, want: WakeEffect) -> WakeEffect {
     match want {
         WakeEffect::None => WakeEffect::None,
         WakeEffect::At(due) if matches!(*armed, CadenceWake::Armed(p) if p.to_bits() == due.to_bits()) => WakeEffect::None,
