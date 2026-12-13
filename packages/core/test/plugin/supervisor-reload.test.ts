@@ -291,28 +291,30 @@ describe("PluginSupervisor reload", () => {
     }),
   )
 
-  it.live("reloads only the GUI when a configured local plugin's GUI bundle is rebuilt", () =>
+  it.live("reloads only the GUI when a configured local plugin's Psychoscript GUI files change", () =>
     Effect.gen(function* () {
       const directory = yield* tmpdirScoped()
       const plugin = path.join(directory.path, "gui-plugin")
       const starts = path.join(directory.path, "starts")
-      const bundle = path.join(plugin, "dist/gui-experimental.cjs")
+      const manifest = path.join(plugin, "gui/plugin.toml")
+      const script = path.join(plugin, "gui/init.js")
       yield* Effect.promise(async () => {
         await Bun.write(
           path.join(plugin, "package.json"),
           JSON.stringify({
             name: "gui-plugin",
             type: "module",
-            exports: { "./server": "./server.js", "./gui-experimental": "./dist/gui-experimental.cjs" },
+            exports: { "./server": "./server.js", "./gui-experimental": "./gui/plugin.toml" },
           }),
         )
         await Bun.write(
           path.join(plugin, "server.js"),
           `import { appendFileSync } from "node:fs"\nexport default { id: "fixture.gui", setup() { appendFileSync(${JSON.stringify(starts)}, "x") } }\n`,
         )
-        await Bun.write(bundle, "module.exports = {}\n")
+        await Bun.write(manifest, 'id = "fixture-gui"\nname = "Fixture GUI"\nversion = "0.1.0"\ncontract = "1.19"\n')
+        await Bun.write(script, "export default function setup() {}\n")
         const old = new Date(Date.now() - 60_000)
-        for (const file of ["package.json", "server.js", "dist/gui-experimental.cjs"])
+        for (const file of ["package.json", "server.js", "gui/plugin.toml", "gui/init.js"])
           await fs.utimes(path.join(plugin, file), old, old)
         await Bun.write(
           path.join(directory.path, ".opencode/opencode.json"),
@@ -326,12 +328,12 @@ describe("PluginSupervisor reload", () => {
         const id = Plugin.ID.make("fixture.gui")
         yield* plugins.awaitActivation
         const before = yield* plugins.gui(id)
-        expect(before).toBeDefined()
+        expect(before).toMatchObject({ format: "psychoscript" })
 
-        // A rebuild rewrites the bundle with a newer mtime.
+        // Editing a file inside the GUI folder bumps gui.revision without restarting the server entry.
         yield* Effect.promise(async () => {
-          await Bun.write(bundle, "module.exports = { rebuilt: true }\n")
-          await fs.utimes(bundle, new Date(), new Date())
+          await Bun.write(script, "export default function setup() { return 1 }\n")
+          await fs.utimes(script, new Date(), new Date())
         })
         yield* bus.publish(Event.Updated, {})
         yield* plugins.awaitActivation

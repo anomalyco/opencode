@@ -169,19 +169,31 @@ const scan = Effect.fn("ConfigPluginSource.scan")(function* (
         ? yield* Effect.sync(() => Host.resolve({ directory: operation.target }))
         : { server: pathToFileURL(operation.target).href }
       // A directory without a server part still lists for its GUI part. A TUI-only directory stays the TUI's own.
-      const entrypoint = entrypoints.server ?? entrypoints.gui
-      if (!entrypoint) return []
+      if (!entrypoints.server && !entrypoints.gui) return []
       if (directory) {
         const root = yield* fs.resolve(operation.target)
-        const resolved = yield* fs.resolve(fileURLToPath(entrypoint))
-        if (!FSUtil.contains(root, resolved)) return []
+        if (entrypoints.server) {
+          const resolved = yield* fs.resolve(fileURLToPath(entrypoints.server))
+          if (!FSUtil.contains(root, resolved)) return []
+        } else if (entrypoints.gui) {
+          const rawTarget =
+            entrypoints.gui.format === "psychoscript"
+              ? fileURLToPath(entrypoints.gui.manifest)
+              : fileURLToPath(entrypoints.gui.file)
+          const resolved = yield* fs.resolve(rawTarget)
+          if (!FSUtil.contains(root, resolved)) return []
+          if (entrypoints.gui.format === "psychoscript") {
+            const resolvedDir = yield* fs.resolve(path.dirname(rawTarget))
+            if (!FSUtil.contains(root, resolvedDir) || !FSUtil.contains(resolvedDir, resolved)) return []
+          }
+        }
       }
-      // The `./gui-experimental` bundle is left out: its content keys the GUI's own revision, so rebuilding it reloads
-      // the GUI without restarting this and every later server plugin.
+      // The `./gui-experimental` files are left out: their content keys the GUI's own revision, so editing them
+      // reloads the GUI without restarting this and every later server plugin.
       const times = yield* Effect.forEach(
         [
-          ...Object.entries(entrypoints).flatMap(([kind, entry]) =>
-            kind === "gui" || entry === undefined ? [] : [fileURLToPath(entry)],
+          ...[entrypoints.server, entrypoints.tui, entrypoints.rpc].flatMap((entry) =>
+            entry === undefined ? [] : [fileURLToPath(entry)],
           ),
           path.join(directory ? operation.target : path.dirname(operation.target), "package.json"),
         ],

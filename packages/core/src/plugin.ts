@@ -1,8 +1,7 @@
 export * as Plugin from "./plugin.js"
 export { Event, GuiBundle, ID, Info, Source, State } from "@opencode/schema/plugin"
 
-import { readFile } from "node:fs/promises"
-import { fileURLToPath } from "node:url"
+import { stat } from "node:fs/promises"
 import { Plugin } from "@opencode/schema/plugin"
 import { Node } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -53,10 +52,24 @@ const layer = Layer.effect(
     const gui = Effect.fn("Plugin.gui")(function* (id: Plugin.ID) {
       const gui = active.get(id)?.plugin.gui
       if (!gui) return undefined
-      // A plugin that resolved a `./gui-experimental` file but cannot read it now is a server fault, not a missing
-      // bundle.
-      const code = yield* Effect.promise(() => readFile(fileURLToPath(gui.file), "utf8"))
-      return { code, revision: gui.revision, options: gui.options } satisfies Plugin.GuiBundle
+      if (gui.format === "psychoscript") {
+        // A plugin that resolved a `./gui-experimental` manifest but cannot stat it now is a server fault, not a
+        // missing descriptor.
+        const info = yield* Effect.promise(() => stat(gui.manifest))
+        if (!info.isFile()) return yield* Effect.die(new Error(`Plugin GUI manifest is not a file: ${gui.manifest}`))
+        return {
+          format: "psychoscript",
+          directory: gui.directory,
+          manifest: gui.manifest,
+          revision: gui.revision,
+          options: gui.options,
+        } satisfies Plugin.GuiBundle
+      }
+      return {
+        format: "legacy-cjs",
+        file: gui.file,
+        revision: gui.revision,
+      } satisfies Plugin.GuiBundle
     })
     const makeHost = yield* PluginHost.makeFactory({ list })
     const load = Effect.fnUntraced(function* (plugin: Generation) {

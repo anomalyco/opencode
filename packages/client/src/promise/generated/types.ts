@@ -49,7 +49,15 @@ export type PluginFeatures = { server?: true; tui?: true; rpc?: true; gui?: true
 
 export type PluginState = { status: "active" } | { status: "failed"; error: string; ref?: string }
 
-export type PluginGuiBundle = { code: string; revision: string; options: { [x: string]: JsonValue } }
+export type PluginGuiBundle =
+  | {
+      format: "psychoscript"
+      directory: string
+      manifest: string
+      revision: string
+      options: { [x: string]: JsonValue }
+    }
+  | { format: "legacy-cjs"; file: string; revision: string }
 
 export type SessionID = string
 

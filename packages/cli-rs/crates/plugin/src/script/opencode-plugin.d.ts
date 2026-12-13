@@ -2949,9 +2949,15 @@ declare module "opencode:plugin" {
   }
 
   export type PluginGuiBundle = {
-    code: string
+    format: "psychoscript"
+    directory: string
+    manifest: string
     revision: string
     options: Record<string, unknown>
+  } | {
+    format: "legacy-cjs"
+    file: string
+    revision: string
   }
 
   export type PluginID = string

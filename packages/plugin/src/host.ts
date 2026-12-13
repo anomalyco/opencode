@@ -1,7 +1,8 @@
 export * as Host from "./host.js"
 
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, readFileSync, statSync } from "node:fs"
 import path from "node:path"
+import { fileURLToPath } from "node:url"
 import { Option, Schema } from "effect"
 import { importModule, resolveModule } from "@opencode/util/runtime-import"
 
@@ -10,16 +11,27 @@ export interface Target {
   readonly name?: string
 }
 
+export type GuiEntrypoint =
+  | {
+      /** A Psychoscript GUI plugin directory identified by its `plugin.toml` manifest file URL. */
+      readonly format: "psychoscript"
+      readonly manifest: string
+    }
+  | {
+      /** A legacy Electron CommonJS GUI bundle (`.cjs` or `.js`) file URL. */
+      readonly format: "legacy-cjs"
+      readonly file: string
+    }
+
 export interface Entrypoints {
   readonly server?: string
   readonly tui?: string
   readonly rpc?: string
   /**
-   * The prebuilt CommonJS GUI bundle (`./gui-experimental`, or `gui-experimental.cjs` or `gui-experimental.js` in a
-   * local directory without `exports`). Each desktop app window runs its default export; the desktop app's main
-   * process runs its `main` export.
+   * The `./gui-experimental` GUI entrypoint: either a Psychoscript `plugin.toml` manifest (or `plugin.toml` in a
+   * local directory without `exports`) or a legacy prebuilt CommonJS bundle (`gui-experimental.cjs` / `.js`).
    */
-  readonly gui?: string
+  readonly gui?: GuiEntrypoint
 }
 
 export function resolve(input: Target): Entrypoints {
@@ -53,14 +65,16 @@ export function resolve(input: Target): Entrypoints {
     }
     return undefined
   }
+  const guiFile = target.name
+    ? entry(["gui-experimental"])
+    : entry(["plugin.toml", "gui-experimental.cjs", "gui-experimental.js"])
   return {
     server: entry(["server", ""]),
     tui: entry(["tui"]),
     rpc: entry(["rpc"]),
-    // The app evaluates the bundle as CommonJS text, so a TypeScript source or an ES module is never a GUI entry.
-    gui: [target.name ? entry(["gui-experimental"]) : entry(["gui-experimental.cjs", "gui-experimental.js"])].find(
-      (file) => file && /\.c?js$/.test(file),
-    ),
+    // Only a Psychoscript `plugin.toml` manifest or a legacy CommonJS `.cjs`/`.js` bundle is a valid GUI entry;
+    // TypeScript sources (`.ts`/`.tsx`) and ES modules (`.mjs`) are rejected.
+    gui: classifyGui(guiFile),
   }
 }
 
@@ -85,6 +99,25 @@ const Manifest = Schema.fromJsonString(
 
 // A package.json that is not a JSON object counts as missing, so one broken plugin directory never stops the rest
 // from resolving: it falls back to the conventional root file names.
+function classifyGui(file: string | undefined): GuiEntrypoint | undefined {
+  if (!file) return undefined
+  let pathname: string
+  try {
+    pathname = fileURLToPath(file)
+  } catch {
+    return undefined
+  }
+  const info = statSync(pathname, { throwIfNoEntry: false })
+  if (!info?.isFile()) return undefined
+  if (path.basename(pathname) === "plugin.toml") {
+    return { format: "psychoscript", manifest: file }
+  }
+  if (/\.c?js$/.test(pathname)) {
+    return { format: "legacy-cjs", file }
+  }
+  return undefined
+}
+
 function packageManifest(directory: string) {
   const file = path.join(directory, "package.json")
   if (!existsSync(file)) return undefined

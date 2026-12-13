@@ -2,14 +2,16 @@ export * as PluginModule from "./module.js"
 
 import type { Plugin } from "@opencode/plugin/effect/plugin"
 import { Host } from "@opencode/plugin/host"
-import { GuiBundle, type Source } from "@opencode/schema/plugin"
+import type { GuiBundle, Source } from "@opencode/schema/plugin"
 import type { ConfigPolicy } from "@opencode/schema/config/policy"
 import { createPluginSources } from "@opencode/plugin/source"
+import { FSUtil } from "@opencode/util/fs-util"
 import { Hash } from "@opencode/util/hash"
 import { Npm } from "@opencode/util/npm"
 import { Deferred, Effect, FiberSet, PubSub, Schema, Stream } from "effect"
+import { createHash } from "node:crypto"
 import path from "path"
-import { readFile, stat } from "node:fs/promises"
+import { readdir, readFile, realpath, stat } from "node:fs/promises"
 import { fileURLToPath, pathToFileURL } from "url"
 import type { ConfigPluginSource } from "../config/plugin/source.js"
 import type { Generation } from "../plugin.js"
@@ -84,7 +86,8 @@ export function source(target: string, version?: string): Source {
 // ancestor recursively so creating the rest of the path can trigger recovery.
 function watchTarget(file: string): Promise<Watcher.WatchInput> {
   return stat(file).then(
-    (info) => ({ path: file, type: info.isDirectory() ? "directory" : "file" }),
+    (info) =>
+      info.isDirectory() ? { path: file, type: "directory", ignore: FSUtil.ignoreGlobs } : { path: file, type: "file" },
     (cause) => {
       if (path.dirname(file) === file) throw cause
       return watchTarget(path.dirname(file))
@@ -92,7 +95,86 @@ function watchTarget(file: string): Promise<Watcher.WatchInput> {
   )
 }
 
-const GuiOptions = GuiBundle.fields.options
+const GuiOptions = Schema.Record(Schema.String, Schema.Json)
+
+const IGNORED_GUI_DIRS = new Set([...FSUtil.ignoredDirectories, "target"])
+
+function isPsychoscriptScript(name: string) {
+  return (
+    name.endsWith(".js") ||
+    name.endsWith(".jsx") ||
+    name.endsWith(".tsx") ||
+    (name.endsWith(".ts") && !name.endsWith(".d.ts"))
+  )
+}
+
+function isKeptGuiFile(rel: string) {
+  const parts = rel.split("/")
+  const name = parts.pop()
+  if (!name) return false
+  if (parts.some((dir) => dir.startsWith(".") || IGNORED_GUI_DIRS.has(dir))) return false
+  return (
+    isPsychoscriptScript(name) ||
+    name === "plugin.toml" ||
+    name.endsWith(".json") ||
+    (parts.at(-1) === "icons" && name.endsWith(".svg"))
+  )
+}
+
+async function hashGuiDirectory(root: string): Promise<string> {
+  const entries: Array<[string, Uint8Array]> = []
+  const visited = new Set<string>([root])
+
+  async function walk(dir: string, prefix: string) {
+    const dirents = await readdir(dir, { withFileTypes: true })
+    for (const dirent of dirents) {
+      const name = dirent.name
+      const fullPath = path.join(dir, name)
+      const rel = prefix ? `${prefix}/${name}` : name
+
+      if (dirent.isDirectory()) {
+        if (name.startsWith(".") || IGNORED_GUI_DIRS.has(name)) continue
+        const real = await realpath(fullPath).catch(() => undefined)
+        if (!real || !FSUtil.contains(root, real) || visited.has(real)) continue
+        visited.add(real)
+        await walk(fullPath, rel)
+        continue
+      }
+
+      if (dirent.isSymbolicLink()) {
+        const real = await realpath(fullPath).catch(() => undefined)
+        if (!real || !FSUtil.contains(root, real)) continue
+        const info = await stat(real).catch(() => undefined)
+        if (!info) continue
+        if (info.isDirectory()) {
+          if (name.startsWith(".") || IGNORED_GUI_DIRS.has(name) || visited.has(real)) continue
+          visited.add(real)
+          await walk(real, rel)
+          continue
+        }
+        if (info.isFile() && isKeptGuiFile(rel)) {
+          entries.push([rel, await readFile(real)])
+        }
+        continue
+      }
+
+      if (dirent.isFile() && isKeptGuiFile(rel)) {
+        entries.push([rel, await readFile(fullPath)])
+      }
+    }
+  }
+
+  await walk(root, "")
+  entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  const hash = createHash("sha256")
+  for (const [rel, bytes] of entries) {
+    hash.update(rel)
+    hash.update("\0")
+    hash.update(bytes)
+    hash.update("\0")
+  }
+  return hash.digest("hex")
+}
 
 const Module = Schema.Struct({
   default: Schema.Union([
@@ -135,7 +217,12 @@ const load = Effect.fn("PluginModule.load")(function* (
       : yield* Effect.sync(() => Host.resolve(installed ?? { directory: operation.target }))
   const entrypoint = entrypoints.server
   // A TUI-only package is not the server's to list; the TUI loads it from its own config.
-  const found = entrypoint || entrypoints.gui
+  const guiUrl = entrypoints.gui
+    ? entrypoints.gui.format === "psychoscript"
+      ? entrypoints.gui.manifest
+      : entrypoints.gui.file
+    : undefined
+  const found = entrypoint || guiUrl
   if (!local && options?.install === false && !found) return { pending: true as const }
   if (!found) return yield* new LoadError({ message: `Plugin entrypoint not found: ${operation.target}` })
   yield* Effect.log({ msg: "loading plugin", id: operation.target, entrypoint: found })
@@ -149,36 +236,123 @@ const load = Effect.fn("PluginModule.load")(function* (
     effect: () => Effect.void,
   }
   const revision = JSON.stringify([operation, server ? server.version : installed?.revision])
-  // A local plugin's `./gui-experimental` bundle is outside the server entry's import graph: watch it, and let its
-  // content change the GUI's revision, so an edit reloads the GUI like a server or TUI edit reloads theirs. A package's
-  // bundle changes only with its installed version. The GUI's revision is a hash: windows receive it, and the operation
-  // holds the options.
-  const gui = local && entrypoints.gui ? fileURLToPath(entrypoints.gui) : undefined
-  if (gui) yield* watch(gui)
-  const bundle = gui ? Hash.sha256(yield* Effect.promise(() => readFile(gui))) : undefined
-  // The GUI receives the same options as the server entry; they cross to the app, so they must be JSON.
-  const guiOptions = entrypoints.gui
-    ? yield* Schema.decodeUnknownEffect(GuiOptions)(operation.options).pipe(
-        Effect.mapError(
-          (cause) => new LoadError({ message: "Plugin options must be JSON to reach its ./gui-experimental", cause }),
-        ),
-      )
-    : {}
+  const gui = entrypoints.gui
+    ? yield* resolveGuiDescriptor({
+        gui: entrypoints.gui,
+        packageRoot: installed?.directory ?? operation.target,
+        pluginID: plugin.id,
+        target: operation.target,
+        options: operation.options,
+        revision,
+        local,
+        watch,
+      })
+    : undefined
   return {
     id: plugin.id,
     features: {
       ...(entrypoint ? { server: true as const } : {}),
       ...(entrypoints.tui ? { tui: true as const } : {}),
       ...(entrypoint && entrypoints.rpc ? { rpc: true as const } : {}),
-      ...(entrypoints.gui ? { gui: true as const } : {}),
+      ...(gui ? { gui: true as const } : {}),
     },
-    gui: entrypoints.gui
-      ? { file: entrypoints.gui, revision: Hash.sha256(JSON.stringify([revision, bundle])), options: guiOptions }
-      : undefined,
+    gui,
     revision,
     source: source(operation.target, installed?.version),
     effect: (host) => plugin.effect({ ...host, options: operation.options }),
   } satisfies Generation
+})
+
+const resolveGuiDescriptor = Effect.fn("PluginModule.resolveGuiDescriptor")(function* (input: {
+  readonly gui: Host.GuiEntrypoint
+  readonly packageRoot: string
+  readonly pluginID: string
+  readonly target: string
+  readonly options: Record<string, unknown>
+  readonly revision: string
+  readonly local: boolean
+  readonly watch: (file: string) => Effect.Effect<void>
+}) {
+  const realPackageRoot = yield* Effect.tryPromise({
+    try: () => realpath(input.packageRoot),
+    catch: (cause) => new LoadError({ message: `Failed to resolve plugin package root: ${input.target}`, cause }),
+  })
+
+  if (input.gui.format === "psychoscript") {
+    const rawManifest = fileURLToPath(input.gui.manifest)
+    const rawGuiDir = path.dirname(rawManifest)
+    const [realManifest, realGuiDir] = yield* Effect.tryPromise({
+      try: () => Promise.all([realpath(rawManifest), realpath(rawGuiDir)]),
+      catch: (cause) =>
+        new LoadError({ message: `Failed to resolve ./gui-experimental manifest: ${input.target}`, cause }),
+    })
+    if (
+      !FSUtil.contains(realPackageRoot, realGuiDir) ||
+      !FSUtil.contains(realPackageRoot, realManifest) ||
+      !FSUtil.contains(realGuiDir, realManifest)
+    ) {
+      return yield* new LoadError({
+        message: `Plugin ./gui-experimental directory escapes package root: ${input.target}`,
+      })
+    }
+    // A local plugin's Psychoscript GUI folder is outside the server entry's import graph: watch it and hash its kept
+    // files so edits bump gui.revision without restarting the server plugin.
+    if (input.local) yield* input.watch(realGuiDir)
+    const contentHash = input.local
+      ? yield* Effect.tryPromise({
+          try: () => hashGuiDirectory(realGuiDir),
+          catch: (cause) =>
+            new LoadError({ message: `Failed to hash ./gui-experimental directory: ${input.target}`, cause }),
+        })
+      : undefined
+    // The GUI receives the same options as the server entry; they cross to the app, so they must be JSON.
+    const guiOptions = yield* Schema.decodeUnknownEffect(GuiOptions)(input.options).pipe(
+      Effect.mapError(
+        (cause) => new LoadError({ message: "Plugin options must be JSON to reach its ./gui-experimental", cause }),
+      ),
+    )
+    return {
+      format: "psychoscript",
+      directory: realGuiDir,
+      manifest: realManifest,
+      revision: Hash.sha256(JSON.stringify([input.revision, "psychoscript", realManifest, contentHash])),
+      options: guiOptions,
+    } satisfies GuiBundle
+  }
+
+  const rawFile = fileURLToPath(input.gui.file)
+  const realFile = yield* Effect.tryPromise({
+    try: () => realpath(rawFile),
+    catch: (cause) => new LoadError({ message: `Failed to resolve ./gui-experimental file: ${input.target}`, cause }),
+  })
+  if (!FSUtil.contains(realPackageRoot, realFile)) {
+    return yield* new LoadError({
+      message: `Plugin ./gui-experimental file escapes package root: ${input.target}`,
+    })
+  }
+  yield* Effect.logWarning(
+    "plugin exports a legacy CommonJS ./gui-experimental bundle; migrate to a Psychoscript plugin.toml manifest",
+    {
+      pluginID: input.pluginID,
+      target: input.target,
+      file: realFile,
+    },
+  )
+  if (input.local) yield* input.watch(realFile)
+  const bundleHash = input.local
+    ? Hash.sha256(
+        yield* Effect.tryPromise({
+          try: () => readFile(realFile),
+          catch: (cause) =>
+            new LoadError({ message: `Failed to read ./gui-experimental file: ${input.target}`, cause }),
+        }),
+      )
+    : undefined
+  return {
+    format: "legacy-cjs",
+    file: realFile,
+    revision: Hash.sha256(JSON.stringify([input.revision, "legacy-cjs", realFile, bundleHash])),
+  } satisfies GuiBundle
 })
 
 const loadServer = Effect.fn("PluginModule.loadServer")(function* (

@@ -551,13 +551,68 @@ pub struct PluginGuiInput {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct PluginGuiBundle {
-    pub code: String,
+pub struct PluginGuiBundlePsychoscript {
+    pub format: tag::Psychoscript,
+    pub directory: String,
+    pub manifest: String,
     pub revision: String,
     pub options: IndexMap<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct PluginGuiBundleLegacyCjs {
+    pub format: tag::LegacyCjs,
+    pub file: String,
+    pub revision: String,
+}
+
+/// `Plugin.GuiBundle`, tagged by `format`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum PluginGuiBundle {
+    Psychoscript(PluginGuiBundlePsychoscript),
+    LegacyCjs(PluginGuiBundleLegacyCjs),
+    /// A member this client does not know, kept as it arrived.
+    Unknown(serde_json::Value),
+}
+
+impl<'de> Deserialize<'de> for PluginGuiBundle {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::de::union(deserializer, Self::from_raw)
+    }
+}
+
+impl PluginGuiBundle {
+    pub fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
+        match raw.field("format").as_str() {
+            Some("psychoscript") => raw.variant().map(Self::Psychoscript),
+            Some("legacy-cjs") => raw.variant().map(Self::LegacyCjs),
+            _ => raw.unknown().map(Self::Unknown),
+        }
+    }
+}
+
+impl PluginGuiBundle {
+    /// The `format` tag, also of an unknown member.
+    pub fn tag(&self) -> &str {
+        match self {
+            Self::Psychoscript(value) => value.format.as_str(),
+            Self::LegacyCjs(value) => value.format.as_str(),
+            Self::Unknown(value) => value.get("format").and_then(serde_json::Value::as_str).unwrap_or_default(),
+        }
+    }
+
+    /// The `revision` field, also of an unknown member.
+    pub fn revision(&self) -> &str {
+        match self {
+            Self::Psychoscript(value) => value.revision.as_str(),
+            Self::LegacyCjs(value) => value.revision.as_str(),
+            Self::Unknown(value) => value.get("revision").and_then(serde_json::Value::as_str).unwrap_or_default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PluginGuiOutput {
     pub location: LocationPublicRef,
     pub data: PluginGuiBundle,
@@ -15669,20 +15724,20 @@ pub mod tag {
         FormReplied = "form.replied", Git = "git", Idle = "idle", Image = "image", Incompatible = "incompatible",
         Inline = "inline", InstallationUpdateAvailable = "installation.update-available",
         InstallationUpdated = "installation.updated", Integer = "integer", IntegrationUpdated = "integration.updated",
-        Iroh = "iroh", Json = "json", Key = "key", Local = "local", LocationShutdown = "location.shutdown",
-        LocationSwitched = "location-switched", LogSynced = "log.synced", McpResourcesChanged = "mcp.resources.changed",
-        McpStatusChanged = "mcp.status.changed", ModelSwitched = "model-switched", ModelUpdated = "model.updated",
-        ModelsDevRefreshed = "models-dev.refreshed", Move = "move", Multiselect = "multiselect", Native = "native",
-        NeedsAuth = "needs_auth", None = "none", Number = "number", Oauth = "oauth", Offline = "offline", Oidc = "oidc",
-        Online = "online", Package = "package", Pending = "pending", PermissionAsked = "permission.asked",
-        PermissionReplied = "permission.replied", PersistentPtyAdded = "persistent-pty.added",
-        PersistentPtyRemoved = "persistent-pty.removed", PersistentPtyUpdated = "persistent-pty.updated",
-        PluginUpdated = "plugin.updated", Predicate = "predicate", ProjectUpdated = "project.updated",
-        Prompt = "prompt", ProtocolError = "protocol-error", ProtocolMismatch = "protocol-mismatch",
-        ProviderUpdated = "provider.updated", PtyCreated = "pty.created", PtyDeleted = "pty.deleted",
-        PtyExited = "pty.exited", PtyUpdated = "pty.updated", Reasoning = "reasoning",
-        ReferenceUpdated = "reference.updated", Remote = "remote", Retry = "retry", Running = "running",
-        Score = "score", Sdk = "sdk", ServerConnected = "server.connected",
+        Iroh = "iroh", Json = "json", Key = "key", LegacyCjs = "legacy-cjs", Local = "local",
+        LocationShutdown = "location.shutdown", LocationSwitched = "location-switched", LogSynced = "log.synced",
+        McpResourcesChanged = "mcp.resources.changed", McpStatusChanged = "mcp.status.changed",
+        ModelSwitched = "model-switched", ModelUpdated = "model.updated", ModelsDevRefreshed = "models-dev.refreshed",
+        Move = "move", Multiselect = "multiselect", Native = "native", NeedsAuth = "needs_auth", None = "none",
+        Number = "number", Oauth = "oauth", Offline = "offline", Oidc = "oidc", Online = "online", Package = "package",
+        Pending = "pending", PermissionAsked = "permission.asked", PermissionReplied = "permission.replied",
+        PersistentPtyAdded = "persistent-pty.added", PersistentPtyRemoved = "persistent-pty.removed",
+        PersistentPtyUpdated = "persistent-pty.updated", PluginUpdated = "plugin.updated", Predicate = "predicate",
+        ProjectUpdated = "project.updated", Prompt = "prompt", ProtocolError = "protocol-error",
+        ProtocolMismatch = "protocol-mismatch", ProviderUpdated = "provider.updated", Psychoscript = "psychoscript",
+        PtyCreated = "pty.created", PtyDeleted = "pty.deleted", PtyExited = "pty.exited", PtyUpdated = "pty.updated",
+        Reasoning = "reasoning", ReferenceUpdated = "reference.updated", Remote = "remote", Retry = "retry",
+        Running = "running", Score = "score", Sdk = "sdk", ServerConnected = "server.connected",
         SessionAgentSelected = "session.agent.selected", SessionArchived = "session.archived",
         SessionCompactionDelta = "session.compaction.delta", SessionCompactionEnded = "session.compaction.ended",
         SessionCompactionFailed = "session.compaction.failed", SessionCompactionStarted = "session.compaction.started",

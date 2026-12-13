@@ -668,8 +668,8 @@
             }
           }
         },
-        "description": "Read an active plugin's prebuilt CommonJS `./gui-experimental` bundle. Desktop app windows run its default export; the desktop app's main process runs its `main` export. Fails with not found when no active plugin has the id or the plugin exports no `./gui-experimental`.",
-        "summary": "Read plugin GUI bundle"
+        "description": "Read an active plugin's `./gui-experimental` descriptor: either a Psychoscript `plugin.toml` plugin directory with its options and revision, or a legacy CommonJS `.cjs`/`.js` descriptor. Fails with not found when no active plugin has the id or the plugin exports no `./gui-experimental`.",
+        "summary": "Read plugin GUI descriptor"
       }
     },
     "/api/plugin/check": {
@@ -27483,20 +27483,48 @@
         "additionalProperties": false
       },
       "Plugin.GuiBundle": {
-        "type": "object",
-        "properties": {
-          "code": {
-            "type": "string"
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "format": {
+                "type": "string",
+                "enum": ["psychoscript"]
+              },
+              "directory": {
+                "type": "string"
+              },
+              "manifest": {
+                "type": "string"
+              },
+              "revision": {
+                "type": "string"
+              },
+              "options": {
+                "type": "object"
+              }
+            },
+            "required": ["format", "directory", "manifest", "revision", "options"],
+            "additionalProperties": false
           },
-          "revision": {
-            "type": "string"
-          },
-          "options": {
-            "type": "object"
+          {
+            "type": "object",
+            "properties": {
+              "format": {
+                "type": "string",
+                "enum": ["legacy-cjs"]
+              },
+              "file": {
+                "type": "string"
+              },
+              "revision": {
+                "type": "string"
+              }
+            },
+            "required": ["format", "file", "revision"],
+            "additionalProperties": false
           }
-        },
-        "required": ["code", "revision", "options"],
-        "additionalProperties": false
+        ]
       },
       "Plugin.ID": {
         "type": "string"
