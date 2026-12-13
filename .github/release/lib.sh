@@ -72,17 +72,30 @@ upload_files() {
   done | jq -s 'add'
 }
 
-# Uploads one file to R2 and confirms the stored object has the local size: upload_file <file> <name> <type>.
-# R2 intermittently rejects CompleteMultipartUpload with InvalidPart, so failed uploads are retried.
+# Uploads one file to R2 with If-None-Match: * (refusing to overwrite an existing key) and confirms the stored object
+# has the local size: upload_file <file> <name> <type>. Transient failures are retried; HTTP 412 / PreconditionFailed
+# fails immediately without retrying.
 upload_file() {
-  local key="bin/$OPENCODE_VERSION/$2" endpoint="https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com" attempt
+  local key="bin/$OPENCODE_VERSION/$2" endpoint="https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com" attempt err rc
   for attempt in 1 2 3; do
-    if aws s3 cp "$1" "s3://opencode-production-files/$key" --only-show-errors --endpoint-url "$endpoint" \
-      --content-type "$3" --content-disposition "attachment; filename=\"$2\"" \
-      --cache-control "public, max-age=31536000, immutable" >&2 &&
+    err=""
+    rc=0
+    err=$(aws s3api put-object --bucket opencode-production-files --key "$key" --body "$1" \
+      --endpoint-url "$endpoint" --content-type "$3" \
+      --content-disposition "attachment; filename=\"$2\"" \
+      --cache-control "public, max-age=31536000, immutable" \
+      --if-none-match '*' 2>&1 > /dev/null) || rc=$?
+    if [ "$rc" = 0 ] &&
       [ "$(aws s3api head-object --bucket opencode-production-files --key "$key" --endpoint-url "$endpoint" \
         --query ContentLength --output text)" = "$(size "$1")" ]; then
       return
+    fi
+    if [ -n "$err" ]; then
+      printf '%s\n' "$err" >&2
+    fi
+    if [ "$rc" != 0 ] && [[ "$err" == *PreconditionFailed* || "$err" == *"(412)"* || "$err" == *"HTTP 412"* || "$err" == *"status code: 412"* ]]; then
+      echo "::error::Refusing to overwrite existing R2 object: $key" >&2
+      return 1
     fi
     echo "::warning::Upload attempt $attempt failed: $2" >&2
     sleep $((attempt * 5))
@@ -102,10 +115,6 @@ r2_credentials() {
   # These are R2's own credentials, so drop the role credentials the job assumed to read Secrets Manager.
   unset AWS_SESSION_TOKEN AWS_PROFILE AWS_REGION
   export AWS_DEFAULT_REGION=auto AWS_REQUEST_CHECKSUM_CALCULATION=when_required AWS_RESPONSE_CHECKSUM_VALIDATION=when_required
-  # Larger parts mean fewer CompleteMultipartUpload parts for the 200-350 MB desktop builds.
-  AWS_CONFIG_FILE=$(mktemp)
-  export AWS_CONFIG_FILE
-  printf '[default]\ns3 =\n  multipart_threshold = 64MB\n  multipart_chunksize = 64MB\n' > "$AWS_CONFIG_FILE"
 }
 
 # Registers one artifact with the update server: publish_update <name> <distribution> <metadata json>.

@@ -4,6 +4,7 @@
 #   engine-feed.sh --plan-all
 #   engine-feed.sh --resolve-cef <platform>-cef --cef-version <X.Y.Z> [--download <dest>]
 #   engine-feed.sh --publish <browser|office> <artifacts-dir>
+#   engine-feed.sh --revoke <browser|office> <version>
 . "$(dirname "$0")/lib.sh"
 
 case "${OPENCODE_CHANNEL:-dev}" in
@@ -313,10 +314,75 @@ cmd_publish() {
   OPENCODE_CHANNEL="$ENGINE_CHANNEL" OPENCODE_VERSION="$release_ver" publish_update "$artifact_name" opencode "$metadata"
 }
 
+cmd_revoke() {
+  local kind=${1:-} raw_ver=${2:-} url artifact_name idx="$work/index.json" status revoke_ver payload target_ver metadata
+  [ -n "$raw_ver" ] || die "Usage: engine-feed.sh --revoke <browser|office> <version>"
+  case "$kind" in
+    browser) url=$BROWSER_INDEX_URL artifact_name=browser-engine ;;
+    office) url=$OFFICE_INDEX_URL artifact_name=office-engine ;;
+    *) die "Usage: engine-feed.sh --revoke <browser|office> <version>" ;;
+  esac
+
+  revoke_ver=$(jq -er --arg v "$raw_ver" "$JQ_VER_LIB"'$v | norm_ver | select(. != null)' <<< 'null' | tr -d '\r') ||
+    die "Invalid engine version '$raw_ver' for --revoke"
+
+  status=$(fetch_index "$url" "$idx")
+  [ "$status" = 200 ] || die "Could not fetch live $artifact_name feed $url for revoke (HTTP $status)"
+  jq -e "$JQ_VER_LIB valid_envelope" "$idx" > /dev/null || die "Invalid live index JSON from $url"
+
+  payload=$(jq -e --arg rev "$revoke_ver" "$JQ_VER_LIB"'
+    ([revoked_raw[] | (norm_ver // .)] + [$rev] | unique) as $rraw
+    | ([$rraw[] | norm_ver | select(. != null)] | unique) as $rnorm
+    | ((.metadata.history // []) | if type == "array" then map(select(type == "object" and (.version | type == "string") and (.targets | type == "object"))) else [] end) as $hist
+    | (.metadata.notes_url // "https://github.com/anomalyco/opencode") as $notes_url
+    | if is_revoked(.version; $rraw; $rnorm) then
+        ([$hist[] | select((.version | parse_ver) != null and (is_revoked(.version; $rraw; $rnorm) | not))]) as $candidates
+        | if ($candidates | length) > 0 then
+            ($candidates | max_by(.version | parse_ver)) as $next
+            | ($next.version | norm_ver // $next.version) as $next_ver
+            | {
+                version: $next_ver,
+                metadata: {
+                  notes_url: $notes_url,
+                  targets: $next.targets,
+                  history: ([$hist[] | select((.version | norm_ver // .version) != $next_ver)][:16]),
+                  revoked_versions: $rraw
+                }
+              }
+          else
+            {
+              version: (.version | norm_ver // .version),
+              metadata: {
+                notes_url: $notes_url,
+                targets: .metadata.targets,
+                history: ($hist[:16]),
+                revoked_versions: $rraw
+              }
+            }
+          end
+      else
+        {
+          version: (.version | norm_ver // .version),
+          metadata: {
+            notes_url: $notes_url,
+            targets: .metadata.targets,
+            history: ($hist[:16]),
+            revoked_versions: $rraw
+          }
+        }
+      end
+  ' "$idx") || die "Failed to compute revoked manifest for $artifact_name $revoke_ver"
+
+  target_ver=$(jq -er '.version' <<< "$payload" | tr -d '\r')
+  metadata=$(jq -c '.metadata' <<< "$payload")
+  OPENCODE_CHANNEL="$ENGINE_CHANNEL" OPENCODE_VERSION="$target_ver" publish_update "$artifact_name" opencode "$metadata"
+}
+
 case "${1:-}" in
   --plan) shift; cmd_plan "$@" ;;
   --plan-all) shift; cmd_plan_all "$@" ;;
   --resolve-cef) shift; cmd_resolve_cef "$@" ;;
   --publish) shift; cmd_publish "$@" ;;
-  *) die "Usage: engine-feed.sh --plan <browser|office> | --plan-all | --resolve-cef <target> --cef-version <X.Y.Z> [--download <path>] | --publish <browser|office> <dir>" ;;
+  --revoke) shift; cmd_revoke "$@" ;;
+  *) die "Usage: engine-feed.sh --plan <browser|office> | --plan-all | --resolve-cef <target> --cef-version <X.Y.Z> [--download <path>] | --publish <browser|office> <dir> | --revoke <browser|office> <version>" ;;
 esac

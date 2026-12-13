@@ -50,13 +50,18 @@ pub const CEF_TRUST: &str = match option_env!("OPENCODE_BROWSER_CEF_TRUST") {
     None => "",
 };
 
-#[cfg(any(all(windows, not(debug_assertions)), target_os = "macos", all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
 const RELEASE_SOURCE: &str = match option_env!("OPENCODE_RUNE_BUILD_CHANNEL") {
     Some(ch) if matches!(ch.as_bytes(), b"stable" | b"latest") => {
         "https://opencode.ai/update/api/latest/browser-engine/opencode"
     }
-    _ => "https://opencode.ai/update/api/dev/browser-engine/opencode",
+    Some(ch) if matches!(ch.as_bytes(), b"dev") => {
+        "https://opencode.ai/update/api/dev/browser-engine/opencode"
+    }
+    None => "",
+    Some(ch) if matches!(ch.as_bytes(), b"" | b"local") => "",
+    Some(_) => panic!("unknown OPENCODE_RUNE_BUILD_CHANNEL; expected 'dev', 'stable', 'latest', or 'local'"),
 };
+const _: &str = RELEASE_SOURCE;
 
 /// Windows, a debug build: `bun apps/browser-engine/scripts/serve.ts` serves a local package here.
 #[cfg(all(windows, debug_assertions))]
