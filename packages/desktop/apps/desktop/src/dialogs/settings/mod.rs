@@ -245,8 +245,7 @@ impl SettingsHost for App {
             }
             crate::storage::flush(opencode_storage::FlushReason::Close, true);
             crate::appearance::sync_renderer_boot_marker_on_save(self.settings.renderer, self.persists());
-            crate::background_notice::mark_relaunch();
-            tx.relaunch();
+            crate::background_notice::relaunch(tx);
         }
         #[cfg(target_arch = "wasm32")]
         let _ = tx;
