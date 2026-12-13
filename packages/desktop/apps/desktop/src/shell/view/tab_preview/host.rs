@@ -74,6 +74,14 @@ impl PopupInner {
         self.step(FloatingEvent::Dismiss)
     }
 
+    pub(super) fn begin_close(&mut self) -> Effects<FloatingEffect> {
+        self.step(FloatingEvent::BeginClose)
+    }
+
+    pub(super) fn flush_closing(&mut self) -> Effects<FloatingEffect> {
+        self.step(FloatingEvent::FlushClosing)
+    }
+
     pub(super) fn sync_previewed_state(&mut self, active: Option<(&str, &str)>) -> Effects<FloatingEffect> {
         self.step(FloatingEvent::SyncPreviewed(active))
     }
@@ -214,9 +222,11 @@ impl PopupInner {
         out
     }
 
-    pub(super) fn flush_staged(&mut self, window_id: &str) -> ExecOutcome {
+    pub(super) fn flush_staged(&mut self, window_id: &str, defer_dismiss: bool) -> ExecOutcome {
         let effects = match std::mem::take(&mut self.staged) {
+            StagedState::Idle if !defer_dismiss && self.state.is_closing() => self.flush_closing(),
             StagedState::Idle => return ExecOutcome::default(),
+            StagedState::DirtyDismiss if defer_dismiss => self.begin_close(),
             StagedState::DirtyDismiss => self.dismiss_floating(),
             StagedState::Dirty(desired) => {
                 if let Some(host) = self.ensure_host(window_id) {

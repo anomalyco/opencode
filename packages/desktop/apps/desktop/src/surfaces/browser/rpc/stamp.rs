@@ -13,7 +13,8 @@ use super::{BROWSER_RPC, BrowserRpcState};
 use crate::App;
 
 pub(super) use poll::{
-    carry_forward_cdp_rpc_ver, finish_step4, is_dormant_poll, step4_pre, step4_quiet, tabs_sync_stamp,
+    carry_forward_cdp_rpc_ver, finish_step4, is_dormant_poll, route_defer_eligible, step4_pre,
+    step4_quiet, tabs_sync_stamp,
 };
 
 /// Bit in [`ReconcileStamp::flags`] tracking `app.stops.active_sync.synced()`.
@@ -137,6 +138,7 @@ pub(super) fn session_summary(st: &BrowserRpcState, rpc_ver: u64) -> SessionSumm
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct ReconcileStamp {
     pub(super) rpc_ver: u64,
+    active_server_hash: u64,
     source: (u64, u64),
     checkout: (u64, u64),
     starts: (u64, u64),
@@ -318,6 +320,7 @@ pub(super) fn reconcile_stamp(app: &App, st: &BrowserRpcState) -> ReconcileStamp
         };
     ReconcileStamp {
         rpc_ver,
+        active_server_hash: hash_str(crate::servers::runtime::active(app).as_str()),
         source: cell(&app.source),
         checkout: cell(app.checkout.tracked()),
         starts: cell(&app.queue.starts),

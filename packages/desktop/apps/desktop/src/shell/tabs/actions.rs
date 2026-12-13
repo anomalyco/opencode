@@ -475,7 +475,7 @@ impl App {
             if side.focus.is_focused() || side.active_pane_focus != crate::panels::SessionPane::Side { let side = self.kernel.slots.get_mut(&crate::panels::SIDE); side.focus.blur(); side.active_pane_focus = crate::panels::SessionPane::Side; }
             crate::plugin_host::blur_fields(self);
             if !rune::Tracked::untracked(&self.composer).focused { self.composer.focused = true; }
-            tx.focus("prompt", tx.focus_visible());
+            if tx.focused() != Some("prompt") { tx.focus("prompt", tx.focus_visible()); }
         }
         tx.settle();
     }

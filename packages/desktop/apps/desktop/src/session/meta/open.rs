@@ -471,7 +471,7 @@ impl App {
             }
             crate::plugin_host::blur_fields(self);
             if !rune::Tracked::untracked(&self.composer).focused { self.composer.focused = true; }
-            tx.focus("prompt", tx.focus_visible());
+            if tx.focused() != Some("prompt") { tx.focus("prompt", tx.focus_visible()); }
         }
         // Reading it, and reporting it read, waits for a focused window (`session_viewed::poll`).
         if mode == OpenMode::Immediate {

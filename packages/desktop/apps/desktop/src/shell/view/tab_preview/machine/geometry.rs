@@ -13,7 +13,7 @@ pub(in super::super) fn build_spec(placement: PopupPlacement) -> PopupSpec {
         .passive(true)
         .return_focus_on_dismiss(false)
         .dismiss_on_escape(false)
-        .dismiss_on_outside_click(true)
+        .dismiss_on_outside_click(false)
         .dismiss_on_parent_deactivate(true)
 }
 

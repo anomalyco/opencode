@@ -469,19 +469,26 @@ pub(crate) fn trim_reconcile_scratch(app: &App) {
 }
 
 pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
+    let mut now_opt = None;
     {
         let st = app.kernel.slots.untracked(&BROWSER_RPC);
         if st.reconcile_scratch.borrow().has_pending_idle_trim() {
-            st.reconcile_scratch.borrow_mut().maybe_trim_idle(Instant::now());
+            let t = Instant::now();
+            now_opt = Some(t);
+            st.reconcile_scratch.borrow_mut().maybe_trim_idle(t);
         }
     }
-    if stamp::is_dormant_poll(app) {
+    let host_dormant = {
+        let h = &rune::Tracked::untracked(&app.workspace_panes.browser).host;
+        !h.engine_state_flags().0 && h.tabs().is_empty()
+    };
+    if stamp::is_dormant_poll(app, now_opt, host_dormant) {
         return false;
     }
     if !app.live() || !app.browser_rpc_enabled() {
         return comes_back::deactivate_if_active(app);
     }
-    let started = Instant::now();
+    let started = now_opt.unwrap_or_else(Instant::now);
     let now = started;
     let pre_ui_ver = rune::Tracked::version(&app.kernel.slots.untracked(&BROWSER_RPC).ui_tracked);
     let pre_browser_ver = super::poll_fast::effective_browser_cell(app);
@@ -628,12 +635,13 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
                 att.enqueue_state(&cid, inv, hash);
             }
         }
-        // Step attachment deadline / backoff timers.
+        // Step attachment deadline / backoff timers and arm any replacement deadline.
         if let Some(deadline) = att.attach.next_deadline() {
             if now >= deadline {
                 step4_mutated_state = true;
                 let effs = att.attach.step(AttachEvent::Tick, now);
                 if !effs.is_empty() { tick_effects.push((key.clone(), effs)); }
+                if let Some(next) = att.attach.next_deadline() { min_wake(&mut earliest_wake, next); }
             } else {
                 min_wake(&mut earliest_wake, deadline);
             }
