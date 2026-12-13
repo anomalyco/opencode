@@ -488,9 +488,10 @@ pub(super) fn turn_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, row_key
         None => content.opacity(if shown { 1.0 } else { 0.0 }).opacity_motion(INSTANT),
     };
     if interrupted {
-        // Left-aligned copy + meta + Interrupted footer (`message-part.css:645`, `opencode#68044`).
+        // Left-aligned copy footer: Interrupted sits beside Copy, its meta after it on hover
+        // (`message-part.css:645`, `opencode#68044`).
         let copy_el = has_text.then(|| footer_row(row().key("reply-footer-items").h(COPY).gap(4.0).center_y().child(button.ml(COPY_AT.0))));
-        let tail = faded_interrupted(interrupted_tail(p, items, false), true);
+        let tail = faded_interrupted(interrupted_tail(p, items), true);
         let combined = row()
             .key("reply-footer")
             .h(COPY)
@@ -503,7 +504,7 @@ pub(super) fn turn_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, row_key
         return (wrap_tail(lane_anchor, lane, None, None, plugin_footer), TailFold::Actions);
     }
     let lane = if use_live_fades {
-        lane.child(faded_interrupted(interrupted_tail(p, Vec::new(), false).pin(Some(0.0), Some(copy_y), Some(0.0), None), false).inert().a11y_hidden())
+        lane.child(faded_interrupted(interrupted_tail(p, Vec::new()).pin(Some(0.0), Some(copy_y), Some(0.0), None), false).inert().a11y_hidden())
     } else {
         if let Some(f) = fades {
             f.interrupted.show(&tk, false, poll_clock, quiet);

@@ -13,11 +13,11 @@ use crate::working::{COPY, COPY_AT, COPY_GLYPH};
 
 /// A finished turn's tail under its reply's words (`text-part-copy-wrapper`): 8 under them
 /// (lower by the prose's trimmed half-leading, and past a closing code block), 20 tall, Copy
-/// then "Model · 1s", with Interrupted at the end edge of a stopped turn's. On the latest finished
-/// turn (`keep_copy`) Copy stays in view and the meta waits for the pointer or keyboard focus;
-/// earlier turns show the whole footer only then (anomalyco/opencode#64640). It shares its hover
-/// with the words it ends (`parts::reply_hover`). `sources`: it leads with the Sources chip, as
-/// its row was spaced (`RowContent::TurnFooter`).
+/// then "Model · 1s", with Interrupted right after Copy on a stopped turn's and its meta
+/// following on hover. On the latest finished turn (`keep_copy`) Copy stays in view and the
+/// meta waits for the pointer or keyboard focus; earlier turns show the whole footer only then
+/// (anomalyco/opencode#64640). It shares its hover with the words it ends (`parts::reply_hover`).
+/// `sources`: it leads with the Sources chip, as its row was spaced (`RowContent::TurnFooter`).
 #[allow(clippy::too_many_arguments)]
 pub fn settled_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, reply: Option<usize>, anchor: usize, interrupted: bool, sources: bool, keep_copy: bool) -> El {
     let sources = reply.filter(|_| sources && !interrupted).and_then(|i| sources_of(s, t, i));
@@ -33,12 +33,15 @@ pub fn settled_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, reply: Opti
         .center_y()
         .frame_motion(INSTANT);
     let footer = if interrupted {
+        // The hidden Copy keeps its 20 pt slot so Interrupted stays put when a newer turn
+        // takes `keep_copy` away (no jump left the moment this footer goes quiet).
         let copy = button.map(|b| {
             let b = b.ml(COPY_AT.0);
             if keep_copy { b } else { crate::style::hover_reveal(b) }
         });
-        // Left-aligned interrupted reply copy footer (`message-part.css:645`, `opencode#68044`).
-        wrapper.w_full().children(copy).child(interrupted_tail(p, items, false))
+        // Left-aligned copy footer: Interrupted sits beside Copy, its meta after it on hover
+        // (`message-part.css:645`, `opencode#68044`).
+        wrapper.w_full().children(copy).child(interrupted_tail(p, items))
     } else {
         let Some(button) = button else { return col() };
         let copy = button.ml(if sources.is_some() { 4.0 } else { COPY_AT.0 });
@@ -79,22 +82,17 @@ pub(super) fn copy_button<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &s
     if enabled { copy_press(s, p, button, session, id, copy_key) } else { button.inert().a11y_hidden() }
 }
 
-/// The trailing "Model · 3s · Interrupted" group on a stopped turn: meta reveals on hover while
-/// Interrupted stays pinned to the trailing edge. `ride` anchors the group's children to the
-/// trailing edge on the active lane.
-pub(super) fn interrupted_tail(p: &Pal, items: Vec<(String, bool, Option<String>)>, ride: bool) -> El {
-    let mut end = row().key("tail").h(COPY).gap(4.0).center_y();
+/// The "Interrupted · Model · 3s" group on a stopped turn: Interrupted leads, snug beside Copy,
+/// and the "· Model · 3s" meta reveals to its right on hover, so nothing floats in a gap left of
+/// the label (`opencode#68044`). Hidden meta keeps its width, so hover never shifts the row.
+pub(super) fn interrupted_tail(p: &Pal, items: Vec<(String, bool, Option<String>)>) -> El {
+    let mut end = row().key("tail").h(COPY).gap(4.0).center_y().child(interrupted_label(p));
     if !items.is_empty() {
         let sep = crate::style::hover_reveal(text("\u{00b7}").key("sep-interrupted").font(META).color(p.faint));
-        let meta = if ride {
-            crate::style::hover_reveal(row().key("late-meta").h(COPY).gap(4.0).center_y().ride_trailing().child(meta_row(p, items)).child(sep))
-        } else {
-            row().key("late-meta").h(COPY).gap(4.0).center_y().child(meta_row(p, items)).child(sep)
-        };
+        let meta = row().key("late-meta").h(COPY).gap(4.0).center_y().child(sep).child(meta_row(p, items));
         end = end.child(meta);
     }
-    let label = interrupted_label(p);
-    end.child(if ride { label.ride_trailing() } else { label })
+    end
 }
 
 /// The footer's "Model · 1s", faint, with optional sent-time tooltip on duration (`opencode#67995`).
