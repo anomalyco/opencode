@@ -1,5 +1,5 @@
 import { expect } from "bun:test"
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises"
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "path"
 import { Clock, Deferred, Effect, Fiber, Logger, Stream } from "effect"
@@ -110,7 +110,7 @@ it.live("loads a local plugin with its configured options", () =>
   }),
 )
 
-it.live("serves a local plugin's Psychoscript GUI descriptor, and reloads it alone when GUI files change", () =>
+it.live("serves a local plugin's Psychoscript GUI manifest, and reloads it alone when only plugin.toml changes", () =>
   Effect.gen(function* () {
     const plugins = yield* Plugin.Service
     const bus = yield* Bus.Service
@@ -127,11 +127,6 @@ it.live("serves a local plugin's Psychoscript GUI descriptor, and reloads it alo
         `import { appendFileSync } from "node:fs"\nexport default { id: "fixture.gui", setup() { appendFileSync(${JSON.stringify(starts)}, "x") } }`,
       )
       await writeFile(path.join(directory, "plugin.toml"), manifest)
-      await writeFile(path.join(directory, "init.js"), "export default function setup() {}\n")
-      await mkdir(path.join(directory, "node_modules/ignored"), { recursive: true })
-      await writeFile(path.join(directory, "node_modules/ignored/index.js"), "export const v = 1\n")
-      await mkdir(path.join(directory, ".git"), { recursive: true })
-      await writeFile(path.join(directory, ".git/config.json"), "{}\n")
     })
     const realDir = yield* Effect.promise(() => realpath(directory))
     const updates: string[] = []
@@ -154,7 +149,6 @@ it.live("serves a local plugin's Psychoscript GUI descriptor, and reloads it alo
     expect((yield* plugins.list()).find((plugin) => plugin.id === id)?.features).toEqual({ server: true, gui: true })
     const served = yield* plugins.gui(id)
     expect(served).toMatchObject({
-      format: "psychoscript",
       directory: realDir,
       manifest: path.join(realDir, "plugin.toml"),
       // The GUI gets the options its server entry gets.
@@ -164,28 +158,8 @@ it.live("serves a local plugin's Psychoscript GUI descriptor, and reloads it alo
     expect(served?.revision).toMatch(/^[0-9a-f]{64}$/)
     expect(yield* plugins.gui(Plugin.ID.make("missing"))).toBeUndefined()
 
-    // Files inside node_modules/ or .git/ — even reached through a symlink alias — do not affect gui.revision.
-    yield* Effect.promise(async () => {
-      await symlink(
-        path.join(directory, "node_modules/ignored"),
-        path.join(directory, "aliased-dep"),
-        process.platform === "win32" ? "junction" : "dir",
-      )
-      await symlink(
-        path.join(directory, ".git"),
-        path.join(directory, "aliased-git"),
-        process.platform === "win32" ? "junction" : "dir",
-      )
-      await writeFile(path.join(directory, "node_modules/ignored/index.js"), "export const v = 2\n")
-      await writeFile(path.join(directory, ".git/config.json"), '{"changed":true}\n')
-    })
-    const ignoredEdit = yield* load
-    expect(ignoredEdit.gui?.revision).toBe(served?.revision)
-
-    // Editing a kept Psychoscript file reloads only the GUI: the server entry keeps running and Plugin.Event.Updated fires.
-    yield* Effect.promise(() =>
-      writeFile(path.join(directory, "init.js"), "export default function setup() { return 1 }\n"),
-    )
+    // Editing only plugin.toml reloads the GUI without restarting the server entry.
+    yield* Effect.promise(() => writeFile(path.join(directory, "plugin.toml"), `${manifest}# edited\n`))
     const edited = yield* load
     const published = updates.length
     yield* plugins.activate([edited])
@@ -197,7 +171,7 @@ it.live("serves a local plugin's Psychoscript GUI descriptor, and reloads it alo
   }).pipe(Effect.scoped),
 )
 
-it.live("returns a non-fatal legacy-cjs descriptor and logs a warning without failing server plugin load", () =>
+it.live("warns and drops GUI on a legacy .cjs bundle without failing server plugin load", () =>
   Effect.gen(function* () {
     const plugins = yield* Plugin.Service
     yield* plugins.awaitActivation
@@ -209,7 +183,6 @@ it.live("returns a non-fatal legacy-cjs descriptor and logs a warning without fa
       await writeFile(path.join(directory, "index.ts"), 'export default { id: "fixture.legacy", setup() {} }')
       await writeFile(path.join(directory, "gui-experimental.cjs"), "module.exports = {}")
     })
-    const realDir = yield* Effect.promise(() => realpath(directory))
     const warnings: unknown[] = []
     const modules = yield* PluginModule.make().pipe(Effect.provide(Watcher.testLayer))
     const loaded = yield* modules.load({ type: "add", target: directory, options: { token: "secret" } }).pipe(
@@ -227,15 +200,10 @@ it.live("returns a non-fatal legacy-cjs descriptor and logs a warning without fa
 
     expect((yield* plugins.list()).find((plugin) => plugin.id === id)).toMatchObject({
       state: { status: "active" },
-      features: { server: true, gui: true },
+      features: { server: true },
     })
-    const descriptor = yield* plugins.gui(id)
-    expect(descriptor).toEqual({
-      format: "legacy-cjs",
-      file: path.join(realDir, "gui-experimental.cjs"),
-      revision: expect.stringMatching(/^[0-9a-f]{64}$/),
-    })
-    expect(warnings.some((msg) => JSON.stringify(msg).includes("legacy CommonJS"))).toBe(true)
+    expect(yield* plugins.gui(id)).toBeUndefined()
+    expect(warnings.some((msg) => JSON.stringify(msg).includes("legacy Electron .cjs GUI bundle"))).toBe(true)
   }).pipe(Effect.scoped),
 )
 it.effect("unloading a plugin removes its commands and runs cleanup", () =>

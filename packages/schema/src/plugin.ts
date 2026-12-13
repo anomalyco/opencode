@@ -30,31 +30,18 @@ export const Features = Schema.Struct({
 }).annotate({ identifier: "Plugin.Features" })
 export type Features = typeof Features.Type
 
-/**
- * A plugin's `./gui-experimental` descriptor: either a Psychoscript plugin directory (`plugin.toml`) or a legacy
- * Electron CommonJS bundle (`.cjs`/`.js`).
- */
-export const GuiBundle = Schema.Union([
-  Schema.Struct({
-    format: Schema.Literal("psychoscript"),
-    /** Absolute path to the Psychoscript plugin directory containing `plugin.toml`. */
-    directory: Schema.String,
-    /** Absolute path to the Psychoscript `plugin.toml` manifest. */
-    manifest: Schema.String,
-    /** An opaque value that changes whenever the plugin, its options, or its GUI files change. */
-    revision: Schema.String,
-    /** The plugin's options from its `opencode.json` entry, as its server entry receives them. */
-    options: Schema.Record(Schema.String, Schema.Json),
-  }),
-  Schema.Struct({
-    format: Schema.Literal("legacy-cjs"),
-    /** Absolute path to the legacy CommonJS GUI bundle file. */
-    file: Schema.String,
-    /** An opaque value that changes whenever the plugin or its legacy bundle changes. */
-    revision: Schema.String,
-  }),
-]).annotate({ identifier: "Plugin.GuiBundle" })
-export type GuiBundle = typeof GuiBundle.Type
+/** A plugin's Psychoscript `./gui-experimental` manifest descriptor. */
+export interface GuiBundle extends Schema.Schema.Type<typeof GuiBundle> {}
+export const GuiBundle = Schema.Struct({
+  /** Absolute path to the Psychoscript plugin directory containing `plugin.toml`. */
+  directory: Schema.String,
+  /** Absolute path to the Psychoscript `plugin.toml` manifest. */
+  manifest: Schema.String,
+  /** An opaque value that changes whenever the plugin, its options or its manifest change. */
+  revision: Schema.String,
+  /** The plugin's options from its `opencode.json` entry, as its server entry receives them. */
+  options: Schema.Record(Schema.String, Schema.Json),
+}).annotate({ identifier: "Plugin.GuiBundle" })
 
 export const State = Schema.Union([
   Schema.Struct({ status: Schema.Literal("active") }),

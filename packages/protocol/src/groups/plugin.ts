@@ -33,9 +33,9 @@ export const PluginGroup = HttpApiGroup.make("server.plugin")
       .annotateMerge(
         OpenApi.annotations({
           identifier: "plugin.gui",
-          summary: "Read plugin GUI descriptor",
+          summary: "Read plugin GUI manifest",
           description:
-            "Read an active plugin's `./gui-experimental` descriptor: either a Psychoscript `plugin.toml` plugin directory with its options and revision, or a legacy CommonJS `.cjs`/`.js` descriptor. Fails with not found when no active plugin has the id or the plugin exports no `./gui-experimental`.",
+            "Read an active plugin's Psychoscript `./gui-experimental` manifest descriptor (`directory`, `manifest`, `revision`, and `options`). Fails with not found when no active plugin has the id or the plugin exports no supported `./gui-experimental` manifest.",
         }),
       ),
   )

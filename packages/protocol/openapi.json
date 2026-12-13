@@ -668,8 +668,8 @@
             }
           }
         },
-        "description": "Read an active plugin's `./gui-experimental` descriptor: either a Psychoscript `plugin.toml` plugin directory with its options and revision, or a legacy CommonJS `.cjs`/`.js` descriptor. Fails with not found when no active plugin has the id or the plugin exports no `./gui-experimental`.",
-        "summary": "Read plugin GUI descriptor"
+        "description": "Read an active plugin's Psychoscript `./gui-experimental` manifest descriptor (`directory`, `manifest`, `revision`, and `options`). Fails with not found when no active plugin has the id or the plugin exports no supported `./gui-experimental` manifest.",
+        "summary": "Read plugin GUI manifest"
       }
     },
     "/api/plugin/check": {
@@ -27483,48 +27483,23 @@
         "additionalProperties": false
       },
       "Plugin.GuiBundle": {
-        "anyOf": [
-          {
-            "type": "object",
-            "properties": {
-              "format": {
-                "type": "string",
-                "enum": ["psychoscript"]
-              },
-              "directory": {
-                "type": "string"
-              },
-              "manifest": {
-                "type": "string"
-              },
-              "revision": {
-                "type": "string"
-              },
-              "options": {
-                "type": "object"
-              }
-            },
-            "required": ["format", "directory", "manifest", "revision", "options"],
-            "additionalProperties": false
+        "type": "object",
+        "properties": {
+          "directory": {
+            "type": "string"
           },
-          {
-            "type": "object",
-            "properties": {
-              "format": {
-                "type": "string",
-                "enum": ["legacy-cjs"]
-              },
-              "file": {
-                "type": "string"
-              },
-              "revision": {
-                "type": "string"
-              }
-            },
-            "required": ["format", "file", "revision"],
-            "additionalProperties": false
+          "manifest": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "options": {
+            "type": "object"
           }
-        ]
+        },
+        "required": ["directory", "manifest", "revision", "options"],
+        "additionalProperties": false
       },
       "Plugin.ID": {
         "type": "string"

@@ -16,13 +16,13 @@ export const PluginHandler = HttpApiBuilder.group(Api, "server.plugin", (handler
     .handle("plugin.gui", (ctx) =>
       Effect.gen(function* () {
         const plugins = yield* Plugin.Service
-        const gui = yield* plugins.gui(ctx.query.id)
-        if (!gui)
+        const bundle = yield* plugins.gui(ctx.query.id)
+        if (!bundle)
           return yield* new PluginNotFoundError({
             pluginID: ctx.query.id,
-            message: `No active plugin with a ./gui-experimental entrypoint: ${ctx.query.id}`,
+            message: `No active plugin with a ./gui-experimental manifest: ${ctx.query.id}`,
           })
-        return yield* response(Effect.succeed(gui))
+        return yield* response(Effect.succeed(bundle))
       }),
     )
     .handle("plugin.check", (ctx) =>

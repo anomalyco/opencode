@@ -1,7 +1,21 @@
 import { expect } from "bun:test"
 import { cp, mkdir, realpath, symlink } from "node:fs/promises"
 import path from "node:path"
-import { Brand, Cause, Deferred, Effect, Exit, Fiber, Layer, Option, Schedule, Schema, Scope, Stream } from "effect"
+import {
+  Brand,
+  Cause,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  Logger,
+  Option,
+  Schedule,
+  Schema,
+  Scope,
+  Stream,
+} from "effect"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
@@ -15,11 +29,7 @@ import { execute } from "@opencode/core/tool/runtime"
 import { Global } from "@opencode/util/global"
 import { Npm } from "@opencode/util/npm"
 import { createForeignPackageFilter, ensurePluginRuntime } from "@opencode/plugin/runtime"
-import {
-  createLoader,
-  discoverPluginRuntimeSpecifiers,
-  pluginRuntimeLoaderCode,
-} from "@opencode/plugin/runtime-modules"
+import { createLoader, discoverPluginRuntimeSpecifiers, pluginRuntimeLoaderCode } from "@opencode/plugin/runtime-modules"
 import { tempGlobalLayer } from "../fixture/global"
 import { setOrganizationPolicy } from "../fixture/policy"
 import { tmpdirScoped } from "../fixture/tmpdir"
@@ -120,49 +130,46 @@ it.live("interrupts pending watcher setup when the loader scope closes during mo
   }),
 )
 
-it.live(
-  "loads plugins and their transitive dependencies against the host's Effect and @opencode/plugin instances",
-  () =>
-    Effect.gen(function* () {
-      const directory = yield* tmpdirScoped()
-      const pluginDir = path.join(directory.path, "plugin")
-      const pluginEffectDir = path.join(pluginDir, "node_modules/effect")
-      const hostEffectDir = path.dirname(Bun.resolveSync("effect/package.json", import.meta.dir))
+it.live("loads plugins and their transitive dependencies against the host's Effect and @opencode/plugin instances", () =>
+  Effect.gen(function* () {
+    const directory = yield* tmpdirScoped()
+    const pluginDir = path.join(directory.path, "plugin")
+    const pluginEffectDir = path.join(pluginDir, "node_modules/effect")
+    const hostEffectDir = path.dirname(Bun.resolveSync("effect/package.json", import.meta.dir))
 
-      yield* Effect.promise(async () => {
-        await cp(path.join(hostEffectDir, "dist"), path.join(pluginEffectDir, "dist"), {
-          recursive: true,
-          filter: (src) =>
-            !src.endsWith(".d.ts") && !src.endsWith(".map") && !/httpApi(?:Scalar|Swagger)\.js$/.test(src),
-        })
-        const pkg = { ...(await Bun.file(path.join(hostEffectDir, "package.json")).json()), version: "4.0.0-rc.111" }
+    yield* Effect.promise(async () => {
+      await cp(path.join(hostEffectDir, "dist"), path.join(pluginEffectDir, "dist"), {
+        recursive: true,
+        filter: (src) => !src.endsWith(".d.ts") && !src.endsWith(".map") && !/httpApi(?:Scalar|Swagger)\.js$/.test(src),
+      })
+      const pkg = { ...(await Bun.file(path.join(hostEffectDir, "package.json")).json()), version: "4.0.0-rc.111" }
 
-        // Sabotage the plugin's own Effect copy with the version-skew failure modes so loading it would crash:
-        // 1. Effect.log reading an incompatible fiber log-level property (crashing host logger with logLevel.toUpperCase)
-        // 2. Effect.runPromise calling fiber.succeedWith on a host fiber
-        // 3. Schema.withDecodingDefault / Schema.Int / Schema.isPattern / Schema.Trim using foreign parser sentinels
-        const internalEffectPath = path.join(pluginEffectDir, "dist/internal/effect.js")
-        const originalInternalEffect = await Bun.file(internalEffectPath).text()
-        const logPattern =
-          /const logLevel = level \?\? fiber\.(?:currentLogLevel|cache\.logLevel);\r?\n\s*if \(isLogLevelGreaterThan\(fiber\.(?:minimumLogLevel|cache\.minimumLogLevel), logLevel\)\) \{/
-        const runPromisePattern = /const runPromiseExit = runPromiseExitWith\(context\);/
-        expect(logPattern.test(originalInternalEffect)).toBe(true)
-        expect(runPromisePattern.test(originalInternalEffect)).toBe(true)
+      // Sabotage the plugin's own Effect copy with the version-skew failure modes so loading it would crash:
+      // 1. Effect.log reading an incompatible fiber log-level property (crashing host logger with logLevel.toUpperCase)
+      // 2. Effect.runPromise calling fiber.succeedWith on a host fiber
+      // 3. Schema.withDecodingDefault / Schema.Int / Schema.isPattern / Schema.Trim using foreign parser sentinels
+      const internalEffectPath = path.join(pluginEffectDir, "dist/internal/effect.js")
+      const originalInternalEffect = await Bun.file(internalEffectPath).text()
+      const logPattern =
+        /const logLevel = level \?\? fiber\.(?:currentLogLevel|cache\.logLevel);\r?\n\s*if \(isLogLevelGreaterThan\(fiber\.(?:minimumLogLevel|cache\.minimumLogLevel), logLevel\)\) \{/
+      const runPromisePattern = /const runPromiseExit = runPromiseExitWith\(context\);/
+      expect(logPattern.test(originalInternalEffect)).toBe(true)
+      expect(runPromisePattern.test(originalInternalEffect)).toBe(true)
 
-        await writeFiles(pluginDir, {
-          "node_modules/effect/package.json": JSON.stringify(pkg),
-          "node_modules/effect/dist/internal/effect.js": originalInternalEffect
-            .replace(
-              logPattern,
-              "const logLevel = level ?? fiber.foreignSkew?.logLevel;\n    if (isLogLevelGreaterThan(fiber.foreignSkew?.minimumLogLevel, logLevel)) {",
-            )
-            .replace(
-              runPromisePattern,
-              "if (true) return (effect) => Promise.resolve().then(() => { const fiber = {}; return fiber.succeedWith(effect); });\n  const runPromiseExit = runPromiseExitWith(context);",
-            ),
-          "node_modules/transitive-dep/package.json":
-            '{"name":"transitive-dep","type":"module","exports":{".":"./index.js"}}',
-          "node_modules/transitive-dep/index.js": `import { Effect, Schema } from "effect"
+      await writeFiles(pluginDir, {
+        "node_modules/effect/package.json": JSON.stringify(pkg),
+        "node_modules/effect/dist/internal/effect.js": originalInternalEffect
+          .replace(
+            logPattern,
+            "const logLevel = level ?? fiber.foreignSkew?.logLevel;\n    if (isLogLevelGreaterThan(fiber.foreignSkew?.minimumLogLevel, logLevel)) {",
+          )
+          .replace(
+            runPromisePattern,
+            "if (true) return (effect) => Promise.resolve().then(() => { const fiber = {}; return fiber.succeedWith(effect); });\n  const runPromiseExit = runPromiseExitWith(context);",
+          ),
+        "node_modules/transitive-dep/package.json":
+          '{"name":"transitive-dep","type":"module","exports":{".":"./index.js"}}',
+        "node_modules/transitive-dep/index.js": `import { Effect, Schema } from "effect"
 import { some } from "effect/Option"
 export const depToolInput = Schema.Struct({
   mode: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed("from-dep"))),
@@ -170,11 +177,11 @@ export const depToolInput = Schema.Struct({
   code: Schema.Trim.check(Schema.isPattern(/^v[0-9]+$/)),
 })
 export const depCaptured = { Effect, Schema, some }`,
-          "node_modules/@opencode/plugin/package.json":
-            '{"name":"@opencode/plugin","type":"module","exports":{"./effect":"./effect.js","./rpc":"./rpc.js"}}',
-          "node_modules/@opencode/plugin/effect.js": "export const Plugin = { define: (p) => p }",
-          "node_modules/@opencode/plugin/rpc.js": "export const Rpc = { define: (d) => d }",
-          "index.ts": `import { Plugin } from "@opencode/plugin/effect"
+        "node_modules/@opencode/plugin/package.json":
+          '{"name":"@opencode/plugin","type":"module","exports":{"./effect":"./effect.js","./rpc":"./rpc.js"}}',
+        "node_modules/@opencode/plugin/effect.js": "export const Plugin = { define: (p) => p }",
+        "node_modules/@opencode/plugin/rpc.js": "export const Rpc = { define: (d) => d }",
+        "index.ts": `import { Plugin } from "@opencode/plugin/effect"
 import { Rpc } from "@opencode/plugin/rpc"
 import { Effect, Schema } from "effect"
 import { some } from "effect/Option"
@@ -235,193 +242,185 @@ export default Plugin.define({
       }).pipe(Effect.orDie)
     }),
 })`,
-        })
       })
+    })
 
-      const modules = yield* PluginModule.make()
-      const plugins = yield* Plugin.Service
-      const tools = yield* Tool.Service
-      const rpc = yield* Rpc.Service
+    const modules = yield* PluginModule.make()
+    const plugins = yield* Plugin.Service
+    const tools = yield* Tool.Service
+    const rpc = yield* Rpc.Service
 
-      const definition = yield* modules.load({ type: "add", target: pluginDir, options: {} })
-      if ("pending" in definition || "blocked" in definition)
-        return yield* Effect.die(new Error("Local plugin was not loaded"))
-      yield* plugins.activate([definition])
-      yield* plugins.awaitActivation
+    const definition = yield* modules.load({ type: "add", target: pluginDir, options: {} })
+    if ("pending" in definition || "blocked" in definition) return yield* Effect.die(new Error("Local plugin was not loaded"))
+    yield* plugins.activate([definition])
+    yield* plugins.awaitActivation
 
-      expect(yield* plugins.list()).toMatchObject([{ id: "host-effect-fixture", state: { status: "active" } }])
+    expect(yield* plugins.list()).toMatchObject([{ id: "host-effect-fixture", state: { status: "active" } }])
 
-      const imported = yield* Effect.promise(() => import(path.join(pluginDir, "index.ts")))
-      expect(imported.captured.plugin.Effect).toBe(Effect)
-      expect(imported.captured.plugin.Schema).toBe(Schema)
-      expect(imported.captured.plugin.some).toBe(Option.some)
-      expect(imported.captured.plugin.nominal).toBe(Brand.nominal)
-      expect(imported.captured.dep.Effect).toBe(Effect)
-      expect(imported.captured.dep.Schema).toBe(Schema)
-      expect(imported.captured.dep.some).toBe(Option.some)
-      expect(imported.captured.pluginCount).toBe(0)
+    const imported = yield* Effect.promise(() => import(path.join(pluginDir, "index.ts")))
+    expect(imported.captured.plugin.Effect).toBe(Effect)
+    expect(imported.captured.plugin.Schema).toBe(Schema)
+    expect(imported.captured.plugin.some).toBe(Option.some)
+    expect(imported.captured.plugin.nominal).toBe(Brand.nominal)
+    expect(imported.captured.dep.Effect).toBe(Effect)
+    expect(imported.captured.dep.Schema).toBe(Schema)
+    expect(imported.captured.dep.some).toBe(Option.some)
+    expect(imported.captured.pluginCount).toBe(0)
 
-      const checkTool = (yield* tools.list()).find((tool) => tool.id === "check_tool")
-      expect(checkTool).toBeDefined()
-      if (!checkTool) return
+    const checkTool = (yield* tools.list()).find((tool) => tool.id === "check_tool")
+    expect(checkTool).toBeDefined()
+    if (!checkTool) return
 
-      const context = {
-        sessionID: Session.ID.make("ses_host_effect"),
-        agent: Agent.ID.make("build"),
-        messageID: SessionMessage.ID.make("msg_host_effect"),
-        id: Tool.CallID.make("call_host_effect"),
-        progress: () => Effect.void,
-        tool: noToolCalls,
-      }
+    const context = {
+      sessionID: Session.ID.make("ses_host_effect"),
+      agent: Agent.ID.make("build"),
+      messageID: SessionMessage.ID.make("msg_host_effect"),
+      id: Tool.CallID.make("call_host_effect"),
+      progress: () => Effect.void,
+      tool: noToolCalls,
+    }
 
-      expect(yield* execute(checkTool, { count: 3, code: "  v42  " }, context)).toEqual({
-        output: { formatted: "from-dep:v42:3" },
-        content: [{ type: "text", text: "from-dep:v42:3" }],
-      })
-      expect(yield* rpc.call("host-effect-rpc", "check", { tag: " v9 " })).toEqual({ value: "v9#5" })
-    }),
+    expect(yield* execute(checkTool, { count: 3, code: "  v42  " }, context)).toEqual({
+      output: { formatted: "from-dep:v42:3" },
+      content: [{ type: "text", text: "from-dep:v42:3" }],
+    })
+    expect(yield* rpc.call("host-effect-rpc", "check", { tag: " v9 " })).toEqual({ value: "v9#5" })
+  }),
 )
 
-it.live(
-  "redirects plugin dependencies with a nested Effect 3 installation to the host, allows effect/package.json, and fails loudly on unprovided subpaths",
-  () =>
-    Effect.gen(function* () {
-      const directory = yield* tmpdirScoped()
-      const pluginDir = path.join(directory.path, "v3-dep-plugin")
-      const badDir = path.join(directory.path, "removed-subpath-plugin")
-      const v3DepDir = path.join(pluginDir, "node_modules/v3-dep")
+it.live("redirects plugin dependencies with a nested Effect 3 installation to the host, allows effect/package.json, and fails loudly on unprovided subpaths", () =>
+  Effect.gen(function* () {
+    const directory = yield* tmpdirScoped()
+    const pluginDir = path.join(directory.path, "v3-dep-plugin")
+    const badDir = path.join(directory.path, "removed-subpath-plugin")
+    const v3DepDir = path.join(pluginDir, "node_modules/v3-dep")
 
-      yield* Effect.promise(() =>
-        writeFiles(directory.path, {
-          "v3-dep-plugin/node_modules/effect/package.json":
-            '{"name":"effect","version":"4.0.0-rc.111","type":"module","exports":{"./package.json":"./package.json"}}',
-          "v3-dep-plugin/node_modules/v3-dep/node_modules/effect/package.json":
-            '{"name":"effect","version":"3.19.19","type":"module","exports":{".":"./index.js","./Option":"./Option.js","./ReadonlyArray":"./ReadonlyArray.js"}}',
-          "v3-dep-plugin/node_modules/v3-dep/node_modules/effect/index.js":
-            "export const Effect = { major: 3 }; export const Schema = { major: 3 }",
-          "v3-dep-plugin/node_modules/v3-dep/node_modules/effect/Option.js": "export const some = () => ({ major: 3 })",
-          "v3-dep-plugin/node_modules/v3-dep/node_modules/effect/ReadonlyArray.js":
-            "export const fromIterable = () => []",
-          "v3-dep-plugin/node_modules/v3-dep/package.json":
-            '{"name":"v3-dep","type":"module","exports":{".":"./index.js","./v3-only":"./v3-only.js"}}',
-          "v3-dep-plugin/node_modules/v3-dep/index.js":
-            'import { Effect, Schema } from "effect"; import { some } from "effect/Option"; export const v3DepCaptured = { Effect, Schema, some }',
-          "v3-dep-plugin/node_modules/v3-dep/v3-only.js":
-            'import { fromIterable } from "effect/ReadonlyArray"; export { fromIterable }',
-          "v3-dep-plugin/index.ts":
-            'import pkg from "effect/package.json" with { type: "json" }; import { v3DepCaptured } from "v3-dep"; export const effectPkgName = pkg.name; export { v3DepCaptured }; export default { id: "v3-dep-plugin", async setup() {} }',
-          "removed-subpath-plugin/node_modules/effect/package.json":
-            '{"name":"effect","type":"module","exports":{"./RemovedLegacySubpath":"./RemovedLegacySubpath.js"}}',
-          "removed-subpath-plugin/node_modules/effect/RemovedLegacySubpath.js": "export const legacy = true",
-          "removed-subpath-plugin/index.ts":
-            'import { legacy } from "effect/RemovedLegacySubpath"; export default { id: "removed-subpath", async setup() { void legacy } }',
-        }),
-      )
+    yield* Effect.promise(() =>
+      writeFiles(directory.path, {
+        "v3-dep-plugin/node_modules/effect/package.json":
+          '{"name":"effect","version":"4.0.0-rc.111","type":"module","exports":{"./package.json":"./package.json"}}',
+        "v3-dep-plugin/node_modules/v3-dep/node_modules/effect/package.json":
+          '{"name":"effect","version":"3.19.19","type":"module","exports":{".":"./index.js","./Option":"./Option.js","./ReadonlyArray":"./ReadonlyArray.js"}}',
+        "v3-dep-plugin/node_modules/v3-dep/node_modules/effect/index.js":
+          "export const Effect = { major: 3 }; export const Schema = { major: 3 }",
+        "v3-dep-plugin/node_modules/v3-dep/node_modules/effect/Option.js": "export const some = () => ({ major: 3 })",
+        "v3-dep-plugin/node_modules/v3-dep/node_modules/effect/ReadonlyArray.js": "export const fromIterable = () => []",
+        "v3-dep-plugin/node_modules/v3-dep/package.json":
+          '{"name":"v3-dep","type":"module","exports":{".":"./index.js","./v3-only":"./v3-only.js"}}',
+        "v3-dep-plugin/node_modules/v3-dep/index.js":
+          'import { Effect, Schema } from "effect"; import { some } from "effect/Option"; export const v3DepCaptured = { Effect, Schema, some }',
+        "v3-dep-plugin/node_modules/v3-dep/v3-only.js":
+          'import { fromIterable } from "effect/ReadonlyArray"; export { fromIterable }',
+        "v3-dep-plugin/index.ts":
+          'import pkg from "effect/package.json" with { type: "json" }; import { v3DepCaptured } from "v3-dep"; export const effectPkgName = pkg.name; export { v3DepCaptured }; export default { id: "v3-dep-plugin", async setup() {} }',
+        "removed-subpath-plugin/node_modules/effect/package.json":
+          '{"name":"effect","type":"module","exports":{"./RemovedLegacySubpath":"./RemovedLegacySubpath.js"}}',
+        "removed-subpath-plugin/node_modules/effect/RemovedLegacySubpath.js": "export const legacy = true",
+        "removed-subpath-plugin/index.ts":
+          'import { legacy } from "effect/RemovedLegacySubpath"; export default { id: "removed-subpath", async setup() { void legacy } }',
+      }),
+    )
 
-      const modules = yield* PluginModule.make()
-      expect(yield* modules.load({ type: "add", target: pluginDir, options: {} })).toMatchObject({
-        id: "v3-dep-plugin",
-      })
+    const modules = yield* PluginModule.make()
+    expect(yield* modules.load({ type: "add", target: pluginDir, options: {} })).toMatchObject({ id: "v3-dep-plugin" })
 
-      const imported = yield* Effect.promise(() => import(path.join(pluginDir, "index.ts")))
-      expect(imported.effectPkgName).toBe("effect")
-      expect(imported.v3DepCaptured.Effect).toBe(Effect)
-      expect(imported.v3DepCaptured.Schema).toBe(Schema)
-      expect(imported.v3DepCaptured.some).toBe(Option.some)
-      yield* Effect.promise(async () => {
-        await expect(import(path.join(v3DepDir, "v3-only.js"))).rejects.toThrow("effect/ReadonlyArray.js")
-      })
+    const imported = yield* Effect.promise(() => import(path.join(pluginDir, "index.ts")))
+    expect(imported.effectPkgName).toBe("effect")
+    expect(imported.v3DepCaptured.Effect).toBe(Effect)
+    expect(imported.v3DepCaptured.Schema).toBe(Schema)
+    expect(imported.v3DepCaptured.some).toBe(Option.some)
+    yield* Effect.promise(async () => {
+      await expect(import(path.join(v3DepDir, "v3-only.js"))).rejects.toThrow("effect/ReadonlyArray.js")
+    })
 
-      const exit = yield* modules.load({ type: "add", target: badDir, options: {} }).pipe(Effect.exit)
-      expect(Exit.isFailure(exit)).toBe(true)
-      if (Exit.isFailure(exit)) {
-        expect(String(Cause.squash(exit.cause))).toContain("effect/RemovedLegacySubpath.js")
-      }
-    }),
+    const exit = yield* modules.load({ type: "add", target: badDir, options: {} }).pipe(Effect.exit)
+    expect(Exit.isFailure(exit)).toBe(true)
+    if (Exit.isFailure(exit)) {
+      expect(String(Cause.squash(exit.cause))).toContain("effect/RemovedLegacySubpath.js")
+    }
+  }),
 )
 
-it.live(
-  "discovers exported specifiers from the resolved tree even when dist/ exists, and validates barrel loader routing, async loader dedup, and Windows foreign filters",
-  () =>
-    Effect.gen(function* () {
-      const directory = yield* tmpdirScoped()
-      const consumerDir = path.join(directory.path, "consumer")
-      const asyncModPath = path.join(directory.path, "async-mod.ts")
+it.live("discovers exported specifiers from the resolved tree even when dist/ exists, and validates barrel loader routing, async loader dedup, and Windows foreign filters", () =>
+  Effect.gen(function* () {
+    const directory = yield* tmpdirScoped()
+    const consumerDir = path.join(directory.path, "consumer")
+    const asyncModPath = path.join(directory.path, "async-mod.ts")
 
-      yield* Effect.promise(() =>
-        writeFiles(directory.path, {
-          "consumer/node_modules/@opencode/plugin/package.json": JSON.stringify({
-            name: "@opencode/plugin",
-            type: "module",
-            exports: {
-              ".": "./src/promise/index.ts",
-              "./effect": "./src/effect/index.ts",
-              "./effect/*": "./src/effect/*.ts",
-              "./gui/*": "./src/gui/*.ts",
-            },
-          }),
-          "consumer/node_modules/@opencode/plugin/src/promise/index.ts": "export const root = 'src'",
-          "consumer/node_modules/@opencode/plugin/src/effect/index.ts": "export * as plugin from './plugin.ts'",
-          "consumer/node_modules/@opencode/plugin/src/effect/plugin.ts": "export const leaf = 'src'",
-          "consumer/node_modules/@opencode/plugin/src/unexported.ts": "export const secret = true",
-          "consumer/node_modules/@opencode/plugin/src/gui/sdk/index.ts": "export const window = true",
-          "consumer/node_modules/@opencode/plugin/dist/promise/index.js": "export const root = 'dist'",
-          "consumer/node_modules/@opencode/plugin/dist/effect/index.js": "export const index = 'dist'",
-          "consumer/node_modules/@opencode/plugin/dist/effect/plugin.js": "export const leaf = 'dist'",
-          "async-mod.ts": "await new Promise((r) => setTimeout(r, 20)); export const nonce = Math.random()",
+    yield* Effect.promise(() =>
+      writeFiles(directory.path, {
+        "consumer/node_modules/@opencode/plugin/package.json": JSON.stringify({
+          name: "@opencode/plugin",
+          type: "module",
+          exports: {
+            ".": "./src/promise/index.ts",
+            "./effect": "./src/effect/index.ts",
+            "./effect/*": "./src/effect/*.ts",
+            "./gui/*": "./src/gui/*.ts",
+          },
         }),
-      )
+        "consumer/node_modules/@opencode/plugin/src/promise/index.ts": "export const root = 'src'",
+        "consumer/node_modules/@opencode/plugin/src/effect/index.ts": "export * as plugin from './plugin.ts'",
+        "consumer/node_modules/@opencode/plugin/src/effect/plugin.ts": "export const leaf = 'src'",
+        "consumer/node_modules/@opencode/plugin/src/unexported.ts": "export const secret = true",
+        "consumer/node_modules/@opencode/plugin/src/gui/sdk/index.ts": "export const window = true",
+        "consumer/node_modules/@opencode/plugin/dist/promise/index.js": "export const root = 'dist'",
+        "consumer/node_modules/@opencode/plugin/dist/effect/index.js": "export const index = 'dist'",
+        "consumer/node_modules/@opencode/plugin/dist/effect/plugin.js": "export const leaf = 'dist'",
+        "async-mod.ts": "await new Promise((r) => setTimeout(r, 20)); export const nonce = Math.random()",
+      }),
+    )
 
-      const discovered = discoverPluginRuntimeSpecifiers(consumerDir, ["@opencode/plugin"])
-      expect(discovered.get("@opencode/plugin")?.replaceAll("\\", "/")).toEndWith("src/promise/index.ts")
-      expect(discovered.get("@opencode/plugin/effect")?.replaceAll("\\", "/")).toEndWith("src/effect/index.ts")
-      expect(discovered.get("@opencode/plugin/effect/plugin")?.replaceAll("\\", "/")).toEndWith("src/effect/plugin.ts")
-      expect(discovered.has("@opencode/plugin/unexported")).toBe(false)
-      // The GUI SDK runs in the app; the server and TUI runtime never load it.
-      expect([...discovered.keys()].filter((specifier) => specifier.startsWith("@opencode/plugin/gui"))).toEqual([])
+    const discovered = discoverPluginRuntimeSpecifiers(consumerDir, ["@opencode/plugin"])
+    expect(discovered.get("@opencode/plugin")?.replaceAll("\\", "/")).toEndWith("src/promise/index.ts")
+    expect(discovered.get("@opencode/plugin/effect")?.replaceAll("\\", "/")).toEndWith("src/effect/index.ts")
+    expect(discovered.get("@opencode/plugin/effect/plugin")?.replaceAll("\\", "/")).toEndWith("src/effect/plugin.ts")
+    expect(discovered.has("@opencode/plugin/unexported")).toBe(false)
+    // The GUI SDK runs in the app; the server and TUI runtime never load it.
+    expect([...discovered.keys()].filter((specifier) => specifier.startsWith("@opencode/plugin/gui"))).toEqual([])
 
-      const hostDiscovered = discoverPluginRuntimeSpecifiers()
-      expect(hostDiscovered.has("effect/schema/SchemaJITCompiler")).toBe(true)
-      expect(hostDiscovered.has("effect/schema/SchemaJITCompiler/enable")).toBe(true)
-      expect(pluginRuntimeLoaderCode("effect/Option", hostDiscovered)).toBe('() => require("effect")["Option"]')
-      expect(pluginRuntimeLoaderCode("effect/testing", hostDiscovered)).toBe('() => require("effect/testing")')
-      expect(hostDiscovered.has("effect/http/MultipartParser/HeadersParser")).toBe(true)
-      expect(pluginRuntimeLoaderCode("effect/http/MultipartParser/HeadersParser", hostDiscovered)).toBe(
-        '() => require("effect/http/MultipartParser/HeadersParser")',
-      )
-      expect(pluginRuntimeLoaderCode("effect/schema/SchemaJITCompiler", hostDiscovered)).toBe(
-        '() => require("effect/schema")["SchemaJITCompiler"]',
-      )
-      expect(pluginRuntimeLoaderCode("effect/schema/SchemaJITCompiler/enable", hostDiscovered)).toBe(
-        '() => require("effect/schema/SchemaJITCompiler/enable")',
-      )
+    const hostDiscovered = discoverPluginRuntimeSpecifiers()
+    expect(hostDiscovered.has("effect/schema/SchemaJITCompiler")).toBe(true)
+    expect(hostDiscovered.has("effect/schema/SchemaJITCompiler/enable")).toBe(true)
+    expect(pluginRuntimeLoaderCode("effect/Option", hostDiscovered)).toBe('() => require("effect")["Option"]')
+    expect(pluginRuntimeLoaderCode("effect/testing", hostDiscovered)).toBe('() => require("effect/testing")')
+    expect(hostDiscovered.has("effect/http/MultipartParser/HeadersParser")).toBe(true)
+    expect(pluginRuntimeLoaderCode("effect/http/MultipartParser/HeadersParser", hostDiscovered)).toBe(
+      '() => require("effect/http/MultipartParser/HeadersParser")',
+    )
+    expect(pluginRuntimeLoaderCode("effect/schema/SchemaJITCompiler", hostDiscovered)).toBe(
+      '() => require("effect/schema")["SchemaJITCompiler"]',
+    )
+    expect(pluginRuntimeLoaderCode("effect/schema/SchemaJITCompiler/enable", hostDiscovered)).toBe(
+      '() => require("effect/schema/SchemaJITCompiler/enable")',
+    )
 
-      const loadAsync = createLoader(asyncModPath)
-      const first = loadAsync()
-      const second = loadAsync()
-      expect(first).toBeInstanceOf(Promise)
-      expect(first).toBe(second)
-      const [res1, res2] = yield* Effect.promise(() => Promise.all([first, second]))
-      expect(res1).toBe(res2)
+    const loadAsync = createLoader(asyncModPath)
+    const first = loadAsync()
+    const second = loadAsync()
+    expect(first).toBeInstanceOf(Promise)
+    expect(first).toBe(second)
+    const [res1, res2] = yield* Effect.promise(() => Promise.all([first, second]))
+    expect(res1).toBe(res2)
 
-      const winFilter = createForeignPackageFilter([
-        "C:\\runner\\_work\\opencode\\node_modules\\.bun\\effect@4.0.0-rc.112\\node_modules\\effect",
-      ])
-      expect(
-        winFilter.test(
-          "C:\\runner\\_work\\opencode\\node_modules\\.bun\\effect@4.0.0-rc.112\\node_modules\\effect\\dist\\index.js",
-        ),
-      ).toBe(false)
-      expect(
-        winFilter.test(
-          "C:/runner/_work/opencode/node_modules/.bun/effect@4.0.0-rc.112/node_modules/effect/dist/index.js",
-        ),
-      ).toBe(false)
-      expect(winFilter.test("C:\\Users\\plugin\\node_modules\\effect\\dist\\index.js")).toBe(true)
-      expect(winFilter.test("C:/Users/plugin/node_modules/effect/dist/index.js")).toBe(true)
-      expect(winFilter.test("C:\\Users\\user\\.bun\\install\\cache\\effect@4.0.1@@@1\\dist\\index.js")).toBe(true)
-      expect(winFilter.test("C:/Users/user/.bun/install/cache/effect@4.0.1@@@1/dist/index.js")).toBe(true)
-    }),
+    const winFilter = createForeignPackageFilter([
+      "C:\\runner\\_work\\opencode\\node_modules\\.bun\\effect@4.0.0-rc.112\\node_modules\\effect",
+    ])
+    expect(
+      winFilter.test(
+        "C:\\runner\\_work\\opencode\\node_modules\\.bun\\effect@4.0.0-rc.112\\node_modules\\effect\\dist\\index.js",
+      ),
+    ).toBe(false)
+    expect(
+      winFilter.test(
+        "C:/runner/_work/opencode/node_modules/.bun/effect@4.0.0-rc.112/node_modules/effect/dist/index.js",
+      ),
+    ).toBe(false)
+    expect(winFilter.test("C:\\Users\\plugin\\node_modules\\effect\\dist\\index.js")).toBe(true)
+    expect(winFilter.test("C:/Users/plugin/node_modules/effect/dist/index.js")).toBe(true)
+    expect(winFilter.test("C:\\Users\\user\\.bun\\install\\cache\\effect@4.0.1@@@1\\dist\\index.js")).toBe(true)
+    expect(winFilter.test("C:/Users/user/.bun/install/cache/effect@4.0.1@@@1/dist/index.js")).toBe(true)
+  }),
 )
 
 async function writeFiles(root: string, files: Record<string, string>) {
@@ -480,7 +479,6 @@ it.live(
         id: "opencode-acme-gui",
         features: { gui: true },
         gui: {
-          format: "psychoscript",
           directory: realGuiDir,
           manifest: path.join(realGuiDir, "plugin.toml"),
           options: { region: "eu" },
@@ -505,7 +503,7 @@ it.live(
     }),
 )
 
-it.live("rejects a ./gui-experimental directory symlink that escapes the package root", () =>
+it.live("warns and drops GUI when ./gui-experimental escapes the package root while keeping the server plugin", () =>
   Effect.gen(function* () {
     const directory = yield* tmpdirScoped()
     const pluginDir = path.join(directory.path, "pkg")
@@ -514,139 +512,31 @@ it.live("rejects a ./gui-experimental directory symlink that escapes the package
       await writeFiles(directory.path, {
         "pkg/package.json": JSON.stringify({
           name: "opencode-escape-gui",
-          exports: { "./gui-experimental": "./gui/plugin.toml" },
+          exports: { "./server": "./server.js", "./gui-experimental": "./gui/plugin.toml" },
         }),
+        "pkg/server.js": 'export default { id: "fixture.escape", setup() {} }\n',
         "outside/plugin.toml": 'id = "escaped"\n',
       })
       await symlink(outsideDir, path.join(pluginDir, "gui"), process.platform === "win32" ? "junction" : "dir")
     })
+    const warnings: unknown[] = []
     const modules = yield* PluginModule.make()
-    const error = yield* modules.load({ type: "add", target: pluginDir, options: {} }).pipe(Effect.flip)
-    expect(error.message).toContain("escapes package root")
-  }),
-)
-
-it.live("ignores node_modules and .git content even when aliased through symlinks inside the GUI directory", () =>
-  Effect.gen(function* () {
-    const directory = yield* tmpdirScoped()
-    const pluginDir = path.join(directory.path, "pkg")
-    const guiDir = path.join(pluginDir, "gui")
-    yield* Effect.promise(async () => {
-      await writeFiles(directory.path, {
-        "pkg/package.json": JSON.stringify({
-          name: "opencode-alias-gui",
-          exports: { "./gui-experimental": "./gui/plugin.toml" },
-        }),
-        "pkg/gui/plugin.toml": 'id = "alias-gui"\nname = "Alias GUI"\nversion = "0.1.0"\ncontract = "1.19"\n',
-        "pkg/gui/init.js": "export default function setup() {}\n",
-        "pkg/gui/node_modules/dep/index.js": "export const v = 1\n",
-        "pkg/gui/.git/config.json": '{"v":1}\n',
-      })
-      await symlink(
-        path.join(guiDir, "node_modules/dep"),
-        path.join(guiDir, "aliased-dep"),
-        process.platform === "win32" ? "junction" : "dir",
-      )
-      await symlink(
-        path.join(guiDir, ".git"),
-        path.join(guiDir, "aliased-git"),
-        process.platform === "win32" ? "junction" : "dir",
-      )
-    })
-    const modules = yield* PluginModule.make()
-    const first = yield* modules.load({ type: "add", target: pluginDir, options: {} })
-    if ("pending" in first || "blocked" in first || !first.gui)
-      return yield* Effect.die(new Error("The plugin was not loaded"))
-
-    yield* Effect.promise(() =>
-      writeFiles(directory.path, {
-        "pkg/gui/node_modules/dep/index.js": "export const v = 2\n",
-        "pkg/gui/.git/config.json": '{"v":2}\n',
-      }),
+    const loaded = yield* modules.load({ type: "add", target: pluginDir, options: {} }).pipe(
+      Effect.provide(
+        Logger.layer([
+          Logger.make((entry) => {
+            if (entry.logLevel === "Warn") warnings.push(entry.message)
+          }),
+        ]),
+      ),
     )
-    const second = yield* modules.load({ type: "add", target: pluginDir, options: {} })
-    if ("pending" in second || "blocked" in second || !second.gui)
-      return yield* Effect.die(new Error("The plugin was not loaded"))
-
-    expect(second.gui.revision).toBe(first.gui.revision)
+    expect(loaded).toMatchObject({
+      id: "fixture.escape",
+      features: { server: true },
+      gui: undefined,
+    })
+    expect(warnings.some((msg) => JSON.stringify(msg).includes("invalid or escaped"))).toBe(true)
   }),
-)
-
-it.live(
-  "keeps missing server node_modules dependency watches unfiltered even when a root plugin.toml uses GUI ignores",
-  () =>
-    Effect.gen(function* () {
-      const directory = yield* tmpdirScoped()
-      const pluginDir = path.join(directory.path, "hybrid")
-      yield* Effect.promise(() =>
-        writeFiles(pluginDir, {
-          "index.ts":
-            'import { label } from "missing-dep"\nexport default { id: "recovered", async setup() { void label } }',
-          "plugin.toml": 'id = "recovered-gui"\nname = "Recovered GUI"\nversion = "0.1.0"\ncontract = "1.19"\n',
-          "init.js": "export default function setup() {}\n",
-        }),
-      )
-      const realPluginDir = yield* Effect.promise(() => realpath(pluginDir))
-
-      yield* Effect.gen(function* () {
-        const watcher = yield* Watcher.Test
-        const modules = yield* PluginModule.make()
-        const operation = { type: "add" as const, target: pluginDir, options: {} }
-
-        // Initial load fails because node_modules/missing-dep does not exist yet.
-        expect(Exit.isFailure(yield* modules.load(operation).pipe(Effect.exit))).toBe(true)
-
-        // The missing-dependency fallback watch on the plugin root must NOT ignore node_modules/.
-        expect(yield* watcher.subscriptions()).toContainEqual({
-          path: realPluginDir,
-          type: "directory",
-        })
-
-        // Creating the previously absent node_modules dependency triggers recovery without editing index.ts.
-        const changed = yield* modules
-          .changes()
-          .pipe(Stream.runHead, Effect.timeout("5 seconds"), Effect.forkScoped({ startImmediately: true }))
-        const depEntry = path.join(pluginDir, "node_modules/missing-dep/index.js")
-        yield* Effect.promise(() =>
-          writeFiles(pluginDir, {
-            "node_modules/missing-dep/package.json": JSON.stringify({
-              name: "missing-dep",
-              type: "module",
-              main: "index.js",
-            }),
-            "node_modules/missing-dep/index.js": 'export const label = "ok"\n',
-          }),
-        )
-        yield* watcher.emit({ path: depEntry, type: "create" })
-        expect(Option.isSome(yield* Fiber.join(changed))).toBe(true)
-
-        const loaded = yield* modules.load(operation)
-        if ("pending" in loaded || "blocked" in loaded || !loaded.gui)
-          return yield* Effect.die(new Error("Recovered plugin was not loaded"))
-        expect(loaded.id).toBe("recovered")
-        expect(loaded.gui.format).toBe("psychoscript")
-
-        // The GUI directory watch on the same root path keeps its own ignored-directory subscription.
-        expect(yield* watcher.subscriptions()).toContainEqual(
-          expect.objectContaining({
-            path: realPluginDir,
-            type: "directory",
-            ignore: expect.arrayContaining(["node_modules", ".git", "target"]),
-          }),
-        )
-
-        // Subsequent edits to ignored node_modules content still leave gui.revision unchanged.
-        yield* Effect.promise(() =>
-          writeFiles(pluginDir, {
-            "node_modules/ignored/extra.js": "export const extra = 1\n",
-          }),
-        )
-        const afterIgnored = yield* modules.load(operation)
-        if ("pending" in afterIgnored || "blocked" in afterIgnored || !afterIgnored.gui)
-          return yield* Effect.die(new Error("Plugin was not reloaded"))
-        expect(afterIgnored.gui.revision).toBe(loaded.gui.revision)
-      }).pipe(Effect.provide(Watcher.testLayer))
-    }),
 )
 
 const allowlist = [
@@ -727,7 +617,7 @@ it.live("blocks a denied package installed under an alias", () =>
 for (const target of ["policy-fixture@1.2.3", "@scope/policy-fixture@1.2.3"]) {
   it.live(`blocks versioned package ${target} before npm resolution or installation`, () =>
     Effect.gen(function* () {
-      const modules = yield* PluginModule.make()
+        const modules = yield* PluginModule.make()
       yield* setOrganizationPolicy([
         { action: "plugin.use", resource: target.slice(0, target.lastIndexOf("@")), effect: "deny" },
       ])
