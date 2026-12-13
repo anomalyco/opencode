@@ -448,7 +448,7 @@ describe("values are converted at the boundary, never shared", () => {
     expect((held[0] as Headers).get("x-a")).toBe("2")
   })
 
-  test("typed arrays cross as copies in both directions; ArrayBuffer comes in as Uint8Array", async () => {
+  test("typed arrays cross as copies in both directions", async () => {
     const stored = new Uint8Array([1, 2, 3])
     const wide = new Uint16Array([7, 8])
     const target = CodeMode.make({
@@ -457,7 +457,6 @@ describe("values are converted at the boundary, never shared", () => {
           name: "bin",
           globals: {
             stored: () => stored,
-            buffer: () => stored.buffer,
             wide: () => wide,
             first: (bytes: Uint8Array | Uint16Array) => {
               bytes[0] = 99
@@ -469,13 +468,28 @@ describe("values are converted at the boundary, never shared", () => {
     })
     expect(
       await value(
-        `const b = stored(); b[0] = 42; const w = wide(); w[0] = 12; const mine = new Uint8Array([5]); const name = first(mine); const wname = first(w); return [[...b], [...stored()], [...buffer()], b instanceof Uint8Array, name, mine[0], [...w], [...wide()], w instanceof Uint16Array, wname]`,
+        `const b = stored(); b[0] = 42; const w = wide(); w[0] = 12; const mine = new Uint8Array([5])
+         const name = first(mine); const wname = first(w)
+         return [[...b], [...stored()], b instanceof Uint8Array, name, mine[0], [...w], [...wide()], w instanceof Uint16Array, wname]`,
         target,
       ),
-    ).toEqual([[42, 2, 3], [1, 2, 3], [1, 2, 3], true, "Uint8Array", 5, [12, 8], [7, 8], true, "Uint16Array"])
+    ).toEqual([[42, 2, 3], [1, 2, 3], true, "Uint8Array", 5, [12, 8], [7, 8], true, "Uint16Array"])
     expect([...stored]).toEqual([1, 2, 3])
     expect([...wide]).toEqual([7, 8])
     expect((await failure(`wide()`, target)).message).toContain("A Uint16Array cannot cross to the host as data")
+  })
+
+  test("ArrayBuffers cross as copies in both directions", async () => {
+    held.length = 0
+    expect(
+      await value(
+        `const buf = keep(new Uint8Array([1, 2]).buffer)
+         new DataView(buf).setUint8(0, 9)
+         return [buf instanceof ArrayBuffer, ...new Uint8Array(buf)]`,
+      ),
+    ).toEqual([true, 9, 2])
+    expect(held[0]).toBeInstanceOf(ArrayBuffer)
+    expect(held[0]).toEqual(new Uint8Array([1, 2]).buffer)
   })
 
   test("a __proto__ key never reaches the host object", async () => {
@@ -602,7 +616,9 @@ describe("host values with overridden methods still cross as copies", () => {
     const host = new ArrayBuffer(4)
     new Uint8Array(host).set([5, 6])
     Object.defineProperty(host, "constructor", { value: { [Symbol.species]: () => kept } })
-    expect(await value(`const x = sample(); x[0] = 99; return [x[0], x[1]]`, returning(host))).toEqual([99, 6])
+    expect(await value(`const x = new Uint8Array(sample()); x[0] = 99; return [x[0], x[1]]`, returning(host))).toEqual([
+      99, 6,
+    ])
     expect([...new Uint8Array(kept)]).toEqual([0, 0, 0, 0])
     expect([...new Uint8Array(host)]).toEqual([5, 6, 0, 0])
   })
@@ -621,7 +637,7 @@ describe("host values with overridden methods still cross as copies", () => {
     const host = new ArrayBuffer(2)
     new Uint8Array(host).set([1, 2])
     Object.defineProperty(host, "slice", { value: () => host })
-    expect(await value(`const x = sample(); x[0] = 99; return x[0]`, returning(host))).toBe(99)
+    expect(await value(`const x = new Uint8Array(sample()); x[0] = 99; return x[0]`, returning(host))).toBe(99)
     expect([...new Uint8Array(host)]).toEqual([1, 2])
   })
 
