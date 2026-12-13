@@ -10,6 +10,9 @@ use rune_kit::ScrollBar;
 use rune_kit::diff::Side;
 use opencode_ui::palette::Pal;
 
+mod gutter;
+
+use gutter::{StackKey, band_gutter_overlay, gutter_base, gutter_hitbox, line_may_break_vertically};
 use super::pose::PoseRoute;
 use super::state::{CodeDocState, Content, FileLineSelection};
 use crate::notes::{Handoff, LineNotes, LineRange};
@@ -355,30 +358,6 @@ fn line_key_rc(n: u32) -> Rc<str> {
     CACHE.with(|table| Rc::clone(&table[idx - 1]))
 }
 
-fn gutter_base(l: &CodeLook, st: &CodeDocState, n: u32, fill: Color, num_color: Color, sticky_x: bool) -> El {
-    // Pierre's number cell, as a diff's: 2ch in, at least 3ch, 1ch after
-    // (`--opencode-diffs-number-inset`, session-ui `pierre/index.ts:270-272`).
-    let num = StackKey::decimal(n);
-    let mut gutter = row()
-        .key("gutter")
-        .w(l.number_w(st.digits()))
-        .min_h(LINE_H)
-        .self_stretch()
-        .pr(l.adv)
-        .justify_end()
-        .items_start()
-        .child(text(num.as_str()).font(l.mono).color(num_color));
-    // Keep the opaque fill on all unwrapped gutters so row hover never flips across resize;
-    // only attach `sticky_left(0.0)` when horizontal scrolling can actually occur.
-    if !st.wrap() {
-        gutter = gutter.fill(fill);
-        if sticky_x {
-            gutter = gutter.sticky_left(0.0);
-        }
-    }
-    gutter
-}
-
 fn wrap_ellipses<T>(
     shown: &str,
     lead: bool,
@@ -493,61 +472,6 @@ fn code_col_base(l: &CodeLook, st: &CodeDocState, n: u32) -> El {
     cell
 }
 
-/// Fixed-capacity UTF-8 stack buffer (`<= 24` bytes, `Copy`) avoiding per-line heap `String`
-/// formatting for `"cr{lid}"`, `"cl{n}"`, decimal line numbers, and `"source:0:file:{n}"`.
-#[derive(Clone, Copy)]
-struct StackKey {
-    buf: [u8; 24],
-    len: u8,
-}
-
-impl StackKey {
-    fn row(lid: u32) -> Self {
-        use std::fmt::Write as _;
-        let mut key = Self { buf: [0; 24], len: 0 };
-        write!(key, "cr{lid}").ok();
-        key
-    }
-
-    fn line(n: u32) -> Self {
-        use std::fmt::Write as _;
-        let mut key = Self { buf: [0; 24], len: 0 };
-        write!(key, "cl{n}").ok();
-        key
-    }
-
-    fn decimal(n: u32) -> Self {
-        use std::fmt::Write as _;
-        let mut key = Self { buf: [0; 24], len: 0 };
-        write!(key, "{n}").ok();
-        key
-    }
-
-    fn source_file(n: u32) -> Self {
-        use std::fmt::Write as _;
-        let mut key = Self { buf: [0; 24], len: 0 };
-        write!(key, "source:0:file:{n}").ok();
-        key
-    }
-
-    fn as_str(&self) -> &str {
-        std::str::from_utf8(&self.buf[..self.len as usize]).unwrap_or("")
-    }
-}
-
-impl std::fmt::Write for StackKey {
-    fn write_str(&mut self, s: &str) -> std::fmt::Result {
-        let len = self.len as usize;
-        let bytes = s.as_bytes();
-        if bytes.len() > self.buf.len().saturating_sub(len) {
-            return Err(std::fmt::Error);
-        }
-        self.buf[len..len + bytes.len()].copy_from_slice(bytes);
-        self.len = (len + bytes.len()) as u8;
-        Ok(())
-    }
-}
-
 struct Inner<S> {
     look: CodeLook,
     pal: Pal,
@@ -608,14 +532,61 @@ impl<S: 'static> Inner<S> {
         let st = (self.v.get)(s);
         let first = b * crate::prepared::BAND_LINES as usize;
         let last = ((b + 1) * crate::prepared::BAND_LINES as usize).min(st.line_count());
+        let band_len = last.saturating_sub(first);
+        if band_len == 0 {
+            return col().w_full();
+        }
+        let mut can_coalesce = !st.wrap() && band_len > 1 && band_len <= 32;
+        if can_coalesce {
+            for i in first..last {
+                if line_may_break_vertically(st.line((i + 1) as u32).unwrap_or(""), MAX_SHAPED_LINE_BYTES) {
+                    can_coalesce = false;
+                    break;
+                }
+            }
+        }
+        if can_coalesce
+            && let Some(notes) = &self.v.notes
+            && !notes.pose_quiet(s, &self.path)
+        {
+            for i in first..last {
+                if !notes.annotations(s, &self.pal, &self.path, Side::New, (i + 1) as u32).is_empty() {
+                    can_coalesce = false;
+                    break;
+                }
+            }
+        }
+        let coalesce_gutter = can_coalesce;
+        let mut sel_mask = 0u32;
         let mut out = col().w_full();
         for i in first..last {
-            out = out.child(self.row(s, i));
+            if coalesce_gutter {
+                let n = (i + 1) as u32;
+                let commented = self
+                    .v
+                    .notes
+                    .as_ref()
+                    .is_some_and(|notes| notes.commented(s, &self.path, Side::New, n));
+                if st.selection().is_some_and(|sel| sel.contains(n)) || commented {
+                    sel_mask |= 1u32 << (i - first);
+                }
+            }
+            out = out.child(self.row(s, i, coalesce_gutter));
+        }
+        if coalesce_gutter {
+            out = out.child(band_gutter_overlay(
+                &self.look,
+                st.digits(),
+                (first + 1) as u32,
+                last as u32,
+                sel_mask,
+                self.sticky_x,
+            ));
         }
         out
     }
 
-    fn row(&self, s: &S, i: usize) -> El {
+    fn row(&self, s: &S, i: usize, omit_gutter_text: bool) -> El {
         let st = (self.v.get)(s);
         let n = (i + 1) as u32;
         st.note_mounted_row(n);
@@ -648,7 +619,7 @@ impl<S: 'static> Inner<S> {
                 hl_hash,
                 matches,
                 notes_version,
-                (st.wrap(), self.sticky_x, self.a11y_active, selected, quiet, cursor, hovered),
+                (st.wrap(), self.sticky_x, self.a11y_active, selected, quiet, cursor, hovered, omit_gutter_text),
             ),
             || {
                 let line_key = line_key_rc(n);
@@ -656,7 +627,7 @@ impl<S: 'static> Inner<S> {
                 let get_mut = self.v.get_mut.clone();
                 let items = self.v.notes.as_ref().map_or_else(Vec::new, |notes| notes.annotations(s, &self.pal, &self.path, Side::New, n));
                 let show_plus = hovered || cursor || commented || !items.is_empty();
-                let line = self.line_row(st, n, hl_hash, matches, selected, quiet, show_plus);
+                let line = self.line_row(st, n, hl_hash, matches, selected, quiet, show_plus, omit_gutter_text);
                 let line = self.line_stop(st, n, cursor, line).key(line_key);
                 let wrap_row = col().w_full().child(line);
                 let wrap_row = if items.is_empty() {
@@ -684,6 +655,7 @@ impl<S: 'static> Inner<S> {
         selected: bool,
         quiet: bool,
         show_plus: bool,
+        omit_gutter_text: bool,
     ) -> El {
         let l = &self.look;
         let fill = if selected { l.selected } else { l.bg };
@@ -691,7 +663,12 @@ impl<S: 'static> Inner<S> {
         let get_mut = self.v.get_mut.clone();
         let notes = self.v.notes.clone();
         let drag_path = self.path.clone();
-        let gutter = gutter_base(l, st, n, fill, num_color, self.sticky_x).on_drag(move |s: &mut S, d: &mut Drag, tx: &mut Tx| {
+        let gutter = if omit_gutter_text {
+            gutter_hitbox(l, st, fill, self.sticky_x)
+        } else {
+            gutter_base(l, st, n, fill, num_color, self.sticky_x)
+        }
+        .on_drag(move |s: &mut S, d: &mut Drag, tx: &mut Tx| {
             tx.instant();
             let st = get_mut(s);
             let before = st.selection();

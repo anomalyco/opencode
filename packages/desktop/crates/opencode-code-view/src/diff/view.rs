@@ -274,6 +274,20 @@ fn patch_drag(file: &FileDiff) -> Option<rune::DragItem> { Some(rune::DragItem::
 
 // --- Narrow Review outer-scroll flattened virtual row renderer ---
 
+#[inline]
+fn fmt_u32(mut n: u32, buf: &mut [u8; 16]) -> &str {
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    std::str::from_utf8(&buf[i..]).unwrap_or("")
+}
+
 fn flat_offset(doc: &DiffDocState) -> usize { usize::from(doc.hide_file_headers && doc.row_meta(0).is_some_and(|m| m.kind == DiffRowKind::FileHeader)) }
 pub fn row_count(doc: &DiffDocState) -> usize { doc.row_count().saturating_sub(flat_offset(doc)) }
 pub fn row_key_into<'a>(doc: &DiffDocState, i: usize, buf: &'a mut [u8; 32]) -> Option<&'a str> { state_row_key_into(doc, i + flat_offset(doc), buf) }
@@ -382,16 +396,18 @@ fn build_narrow_line<S: 'static>(
     let ((kind, line_text, changes, no_nl), l) = (resolve_unified_line(doc, meta, side, line_no), &r.look);
     let tint = match kind { LineKind::Added => Some(&l.add), LineKind::Removed => Some(&l.del), LineKind::Context => None };
     let (bg, fg) = (if selected { l.selected } else { tint.map_or(l.bg, |t| t.line) }, if selected { l.selected_number } else { tint.map_or(l.faint, |t| t.number) });
+    let mut num_buf = [0u8; 16];
     let mut num = row().key("nn").w(gutter).min_h(LINE_H).self_stretch().pr(l.adv).justify_end().items_start()
         .children(tint.map(|t| el().key("bar").absolute(0.0, 0.0).w(BAR_W).h_full().fill(t.bar)))
-        .children(line_no.map(|n| text(n.to_string()).font(l.mono).color(fg)));
+        .children(line_no.map(|n| text(fmt_u32(n, &mut num_buf)).font(l.mono).color(fg)));
     if let Some(at) = line_no.map(|n| LineRef::new(side, n)) { num = bind_narrow_drag(num, r.get_mut.clone(), r.notes.clone(), meta.file, idx, at, path.to_owned()); }
     let hl = line_no.map_or_else(Default::default, |n| doc.line_highlights(meta.file, LineRef::new(side, n), line_text));
-    let bgs: Vec<_> = tint.map_or_else(Vec::new, |t| changes.iter().cloned().map(|rg| (rg, t.word)).collect());
-    let mut ct = if bgs.is_empty() && let Some(cspans) = l.color_spans(line_text.len(), &hl.runs, &[], None) {
+    let has_word_bgs = tint.is_some() && !changes.is_empty();
+    let mut ct = if !has_word_bgs && let Some(cspans) = l.color_spans(line_text.len(), &hl.runs, &[], None) {
         let (shown, cspans) = crate::expand_tabs_color_cow(line_text, cspans);
         if cspans.is_empty() { text(shown) } else { text(shown).color_spans_shared(Rc::from(cspans)) }
     } else {
+        let bgs: Vec<_> = tint.map_or_else(Vec::new, |t| changes.iter().cloned().map(|rg| (rg, t.word)).collect());
         let (shown, spans) = expand_tabs(line_text, l.spans(line_text.len(), &hl.runs, &bgs, tint.map(|t| (t.word, t.word_text))));
         rich(shown, spans)
     }.font(l.mono).color(l.plain).span_radius(3.0).selectable(true).selection_color(l.selection);
