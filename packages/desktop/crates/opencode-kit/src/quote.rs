@@ -606,6 +606,10 @@ fn store() -> &'static Mutex<HashMap<String, Arc<[PromptComment]>>> {
     QUOTE_STORE.get_or_init(Default::default)
 }
 
+pub(crate) fn has_entries() -> bool {
+    QUOTE_STORE.get().is_some_and(|l| !l.lock().unwrap_or_else(PoisonError::into_inner).is_empty())
+}
+
 pub(crate) fn estimated_bytes() -> usize {
     let Some(lock) = QUOTE_STORE.get() else { return 0 };
     let map = lock.lock().unwrap_or_else(PoisonError::into_inner);

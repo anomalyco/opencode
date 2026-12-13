@@ -164,11 +164,16 @@ impl State {
         self.cold_pack_probe.set(ColdPackProbe::Unknown);
     }
 
-    /// The user messages of the pages in the reader's cache, which a tab shows when it opens.
-    pub fn user_message_ids(&self) -> Vec<String> {
-        let mut ids = self.pool.as_ref().map_or_else(Vec::new, |p| p.with_queue(Vec::new(), |q| ready::user_message_ids(&q.ready)));
-        for held in self.bridges.values() { ids.extend(held.user_ids()); }
-        ids
+    /// Visits every user message id held in the reader's cached pages and active reconnect bridges.
+    pub fn visit_user_message_ids(&self, visit: &mut impl FnMut(&str)) {
+        if let Some(p) = &self.pool {
+            p.with_queue((), |q| ready::visit_user_message_ids(&q.ready, visit));
+        }
+        for m in self.bridge_messages() {
+            if let Message::User { id, .. } = m {
+                visit(id);
+            }
+        }
     }
 
     pub fn has_pool(&self) -> bool { self.pool.is_some() }

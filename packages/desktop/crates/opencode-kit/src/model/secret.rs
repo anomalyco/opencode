@@ -150,6 +150,10 @@ fn user_secrets_store() -> &'static Mutex<HashMap<String, Arc<[AttachedSecret]>>
     USER_SECRETS_STORE.get_or_init(Default::default)
 }
 
+pub(crate) fn has_entries() -> bool {
+    USER_SECRETS_STORE.get().is_some_and(|l| !l.lock().unwrap_or_else(PoisonError::into_inner).is_empty())
+}
+
 pub(crate) fn store_bytes() -> usize {
     let Some(lock) = USER_SECRETS_STORE.get() else { return 0 };
     let map = lock.lock().unwrap_or_else(PoisonError::into_inner);

@@ -195,16 +195,19 @@ impl ServerData {
         self.unsent.absorb(std::mem::take(&mut *from.unsent));
     }
 
-    pub(super) fn user_message_ids(&self) -> Vec<String> {
-        self.transcripts
-            .values()
-            .flat_map(|t| t.user_message_ids().into_iter().map(str::to_owned))
-            .chain(
-                self.inboxes
-                    .values()
-                    .flat_map(|i| i.items.iter().map(|it| it.id.clone())),
-            )
-            .collect()
+    pub(super) fn visit_user_message_ids(&self, visit: &mut impl FnMut(&str)) {
+        for t in self.transcripts.values() {
+            for m in &t.messages {
+                if let opencode_kit::model::Message::User { id, .. } = m {
+                    visit(id);
+                }
+            }
+        }
+        for inbox in self.inboxes.values() {
+            for item in &inbox.items {
+                visit(&item.id);
+            }
+        }
     }
 
     pub(super) fn release_list_reads(

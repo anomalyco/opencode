@@ -106,11 +106,13 @@ impl ServerPeer {
         h.finish()
     }
 
-    /// Every user message id in this server's transcripts while its vault is at home (another
-    /// server's window resting must not prune user-message metadata belonging to this server).
-    pub fn user_message_ids(&self) -> Vec<String> {
+    /// Visits every user message id in this server's transcripts and inboxes while its vault is at
+    /// home (another server's window resting must not prune user-message metadata belonging to it).
+    pub fn visit_user_message_ids(&self, visit: &mut impl FnMut(&str)) {
         let vault = self.vault.borrow();
-        if vault.at != At::Home { Vec::new() } else { vault.data.user_message_ids() }
+        if vault.at == At::Home {
+            vault.data.visit_user_message_ids(visit);
+        }
     }
 
     /// Non-swapping O(1) readiness probe over `token`'s `heard` queue, `pending`, and SSE stream.
@@ -179,8 +181,10 @@ impl Link {
         }
     }
 
-    /// User message ids in transcripts held locally before joining a peer (plus inbox items).
-    pub(crate) fn local_user_message_ids(&self) -> Vec<String> { self.local.borrow().user_message_ids() }
+    /// Visits user message ids in transcripts held locally before joining a peer (plus inbox items).
+    pub(crate) fn visit_local_user_message_ids(&self, visit: &mut impl FnMut(&str)) {
+        self.local.borrow().visit_user_message_ids(visit);
+    }
 
     /// Version stamp of this server's `projects`, non-cost structural `sessions`, and `recent_page`
     /// cells, whether held in a shared [`ServerPeer`] vault or stashed locally before joining.

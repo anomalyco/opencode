@@ -195,30 +195,27 @@ pub(crate) fn has_unconsumed_sidecar_publication() -> bool {
         false
     }
 }
-pub(crate) fn peer(key: &ServerKey) -> Option<Rc<ServerPeer>> {
-    RUNTIME.with_borrow(|r| {
-        if let Some(p) = r.peers.get(key) { return Some(p.clone()); }
+impl Runtime {
+    fn peer_ref(&self, key: &ServerKey) -> Option<&Rc<ServerPeer>> {
+        if let Some(p) = self.peers.get(key) { return Some(p); }
         #[cfg(target_arch = "wasm32")]
         {
-            let canon = r.canonical_peer_key(key);
-            if canon != key && let Some(p) = r.peers.get(canon) { return Some(p.clone()); }
-            if let Some(t) = r.listed.iter().find(|l| l.key == *key) {
-                return r.listed.iter().find(|o| o.key != *key && super::registry::same_server_endpoint(&o.server, &t.server)).and_then(|o| r.peers.get(&o.key).cloned());
+            let canon = self.canonical_peer_key(key);
+            if canon != key && let Some(p) = self.peers.get(canon) { return Some(p); }
+            if let Some(t) = self.listed.iter().find(|l| l.key == *key) {
+                return self.listed.iter().find(|o| o.key != *key && super::registry::same_server_endpoint(&o.server, &t.server)).and_then(|o| self.peers.get(&o.key));
             }
         }
         None
-    })
+    }
 }
+pub(crate) fn peer(key: &ServerKey) -> Option<Rc<ServerPeer>> { RUNTIME.with_borrow(|r| r.peer_ref(key).cloned()) }
 
 /// Weak handles to every `Pages` prefetch cache in this window (active and parked servers).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn all_cache_refs(s: &App) -> Vec<crate::session_pages::CacheRef> {
     let _ = &*s.checkout.state;
-    s.pages
-        .cache_ref()
-        .into_iter()
-        .chain(s.checkout.slot.parked.iter().filter_map(|(_, _, half)| Tracked::untracked(&half.pages).cache_ref()))
-        .collect()
+    s.pages.cache_ref().into_iter().chain(s.checkout.slot.parked.iter().filter_map(|(_, _, h)| Tracked::untracked(&h.pages).cache_ref())).collect()
 }
 
 /// True when `refs` already matches the exact set of `Pages` pools in this window (avoids
@@ -226,43 +223,57 @@ pub(crate) fn all_cache_refs(s: &App) -> Vec<crate::session_pages::CacheRef> {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn same_cache_refs(s: &App, refs: &[crate::session_pages::CacheRef]) -> bool {
     let _ = &*s.checkout.state;
-    let mut pools = std::iter::once(&*s.pages)
-        .chain(s.checkout.slot.parked.iter().map(|(_, _, h)| Tracked::untracked(&h.pages)))
-        .filter(|p| p.has_pool());
+    let mut pools = std::iter::once(&*s.pages).chain(s.checkout.slot.parked.iter().map(|(_, _, h)| Tracked::untracked(&h.pages))).filter(|p| p.has_pool());
     refs.iter().all(|r| pools.next().is_some_and(|p| p.same_pool(r))) && pools.next().is_none()
 }
 
-/// User message ids held by every parked server half's `Pages` cache and local transcripts.
-pub(crate) fn parked_user_message_ids(s: &App) -> Vec<String> {
+/// Visits user message ids held by every parked server half's `Pages` cache and local transcripts.
+pub(crate) fn visit_parked_user_message_ids(s: &App, visit: &mut impl FnMut(&str)) {
     let _ = &*s.checkout.state;
-    s.checkout
-        .slot
-        .parked
-        .iter()
-        .flat_map(|(_, _, h)| Tracked::untracked(&h.pages).user_message_ids().into_iter().chain(Tracked::untracked(&h.store).local_user_message_ids()))
-        .collect()
+    for (_, _, h) in &s.checkout.slot.parked {
+        Tracked::untracked(&h.pages).visit_user_message_ids(visit);
+        Tracked::untracked(&h.store).visit_local_user_message_ids(visit);
+    }
 }
 
-/// User message ids held by every other server's shared peer (outside `active`), so `App::rest`
-/// never prunes process-global user-message metadata belonging to another server's transcripts.
-pub(crate) fn other_peer_user_message_ids(active: &ServerKey) -> Vec<String> {
+/// Whether `a` and `b` resolve to the same shared `ServerPeer` (alias-aware on `wasm32`).
+pub(crate) fn same_peer_key(a: &ServerKey, b: &ServerKey) -> bool {
+    if a == b { return true; }
+    #[cfg(not(target_arch = "wasm32"))]
+    { false }
+    #[cfg(target_arch = "wasm32")]
+    RUNTIME.with_borrow(|r| {
+        r.canonical_peer_key(a) == r.canonical_peer_key(b)
+            || matches!((r.peer_ref(a), r.peer_ref(b)), (Some(pa), Some(pb)) if Rc::ptr_eq(pa, pb))
+            || matches!((r.listed.iter().find(|l| l.key == *a), r.listed.iter().find(|l| l.key == *b)),
+                (Some(la), Some(lb)) if super::registry::same_server_endpoint(&la.server, &lb.server))
+    })
+}
+
+/// Visits user message ids held by every other server's shared peer (outside `active`).
+pub(crate) fn visit_other_peer_user_message_ids(active: &ServerKey, visit: &mut impl FnMut(&str)) {
     RUNTIME.with_borrow(|r| {
         #[cfg(target_arch = "wasm32")]
-        let active = r.canonical_peer_key(active);
-        r.peers.iter().filter(|(k, _)| *k != active).flat_map(|(_, peer)| peer.user_message_ids()).collect()
-    })
+        let active_peer = r.peer_ref(active);
+        for (k, peer) in &r.peers {
+            #[cfg(target_arch = "wasm32")]
+            if k == r.canonical_peer_key(active) || active_peer.is_some_and(|ap| Rc::ptr_eq(ap, peer)) { continue; }
+            #[cfg(not(target_arch = "wasm32"))]
+            if k == active { continue; }
+            peer.visit_user_message_ids(visit);
+        }
+    });
 }
 
 /// A window started `key`'s copy and stream: the runtime holds them while `key` is listed.
 pub(crate) fn keep_peer(key: &ServerKey, peer: &Rc<ServerPeer>) {
     RUNTIME.with_borrow_mut(|r| {
-        if r.listed.iter().any(|l| l.key == *key) {
-            #[cfg(target_arch = "wasm32")]
-            let store_key = r.canonical_peer_key(key).clone();
-            #[cfg(not(target_arch = "wasm32"))]
-            let store_key = key.clone();
-            r.peers.insert(store_key, peer.clone());
-        }
+        if !r.listed.iter().any(|l| l.key == *key) { return; }
+        #[cfg(target_arch = "wasm32")]
+        let store_key = r.canonical_peer_key(key).clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        let store_key = key.clone();
+        r.peers.insert(store_key, peer.clone());
     });
 }
 

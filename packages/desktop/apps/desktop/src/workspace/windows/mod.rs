@@ -461,24 +461,30 @@ pub(crate) fn any_other_live_window(exclude_id: &str) -> bool {
     OPEN.with(|o| o.borrow().iter().any(|w| w.id != exclude_id && w.life != life::Life::Kept))
 }
 
-/// User message ids held by every OTHER open window's per-window `Pages` prefetch cache.
+/// Visits user message ids held by every OTHER open window's per-window `Pages` prefetch cache.
 #[cfg(target_arch = "wasm32")]
 #[inline]
-pub fn other_windows_cached_user_messages(_exclude_id: &str) -> Vec<String> {
-    Vec::new()
+pub fn visit_other_windows_cached_user_messages(_exclude_id: &str, _visit: &mut impl FnMut(&str)) {}
+
+/// Visits user message ids held by every OTHER open window's per-window `Pages` prefetch cache.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn visit_other_windows_cached_user_messages(exclude_id: &str, visit: &mut impl FnMut(&str)) {
+    OPEN.with(|o| {
+        for w in o.borrow().iter().filter(|w| w.id != exclude_id) {
+            for cache in &w.pages { cache.visit_user_message_ids(visit); }
+        }
+    });
 }
 
-/// User message ids held by every OTHER open window's per-window `Pages` prefetch cache.
+/// Whether any OTHER open window has an in-flight or unmerged `Pages` worker read.
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub(crate) fn any_other_window_page_work_in_flight(_exclude_id: &str) -> bool { false }
+
+/// Whether any OTHER open window has an in-flight or unmerged `Pages` worker read.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn other_windows_cached_user_messages(exclude_id: &str) -> Vec<String> {
-    OPEN.with(|o| {
-        o.borrow()
-            .iter()
-            .filter(|w| w.id != exclude_id)
-            .flat_map(|w| w.pages.iter())
-            .flat_map(crate::session_pages::CacheRef::user_message_ids)
-            .collect()
-    })
+pub(crate) fn any_other_window_page_work_in_flight(exclude_id: &str) -> bool {
+    OPEN.with(|o| o.borrow().iter().filter(|w| w.id != exclude_id).flat_map(|w| w.pages.iter()).any(crate::session_pages::CacheRef::has_in_flight_work))
 }
 
 /// Window `id` came to the front.

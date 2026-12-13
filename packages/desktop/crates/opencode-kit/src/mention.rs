@@ -63,6 +63,12 @@ fn store() -> &'static Mutex<HashMap<String, Arc<[UserMention]>>> {
     MENTION_STORE.get_or_init(Default::default)
 }
 
+pub(crate) fn has_entries() -> bool {
+    MENTION_STORE.get().is_some_and(|l| !l.lock().unwrap_or_else(PoisonError::into_inner).is_empty())
+        || CREATED_STORE.get().is_some_and(|l| !l.lock().unwrap_or_else(PoisonError::into_inner).is_empty())
+        || PATH_STORE.get().is_some_and(|l| !l.lock().unwrap_or_else(PoisonError::into_inner).is_empty())
+}
+
 pub(crate) fn estimated_bytes() -> usize {
     let mut total = 0usize;
     if let Some(lock) = MENTION_STORE.get() {

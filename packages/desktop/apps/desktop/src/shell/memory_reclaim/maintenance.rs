@@ -354,20 +354,12 @@ pub(super) fn run_tail_hooks(
             }
         }
         SweepMode::Maintenance => {
-            trim_session_view_tls(s, false);
-            rune_kit::markdown::trim_unused();
-            rune_kit::syntax::trim_unused();
-            run_quiet_cleanups(s);
+            run_quiet_tail_body(s);
             let _ = crate::plugin_host::PluginHostFeature::prune_caches_maintenance(
                 s,
                 &|id| kept_ids.contains(id),
             );
-            let _ = crate::plugin_host::memory::collect_garbage_maintenance(s, input_waiting);
-            #[cfg(target_os = "windows")]
-            win_optimize::on_sweep(
-                win_optimize::SweepKind::Maintenance,
-                windows_input_quiet(s, now, input_waiting),
-            );
+            run_maintenance_gc_and_heap(s, now, input_waiting);
         }
         SweepMode::Active => {
             super::trim::trim_session_view_tls_active(s, kept_ids);
@@ -387,6 +379,70 @@ pub(super) fn run_tail_hooks(
                 windows_input_quiet(s, now, input_waiting),
             );
         }
+    }
+}
+
+fn run_quiet_tail_body(s: &mut App) {
+    trim_session_view_tls(s, false);
+    rune_kit::markdown::trim_unused();
+    rune_kit::syntax::trim_unused();
+    run_quiet_cleanups(s);
+}
+
+/// Runs the `QuietTailCleanups` slice of a 5-minute maintenance pass: post-sweep cache trims,
+/// TLS/markdown/syntax trims, inactive surface cleanups, and off-UI storage cold-cache trimming.
+pub(super) fn run_maintenance_quiet_tail(s: &mut App) {
+    super::trim::trim_caches_post_sweep(s, SweepMode::Maintenance);
+    crate::panels::trim_panel_root_cache(s, true);
+    Tracked::untracked(&s.appearance_state.icons).trim_unused();
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::surfaces::browser::rpc::trim_reconcile_scratch(s);
+    run_quiet_tail_body(s);
+}
+
+/// Runs the `PluginGcAndHeap` slice of a 5-minute maintenance pass: bounded PsychoScript GC and
+/// guarded Windows `SegmentHeap` optimization.
+pub(super) fn run_maintenance_gc_and_heap(s: &mut App, now: f64, input_waiting: bool) {
+    #[cfg(not(target_os = "windows"))]
+    let _ = now;
+    let _ = crate::plugin_host::memory::collect_garbage_maintenance(s, input_waiting);
+    #[cfg(target_os = "windows")]
+    win_optimize::on_sweep(
+        win_optimize::SweepKind::Maintenance,
+        windows_input_quiet(s, now, input_waiting),
+    );
+}
+
+/// Dispatches `opencode_storage::trim_cold()` on a background worker on native targets (coalesced
+/// via a single-flight `AtomicBool` so back-to-back sweeps never stack), and runs it inline on
+/// `wasm32` where storage lives on the single browser thread.
+pub(super) fn dispatch_storage_trim_cold() {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+        if IN_FLIGHT.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        if rune::task::spawn_background("storage-trim-cold", || {
+            struct Reset;
+            impl Drop for Reset {
+                fn drop(&mut self) {
+                    IN_FLIGHT.store(false, Ordering::Release);
+                }
+            }
+            let _reset = Reset;
+            opencode_storage::trim_cold();
+        })
+        .is_err()
+        {
+            IN_FLIGHT.store(false, Ordering::Release);
+            opencode_storage::trim_cold();
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        opencode_storage::trim_cold();
     }
 }
 
@@ -420,7 +476,7 @@ fn run_quiet_cleanups(s: &mut App) {
     if crate::files::markdown::has_trimmable_cache() {
         crate::files::markdown::rest_trim_cache();
     }
-    opencode_storage::trim_cold();
+    dispatch_storage_trim_cold();
     storage_cold_trim::mark_trimmed();
     crate::plugin_host::services::store::rest_parsed_caches();
     let _ = crate::plugin_host::runtime::precompile::evict_unused_ready(s, false);
@@ -429,21 +485,17 @@ fn run_quiet_cleanups(s: &mut App) {
 
 /// Brackets a 5-minute `SweepMode::Maintenance` pass in the shared perf process feed (zero-cost
 /// single atomic load when no Perf Panel holds an active sampling lease).
-pub(super) fn begin_maintenance_reclaim(mode: SweepMode) {
-    if mode == SweepMode::Maintenance {
-        crate::shell::perf::process::note_maintenance_begin(
-            rune::time::now(),
-            crate::shell::perf::process::MaintenanceReclaimKind::MaintenanceSweep,
-        );
-    }
+pub(super) fn begin_maintenance_reclaim() {
+    crate::shell::perf::process::note_maintenance_begin(
+        rune::time::now(),
+        crate::shell::perf::process::MaintenanceReclaimKind::MaintenanceSweep,
+    );
 }
 
 /// Completes the UI-thread portion of a bracketed `SweepMode::Maintenance` pass (deferring the
 /// post-reclaim OS sample on Windows if an off-UI `SegmentHeap` compaction worker is in flight).
-pub(super) fn end_maintenance_reclaim(mode: SweepMode) {
-    if mode == SweepMode::Maintenance {
-        crate::shell::perf::process::note_maintenance_end(rune::time::now());
-    }
+pub(super) fn end_maintenance_reclaim() {
+    crate::shell::perf::process::note_maintenance_end(rune::time::now());
 }
 
 /// UI-thread (`thread_local`) one-shot state machine triggering `opencode_storage::trim_cold()`
@@ -472,7 +524,7 @@ mod storage_cold_trim {
 
     pub(super) fn on_active_sweep(uptime: f64) {
         let eff = GATE.with(|c| { let mut s = c.get(); let e = step(&mut s, Event::ActiveSweep { uptime }); c.set(s); e });
-        if eff == Effect::Trim { opencode_storage::trim_cold(); }
+        if eff == Effect::Trim { super::dispatch_storage_trim_cold(); }
     }
 
     pub(super) fn mark_trimmed() {

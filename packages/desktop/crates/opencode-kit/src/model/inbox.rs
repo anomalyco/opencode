@@ -112,6 +112,10 @@ fn inbox_payload_store() -> &'static Mutex<HashMap<String, Value>> {
     INBOX_PAYLOAD_STORE.get_or_init(Default::default)
 }
 
+pub(crate) fn has_payloads() -> bool {
+    INBOX_PAYLOAD_COUNT.load(Ordering::Acquire) > 0
+}
+
 pub(crate) fn store_bytes() -> usize {
     let Some(lock) = INBOX_PAYLOAD_STORE.get() else { return 0 };
     let map = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);

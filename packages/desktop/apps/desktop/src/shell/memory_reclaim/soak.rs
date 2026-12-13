@@ -29,7 +29,9 @@ pub(super) fn seed_window_kept(
         if !tab.is_draft() {
             kept_ids.insert(tab.id.clone());
         }
-        if !tab.directory.is_empty() {
+        if !tab.directory.is_empty()
+            && !live_flag_dirs.iter().any(|(srv, dir)| *srv == tab.server && *dir == tab.directory)
+        {
             live_flag_dirs.push((tab.server.clone(), tab.directory.clone()));
         }
     }
@@ -45,6 +47,19 @@ pub(super) fn seed_window_kept(
         }
     }
     kept_ids.extend(windows::other_windows_all_shown(win_id));
+}
+
+/// Seeds normalized review `dir_key` entries for every open tab directory across active and
+/// parked servers so incremental maintenance slices never evict a newly opened tab's review cache.
+pub(super) fn seed_tab_review_dirs(s: &App, keep_dirs: &mut HashSet<String>) {
+    for tab in Tracked::untracked(&s.tabs) {
+        if !tab.directory.is_empty() {
+            let d = crate::review::dir_key(&tab.directory);
+            if !d.is_empty() {
+                keep_dirs.insert(d);
+            }
+        }
+    }
 }
 
 /// Collects ancestor chains (`s.ancestors`) of open tabs, routed/opening/sibling-shown sessions,
@@ -71,20 +86,21 @@ pub(super) fn collect_server_ancestor_holds(
             }
         }
     };
+    let same_srv = |srv: &ServerKey| crate::servers::runtime::same_peer_key(srv, active_server);
     for tab in Tracked::untracked(&s.tabs) {
-        if !tab.is_draft() && tab.server == *active_server {
+        if !tab.is_draft() && same_srv(&tab.server) {
             chain(&tab.id);
         }
     }
     if let Route::Session { server, id } = Tracked::untracked(&s.route)
-        && *server == *active_server
+        && same_srv(server)
     {
         chain(id);
     }
     if let Some(o) = Tracked::untracked(&s.opening) {
         chain(&o.id);
         if let Route::Session { server, id } = &o.from
-            && *server == *active_server
+            && same_srv(server)
         {
             chain(id);
         }
@@ -124,10 +140,11 @@ pub(super) fn collect_server_ancestor_holds(
 }
 
 fn window_keeps_on_server(s: &App, server: &ServerKey, sid: &str) -> bool {
-    Tracked::untracked(&s.tabs).iter().any(|t| !t.is_draft() && t.server == *server && t.id == sid)
-        || matches!(Tracked::untracked(&s.route), Route::Session { server: srv, id } if srv == server && id == sid)
+    let same = |srv: &ServerKey| crate::servers::runtime::same_peer_key(srv, server);
+    Tracked::untracked(&s.tabs).iter().any(|t| !t.is_draft() && same(&t.server) && t.id == sid)
+        || matches!(Tracked::untracked(&s.route), Route::Session { server: srv, id } if same(srv) && id == sid)
         || Tracked::untracked(&s.opening).as_ref().is_some_and(|o| {
-            o.id == sid || matches!(&o.from, Route::Session { server: srv, id } if srv == server && id == sid)
+            o.id == sid || matches!(&o.from, Route::Session { server: srv, id } if same(srv) && id == sid)
         })
         || Tracked::untracked(&s.queue.starts).has(sid)
 }

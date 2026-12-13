@@ -292,6 +292,21 @@ pub(crate) static USER_CREATED_STORE: OnceLock<Mutex<HashMap<String, i64>>> = On
 /// User messages' creation times, by message id, as [`user_files`] keeps their files.
 fn user_created_store() -> &'static Mutex<HashMap<String, i64>> { USER_CREATED_STORE.get_or_init(Default::default) }
 
+/// Whether any process-global user-message metadata store (`USER_FILES`, `USER_CREATED_STORE`,
+/// mentions/paths, comments, secrets, or inbox payloads) currently holds entries. Callers may
+/// short-circuit collecting live user message IDs when `false` and call [`prune_interners`]
+/// directly.
+pub fn has_user_message_entries() -> bool {
+    attachment::has_user_files()
+        || USER_CREATED_STORE
+            .get()
+            .is_some_and(|l| !l.lock().unwrap_or_else(PoisonError::into_inner).is_empty())
+        || crate::mention::has_entries()
+        || crate::quote::has_entries()
+        || secret::has_entries()
+        || inbox::has_payloads()
+}
+
 /// Like [`retain_user_messages`], returning evicted `USER_FILES` attachment slices so callers can
 /// drop multi-MiB inline blobs off the UI thread.
 pub fn retain_user_messages_detached(keep: &dyn Fn(&str) -> bool) -> Vec<Arc<[Attachment]>> {

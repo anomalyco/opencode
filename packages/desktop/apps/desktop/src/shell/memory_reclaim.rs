@@ -4,28 +4,25 @@
 
 mod keep;
 mod maintenance;
+mod slice;
 mod soak;
 mod sweep;
 mod trim;
-
-use std::collections::HashSet;
 
 use opencode_kit::servers::ServerKey;
 use rune::Tracked;
 
 use self::keep::{
-    ServerKeep, UserRetainEvent, UserRetainState, collect_active_candidates, collect_all_kept,
-    hash_transcript_key, push_surviving_hashes, retain_global_user_messages, run_user_retain,
-    stale_slot_keys, step_user_retain,
+    UserRetainEvent, UserRetainState, collect_active_candidates, hash_transcript_key,
+    retain_global_user_messages, run_user_retain, step_user_retain,
 };
 #[cfg(target_arch = "wasm32")]
 use self::maintenance::drop_transcripts_now as drop_transcripts_sync;
 use self::maintenance::{
-    MaintenanceState, SweepMode, begin_maintenance_reclaim, commit_phase,
-    drop_transcripts_off_ui as offload_transcripts, end_maintenance_reclaim, reset_on_rest,
-    run_tail_hooks, sweep_media_store, take_periodic_mode, take_rested_due,
-    trim_media_after_tab_close,
+    MaintenanceState, SweepMode, commit_phase, drop_transcripts_off_ui as offload_transcripts,
+    reset_on_rest, run_tail_hooks, take_periodic_mode, take_rested_due, trim_media_after_tab_close,
 };
+use self::slice::{SliceRunner, SweepAccum, prune_window_tables, sweep_current_server};
 pub(crate) use self::soak::{prune_empty_inbox, prune_settled_inbox, trim_inboxes_map};
 use self::sweep::{
     InputActivity, InputEvent, MemorySweep, SweepEffect, SweepEvent, step_input_activity,
@@ -57,6 +54,7 @@ pub(crate) struct SweepSlot {
     phase: MemorySweep,
     user_retain: UserRetainState,
     maintenance: MaintenanceState,
+    maint_slice: std::cell::RefCell<SliceRunner>,
     closed_review: std::cell::Cell<trim::ClosedReviewState>,
     last_input: std::cell::Cell<InputActivity>,
     #[cfg(target_os = "windows")]
@@ -84,11 +82,18 @@ fn record_input_activity(s: &mut App, event: InputEvent) -> InputActivity {
     InputActivity::Quiet
 }
 
-fn run_periodic_sweep(s: &mut App, now: f64, input_waiting: bool) {
-    let mode = take_periodic_mode(s, now, input_waiting);
-    sweep_all(s, mode, now, input_waiting);
-    #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
-    linux_purge::run_active_purge(linux_purge::SweepKind::Periodic);
+fn run_periodic_sweep(s: &mut App, tx: &mut rune::Tx, now: f64, input_waiting: bool) {
+    if slice::is_active(s) {
+        return;
+    }
+    match take_periodic_mode(s, now, input_waiting) {
+        SweepMode::Maintenance => slice::start_maintenance(s, tx, now, input_waiting),
+        mode => {
+            sweep_all(s, mode, now, input_waiting);
+            #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
+            linux_purge::run_active_purge(linux_purge::SweepKind::Periodic);
+        }
+    }
 }
 
 /// `App::on_active_trim`: bounded periodic sweep wired to Rune's 30 s `SUSTAINED_TRIM_AFTER`
@@ -108,7 +113,7 @@ pub(crate) fn active_trim(s: &mut App, tx: &mut rune::Tx) -> bool {
     if matches!(effect, SweepEffect::Run) {
         #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
         if matches!(prev, MemorySweep::DropScheduled { .. }) { linux_purge::cancel_fast_sweep(); }
-        run_periodic_sweep(s, now, false);
+        run_periodic_sweep(s, tx, now, false);
     }
     false
 }
@@ -133,9 +138,10 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx, changed: bool) {
     #[cfg(target_os = "windows")]
     let _ = win_compact_event(s, now, false);
     let input_waiting = tx.input_waiting();
-    // O(1) steady-state short-circuit when nothing changed, no input is waiting, and the active
-    // sweep deadline has not arrived. Linux still observes sharp live-heap drops first.
-    let quiet_scheduled = (!changed && !input_waiting)
+    let slice_active = slice::is_active(s);
+    // O(1) steady-state short-circuit when nothing changed, no input is waiting, no incremental
+    // maintenance slice is in flight, and the active sweep deadline has not arrived.
+    let quiet_scheduled = (!changed && !input_waiting && !slice_active)
         .then(|| {
             s.kernel.slots.try_untracked(&SWEEP).and_then(|sl| {
                 (sl.last_input.get() == InputActivity::Quiet)
@@ -169,6 +175,9 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx, changed: bool) {
     let last_input = record_input_activity(s, InputEvent::Poll { now, input_waiting });
     #[cfg(target_os = "windows")]
     maintenance::poll_windows_post_boot(s, now, input_waiting);
+    if slice_active {
+        slice::poll_maintenance(s, tx, now, input_waiting);
+    }
     let prev = s.kernel.slots.try_untracked(&SWEEP).map_or(MemorySweep::Rested, |sl| sl.phase);
     let mut next = prev;
     let effect = step_sweep(&mut next, SweepEvent::Poll {
@@ -189,13 +198,17 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx, changed: bool) {
     };
     if next != prev { commit_phase(s, prev, next, now); }
     match effect {
-        SweepEffect::None if matches!(next, MemorySweep::Rested) && take_rested_due(s, now, tx) => {
-            sweep_all(s, SweepMode::Maintenance, now, false);
+        SweepEffect::None
+            if matches!(next, MemorySweep::Rested)
+                && !slice_active
+                && take_rested_due(s, now, tx) =>
+        {
+            slice::start_maintenance(s, tx, now, false);
         }
         SweepEffect::None => {}
         #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
         SweepEffect::Schedule(due) => tx.wake_at(due),
-        SweepEffect::Run => run_periodic_sweep(s, now, input_waiting),
+        SweepEffect::Run => run_periodic_sweep(s, tx, now, input_waiting),
         #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
         SweepEffect::RunFastDrop { epoch } if linux_purge::claim_fast_sweep(epoch) => {
             sweep_all(s, SweepMode::Active, now, input_waiting);
@@ -226,6 +239,7 @@ fn is_window_hidden(s: &App) -> bool {
 /// visible foreground idle rest keeps `WARM_BACKGROUND_TABS = 1` and warm thumbnails untouched.
 pub(crate) fn rest_all(s: &mut App, tx: &mut rune::Tx) -> bool {
     let _ = record_input_activity(s, InputEvent::Rested);
+    slice::cancel_on_rest(s, tx);
     reset_on_rest(s);
     #[cfg(target_arch = "wasm32")]
     let mode = if is_window_hidden(s) {
@@ -422,13 +436,14 @@ pub(crate) fn on_tab_closed(
         let mut dropped_transcripts = Vec::new();
         let active_server = crate::servers::runtime::active(s).clone();
         let other_shown = windows::other_windows_shown(&s.window.id, &active_server);
+        let same_srv = |srv: &ServerKey| crate::servers::runtime::same_peer_key(srv, &active_server);
         let held_opening = s.opening.as_ref().and_then(|o| match &o.from {
-            Route::Session { server: srv, id: rid } if *srv == active_server => Some(rid.as_str()),
+            Route::Session { server: srv, id: rid } if same_srv(srv) => Some(rid.as_str()),
             _ => None,
         });
         let kept_here = |sid: &str| {
-            s.tabs.iter().any(|t| !t.is_draft() && t.server == active_server && t.id == sid)
-                || matches!(&*s.route, Route::Session { server: srv, id: rid } if *srv == active_server && rid == sid)
+            s.tabs.iter().any(|t| !t.is_draft() && same_srv(&t.server) && t.id == sid)
+                || matches!(&*s.route, Route::Session { server: srv, id: rid } if same_srv(srv) && rid == sid)
                 || held_opening == Some(sid)
                 || s.running.iter().any(|r| r == sid)
                 || s.queue.starts.has(sid)
@@ -462,11 +477,11 @@ pub(crate) fn on_tab_closed(
         offload_transcripts(dropped_transcripts);
         trim_media_after_tab_close(s, was_shown, !dropped_ids.is_empty());
         if !other_unreported && !dropped_ids.is_empty() {
-            let any_tab_here = Tracked::untracked(&s.tabs).iter().any(|t| t.server == active_server);
+            let any_tab_here = Tracked::untracked(&s.tabs).iter().any(|t| same_srv(&t.server));
             let route_here =
-                matches!(Tracked::untracked(&s.route), Route::Session { server, .. } if *server == active_server);
+                matches!(Tracked::untracked(&s.route), Route::Session { server, .. } if same_srv(server));
             let opening_here = Tracked::untracked(&s.opening).as_ref().is_some_and(|o| {
-                matches!(&o.from, Route::Session { server, .. } if *server == active_server)
+                matches!(&o.from, Route::Session { server, .. } if same_srv(server))
             });
             let parked_zero_tab = !is_active_srv
                 && !any_tab_here
@@ -476,8 +491,8 @@ pub(crate) fn on_tab_closed(
             let _ = s.prune_sessions_on_reclaim(parked_zero_tab);
         }
     }).is_none()
-        && !s.tabs.iter().any(|t| !t.is_draft() && t.server == *server && t.id == id)
-        && !matches!(&*s.route, Route::Session { server: srv, id: rid } if srv == server && *rid == id)
+        && !s.tabs.iter().any(|t| !t.is_draft() && crate::servers::runtime::same_peer_key(&t.server, server) && t.id == id)
+        && !matches!(&*s.route, Route::Session { server: srv, id: rid } if crate::servers::runtime::same_peer_key(srv, server) && *rid == id)
     {
         crate::restore::clear_boot_preview(s, server, &id);
         if let Some(ops) = s.kernel.slots.try_untracked(&crate::queue::QUEUE_OPS) {
@@ -544,10 +559,17 @@ pub(crate) fn on_tab_closed(
         session_view::trim_diff_caches();
     }
     if !other_unreported && !dropped_ids.is_empty() {
-        retain_global_user_messages(s);
-        if s.kernel.slots.try_untracked(&SWEEP).is_some() {
-            let dropped = dropped_ids.iter().map(|sid| hash_transcript_key(server, sid)).collect();
-            let _ = step_user_retain(&mut s.kernel.slots.get_or_default(&SWEEP).user_retain, UserRetainEvent::ExternalRetained { dropped });
+        if keep::any_page_work_in_flight(s) {
+            let _ = step_user_retain(
+                &mut s.kernel.slots.get_or_default(&SWEEP).user_retain,
+                UserRetainEvent::ExternalDeferred,
+            );
+        } else {
+            retain_global_user_messages(s);
+            if s.kernel.slots.try_untracked(&SWEEP).is_some() {
+                let dropped = dropped_ids.iter().map(|sid| hash_transcript_key(server, sid)).collect();
+                let _ = step_user_retain(&mut s.kernel.slots.get_or_default(&SWEEP).user_retain, UserRetainEvent::ExternalRetained { dropped });
+            }
         }
     }
     tx.request_cold_trim();
@@ -563,40 +585,24 @@ pub(crate) fn on_tab_closed(
     }
 }
 
-fn forget_files_session_all(s: &mut App, sid: &str) {
+pub(super) fn forget_files_session_all(s: &mut App, sid: &str) {
     let f = s.kernel.slots.get_mut(&files::FILES);
     f.remove_session(sid);
     f.reads.forget_session(sid);
     files::watch::forget_session(s, sid);
 }
 
-#[derive(Default)]
-struct SweepAccum {
-    kept_ids: HashSet<String>,
-    keep_dirs: HashSet<String>,
-    live_flag_dirs: Vec<(ServerKey, String)>,
-    transcript_hashes: Vec<u64>,
-    removed_any: bool,
-    rest_search: bool,
-}
-
 fn sweep_all(s: &mut App, mode: SweepMode, now: f64, input_waiting: bool) {
-    begin_maintenance_reclaim(mode);
-    let full_rest = mode.is_full_rest();
-    let full_keep = mode.is_rest_or_maintenance();
+    let (full_rest, full_keep) = (mode.is_full_rest(), mode.is_rest_or_maintenance());
     let win_id = Tracked::untracked(&s.window).id.clone();
     let other_unreported = windows::any_other_window_unreported(&win_id);
     let single_window = !other_unreported && !windows::any_other_live_window(&win_id);
     let initial_active = crate::servers::runtime::active(s).clone();
     let keys = s.checkout.keys();
-    let mut keep_servers = keys.clone();
     let candidates = (!full_keep).then(|| collect_active_candidates(s));
-    let mut acc = SweepAccum {
-        rest_search: mode == SweepMode::Maintenance && !crate::switcher::is_search_open(s),
-        ..Default::default()
-    };
+    let mut acc = SweepAccum { keep_servers: keys.clone(), ..Default::default() };
     if full_keep {
-        soak::seed_window_kept(s, &win_id, &mut keep_servers, &mut acc.kept_ids, &mut acc.live_flag_dirs);
+        soak::seed_window_kept(s, &win_id, &mut acc.keep_servers, &mut acc.kept_ids, &mut acc.live_flag_dirs);
     }
     for key in &keys {
         let is_initial = *key == initial_active;
@@ -604,186 +610,21 @@ fn sweep_all(s: &mut App, mode: SweepMode, now: f64, input_waiting: bool) {
             sweep_current_server(s, other_unreported, mode, is_initial, candidates.as_ref(), &mut acc);
         });
     }
-    let (review_gone, files_gone) = stale_slot_keys(s, &acc.kept_ids);
-    let review_plan = trim::review_sweep_plan(s, mode);
-    if !full_keep && (acc.removed_any || !review_gone.is_empty() || !files_gone.is_empty() || review_plan.check) {
-        (acc.kept_ids, acc.keep_dirs) = collect_all_kept(s, &keys, !review_gone.is_empty() || review_plan.check);
-        soak::seed_window_kept(s, &win_id, &mut keep_servers, &mut acc.kept_ids, &mut acc.live_flag_dirs);
-    }
-    if full_rest || !review_gone.is_empty() || review_plan.check {
-        trim::prune_review(s, &review_gone, &acc.kept_ids, &acc.keep_dirs, mode, review_plan);
-    }
-    if full_rest || !files_gone.is_empty() {
-        s.kernel.slots.get_mut(&files::FILES).retain_reply_links(|id| acc.kept_ids.contains(id));
-        for id in &files_gone { forget_files_session_all(s, id); }
-    }
-    trim::prune_files(s, mode);
-    if full_keep || acc.removed_any {
-        soak::prune_side_tables(s, &acc.kept_ids);
-    }
-    trim::trim_turn_diffs(s, mode);
-    opencode_code_view::sweep_syntax_pool(full_rest);
-    run_user_retain(s, acc.transcript_hashes, acc.removed_any, mode, other_unreported, input_waiting);
+    prune_window_tables(s, mode, &mut acc, other_unreported);
+    let ran_user_retain = run_user_retain(s, acc.transcript_hashes, acc.removed_any, mode, other_unreported, input_waiting);
     // Keep `diagram.rest()` / `MATH.rest()` gated on empty tabs until Files markdown preview,
     // question dock, and plugin `ui.markdown` surfaces participate in `MATH.hold()`.
     if full_rest && s.tabs.is_empty() && !matches!(&*s.route, Route::Session { .. } | Route::Draft(_)) {
-        if Tracked::untracked(&s.timeline_fx.diagram).has_restable() {
-            s.timeline_fx.diagram.rest();
-        }
+        if Tracked::untracked(&s.timeline_fx.diagram).has_restable() { s.timeline_fx.diagram.rest(); }
         s.kernel.slots.get(&crate::app::MATH).rest();
     }
     run_tail_hooks(s, mode, &acc.kept_ids, now, input_waiting);
     if full_keep {
-        if !other_unreported
-            && Tracked::untracked(&s.timeline_fx.expanded)
-                .has_prunable_maintenance(&|id| acc.kept_ids.contains(id))
-        {
-            let _ = s
-                .timeline_fx
-                .expanded
-                .prune_maintenance(&|id| acc.kept_ids.contains(id));
+        if !other_unreported && Tracked::untracked(&s.timeline_fx.expanded).has_prunable_maintenance(&|id| acc.kept_ids.contains(id)) {
+            let _ = s.timeline_fx.expanded.prune_maintenance(&|id| acc.kept_ids.contains(id));
         }
-        soak::prune_maintenance_maps(
-            s,
-            &initial_active,
-            single_window,
-            &keep_servers,
-            &acc.kept_ids,
-            &mut acc.live_flag_dirs,
-        );
-        opencode_kit::model::prune_interners();
+        soak::prune_maintenance_maps(s, &initial_active, single_window, &acc.keep_servers, &acc.kept_ids, &mut acc.live_flag_dirs);
+        if !ran_user_retain { opencode_kit::model::prune_interners(); }
         opencode_kit::model::release_tls_zstd_contexts();
     }
-    end_maintenance_reclaim(mode);
-}
-
-fn sweep_current_server(
-    s: &mut App,
-    other_unreported: bool,
-    mode: SweepMode,
-    is_initial: bool,
-    candidates: Option<&HashSet<String>>,
-    acc: &mut SweepAccum,
-) {
-    let active_server = crate::servers::runtime::active(s).clone();
-    let other_shown = windows::other_windows_shown(&Tracked::untracked(&s.window).id, &active_server);
-    let extra_kept = if mode.is_rest_or_maintenance() {
-        soak::collect_server_ancestor_holds(s, &active_server, &other_shown, &mut acc.kept_ids, &mut acc.live_flag_dirs)
-    } else {
-        HashSet::new()
-    };
-    let (any_tab_here, route_here, draft_route_here, opening_here, gone, kept_inboxes) = {
-        let (tabs, route) = (Tracked::untracked(&s.tabs), Tracked::untracked(&s.route));
-        let any_tab_here = tabs.iter().any(|t| t.server == active_server);
-        let route_here = matches!(route, Route::Session { server, .. } if *server == active_server);
-        let draft_route_here = is_initial && matches!(route, Route::Draft(_));
-        let opening_here = Tracked::untracked(&s.opening).as_ref().is_some_and(|o| {
-            matches!(&o.from, Route::Session { server, .. } if *server == active_server)
-        });
-        let transcripts = Tracked::untracked(&s.transcripts);
-        let keep = ServerKeep::new(
-            &active_server, tabs, route, Tracked::untracked(&s.opening).as_ref(),
-            Tracked::untracked(&s.running), &other_shown, Tracked::untracked(&s.queue.starts),
-            &s.sessions, s.kernel.slots.try_untracked(&crate::session_catalog::CATALOG),
-            crate::session_cost::sessions_lineage_version(s),
-        );
-        let gone: Vec<String> = if other_unreported {
-            Vec::new()
-        } else {
-            transcripts.keys().filter(|id| !keep.is_kept(id)).cloned().collect()
-        };
-        push_surviving_hashes(&active_server, transcripts, &gone, &mut acc.transcript_hashes);
-        if let Some(cands) = candidates {
-            for id in cands {
-                if !acc.kept_ids.contains(id) && keep.is_kept(id) {
-                    acc.kept_ids.insert(id.clone());
-                }
-            }
-        } else {
-            keep.extend_all(&mut acc.kept_ids, Some(&mut acc.keep_dirs));
-        }
-        let keep_id = |id: &str| (other_unreported && transcripts.contains_key(id)) || keep.is_kept(id);
-        if mode.is_rest_or_maintenance() || !gone.is_empty() {
-            #[cfg(target_arch = "wasm32")]
-            if mode.is_hidden_rest() {
-                s.pages.rest_with_now(&keep_id, !is_initial);
-            } else {
-                s.pages.rest_with(&keep_id, !is_initial);
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            s.pages.rest_with(&keep_id, !is_initial);
-            s.context_windows.retain(active_server.as_str(), &keep_id);
-            if mode.is_rest_or_maintenance() {
-                let requests = Tracked::untracked(&s.requests);
-                let pending = Tracked::untracked(&s.pending);
-                let keep_read = |id: &str| keep_id(id) || extra_kept.contains(id);
-                let live_req = |rid: &str| {
-                    requests.iter().any(|(_, id)| id == rid) || pending.iter().any(|p| p.id() == rid)
-                };
-                if Tracked::untracked(&s.request_reads).has_prunable(&keep_read, &live_req) {
-                    s.request_reads.prune_maintenance(&keep_read, &live_req);
-                }
-            }
-        } else { Tracked::untracked(&s.pages).trim_active(&keep_id, !is_initial); }
-        if !is_initial || mode.is_rest_or_maintenance() {
-            let mut keep_dirs: Vec<&str> = Vec::new();
-            for t in tabs {
-                if t.server == active_server && !t.directory.is_empty() && !keep_dirs.contains(&t.directory.as_str()) {
-                    keep_dirs.push(t.directory.as_str());
-                }
-            }
-            keep.push_kept_dirs(&mut keep_dirs);
-            let default_dir = Tracked::untracked(&s.default_dir).as_str();
-            if !default_dir.is_empty() && !keep_dirs.contains(&default_dir) {
-                keep_dirs.push(default_dir);
-            }
-            if is_initial
-                && let Route::Session { server, id } = route
-                && *server == active_server
-                && let Some(dir) = Tracked::untracked(&s.sessions)
-                    .iter()
-                    .find(|sess| sess.id.as_str() == id.as_str())
-                    .map(|sess| sess.directory.as_str())
-                    .filter(|d| !d.is_empty())
-                && !keep_dirs.contains(&dir)
-            {
-                keep_dirs.push(dir);
-            }
-            let _ = s.jobs.server.picker_reads.trim_parked(&keep_dirs);
-            if mode.is_rest_or_maintenance() {
-                for dir in &keep_dirs {
-                    acc.live_flag_dirs.push((active_server.clone(), (*dir).to_owned()));
-                }
-            }
-        }
-        let kept_inboxes: Vec<String> = Tracked::untracked(&s.inboxes)
-            .keys()
-            .filter(|id| keep.is_kept(id) || extra_kept.contains(*id))
-            .cloned()
-            .collect();
-        (any_tab_here, route_here, draft_route_here, opening_here, gone, kept_inboxes)
-    };
-    if !is_initial && Tracked::untracked(&s.composer_ext.pickers.catalog).has_inactive_lru() {
-        s.composer_ext.pickers.catalog.clear_inactive_lru();
-    }
-    acc.removed_any |= !gone.is_empty();
-    let dropped_transcripts: Vec<_> = gone.iter().filter_map(|id| s.transcript_edits.remove(&mut s.transcripts, id)).collect();
-    #[cfg(target_arch = "wasm32")]
-    if mode.is_hidden_rest() {
-        drop_transcripts_sync(dropped_transcripts);
-    } else {
-        offload_transcripts(dropped_transcripts);
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    offload_transcripts(dropped_transcripts);
-    soak::prune_server_inboxes(s, &active_server, other_unreported, &other_shown, |id| {
-        kept_inboxes.iter().any(|k| k == id)
-    });
-    if mode.is_rest_or_maintenance() && !other_unreported {
-        let parked_zero_tab =
-            !is_initial && !any_tab_here && !route_here && !opening_here && other_shown.is_empty();
-        let _ = s.prune_sessions_on_reclaim(parked_zero_tab);
-    }
-    if acc.rest_search { s.rest_session_search(); }
-    sweep_media_store(s, mode, is_initial, any_tab_here || route_here || draft_route_here, &other_shown);
 }

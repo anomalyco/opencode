@@ -288,19 +288,16 @@ pub(super) fn has_key(ready: &VecDeque<ReadyEntry>, key: &Key, epoch: u64) -> bo
     ready.iter().any(|e| matches!(e, ReadyEntry::Loaded { page: p, .. } if p.epoch == epoch && p.key == *key))
 }
 
-pub(super) fn user_message_ids(ready: &VecDeque<ReadyEntry>) -> Vec<String> {
-    ready
-        .iter()
-        .filter_map(|e| match e {
-            ReadyEntry::Loaded { page: p, .. } => Some(p),
-            ReadyEntry::Adopted(_) => None,
-        })
-        .flat_map(|p| p.messages.iter())
-        .filter_map(|m| match m {
-            Message::User { id, .. } => Some(id.clone()),
-            _ => None,
-        })
-        .collect()
+pub(super) fn visit_user_message_ids(ready: &VecDeque<ReadyEntry>, visit: &mut impl FnMut(&str)) {
+    for entry in ready {
+        if let ReadyEntry::Loaded { page: p, .. } = entry {
+            for m in &p.messages {
+                if let Message::User { id, .. } = m {
+                    visit(id);
+                }
+            }
+        }
+    }
 }
 
 impl super::Pages {
