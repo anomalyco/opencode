@@ -172,8 +172,12 @@ impl EngineManager {
                     if self.gate_remote_sign_in_nav(tab_id, &url) {
                         self.mark_tab_waiting_sign_in(tab_id);
                     } else if let Some(t) = self.tabs.get(&tab_id) {
-                        t.deferred_initial.store(false, Ordering::Release);
-                        if !t.clipboard_gate.replace_held_first_load(&url)
+                        let replaced = t.clipboard_gate.replace_held_first_load(&url);
+                        t.deferred_initial.store(
+                            replaced && !url.trim().eq_ignore_ascii_case("about:blank"),
+                            Ordering::Release,
+                        );
+                        if !replaced
                             && let Some(frame) = t.browser.main_frame()
                         {
                             t.prompts.set_pending_top_url(Some(url.clone()));

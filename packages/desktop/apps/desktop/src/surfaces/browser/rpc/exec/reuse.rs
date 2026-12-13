@@ -58,7 +58,8 @@ pub(super) fn try_reuse_open_tab(
         app.reopen_resolved_preview_tab(host_id, Some(sid), display_url, spec.clone());
         (nav::commit_baseline(att, app, host_id, true), prev_rejected)
     } else {
-        let (commit_base, prev_rejected) = nav::prepare_agent_nav(att, app, host_id, !focus);
+        let (mut commit_base, prev_rejected) = nav::prepare_agent_nav(att, app, host_id, !focus);
+        commit_base.target_blank = target_url.eq_ignore_ascii_case("about:blank");
         let exact_same = app
             .workspace_panes
             .browser
