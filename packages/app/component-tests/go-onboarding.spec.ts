@@ -162,19 +162,6 @@ test("with the control arm, Subscribe to Go keeps opening the website and the Op
   await expect(page.locator('[data-component="go-onboarding"]')).toHaveCount(0)
 })
 
-test("with the remote kill switch on, a treatment Subscribe to Go opens the website and the OpenCode sign-in", async ({
-  mount,
-  page,
-}) => {
-  await mount("session-free-limit--limit-reached", {
-    args: { goOnboarding: true, killed: true, arm: "on", desktop: true },
-  })
-  await page.locator('[data-action="session-free-limit-subscribe"]').click()
-
-  await expect(page.locator('[data-component="provider-connect-content"]')).toBeVisible()
-  await expect(page.locator('[data-component="go-onboarding"]')).toHaveCount(0)
-})
-
 test("on web, Subscribe to Go keeps opening the website and never buckets", async ({ mount, page }) => {
   await mount("session-free-limit--limit-reached", {
     args: { goOnboarding: true, desktop: false },

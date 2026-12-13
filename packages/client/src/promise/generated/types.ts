@@ -2076,15 +2076,6 @@ export type ModelsDevRefreshed = {
   data: {}
 }
 
-export type ExperimentalModelsDevKilled = {
-  id: EventID
-  created: number
-  metadata?: { [x: string]: any }
-  type: "experimental.models-dev.killed"
-  location?: LocationRef
-  data: { killed: Array<string> }
-}
-
 export type CredentialUpdated = {
   id: EventID
   created: number
@@ -3127,7 +3118,6 @@ export type ConfigEntry =
           sidebar_multi_select?: boolean
           env_secrets?: boolean
           go_onboarding?: boolean
-          desktop_go_onboarding_kill?: boolean
           video_generate?:
             | boolean
             | { model?: ConfigModelShort | { providerID: string; model: string; variant?: string } }
@@ -3494,7 +3484,6 @@ export type SessionEventDurable =
 export type V2Event =
   | LocationShutdown
   | ModelsDevRefreshed
-  | ExperimentalModelsDevKilled
   | CredentialUpdated
   | CredentialSwitched
   | IntegrationUpdated
@@ -5125,7 +5114,6 @@ export type EventSubscribeInput = {
     | ReadonlyArray<
         | "location.shutdown"
         | "models-dev.refreshed"
-        | "experimental.models-dev.killed"
         | "credential.updated"
         | "credential.switched"
         | "integration.updated"

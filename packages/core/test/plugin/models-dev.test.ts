@@ -150,7 +150,7 @@ describe("ModelsDevPlugin", () => {
     Effect.gen(function* () {
       const { providerID, modelID, snapshot } = richSnapshot()
       const pristine = JSON.stringify(snapshot)
-      const source = ModelsDev.Service.of({ get: () => Effect.succeed(snapshot), refresh: () => Effect.void, killed: () => Effect.succeed(new Set()) })
+      const source = ModelsDev.Service.of({ get: () => Effect.succeed(snapshot), refresh: () => Effect.void })
       const first = yield* owner
       const second = yield* owner
       for (const each of [first, second]) {
@@ -288,7 +288,6 @@ describe("ModelsDevPlugin", () => {
       const source = ModelsDev.Service.of({
         get: () => Effect.sync(() => current.snapshot),
         refresh: () => Effect.void,
-        killed: () => Effect.succeed(new Set()),
       })
       const first = yield* owner
       const second = yield* owner
@@ -331,7 +330,6 @@ describe("ModelsDevPlugin", () => {
             return data
           }),
         refresh: () => Effect.void,
-        killed: () => Effect.succeed(new Set()),
       })
       yield* ModelsDevPlugin.effect(location.host).pipe(
         Effect.provideService(ModelsDev.Service, source),
@@ -381,7 +379,6 @@ describe("ModelsDevPlugin", () => {
             },
           ] satisfies readonly ModelsDev.Snapshot[]),
         refresh: () => Effect.void,
-        killed: () => Effect.succeed(new Set()),
       })
       const pluginHost = yield* PluginHost.make(plugins, "test")
       yield* ModelsDevPlugin.effect(pluginHost).pipe(Effect.provideService(ModelsDev.Service, modelsDev))
@@ -451,7 +448,7 @@ describe("ModelsDevPlugin", () => {
       ).pipe(
         Effect.provideService(
           ModelsDev.Service,
-          ModelsDev.Service.of({ get: () => Effect.succeed(snapshot), refresh: () => Effect.void, killed: () => Effect.succeed(new Set()) }),
+          ModelsDev.Service.of({ get: () => Effect.succeed(snapshot), refresh: () => Effect.void }),
         ),
       )
 
@@ -592,7 +589,6 @@ describe("ModelsDevPlugin", () => {
             },
           ] satisfies readonly ModelsDev.Snapshot[]),
         refresh: () => Effect.void,
-        killed: () => Effect.succeed(new Set()),
       })
 
       yield* ModelsDevPlugin.effect(
@@ -720,7 +716,6 @@ describe("ModelsDevPlugin", () => {
           ModelsDev.Service.of({
             get: () => Effect.succeed(snapshots),
             refresh: () => Effect.void,
-            killed: () => Effect.succeed(new Set()),
           }),
         ),
       )
@@ -776,7 +771,7 @@ describe("ModelsDevPlugin", () => {
       ).pipe(
         Effect.provideService(
           ModelsDev.Service,
-          ModelsDev.Service.of({ get: () => Effect.succeed([snapshot]), refresh: () => Effect.void, killed: () => Effect.succeed(new Set()) }),
+          ModelsDev.Service.of({ get: () => Effect.succeed([snapshot]), refresh: () => Effect.void }),
         ),
       )
 
@@ -874,7 +869,6 @@ describe("ModelsDevPlugin", () => {
                     },
                   ] satisfies readonly ModelsDev.Snapshot[]),
                 refresh: () => Effect.void,
-                killed: () => Effect.succeed(new Set()),
               }),
             ),
           )
@@ -932,7 +926,7 @@ describe("ModelsDevPlugin", () => {
       ).pipe(
         Effect.provideService(
           ModelsDev.Service,
-          ModelsDev.Service.of({ get: () => Effect.succeed([snapshot]), refresh: () => Effect.void, killed: () => Effect.succeed(new Set()) }),
+          ModelsDev.Service.of({ get: () => Effect.succeed([snapshot]), refresh: () => Effect.void }),
         ),
       )
 
@@ -982,7 +976,6 @@ describe("ModelsDevPlugin", () => {
           ModelsDev.Service.of({
             get: () => Effect.succeed(snapshots),
             refresh: () => Effect.void,
-            killed: () => Effect.succeed(new Set()),
           }),
         ),
       )
@@ -1041,7 +1034,6 @@ describe("ModelsDevPlugin", () => {
                 },
               ] satisfies readonly ModelsDev.Snapshot[]),
             refresh: () => Effect.void,
-            killed: () => Effect.succeed(new Set()),
           }),
         ),
       )

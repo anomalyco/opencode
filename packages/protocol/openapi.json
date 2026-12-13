@@ -11285,7 +11285,6 @@
                   "enum": [
                     "location.shutdown",
                     "models-dev.refreshed",
-                    "experimental.models-dev.killed",
                     "credential.updated",
                     "credential.switched",
                     "integration.updated",
@@ -11401,7 +11400,6 @@
                         "enum": [
                           "location.shutdown",
                           "models-dev.refreshed",
-                          "experimental.models-dev.killed",
                           "credential.updated",
                           "credential.switched",
                           "integration.updated",
@@ -21686,9 +21684,6 @@
               "go_onboarding": {
                 "type": "boolean"
               },
-              "desktop_go_onboarding_kill": {
-                "type": "boolean"
-              },
               "video_generate": {
                 "anyOf": [
                   {
@@ -31924,9 +31919,6 @@
             "$ref": "#/components/schemas/models-dev.refreshed"
           },
           {
-            "$ref": "#/components/schemas/experimental.models-dev.killed"
-          },
-          {
             "$ref": "#/components/schemas/credential.updated"
           },
           {
@@ -33114,42 +33106,6 @@
               }
             },
             "required": ["id", "server", "name", "eventId", "timestamp", "data", "cursor"],
-            "additionalProperties": false
-          }
-        },
-        "required": ["id", "created", "type", "data"],
-        "additionalProperties": false
-      },
-      "experimental.models-dev.killed": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "$ref": "#/components/schemas/Event.ID"
-          },
-          "created": {
-            "type": "number"
-          },
-          "metadata": {
-            "type": "object"
-          },
-          "type": {
-            "type": "string",
-            "enum": ["experimental.models-dev.killed"]
-          },
-          "location": {
-            "$ref": "#/components/schemas/Location.Ref"
-          },
-          "data": {
-            "type": "object",
-            "properties": {
-              "killed": {
-                "type": "array",
-                "items": {
-                  "type": "string"
-                }
-              }
-            },
-            "required": ["killed"],
             "additionalProperties": false
           }
         },

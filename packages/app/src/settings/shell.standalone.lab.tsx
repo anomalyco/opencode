@@ -117,15 +117,12 @@ export const Plugins = {
 
 /** Nothing connected yet: with Go onboarding, OpenCode Go is listed first under Popular. */
 export const ProvidersGoListed = {
-  args: { goOnboarding: true, killed: false, arm: "on", desktop: true },
-  render: (args: { goOnboarding: boolean; killed: boolean; arm: "on" | "off"; desktop: boolean }) => (
+  args: { goOnboarding: true, arm: "on", desktop: true },
+  render: (args: { goOnboarding: boolean; arm: "on" | "off"; desktop: boolean }) => (
     <SettingsLab
       tab="providers"
       firstRun
-      flags={[
-        ...(args.goOnboarding ? ["go_onboarding"] : []),
-        ...(args.killed ? ["desktop_go_onboarding_kill"] : []),
-      ]}
+      flags={args.goOnboarding ? ["go_onboarding"] : []}
       arm={args.arm}
       desktop={args.desktop}
     />
