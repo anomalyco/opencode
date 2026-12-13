@@ -512,17 +512,13 @@ fn offline(s: &App) -> bool {
 /// live: signed out (with Sign in again), an unsupported version, offline, or the stream
 /// reconnecting. Nothing while it's live.
 pub fn status(s: &App, p: &Pal) -> Option<El> {
-    let kind = crate::servers::runtime::active_link_status_kind(s)?;
-    Some(status_for(s, p, kind))
-}
-
-pub(crate) fn status_for(s: &App, p: &Pal, kind: crate::servers::runtime::LinkStatusKind) -> El {
     use crate::servers::runtime::LinkStatusKind;
+    let kind = crate::servers::runtime::active_link_status_kind(s)?;
     let key = s.checkout.active_untracked();
     let small = |words: &str| rune::text(words.to_owned()).key("connection-status").font(crate::view::UI_SMALL).color(p.faint);
     // One machine says it (`opencode_kit::servers::link`), stepped by the stream, the other
     // calls, the launch, the health probe and the OS (`reconnect`).
-    match kind {
+    Some(match kind {
         LinkStatusKind::SignedOut => server_unavailable::signed_out_status(p, key),
         LinkStatusKind::Incompatible => small(opencode_i18n::t!("session.error.incompatible")),
         // Something on the network answers in the server's place (a sign-in page).
@@ -531,7 +527,7 @@ pub(crate) fn status_for(s: &App, p: &Pal, kind: crate::servers::runtime::LinkSt
         // It took the launch's connection and hasn't answered since (`launch::FIRST_PATIENCE`).
         LinkStatusKind::Slow => small(opencode_i18n::t!("rune.session.slowCopy")),
         LinkStatusKind::Reconnecting => small(opencode_i18n::t!("rune.session.reconnecting")),
-    }
+    })
 }
 
 /// When `id` on `srv` is a child session inside a parent session or parent tab (rather than a

@@ -251,8 +251,7 @@ fn header_in_with_toggle(
     let HeaderContext { toggle_in_strip, launch, plugins: precomputed_ctx } = context;
     let reserve_side = !toggle_in_strip && s.fixture_run.stage.is_none();
     let inset_end = if s.tab_layout().has_sidebar() { 10.0 } else { 12.0 };
-    let status_el = crate::servers::runtime::active_link_status_kind(s)
-        .map(|kind| crate::session_state::status_for(s, p, kind));
+    let status_el = crate::session_state::status(s, p);
     let find_el = crate::find::bar(s, p);
     let dir = info.map(|i| s.queue.starts.directory(&i.id).unwrap_or(&i.directory));
     let project = info.and_then(|i| s.project_for_session_in(i, dir.unwrap_or(&i.directory)));

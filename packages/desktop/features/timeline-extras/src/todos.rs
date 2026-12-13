@@ -78,6 +78,7 @@ pub trait TodosHost: opencode_kernel::AppEnv {
 }
 
 const PLAN_CACHE_CAP: usize = 16;
+const PLAN_MAX_BYTES: usize = 256 * 1024;
 
 struct CachedPlan {
     /// Data pointer address of the owning `TodosHost` so multiple hosts on one UI thread
@@ -86,6 +87,7 @@ struct CachedPlan {
     session: String,
     summary_ver: u64,
     all_ver: u64,
+    visible_len: usize,
     revert: Option<String>,
     todos: Rc<[Todo]>,
     /// True when `todos` contains at least one unfinished item (O(1) pill visibility check).
@@ -126,11 +128,57 @@ impl CachedPlan {
     fn shown(&self) -> Rc<[Todo]> {
         if self.has_unfinished { Rc::clone(&self.todos) } else { empty_todos() }
     }
+
+    fn heap_bytes(&self) -> usize {
+        let todos = self.todos.len().saturating_mul(std::mem::size_of::<Todo>());
+        let strings = self.todos.iter().fold(0usize, |a, t| a.saturating_add(t.content.capacity()));
+        self.session
+            .capacity()
+            .saturating_add(self.revert.as_ref().map_or(0, String::capacity))
+            .saturating_add(self.tool_key.as_ref().map_or(0, |(id, _)| id.len()))
+            .saturating_add(todos)
+            .saturating_add(strings)
+    }
 }
 
 thread_local! {
     /// Bounded MRU cache of per-session plans, keyed by `(host_addr, session)`.
     static PLAN: RefCell<Vec<CachedPlan>> = const { RefCell::new(Vec::new()) };
+}
+
+fn trim_plan_budget(entries: &mut Vec<CachedPlan>) {
+    let mut total = entries.iter().fold(0usize, |a, e| a.saturating_add(e.heap_bytes()));
+    while entries.len() > PLAN_CACHE_CAP || (entries.len() > 1 && total > PLAN_MAX_BYTES) {
+        if let Some(evicted) = entries.pop() {
+            total = total.saturating_sub(evicted.heap_bytes());
+        }
+    }
+}
+
+/// Evicts non-running or closed-tab plans owned by `host` from the UI-thread `PLAN` MRU cache.
+pub fn rest(host: &dyn TodosHost, keep_session: &dyn Fn(&str) -> bool) {
+    let host_addr = std::ptr::from_ref(host).cast::<()>().addr();
+    PLAN.with_borrow_mut(|entries| {
+        entries.retain(|c| c.host_addr != host_addr || (keep_session(&c.session) && host.is_session_running(&c.session)));
+        if entries.is_empty() && entries.capacity() > 0 { entries.shrink_to_fit(); }
+    });
+}
+
+/// Drops all cached plans owned by `host` when its window closes.
+pub fn close(host: &dyn TodosHost) {
+    let host_addr = std::ptr::from_ref(host).cast::<()>().addr();
+    PLAN.with_borrow_mut(|entries| {
+        entries.retain(|c| c.host_addr != host_addr);
+        if entries.is_empty() && entries.capacity() > 0 { entries.shrink_to_fit(); }
+    });
+}
+
+/// Estimated heap bytes retained by the UI-thread `PLAN` MRU cache.
+pub fn plan_cache_bytes() -> usize {
+    PLAN.with_borrow(|entries| {
+        let base = entries.capacity().saturating_mul(std::mem::size_of::<CachedPlan>());
+        entries.iter().fold(base, |a, e| a.saturating_add(e.heap_bytes()))
+    })
 }
 
 /// The plan in a transcript: the latest completed `todowrite` call's todos, among the messages
@@ -218,21 +266,23 @@ fn shown_todos_rc(host: &dyn TodosHost, id: &str) -> Rc<[Todo]> {
                 if cached.summary_ver == s_ver {
                     return cached.shown();
                 }
-                let prev_summary_ver = cached.summary_ver;
-                let prev_all_ver = cached.all_ver;
+                let (prev_summary_ver, prev_all_ver, prev_vis) =
+                    (cached.summary_ver, cached.all_ver, cached.visible_len);
                 let all_ver = host.transcript_version(id);
-                let visible = &t.messages[..t.visible_len(revert)];
-                // Prefer `transcript_summary_changed_from` so high-frequency streaming text
-                // deltas cannot evict the edit ring, and scan the changed suffix backward first
-                // so same-message tool edits never rescan earlier history.
+                let vis = t.visible_len(revert);
+                let visible = &t.messages[..vis];
+                // Prefer `transcript_summary_changed_from` so streaming text deltas cannot evict
+                // the edit ring; clamping by `prev_vis` also catches newly exposed messages when
+                // an unloaded revert boundary resolves to a later index.
                 let changed_from = host
                     .transcript_summary_changed_from(id, prev_summary_ver)
                     .or_else(|| host.transcript_changed_from(id, prev_all_ver));
                 cached.summary_ver = s_ver;
                 cached.all_ver = all_ver;
+                cached.visible_len = vis;
                 match changed_from {
                     Some(low) => {
-                        let from = low.min(visible.len());
+                        let from = low.min(prev_vis).min(vis);
                         if let Some(found) = latest_plan_tool(visible, from) {
                             cached.apply_tool(Some(found));
                         } else if cached.at.is_some_and(|pos| pos >= from) {
@@ -241,35 +291,39 @@ fn shown_todos_rc(host: &dyn TodosHost, id: &str) -> Rc<[Todo]> {
                     }
                     None => cached.apply_tool(latest_plan_tool(visible, 0)),
                 }
-                return cached.shown();
+                let out = cached.shown();
+                trim_plan_budget(entries);
+                return out;
             }
             let all_ver = host.transcript_version(id);
-            let visible = &t.messages[..t.visible_len(revert)];
+            let vis = t.visible_len(revert);
             cached.summary_ver = s_ver;
             cached.all_ver = all_ver;
+            cached.visible_len = vis;
             cached.revert = revert.map(str::to_owned);
-            cached.apply_tool(latest_plan_tool(visible, 0));
-            return cached.shown();
+            cached.apply_tool(latest_plan_tool(&t.messages[..vis], 0));
+            let out = cached.shown();
+            trim_plan_budget(entries);
+            return out;
         }
         let all_ver = host.transcript_version(id);
-        let visible = &t.messages[..t.visible_len(revert)];
+        let vis = t.visible_len(revert);
         let mut entry = CachedPlan {
             host_addr,
             session: id.to_owned(),
             summary_ver: s_ver,
             all_ver,
+            visible_len: vis,
             revert: revert.map(str::to_owned),
             todos: empty_todos(),
             has_unfinished: false,
             at: None,
             tool_key: None,
         };
-        entry.apply_tool(latest_plan_tool(visible, 0));
+        entry.apply_tool(latest_plan_tool(&t.messages[..vis], 0));
         let out = entry.shown();
-        if entries.len() >= PLAN_CACHE_CAP {
-            entries.pop();
-        }
         entries.insert(0, entry);
+        trim_plan_budget(entries);
         out
     })
 }
@@ -295,42 +349,20 @@ struct SeenCheck {
 
 impl SeenCheck {
     fn matches(&self, session: &str, running: bool, has_t: bool, summary_ver: u64, revert: Option<&str>) -> bool {
-        self.session == session
-            && self.running == running
-            && self.has_transcript == has_t
-            && self.summary_ver == summary_ver
-            && self.revert.as_deref() == revert
+        self.session == session && self.running == running && self.has_transcript == has_t
+            && self.summary_ver == summary_ver && self.revert.as_deref() == revert
     }
 
-    fn update(
-        slot: &mut Option<Self>,
-        session: &str,
-        running: bool,
-        has_t: bool,
-        summary_ver: u64,
-        revert: Option<&str>,
-    ) {
-        match slot {
-            Some(c) => {
-                if c.session != session {
-                    session.clone_into(&mut c.session);
-                }
-                c.running = running;
-                c.has_transcript = has_t;
-                c.summary_ver = summary_ver;
-                if c.revert.as_deref() != revert {
-                    c.revert = revert.map(str::to_owned);
-                }
-            }
-            None => {
-                *slot = Some(Self {
-                    session: session.to_owned(),
-                    running,
-                    has_transcript: has_t,
-                    summary_ver,
-                    revert: revert.map(str::to_owned),
-                });
-            }
+    fn update(slot: &mut Option<Self>, session: &str, running: bool, has_t: bool, summary_ver: u64, revert: Option<&str>) {
+        if let Some(c) = slot {
+            if c.session != session { session.clone_into(&mut c.session); }
+            (c.running, c.has_transcript, c.summary_ver) = (running, has_t, summary_ver);
+            if c.revert.as_deref() != revert { c.revert = revert.map(str::to_owned); }
+        } else {
+            *slot = Some(Self {
+                session: session.to_owned(), running, has_transcript: has_t, summary_ver,
+                revert: revert.map(str::to_owned),
+            });
         }
     }
 }
