@@ -26,7 +26,6 @@ pub const FLAGS: &[&str] = &[
     "mcp_apps",
     "sidebar_multi_select",
     "env_secrets",
-    "go_onboarding",
 ];
 
 /// Flags only their own name turns on: `all`, `all_flags` and the build default leave them off.

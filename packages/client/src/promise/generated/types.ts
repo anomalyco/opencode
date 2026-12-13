@@ -3117,7 +3117,6 @@ export type ConfigEntry =
           mcp_apps?: boolean
           sidebar_multi_select?: boolean
           env_secrets?: boolean
-          go_onboarding?: boolean
           video_generate?:
             | boolean
             | { model?: ConfigModelShort | { providerID: string; model: string; variant?: string } }

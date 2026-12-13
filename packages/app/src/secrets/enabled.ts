@@ -1,6 +1,5 @@
-import { createServerFlag } from "@/runtime/server/flag"
+import { createEffect, type Accessor } from "solid-js"
 import type { useData } from "@/runtime/server/current"
-import type { Accessor } from "solid-js"
 
 /**
  * The server's opt-in `env_secrets` flag at a location, or at the server's default location when none is given.
@@ -10,5 +9,13 @@ export function createEnvSecretsEnabled(
   data: Accessor<ReturnType<typeof useData> | undefined>,
   directory?: Accessor<string | undefined>,
 ) {
-  return createServerFlag(data, "env_secrets", directory)
+  const ref = () => {
+    const value = directory?.()
+
+    return value ? { directory: value } : undefined
+  }
+
+  createEffect(() => void data()?.location.flags.sync(ref()).catch(() => undefined))
+
+  return () => data()?.location.flag("env_secrets", ref()) === true
 }

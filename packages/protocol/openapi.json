@@ -21681,9 +21681,6 @@
               "env_secrets": {
                 "type": "boolean"
               },
-              "go_onboarding": {
-                "type": "boolean"
-              },
               "video_generate": {
                 "anyOf": [
                   {
