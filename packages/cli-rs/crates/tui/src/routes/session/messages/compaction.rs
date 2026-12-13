@@ -202,7 +202,8 @@ impl Compaction {
         let color = if foldable && self.hover.get() { theme.text.base } else { color };
         let mut texts = Vec::new();
         match status {
-            Status::Running => {
+            // At Low the live line says it compacts, and alone spins.
+            Status::Running if !cx.groups.quiet() => {
                 self.label.add(&Spinner::new(cx.app).color(color));
             }
             Status::Failed => texts.push(Text::new(cx.app, "✗")),

@@ -1091,7 +1091,10 @@ impl Transcript {
             model.at_end() && !model.navigating
         } && inner.scroll.scroll_position().1 >= inner.bottom().floor();
         let prose = inner.prose_line().filter(|_| !following);
-        groups.revealed.set(!groups.revealed.get());
+        groups.reveal();
+        if let Some(session) = self.session() {
+            tui.tabs.set_expanded_groups(&session.0, groups.expanded.borrow().clone());
+        }
         if !prose.is_some_and(|(row, y)| self.mount_row(tui, row, y)) {
             inner.render(tui, |_| true);
         }
@@ -1244,7 +1247,7 @@ impl Model {
             let working = !self.detached
                 && (state.status(visible.session) == SessionStatus::Running
                     || Family::read(state, visible.session).active_children(state, visible.session.as_str()) > 0);
-            quiet::project(rows, lookup, &blocked, working, groups.revealed.get())
+            quiet::project(rows, lookup, &blocked, working, !self.detached, groups.revealed.get())
         } else {
             let mut specs = grouping::project(rows, lookup, groups.verbosity.get());
             grouping::partition_pending(&mut specs, &blocked, lookup);
@@ -3176,7 +3179,10 @@ impl Row {
             (Body::Usage(view), Spec::TurnUsage { messages, previous }) => {
                 view.update(cx, messages, previous.as_ref());
             }
-            (Body::Tail(view), Spec::Reply(reply)) => view.update(cx, reply),
+            // A reply that rests with nothing to say leaves no blank row either.
+            (Body::Tail(view), Spec::Reply(reply)) => {
+                self.wrapper.visible(view.update(cx, reply));
+            }
             _ => {}
         }
     }

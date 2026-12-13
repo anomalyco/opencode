@@ -174,9 +174,31 @@ impl Settings {
     }
 
     pub fn expanded(&self, id: &str, kind: Kind) -> bool {
-        self.expanded.borrow().get(id).copied().unwrap_or(
-            self.verbosity.get() == Verbosity::High && matches!(kind, Kind::Exploration | Kind::Instructions),
-        )
+        self.expanded.borrow().get(id).copied().unwrap_or_else(|| self.opens(kind))
+    }
+
+    /// A group of `kind` is open until the reader closes it: High's reads and instructions, and all of Low's revealed
+    /// work but its thoughts, which fold unless thinking shows.
+    fn opens(&self, kind: Kind) -> bool {
+        match self.verbosity.get() {
+            Verbosity::High => matches!(kind, Kind::Exploration | Kind::Instructions),
+            Verbosity::Low => self.revealed.get() && kind != Kind::Reasoning,
+            _ => false,
+        }
+    }
+
+    /// Shows or hides Low's hidden work. Shown again, it opens afresh: the folds the reader made in it go.
+    pub fn reveal(&self) {
+        let revealed = !self.revealed.get();
+        self.revealed.set(revealed);
+        if revealed {
+            // Low's groups alone are activity groups or nest below one; the other verbosities' folds stay.
+            self.expanded.borrow_mut().retain(|name, _| {
+                let mut fields = name.rsplit('\u{1f}');
+                let (level, kind) = (fields.next(), fields.next());
+                level == Some("0") && kind != Some(Kind::Activity.name())
+            });
+        }
     }
 
     pub fn compaction_expanded(&self, id: &str) -> bool {
@@ -282,6 +304,20 @@ pub fn project(rows: Vec<Spec>, index: Messages<'_>, verbosity: Verbosity) -> Ve
         }
     }
     out
+}
+
+/// Low's revealed work as the rows of one activity group: thoughts, reads and instructions in groups of their kind,
+/// the other calls as rows of their own.
+pub fn nest(specs: Vec<Spec>, index: Messages<'_>) -> Vec<Node> {
+    let mut nodes = Vec::new();
+    for spec in specs {
+        let path = match path(&spec, index, Verbosity::Low).0 {
+            [Kind::Activity, rest @ ..] => rest,
+            _ => &[],
+        };
+        append_child(&mut nodes, spec, path);
+    }
+    nodes
 }
 
 /// `partitionPending`: moves the exploration tools waiting on a permission request (by tool call ID) to the end
@@ -824,7 +860,7 @@ impl GroupView {
         let header = Header {
             icon: if expanded { "-" } else { "+" },
             label,
-            spinner: !completed,
+            spinner: !completed && self.0.spins(),
             color: if completed { HeaderColor::Warning { open: expanded } } else { HeaderColor::Base },
         };
         (Some(header), expanded.then_some(Mode::Thought))
@@ -861,7 +897,7 @@ impl GroupView {
         let header = Header {
             icon: if completed { "→" } else { "✱" },
             label: exploration_label(&tools, completed),
-            spinner: !completed,
+            spinner: !completed && self.0.spins(),
             color: HeaderColor::Muted,
         };
         (Some(header), expanded.then_some(Mode::Tool))
@@ -896,7 +932,7 @@ impl GroupView {
         let header = Header {
             icon: if expanded { "−" } else { "+" },
             label,
-            spinner: !expanded && active,
+            spinner: !expanded && active && self.0.spins(),
             color: HeaderColor::Muted,
         };
         (Some(header), expanded.then_some(Mode::Normal))
@@ -967,7 +1003,7 @@ impl GroupView {
         let header = Header {
             icon: if expanded { "−" } else { "→" },
             label,
-            spinner: !expanded && tools.iter().any(running),
+            spinner: !expanded && tools.iter().any(running) && self.0.spins(),
             color: HeaderColor::Base,
         };
         (Some(header), expanded.then_some(Mode::Normal))
@@ -1026,6 +1062,11 @@ fn instruction_files(cx: &Context<'_>, entries: &[&Spec]) -> usize {
 }
 
 impl Inner {
+    /// A running group's header spins, except at Low, where the live line alone does.
+    fn spins(&self) -> bool {
+        !self.settings.quiet()
+    }
+
     /// The rows below the header that the open body and its margin take, which closing the group takes away.
     fn body_rows(&self) -> f32 {
         if !self.open.get() {

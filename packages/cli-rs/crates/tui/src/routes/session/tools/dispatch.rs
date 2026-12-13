@@ -14,6 +14,7 @@ use unicode_width::UnicodeWidthStr;
 use super::{edit, execute, generic, inline, patch, question, read, shell, subagent, todo, write};
 use crate::dialogs::open::truncate_file_path;
 use crate::prelude::*;
+use crate::routes::session::grouping;
 use crate::routes::session::messages::images::{Images, tool_images};
 use crate::routes::session::messages::list::{Context, RowEvent, Switch};
 use crate::routes::session::permission;
@@ -384,6 +385,9 @@ struct InlineInner {
     expanded: Switch,
     painted: RefCell<Painted>,
     click: RefCell<Option<Rc<dyn Fn()>>>,
+    groups: Rc<grouping::Settings>,
+    /// Painted at Low, where the live line alone spins.
+    still: Cell<bool>,
 }
 
 enum Painted {
@@ -410,6 +414,8 @@ impl InlineTool {
             expanded: cx.toggles.switch(),
             painted: RefCell::new(Painted::None),
             click: RefCell::default(),
+            groups: cx.groups.clone(),
+            still: Cell::new(false),
         });
         inner.root.on_hover(bind!(inner, |inner, _, hovered| {
             let clickable = inner.state.borrow().as_ref().is_some_and(|state| state.clickable || state.failed());
@@ -463,7 +469,8 @@ impl InlineTool {
 
     pub fn set(&self, inline: Inline) {
         let inner = &self.0;
-        if inner.state.borrow().as_ref() == Some(&inline) {
+        let still = inner.groups.quiet();
+        if inner.still.replace(still) == still && inner.state.borrow().as_ref() == Some(&inline) {
             return;
         }
         inner.expanded.key(format!("error {}", inline.id));
@@ -487,7 +494,8 @@ impl InlineTool {
                 .child(&text.shrink(0.0).grow(0.0).max_width(Length::Percent(100.0)))
                 .child(&badge)
         };
-        let painted = if inline.spinner || !(inline.complete || inline.failed()) {
+        let done = inline.complete || inline.failed();
+        let painted = if !still && (inline.spinner || !done) {
             let text = if inline.spinner { inline.text.clone() } else { inline.pending.clone() };
             let spinner = Spinner::new(&inner.app).color(fg);
             match badge(&inner.app).filter(|_| inline.spinner) {
@@ -509,7 +517,8 @@ impl InlineTool {
             } else {
                 fg
             });
-            let text = Text::new(&inner.app, inline.text.clone()).grow(1.0).fg(if failed { error_color } else { fg });
+            let shown = if inline.spinner || done { &inline.text } else { &inline.pending };
+            let text = Text::new(&inner.app, shown.clone()).grow(1.0).fg(if failed { error_color } else { fg });
             if inline.denied() {
                 icon.strikethrough();
                 text.strikethrough();
@@ -621,6 +630,9 @@ struct BlockInner {
     colors: Cell<BlockColors>,
     hover: Cell<bool>,
     click: RefCell<Option<Rc<dyn Fn()>>>,
+    groups: Rc<grouping::Settings>,
+    /// Painted at Low, where the live line alone spins.
+    still: Cell<bool>,
 }
 
 impl BlockTool {
@@ -656,6 +668,8 @@ impl BlockTool {
             colors: Cell::default(),
             hover: Cell::new(false),
             click: RefCell::default(),
+            groups: cx.groups.clone(),
+            still: Cell::new(false),
         });
         inner.root.on_hover(bind!(inner, |inner, _, hovered| {
             let clickable = inner.state.borrow().as_ref().is_some_and(|state| state.clickable);
@@ -701,6 +715,11 @@ impl BlockTool {
         self.0.colors.set(colors);
     }
 
+    /// The block paints at Low, where only the live line spins: its view's own spinners stay still too.
+    pub fn still(&self) -> bool {
+        self.0.groups.quiet()
+    }
+
     /// Shows the children column when it has a visible child (an empty one would add a gap).
     pub fn show_children(&self, visible: bool) {
         self.0.children.visible(visible);
@@ -726,9 +745,11 @@ impl BlockTool {
 
     pub fn set(&self, block: Block) {
         let inner = &self.0;
-        if inner.state.borrow().as_ref() == Some(&block) {
+        let still = self.still();
+        if inner.still.replace(still) == still && inner.state.borrow().as_ref() == Some(&block) {
             return;
         }
+        let spins = block.spinner && !still;
         let theme = &inner.theme.get();
         if !block.clickable {
             inner.hover.set(false);
@@ -743,7 +764,7 @@ impl BlockTool {
         let mut widgets = (None, Vec::new());
         match &block.header {
             Header::None => {}
-            Header::Title(title) if block.spinner => {
+            Header::Title(title) if spins => {
                 let spinner = spinner(title);
                 inner.header.add(&spinner);
                 widgets.0 = Some(spinner);
@@ -754,7 +775,7 @@ impl BlockTool {
                 widgets.1.push(text);
             }
             Header::Path { label, value } => {
-                if block.spinner {
+                if spins {
                     let spinner = spinner(label).shrink(0.0);
                     inner.header.add(&spinner);
                     widgets.0 = Some(spinner);
@@ -763,7 +784,7 @@ impl BlockTool {
                     inner.header.add(&text);
                     widgets.1.push(text);
                 }
-                let max = (block.width - 6 - label.width() as i64 - if block.spinner { 2 } else { 0 }).max(2);
+                let max = (block.width - 6 - label.width() as i64 - if spins { 2 } else { 0 }).max(2);
                 let text =
                     Text::new(&inner.app, truncate_file_path(value, max)).fg(fg).wrap(WrapMode::None).truncate(true);
                 inner.header.add(&text);

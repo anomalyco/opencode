@@ -34,12 +34,15 @@ struct State {
     done: bool,
     duration: Option<String>,
     hide: bool,
+    /// Low's revealed thought, which does not spin: the live line alone does.
+    still: bool,
     header: Option<Header>,
 }
 
 #[derive(Clone, PartialEq)]
 struct Header {
     done: bool,
+    still: bool,
     open: bool,
     toggleable: bool,
     title: Option<String>,
@@ -148,6 +151,7 @@ impl Reasoning {
         state.done = done;
         state.duration = done.then(|| duration(end.map_or(0.0, |end| (end - start).max(0.0))));
         state.hide = cx.hide_thinking;
+        state.still = cx.groups.quiet();
         drop(state);
         self.0.layout();
     }
@@ -165,6 +169,7 @@ impl Inner {
         self.body.padding_edge(Edge::Left, if state.hide { 3 } else { 1 });
         let header = Header {
             done: state.done,
+            still: state.still,
             open,
             toggleable: state.hide,
             title: (state.hide && !self.expanded.get()).then(|| self.markdown.with_markdown(summary)).flatten(),
@@ -191,13 +196,13 @@ impl Inner {
             return;
         }
         self.header.clear();
-        if header.done {
+        if header.done || header.still {
             let row = View::new(&self.app).row();
             let mut texts = Vec::new();
             if header.toggleable {
                 texts.push(Text::new(&self.app, if header.open { "-" } else { "+" }).width(2).shrink(0.0).fg(fg));
             }
-            let mut text = "Thought".to_owned();
+            let mut text = if header.done { "Thought" } else { "Thinking" }.to_owned();
             if header.title.is_some() || header.duration.is_some() {
                 text.push_str(": ");
             }
