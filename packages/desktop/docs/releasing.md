@@ -46,7 +46,7 @@ Inside `publish-desktop`, each available platform delta artifact is downloaded n
 
 Clients stream the matching `.ocpatch`, verify its exact size and SHA-256 against the HTTPS manifest, fail-closed validate `from_sha256` and `to_sha256` in the patch header, reconstruct the new release directly from the running install directory in O(1) RAM while verifying every output file's exact size and SHA-256 (archive container bytes are never reconstructed), confirm the reconstructed app version, and run full OS code-signature verification (`codesign --verify --deep --strict` + Gatekeeper on macOS; Authenticode `WinVerifyTrust` on every `.exe`/`.dll` on Windows). Any failure falls back cleanly into a fresh staging directory to download the full `.tar.zst` archive, then the legacy `.zip`.
 
-Linux uses manual downloads; its packages are built on Ubuntu 24.04. Set the AppImage's executable bit before launching it (`chmod +x`). The release registry authorizes the artifact and channels; adding a target requires no registry change.
+Linux packages are built on Ubuntu 24.04. Set the AppImage's executable bit before launching it (`chmod +x`). Dev AppImages embed `gh-releases-zsync` update information and ship sibling `.AppImage.zsync` files on GitHub releases so external AppImage managers (such as AppImageUpdate and Gear Lever) can check for and delta-update to newer dev builds; `.deb` and `.rpm` packages remain manual downloads. The release registry authorizes the artifact and channels; adding a target requires no registry change.
 
 ## Comparison with the official desktop
 
@@ -57,7 +57,7 @@ Source: [official release workflow](https://github.com/anomalyco/opencode/blob/3
 | Cadence | Six-hour dev schedule; beta on push; dispatch from dev for latest | Six-hour dev schedule with app-change gate; dispatch for dev or check |
 | macOS | arm64 + x64 DMG and ZIP; legacy `.app.tar.gz` on latest | arm64 + x64 DMG and ZIP |
 | Windows | x64 + arm64 signed installer EXE | x64 + arm64 signed setup EXE and signed application ZIP |
-| Linux | x64 + arm64 AppImage, DEB, RPM; per-architecture Electron update feeds | Same architectures and packages; manual updates |
+| Linux | x64 + arm64 AppImage, DEB, RPM; per-architecture Electron update feeds | Same architectures and packages; AppImage `.zsync` metadata on GitHub releases, manual DEB/RPM updates |
 | Signing | Apple Developer ID and notarization; Azure Authenticode; unsigned Linux packages | Same signing policy; every artifact checked against the producing job's SHA256SUMS digest |
 | Publishing | `opencode.ai/files` (R2); `desktop` / distribution `opencode` at `opencode.ai/update`; `dev`, `beta`, `latest` | `anoma.ly/release/opencode/desktop-rune`, `dev` only, mirrored to GitHub releases; target names in the links above |
 

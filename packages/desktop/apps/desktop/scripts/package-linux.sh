@@ -31,7 +31,8 @@ esac
 stem="$out/OpenCode-Rune-$version-linux-$arch"
 work=$(mktemp -d "$out/.package.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
-repo_root=$(realpath "$(dirname "$0")/../../..")
+script_dir=$(cd "$(dirname "$0")" && pwd)
+repo_root=$(realpath "$script_dir/../../..")
 root=$work/root
 # Standard hicolor-icon-theme sizes (freedesktop hicolor index.theme stops at 512x512; 1024x1024
 # is not listed in index.theme so KDE/GTK icon loaders ignore it).
@@ -254,6 +255,15 @@ fetch_appimage_runtime() {
 
 fetch_appimage_runtime "$work/runtime"
 echo "$runtime_sha  $work/runtime" | sha256sum --check --status
+# Embed AppImage update information for dev builds (published to GitHub Releases as `latest`) so
+# AppImageUpdate and Gear Lever can discover and delta-update to newer dev AppImages. PR, branch,
+# and local builds skip it so they never point at the dev release stream.
+appimage_update_info=""
+if [[ $OPENCODE_RUNE_BUILD_CHANNEL == dev ]]; then
+  command -v python3 >/dev/null 2>&1 || { echo "package-linux: python3 not found" >&2; exit 1; }
+  appimage_update_info="gh-releases-zsync|anomalyco|opencode-rune|latest|OpenCode-Rune-*-linux-$arch.AppImage.zsync"
+  python3 "$script_dir/make-zsync.py" embed-update-info "$work/runtime" "$appimage_update_info"
+fi
 mkdir "$work/AppDir"
 cp -al "$root/usr" "$work/AppDir/"
 # Break the hardlink from $root/usr/$desktop so AppImage keeps a relative Exec while .deb/.rpm keep /usr/bin/$slug.
@@ -287,6 +297,18 @@ mksquashfs "$work/AppDir" "$work/app.squashfs" -root-owned -noappend -sort "$wor
 cat "$work/runtime" "$work/app.squashfs" > "$stem.AppImage"
 chmod +x "$stem.AppImage"
 [[ $(cd "$work" && "$stem.AppImage" --appimage-extract-and-run --version) == "$expected" ]]
+if [[ -n $appimage_update_info ]]; then
+  [[ $("$stem.AppImage" --appimage-updateinformation) == "$appimage_update_info" ]]
+  if command -v zsyncmake >/dev/null 2>&1; then
+    zsyncmake -u "$(basename "$stem").AppImage" -o "$stem.AppImage.zsync" "$stem.AppImage"
+  else
+    python3 "$script_dir/make-zsync.py" generate \
+      --url "$(basename "$stem").AppImage" \
+      --output "$stem.AppImage.zsync" \
+      "$stem.AppImage"
+  fi
+  python3 "$script_dir/make-zsync.py" verify "$stem.AppImage" "$stem.AppImage.zsync"
+fi
 
 # Deterministic .tar.zst preserving the $root/usr tree (bin/$slug, share/$slug/opencode-cli,
 # share/applications/..., share/icons/hicolor/...) for unpacked installs and ocpatch-v1 binary
