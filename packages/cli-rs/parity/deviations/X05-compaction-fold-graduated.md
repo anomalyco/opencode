@@ -18,7 +18,9 @@ and completed ones without a summary, show as before.
 
 ## Reason
 
-User decision: "No reason to put this behind an experiment there." The TypeScript TUI keeps the experiment, opt-in.
+A compaction summary can run for several screens, and in a long session it pushes the conversation around it out of
+reach. The native client keeps each finished summary on one line until the reader opens it. At High verbosity, where
+the reader asked to see everything, summaries start open. The TypeScript TUI keeps the experiment, opt-in.
 `parity/component/E.18a-settings.tsx` records the Experiments dialog with the same registry as Rust, without the
 `compaction_fold` entry. The P-APP scenarios that show a completed compaction (`E.6b/messages`, `E.8/find`) are
 recorded with the experiment on, and `parity/sim/run.ts` turns it on for both sides of a P-TUI scenario.

@@ -42,11 +42,8 @@ await renderComponent({
 // The Rust client graduated `new-designs` (parity/deviations/X02-new-designs-graduated.md) and `compaction_fold`
 // (X05-compaction-fold-graduated.md): its registry drops the entries, as packages/tui/AGENTS.md describes graduating.
 // The dialog is recorded with the same registry.
-for (const id of ["new-designs", "compaction_fold"])
-  registry.splice(
-    registry.findIndex((experiment) => experiment.id === id),
-    1,
-  )
+const graduated = ["new-designs", "compaction_fold"]
+registry.splice(0, registry.length, ...registry.filter((experiment) => !graduated.includes(experiment.id)))
 const experiments = {
   width: 80,
   height: 24,
