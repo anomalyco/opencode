@@ -59,6 +59,19 @@ export function notice(output: Pick<Output, "exit" | "signal" | "timeout" | "kil
     return `Exit code: ${exitCode(output)}`
 }
 
+/**
+ * Splits a finished command's text, its output followed by `notice`, into the two, so a preview that keeps only the
+ * start of the output can still say how the command ended. Text without such a notice at its end is all output.
+ */
+export function splitNotice(text: string): { output: string; notice?: string } {
+  const at = text.lastIndexOf("\n\n")
+  if (at === -1) return { output: text }
+  const tail = text.slice(at + 2)
+  if (!/^(?:(?:Command timed out[^\n]*\n)?Exit code: [^\n]+|Command was killed(?::[\s\S]*)?)$/.test(tail))
+    return { output: text }
+  return { output: text.slice(0, at), notice: tail }
+}
+
 // A signal reads as the shell's 128 + signal number convention, followed by its name.
 function exitCode(output: Pick<Output, "exit" | "signal">) {
   if (output.exit !== undefined) return output.exit

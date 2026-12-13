@@ -327,6 +327,50 @@ describe("WaitTool", () => {
     }),
   )
 
+  env.it.live("keeps a long shell result's exit notice after the truncated preview", () =>
+    Effect.gen(function* () {
+      const waitTool = yield* registerWait
+      const sessions = yield* Session.Service
+      const inbox = yield* SessionInbox.Service
+      const cases = [
+        // Over the line cap.
+        { output: Array.from({ length: 300 }, (_, i) => `line ${i + 1}`).join("\n"), notice: "Exit code: 7" },
+        {
+          output: Array.from({ length: 300 }, (_, i) => `line ${i + 1}`).join("\n"),
+          notice: "Command was killed: the process daemon stopped",
+        },
+        // Over the character cap in few lines.
+        {
+          output: Array.from({ length: 10 }, (_, i) => `line ${i + 1} ${"x".repeat(1_000)}`).join("\n"),
+          notice: "Exit code: 2",
+        },
+      ]
+      for (const [index, item] of cases.entries()) {
+        const session = yield* sessions.create({
+          title: `wait-shell-notice-${index}`,
+          location: { directory: AbsolutePath.make("/project") },
+        })
+        yield* inbox.admit({
+          id: SessionMessage.ID.make(`msg_long_shell_${index}`),
+          sessionID: session.id,
+          item: {
+            type: "synthetic",
+            delivery: "steer",
+            payload: SessionInbox.SyntheticPayload.make({
+              text: `<background-result kind="shell" id="sh_long_${index}" state="completed" command="build">\n${item.output}\n\n${item.notice}\n</background-result>`,
+              metadata: { source: "shell", jobID: `sh_long_${index}`, state: "completed" },
+            }),
+          },
+        })
+
+        const output = String((yield* waitTool!.execute({}, ctxFor(session.id))).output)
+        expect(output).toContain("[output truncated to preview; full output saved to")
+        expect(output).not.toContain("line 151")
+        expect(output.endsWith(`]\n\n${item.notice}`)).toBe(true)
+      }
+    }),
+  )
+
   env.it.live("ignores queued prompts until promoted to steer", () =>
     Effect.gen(function* () {
       const waitTool = yield* registerWait

@@ -9,6 +9,7 @@ import { waitOffered } from "../wait-guidance.js"
 import { Job } from "../../job.js"
 import type { JobList } from "../../job/list.js"
 import { Session } from "../../session.js"
+import { ShellResult } from "../../shell/result.js"
 import type { SessionInbox } from "../../session/inbox.js"
 import { ToolOutput } from "../../tool-output.js"
 
@@ -62,10 +63,13 @@ const extractBackgroundBody = (text: string): string => {
   return match ? (match[1] ?? "") : text
 }
 
-const capInlineOutput = Effect.fnUntraced(function* (toolOutput: ToolOutput.Interface, text: string) {
+// A shell job's text ends with how the command exited; the preview keeps that notice after the cut, so a failed
+// command does not read as a success.
+const capInlineOutput = Effect.fnUntraced(function* (toolOutput: ToolOutput.Interface, text: string, shell: boolean) {
   const lines = text.split("\n")
   if (lines.length <= INLINE_MAX_LINES && text.length <= INLINE_MAX_CHARS) return text
-  const byLines = lines.slice(0, INLINE_MAX_LINES).join("\n")
+  const { output, notice } = shell ? ShellResult.splitNotice(text) : { output: text, notice: undefined }
+  const byLines = output.split("\n").slice(0, INLINE_MAX_LINES).join("\n")
   const preview = byLines.length <= INLINE_MAX_CHARS ? byLines : byLines.slice(0, INLINE_MAX_CHARS)
   const existingPath = /full output saved to ([^\s\]\)]+)/i.exec(text)?.[1]
   const savedPath =
@@ -76,7 +80,7 @@ const capInlineOutput = Effect.fnUntraced(function* (toolOutput: ToolOutput.Inte
   const suffix = savedPath
     ? `\n\n[output truncated to preview; full output saved to ${savedPath}]`
     : "\n\n[output truncated to preview]"
-  return `${preview}${suffix}`
+  return `${preview}${suffix}${notice ? `\n\n${notice}` : ""}`
 })
 
 const formatRunningList = (running: ReadonlyArray<JobList.Item>, now: number): string | undefined => {
@@ -92,6 +96,8 @@ type FinishedEntry = {
   readonly status: string
   readonly durationMs?: number
   readonly body?: string
+  /** The body is a shell command's result, which may end with its exit notice. */
+  readonly shell?: boolean
 }
 
 export const Plugin = {
@@ -192,6 +198,7 @@ export const Plugin = {
                       id: jobID,
                       status: typeof meta?.state === "string" ? meta.state : "completed",
                       body: extractBackgroundBody(item.payload.text),
+                      shell: meta?.source === "shell",
                     })
                   }
                 }
@@ -228,6 +235,7 @@ export const Plugin = {
                     durationMs:
                       info.completed_at !== undefined ? Math.max(0, info.completed_at - info.started_at) : undefined,
                     body: info.output ?? info.error ?? "",
+                    shell: info.type === "shell",
                   })
                 }
 
@@ -272,7 +280,9 @@ const render = Effect.fnUntraced(function* (input: {
 
   for (const entry of input.finished) {
     const duration = entry.durationMs !== undefined ? `, took ${formatElapsed(entry.durationMs)}` : ""
-    const body = entry.body?.trim() ? yield* capInlineOutput(input.toolOutput, entry.body) : "(no output)"
+    const body = entry.body?.trim()
+      ? yield* capInlineOutput(input.toolOutput, entry.body, entry.shell === true)
+      : "(no output)"
     sections.push(`Job ${entry.id} (${entry.status}${duration}):\n${body}`)
   }
 
