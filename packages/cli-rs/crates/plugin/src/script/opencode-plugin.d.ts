@@ -1480,6 +1480,7 @@ declare module "opencode:plugin" {
       model_promotions?: boolean
       model_speeds?: boolean
       full_codemode?: boolean
+      codemode_wait?: boolean
       codemode_repl?: boolean
       codemode_shell_timeout?: boolean
       codemode_agents?: boolean
