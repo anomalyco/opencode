@@ -70,7 +70,7 @@ pub struct Pal {
     pub inline_code_bg: Color,
     pub selection: Color,
     /// A text field's selection: pastel OS accent wash with un-inverted text (neutral wash when
-    /// unfocused); high-contrast `bg_accent` + `text-text-contrast` in the contrast theme.
+    /// unfocused); `bg_accent` + `text-text-contrast` in the contrast theme or raised contrast.
     pub field_selection: rune::SelectionStyle,
     /// The timeline's selection (`quote-highlight.css`): `blue-1100` at 10% in light, `blue-400`
     /// at 25% in dark, the text keeping its colour.
@@ -546,7 +546,7 @@ fn build(theme: usize, generation: u64, dark: bool, raised: bool, readable: bool
         // color-mix(in oklch, text-base 8%, transparent)
         inline_code_bg: t.alpha(text, 0.08),
         selection: t.alpha(c("text-text-accent"), 0.3),
-        field_selection: crate::field_selection::field_selection(dark, active_sel, is_contrast(theme).then(|| (bg_accent, c("text-text-contrast"))), |c, a| t.alpha(c, a)),
+        field_selection: crate::field_selection::field_selection(dark, active_sel, (is_contrast(theme) || (raised && !cfg!(target_os = "macos"))).then(|| (bg_accent, c("text-text-contrast"))), |c, a| t.alpha(c, a)),
         timeline_selection: if dark { t.alpha(c("blue-400"), 0.25) } else { t.alpha(c("blue-1100"), 0.1) },
         cancelled: pick("state-fg-warning", "yellow-900"),
         avatar_fg: c("avatar-fg"),

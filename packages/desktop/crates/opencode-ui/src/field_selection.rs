@@ -72,7 +72,7 @@ pub(crate) fn field_selection(
     alpha: impl Fn(Color, f32) -> Color,
 ) -> rune::SelectionStyle {
     if let Some((hi_bg, hi_fg)) = contrast {
-        return rune::SelectionStyle::new(hi_bg).ink(hi_fg);
+        return rune::SelectionStyle::new(hi_bg).ink(hi_fg).inactive(hi_bg, Some(hi_fg));
     }
     let raw = active.0;
     let hi = if raw.a < 1.0 { alpha(Color { a: 1.0, ..raw }, raw.a) } else { raw };
