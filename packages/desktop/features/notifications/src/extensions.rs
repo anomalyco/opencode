@@ -29,8 +29,13 @@ pub fn clear_all_extensions(host: &mut dyn NotificationsHost) -> Vec<(String, St
             .cloned()
             .collect()
     });
-    let SinkState::Ready(sink) = &mut host.notifier_mut().state else {
-        return Vec::new();
+    let mut sink = if host.notifier().shows() {
+        match &mut host.notifier_mut().state {
+            SinkState::Ready(sink) => Some(sink.as_mut()),
+            _ => None,
+        }
+    } else {
+        None
     };
     COORDINATOR.with_borrow_mut(|c| {
         let mut cleared = Vec::new();
@@ -38,7 +43,9 @@ pub fn clear_all_extensions(host: &mut dyn NotificationsHost) -> Vec<(String, St
             if *owner != window && !gone.contains(owner) {
                 return true;
             }
-            sink.remove(os_id);
+            if let Some(sink) = sink.as_mut() {
+                sink.remove(os_id);
+            }
             if *owner == window {
                 cleared.push((ext.clone(), notif.clone()));
             }
@@ -46,6 +53,39 @@ pub fn clear_all_extensions(host: &mut dyn NotificationsHost) -> Vec<(String, St
         });
         cleared
     })
+}
+
+/// Clears tracked browser-extension notifications for this window (and any closed windows) when
+/// the OS notification sink becomes unavailable, forwarding closed notifications to the window's
+/// browser engine if active so `has_extension_notifications()` never stays stuck `true` and blocks
+/// the browser quiet poll path.
+pub(crate) fn on_sink_lost(host: &dyn NotificationsHost) {
+    let window = host.window_id();
+    let notify_engine = host.takes_extension_clicks();
+    COORDINATOR.with_borrow_mut(|c| {
+        if !c.ext_shown.is_empty() {
+            let mut evicted = Vec::new();
+            c.ext_shown.retain(|(_, ext, notif, owner)| {
+                if owner == window {
+                    if notify_engine {
+                        evicted.push((owner.clone(), ext.clone(), notif.clone()));
+                    }
+                    return false;
+                }
+                host.window_exists(owner)
+            });
+            c.ext_evicted.extend(evicted);
+        }
+        if !c.ext_evicted.is_empty() {
+            c.ext_evicted.retain(|(owner, ..)| {
+                if owner == window {
+                    notify_engine
+                } else {
+                    host.window_exists(owner)
+                }
+            });
+        }
+    });
 }
 
 /// The extension toasts the cap pushed out that this window's engine posted, to tell it they
@@ -94,6 +134,7 @@ pub fn post_extension(
     ext_id: &str,
     notif_id: &str,
 ) -> bool {
+    crate::ensure_sink(host);
     if !extension_notifications_allowed(host) {
         return false;
     }

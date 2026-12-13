@@ -45,6 +45,10 @@ pub fn post_plugin_os(host: &mut dyn NotificationsHost, notice: &PluginNotice<'_
     if !allowed || host.is_window_focused() {
         return false;
     }
+    crate::ensure_sink(host);
+    if !host.notifier().shows() {
+        return false;
+    }
     let window = host.window_id().to_owned();
     let SinkState::Ready(sink) = &mut host.notifier_mut().state else {
         return false;
@@ -100,13 +104,20 @@ pub fn clear_plugin_notifications(host: &mut dyn NotificationsHost, plugin_id: &
         return;
     }
     let window = host.window_id().to_owned();
-    let SinkState::Ready(sink) = &mut host.notifier_mut().state else {
-        return;
+    let mut sink = if host.notifier().shows() {
+        match &mut host.notifier_mut().state {
+            SinkState::Ready(sink) => Some(sink.as_mut()),
+            _ => None,
+        }
+    } else {
+        None
     };
     COORDINATOR.with_borrow_mut(|c| {
         c.plugin_shown.retain(|(os_id, owner_plugin, owner_window)| {
             if owner_plugin == plugin_id && *owner_window == window {
-                sink.remove(os_id);
+                if let Some(sink) = sink.as_mut() {
+                    sink.remove(os_id);
+                }
                 return false;
             }
             true

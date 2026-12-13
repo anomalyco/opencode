@@ -74,6 +74,7 @@ fn request(ty: &str, data: &Value, sid: &str) -> Option<(Kind, &'static str, Str
 /// `claim` receives whether this window decided to post and returns `true` when this window won
 /// the per-event claim across windows (e.g. `StreamEvent::take(&e.notice, want)`).
 pub fn notify_event(host: &mut dyn NotificationsHost, ty: &str, data: &Value, sid: &str, running_child: bool, claim: &mut dyn FnMut(bool) -> bool) -> bool {
+    crate::ensure_sink(host);
     if !host.notifier().shows() {
         return false;
     }
