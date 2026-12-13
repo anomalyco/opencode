@@ -7,26 +7,26 @@ use crate::{App, Route, Source, flag};
 
 /// How [`App::open_with`] commits motion on the frame a route switches to a session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum OpenCommit {
-    Settle,
-    KeepMotion,
-}
+pub(crate) enum OpenCommit { Settle, KeepMotion }
 
 /// Whether an open came from a fresh click/tap (`Immediate`) or a held-key navigation repeat
 /// (`RapidRepeat`), which switches the visible route and timeline immediately while coalescing
 /// invisible background HTTP/RPC fan-out until repeats settle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum OpenMode {
-    Immediate,
-    RapidRepeat,
-}
+pub(crate) enum OpenMode { Immediate, RapidRepeat }
 
-/// Whether [`crate::plugin_host::native::diff::prepare_route`] still needs to run when
-/// deferred background route side effects settle.
+/// Whether [`crate::plugin_host::native::diff::prepare_route`] still needs to run on settle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum DiffPrefetch {
-    Deferred,
-    AlreadyPrepared,
+pub(crate) enum DiffPrefetch { Deferred, AlreadyPrepared }
+
+/// Whether boot-preview hydration and [`App::open_page`] still need to run on settle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PageLoad { Deferred, Done }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SideEffectsTarget {
+    Session { server: opencode_kit::servers::ServerKey, session: String, diff: DiffPrefetch, page: PageLoad },
+    Draft { server: opencode_kit::servers::ServerKey, id: String },
 }
 
 /// Delay after the last held-key repeat before firing deferred background HTTP/RPC fan-out.
@@ -36,8 +36,9 @@ const ROUTE_SIDE_EFFECTS_DUE_EPS_SECS: f64 = 1e-4;
 /// Replaceable, cancellable per-window wake key for settled route side effects (`"rt_sidef"`).
 const ROUTE_SIDE_EFFECTS_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x7274_5f73_6964_6566);
 
-/// Explicit state machine deferring and coalescing non-visual background HTTP/RPC route side
-/// effects:
+/// Explicit state machine deferring and coalescing non-visual background route side effects
+/// across all live route transitions (sessions with or without `requests`, starting sessions,
+/// and drafts):
 /// - `ArmedImmediate` defers `OpenMode::Immediate` non-visual fan-out until the tick after the
 ///   switched tab's frame presents (`tx.wake_after(Duration::ZERO)`), keeping click-handler
 ///   latency free of background RPCs while preserving synchronous fixture/headless execution.
@@ -47,40 +48,14 @@ const ROUTE_SIDE_EFFECTS_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x7274_5f7
 pub(crate) enum PendingRouteSideEffects {
     #[default]
     Idle,
-    ArmedImmediate {
-        server: opencode_kit::servers::ServerKey,
-        session: String,
-        diff: DiffPrefetch,
-        armed_at: f64,
-        armed_view_run: u64,
-    },
-    Armed {
-        server: opencode_kit::servers::ServerKey,
-        session: String,
-        diff: DiffPrefetch,
-        settle_at: f64,
-    },
+    ArmedImmediate { target: SideEffectsTarget, armed_at: f64, armed_view_run: u64 },
+    Armed { target: SideEffectsTarget, settle_at: f64 },
 }
 
 enum SideEffectsEvent {
-    ArmImmediate {
-        server: opencode_kit::servers::ServerKey,
-        session: String,
-        diff: DiffPrefetch,
-        now: f64,
-        view_run: u64,
-    },
-    Arm {
-        server: opencode_kit::servers::ServerKey,
-        session: String,
-        diff: DiffPrefetch,
-        now: f64,
-    },
-    Poll {
-        now: f64,
-        view_run: u64,
-        route_matches: bool,
-    },
+    ArmImmediate { target: SideEffectsTarget, now: f64, view_run: u64 },
+    Arm { target: SideEffectsTarget, now: f64 },
+    Poll { now: f64, view_run: u64, route_matches: bool },
     Cancel,
 }
 
@@ -89,11 +64,7 @@ enum SideEffectsEffect {
     WakeAt(f64),
     WakeNextTick,
     CancelWake,
-    Run {
-        session: String,
-        diff: DiffPrefetch,
-        mark_seen: bool,
-    },
+    Run { target: SideEffectsTarget, mark_seen: bool },
 }
 
 fn is_due(now: f64, settle_at: f64) -> bool {
@@ -107,29 +78,23 @@ fn is_immediate_due(now: f64, armed_at: f64, view_run: u64, armed_view_run: u64)
 impl PendingRouteSideEffects {
     fn step(&mut self, event: SideEffectsEvent) -> SideEffectsEffect {
         match event {
-            SideEffectsEvent::ArmImmediate { server, session, diff, now, view_run } => {
-                *self = Self::ArmedImmediate {
-                    server,
-                    session,
-                    diff,
-                    armed_at: now,
-                    armed_view_run: view_run,
-                };
+            SideEffectsEvent::ArmImmediate { target, now, view_run } => {
+                *self = Self::ArmedImmediate { target, armed_at: now, armed_view_run: view_run };
                 SideEffectsEffect::WakeNextTick
             }
-            SideEffectsEvent::Arm { server, session, diff, now } => {
+            SideEffectsEvent::Arm { target, now } => {
                 let due = now
                     .is_finite()
                     .then(|| now.max(0.0) + ROUTE_SIDE_EFFECTS_DELAY_SECS)
                     .filter(|d| d.is_finite());
                 match due {
                     Some(settle_at) => {
-                        *self = Self::Armed { server, session, diff, settle_at };
+                        *self = Self::Armed { target, settle_at };
                         SideEffectsEffect::WakeAt(settle_at)
                     }
                     None => {
                         *self = Self::Idle;
-                        SideEffectsEffect::Run { session, diff, mark_seen: true }
+                        SideEffectsEffect::Run { target, mark_seen: true }
                     }
                 }
             }
@@ -143,18 +108,20 @@ impl PendingRouteSideEffects {
                     if is_immediate_due(now, *armed_at, view_run, *armed_view_run) =>
                 {
                     match std::mem::take(self) {
-                        Self::ArmedImmediate { session, diff, .. } => {
-                            SideEffectsEffect::Run { session, diff, mark_seen: false }
+                        Self::ArmedImmediate { target, .. } => {
+                            SideEffectsEffect::Run { target, mark_seen: false }
                         }
                         Self::Armed { .. } | Self::Idle => SideEffectsEffect::None,
                     }
                 }
-                Self::Armed { settle_at, .. } if is_due(now, *settle_at) => match std::mem::take(self) {
-                    Self::Armed { session, diff, .. } => {
-                        SideEffectsEffect::Run { session, diff, mark_seen: true }
+                Self::Armed { settle_at, .. } if is_due(now, *settle_at) => {
+                    match std::mem::take(self) {
+                        Self::Armed { target, .. } => {
+                            SideEffectsEffect::Run { target, mark_seen: true }
+                        }
+                        Self::ArmedImmediate { .. } | Self::Idle => SideEffectsEffect::None,
                     }
-                    Self::ArmedImmediate { .. } | Self::Idle => SideEffectsEffect::None,
-                },
+                }
                 Self::ArmedImmediate { .. } => SideEffectsEffect::WakeNextTick,
                 Self::Armed { .. } => SideEffectsEffect::None,
             },
@@ -169,7 +136,32 @@ impl PendingRouteSideEffects {
 pub(crate) static PENDING_SIDE_EFFECTS: opencode_kernel::Slot<PendingRouteSideEffects> =
     opencode_kernel::Slot::new();
 
+fn sync_files_route_defer(s: &App) {
+    let Some(pane) = s.kernel.slots.try_untracked(&crate::files::FILES) else { return };
+    let state = match s.kernel.slots.untracked(&PENDING_SIDE_EFFECTS) {
+        PendingRouteSideEffects::Idle => None,
+        PendingRouteSideEffects::ArmedImmediate { .. } => Some(crate::files::poll::RouteSettleDefer::Immediate),
+        PendingRouteSideEffects::Armed { settle_at, .. } => Some(crate::files::poll::RouteSettleDefer::Until { settle_at: *settle_at }),
+    };
+    crate::files::poll::set_route_settle_defer(pane, state);
+}
+
+fn route_matches_target(s: &App, target: &SideEffectsTarget) -> bool {
+    let active = crate::servers::runtime::active(s);
+    match (target, rune::Tracked::untracked(&s.route)) {
+        (
+            SideEffectsTarget::Session { server, session, .. },
+            Route::Session { server: cur_server, id: cur_id },
+        ) => cur_server == server && cur_server == active && cur_id == session,
+        (SideEffectsTarget::Draft { server, id }, Route::Draft(cur_id)) => {
+            server == active && cur_id == id
+        }
+        _ => false,
+    }
+}
+
 fn apply_side_effects_effect(s: &mut App, effect: SideEffectsEffect, tx: &mut Tx) -> bool {
+    sync_files_route_defer(s);
     match effect {
         SideEffectsEffect::None => false,
         SideEffectsEffect::WakeAt(due) => {
@@ -185,13 +177,23 @@ fn apply_side_effects_effect(s: &mut App, effect: SideEffectsEffect, tx: &mut Tx
             tx.cancel_wake(ROUTE_SIDE_EFFECTS_WAKE_KEY);
             false
         }
-        SideEffectsEffect::Run { session, diff, mark_seen } => {
+        SideEffectsEffect::Run { target, mark_seen } => {
             tx.cancel_wake(ROUTE_SIDE_EFFECTS_WAKE_KEY);
-            if mark_seen {
-                let root = crate::launch::saved::page_tab::root_of(s, &session).to_owned();
-                crate::notifications::seen(s, &root);
+            match target {
+                SideEffectsTarget::Session { session, diff, page, .. } => {
+                    if mark_seen {
+                        let root = crate::launch::saved::page_tab::root_of(s, &session).to_owned();
+                        crate::notifications::seen(s, &root);
+                    }
+                    s.run_route_side_effects(&session, diff, page, tx);
+                }
+                SideEffectsTarget::Draft { .. } => {
+                    if s.can_reveal_outside() && !s.draft_dir().is_empty() {
+                        let dir = s.draft_dir().to_owned();
+                        let _ = s.pinned_local_root(&dir);
+                    }
+                }
             }
-            s.run_route_side_effects(&session, diff);
             true
         }
     }
@@ -205,16 +207,68 @@ pub(crate) fn is_side_effects_armed(
 ) -> bool {
     matches!(
         s.kernel.slots.untracked(&PENDING_SIDE_EFFECTS),
-        PendingRouteSideEffects::Armed { server: armed_srv, session: armed_sid, .. }
-            | PendingRouteSideEffects::ArmedImmediate { server: armed_srv, session: armed_sid, .. }
-            if armed_srv == server && armed_sid == session
+        PendingRouteSideEffects::Armed {
+            target: SideEffectsTarget::Session { server: armed_srv, session: armed_sid, .. },
+            ..
+        } | PendingRouteSideEffects::ArmedImmediate {
+            target: SideEffectsTarget::Session { server: armed_srv, session: armed_sid, .. },
+            ..
+        } if armed_srv == server && armed_sid == session
     )
 }
 
-/// Cancels any armed deferred route side-effect timer (used when switching to a draft tab or
+/// Whether boot-preview hydration and `open_page` are deferred for `(server, session)`.
+pub(crate) fn is_page_load_deferred(s: &App, server: &opencode_kit::servers::ServerKey, session: &str) -> bool {
+    matches!(
+        s.kernel.slots.untracked(&PENDING_SIDE_EFFECTS),
+        PendingRouteSideEffects::Armed {
+            target: SideEffectsTarget::Session { server: armed_srv, session: armed_sid, page: PageLoad::Deferred, .. },
+            ..
+        } if armed_srv == server && armed_sid == session
+    )
+}
+
+/// Whether background route side effects are currently deferred for the active route
+/// (covering both `Route::Session` and `Route::Draft` transitions).
+pub(crate) fn is_route_side_effects_armed(s: &App) -> bool {
+    let target = match s.kernel.slots.untracked(&PENDING_SIDE_EFFECTS) {
+        PendingRouteSideEffects::Idle => return false,
+        PendingRouteSideEffects::Armed { target, .. }
+        | PendingRouteSideEffects::ArmedImmediate { target, .. } => target,
+    };
+    route_matches_target(s, target)
+}
+
+/// Arms deferred route side effects for a live `Route::Draft` tab transition so `REACT_PANELS`
+/// coalesces until the draft switch settles.
+pub(crate) fn arm_draft_side_effects(s: &mut App, draft_id: &str, mode: OpenMode, tx: &mut Tx) {
+    if !s.live() {
+        cancel_pending_side_effects(s, tx);
+        return;
+    }
+    let server = crate::servers::runtime::active(s).clone();
+    let target = SideEffectsTarget::Draft { server, id: draft_id.to_owned() };
+    let event = match mode {
+        OpenMode::RapidRepeat => SideEffectsEvent::Arm { target, now: tx.clock() },
+        OpenMode::Immediate if crate::tick::can_throttle(s) => SideEffectsEvent::ArmImmediate {
+            target,
+            now: tx.clock(),
+            view_run: s.view_runs(),
+        },
+        OpenMode::Immediate => {
+            cancel_pending_side_effects(s, tx);
+            return;
+        }
+    };
+    let effect = s.kernel.slots.get_mut(&PENDING_SIDE_EFFECTS).step(event);
+    let _ = apply_side_effects_effect(s, effect, tx);
+}
+
+/// Cancels any armed deferred route side-effect timer (used when leaving live routes or
 /// immediately opening a fresh target).
 pub(crate) fn cancel_pending_side_effects(s: &mut App, tx: &mut Tx) {
     if matches!(s.kernel.slots.untracked(&PENDING_SIDE_EFFECTS), PendingRouteSideEffects::Idle) {
+        sync_files_route_defer(s);
         return;
     }
     let effect = s.kernel.slots.get_mut(&PENDING_SIDE_EFFECTS).step(SideEffectsEvent::Cancel);
@@ -229,42 +283,30 @@ pub(crate) fn on_cancel_open(s: &mut App, tx: &mut Tx) {
         Route::Session { id, server }
             if *server == *crate::servers::runtime::active(s)
                 && !s.queue.starts.has(id)
-                && matches!(*s.source, Source::Live { requests: Some(_), .. }) =>
+                && s.live() =>
         {
             Some(id.clone())
         }
         _ => None,
     };
     if let Some(id) = restored {
-        s.run_route_side_effects(&id, DiffPrefetch::Deferred);
+        s.run_route_side_effects(&id, DiffPrefetch::Deferred, PageLoad::Deferred, tx);
     }
 }
 
 /// Runs deferred background HTTP/RPC side effects once an immediate switch's first frame has
-/// presented or held-key repeats settle on the active session, or cancels them cleanly if the
+/// presented or held-key repeats settle on the active route, or cancels them cleanly if the
 /// route moved away.
 pub(crate) fn poll_pending_side_effects(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     let view_run = s.view_runs();
-    let (server, session, due) = match s.kernel.slots.untracked(&PENDING_SIDE_EFFECTS) {
+    let (target, due) = match s.kernel.slots.untracked(&PENDING_SIDE_EFFECTS) {
         PendingRouteSideEffects::Idle => return false,
-        PendingRouteSideEffects::Armed { server, session, settle_at, .. } => {
-            (server, session, is_due(now, *settle_at))
+        PendingRouteSideEffects::Armed { target, settle_at } => (target, is_due(now, *settle_at)),
+        PendingRouteSideEffects::ArmedImmediate { target, armed_at, armed_view_run } => {
+            (target, is_immediate_due(now, *armed_at, view_run, *armed_view_run))
         }
-        PendingRouteSideEffects::ArmedImmediate {
-            server,
-            session,
-            armed_at,
-            armed_view_run,
-            ..
-        } => (server, session, is_immediate_due(now, *armed_at, view_run, *armed_view_run)),
     };
-    let route_matches = matches!(
-        rune::Tracked::untracked(&s.route),
-        Route::Session { server: cur_server, id: cur_id }
-            if cur_server == server
-                && cur_server == crate::servers::runtime::active(s)
-                && cur_id == session
-    );
+    let route_matches = route_matches_target(s, target);
     if route_matches && !due {
         // Re-arm a zero-delay wake if an equal-clock poll arrived before the switched frame ran
         // `view()`, so `ArmedImmediate` can never be stranded without a follow-up wake.
@@ -300,14 +342,8 @@ impl App {
         );
         let left_settings = self.settings_open();
         self.close_settings();
-        if self.can_reveal_outside()
-            && let Some(dir) = self.session(id).map(|s| s.directory.clone())
-        {
-            // Lazily pin ONLY this routed session's workspace root once process-wide before its
-            // messages render or any tool runs (zero boot syscalls for inactive listed projects).
-            let _ = self.pinned_local_root(&dir);
-        }
-        if !self.transcripts.contains_key(id) {
+        let defer_page = mode == OpenMode::RapidRepeat && self.live();
+        if !defer_page && !self.transcripts.contains_key(id) {
             if self.pages.has_loaded(id) {
                 let active_srv = crate::servers::runtime::active(self).clone();
                 crate::restore::clear_boot_preview(self, &active_srv, id);
@@ -315,14 +351,19 @@ impl App {
                 let _ = crate::restore::hydrate_boot_preview(self, id);
             }
         }
+        let on_target_route = *rune::Tracked::untracked(&self.route) == Route::here(id.to_owned());
         if self.opening.as_ref().is_some_and(|o| o.id == id) {
-            if self.opening.as_ref().is_some_and(|o| !o.received() && o.error().is_none())
-                && self.pages.has_pool()
-                && !self.pages.has_pending_or_ready(id)
+            if !on_target_route
+                || (self.opening.as_ref().is_some_and(|o| !o.received() && o.error().is_none())
+                    && self.pages.has_pool()
+                    && !self.pages.has_pending_or_ready(id))
             {
-                self.open_with_mode(id, OpenCommit::Settle, mode, left_settings, tx);
-                self.open_page(id, tx);
-                self.poll_open(tx);
+                let page = if defer_page { PageLoad::Deferred } else { PageLoad::Done };
+                self.open_with_mode(id, OpenCommit::Settle, mode, page, left_settings, tx);
+                if !defer_page {
+                    self.open_page(id, tx);
+                    self.poll_open(tx);
+                }
             } else {
                 let root = crate::launch::saved::page_tab::root_of(self, id).to_owned();
                 if mode == OpenMode::Immediate {
@@ -338,14 +379,33 @@ impl App {
         // `session/timeline/sync-machine.ts`, only the initial sync needs a loading state.
         let waiting_live = self.pages.has_pool() || (self.live() && crate::launch::waiting(self));
         let held = waiting_live && !self.transcripts.contains_key(id)
-            && self.route != Route::here(id.to_owned()) && !self.queue.starts.has(id);
-        if self.route != Route::here(id.to_owned()) { crate::telemetry::open_begin(id, held); }
-        if held {
+            && !on_target_route && !self.queue.starts.has(id);
+        if !on_target_route { crate::telemetry::open_begin(id, held); }
+        if held && !defer_page {
             self.begin_open_mode(id, mode, tx);
+        } else if held {
+            let from = self.opening.as_ref().filter(|o| !o.loading()).map_or_else(|| (*self.route).clone(), |o| o.from.clone());
+            let has_outgoing_session = matches!(from, Route::Session { .. });
+            let has_ready_page = self.pages.has_loaded(id);
+            if has_outgoing_session && !has_ready_page {
+                *self.opening = Some(crate::session_pages::Opening::new(id, from, false, *self.clock));
+                self.open_with_mode(id, OpenCommit::Settle, mode, PageLoad::Deferred, left_settings, tx);
+            } else if has_ready_page {
+                *self.opening = None;
+                self.open_with_mode(id, OpenCommit::Settle, mode, PageLoad::Done, left_settings, tx);
+                self.open_page(id, tx);
+                self.land_place(id, tx);
+            } else {
+                *self.opening = None;
+                self.open_with_mode(id, OpenCommit::Settle, mode, PageLoad::Deferred, left_settings, tx);
+            }
         } else {
             *self.opening = None;
-            self.open_with_mode(id, OpenCommit::Settle, mode, left_settings, tx);
-            self.open_page(id, tx);
+            let page = if defer_page { PageLoad::Deferred } else { PageLoad::Done };
+            self.open_with_mode(id, OpenCommit::Settle, mode, page, left_settings, tx);
+            if !defer_page {
+                self.open_page(id, tx);
+            }
             // Its place comes back now if its row is here, else when a page brings it.
             self.land_place(id, tx);
         }
@@ -390,17 +450,17 @@ impl App {
 
     /// Commits the input destination immediately, settling incoming layout and flights.
     pub(crate) fn open_now(&mut self, id: &str, tx: &mut Tx) {
-        self.open_with_mode(id, OpenCommit::Settle, OpenMode::Immediate, false, tx);
+        self.open_with_mode(id, OpenCommit::Settle, OpenMode::Immediate, PageLoad::Done, false, tx);
     }
 
     pub(crate) fn open_now_mode(&mut self, id: &str, mode: OpenMode, tx: &mut Tx) {
-        self.open_with_mode(id, OpenCommit::Settle, mode, false, tx);
+        self.open_with_mode(id, OpenCommit::Settle, mode, PageLoad::Done, false, tx);
     }
 
     /// Like [`Self::open_now`], choosing whether to settle (`Settle`, for tab/session switches) or
     /// preserve the caller's launch/send motion (`KeepMotion`, for `Route::Draft` first-message sends).
     pub(crate) fn open_with(&mut self, id: &str, commit: OpenCommit, tx: &mut Tx) {
-        self.open_with_mode(id, commit, OpenMode::Immediate, false, tx);
+        self.open_with_mode(id, commit, OpenMode::Immediate, PageLoad::Done, false, tx);
     }
 
     fn open_with_mode(
@@ -408,6 +468,7 @@ impl App {
         id: &str,
         commit: OpenCommit,
         mode: OpenMode,
+        page: PageLoad,
         left_settings: bool,
         tx: &mut Tx,
     ) {
@@ -492,10 +553,15 @@ impl App {
         if let Some(pid) = self.session(&root).and_then(|s| self.project_for_session(s)).map(|p| p.id.clone()) {
             self.touch_project(&pid);
         }
-        let review_visible = self.side_tab_visible(crate::review::REVIEW_KEY)
-            || (self.side_open() && self.is_review_active())
-            || (self.narrow() && self.narrow_view().starts_with("review"));
-        let prepare_diff_now = review_visible || matches!(*self.source, Source::Fixture);
+        let prepare_diff_now = match (&*self.source, mode) {
+            (Source::Fixture, _) => true,
+            (_, OpenMode::RapidRepeat) => false,
+            (_, OpenMode::Immediate) => {
+                self.side_tab_visible(crate::review::REVIEW_KEY)
+                    || (self.side_open() && self.is_review_active())
+                    || (self.narrow() && self.narrow_view().starts_with("review"))
+            }
+        };
         if prepare_diff_now {
             crate::plugin_host::native::diff::prepare_route(self, id);
         }
@@ -506,60 +572,80 @@ impl App {
             session_view::jump::settle(self, tx);
         }
         let diff = if prepare_diff_now { DiffPrefetch::AlreadyPrepared } else { DiffPrefetch::Deferred };
-        match (&*self.source, mode) {
-            // A session still starting has nothing to read yet (`new_session.rs`).
-            (Source::Live { .. }, _) if self.queue.starts.has(id) => {
-                cancel_pending_side_effects(self, tx);
-            }
-            (Source::Live { requests: Some(r), .. }, OpenMode::Immediate) => {
-                if !self.pages.has_pool() { r.send(Request::Session(id.to_owned())).ok(); }
+        if self.live() {
+            let has_requests = matches!(&*self.source, Source::Live { requests: Some(_), .. });
+            if !self.queue.starts.has(id) && has_requests {
+                if !self.pages.has_pool()
+                    && let Source::Live { requests: Some(r), .. } = &*self.source
+                {
+                    r.send(Request::Session(id.to_owned())).ok();
+                }
+                // Keep context-window registration synchronous (pure in-memory map insert,
+                // zero HTTP/RPC) so `open_page` and history-expansion `window_read`s are
+                // never dropped.
                 self.window_opened(id);
-                if crate::tick::can_throttle(self) {
-                    let server = crate::servers::runtime::active(self).clone();
+            }
+            let server = crate::servers::runtime::active(self).clone();
+            let target = SideEffectsTarget::Session { server, session: id.to_owned(), diff, page };
+            match mode {
+                OpenMode::Immediate if crate::tick::can_throttle(self) => {
                     let view_run = self.view_runs();
-                    let effect = self.kernel.slots.get_mut(&PENDING_SIDE_EFFECTS).step(
-                        SideEffectsEvent::ArmImmediate {
-                            server,
-                            session: id.to_owned(),
-                            diff,
-                            now: tx.clock(),
-                            view_run,
-                        },
-                    );
+                    let effect = self.kernel.slots.get_mut(&PENDING_SIDE_EFFECTS).step(SideEffectsEvent::ArmImmediate { target, now: tx.clock(), view_run });
                     let _ = apply_side_effects_effect(self, effect, tx);
-                } else {
+                }
+                OpenMode::Immediate => {
                     cancel_pending_side_effects(self, tx);
-                    self.run_route_side_effects(id, diff);
+                    self.run_route_side_effects(id, diff, page, tx);
+                }
+                OpenMode::RapidRepeat => {
+                    let effect = self.kernel.slots.get_mut(&PENDING_SIDE_EFFECTS).step(SideEffectsEvent::Arm { target, now: tx.clock() });
+                    let _ = apply_side_effects_effect(self, effect, tx);
                 }
             }
-            (Source::Live { requests: Some(r), .. }, OpenMode::RapidRepeat) => {
-                if !self.pages.has_pool() { r.send(Request::Session(id.to_owned())).ok(); }
-                // Keep context-window registration synchronous (pure in-memory map insert, zero
-                // HTTP/RPC) so `open_page` and history-expansion `window_read`s are never dropped.
-                self.window_opened(id);
-                let server = crate::servers::runtime::active(self).clone();
-                let effect = self.kernel.slots.get_mut(&PENDING_SIDE_EFFECTS).step(SideEffectsEvent::Arm {
-                    server,
-                    session: id.to_owned(),
-                    diff,
-                    now: tx.clock(),
-                });
-                let _ = apply_side_effects_effect(self, effect, tx);
-            }
-            (Source::Live { .. }, _) => {
-                cancel_pending_side_effects(self, tx);
-                if mode == OpenMode::Immediate && crate::plugin_host::dormant::goal_needs_wake(self, id) {
-                    crate::plugin_host::dormant::wake(self, "goal", crate::plugin_host::dormant::Why::Use);
-                }
-            }
-            (Source::Fixture, _) => {
-                cancel_pending_side_effects(self, tx);
-                self.start_stream_if_due(id);
-            }
+        } else {
+            cancel_pending_side_effects(self, tx);
+            self.start_stream_if_due(id);
         }
     }
 
-    fn run_route_side_effects(&mut self, id: &str, diff: DiffPrefetch) {
+    fn run_route_side_effects(
+        &mut self,
+        id: &str,
+        diff: DiffPrefetch,
+        page: PageLoad,
+        tx: &mut Tx,
+    ) {
+        if self.can_reveal_outside()
+            && let Some(dir) = self.session(id).map(|s| s.directory.clone())
+        {
+            // Lazily pin ONLY this landed session's workspace root once process-wide off the
+            // synchronous tab-switch path (zero Win32 NTFS syscalls during tab cycling).
+            let _ = self.pinned_local_root(&dir);
+        }
+        if page == PageLoad::Deferred {
+            if !self.transcripts.contains_key(id) {
+                if self.pages.has_loaded(id) {
+                    let active_srv = crate::servers::runtime::active(self).clone();
+                    crate::restore::clear_boot_preview(self, &active_srv, id);
+                } else {
+                    let _ = crate::restore::hydrate_boot_preview(self, id);
+                }
+            }
+            if self.transcripts.contains_key(id) && self.opening.as_ref().is_some_and(|o| o.id == id) {
+                *self.opening = None;
+            } else if !self.transcripts.contains_key(id) && self.opening.is_none() && self.pages.has_pool() && !self.queue.starts.has(id) {
+                *self.opening = Some(crate::session_pages::Opening::new(id, (*self.route).clone(), false, *self.clock));
+            }
+            self.open_page(id, tx);
+            if self.opening.as_ref().is_some_and(|o| o.id == id) {
+                self.poll_open(tx);
+                if self.opening.is_some() {
+                    tx.wake_after(std::time::Duration::from_millis(150));
+                }
+            } else {
+                self.land_place(id, tx);
+            }
+        }
         if diff == DiffPrefetch::Deferred {
             crate::plugin_host::native::diff::prepare_route(self, id);
         }
@@ -582,7 +668,12 @@ impl App {
                 self.ensure_session_worktrees(id, false);
                 crate::subagents::jobs::list(self, id);
             }
-            Source::Live { .. } | Source::Fixture => {}
+            Source::Live { .. } => {
+                if crate::plugin_host::dormant::goal_needs_wake(self, id) {
+                    crate::plugin_host::dormant::wake(self, "goal", crate::plugin_host::dormant::Why::Use);
+                }
+            }
+            Source::Fixture => {}
         }
     }
 

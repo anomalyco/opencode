@@ -439,7 +439,13 @@ impl crate::App {
             }
         }
         // Run after draining `pool.results` so a ready page in the channel unwraps uniquely instead of cloning.
-        if !bounded || shown == 0 {
+        // Skip while `PendingRouteSideEffects::Armed` defers boot-preview hydration and `open_page`.
+        let deferring_shown = matches!(
+            Tracked::untracked(&self.route),
+            crate::Route::Session { server, id }
+                if crate::session::meta::open::is_page_load_deferred(self, server, id)
+        );
+        if !deferring_shown && (!bounded || shown == 0) {
             changed |= self.read_shown_session(tx);
         }
         changed |= self.poll_open(tx);

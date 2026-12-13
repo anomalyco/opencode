@@ -291,12 +291,12 @@ pub(crate) fn resume_visible(s: &mut App, tx: &mut rune::Tx) {
 }
 
 /// Immediate cleanup when switching to another tab: closes any open lightbox, drains parked peer
-/// pixels, dehydrates departing-tab pixels while pinning the incoming tab's warm images, and trims
-/// tool inline diff TLS caches (`OPEN_DIFFS`, `CHAINED_DIFFS`, `DIFF_PREP_CACHE`). Warm UI
-/// memos and parked tab subtrees stay intact for instant tab switching.
+/// pixels, and dehydrates departing-tab pixels while pinning the incoming tab's warm images.
+/// Tool inline diff TLS caches (`OPEN_DIFFS`, `CHAINED_DIFFS`, `DIFF_PREP_CACHE`) stay warm
+/// across tab switches (trimmed on tab close, rest, and maintenance sweeps) so returning tabs do
+/// not re-parse and re-highlight inline diffs on every switch.
 pub(crate) fn on_tab_switched(s: &mut App, incoming_session: Option<&str>) {
     maintenance::on_tab_switched(s, incoming_session);
-    session_view::trim_diff_caches();
 }
 
 pub(crate) fn drop_transcripts_off_ui(transcripts: Vec<opencode_kit::model::Transcript>) {

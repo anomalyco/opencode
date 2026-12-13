@@ -308,7 +308,7 @@ pub fn sync_empty_side(host: &mut dyn PanelsHost) -> bool {
     let Some(id) = host.panel_session_id() else { return false };
     let stored_empty = host.side().sessions.get(id).is_none_or(|st| st.tab_state.tabs.all.is_empty());
     let candidate = side_stored_open(host) && stored_empty;
-    if candidate && host.side().empty_span.within(id) {
+    if candidate && (host.side().empty_span.within(id) || crate::keys::is_deferring_route_settle()) {
         return false;
     }
     // Pinned tabs fill the strip without being stored.

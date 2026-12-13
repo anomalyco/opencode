@@ -487,8 +487,10 @@ impl App {
             let side = s.kernel.slots.untracked(&SIDE);
             !side.edge_flight.due(*s.clock)
                 && side.closing.session().is_none()
-                && matches!(side.empty_span, EmptySpan::Outside)
+                && (matches!(side.empty_span, EmptySpan::Outside)
+                    || s.panel_session_id().is_some_and(|sid| side.empty_span.within(sid)))
         };
+        let defer_route_settle = crate::session::meta::open::is_route_side_effects_armed(self);
         let clean = self.kernel.slots.untracked(&fast_keys::PANELS_POLL_CLEAN);
         let mut pre_static_key: Option<u64> = None;
         let mut pre_fk: Option<fast_keys::PanelsPollFastKey> = None;
@@ -504,7 +506,12 @@ impl App {
                 }
                 pre_fk = Some(fk);
             }
-            if clean.has_visits() {
+            if clean.has_visits()
+                && matches!(
+                    self.kernel.slots.untracked(&SIDE).empty_span,
+                    EmptySpan::Outside
+                )
+            {
                 let sk = fast_keys::static_strip_key(self);
                 if clean.revisit(sk) {
                     return false;
@@ -557,8 +564,12 @@ impl App {
             }
         }
         let _guard = Guard(POLL_SURFACES.replace(PollSurfaces::Empty));
-        let changed = poll_panels(self, tx);
-        let next = if !changed && side_quiet(self) {
+        let changed = opencode_feature_panels::keys::poll_panels_deferred(
+            self,
+            tx,
+            defer_route_settle,
+        );
+        let next = if !changed && !defer_route_settle && side_quiet(self) {
             match self.panel_session_id() {
                 None => None,
                 Some(sid) => {
@@ -574,13 +585,21 @@ impl App {
                             && s.preview.is_none()
                     });
                     let closed_empty = empty && !side_stored_open(self);
+                    let open_empty_settled = empty
+                        && side_stored_open(self)
+                        && (side.empty_span.within(sid)
+                            || peek_resolved_side_region(side)
+                                .is_some_and(|r| r.session_id == sid && !r.strip.is_empty()));
                     let cached_stamp = self
                         .kernel
                         .slots
                         .untracked(&fast_keys::PANEL_TABS_STAMP)
                         .0
                         .get();
-                    if !closed_empty && (!has_all_tabs || cached_stamp.is_none()) {
+                    if !closed_empty
+                        && !open_empty_settled
+                        && (!has_all_tabs || cached_stamp.is_none())
+                    {
                         None
                     } else {
                         let fk_unchanged = |fk: fast_keys::PanelsPollFastKey| {
@@ -603,7 +622,7 @@ impl App {
                             _ => fast_keys::capture_panels_poll_fast_key(self),
                         };
                         let checked = cached_stamp.filter(|c| c.fast_key == after_fk && has_all_tabs);
-                        let can_cache = closed_empty || checked.is_some();
+                        let can_cache = closed_empty || open_empty_settled || checked.is_some();
                         if closed_empty || checked.is_some_and(|c| c.static_strip) {
                             let static_unchanged = pre_static_guard.is_some_and(|(tr, ce, sv)| {
                                 rune::tracked::current_mutation_epoch() == tr

@@ -356,13 +356,7 @@ impl RuneMcpHost for App {
 }
 
 fn is_deferring_route_sync(s: &App) -> bool {
-    let active_srv = crate::servers::runtime::active(s);
-    match rune::Tracked::untracked(&s.route) {
-        Route::Session { id, server } if server == active_srv => {
-            crate::session::meta::open::is_side_effects_armed(s, active_srv, id)
-        }
-        _ => false,
-    }
+    crate::session::meta::open::is_route_side_effects_armed(s)
 }
 
 fn run_sync_window(s: &App) {
@@ -455,17 +449,18 @@ pub(crate) fn is_quiet_settled(s: &App, now: f64, full_mode: bool, input_waiting
         *slot.held_call.borrow_mut() = Some(call);
         return false;
     }
-    let defer_state = slot.sync_defer.get();
-    if matches!(defer_state, SyncDefer::Deferred { due } if now + 1e-4 >= due) {
-        return false;
-    }
     if !is_deferring_route_sync(s) {
+        let defer_state = slot.sync_defer.get();
+        if matches!(defer_state, SyncDefer::Deferred { due } if now + 1e-4 >= due) {
+            return false;
+        }
         let inputs = sync_inputs(s);
         let prev = slot.sync.get();
         if prev != Some(inputs) {
-            let routing_changed = prev.is_none_or(|p| p.route != inputs.route || p.tabs != inputs.tabs);
-            let still_deferred =
-                input_waiting && matches!(defer_state, SyncDefer::Deferred { due } if now + 1e-4 < due);
+            let routing_changed =
+                prev.is_none_or(|p| p.route != inputs.route || p.tabs != inputs.tabs);
+            let still_deferred = input_waiting
+                && matches!(defer_state, SyncDefer::Deferred { due } if now + 1e-4 < due);
             if !still_deferred && (full_mode || routing_changed) {
                 return false;
             }
@@ -491,16 +486,15 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         .try_untracked(&RUNE_MCP_STAMP)
         .and_then(|c| c.held_call.borrow_mut().take());
     let first = held.or_else(|| opencode_feature_workspace_tools::rune_mcp::try_recv_call(s));
-    if !is_deferring_route_sync(s) {
+    if !is_deferring_route_sync(s) || first.is_some() {
         let inputs = sync_inputs(s);
         let prev = s.kernel.slots.try_untracked(&RUNE_MCP_STAMP).and_then(|c| c.sync.get());
         if prev != Some(inputs) {
-            let routing_changed = prev.is_none_or(|p| p.route != inputs.route || p.tabs != inputs.tabs);
-            let defer_expired = s
-                .kernel
-                .slots
-                .try_untracked(&RUNE_MCP_STAMP)
-                .is_some_and(|c| matches!(c.sync_defer.get(), SyncDefer::Deferred { due } if now + 1e-4 >= due));
+            let routing_changed =
+                prev.is_none_or(|p| p.route != inputs.route || p.tabs != inputs.tabs);
+            let defer_expired = s.kernel.slots.try_untracked(&RUNE_MCP_STAMP).is_some_and(|c| {
+                matches!(c.sync_defer.get(), SyncDefer::Deferred { due } if now + 1e-4 >= due)
+            });
             let defer_tab_switch = first.is_none()
                 && routing_changed
                 && prev.is_some()
@@ -520,6 +514,8 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         } else if let Some(slot) = s.kernel.slots.try_untracked(&RUNE_MCP_STAMP) {
             apply_sync_defer(slot, SyncDeferEvent::Synced, tx);
         }
+    } else if let Some(slot) = s.kernel.slots.try_untracked(&RUNE_MCP_STAMP) {
+        apply_sync_defer(slot, SyncDeferEvent::Synced, tx);
     }
     opencode_feature_workspace_tools::rune_mcp::finish_poll_calls(s, first, tx)
 }
