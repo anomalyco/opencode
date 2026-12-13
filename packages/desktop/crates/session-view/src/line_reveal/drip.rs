@@ -1,5 +1,7 @@
 //! Continuous leaky-bucket Adaptive Drip state machine for one streaming assistant text part.
 
+use std::num::NonZeroU64;
+
 use super::snap::{initial_stream_seed, next_reveal_offset, snap_stream_slice_with};
 use super::wake::EARLY_WAKE_GUARD;
 
@@ -127,24 +129,12 @@ impl Document {
 pub(super) enum Origin {
     #[default]
     Snapshot,
-    Append { epoch: std::num::NonZeroU64, prefix: usize },
+    Append { epoch: NonZeroU64, prefix: usize },
 }
 
 impl Origin {
     pub(super) fn prefix(self, len: usize) -> usize {
         match self { Self::Snapshot => len, Self::Append { prefix, .. } => prefix }
-    }
-
-    /// A metadata-only update (including Idle retiring an append proof)
-    /// leaves in-flight ink alone. A new chain seeds its own prefix.
-    pub(super) fn step(self, next: Self, same_part: bool, extends: bool) -> bool {
-        if same_part { return false; }
-        if let (Self::Append { epoch, .. }, Self::Append { epoch: new, .. }) = (self, next)
-            && epoch == new && extends
-        {
-            return false;
-        }
-        true
     }
 }
 
@@ -162,8 +152,8 @@ pub(super) struct Drip {
     last_arrival: f64,
     ema_batch_dt: f64,
     last_tick: f64,
-    pub(super) origin: Origin,
-    pub(super) generation: Option<std::num::NonZeroU64>,
+    origin: Origin,
+    generation: Option<NonZeroU64>,
     pub(super) shown: usize,
 }
 
@@ -172,7 +162,22 @@ impl Drip {
         matches!(self.origin, Origin::Append { prefix, .. } if self.shown > prefix)
     }
 
-    pub(super) fn new(text: &str, live: bool, origin: Origin, reduced: bool, coalesce: bool, now: f64) -> Self {
+    pub(super) fn is_current(&self, generation: Option<NonZeroU64>) -> bool {
+        generation.is_some() && generation == self.generation
+    }
+
+    /// Only a proven extension keeps the original readable prefix and cursor.
+    pub(super) fn extend(&mut self, epoch: NonZeroU64, base: usize, len: usize, generation: Option<NonZeroU64>) -> bool {
+        if let Origin::Append { epoch: current, .. } = self.origin
+            && current == epoch && (base..=len).contains(&self.last_len)
+        {
+            self.generation = generation;
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn new(text: &str, live: bool, origin: Origin, generation: Option<NonZeroU64>, reduced: bool, coalesce: bool, now: f64) -> Self {
         let len = text.len();
         let history = origin.prefix(len);
         let start = if !live || reduced || coalesce || (history == 0 && len > 256) {
@@ -196,7 +201,7 @@ impl Drip {
             ema_batch_dt: 0.065,
             last_tick: now,
             origin,
-            generation: None,
+            generation,
             shown: start,
         }
     }

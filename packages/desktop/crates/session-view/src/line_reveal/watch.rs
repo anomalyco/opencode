@@ -209,44 +209,45 @@ pub(super) fn poll_watched<S: TimelineHost>(s: &S, sid: &str, now: f64, tx: &mut
             let interrupted = if mi < turn_start {
                 aborted || drip_mut(&mut drip, sid, &a.id, i).is_some_and(|d| d.role == DripRole::Interrupted)
             } else { stopped || aborted };
-            let superseded = !interrupted && (a.parts[i + 1..].iter().any(part_has_content) || last_content_mi.is_some_and(|last_mi| mi < last_mi));
+            let tail_part = last_content_mi == Some(mi) && !a.parts[i + 1..].iter().any(part_has_content);
+            let superseded = !interrupted && !tail_part;
             let part_live = live && !interrupted && !superseded && a.completed.is_none() && last_idle.is_none_or(|idle_mi| mi > idle_mi);
-            let (origin, base) = if let Some((proof, base)) = t.text_append_lineage(mi, i) {
-                let seen = hold.observe(proof.epoch, text.len());
-                let watching = prior_len.is_some() && !superseded && last_content_mi == Some(mi)
-                    && !a.parts[i + 1..].iter().any(part_has_content);
-                let prefix = if watching { base.max(seen) } else { text.len() };
-                (Origin::Append { epoch: proof.epoch, prefix }, base)
-            } else {
-                (Origin::Snapshot, text.len())
-            };
-            let prefix = origin.prefix(text.len());
-            let arrived = prefix < text.len();
-            let previous = drip_mut(&mut drip, sid, &a.id, i);
-            if !part_live && previous.is_none() && !arrived { continue; }
-
-            let text_cow = text.as_cow();
+            let mut previous = drip_mut(&mut drip, sid, &a.id, i);
             let generation = a.part_gen(i);
-            let reset = previous.as_ref().is_none_or(|d| {
-                d.origin.step(origin, generation == d.generation, base <= d.last_len && d.last_len <= text.len())
-            });
+            // Idle may retire the proof without changing the part. Keep draining its live ink.
+            let start = if previous.as_ref().is_some_and(|d| d.is_current(generation)) {
+                None
+            } else if let Some((proof, base)) = t.text_append_lineage(mi, i) {
+                let seen = hold.observe(proof.epoch, text.len());
+                if previous.as_mut().is_some_and(|d| d.extend(proof.epoch, base, text.len(), generation)) {
+                    None
+                } else {
+                    let prefix = if prior_len.is_some() && tail_part { base.max(seen) } else { text.len() };
+                    Some(Origin::Append { epoch: proof.epoch, prefix })
+                }
+            } else {
+                Some(Origin::Snapshot)
+            };
+            let prefix = start.map_or(text.len(), |origin| origin.prefix(text.len()));
+            let arrived = prefix < text.len();
+            if !part_live && previous.is_none() && !arrived { continue; }
             // A page and live suffix received together must paint their prefix first.
-            let seed = reset && arrived && prefix > 0 && !coalesce && fade > 0.0;
-            let make = || Drip::new(&text_cow, part_live || arrived, origin, instant && !seed, coalesce, now);
+            let seed = arrived && prefix > 0 && !coalesce && fade > 0.0;
+            let text_cow = text.as_cow();
+            let make = |origin| Drip::new(&text_cow, part_live || arrived, origin, generation, instant && !seed, coalesce, now);
             let d = if let Some(d) = previous {
-                if reset {
-                    *d = make();
+                if let Some(origin) = start {
+                    *d = make(origin);
                     tail_stepped = true;
                 }
                 d
             } else {
                 let sess_map = match drip.get_mut(sid) { Some(m) => m, None => drip.entry(sid.to_owned()).or_default() };
                 let msg_map = match sess_map.get_mut(&a.id) { Some(m) => m, None => sess_map.entry(a.id.clone()).or_default() };
-                let d = msg_map.entry(i).or_insert_with(make);
+                let d = msg_map.entry(i).or_insert_with(|| make(start.unwrap_or_default()));
                 tail_stepped |= d.shown < text.len() || d.has_live_ink();
                 d
             };
-            d.generation = generation;
             let was_draining = d.draining();
             d.message = mi;
             d.role = if interrupted { DripRole::Interrupted } else { DripRole::from_flags(part_live, superseded) };
