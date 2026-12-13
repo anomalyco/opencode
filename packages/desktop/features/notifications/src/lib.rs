@@ -27,7 +27,7 @@ use opencode_kit::servers::ServerKey;
 use rune::{Tx, Waker};
 
 pub use actions::{Ask, Choice, Outcome};
-pub use events::notify_event;
+pub use events::{notify_event, notify_resync_request, notify_resync_session};
 pub use extensions::{
     EXT_CAP, clear_all_extensions, clear_extension, extension_notifications_allowed,
     has_extension_notifications, post_extension, strip_bidi, take_extension_evicted,

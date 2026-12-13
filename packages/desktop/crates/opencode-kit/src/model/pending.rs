@@ -29,6 +29,8 @@ pub enum Pending {
         title: String,
         fields: Vec<Field>,
         secret: Option<SecretRequestMeta>,
+        /// `metadata.kind` (`"question"`, `"mcp-elicitation"`, `"websearch.provider"`, `"env-secret"`, ...).
+        kind: Option<String>,
     },
 }
 
@@ -155,7 +157,8 @@ pub fn parse_form(v: &Value) -> Option<Pending> {
         })
         .collect();
     let secret = parse_secret_request_meta(&v["metadata"]);
-    Some(Pending::Form { id, session: s(&v["sessionID"]), directory, title: s(&v["title"]), fields, secret })
+    let kind = v["metadata"]["kind"].as_str().filter(|k| !k.is_empty()).map(str::to_owned);
+    Some(Pending::Form { id, session: s(&v["sessionID"]), directory, title: s(&v["title"]), fields, secret, kind })
 }
 
 fn parse_secret_request_meta(meta: &Value) -> Option<SecretRequestMeta> {
