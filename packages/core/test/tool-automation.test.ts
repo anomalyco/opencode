@@ -20,8 +20,10 @@ import { codeModeListings, executeTool, registerToolPlugin, toolIdentity, toolNo
 
 const sessionID = Session.ID.make("ses_automation_tool_test")
 const otherSessionID = Session.ID.make("ses_automation_tool_other")
+const siblingSessionID = Session.ID.make("ses_automation_tool_sibling")
 const projects: Record<string, Project.ID> = {
   [sessionID]: Project.ID.make("prj_one"),
+  [siblingSessionID]: Project.ID.make("prj_one"),
   [otherSessionID]: Project.ID.make("prj_two"),
 }
 const now = DateTime.makeUnsafe("2026-10-27T13:00:00Z")
@@ -163,11 +165,11 @@ const run = (registry: Tool.Interface, name: string, input: unknown, session = s
   )
 
 /** Calls a tool directly, as a model does when Code Mode is denied, and returns the text it reads. */
-const direct = (registry: Tool.Interface, name: string, input: unknown) =>
+const direct = (registry: Tool.Interface, name: string, input: unknown, session = sessionID) =>
   registry.snapshot(PermissionPolicy.fromRules([{ action: "execute", resource: "*", effect: "deny" }])).pipe(
     Effect.flatMap((tools) =>
       tools.execute({
-        sessionID,
+        sessionID: session,
         ...toolIdentity,
         call: { type: "tool-call", id: `call-direct-${name}`, name, input },
       }),
@@ -368,7 +370,7 @@ describe("AutomationTools", () => {
           action: { type: "prompt", prompt: "check CI" },
         }),
       ).toBe(
-        `Created: aut_1 "ci": every 1 hour (America/New_York), active, next 2026-10-27T09:20:00.000-04:00, prompt ${sessionID}: "check CI"`,
+        `Created: aut_1 "ci": every 1 hour (America/New_York), active, next 2026-10-27T09:20:00.000-04:00, prompt ${sessionID}: "check CI", created by ${sessionID}`,
       )
       yield* direct(registry, "automation_create", {
         name: "watch",
@@ -378,8 +380,8 @@ describe("AutomationTools", () => {
       yield* direct(registry, "automation_pause", { id: "aut_2" })
       const list = yield* direct(registry, "automation_list", {})
       expect(list?.split("\n").slice(1)).toEqual([
-        `aut_1 "ci": every 1 hour (America/New_York), active, next 2026-10-27T09:20:00.000-04:00, prompt ${sessionID}: "check CI"`,
-        `aut_2 "watch": cron "0 9 * * 1-5" (America/New_York), paused, next 2026-10-27T09:20:00.000-04:00, code: "const t = await tools.slack.read_thread({})"`,
+        `aut_1 "ci": every 1 hour (America/New_York), active, next 2026-10-27T09:20:00.000-04:00, prompt ${sessionID}: "check CI", created by ${sessionID}`,
+        `aut_2 "watch": cron "0 9 * * 1-5" (America/New_York), paused, next 2026-10-27T09:20:00.000-04:00, code: "const t = await tools.slack.read_thread({})", created by ${sessionID}`,
       ])
       expect(list).toStartWith("Now: ")
     }),
@@ -429,6 +431,26 @@ describe("AutomationTools", () => {
         expect(text).toContain(`: ${item.triggerText} (`)
         expect(text).toContain(`, ${item.actionText}`)
       }
+    }),
+  )
+
+  it.effect("names the creator session of another session's shell automation", () =>
+    Effect.gen(function* () {
+      const { registry } = yield* setup()
+      expect(
+        yield* run(registry, "automation_create", {
+          name: "build",
+          trigger: { type: "every", every: "1 hour" },
+          action: { type: "shell", command: "echo hi" },
+        }),
+      ).toMatchObject({ id: "aut_1", sessionID })
+
+      expect(yield* run(registry, "automation_list", {}, siblingSessionID)).toMatchObject({
+        automations: [{ id: "aut_1", sessionID, action: { type: "shell", command: "echo hi" } }],
+      })
+      expect(yield* direct(registry, "automation_list", {}, siblingSessionID)).toContain(
+        `shell: "echo hi", created by ${sessionID}`,
+      )
     }),
   )
 
