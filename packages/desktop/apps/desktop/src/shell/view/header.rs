@@ -155,7 +155,7 @@ fn header_info_hash(s: &App, i: &SessionInfo) -> u64 {
         .kernel
         .slots
         .get(&crate::session_menu::MENUS)
-        .generating(crate::servers::runtime::active(s), &i.id);
+        .generating(s.checkout.active_untracked(), &i.id);
     let listed = s.session_untracked(&i.id).is_some();
     let proj_id = crate::plugin_host::services::session::session_project_id(s, i);
     let subagent_running = i.parent.is_some() && s.subtree_running(&i.id);
@@ -203,7 +203,7 @@ pub(super) fn header_with_context(
         (session_view::style::touch_controls(), session_view::style::settled_software(), launch),
         opencode_kit::model::project_sandboxes_version(),
         s.kernel.slots.version(&crate::new_worktree::NEW_WORKTREE),
-        crate::servers::version(),
+        crate::servers::runtime::active_server_semantic_stamp(s),
         info.map(|i| header_info_hash(s, i)),
         toggle_in_strip,
         (
@@ -251,7 +251,17 @@ fn header_in_with_toggle(
     let HeaderContext { toggle_in_strip, launch, plugins: precomputed_ctx } = context;
     let reserve_side = !toggle_in_strip && s.fixture_run.stage.is_none();
     let inset_end = if s.tab_layout().has_sidebar() { 10.0 } else { 12.0 };
-    let status_el = crate::session_state::status(s, p);
+    let active_srv = s.checkout.active_untracked();
+    let link = crate::reconnect::link_of(s, active_srv.as_str());
+    let has_link_status = matches!(
+        &link,
+        opencode_kit::servers::link::Link::SignedOut
+            | opencode_kit::servers::link::Link::Incompatible
+            | opencode_kit::servers::link::Link::Intercepted { .. }
+            | opencode_kit::servers::link::Link::Offline { .. }
+            | opencode_kit::servers::link::Link::Slow { .. }
+    ) || link.reconnecting();
+    let status_el = has_link_status.then(|| crate::session_state::status(s, p)).flatten();
     let find_el = crate::find::bar(s, p);
     let dir = info.map(|i| s.queue.starts.directory(&i.id).unwrap_or(&i.directory));
     let project = info.and_then(|i| s.project_for_session_in(i, dir.unwrap_or(&i.directory)));
@@ -437,7 +447,7 @@ fn fit(
     // Preserve the tracked `subtree_running` read even when cached widths hit.
     let subagent_running = is_subagent && s.subtree_running(&info.id);
     let slot = scope.is_empty().then(|| s.kernel.slots.try_untracked(&HEADER_FIT)).flatten();
-    let session_key = FitLru::key_of(crate::servers::runtime::active(s).as_str(), &info.id);
+    let session_key = FitLru::key_of(s.checkout.active_untracked().as_str(), &info.id);
     let widths_key = {
         use std::hash::{Hash, Hasher};
         let mut h = rustc_hash::FxHasher::default();
@@ -546,7 +556,7 @@ fn header_title(s: &App, p: &Pal, info: &SessionInfo, launch: bool, beat: usize)
         // The page's one level-1 heading, as official's `<h1>`.
         return vec![text(title_of(info)).key("title").role("heading").level(1).font(CRUMB).color(p.text).truncate_fade().px(4.0).py(6.0).shrink().min_w(0.0).dir(rune::Direction::Auto)];
     }
-    let target = Target::on(crate::servers::runtime::active(s), &info.id, Spot::Header);
+    let target = Target::on(s.checkout.active_untracked(), &info.id, Spot::Header);
     let dots_target = target.clone();
     let marked = s.kernel.slots.get(&crate::session_menu::MENUS).on.as_ref() == Some(&target);
     let title = match crate::session_menu_view::field(s, p, &target, CRUMB) {
@@ -564,7 +574,7 @@ fn header_title(s: &App, p: &Pal, info: &SessionInfo, launch: bool, beat: usize)
             });
             // Keep the entrance on a stable layer when a server rename replaces
             // the words mid-flight. The button and its hit area stay in place.
-            let words = if s.kernel.slots.get(&crate::session_menu::MENUS).generating(crate::servers::runtime::active(s), &info.id) {
+            let words = if s.kernel.slots.get(&crate::session_menu::MENUS).generating(s.checkout.active_untracked(), &info.id) {
                 session_view::working::shimmer(s, p, &title_of(info), CRUMB).key("title-generating")
             } else {
                 crate::title_change::title(&s.diag.knobs, &format!("title-{}", info.id), title_of(info), CRUMB, p.text)

@@ -35,7 +35,7 @@ pub use self::refit::{bind, leave_all, moved};
 use super::half::{Listing, Meta};
 pub use super::half::{Boot, Checkout, Half, InboxRx};
 use super::snap;
-pub(crate) use super::snap::{CellVer, CoreServerStamp, cell};
+pub(crate) use super::snap::{CellVer, CoreServerStamp, active_server_semantic_stamp, cell, servers_semantic_digest, snaps_digest};
 use crate::windows::peer::{self, ServerPeer};
 use crate::{App, Route, Source};
 
@@ -181,6 +181,7 @@ pub fn listed() -> Vec<Listed> { RUNTIME.with_borrow(|r| r.listed.clone()) }
 pub fn version() -> u64 { RUNTIME.with_borrow(|r| r.version) }
 /// Changes whenever the sidecar's endpoint or credentials do, even before `sync` runs.
 pub(crate) fn sidecar_stamp() -> u64 { RUNTIME.with_borrow(|r| r.sidecar_gen) }
+pub(super) fn with_runtime_listed<R>(f: impl FnOnce(&[Listed], Option<&Server>) -> R) -> R { RUNTIME.with_borrow(|r| f(&r.listed, r.sidecar.as_ref())) }
 
 /// True when a managed local sidecar published a newer endpoint version that
 /// `servers::runtime::poll` has not yet consumed (lock-free atomic + TLS read).
@@ -794,5 +795,3 @@ fn background(s: &mut App, key: &ServerKey, tx: &mut Tx) -> bool {
     };
     snap::snap_background(s, key, before_tab, before_inbox, redraw) || redraw
 }
-
-

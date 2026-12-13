@@ -304,7 +304,8 @@ pub(super) fn region_inputs(s: &App, p: &Pal) -> impl std::hash::Hash {
         sidebar_sessions_stamp(s),
         super::inbox::restore_stamp(s),
         (
-            crate::servers::version(),
+            crate::servers::runtime::servers_semantic_digest(),
+            crate::servers::runtime::snaps_digest(s),
             crate::servers::health::version(),
             crate::servers::runtime::sidecar_stamp(),
             crate::plugin_host::server_sources::version(),
