@@ -10,9 +10,23 @@ import type { PushHooks } from "@opencode/plugin/effect/push"
 import { Context, Effect, Layer, Scope } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { SessionHookMessage } from "../session/hook-message.js"
+import type { Model } from "../model.js"
+import type { Instructions } from "../instructions/index.js"
 import { State } from "../state.js"
 
+// Internal sources participate in the same baseline, replay and update ordering as built-ins.
+interface InstructionHooks {
+  readonly collect: {
+    readonly model?: Model.Ref
+    readonly root: boolean
+    readonly phase: "step" | "retry" | "preview"
+    readonly previous: (key: Instructions.Key) => Effect.Effect<unknown>
+    readonly sources: Instructions.List[]
+  }
+}
+
 export interface Domains {
+  readonly instructions: InstructionHooks
   readonly aisdk: AISDKHooks
   readonly session: SessionHooks
   readonly permission: PermissionHooks
@@ -25,6 +39,7 @@ type NoFailures<Spec> = { readonly [Name in keyof Spec]: never }
 
 // Failure channel for each hook event. Only tool execute.before may fail: a Tool.Error rejects the call before it runs.
 interface Failures extends Record<keyof Domains, unknown> {
+  readonly instructions: NoFailures<InstructionHooks>
   readonly aisdk: NoFailures<AISDKHooks>
   readonly session: NoFailures<SessionHooks>
   readonly permission: NoFailures<PermissionHooks>

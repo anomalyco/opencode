@@ -52,6 +52,7 @@ import { PluginSupervisor } from "@opencode/core/plugin/supervisor"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { PluginPromise } from "@opencode/core/plugin/promise"
+import { persistentInstructions } from "@opencode/core/plugin/provider/openai"
 import { OptimizePlugin } from "@opencode/core/plugin/optimize"
 import { IdentityPlugin } from "@opencode/core/plugin/identity"
 import { QuestionTool } from "@opencode/core/tool/plugin/question"
@@ -1055,6 +1056,153 @@ const watchRename = Effect.fnUntraced(function* (sessionID: Session.ID) {
 })
 
 describe("SessionRunnerLLM", () => {
+  const astra = (s: Scenario, variant = "persistent") =>
+    Effect.gen(function* () {
+      const model = openai({ apiKey: "test" }).model("gpt-6.3-astra")
+      s.currentModel = languageModel({
+        ...model,
+        capabilities: {
+          ...model.capabilities,
+          tools: { ...model.capabilities?.tools, updates: ["add", "remove", "replace"] },
+        },
+        options: { native: { reasoningEffort: variant === "persistent" ? "disabled" : variant } },
+      })
+      yield* s.bus.publish(SessionEvent.ModelSelected, {
+        sessionID,
+        model: {
+          id: ID.make("gpt-6.3-astra"),
+          providerID: Provider.ID.make("openai"),
+          variant: Model.VariantID.make(variant),
+        },
+      })
+    })
+
+  const guidance = (request: LLMRequest) => request.system.map((part) => part.text).join("\n")
+
+  scenario("persistent instructions keep the prefix and only tick on steps at least a second apart", function* (s) {
+    yield* persistentInstructions()
+    yield* astra(s)
+    yield* s.llm.push(
+      TestLLM.toolCall("first", "echo", { text: "one" }),
+      TestLLM.toolCall("second", "echo", { text: "two" }),
+      TestLLM.text("done", "done"),
+    )
+    const first = yield* s.blockTools()
+    const run = yield* s.runPrompt("start").pipe(Effect.forkChild)
+    yield* first.started
+    yield* TestClock.adjust("999 millis")
+    const second = yield* s.blockTools()
+    yield* first.release
+    yield* second.started
+    yield* TestClock.adjust("1 millis")
+    yield* second.release
+    yield* Fiber.join(run)
+    expect(s.requests).toHaveLength(3)
+    expect(guidance(s.requests[0])).toContain("<persistent_mode>")
+    expect(guidance(s.requests[0])).toContain("1970-01-02 00:00:00 UTC")
+    expect(guidance(s.requests[2])).toEqual(guidance(s.requests[0]))
+    expect(systemTexts(s.requests[1])).toEqual([])
+    expect(systemTexts(s.requests[2])).toEqual([expect.stringContaining("1970-01-01 00:00:01 UTC")])
+    const before = (yield* compileRequest(s.requests[0])).body
+    const after = (yield* compileRequest(s.requests[2])).body
+    expect(after.input.slice(0, before.input.length)).toEqual(before.input)
+    expect(after.input).toContainEqual(
+      expect.objectContaining({ role: "developer", content: systemTexts(s.requests[2])[0] }),
+    )
+    expect(yield* s.inbox).toHaveLength(0)
+  })
+
+  scenario("persistent mode does not repeat the clock on retry or restart a permanently failed step", function* (s) {
+    yield* persistentInstructions()
+    yield* astra(s)
+    yield* s.admit("try")
+    yield* s.llm.push(
+      TestLLM.failAfter(rateLimited(5000)),
+      TestLLM.complete({ reason: "content-filter", detail: "blocked" }),
+    )
+    const scheduled = yield* subscribeRetries(s)
+    const run = yield* s.resume.pipe(Effect.flip, Effect.forkChild)
+    yield* Queue.take(scheduled)
+    yield* TestClock.adjust("5 seconds")
+    expect(yield* Fiber.join(run)).toBeInstanceOf(StepFailedError)
+    expect(s.requests).toHaveLength(2)
+    expect(systemTexts(s.requests[1])).toEqual(systemTexts(s.requests[0]))
+    expect(yield* s.inbox).toHaveLength(0)
+  })
+
+  scenario("persistent mode changes are chronological even across model switches", function* (s) {
+    yield* persistentInstructions()
+    yield* astra(s, "high")
+    yield* s.runPrompt("ordinary")
+    yield* astra(s)
+    yield* s.runPrompt("start")
+    yield* astra(s, "high")
+    yield* s.runPrompt("stop")
+    yield* astra(s)
+    yield* s.runPrompt("again")
+    expect(systemTexts(s.requests[0])).toEqual([])
+    expect(systemTexts(s.requests[1])).toEqual([expect.stringContaining("<persistent_mode>")])
+    expect(systemTexts(s.requests[2])).toEqual([
+      ...systemTexts(s.requests[1]),
+      expect.stringContaining("Persistent mode is disabled"),
+    ])
+    expect(systemTexts(s.requests[3])).toEqual([
+      ...systemTexts(s.requests[2]),
+      expect.stringContaining("<persistent_mode>"),
+    ])
+    expect(guidance(s.requests[3])).toEqual(guidance(s.requests[0]))
+    yield* s.bus.publish(SessionEvent.ModelSelected, {
+      sessionID,
+      model: { id: ID.make("replacement"), providerID: Provider.ID.make("fake") },
+    })
+    yield* s.runPrompt("switch provider")
+    expect(systemTexts(s.requests[4]).at(-1)).toContain("Persistent mode is disabled")
+  })
+
+  scenario("replay and compaction retain the deadline until a step wakes at twelve hours", function* (s) {
+    yield* persistentInstructions()
+    yield* astra(s)
+    yield* s.runPrompt("start")
+    yield* replaySessionProjection(sessionID)
+    yield* TestClock.adjust("2 hours")
+    yield* s.bus.publish(SessionEvent.Compaction.Ended, {
+      sessionID,
+      reason: "manual",
+      model: { providerID: Provider.ID.make("openai"), id: ID.make("gpt-6.3-astra") },
+      text: "Compact",
+    })
+    yield* s.resume
+    expect(guidance(s.requests[1])).toContain("1970-01-02 00:00:00 UTC")
+    expect(systemTexts(s.requests[1])).toEqual([expect.stringContaining("02:00:00 UTC")])
+    yield* TestClock.adjust("10 hours")
+    expect(s.requests).toHaveLength(2)
+    yield* s.resume
+    expect(systemTexts(s.requests[2]).at(-1)).toContain("1970-01-02 12:00:00 UTC")
+    expect(systemTexts(s.requests[2]).at(-1)).toContain("replaces")
+    yield* s.resume
+    expect(systemTexts(s.requests[3])).toEqual(systemTexts(s.requests[2]))
+  })
+
+  scenario("persistent mode stays out of child sessions and unrelated models", function* (s) {
+    yield* persistentInstructions()
+    yield* s.runPrompt("normal")
+    expect(guidance(s.requests[0])).not.toContain("<persistent_mode>")
+    yield* astra(s)
+    yield* insertSession(otherSessionID, sessionID)
+    yield* s.bus.publish(SessionEvent.ModelSelected, {
+      sessionID: otherSessionID,
+      model: {
+        providerID: Provider.ID.openai,
+        id: ID.make("gpt-6.3-astra"),
+        variant: Model.VariantID.make("persistent"),
+      },
+    })
+    yield* s.session.prompt({ sessionID: otherSessionID, text: "child", resume: false })
+    yield* s.session.resume(otherSessionID)
+    expect(JSON.stringify(s.requests[1].messages)).not.toContain("current_time_reminder")
+    expect(JSON.stringify(s.requests[1].system)).not.toContain("<persistent_mode>")
+  })
+
   scenario("generates the title while the first model step is still running", function* (s) {
     yield* prepareTitleGeneration
 

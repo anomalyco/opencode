@@ -1,11 +1,11 @@
-import { Message } from "@opencode/ai/effect"
 import type { IntegrationOAuthMethodRegistration } from "@opencode/plugin/effect/integration"
 import { define } from "@opencode/plugin/effect/plugin"
 import type { SessionRequest } from "@opencode/plugin/effect/session"
-import { Context, Deferred, Effect, Exit, Option, Schema, Semaphore } from "effect"
+import { Clock, Context, Deferred, Effect, Exit, Option, Schema, Semaphore } from "effect"
 import type { Server } from "node:http"
 import { App } from "../../app.js"
 import { Credential } from "../../credential.js"
+import { Instructions } from "../../instructions/index.js"
 import { Integration } from "../../integration.js"
 import { Model } from "../../model.js"
 import { OauthLoopback } from "../../oauth/loopback.js"
@@ -13,6 +13,7 @@ import { OauthCallbackPage } from "../../oauth/page.js"
 import { OauthRedirect } from "../../oauth/redirect.js"
 import { Provider } from "../../provider.js"
 import { SessionAffinity } from "../../session/affinity.js"
+import { PluginHooks } from "../hooks.js"
 import type { PluginInternal } from "../internal.js"
 import { configuredSettings } from "./configured.js"
 import { storedCredential } from "./credential-settings.js"
@@ -247,28 +248,59 @@ const headless = (app: App.Info) =>
 const persistent = `<persistent_mode>
 Persistent mode is active until disabled. Follow the user's goals through to a verified result. Respect explicit time limits, scope, pauses and stop requests.
 Before finishing, consider what you would do if the user said “keep going”. If another in-scope step would materially improve or verify the result, do it now. Try another approach when blocked. Share progress on long tasks. Finish when the goal is met or you need the user's help; do not invent busywork.
+The default 24-hour deadline is advisory and can renew after 12 hours when work resumes. An earlier user limit takes precedence. Do not wait for the deadline.
 </persistent_mode>`
 
-// Replay instructions beside the effort changes that introduced them, keeping the earlier prefix cacheable.
-function persistentInstructions(event: SessionRequest) {
-  if (event.model.id !== "gpt-6.3-astra") return
-  let active = event.model.variant === "persistent"
-  // Walk back from the selected variant. Compaction can leave a window with no switches.
-  for (let i = event.messages.length - 1; i >= 0; i--) {
-    const message = event.messages[i]
-    const part = message.role === "system" ? message.content[0] : undefined
-    if (part?.type !== "effort" || (part.effort === "disabled") !== active) continue
-    const previous = part.previous === "disabled"
-    if (previous === active) continue
-    event.messages.splice(
-      i + 1,
-      0,
-      Message.system(active ? persistent : "Persistent mode is disabled. Its instructions no longer apply."),
-    )
-    active = previous
-  }
-  if (active) event.messages.unshift(Message.system(persistent))
-}
+const day = 86_400_000
+const key = Instructions.Key.make("openai/persistent")
+const Timing = Schema.Struct({ start: Schema.Number, now: Schema.Number })
+const timing = Schema.is(Timing)
+const utc = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace("T", " ") + " UTC"
+const time = (now: number) => `<current_time_reminder>It is ${utc(now)}.</current_time_reminder>`
+const deadline = (start: number) => `The task deadline is ${utc(start + day)}.`
+
+export const persistentInstructions = Effect.fnUntraced(function* () {
+  const hooks = yield* PluginHooks.Service
+  // Keep the source registered when switching away so its baseline still renders and removal is chronological.
+  yield* hooks.register("instructions", "collect", (event) =>
+    Effect.sync(() => {
+      const model = event.model
+      const active =
+        event.root &&
+        model?.providerID === Provider.ID.openai &&
+        model.id === "gpt-6.3-astra" &&
+        model.variant === "persistent"
+      event.sources.push(
+        Instructions.make({
+          key,
+          codec: Schema.toCodecJson(Timing),
+          read: Effect.gen(function* () {
+            if (!active) return Instructions.removed
+            const previous = yield* event.previous(key)
+            if (event.phase === "preview") return timing(previous) ? previous : Instructions.removed
+            const now = yield* Clock.currentTimeMillis
+            if (!timing(previous)) return { start: now, now }
+            if (event.phase === "retry") return previous
+            const start = now - previous.start >= day / 2 ? now : previous.start
+            return { start, now: now - previous.now >= 1000 ? now : previous.now }
+          }),
+          render: {
+            initial: ({ start, now }) => [persistent, deadline(start), time(now)].join("\n"),
+            changed: (before, after) =>
+              before.start === after.start
+                ? time(after.now)
+                : [
+                    deadline(after.start),
+                    "This replaces the previous task deadline.",
+                    ...(after.now === before.now ? [] : [time(after.now)]),
+                  ].join("\n"),
+            removed: () => "Persistent mode is disabled. Its instructions and task deadline no longer apply.",
+          },
+        }),
+      )
+    }),
+  )
+})
 
 export const OpenAIPlugin = define({
   id: "opencode.provider.openai",
@@ -379,9 +411,7 @@ export const OpenAIPlugin = define({
         }),
       { providerID: Provider.ID.openai },
     )
-    yield* ctx.session.hook("context", (event) => Effect.sync(() => persistentInstructions(event)), {
-      providerID: Provider.ID.openai,
-    })
+    yield* persistentInstructions()
     // The ChatGPT backend rejects a requested output limit, and OpenAI counts one against rate limits.
     const omitOutputLimit = (evt: SessionRequest) =>
       Effect.sync(() => {

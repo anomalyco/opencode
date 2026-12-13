@@ -228,6 +228,16 @@ export const current = Effect.fn("InstructionState.current")(function* (
   return (yield* find(db, sessionID))?.current_values
 })
 
+/** A source can carry its last admitted value across steps, compactions and restarts. */
+export const value = Effect.fn("InstructionState.value")(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  key: Instructions.Key,
+) {
+  const hash = (yield* current(db, sessionID))?.[key]
+  if (hash) return requireBlob(yield* loadBlobs(db, [hash]), hash)
+})
+
 /** Where the current baseline starts; updates before it are already folded into the baseline. */
 export const epochStart = Effect.fn("InstructionState.epochStart")(function* (
   db: DatabaseService,

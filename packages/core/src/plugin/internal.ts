@@ -122,6 +122,7 @@ import { PlanPlugin } from "./plan.js"
 import { GoalPlugin } from "./goal.js"
 import { ModelsDevPlugin } from "./models-dev.js"
 import { McpCodeModeDefaultsPlugin } from "./mcp-codemode-defaults.js"
+import { PluginHooks } from "./hooks.js"
 import { ProviderPlugins } from "./provider.js"
 import { ProviderRefresh } from "./provider/refresh.js"
 import { DynamicProviderPlugin } from "./provider/dynamic.js"
@@ -147,6 +148,7 @@ const nodes = [
   BlobStore.node,
   CodeModeAgents.node,
   CodeModeRepl.node,
+  PluginHooks.node,
   Provider.node,
   Model.node,
   Command.node,

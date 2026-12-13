@@ -38,6 +38,8 @@ import { SessionCwd } from "./cwd.js"
 import { SessionCwdInstructions } from "./cwd-instructions.js"
 import { AgentNotFoundError } from "./error.js"
 import { SessionHistory } from "./history.js"
+import { PluginHooks } from "../plugin/hooks.js"
+import { InstructionState } from "./instruction-state.js"
 import { InstructionEntry } from "./instruction-entry.js"
 import { SessionMessage } from "./message.js"
 import { SessionModelRequest } from "./model-request.js"
@@ -76,7 +78,10 @@ export interface Loaded {
  */
 export interface Interface {
   /** Selects the Session, agent, instructions, and tools used by subsequent work. */
-  readonly select: (sessionID: SessionSchema.ID) => Effect.Effect<Selection, AgentNotFoundError>
+  readonly select: (
+    sessionID: SessionSchema.ID,
+    phase?: "step" | "retry",
+  ) => Effect.Effect<Selection, AgentNotFoundError>
   /** Resolves the model and active history for that selection. */
   readonly load: (selection: Selection) => Effect.Effect<Loaded, SessionRunnerModel.Error>
   /**
@@ -106,6 +111,7 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Se
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
+    const hooks = yield* PluginHooks.Service
     const agents = yield* Agent.Service
     const builtins = yield* InstructionBuiltIns.Service
     const model = yield* Model.Service
@@ -182,7 +188,10 @@ const layer = Layer.effect(
       return { agent, primary, selected }
     })
 
-    const select = Effect.fn("SessionContext.select")(function* (sessionID: SessionSchema.ID) {
+    const select = Effect.fn("SessionContext.select")(function* (
+      sessionID: SessionSchema.ID,
+      phase?: "step" | "retry",
+    ) {
       const session = yield* store.get(sessionID)
       if (!session) return yield* Effect.die(new Error(`Session not found: ${sessionID}`))
       if (session.location.directory !== location.directory || session.location.workspaceID !== location.workspaceID)
@@ -245,6 +254,19 @@ const layer = Layer.effect(
           mcp: mcpInstructions.load(tools),
           machines: machineInstructions.load(),
           entries: entries.load(sessionID),
+          plugins: hooks.trigger("instructions", "collect", {
+            model: selected
+              ? Model.Ref.make({
+                  providerID: selected.info.providerID,
+                  id: selected.info.id,
+                  variant: selected.variant,
+                })
+              : fallbackRef,
+            root: session.parentID === undefined,
+            phase: phase ?? "preview",
+            previous: (key) => InstructionState.value(db, sessionID, key),
+            sources: [],
+          }),
         },
         { concurrency: "unbounded" },
       )
@@ -266,8 +288,8 @@ const layer = Layer.effect(
           loaded.cwd,
           loaded.secrets,
           loaded.entries,
-          // Last: it changes whenever the user switches agents, so the sources above stay cached.
           AgentInstructions.make(agent.info),
+          ...loaded.plugins.sources,
         ]),
         tools,
         ...(mode.repl === true ? { replModeKey: CodeModeRepl.modeKey(mode.agents) } : {}),
@@ -319,6 +341,7 @@ export const node = makeLocationNode({
   service: Service,
   layer,
   deps: [
+    PluginHooks.node,
     Agent.node,
     BlobStore.node,
     CodeModeAgents.node,
