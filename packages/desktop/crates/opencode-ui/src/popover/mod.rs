@@ -615,6 +615,8 @@ fn composer_popup_inner<H: 'static>(
             };
             row()
                 .key(r.key).role("option").label(r.label).focus_selected(is_active).preserve_focus_on_press(true)
+                // Rows reorder as search results arrive; they land in place rather than sliding.
+                .instant_changes()
                 .w_full().h(row_h).px(8.0).gap(8.0).center_y().radius(LIST.row_radius).fill(fill).clip_soft(0.0)
                 .child(words).children(trail)
                 // Pointer move highlights immediately (`onPointerMove`); not `on_hover` which animates fill.
