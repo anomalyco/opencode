@@ -113,7 +113,7 @@ pub(super) struct WaitLoadState {
     pub engine_wait: EngineWaitProgress,
 }
 
-fn commit_baseline(att: &SessionAttachment, app: &App, host_id: u64, is_new_tab: bool) -> settle::CommitBaseline {
+pub(super) fn commit_baseline(att: &SessionAttachment, app: &App, host_id: u64, is_new_tab: bool) -> settle::CommitBaseline {
     let document = app.workspace_panes.browser.host.tab(host_id).map_or(0, |t| t.prompts.document);
     let (contexts_cleared, frame_navigations) = att
         .frames
@@ -122,7 +122,7 @@ fn commit_baseline(att: &SessionAttachment, app: &App, host_id: u64, is_new_tab:
     settle::CommitBaseline { document, contexts_cleared, frame_navigations, is_new_tab }
 }
 
-fn tab_rejected_and_loading(app: &App, host_id: u64) -> (u64, bool) {
+pub(super) fn tab_rejected_and_loading(app: &App, host_id: u64) -> (u64, bool) {
     app.workspace_panes.browser.host.tab(host_id).map_or((0, false), |t| (t.rejected, t.loading))
 }
 
@@ -177,7 +177,7 @@ fn require_preview_path(cmd: &Command) -> Result<&str, Outcome> {
         .ok_or_else(|| Outcome::fail(failure_code::PREVIEW_UNAVAILABLE, "Missing path."))
 }
 
-fn prepare_agent_nav(
+pub(super) fn prepare_agent_nav(
     att: &SessionAttachment, app: &mut App, host_id: u64, mark_unseen: bool,
 ) -> (settle::CommitBaseline, u64) {
     app.workspace_panes.browser.host.set_agent_driven(host_id, true);
@@ -213,7 +213,7 @@ fn tab_or_preview_outcome(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn finish_mock_or_wait_load(
+pub(super) fn finish_mock_or_wait_load(
     att: &mut SessionAttachment, app: &mut App, host_id: u64, wire_tab_id: String,
     preview_path: Option<String>, close_on_fail: Option<CloseOnFailMeta>, commit_base: settle::CommitBaseline,
     prev_rejected: u64, now: Instant, missing_code: &'static str, missing_msg: &str,
@@ -297,7 +297,9 @@ fn start_tabs_open(
         }
         crate::browser::preview::PreviewTarget::NotPreview => None,
     };
-    let not_preview = preview.is_none();
+    if let Some(step) = super::reuse::try_reuse_open_tab(att, app, &sid, &target_url, preview.as_ref(), focus, now)? {
+        return Ok(step);
+    }
     let opened_in_background = !focus || !shows_on_request(app, &sid);
     let open = |app: &mut App| match preview {
         Some((display_url, spec)) => {
@@ -319,9 +321,7 @@ fn start_tabs_open(
     let host_id = opened.ok_or_else(|| {
         Outcome::fail(failure_code::NAVIGATION_FAILED, preview_refusal_message("browser.address.workspace"))
     })?;
-    if not_preview {
-        super::super::agent_tabs::note_agent_opened_tab(app, host_id);
-    }
+    super::super::agent_tabs::note_agent_opened_tab(app, host_id);
     let close_meta = CloseOnFailMeta {
         opened_takeovers: super::super::agent_tabs::tab_user_takeovers(app, host_id),
         opened_in_background,
@@ -352,7 +352,7 @@ fn start_tabs_open(
 /// while the strip is on the page for another session of its family (the person reads the parent,
 /// or a sibling subagent): Desktop shows for the routed session only (`presentation.onScreen`,
 /// `packages/gui-plugins/src/browser/model.ts`), and the strip is the whole family's here.
-fn shows_on_request(app: &App, sid: &str) -> bool {
+pub(super) fn shows_on_request(app: &App, sid: &str) -> bool {
     app.active_session_id() == Some(sid) || !app.panel_shows(sid)
 }
 
@@ -513,20 +513,21 @@ fn start_preview(att: &mut SessionAttachment, app: &mut App, cmd: &Command, now:
     if !super::super::pending_previews::is_html_preview_request(att, app, path) {
         return Ok(StepOutcome::Done(super::super::pending_previews::request(att, app, path, tx)));
     }
-    let (display_url, spec) = resolve_workspace_preview(att, app, path)
+    let preview = resolve_workspace_preview(att, app, path)
         .map_err(|msg| Outcome::fail(failure_code::PREVIEW_UNAVAILABLE, msg))?;
-    // Reuse existing tab showing the same file in this session, matching `pane.ts:1053`.
-    let existing = att.host_to_wire.iter().find_map(|(&hid, wid)| {
-        let t = app.workspace_panes.browser.host.tab(hid)?;
-        (t.url.split(['?', '#']).next() == Some(display_url.as_str())).then(|| (hid, wid.clone()))
-    });
-    let (host_id, wire_tab_id, close_on_fail, is_fresh) = if let Some((hid, wid)) = existing {
+    let existing = super::super::agent_tabs::find_reusable_agent_tab_for_rpc(
+        app, att, &preview.0, Some(&preview),
+    )
+    .and_then(|hid| att.host_to_wire.get(&hid).cloned().map(|wid| (hid, wid)));
+    let (display_url, spec) = preview;
+    let (host_id, wire_tab_id, close_on_fail, prev_rejected) = if let Some((hid, wid)) = existing {
         check_page_guards(app, hid, "navigate")?;
-        let fresh = super::wake::is_fresh_residency(app, hid);
         super::super::hold::acquire_now(att, app, hid);
+        att.ensure_tab_cdp(app, hid);
         app.workspace_panes.browser.host.set_agent_driven(hid, true);
+        let (prev_rejected, _) = tab_rejected_and_loading(app, hid);
         app.reopen_resolved_preview_tab(hid, Some(&att.session_id), &display_url, spec);
-        (hid, wid, None, fresh)
+        (hid, wid, None, prev_rejected)
     } else {
         let sid = att.session_id.clone();
         let opened_in_background = !shows_on_request(app, &sid);
@@ -542,6 +543,7 @@ fn start_preview(att: &mut SessionAttachment, app: &mut App, cmd: &Command, now:
         };
         let hid = (if !opened_in_background { open(app) } else { open_in_background(app, &sid, open) })
             .ok_or_else(|| Outcome::fail(failure_code::PREVIEW_UNAVAILABLE, "Preview tab could not be opened."))?;
+        super::super::agent_tabs::note_agent_opened_tab(app, hid);
         let close_meta = CloseOnFailMeta {
             opened_takeovers: super::super::agent_tabs::tab_user_takeovers(app, hid),
             opened_in_background,
@@ -554,12 +556,12 @@ fn start_preview(att: &mut SessionAttachment, app: &mut App, cmd: &Command, now:
             .get(&hid)
             .cloned()
             .ok_or_else(|| Outcome::fail(failure_code::PREVIEW_UNAVAILABLE, "Preview tab could not be opened."))?;
-        (hid, wid, Some(close_meta), true)
+        let (prev_rejected, _) = tab_rejected_and_loading(app, hid);
+        (hid, wid, Some(close_meta), prev_rejected)
     };
     app.workspace_panes.browser.host.set_agent_driven(host_id, true);
     att.agent_tab_id = Some(wire_tab_id.clone());
-    let (prev_rejected, _) = tab_rejected_and_loading(app, host_id);
-    let commit_base = commit_baseline(att, app, host_id, is_fresh);
+    let commit_base = commit_baseline(att, app, host_id, true);
     Ok(finish_mock_or_wait_load(
         att, app, host_id, wire_tab_id, Some(path.to_owned()), close_on_fail, commit_base,
         prev_rejected, now, failure_code::PREVIEW_UNAVAILABLE, "Preview tab unavailable.",
@@ -764,6 +766,7 @@ fn resolve_workspace_preview(
         })
     };
     let trimmed = raw_path.trim();
+    let suffix = trimmed.find(['?', '#']).map(|i| &trimmed[i..]).unwrap_or("");
     let rel = if trimmed.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:")) {
         let local = local_file_path(trimmed).ok_or_else(|| "Invalid workspace file URL.".to_owned())?;
         rel_in_roots(&local)?
@@ -776,7 +779,7 @@ fn resolve_workspace_preview(
         }
     };
     // Agent previews strictly refuse hidden/dotfile and secret entry documents (`agent = true`).
-    match app.resolve_workspace_file_target(sid, &rel, true) {
+    match app.resolve_workspace_file_target_with_suffix(sid, &rel, suffix, true) {
         crate::browser::preview::PreviewTarget::Preview { display_url, spec } => {
             if let PreviewSpec::Local { ref root, ref document } = spec
                 && !Path::new(root).join(document).is_file()

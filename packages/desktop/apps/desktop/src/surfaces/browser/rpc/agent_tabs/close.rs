@@ -58,7 +58,7 @@ fn tab_has_media_grant(host: &BrowserHost, t: &BrowserTab) -> bool {
                 == Some(SiteSetting::Allow))
 }
 
-fn tab_has_active_rpc_work(att: &SessionAttachment, tab_id: u64) -> bool {
+pub(super) fn tab_has_active_rpc_work(att: &SessionAttachment, tab_id: u64) -> bool {
     att.active_commands.iter().any(|c| c.target_host_tab() == tab_id)
         || att
             .trace_recording
@@ -71,7 +71,7 @@ fn tab_has_active_rpc_work(att: &SessionAttachment, tab_id: u64) -> bool {
         || att.heap_chunks.contains_key(&tab_id)
 }
 
-fn tab_waiting_on_user(
+pub(super) fn tab_waiting_on_user(
     browser: &crate::surfaces::browser::BrowserPane,
     host: &BrowserHost,
     t: &BrowserTab,

@@ -37,7 +37,7 @@ use opencode_kit::servers::ServerKey;
 use rune::{Tx, Waker, time::Instant};
 use serde_json::Value;
 
-pub use self::agent_tabs::{note_agent_opened_tab, on_descendant_removed, on_execution_ended, on_execution_started, on_user_selected_tab};
+pub use self::agent_tabs::{find_reusable_agent_tab, note_agent_nav, note_agent_opened_tab, on_descendant_removed, on_execution_ended, on_execution_started, on_user_selected_tab, tab_user_takeovers};
 pub use self::comes_back::{on_browser_plugin_changed, on_location_shutdown, person_came};
 use self::effects::apply_batch_effects;
 /// True when `browser.poll` ingested CDP events, dropped events, or advanced the renderer epoch

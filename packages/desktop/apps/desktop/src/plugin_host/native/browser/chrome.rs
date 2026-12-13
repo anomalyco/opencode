@@ -2,8 +2,8 @@
 //! `ReloadIgnoreCache`, `ClearCacheAsync`, `Favicon`) and conversation app-link review draining.
 
 use opencode_plugin_runtime::js::{
-    Completer, Data, DirectArgs, HostCtx, JsError, JsResult, Val, arg_bool, arg_opt_bool, arg_str,
-    arg_u64, data_to_val, map, method, record,
+    Completer, Data, DirectArgs, HostCtx, JsError, JsResult, Val, arg_bool, arg_decode,
+    arg_opt_bool, arg_str, arg_u64, data_to_val, map, method, record,
 };
 use rune::Tx;
 
@@ -71,7 +71,108 @@ pub(super) fn service_methods(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
             o.bool("pasted", pasted);
         }))
     });
+    let raw_open_or_reuse = opencode_plugin_runtime::js::tracked_async_fn(
+        ctx,
+        "Browser.OpenOrReuseAgentTabAsync",
+        open_or_reuse_agent_tab,
+    )?;
+    let wrapped = opencode_plugin_runtime::chunk::eval_call(
+        ctx,
+        "=Browser.OpenOrReuseAgentTabAsync",
+        OPEN_OR_REUSE_WRAPPER,
+        &[raw_open_or_reuse, obj],
+    )?;
+    let k_open_or_reuse = ctx.key("OpenOrReuseAgentTabAsync");
+    ctx.obj_set(obj, k_open_or_reuse, wrapped);
     Ok(())
+}
+
+const OPEN_OR_REUSE_WRAPPER: &str = r#"
+return (function(raw, svc) {
+  return function(spec) {
+    return raw(spec).then(function(res) {
+      if (res == null || res.id == null) return null;
+      var tab = svc.Get(res.id);
+      if (tab == null) return null;
+      return {
+        tab: tab,
+        reused: Boolean(res.reused),
+        beforeUrl: res.beforeUrl || "",
+        beforeRejected: res.beforeRejected || 0
+      };
+    });
+  };
+});
+"#;
+
+/// Atomically reuses an eligible idle, unclaimed, agent-opened tab or opens a new tab in one
+/// UI-thread turn, eliminating any TOCTOU window between reuse lookup and navigation.
+fn open_or_reuse_agent_tab(
+    ctx: &mut HostCtx<'_>,
+    args: DirectArgs<'_>,
+    done: Completer,
+) -> JsResult<()> {
+    let spec: opencode_plugin_spec::BrowserOpenSpec = arg_decode(ctx, args, 0, "BrowserOpenSpec")?;
+    let scope = scope::TabScope::capture(ctx);
+    app_later("Browser.OpenOrReuseAgentTabAsync", move |s, tx| {
+        if !scope.is_builtin_browser || scope.tool_sid.is_none() || s.browser_unsupported() {
+            return done.complete(Data::Nil);
+        }
+        let Some(sid) = scope.target_session(s, spec.session_id.as_deref()) else {
+            return done.complete(Data::Nil);
+        };
+        let url = if spec.url.trim().is_empty() { "about:blank" } else { spec.url.as_str() };
+        let steal_focus = spec.background != Some(true);
+        let target_pane = match spec.pane.as_deref() {
+            Some("side") => Some(crate::panels::SessionPane::Side),
+            Some("split") => Some(crate::panels::SessionPane::Split),
+            Some("bottom") => Some(crate::panels::SessionPane::Bottom),
+            _ => None,
+        };
+        if let Some(reused_id) = crate::surfaces::browser::rpc::find_reusable_agent_tab(s, &sid, url)
+            .filter(|&id| scope.check_tab(s, id, true).is_ok())
+        {
+            let (before_url, before_rejected, is_preview) = tab_of(s, reused_id)
+                .map(|t| (t.url.clone(), t.rejected, t.preview.is_some()))
+                .unwrap_or_default();
+            scope.mark_tab_driven(s, reused_id);
+            let before_takeovers = crate::surfaces::browser::rpc::tab_user_takeovers(s, reused_id);
+            s.show_pane_tab(tx, |s| {
+                s.register_existing_browser_tab_for_session(&sid, reused_id, steal_focus);
+                s.workspace_panes.browser.host.focus_tab(reused_id);
+            });
+            if is_preview || before_url != url {
+                s.navigate_browser_tab_with_agent(reused_id, url, true);
+            } else {
+                reload_tab(s, reused_id, false);
+            }
+            crate::surfaces::browser::rpc::note_agent_nav(s, reused_id, before_takeovers);
+            return done.complete(map([
+                ("id", Data::String(reused_id.to_string())),
+                ("reused", Data::Bool(true)),
+                ("beforeUrl", Data::String(before_url)),
+                ("beforeRejected", Data::Integer(before_rejected as i64)),
+            ]));
+        }
+        let driver = scope.driver(s).unwrap_or(browser_pane::TabDriver::Agent);
+        let id = s.show_pane_tab(tx, |s| {
+            let id = s.open_new_controlled_browser_tab_for_session(
+                Some(&sid),
+                url,
+                target_pane,
+                steal_focus,
+                driver,
+            );
+            crate::surfaces::browser::rpc::note_agent_opened_tab(s, id);
+            id
+        });
+        done.complete(map([
+            ("id", Data::String(id.to_string())),
+            ("reused", Data::Bool(false)),
+            ("beforeUrl", Data::String(String::new())),
+            ("beforeRejected", Data::Integer(0)),
+        ]));
+    })
 }
 
 /// A downloaded file as the plugin sees it: Desktop's `files.list` fields (no path).

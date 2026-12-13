@@ -12,6 +12,7 @@ mod point;
 pub(super) mod profile;
 mod profile_analyze;
 pub(super) mod read;
+mod reuse;
 mod same_doc;
 pub(super) mod settle;
 pub(super) mod snapshot;

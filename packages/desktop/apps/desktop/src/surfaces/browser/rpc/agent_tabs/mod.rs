@@ -6,6 +6,7 @@
 //! page from an ephemeral lookup.
 
 mod close;
+mod reuse;
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
@@ -22,13 +23,17 @@ pub(super) use self::close::{
     PendingCloseTab, close_failed_open_if_eligible, drain_pending_close_tabs,
 };
 use self::close::{TabDisposition, classify_tab, close_silent_agent_tab};
+pub(super) use self::reuse::find_reusable_agent_tab_for_rpc;
+pub use self::reuse::find_reusable_agent_tab;
 
 /// Per-window tracker of agent-opened browser tabs (`host_id -> baseline user_takeovers`),
+/// agent-opened preview tabs (eligible for reuse, never sub-agent reaping),
 /// user-claimed tabs (selected/focused by the person), and finished sub-agents temporarily
 /// deferred while an RPC command/profiler finishes or a parked server reconnects.
 #[derive(Default)]
 pub(super) struct AgentTabTracker {
     pub(super) opened: FxHashMap<u64, u64>,
+    pub(super) opened_previews: FxHashMap<u64, u64>,
     pub(super) user_claimed: FxHashSet<u64>,
     deferred_on_work: BTreeSet<(ServerKey, String)>,
     last_deferred_stamp: Cell<u64>,
@@ -37,18 +42,28 @@ pub(super) struct AgentTabTracker {
 impl AgentTabTracker {
     pub(super) fn note_opened(&mut self, host_id: u64, takeovers: u64) {
         self.user_claimed.remove(&host_id);
+        self.opened_previews.remove(&host_id);
         self.opened.insert(host_id, takeovers);
+    }
+
+    pub(super) fn note_opened_preview(&mut self, host_id: u64, takeovers: u64) {
+        self.user_claimed.remove(&host_id);
+        self.opened.remove(&host_id);
+        self.opened_previews.insert(host_id, takeovers);
     }
 
     pub(super) fn note_agent_nav_delta(&mut self, host_id: u64, delta: u64) {
         if let Some(base) = self.opened.get_mut(&host_id) {
             *base = base.wrapping_add(delta);
         }
+        if let Some(base) = self.opened_previews.get_mut(&host_id) {
+            *base = base.wrapping_add(delta);
+        }
     }
 
     #[inline]
     pub(super) fn is_tracked(&self, host_id: u64) -> bool {
-        self.opened.contains_key(&host_id)
+        self.opened.contains_key(&host_id) || self.opened_previews.contains_key(&host_id)
     }
 
     #[inline]
@@ -58,19 +73,26 @@ impl AgentTabTracker {
 
     #[inline]
     pub(super) fn tracks_tab(&self, host_id: u64) -> bool {
-        self.opened.contains_key(&host_id) || self.user_claimed.contains(&host_id)
+        self.opened.contains_key(&host_id)
+            || self.opened_previews.contains_key(&host_id)
+            || self.user_claimed.contains(&host_id)
     }
 
     pub(super) fn claim_by_user(&mut self, host_id: u64) {
         self.opened.remove(&host_id);
+        self.opened_previews.remove(&host_id);
         self.user_claimed.insert(host_id);
     }
 
     pub(super) fn forget_tab(&mut self, host_id: u64) {
         self.opened.remove(&host_id);
+        self.opened_previews.remove(&host_id);
         self.user_claimed.remove(&host_id);
         if self.opened.is_empty() && self.opened.capacity() > 16 {
             self.opened.shrink_to_fit();
+        }
+        if self.opened_previews.is_empty() && self.opened_previews.capacity() > 16 {
+            self.opened_previews.shrink_to_fit();
         }
         if self.user_claimed.is_empty() && self.user_claimed.capacity() > 16 {
             self.user_claimed.shrink_to_fit();
@@ -103,6 +125,8 @@ impl AgentTabTracker {
     pub(super) fn clear(&mut self) {
         self.opened.clear();
         self.opened.shrink_to_fit();
+        self.opened_previews.clear();
+        self.opened_previews.shrink_to_fit();
         self.user_claimed.clear();
         self.user_claimed.shrink_to_fit();
         self.clear_deferred();
@@ -119,28 +143,31 @@ enum DeferredReadiness {
     Drop,
 }
 
-/// Records `host_id` as an agent-opened web page so it can be closed when a sub-agent finishes.
-/// Previews and private pages are never enrolled.
+/// Records `host_id` as an agent-opened page: web pages go into `opened` (eligible for both
+/// reuse and sub-agent execution-end closing), non-private previews go into `opened_previews`
+/// (eligible for reuse only, never sub-agent reaping), and private pages are never enrolled.
 pub fn note_agent_opened_tab(app: &mut App, host_id: u64) {
-    let takeovers = {
+    let (is_preview, takeovers) = {
         let browser = Tracked::untracked(&app.workspace_panes.browser);
         let Some(t) = browser.host.tab(host_id) else { return };
-        if t.preview.is_some()
-            || t.preview_spec.is_some()
-            || matches!(
-                t.context,
-                ContextKind::Preview { .. } | ContextKind::Artifact { .. } | ContextKind::Private
-            )
-        {
+        if matches!(t.context, ContextKind::Private) {
             return;
         }
-        t.prompts.user_takeovers
+        let is_preview = t.preview.is_some()
+            || t.preview_spec.is_some()
+            || matches!(t.context, ContextKind::Preview { .. } | ContextKind::Artifact { .. });
+        (is_preview, t.prompts.user_takeovers)
     };
-    app.kernel.slots.get_mut(&BROWSER_RPC).agent_tabs.note_opened(host_id, takeovers);
+    let tracker = &mut app.kernel.slots.get_mut(&BROWSER_RPC).agent_tabs;
+    if is_preview {
+        tracker.note_opened_preview(host_id, takeovers);
+    } else {
+        tracker.note_opened(host_id, takeovers);
+    }
 }
 
 #[inline]
-pub(super) fn tab_user_takeovers(app: &App, host_id: u64) -> u64 {
+pub fn tab_user_takeovers(app: &App, host_id: u64) -> u64 {
     Tracked::untracked(&app.workspace_panes.browser)
         .host
         .tab(host_id)
@@ -150,7 +177,7 @@ pub(super) fn tab_user_takeovers(app: &App, host_id: u64) -> u64 {
 /// Advances the recorded `user_takeovers` baseline after an agent-initiated `back`, `forward`, or
 /// `reload` (which share `BrowserHost::send_user_nav`), so the agent's own navigation is never
 /// misclassified as a person taking over the tab.
-pub(super) fn note_agent_nav(app: &mut App, host_id: u64, before: u64) {
+pub fn note_agent_nav(app: &mut App, host_id: u64, before: u64) {
     let delta = tab_user_takeovers(app, host_id).wrapping_sub(before);
     if delta == 0 || !app.kernel.slots.untracked(&BROWSER_RPC).agent_tabs.is_tracked(host_id) {
         return;

@@ -133,7 +133,8 @@ impl App {
             let Some(rel) = parse_prefixed_path(trimmed, &prefix, root_is_windows(&dir)) else {
                 return PreviewTarget::Refused("browser.address.workspace");
             };
-            return self.resolve_remote_workspace_target(sid, &rel, allow_hidden_entry);
+            let suffix = trimmed.find(['?', '#']).map(|i| &trimmed[i..]).unwrap_or("");
+            return self.resolve_remote_workspace_target(sid, &rel, suffix, allow_hidden_entry);
         }
         if browser_pane::policy::is_file_scheme(trimmed) {
             let roots = self.browser_file_roots(sid);
@@ -189,6 +190,16 @@ impl App {
         rel_path: &str,
         agent: bool,
     ) -> PreviewTarget {
+        self.resolve_workspace_file_target_with_suffix(sid, rel_path, "", agent)
+    }
+
+    pub(crate) fn resolve_workspace_file_target_with_suffix(
+        &self,
+        sid: &str,
+        rel_path: &str,
+        suffix: &str,
+        agent: bool,
+    ) -> PreviewTarget {
         let norm = rel_path.replace('\\', "/");
         let rel = norm.trim_start_matches('/');
         let allow_hidden_entry = !agent;
@@ -203,19 +214,20 @@ impl App {
             {
                 return PreviewTarget::Refused("browser.address.workspace");
             }
-            let display_url = local_display_url(&root, rel, "");
+            let display_url = local_display_url(&root, rel, suffix);
             return PreviewTarget::Preview {
                 display_url,
                 spec: PreviewSpec::Local { root, document: rel.to_owned() },
             };
         }
-        self.resolve_remote_workspace_target(sid, rel, allow_hidden_entry)
+        self.resolve_remote_workspace_target(sid, rel, suffix, allow_hidden_entry)
     }
 
     fn resolve_remote_workspace_target(
         &self,
         sid: &str,
         rel: &str,
+        suffix: &str,
         allow_hidden_entry: bool,
     ) -> PreviewTarget {
         if let Some(broad) = self.broad_workspace_refusal(Some(sid)) {
@@ -230,7 +242,7 @@ impl App {
             return PreviewTarget::Refused("browser.address.workspace");
         }
         let prefix = workspace_prefix(sid);
-        let display_url = format!("{prefix}{}", encode_rel_path(rel));
+        let display_url = format!("{prefix}{}{suffix}", encode_rel_path(rel));
         PreviewTarget::Preview {
             display_url,
             spec: PreviewSpec::Remote {
