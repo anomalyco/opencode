@@ -5,19 +5,21 @@ use std::{
     fs, io,
     os::windows::fs::MetadataExt as _,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
+use ru::scheme::same_path;
+use rune_update::win_install as ru;
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 use windows::core::HRESULT;
 use windows_registry::CURRENT_USER;
 
-use super::{folders, link_name, location::checked_path, registry, scheme::same_path, shortcut};
+use super::link_name;
 use crate::{DEV_ID, Product, STABLE_ID};
 
 const SHARED: &str = "@opencodedesktop";
 
-/// Electron NSIS metadata for an official per-user channel (`electron-builder.config.ts`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ChannelSpec {
     pub app_id: &'static str,
@@ -48,23 +50,33 @@ impl ChannelSpec {
 }
 
 pub(super) fn is_shared(path: &Path) -> bool {
-    path.file_name().is_some_and(|name| name.eq_ignore_ascii_case(SHARED))
+    path.file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case(SHARED))
 }
 
 fn is_regular_dir(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0)
+    fs::symlink_metadata(path)
+        .is_ok_and(|m| m.is_dir() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0)
 }
 
 fn shared_dir() -> Option<PathBuf> {
-    Some(folders::user_programs()?.join(SHARED))
+    Some(ru::folders::user_programs()?.join(SHARED))
+}
+
+fn uninstall_key(id: &str) -> String {
+    format!(r"{}\{id}", ru::UNINSTALL_KEY)
 }
 
 fn location(key: &str, value: &str) -> Option<String> {
     CURRENT_USER.open(key).ok()?.get_string(value).ok()
 }
 
-pub(super) fn find_electron_root(spec: ChannelSpec, default: Option<&Path>, explicit: Option<&Path>) -> Option<PathBuf> {
-    let uninstall = registry::entry_key(spec.guid);
+pub(super) fn find_electron_root(
+    spec: ChannelSpec,
+    default: Option<&Path>,
+    explicit: Option<&Path>,
+) -> Option<PathBuf> {
+    let uninstall = uninstall_key(spec.guid);
     let from_icon = || {
         let icon = location(&uninstall, "DisplayIcon")?;
         let path = icon.trim().trim_end_matches(",0").trim().trim_matches('"');
@@ -78,11 +90,12 @@ pub(super) fn find_electron_root(spec: ChannelSpec, default: Option<&Path>, expl
     ]
     .into_iter()
     .flatten()
-    // A receipted, not-yet-registered Rune install can retry registration after the swap.
-    // A stale GUID pointing at some other registered Rune channel cannot adopt it.
     .find(|root| {
         root.is_absolute()
-            && (root.join(spec.exe).is_file() || (root.join(crate::EXE).is_file() && super::has_receipt(root) && !registry::entry_at(root)))
+            && (root.join(spec.exe).is_file()
+                || (root.join(crate::EXE).is_file()
+                    && super::has_receipt(root)
+                    && !super::entry_at(root)))
     })
     .or_else(|| {
         let shared = shared_dir().filter(|dir| is_regular_dir(dir));
@@ -94,31 +107,49 @@ pub(super) fn find_electron_root(spec: ChannelSpec, default: Option<&Path>, expl
     })
 }
 
-/// Repoint only links that still launch the old app. Users may rename taskbar pins.
-fn retarget_links(spec: ChannelSpec, p: &Product, root: &Path, old: Option<&Path>, desktop_written: bool, warn: &dyn Fn(&str)) {
+fn retarget_links(
+    spec: ChannelSpec,
+    p: &Product,
+    root: &Path,
+    old: Option<&Path>,
+    desktop_written: bool,
+    warn: &dyn Fn(&str),
+) {
     let new_exe = root.join(crate::EXE);
     let replaced = root.join(spec.exe);
     let old = old.map(|dir| dir.join(spec.exe));
     let clsid = p.toast_activator();
-    let workdir = folders::profile().unwrap_or_else(|| root.to_owned());
+    let workdir = ru::folders::profile().unwrap_or_else(|| root.to_owned());
     let retarget = |link: &Path, desktop| {
-        if shortcut::target_of(link).is_some_and(|t| {
-            same_path(&t, &replaced) || old.as_ref().is_some_and(|exe| same_path(&t, exe)) || (desktop && same_path(&t, &new_exe))
+        if ru::shortcut::target_of(link).is_some_and(|t| {
+            same_path(&t, &replaced)
+                || old.as_ref().is_some_and(|exe| same_path(&t, exe))
+                || (desktop && same_path(&t, &new_exe))
         }) {
-            shortcut::create(link, &new_exe, p.id(), Some(clsid.as_str()), p.name(), &workdir)?;
+            ru::shortcut::create(
+                link,
+                &new_exe,
+                p.id(),
+                Some(clsid.as_str()),
+                p.name(),
+                &workdir,
+            )?;
         }
         Ok::<(), String>(())
     };
     if !desktop_written
-        && let Some(dir) = folders::desktop()
+        && let Some(dir) = ru::folders::desktop()
         && let Err(e) = retarget(&dir.join(link_name(p)), true)
     {
         warn(&e);
     }
-    if let Some(dir) = folders::taskbar_pins() {
+    if let Some(dir) = ru::folders::taskbar_pins() {
         visit_entries(&dir, warn, &|entry| {
             let path = entry.path();
-            if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("lnk")) {
+            if path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("lnk"))
+            {
                 retarget(&path, false)?;
             }
             Ok(())
@@ -126,31 +157,70 @@ fn retarget_links(spec: ChannelSpec, p: &Product, root: &Path, old: Option<&Path
     }
 }
 
-/// Removes a stale `Start Menu\Programs\Electron.lnk` whose AppUserModelID collides with
-/// `p.id()` so Windows toast activations are not hijacked by `electron.exe`
-/// (`packages/desktop/src/main/lifecycle/environment.ts`).
+#[allow(unsafe_code)]
+fn shortcut_app_id(path: &Path) -> Option<String> {
+    use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+    use windows::Win32::System::Com::StructuredStorage::PropVariantClear;
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+        IPersistFile, STGM_READ,
+    };
+    use windows::Win32::System::Variant::VT_LPWSTR;
+    use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+    use windows::core::{HSTRING, Interface as _};
+
+    if !path.is_file() {
+        return None;
+    }
+    // SAFETY: COM calls on a freshly created `IShellLinkW`; the returned `PROPVARIANT` is always
+    // released with `PropVariantClear` before returning.
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().ok();
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        let file: IPersistFile = link.cast().ok()?;
+        file.Load(&HSTRING::from(path.as_os_str()), STGM_READ)
+            .ok()?;
+        let store: IPropertyStore = link.cast().ok()?;
+        let mut value = store.GetValue(&PKEY_AppUserModel_ID).ok()?;
+        let inner = &value.Anonymous.Anonymous;
+        let id = if inner.vt == VT_LPWSTR && !inner.Anonymous.pwszVal.is_null() {
+            inner.Anonymous.pwszVal.to_string().ok()
+        } else {
+            None
+        };
+        PropVariantClear(&raw mut value).ok();
+        id
+    }
+}
+
 fn remove_colliding_electron_shortcut(p: &Product, root: &Path, warn: &dyn Fn(&str)) {
-    let Some(link) = folders::programs().map(|dir| dir.join("Electron.lnk")) else {
+    let Some(link) = ru::folders::programs().map(|dir| dir.join("Electron.lnk")) else {
         return;
     };
     if !link.is_file() {
         return;
     }
-    if !shortcut::app_id_of(&link).is_some_and(|id| id.eq_ignore_ascii_case(p.id())) {
+    if !shortcut_app_id(&link).is_some_and(|id| id.eq_ignore_ascii_case(p.id())) {
         return;
     }
     let new_exe = root.join(crate::EXE);
-    if shortcut::target_of(&link).is_some_and(|t| same_path(&t, &new_exe)) {
+    if ru::shortcut::target_of(&link).is_some_and(|t| same_path(&t, &new_exe)) {
         return;
     }
     if let Err(e) = fs::remove_file(&link)
         && e.kind() != io::ErrorKind::NotFound
     {
-        warn(&format!("couldn't remove colliding {}: {e}", link.display()));
+        warn(&format!(
+            "couldn't remove colliding {}: {e}",
+            link.display()
+        ));
     }
 }
 
-fn entries_if_present(dir: &Path) -> Result<impl Iterator<Item = io::Result<fs::DirEntry>>, String> {
+fn entries_if_present(
+    dir: &Path,
+) -> Result<impl Iterator<Item = io::Result<fs::DirEntry>>, String> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => Some(entries),
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
@@ -159,8 +229,11 @@ fn entries_if_present(dir: &Path) -> Result<impl Iterator<Item = io::Result<fs::
     Ok(entries.into_iter().flatten())
 }
 
-/// One locked pin or staging directory must not prevent migration of its siblings.
-fn visit_entries(dir: &Path, warn: &dyn Fn(&str), visit: &dyn Fn(fs::DirEntry) -> Result<(), String>) {
+fn visit_entries(
+    dir: &Path,
+    warn: &dyn Fn(&str),
+    visit: &dyn Fn(fs::DirEntry) -> Result<(), String>,
+) {
     let entries = match entries_if_present(dir) {
         Ok(entries) => entries,
         Err(e) => return warn(&e),
@@ -175,10 +248,12 @@ fn visit_entries(dir: &Path, warn: &dyn Fn(&str), visit: &dyn Fn(fs::DirEntry) -
     }
 }
 
-/// Remove only this channel's two files until every other Electron channel has moved out.
-fn leave_shared(spec: ChannelSpec, dir: &Path) -> Result<(), String> {
-    if !same_path(&checked_path(dir)?, dir) {
-        return Err(format!("the shared install directory changed: {}", dir.display()));
+fn leave_shared(spec: ChannelSpec, pspec: &ru::ProductSpec, dir: &Path) -> Result<(), String> {
+    if !same_path(&ru::checked_path_for(pspec, dir)?, dir) {
+        return Err(format!(
+            "the shared install directory changed: {}",
+            dir.display()
+        ));
     }
     let mut removed_channel_file = false;
     let mut errors = Vec::new();
@@ -194,14 +269,23 @@ fn leave_shared(spec: ChannelSpec, dir: &Path) -> Result<(), String> {
         return Err(errors.join("; "));
     }
     for entry in entries_if_present(dir)? {
-        let name = entry.map_err(|e| e.to_string())?.file_name().to_string_lossy().to_ascii_lowercase();
-        if name == "opencode.exe" || (name.ends_with(".exe") && (name.starts_with("opencode ") || name.starts_with("uninstall "))) {
+        let name = entry
+            .map_err(|e| e.to_string())?
+            .file_name()
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        if name == "opencode.exe"
+            || (name.ends_with(".exe")
+                && (name.starts_with("opencode ") || name.starts_with("uninstall ")))
+        {
             return Ok(());
         }
     }
-    // Only recurse when this run actually removed this channel's executable; an empty-dir retry
-    // uses non-recursive remove_dir so a concurrent sibling installer cannot lose newly dropped files.
-    let retire = if removed_channel_file { fs::remove_dir_all(dir) } else { fs::remove_dir(dir) };
+    let retire = if removed_channel_file {
+        fs::remove_dir_all(dir)
+    } else {
+        fs::remove_dir(dir)
+    };
     match retire {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -210,20 +294,22 @@ fn leave_shared(spec: ChannelSpec, dir: &Path) -> Result<(), String> {
     }
 }
 
-/// Retry shared-folder retirement on later updates when an earlier run left this channel's files
-/// behind (e.g. temporarily locked) or an empty shared directory after the last channel left.
-fn leftover_shared(spec: ChannelSpec) -> Option<PathBuf> {
+fn leftover_shared(spec: ChannelSpec, pspec: &ru::ProductSpec) -> Option<PathBuf> {
     let dir = shared_dir().filter(|dir| is_regular_dir(dir))?;
     let needs_cleanup = dir.join(spec.exe).is_file()
         || dir.join(spec.uninstaller).is_file()
-        || entries_if_present(&dir).ok().is_some_and(|mut entries| entries.next().is_none());
+        || entries_if_present(&dir)
+            .ok()
+            .is_some_and(|mut entries| entries.next().is_none());
     if !needs_cleanup {
         return None;
     }
-    checked_path(&dir).ok().filter(|dir| is_shared(dir))
+    ru::checked_path_for(pspec, &dir)
+        .ok()
+        .filter(|dir| is_shared(dir))
 }
 
-fn remove_stages(root: &Path, warn: &dyn Fn(&str)) {
+fn remove_stages(pspec: &ru::ProductSpec, root: &Path, warn: &dyn Fn(&str)) {
     let Some((parent, name)) = root.parent().zip(root.file_name()) else {
         return;
     };
@@ -231,10 +317,11 @@ fn remove_stages(root: &Path, warn: &dyn Fn(&str)) {
     let (staging, update) = (format!("{name}.staging"), format!("{name}.update-"));
     visit_entries(parent, warn, &|entry| {
         let name = entry.file_name().to_string_lossy().to_lowercase();
-        if (name == staging || name.starts_with(&update)) && entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+        if (name == staging || name.starts_with(&update))
+            && entry.file_type().map_err(|e| e.to_string())?.is_dir()
+        {
             let path = entry.path();
-            // An Electron staging directory is a real sibling, never a junction to other files.
-            if same_path(&checked_path(&path)?, &path) && !super::remove_dir(&path) {
+            if same_path(&ru::checked_path_for(pspec, &path)?, &path) && !ru::remove_dir(&path) {
                 return Err(format!("couldn't remove {}", path.display()));
             }
         }
@@ -250,8 +337,7 @@ pub(super) fn finish(
     desktop_written: bool,
     log: &dyn Fn(&str),
 ) -> Result<(), String> {
-    // Rune is registered. Retire the NSIS entry before removing the uninstaller it names.
-    for key in [registry::entry_key(spec.guid), format!(r"Software\{}", spec.guid)] {
+    for key in [uninstall_key(spec.guid), format!(r"Software\{}", spec.guid)] {
         if let Err(e) = CURRENT_USER.remove_tree(&key)
             && ![ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND]
                 .iter()
@@ -260,21 +346,39 @@ pub(super) fn finish(
             return Err(format!("couldn't remove HKCU\\{key}: {e}"));
         }
     }
+    let pspec = p.to_spec();
     let warn = |why: &str| log(&format!("Electron migration warning: {why}"));
     retarget_links(spec, p, root, old, desktop_written, &warn);
     remove_colliding_electron_shortcut(p, root, &warn);
-    if root.file_name().is_some_and(|name| name.eq_ignore_ascii_case(spec.app_id)) || old.is_some_and(|old| same_path(old, root)) {
-        remove_stages(root, &warn);
+    if root
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case(spec.app_id))
+        || old.is_some_and(|old| same_path(old, root))
+    {
+        remove_stages(&pspec, root, &warn);
     }
     let shared = old
         .filter(|dir| is_shared(dir))
         .map(Path::to_owned)
-        .or_else(|| leftover_shared(spec));
+        .or_else(|| leftover_shared(spec, &pspec));
     if let Some(shared) = shared
-        && let Err(e) = leave_shared(spec, &shared)
+        && let Err(e) = leave_shared(spec, &pspec, &shared)
     {
         warn(&e);
     }
-    folders::associations_changed();
+    ru::folders::associations_changed();
     Ok(())
+}
+
+pub(super) fn running_for_install(root: &Path, old_exe: Option<&Path>) -> Vec<u32> {
+    ru::process::running_for_install(root, old_exe)
+}
+
+pub(super) fn close_for_install(
+    root: &Path,
+    old_exe: Option<&Path>,
+    grace: Duration,
+    send_wm_close: bool,
+) -> bool {
+    ru::process::close_for_install(root, old_exe, grace, send_wm_close)
 }

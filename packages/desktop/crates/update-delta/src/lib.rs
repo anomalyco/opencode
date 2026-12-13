@@ -1,18 +1,12 @@
-//! Binary delta bundle patching (`ocpatch-v1`: `bidiff`/`bipatch` + Zstd) for OpenCode (Rune)
-//! desktop updates.
-//!
-//! Default features compile only the streaming `apply` path so the desktop app carries no
-//! suffix-array diff generator. Enable feature `diff` for patch generation and `cli` for the
-//! `update-delta` command-line tool used in CI.
+//! Thin workspace re-export of `rune_update::delta` preserving `ocpatch-v1` constants and the
+//! `update-delta` CLI used by release workflows.
 
 #![forbid(unsafe_code)]
 
-pub mod apply;
-#[cfg(feature = "diff")]
-pub mod diff;
-pub mod format;
+pub use rune_update::delta::*;
+pub use rune_update::model::PatchFormat;
 
-pub use apply::{ApplyHooks, ApplyStats, CloneFileFn, apply_patch, apply_patch_reader_with, inspect_patch};
-#[cfg(feature = "diff")]
-pub use diff::{DiffOptions, DiffStats, ReheaderStats, create_patch, reheader_patch};
-pub use format::{Entry, FORMAT_NAME, MAGIC, PatchManifest};
+/// Legacy OpenCode delta wire format identifier (`"ocpatch-v1"`).
+pub const FORMAT_NAME: &str = rune_update::delta::OC_FORMAT_NAME;
+/// Legacy OpenCode delta 8-byte header magic (`b"OCPTCH01"`).
+pub const MAGIC: &[u8; 8] = rune_update::delta::OC_MAGIC;

@@ -121,7 +121,10 @@ pub fn ends_app() -> bool {
         return false;
     }
     #[cfg(not(target_arch = "wasm32"))]
-    if crate::updater::installs_on_quit() || crate::updater::handoff_quit() {
+    if matches!(rune::quit_reason(), Some(rune::QuitReason::Update | rune::QuitReason::SessionEnd))
+        || crate::updater::installs_on_quit()
+        || crate::updater::handoff_quit()
+    {
         return false;
     }
     true
