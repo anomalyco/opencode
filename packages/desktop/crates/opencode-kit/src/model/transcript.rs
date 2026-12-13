@@ -96,7 +96,7 @@ impl Transcript {
         self.append_proofs.proof_for(&a.id, part, part_gen, text.len()).map(|(proof, _)| proof)
     }
 
-    /// Owned heap bytes retained by the per-transcript streaming append-proof sidecar (`0` when idle).
+    /// Owned heap bytes retained by the per-transcript streaming append-proof sidecar (including the final delivery).
     pub fn append_proof_bytes(&self) -> usize { self.append_proofs.heap_bytes() }
 
     fn last_assistant_mut(&mut self, pred: impl Fn(&Assistant) -> bool) -> Option<(usize, &mut Assistant)> {
@@ -328,10 +328,10 @@ impl Transcript {
                     retain_streaming_parts(m.id(), &keep_streaming);
                 }
                 if message_eq(slot, &m) { continue; }
-                if is_assistant || matches!(*slot, Message::Assistant(_)) {
-                    self.append_proofs.step(AppendEvent::InvalidateMessage { msg_id: m.id() });
-                }
                 restamp_message(&mut m);
+                if is_assistant || matches!(*slot, Message::Assistant(_)) {
+                    self.append_proofs.step(AppendEvent::Refresh { old: slot, new: &m });
+                }
                 let old = std::mem::replace(&mut self.messages[index], m);
                 self.index.get_mut().on_replace(index, &old, &self.messages, self.structural_rev);
                 changed = changed.min(index);
@@ -582,7 +582,7 @@ impl Transcript {
                 let was_synced = self.index.get_mut().is_synced(&self.messages, self.structural_rev);
                 let before = self.messages.len();
                 clear_streaming_transcript(&self.messages);
-                self.append_proofs.step(AppendEvent::ClearAll);
+                self.append_proofs.step(AppendEvent::Finish);
                 self.advance_structural_rev();
                 self.index.get_mut().on_meta_only(was_synced, &self.messages, self.structural_rev);
                 let ending = !(ty == "session.execution.interrupted" && d["reason"] == "shutdown");

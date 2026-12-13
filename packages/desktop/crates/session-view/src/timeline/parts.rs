@@ -676,8 +676,13 @@ fn markdown_view_inner<S: TimelineHost>(s: &S, p: &Pal, session: &str, row_key: 
     let animate = crate::style::streaming_motion(s);
     // A reply with a ```ui outline in it draws it as parts (`genui`); any other takes this path.
     let render = |body: &str, section_hits, highlights| -> (El, f32, f32) {
+        let whole_fade = || {
+            if streaming && let Some((id, part)) = message.zip(text_part) {
+                s.line_hold().document_fade(session, id, part, false, fade)
+            } else { fade }
+        };
         if scan.is_none_or(|sc| super::row_build::scan_may_have_ui(sc, streaming, body))
-            && let Some(view) = crate::genui::reply(s, p, session, row_key, body, fade, streaming, section_hits, &tips, links.clone())
+            && let Some(view) = crate::genui::reply(s, p, session, row_key, body, whole_fade, streaming, section_hits, &tips, links.clone())
         {
             return (view, col_w, 0.0);
         }
@@ -691,13 +696,11 @@ fn markdown_view_inner<S: TimelineHost>(s: &S, p: &Pal, session: &str, row_key: 
             if let Some((id, part)) = message.zip(text_part) {
                 s.line_hold().document_fade(session, id, part, true, fade);
             }
-            return (split_el.key(format!("{row_key}-markdown")), row_max_w, row_pl);
+            return (split_el, row_max_w, row_pl);
         }
         // A split reply can become one document when a later delimiter changes
         // how its prefix parses. Its remounted paragraphs are already on screen.
-        let fade = if streaming && let Some((id, part)) = message.zip(text_part) {
-            s.line_hold().document_fade(session, id, part, false, fade)
-        } else { fade };
+        let fade = whole_fade();
         let wrap = crate::style::CodeWrap::of(s, row_key)
             .with_overflow_frame(bool_code_ov.then(|| crate::genui::column_frame_key(s)).flatten());
         let el = crate::style::markdown_styled_wrap_scanned::<S, _>(
@@ -715,7 +718,7 @@ fn markdown_view_inner<S: TimelineHost>(s: &S, p: &Pal, session: &str, row_key: 
         let owned;
         let segment = if suffix.is_empty() { &src[range.clone()] } else { owned = format!("{}{suffix}", &src[range.clone()]); owned.as_str() };
         let seg_scope = format!("{row_key}-{tag}-{}", range.start);
-        if let Some(view) = crate::genui::reply(s, p, session, &seg_scope, segment, fade, streaming, hits.map(|_| (ranges.as_slice(), active)), &tips, links.clone()) {
+        if let Some(view) = crate::genui::reply(s, p, session, &seg_scope, segment, || fade, streaming, hits.map(|_| (ranges.as_slice(), active)), &tips, links.clone()) {
             return view;
         }
         let (width, bool_code_ov) = super::group_hash::markdown_width(s, segment);

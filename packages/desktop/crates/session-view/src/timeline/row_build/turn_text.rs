@@ -78,7 +78,7 @@ impl RowSpec {
         let (md_el, max_w, pl) = markdown_view_top(s, p, &t.session, &self.key, shown_body, reveal, streaming, (message, part), prompt, body_scan, &media_skip, stream_key);
         // A late delimiter (or EOF) can replace prefix + tail with one document.
         // Keep its parent stable and retire the old blocks in the same paint.
-        let md_el = md_el.child_exit(rune::Transition::none());
+        let md_el = md_el.key(format!("{}-markdown", self.key)).child_exit(rune::Transition::none());
         let md_el = if facts.trim > 0.0 { md_el.mb(-facts.trim) } else { md_el };
         let landing = s.working_state().settling_owner_for(&t.session, &self.key, message, part)
             .or_else(|| streaming.then(|| crate::working::row_owner(s, &t.session, &self.key, message, part)).flatten());

@@ -102,7 +102,7 @@ impl Hold {
 
     pub(crate) fn document_fade(&self, session: &str, message: &str, part: usize, split: bool, fade: f32) -> f32 {
         let mut drip = self.drip.borrow_mut();
-        let Some(d) = drip_mut(&mut drip, session, message, part) else { return 0.0 };
+        let Some(d) = drip_mut(&mut drip, session, message, part) else { return fade };
         d.document.step(split, d.shown, fade)
     }
 

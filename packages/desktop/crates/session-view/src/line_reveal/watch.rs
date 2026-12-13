@@ -67,10 +67,6 @@ pub(super) fn poll_watched<S: TimelineHost>(s: &S, sid: &str, now: f64, tx: &mut
     } else {
         false
     };
-    let turn_boundary = |m: &opencode_kit::model::Message| {
-        matches!(m, opencode_kit::model::Message::User { .. })
-            || matches!(m, opencode_kit::model::Message::Notice(n) if n.kind == opencode_kit::model::NoticeKind::Idle)
-    };
     let from = prior.map_or(0, |(v, _)| {
         if Some(v) == version { usize::MAX } else { s.transcript_changed_from(sid, v).unwrap_or(0) }
     });
@@ -145,7 +141,7 @@ pub(super) fn poll_watched<S: TimelineHost>(s: &S, sid: &str, now: f64, tx: &mut
             || t.messages.iter().skip(from).any(|m| matches!(m, opencode_kit::model::Message::User { .. }))
         { 0 } else { from };
         let mut pending = hold.pending.borrow_mut();
-        if from == 0 { pending.clear(); }
+        pending.clear();
         let mut drip = hold.drip.borrow_mut();
         // Keep already-active drips in the current turn alive across an appended `Idle` notice or
         // `live` flip so buffered text drains smoothly over 90 ms instead of snapping at turn end.
@@ -173,29 +169,24 @@ pub(super) fn poll_watched<S: TimelineHost>(s: &S, sid: &str, now: f64, tx: &mut
             match m {
                 opencode_kit::model::Message::User { .. } => { turn_start = mi + 1; break; }
                 opencode_kit::model::Message::Notice(n) if n.kind == opencode_kit::model::NoticeKind::Idle => {
-                    if last_idle.is_none() {
-                        last_idle = Some(mi);
-                        if !sess_has_drip {
-                            break;
-                        }
-                    }
+                    if last_idle.is_some() { break; }
+                    last_idle = Some(mi);
+                    if last_content_mi.is_some() && !sess_has_drip { break; }
                 }
                 opencode_kit::model::Message::Assistant(a) => {
-                    if last_content_mi.is_none() && a.parts.iter().any(part_has_content) {
-                        last_content_mi = Some(mi);
-                    }
-                    if sess_has_drip && let Some(parts) = drip.get(sid).and_then(|sm| sm.get(&a.id)) {
+                    let newest = last_content_mi.is_none() && a.parts.iter().any(part_has_content);
+                    if newest { last_content_mi = Some(mi); }
+                    // A complete answer and Idle can arrive together. Include its last
+                    // text even on entry so an older page can't later make it look new.
+                    if (mi >= from && last_idle.is_none()) || (newest && last_idle.is_some()) {
+                        pending.extend(a.parts.iter().enumerate().filter_map(|(pi, p)| matches!(p, opencode_kit::model::Part::Text { .. }).then_some((mi, pi))));
+                    } else if let Some(parts) = drip.get(sid).and_then(|sm| sm.get(&a.id)) {
                         pending.extend(parts.keys().copied().map(|pi| (mi, pi)));
                     }
+                    if !sess_has_drip && last_idle.is_some() && newest { break; }
                 }
                 _ => {}
             }
-        }
-        // Only edited/new messages need discovery. Stop at any user prompt or `Idle` notice so a
-        // previous run's reply is never re-dripped while a follow-up prompt sits in `inboxes`.
-        for (mi, m) in t.messages.iter().enumerate().skip(from).rev().take_while(|(_, m)| !turn_boundary(m)) {
-            let opencode_kit::model::Message::Assistant(a) = m else { continue };
-            pending.extend(a.parts.iter().enumerate().filter_map(|(pi, p)| matches!(p, opencode_kit::model::Part::Text { .. }).then_some((mi, pi))));
         }
         pending.sort_unstable();
         pending.dedup();
@@ -223,7 +214,7 @@ pub(super) fn poll_watched<S: TimelineHost>(s: &S, sid: &str, now: f64, tx: &mut
                 .map_or((None, text.len()), |(proof, base)| (Some(proof.epoch), base));
             let history = base.max(hold.observe(epoch, text.len()));
             let arrived = prior_len.is_some() && !superseded && history < text.len()
-                && last_content_mi == Some(mi) && (interrupted || a.completed.is_none())
+                && last_content_mi == Some(mi)
                 && !a.parts[i + 1..].iter().any(part_has_content);
             let previous = drip_mut(&mut drip, sid, &a.id, i);
             if !part_live && previous.is_none() && !arrived { continue; }
@@ -237,7 +228,6 @@ pub(super) fn poll_watched<S: TimelineHost>(s: &S, sid: &str, now: f64, tx: &mut
                 && previous.as_ref().is_none_or(|d| d.epoch != epoch);
             let make = || Drip::new(&text_cow, part_live || arrived, history, instant && !seed, coalesce, now);
             let d = if let Some(d) = previous {
-                // Execution end clears the append tracker without editing the part.
                 // Only a changed generation can invalidate a draining live cursor.
                 if generation != d.generation && (epoch.is_none() || epoch != d.epoch || text.len() < d.last_len || base > d.last_len) {
                     *d = make();
