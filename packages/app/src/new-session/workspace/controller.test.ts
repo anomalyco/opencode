@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import {
   cycleNewSessionWorktree,
+  confirmedBaseBranch,
   resolveNewSessionBranch,
   resolveNewSessionGit,
   resolveNewSessionWorktree,
@@ -65,6 +66,27 @@ describe("new session workspace selection", () => {
         worktreeBranch: branch,
       }),
     ).toBe(row.expected)
+  })
+
+  test("a new worktree starts from the Settings base unless the draft picked one", () => {
+    const resolve = (worktree: string, createBranch?: string) =>
+      resolveNewSessionBranch({ worktree, root: "/project", createBranch, defaultBase: "main", worktreeBranch: branch })
+
+    expect(resolve("create")).toBe("main")
+    expect(resolve("create", "release")).toBe("release")
+    expect(resolve("/project/feature")).toBe("feature")
+    expect(resolve("main")).toBe("dev")
+  })
+
+  test("a remembered base applies only once the server confirms it still exists", () => {
+    const remembered = { directory: "/project", branch: "release" }
+
+    expect(confirmedBaseBranch(remembered, undefined)).toBeUndefined()
+    expect(confirmedBaseBranch(remembered, { ...remembered, exists: false })).toBeUndefined()
+    expect(confirmedBaseBranch(remembered, { ...remembered, exists: true })).toBe("release")
+    expect(confirmedBaseBranch(remembered, { directory: "/project", branch: "old", exists: true })).toBeUndefined()
+    expect(confirmedBaseBranch(remembered, { directory: "/other", branch: "release", exists: true })).toBeUndefined()
+    expect(confirmedBaseBranch(undefined, { ...remembered, exists: true })).toBeUndefined()
   })
 
   test("uses location VCS state when the project inventory is stale", () => {
