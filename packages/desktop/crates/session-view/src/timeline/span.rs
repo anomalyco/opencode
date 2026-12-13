@@ -353,6 +353,8 @@ pub(super) struct Inputs<'a> {
     pub shown: usize,
     /// The message Working and the turn's footer belong to.
     pub actions: Option<MsgIx>,
+    /// A tool-only turn needs a temporary footer until its hint disappears.
+    pub hint_footer: Option<MsgIx>,
     pub flags: InputFlags,
     pub detail: Detail,
 }
@@ -425,7 +427,10 @@ impl<'a> Inputs<'a> {
             | (u16::from(s.full_codemode(&t.session)) << 7)
             | (u16::from(s.flatten_code_mode()) << 8)
             | (u16::from(s.timeline_tiles()) << 9);
-        Inputs { revert, pending, queued, shown, actions, flags: InputFlags(bits), detail }
+        let hint_footer = s.turn_tail_extra_version(&t.session)
+            .filter(|(turn, _)| s.working_state().needs_hint_footer(&t.session, turn))
+            .and_then(|(turn, _)| t.hot_index_of(turn)).filter(|&i| i < shown).and_then(MsgIx::new);
+        Inputs { revert, pending, queued, shown, actions, hint_footer, flags: InputFlags(bits), detail }
     }
 }
 
@@ -617,7 +622,7 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
                 let end = delivery::end(turn_build.prefix_range(), turn_build.steps(), messages, mi, detail);
                 let extra = if turn_build.is_open() { entries_for(t, shown, &messages[mi..end], detail) } else { Vec::new() };
                 turn_build.flush_extended(s, t, &mut out, extra, end, false, detail, script_diffs, flatten_cm, turn_diffs);
-                seal(s, t, &mut out, &open);
+                seal(s, t, &mut out, &open, inp.hint_footer);
                 let has_prior = out.has_prior();
                 delivery::rows(&mut out.pending, has_prior, messages, mi..end, older, detail, inp.pending.first().copied().filter(|_| !inp.runs_off()));
                 // The turn is its last prompt's: a steer joining a run of prompts opens its own.
@@ -630,7 +635,7 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
             }
             Message::Note { id, step, .. } => {
                 turn_build.flush(s, t, &mut out, mi, false, detail, script_diffs, flatten_cm, turn_diffs);
-                seal(s, t, &mut out, &open);
+                seal(s, t, &mut out, &open, inp.hint_footer);
                 open = Open { turn: Box::from(id.as_str()), first: u32::try_from(out.len()).unwrap_or(u32::MAX), reply: None, last_step: None, aborted: false };
                 let gap = if out.is_empty() && !base { 8.0 } else { 16.0 };
                 out.shell_gaps.push((out.pending.len(), mi, gap));
@@ -649,7 +654,7 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
         let end = delivery::end(turn_build.prefix_range(), turn_build.steps(), messages, range.end, detail);
         let extra = if turn_build.is_open() { entries_for(t, shown, &messages[range.end..end], detail) } else { Vec::new() };
         turn_build.flush_extended(s, t, &mut out, extra, end, false, detail, script_diffs, flatten_cm, turn_diffs);
-        seal(s, t, &mut out, &open);
+        seal(s, t, &mut out, &open, inp.hint_footer);
         return out.finish(t);
     }
     let had_open_turn = turn_build.is_open();
@@ -723,7 +728,7 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
             }
         }
         None => {
-            seal(s, t, &mut out, &open);
+            seal(s, t, &mut out, &open, inp.hint_footer);
             out.pending.extend(notices);
         }
     }
@@ -764,13 +769,10 @@ fn assistant_step_live(a: &model::Assistant, executing: bool) -> bool {
         && (a.completed.is_none() || executing)
 }
 
-/// Seals turn `open`: a finished turn with a reply or interruption ends in its settled footer
-/// (`RowContent::TurnFooter`) under its work (`tail_at`), keeping the `tail-{turn}` key it had
-/// while running so it stays where it stood.
-fn seal<S: TimelineHost>(s: &S, t: &Transcript, out: &mut SpanBuilder, open: &Open) {
-    if open.reply.is_none() && !open.aborted {
-        return;
-    }
+/// Keep the tail key and position through the reply, interruption or final hint fade.
+fn seal<S: TimelineHost>(s: &S, t: &Transcript, out: &mut SpanBuilder, open: &Open, hint: Option<MsgIx>) {
+    let fading = open.last_step.is_some() && hint.is_some_and(|i| t.messages[i.get()].id() == &*open.turn);
+    if open.reply.is_none() && !open.aborted && !fading { return; }
     let at = out.tail_at(t, open.first as usize);
     out.bump_shells(at, 1);
     let anchor = open.reply.or(open.last_step).map_or(0, MsgIx::get_u32);

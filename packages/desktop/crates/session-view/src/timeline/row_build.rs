@@ -152,7 +152,8 @@ impl RowSpec {
                     let ids = (t.messages[anchor].id(), reply.map(|i| t.messages[i].id()));
                     let turn_media_ver = (!*interrupted && reply.is_some() && s.transcript_media())
                         .then(|| crate::media::turn::turn_media_stamp(s, t, reply.unwrap_or(anchor), ctx.media_cfg, ctx.detail));
-                    let sealing = s.working_state().sealed_footer_id(&t.session, &self.key);
+                    let sealing = s.working_state().sealed_footer_id(&t.session, &self.key)
+                        .map(|id| (id, super::tail::extra_stamp(s, &t.session, &self.key)));
                     let draining = ids.1.is_some_and(|id| s.line_hold().is_draining(&t.session, id));
                     let ver = (
                         cx.base,

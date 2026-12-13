@@ -457,7 +457,7 @@ pub(super) fn queued_compaction<'a>(app: &'a App, session: &str) -> Option<&'a s
 }
 
 #[inline]
-pub(super) fn turn_tail_extra_version(app: &App, session: &str) -> u64 {
+pub(super) fn turn_tail_extra_version<'a>(app: &'a App, session: &str) -> Option<(&'a str, u64)> {
     let _paused = rune::tracked::Paused::new();
     background::hint_version(app, session)
 }

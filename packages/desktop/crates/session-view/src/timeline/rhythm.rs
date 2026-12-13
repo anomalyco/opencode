@@ -494,7 +494,7 @@ pub(super) fn space_at(t: &Transcript, tiles: bool, out: &mut [RowSpec], at: std
         let gap_slot = i.checked_sub(1).filter(|&g| matches!(out[g].content, RowContent::Gap { .. }));
         let here_divider = is_divider(t, &out[i].content);
         let up_divider = is_divider(t, &out[up].content);
-        let after_active_tail = matches!(out[up].content, RowContent::TurnTail { .. } | RowContent::TurnFooter { reply: None, interrupted: true, .. });
+        let after_active_tail = matches!(out[up].content, RowContent::TurnTail { .. } | RowContent::TurnFooter { reply: None, .. });
         if here_divider {
             if let RowContent::Notice { pt, .. } = &mut out[i].content {
                 *pt = 0.0;

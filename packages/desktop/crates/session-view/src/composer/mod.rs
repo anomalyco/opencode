@@ -45,7 +45,6 @@ pub fn land<S: TimelineHost>(s: &mut S, session: &str, local: &str, from: &str, 
         }
     }
     if !smooth {
-        s.working_state().fades.cut();
         // An instant commit would also cancel the independent scroll glide.
         if !at_end && smooth_scroll { tx.animated(); } else { tx.instant(); }
         return;
@@ -56,8 +55,6 @@ pub fn land<S: TimelineHost>(s: &mut S, session: &str, local: &str, from: &str, 
     if at_end && s.ends().can_launch_prompt(session) {
         tx.unclipped_flights();
         attachments::launch_prompt(s, session, local, from, tx);
-    } else {
-        s.working_state().fades.cut();
     }
 }
 
@@ -66,7 +63,6 @@ pub fn land_in_place<S: TimelineHost>(s: &mut S, session: &str, local: &str, fro
     if s.ends().at_end(session) {
         land(s, session, local, from, tx);
     } else if s.smooth_timeline() && !s.reduced_motion() {
-        s.working_state().fades.cut();
         tx.animated();
         tx.motion(opencode_ui::roll::SLIDE);
     } else {
