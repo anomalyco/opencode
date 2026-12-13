@@ -46,7 +46,9 @@ const accessKeys = createRemoteJWKSet(new URL(`${accessTeam}/cdn-cgi/access/cert
 // Clients poll every lookup path, and querying D1 on each request overloaded it.
 // Cache the caller-independent reads per isolate; caller-specific selection still runs per request.
 const readTtl = 60_000
-const reads = new Map<string, { expires: number; value: unknown }>()
+let readGeneration = 0
+const reads = new Map<string, { expires: number; generation: number; value: unknown }>()
+const invalidated = new Map<string, number>()
 
 export default {
   async fetch(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">): Promise<Response> {
@@ -344,7 +346,7 @@ export async function configureRollout(request: Request, env: Env) {
       .bind(channel, duration, staging)
       .run()
   }
-  reads.delete(`rollout:${channel}`)
+  invalidateRead(`rollout:${channel}`)
   return Response.redirect(new URL(`${prefix}/admin`, request.url), 303)
 }
 
@@ -450,7 +452,7 @@ export async function admin(request: Request, env: Env) {
       <span class="badge" data-variant="outline">${escape(request.headers.get("Cf-Access-Authenticated-User-Email") ?? "Cloudflare Access pending")}</span>
     </header>
     <article class="card" style="margin-bottom: 2rem">
-      <header><h2>Channel rollouts</h2><p>Hours from publication to full availability (0 disables the time ramp; required so website downloads are not delayed by the ramp) and desktop YAML staging percentage (0–100; 100 omits <code>stagingPercentage</code>). Rollout and artifact reads are each cached per edge isolate for 60 seconds: set staging and wait 60 seconds before activating a release, and allow 60 seconds after publishing or activating for all isolates to serve the new artifact.</p></header>
+      <header><h2>Channel rollouts</h2><p>Hours from publication to full availability (0 disables the time ramp; required so website downloads are not delayed by the ramp) and desktop YAML staging percentage (0–100; 100 omits <code>stagingPercentage</code>). Rollout and artifact reads are each cached per edge isolate for 60 seconds from read start: wait at least 60 seconds and verify the updated feed before activating a dependent release, and allow at least 60 seconds after publishing or activating for all isolates to refresh.</p></header>
       <section>
         ${
           rollouts.results
@@ -495,7 +497,7 @@ async function publishArtifact(request: Request, env: Env) {
   const input: unknown = await request.json().catch(() => undefined)
   const artifact = parseArtifact(isRecord(input) ? input : {})
   if (artifact instanceof Response) return artifact
-  if (!allowedChannels(claims, artifact.name).includes(artifact.channel)) return json({ error: "Channel is not allowed" }, 403)
+  if (!allowedChannels(claims).includes(artifact.channel)) return json({ error: "Channel is not allowed" }, 403)
   if (!isRecord(artifact.metadata)) return json({ error: "Metadata must be an object" }, 400)
   await activate(env.DB, [
     {
@@ -512,6 +514,7 @@ async function publishArtifact(request: Request, env: Env) {
       },
     },
   ])
+  invalidateArtifact(artifact)
   return json({ published: true })
 }
 
@@ -551,6 +554,7 @@ export async function markArtifact(request: Request, env: Env, flag: "active" | 
       `UPDATE artifact SET ${flag} = ?, time_updated = ? WHERE channel = ? AND name = ? AND distribution = ? AND version = ?`,
     ).bind(enabled, Date.now(), key.channel, key.name, key.distribution, key.version),
   ])
+  invalidateArtifact(key)
   return Response.redirect(new URL(`${prefix}/admin`, request.url), 303)
 }
 
@@ -665,14 +669,9 @@ export function validGitHubClaims(claims: JWTPayload): claims is GitHubClaims {
   return [claims.sha, claims.run_id, claims.run_attempt, claims.actor].every((value) => typeof value === "string")
 }
 
-// Pushes to dev ship dev builds. Only a manual dispatch of a versioned release may ship to latest,
-// except standalone engines (browser-engine, office-engine) which may also ship to latest on schedule.
-export function allowedChannels(claims: Pick<GitHubClaims, "ref" | "event_name">, name?: string) {
-  if (claims.ref === "refs/heads/dev") {
-    if (claims.event_name === "workflow_dispatch") return ["dev", "latest"]
-    if (claims.event_name === "schedule" && name !== undefined && engineArtifacts.has(name)) return ["dev", "latest"]
-    return ["dev"]
-  }
+// Pushes to dev ship dev builds. Only a manual dispatch of a versioned release may ship to latest.
+export function allowedChannels(claims: Pick<GitHubClaims, "ref" | "event_name">) {
+  if (claims.ref === "refs/heads/dev") return claims.event_name === "workflow_dispatch" ? ["dev", "latest"] : ["dev"]
   if (claims.ref === "refs/heads/beta") return ["beta"]
   return []
 }
@@ -681,20 +680,46 @@ export function resolveChannel(channel: string) {
   return channel === "next" ? "beta" : channel
 }
 
+function invalidateRead(key: string) {
+  const generation = ++readGeneration
+  reads.delete(key)
+  invalidated.delete(key)
+  invalidated.set(key, generation)
+  if (invalidated.size > 1_000) {
+    const oldest = invalidated.keys().next().value
+    if (oldest !== undefined) invalidated.delete(oldest)
+  }
+}
+
+function invalidateArtifact(artifact: Pick<ArtifactInput, "channel" | "name" | "distribution">) {
+  invalidateRead(`artifacts:${artifact.channel}`)
+  invalidateRead(`artifacts:${artifact.channel}/${artifact.name}`)
+  invalidateRead(`artifacts:${artifact.channel}/${artifact.name}/${artifact.distribution}`)
+}
+
 async function cachedRead<T>(key: string, load: () => Promise<T>) {
+  const started = Date.now()
   const hit = reads.get(key)
   if (hit) {
     reads.delete(key)
-    if (hit.expires > Date.now()) {
+    if (hit.expires > started) {
       reads.set(key, hit)
       return hit.value as T
     }
   }
+  const generation = ++readGeneration
   // Workers ties a D1 result stream to the request that started the query, so sharing an in-flight
   // promise fails other requests with "Cannot perform I/O on behalf of a different request".
   // Only settled results are shared. Failed reads throw before they are cached, so the next request retries D1.
   const value = await load()
   const now = Date.now()
+  const expires = started + readTtl
+  // Measure TTL from read start and never let an older in-flight read overwrite a local invalidation
+  // or a newer cached result.
+  if (expires <= now) return value
+  if ((invalidated.get(key) ?? 0) > generation) return value
+  const current = reads.get(key)
+  if (current && current.expires > now && current.generation > generation) return value
   // Lookup paths are caller-controlled identifiers, so bound the number of retained entries.
   if (reads.size >= 1_000) {
     reads.forEach((entry, k) => {
@@ -705,7 +730,7 @@ async function cachedRead<T>(key: string, load: () => Promise<T>) {
       if (oldest !== undefined) reads.delete(oldest)
     }
   }
-  reads.set(key, { expires: now + readTtl, value })
+  reads.set(key, { expires, generation, value })
   return value
 }
 

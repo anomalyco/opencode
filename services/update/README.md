@@ -63,17 +63,18 @@ downloads must not be delayed by the time ramp.
 
 Each Worker isolate maintains two independent 60-second D1 read caches: one for
 `channel_rollout` rows and one for `artifact` candidate queries (including empty
-results). Saving rollout settings invalidates the handling isolate's rollout cache
-immediately and propagates to other edge isolates within 60 seconds (including a `0%`
-desktop halt); publishing or activating an artifact propagates across isolate artifact
-caches within 60 seconds. For a staged desktop cutover:
-1. Set `duration_hours = 0` and `staging_percentage` (e.g. `0` or `5`) and wait at least
-   60 seconds for rollout caches to refresh across isolates.
-2. Publish any required `browser-engine` / `office-engine` builds and wait at least
-   60 seconds for isolate artifact caches to refresh before activating a dependent desktop
-   release.
-3. Activate the desktop release and allow up to 60 seconds for isolate artifact caches to
-   refresh before expecting every isolate to redirect website downloads to the new build.
+results). Cache TTLs are measured from read start and older in-flight reads cannot
+overwrite local invalidations or newer cached results, while other edge isolates refresh
+on their next read after expiry (allowing a small margin for clock skew or D1 read
+propagation). For a staged desktop cutover:
+1. Set `duration_hours = 0` and `staging_percentage` (e.g. `0` or `5`), wait at least
+   60 seconds, and verify that `latest*.yml` reflects the updated `stagingPercentage`
+   before activating a release.
+2. Publish any required `browser-engine` / `office-engine` builds, wait at least
+   60 seconds, and verify the engine endpoints return the published build before
+   activating a dependent desktop release.
+3. Activate the desktop release and allow at least 60 seconds for isolate artifact caches
+   to refresh before expecting every isolate to redirect website downloads to the new build.
 
 Manual activation uses the original publication time too; set `duration_hours = 0` to
 disable the time ramp. Apply the `0004_channel_rollout.sql` and
@@ -157,9 +158,8 @@ using a short-lived OIDC token with audience `https://update.opencode.ai` (an id
 that hostname is not served). The Worker accepts only tokens signed by
 GitHub for repository ID `975734319`, owner ID `66570915`, `.github/workflows/release.yml`
 and environment `release`. Pushes to `dev` may publish only to `dev`; only a
-`workflow_dispatch` on `dev` (a versioned release) may publish to `latest`—except
-`browser-engine` and `office-engine`, which may also publish to `latest` on `schedule`
-from `dev`—and `beta` publishes only to `beta`.
+`workflow_dispatch` on `dev` (a versioned release) may publish to `latest`, and `beta`
+publishes only to `beta`.
 
 Apply migrations and deploy from this directory:
 

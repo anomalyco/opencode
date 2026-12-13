@@ -339,6 +339,7 @@ function publishClaims(ref: string, event_name = "push", environment = "release"
 // Pushes to dev ship 0.0.0-dev-N to "dev". Only a dispatch with a bump or version may ship a release to "latest".
 test.each([
   ["refs/heads/dev", "push", ["dev"]],
+  ["refs/heads/dev", "schedule", ["dev"]],
   ["refs/heads/dev", "workflow_dispatch", ["dev", "latest"]],
   ["refs/heads/beta", "push", ["beta"]],
   ["refs/heads/beta", "workflow_dispatch", ["beta"]],
@@ -426,6 +427,31 @@ test("emits desktop stagingPercentage below 100, omits it at 100, and leaves JSO
     ).text(),
   )
   expect(activeHaltedYml).toEqual({ path: "opencode-desktop-win-x64.exe", version: "2.6.0", stagingPercentage: 0 })
+
+  // A latest release that is simultaneously active and minimum must also bypass a 0% halt.
+  const activeMinDb = database()
+  setSystemTime(new Date(Date.now() + 120_000))
+  activeMinDb.sqlite
+    .query("INSERT INTO channel_rollout (channel, duration_hours, staging_percentage) VALUES ('latest', 0, 0)")
+    .run()
+  activeMinDb.insert({
+    channel: "latest",
+    name: "desktop",
+    version: "2.6.0",
+    metadata,
+    time: 1,
+    active: true,
+    minimum: true,
+  })
+  const activeMinYml = parse(
+    await (
+      await lookup(activeMinDb.env, "latest/desktop/opencode/latest.yml", {
+        "User-Agent": "opencode/latest/2.4.0/desktop",
+      })
+    ).text(),
+  )
+  expect(activeMinYml).toEqual({ path: "opencode-desktop-win-x64.exe", version: "2.6.0" })
+  expect("stagingPercentage" in activeMinYml).toBe(false)
 
   // A retained minimum marker on an active preview release (outside latest) must NOT bypass a 0% halt.
   db.sqlite
@@ -621,7 +647,7 @@ test("configureRollout validates staging_percentage, preserves existing value wh
 
 test("parses opencode/<channel>/<version>/desktop User-Agent without pinning to minimum", async () => {
   const db = database()
-  setSystemTime(new Date(Date.now() + 240_000))
+  setSystemTime(new Date(Date.now() + 360_000))
   db.insert({ channel: "latest", name: "desktop", version: "2.5.1", time: 1, minimum: true })
   db.insert({ channel: "latest", name: "desktop", version: "2.6.0", time: 2, active: true })
 
@@ -699,16 +725,128 @@ test("exempts browser-engine and office-engine from channel_rollout time ramps",
   expect(channelBody.artifacts.map((a) => a.name)).toEqual(["browser-engine", "office-engine"])
 })
 
-test.each([
-  ["refs/heads/dev", "workflow_dispatch", "browser-engine", ["dev", "latest"]],
-  ["refs/heads/dev", "schedule", "browser-engine", ["dev", "latest"]],
-  ["refs/heads/dev", "workflow_dispatch", "office-engine", ["dev", "latest"]],
-  ["refs/heads/dev", "schedule", "office-engine", ["dev", "latest"]],
-  ["refs/heads/dev", "push", "browser-engine", ["dev"]],
-  ["refs/heads/dev", "push", "office-engine", ["dev"]],
-  ["refs/heads/dev", "schedule", "cli", ["dev"]],
-  ["refs/heads/dev", "schedule", "desktop", ["dev"]],
-  ["refs/heads/beta", "schedule", "browser-engine", ["beta"]],
-] as const)("allows %s on %s for %s to publish to %p", (ref, event, name, channels) => {
-  expect(allowedChannels({ ref, event_name: event }, name)).toEqual([...channels])
+test("cachedRead measures TTL from read start and prevents stale in-flight reads from overwriting invalidations or newer results", async () => {
+  const metadata = { manifests: { "desktop.yml": { path: "opencode-desktop-win-x64.exe" } } }
+
+  // 1. Expiry is measured from read start, not completion.
+  const ttlDb = database()
+  ttlDb.insert({ channel: "ttl-start", name: "desktop", version: "2.6.0", metadata, time: 1, active: true })
+  const base = Date.parse("2026-10-13T08:00:00Z")
+  setSystemTime(new Date(base))
+  const origPrepare = ttlDb.env.DB.prepare
+  let releaseFirst!: () => void
+  let holdFirst = true
+  ttlDb.env.DB.prepare = ((sql: string) => {
+    const stmt = origPrepare.call(ttlDb.env.DB, sql)
+    if (!holdFirst || !sql.includes("channel_rollout")) return stmt
+    holdFirst = false
+    return {
+      ...stmt,
+      bind: (...values: unknown[]) => ({
+        ...stmt.bind(...values),
+        first: async () => {
+          await new Promise<void>((resolve) => (releaseFirst = resolve))
+          return stmt.bind(...values).first()
+        },
+      }),
+    }
+  }) as typeof origPrepare
+
+  const slowLookup = lookup(ttlDb.env, "ttl-start/desktop/opencode/latest.yml")
+  // Advance 30s while the D1 read is still in flight, then let it finish.
+  setSystemTime(new Date(base + 30_000))
+  releaseFirst()
+  const firstYml = parse(await (await slowLookup).text())
+  expect("stagingPercentage" in firstYml).toBe(false)
+
+  // Write 0% directly to D1 (simulating another isolate's write). At base + 59_000ms the entry is still cached,
+  // but at base + 60_001ms it must be expired even though only 30_001ms passed since the slow read completed.
+  ttlDb.sqlite
+    .query("INSERT INTO channel_rollout (channel, duration_hours, staging_percentage) VALUES ('ttl-start', 0, 0)")
+    .run()
+  setSystemTime(new Date(base + 59_000))
+  const cachedYml = parse(await (await lookup(ttlDb.env, "ttl-start/desktop/opencode/latest.yml")).text())
+  expect("stagingPercentage" in cachedYml).toBe(false)
+  setSystemTime(new Date(base + 60_001))
+  const refreshedYml = parse(await (await lookup(ttlDb.env, "ttl-start/desktop/opencode/latest.yml")).text())
+  expect(refreshedYml.stagingPercentage).toBe(0)
+
+  // 2. An in-flight pre-write read that resolves after configureRollout invalidation must not repopulate stale 100%.
+  const raceDb = database()
+  raceDb.insert({ channel: "ttl-race", name: "desktop", version: "2.6.0", metadata, time: 1, active: true })
+  setSystemTime(new Date(base + 120_000))
+  const racePrepare = raceDb.env.DB.prepare
+  let releaseStale!: () => void
+  let holdStale = true
+  raceDb.env.DB.prepare = ((sql: string) => {
+    const stmt = racePrepare.call(raceDb.env.DB, sql)
+    if (!holdStale || !sql.includes("channel_rollout")) return stmt
+    holdStale = false
+    return {
+      ...stmt,
+      bind: (...values: unknown[]) => ({
+        ...stmt.bind(...values),
+        first: async () => {
+          const preWrite = await stmt.bind(...values).first()
+          await new Promise<void>((resolve) => (releaseStale = resolve))
+          return preWrite
+        },
+      }),
+    }
+  }) as typeof racePrepare
+
+  const preWriteLookup = lookup(raceDb.env, "ttl-race/desktop/opencode/latest.yml")
+  await Promise.resolve()
+  const haltRes = await configureRollout(
+    new Request("https://opencode.ai/update/admin/rollout", {
+      method: "POST",
+      body: new URLSearchParams({ channel: "ttl-race", duration_hours: "0", staging_percentage: "0" }),
+    }),
+    raceDb.env,
+  )
+  expect(haltRes.status).toBe(303)
+  releaseStale()
+  const preWriteYml = parse(await (await preWriteLookup).text())
+  expect("stagingPercentage" in preWriteYml).toBe(false)
+
+  // Next lookup must see the 0% halt rather than stale 100% repopulated by the pre-write read.
+  const postHaltYml = parse(await (await lookup(raceDb.env, "ttl-race/desktop/opencode/latest.yml")).text())
+  expect(postHaltYml.stagingPercentage).toBe(0)
+
+  // 3. An older slower read finishing after a newer read must not overwrite the newer cached result.
+  const orderDb = database()
+  orderDb.insert({ channel: "ttl-order", name: "desktop", version: "2.6.0", metadata, time: 1, active: true })
+  setSystemTime(new Date(base + 240_000))
+  const orderPrepare = orderDb.env.DB.prepare
+  let releaseOlder!: () => void
+  let holdOlder = true
+  orderDb.env.DB.prepare = ((sql: string) => {
+    const stmt = orderPrepare.call(orderDb.env.DB, sql)
+    if (!holdOlder || !sql.includes("channel_rollout")) return stmt
+    holdOlder = false
+    return {
+      ...stmt,
+      bind: (...values: unknown[]) => ({
+        ...stmt.bind(...values),
+        first: async () => {
+          const older = await stmt.bind(...values).first()
+          await new Promise<void>((resolve) => (releaseOlder = resolve))
+          return older
+        },
+      }),
+    }
+  }) as typeof orderPrepare
+
+  const olderLookup = lookup(orderDb.env, "ttl-order/desktop/opencode/latest.yml")
+  await Promise.resolve()
+  orderDb.sqlite
+    .query("INSERT INTO channel_rollout (channel, duration_hours, staging_percentage) VALUES ('ttl-order', 0, 5)")
+    .run()
+  const newerYml = parse(await (await lookup(orderDb.env, "ttl-order/desktop/opencode/latest.yml")).text())
+  expect(newerYml.stagingPercentage).toBe(5)
+
+  releaseOlder()
+  await olderLookup
+  const stillNewerYml = parse(await (await lookup(orderDb.env, "ttl-order/desktop/opencode/latest.yml")).text())
+  expect(stillNewerYml.stagingPercentage).toBe(5)
 })
