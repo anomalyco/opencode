@@ -193,18 +193,25 @@ pub fn is_running(s: &App, entry: &Entry) -> bool {
         || matches!(&s.kernel.slots.get(&AUTOMATIONS).mutate, MutatePhase::Pending { key, op: Operation::Run } if *key == entry.key)
 }
 
-pub fn is_loading(s: &App) -> bool {
-    s.kernel
-        .slots
-        .get(&AUTOMATIONS)
-        .servers
-        .values()
-        .any(|srv| matches!(srv.phase, FetchPhase::Pending))
-}
-
 fn server_may_offer(srv: &ServerState) -> bool {
     !matches!(srv.phase, FetchPhase::Unsupported)
         && (srv.commands.is_empty() || srv.commands.values().any(|c| *c != CmdOffer::Absent))
+}
+
+pub fn is_loading(s: &App) -> bool {
+    let st = s.kernel.slots.get(&AUTOMATIONS);
+    let active = crate::servers::runtime::active(s);
+    if let Some(srv) = st.servers.get(active)
+        && server_may_offer(srv)
+    {
+        return matches!(srv.phase, FetchPhase::Idle | FetchPhase::Pending);
+    }
+    !st.servers
+        .values()
+        .any(|srv| matches!(srv.phase, FetchPhase::Loaded { .. }))
+        && st.servers.values().any(|srv| {
+            matches!(srv.phase, FetchPhase::Idle | FetchPhase::Pending) && server_may_offer(srv)
+        })
 }
 
 pub fn is_failed(s: &App) -> bool {
@@ -506,9 +513,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
             FetchPhase::Loaded { last_at } if !srv.rows.is_empty() || offered => {
                 Some((last_at, interval))
             }
-            FetchPhase::Failed { last_at } if offered || (open && server_may_offer(srv)) => {
-                Some((last_at, interval))
-            }
+            FetchPhase::Failed { last_at } if open || offered => Some((last_at, interval)),
             _ => None,
         }
     };
