@@ -65,7 +65,7 @@ function serveUI(
   const etag = etagFor(etags, name, file, encoded !== undefined)
   const headers = {
     "content-type": contentType(name),
-    // Rune Web filenames are unhashed (app.js, app_bg.wasm, boot*.js), so every response revalidates via ETag.
+    // Rune Web filenames are unhashed (app.js, app_bg.wasm, boot.js), so every response revalidates via ETag.
     "cache-control": "no-cache",
     etag,
     "content-security-policy": html
@@ -101,7 +101,7 @@ const STATIC_ASSET_FILES = new Set([
   "THIRD_PARTY_NOTICES.md",
   "app.js",
   "app_bg.wasm",
-  "check.js",
+  "boot.js",
   "highlights.wasm",
   "manifest.webmanifest",
   "mermaid.wasm",
@@ -114,7 +114,6 @@ const STATIC_ASSET_FILES = new Set([
 function isStaticAssetPath(key: string) {
   return (
     STATIC_ASSET_FILES.has(key) ||
-    /^boot[^/]*\.js$/.test(key) ||
     STATIC_ASSET_PREFIXES.some((prefix) => key.startsWith(prefix))
   )
 }

@@ -32,6 +32,32 @@ fn sign_out_fn() -> Option<js_sys::Function> {
     js_sys::Reflect::get(&window, &"opencodeSignOut".into()).ok()?.dyn_into().ok()
 }
 
+/// Persists a verified token for `base` via `window.opencodeSetPageToken(base, token)` so
+/// subsequent visits stay signed in without cookies.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn store_page_token(base: &str, token: &str) {
+    use wasm_bindgen::{JsCast, JsValue};
+    let Some(window) = web_sys::window() else { return };
+    let Some(f) = js_sys::Reflect::get(&window, &JsValue::from_str("opencodeSetPageToken"))
+        .ok()
+        .and_then(|v| v.dyn_into::<js_sys::Function>().ok())
+    else {
+        return;
+    };
+    let _ = f.call2(&window, &JsValue::from_str(base), &JsValue::from_str(token));
+}
+
+/// Takes and clears any initial `#pair=` redemption error stashed by `boot.js`.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn take_initial_pair_error() -> Option<String> {
+    use wasm_bindgen::JsValue;
+    let window = web_sys::window()?;
+    let key = JsValue::from_str("opencodeInitialPairError");
+    let value = js_sys::Reflect::get(&window, &key).ok()?.as_string()?;
+    let _ = js_sys::Reflect::delete_property(&window, &key);
+    (!value.is_empty()).then_some(value)
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn can_sign_out() -> bool {
     false
@@ -39,3 +65,11 @@ pub(crate) fn can_sign_out() -> bool {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn sign_out() {}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn store_page_token(_base: &str, _token: &str) {}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn take_initial_pair_error() -> Option<String> {
+    None
+}
