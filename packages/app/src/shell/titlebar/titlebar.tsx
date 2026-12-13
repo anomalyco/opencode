@@ -710,6 +710,10 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                     // The Sessions list brings its own New session and Search rows in place of the sidebar actions.
                     const navigationSessions = () => newNavigation() && settings.navigation.get().mode === "sessions"
 
+                    // The inbox sidebar shows the titlebar items (the update pill) in its header instead of its footer.
+                    const titlebarItemsInSidebarHeader = () =>
+                      !windows() && !newNavigation() && !prototype() && settings.appearance.tabLayout() === "inbox"
+
                     const pinMenu = (tab: Tab) => {
                       const ref = pins.refOf(tab)
 
@@ -1046,6 +1050,11 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                                         >
                                           <div class="min-w-0 flex-1">{firstSidebarAction()}</div>
                                         </Show>
+                                        <Show when={titlebarItemsInSidebarHeader() && titlebarItems.ids().length > 0}>
+                                          <div class="flex shrink-0 items-center self-center">
+                                            <TitlebarItems items={titlebarItems} />
+                                          </div>
+                                        </Show>
                                         <SidebarToggle handoff="out" />
                                       </div>
                                     </Show>
@@ -1129,7 +1138,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                                       </Switch>
                                       <SidebarSelectionBar />
                                     </SidebarSelectionProvider>
-                                    <Show when={titlebarItems.ids().length > 0}>
+                                    <Show when={!titlebarItemsInSidebarHeader() && titlebarItems.ids().length > 0}>
                                       <div data-slot="vertical-tabs-footer" class="mt-2 flex w-full shrink-0 flex-col">
                                         <TitlebarItems items={titlebarItems} vertical />
                                       </div>
