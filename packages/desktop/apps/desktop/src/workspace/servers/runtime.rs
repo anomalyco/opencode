@@ -770,6 +770,7 @@ pub fn poll_background(s: &mut App, tx: &mut Tx) -> bool {
                 }
             }
             s.kernel.slots.get_or_default_untracked(&BG_SERVER_CURSOR).set(next_cursor);
+            if poll_bg { crate::tick::rearm_parked_stops(s, tx); }
         }
     }
     changed || s.sidebar_inbox.state_untracked().redraw

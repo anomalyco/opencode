@@ -134,6 +134,7 @@ pub(crate) enum BgServerEvent {
         ui_stamp: BgUiStamp,
     },
     Deferred { now: f64, throttle: bool, dragging: bool },
+    AfterDrain { due: f64 },
     Empty,
 }
 
@@ -212,6 +213,19 @@ pub(crate) fn step_bg_server_cadence(state: &mut BgServerCadence, event: BgServe
         BgServerEvent::Empty => {
             *state = BgServerCadence::Idle;
             (false, want_wake(&mut armed, WakeEffect::Cancel))
+        }
+        BgServerEvent::AfterDrain { due } => {
+            // Keep the burst throttle and any earlier deferred stream wake.
+            // A Stop deadline alone doesn't certify that all other work is idle.
+            let wake = match state {
+                BgServerCadence::Throttled { wake, .. } | BgServerCadence::Dragging { wake, .. } => wake,
+                _ => return (false, WakeEffect::None),
+            };
+            let at = match *wake {
+                CadenceWake::Armed(at) => at.min(due),
+                CadenceWake::Idle => due,
+            };
+            (false, want_wake(wake, WakeEffect::At(at)))
         }
         BgServerEvent::Deferred { now, throttle, dragging } => {
             if !throttle {

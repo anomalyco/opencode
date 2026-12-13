@@ -164,6 +164,14 @@ impl Stops {
         self.step(sid, Event::Forgotten);
     }
 
+    /// Seconds left until this server's earliest unconfirmed Stop.
+    pub(crate) fn next_timeout(&self, now_ms: i64) -> Option<f64> {
+        self.by.values().filter_map(|stop| match *stop {
+            Stop::Asked { at, .. } => Some(at),
+            Stop::Confirmed { .. } => None,
+        }).min().map(|at| ((at - now_ms) as f64 / 1000.0 + CONFIRM_SECS).max(0.0))
+    }
+
     /// Parked servers retire confirmations and honor the same deadlines as poll.
     pub(crate) fn parked_readiness(&self, now_ms: i64, now_inst: rune::time::Instant) -> crate::tick::ParkedReadiness {
         use crate::tick::ParkedReadiness;
@@ -359,7 +367,7 @@ pub fn failed(s: &mut App, sid: &str, attempt: u32, e: &opencode_kit::wire_error
 /// Each frame: a stop the server hasn't confirmed in time shows the run again and re-reads
 /// what's running. A terminal event is definitive: an interrupted execution can
 /// leave a user prompt or an unfinished assistant at the tail indefinitely.
-pub fn poll(s: &mut App, _clock: f64, tx: &mut rune::Tx) -> bool {
+pub fn poll(s: &mut App) -> bool {
     let stops = rune::Tracked::untracked(&s.stops);
     if stops.by.is_empty() {
         return false;
@@ -399,10 +407,6 @@ pub fn poll(s: &mut App, _clock: f64, tx: &mut rune::Tx) -> bool {
     }
     if late || closed {
         crate::windows::peer::touch(s);
-    }
-    let left = |st: &Stop| match *st { Stop::Asked { at, .. } => Some((at - now) as f64 / 1000.0 + CONFIRM_SECS), Stop::Confirmed { .. } => None };
-    if let Some(next) = rune::Tracked::untracked(&s.stops).by.values().filter_map(left).reduce(f64::min) {
-        tx.wake_after(std::time::Duration::from_secs_f64(next.max(0.0)));
     }
     late || closed
 }

@@ -252,6 +252,11 @@ impl Link {
         self.with_vault_data(|d| Tracked::untracked(&d.sessions).iter().any(|s| s.id == sid)).unwrap_or(false)
     }
 
+    /// Read independently of inbox readiness, which can mask a future timeout.
+    pub(crate) fn next_stop_timeout(&self, now_ms: i64) -> Option<f64> {
+        self.with_vault_data(|d| Tracked::untracked(&d.stops).next_timeout(now_ms)).flatten()
+    }
+
     /// Non-swapping O(1) tri-state readiness over parked `stops`, `unsent`, and `recent_reload`,
     /// plus `unsent.waiting_for_link()` for `tell_stall` parity.
     pub(crate) fn parked_server_data_readiness(
