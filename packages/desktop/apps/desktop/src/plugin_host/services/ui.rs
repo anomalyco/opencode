@@ -96,7 +96,7 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str, obj: Val) -> JsRe
         "Menu" => super::ui_bindings::register_menu(ctx, obj, half, p),
         "Layout" => super::ui_bindings::register_layout(ctx, obj, half, p),
         "Links" => super::ui_bindings::register_links(ctx, obj, half, p),
-        "Commands" => super::ui_bindings::register_commands(ctx, obj, half, p),
+        "Commands" => super::ui_bindings::register_commands(ctx, obj, half, vmx.half.clone()),
         _ => super::notifications::build(ctx, vmx, obj),
     }
 }

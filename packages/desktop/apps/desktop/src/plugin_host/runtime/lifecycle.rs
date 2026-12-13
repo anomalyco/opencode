@@ -110,9 +110,9 @@ pub(super) fn start_app_half(app: &mut App, id: &str) -> bool {
         return false;
     }
     super::first_screen::migrate_pairing_keep_screen_active(app, id);
-    let (manifest, origin, tier, precompiled) = (p.manifest.clone(), p.origin.clone(), p.tier, p.precompiled.clone());
+    let (manifest, origin, tier, precompiled, opts, prov) = (p.manifest.clone(), p.origin.clone(), p.tier, p.precompiled.clone(), p.half.options.borrow().clone(), p.half.provenance.borrow().clone());
     let (catalogs, sources, compiled) = super::precompile::resolve_app_half(app, id, &origin, precompiled, &entry);
-    app_half::ensure(app, tier, &manifest, catalogs, &origin, sources, compiled);
+    app_half::ensure(app, tier, &manifest, catalogs, &origin, sources, compiled, opts, prov);
     true
 }
 
@@ -137,9 +137,9 @@ fn start_loaded(app: &mut App, i: usize) {
     }
     super::first_screen::migrate_pairing_keep_screen_active(app, &id);
     let precompiled = app.plugins.list[i].precompiled.take();
-    let (manifest, origin, tier) = {
+    let (manifest, origin, tier, opts, prov) = {
         let p = &app.plugins.list[i];
-        (p.manifest.clone(), p.origin.clone(), p.tier)
+        (p.manifest.clone(), p.origin.clone(), p.tier, p.half.options.borrow().clone(), p.half.provenance.borrow().clone())
     };
     let folder = plugin_folder(&origin, &id);
     let (catalogs, sources, precompiled) =
@@ -160,7 +160,7 @@ fn start_loaded(app: &mut App, i: usize) {
         if !already_running {
             let app_compiled = compiled.as_ref().and_then(|c| c.with_entry(entry).ok());
             let app_sources = if app_compiled.is_some() { sources.clone().entry(entry) } else { origin.own_scripts(&folder, entry) };
-            app_half::ensure(app, tier, &manifest, catalogs, &origin, app_sources, app_compiled);
+            app_half::ensure(app, tier, &manifest, catalogs, &origin, app_sources, app_compiled, opts, prov);
         }
     }
     let options = vm::options(app.plugins.list[i].half.clone());
@@ -333,10 +333,13 @@ pub fn reload(app: &mut App, i: usize, prepared: Option<hot::Prepared>) {
             Err(e) => return console::push(&p.manifest.id, LogLevel::Error, &e),
         },
     };
-    // A folder plugin runs from what was read now; one from outside the app runs it only under an
-    // OK for those bytes.
-    if let Origin::Dir { dir, .. } = &p.origin {
-        app.plugins.list[i].origin = Origin::Dir { dir: dir.clone(), files: prepared.files.clone().into() };
+    // A folder plugin runs from what was read now; validate and adopt files, manifest, and
+    // capabilities atomically so a bad candidate never replaces the running snapshot.
+    if p.origin.dir().is_some()
+        && let Err(e) = app.plugins.list[i].adopt_dir_snapshot(prepared.files.clone().into(), prepared.manifest)
+    {
+        console::push(&app.plugins.list[i].manifest.id, LogLevel::Error, &e);
+        return;
     }
     app.plugins.list[i].precompiled = None;
     super::precompile::clear(app, &app.plugins.list[i].manifest.id);

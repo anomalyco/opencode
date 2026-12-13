@@ -11,10 +11,11 @@ use opencode_plugin_spec as spec;
 use super::{HostCtx, JsResult, Val, spec_half};
 use crate::App;
 use crate::plugin_host::cx;
-use crate::plugin_host::plugin::Kind;
+use crate::plugin_host::plugin::{Half, Kind};
 use crate::plugin_host::vm::Vmx;
 
 struct PluginsHost {
+    half: Rc<Half>,
     app_half: bool,
 }
 
@@ -40,6 +41,7 @@ impl binding::Service for PluginsHost {
         target: Option<String>,
         done: TypedCompleter<Vec<spec::ServerPluginInfo>>,
     ) -> JsResult<()> {
+        self.half.require_builtin_tier("Plugins.CheckUpdatesAsync")?;
         run_on_server(self.app_half, Vec::new(), done, move |srv| {
             match srv.check_plugin_updates(target.as_deref()) {
                 Ok(PluginEndpoint::Supported(list)) => list.into_iter().map(plugin_info_record).collect(),
@@ -55,6 +57,7 @@ impl binding::Service for PluginsHost {
         targets: Vec<String>,
         done: TypedCompleter<bool>,
     ) -> JsResult<()> {
+        self.half.require_builtin_tier("Plugins.UpdateAsync")?;
         if targets.is_empty() {
             done.resolve(false);
             return Ok(());
@@ -71,7 +74,7 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
         ctx,
         obj,
         spec_half(vmx.half.kind),
-        Rc::new(PluginsHost { app_half: vmx.half.kind == Kind::App }),
+        Rc::new(PluginsHost { half: vmx.half.clone(), app_half: vmx.half.kind == Kind::App }),
     )
 }
 

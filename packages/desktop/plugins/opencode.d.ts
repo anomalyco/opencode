@@ -1,4 +1,4 @@
-// OpenCode plugin contract 1.19: TypeScript ambient declarations for Psychoscript JS plugins.
+// OpenCode plugin contract 1.20: TypeScript ambient declarations for Psychoscript JS plugins.
 // Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit.
 // Type-check plugins with `tsc --noEmit -p plugins/tsconfig.json`.
 
@@ -311,6 +311,9 @@ type ResolvedPanelPane = "side" | "split" | "bottom";
 
 /** Which native GPU vector chart `ui.perfChart` renders from the window's live performance snapshot. */
 type PerfChartKind = "histogram" | "alloc" | "tapeH" | "tapeV" | "stageRing" | "memorySpark" | "memorySparkMini";
+
+/** A privileged host capability a plugin requests in `plugin.toml` (`capabilities = [...]`). Third-party and package plugins are default-deny and must declare every privileged capability they use. */
+type Capability = "process" | "network" | "workspace-write" | "terminal" | "server-write" | "servers" | "secrets" | "embeds" | "windows" | "microphone" | "clipboard-read" | "power";
 
 // Opaque host types -------------------------------------------------------------------------------
 
@@ -11108,6 +11111,11 @@ interface WindowContext {
     readonly half: Half;
     /** The contract version the host implements, such as `"1.0"`. */
     readonly contract: string;
+    /**
+     * Read-only user-configured options for this plugin from `opencode.json` or package configuration.
+     * @since 1.20
+     */
+    readonly options: Readonly<Record<string, unknown>>;
     /** A signal this plugin fires itself. */
     CreateSignal<T extends unknown[] = any[]>(): ScriptSignal<T>;
     /** A host-owned text field's content. The n-th editor a setup creates is the same field after a hot reload. */
@@ -11346,6 +11354,11 @@ interface AppContext {
     readonly half: Half;
     /** The contract version the host implements, such as `"1.0"`. */
     readonly contract: string;
+    /**
+     * Read-only user-configured options for this plugin from `opencode.json` or package configuration.
+     * @since 1.20
+     */
+    readonly options: Readonly<Record<string, unknown>>;
     /** A signal this plugin fires itself. */
     CreateSignal<T extends unknown[] = any[]>(): ScriptSignal<T>;
     /** Carries plain data across a hot reload: the host calls `save` on the old code and `load` on the new. */
