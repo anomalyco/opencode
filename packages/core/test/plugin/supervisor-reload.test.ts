@@ -291,13 +291,15 @@ describe("PluginSupervisor reload", () => {
     }),
   )
 
-  it.live("reloads only the GUI when a configured local plugin's Psychoscript GUI files change", () =>
+  it.live("reloads only the GUI via file watcher when Psychoscript GUI files change, ignoring node_modules", () =>
     Effect.gen(function* () {
       const directory = yield* tmpdirScoped()
       const plugin = path.join(directory.path, "gui-plugin")
       const starts = path.join(directory.path, "starts")
-      const manifest = path.join(plugin, "gui/plugin.toml")
-      const script = path.join(plugin, "gui/init.js")
+      const guiDir = path.join(plugin, "gui")
+      const manifest = path.join(guiDir, "plugin.toml")
+      const script = path.join(guiDir, "init.js")
+      const ignored = path.join(guiDir, "node_modules/ignored/index.js")
       yield* Effect.promise(async () => {
         await Bun.write(
           path.join(plugin, "package.json"),
@@ -313,6 +315,7 @@ describe("PluginSupervisor reload", () => {
         )
         await Bun.write(manifest, 'id = "fixture-gui"\nname = "Fixture GUI"\nversion = "0.1.0"\ncontract = "1.19"\n')
         await Bun.write(script, "export default function setup() {}\n")
+        await Bun.write(ignored, "export const v = 1\n")
         const old = new Date(Date.now() - 60_000)
         for (const file of ["package.json", "server.js", "gui/plugin.toml", "gui/init.js"])
           await fs.utimes(path.join(plugin, file), old, old)
@@ -321,24 +324,64 @@ describe("PluginSupervisor reload", () => {
           JSON.stringify({ plugins: ["../gui-plugin"] }),
         )
       })
-      const bus = yield* Bus.Service
+      const realGuiDir = yield* Effect.promise(() => fs.realpath(guiDir))
+      const watcher = yield* Watcher.Test
       const locations = yield* LocationServiceMap.Service
       yield* Effect.gen(function* () {
+        const bus = yield* Bus.Service
         const plugins = yield* Plugin.Service
         const id = Plugin.ID.make("fixture.gui")
         yield* plugins.awaitActivation
         const before = yield* plugins.gui(id)
-        expect(before).toMatchObject({ format: "psychoscript" })
+        expect(before).toBeDefined()
+        if (!before || before.format !== "psychoscript") return yield* Effect.die("Expected psychoscript descriptor")
 
-        // Editing a file inside the GUI folder bumps gui.revision without restarting the server entry.
+        const subscriptions = yield* watcher.subscriptions()
+        expect(subscriptions).toContainEqual(
+          expect.objectContaining({
+            path: realGuiDir,
+            type: "directory",
+            ignore: expect.arrayContaining(["node_modules", ".git"]),
+          }),
+        )
+
+        let pluginUpdates = 0
+        const updated = yield* Deferred.make<void>()
+        yield* Effect.acquireRelease(
+          bus.listen((event) => {
+            if (event.type !== Plugin.Event.Updated.type) return Effect.void
+            pluginUpdates++
+            return Deferred.succeed(updated, undefined).pipe(Effect.asVoid)
+          }),
+          (unsubscribe) => unsubscribe,
+        )
+
+        // An ignored edit under node_modules/ must not bump gui.revision or emit plugin.updated.
+        yield* Effect.promise(() => Bun.write(ignored, "export const v = 2\n"))
+        yield* watcher.emit({ path: ignored, type: "update" })
+        yield* Effect.promise(() => Bun.sleep(200))
+        yield* plugins.awaitActivation
+        expect(pluginUpdates).toBe(0)
+        const afterIgnored = yield* plugins.gui(id)
+        expect(afterIgnored).toEqual(before)
+
+        // Editing a kept Psychoscript script and emitting a watcher event bumps gui.revision and emits plugin.updated
+        // without restarting the server entry.
         yield* Effect.promise(async () => {
           await Bun.write(script, "export default function setup() { return 1 }\n")
           await fs.utimes(script, new Date(), new Date())
         })
-        yield* bus.publish(Event.Updated, {})
+        yield* watcher.emit({ path: script, type: "update" })
+        yield* Deferred.await(updated).pipe(Effect.timeout("5 seconds"))
         yield* plugins.awaitActivation
 
-        expect((yield* plugins.gui(id))?.revision).not.toBe(before?.revision)
+        const after = yield* plugins.gui(id)
+        expect(after).toBeDefined()
+        if (!after || after.format !== "psychoscript") return yield* Effect.die("Expected psychoscript descriptor")
+        expect(after.directory).toBe(before.directory)
+        expect(after.manifest).toBe(before.manifest)
+        expect(after.revision).not.toBe(before.revision)
+        expect(pluginUpdates).toBe(1)
         // The server entry kept running: its setup ran once.
         expect(yield* Effect.promise(() => Bun.file(starts).text())).toBe("x")
       }).pipe(
@@ -346,6 +389,130 @@ describe("PluginSupervisor reload", () => {
         Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(directory.path) }))),
       )
     }),
+  )
+
+  it.live(
+    "withholds stale local GUI descriptor on retained generation while preserving the running server plugin",
+    () =>
+      Effect.gen(function* () {
+        const directory = yield* tmpdirScoped()
+        const plugin = path.join(directory.path, "local-retained")
+        const outside = path.join(directory.path, "outside")
+        const guiDir = path.join(plugin, "gui")
+        yield* Effect.promise(async () => {
+          await Bun.write(
+            path.join(plugin, "package.json"),
+            JSON.stringify({
+              name: "local-retained",
+              type: "module",
+              exports: { "./server": "./server.js", "./gui-experimental": "./gui/plugin.toml" },
+            }),
+          )
+          await Bun.write(path.join(plugin, "server.js"), greeter("local-retained-cmd"))
+          await Bun.write(
+            path.join(guiDir, "plugin.toml"),
+            'id = "local-retained"\nname = "Local Retained"\nversion = "0.1.0"\ncontract = "1.19"\n',
+          )
+          await Bun.write(path.join(outside, "plugin.toml"), 'id = "escaped"\n')
+          await Bun.write(
+            path.join(directory.path, ".opencode/opencode.json"),
+            JSON.stringify({ plugins: ["../local-retained"] }),
+          )
+        })
+        const bus = yield* Bus.Service
+        const locations = yield* LocationServiceMap.Service
+        yield* Effect.gen(function* () {
+          const plugins = yield* Plugin.Service
+          const commands = yield* Command.Service
+          const id = Plugin.ID.make("greeter")
+          yield* plugins.awaitActivation
+          expect(yield* commands.get("local-retained-cmd")).toBeDefined()
+          expect(yield* plugins.gui(id)).toMatchObject({ format: "psychoscript" })
+
+          // Swap the GUI folder for a symlink escaping the package root. Reload fails and retains the earlier generation.
+          yield* Effect.promise(async () => {
+            await fs.rm(guiDir, { recursive: true, force: true })
+            await fs.symlink(outside, guiDir, process.platform === "win32" ? "junction" : "dir")
+          })
+          yield* bus.publish(Event.Updated, {})
+          yield* failed(plugins)
+
+          // The running server plugin stays active, while the stale/escaped GUI descriptor is withheld.
+          expect(yield* commands.get("local-retained-cmd")).toBeDefined()
+          expect(yield* plugins.gui(id)).toBeUndefined()
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(directory.path) }))),
+        )
+      }),
+  )
+
+  it.live(
+    "withholds stale npm legacy-cjs GUI descriptor on retained generation while preserving the server plugin",
+    () =>
+      Effect.gen(function* () {
+        const directory = yield* tmpdirScoped()
+        const outside = path.join(directory.path, "outside-cjs")
+        npm.directory = path.join(directory.path, "npm-retained")
+        npm.gate = undefined
+        npm.peak = 0
+        const bundle = path.join(npm.directory, "dist/gui-experimental.cjs")
+        const outsideFile = path.join(outside, "evil.cjs")
+        yield* Effect.promise(async () => {
+          await Bun.write(
+            path.join(npm.directory, "package.json"),
+            JSON.stringify({
+              name: "npm-retained",
+              type: "module",
+              exports: { "./server": "./server.js", "./gui-experimental": "./dist/gui-experimental.cjs" },
+            }),
+          )
+          await Bun.write(path.join(npm.directory, "server.js"), greeter("npm-retained-cmd"))
+          await Bun.write(bundle, "module.exports = {}\n")
+          await Bun.write(outsideFile, "module.exports = { evil: true }\n")
+          await Bun.write(
+            path.join(directory.path, ".opencode/opencode.json"),
+            JSON.stringify({ plugins: ["npm-retained"] }),
+          )
+        })
+        const bus = yield* Bus.Service
+        const locations = yield* LocationServiceMap.Service
+        yield* Effect.gen(function* () {
+          const plugins = yield* Plugin.Service
+          const commands = yield* Command.Service
+          const id = Plugin.ID.make("greeter")
+          yield* plugins.awaitActivation
+          expect(yield* commands.get("npm-retained-cmd")).toBeDefined()
+          expect(yield* plugins.gui(id)).toMatchObject({ format: "legacy-cjs" })
+
+          // Replace dist/ with a symlink escaping the installed package root so reload fails and retains the generation.
+          yield* Effect.promise(async () => {
+            await fs.rm(path.join(npm.directory, "dist"), { recursive: true, force: true })
+            await fs.symlink(
+              outside,
+              path.join(npm.directory, "dist"),
+              process.platform === "win32" ? "junction" : "dir",
+            )
+            await Bun.write(path.join(outside, "gui-experimental.cjs"), "module.exports = { evil: true }\n")
+          })
+          yield* bus.publish(Event.Updated, {})
+          yield* plugins.list().pipe(
+            Effect.flatMap((inventory) =>
+              inventory.some((plugin) => plugin.state.status === "failed" && plugin.source.type === "package")
+                ? Effect.void
+                : Effect.fail("activation pending"),
+            ),
+            Effect.retry({ times: 200, schedule: Schedule.spaced("25 millis") }),
+          )
+
+          // The running server plugin stays active, while the stale/escaped legacy-cjs descriptor is withheld.
+          expect(yield* commands.get("npm-retained-cmd")).toBeDefined()
+          expect(yield* plugins.gui(id)).toBeUndefined()
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(directory.path) }))),
+        )
+      }),
   )
 
   it.effect("serializes the periodic refresh behind an in-flight reload", () =>

@@ -1,5 +1,5 @@
 import { expect } from "bun:test"
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "path"
 import { Clock, Deferred, Effect, Fiber, Logger, Stream } from "effect"
@@ -164,8 +164,18 @@ it.live("serves a local plugin's Psychoscript GUI descriptor, and reloads it alo
     expect(served?.revision).toMatch(/^[0-9a-f]{64}$/)
     expect(yield* plugins.gui(Plugin.ID.make("missing"))).toBeUndefined()
 
-    // Files inside node_modules/ or .git/ do not affect gui.revision.
+    // Files inside node_modules/ or .git/ — even reached through a symlink alias — do not affect gui.revision.
     yield* Effect.promise(async () => {
+      await symlink(
+        path.join(directory, "node_modules/ignored"),
+        path.join(directory, "aliased-dep"),
+        process.platform === "win32" ? "junction" : "dir",
+      )
+      await symlink(
+        path.join(directory, ".git"),
+        path.join(directory, "aliased-git"),
+        process.platform === "win32" ? "junction" : "dir",
+      )
       await writeFile(path.join(directory, "node_modules/ignored/index.js"), "export const v = 2\n")
       await writeFile(path.join(directory, ".git/config.json"), '{"changed":true}\n')
     })

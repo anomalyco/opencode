@@ -1,9 +1,10 @@
 export * as Plugin from "./plugin.js"
 export { Event, GuiBundle, ID, Info, Source, State } from "@opencode/schema/plugin"
 
-import { stat } from "node:fs/promises"
+import { realpath, stat } from "node:fs/promises"
 import { Plugin } from "@opencode/schema/plugin"
 import { Node } from "@opencode/util/effect/app-node"
+import { FSUtil } from "@opencode/util/fs-util"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import type { PersistentPty } from "./persistent-pty.js"
 import { Cause, Context, Effect, Exit, Latch, Layer, Logger, Queue, References, Scope, Semaphore, Tracer } from "effect"
@@ -52,11 +53,44 @@ const layer = Layer.effect(
     const gui = Effect.fn("Plugin.gui")(function* (id: Plugin.ID) {
       const gui = active.get(id)?.plugin.gui
       if (!gui) return undefined
+      // Re-verify canonical package-root containment and path identity before returning any descriptor, including for
+      // retained generations after a failed reload. Withhold stale or escaped descriptors while keeping the server
+      // plugin running.
+      const currentRoot = yield* Effect.promise(() => realpath(gui.rawPackageRoot).catch(() => undefined))
+      if (!currentRoot || currentRoot !== gui.packageRoot) {
+        yield* Effect.logWarning("withholding stale plugin GUI descriptor: package root changed", {
+          pluginID: id,
+          packageRoot: gui.packageRoot,
+        })
+        return undefined
+      }
       if (gui.format === "psychoscript") {
-        // A plugin that resolved a `./gui-experimental` manifest but cannot stat it now is a server fault, not a
-        // missing descriptor.
-        const info = yield* Effect.promise(() => stat(gui.manifest))
-        if (!info.isFile()) return yield* Effect.die(new Error(`Plugin GUI manifest is not a file: ${gui.manifest}`))
+        const [currentDir, currentManifest] = yield* Effect.promise(() =>
+          Promise.all([
+            realpath(gui.rawDirectory).catch(() => undefined),
+            realpath(gui.rawManifest).catch(() => undefined),
+          ]),
+        )
+        const info = currentManifest
+          ? yield* Effect.promise(() => stat(currentManifest).catch(() => undefined))
+          : undefined
+        if (
+          !currentDir ||
+          !currentManifest ||
+          !info?.isFile() ||
+          currentDir !== gui.directory ||
+          currentManifest !== gui.manifest ||
+          !FSUtil.contains(currentRoot, currentDir) ||
+          !FSUtil.contains(currentRoot, currentManifest) ||
+          !FSUtil.contains(currentDir, currentManifest)
+        ) {
+          yield* Effect.logWarning("withholding stale plugin GUI descriptor: manifest path no longer valid", {
+            pluginID: id,
+            directory: gui.directory,
+            manifest: gui.manifest,
+          })
+          return undefined
+        }
         return {
           format: "psychoscript",
           directory: gui.directory,
@@ -64,6 +98,15 @@ const layer = Layer.effect(
           revision: gui.revision,
           options: gui.options,
         } satisfies Plugin.GuiBundle
+      }
+      const currentFile = yield* Effect.promise(() => realpath(gui.rawFile).catch(() => undefined))
+      const info = currentFile ? yield* Effect.promise(() => stat(currentFile).catch(() => undefined)) : undefined
+      if (!currentFile || !info?.isFile() || currentFile !== gui.file || !FSUtil.contains(currentRoot, currentFile)) {
+        yield* Effect.logWarning("withholding stale plugin GUI descriptor: legacy bundle path no longer valid", {
+          pluginID: id,
+          file: gui.file,
+        })
+        return undefined
       }
       return {
         format: "legacy-cjs",

@@ -20,6 +20,23 @@ export interface Interface {
 
 export type Failure = Plugin.Info & { readonly state: Extract<Plugin.State, { readonly status: "failed" }> }
 
+/**
+ * Internal `./gui-experimental` generation metadata combining the wire descriptor with the canonical package root and
+ * raw path identity validated at load time so `Plugin.gui` can re-verify containment for retained generations.
+ */
+export type GuiDescriptor =
+  | (Extract<Plugin.GuiBundle, { readonly format: "psychoscript" }> & {
+      readonly packageRoot: string
+      readonly rawPackageRoot: string
+      readonly rawDirectory: string
+      readonly rawManifest: string
+    })
+  | (Extract<Plugin.GuiBundle, { readonly format: "legacy-cjs" }> & {
+      readonly packageRoot: string
+      readonly rawPackageRoot: string
+      readonly rawFile: string
+    })
+
 export type Generation = PluginDefinition & {
   readonly revision: string
   readonly source?: Plugin.Source
@@ -29,7 +46,7 @@ export type Generation = PluginDefinition & {
    * opaque revision) or a legacy CommonJS `.cjs`/`.js` descriptor. A change to GUI files alone reloads the GUI in
    * the app without restarting the server entry.
    */
-  readonly gui?: Plugin.GuiBundle
+  readonly gui?: GuiDescriptor
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Plugin") {}

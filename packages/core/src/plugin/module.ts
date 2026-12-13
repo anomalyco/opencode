@@ -2,7 +2,7 @@ export * as PluginModule from "./module.js"
 
 import type { Plugin } from "@opencode/plugin/effect/plugin"
 import { Host } from "@opencode/plugin/host"
-import type { GuiBundle, Source } from "@opencode/schema/plugin"
+import type { Source } from "@opencode/schema/plugin"
 import type { ConfigPolicy } from "@opencode/schema/config/policy"
 import { createPluginSources } from "@opencode/plugin/source"
 import { FSUtil } from "@opencode/util/fs-util"
@@ -14,7 +14,7 @@ import path from "path"
 import { readdir, readFile, realpath, stat } from "node:fs/promises"
 import { fileURLToPath, pathToFileURL } from "url"
 import type { ConfigPluginSource } from "../config/plugin/source.js"
-import type { Generation } from "../plugin.js"
+import type { Generation, GuiDescriptor } from "../plugin/service.js"
 import { PluginPromise } from "./promise.js"
 import { Config } from "../config.js"
 import { ManagedPolicy } from "../managed-policy.js"
@@ -84,10 +84,13 @@ export function source(target: string, version?: string): Source {
 
 // A missing dependency may have missing parents too. Watch the nearest existing
 // ancestor recursively so creating the rest of the path can trigger recovery.
+const IGNORED_GUI_DIRS = new Set([...FSUtil.ignoredDirectories, "target"])
+const WATCH_IGNORE_GLOBS = [...FSUtil.ignoreGlobs, "target", "**/target/**"]
+
 function watchTarget(file: string): Promise<Watcher.WatchInput> {
   return stat(file).then(
     (info) =>
-      info.isDirectory() ? { path: file, type: "directory", ignore: FSUtil.ignoreGlobs } : { path: file, type: "file" },
+      info.isDirectory() ? { path: file, type: "directory", ignore: WATCH_IGNORE_GLOBS } : { path: file, type: "file" },
     (cause) => {
       if (path.dirname(file) === file) throw cause
       return watchTarget(path.dirname(file))
@@ -96,8 +99,6 @@ function watchTarget(file: string): Promise<Watcher.WatchInput> {
 }
 
 const GuiOptions = Schema.Record(Schema.String, Schema.Json)
-
-const IGNORED_GUI_DIRS = new Set([...FSUtil.ignoredDirectories, "target"])
 
 function isPsychoscriptScript(name: string) {
   return (
@@ -108,11 +109,21 @@ function isPsychoscriptScript(name: string) {
   )
 }
 
+function hasIgnoredDirSegment(segments: readonly string[]) {
+  return segments.some((segment) => segment.startsWith(".") || IGNORED_GUI_DIRS.has(segment))
+}
+
+function canonicalRelative(root: string, target: string) {
+  if (!FSUtil.contains(root, target)) return undefined
+  const rel = path.relative(root, target)
+  return rel ? rel.split(path.sep).join("/") : ""
+}
+
 function isKeptGuiFile(rel: string) {
   const parts = rel.split("/")
   const name = parts.pop()
-  if (!name) return false
-  if (parts.some((dir) => dir.startsWith(".") || IGNORED_GUI_DIRS.has(dir))) return false
+  if (!name || name.startsWith(".")) return false
+  if (hasIgnoredDirSegment(parts)) return false
   return (
     isPsychoscriptScript(name) ||
     name === "plugin.toml" ||
@@ -135,7 +146,9 @@ async function hashGuiDirectory(root: string): Promise<string> {
       if (dirent.isDirectory()) {
         if (name.startsWith(".") || IGNORED_GUI_DIRS.has(name)) continue
         const real = await realpath(fullPath).catch(() => undefined)
-        if (!real || !FSUtil.contains(root, real) || visited.has(real)) continue
+        const canonRel = real ? canonicalRelative(root, real) : undefined
+        if (!real || canonRel === undefined || visited.has(real)) continue
+        if (canonRel && hasIgnoredDirSegment(canonRel.split("/"))) continue
         visited.add(real)
         await walk(fullPath, rel)
         continue
@@ -143,16 +156,20 @@ async function hashGuiDirectory(root: string): Promise<string> {
 
       if (dirent.isSymbolicLink()) {
         const real = await realpath(fullPath).catch(() => undefined)
-        if (!real || !FSUtil.contains(root, real)) continue
+        const canonRel = real ? canonicalRelative(root, real) : undefined
+        if (!real || canonRel === undefined) continue
         const info = await stat(real).catch(() => undefined)
         if (!info) continue
         if (info.isDirectory()) {
           if (name.startsWith(".") || IGNORED_GUI_DIRS.has(name) || visited.has(real)) continue
+          // Apply the ignored-directory policy to the resolved canonical path so an alias into node_modules/ or .git/
+          // cannot pull ignored trees into gui.revision.
+          if (canonRel && hasIgnoredDirSegment(canonRel.split("/"))) continue
           visited.add(real)
           await walk(real, rel)
           continue
         }
-        if (info.isFile() && isKeptGuiFile(rel)) {
+        if (info.isFile() && canonRel && isKeptGuiFile(rel) && isKeptGuiFile(canonRel)) {
           entries.push([rel, await readFile(real)])
         }
         continue
@@ -317,7 +334,11 @@ const resolveGuiDescriptor = Effect.fn("PluginModule.resolveGuiDescriptor")(func
       manifest: realManifest,
       revision: Hash.sha256(JSON.stringify([input.revision, "psychoscript", realManifest, contentHash])),
       options: guiOptions,
-    } satisfies GuiBundle
+      packageRoot: realPackageRoot,
+      rawPackageRoot: input.packageRoot,
+      rawDirectory: rawGuiDir,
+      rawManifest,
+    } satisfies GuiDescriptor
   }
 
   const rawFile = fileURLToPath(input.gui.file)
@@ -352,7 +373,10 @@ const resolveGuiDescriptor = Effect.fn("PluginModule.resolveGuiDescriptor")(func
     format: "legacy-cjs",
     file: realFile,
     revision: Hash.sha256(JSON.stringify([input.revision, "legacy-cjs", realFile, bundleHash])),
-  } satisfies GuiBundle
+    packageRoot: realPackageRoot,
+    rawPackageRoot: input.packageRoot,
+    rawFile,
+  } satisfies GuiDescriptor
 })
 
 const loadServer = Effect.fn("PluginModule.loadServer")(function* (

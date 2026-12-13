@@ -526,6 +526,52 @@ it.live("rejects a ./gui-experimental directory symlink that escapes the package
   }),
 )
 
+it.live("ignores node_modules and .git content even when aliased through symlinks inside the GUI directory", () =>
+  Effect.gen(function* () {
+    const directory = yield* tmpdirScoped()
+    const pluginDir = path.join(directory.path, "pkg")
+    const guiDir = path.join(pluginDir, "gui")
+    yield* Effect.promise(async () => {
+      await writeFiles(directory.path, {
+        "pkg/package.json": JSON.stringify({
+          name: "opencode-alias-gui",
+          exports: { "./gui-experimental": "./gui/plugin.toml" },
+        }),
+        "pkg/gui/plugin.toml": 'id = "alias-gui"\nname = "Alias GUI"\nversion = "0.1.0"\ncontract = "1.19"\n',
+        "pkg/gui/init.js": "export default function setup() {}\n",
+        "pkg/gui/node_modules/dep/index.js": "export const v = 1\n",
+        "pkg/gui/.git/config.json": '{"v":1}\n',
+      })
+      await symlink(
+        path.join(guiDir, "node_modules/dep"),
+        path.join(guiDir, "aliased-dep"),
+        process.platform === "win32" ? "junction" : "dir",
+      )
+      await symlink(
+        path.join(guiDir, ".git"),
+        path.join(guiDir, "aliased-git"),
+        process.platform === "win32" ? "junction" : "dir",
+      )
+    })
+    const modules = yield* PluginModule.make()
+    const first = yield* modules.load({ type: "add", target: pluginDir, options: {} })
+    if ("pending" in first || "blocked" in first || !first.gui)
+      return yield* Effect.die(new Error("The plugin was not loaded"))
+
+    yield* Effect.promise(() =>
+      writeFiles(directory.path, {
+        "pkg/gui/node_modules/dep/index.js": "export const v = 2\n",
+        "pkg/gui/.git/config.json": '{"v":2}\n',
+      }),
+    )
+    const second = yield* modules.load({ type: "add", target: pluginDir, options: {} })
+    if ("pending" in second || "blocked" in second || !second.gui)
+      return yield* Effect.die(new Error("The plugin was not loaded"))
+
+    expect(second.gui.revision).toBe(first.gui.revision)
+  }),
+)
+
 const allowlist = [
   { action: "plugin.use" as const, resource: "*", effect: "deny" as const },
   { action: "plugin.use" as const, resource: "@acme/approved", effect: "allow" as const },
