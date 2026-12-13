@@ -25,6 +25,7 @@ impl App {
             promoted = self.note_start_event(ty, id, tx);
         }
         if tx.window_visible()
+            && !crate::incoming::alerts_held(self)
             && !matches!(self.kernel.slots.untracked(&TAIL_CHANGE), TailChange::Page)
             && let Some(id) = e.data["sessionID"].as_str()
             && self.showing_here(id)
@@ -231,13 +232,15 @@ impl App {
         if ty.starts_with("pty.") || ty.starts_with("persistent-pty.") {
             changed |= self.apply_pty_event(ty, data);
         }
-        if matches!(
-            ty,
-            "session.execution.succeeded"
-                | "session.execution.failed"
-                | "permission.asked"
-                | "form.created"
-        ) {
+        if !crate::incoming::alerts_held(self)
+            && matches!(
+                ty,
+                "session.execution.succeeded"
+                    | "session.execution.failed"
+                    | "permission.asked"
+                    | "form.created"
+            )
+        {
             crate::notifications::event(self, e, sid);
             crate::sounds::event(self, e, sid);
         }

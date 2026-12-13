@@ -108,7 +108,7 @@ mod native {
             effect
         });
         if effect == QuitEffect::Flush {
-            let reason = if crate::updater::handoff_quit() {
+            let reason = if crate::updater::installs_on_quit() || crate::updater::handoff_quit() {
                 opencode_storage::FlushReason::UpdateRestart
             } else {
                 opencode_storage::FlushReason::Quit

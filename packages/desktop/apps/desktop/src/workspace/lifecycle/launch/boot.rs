@@ -65,56 +65,21 @@ pub fn warm_gpu_if_asked() {
     std::process::exit(code);
 }
 
-/// Linux: Electron's `AppImageUpdater` runs the new AppImage with `APPIMAGE_EXIT_AFTER_INSTALL`
-/// set after it installs an update, and expects it to integrate itself and exit at once. Nothing
-/// else of the app starts: no display, no instance claim, no server.
-#[cfg(target_os = "linux")]
-pub fn exit_after_appimage_install_if_asked() {
-    if std::env::var_os("APPIMAGE_EXIT_AFTER_INSTALL").is_some_and(|v| v == "true" || v == "1") {
-        std::process::exit(0);
-    }
-}
-
-/// Windows: the app does not keep its own install folder as its working folder.
-///
-/// A process holds its working folder open, and so does every child that inherits it (the
-/// server, the browser engine, a shell). Started with the install folder as the working folder
-/// (a double-click on the exe of an unpacked build; a script), the app and the children that
-/// outlive it kept that folder from being renamed, which is how an update swaps it: the update's
-/// helper was refused (`ERROR_SHARING_VIOLATION`) for as long as one of them lived, 0.30, 0.55
-/// and 4.55 s from the old app's exit to the swap for holds of 0.12, 0.3 and 4.3 s, and never
-/// when the child stayed (the update then fails after its last try). The Start menu shortcut
-/// starts the app in the home folder; here any start from inside the install folder goes there.
-#[cfg(windows)]
-pub fn leave_install_folder() {
-    let (Ok(cwd), Ok(exe)) = (std::env::current_dir(), std::env::current_exe()) else { return };
-    let Some(root) = exe.parent() else { return };
-    let inside = |path: &std::path::Path| path.to_string_lossy().to_lowercase().starts_with(&root.to_string_lossy().to_lowercase());
-    if !inside(&cwd) { return; }
-    if let Some(home) = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from).filter(|home| home.is_dir() && !inside(home)) {
-        std::env::set_current_dir(home).ok();
-    }
-}
-
 /// `opencode-desktop --version`: the version and the release channel it was built for.
-/// On Linux, when `OPENCODE_STAGE_WARM=1` is also set by background update staging, prints and
-/// flushes the exact version line first and then warms fontconfig and headless GPU caches under
-/// a hard 3 s `_exit(0)` watchdog before exiting (older binaries ignore the env var and still
-/// exit 0 cleanly on `--version`, avoiding rollback hazards).
+/// On Linux, when `RUNE_STAGE_WARM=1` or `OPENCODE_STAGE_WARM=1` is also set by background
+/// update staging, `rune::handoff::stage_warm_linux_on_version_if_asked` prints and flushes the
+/// banner and warms fontconfig and headless GPU caches under a hard 3 s `_exit(0)` watchdog.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn print_version_if_asked() {
     if std::env::args().nth(1).as_deref() == Some("--version") {
+        let banner = format!("opencode-rune {} ({})", crate::updater::build_version(), crate::updater::build_channel());
+        #[cfg(target_os = "linux")]
+        rune::handoff::stage_warm_linux_on_version_if_asked(&banner);
         // A reader that went away (a GUI-subsystem exe captured by a shell that stopped waiting) is
         // no reason to panic.
         let mut stdout = std::io::stdout();
-        std::io::Write::write_fmt(
-            &mut stdout,
-            format_args!("opencode-rune {} ({})\n", crate::updater::build_version(), crate::updater::build_channel()),
-        )
-        .ok();
+        std::io::Write::write_fmt(&mut stdout, format_args!("{banner}\n")).ok();
         std::io::Write::flush(&mut stdout).ok();
-        #[cfg(target_os = "linux")]
-        super::update_ready::stage_warm_on_version_if_asked();
         std::process::exit(0);
     }
 }

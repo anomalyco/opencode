@@ -114,12 +114,13 @@ pub(super) struct WaitLoadState {
 }
 
 pub(super) fn commit_baseline(att: &SessionAttachment, app: &App, host_id: u64, is_new_tab: bool) -> settle::CommitBaseline {
-    let document = app.workspace_panes.browser.host.tab(host_id).map_or(0, |t| t.prompts.document);
+    let (document, target_blank) = app.workspace_panes.browser.host.tab(host_id)
+        .map_or((0, false), |t| (t.prompts.document, t.url.is_empty() || t.url.eq_ignore_ascii_case("about:blank")));
     let (contexts_cleared, frame_navigations) = att
         .frames
         .get(&host_id)
         .map_or((0, 0), |f| (f.main_contexts_cleared, f.main_frame_navigations));
-    settle::CommitBaseline { document, contexts_cleared, frame_navigations, is_new_tab }
+    settle::CommitBaseline { document, contexts_cleared, frame_navigations, is_new_tab, target_blank }
 }
 
 pub(super) fn tab_rejected_and_loading(app: &App, host_id: u64) -> (u64, bool) {
@@ -415,7 +416,8 @@ fn start_navigate(att: &mut SessionAttachment, app: &mut App, cmd: &Command, now
     let raw_url = require_str_arg(cmd, "url", "Missing url.")?;
     let host_id = resolve_tab_and_guard(att, app, wire_id, "navigate")?;
     let candidate = normalize_nav_url(att, app, raw_url)?;
-    let (commit_base, prev_rejected) = prepare_agent_nav(att, app, host_id, true);
+    let (mut commit_base, prev_rejected) = prepare_agent_nav(att, app, host_id, true);
+    commit_base.target_blank = candidate.eq_ignore_ascii_case("about:blank");
     match app.resolve_preview_target(Some(&att.session_id), &candidate, true) {
         crate::browser::preview::PreviewTarget::Preview { display_url, spec } => {
             app.reopen_resolved_preview_tab(host_id, Some(&att.session_id), &display_url, spec);
@@ -686,11 +688,12 @@ pub(super) fn step_wait_load(
         let waiting = settle::Waiting {
             history: st.history_from.as_ref(),
             saw_loading: st.saw_loading,
+            has_load_error: tab_load_error.is_some(),
             elapsed: now.duration_since(st.started_at),
             deadline: st.deadline.duration_since(st.started_at),
         };
         let extensions_active = app.workspace_panes.browser.host.extensions_active();
-        match settle::settle(&waiting, Some(tab_now), frames, extensions_active, LOAD_SETTLE_GRACE) {
+        match settle::settle(&waiting, &st.commit_base, Some(tab_now), frames, extensions_active, LOAD_SETTLE_GRACE) {
             settle::Settle::Wait => return None,
             settle::Settle::Closed => return Some(Outcome::fail(failure_code::NAVIGATION_FAILED, "Browser tab closed while loading.")),
             settle::Settle::Done => {}

@@ -351,8 +351,7 @@ fn window(mut w: Window, frame: Option<Frame>) -> WindowSpec<App> {
             crate::files::trace::frame(f);
         })
         .on_frame_drawn(move |rt| {
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
-            crate::launch::update_ready::signal_first_frame_ready();
+            rune::handoff::signal_ready();
             crate::appearance::confirm_renderer_frame(rt.state.active_renderer(), rt.render_tier());
             if let Some(hz) = display_hz.get() {
                 rt.state.set_display_hz(hz);
@@ -426,13 +425,17 @@ fn window(mut w: Window, frame: Option<Frame>) -> WindowSpec<App> {
                 crate::plugin_host::on_app_before_quit(Some(s));
                 crate::background_notice::on_quit(s);
                 // Before the state is saved: stop any in-flight engine download and either detach
-                // cleanly on an update relaunch (keeping the sidecar alive through
-                // `RECONNECT_GRACE` so the replacement app reuses it) or shut down any live
-                // browser sidecar so CEF exits immediately on normal quit / install-on-quit.
+                // cleanly on an update relaunch (Windows/Linux keep the sidecar alive through
+                // `RECONNECT_GRACE` so the replacement app reuses it; macOS always shuts down so
+                // the updated bundle spawns a fresh sidecar in its own Mach bootstrap namespace)
+                // or shut down any live browser sidecar on normal quit / install-on-quit.
                 #[cfg(not(target_arch = "wasm32"))]
                 {
                     browser_pane::installer::quit();
-                    if crate::updater::handoff_quit() && !crate::updater::installs_on_quit() {
+                    if !cfg!(target_os = "macos")
+                        && crate::updater::handoff_quit()
+                        && !crate::updater::installs_on_quit()
+                    {
                         s.workspace_panes.browser.host.preserve_sidecar_for_relaunch();
                     } else {
                         s.workspace_panes.browser.host.shutdown_sidecar();
@@ -460,7 +463,11 @@ fn window(mut w: Window, frame: Option<Frame>) -> WindowSpec<App> {
             }
             #[cfg(not(target_arch = "wasm32"))]
             if !s.window.is_settings() && (is_quit || !s.other_windows()) {
-                if is_quit && crate::updater::handoff_quit() && !crate::updater::installs_on_quit() {
+                if !cfg!(target_os = "macos")
+                    && is_quit
+                    && crate::updater::handoff_quit()
+                    && !crate::updater::installs_on_quit()
+                {
                     s.workspace_panes.browser.host.preserve_sidecar_for_relaunch();
                 } else {
                     s.workspace_panes.browser.host.shutdown_sidecar();

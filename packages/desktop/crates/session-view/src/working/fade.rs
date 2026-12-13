@@ -44,7 +44,7 @@ pub struct Fades {
     deliveries: RefCell<Vec<Delivery>>,
     /// Working's words + heading wrapper (`timeline::tail::status_row`).
     pub working: Fade,
-    /// The stopped turn's footer, Interrupted after Copy (`timeline::tail::turn_tail`).
+    /// The stopped turn's label, Interrupted before Copy (`timeline::tail::turn_tail`).
     pub interrupted: Fade,
     /// A finished turn's Copy + Sources chip, which show as the run ends (`timeline::tail::turn_tail`).
     pub footer: Fade,

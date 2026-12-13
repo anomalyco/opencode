@@ -22,8 +22,6 @@ pub fn heard(
     items_applied: usize,
 ) -> (Vec<Rc<Heard>>, bool) {
     const DRAIN_CHUNK: usize = 128;
-    const MAX_RAW_DRAIN: usize = 512;
-    const MAX_APPLY: usize = 64;
     const PENDING_SHRINK_TRIGGER: usize = 128;
     const PENDING_SHRINK_FLOOR: usize = 16;
     const LARGE_DROP_BYTES: usize = 64 * 1024;
@@ -42,6 +40,8 @@ pub fn heard(
         return (Vec::new(), has_more);
     }
     let max_react = max_react.max(1);
+    let max_apply_cap = max_react.clamp(64, 256);
+    let max_raw_drain = max_apply_cap.saturating_mul(8);
     let (wants_meta, wants_tool_data) = s.tool_wants_cached();
     let (already_queued, keep_meta, keep_tool_data) = {
         let mut members = peer.members.borrow_mut();
@@ -63,14 +63,16 @@ pub fn heard(
     let mut more = false;
 
     // Drain events in bounded chunks with coalescing so lock holds stay short while 10 Hz
-    // tool-progress snapshots collapse immediately instead of backing up.
+    // tool-progress snapshots collapse immediately instead of backing up. Carry any batch count
+    // cleared on `events` into `pending_unpolled` until `pending` actually drains empty.
     let mut dropped = Vec::new();
     {
         let mut pending = peer.stream.pending.borrow_mut();
         let mut drained_total = 0usize;
+        let mut cleared_batches = 0u64;
         loop {
             let chunk = if bounded {
-                DRAIN_CHUNK.min(MAX_RAW_DRAIN.saturating_sub(drained_total))
+                DRAIN_CHUNK.min(max_raw_drain.saturating_sub(drained_total))
             } else {
                 DRAIN_CHUNK
             };
@@ -78,15 +80,22 @@ pub fn heard(
                 more |= peer.stream.events.has_pending();
                 break;
             }
-            let (n, has_more) = peer.stream.events.drain_coalesced_into(&mut pending, chunk, &mut dropped);
+            let (n, has_more, cleared) =
+                peer.stream.events.drain_coalesced_with_batches_into(&mut pending, chunk, &mut dropped);
             drained_total += n;
+            cleared_batches = cleared_batches.saturating_add(cleared);
             if !has_more || n == 0 {
                 break;
             }
-            if bounded && (drained_total >= MAX_RAW_DRAIN || rune::time::Instant::now() >= deadline) {
+            if bounded && (drained_total >= max_raw_drain || rune::time::Instant::now() >= deadline) {
                 more = true;
                 break;
             }
+        }
+        if cleared_batches > 0 && !pending.is_empty() {
+            peer.stream
+                .pending_unpolled
+                .set(peer.stream.pending_unpolled.get().saturating_add(cleared_batches));
         }
     }
     if dropped.iter().any(|m| {
@@ -99,7 +108,7 @@ pub fn heard(
     let mut applied: Vec<Rc<Heard>> = Vec::new();
     if !bounded || already_queued < max_react {
         let max_apply = if bounded {
-            max_react.saturating_sub(already_queued).clamp(1, MAX_APPLY)
+            max_react.saturating_sub(already_queued).clamp(1, max_apply_cap)
         } else {
             usize::MAX
         };
@@ -117,8 +126,11 @@ pub fn heard(
             let next = {
                 let mut pending = peer.stream.pending.borrow_mut();
                 let item = pending.pop_front();
-                if pending.is_empty() && pending.capacity() > PENDING_SHRINK_TRIGGER {
-                    pending.shrink_to(PENDING_SHRINK_FLOOR);
+                if pending.is_empty() {
+                    peer.stream.pending_unpolled.set(0);
+                    if pending.capacity() > PENDING_SHRINK_TRIGGER {
+                        pending.shrink_to(PENDING_SHRINK_FLOOR);
+                    }
                 }
                 item
             };
@@ -132,7 +144,12 @@ pub fn heard(
     if !applied.is_empty() {
         let wake: Vec<_> = peer.members.borrow_mut().iter_mut().filter_map(|m| {
             m.heard.extend(applied.iter().cloned());
-            m.wake.clone().filter(|_| m.token != token)
+            if m.token != token {
+                m.unpolled_batches = m.unpolled_batches.saturating_add(1);
+                m.wake.clone()
+            } else {
+                None
+            }
         }).collect();
         wake.iter().for_each(|w| w());
     }
@@ -147,59 +164,54 @@ pub fn heard(
         Vec::new()
     } else {
         peer.members.borrow_mut().iter_mut().find(|m| m.token == token).map(|m| {
-            if bounded && m.heard.len() > max_react { more = true; m.heard.drain(..max_react).collect() }
-            else { m.heard.drain(..).collect() }
+            let drained = if bounded && m.heard.len() > max_react {
+                more = true;
+                m.heard.drain(..max_react).collect()
+            } else {
+                m.heard.drain(..).collect()
+            };
+            if m.heard.is_empty() {
+                m.unpolled_batches = 0;
+            }
+            drained
         }).unwrap_or_default()
     };
-    if !peer.stream.pending.borrow().is_empty() || peer.stream.events.has_pending() {
+    let pending_empty = peer.stream.pending.borrow().is_empty();
+    if pending_empty {
+        peer.stream.pending_unpolled.set(0);
+    }
+    if !pending_empty || peer.stream.events.has_pending() {
         more = true;
     }
     (out, more)
 }
-/// Separate shared-stream vs window-local queue counts and oldest timestamps so one minimized
-/// window's aged `Member::heard` never forces a server-wide discard on visible sibling windows.
-#[derive(Clone, Copy, Default)]
-pub struct StreamPendingStats {
-    pub shared_len: usize,
-    pub shared_oldest: Option<rune::time::Instant>,
-    pub member_len: usize,
-    pub member_oldest: Option<rune::time::Instant>,
+/// Clock-free unpolled-batch counts distinguishing shared peer stream stalls from
+/// window-local `Member::heard` stalls so one obstructed window never forces a server-wide
+/// discard on visible sibling windows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StreamGapStats {
+    pub shared_unpolled: u64,
+    pub member_unpolled: u64,
 }
 
-/// Queued stream stats for the active server without draining or mutating any queue.
-pub fn pending_stream_stats(s: &App) -> StreamPendingStats {
+/// Clock-free unpolled-batch counts for the active server without draining or mutating any queue.
+pub fn stream_gap_stats(s: &App) -> StreamGapStats {
     let link = rune::Tracked::untracked(&s.store);
     let Some(peer) = &link.peer else {
-        return StreamPendingStats::default();
+        return StreamGapStats::default();
     };
-    let (ev_len, ev_oldest) = peer.stream.events.pending_stats();
-    let (pending_len, pending_oldest) = {
-        let pending = peer.stream.pending.borrow();
-        let oldest = pending.front().and_then(|m| match m {
-            Incoming::Event { data, .. } => opencode_kit::client::heard_at(data),
-            _ => None,
-        });
-        (pending.len(), oldest)
-    };
-    let (member_len, member_oldest) = {
-        let members = peer.members.borrow();
-        members
-            .iter()
-            .find(|m| m.token == link.token)
-            .map_or((0, None), |m| {
-                let oldest = m.heard.front().and_then(|h| match &**h {
-                    Heard::Event(e) => opencode_kit::client::heard_at(&e.data),
-                    Heard::Message(_) => None,
-                });
-                (m.heard.len(), oldest)
-            })
-    };
-    StreamPendingStats {
-        shared_len: ev_len.saturating_add(pending_len),
-        shared_oldest: [pending_oldest, ev_oldest].into_iter().flatten().min(),
-        member_len,
-        member_oldest,
-    }
+    let shared_unpolled = peer
+        .stream
+        .events
+        .unpolled_batches()
+        .saturating_add(peer.stream.pending_unpolled.get());
+    let member_unpolled = peer
+        .members
+        .borrow()
+        .iter()
+        .find(|m| m.token == link.token)
+        .map_or(0, |m| m.unpolled_batches);
+    StreamGapStats { shared_unpolled, member_unpolled }
 }
 
 
@@ -213,6 +225,7 @@ pub fn discard_server_backlog(s: &App) -> bool {
     };
     let token = link.token;
     peer.stream.events.clear();
+    peer.stream.pending_unpolled.set(0);
     let dropped_pending = {
         let mut pending = peer.stream.pending.borrow_mut();
         let taken = std::mem::take(&mut *pending);
@@ -229,6 +242,7 @@ pub fn discard_server_backlog(s: &App) -> bool {
         let mut members = peer.members.borrow_mut();
         let mut wakes = Vec::new();
         for m in members.iter_mut() {
+            m.unpolled_batches = 0;
             if !m.heard.is_empty() {
                 dropped_heard.extend(m.heard.drain(..));
                 if m.heard.capacity() > 64 {
@@ -268,6 +282,7 @@ pub fn discard_member_backlog(s: &App) -> bool {
             return false;
         };
         m.resync_owed = false;
+        m.unpolled_batches = 0;
         let taken = std::mem::take(&mut m.heard);
         if m.heard.capacity() > 64 {
             m.heard.shrink_to(16);

@@ -11,6 +11,15 @@ export type ImageBlock = {
   readonly image: { readonly format: ImageFormat; readonly source: { readonly bytes: string } }
 }
 
+type VideoFormat = "mkv" | "mov" | "mp4" | "webm" | "flv" | "mpeg" | "mpg" | "wmv" | "three_gp"
+
+export type VideoBlock = {
+  readonly video: {
+    readonly format: VideoFormat
+    readonly source: { readonly bytes: string } | { readonly s3Location: { readonly uri: string } }
+  }
+}
+
 // Bedrock document blocks require a user-facing name so the model can refer to
 // the uploaded document.
 export type DocumentFormat = "pdf" | "csv" | "doc" | "docx" | "xls" | "xlsx" | "html" | "txt" | "md"
@@ -29,6 +38,18 @@ const IMAGE_FORMATS = new Map<string, ImageFormat>([
   ["image/jpg", "jpeg"],
   ["image/gif", "gif"],
   ["image/webp", "webp"],
+])
+
+const VIDEO_FORMATS = new Map<string, VideoFormat>([
+  ["video/x-matroska", "mkv"],
+  ["video/quicktime", "mov"],
+  ["video/mp4", "mp4"],
+  ["video/webm", "webm"],
+  ["video/x-flv", "flv"],
+  ["video/mpeg", "mpeg"],
+  ["video/mpg", "mpg"],
+  ["video/x-ms-wmv", "wmv"],
+  ["video/3gpp", "three_gp"],
 ])
 
 const DOCUMENT_FORMATS = new Map<string, DocumentFormat>([
@@ -80,7 +101,7 @@ const mediaBase64 = Effect.fnUntraced(function* (part: MediaPart) {
   return Base64.encode(bytes)
 })
 
-// Route by MIME. Known image/document formats lower into a typed block; anything
+// Route by MIME. Known image, video and document formats lower into a typed block; anything
 // else fails with a clear error instead of silently degrading to a malformed
 // document block. Image MIME types not in `IMAGE_FORMATS` (e.g. `image/svg+xml`)
 // get an image-specific error so the caller knows it's a format-support issue,
@@ -95,6 +116,12 @@ export const lower = Effect.fnUntraced(function* (part: MediaPart, documentNames
     return yield* ProviderShared.invalidRequest(
       `Bedrock Converse does not support image media type ${part.media.mediaType}`,
     )
+  const videoFormat = VIDEO_FORMATS.get(mime)
+  if (videoFormat) {
+    const uri = ProviderShared.mediaUrl(part.media)
+    const source = uri?.startsWith("s3://") ? { s3Location: { uri } } : { bytes: yield* mediaBase64(part) }
+    return [{ video: { format: videoFormat, source } } satisfies VideoBlock]
+  }
   const documentFormat = DOCUMENT_FORMATS.get(mime)
   if (documentFormat) {
     const name = documentName(part.filename, documentNames)

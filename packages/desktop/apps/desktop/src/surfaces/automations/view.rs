@@ -178,7 +178,8 @@ fn sidebar_header(s: &App, p: &Pal, has_draft: bool, show_toggle: bool) -> El {
         .spellcheck(false)
         .width(None)
         .height(28.0)
-        .plain();
+        .plain()
+        .selection_style(p.field_selection);
     if !st.query.text.is_empty() {
         search = search.clear_button().on_action(|s: &mut App, tx: &mut Tx| {
             let query = &mut s.kernel.slots.get_mut(&AUTOMATIONS).query;

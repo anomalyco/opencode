@@ -631,6 +631,7 @@ fn repl_bar(p: &Pal, lp: &Plugin, session: &InspectorSession) -> El {
         .placeholder(placeholder.to_owned())
         .label(t!("rune.plugins.inspector.repl.placeholder").to_owned())
         .text_style(MONO)
+        .selection_style(p.field_selection)
         .on_edit_opt(|s: &mut App| match &mut s.kernel.slots.get_mut(&PLUGIN_INSPECTOR).state {
             InspectorState::Open(sess) => Some(sess.repl_input.as_mut()),
             InspectorState::Closed => None,

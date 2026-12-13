@@ -1197,6 +1197,21 @@ fn the_loader_picks_carrier_by_entry_extension_and_script_wins_without_entry() {
         &[("plugin.toml", "id = \"x\"\nentry = \"main.luau\"\n"), ("init.ts", "")],
         Some(Carrier::Luau),
     );
+    // The desktop app's manifest names a 1.x contract; any other contract stays the script carrier's to refuse.
+    let desktop = "id = \"x\"\nname = \"X\"\nversion = \"0.1.0\"\ncontract = \"1.14\"\n\n[[stores]]\nname = \"s\"\n";
+    check("desktop", &[("plugin.toml", desktop), ("init.js", "")], None);
+    check("desktop-luau", &[("plugin.toml", "id = \"x\"\ncontract = '1.0'\n"), ("init.luau", "")], None);
+    check("native", &[("plugin.toml", "id = \"x\"\ncontract = \"2.0\"\n"), ("init.js", "")], Some(Carrier::Script));
+    check("unknown", &[("plugin.toml", "id = \"x\"\ncontract = \"3.0\"\n"), ("init.js", "")], Some(Carrier::Script));
+    check(
+        "in-table",
+        &[("plugin.toml", "id = \"x\"\n[t]\ncontract = \"1.0\"\n"), ("init.js", "")],
+        Some(Carrier::Script),
+    );
+    check("commented", &[("plugin.toml", "contract = \"1.20\" # desktop\n"), ("init.js", "")], None);
+    check("spoof", &[("plugin.toml", "entry = \"a.js\" # \"b.luau\"\n"), ("init.luau", "")], Some(Carrier::Script));
+    check("bare-1", &[("plugin.toml", "contract = \"1\"\n"), ("init.js", "")], Some(Carrier::Script));
+    check("bad-1", &[("plugin.toml", "contract = \"1.bad\"\n"), ("init.js", "")], Some(Carrier::Script));
 }
 
 #[cfg(script)]

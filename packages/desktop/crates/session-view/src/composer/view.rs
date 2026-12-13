@@ -4,17 +4,20 @@ use rune::{El, TextStyle, col, el, icon, row};
 use rune_theme_opencode::icons as ic;
 
 use super::{
-    COMPOSER_MAX_H, ComposerHost, PROMPT, RADIUS, SHELL_PROMPT, attachments, composer_fill,
-    field_menu, ready, record_send_click, stop_from_click, stop_glyph_swap, stopping,
-    submit_button, submit_ink,
+    COMPOSER_MAX_H, ComposerHost, RADIUS, SHELL_PROMPT, attachments, composer_fill, field_menu,
+    ready, record_send_click, stop_from_click, stop_glyph_swap, stopping, submit_button,
+    submit_ink,
 };
 use crate::palette::{Elevate as _, Pal};
 use crate::user_parts::composer_pill_style;
 
 /// The room a scroll bar takes from layout where a scroll box reserves it (`scrollbar.css`).
 const SCROLLBAR: f32 = 8.0;
-/// Single-line prompt editor height (`20 pt` line + `16 pt` top + `8 pt` bottom padding).
-const EDITOR_MIN_H: f32 = 20.0 + 16.0 + 8.0;
+
+/// Single-line prompt editor height (`16 pt` top + `8 pt` bottom padding around one line).
+fn editor_min_h(prompt_font: TextStyle) -> f32 {
+    prompt_font.line_px() + 16.0 + 8.0
+}
 
 /// The prompt's name and the suggestion row it names, for a screen reader: built only while one
 /// reads the window, so a keystroke without one makes nothing for them.
@@ -72,11 +75,14 @@ pub fn composer<S: ComposerHost>(s: &S, p: &Pal) -> El {
 /// Renders the shared composer, keyed `{scope}-composer` when `scope` isn't empty.
 pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
     let docked = s.composer_docked_actions() && scope.is_empty();
+    let shell = s.composer_shell_mode();
+    let prompt_font = if shell { SHELL_PROMPT } else { crate::style::bubble_font(p.dark) };
+    let min_editor_h = editor_min_h(prompt_font);
 
     let ready = ready(s);
     let busy = s.composer_busy();
     let stop = stopping(s);
-    let glyph = match (stop, s.composer_shell_mode()) {
+    let glyph = match (stop, shell) {
         (true, _) => icon(&ic::STOP, 16.0).key("stop-glyph"),
         (false, true) => icon(&ic::ARROW_UNDO_DOWN, 16.0).key("send-glyph"),
         (false, false) => icon(&ic::ARROW_UP, 16.0).key("send-glyph"),
@@ -97,7 +103,7 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
         // Official `<Tooltip placement="top" inactive={!stopping && disabled}>` and
         // `tabIndex={mode === "normal" ? undefined : -1}` (`editor.tsx:1546-1569`).
         if live {
-            let b = if s.composer_shell_mode() { b.tab_index(-1) } else { b };
+            let b = if shell { b.tab_index(-1) } else { b };
             let surface = super::submit_id(s, scope);
             b.help(label).help_above().on_press(move |s: &mut S, tx: &mut rune::Tx| {
                 if stop {
@@ -127,7 +133,7 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
         .role("form")
         .w_full()
         .max_w(crate::style::dock_w())
-        .min_h(if docked && s.composer_shell_mode() { 44.0 } else { 88.0 })
+        .min_h(if docked && shell { min_editor_h } else { min_editor_h + 44.0 })
         // `rounded-xl` (`editor.tsx:254`): the app's `--radius-xl` is 0.625rem (`theme.css:50`).
         .corners([RADIUS; 4])
         // Never call window-wide `tx.instant()` here: when a multi-line composer shrinks on
@@ -161,28 +167,29 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
     };
     let edit = s.composer_edit();
     // Gate offscreen clip-fade mask layers off for 1-line non-overflowing prompts: a single
-    // line (`20 pt`) sits cleanly inside `16 pt` top / `8 pt` bottom padding without reaching
-    // either feathered edge. Enable while height is held for history previews or once the
-    // prompt contains a newline or measures taller than a single line (`EDITOR_MIN_H`).
+    // line sits cleanly inside `16 pt` top / `8 pt` bottom padding without reaching either
+    // feathered edge. Enable while height is held for history previews or once the prompt
+    // contains a newline or measures taller than a single line (`min_editor_h`).
     let multiline = edit.text.contains('\n')
         || (scope.is_empty()
             && !edit.text.is_empty()
-            && rune::memo::layout_with("prompt", |r| r[3] > EDITOR_MIN_H + 0.5).unwrap_or(false));
+            && rune::memo::layout_with("prompt", move |r| r[3] > min_editor_h + 0.5)
+                .unwrap_or(false));
     let fade = held.is_some() || multiline;
     match face {
         Some(face) => box_el.children(face),
         None => {
-            // Top-anchor `{f}/editor` at fixed `44 pt` height inside `editor` on the draft source
-            // so shrinking from tall multiline or attachment-bearing drafts (`148..292 pt -> 88 pt`)
-            // starts from `editor`'s actual top edge (below any attachment chips) with
-            // `ph == n.local.h == 44 pt` throughout the flight, avoiding `.matched_crop()` vertical
-            // centering jumps on the placeholder and focused caret.
+            // Top-anchor `{f}/editor` at single-line `min_editor_h` inside `editor` on the draft
+            // source so shrinking from tall multiline or attachment-bearing drafts starts from
+            // `editor`'s actual top edge (below any attachment chips) with
+            // `ph == n.local.h == min_editor_h` throughout the flight, avoiding `.matched_crop()`
+            // vertical centering jumps on the placeholder and focused caret.
             let editor_anchor = flight.as_ref().filter(|_| !flight_dest).map(|f| {
                 el().key("editor-flight-anchor")
                     .inert()
                     .a11y_hidden()
                     .pin(Some(0.0), Some(0.0), Some(0.0), None)
-                    .h(EDITOR_MIN_H)
+                    .h(min_editor_h)
                     .matched(format!("{f}/editor"))
             });
             let editor = col()
@@ -215,7 +222,7 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
                             // (`scrollbar-gutter: stable`, `--scrollbar-size`), on the app's side.
                             {
                                 let empty = s.composer_edit().text.is_empty();
-                                let ghost = (!s.composer_edit().is_composing() && !s.composer_shell_mode())
+                                let ghost = (!s.composer_edit().is_composing() && !shell)
                                     .then(|| s.composer_ghost_text())
                                     .flatten();
                                 let ghost_color = |kind: &str| if kind == "status" { p.muted } else { p.faint };
@@ -256,29 +263,29 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
                                                 prompt_dir(
                                                     crate::style::field(
                                                         s.composer_edit(),
-                                                        if s.composer_shell_mode() { SHELL_PROMPT } else { PROMPT },
+                                                        prompt_font,
                                                     ),
-                                                    s.composer_shell_mode(),
+                                                    shell,
                                                 )
                                                 .key("prompt"),
                                             )
                                             // `ps-4 pt-4 pb-2`, and 12 less the gutter at the end
                                             // (`editor.tsx:314`, `editor.css:29-34`), on the editor itself,
-                                            // so they follow its own direction and cover the full 44 pt hit box.
+                                            // so they follow its own direction and cover the full hit box.
                                             .pl(16.0)
                                             .pr(12.0 - SCROLLBAR)
                                             .pt(16.0)
                                             .pb(8.0)
                                             .color(p.text)
                                             .w_full()
-                                            .min_h(EDITOR_MIN_H)
+                                            .min_h(min_editor_h)
                                             // Official Desktop snaps composer line-wrap height in
                                             // 0 ms (`packages/app/src/composer/editor/editor.tsx`);
                                             // prompt submit flights still animate via `tx.animated()`.
                                             .placeholder(placeholder_text, placeholder_color)
                                             .caret(p.text, p.selection)
                                             .selection_style(p.field_selection)
-                                            .spellcheck(s.composer_spellcheck() && !s.composer_shell_mode())
+                                            .spellcheck(s.composer_spellcheck() && !shell)
                                             .enter_key_hint(if opencode_ui::style::touch_controls() {
                                                 rune::EnterKeyHint::Enter
                                             } else {
@@ -335,16 +342,16 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
                     tx.focus("prompt", false);
                 })
                 // Shell mode sends no attachments or secrets, so it shows none (`editor.tsx:345`).
-                .children(if s.composer_shell_mode() { None } else { s.composer_secret_editor(p) })
+                .children(if shell { None } else { s.composer_secret_editor(p) })
                 // Keep a zero-height slot even when empty. Its clip opens on the same
                 // layout spring that moves the editor below ComposerAttachments
                 // (packages/app/src/composer/editor/editor.tsx), including on reversal.
                 .child(
                     col().key("attachment-slot").w_full().clip_fade(0.0, 0.0, 0.0, 4.0)
-                        .children(if s.composer_shell_mode() { None } else { attachments::chips(s, p) }),
+                        .children(if shell { None } else { attachments::chips(s, p) }),
                 )
                 .child(editor)
-                .children((!docked || !s.composer_shell_mode()).then(|| {
+                .children((!docked || !shell).then(|| {
                     let trailing_items = s.composer_toolbar_trailing(p, scope);
                     let slot = submit.map(|b| {
                         let s = el().key("submit-slot").size(28.0, 28.0).child(b);

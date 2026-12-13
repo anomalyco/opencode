@@ -221,7 +221,7 @@ pub(crate) fn pill_label(app: &App) -> Option<String> {
     let service = service.borrow();
     let updating = |fraction: f64| msg("pill.updating", "Updating {{percent}}%").replace("{{percent}}", &percent(fraction));
     let label = match (service.staging_version_now(), service.snapshot().progress) {
-        (Some(_), Some(p)) if p.phase.downloads() => updating(p.fraction().unwrap_or(0.0)),
+        (Some(_), Some(p)) if p.step.downloads() => updating(p.fraction().unwrap_or(0.0)),
         (Some(_), Some(_)) => msg("pill.preparing", "Preparing…"),
         (Some(_), None) => updating(0.0),
         (None, _) => msg("pill.checking", "Checking…"),
@@ -257,7 +257,7 @@ pub(crate) fn summary(app: &App) -> Option<String> {
         }
     };
     let line = match service.snapshot().progress {
-        Some(p) if p.phase.downloads() && p.total > 0 => {
+        Some(p) if p.step.downloads() && p.total > 0 => {
             let bytes = msg("row.downloading.bytes", "{{done}} / {{total}} MB")
                 .replace("{{done}}", &megabytes(p.downloaded))
                 .replace("{{total}}", &megabytes(p.total));
@@ -267,10 +267,10 @@ pub(crate) fn summary(app: &App) -> Option<String> {
                 format!("{version_label} · {bytes}")
             }
         }
-        Some(p) if matches!(p.phase, StagePhase::Patching | StagePhase::Unpacking) => {
+        Some(p) if matches!(p.step, StagePhase::Patching | StagePhase::Unpacking) => {
             with_version(msg("toast.applying.title", "Applying update…"))
         }
-        Some(p) if p.phase == StagePhase::Verifying => {
+        Some(p) if p.step == StagePhase::Verifying => {
             with_version(msg("toast.verifying.title", "Verifying update…"))
         }
         None if matches!(service.snapshot().state, View::Downloading(_)) && !version_label.is_empty() => {
@@ -289,8 +289,8 @@ fn progress_entry(app: &App) -> Entry {
     let Some(version) = service.staging_version_now() else { return checking() };
     let named = |key: &str, fallback: &str| msg(key, fallback).replace("{{version}}", version);
     let (title, description, progress) = match service.snapshot().progress {
-        Some(p) if p.phase.downloads() && p.total > 0 => {
-            let line = if p.phase == (StagePhase::Downloading { delta: true }) {
+        Some(p) if p.step.downloads() && p.total > 0 => {
+            let line = if p.step == (StagePhase::Downloading { delta: true }) {
                 msg("toast.downloadingDelta.description", "{{done}} / {{total}} MB · Delta · {{percent}}%")
             } else {
                 msg("toast.downloading.description", "{{done}} / {{total}} MB · {{percent}}%")
@@ -299,7 +299,7 @@ fn progress_entry(app: &App) -> Entry {
             let line = line.replace("{{done}}", &megabytes(p.downloaded)).replace("{{total}}", &megabytes(p.total)).replace("{{percent}}", &percent(fraction));
             (named("toast.downloading.title", "Downloading OpenCode {{version}}…"), Some(line), Some(fraction as f32))
         }
-        Some(p) if matches!(p.phase, StagePhase::Patching | StagePhase::Unpacking) => {
+        Some(p) if matches!(p.step, StagePhase::Patching | StagePhase::Unpacking) => {
             let fraction = p.fraction();
             let line = match fraction {
                 Some(f) => msg("toast.applying.description", "OpenCode {{version}} · {{percent}}%").replace("{{version}}", version).replace("{{percent}}", &percent(f)),
@@ -307,7 +307,7 @@ fn progress_entry(app: &App) -> Entry {
             };
             (msg("toast.applying.title", "Applying update…"), Some(line), fraction.map(|f| f as f32))
         }
-        Some(p) if p.phase == StagePhase::Verifying => {
+        Some(p) if p.step == StagePhase::Verifying => {
             (msg("toast.verifying.title", "Verifying update…"), Some(named("toast.staging.description", "OpenCode {{version}}")), None)
         }
         _ => (named("toast.downloading.title", "Downloading OpenCode {{version}}…"), None, None),
@@ -391,7 +391,7 @@ fn result_entry(app: &App, view: StateView) -> Option<(Entry, Option<f64>, bool)
 pub(crate) fn menu_item() -> MenuItem {
     opencode_feature_updater::with_shared_snapshot(|snap| match (&snap.state, snap.progress) {
         (View::Checking, _) => MenuItem::Checking,
-        (View::Downloading(_), Some(p)) if !p.phase.downloads() => MenuItem::Preparing,
+        (View::Downloading(_), Some(p)) if !p.step.downloads() => MenuItem::Preparing,
         (View::Downloading(_), _) => MenuItem::Downloading,
         (View::Installing(_), _) => MenuItem::Preparing,
         (View::Ready(v), _) => MenuItem::Restart(v.clone()),
