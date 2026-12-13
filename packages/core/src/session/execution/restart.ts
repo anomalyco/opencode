@@ -64,8 +64,8 @@ export interface Options {
 const DEFAULT_MAX_ATTEMPTS = 10
 
 type Notices = Pick<Session.Interface, "synthetic"> & {
-  /** Notification IDs whose admission scheduled a wake in this sweep. */
-  readonly wakeScheduled: ReadonlySet<SessionMessage.ID>
+  /** Wakes the session now or after the sweep's attempt accounting; false while suspended, which keeps its claim. */
+  readonly wake: (sessionID: SessionSchema.ID) => Effect.Effect<boolean>
 }
 
 /** The data an execute call saves: the run its snapshot and remote work are keyed by. */
@@ -256,7 +256,7 @@ export const layer = (options?: Options) =>
             ...restartMessage(background, recovery),
             // Restart notices must not revive idle owners of long-lived background tools.
             // Interrupted executions resume separately after their notices are admitted.
-            resume: notice?.resume ?? false,
+            resume: false,
           })
           .pipe(
             Effect.as(true),
@@ -283,11 +283,15 @@ export const layer = (options?: Options) =>
             ),
           )
         if (!delivered) return delivered
-        // Transfer the deferred wake to the admitted row before losing the outbox, so a crash before the wake is
-        // replayed from the row's durable mark instead of being lost with the job row. A suspended owner keeps its
-        // claim for that replay and must not leave a mark that can wake an orphaned child on a later boot.
+        // Transfer a Code Mode notice's wake to the admitted row before losing the outbox, so a crash before
+        // the wake replays it from the row's durable mark. A suspended owner keeps its claim for that replay, and a
+        // promoted notice is consumed work, so neither leaves a mark that can wake a later boot.
         const wakeParent =
-          notice?.resume && notice.notices.wakeScheduled.has(background.notificationID) ? recovery.sessionID : undefined
+          notice?.resume &&
+          (yield* hasPendingNotice(recovery.sessionID, background.notificationID)) &&
+          (yield* notice.notices.wake(recovery.sessionID))
+            ? recovery.sessionID
+            : undefined
         yield* jobs.completeBackground(background.notificationID, wakeParent)
         return delivered
       })
@@ -1160,25 +1164,23 @@ export const layer = (options?: Options) =>
           )
           // Hold notice wakes until every suspended session has counted its attempt, so a woken
           // child cannot settle mid-sweep and wake its parent past that budget.
-          const wakeScheduled = new Set<SessionMessage.ID>()
           const notices: Notices = {
-            wakeScheduled,
+            wake: (sessionID) => {
+              if (suspended.has(sessionID)) return Effect.succeed(false)
+              if (!state.defer) return wake(sessionID).pipe(Effect.as(true))
+              wakes.add(sessionID)
+              return Effect.succeed(true)
+            },
             synthetic: (input) =>
               sessions.synthetic({ ...input, resume: false }).pipe(
-                Effect.flatMap((admitted) =>
-                  Effect.gen(function* () {
-                    // A notice that asks for no wake stays in the inbox; a torn-down or worker session is not revived.
-                    if (input.resume === false) return admitted
-                    if (suspended.has(input.sessionID)) return admitted
-                    // Admission may reconcile a notice whose message was already promoted; only a pending row is
-                    // work this boot still owes a wake.
-                    if (!(yield* hasPendingNotice(input.sessionID, admitted.id))) return admitted
-                    wakeScheduled.add(admitted.id)
-                    if (!state.defer) return yield* wake(input.sessionID).pipe(Effect.as(admitted))
-                    wakes.add(input.sessionID)
-                    return admitted
-                  }),
-                ),
+                Effect.tap(() => {
+                  // A notice that asks for no wake stays in the inbox; a torn-down or worker session is not revived.
+                  if (input.resume === false) return Effect.void
+                  if (suspended.has(input.sessionID)) return Effect.void
+                  if (!state.defer) return wake(input.sessionID)
+                  wakes.add(input.sessionID)
+                  return Effect.void
+                }),
                 Effect.uninterruptible,
               ),
           }
@@ -1276,7 +1278,6 @@ export const layer = (options?: Options) =>
               deadSessions.delete(session.id)
               orphanedWorkers.delete(session.id)
               suspended.add(session.id)
-              wakes.delete(session.id)
               deadMarked.delete(session.id)
             }
             yield* recoverCodeModeSession(adoptedIDs)
