@@ -2428,6 +2428,37 @@ describe("SessionRunnerLLM", () => {
       yield* s.runPrompt("Third")
       expect(systemTexts(s.requests[2]!)).toEqual([enteredPlan])
     })
+
+    scenario("keeps a running turn on its agent when another agent is selected mid-turn", function* (s) {
+      yield* defineAgents()
+      yield* select(s, plan)
+      yield* s.admit("Plan it")
+      yield* s.llm.push(
+        TestLLM.toolCall("call-echo", "echo", { text: "reading" }),
+        TestLLM.text("Planned", "text-planned"),
+        TestLLM.text("Built", "text-built"),
+      )
+      const tools = yield* s.blockTools()
+      const run = yield* s.resume.pipe(Effect.forkChild)
+      yield* tools.started
+      yield* select(s, build)
+      yield* s.admit("Now build it")
+      yield* tools.release
+      yield* Fiber.join(run)
+
+      expect(s.requests).toHaveLength(3)
+      // The plan turn's second step still runs as Plan and never hears it left.
+      expect(prompt(s.requests[1])).toEqual(prompt(s.requests[0]))
+      expect(systemTexts(s.requests[1]!)).toEqual([])
+      expect(userTexts(s.requests[1])).toEqual(["Plan it"])
+      // The steer waits for the next turn, which runs as Build.
+      expect(userTexts(s.requests[2])).toEqual(["Plan it", "Now build it"])
+      expect(systemTexts(s.requests[2]!)).toEqual([expect.stringContaining(leftPlan)])
+      // Messages list newest first.
+      expect(
+        (yield* s.messages).flatMap((message) => (message.type === "assistant" ? [message.agent] : [])),
+      ).toEqual([build, plan, plan])
+    })
   })
 
   scenario("uses the selected model family prompt when the agent does not override it", function* (s) {
