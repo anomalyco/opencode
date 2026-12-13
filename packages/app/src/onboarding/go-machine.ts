@@ -86,7 +86,7 @@ export type GoMachineState = GoMachineContext &
         readonly usage: UsageLimitsInfo
         /** The Go model new sessions use, when one is selected or already chosen. */
         readonly model?: GoModelSelection
-        /** True when the catalog still has no Go model, so the dialog offers its picker. */
+        /** True when the catalog has no Go model activation can select on its own, so the dialog offers its picker. */
         readonly needsModelChoice: boolean
       }
     /**
@@ -166,8 +166,9 @@ export function goPollDelay(state: GoMachineState) {
 }
 
 /**
- * The model activation selects itself: the first non-deprecated Go model in catalog order, but only when the current
- * selection is unset or a free model. A BYOK or configured model is never replaced.
+ * The model activation selects itself: the first non-deprecated Go model in catalog order that a workspace with the
+ * default privacy regions can use, but only when the current selection is unset or a free model. A BYOK or configured
+ * model is never replaced, and neither is a Go model the workspace already uses.
  */
 export function selectGoModel(
   models: readonly GoCatalogModel[],
@@ -572,8 +573,21 @@ function checkoutURL(state: Extract<GoMachineState, { readonly type: "checkout" 
   })
 }
 
+/**
+ * Go models Console serves only to workspaces whose privacy settings allow Global regions ("Allow models hosted in
+ * China"), which a new workspace has off: inference answers one with `Account.RegionUnavailable`. The client is told
+ * neither a workspace's regions nor a model's, so auto-selection leaves these to the model picker instead.
+ * This mirrors Console's `globalRegionDefaults` (`anomalyco/opencode-console`,
+ * `packages/schema/src/model-compliance.ts`), which a live registry entry can override, so keep it in sync when a Go
+ * model starts or stops needing Global regions.
+ */
+const GLOBAL_REGION_MODELS: ReadonlySet<string> = new Set(["deepseek-v4-pro", "deepseek-v4-flash", "deepseek-flash"])
+
 function firstGoModel(models: readonly GoCatalogModel[]) {
-  return models.find((model) => model.provider.id === GO_PROVIDER && model.status !== "deprecated")
+  return models.find(
+    (model) =>
+      model.provider.id === GO_PROVIDER && model.status !== "deprecated" && !GLOBAL_REGION_MODELS.has(model.id),
+  )
 }
 
 function workspaceOf(info: UsageLimitsInfo): GoWorkspace {
