@@ -192,8 +192,8 @@ fn table() -> Vec<Binding> {
         row(QuickOpen, "quick.open", key!("command.quickOpen"), General, on("mod+o")),
         row(Settings, "settings.open", key!("command.settings.open"), General, on("mod+comma")),
         row(SettingsWindow, "settings.openWindow", key!("command.settings.openWindow"), General, on("mod+shift+comma")),
-        // `titlebar.tsx`: Windows keeps Ctrl+B for Move to background.
-        row(Home, "home.toggle", key!("home.title"), General, on("mod+b").on(Windows, "alt+home")),
+        // `titlebar.tsx`: Windows and Linux keep Ctrl+B for Move to background.
+        row(Home, "home.toggle", key!("home.title"), General, on("mod+b").on(Windows, "alt+home").on(Linux, "alt+home")),
         row(Sidebar, "sidebar.toggle", key!("command.sidebar.toggle"), General, on("mod+shift+b")),
         // ⌥⌘B is Ctrl+Alt+B off macOS, the Browser's launcher; there only `review.toggle`'s chord.
         row(SideToggle, "review.toggle", key!("command.review.toggle"), Session, on("mod+alt+b, mod+shift+r").on(Windows, "mod+shift+r").on(Linux, "mod+shift+r")),
@@ -276,8 +276,8 @@ fn table() -> Vec<Binding> {
         // Ctrl+Shift+V to the app. ⇧⌘V pasted here on macOS before, and still does.
         hidden(PastePlain, "edit.pastePlain", key!("rune.command.edit.pastePlain"), Prompt, on("mod+shift+v")),
         unlisted(SubmitAnswer, "question.submit", key!("rune.command.question.submit"), Prompt, view(base::Bind::QuestionAdvance)),
-        // The composer's `prompt.stop` (`composer/model.ts`, opencode#64394): Esc and ⌃G while the
-        // session runs, one keybind Settings can change. Saved as `session.stop` before (`RENAMES`).
+        // The composer's `prompt.stop` (`composer/model.ts`, opencode#64394): Esc (and ⌃G on macOS)
+        // while the session runs, one keybind Settings can change. Saved as `session.stop` before (`RENAMES`).
         row(Stop, "prompt.stop", key!("command.prompt.stop"), Session, view(base::Bind::Stop)),
         row(FileOpen, "file.open", key!("command.file.open"), Navigation, on("mod+p")),
         // The browser's commands (`browser.open` and its pane's) are the browser plugin's.
