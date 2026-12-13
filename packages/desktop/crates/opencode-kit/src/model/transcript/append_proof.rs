@@ -2,7 +2,7 @@
 //!
 //! Stored as a tiny, strictly bounded sidecar on [`super::Transcript`] (never on `Part`,
 //! `Assistant`, `Message`, or `SessionInfo` — `0 B` growth on historical parts and `0 B` heap
-//! allocation on settled/loaded transcripts).
+//! allocation on loaded transcripts; only the final run's text proofs survive idle).
 //!
 //! # Soundness invariant
 //! Every returned [`TextAppendProof`] guarantees that the `Part::Text` or `Part::Reasoning` at `(msg_id, part_idx)`
@@ -19,7 +19,7 @@ use std::collections::VecDeque;
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::super::Message;
+use super::super::{Message, Part};
 
 /// Maximum concurrently tracked streaming text slots per `Transcript`.
 const MAX_TRACKED_SLOTS: usize = 8;
@@ -52,6 +52,7 @@ struct AppendSlot {
     epoch: NonZeroU64,
     part_gen: NonZeroU64,
     len: usize,
+    base_len: usize,
     prev_len: usize,
 }
 
@@ -118,6 +119,10 @@ pub(in crate::model) enum AppendEvent<'a> {
     InvalidateMessage { msg_id: &'a str },
     /// A slice of messages was truncated or packed into cold chunks.
     InvalidateMessages(&'a [Message]),
+    /// A fetched assistant was restamped; retain only proven identical text.
+    Refresh { old: &'a Message, new: &'a Message },
+    /// The run ended, possibly in the same batch as the last append.
+    Finish(&'a [Message]),
     /// The entire transcript was replaced.
     ClearAll,
 }
@@ -160,6 +165,36 @@ impl TextAppendTracker {
 
     pub(in crate::model) fn step(&mut self, event: AppendEvent<'_>) {
         match event {
+            AppendEvent::Refresh { old, new } => {
+                if let Self::Active(b) = self {
+                    b.entries.retain_mut(|slot| {
+                        if slot.msg_id.as_ref() != old.id() { return true; }
+                        let (Message::Assistant(a), Message::Assistant(b)) = (old, new) else { return false };
+                        let k = slot.part_idx as usize;
+                        let (Some(Part::Text { text }), Some(Part::Text { text: fresh }), Some(generation)) =
+                            (a.parts.get(k), b.parts.get(k), b.part_gen(k)) else { return false };
+                        if a.part_gen(k) != Some(slot.part_gen) || text != fresh { return false; }
+                        slot.part_gen = generation;
+                        true
+                    });
+                    self.collapse_if_empty();
+                }
+            }
+            AppendEvent::Finish(messages) => {
+                // Idle, reasoning and an empty final part can all arrive with
+                // the last delta. Keep the text still draining from this run.
+                if let Self::Active(b) = self {
+                    let end = messages.iter().rposition(|m| matches!(m, Message::Assistant(_) | Message::User { .. }))
+                        .map_or(0, |i| i + 1);
+                    let run = messages[..end].iter().rev().take_while(|m| !matches!(m, Message::User { .. })
+                        && !matches!(m, Message::Notice(n) if n.kind == super::super::NoticeKind::Idle));
+                    b.entries.retain(|slot| run.clone().any(|m| matches!(m, Message::Assistant(a)
+                        if a.id == slot.msg_id.as_ref()
+                            && matches!(a.parts.get(slot.part_idx as usize), Some(Part::Text { text }) if !text.is_blank()))));
+                    b.entries.shrink_to_fit();
+                    self.collapse_if_empty();
+                }
+            }
             AppendEvent::ClearAll => *self = Self::Empty,
             AppendEvent::Start {
                 msg_id,
@@ -182,6 +217,7 @@ impl TextAppendTracker {
                         epoch: next_append_epoch(),
                         part_gen,
                         len,
+                        base_len: 0,
                         prev_len: len,
                     },
                 );
@@ -226,6 +262,7 @@ impl TextAppendTracker {
                             epoch: next_append_epoch(),
                             part_gen: after_gen,
                             len: after_len,
+                            base_len: before_len,
                             prev_len: before_len,
                         },
                     );
@@ -290,7 +327,7 @@ impl TextAppendTracker {
         part_idx: usize,
         part_gen: NonZeroU64,
         len: usize,
-    ) -> Option<TextAppendProof> {
+    ) -> Option<(TextAppendProof, usize)> {
         let Self::Active(b) = self else {
             return None;
         };
@@ -300,10 +337,7 @@ impl TextAppendTracker {
                 && s.part_gen == part_gen
                 && s.len == len
                 && s.msg_id.as_ref() == msg_id)
-                .then_some(TextAppendProof {
-                    epoch: s.epoch,
-                    prev_len: s.prev_len,
-                })
+                .then_some((TextAppendProof { epoch: s.epoch, prev_len: s.prev_len }, s.base_len))
         })
     }
 

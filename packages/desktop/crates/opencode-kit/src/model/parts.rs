@@ -262,6 +262,19 @@ impl Parts {
         self.bump_slot(index);
     }
 
+    /// A normal text.ended echoes the live bytes. Trimming capacity is not
+    /// an edit: preserve the generation even if execution ends in this batch.
+    pub(super) fn finish_text(&mut self, index: usize, full: Option<&str>) -> bool {
+        let Part::Text { text } = &mut self.items[index] else { return false };
+        if let Some(f) = full.filter(|f| text.with_str(|old| old != *f)) {
+            text.replace_live(f.to_owned());
+            self.bump_slot(index);
+            return true;
+        }
+        text.shrink_live_slack();
+        false
+    }
+
     pub fn update<R>(&mut self, index: usize, f: impl FnOnce(&mut Part) -> R) -> Option<R> {
         let out = f(self.items.get_mut(index)?);
         self.bump_slot(index);
