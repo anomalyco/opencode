@@ -271,27 +271,33 @@ function persistentInstructions(event: SessionRequest) {
   if (active) event.messages.unshift(Message.system(persistent))
 }
 
-type Reminder = { after: number; anchor: number; id: string; text: string; at: number }
-type Timing = { reminders: Reminder[]; granted?: number }
+type Boundary = { after: number; anchor: number; id?: string }
+type Reminder = Boundary & { text: string; at: number }
+type Timing = { reminders: Reminder[]; granted?: number; skipped?: Boundary }
 
 function replay(event: SessionRequest, timing: Timing, now: number) {
   const messages = event.messages
   const reminders = timing.reminders
   // A rewritten or compacted window no longer contains the original insertion points.
-  const stale = reminders.findIndex((r) => r.after > messages.length || messages[r.anchor]?.id !== r.id)
-  if (stale !== -1) reminders.length = stale
+  const stale = (point: Boundary) => point.after > messages.length || messages[point.anchor]?.id !== point.id
+  const cut = reminders.findIndex(stale)
+  if (cut !== -1) reminders.length = cut
   const last = reminders.at(-1)
-  const anchor = messages.findLastIndex((m) => m.id !== undefined)
-  const id = messages[anchor]?.id
-  if (event.model.variant === "persistent" && id && last?.after !== messages.length) {
+  // A retry must also reproduce a step that was too soon for a clock update.
+  const retry = timing.skipped?.after === messages.length && !stale(timing.skipped)
+  if (event.model.variant === "persistent" && !retry && last?.after !== messages.length) {
+    const anchor = messages.findLastIndex((m) => m.id !== undefined)
+    const point = { after: messages.length, anchor, id: messages[anchor]?.id }
     const hour = 3_600_000
     const renew = timing.granted === undefined || now - timing.granted >= 12 * hour
-    if (renew) timing.granted = now
-    if (renew || !last || now - last.at >= 1000) {
+    timing.skipped = !renew && last && now - last.at < 1000 ? point : undefined
+    if (!timing.skipped) {
+      if (renew) timing.granted = now
       const deadline = new Date((timing.granted ?? now) + 24 * hour).toISOString()
       const clock = `<current_time_reminder>It is ${new Date(now).toISOString()}.</current_time_reminder>`
-      const text = renew || !last ? `The task deadline is ${deadline}. An earlier user limit applies.\n${clock}` : clock
-      reminders.push({ after: messages.length, anchor, id, text, at: now })
+      const text =
+        renew || !last ? `The task deadline is ${deadline}. Respect any earlier user limit.\n${clock}` : clock
+      reminders.push({ ...point, text, at: now })
     }
   }
   if (!reminders.length) return

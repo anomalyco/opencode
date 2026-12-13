@@ -518,7 +518,7 @@ describe("OpenAIPlugin", () => {
       const parent = yield* sessions.create({ location: { directory: location.directory } })
       const child = yield* sessions.create({ parentID: parent.id })
       const hooks = yield* PluginHooks.Service
-      const prepare = (messages: Message[], sessionID = parent.id) =>
+      const prepare = (messages: Message[], sessionID = parent.id, variant = "persistent") =>
         hooks
           .trigger("session", "context", {
             sessionID,
@@ -526,7 +526,7 @@ describe("OpenAIPlugin", () => {
             model: Model.Ref.make({
               providerID: Provider.ID.openai,
               id: Model.ID.make("gpt-6.3-astra"),
-              variant: Model.VariantID.make("persistent"),
+              variant: Model.VariantID.make(variant),
             }),
             messages: [...messages],
             system: [],
@@ -539,24 +539,47 @@ describe("OpenAIPlugin", () => {
       const start = yield* prepare(first)
       expect(JSON.stringify(start)).toContain("1970-01-02T00:00:00.000Z")
       expect(JSON.stringify(yield* prepare(first, child.id))).not.toContain("deadline is")
-      yield* TestClock.adjust("2 seconds")
-      expect(yield* prepare(first)).toEqual(start)
-      const second = yield* prepare(next)
-      expect(second.slice(0, start.length)).toEqual(start)
-      expect(JSON.stringify(second.at(-1))).toContain("00:00:02.000Z")
+      yield* TestClock.adjust("999 millis")
+      const early = yield* prepare(next)
+      expect(early).toEqual([...start, next[1]])
+      yield* TestClock.adjust("1 millis")
+      expect(yield* prepare(next)).toEqual(early)
+      const progress = [...next, Message.make({ id: "progress", role: "assistant", content: "still working" })]
+      const second = yield* prepare(progress)
+      expect(second.slice(0, early.length)).toEqual(early)
+      expect(JSON.stringify(second.at(-1))).toContain("00:00:01.000Z")
       expect(JSON.stringify(second.at(-1))).not.toContain("deadline is")
-      yield* TestClock.adjust("13 hours")
-      const late = yield* prepare([...next, Message.make({ id: "three", role: "assistant", content: "more" })])
-      expect(JSON.stringify(late.at(-1))).toContain("1970-01-02T13:00:02.000Z")
+      yield* TestClock.adjust("2 seconds")
+      expect(yield* prepare(progress)).toEqual(second)
+      yield* TestClock.setTime(12 * 3_600_000 - 1)
+      const before = [...progress, Message.make({ id: "before", role: "assistant", content: "more" })]
+      expect(JSON.stringify((yield* prepare(before)).at(-1))).not.toContain("deadline is")
+      yield* TestClock.adjust("1 millis")
+      const late = yield* prepare([...before, Message.make({ id: "three", role: "assistant", content: "more" })])
+      expect(JSON.stringify(late.at(-1))).toContain("1970-01-02T12:00:00.000Z")
       yield* TestClock.adjust("1 hour")
       const summary = Message.make({ id: "summary", role: "user", content: "summary" })
       const compacted = yield* prepare([summary])
-      expect(JSON.stringify(compacted)).toContain("1970-01-02T13:00:02.000Z")
+      expect(JSON.stringify(compacted)).toContain("1970-01-02T12:00:00.000Z")
       expect(JSON.stringify(compacted)).not.toContain("1970-01-02T00:00:00.000Z")
       yield* hooks.trigger("session", "experimental.idle", { sessionID: parent.id, background: [] })
-      const fresh = yield* prepare([summary, Message.make({ id: "new", role: "user", content: "next task" })])
+      const task = [summary, Message.make({ id: "new", role: "user", content: "next task" })]
+      const fresh = yield* prepare(task)
       expect(fresh.slice(0, compacted.length)).toEqual(compacted)
-      expect(JSON.stringify(fresh.at(-1))).toContain("1970-01-02T14:00:02.000Z")
+      expect(JSON.stringify(fresh.at(-1))).toContain("1970-01-02T13:00:00.000Z")
+      const off = [...task, Message.effort({ previous: "disabled", effort: "high" })]
+      yield* TestClock.adjust("1 hour")
+      const disabled = yield* prepare(off, parent.id, "high")
+      expect(disabled.slice(0, fresh.length)).toEqual(fresh)
+      expect(JSON.stringify(disabled.at(-1))).toContain("no longer apply")
+      const on = [...off, Message.effort({ previous: "high", effort: "disabled" })]
+      const enabled = yield* prepare(on)
+      expect(enabled.slice(0, disabled.length)).toEqual(disabled)
+      expect(JSON.stringify(enabled.at(-1))).toContain("1970-01-02T14:00:00.000Z")
+      yield* TestClock.adjust("15 hours")
+      expect(yield* prepare(on)).toEqual(enabled)
+      const resumed = yield* prepare([...on, Message.make({ id: "resume", role: "user", content: "continue" })])
+      expect(JSON.stringify(resumed.at(-1))).toContain("1970-01-03T05:00:00.000Z")
     }),
   )
 
