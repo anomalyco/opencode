@@ -577,7 +577,7 @@ function clearFirstReads() {
   firstReadControllers = [];
   delete window.opencodeStarted;
 }
-function startFirstReads(base, token, onConfirmed) {
+function startFirstReads(base, token) {
   const key = serverKey(base);
   if (!key || isBlockedHttp(key)) return;
   clearFirstReads();
@@ -601,7 +601,6 @@ function startFirstReads(base, token, onConfirmed) {
         throw new Error(isRedirect ? `redirected: ${r.status || 302}` : `http status: ${r.status}`);
       }
       entry.done = await readBoundedBody(r, url);
-      if (r.ok && auth) onConfirmed?.(key, auth);
       return entry.done;
     });
     entry.promise.catch(() => { if (window.opencodeStarted === map) map.delete(url); });
@@ -825,7 +824,7 @@ if (!needsSlash) {
       } else {
         dispatchAuth({ type: 'init', server: pageServer, token: null, verified: false });
       }
-      startFirstReads(pageServer, token, (srv, auth) => dispatchAuth({ type: 'confirmed', server: srv, authHeader: auth }));
+      startFirstReads(pageServer, token);
     }
 
     try {

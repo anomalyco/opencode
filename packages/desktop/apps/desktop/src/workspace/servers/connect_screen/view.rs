@@ -55,7 +55,10 @@ fn brand_wordmark(p: &Pal) -> El {
 }
 
 #[allow(deprecated)]
-fn scanner_section(p: &Pal, k: &rune_kit::Kit, scan: ScanState, danger: Color) -> El {
+fn scanner_section(p: &Pal, k: &rune_kit::Kit, scan: ScanState, video_view: &rune::NativeView, danger: Color) -> El {
+    // Keep the `NativeView` mounted during `Starting` so the hosted `<video>` is connected to the
+    // DOM before `video.play()` runs, and unmount it on terminal camera/decoder failure.
+    let mount_video = matches!(scan, ScanState::Starting | ScanState::Active { error: None | Some(ScanError::Invalid) });
     let mut frame = col()
         .key("server-connect-video")
         .size(260.0, 260.0)
@@ -63,14 +66,15 @@ fn scanner_section(p: &Pal, k: &rune_kit::Kit, scan: ScanState, danger: Color) -
         .border(1.0, p.border)
         .border_layout()
         .fill(p.layer1)
+        .clip_rounded(10.0)
         .items_center()
         .justify_center();
-    if scan == ScanState::Starting {
+    if mount_video {
         frame = frame.child(
-            text(t!("server.connect.camera.starting"))
-                .role("status")
-                .font(TextStyle::new(13.0, 440.0).lh(20.0))
-                .color(p.muted),
+            el().key("server-connect-video-surface")
+                .w_full()
+                .h_full()
+                .native_view(video_view),
         );
     }
     let mut sec = col()
@@ -80,6 +84,16 @@ fn scanner_section(p: &Pal, k: &rune_kit::Kit, scan: ScanState, danger: Color) -
         .gap(16.0)
         .child(text(t!("server.connect.scan.description")).font(TextStyle::new(13.0, 440.0).lh(20.0)).color(p.muted).align(Align::Center).wrap())
         .child(frame);
+    if scan == ScanState::Starting {
+        sec = sec.child(
+            text(t!("server.connect.camera.starting"))
+                .key("server-connect-scan-status")
+                .role("status")
+                .font(TextStyle::new(13.0, 440.0).lh(20.0))
+                .color(p.muted)
+                .align(Align::Center),
+        );
+    }
     if let ScanState::Active { error: Some(err) } = scan {
         sec = sec.child(
             text(scan_error_words(err))
@@ -134,7 +148,7 @@ pub fn view(s: &App, p: &Pal, _cx: &Cx<App>) -> El {
         .child(header);
 
     if let Mode::Scanning(scan) = open.mode {
-        content = content.child(scanner_section(p, k, scan, danger));
+        content = content.child(scanner_section(p, k, scan, &open.scanner_view, danger));
     } else {
         let label = |words: &str| text(words.to_owned()).font(TextStyle::new(13.0, 530.0).lh(16.0)).color(p.text);
         let field = |key: &str, edit: &TextEdit, placeholder: &str, invalid: bool, pick: fn(&mut App) -> &mut TextEdit, which: Field| {

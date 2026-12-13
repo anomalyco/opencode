@@ -53,6 +53,7 @@ pub(super) struct Open {
     pub(super) state: State,
     pub(super) mode: Mode,
     pub(super) camera: CameraState,
+    pub(super) scanner_view: rune::NativeView,
     camera_attempt: u64,
     /// Last redeemed pairing token for this open screen so retrying after a failed health check
     /// reuses the spent single-use code (`useRedeemPairing`).
@@ -124,6 +125,7 @@ impl ScreenSession {
                     state,
                     mode: Mode::Form,
                     camera,
+                    scanner_view: rune::NativeView::new(),
                     camera_attempt,
                     redeemed: None,
                 }));
@@ -302,7 +304,13 @@ fn needs_screen(s: &App) -> Option<Option<String>> {
         return None;
     }
     let only = &all[0];
-    let url = only.conn.http()?.url.clone();
+    // Match official `routes.tsx:125-130`: only HTTP servers (and the explicit page/remote
+    // sidecar) fall back to `ConnectServerScreen`; never hijack a lone plugin server's recovery UI.
+    let url = match &only.conn {
+        opencode_servers::ServerConn::Http { http, .. }
+        | opencode_servers::ServerConn::Sidecar { http, .. } => http.url.clone(),
+        opencode_servers::ServerConn::Plugin { .. } => return None,
+    };
     super::runtime::signed_out(&only.key()).then_some(Some(url))
 }
 
@@ -471,11 +479,15 @@ fn run_effect(s: &mut App, effect: ScreenEffect, tx: &mut Tx) {
             });
         }
         ScreenEffect::StartScanner => {
+            let Some(view) = s.kernel.slots.untracked(&CONNECT_SCREEN).session.open_ref().map(|o| o.scanner_view.clone()) else {
+                return;
+            };
             let d_ready = s.deliverer();
             let d_det = s.deliverer();
             let d_cam = s.deliverer();
             let d_dec = s.deliverer();
             camera::start_scanner(
+                &view,
                 move || {
                     d_ready(Box::new(|s: &mut App, tx: &mut Tx| {
                         dispatch_screen(s, ScreenEvent::ScanCameraReady, tx);
