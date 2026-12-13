@@ -37,10 +37,6 @@ function SettingsLab(props: {
   subtab?: string
   locked?: boolean
   usage?: UsageLimitsInfo
-  flags?: string[]
-  arm?: "on" | "off"
-  desktop?: boolean
-  firstRun?: boolean
 }) {
   const history = createMemoryHistory()
 
@@ -56,10 +52,6 @@ function SettingsLab(props: {
       servers={props.locked ? [LAB_SERVER, LAB_LOCKED_SERVER] : undefined}
       integrations={props.usage ? [goIntegration] : undefined}
       usageLimits={props.usage}
-      flags={props.flags}
-      arm={props.arm}
-      desktop={props.desktop}
-      firstRun={props.firstRun}
     >
       <div class="h-full min-h-[640px] w-full overflow-hidden bg-v2-background-bg-base">
         <MemoryRouter
@@ -113,23 +105,6 @@ export const Roles = {
 
 export const Plugins = {
   render: () => <SettingsLab tab="extensions" subtab="plugins" />,
-}
-
-/** Nothing connected yet: with Go onboarding, OpenCode Go is listed first under Popular. */
-export const ProvidersGoListed = {
-  args: { goOnboarding: true, killed: false, arm: "on", desktop: true },
-  render: (args: { goOnboarding: boolean; killed: boolean; arm: "on" | "off"; desktop: boolean }) => (
-    <SettingsLab
-      tab="providers"
-      firstRun
-      flags={[
-        ...(args.goOnboarding ? ["go_onboarding"] : []),
-        ...(args.killed ? ["desktop_go_onboarding_kill"] : []),
-      ]}
-      arm={args.arm}
-      desktop={args.desktop}
-    />
-  ),
 }
 
 export const UnavailableServer = { render: () => <SettingsLab tab="providers" locked /> }

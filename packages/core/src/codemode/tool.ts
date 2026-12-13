@@ -235,7 +235,7 @@ const executionServices = (
 
 // Invariant model-facing guidance; the changing tool catalog is delivered through Instructions. With `full_codemode`,
 // the runtime also has Bun's file APIs.
-const description = (full: boolean, repl: boolean) =>
+const description = (full: boolean, repl: boolean, wait: boolean) =>
   [
     full
       ? "Run JavaScript in a confined Code Mode runtime to work with files and data, script tool calls and HTTP requests, and compose results."
@@ -253,7 +253,9 @@ const description = (full: boolean, repl: boolean) =>
     "Await every call whose completion matters; pending calls are interrupted when the script ends. Do as much as you can in one script: independent calls together with `Promise.allSettled`, dependent steps in order.",
     ...(full
       ? [
-          "If a script is still running after its timeout (2 minutes by default), it moves to the background and keeps going; `background: true` starts it there. Until it finishes, do other work, or call the top-level `wait` tool when you have nothing else to do to block and get its result. Don't poll, sleep, or run it again.",
+          wait
+            ? "If a script is still running after its timeout (2 minutes by default), it moves to the background and keeps going; `background: true` starts it there. Until it finishes, do other work, or call the top-level `wait` tool when you have nothing else to do to block and get its result. Don't poll, sleep, or run it again."
+            : "If a script is still running after its timeout (2 minutes by default), it moves to the background and keeps going; `background: true` starts it there. You will be notified when it finishes. Don't poll, sleep, or run it again.",
           // Only described with full Code Mode, where scripts can call write, edit and shell.
           "Put multi-line text in an input block and read it as `inputs.<name>`; nothing in it needs escaping. Pick a tag absent from the text and close with a line of just that tag, not a comment; for a trailing newline, leave an empty line before it.",
           "// @input: readme <<'END'",
@@ -665,6 +667,7 @@ export const create = (options: {
   readonly db?: Database.Interface["db"]
   /** Scoped REPL service when `mode.repl` is enabled. */
   readonly repl?: CodeModeRepl.Interface
+  readonly wait?: boolean
   readonly offers?: (id: string) => boolean
 }) => {
   const locationInfo =
@@ -1064,7 +1067,7 @@ export const create = (options: {
 
   const created = {
     name: "execute",
-    description: description(options.mode.full, options.mode.full && options.mode.repl === true),
+    description: description(options.mode.full, options.mode.full && options.mode.repl === true, options.wait ?? true),
     input: options.mode.full ? FullInput : CodeMode.Input,
     freeform: { type: "text", field: "code" },
     output: ExecuteOutput,
@@ -1550,7 +1553,10 @@ function ranCalls(calls: ReadonlyArray<ExecuteCall>) {
     ...(ran.length > RAN_CALLS_SHOWN ? [`- … ${ran.length - RAN_CALLS_SHOWN} earlier calls`] : []),
     ...ran
       .slice(-RAN_CALLS_SHOWN)
-      .map((call) => `- ${callLine(call, 150)}${call.status === "interrupted" ? " (interrupted; it may have partly run)" : ""}`),
+      .map(
+        (call) =>
+          `- ${callLine(call, 150)}${call.status === "interrupted" ? " (interrupted; it may have partly run)" : ""}`,
+      ),
   ]
 }
 

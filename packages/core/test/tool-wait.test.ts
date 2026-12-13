@@ -110,7 +110,14 @@ describe("WaitTool", () => {
     }),
   )
 
-  const env = codemodeEnv("full_codemode")
+  const disabled = makeEnv("full_codemode")
+  disabled.it.live("requires explicit opt-in even with full Code Mode", () =>
+    Effect.gen(function* () {
+      expect(yield* registerWait).toBeUndefined()
+    }),
+  )
+
+  const env = codemodeEnv("full_codemode,codemode_wait")
   env.it.live("waits for the next result, returns it inline, and skips its notice", () =>
     Effect.gen(function* () {
       const waitTool = yield* registerWait
@@ -320,6 +327,53 @@ describe("WaitTool", () => {
     }),
   )
 
+  env.it.live("ignores queued prompts until promoted to steer", () =>
+    Effect.gen(function* () {
+      const waitTool = yield* registerWait
+      const jobs = yield* Job.Service
+      const sessions = yield* Session.Service
+      const inbox = yield* SessionInbox.Service
+      const session = yield* sessions.create({
+        title: "wait-queue-test",
+        location: { directory: AbsolutePath.make("/project") },
+      })
+
+      const gate = yield* Deferred.make<void>()
+      yield* jobs.start({
+        id: "cm_queue",
+        type: "codemode",
+        background: true,
+        recovery: { kind: "codemode", sessionID: session.id, jobID: "cm_queue" },
+        run: Deferred.await(gate).pipe(Effect.as("done")),
+      })
+
+      const ref = { sessionID: session.id, id: SessionMessage.ID.create() }
+      const queued = yield* waitTool!.execute({}, ctxFor(session.id)).pipe(
+        Effect.provideService(WaitTool.MaxWaitMs, 40),
+        Effect.provideService(
+          WaitTool.OnHolding,
+          inbox
+            .admit({
+              ...ref,
+              item: { type: "user", delivery: "queue", payload: SessionInbox.UserPayload.make({ text: "later" }) },
+            })
+            .pipe(Effect.asVoid),
+        ),
+      )
+      expect(String(queued.output)).toContain("timed out")
+
+      const promoted = yield* waitTool!
+        .execute({}, ctxFor(session.id))
+        .pipe(
+          Effect.provideService(WaitTool.MaxWaitMs, 1000),
+          Effect.provideService(WaitTool.OnHolding, inbox.steer(ref)),
+        )
+      expect(String(promoted.output)).toContain("user message arrived")
+      expect(yield* sessions.inbox(session.id)).toMatchObject([{ id: ref.id, delivery: "steer" }])
+      yield* jobs.cancel("cm_queue", { quiet: true })
+    }),
+  )
+
   env.it.live("ends early for a user message and returns still running at the cap", () =>
     Effect.gen(function* () {
       const waitTool = yield* registerWait
@@ -461,12 +515,14 @@ describe("WaitTool", () => {
       const holding = yield* Deferred.make<void>()
       const pause = yield* Deferred.make<void>()
       const waiting = yield* Effect.forkChild(
-        waitTool!.execute({}, ctxFor(session.id)).pipe(
-          Effect.provideService(
-            WaitTool.OnHolding,
-            Deferred.succeed(holding, undefined).pipe(Effect.andThen(Deferred.await(pause))),
+        waitTool!
+          .execute({}, ctxFor(session.id))
+          .pipe(
+            Effect.provideService(
+              WaitTool.OnHolding,
+              Deferred.succeed(holding, undefined).pipe(Effect.andThen(Deferred.await(pause))),
+            ),
           ),
-        ),
         { startImmediately: true },
       )
       yield* Deferred.await(holding)

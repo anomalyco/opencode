@@ -5,6 +5,7 @@ import { SessionEvent } from "@opencode/schema/session-event"
 import { Clock, Context as EffectContext, Deferred, Duration, Effect, Schema, Stream } from "effect"
 import { Bus } from "../../bus.js"
 import { Flag } from "../../flag.js"
+import { waitOffered } from "../wait-guidance.js"
 import { Job } from "../../job.js"
 import type { JobList } from "../../job/list.js"
 import { Session } from "../../session.js"
@@ -53,7 +54,8 @@ const jobLabel = (item: JobList.Item): string => {
   return `video: ${item.path}`
 }
 
-const isUserInboxItem = (item: Pick<SessionInbox.Info, "type">) => item.type === "user"
+const isUserSteer = (item: Pick<SessionInbox.Info, "type" | "delivery">) =>
+  item.type === "user" && item.delivery === "steer"
 
 const extractBackgroundBody = (text: string): string => {
   const match = /^<background-result\b[^>]*>\n?([\s\S]*?)\n?<\/background-result>$/u.exec(text.trim())
@@ -103,7 +105,7 @@ export const Plugin = {
 
     yield* ctx.tool
       .transform((editor) => {
-        if (!flags.current().full_codemode.enabled) return
+        if (!waitOffered(flags)) return
         editor.add({
           name,
           description,
@@ -118,13 +120,20 @@ export const Plugin = {
 
                 // Subscribe before reading the inbox so a user message cannot arrive in the gap.
                 const userArrived = yield* Deferred.make<void>()
-                yield* bus.subscribe(SessionEvent.InboxEnqueued).pipe(
-                  Stream.runForEach((event) => {
-                    if (event.data.sessionID === sessionID && isUserInboxItem(event.data.item)) {
-                      return Deferred.succeed(userArrived, undefined).pipe(Effect.asVoid)
-                    }
-                    return Effect.void
-                  }),
+                const readInbox = sessions.inbox(sessionID).pipe(Effect.orElseSucceed(() => [] as SessionInbox.Info[]))
+                yield* bus.subscribe([SessionEvent.InboxEnqueued, SessionEvent.InboxDeliveryChanged]).pipe(
+                  Stream.runForEach(
+                    Effect.fnUntraced(function* (event) {
+                      if (event.data.sessionID !== sessionID) return
+                      if (event.type === SessionEvent.InboxEnqueued.type) {
+                        if (!isUserSteer(event.data.item)) return
+                      } else {
+                        // Delivery changes don't include the item type. Only a pending user steer can interrupt.
+                        if (event.data.delivery !== "steer" || !(yield* readInbox).some(isUserSteer)) return
+                      }
+                      yield* Deferred.succeed(userArrived, undefined)
+                    }),
+                  ),
                   Effect.forkScoped({ startImmediately: true }),
                 )
 
@@ -151,12 +160,10 @@ export const Plugin = {
                       }),
                     }
                   })
-                const inboxItems = yield* sessions
-                  .inbox(sessionID)
-                  .pipe(Effect.orElseSucceed(() => [] as SessionInbox.Info[]))
+                const inboxItems = yield* readInbox
 
-                // A user message already queued: wake immediately without consuming background results.
-                if (inboxItems.some(isUserInboxItem)) return yield* respond("user_message")
+                // Queued prompts stay parked until idle, so waking for one would interrupt every subsequent wait.
+                if (inboxItems.some(isUserSteer)) return yield* respond("user_message")
 
                 // Results already queued for this session are returned here, and their queued copies cancelled, so
                 // the same result does not arrive a second time as a <background-result> message.
