@@ -356,7 +356,7 @@ return { denied, allowed }`,
       expect(update.text).not.toContain('"reviewer"')
       expect(update.text).toContain('"planner"')
 
-      // With every target denied, neither the subagent tool nor a new root session can delegate.
+      // With every target denied, the subagent tool has nothing to start.
       yield* h.sessions.setPermissions({
         sessionID: h.parent.id,
         permissions: [

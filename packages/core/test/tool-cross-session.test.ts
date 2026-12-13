@@ -183,14 +183,11 @@ describe("cross-session tools", () => {
     }),
   )
 
-  it.effect("fails closed when the executing agent is unresolved but the session denies subagents", () =>
+  it.effect("fails closed when the executing agent is unresolved", () =>
     Effect.gen(function* () {
       const { root, run } = yield* setup
       const agent = Agent.ID.make("missing")
-      const caller = yield* root({
-        agent,
-        permissions: [{ action: "subagent", resource: "*", effect: "deny" }],
-      })
+      const caller = yield* root({ agent })
       expect(yield* run(caller.id, "tools.opencode.session.create({})", agent)).toContain(
         "can't start subagents, so it can't create another session",
       )
