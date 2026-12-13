@@ -176,7 +176,7 @@ pub(super) fn saved_service_env(
     base_env: &BTreeMap<String, String>,
 ) -> Option<BTreeMap<String, String>> {
     let name = registration.file_name()?;
-    let config_dir = config_dir_with(|key| super::lookup_env(Some(base_env), key))?;
+    let config_dir = config_dir_with(|key| lookup_env(Some(base_env), key))?;
     let text = std::fs::read_to_string(config_dir.join(name)).ok()?;
     let mut saved = serde_json::from_str::<SavedServiceConfig>(&text).ok()?.env?;
     // Like the CLI, keep the state directory Desktop looks in: a saved one would move the
