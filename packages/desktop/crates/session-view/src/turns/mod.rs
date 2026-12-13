@@ -270,7 +270,14 @@ impl<'a, 'd> GroupAccum<'a, 'd> {
         let loc = Loc { entry: mi as u32, part: pi as u32, kind: loc_kind };
         let id = if t.id.is_empty() { fallback_step_id(self.scope, loc) } else { t.id.to_owned() };
         let failed = rules::failed_summary(t.name, t.status, sum);
-        let placement = self.detail.placement(rule.category);
+        // Claimed results replace standalone notices, even when the Tools group is hidden.
+        let placement = if t.name == "wait" {
+            let claimed = *t.status == ToolStatus::Completed && sum.wait_output() != opencode_kit::model::WaitOutput::StatusOnly;
+            if !claimed && !failed { return; }
+            Placement::Separate
+        } else {
+            self.detail.placement(rule.category)
+        };
         if rule.category == Category::Subagents {
             if placement != Placement::Hidden {
                 self.flush();
@@ -279,8 +286,8 @@ impl<'a, 'd> GroupAccum<'a, 'd> {
             return;
         }
         match placement {
-            Placement::Hidden if t.name != "wait" || !failed => {}
-            Placement::Grouped if t.name != "wait" && (rule.layout != rules::Layout::Event || !failed) => {
+            Placement::Hidden => {}
+            Placement::Grouped if rule.layout != rules::Layout::Event || !failed => {
                 self.push_grouped(|| format!("c-{id}"), step, loc);
             }
             _ if rule.layout == rules::Layout::Event => {
@@ -567,7 +574,7 @@ pub(crate) fn fold_turn<'a>(
                     let sum = payload.summary();
                     let rule = rules::rule_summary(name, sum);
                     if rule.hidden { continue; }
-                    if rules::stopped_summary(status, sum) && sum.input.empty_input {
+                    if name != "wait" && rules::stopped_summary(status, sum) && sum.input.empty_input {
                         // Reserve the original slot even when its first call no longer paints.
                         if acc.key.is_none() && !rule.alone && rule.category != Category::Subagents
                             && detail.placement(rule.category) == Placement::Grouped
@@ -580,9 +587,6 @@ pub(crate) fn fold_turn<'a>(
                         continue;
                     }
                     ends_on_thought = false;
-                    // The status lane owns pauses. Claimed jobs deliver their only result here.
-                    if name == "wait" && !rules::failed_summary(name, status, sum)
-                        && !(*status == ToolStatus::Completed && sum.wait_has_result()) { continue; }
                     if rule.alone {
                         let loc = Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Direct };
                         if rule.name == "request_secret" {
@@ -733,6 +737,7 @@ pub fn tool_title(name: &str) -> &str {
         "subagent" | "task" => t!("ui.tool.agent.default"),
         "shell" | "bash" => t!("ui.tool.shell"),
         "execute" => t!("ui.tool.execute"),
+        "wait" => t!("rune.session.jobResult"),
         "edit" => t!("ui.messagePart.title.edit"),
         "write" => t!("ui.messagePart.title.write"),
         "patch" | "apply_patch" => t!("ui.tool.patch"),
