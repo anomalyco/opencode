@@ -5620,7 +5620,7 @@ dependencies = [
 [[package]]
 name = "rune-update"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=9df3a862e74dde8a28dbb5eb638a07664e41a6db#9df3a862e74dde8a28dbb5eb638a07664e41a6db"
+source = "git+https://github.com/anomalyco/rune?rev=d78f4b339710a501772bf03411f5c89346af9d87#d78f4b339710a501772bf03411f5c89346af9d87"
 dependencies = [
  "bidiff",
  "bipatch",
