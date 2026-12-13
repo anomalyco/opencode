@@ -147,12 +147,6 @@ impl TabMenuState {
             }
             ContextMenuCommand::CutToHost => {
                 if held.can_cut {
-                    if !held.selection_text.is_empty() {
-                        if let Some(f) = browser.focused_frame().or_else(|| browser.main_frame()) {
-                            f.del();
-                        }
-                        return Some(MenuFollowUp::CopyText { text: held.selection_text });
-                    }
                     return Some(MenuFollowUp::CopySelection { cut: true });
                 }
             }

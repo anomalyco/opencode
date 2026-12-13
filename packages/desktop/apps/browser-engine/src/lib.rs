@@ -55,6 +55,7 @@ mod popup_paint;
 mod preview;
 mod profile;
 mod prompts;
+mod selection;
 mod startup;
 mod tab_client;
 mod wire;
@@ -564,6 +565,11 @@ pub fn run_browser(
                                 | HostMsg::MouseMove { .. }
                                 | HostMsg::MouseButton { .. }
                                 | HostMsg::Key { .. }
+                                | HostMsg::CopySelection { .. }
+                                | HostMsg::ConfirmCut { .. }
+                                | HostMsg::EditCmd { .. }
+                                | HostMsg::PasteText { .. }
+                                | HostMsg::Ime { .. }
                         ) {
                             pump_at = Some(now);
                         }

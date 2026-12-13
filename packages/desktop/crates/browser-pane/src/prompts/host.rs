@@ -8,6 +8,14 @@ use super::{
 };
 use crate::protocol::{EngineMsg, HostMsg, SitePermissionEntry};
 
+/// Host-bridged text copy/cut payload queued for the app's OS clipboard.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CopiedText {
+    pub tab_id: u64,
+    pub text: String,
+    pub cut_token: Option<u64>,
+}
+
 impl crate::BrowserHost {
     pub fn remember_site_permissions(&mut self, store: PermissionStore) {
         let changed = self.site_permissions.reload_profile(store);
@@ -252,7 +260,7 @@ impl crate::BrowserHost {
     }
 
     /// Host-bridged text copy/cut results from the engine, for the app's clipboard (#1308).
-    pub fn drain_copied_texts(&mut self) -> impl Iterator<Item = String> + '_ {
+    pub fn drain_copied_texts(&mut self) -> impl Iterator<Item = CopiedText> + '_ {
         self.copied_texts.drain(..)
     }
 
@@ -538,10 +546,10 @@ impl crate::BrowserHost {
                 }
                 true
             }
-            EngineMsg::CopiedText { tab_id, text } => {
+            EngineMsg::CopiedText { tab_id, text, cut_token } => {
                 let known = self.tabs.iter().any(|t| t.id == tab_id) || self.popup_tab_id() == Some(tab_id);
                 if known && !text.is_empty() && self.copied_texts.len() < 8 {
-                    self.copied_texts.push_back(text);
+                    self.copied_texts.push_back(CopiedText { tab_id, text, cut_token });
                 }
                 true
             }
