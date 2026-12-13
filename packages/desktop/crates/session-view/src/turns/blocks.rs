@@ -316,7 +316,7 @@ pub fn calls<S: TimelineHost>(
     let Some(first) = calls.first() else { return col() };
     match kind {
         Calls::Reads => with_key(format_args!("reads-{}", first.id), |k| {
-            col().key(k).w_full().child(crate::tools::cached(s, p, cx, &calls, || crate::tools::read_group(s, p, cx, &calls)))
+            col().key(k).w_full().child(crate::tools::cached_reads(s, p, cx, &calls, 0.0))
         }),
         Calls::Files => col(),
         Calls::One => {
