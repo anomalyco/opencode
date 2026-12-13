@@ -64,14 +64,20 @@ Current V2 sessions make these attachment types visible to the model:
 | Directory               | Non-recursive listing of immediate files and directories | `file:///home/me/` |
 | PNG, JPEG, GIF, or WebP | Image media                                              | `diagram.png`      |
 | PDF                     | Document media                                           | `report.pdf`       |
+| Audio (e.g. MP3, WAV)   | Audio media, when the model and API accept audio input   | `speech.mp3`       |
+| Video (e.g. MP4)        | Video media, when the model and API accept video input   | `clip.mp4`         |
 
-PDFs need a model with PDF input. If the model does not support an attachment's
-type, OpenCode sends a short note in its place.
+PDFs need a model with PDF input, and audio or video needs a model that lists
+that input modality on an API that can carry it. If the model does not support
+an attachment's type, OpenCode sends a short note in its place instead of the
+attachment.
 
-SVG is treated as text. AVIF, BMP, audio, video, and other binary prompt
-attachments are not included in the model request. Convert an unsupported
-binary to text or a supported image first; for example, convert a BMP image to
-PNG before attaching it.
+SVG is treated as text. AVIF, BMP, and other binary prompt attachments that are
+not a supported media type are not included in the model request. Convert an
+unsupported binary to text or a supported media type first; for example,
+convert a BMP image to PNG before attaching it. Each provider also enforces its
+own accepted formats, so a container the model accepts in OpenCode can still be
+rejected by the provider.
 
 OpenCode reads each attachment before admitting the prompt. It rejects invalid
 URLs, unreadable paths, paths other than files or directories, and decoded
@@ -123,9 +129,10 @@ returned by the built-in `read` tool.
 
 ## Processing
 
-The `read` tool recognizes PNG, JPEG, GIF, and WebP by their contents and reads
-up to 20 MiB of source image data. It checks width, height, and Base64 length
-against the configured image limits.
+The `read` tool recognizes PNG, JPEG, GIF, WebP, PDF, and supported audio and
+video containers by their contents and reads up to 20 MiB of source media data.
+For images it checks width, height, and Base64 length against the configured
+image limits.
 
 With `auto_resize: true`, OpenCode preserves the aspect ratio and scales down
 to the dimension limits. It then tries progressively smaller PNG and JPEG

@@ -65,6 +65,11 @@ export type MediaInput =
       readonly audio_url: string
       readonly format?: { readonly type: "audio/pcm"; readonly sample_rate?: number }
     }
+  // Meta's Responses dialect carries inline audio as base64 with a format name.
+  | {
+      readonly type: "input_audio"
+      readonly input_audio: { readonly data: string; readonly format: string }
+    }
 type OpenResponsesInputContent = typeof OpenResponsesInputText.Type | MediaInput
 
 export const OpenResponsesOutputText = Schema.Struct({

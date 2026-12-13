@@ -18,6 +18,7 @@ export function detectMedia(bytes: Uint8Array) {
     // Pixels follow the 14-byte file header and a Windows or OS/2 DIB header, possibly beyond this sample.
     if ([12, 16, 40, 52, 56, 64, 108, 124].includes(dib) && pixels >= 14 + dib) return "image/bmp"
   }
+  if (startsWith(bytes, [0x00, 0x00, 0x01, 0x00])) return "image/x-icon"
   if (startsWith(bytes, [0x25, 0x50, 0x44, 0x46, 0x2d])) return "application/pdf"
   if (startsWith(bytes, [0x52, 0x49, 0x46, 0x46]) && startsWith(bytes.subarray(8), [0x57, 0x45, 0x42, 0x50]))
     return "image/webp"

@@ -29,6 +29,12 @@ describe("Mime.detect", () => {
     }
   })
 
+  test("detects ICO files from the reserved header", () => {
+    const ico = Buffer.from("000001000100" + "00".repeat(16), "hex")
+    expect(Mime.detectMedia(ico)).toBe("image/x-icon")
+    expect(Mime.detect(ico)).toBe("image/x-icon")
+  })
+
   test("finds a PDF header within the first kilobyte", () => {
     const pdf = (prefix: string) =>
       Buffer.concat([

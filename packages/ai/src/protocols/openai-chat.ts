@@ -138,6 +138,7 @@ type OpenAIChatUserContent =
   | OpenAIChatTextContent
   | { readonly type: "image_url"; readonly image_url: { readonly url: string } }
   | { readonly type: "video_url"; readonly video_url: { readonly url: string } }
+  | { readonly type: "input_audio"; readonly input_audio: { readonly data: string; readonly format: string } }
   | { readonly type: "file"; readonly file: { readonly filename: string; readonly file_data: string } }
 
 export type OpenAIChatMessage =
@@ -420,6 +421,13 @@ const lowerMedia = Effect.fnUntraced(function* (part: MediaPart) {
         file_data: (yield* ProviderShared.requireInlineMedia("OpenAI Chat", part.media)).dataUrl,
       },
     }
+  if (part.media.kind === "audio") {
+    const inline = yield* ProviderShared.requireInlineMedia("OpenAI Chat", part.media)
+    return {
+      type: "input_audio" as const,
+      input_audio: { data: inline.base64, format: ProviderShared.audioFormat(inline.mediaType) },
+    }
+  }
   if (part.media.kind !== "image" && part.media.kind !== "video")
     return yield* ProviderShared.invalidRequest(`OpenAI Chat does not support media type ${part.media.mediaType}`)
   const url =
