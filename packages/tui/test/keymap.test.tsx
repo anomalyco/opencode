@@ -300,6 +300,51 @@ test("global commands stay reachable when the mode changes", async () => {
   }
 })
 
+test("leader+shift+letter and leader+shift+arrow are distinct from their unshifted forms", async () => {
+  const calls: string[] = []
+
+  function Harness() {
+    Keymap.createLayer(() => ({
+      commands: [
+        { id: "demo.close", bind: "<leader>w", run: () => void calls.push("close") },
+        { id: "demo.closeOthers", bind: "<leader>shift+w", run: () => void calls.push("close-others") },
+        { id: "demo.closeAll", bind: "ctrl+shift+w", run: () => void calls.push("close-all") },
+        { id: "demo.focusRight", bind: "<leader>right", run: () => void calls.push("focus-right") },
+        { id: "demo.closeRight", bind: "<leader>shift+right", run: () => void calls.push("close-right") },
+        { id: "demo.closeLeft", bind: "<leader>shift+left", run: () => void calls.push("close-left") },
+      ],
+    }))
+    return <textarea focused />
+  }
+
+  const app = await testRender(
+    () => (
+      <ConfigProvider config={createTuiResolvedConfig()}>
+        <Keymap.Provider>
+          <Harness />
+        </Keymap.Provider>
+      </ConfigProvider>
+    ),
+    { width: 40, height: 5, kittyKeyboard: true },
+  )
+  try {
+    app.mockInput.pressKey("x", { ctrl: true })
+    app.mockInput.pressKey("w", { shift: true })
+    app.mockInput.pressKey("x", { ctrl: true })
+    app.mockInput.pressKey("w")
+    app.mockInput.pressKey("w", { ctrl: true, shift: true })
+    app.mockInput.pressKey("x", { ctrl: true })
+    app.mockInput.pressArrow("right")
+    app.mockInput.pressKey("x", { ctrl: true })
+    app.mockInput.pressArrow("right", { shift: true })
+    app.mockInput.pressKey("x", { ctrl: true })
+    app.mockInput.pressArrow("left", { shift: true })
+    expect(calls).toEqual(["close-others", "close", "close-all", "focus-right", "close-right", "close-left"])
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
 test("unmatched leader sequences do not type into the focused input", async () => {
   const calls: string[] = []
   let input!: TextareaRenderable

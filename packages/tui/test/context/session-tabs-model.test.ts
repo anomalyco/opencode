@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test"
 import {
   adaptiveSessionTabLayout,
   closeSessionTab,
+  closeSessionTabsBeyond,
+  closeSessionTabsExcept,
   cycleSessionTab,
   moveSessionTab,
   moveSessionTabHistory,
@@ -110,6 +112,54 @@ describe("session tabs", () => {
   test("closing an unknown session returns the same tabs reference", () => {
     const tabs = [{ sessionID: "a" }, { sessionID: "b" }]
     expect(closeSessionTab(tabs, "missing").tabs).toBe(tabs)
+  })
+
+  test("closes every tab except the kept one, reporting original indexes", () => {
+    const tabs = ["a", "b", "c"].map((sessionID) => ({ sessionID }))
+    expect(closeSessionTabsExcept(tabs, "b")).toEqual({
+      tabs: [{ sessionID: "b" }],
+      closed: [
+        { tab: { sessionID: "a" }, index: 0 },
+        { tab: { sessionID: "c" }, index: 2 },
+      ],
+    })
+    expect(closeSessionTabsExcept(tabs)).toEqual({
+      tabs: [],
+      closed: [
+        { tab: { sessionID: "a" }, index: 0 },
+        { tab: { sessionID: "b" }, index: 1 },
+        { tab: { sessionID: "c" }, index: 2 },
+      ],
+    })
+  })
+
+  test("closes the tabs on one side of the anchor and keeps the rest", () => {
+    const tabs = ["a", "b", "c", "d"].map((sessionID) => ({ sessionID }))
+    expect(closeSessionTabsBeyond(tabs, "b", 1)).toEqual({
+      tabs: [{ sessionID: "a" }, { sessionID: "b" }],
+      closed: [
+        { tab: { sessionID: "c" }, index: 2 },
+        { tab: { sessionID: "d" }, index: 3 },
+      ],
+    })
+    expect(closeSessionTabsBeyond(tabs, "b", -1)).toEqual({
+      tabs: [{ sessionID: "b" }, { sessionID: "c" }, { sessionID: "d" }],
+      closed: [{ tab: { sessionID: "a" }, index: 0 }],
+    })
+  })
+
+  test("a side with nothing beyond it keeps the same tabs reference", () => {
+    const tabs = ["a", "b"].map((sessionID) => ({ sessionID }))
+    expect(closeSessionTabsBeyond(tabs, "a", -1).tabs).toBe(tabs)
+    expect(closeSessionTabsBeyond(tabs, "b", 1).tabs).toBe(tabs)
+    expect(closeSessionTabsBeyond(tabs, "missing", 1).tabs).toBe(tabs)
+  })
+
+  test("bulk close no-ops return the same tabs reference", () => {
+    const tabs = [{ sessionID: "a" }]
+    expect(closeSessionTabsExcept(tabs, "a").tabs).toBe(tabs)
+    expect(closeSessionTabsExcept(tabs, "missing").tabs).toBe(tabs)
+    expect(closeSessionTabsExcept([], undefined).tabs).toEqual([])
   })
 
   test("closing an already removed tab picks the neighbour at its last index", () => {

@@ -113,6 +113,10 @@ export const EMPTY_SESSION_TAB_STATUS: SessionTabsStatus = {
 export type SessionTabsController = Pick<ContextController, "tabs" | "current" | "select" | "close" | "move"> & {
   newTab?: () => boolean
   add?: () => void
+  closeOthers?: ContextController["closeOthers"]
+  closeLeft?: ContextController["closeLeft"]
+  closeRight?: ContextController["closeRight"]
+  closeAll?: ContextController["closeAll"]
   recentlyClosed?: ContextController["recentlyClosed"]
   reopen?: ContextController["reopen"]
   detail?: (sessionID: string) => string | undefined
@@ -386,6 +390,8 @@ function TabContextMenu(props: { state: TabContextMenuState; tabs: SessionTabsCo
     const sessionID = props.state.sessionID
     const title = props.state.title
     const closed = (props.tabs.recentlyClosed?.() ?? []).slice(0, 10)
+    const tabs = props.tabs.tabs()
+    const index = sessionID ? tabs.findIndex((tab) => tab.sessionID === sessionID) : -1
     return [
       ...(sessionID && props.tabs.add ? [{ title: NEW_SESSION_TAB_TITLE, run: () => props.tabs.add?.() }] : []),
       ...(sessionID
@@ -404,6 +410,16 @@ function TabContextMenu(props: { state: TabContextMenuState; tabs: SessionTabsCo
                   .catch(toast.error),
             },
             { title: "Close", run: () => props.tabs.close(sessionID) },
+            ...(tabs.length > 1 && props.tabs.closeOthers
+              ? [{ title: "Close other tabs", run: () => props.tabs.closeOthers?.(sessionID) }]
+              : []),
+            ...(index > 0 && props.tabs.closeLeft
+              ? [{ title: "Close tabs to the left", run: () => props.tabs.closeLeft?.(sessionID) }]
+              : []),
+            ...(index !== -1 && index < tabs.length - 1 && props.tabs.closeRight
+              ? [{ title: "Close tabs to the right", run: () => props.tabs.closeRight?.(sessionID) }]
+              : []),
+            ...(props.tabs.closeAll ? [{ title: "Close all tabs", run: () => props.tabs.closeAll?.() }] : []),
           ]
         : []),
       ...(!sessionID && props.tabs.reopen

@@ -56,6 +56,31 @@ export function closeSessionTab(tabs: SessionTab[], sessionID: string, lastIndex
   }
 }
 
+/**
+ * Remove every tab except `keep` (or all tabs when `keep` is omitted), reporting the closed tabs
+ * with their original indexes. Like closeSessionTab, a no-op returns the same tabs reference.
+ */
+export function closeSessionTabsExcept(tabs: SessionTab[], keep?: string) {
+  if (keep !== undefined && !tabs.some((tab) => tab.sessionID === keep))
+    return { tabs, closed: [] as ClosedSessionTab[] }
+  const closed = tabs.flatMap((tab, index) => (tab.sessionID === keep ? [] : [{ tab, index }]))
+  if (closed.length === 0) return { tabs, closed }
+  return { tabs: tabs.filter((tab) => tab.sessionID === keep), closed }
+}
+
+/**
+ * Remove the tabs on one side of `sessionID`: `1` closes the tabs after it, `-1` the tabs before
+ * it. A missing session, or nothing on that side, is a no-op returning the same tabs reference.
+ */
+export function closeSessionTabsBeyond(tabs: SessionTab[], sessionID: string, direction: 1 | -1) {
+  const anchor = tabs.findIndex((tab) => tab.sessionID === sessionID)
+  if (anchor === -1) return { tabs, closed: [] as ClosedSessionTab[] }
+  const beyond = (index: number) => (index - anchor) * direction > 0
+  const closed = tabs.flatMap((tab, index) => (beyond(index) ? [{ tab, index }] : []))
+  if (closed.length === 0) return { tabs, closed }
+  return { tabs: tabs.filter((_, index) => !beyond(index)), closed }
+}
+
 export type ClosedSessionTab = {
   tab: SessionTab
   index: number
