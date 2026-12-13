@@ -17,6 +17,7 @@ import type { SessionSchema } from "../../session/schema.js"
 export const View = Schema.Struct({
   id: Automation.ID,
   name: Schema.String,
+  sessionID: Automation.Info.fields.sessionID.annotate({ description: "The Session that created it, if any." }),
   trigger: Automation.Trigger,
   tz: Schema.String,
   status: Automation.Status,
@@ -119,7 +120,8 @@ export const Plugin = {
         })
         editor.add({
           name: "list",
-          description: "List this project's automations with their status and next run, and the current time.",
+          description:
+            "List this project's automations, including ones created by other sessions, with their status, creator session and next run, and the current time.",
           input: Schema.Struct({}),
           output: ListOutput,
           options: { namespace: "automation", codemode: { idempotent: true } },
@@ -215,6 +217,7 @@ function summary(view: View) {
     view.expires && `expires ${view.expires}`,
     view.timeout && `timeout ${view.timeout}`,
     action,
+    view.sessionID && `created by ${view.sessionID}`,
     view.lastOutput && `output: ${JSON.stringify(clip(view.lastOutput))}`,
   ]
     .filter(Boolean)
@@ -275,6 +278,7 @@ function toView(info: Automation.Info): View {
   return {
     id: info.id,
     name: info.name,
+    sessionID: info.sessionID,
     trigger: info.trigger,
     tz: info.tz,
     action: info.action,
