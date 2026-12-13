@@ -307,6 +307,7 @@ export async function runNonInteractivePrompt(input: Input) {
   } finally {
     controller.abort()
     void stream.return?.(undefined).catch(() => {})
+    render.flush()
   }
 }
 
@@ -360,7 +361,15 @@ async function projectedMessages(client: OpenCodeClient, sessionID: string, mess
 function renderer(input: Input) {
   const starts = new Map<string, { id: string; timestamp: number }>()
   const tools = new Map<string, Tool>()
-  const steps = new Map<string, "started" | "ended">()
+  const steps = new Map<string, "started" | "ended" | "retried">()
+  // A pipe cannot retract a draft when the provider restarts the answer. Keep it until the step settles.
+  const pending = new Map<string, string>()
+  const flush = (messageID: string) => {
+    const output = pending.get(messageID)
+    if (!output) return
+    pending.delete(messageID)
+    process.stdout.write(output)
+  }
   // The session can go idle before the last live events arrive; reconcile prints what they missed.
   const printed = new Map<string, string>()
 
@@ -407,7 +416,10 @@ function renderer(input: Input) {
     const trimmed = value.trim()
     if (!trimmed) return
     const line = part.kind === "text" ? trimmed : `Thinking: ${trimmed}`
-    if (!process.stdout.isTTY) return void process.stdout.write(line + EOL)
+    if (!process.stdout.isTTY) {
+      pending.set(part.messageID, (pending.get(part.messageID) ?? "") + line + EOL)
+      return
+    }
     block(part.kind === "text" ? line : `${UI.Style.TEXT_DIM}\u001b[3m${line}\u001b[0m${UI.Style.TEXT_NORMAL}`)
   }
 
@@ -465,6 +477,9 @@ function renderer(input: Input) {
   }
 
   return {
+    flush: () => {
+      for (const id of pending.keys()) flush(id)
+    },
     error: (error: RunError) => {
       if (!emit("error", Date.now(), { error })) UI.error(error.message)
     },
@@ -489,6 +504,10 @@ function renderer(input: Input) {
           error: event.data.error,
         }
         if (emit("retry", time, retry)) return
+        if (!process.stdout.isTTY) {
+          pending.delete(retry.messageID)
+          steps.set(retry.messageID, "retried")
+        }
         UI.println(
           UI.Style.TEXT_WARNING_BOLD + "!",
           UI.Style.TEXT_NORMAL + `retrying (attempt ${retry.attempt}): ${retry.error.message}`,
@@ -496,6 +515,10 @@ function renderer(input: Input) {
         return
       }
       // Each retried attempt of a step starts it again.
+      if (event.type === "session.step.started" && steps.get(event.data.assistantMessageID) === "retried") {
+        steps.set(event.data.assistantMessageID, "started")
+        return
+      }
       if (event.type === "session.step.started" && !steps.has(event.data.assistantMessageID)) {
         const rest = { snapshot: event.data.snapshot }
         if (!step("step-start", time, partID(event.id), event.data.assistantMessageID, rest))
@@ -504,6 +527,7 @@ function renderer(input: Input) {
       }
       if (event.type === "session.step.ended") {
         const data = event.data
+        flush(data.assistantMessageID)
         const rest = { reason: data.finish, snapshot: data.snapshot, cost: data.cost, tokens: data.tokens }
         step("step-finish", time, partID(event.id), data.assistantMessageID, rest)
         return
@@ -529,6 +553,8 @@ function renderer(input: Input) {
         return text({ ...part, id: started?.id ?? partID(event.id), metadata }, started?.timestamp ?? time, time)
       }
       if (event.type === "session.tool.input.started" || event.type === "session.tool.called") {
+        // A local call commits the preceding text to the model's retry history.
+        if (event.type === "session.tool.called" && !event.data.executed) flush(event.data.assistantMessageID)
         const id = key(event.data.assistantMessageID, event.data.id)
         const current = tools.get(id)
         tools.set(id, {
@@ -614,6 +640,7 @@ function renderer(input: Input) {
             await tool(id(`tool-${item.id}`), message.id, done, metadata, timestamp)
             continue
           }
+          if (seen === "retried" && message.error) continue
           const ordinal = ordinals[item.type]++
           // A part never printed live and still empty has nothing to show.
           if (!item.text && !printed.has(key(item.type, message.id, ordinal))) continue
@@ -631,6 +658,7 @@ function renderer(input: Input) {
             timestamp,
           )
         }
+        flush(message.id)
         if (seen !== "ended" && message.finish && message.tokens)
           step("step-finish", timestamp, id("step-finish"), message.id, {
             reason: message.finish,
