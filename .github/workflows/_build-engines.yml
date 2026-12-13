@@ -217,13 +217,15 @@ jobs:
           $out = Join-Path $env:RUNNER_TEMP 'out'
           $stage = Join-Path $env:RUNNER_TEMP 'stage'
           New-Item -ItemType Directory -Force -Path $out, $stage | Out-Null
-          function Stage-Zip([string]$Script, [string[]]$ScriptArgs, [string]$SubDir, [string]$ZipName) {
+          function Stage-Zip([string]$Script, [hashtable]$ScriptArgs, [string]$SubDir, [string]$ZipName) {
+            $global:LASTEXITCODE = 0
             & $Script @ScriptArgs
+            if ($LASTEXITCODE -ne 0) { throw "$Script exited with $LASTEXITCODE" }
             [IO.Compression.ZipFile]::CreateFromDirectory((Join-Path $stage $SubDir), (Join-Path $out $ZipName), [IO.Compression.CompressionLevel]::Fastest, $false)
           }
-          if ($env:BUILD_CEF -eq 'true') { Stage-Zip 'apps/browser-engine/scripts/package-windows.ps1' @('-Arch', $env:ARCH, '-Component', 'Cef', '-Out', $stage, '-StageOnly') "stage-cef-$env:ARCH" "unsigned-browser-cef-windows-$env:ARCH.zip" }
-          if ($env:BUILD_BROWSER -eq 'true') { Stage-Zip 'apps/browser-engine/scripts/package-windows.ps1' @('-Arch', $env:ARCH, '-Component', 'Wrapper', '-Out', $stage, '-StageOnly') "stage-wrapper-$env:ARCH" "unsigned-browser-wrapper-windows-$env:ARCH.zip" }
-          if ($env:BUILD_OFFICE -eq 'true') { Stage-Zip 'apps/office-engine/scripts/package-windows.ps1' @('-Arch', $env:ARCH, '-Out', $stage, '-StageOnly') "stage-$env:ARCH" "unsigned-office-windows-$env:ARCH.zip" }
+          if ($env:BUILD_CEF -eq 'true') { Stage-Zip 'apps/browser-engine/scripts/package-windows.ps1' @{ Arch = $env:ARCH; Component = 'Cef'; Out = $stage; StageOnly = $true } "stage-cef-$env:ARCH" "unsigned-browser-cef-windows-$env:ARCH.zip" }
+          if ($env:BUILD_BROWSER -eq 'true') { Stage-Zip 'apps/browser-engine/scripts/package-windows.ps1' @{ Arch = $env:ARCH; Component = 'Wrapper'; Out = $stage; StageOnly = $true } "stage-wrapper-$env:ARCH" "unsigned-browser-wrapper-windows-$env:ARCH.zip" }
+          if ($env:BUILD_OFFICE -eq 'true') { Stage-Zip 'apps/office-engine/scripts/package-windows.ps1' @{ Arch = $env:ARCH; Out = $stage; StageOnly = $true } "stage-$env:ARCH" "unsigned-office-windows-$env:ARCH.zip" }
 
       - id: upload
         name: Upload
