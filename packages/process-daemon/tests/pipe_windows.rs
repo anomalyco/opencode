@@ -92,6 +92,7 @@ fn pipe(
         group_id: "pipe".into(),
         output_path: output.to_path_buf(),
         metadata: PipeMetadata::new(),
+        reap: false,
     }
 }
 
@@ -688,6 +689,20 @@ fn a_failed_exit_terminates_the_grandchild() {
     let grandchild = read_pid(&tree.pid_file.0);
     let exit = service.wait(info.id).unwrap().recv().unwrap();
     assert_eq!(exit.exit_code, Some(3));
+    wait_dead(grandchild);
+}
+
+#[test]
+fn a_reaped_command_terminates_the_grandchild_at_a_successful_exit() {
+    let service = TerminalService::default();
+    let tree = grandchild_tree("reaped", Some(0));
+    let (info, _file) = start(&service, |file| CreatePipe {
+        reap: true,
+        ..cmd(&tree.outer.0.display().to_string(), file)
+    });
+    let grandchild = read_pid(&tree.pid_file.0);
+    let exit = service.wait(info.id).unwrap().recv().unwrap();
+    assert_eq!(exit.exit_code, Some(0));
     wait_dead(grandchild);
 }
 

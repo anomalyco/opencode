@@ -114,6 +114,8 @@ impl TerminalHandle {
 #[derive(Debug)]
 pub(in crate::service) struct Process {
     pid: u32,
+    /// Whether the waiter terminates the job however the process exited.
+    stops_tree: bool,
     state: Mutex<State>,
 }
 
@@ -243,6 +245,7 @@ fn spawn(
         .with_context(|| format!("failed to start {}", request.program))?;
     Ok(Process {
         pid,
+        stops_tree: request.reap,
         state: Mutex::new(State {
             handles: Some(Handles {
                 process: Arc::new(process),
@@ -368,7 +371,7 @@ fn wait_exit(process: &Process) -> io::Result<Exit> {
         return Err(io::Error::last_os_error());
     }
     if let Some(job) = handles.and_then(|handles| handles.job)
-        && let Err(error) = job.finish(code != 0 && state.killed.is_none())
+        && let Err(error) = job.finish((process.stops_tree || code != 0) && state.killed.is_none())
     {
         eprintln!("pipe process {}: job cleanup failed: {error}", process.pid);
     }
@@ -747,11 +750,11 @@ impl Job {
         Ok(())
     }
 
-    fn finish(self, failed: bool) -> io::Result<()> {
+    fn finish(self, terminate: bool) -> io::Result<()> {
         // No console and no SIGTERM grace. If termination fails, closing the
-        // still-armed job is the fallback. For a successful command disarm
-        // kill-on-close before releasing the handle.
-        if failed && unsafe { TerminateJobObject(self.handle(), 1) } == 0 {
+        // still-armed job is the fallback. For a command whose tree is left
+        // running, disarm kill-on-close before releasing the handle.
+        if terminate && unsafe { TerminateJobObject(self.handle(), 1) } == 0 {
             return Err(io::Error::last_os_error());
         }
         self.set_limits(0)
@@ -1037,6 +1040,7 @@ mod tests {
                 rand::random::<u128>()
             )),
             metadata: PipeMetadata::new(),
+            reap: false,
         }
     }
 

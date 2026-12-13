@@ -183,6 +183,7 @@ impl TerminalClient {
             group_id: request.group_id,
             output_path: request.output_path,
             metadata: request.metadata,
+            reap: request.reap,
         })? {
             Response::Created { process } => Ok(process),
             response => unexpected(response),

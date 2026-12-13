@@ -11,8 +11,10 @@ use crate::service::{
 
 pub const PROTOCOL_VERSION: u32 = 9;
 /// Additive capabilities of this daemon. Breaking changes bump
-/// `PROTOCOL_VERSION`; everything in protocol 9 needs no feature.
-pub const FEATURES: &[&str] = &[];
+/// `PROTOCOL_VERSION`; everything else in protocol 9 needs no feature.
+///
+/// - `reap`: `create_pipe` takes `reap`.
+pub const FEATURES: &[&str] = &["reap"];
 
 pub fn features() -> Vec<String> {
     FEATURES.iter().map(|feature| feature.to_string()).collect()
@@ -61,6 +63,10 @@ pub enum Request {
         group_id: String,
         output_path: PathBuf,
         metadata: PipeMetadata,
+        /// Stop whatever the command left running once it exits. Needs the
+        /// `reap` feature: a daemon without it ignores the field.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        reap: bool,
     },
     List {
         mode: ProcessMode,
@@ -363,9 +369,9 @@ mod tests {
     }
 
     #[test]
-    fn version_9_has_no_features() {
+    fn version_9_lists_its_features() {
         assert_eq!(PROTOCOL_VERSION, 9);
-        assert!(features().is_empty());
+        assert_eq!(features(), ["reap"]);
         // `features` is required.
         assert!(
             serde_json::from_value::<Response>(
@@ -374,7 +380,7 @@ mod tests {
             .is_err()
         );
         round_trip::<Response>(
-            json!({"type": "pong", "instance_id": "a", "pid": 1, "protocol": 9, "features": []}),
+            json!({"type": "pong", "instance_id": "a", "pid": 1, "protocol": 9, "features": ["reap"]}),
         );
     }
 
@@ -407,8 +413,15 @@ mod tests {
         });
         assert!(matches!(
             round_trip::<Request>(pipe.clone()),
-            Request::CreatePipe { output_path, metadata, .. }
+            Request::CreatePipe { output_path, metadata, reap: false, .. }
                 if output_path == std::path::Path::new("/tmp/out") && metadata["command"] == "true"
+        ));
+        // `reap` is optional, and left out again when it is off.
+        let mut reaped = pipe.clone();
+        reaped["reap"] = json!(true);
+        assert!(matches!(
+            round_trip::<Request>(reaped),
+            Request::CreatePipe { reap: true, .. }
         ));
         for field in ["output_path", "metadata", "env"] {
             let mut missing = pipe.clone();

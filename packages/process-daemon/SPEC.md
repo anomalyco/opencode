@@ -134,7 +134,9 @@ unknown id. Both refresh a PTY's foreground process first.
 `create_pty { program, args, cwd, env, group_id, title, cols, rows }` starts a
 PTY. `create_pipe { program, args, cwd, env, group_id, output_path, metadata }`
 starts a pipe process: any command without a terminal. Both return
-`Created { process }`. Pipe processes work on Unix and Windows.
+`Created { process }`. Pipe processes work on Unix and Windows. `create_pipe`
+also takes an optional `reap` (feature `reap`, default false), described
+below.
 
 - The child gets exactly `env`: the daemon's own environment is not
   inherited, and no `TERM` or `COLORTERM` is added. `cwd` must be absolute.
@@ -187,6 +189,16 @@ starts a pipe process: any command without a terminal. Both return
   survives. A signal death has no numeric exit code and does not trigger this
   cleanup. On Windows a non-zero exit terminates the job immediately. The
   waiter clears kill-on-close and releases the job and process handles at exit.
+- With `reap: true` nothing the command left running outlives it, however it
+  exited. On Unix the waiter sends SIGTERM to the process group, then SIGKILL
+  if a member still runs after three seconds, and reaps the leader only once
+  the group is empty or a second after the SIGKILL. The unreaped leader keeps
+  the group ID from being reused, so no signal can reach another process, and
+  the exit is published only after that: a waiter never sees the exit while
+  the command's processes still run. A descendant that left the process group
+  is not stopped. `terminate` during the wait kills the group at once. On
+  Windows any exit terminates the job immediately, which no descendant can
+  leave.
 - The finished record (including exit status, output path and metadata) stays
   listed until `terminate`. Its PID is historical metadata. `terminate` kills
   a running tree and removes its record; after exit it only removes the record.
@@ -272,9 +284,13 @@ connection, once the token has been checked. Clients can therefore probe for
 a request.
 
 `Pong` and the registration carry `features` (required), the daemon's additive
-capabilities. Protocol 9 needs none, so the list is empty. Later additive
-changes, such as a new request or field older clients can ignore, extend
-`features` and keep the protocol version. Only breaking changes bump
+capabilities. Additive changes, such as a new request or a field older
+daemons ignore, extend `features` and keep the protocol version:
+
+- `reap`: `create_pipe` takes `reap`. A daemon without the feature ignores
+  the field and leaves a successful command's background processes running.
+
+Everything else in protocol 9 needs no feature. Only breaking changes bump
 `PROTOCOL_VERSION`, which clients reject on mismatch.
 
 Registration is written atomically with private permissions and contains an

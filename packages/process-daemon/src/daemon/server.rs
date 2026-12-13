@@ -617,6 +617,7 @@ fn dispatch(
             group_id,
             output_path,
             metadata,
+            reap,
         } => Response::Created {
             process: service.create_pipe(CreatePipe {
                 program,
@@ -626,6 +627,7 @@ fn dispatch(
                 group_id,
                 output_path,
                 metadata,
+                reap,
             })?,
         },
         Request::List { mode } => Response::Processes {
@@ -1075,6 +1077,7 @@ mod tests {
                 group_id: "test".into(),
                 output_path,
                 metadata: Default::default(),
+                reap: false,
             },
         ) {
             Response::Created { process } => process,

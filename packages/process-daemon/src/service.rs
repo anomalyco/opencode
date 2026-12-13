@@ -282,6 +282,9 @@ pub struct CreatePipe {
     /// Absolute. Truncated on open; receives every output byte.
     pub output_path: PathBuf,
     pub metadata: PipeMetadata,
+    /// Stop whatever the command left running once it exits, however it
+    /// exited: its process group on Unix, its job on Windows.
+    pub reap: bool,
 }
 
 pub struct TerminalService {

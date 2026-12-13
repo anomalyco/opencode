@@ -21,6 +21,7 @@ fn exit_now(output: PathBuf) -> CreatePipe {
         group_id: "pipe".to_string(),
         output_path: output,
         metadata: PipeMetadata::new(),
+        reap: false,
     }
 }
 
