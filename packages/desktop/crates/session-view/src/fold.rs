@@ -525,7 +525,12 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, shown: &st
             .pin(Some(0.0), None, Some(0.0), Some(-inset))
             .h(inset)
             .stuck_reveal(0.001);
-        band = band.sticky_bottom(inset).child(veil(surface)).child(skirt);
+        // The shrinking fold fade travels past the backing as soon as the band pins.
+        // Cover just the cut on that first point; let the wider veil ease in as before.
+        band = band.sticky_bottom(inset)
+            .child(veil(surface, VEIL, 0.0).key("fold-veil").stuck_reveal(SETTLE))
+            .child(veil(surface, 6.0, OVERLAP).key("fold-edge").stuck_reveal(1.0))
+            .child(skirt);
     }
     // Clip exactly at the toggle's natural bottom, before any separate quote cards.
     // While shutting, the growth row clips at its presented height (the layout box
@@ -547,14 +552,13 @@ fn backing(surface: Color) -> El {
 
 /// A soft edge over a pinned Show less, so words slide under it rather than cut off at it. Shows
 /// only while the band holds, gone again before it lands on the bubble's bottom.
-fn veil(surface: Color) -> El {
-    el().key("fold-veil")
+fn veil(surface: Color, height: f32, above: f32) -> El {
+    el()
         .inert()
         .a11y_hidden()
-        .pin(Some(0.0), Some(-VEIL), Some(0.0), None)
-        .h(VEIL)
+        .pin(Some(0.0), Some(-height - above), Some(0.0), None)
+        .h(height)
         .linear_gradient(std::f32::consts::PI, smooth_down(surface))
-        .stuck_reveal(SETTLE)
 }
 
 fn toggle<S: TimelineHost>(p: &Pal, id: &str, open: bool, past: bool) -> El {
