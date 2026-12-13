@@ -7,7 +7,7 @@
 //! prompt whose top is scrolled above the timeline holds the toggle where it was pressed instead.
 //!
 //! Opened, Show less never scrolls out under the composer: while the prompt runs on below the
-//! timeline its toggle holds just above the composer's fade (`pin_inset`), on a band of the
+//! timeline its toggle holds just above the activity row (`jump::prompt_clearance`), on a band of the
 //! bubble's colour, and lands back on the bubble's own bottom edge as that scrolls up to it.
 
 use rune::{Color, El, Tx, col, el, icon, row, text};

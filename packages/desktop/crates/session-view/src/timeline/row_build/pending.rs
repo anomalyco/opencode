@@ -71,7 +71,7 @@ fn memo_prompt_fold<S: TimelineHost>(
     (
         MemoPromptFold {
             fold: crate::fold::Fold { viewport, past },
-            clearance: if open || shutting { crate::jump::prompt_clearance(s, session).to_bits() } else { 0 },
+            clearance: if fold_user && (open || shutting) { crate::jump::prompt_clearance(s, session).to_bits() } else { 0 },
             flags: [past, fold_user, prompt_present, open, shutting, ctx.springing],
             quotes_spring: (quotes, fold_spring),
         },
