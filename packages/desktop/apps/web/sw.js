@@ -2,10 +2,12 @@
 // here instead of the network, and an open with no network still starts the app, which then says
 // it can't reach the server. Only this build's files under the page's folder are answered; the
 // server's API (on the same origin when the page is mounted beside it) always goes to the network.
-// `scripts/web-page.mjs` writes the build's id and its file list in place of the two names below.
+// `scripts/web-page.mjs` writes the build's id, shell list, and SHA-256 digests below.
 const BUILD = '__BUILD__';
 // Fetched when the worker installs: what the first frame needs.
 const SHELL = __SHELL__;
+// Exact SHA-256 hex digests for every build-coupled file in `SHELL` plus `app_bg.wasm`.
+const DIGESTS = __DIGESTS__;
 // Kept the first time the page asks for one: fonts, icons, catalogs, dictionaries, sounds,
 // lazy math/syntax/mermaid/themes/about assets, and Wasm.
 const LATER = /^(?:(?:fonts|i18n|spell|sounds|icons|snippets)\/|math\/.*\.deflate$|assets\/anomaly-brush\.svg\.body$|themes\.json$|THIRD_PARTY_NOTICES\.md$|highlights\.wasm$|mermaid\.wasm$|spell\.wasm$|app_bg\.wasm$)/;
@@ -13,15 +15,19 @@ const scope = new URL(self.registration.scope);
 const INDEX_KEY = new URL('./', scope);
 const WASM_KEY = new URL('app_bg.wasm', scope);
 const WASM_URL = new URL(`app_bg.wasm?v=${BUILD}`, scope);
+const COMPLETE_KEY = new URL('./.rune-complete', scope);
 // Percent-encode the scope pathname so `:` can never appear inside it and `/` can never collide
 // with sibling mounts like `/:preview/`.
 const PREFIX = `rune-v2:${encodeURIComponent(scope.pathname)}:`;
 const CACHE = `${PREFIX}${BUILD}`;
+// Upgrades stage into a separate namespace (`rune-v2-stage:...`) that active older workers
+// never prune on `CLIENT_BUILD` messages; `activate` promotes it atomically into `CACHE`.
+const STAGE_PREFIX = `rune-v2-stage:${encodeURIComponent(scope.pathname)}:`;
+const STAGE_CACHE = `${STAGE_PREFIX}${BUILD}`;
 // Pre-scoped legacy caches (`rune-v2-<12-hex-build>`) and prior Workbox precache caches cleaned
 // up on upgrade so installed PWAs don't retain stale ~40 MiB caches indefinitely.
 const LEGACY_CACHE = /^rune-v2-[0-9a-f]{12}$/;
 const WORKBOX_LEGACY_CACHE = `workbox-precache-v2-${scope.href}`;
-const EXPECTED_BUILD_MARKER = `"build":${JSON.stringify(BUILD)}`;
 // Active window client IDs -> reported build ID (`CLIENT_BUILD` message), used to prune old
 // build caches once no live window clients remain on an older build.
 const clientBuilds = new Map();
@@ -37,12 +43,37 @@ const assetFetchUrl = (path, bust) => {
 const isLegacyCacheName = name =>
   LEGACY_CACHE.test(name) || name === WORKBOX_LEGACY_CACHE || name.startsWith(`${WORKBOX_LEGACY_CACHE}-`);
 
-function cleanHtmlResponse(response, html) {
+async function sha256Hex(buffer) {
+  const hash = await crypto.subtle.digest('SHA-256', buffer);
+  const bytes = new Uint8Array(hash);
+  let hex = '';
+  for (let i = 0; i < bytes.length; i++) hex += bytes[i].toString(16).padStart(2, '0');
+  return hex;
+}
+
+async function verifyAndWrapResponse(digestPath, response) {
+  const expected = DIGESTS[digestPath];
+  if (!expected) return response;
+  const buffer = await response.arrayBuffer();
+  const actual = await sha256Hex(buffer);
+  if (actual !== expected) {
+    throw new Error(`digest mismatch for ${digestPath || 'index.html'}: expected ${expected.slice(0, 12)}, got ${actual.slice(0, 12)}`);
+  }
   const headers = new Headers(response.headers);
   headers.delete('content-encoding');
-  headers.delete('content-length');
-  if (!headers.has('content-type')) headers.set('content-type', 'text/html; charset=utf-8');
-  return new Response(html, { status: response.status, statusText: response.statusText, headers });
+  headers.set('content-length', String(buffer.byteLength));
+  if (digestPath === '' && !headers.has('content-type')) {
+    headers.set('content-type', 'text/html; charset=utf-8');
+  }
+  return new Response(buffer, { status: response.status, statusText: response.statusText, headers });
+}
+
+async function hasCompleteMarker(cacheName) {
+  if (!(await caches.has(cacheName))) return false;
+  const cache = await caches.open(cacheName);
+  const marker = await cache.match(COMPLETE_KEY);
+  if (!marker) return false;
+  return (await marker.text()).trim() === BUILD;
 }
 
 function spaTargetUrl(url, path) {
@@ -62,20 +93,43 @@ function spaTargetUrl(url, path) {
 }
 
 async function fetchVerifiedIndex(isUpgrade) {
-  const read = async (bust, cacheMode) => {
+  const attempt = async (bust, cacheMode) => {
     const response = await fetch(assetFetchUrl('', bust), { cache: cacheMode, credentials: 'omit' });
     if (!response.ok) throw new Error(`install fetch failed (${response.status}): index`);
-    const html = await response.clone().text();
-    return { response, html };
+    return verifyAndWrapResponse('', response);
   };
-  let { response, html } = await read(isUpgrade, isUpgrade ? 'reload' : 'no-cache');
-  if (!html.includes(EXPECTED_BUILD_MARKER)) {
-    ({ response, html } = await read(true, 'reload'));
-    if (!html.includes(EXPECTED_BUILD_MARKER)) {
-      throw new Error(`install HTML build mismatch: expected ${BUILD}`);
+  try {
+    return await attempt(isUpgrade, isUpgrade ? 'reload' : 'no-cache');
+  } catch (err) {
+    if (isUpgrade) throw err;
+    return attempt(true, 'reload');
+  }
+}
+
+async function promoteStageCache() {
+  if (!(await hasCompleteMarker(CACHE)) && (await hasCompleteMarker(STAGE_CACHE))) {
+    await caches.delete(CACHE);
+    const [stage, active] = await Promise.all([caches.open(STAGE_CACHE), caches.open(CACHE)]);
+    const keys = await stage.keys();
+    const dataKeys = keys.filter(req => req.url !== COMPLETE_KEY.href);
+    await Promise.all(
+      dataKeys.map(async req => {
+        const res = await stage.match(req);
+        if (res) await active.put(req, res);
+      }),
+    );
+    await active.put(COMPLETE_KEY, new Response(BUILD, { headers: { 'content-type': 'text/plain; charset=utf-8' } }));
+  }
+  await caches.delete(STAGE_CACHE);
+  // Clean abandoned stage caches from superseded upgrades only when no other worker is
+  // currently installing or waiting.
+  if (!self.registration.installing && !self.registration.waiting) {
+    for (const name of await caches.keys()) {
+      if (name.startsWith(STAGE_PREFIX) && name !== STAGE_CACHE) {
+        await caches.delete(name);
+      }
     }
   }
-  return response.redirected ? cleanHtmlResponse(response, html) : response;
 }
 
 async function pruneOldBuildCaches() {
@@ -98,6 +152,8 @@ async function pruneOldBuildCaches() {
     if (isLegacyCacheName(name)) {
       await caches.delete(name);
     } else if (name.startsWith(PREFIX) && name !== CACHE) {
+      // Only active-namespace caches (`PREFIX`) are candidates; staged builds (`STAGE_PREFIX`)
+      // for installing or waiting replacements are never touched here.
       priorBuilds.push(name);
     }
   }
@@ -110,38 +166,51 @@ async function pruneOldBuildCaches() {
 
 self.addEventListener('install', event => {
   event.waitUntil((async () => {
-    const cache = await caches.open(CACHE);
     const isUpgrade = !!self.registration.active;
+    // Stage upgrades in `STAGE_CACHE` so an active older worker can never prune them when new
+    // tabs open; write first installs directly into `CACHE` with zero copy overhead.
+    const targetCacheName = isUpgrade ? STAGE_CACHE : CACHE;
+    if (await hasCompleteMarker(targetCacheName)) {
+      if (!isUpgrade) await self.skipWaiting();
+      return;
+    }
+    // Always start from a clean slate if a prior install attempt failed or was killed mid-write.
+    await caches.delete(targetCacheName);
+    const cache = await caches.open(targetCacheName);
     const fetchOpts = { cache: isUpgrade ? 'reload' : 'no-cache', credentials: 'omit' };
-    // Cache `SHELL` (using `?v=${BUILD}` + `cache: 'reload'` on upgrades so URL-keyed proxies
-    // never mix old JS with new Wasm, and verifying `index.html` embeds `BUILD`) AND
-    // `app_bg.wasm?v=${BUILD}` atomically in this `BUILD`-scoped cache. On first install,
-    // `fetch(WASM_URL)` reuses the byte-0 `<link rel="preload">` HTTP cache with zero double
-    // download; on upgrades, `cache: 'reload'` guarantees fresh bytes. Any failure aborts
-    // installation so `activate` never deletes the last working build.
-    await Promise.all([
+    // Fetch and SHA-256 verify every build-coupled `SHELL` file AND `app_bg.wasm?v=${BUILD}`.
+    // On first install, `fetch(WASM_URL)` reuses the byte-0 `<link rel="preload">` HTTP cache
+    // with zero double download; on upgrades, `cache: 'reload'` guarantees fresh bytes. Wait
+    // for all tasks to settle and delete `targetCacheName` if any single file fails or mismatches
+    // so partial or mixed-version caches can never persist across retries.
+    const tasks = [
       ...[...new Set(SHELL)].map(async path => {
         if (path === '') {
-          if (await cache.match(INDEX_KEY)) return;
-          const response = await fetchVerifiedIndex(isUpgrade);
-          await cache.put(INDEX_KEY, response);
+          const verified = await fetchVerifiedIndex(isUpgrade);
+          await cache.put(INDEX_KEY, verified);
           return;
         }
         const key = new URL(path, scope);
-        if (await cache.match(key)) return;
         const response = await fetch(assetFetchUrl(path, isUpgrade), fetchOpts);
         if (!response.ok) throw new Error(`install fetch failed (${response.status}): ${path}`);
-        await cache.put(key, response);
+        const verified = await verifyAndWrapResponse(path, response);
+        await cache.put(key, verified);
       }),
       (async () => {
-        if (await cache.match(WASM_KEY)) return;
         const response = isUpgrade
           ? await fetch(WASM_URL, { cache: 'reload', credentials: 'omit' })
           : await fetch(WASM_URL);
         if (!response.ok) throw new Error(`install fetch failed (${response.status}): app_bg.wasm`);
-        await cache.put(WASM_KEY, response);
+        const verified = await verifyAndWrapResponse('app_bg.wasm', response);
+        await cache.put(WASM_KEY, verified);
       })(),
-    ]);
+    ];
+    const settled = await Promise.allSettled(tasks);
+    const failed = settled.find(r => r.status === 'rejected');
+    if (failed) {
+      await caches.delete(targetCacheName).catch(() => {});
+      throw failed.reason;
+    }
     // Seed the eager WOFF2 faces for offline opens from the browser's HTTP cache
     // (`only-if-cached` never touches the network, so it avoids duplicate wire downloads after Frame 1).
     // Each entry catches independently so a single miss never blocks the others.
@@ -155,10 +224,12 @@ self.addEventListener('install', event => {
       const cached = await fetch(url, { cache: 'only-if-cached', mode: 'same-origin' }).catch(() => null);
       if (cached?.ok) await cache.put(url, cached).catch(() => {});
     }));
+    // Mark the cache complete only after every verified write has succeeded.
+    await cache.put(COMPLETE_KEY, new Response(BUILD, { headers: { 'content-type': 'text/plain; charset=utf-8' } }));
     // Activate immediately only on first install (no active worker controlling open tabs);
     // upgrades stay waiting until the user approves reload via `SKIP_WAITING` from the in-app
     // Update ready toast or titlebar pill so open tabs never mix old Wasm with new lazy assets.
-    if (!self.registration.active) {
+    if (!isUpgrade) {
       await self.skipWaiting();
     }
   })());
@@ -180,6 +251,7 @@ self.addEventListener('message', event => {
 
 self.addEventListener('activate', event => {
   event.waitUntil((async () => {
+    await promoteStageCache();
     await pruneOldBuildCaches();
     await self.clients.claim();
   })());
@@ -230,8 +302,9 @@ self.addEventListener('fetch', event => {
   }
 
   if (!isIndex && !isAsset) return;
-  // Pin every asset strictly to this active worker's `BUILD`-scoped cache: never serve `BUILD`'s
-  // bytes for another build's `?v=` request so JS/Wasm stay atomically paired across updates.
+  // Pin every asset strictly to its verified build cache: for another build's `?v=` request,
+  // serve only from that build's verified cache and never fall back to an unverified pathname
+  // network fetch (which would serve the server's newer build under the older `?v=` URL).
   const key = isIndex ? INDEX_KEY : path === 'app_bg.wasm' ? WASM_KEY : new URL(path, scope);
   const requestedBuild = url.searchParams.get('v');
   if (isAsset && requestedBuild && requestedBuild !== BUILD) {
@@ -242,7 +315,10 @@ self.addEventListener('fetch', event => {
         const kept = await otherCache.match(key);
         if (kept) return kept;
       }
-      return fetch(request, { cache: 'no-cache', credentials: 'omit' });
+      return new Response('Requested build asset is no longer cached', {
+        status: 404,
+        headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+      });
     })());
     return;
   }
@@ -253,6 +329,7 @@ self.addEventListener('fetch', event => {
     const cache = await cachePromise;
     const kept = await cache.match(key);
     if (kept) return kept;
+    const digestPath = isIndex ? '' : path;
     const fetchTarget = isIndex
       ? assetFetchUrl('', true)
       : path === 'app_bg.wasm'
@@ -261,19 +338,25 @@ self.addEventListener('fetch', event => {
           ? assetFetchUrl(path, true)
           : request;
     const response = await fetch(fetchTarget, { cache: 'no-cache', credentials: 'omit' });
-    if (response.ok) {
-      if (isIndex) {
-        const html = await response.clone().text();
-        const result = response.redirected ? cleanHtmlResponse(response, html) : response;
-        if (html.includes(EXPECTED_BUILD_MARKER)) {
-          const copy = result.clone();
-          writePromise = cache.put(INDEX_KEY, copy).catch(() => {});
-        }
-        return result;
+    if (!response.ok) return response;
+    if (DIGESTS[digestPath]) {
+      try {
+        const verified = await verifyAndWrapResponse(digestPath, response);
+        const copy = verified.clone();
+        writePromise = cache.put(key, copy).catch(() => {});
+        return verified;
+      } catch {
+        // Server has rolled past `BUILD` while this cache entry was missing: trigger SW update
+        // and refuse to serve mismatched bytes into the running build.
+        self.registration.update().catch(() => {});
+        return new Response('Build version mismatch; updating service worker', {
+          status: 503,
+          headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+        });
       }
-      const copy = response.clone();
-      writePromise = cache.put(key, copy).catch(() => {});
     }
+    const copy = response.clone();
+    writePromise = cache.put(key, copy).catch(() => {});
     return response;
   })();
   // Register both `respondWith` and `waitUntil` synchronously during dispatch (WebKit throws
