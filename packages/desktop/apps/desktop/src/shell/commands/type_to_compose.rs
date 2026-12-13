@@ -304,7 +304,7 @@ impl App {
 
     /// Whether the active route renders the composer instead of a server/session cover panel or
     /// subagent status bar.
-    fn composer_mounted(&self) -> bool {
+    pub(crate) fn composer_mounted(&self) -> bool {
         if !self.has_composer() {
             return false;
         }

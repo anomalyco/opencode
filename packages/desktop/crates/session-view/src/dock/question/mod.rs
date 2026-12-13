@@ -148,6 +148,19 @@ impl Dock {
         self.secret.forget(form);
     }
 
+    /// The live answer, borrowing the pending field's id. Avoid formatting a
+    /// form/field key (or copying the form) on every microphone poll.
+    pub fn focused_field<'a>(&self, form: &str, fields: &'a [Field]) -> Option<&'a str> {
+        let active = self.state.for_form(form)?;
+        if active.fold == FoldPhase::Minimized {
+            return None;
+        }
+        let field = fields.get(self.tab)?.key.as_str();
+        self.typed.iter().any(|(key, edit)| {
+            edit.focused && key.strip_prefix(form).and_then(|k| k.strip_prefix('/')) == Some(field)
+        }).then_some(field)
+    }
+
     pub fn typed_mut(&mut self, form: &str, key: &str) -> &mut TextEdit {
         self.typed.entry(format!("{form}/{key}")).or_insert_with(|| TextEdit::new(""))
     }
@@ -387,17 +400,19 @@ pub fn takes_text<S: DockHost>(s: &S) -> bool {
     asking(s).is_some_and(|f| editing(s, &f, place(s, &f).0))
 }
 
+fn active_input<S: DockHost>(s: &S) -> Option<(Form, usize)> {
+    let f = asking(s)?;
+    s.dock().focused_field(&f.id, &f.fields)?;
+    (!busy(s, &f)).then_some((f, s.dock().tab))
+}
+
 pub fn can_insert_text<S: DockHost>(s: &S) -> bool {
-    asking(s).is_some_and(|f| editing(s, &f, place(s, &f).0) && !busy(s, &f))
+    active_input(s).is_some()
 }
 
 /// Focused custom-answer field marked active for external insertion (`packages/app/src/session/requests/question-machine.ts:204-209`).
 pub fn active_input_mut<S: DockHost>(s: &mut S) -> Option<&mut TextEdit> {
-    let f = asking(s)?;
-    let (tab, _) = place(s, &f);
-    if !editing(s, &f, tab) || busy(s, &f) {
-        return None;
-    }
+    let (f, tab) = active_input(s)?;
     let k = f.key(tab);
     let clear_kept = !classic(s) && !s.dock().custom_on(&k) && has_typed_text(s, &f, tab, false);
     let d = dock(s, &f);

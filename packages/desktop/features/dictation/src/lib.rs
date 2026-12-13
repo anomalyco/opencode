@@ -28,6 +28,7 @@ mod machine;
 mod view;
 mod watch;
 
+use std::borrow::Cow;
 use std::cell::{Cell, OnceCell};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
@@ -132,12 +133,39 @@ pub struct HoldKey {
     pub physical: Option<PhysicalKeyCode>,
 }
 
+/// The editor that owned the press. A question recording never sends a prompt.
+#[derive(PartialEq, Eq)]
+pub enum DictationTarget<'a> {
+    Prompt { route: u64, editing: Option<Cow<'a, str>>, shell: bool },
+    Question { route: u64, form: Cow<'a, str>, field: Cow<'a, str> },
+}
+
+impl DictationTarget<'_> {
+    /// Snapshot once at microphone start. Polls and key events compare borrowed ids.
+    fn into_owned(self) -> DictationTarget<'static> {
+        match self {
+            Self::Prompt { route, editing, shell } => DictationTarget::Prompt {
+                route,
+                shell,
+                editing: editing.map(|id| Cow::Owned(id.into_owned())),
+            },
+            Self::Question { route, form, field } => DictationTarget::Question {
+                route,
+                form: Cow::Owned(form.into_owned()),
+                field: Cow::Owned(field.into_owned()),
+            },
+        }
+    }
+}
+
 /// Host state and callbacks required by Hex voice dictation in the composer.
 pub trait DictationHost: opencode_kernel::AppEnv {
     fn dictation(&self) -> &Dictation;
     fn dictation_mut(&mut self) -> &mut Dictation;
-    /// Mutable access to the composer text editor for inserting dictated words at the caret.
-    fn composer_mut(&mut self) -> &mut TextEdit;
+    /// None when a request covers the prompt without an editable answer.
+    fn dictation_target(&self) -> Option<DictationTarget<'_>>;
+    /// Called only after revalidating the recording's target.
+    fn dictation_editor(&mut self) -> Option<&mut TextEdit>;
     /// If `ev` matches the host's configured Dictate shortcut (default ⇧⌘M), returns the exact
     /// primary key of the chord that matched so push-to-talk tracks only that key on release.
     fn dictate_bind_key(&self, ev: &KeyEvent, tx: &Tx) -> Option<HoldKey>;
@@ -150,7 +178,7 @@ pub trait DictationHost: opencode_kernel::AppEnv {
     /// Window waker used by the Hex presence watcher and dictation thread.
     fn dictation_waker(&self) -> Option<Waker>;
     /// Submits the composer prompt after dictation finishes when Send or Return ended recording.
-    fn submit_prompt(&mut self, kind: SubmitKind, tx: &mut Tx);
+    fn submit_prompt(&mut self, kind: SubmitKind, launch_from: Option<&str>, tx: &mut Tx);
 }
 
 pub(crate) fn resolve_backend(host: &dyn DictationHost) -> &Backend {
@@ -239,6 +267,10 @@ impl Dictation {
         }
     }
 
+    fn target(&self) -> Option<&DictationTarget<'static>> {
+        self.rec().map(|rec| rec.target.as_ref())
+    }
+
     /// The microphone is open (or opening): starting or listening.
     pub fn recording(&self) -> bool {
         matches!(self.phase, Phase::Starting { .. } | Phase::Listening { .. })
@@ -303,19 +335,39 @@ impl Dictation {
     }
 }
 
+/// A change of editor ends the attempt, even on a silent backend. Input can
+/// precede the next poll, so it must retire the previous owner before dispatch.
+fn cancel_stale(host: &mut dyn DictationHost) -> bool {
+    let Some(owner) = host.dictation().target() else { return false };
+    if host.dictation_target().as_ref() == Some(owner) {
+        return false;
+    }
+    cancel(host);
+    true
+}
+
+fn press(host: &mut dyn DictationHost, now: f64, hold: Option<HoldKey>) -> bool {
+    if host.dictation().active() {
+        return run(host, Event::Stop { now }, None).0;
+    }
+    let Some(target) = host.dictation_target().map(DictationTarget::into_owned) else { return false };
+    run(host, Event::Start { now, hold, target: Box::new(target) }, None).0
+}
+
 pub fn start(host: &mut dyn DictationHost) {
+    cancel_stale(host);
     if host.dictation().active() {
         return;
     }
     let now = host.clock();
-    run(host, Event::Toggle { now, hold: None }, None);
+    press(host, now, None);
 }
 
 /// Stops the microphone; the words land at the caret when Hex has them.
 pub fn stop(host: &mut dyn DictationHost) {
-    if host.dictation().recording() {
+    if !cancel_stale(host) && host.dictation().recording() {
         let now = host.clock();
-        run(host, Event::Toggle { now, hold: None }, None);
+        run(host, Event::Stop { now }, None);
     }
 }
 
@@ -325,9 +377,10 @@ pub fn cancel(host: &mut dyn DictationHost) {
 
 /// Toggles dictation from a toolbar press (non-generic handler for the mic/stop button).
 pub fn toggle(host: &mut dyn DictationHost, tx: &mut Tx) {
+    cancel_stale(host);
     tx.follow_edge();
     let now = tx.clock();
-    run(host, Event::Toggle { now, hold: None }, Some(tx));
+    press(host, now, None);
     sync_wake(host.dictation(), now, tx);
 }
 
@@ -401,8 +454,9 @@ fn run(host: &mut dyn DictationHost, event: Event, tx: Option<&mut Tx>) -> (bool
         Some(Effect::Cancel(cmd)) => {
             let _ = cmd.send(Cmd::Cancel).ok();
         }
-        Some(Effect::Words { words, send }) => {
-            insert(host, &words);
+        Some(Effect::Words { words, send, preview_drawn }) => {
+            // Only the origin comes from the preview. The final transcript owns the sent text.
+            let dictation_only = insert(host, &words);
             if let Some(tx) = tx {
                 if let Some(kind) = send {
                     // A dictated send is poll-driven, outside the composer's own submit path:
@@ -410,7 +464,7 @@ fn run(host: &mut dyn DictationHost, event: Event, tx: Option<&mut Tx>) -> (bool
                     // override with tx.instant() under Reduce Motion or a still timeline.
                     tx.animated();
                     tx.follow_edge();
-                    host.submit_prompt(kind, tx);
+                    host.submit_prompt(kind, (dictation_only && preview_drawn).then_some(view::HEARD_KEY), tx);
                     return (took, true);
                 }
                 tx.animated();
@@ -436,6 +490,10 @@ fn run(host: &mut dyn DictationHost, event: Event, tx: Option<&mut Tx>) -> (bool
 /// Send or ⏎ (`kind` for ⌘⏎ / Alt+⏎): while it listens, finishes and sends with the words, as the
 /// iOS app's Send does; while the words come, waits for them. True when dictation took it.
 pub fn submit(host: &mut dyn DictationHost, kind: SubmitKind, tx: &mut Tx) -> bool {
+    if cancel_stale(host) {
+        sync_wake(host.dictation(), tx.clock(), tx);
+        return false;
+    }
     // Send collapses an active status line (Preparing… to the finishing one, or a failure
     // cleared) while the composer itself does not move, so this commit owns the edge: carry
     // any pinned timeline rows down with it. A real send still overrides with tx.instant().
@@ -488,12 +546,16 @@ fn matches_hold_release(hold: HoldKey, ev: &KeyEvent, tx: &Tx) -> bool {
 /// ⇧⌘M (or the rebound Dictate shortcut) starts or finishes; while a recording is on, Esc throws
 /// it away.
 pub fn key(host: &mut dyn DictationHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if cancel_stale(host) {
+        sync_wake(host.dictation(), tx.clock(), tx);
+    }
     if let Some(hold_key) = host.dictate_bind_key(ev, tx) {
         if !tx.key_repeat() {
             tx.follow_edge();
             let now = tx.clock();
-            run(host, Event::Toggle { now, hold: Some(hold_key) }, Some(tx));
+            let took = press(host, now, Some(hold_key));
             sync_wake(host.dictation(), now, tx);
+            return took;
         }
         return true;
     }
@@ -509,6 +571,10 @@ pub fn key(host: &mut dyn DictationHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// The exact primary key that started the hold coming up (with its modifiers still down, or after
 /// them): a hold past `HOLD` was push-to-talk, so the recording finishes.
 pub fn key_up(host: &mut dyn DictationHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if cancel_stale(host) {
+        sync_wake(host.dictation(), tx.clock(), tx);
+        return false;
+    }
     let hold_key = match host.dictation().phase {
         Phase::Starting { hold: Some(hold), .. } | Phase::Listening { hold: Some(hold), .. } => hold.key,
         _ => return false,
@@ -589,9 +655,10 @@ pub fn poll(host: &mut dyn DictationHost, now: f64, tx: &mut Tx) -> bool {
         sync_wake(host.dictation(), now, tx);
         return presence_changed || dismissed;
     }
+    let cancelled = cancel_stale(host);
     if host.dictation().rec().is_none() {
         sync_wake(host.dictation(), now, tx);
-        return presence_changed;
+        return presence_changed || cancelled;
     }
     if host.dictation().rec().is_some_and(Rec::needs_waker) {
         if host.dictation().waker.get().is_none()
@@ -654,12 +721,14 @@ pub fn poll(host: &mut dyn DictationHost, now: f64, tx: &mut Tx) -> bool {
 
 /// The words at the caret, replacing a selection, with a space from the text either side. A stale
 /// byte offset from a caret that moved under it is clamped to a character boundary before reading.
-fn insert(host: &mut dyn DictationHost, words: &str) {
+/// Returns whether this put words into an empty editor.
+fn insert(host: &mut dyn DictationHost, words: &str) -> bool {
     let words = words.trim();
     if words.is_empty() {
-        return;
+        return false;
     }
-    let c = host.composer_mut();
+    let Some(c) = host.dictation_editor() else { return false };
+    let was_empty = c.text.is_empty();
     let (start, end) = (c.anchor.min(c.focus), c.anchor.max(c.focus));
     let start = c.text.floor_char_boundary(start.min(c.text.len()));
     let end = c.text.floor_char_boundary(end.max(start).min(c.text.len()));
@@ -674,4 +743,5 @@ fn insert(host: &mut dyn DictationHost, words: &str) {
         put.push(' ');
     }
     c.insert(&put);
+    was_empty
 }

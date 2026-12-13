@@ -121,26 +121,60 @@ impl DictationHost for App {
         self.kernel.slots.get_mut(&DICTATION)
     }
 
-    fn composer_mut(&mut self) -> &mut TextEdit {
-        if session_view::dock::question::can_insert_text(self) {
+    fn dictation_target(&self) -> Option<DictationTarget<'_>> {
+        use opencode_kit::model::Pending;
+        use session_view::dock::DockHost as _;
+
+        if self.window.is_settings() || self.settings_open()
+            || (self.narrow() && self.narrow_view() != crate::narrow::CONVERSATION)
+            || crate::plugin_host::services::ui::any_dialog_open(self)
+        {
+            return None;
+        }
+        let route = rune::Tracked::version(&self.route);
+        // A child session may have a question even though it has no prompt.
+        if let Some(request) = self.dock_request() {
+            let Pending::Form { id, fields, secret: None, .. } = request else { return None };
+            if self.dock_busy(id) {
+                return None;
+            }
+            let field = self.dock().focused_field(id, fields)?;
+            return Some(DictationTarget::Question { route, form: id.as_str().into(), field: field.into() });
+        }
+        if !self.composer_mounted() || crate::location_missing::replaces_composer(self)
+            || crate::free_limit::replaces_composer(self)
+            || self.kernel.slots.get(&crate::suggestions::SUGGEST).state.is_history()
+        {
+            return None;
+        }
+        Some(DictationTarget::Prompt {
+            route,
+            editing: self.queue_editing().map(Into::into),
+            shell: self.kernel.slots.get(&crate::add_menu::ADD_MENU).shell(),
+        })
+    }
+
+    fn dictation_editor(&mut self) -> Option<&mut TextEdit> {
+        if self.dock_shown() {
             session_view::dock::question::active_input_mut(self)
-                .expect("can_insert_text verified focused non-busy question input")
         } else {
-            &mut self.composer
+            Some(&mut self.composer)
         }
     }
 
     fn dictate_bind_key(&self, ev: &KeyEvent, tx: &Tx) -> Option<HoldKey> {
+        if !crate::keymap::Bind::Dictate.matches_tx(ev, tx) {
+            return None;
+        }
+        let active = self.dictation().active();
+        if !active && crate::keys::covers_input(self) { return None; }
         // The browser's device toolbar takes the chord in the channels its plugin offers it in
         // (`App.Channel` dev or local, which every unnamed channel such as `pr-625` maps to).
-        if !self.dictation().active() && !matches!(crate::updater::build_channel(), "stable" | "prod" | "latest" | "beta") {
+        if !active && !matches!(crate::updater::build_channel(), "stable" | "prod" | "latest" | "beta") {
             let field = self.plugins.editors.borrow().iter().any(|((p, _), e)| p == "browser" && e.focused);
             if self.focused_browser_pane(field).is_some() {
                 return None;
             }
-        }
-        if !crate::keymap::Bind::Dictate.matches_tx(ev, tx) {
-            return None;
         }
         let chord = matched_dictate_chord(ev, tx)?;
         Some(HoldKey { chord: chord.key(), physical: tx.physical_key() })
@@ -158,14 +192,14 @@ impl DictationHost for App {
         self.launch.inbox_wake.clone()
     }
 
-    fn submit_prompt(&mut self, kind: SubmitKind, tx: &mut Tx) {
+    fn submit_prompt(&mut self, kind: SubmitKind, launch_from: Option<&str>, tx: &mut Tx) {
         let mode = match kind {
             SubmitKind::Default => crate::send::SubmitMode::Default,
             SubmitKind::Alternate => crate::send::SubmitMode::Alternate,
             SubmitKind::QueueFirst => crate::send::SubmitMode::QueueFirst,
             SubmitKind::InPlace => crate::send::SubmitMode::InPlace,
         };
-        App::submit_mode(self, mode, tx);
+        self.submit_mode_from(mode, launch_from, tx);
     }
 }
 

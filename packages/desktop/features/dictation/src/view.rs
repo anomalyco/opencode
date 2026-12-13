@@ -7,10 +7,12 @@ use opencode_ui::focus::FocusExt;
 use hex_client::Fix;
 use rune::{El, Icon, MotionIntent, Spring, Transition, Tx, el, icon, row, spacer, text};
 use opencode_ui::palette::Pal;
-use opencode_ui::style::{UI_SMALL, activity_ring_sized};
+use opencode_ui::style::{UI_SMALL, activity_ring_sized, bubble_font};
 
 use crate::machine::{Phase, Words};
 use crate::{DictationHost, apply_fix, dismiss_error, resolve_backend, toggle};
+
+pub(crate) use opencode_ui::style::DICTATION_HEARD as HEARD_KEY;
 
 const MIC: Icon = Icon {
     name: "outline-mic",
@@ -112,8 +114,8 @@ fn status_view(host: &dyn DictationHost, p: &Pal) -> Option<StatusView> {
             fix: None,
             dismiss: None,
         }),
-        Phase::Listening { heard: Some(w), .. } | Phase::Finishing { heard: Some(w), .. } => {
-            heard_line(line, p, w).map(|line| StatusView { line, fix: None, dismiss: None })
+        Phase::Listening { rec, heard: Some(w), .. } | Phase::Finishing { rec, heard: Some(w), .. } => {
+            Some(StatusView { line: heard_line(line, p, w, &rec.preview), fix: None, dismiss: None })
         }
         Phase::Failed { problem: why, .. } => {
             // In a narrow composer the reason gives way, so its fix and dismiss button stay whole.
@@ -150,16 +152,17 @@ pub fn status<H: DictationHost + 'static>(host: &H, p: &Pal) -> Option<El> {
 
 /// The words so far: the settled text, cut at its start when the line is full, then the faint
 /// tail Hex may still change.
-fn heard_line(line: El, p: &Pal, w: &Words) -> Option<El> {
-    if w.stable.is_empty() && w.tentative.is_empty() {
-        return None;
-    }
+fn heard_line(line: El, p: &Pal, w: &Words, preview: &rune::Live<[f32; 4]>) -> El {
+    // The launch aligns line origins. Use the destination's type here too so
+    // the first word keeps its size and baseline when the transcript arrives.
+    let font = bubble_font(p.dark);
     let words = row()
-        .key("dictation-heard")
+        .key(HEARD_KEY)
+        .drawn_rect_into(preview)
         .shrink()
-        .child(text(w.stable.clone()).font(UI_SMALL).color(p.muted).truncate_head())
-        .child(text(w.tentative.clone()).font(UI_SMALL).color(p.faint));
-    Some(line.child(words))
+        .child(text(w.stable.clone()).font(font).color(p.muted).truncate_head())
+        .child(text(w.tentative.clone()).font(font).color(p.faint));
+    line.child(words)
 }
 
 /// What a problem offers: Hex's download, Hex's window, or the microphone privacy page.
