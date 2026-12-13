@@ -1,7 +1,9 @@
 //! Explicit state machine for syncing local-sidecar Psychoscript `./gui-experimental` plugins.
 //!
 //! Pure transitions only: callers perform HTTP fetches, disk reads, plugin adoption/teardown,
-//! retry timers, and logging according to the returned [`SidecarGuiEffect`] values.
+//! retry timers, and logging according to the returned [`SidecarGuiEffect`] values. Every phase
+//! (`Unstarted`, `Unavailable`, `Fetching`, `Synced`, `RetryWait`, `Failed`, `ResyncQueued`) lives
+//! inside [`SidecarGuiState`] so callers keep zero side-channel booleans or retry timers.
 
 #![forbid(unsafe_code)]
 
@@ -9,8 +11,8 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-/// Maximum automatic retries after transient local-sidecar fetch failures before waiting for
-/// the next sidecar generation change or `plugin.updated` event.
+/// Maximum automatic retries after transient local-sidecar fetch failures before settling in
+/// [`SidecarGuiState::Failed`] until `sidecar_gen` changes or an explicit resync arrives.
 pub const MAX_RETRIES: u8 = 4;
 
 /// Backoff delay (milliseconds) for consecutive retry `retries` (1-based: 1s, 2s, 4s, 8s).
@@ -19,8 +21,22 @@ pub fn retry_delay_ms(retries: u8) -> u64 {
     1_000u64 << shift
 }
 
+/// Locally read snapshot fingerprint of a `./gui-experimental` directory, included in
+/// [`SidecarGuiEntry`] equality so script-only or manifest edits on disk always produce an update
+/// even when the server's `revision` value stayed identical.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SidecarGuiContent {
+    /// Directory read cleanly and `plugin.toml` validated.
+    Ready {
+        manifest_id: String,
+        content_hash: String,
+    },
+    /// Directory missing, unreadable, or `plugin.toml` failed validation.
+    Unreadable { error: String },
+}
+
 /// Snapshot of one active local-sidecar Psychoscript GUI plugin returned by
-/// `GET /api/plugin` + `GET /api/plugin/gui`.
+/// `GET /api/plugin` + `GET /api/plugin/gui` combined with its off-thread local folder read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SidecarGuiEntry {
     /// Server plugin identifier (`Plugin.Info.id`, e.g. `@acme/foo` or `acme.foo`).
@@ -35,6 +51,17 @@ pub struct SidecarGuiEntry {
     pub revision: String,
     /// Plugin options from `opencode.json`.
     pub options: Value,
+    /// Locally read folder hash / read status so script-only changes never get discarded.
+    pub content: SidecarGuiContent,
+}
+
+/// Why local-sidecar GUI plugin discovery is currently unavailable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnavailableReason {
+    /// No local sidecar server is configured (remote-only or local server disabled).
+    NoLocalSidecar,
+    /// The user's absolute home directory could not be resolved; refusing unscoped discovery.
+    NoHomeDir,
 }
 
 /// Changes to apply to the host's `Tier::Package` plugins after a snapshot transition.
@@ -42,7 +69,7 @@ pub struct SidecarGuiEntry {
 pub struct SidecarGuiDiff {
     /// Newly discovered server GUI plugin IDs.
     pub added: Vec<SidecarGuiEntry>,
-    /// Existing server GUI plugin IDs whose directory, manifest, revision, options, or provenance changed.
+    /// Existing server GUI plugin IDs whose descriptor, options, or local content changed.
     pub updated: Vec<SidecarGuiEntry>,
     /// Server GUI plugin IDs that are no longer active and must be unloaded.
     pub removed: Vec<String>,
@@ -57,38 +84,100 @@ impl SidecarGuiDiff {
 /// Explicit state of local-sidecar GUI plugin synchronization.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum SidecarGuiState {
-    /// No local-sidecar GUI snapshot has been synced yet (or the local sidecar disconnected).
+    /// Process start before any eligible window has observed the sidecar state.
     #[default]
-    Idle,
+    Unstarted,
+    /// Settled unavailable for `observed_stamp` (remote-only, local server disabled, or missing
+    /// absolute home directory); zero pending work until `sidecar_stamp` changes.
+    Unavailable {
+        observed_stamp: u64,
+        reason: UnavailableReason,
+    },
     /// A background `/api/plugin` + `/api/plugin/gui` fetch is in flight for `(attempt, sidecar_gen)`.
     Fetching {
         attempt: u64,
         sidecar_gen: u64,
         retries: u8,
         entries: BTreeMap<String, SidecarGuiEntry>,
-        /// A newer `sidecar_gen` or `plugin.updated` arrived while this fetch was in flight.
+        /// A newer `sidecar_gen` or explicit resync arrived while this fetch was in flight.
         pending_resync: Option<u64>,
     },
-    /// Synchronized with the local sidecar at `sidecar_gen`.
+    /// Settled and synchronized with the local sidecar at `sidecar_gen`.
     Synced {
         sidecar_gen: u64,
         entries: BTreeMap<String, SidecarGuiEntry>,
     },
-    /// Waiting after a transient fetch failure before retrying or accepting a fresh trigger.
-    Backoff {
+    /// Waiting until `retry_at_ms` (monotonic ms) after a transient failure before retrying.
+    RetryWait {
         sidecar_gen: u64,
         retries: u8,
+        retry_at_ms: u64,
         entries: BTreeMap<String, SidecarGuiEntry>,
     },
+    /// Transient retries exhausted for `sidecar_gen`; settled until `sidecar_gen` moves or an
+    /// explicit resync (`plugin.updated` / package file change) arrives.
+    Failed {
+        sidecar_gen: u64,
+        entries: BTreeMap<String, SidecarGuiEntry>,
+    },
+    /// An explicit resync (`plugin.updated` or package file change) was requested outside a poll
+    /// and must start on the next eligible window poll.
+    ResyncQueued {
+        entries: BTreeMap<String, SidecarGuiEntry>,
+    },
+}
+
+impl SidecarGuiState {
+    /// Currently synced/retained entries indexed by `server_id`.
+    pub fn entries(&self) -> Option<&BTreeMap<String, SidecarGuiEntry>> {
+        match self {
+            Self::Unstarted | Self::Unavailable { .. } => None,
+            Self::Fetching { entries, .. }
+            | Self::Synced { entries, .. }
+            | Self::RetryWait { entries, .. }
+            | Self::Failed { entries, .. }
+            | Self::ResyncQueued { entries } => Some(entries),
+        }
+    }
+
+    /// True when a poll tick has immediate state-machine work to run (breaking quiescence).
+    pub fn needs_poll(&self, current_stamp: u64, now_ms: u64) -> bool {
+        match *self {
+            Self::Unstarted | Self::ResyncQueued { .. } => true,
+            Self::Unavailable { observed_stamp, .. } => observed_stamp != current_stamp,
+            Self::Synced { sidecar_gen, .. } | Self::Failed { sidecar_gen, .. } => {
+                sidecar_gen != current_stamp
+            }
+            Self::Fetching { sidecar_gen, .. } => sidecar_gen != current_stamp,
+            Self::RetryWait {
+                sidecar_gen,
+                retry_at_ms,
+                ..
+            } => sidecar_gen != current_stamp || now_ms >= retry_at_ms,
+        }
+    }
+
+    /// Remaining retry wait in milliseconds when waiting in [`Self::RetryWait`].
+    pub fn retry_wait_remaining_ms(&self, now_ms: u64) -> Option<u64> {
+        match *self {
+            Self::RetryWait { retry_at_ms, .. } => Some(retry_at_ms.saturating_sub(now_ms)),
+            _ => None,
+        }
+    }
 }
 
 /// Input events driving [`SidecarGuiState`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SidecarGuiEvent {
-    /// Local sidecar became available, changed generation, or emitted `plugin.updated`.
-    SyncRequested { sidecar_gen: u64 },
-    /// Scheduled retry timer expired after a transient failure.
-    RetryDue { sidecar_gen: u64 },
+    /// A ready window polled while local sidecar + absolute home dir are eligible at `stamp`.
+    ObservedEligible { stamp: u64, now_ms: u64 },
+    /// A ready window polled while local sidecar or absolute home dir is unavailable at `stamp`.
+    ObservedUnavailable {
+        stamp: u64,
+        reason: UnavailableReason,
+    },
+    /// Local sidecar emitted `plugin.updated` or a watched package folder changed on disk.
+    ResyncRequested,
     /// Background fetch succeeded with the complete set of active Psychoscript GUI plugins.
     Fetched {
         attempt: u64,
@@ -102,9 +191,8 @@ pub enum SidecarGuiEvent {
         attempt: u64,
         sidecar_gen: u64,
         error: String,
+        now_ms: u64,
     },
-    /// Local sidecar is unavailable, disabled, or replaced by a non-local server.
-    Disconnected,
 }
 
 /// Host effects returned by [`step`] / [`SidecarGuiMachine::step`].
@@ -112,10 +200,10 @@ pub enum SidecarGuiEvent {
 pub enum SidecarGuiEffect {
     /// Spawn a background fetch of `/api/plugin` and `/api/plugin/gui` for `(attempt, sidecar_gen)`.
     StartFetch { attempt: u64, sidecar_gen: u64 },
-    /// Apply the added/updated/removed package plugin diff to all live windows.
+    /// Reconcile the host's `Tier::Package` plugins against the new complete snapshot.
     ApplyDiff(SidecarGuiDiff),
-    /// Schedule a `RetryDue { sidecar_gen }` event after `delay_ms` milliseconds.
-    ScheduleRetry { sidecar_gen: u64, delay_ms: u64 },
+    /// Schedule a window wake after `delay_ms` milliseconds for the active retry deadline.
+    ScheduleRetry { delay_ms: u64 },
     /// Emit a diagnostic log line.
     Log(String),
 }
@@ -130,6 +218,10 @@ pub struct SidecarGuiMachine {
 impl SidecarGuiMachine {
     pub fn state(&self) -> &SidecarGuiState {
         &self.state
+    }
+
+    pub fn needs_poll(&self, current_stamp: u64, now_ms: u64) -> bool {
+        self.state.needs_poll(current_stamp, now_ms)
     }
 
     pub fn step(&mut self, event: SidecarGuiEvent) -> Vec<SidecarGuiEffect> {
@@ -162,6 +254,17 @@ fn diff_entries(
     diff
 }
 
+fn take_entries(state: SidecarGuiState) -> BTreeMap<String, SidecarGuiEntry> {
+    match state {
+        SidecarGuiState::Unstarted | SidecarGuiState::Unavailable { .. } => BTreeMap::new(),
+        SidecarGuiState::Fetching { entries, .. }
+        | SidecarGuiState::Synced { entries, .. }
+        | SidecarGuiState::RetryWait { entries, .. }
+        | SidecarGuiState::Failed { entries, .. }
+        | SidecarGuiState::ResyncQueued { entries } => entries,
+    }
+}
+
 /// Pure transition function for [`SidecarGuiState`].
 pub fn step(
     state: &mut SidecarGuiState,
@@ -170,68 +273,221 @@ pub fn step(
 ) -> Vec<SidecarGuiEffect> {
     let prev = std::mem::take(state);
     match (prev, event) {
-        (SidecarGuiState::Idle, SidecarGuiEvent::SyncRequested { sidecar_gen }) => {
+        (
+            SidecarGuiState::Unstarted | SidecarGuiState::Unavailable { .. },
+            SidecarGuiEvent::ObservedEligible { stamp, .. },
+        ) => {
             let attempt = alloc_attempt(next_attempt);
             *state = SidecarGuiState::Fetching {
                 attempt,
-                sidecar_gen,
+                sidecar_gen: stamp,
                 retries: 0,
                 entries: BTreeMap::new(),
                 pending_resync: None,
             };
-            vec![SidecarGuiEffect::StartFetch { attempt, sidecar_gen }]
+            vec![SidecarGuiEffect::StartFetch {
+                attempt,
+                sidecar_gen: stamp,
+            }]
         }
         (
-            SidecarGuiState::Fetching {
-                attempt,
-                sidecar_gen: cur_gen,
-                retries,
-                entries,
-                pending_resync,
-            },
-            SidecarGuiEvent::SyncRequested { sidecar_gen },
-        ) => {
-            let queued = Some(pending_resync.map_or(sidecar_gen, |p| p.max(sidecar_gen)).max(cur_gen));
-            *state = SidecarGuiState::Fetching {
-                attempt,
-                sidecar_gen: cur_gen,
-                retries,
-                entries,
-                pending_resync: queued,
-            };
-            Vec::new()
-        }
-        (
-            SidecarGuiState::Synced { entries, .. } | SidecarGuiState::Backoff { entries, .. },
-            SidecarGuiEvent::SyncRequested { sidecar_gen },
+            SidecarGuiState::ResyncQueued { entries },
+            SidecarGuiEvent::ObservedEligible { stamp, .. },
         ) => {
             let attempt = alloc_attempt(next_attempt);
             *state = SidecarGuiState::Fetching {
                 attempt,
-                sidecar_gen,
+                sidecar_gen: stamp,
                 retries: 0,
                 entries,
                 pending_resync: None,
             };
-            vec![SidecarGuiEffect::StartFetch { attempt, sidecar_gen }]
+            vec![SidecarGuiEffect::StartFetch {
+                attempt,
+                sidecar_gen: stamp,
+            }]
         }
         (
-            SidecarGuiState::Backoff {
-                sidecar_gen: cur_gen,
+            SidecarGuiState::Fetching {
+                attempt,
+                sidecar_gen,
                 retries,
                 entries,
+                pending_resync,
             },
-            SidecarGuiEvent::RetryDue { sidecar_gen },
-        ) if cur_gen == sidecar_gen => {
-            let attempt = alloc_attempt(next_attempt);
+            SidecarGuiEvent::ObservedEligible { stamp, .. },
+        ) => {
+            let next_pending = if stamp != sidecar_gen {
+                Some(pending_resync.map_or(stamp, |p| p.max(stamp)))
+            } else {
+                pending_resync
+            };
             *state = SidecarGuiState::Fetching {
                 attempt,
                 sidecar_gen,
                 retries,
                 entries,
-                pending_resync: None,
+                pending_resync: next_pending,
             };
-            vec![SidecarGuiEffect::StartFetch { attempt, sidecar_gen }]
+            Vec::new()
+        }
+        (
+            SidecarGuiState::Synced {
+                sidecar_gen,
+                entries,
+            },
+            SidecarGuiEvent::ObservedEligible { stamp, .. },
+        ) => {
+            if stamp == sidecar_gen {
+                *state = SidecarGuiState::Synced {
+                    sidecar_gen,
+                    entries,
+                };
+                Vec::new()
+            } else {
+                let attempt = alloc_attempt(next_attempt);
+                *state = SidecarGuiState::Fetching {
+                    attempt,
+                    sidecar_gen: stamp,
+                    retries: 0,
+                    entries,
+                    pending_resync: None,
+                };
+                vec![SidecarGuiEffect::StartFetch {
+                    attempt,
+                    sidecar_gen: stamp,
+                }]
+            }
+        }
+        (
+            SidecarGuiState::Failed {
+                sidecar_gen,
+                entries,
+            },
+            SidecarGuiEvent::ObservedEligible { stamp, .. },
+        ) => {
+            if stamp == sidecar_gen {
+                *state = SidecarGuiState::Failed {
+                    sidecar_gen,
+                    entries,
+                };
+                Vec::new()
+            } else {
+                let attempt = alloc_attempt(next_attempt);
+                *state = SidecarGuiState::Fetching {
+                    attempt,
+                    sidecar_gen: stamp,
+                    retries: 0,
+                    entries,
+                    pending_resync: None,
+                };
+                vec![SidecarGuiEffect::StartFetch {
+                    attempt,
+                    sidecar_gen: stamp,
+                }]
+            }
+        }
+        (
+            SidecarGuiState::RetryWait {
+                sidecar_gen,
+                retries,
+                retry_at_ms,
+                entries,
+            },
+            SidecarGuiEvent::ObservedEligible { stamp, now_ms },
+        ) => {
+            if stamp != sidecar_gen {
+                let attempt = alloc_attempt(next_attempt);
+                *state = SidecarGuiState::Fetching {
+                    attempt,
+                    sidecar_gen: stamp,
+                    retries: 0,
+                    entries,
+                    pending_resync: None,
+                };
+                vec![SidecarGuiEffect::StartFetch {
+                    attempt,
+                    sidecar_gen: stamp,
+                }]
+            } else if now_ms >= retry_at_ms {
+                let attempt = alloc_attempt(next_attempt);
+                *state = SidecarGuiState::Fetching {
+                    attempt,
+                    sidecar_gen,
+                    retries,
+                    entries,
+                    pending_resync: None,
+                };
+                vec![SidecarGuiEffect::StartFetch {
+                    attempt,
+                    sidecar_gen,
+                }]
+            } else {
+                let delay_ms = retry_at_ms.saturating_sub(now_ms);
+                *state = SidecarGuiState::RetryWait {
+                    sidecar_gen,
+                    retries,
+                    retry_at_ms,
+                    entries,
+                };
+                vec![SidecarGuiEffect::ScheduleRetry { delay_ms }]
+            }
+        }
+        (prev, SidecarGuiEvent::ObservedUnavailable { stamp, reason }) => {
+            let already_same = matches!(
+                prev,
+                SidecarGuiState::Unavailable {
+                    observed_stamp,
+                    reason: prev_reason,
+                } if observed_stamp == stamp && prev_reason == reason
+            );
+            if already_same {
+                *state = prev;
+                return Vec::new();
+            }
+            let prev_entries = take_entries(prev);
+            let mut effects = Vec::new();
+            if reason == UnavailableReason::NoHomeDir {
+                effects.push(SidecarGuiEffect::Log(
+                    "sidecar GUI plugin discovery skipped: user home directory is unavailable"
+                        .to_owned(),
+                ));
+            }
+            if !prev_entries.is_empty() {
+                effects.push(SidecarGuiEffect::ApplyDiff(SidecarGuiDiff {
+                    removed: prev_entries.into_keys().collect(),
+                    ..Default::default()
+                }));
+            }
+            *state = SidecarGuiState::Unavailable {
+                observed_stamp: stamp,
+                reason,
+            };
+            effects
+        }
+        (
+            SidecarGuiState::Fetching {
+                attempt,
+                sidecar_gen,
+                retries,
+                entries,
+                pending_resync,
+            },
+            SidecarGuiEvent::ResyncRequested,
+        ) => {
+            *state = SidecarGuiState::Fetching {
+                attempt,
+                sidecar_gen,
+                retries,
+                entries,
+                pending_resync: Some(pending_resync.map_or(sidecar_gen, |p| p.max(sidecar_gen))),
+            };
+            Vec::new()
+        }
+        (prev, SidecarGuiEvent::ResyncRequested) => {
+            let entries = take_entries(prev);
+            *state = SidecarGuiState::ResyncQueued { entries };
+            Vec::new()
         }
         (
             SidecarGuiState::Fetching {
@@ -325,6 +581,7 @@ pub fn step(
                 attempt,
                 sidecar_gen,
                 error,
+                now_ms,
             },
         ) if cur == attempt => {
             let mut effects = vec![SidecarGuiEffect::Log(format!(
@@ -346,35 +603,22 @@ pub fn step(
             } else {
                 let next_retries = retries.saturating_add(1);
                 if next_retries <= MAX_RETRIES {
-                    effects.push(SidecarGuiEffect::ScheduleRetry {
+                    let delay_ms = retry_delay_ms(next_retries);
+                    effects.push(SidecarGuiEffect::ScheduleRetry { delay_ms });
+                    *state = SidecarGuiState::RetryWait {
                         sidecar_gen,
-                        delay_ms: retry_delay_ms(next_retries),
-                    });
+                        retries: next_retries,
+                        retry_at_ms: now_ms.saturating_add(delay_ms),
+                        entries,
+                    };
+                } else {
+                    *state = SidecarGuiState::Failed {
+                        sidecar_gen,
+                        entries,
+                    };
                 }
-                *state = SidecarGuiState::Backoff {
-                    sidecar_gen,
-                    retries: next_retries.min(MAX_RETRIES),
-                    entries,
-                };
             }
             effects
-        }
-        (prev, SidecarGuiEvent::Disconnected) => {
-            let removed: Vec<String> = match prev {
-                SidecarGuiState::Idle => Vec::new(),
-                SidecarGuiState::Fetching { entries, .. }
-                | SidecarGuiState::Synced { entries, .. }
-                | SidecarGuiState::Backoff { entries, .. } => entries.into_keys().collect(),
-            };
-            *state = SidecarGuiState::Idle;
-            if removed.is_empty() {
-                Vec::new()
-            } else {
-                vec![SidecarGuiEffect::ApplyDiff(SidecarGuiDiff {
-                    removed,
-                    ..Default::default()
-                })]
-            }
         }
         (other, _) => {
             *state = other;

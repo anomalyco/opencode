@@ -1,14 +1,15 @@
-//! Off-thread local-sidecar `/api/plugin` + `/api/plugin/gui` fetching, `sources::read` snapshot
-//! loading, provenance formatting, and deterministic ID collision handling.
+//! Off-thread local-sidecar `/api/plugin` + `/api/plugin/gui` fetching, required home-directory
+//! scoping, `sources::read` snapshot loading, provenance formatting, and stateless deterministic
+//! ID collision resolution over the complete fetched set.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use opencode_kit::client::PluginEndpoint;
 use opencode_kit::model::{PluginInfo, PluginSource, PluginState};
-use opencode_plugin_runtime::sidecar_gui::SidecarGuiEntry;
+use opencode_plugin_runtime::sidecar_gui::{SidecarGuiContent, SidecarGuiEntry};
 use opencode_plugin_spec::Manifest;
 use rune_psychoscript::LogLevel;
 
@@ -37,8 +38,11 @@ pub(super) enum FetchOutcome {
     },
 }
 
+/// Resolved, immutable snapshot of one `Tier::Package` plugin after deterministic collision
+/// resolution across the full sidecar inventory.
 #[derive(Clone)]
 pub(super) struct PackageSnapshot {
+    pub(super) server_id: String,
     pub(super) manifest: Manifest,
     pub(super) origin: Origin,
     pub(super) error: Option<String>,
@@ -58,6 +62,34 @@ impl PackageSnapshot {
             options: Some((*self.options).clone()),
             provenance: Some(self.provenance.clone()),
         }
+    }
+
+    pub(super) fn same_content(&self, other: &Self) -> bool {
+        self.server_id == other.server_id
+            && self.provenance == other.provenance
+            && self.error == other.error
+            && self.hash == other.hash
+            && self.origin.dir() == other.origin.dir()
+            && self.manifest.id == other.manifest.id
+            && self.manifest.version == other.manifest.version
+            && self.manifest.entry == other.manifest.entry
+            && self.manifest.app == other.manifest.app
+            && self.manifest.capabilities == other.manifest.capabilities
+            && *self.options == *other.options
+    }
+
+    pub(super) fn only_options_changed(&self, other: &Self) -> bool {
+        self.server_id == other.server_id
+            && self.error == other.error
+            && self.error.is_none()
+            && self.hash == other.hash
+            && self.origin.dir() == other.origin.dir()
+            && self.manifest.id == other.manifest.id
+            && self.manifest.version == other.manifest.version
+            && self.manifest.entry == other.manifest.entry
+            && self.manifest.app == other.manifest.app
+            && self.manifest.capabilities == other.manifest.capabilities
+            && *self.options != *other.options
     }
 }
 
@@ -95,30 +127,38 @@ pub(super) fn take_outcomes() -> Vec<FetchOutcome> {
     out
 }
 
+/// Resolves a required absolute user home directory for global-only sidecar discovery.
+/// Returns `None` if unavailable so discovery never falls back to an unscoped `dir: None`
+/// request that could leak an adopted daemon's working-directory `.opencode/opencode.json`.
+pub(super) fn require_home_dir() -> Option<String> {
+    let home = crate::dirs::home();
+    let trimmed = home.trim();
+    if trimmed.is_empty() || !Path::new(trimmed).is_absolute() {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
 pub(super) fn spawn_fetch(
     server: opencode_kit::client::Server,
+    home_dir: String,
     attempt: u64,
     sidecar_gen: u64,
     waker: Option<rune::Waker>,
 ) {
-    // Always scope discovery to the user's home directory so an adopted `service.json` daemon
-    // whose `process.cwd()` is an untrusted repo never leaks project `.opencode/opencode.json`
-    // plugins into global GUI discovery.
-    let home = crate::dirs::home();
-    let dir = (!home.is_empty()).then_some(home);
     tasks::run(move || {
-        let outcome = fetch_on_worker(&server, dir.as_deref(), attempt, sidecar_gen);
+        let outcome = fetch_on_worker(&server, &home_dir, attempt, sidecar_gen);
         push_outcome(outcome, waker.as_ref());
     });
 }
 
 fn fetch_on_worker(
     server: &opencode_kit::client::Server,
-    dir: Option<&str>,
+    home_dir: &str,
     attempt: u64,
     sidecar_gen: u64,
 ) -> FetchOutcome {
-    let plugins = match server.list_plugins(dir) {
+    let plugins = match server.list_plugins(Some(home_dir)) {
         Ok(PluginEndpoint::Supported(list)) => list,
         Ok(PluginEndpoint::Unsupported) => {
             return FetchOutcome::Unsupported {
@@ -147,7 +187,7 @@ fn fetch_on_worker(
 
     let mut packages = Vec::with_capacity(candidates.len());
     for (server_id, provenance) in candidates {
-        match server.plugin_gui(dir, &server_id) {
+        match server.plugin_gui(Some(home_dir), &server_id) {
             Ok(PluginEndpoint::Unsupported) => {
                 return FetchOutcome::Unsupported {
                     attempt,
@@ -165,6 +205,16 @@ fn fetch_on_worker(
                     Path::new(&desc.directory),
                     &desc.options,
                 );
+                let content = match &found.error {
+                    Some(err) => SidecarGuiContent::Unreadable { error: err.clone() },
+                    None => SidecarGuiContent::Ready {
+                        manifest_id: found.manifest.id.clone(),
+                        content_hash: found
+                            .hash
+                            .clone()
+                            .unwrap_or_else(|| found.origin.content_hash()),
+                    },
+                };
                 packages.push(FetchedPackage {
                     entry: SidecarGuiEntry {
                         server_id,
@@ -173,6 +223,7 @@ fn fetch_on_worker(
                         manifest: desc.manifest,
                         revision: desc.revision,
                         options: desc.options,
+                        content,
                     },
                     found,
                 });
@@ -209,7 +260,7 @@ fn format_provenance(info: &PluginInfo, server_id: &str) -> String {
     }
 }
 
-pub(super) fn read_package_folder(
+fn read_package_folder(
     server_id: &str,
     provenance: &str,
     dir: &Path,
@@ -240,7 +291,6 @@ pub(super) fn read_package_folder(
     }
 }
 
-
 fn sanitize_id(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {
@@ -258,71 +308,115 @@ fn sanitize_id(raw: &str) -> String {
     }
 }
 
-fn conflict_plugin_id(server_id: &str, claimed: &BTreeMap<String, String>) -> String {
+fn alloc_refusal_id(
+    server_id: &str,
+    claimed_real: &BTreeMap<String, String>,
+    reserved_refusals: &mut BTreeSet<String>,
+) -> String {
     let base = format!("pkg-conflict-{}", sanitize_id(server_id));
-    if !claimed.contains_key(&base) && !sources::builtin_ids().any(|b| b == base) {
+    let is_free = |cand: &str, real: &BTreeMap<String, String>, refused: &BTreeSet<String>| {
+        !real.contains_key(cand)
+            && !refused.contains(cand)
+            && cand != "opencode"
+            && !sources::builtin_ids().any(|b| b == cand)
+    };
+    if is_free(&base, claimed_real, reserved_refusals) {
+        reserved_refusals.insert(base.clone());
         return base;
     }
     for n in 2usize.. {
         let candidate = format!("{base}-{n}");
-        if !claimed.contains_key(&candidate) && !sources::builtin_ids().any(|b| b == candidate) {
+        if is_free(&candidate, claimed_real, reserved_refusals) {
+            reserved_refusals.insert(candidate.clone());
             return candidate;
         }
     }
     base
 }
 
-pub(super) fn build_snapshot(
-    entry: &SidecarGuiEntry,
-    found: sources::Found,
-    claimed_ids: &mut BTreeMap<String, String>,
-) -> (String, PackageSnapshot) {
-    let raw_id = found.manifest.id.clone();
-    let is_builtin =
-        raw_id == "opencode" || sources::builtin_ids().any(|b| b == raw_id.as_str());
-    let dup_owner = claimed_ids
-        .get(&raw_id)
-        .filter(|owner| owner.as_str() != entry.server_id.as_str())
-        .cloned();
+/// Resolves plugin ID ownership deterministically from the complete current fetched set in
+/// sorted `server_id` order (completely independent of discovery history).
+///
+/// Real manifest IDs and generated refusal IDs are reserved in separate maps so:
+/// - When a winning claimant disappears, an unchanged duplicate survivor is immediately unblocked.
+/// - Adding a lexically earlier claimant later yields the exact same ownership as a cold start.
+/// - Two refused/colliding packages never receive the same synthetic refusal ID.
+pub(super) fn resolve_packages(
+    fetched: &BTreeMap<String, FetchedPackage>,
+    log_conflicts: bool,
+) -> BTreeMap<String, PackageSnapshot> {
+    let mut claimed_real: BTreeMap<String, String> = BTreeMap::new();
+    let mut reserved_refusals: BTreeSet<String> = BTreeSet::new();
+    let mut resolved: BTreeMap<String, PackageSnapshot> = BTreeMap::new();
 
-    let (plugin_id, manifest, error, hash) = if is_builtin {
-        let cid = conflict_plugin_id(&entry.server_id, claimed_ids);
-        let msg = format!(
-            "Package {} declared id {:?}, which conflicts with a built-in plugin",
-            entry.provenance, raw_id
-        );
-        console::push(&cid, LogLevel::Error, &msg);
-        let mut m = found.manifest;
-        m.id = cid.clone();
-        (cid, m, Some(msg), None)
-    } else if let Some(owner) = dup_owner {
-        let cid = conflict_plugin_id(&entry.server_id, claimed_ids);
-        let msg = format!(
-            "Package {} declared duplicate id {:?} (already claimed by {owner})",
-            entry.provenance, raw_id
-        );
-        console::push(&cid, LogLevel::Error, &msg);
-        let mut m = found.manifest;
-        m.id = cid.clone();
-        (cid, m, Some(msg), None)
-    } else {
-        claimed_ids.insert(raw_id.clone(), entry.server_id.clone());
-        (raw_id, found.manifest, found.error, found.hash)
-    };
+    for (server_id, pkg) in fetched {
+        let found = &pkg.found;
+        let entry = &pkg.entry;
+        let raw_id = found.manifest.id.as_str();
+        let is_builtin = raw_id == "opencode" || sources::builtin_ids().any(|b| b == raw_id);
 
-    let options = Arc::new(
-        found
-            .options
-            .unwrap_or_else(|| serde_json::Value::Object(Default::default())),
-    );
-    let provenance = found.provenance.unwrap_or_else(|| entry.provenance.clone());
-    let snapshot = PackageSnapshot {
-        manifest,
-        origin: found.origin,
-        error,
-        hash,
-        options,
-        provenance,
-    };
-    (plugin_id, snapshot)
+        let (plugin_id, manifest, error, hash) = if let Some(ref read_err) = found.error {
+            let cid = alloc_refusal_id(server_id, &claimed_real, &mut reserved_refusals);
+            let mut m = found.manifest.clone();
+            m.id = cid.clone();
+            (cid, m, Some(read_err.clone()), None)
+        } else if is_builtin {
+            let cid = alloc_refusal_id(server_id, &claimed_real, &mut reserved_refusals);
+            let msg = format!(
+                "Package {} declared id {:?}, which conflicts with a built-in plugin",
+                entry.provenance, raw_id
+            );
+            if log_conflicts {
+                console::push(&cid, LogLevel::Error, &msg);
+            }
+            let mut m = found.manifest.clone();
+            m.id = cid.clone();
+            (cid, m, Some(msg), None)
+        } else if let Some(owner) = claimed_real.get(raw_id) {
+            let cid = alloc_refusal_id(server_id, &claimed_real, &mut reserved_refusals);
+            let msg = format!(
+                "Package {} declared duplicate id {:?} (already claimed by {owner})",
+                entry.provenance, raw_id
+            );
+            if log_conflicts {
+                console::push(&cid, LogLevel::Error, &msg);
+            }
+            let mut m = found.manifest.clone();
+            m.id = cid.clone();
+            (cid, m, Some(msg), None)
+        } else {
+            claimed_real.insert(raw_id.to_owned(), server_id.clone());
+            (
+                raw_id.to_owned(),
+                found.manifest.clone(),
+                None,
+                found.hash.clone(),
+            )
+        };
+
+        let options = Arc::new(
+            found
+                .options
+                .clone()
+                .unwrap_or_else(|| serde_json::Value::Object(Default::default())),
+        );
+        let provenance = found
+            .provenance
+            .clone()
+            .unwrap_or_else(|| entry.provenance.clone());
+        resolved.insert(
+            plugin_id,
+            PackageSnapshot {
+                server_id: server_id.clone(),
+                manifest,
+                origin: found.origin.clone(),
+                error,
+                hash,
+                options,
+                provenance,
+            },
+        );
+    }
+
+    resolved
 }

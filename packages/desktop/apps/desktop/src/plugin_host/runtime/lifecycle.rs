@@ -530,8 +530,21 @@ pub fn poll(app: &mut App, fresh: bool, transcript_fresh: bool, watched_stamp: u
                 requests::step_flyout(app, None, FlyoutEvent::AimDue { attempt }, tx);
                 post_c = true;
             }
-            for (plugin_id, event) in app.plugins.watcher.as_ref().map(hot::Watcher::take).unwrap_or_default() {
-                let Some(i) = app.plugins.find(&plugin_id) else { continue };
+            for (plugin_id, watched_dir, event) in app.plugins.watcher.as_ref().map(hot::Watcher::take).unwrap_or_default() {
+                let Some(i) = app.plugins.list.iter().position(|p| {
+                    p.manifest.id == plugin_id
+                        && !matches!(p.life, Life::Refused(_))
+                        && p.origin.dir() == Some(watched_dir.as_path())
+                }) else {
+                    continue;
+                };
+                if app.plugins.list[i].tier == crate::plugin_host::Tier::Package {
+                    if matches!(event, opencode_plugin_runtime::machines::HotEvent::Compiled(_)) {
+                        super::sidecar::request_resync(app);
+                        post_c = true;
+                    }
+                    continue;
+                }
                 let hot = std::mem::replace(&mut app.plugins.list[i].hot, Hot::Idle);
                 let (hot, effects) = hot.step(event);
                 app.plugins.list[i].hot = hot;

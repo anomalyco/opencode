@@ -4,10 +4,12 @@
 //! Strictly native-only and local-sidecar-only in V1:
 //! - On `wasm32`, this module is a zero-cost no-op stub.
 //! - On native builds, it queries `servers::runtime::own_server()` only when
-//!   `servers::runtime::is_local_sidecar(&ServerKey::sidecar())`, `app.live()`, and
-//!   `!flag("--no-plugins")`, passing the local user's home directory as `location[directory]` so
-//!   an adopted `service.json` daemon started inside an untrusted repo never leaks project
+//!   `servers::runtime::is_local_sidecar(&ServerKey::sidecar())`, `app.live()`,
+//!   `!flag("--no-plugins")`, and a valid absolute user home directory is available so an adopted
+//!   `service.json` daemon started inside an untrusted repo never leaks project
 //!   `.opencode/opencode.json` plugins into global GUI discovery.
+//! - Every lifecycle phase (`Unstarted`, `Unavailable`, `Fetching`, `Synced`, `RetryWait`,
+//!   `Failed`, `ResyncQueued`) lives inside [`opencode_plugin_runtime::sidecar_gui::SidecarGuiMachine`].
 //! - Remote servers never run `/api/plugin/gui`; observing `features.gui == true` or
 //!   `plugin.updated` on a remote server logs a single diagnostic notice per server key.
 
@@ -43,40 +45,45 @@ mod imp {
     pub(crate) fn on_plugins_updated(_app: &mut App, _server: &ServerKey) {}
 
     #[inline]
+    pub(crate) fn request_resync(_app: &mut App) {}
+
+    #[inline]
     pub(crate) fn note_remote_gui_server(_server: &ServerKey) {}
+
+    #[inline]
+    pub(crate) fn on_package_teardown_completed() {}
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 mod imp {
     use std::cell::{Cell, RefCell};
     use std::collections::{BTreeMap, BTreeSet};
-    use std::path::Path;
+    use std::sync::OnceLock;
     use std::time::Duration;
 
     use opencode_kit::servers::ServerKey;
     use opencode_plugin_runtime::sidecar_gui::{
-        SidecarGuiDiff, SidecarGuiEffect, SidecarGuiEvent, SidecarGuiMachine, SidecarGuiState,
+        SidecarGuiEffect, SidecarGuiEvent, SidecarGuiMachine, UnavailableReason,
     };
     use rune::Tx;
     use rune::time::Instant;
     use rune_psychoscript::LogLevel;
 
     use super::fetch::{
-        self, FetchOutcome, PackageSnapshot, build_snapshot, read_package_folder, spawn_fetch,
-        take_outcomes,
+        self, FetchOutcome, FetchedPackage, PackageSnapshot, require_home_dir, resolve_packages,
+        spawn_fetch, take_outcomes,
     };
     use super::reconcile::reconcile_window_packages;
     use super::super::lifecycle::{reap, sync};
-    use super::super::{poll_state, sources};
+    use super::super::{app_half, poll_state};
     use crate::App;
-    use crate::plugin_host::console;
+    use crate::plugin_host::{Life, Tier, Trust, console};
 
-    /// Per-window sync watermark stored in `opencode_kernel::StateSlots` (zero fields on `App`).
+    /// Per-window reconciliation watermark stored in `opencode_kernel::StateSlots` (zero fields
+    /// added to `struct App`).
     #[derive(Default)]
     pub(crate) struct WindowSidecarSync {
         applied_rev: Cell<u64>,
-        last_sidecar_stamp: Cell<u64>,
-        initial_synced: Cell<bool>,
         pub(super) applied_versions: RefCell<BTreeMap<String, u64>>,
     }
 
@@ -85,7 +92,6 @@ mod imp {
         opencode_kernel::Slot::new();
 
     struct ActivePackage {
-        plugin_id: String,
         snapshot: PackageSnapshot,
         version: u64,
     }
@@ -95,44 +101,73 @@ mod imp {
         machine: SidecarGuiMachine,
         snapshot_rev: u64,
         next_pkg_version: u64,
-        /// `server_id -> ActivePackage`
+        /// Latest complete off-thread fetched set (`server_id -> FetchedPackage`).
+        fetched: BTreeMap<String, FetchedPackage>,
+        /// Stateless deterministic resolution of `fetched` (`plugin_id -> ActivePackage`).
         packages: BTreeMap<String, ActivePackage>,
-        /// `manifest.id -> server_id` for collision detection across npm packages.
-        claimed_ids: BTreeMap<String, String>,
-        /// Next retry deadline armed by `SidecarGuiEffect::ScheduleRetry`.
-        retry_due: Option<(u64, Instant)>,
         /// Remote server keys already logged once for unsupported remote GUI plugins.
         noted_remote_servers: BTreeSet<ServerKey>,
-        /// Pending explicit resync requested via `plugin.updated`.
-        resync_requested: bool,
     }
 
     thread_local! {
         static COORD: RefCell<Coordinator> = RefCell::new(Coordinator::default());
     }
 
-    fn sidecar_eligible(app: &App) -> Option<(opencode_kit::client::Server, u64)> {
-        if crate::flag("--no-plugins")
-            || !app.live()
-            || !app.plugins.boot.is_started()
-            || !app.plugins.records_known
-        {
-            return None;
-        }
+    fn now_ms() -> u64 {
+        static EPOCH: OnceLock<Instant> = OnceLock::new();
+        let start = *EPOCH.get_or_init(Instant::now);
+        u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    enum SidecarTarget {
+        Eligible {
+            server: opencode_kit::client::Server,
+            home_dir: String,
+            stamp: u64,
+        },
+        Unavailable {
+            stamp: u64,
+            reason: UnavailableReason,
+        },
+    }
+
+    fn inspect_sidecar_target() -> SidecarTarget {
+        let stamp = crate::servers::runtime::sidecar_stamp();
         if !crate::servers::runtime::is_local_sidecar(&ServerKey::sidecar()) {
-            return None;
+            return SidecarTarget::Unavailable {
+                stamp,
+                reason: UnavailableReason::NoLocalSidecar,
+            };
         }
-        let own = crate::servers::runtime::own_server()?;
-        if !own.is_local() {
-            return None;
+        let Some(server) = crate::servers::runtime::own_server().filter(|s| s.is_local()) else {
+            return SidecarTarget::Unavailable {
+                stamp,
+                reason: UnavailableReason::NoLocalSidecar,
+            };
+        };
+        let Some(home_dir) = require_home_dir() else {
+            return SidecarTarget::Unavailable {
+                stamp,
+                reason: UnavailableReason::NoHomeDir,
+            };
+        };
+        SidecarTarget::Eligible {
+            server,
+            home_dir,
+            stamp,
         }
-        Some((own, crate::servers::runtime::sidecar_stamp()))
     }
 
     /// Cheap O(1) check used by `poll_state/quiescence.rs` so sidecar GUI completions, retries,
-    /// `sidecar_stamp` changes, or unapplied cross-window snapshots break quiescence immediately.
+    /// `sidecar_stamp` changes, or unapplied cross-window snapshots break quiescence immediately,
+    /// while settled `Synced` and settled `Unavailable` (remote-only) windows stay quiescent at 0%.
     pub(crate) fn has_pending_work(app: &App) -> bool {
         if crate::flag("--no-plugins") || !app.live() {
+            return false;
+        }
+        let ready = rune::Tracked::untracked(&app.plugins).boot.is_started()
+            && rune::Tracked::untracked(&app.plugins).records_known;
+        if !ready {
             return false;
         }
         if fetch::has_pending_outcomes() {
@@ -142,15 +177,9 @@ mod imp {
             return false;
         };
         let stamp = crate::servers::runtime::sidecar_stamp();
-        let ready = rune::Tracked::untracked(&app.plugins).boot.is_started()
-            && rune::Tracked::untracked(&app.plugins).records_known;
-        if ready && (!slot.initial_synced.get() || slot.last_sidecar_stamp.get() != stamp) {
-            return true;
-        }
+        let ms = now_ms();
         COORD.with_borrow(|c| {
-            c.resync_requested
-                || slot.applied_rev.get() != c.snapshot_rev
-                || c.retry_due.is_some_and(|(_, at)| Instant::now() >= at)
+            slot.applied_rev.get() != c.snapshot_rev || c.machine.needs_poll(stamp, ms)
         })
     }
 
@@ -160,14 +189,26 @@ mod imp {
             return;
         }
         if crate::servers::runtime::is_local_sidecar(server) {
-            COORD.with_borrow_mut(|c| c.resync_requested = true);
-            poll_state::mark_dirty(app);
-            if let Some(w) = &app.plugins.waker {
-                w();
-            }
+            request_resync(app);
         } else {
             log_remote_unsupported_once(server);
         }
+    }
+
+    /// Queues an explicit local-sidecar GUI resync (triggered by SSE `plugin.updated` or a
+    /// watched `Tier::Package` folder changing on disk).
+    pub(crate) fn request_resync(app: &mut App) {
+        if crate::flag("--no-plugins") {
+            return;
+        }
+        COORD.with_borrow_mut(|c| {
+            let _ = c.machine.step(SidecarGuiEvent::ResyncRequested);
+        });
+        poll_state::mark_dirty(app);
+        if let Some(w) = &app.plugins.waker {
+            w();
+        }
+        crate::windows::wake_all_windows();
     }
 
     /// Logs a single diagnostic notice once per remote server key (must be called on the UI
@@ -177,6 +218,15 @@ mod imp {
         if !crate::servers::runtime::is_local_sidecar(server) {
             log_remote_unsupported_once(server);
         }
+    }
+
+    /// Called by `sync::finish_completed_teardowns` once a `PackageOnly` teardown barrier finishes
+    /// across all live windows so waiting replacements adopt immediately.
+    pub(crate) fn on_package_teardown_completed() {
+        COORD.with_borrow_mut(|c| {
+            c.snapshot_rev = c.snapshot_rev.wrapping_add(1).max(1);
+        });
+        crate::windows::wake_all_windows();
     }
 
     fn log_remote_unsupported_once(server: &ServerKey) {
@@ -193,7 +243,7 @@ mod imp {
     }
 
     /// Polls local-sidecar GUI plugin synchronization and reconciles this window's `Tier::Package`
-    /// plugins with the coordinator's active snapshot.
+    /// plugins with the coordinator's resolved snapshot.
     pub(crate) fn poll_window(app: &mut App, tx: &mut Tx) -> bool {
         if crate::flag("--no-plugins")
             || !app.live()
@@ -203,6 +253,7 @@ mod imp {
             return false;
         }
         let mut changed = false;
+        let ms = now_ms();
 
         // 1. Drain completed background fetches first.
         for outcome in take_outcomes() {
@@ -212,34 +263,32 @@ mod imp {
                     sidecar_gen,
                     packages,
                 } => {
-                    let mut fetched_map: BTreeMap<String, sources::Found> = BTreeMap::new();
+                    let mut fetched_map: BTreeMap<String, FetchedPackage> = BTreeMap::new();
                     let mut entries = Vec::with_capacity(packages.len());
                     for pkg in packages {
-                        fetched_map.insert(pkg.entry.server_id.clone(), pkg.found);
-                        entries.push(pkg.entry);
+                        entries.push(pkg.entry.clone());
+                        fetched_map.insert(pkg.entry.server_id.clone(), pkg);
                     }
                     let effects = COORD.with_borrow_mut(|c| {
-                        c.retry_due = None;
                         c.machine.step(SidecarGuiEvent::Fetched {
                             attempt,
                             sidecar_gen,
                             entries,
                         })
                     });
-                    changed |= run_effects(app, effects, Some(&mut fetched_map), tx);
+                    changed |= run_effects(app, effects, Some(fetched_map), tx);
                 }
                 FetchOutcome::Unsupported {
                     attempt,
                     sidecar_gen,
                 } => {
                     let effects = COORD.with_borrow_mut(|c| {
-                        c.retry_due = None;
                         c.machine.step(SidecarGuiEvent::Unsupported {
                             attempt,
                             sidecar_gen,
                         })
                     });
-                    changed |= run_effects(app, effects, None, tx);
+                    changed |= run_effects(app, effects, Some(BTreeMap::new()), tx);
                 }
                 FetchOutcome::Failed {
                     attempt,
@@ -251,6 +300,7 @@ mod imp {
                             attempt,
                             sidecar_gen,
                             error,
+                            now_ms: ms,
                         })
                     });
                     changed |= run_effects(app, effects, None, tx);
@@ -258,70 +308,21 @@ mod imp {
             }
         }
 
-        // 2. Check sidecar eligibility, generation changes, explicit resyncs, and retry timers.
-        match sidecar_eligible(app) {
-            Some((_own, stamp)) => {
-                let (need_sync, due_retry) = {
-                    let slot = app.kernel.slots.untracked(&SIDECAR_GUI_SYNC);
-                    let first = !slot.initial_synced.get();
-                    let stamp_moved = slot.last_sidecar_stamp.get() != stamp;
-                    slot.initial_synced.set(true);
-                    slot.last_sidecar_stamp.set(stamp);
-                    COORD.with_borrow_mut(|c| {
-                        let explicit = std::mem::take(&mut c.resync_requested);
-                        let state_needs = match c.machine.state() {
-                            SidecarGuiState::Idle => true,
-                            SidecarGuiState::Synced { sidecar_gen, .. }
-                            | SidecarGuiState::Backoff { sidecar_gen, .. }
-                            | SidecarGuiState::Fetching { sidecar_gen, .. } => {
-                                *sidecar_gen != stamp
-                            }
-                        };
-                        let sync_now = explicit || ((first || stamp_moved) && state_needs);
-                        let retry = if !sync_now {
-                            match c.retry_due {
-                                Some((retry_gen, at)) if Instant::now() >= at => {
-                                    c.retry_due = None;
-                                    Some(retry_gen)
-                                }
-                                Some((_, at)) => {
-                                    tx.wake_after(at.saturating_duration_since(Instant::now()));
-                                    None
-                                }
-                                None => None,
-                            }
-                        } else {
-                            c.retry_due = None;
-                            None
-                        };
-                        (sync_now, retry)
-                    })
-                };
-                if need_sync {
-                    let effects = COORD.with_borrow_mut(|c| {
-                        c.machine
-                            .step(SidecarGuiEvent::SyncRequested { sidecar_gen: stamp })
-                    });
-                    changed |= run_effects(app, effects, None, tx);
-                } else if let Some(retry_gen) = due_retry {
-                    let effects = COORD.with_borrow_mut(|c| {
-                        c.machine
-                            .step(SidecarGuiEvent::RetryDue { sidecar_gen: retry_gen })
-                    });
-                    changed |= run_effects(app, effects, None, tx);
-                }
-            }
-            None => {
+        // 2. Drive the explicit machine from the current sidecar & home-directory observation.
+        match inspect_sidecar_target() {
+            SidecarTarget::Eligible { stamp, .. } => {
                 let effects = COORD.with_borrow_mut(|c| {
-                    c.retry_due = None;
-                    c.resync_requested = false;
-                    if matches!(c.machine.state(), SidecarGuiState::Idle) {
-                        Vec::new()
-                    } else {
-                        c.machine.step(SidecarGuiEvent::Disconnected)
-                    }
+                    c.machine
+                        .step(SidecarGuiEvent::ObservedEligible { stamp, now_ms: ms })
                 });
                 changed |= run_effects(app, effects, None, tx);
+            }
+            SidecarTarget::Unavailable { stamp, reason } => {
+                let effects = COORD.with_borrow_mut(|c| {
+                    c.machine
+                        .step(SidecarGuiEvent::ObservedUnavailable { stamp, reason })
+                });
+                changed |= run_effects(app, effects, Some(BTreeMap::new()), tx);
             }
         }
 
@@ -331,8 +332,8 @@ mod imp {
         if applied_rev != target_rev {
             let desired: Vec<(String, PackageSnapshot, u64)> = COORD.with_borrow(|c| {
                 c.packages
-                    .values()
-                    .map(|p| (p.plugin_id.clone(), p.snapshot.clone(), p.version))
+                    .iter()
+                    .map(|(id, p)| (id.clone(), p.snapshot.clone(), p.version))
                     .collect()
             });
             changed |= reconcile_window_packages(app, desired);
@@ -353,7 +354,7 @@ mod imp {
     fn run_effects(
         app: &mut App,
         effects: Vec<SidecarGuiEffect>,
-        mut fetched: Option<&mut BTreeMap<String, sources::Found>>,
+        mut fetched: Option<BTreeMap<String, FetchedPackage>>,
         tx: &mut Tx,
     ) -> bool {
         let mut changed = false;
@@ -362,21 +363,25 @@ mod imp {
                 SidecarGuiEffect::StartFetch {
                     attempt,
                     sidecar_gen,
-                } => {
-                    if let Some((own, _)) = sidecar_eligible(app) {
-                        spawn_fetch(own, attempt, sidecar_gen, app.plugins.waker.clone());
+                } => match inspect_sidecar_target() {
+                    SidecarTarget::Eligible {
+                        server, home_dir, ..
+                    } => spawn_fetch(server, home_dir, attempt, sidecar_gen, app.plugins.waker.clone()),
+                    SidecarTarget::Unavailable { stamp, reason } => {
+                        let follow = COORD.with_borrow_mut(|c| {
+                            c.machine
+                                .step(SidecarGuiEvent::ObservedUnavailable { stamp, reason })
+                        });
+                        changed |= run_effects(app, follow, Some(BTreeMap::new()), tx);
+                    }
+                },
+                SidecarGuiEffect::ApplyDiff(_) => {
+                    if let Some(next_fetched) = fetched.take() {
+                        changed |= apply_complete_snapshot(app, next_fetched);
                     }
                 }
-                SidecarGuiEffect::ApplyDiff(diff) => {
-                    changed |= apply_diff(app, diff, fetched.as_deref_mut());
-                }
-                SidecarGuiEffect::ScheduleRetry {
-                    sidecar_gen,
-                    delay_ms,
-                } => {
-                    let dur = Duration::from_millis(delay_ms);
-                    COORD.with_borrow_mut(|c| c.retry_due = Some((sidecar_gen, Instant::now() + dur)));
-                    tx.wake_after(dur);
+                SidecarGuiEffect::ScheduleRetry { delay_ms } => {
+                    tx.wake_after(Duration::from_millis(delay_ms));
                 }
                 SidecarGuiEffect::Log(msg) => {
                     eprintln!("plugins: {msg}");
@@ -386,98 +391,109 @@ mod imp {
         changed
     }
 
-    fn apply_diff(
+    fn apply_complete_snapshot(
         app: &mut App,
-        diff: SidecarGuiDiff,
-        mut fetched: Option<&mut BTreeMap<String, sources::Found>>,
+        next_fetched: BTreeMap<String, FetchedPackage>,
     ) -> bool {
+        let next_resolved = resolve_packages(&next_fetched, true);
         let mut removed_ids: Vec<String> = Vec::new();
-        let mut added_or_updated_ids: Vec<String> = Vec::new();
+        let mut added_ids: Vec<String> = Vec::new();
+        let mut replaced: Vec<(String, bool, bool)> = Vec::new(); // (id, only_options, now_refused)
 
         COORD.with_borrow_mut(|c| {
-            for server_id in &diff.removed {
-                if let Some(old) = c.packages.remove(server_id) {
-                    if c.claimed_ids.get(&old.plugin_id).map(String::as_str)
-                        == Some(server_id.as_str())
-                    {
-                        c.claimed_ids.remove(&old.plugin_id);
+            let prev_packages = std::mem::take(&mut c.packages);
+            c.fetched = next_fetched;
+
+            for (id, _) in &prev_packages {
+                if !next_resolved.contains_key(id) {
+                    removed_ids.push(id.clone());
+                }
+            }
+
+            let mut updated_packages = BTreeMap::new();
+            for (id, next_snap) in next_resolved {
+                match prev_packages.get(&id) {
+                    None => {
+                        c.next_pkg_version = c.next_pkg_version.wrapping_add(1).max(1);
+                        let version = c.next_pkg_version;
+                        added_ids.push(id.clone());
+                        updated_packages.insert(
+                            id,
+                            ActivePackage {
+                                snapshot: next_snap,
+                                version,
+                            },
+                        );
                     }
-                    removed_ids.push(old.plugin_id);
+                    Some(prev) if prev.snapshot.same_content(&next_snap) => {
+                        updated_packages.insert(
+                            id,
+                            ActivePackage {
+                                snapshot: prev.snapshot.clone(),
+                                version: prev.version,
+                            },
+                        );
+                    }
+                    Some(prev) => {
+                        let only_opts = prev.snapshot.only_options_changed(&next_snap);
+                        let now_refused = next_snap.error.is_some();
+                        c.next_pkg_version = c.next_pkg_version.wrapping_add(1).max(1);
+                        let version = c.next_pkg_version;
+                        replaced.push((id.clone(), only_opts, now_refused));
+                        updated_packages.insert(
+                            id,
+                            ActivePackage {
+                                snapshot: next_snap,
+                                version,
+                            },
+                        );
+                    }
                 }
             }
-            for entry in &diff.updated {
-                let found = fetched
-                    .as_deref_mut()
-                    .and_then(|m| m.remove(&entry.server_id))
-                    .unwrap_or_else(|| {
-                        read_package_folder(
-                            &entry.server_id,
-                            &entry.provenance,
-                            Path::new(&entry.directory),
-                            &entry.options,
-                        )
-                    });
-                let old_id = c.packages.get(&entry.server_id).map(|p| p.plugin_id.clone());
-                if let Some(ref oid) = old_id
-                    && c.claimed_ids.get(oid).map(String::as_str) == Some(entry.server_id.as_str())
-                {
-                    c.claimed_ids.remove(oid);
-                }
-                let (plugin_id, snapshot) = build_snapshot(entry, found, &mut c.claimed_ids);
-                if let Some(oid) = old_id
-                    && oid != plugin_id
-                {
-                    removed_ids.push(oid);
-                }
-                c.next_pkg_version = c.next_pkg_version.wrapping_add(1).max(1);
-                let version = c.next_pkg_version;
-                added_or_updated_ids.push(plugin_id.clone());
-                c.packages.insert(
-                    entry.server_id.clone(),
-                    ActivePackage {
-                        plugin_id,
-                        snapshot,
-                        version,
-                    },
-                );
-            }
-            for entry in &diff.added {
-                let found = fetched
-                    .as_deref_mut()
-                    .and_then(|m| m.remove(&entry.server_id))
-                    .unwrap_or_else(|| {
-                        read_package_folder(
-                            &entry.server_id,
-                            &entry.provenance,
-                            Path::new(&entry.directory),
-                            &entry.options,
-                        )
-                    });
-                let (plugin_id, snapshot) = build_snapshot(entry, found, &mut c.claimed_ids);
-                c.next_pkg_version = c.next_pkg_version.wrapping_add(1).max(1);
-                let version = c.next_pkg_version;
-                added_or_updated_ids.push(plugin_id.clone());
-                c.packages.insert(
-                    entry.server_id.clone(),
-                    ActivePackage {
-                        plugin_id,
-                        snapshot,
-                        version,
-                    },
-                );
-            }
+
+            c.packages = updated_packages;
             c.snapshot_rev = c.snapshot_rev.wrapping_add(1).max(1);
         });
 
         let mut changed = false;
+
         for id in &removed_ids {
-            changed |= reap::remove_package_plugin(app, id);
-            sync::broadcast_package_removed(app, id);
+            let had_local = reap::remove_package_plugin(app, id);
+            changed |= had_local;
+            sync::broadcast_package_removed(app, id, had_local);
         }
-        for id in &added_or_updated_ids {
+
+        for (id, only_opts, now_refused) in &replaced {
+            // Preserve `Trust::Deferred` / `AwaitingTrust` / `Disabled` without triggering a
+            // cross-window teardown when only `options` changed on a non-running package.
+            let skip_teardown = *only_opts
+                && app_half::find(id).is_none_or(|a| a.half.tier != Tier::Package)
+                && app.plugins.find(id).is_some_and(|idx| {
+                    app.plugins.list[idx].tier == Tier::Package
+                        && matches!(
+                            app.plugins.list[idx].life,
+                            Life::AwaitingTrust | Life::Disabled
+                        )
+                        && matches!(
+                            app.plugins.list[idx].trust,
+                            Trust::Unknown { .. } | Trust::Deferred { .. }
+                        )
+                });
+            if skip_teardown {
+                sync::clear_package_removed(id);
+                continue;
+            }
+            // Coordinate replacement once across every live window + shared `Tier::Package` app half.
+            let had_local = reap::remove_package_plugin(app, id);
+            changed |= had_local;
+            sync::broadcast_package_replacing(app, id, *now_refused || !*only_opts, had_local);
+        }
+
+        for id in &added_ids {
             sync::clear_package_removed(id);
         }
-        if !removed_ids.is_empty() || !added_or_updated_ids.is_empty() {
+
+        if !removed_ids.is_empty() || !replaced.is_empty() || !added_ids.is_empty() {
             crate::windows::wake_all_windows();
         }
         changed
@@ -485,5 +501,6 @@ mod imp {
 }
 
 pub(crate) use imp::{
-    SIDECAR_GUI_SYNC, has_pending_work, note_remote_gui_server, on_plugins_updated, poll_window,
+    SIDECAR_GUI_SYNC, has_pending_work, note_remote_gui_server, on_package_teardown_completed,
+    on_plugins_updated, poll_window, request_resync,
 };

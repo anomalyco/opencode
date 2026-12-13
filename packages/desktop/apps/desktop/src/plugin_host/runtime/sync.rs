@@ -68,9 +68,30 @@ mod imp {
     }
 
     #[inline]
-    pub(crate) fn broadcast_package_removed(_sender: &App, id: &str) {
-        app_half::stop(id);
-        server_sources::forget(id);
+    pub(crate) fn broadcast_package_removed(_sender: &App, id: &str, had_package_window: bool) {
+        let stopped = app_half::find(id).is_some_and(|a| a.half.tier == crate::plugin_host::Tier::Package);
+        if stopped {
+            app_half::stop(id);
+        }
+        if (stopped || had_package_window) && app_half::find(id).is_none() {
+            server_sources::forget(id);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn broadcast_package_replacing(
+        _sender: &App,
+        id: &str,
+        forget_server_sources: bool,
+        had_package_window: bool,
+    ) {
+        let stopped = app_half::find(id).is_some_and(|a| a.half.tier == crate::plugin_host::Tier::Package);
+        if stopped {
+            app_half::stop(id);
+        }
+        if forget_server_sources && (stopped || had_package_window) && app_half::find(id).is_none() {
+            server_sources::forget(id);
+        }
     }
 
     #[inline]
@@ -85,18 +106,17 @@ mod imp {
 
     use rune::{AppHandle, Tx};
 
-    use super::super::drive;
-    use super::super::super::trust::step_trust_local;
-    use super::super::super::{app_half, boot, dormant, poll_state, precompile, sources};
+    #[path = "../sync/apply.rs"]
+    mod apply;
+    use self::apply::{apply_settled_state, stop_plugin_in_window};
+    use super::super::super::app_half;
     use crate::App;
-    use crate::plugin_host::{
-        Life, LifeEvent, Origin, Tier, Trust, TrustEvent, bump, server_sources,
-    };
+    use crate::plugin_host::{Tier, bump, server_sources};
 
-    type DirFiles = Arc<[(String, String)]>;
+    pub(super) type DirFiles = Arc<[(String, String)]>;
 
     #[derive(Clone, Debug, Default, PartialEq, Eq)]
-    enum TrustSync {
+    pub(super) enum TrustSync {
         #[default]
         Unchanged,
         Revoked,
@@ -105,21 +125,35 @@ mod imp {
         Invalidated { hash: String, files: Option<DirFiles> },
     }
 
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub(super) enum AuthIntent {
+        #[default]
+        Enabled,
+        Disabled,
+        PackageRemoved,
+        PackageReplacing,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum TeardownScope {
+        AnyTier { forget_server_sources: bool },
+        PackageOnly { forget_server_sources: bool, had_package_window: bool },
+    }
+
     #[derive(Clone, Debug)]
     struct TeardownBarrier {
         stop_rev: u64,
-        forget_server_sources: bool,
+        scope: TeardownScope,
         pending_windows: BTreeSet<String>,
         pending_enable: bool,
     }
 
     #[derive(Clone, Debug, Default)]
-    struct PluginAuth {
+    pub(super) struct PluginAuth {
         rev: u64,
         stop_rev: u64,
-        disabled: bool,
-        removed: bool,
-        trust: TrustSync,
+        pub(super) intent: AuthIntent,
+        pub(super) trust: TrustSync,
         teardown: Option<TeardownBarrier>,
     }
 
@@ -172,6 +206,9 @@ mod imp {
                 if barrier.pending_windows.is_empty()
                     && let Some(done) = auth.teardown.take()
                 {
+                    if auth.intent == AuthIntent::PackageReplacing {
+                        auth.intent = AuthIntent::Enabled;
+                    }
                     state.global_rev = state.global_rev.wrapping_add(1);
                     auth.rev = auth.rev.wrapping_add(1);
                     completed.push((plugin_id.clone(), done));
@@ -186,12 +223,34 @@ mod imp {
         exclude_notify: Option<&str>,
     ) {
         let mut any_re_enable = false;
+        let mut any_package = false;
         for (plugin_id, barrier) in completed {
-            app_half::stop(&plugin_id);
-            if barrier.forget_server_sources {
-                server_sources::forget(&plugin_id);
+            match barrier.scope {
+                TeardownScope::AnyTier { forget_server_sources } => {
+                    app_half::stop(&plugin_id);
+                    if forget_server_sources {
+                        server_sources::forget(&plugin_id);
+                    }
+                }
+                TeardownScope::PackageOnly { forget_server_sources, had_package_window } => {
+                    let stopped_app =
+                        app_half::find(&plugin_id).is_some_and(|a| a.half.tier == Tier::Package);
+                    if stopped_app {
+                        app_half::stop(&plugin_id);
+                    }
+                    if forget_server_sources
+                        && (stopped_app || had_package_window)
+                        && app_half::find(&plugin_id).is_none()
+                    {
+                        server_sources::forget(&plugin_id);
+                    }
+                    any_package = true;
+                }
             }
             any_re_enable |= barrier.pending_enable;
+        }
+        if any_package {
+            super::super::super::sidecar::on_package_teardown_completed();
         }
         if any_re_enable {
             notify_live_windows(exclude_notify);
@@ -251,7 +310,7 @@ mod imp {
     fn begin_stop_barrier(
         sender: &App,
         id: &str,
-        forget_server_sources: bool,
+        scope: TeardownScope,
         mutate: impl FnOnce(&mut PluginAuth),
     ) {
         let sender_id = sender.window.id.as_str();
@@ -272,7 +331,7 @@ mod imp {
                 .collect();
             let barrier = TeardownBarrier {
                 stop_rev,
-                forget_server_sources,
+                scope,
                 pending_windows,
                 pending_enable: false,
             };
@@ -280,6 +339,9 @@ mod imp {
             if notify {
                 auth.teardown = Some(barrier);
             } else {
+                if auth.intent == AuthIntent::PackageReplacing {
+                    auth.intent = AuthIntent::Enabled;
+                }
                 auth.teardown = None;
                 completed.push((id.to_owned(), barrier));
             }
@@ -313,7 +375,7 @@ mod imp {
             state.global_rev = state.global_rev.wrapping_add(1);
             let auth = state.plugins.entry(id.to_owned()).or_default();
             auth.rev = auth.rev.wrapping_add(1);
-            auth.disabled = false;
+            auth.intent = AuthIntent::Enabled;
             mutate(auth);
             let (rev, stop_rev) = (auth.rev, auth.stop_rev);
             let deferred = if let Some(barrier) = auth.teardown.as_mut() {
@@ -337,8 +399,8 @@ mod imp {
     }
 
     pub(crate) fn broadcast_disable(sender: &App, id: &str, revoke_trust: bool) {
-        begin_stop_barrier(sender, id, true, |auth| {
-            auth.disabled = true;
+        begin_stop_barrier(sender, id, TeardownScope::AnyTier { forget_server_sources: true }, |auth| {
+            auth.intent = AuthIntent::Disabled;
             if revoke_trust {
                 auth.trust = TrustSync::Revoked;
             }
@@ -399,28 +461,51 @@ mod imp {
         hash: String,
         files: Option<DirFiles>,
     ) {
-        begin_stop_barrier(sender, id, false, |auth| {
+        begin_stop_barrier(sender, id, TeardownScope::AnyTier { forget_server_sources: false }, |auth| {
             auth.trust = TrustSync::Invalidated { hash, files };
         });
     }
 
     /// Coordinates removal of a `Tier::Package` plugin across all live sibling windows before
-    /// stopping its shared `app_half` and forgetting its server sources.
-    pub(crate) fn broadcast_package_removed(sender: &App, id: &str) {
-        begin_stop_barrier(sender, id, true, |auth| {
-            auth.removed = true;
-            auth.disabled = false;
-            auth.trust = TrustSync::Unchanged;
-        });
+    /// stopping its shared `Tier::Package` `app_half` and forgetting its server sources.
+    pub(crate) fn broadcast_package_removed(sender: &App, id: &str, had_package_window: bool) {
+        begin_stop_barrier(
+            sender,
+            id,
+            TeardownScope::PackageOnly { forget_server_sources: true, had_package_window },
+            |auth| {
+                auth.intent = AuthIntent::PackageRemoved;
+                auth.trust = TrustSync::Unchanged;
+            },
+        );
     }
 
-    /// Clears a previous package-removal marker when a package plugin with the same id is added back.
+    /// Coordinates replacing an existing `Tier::Package` generation across all live windows before
+    /// stopping the old `Tier::Package` `app_half` once and adopting the replacement snapshot.
+    pub(crate) fn broadcast_package_replacing(
+        sender: &App,
+        id: &str,
+        forget_server_sources: bool,
+        had_package_window: bool,
+    ) {
+        begin_stop_barrier(
+            sender,
+            id,
+            TeardownScope::PackageOnly { forget_server_sources, had_package_window },
+            |auth| {
+                auth.intent = AuthIntent::PackageReplacing;
+                auth.trust = TrustSync::Unchanged;
+            },
+        );
+    }
+
+    /// Clears a previous package-removal intent when a package plugin with the same id is added back.
     pub(crate) fn clear_package_removed(id: &str) {
         SYNC.with_borrow_mut(|state| {
             if let Some(auth) = state.plugins.get_mut(id)
-                && auth.removed
+                && auth.intent == AuthIntent::PackageRemoved
             {
-                auth.removed = false;
+                auth.intent = AuthIntent::Enabled;
                 state.global_rev = state.global_rev.wrapping_add(1);
                 auth.rev = auth.rev.wrapping_add(1);
             }
@@ -508,7 +593,8 @@ mod imp {
                     .as_ref()
                     .is_some_and(|b| b.pending_windows.contains(&win_id))
             {
-                changed |= stop_plugin_in_window(app, &plugin_id, &auth);
+                let stopped_this = stop_plugin_in_window(app, &plugin_id, &auth);
+                changed |= stopped_this;
                 let completed = SYNC.with_borrow_mut(|state| {
                     if let Some(w) = state.windows.iter_mut().find(|w| w.id == win_id) {
                         w.applied.entry(plugin_id.clone()).or_default().stop_rev = auth.stop_rev;
@@ -518,10 +604,19 @@ mod imp {
                         && let Some(barrier) = cur.teardown.as_mut()
                         && barrier.stop_rev <= auth.stop_rev
                     {
+                        if stopped_this
+                            && let TeardownScope::PackageOnly { had_package_window, .. } =
+                                &mut barrier.scope
+                        {
+                            *had_package_window = true;
+                        }
                         barrier.pending_windows.remove(&win_id);
                         if barrier.pending_windows.is_empty()
                             && let Some(finished) = cur.teardown.take()
                         {
+                            if cur.intent == AuthIntent::PackageReplacing {
+                                cur.intent = AuthIntent::Enabled;
+                            }
                             state.global_rev = state.global_rev.wrapping_add(1);
                             cur.rev = cur.rev.wrapping_add(1);
                             done.push((plugin_id.clone(), finished));
@@ -568,199 +663,13 @@ mod imp {
         changed
     }
 
-    fn transition_stopped(app: &mut App, idx: usize, awaiting_trust: bool) -> bool {
-        let already = if awaiting_trust {
-            matches!(app.plugins.list[idx].life, Life::AwaitingTrust | Life::Refused(_))
-        } else {
-            matches!(app.plugins.list[idx].life, Life::Disabled | Life::Refused(_))
-        };
-        if already {
-            return false;
-        }
-        if matches!(app.plugins.list[idx].life, Life::Loading) {
-            app.plugins.list[idx].life =
-                if awaiting_trust { Life::AwaitingTrust } else { Life::Disabled };
-            crate::plugin_host::contrib::bump();
-            bump();
-            poll_state::mark_dirty(app);
-        } else {
-            drive(app, idx, if awaiting_trust { LifeEvent::NeedTrust } else { LifeEvent::Disable });
-        }
-        true
-    }
 
-    fn sync_dir_origin(app: &mut App, idx: usize, files: Option<&DirFiles>) -> bool {
-        let Some(new_files) = files else {
-            return false;
-        };
-        let differs = match &app.plugins.list[idx].origin {
-            Origin::Dir { files: cur, .. } => !Arc::ptr_eq(cur, new_files),
-            Origin::Embedded { .. } => false,
-        };
-        if differs {
-            let id = app.plugins.list[idx].manifest.id.clone();
-            if let Err(e) = app.plugins.list[idx].adopt_dir_snapshot(Arc::clone(new_files), None) {
-                crate::plugin_host::console::push(&id, rune_psychoscript::LogLevel::Error, &e);
-                return false;
-            }
-            app.plugins.list[idx].precompiled = None;
-            precompile::clear(app, &id);
-        }
-        differs
-    }
-
-    fn stop_plugin_in_window(app: &mut App, id: &str, auth: &PluginAuth) -> bool {
-        if auth.removed {
-            return super::super::reap::remove_package_plugin(app, id);
-        }
-        let mut changed = false;
-        let invalidated = matches!(auth.trust, TrustSync::Invalidated { .. });
-        if auth.disabled {
-            changed |= app.plugins.disabled.insert(id.to_owned());
-        }
-        if matches!(auth.trust, TrustSync::Revoked | TrustSync::Invalidated { .. }) {
-            changed |= app.plugins.trusted.remove(id).is_some();
-        }
-        if let Some(idx) = app.plugins.find(id) {
-            if let TrustSync::Invalidated { hash, files } = &auth.trust {
-                changed |= sync_dir_origin(app, idx, files.as_ref());
-                if app.plugins.list[idx].tier.needs_trust() {
-                    step_trust_local(app, idx, TrustEvent::FilesChanged(hash.clone()));
-                }
-            }
-            dormant::forget(app, id);
-            changed |= transition_stopped(app, idx, invalidated && !auth.disabled);
-            if matches!(auth.trust, TrustSync::Revoked) {
-                step_trust_local(app, idx, TrustEvent::Revoke);
-            }
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if id == crate::surfaces::browser::PLUGIN {
-            crate::surfaces::browser::rpc::on_browser_plugin_changed(app);
-        }
-        changed
-    }
-
-    fn apply_settled_state(app: &mut App, id: &str, auth: &PluginAuth) -> bool {
-        if auth.removed {
-            return super::super::reap::remove_package_plugin(app, id);
-        }
-        if auth.disabled {
-            return stop_plugin_in_window(app, id, auth);
-        }
-        let mut changed = app.plugins.disabled.remove(id);
-        match &auth.trust {
-            TrustSync::Granted { hash, durable, files } => {
-                if app.plugins.trusted.get(id).map(String::as_str) != Some(hash.as_str()) {
-                    app.plugins.trusted.insert(id.to_owned(), hash.clone());
-                    changed = true;
-                }
-                if app.plugins.find(id).is_none() {
-                    changed |= boot::adopt_later_id(app, id);
-                }
-                if let Some(idx) = app.plugins.find(id) {
-                    if sync_dir_origin(app, idx, files.as_ref()) {
-                        step_trust_local(app, idx, TrustEvent::FilesChanged(hash.clone()));
-                        changed = true;
-                    }
-                    if trust_hash(&app.plugins.list[idx].trust) == Some(hash.as_str()) {
-                        let next_trust = if *durable {
-                            Trust::Granted { hash: hash.clone() }
-                        } else {
-                            Trust::GrantedThisRun { hash: hash.clone() }
-                        };
-                        if app.plugins.list[idx].trust != next_trust {
-                            app.plugins.list[idx].trust = next_trust;
-                            changed = true;
-                        }
-                        if matches!(
-                            app.plugins.list[idx].life,
-                            Life::AwaitingTrust | Life::Disabled | Life::Discovered
-                        ) {
-                            start_or_doze_enabled(app, idx);
-                            changed = true;
-                        }
-                    }
-                }
-            }
-            TrustSync::Deferred { hash } => {
-                if let Some(idx) = app.plugins.find(id)
-                    && matches!(&app.plugins.list[idx].trust, Trust::Unknown { hash: cur } if hash.as_deref().is_none_or(|h| h == cur.as_str()))
-                {
-                    step_trust_local(app, idx, TrustEvent::Later);
-                    changed = true;
-                }
-            }
-            TrustSync::Invalidated { hash, files } => {
-                changed |= app.plugins.trusted.remove(id).is_some();
-                if let Some(idx) = app.plugins.find(id)
-                    && app.plugins.list[idx].tier.needs_trust()
-                {
-                    changed |= sync_dir_origin(app, idx, files.as_ref());
-                    step_trust_local(app, idx, TrustEvent::FilesChanged(hash.clone()));
-                    if !app.plugins.list[idx].trust.allows() {
-                        dormant::forget(app, id);
-                        changed |= transition_stopped(app, idx, true);
-                    }
-                }
-            }
-            TrustSync::Unchanged | TrustSync::Revoked => {
-                if app.plugins.find(id).is_none() {
-                    changed |= boot::adopt_later_id(app, id);
-                }
-                if let Some(idx) = app.plugins.find(id)
-                    && app.plugins.list[idx].trust.allows()
-                    && matches!(
-                        app.plugins.list[idx].life,
-                        Life::Disabled | Life::AwaitingTrust | Life::Discovered
-                    )
-                {
-                    start_or_doze_enabled(app, idx);
-                    changed = true;
-                }
-            }
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if id == crate::surfaces::browser::PLUGIN {
-            crate::surfaces::browser::rpc::on_browser_plugin_changed(app);
-        }
-        changed
-    }
-
-    fn trust_hash(trust: &Trust) -> Option<&str> {
-        match trust {
-            Trust::NotNeeded => None,
-            Trust::Unknown { hash }
-            | Trust::Deferred { hash }
-            | Trust::Granting { hash }
-            | Trust::Granted { hash }
-            | Trust::GrantedThisRun { hash } => Some(hash.as_str()),
-        }
-    }
-
-    fn start_or_doze_enabled(other: &mut App, idx: usize) {
-        if other.window.is_settings() {
-            let (id, hash) = {
-                let p = &other.plugins.list[idx];
-                let hash = (p.tier == Tier::Bundled)
-                    .then(|| sources::files_hash(&p.manifest.id, &p.origin, p.tier))
-                    .flatten();
-                (p.manifest.id.clone(), hash)
-            };
-            if let Some(record) = hash.and_then(|h| other.plugins.dormant.record(&id, &h)) {
-                other.plugins.list[idx].life = Life::Discovered;
-                dormant::doze(other, idx, record, false);
-                return;
-            }
-        }
-        drive(other, idx, LifeEvent::Load);
-    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use imp::unregister;
 pub(crate) use imp::{
-    broadcast_disable, broadcast_enable, broadcast_package_removed, broadcast_trust_deferred,
-    broadcast_trust_granted, broadcast_trust_invalidated, clear_package_removed,
-    has_pending_teardown, poll_window,
+    broadcast_disable, broadcast_enable, broadcast_package_removed, broadcast_package_replacing,
+    broadcast_trust_deferred, broadcast_trust_granted, broadcast_trust_invalidated,
+    clear_package_removed, has_pending_teardown, poll_window,
 };

@@ -42,9 +42,10 @@ pub struct Prepared {
 }
 
 /// What the watcher's thread saw, in order: a save, then what compiling it gave, keyed by
-/// `plugin_id` so dynamic removal of `Tier::Package` plugins never invalidates indices.
+/// `(plugin_id, watched_dir)` so dynamic removal or tier replacement never routes events to a
+/// different plugin sharing the same ID.
 #[cfg(not(target_arch = "wasm32"))]
-type Ready = Arc<Mutex<Vec<(String, HotEvent)>>>;
+type Ready = Arc<Mutex<Vec<(String, PathBuf, HotEvent)>>>;
 
 pub struct Watcher {
     #[cfg(not(target_arch = "wasm32"))]
@@ -121,8 +122,8 @@ impl Watcher {
         }
     }
 
-    /// What the watcher's thread saw since the last call, keyed by `plugin_id`.
-    pub fn take(&self) -> Vec<(String, HotEvent)> {
+    /// What the watcher's thread saw since the last call, keyed by `(plugin_id, watched_dir)`.
+    pub fn take(&self) -> Vec<(String, PathBuf, HotEvent)> {
         #[cfg(target_arch = "wasm32")]
         {
             Vec::new()
@@ -209,7 +210,7 @@ fn compile_saves(
             Some((plugin_id.clone(), (prepared.hash, id, prepared.compiled)))
         })
         .collect();
-    let push = |events: Vec<(String, HotEvent)>| {
+    let push = |events: Vec<(String, PathBuf, HotEvent)>| {
         {
             let mut r = slot.lock().unwrap_or_else(|e| e.into_inner());
             r.extend(events);
@@ -238,8 +239,8 @@ fn compile_saves(
                 Ok(list) => list,
                 Err(e) => {
                     push(vec![
-                        (plugin_id.clone(), HotEvent::Changed),
-                        (plugin_id.clone(), HotEvent::Compiled(Err(e))),
+                        (plugin_id.clone(), dir.clone(), HotEvent::Changed),
+                        (plugin_id.clone(), dir.clone(), HotEvent::Compiled(Err(e))),
                     ]);
                     continue;
                 }
@@ -248,7 +249,7 @@ fn compile_saves(
             if last.get(plugin_id).is_some_and(|(h, _, _)| *h == hash) {
                 continue;
             }
-            push(vec![(plugin_id.clone(), HotEvent::Changed)]);
+            push(vec![(plugin_id.clone(), dir.clone(), HotEvent::Changed)]);
             let expected_id = last
                 .get(plugin_id)
                 .map(|(_, id, _)| id.as_str())
@@ -260,7 +261,11 @@ fn compile_saves(
             {
                 last.insert(plugin_id.clone(), (hash, m.id.clone(), p.compiled.clone()));
             }
-            push(vec![(plugin_id.clone(), HotEvent::Compiled(prepared.map(Box::new)))]);
+            push(vec![(
+                plugin_id.clone(),
+                dir.clone(),
+                HotEvent::Compiled(prepared.map(Box::new)),
+            )]);
         }
     }
 }

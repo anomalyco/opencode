@@ -709,18 +709,29 @@ pub(super) fn adopt_one(
     }
 }
 
-/// Rebuilds the folder hot-reload watcher keyed by `plugin_id` whenever folder-backed plugins
-/// finish booting or local-sidecar `Tier::Package` plugins are added/updated/removed.
+/// Rebuilds the folder hot-reload watcher keyed by `plugin_id` over only the live non-refused
+/// owner of each plugin ID. Watches all folder-backed plugins under `--plugin-hot` / debug builds
+/// and always watches active `Tier::Package` folders on native builds so script-only package edits
+/// trigger re-verification and trust invalidation in release builds too.
 pub(super) fn refresh_watcher(app: &mut App) {
-    if crate::flag("--plugin-hot") || (cfg!(debug_assertions) && !crate::headless()) {
-        let dirs = app
-            .plugins
-            .list
-            .iter()
-            .filter_map(|p| Some((p.manifest.id.clone(), p.origin.dir()?.to_owned())))
-            .collect();
-        app.plugins.watcher = hot::spawn(dirs, app.plugins.waker.clone());
+    let watch_all = crate::flag("--plugin-hot") || (cfg!(debug_assertions) && !crate::headless());
+    let mut seen = std::collections::HashSet::new();
+    let mut dirs = Vec::new();
+    for p in &app.plugins.list {
+        if matches!(p.life, Life::Refused(_)) {
+            continue;
+        }
+        if !seen.insert(p.manifest.id.as_str()) {
+            continue;
+        }
+        if !watch_all && p.tier != Tier::Package {
+            continue;
+        }
+        if let Some(dir) = p.origin.dir() {
+            dirs.push((p.manifest.id.clone(), dir.to_owned()));
+        }
     }
+    app.plugins.watcher = hot::spawn(dirs, app.plugins.waker.clone());
 }
 
 /// Every plugin is in: save-to-reload watches their folders, and `--plugin-index` lists them.
