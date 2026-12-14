@@ -16,11 +16,11 @@ Enable warming in any [OpenCode configuration file](/config):
 }
 ```
 
-With this configuration, OpenCode warms a recently active session just before
-its prompt cache expires: at 90% of the model's
-[`cache.ttl`](/models#cache-lifetime), or every four minutes when the model
-has none. It continues until 30 minutes have passed since the latest
-non-warming request.
+With this configuration, OpenCode warms a recently active session on a model
+with [explicit prompt caching](#automatic-interval) just before its prompt
+cache expires: at 90% of the model's [`cache.ttl`](/models#cache-lifetime), or
+every four minutes when the model has none. It continues until 30 minutes have
+passed since the latest non-warming request.
 
 ## Options
 
@@ -41,7 +41,7 @@ window:
 | Field | Default | Purpose |
 | --- | --- | --- |
 | `prompt` | Keep-alive instruction | Appended as a transient user message for each warming request. The default asks the model to do no work, use no tools, and reply with `OK`. |
-| `interval` | `"auto"` | Idle time before the next warming request. `"auto"` uses 90% of the model's `cache.ttl`, or four minutes without one. |
+| `interval` | `"auto"` | Idle time before the next warming request. `"auto"` warms only models with explicit prompt caching, at 90% of the model's `cache.ttl`, or every four minutes without one. |
 | `duration` | `"30 minutes"` | Warming window measured from the latest non-warming model request. |
 
 Omitted object fields keep their defaults. For example, this changes only the
@@ -58,9 +58,21 @@ interval:
 ## Automatic interval
 
 By default, `interval` is `"auto"`, which warms just before each model's
-prompt cache expires. OpenCode uses 90% of the model's
-[`cache.ttl`](/models#cache-lifetime) setting, so a `"5m"` cache is warmed
-every 4.5 minutes. Models without a `cache.ttl` are warmed every four minutes.
+prompt cache expires. It only warms models with explicit prompt caching, where
+OpenCode marks what to cache and the cache lasts a known time: Anthropic, Claude
+on Amazon Bedrock and Google Vertex AI, Qwen on Alibaba, and gateway routes to
+them such as OpenRouter.
+
+Other providers, including OpenAI, Gemini and DeepSeek, cache prompts on their
+own terms: they decide how long an entry lasts and don't guarantee a hit, and
+some don't report cache usage at all. A warming request there can cost full
+price without keeping anything warm, so `"auto"` skips these models and logs
+it once per session. Set an explicit `interval` to warm them anyway.
+
+OpenCode uses 90% of the model's [`cache.ttl`](/models#cache-lifetime)
+setting, so a `"5m"` cache is warmed every 4.5 minutes. Without one, it uses
+the shortest cache lifetime the model declares, and otherwise warms every four
+minutes.
 
 ```jsonc title="opencode.jsonc"
 {
@@ -71,9 +83,9 @@ every 4.5 minutes. Models without a `cache.ttl` are warmed every four minutes.
 }
 ```
 
-A cache that lasts longer than `duration`, such as `"1h"` with the 30-minute
-default, is not warmed, since it outlives the warming window anyway. OpenCode
-logs this once per session. Raise `duration` to warm it.
+A cache that lasts at least as long as `duration`, such as `"30m"` or `"1h"`
+with the 30-minute default, is not warmed, since it outlives the warming window
+anyway. OpenCode logs this once per session. Raise `duration` to warm it.
 
 ## Per provider and model
 
@@ -133,7 +145,7 @@ warming request does not extend the active window.
 
 Any new non-warming model activity, including a compaction, resets both timers.
 An explicit interval as long as or longer than the duration is rejected with a
-warning, and an `"auto"` interval that long skips warming because the cache
+warning. With `"auto"`, a cache that lasts that long skips warming because it
 outlives the window.
 
 ```text
@@ -202,9 +214,10 @@ costs, count against rate limits, and fail like other model requests.
 - Longer durations allow more warming requests.
 - Enable warming only when its provider-side benefit is worth the added usage.
 
-For example, on a model without a `cache.ttl` the defaults allow up to seven
-warming attempts during one uninterrupted 30-minute window: at minutes 4, 8,
-12, 16, 20, 24, and 28.
+For example, on a model with explicit prompt caching and no `cache.ttl`, the
+defaults allow up to seven warming attempts during one uninterrupted 30-minute
+window: at minutes 4, 8, 12, 16, 20, 24, and 28. With `"auto"`, models without
+explicit prompt caching get none.
 
 ## Disabling
 
