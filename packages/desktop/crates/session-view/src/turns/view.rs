@@ -201,16 +201,12 @@ fn draw_group<S: TimelineHost>(
         .child(trigger);
     if let Some(plan) = plan.filter(|_| open || shutting) {
         let top = crate::style::sticky_top();
-        let fold = crate::disclosure::fold(s.knobs());
-        let edge = rune::StreamEdge {
-            word_fade: 0.0,
-            ..rune::edge::FEATHER
-        };
         let win = chrome::compute_group_tail_window(s.expanded(), key, plan, open);
         let (skip, end) = (win.skip, win.end);
         let keys = &plan.keys[skip..end];
         let script_diffs = s.full_codemode(session);
-        let flat = script_diffs && !s.flatten_code_mode();
+        let flatten = s.flatten_code_mode();
+        let flat = script_diffs && !flatten;
         if open && win.rising_tail {
             // Save the rise's first planned key until `on_visible_rows_detail` replaces it with
             // the step actually visible below the sticky header.
@@ -222,8 +218,6 @@ fn draw_group<S: TimelineHost>(
         }
         let sight =
             (win.rising_tail && open).then(|| (session.to_owned(), key.to_owned(), plan.clone()));
-        let flatten = s.flatten_code_mode();
-        let media_ver = plan.deps.media_stamp(s, session);
         let diagram_ver = plan.deps.diagram.then(|| {
             (
                 s.diagrams().open_id(),
@@ -232,33 +226,20 @@ fn draw_group<S: TimelineHost>(
                 crate::genui::diagram_width(s).to_bits(),
             )
         });
-        let script_file_ver = plan.deps.fallback.then(|| s.script_file_version(session));
-        let text_ver = plan.deps.text_stamp(s);
-        let version = (
+        let version = chrome::hash_group_rows_version(
             key,
             keys,
             flat,
             flatten,
-            media_ver,
+            plan.deps.media_stamp(s, session),
             diagram_ver,
-            script_file_ver,
-            text_ver,
+            plan.deps.fallback.then(|| s.script_file_version(session)),
+            plan.deps.text_stamp(s),
         );
         let (count, session, p, group_key) = (keys.len(), session.to_owned(), *p, key.to_owned());
         let (row_keys, span, items) = (plan.clone(), turn, plan.clone());
         let group_marks = s.ends().recall.marks(&session);
-        let list = col()
-            .key("rows")
-            .w_full()
-            .transition(rune::Transition::none())
-            .whole_rows()
-            .growth(rune::GrowthSpec { spring: fold, edge });
-        let list = if win.settling_tail {
-            list.instant_changes()
-        } else {
-            list
-        };
-        let list = list
+        let list = chrome::group_rows_list_base(s.knobs(), win.settling_tail)
             .virtual_rows(
                 count,
                 36.0,
@@ -266,70 +247,33 @@ fn draw_group<S: TimelineHost>(
                 move |s: &S, j| {
                     crate::style::set_sticky_top(top);
                     let _marks = crate::recall::enter(std::rc::Rc::clone(&group_marks));
-                    let index = skip + j;
-                    let at = &items.at;
-                    let (i, n) = items.runs[index];
-                    let gap = if j == 0 {
-                        0.0
-                    } else {
-                        (GROUP_GAP - items.edges[index - 1].1 - items.edges[index].0).max(0.0)
-                    };
+                    let gap = chrome::planned_step_gap(&items, skip, j);
                     let (built, closing, placeholder) = s
                         .with_transcript(&session, |t| {
-                            let messages = t.messages.get(span.clone())?;
-                            let steps: Vec<Step> = at
-                                .get(i..i + n)?
-                                .iter()
-                                .map(|l| l.step(messages, script_diffs))
-                                .collect::<Option<_>>()?;
-                            let cx = crate::tools::Ctx {
-                                session: &session,
-                                live,
-                                sticky: top + 28.0 + HEADER_PAD,
-                            };
-                            let step_fade = if matches!(steps.first(), Some(Step::Text { .. })) {
-                                let text_live = live
-                                    && j + 1 == count
-                                    && at
-                                        .get(i)
-                                        .and_then(|l| match messages.get(l.entry as usize) {
-                                            Some(opencode_kit::model::Message::Assistant(a)) => {
-                                                Some((l.part as usize, a))
-                                            }
-                                            _ => None,
-                                        })
-                                        .is_some_and(|(pi, a)| {
-                                            a.completed.is_none() && pi + 1 == a.parts.len()
-                                        });
-                                if text_live { fade } else { 0.0 }
-                            } else {
-                                fade
-                            };
-                            let placeholder = steps
-                                .first()
-                                .and_then(Step::tool_ref)
-                                .is_some_and(|tool| tool.summary().input.empty_input);
-                            Some((
-                                step_item(
-                                    s,
-                                    &p,
-                                    cx,
-                                    &group_key,
-                                    &items.keys[index],
-                                    &steps,
-                                    live,
-                                    step_fade,
-                                    &items.after,
-                                    &items.output,
-                                ),
-                                chrome::closing_step(
-                                    s.expanded(),
-                                    &group_key,
-                                    &steps,
-                                    &items.output,
-                                ),
-                                placeholder,
-                            ))
+                            chrome::build_planned_step_in_transcript(
+                                s.expanded(),
+                                &t.messages,
+                                &items,
+                                span.clone(),
+                                &session,
+                                &group_key,
+                                (skip, count, j),
+                                (top, live, fade, script_diffs),
+                                &|cx, steps, step_fade| {
+                                    step_item(
+                                        s,
+                                        &p,
+                                        cx,
+                                        &group_key,
+                                        &items.keys[skip + j],
+                                        steps,
+                                        live,
+                                        step_fade,
+                                        &items.after,
+                                        &items.output,
+                                    )
+                                },
+                            )
                         })
                         .flatten()
                         .unwrap_or_else(|| (col(), false, false));

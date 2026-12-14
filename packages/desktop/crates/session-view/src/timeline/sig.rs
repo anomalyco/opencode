@@ -3,7 +3,7 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::num::NonZeroU64;
 
-use opencode_kit::model::{Message, Transcript};
+use opencode_kit::model::{Message, ModelRef, Transcript};
 
 use super::super::group_hash::BaseStamp;
 use super::super::{Projection, RowContent, RowSpec, TurnRowKind};
@@ -12,16 +12,40 @@ use super::{
     TAG_USER, TimelineRowCtx, inner,
 };
 use crate::TimelineHost;
+use crate::disclosure::{Disclosure, Disclosures};
+use crate::line_reveal::Hold;
 use crate::turns::Step;
 
-/// Computes the fast per-row structural signature for settled-row cache validation.
-/// Returns `None` for row kinds that bypass the settled cache (live rows, subagents, diffs, etc.).
-pub(in super::super) fn spec_sig<S: TimelineHost>(
-    s: &S,
+struct SpecSigHost<'a> {
+    is_turn_text_settling: &'a dyn Fn(&str) -> bool,
+    line_hold: &'a dyn Fn() -> &'a Hold,
+    expanded: &'a dyn Fn() -> &'a Disclosures,
+    user_blocked: &'a dyn Fn(&str) -> bool,
+    user_status_version: &'a dyn Fn(&str) -> u64,
+    group_header_stamp: &'a dyn Fn(&str, bool) -> (u64, u64),
+    exact_col_w: &'a dyn Fn() -> Option<u32>,
+    working_sealed_footer: &'a dyn Fn(&str) -> bool,
+    now_minute_ms: &'a dyn Fn() -> i64,
+    model_name: &'a dyn Fn(&ModelRef) -> String,
+}
+
+#[inline]
+fn disc_open(expanded: &Disclosures, key: &str, default: bool) -> bool {
+    expanded.get(key).map_or(default, Disclosure::is_open)
+}
+
+#[inline]
+fn disc_shutting(expanded: &Disclosures, key: &str) -> bool {
+    matches!(expanded.get(key), Some(Disclosure::Shutting { .. }))
+}
+
+#[inline(never)]
+fn spec_sig_inner(
     t: &Transcript,
     r: &RowSpec,
     proj: &Projection,
     ctx: &TimelineRowCtx,
+    host: &SpecSigHost<'_>,
 ) -> Option<u64> {
     let mut h = DefaultHasher::new();
     // Other rows still validate the full host fingerprint. Its changes are local
@@ -37,14 +61,14 @@ pub(in super::super) fn spec_sig<S: TimelineHost>(
             live: false,
             pt,
         } => {
-            if super::super::row_height::is_turn_text_settling(s, &t.session, &r.key) {
+            if (host.is_turn_text_settling)(&r.key) {
                 return None;
             }
             let Message::Assistant(a) = t.messages.get(*message)? else {
                 return None;
             };
             let part_gen: NonZeroU64 = a.part_gen(*part)?;
-            let hold = s.line_hold();
+            let hold = (host.line_hold)();
             if !hold.is_empty() && hold.paced(&t.session, &a.id, *part).is_some() {
                 return None;
             }
@@ -55,7 +79,7 @@ pub(in super::super) fn spec_sig<S: TimelineHost>(
                 pt.to_bits(),
                 part_gen,
                 ctx.last_text_part == Some((*message, *part)),
-                s.expanded().stamp(&r.key),
+                (host.expanded)().stamp(&r.key),
             )
                 .hash(&mut h);
         }
@@ -71,13 +95,10 @@ pub(in super::super) fn spec_sig<S: TimelineHost>(
             let Message::User { id, .. } = t.messages.get(*message)? else {
                 return None;
             };
-            if s.user_glow_at(id).is_some()
-                || s.user_menu_open_on(id)
-                || !opencode_kit::mention::user_mentions(id).is_empty()
-            {
+            if (host.user_blocked)(id) || !opencode_kit::mention::user_mentions(id).is_empty() {
                 return None;
             }
-            let expanded = s.expanded();
+            let expanded = (host.expanded)();
             let p_state = expanded
                 .get_prefixed(crate::fold::KEY_PREFIX, id)
                 .map(|d| std::mem::discriminant(&d));
@@ -87,7 +108,7 @@ pub(in super::super) fn spec_sig<S: TimelineHost>(
                 *above,
                 *below,
                 top.to_bits(),
-                s.user_status_version(id),
+                (host.user_status_version)(id),
                 p_state,
                 expanded.stamp_parts("quote-open:", id, ":"),
             )
@@ -110,21 +131,18 @@ pub(in super::super) fn spec_sig<S: TimelineHost>(
                     ..
                 } if !group.is_empty() && !(ctx.tiles() && r.disclosure().contains(":events:")) => {
                     let disc = r.disclosure();
-                    if s.expanded().is_settling_tail(&disc) {
+                    let expanded = (host.expanded)();
+                    if expanded.is_settling_tail(&disc) {
                         return None;
                     }
-                    let open = crate::disclosure::is_open(
-                        s,
+                    let open = disc_open(
+                        expanded,
                         &disc,
                         disc.starts_with("r-")
                             && ctx.detail.expanded(crate::detail::Category::Thinking),
                     );
-                    let shutting = !open && crate::disclosure::is_shutting(s, &disc);
-                    let hdr_stamp = s
-                        .ends()
-                        .recall
-                        .marks(&t.session)
-                        .group_header_stamp(&disc, open || shutting);
+                    let shutting = !open && disc_shutting(expanded, &disc);
+                    let hdr_stamp = (host.group_header_stamp)(&disc, open || shutting);
                     (
                         TAG_GROUP,
                         *start,
@@ -134,14 +152,15 @@ pub(in super::super) fn spec_sig<S: TimelineHost>(
                         &disc,
                         [open, shutting],
                         hdr_stamp,
-                        s.expanded().opening_tail_skip(&disc),
-                        s.expanded().opening_tail_until(&disc).map(f64::to_bits),
+                        expanded.opening_tail_skip(&disc),
+                        expanded.opening_tail_until(&disc).map(f64::to_bits),
                     )
                         .hash(&mut h);
                 }
                 TurnRowKind::Thought { thinking, group } if !group.is_empty() => {
                     let default_open = ctx.detail.expanded(crate::detail::Category::Thinking);
-                    let (open, shutting) = if s.expanded().none_touched() {
+                    let expanded = (host.expanded)();
+                    let (open, shutting) = if expanded.none_touched() {
                         (default_open, false)
                     } else {
                         let first = group[0];
@@ -152,8 +171,8 @@ pub(in super::super) fn spec_sig<S: TimelineHost>(
                             return None;
                         };
                         let rkey = format!("r-{msg}-{index}");
-                        let o = crate::disclosure::is_open(s, &rkey, default_open);
-                        (o, !o && crate::disclosure::is_shutting(s, &rkey))
+                        let o = disc_open(expanded, &rkey, default_open);
+                        (o, !o && disc_shutting(expanded, &rkey))
                     };
                     (
                         TAG_THOUGHT,
@@ -171,12 +190,8 @@ pub(in super::super) fn spec_sig<S: TimelineHost>(
                     script_loc,
                     group,
                 } if !group.is_empty() => {
-                    let files_geom = (*kind == crate::turns::Calls::Files).then(|| {
-                        (
-                            super::super::row_height::exact_col_w(s),
-                            rune::text::font_epoch(),
-                        )
-                    });
+                    let files_geom = (*kind == crate::turns::Calls::Files)
+                        .then(|| ((host.exact_col_w)(), rune::text::font_epoch()));
                     (
                         TAG_CALLS,
                         *start,
@@ -196,7 +211,7 @@ pub(in super::super) fn spec_sig<S: TimelineHost>(
                     else {
                         return None;
                     };
-                    let expanded = s.expanded();
+                    let expanded = (host.expanded)();
                     (
                         TAG_QUESTION,
                         *start,
@@ -208,8 +223,9 @@ pub(in super::super) fn spec_sig<S: TimelineHost>(
                         .hash(&mut h);
                 }
                 TurnRowKind::Events { group } if !ctx.tiles() && !group.is_empty() => {
-                    let open = s.expanded().contains(&r.key);
-                    let shutting = !open && crate::disclosure::is_shutting(s, &r.key);
+                    let expanded = (host.expanded)();
+                    let open = expanded.contains(&r.key);
+                    let shutting = !open && disc_shutting(expanded, &r.key);
                     (
                         TAG_EVENTS,
                         *start,
@@ -231,15 +247,11 @@ pub(in super::super) fn spec_sig<S: TimelineHost>(
         } => {
             let keep_copy = reply.is_some() && ctx.latest_copy == reply.map(|i| i as usize);
             if reply.is_some_and(|i| {
-                s.line_hold()
-                    .is_draining(&t.session, t.messages[i as usize].id())
+                (host.line_hold)().is_draining(&t.session, t.messages[i as usize].id())
             }) {
                 return None;
             }
-            if s.working_state()
-                .sealed_footer(&t.session, &r.key)
-                .is_some()
-            {
+            if (host.working_sealed_footer)(&r.key) {
                 return None;
             }
             (
@@ -253,12 +265,12 @@ pub(in super::super) fn spec_sig<S: TimelineHost>(
             )
                 .hash(&mut h);
             if let Some(ri) = reply.map(|i| i as usize) {
-                s.now_minute_ms().hash(&mut h);
+                (host.now_minute_ms)().hash(&mut h);
                 let (started, model) = inner::footer_reply_model(t, ri, ctx.narrow);
                 started.hash(&mut h);
                 if !ctx.narrow {
                     if let Some(m) = model {
-                        (true, s.model_name(m), &m.variant).hash(&mut h);
+                        (true, (host.model_name)(m), &m.variant).hash(&mut h);
                     } else {
                         false.hash(&mut h);
                     }
@@ -268,6 +280,44 @@ pub(in super::super) fn spec_sig<S: TimelineHost>(
         _ => return None,
     }
     Some(h.finish())
+}
+
+/// Computes the fast per-row structural signature for settled-row cache validation.
+/// Returns `None` for row kinds that bypass the settled cache (live rows, subagents, diffs, etc.).
+pub(in super::super) fn spec_sig<S: TimelineHost>(
+    s: &S,
+    t: &Transcript,
+    r: &RowSpec,
+    proj: &Projection,
+    ctx: &TimelineRowCtx,
+) -> Option<u64> {
+    spec_sig_inner(
+        t,
+        r,
+        proj,
+        ctx,
+        &SpecSigHost {
+            is_turn_text_settling: &|key| {
+                super::super::row_height::is_turn_text_settling(s, &t.session, key)
+            },
+            line_hold: &|| s.line_hold(),
+            expanded: &|| s.expanded(),
+            user_blocked: &|id| s.user_glow_at(id).is_some() || s.user_menu_open_on(id),
+            user_status_version: &|id| s.user_status_version(id),
+            group_header_stamp: &|disc, mounted| {
+                s.ends()
+                    .recall
+                    .marks(&t.session)
+                    .group_header_stamp(disc, mounted)
+            },
+            exact_col_w: &|| super::super::row_height::exact_col_w(s),
+            working_sealed_footer: &|key| {
+                s.working_state().sealed_footer(&t.session, key).is_some()
+            },
+            now_minute_ms: &|| s.now_minute_ms(),
+            model_name: &|m| s.model_name(m),
+        },
+    )
 }
 
 #[allow(clippy::too_many_arguments)]

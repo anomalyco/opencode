@@ -2,7 +2,7 @@
 //! reveal, disclosure glides, scroll follower, and edge fades (`p255`).
 
 use opencode_kit::model::{self, Message, Part, Transcript};
-use rune::{El, GrowthSpec, Tx, col, el};
+use rune::{El, Tx, col, el};
 
 use crate::TimelineHost;
 use crate::palette::Pal;
@@ -319,13 +319,8 @@ fn timeline_inner<S: TimelineHost>(
     };
     crate::style::set_sticky_top(sticky);
     crate::knobs::sync_tables(s.knobs());
-    let suppress_decorative = s.software_decorative_reduced();
-    let e = crate::experiments::stream_edge_for(s.knobs(), suppress_decorative);
-    let growth_spring = if suppress_decorative {
-        rune::Spring::NONE
-    } else {
-        crate::knobs::growth(s.knobs())
-    };
+    let (word_fade, growth_spec) =
+        chrome::stream_growth_spec(s.knobs(), s.software_decorative_reduced());
     let specs = t.map(|t| rows(s, t)).unwrap_or_default();
     if let Some(t) = t {
         chrome::record_fully_projected(s.transcript_source_id(), t.session.as_str());
@@ -361,10 +356,7 @@ fn timeline_inner<S: TimelineHost>(
             // Rows stack on whole points, as Desktop's virtualizer rounds each row's measured
             // height and places it at the running total (`virtualizer.tsx:362,370,1081`).
             .whole_rows()
-            .growth(GrowthSpec {
-                spring: growth_spring,
-                edge: e,
-            }),
+            .growth(growth_spec),
     );
     let latest_copy = t.and_then(|t| parts::latest_copy_message(s, t));
     // Eager construction is the benchmark and regression-test reference.
@@ -379,7 +371,7 @@ fn timeline_inner<S: TimelineHost>(
             .virtualize(80.0)
             .children((0..specs.len()).filter_map(|i| specs.get(i)).map(|r| {
                 let el = r
-                    .build(s, p, t, &specs, e.word_fade, latest_copy)
+                    .build(s, p, t, &specs, word_fade, latest_copy)
                     .key(r.key.clone());
                 if matches!(r.content, RowContent::Gap { .. }) {
                     el
@@ -391,7 +383,7 @@ fn timeline_inner<S: TimelineHost>(
         let layout_info = row_height::layout(s, p, &scroll_key);
         let layout = layout_info.hash;
         let row_ctx =
-            stamp_cache::TimelineRowCtx::new(s, p, id, t, sticky, layout, e.word_fade, latest_copy);
+            stamp_cache::TimelineRowCtx::new(s, p, id, t, sticky, layout, word_fade, latest_copy);
         let est = layout_info
             .col_w
             .map(|col_w| (col_w, row_height::settling_row(s, id)));
@@ -456,76 +448,55 @@ fn timeline_inner<S: TimelineHost>(
                     }
                     let highlighted =
                         env_row.row_ctx.highlighted_row.as_deref() == Some(r.key.as_str());
-                    let make_shell = |shape: Option<u64>| row_build::RowShell {
-                        highlighted,
-                        marks: &env_row.marks,
-                        shaped: shape.is_some(),
-                        mark_id: env_row.marks.prepare_row(&r.key, shape),
-                        focus_key: &env_row.focus_key,
-                    };
                     s.with_transcript(&env_row.id, |t| {
-                        let settle_eligible = i < env_row.specs.stamp_settled_rows
-                            && !r.streaming
-                            && !r.is_live_turn_row(&env_row.specs)
-                            && !EAGER_ROWS.get();
-                        if settle_eligible {
-                            let find_ver = s.find_row_version(&r.key);
-                            if let Some(hit) = stamp_cache::lookup(
-                                s,
-                                t,
-                                r,
-                                &env_row.specs,
-                                &env_row.row_ctx,
-                                find_ver,
-                            ) {
-                                if hit.hold_math
-                                    && let Some(m) = s.math_client()
-                                {
-                                    m.hold();
-                                }
-                                let shell = make_shell(hit.shape);
-                                let combined =
-                                    stamp_cache::combine_shell_ver(hit.ver_hash, Some(shell));
-                                return rune::memo(r.key.as_str(), combined, || {
-                                    let build = || {
-                                        r.build_unmemoized(
-                                            s,
-                                            &env_row.pal,
-                                            t,
-                                            &env_row.specs,
-                                            env_row.row_ctx.fade,
-                                            env_row.row_ctx.latest_copy,
-                                        )
-                                    };
-                                    let el = if hit.collect_math {
-                                        rune_kit::math::collect(&r.key, build)
-                                    } else {
-                                        build()
-                                    };
-                                    r.apply_shell(&env_row.pal, Some(shell), el)
-                                });
-                            }
-                            let shape = row_height::shape(s, t, r, env_row.layout);
-                            let write = stamp_cache::CacheWrite { shape, find_ver };
-                            return r.build_with(
-                                s,
-                                &env_row.pal,
-                                t,
-                                &env_row.specs,
-                                &env_row.row_ctx,
-                                Some(make_shell(shape)),
-                                Some(write),
-                            );
-                        }
-                        let shape = row_height::shape(s, t, r, env_row.layout);
-                        r.build_with(
-                            s,
-                            &env_row.pal,
-                            t,
+                        chrome::build_virtual_row_in_transcript(
+                            r,
+                            i,
                             &env_row.specs,
-                            &env_row.row_ctx,
-                            Some(make_shell(shape)),
-                            None,
+                            &env_row.marks,
+                            &env_row.pal,
+                            &env_row.focus_key,
+                            highlighted,
+                            &chrome::VirtualRowHooks {
+                                find_row_version: &|k| s.find_row_version(k),
+                                stamp_lookup: &|find_ver| {
+                                    stamp_cache::lookup(
+                                        s,
+                                        t,
+                                        r,
+                                        &env_row.specs,
+                                        &env_row.row_ctx,
+                                        find_ver,
+                                    )
+                                },
+                                hold_math: &|| {
+                                    if let Some(m) = s.math_client() {
+                                        m.hold();
+                                    }
+                                },
+                                build_unmemoized: &|| {
+                                    r.build_unmemoized(
+                                        s,
+                                        &env_row.pal,
+                                        t,
+                                        &env_row.specs,
+                                        env_row.row_ctx.fade,
+                                        env_row.row_ctx.latest_copy,
+                                    )
+                                },
+                                shape: &|| row_height::shape(s, t, r, env_row.layout),
+                                build_with: &|shell, write| {
+                                    r.build_with(
+                                        s,
+                                        &env_row.pal,
+                                        t,
+                                        &env_row.specs,
+                                        &env_row.row_ctx,
+                                        shell,
+                                        write,
+                                    )
+                                },
+                            },
                         )
                     })
                     .unwrap_or_else(|| {
