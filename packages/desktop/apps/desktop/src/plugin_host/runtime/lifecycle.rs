@@ -301,6 +301,7 @@ fn stop(app: &mut App, i: usize, script: Script, sleeping: bool) {
     reap::clear_transient_ui(app, &half.id, false, None);
     services::ui::clear_plugin_scroll(app, &half.id);
     opencode_ui::themes::unregister_plugin(&half.id);
+    crate::plugin_host::contrib::invalidate_themes();
     if app.settings.theme.starts_with(&format!("{}:", half.id)) {
         opencode_ui::themes::set_active(opencode_ui::themes::DEFAULT);
     }

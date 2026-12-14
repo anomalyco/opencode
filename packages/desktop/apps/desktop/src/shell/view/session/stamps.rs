@@ -1,14 +1,17 @@
 //! Narrow untracked session/transcript/subagent stamps for the session page regions.
 
+mod children;
 mod tls;
 
+use children::child_activity;
+pub(super) use children::subagent_children_stamp;
 #[cfg(feature = "perf-monitor")]
 pub(crate) use tls::estimated_bytes;
 pub(crate) use tls::rest_trim;
 use tls::{
-    ChromeEntry, ChromeKey, RefCacheEntry, SessionScanEntry, SubagentChildrenEntry, TailCursor,
-    with_chrome_cache, with_chrome_cache_mut, with_inbox_stamp_cache_mut, with_ref_cache_mut,
-    with_session_scan_cache_mut, with_subagent_children_cache_mut,
+    ChromeEntry, ChromeKey, RefCacheEntry, SessionScanEntry, TailCursor, with_chrome_cache,
+    with_chrome_cache_mut, with_inbox_stamp_cache_mut, with_ref_cache_mut,
+    with_session_scan_cache_mut,
 };
 use crate::App;
 
@@ -136,67 +139,6 @@ pub(crate) fn session_chrome_stamp(s: &App, id: &str) -> u64 {
     stamp
 }
 
-fn child_activity(s: &App, id: &str) -> (u64, bool, Option<i64>) {
-    use crate::agent_rows::AgentRowsHost;
-    let rows = s.kernel.slots.untracked(&crate::agent_rows::AGENT_ROWS);
-    let job = s.child_job_running(id);
-    let running = job || rows.is_child_running(id) || rune::Tracked::untracked(&s.running).contains(id);
-    let clock = if running { rows.polled_ms() } else { None };
-    (rows.child_stamp(id), job, clock)
-}
-
-/// Narrow stamp of descendant subagent `SessionInfo` fields read by `AgentRowsHost::session_info`
-/// and subagent rows (`title`, `agent`, `revert`, `outcome_str`, `busy`, `idle`, `created`,
-/// `updated`) for `shown`. Caches descendant indices per `(sessions_cell_id, lineage, shown)` so
-/// sessions without subagents return `0` in O(1) and unrelated background session metadata ticks
-/// never rebuild `timeline-area` or `timeline-fade`.
-pub(super) fn subagent_children_stamp(s: &App, shown: &str, lineage: (u64, u64)) -> u64 {
-    use std::hash::{Hash, Hasher};
-    const CAP: usize = 32;
-    let sessions = rune::Tracked::untracked(&s.sessions);
-    with_subagent_children_cache_mut(|entries| {
-        let pos = entries.iter().position(|e| e.shown == shown && e.lineage.0 == lineage.0);
-        let idx = match pos {
-            Some(i) if entries[i].lineage == lineage => i,
-            existing => {
-                let mut indices = Vec::new();
-                for (i, info) in sessions.iter().enumerate() {
-                    if info.parent.is_some()
-                        && info.id.as_str() != shown
-                        && (info.parent.as_deref() == Some(shown) || s.descends(&info.id, shown))
-                    {
-                        indices.push(i);
-                    }
-                }
-                indices.shrink_to_fit();
-                if let Some(i) = existing {
-                    entries[i].lineage = lineage;
-                    entries[i].indices = indices;
-                    i
-                } else {
-                    if entries.len() >= CAP {
-                        entries.pop_front();
-                    }
-                    entries.push_back(SubagentChildrenEntry { lineage, shown: shown.to_owned(), indices });
-                    entries.len() - 1
-                }
-            }
-        };
-        let kids = &entries[idx].indices;
-        if kids.is_empty() {
-            return 0;
-        }
-        let mut h = std::hash::DefaultHasher::new();
-        kids.len().hash(&mut h);
-        for &i in kids {
-            if let Some(info) = sessions.get(i) {
-                (info.id.as_str(), &*info.title, info.agent.as_str(), info.revert(), info.outcome_str(), info.busy, info.idle, info.created, info.updated, child_activity(s, &info.id)).hash(&mut h);
-            }
-        }
-        h.finish()
-    })
-}
-
 /// Narrow stamp of non-descendant sessions referenced directly by `shown`'s transcript or pending
 /// inbox items (`@session:ses_…` mentions, inline `ses_…` chips, fork-copied subagent tool call
 /// `subagent_session()` IDs, and finished-notice child IDs). Incrementally scans changed messages
@@ -251,10 +193,16 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
             scan_text(ids, overflow, shown, err);
         }
     }
-    fn hash_ref(s: &App, sid: &str, h: &mut std::hash::DefaultHasher) {
-        (sid, crate::session_state::is_missing(s, sid), child_activity(s, sid)).hash(h);
+    fn hash_ref(s: &App, sid: &str, clock_visible: bool, h: &mut std::hash::DefaultHasher) {
+        let act = child_activity(s, sid, clock_visible);
+        (sid, crate::session_state::is_missing(s, sid), act).hash(h);
         if let Some(i) = s.session_untracked(sid) {
-            (true, &*i.title, i.agent.as_str(), i.revert(), i.archived(), i.outcome_str(), (i.busy, i.idle, i.created, i.updated, i.directory.as_str(), i.project.as_str())).hash(h);
+            let live = act.running || {
+                let _paused = rune::tracked::Paused::new();
+                session_view::TimelineHost::is_session_live(s, sid)
+            };
+            let settled_updated = (!live).then_some(i.updated);
+            (true, &*i.title, i.agent.as_str(), i.revert(), i.archived(), i.outcome_str(), (i.busy, i.idle, i.created, settled_updated, i.directory.as_str(), i.project.as_str())).hash(h);
         } else { false.hash(h); }
     }
     let t_cell_id = rune::Tracked::id(&s.transcripts);
@@ -444,14 +392,18 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
         if ids_ref.is_empty() && inbox_ids.is_empty() {
             return 0;
         }
+        let clock_visible = {
+            let _paused = rune::tracked::Paused::new();
+            crate::agent_rows::has_shown_running_subagent_row(s, shown)
+        };
         let mut h = std::hash::DefaultHasher::new();
         false.hash(&mut h);
         for sid in ids_ref {
-            hash_ref(s, sid, &mut h);
+            hash_ref(s, sid, clock_visible, &mut h);
         }
         for sid in inbox_ids {
             if !ids_ref.iter().any(|x| x == sid) {
-                hash_ref(s, sid, &mut h);
+                hash_ref(s, sid, clock_visible, &mut h);
             }
         }
         h.finish()
