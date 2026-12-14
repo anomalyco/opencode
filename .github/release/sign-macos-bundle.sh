@@ -268,6 +268,17 @@ if [[ "$bundle" == *.framework ]]; then
 fi
 
 # Sign .app deepest-first while leaving an already-signed embedded framework untouched.
+# Defined as a function so macOS /bin/bash 3.2 does not misparse `case ...)` inside `< <(...)`.
+list_sign_items() {
+  local prune_path="${embedded_dest:-/__none__}" f
+  {
+    find "$target/Contents" \( -path "$prune_path" -prune \) -o -type f -print0 | while IFS= read -r -d '' f; do
+      case "$f" in *.app/Contents/MacOS/*) continue ;; esac
+      if file -b "$f" | grep -q 'Mach-O'; then printf '%s\n' "$f"; fi
+    done
+    find "$target/Contents" \( -path "$prune_path" -prune \) -o -type d \( -name '*.app' -o -name '*.framework' \) -print
+  } | awk -F/ '{ print NF "\t" $0 }' | sort -t "$(printf '\t')" -k1,1nr | cut -f2-
+}
 while IFS= read -r item; do
   [ -n "$item" ] || continue
   if [ "$item" = "$target/Contents/Resources/opencode-cli" ] && [ -n "$cli_entitlements" ]; then
@@ -277,16 +288,7 @@ while IFS= read -r item; do
   else
     do_sign "$item"
   fi
-done < <(
-  prune_path="${embedded_dest:-/__none__}"
-  {
-    find "$target/Contents" \( -path "$prune_path" -prune \) -o -type f -print0 | while IFS= read -r -d '' f; do
-      case "$f" in *.app/Contents/MacOS/*) continue ;; esac
-      if file -b "$f" | grep -q 'Mach-O'; then printf '%s\n' "$f"; fi
-    done
-    find "$target/Contents" \( -path "$prune_path" -prune \) -o -type d \( -name '*.app' -o -name '*.framework' \) -print
-  } | awk -F/ '{ print NF "\t" $0 }' | sort -t "$(printf '\t')" -k1,1nr | cut -f2-
-)
+done < <(list_sign_items)
 do_sign "$target" "$entitlements"
 codesign --verify --deep --strict --verbose=2 "$target"
 
