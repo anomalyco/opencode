@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Ҳеҷ чиз фиристода нашуд",
   "rune.send.nothingSentSentence": "Ҳеҷ чиз фиристода нашуд.",
   "rune.send.retry": "Аз нав кӯшиш кунед",
-  "rune.send.slow": "Фиристода мешавад · сервер ҳанӯз ҷавоб надодааст · паём нигоҳ дошта шудааст ва агар ҷавоб наояд, санҷида мешавад",
+  "rune.send.slow": "Ҳанӯз фиристода мешавад…",
   "rune.send.unconfirmed": "Тасдиқ нашудааст",
   "rune.send.uploading.description": "Пас аз анҷом ёфтан аз нав фиристед.",
   "rune.send.uploading.title": "Замимаҳо ҳанӯз бор карда мешаванд",

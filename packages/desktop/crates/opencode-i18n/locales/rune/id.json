@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Tidak ada yang terkirim",
   "rune.send.nothingSentSentence": "Tidak ada yang terkirim.",
   "rune.send.retry": "Coba lagi",
-  "rune.send.slow": "Mengirim · server belum menjawab · pesan disimpan dan akan diperiksa jika tidak ada jawaban",
+  "rune.send.slow": "Masih mengirim…",
   "rune.send.unconfirmed": "Belum dikonfirmasi",
   "rune.send.uploading.description": "Kirim lagi setelah selesai.",
   "rune.send.uploading.title": "Lampiran masih diunggah",

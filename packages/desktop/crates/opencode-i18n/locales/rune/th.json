@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "ไม่ได้ส่งอะไรเลย",
   "rune.send.nothingSentSentence": "ไม่ได้ส่งอะไรเลย",
   "rune.send.retry": "ลองใหม่",
-  "rune.send.slow": "กำลังส่ง · เซิร์ฟเวอร์ยังไม่ตอบ · เก็บไว้แล้ว และจะตรวจสอบหากไม่มีคำตอบ",
+  "rune.send.slow": "ยังคงส่งอยู่…",
   "rune.send.unconfirmed": "ยังไม่ได้ยืนยัน",
   "rune.send.uploading.description": "ส่งอีกครั้งเมื่ออัปโหลดเสร็จ",
   "rune.send.uploading.title": "ไฟล์แนบยังอัปโหลดอยู่",

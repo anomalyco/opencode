@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Nuk u dërgua asgjë",
   "rune.send.nothingSentSentence": "Nuk u dërgua asgjë.",
   "rune.send.retry": "Riprovo",
-  "rune.send.slow": "Po dërgohet · serveri nuk është përgjigjur ende · mesazhi ruhet dhe do të kontrollohet nëse nuk vjen përgjigje",
+  "rune.send.slow": "Po dërgohet ende…",
   "rune.send.unconfirmed": "I pakonfirmuar",
   "rune.send.uploading.description": "Dërgoje sërish kur të mbarojnë.",
   "rune.send.uploading.title": "Bashkëngjitjet po ngarkohen ende",

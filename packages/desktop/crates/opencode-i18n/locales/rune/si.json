@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "කිසිවක් යවා නැත",
   "rune.send.nothingSentSentence": "කිසිවක් යවා නැත.",
   "rune.send.retry": "නැවත උත්සාහ කරන්න",
-  "rune.send.slow": "යවමින් · සේවාදායකය තවම පිළිතුරු දී නැත · එය තබා ඇති අතර පිළිතුරක් නොලැබුණහොත් පරීක්ෂා කෙරේ",
+  "rune.send.slow": "තවමත් යවමින්…",
   "rune.send.unconfirmed": "තහවුරු කර නැත",
   "rune.send.uploading.description": "ඒවා අවසන් වූ පසු නැවත යවන්න.",
   "rune.send.uploading.title": "ඇමුණුම් තවමත් උඩුගත වෙමින් පවතී",

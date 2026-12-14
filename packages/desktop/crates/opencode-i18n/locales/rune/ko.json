@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "아무것도 보내지 않았습니다",
   "rune.send.nothingSentSentence": "아무것도 보내지 않았습니다.",
   "rune.send.retry": "재시도",
-  "rune.send.slow": "보내는 중 · 서버가 아직 응답하지 않음 · 보관 중이며 응답이 없으면 확인합니다",
+  "rune.send.slow": "아직 전송 중…",
   "rune.send.unconfirmed": "확인되지 않음",
   "rune.send.uploading.description": "업로드가 끝나면 다시 보내세요.",
   "rune.send.uploading.title": "첨부 파일을 아직 업로드하는 중입니다",

@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Ոչինչ չի ուղարկվել",
   "rune.send.nothingSentSentence": "Ոչինչ չի ուղարկվել։",
   "rune.send.retry": "Մտնող երթ",
-  "rune.send.slow": "Ուղարկվում է · սերվերը դեռ չի պատասխանել · այն պահված է և կստուգվի, եթե պատասխան չգա",
+  "rune.send.slow": "Դեռ ուղարկվում է…",
   "rune.send.unconfirmed": "Չհաստատված",
   "rune.send.uploading.description": "Կրկին ուղարկեք, երբ դրանք ավարտվեն։",
   "rune.send.uploading.title": "Կցորդները դեռ վերբեռնվում են",

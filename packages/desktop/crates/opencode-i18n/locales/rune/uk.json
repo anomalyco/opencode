@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Нічого не надіслано",
   "rune.send.nothingSentSentence": "Нічого не надіслано.",
   "rune.send.retry": "Повторити",
-  "rune.send.slow": "Надсилання · сервер ще не відповів · повідомлення збережено, і його буде перевірено, якщо відповіді не буде",
+  "rune.send.slow": "Усе ще надсилається…",
   "rune.send.unconfirmed": "Не підтверджено",
   "rune.send.uploading.description": "Надішліть знову, коли вони завершаться.",
   "rune.send.uploading.title": "Вкладення ще вивантажуються",

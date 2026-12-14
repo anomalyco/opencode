@@ -372,7 +372,7 @@
   "rune.send.nothingSent": "Nothing was sent",
   "rune.send.nothingSentSentence": "Nothing was sent.",
   "rune.send.retry": "Retry",
-  "rune.send.slow": "Sending · the server hasn't answered yet · it's kept, and checked if no answer comes",
+  "rune.send.slow": "Still sending…",
   "rune.send.unconfirmed": "Not confirmed",
   "rune.send.uploading.description": "Send again once they finish.",
   "rune.send.uploading.title": "Attachments are still uploading",

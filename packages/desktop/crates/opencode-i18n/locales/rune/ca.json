@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "No s'ha enviat res",
   "rune.send.nothingSentSentence": "No s'ha enviat res.",
   "rune.send.retry": "Torna-ho a provar",
-  "rune.send.slow": "S'està enviant · el servidor encara no ha respost · es conserva i es comprovarà si no arriba cap resposta",
+  "rune.send.slow": "Encara s’està enviant…",
   "rune.send.unconfirmed": "Sense confirmar",
   "rune.send.uploading.description": "Torna a enviar quan acabin.",
   "rune.send.uploading.title": "Els adjunts encara s'estan pujant",

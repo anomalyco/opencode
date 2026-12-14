@@ -131,12 +131,12 @@ impl RowSpec {
                 }
                 RowContent::Pending { id, above, below, top } => {
                     let layout = pending::PromptLayout { above: *above, below: *below, top: *top };
-                    if let Some(el) = self.memo_pending_row(s, p, t, ctx, &cx, shell, (id, layout)) {
+                    if let Some(el) = self.memo_pending_row(s, p, t, ctx, &cx, shell, (id, layout, pending::position(proj, id))) {
                         return el;
                     }
                 }
                 RowContent::PendingFooter => {
-                    return self.memo_pending_footer_row(s, p, ctx, &cx, shell);
+                    return self.memo_pending_footer_row(s, p, ctx, &cx, shell, parts::pending_tail(proj));
                 }
                 RowContent::TurnFooter { reply, anchor, interrupted, sources, extra } => {
                     let (reply, anchor) = (reply.map(|i| i as usize), *anchor as usize);
@@ -232,7 +232,7 @@ impl RowSpec {
                 return self.build_user_unmemoized(s, p, t, *message, pending::PromptLayout { above: *above, below: *below, top: *top });
             }
             RowContent::Pending { id, above, below, top } => {
-                return self.build_pending_unmemoized(s, p, t, id, pending::PromptLayout { above: *above, below: *below, top: *top });
+                return self.build_pending_unmemoized(s, p, t, id, pending::position(proj, id), pending::PromptLayout { above: *above, below: *below, top: *top });
             }
             RowContent::Notice { message, alongside, from, run, pt } => match &t.messages[*message as usize] {
                 Message::Notice(n) => self.notice_el(s, p, t, n, (*alongside, *from, *run, *pt)),
@@ -254,7 +254,7 @@ impl RowSpec {
                 Message::Compaction(c) => crate::compaction::view(s, p, c, *piece, *run),
                 _ => unreachable!(),
             },
-            RowContent::PendingFooter => parts::pending_footer_row(s, p),
+            RowContent::PendingFooter => parts::pending_footer_row(s, p, parts::pending_tail(proj)),
             RowContent::CompactionQueued(run) => crate::compaction::queued(s, p, *run),
             RowContent::TurnDivider(run) => interrupted_divider(s, p, *run),
             RowContent::TurnDiff { from, detail: diff } => {
@@ -268,7 +268,24 @@ impl RowSpec {
                 let reply = reply.map(|i| i as usize);
                 sealed_row(s, p, t, &self.key, reply, *anchor as usize, *interrupted, *sources, reply.is_some() && latest_copy == reply, *extra)
             }
-            RowContent::UserImages { id, pt } => attachments::view(s, p, id).map_or_else(col, |a| col().w_full().child(a)).pt(*pt),
+            RowContent::UserImages { id, pt } => {
+                let images = attachments::view(s, p, id).map_or_else(col, |a| col().w_full().child(a)).pt(*pt);
+                // A file-only prompt has no bubble for its actions, including after
+                // rejection moves it from the inbox into the transcript.
+                let has_words = || match t.hot_index_of(id).and_then(|i| t.messages.get(i)) {
+                    Some(Message::User { text, .. }) => !text.is_blank(),
+                    _ => s.inbox_for(&t.session).is_some_and(|inbox| {
+                        inbox.steering().any(|item| item.id == *id && !item.text.trim().is_empty())
+                    }),
+                };
+                if let Some(status) = s.user_status(p, id)
+                    && parts::pending_tail(proj) != Some(id)
+                    && model::user_comments(id).is_empty()
+                    && !has_words()
+                {
+                    images.child(rune::row().key("actions").w_full().h(20.0).mt(8.0).justify_end().child(status))
+                } else { images }
+            }
             RowContent::ToolImages { start, end, tools } => {
                 let (start, end) = (*start as usize, proj.turn_bounds(*start as usize, *end as usize, false).0);
                 attachments::tool_images(s, p, &t.messages[start..end], tools)

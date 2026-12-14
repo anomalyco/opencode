@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Нищо не е изпратено",
   "rune.send.nothingSentSentence": "Нищо не е изпратено.",
   "rune.send.retry": "Повторен опит",
-  "rune.send.slow": "Изпраща се · сървърът още не е отговорил · съобщението е запазено и ще бъде проверено, ако няма отговор",
+  "rune.send.slow": "Все още се изпраща…",
   "rune.send.unconfirmed": "Не е потвърдено",
   "rune.send.uploading.description": "Изпратете отново, когато приключат.",
   "rune.send.uploading.title": "Прикачените файлове още се качват",

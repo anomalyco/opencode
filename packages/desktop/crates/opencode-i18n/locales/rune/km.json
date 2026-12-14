@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "មិនបានផ្ញើអ្វីទេ",
   "rune.send.nothingSentSentence": "មិនបានផ្ញើអ្វីទេ។",
   "rune.send.retry": "សាកលើកម្តងទៀត",
-  "rune.send.slow": "កំពុងផ្ញើ · ម៉ាស៊ីនមេមិនទាន់ឆ្លើយតបទេ · វាត្រូវបានរក្សាទុក ហើយនឹងត្រូវពិនិត្យ ប្រសិនបើគ្មានចម្លើយ",
+  "rune.send.slow": "នៅតែកំពុងផ្ញើ…",
   "rune.send.unconfirmed": "មិនទាន់បានបញ្ជាក់",
   "rune.send.uploading.description": "ផ្ញើម្តងទៀតពេលវាបញ្ចប់។",
   "rune.send.uploading.title": "ឯកសារភ្ជាប់នៅតែកំពុងផ្ទុកឡើង",

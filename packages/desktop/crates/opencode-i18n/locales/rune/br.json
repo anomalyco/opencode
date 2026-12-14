@@ -171,7 +171,7 @@
   "rune.send.nothingSent": "Nada foi enviado",
   "rune.send.nothingSentSentence": "Nada foi enviado.",
   "rune.send.retry": "Tentar novamente",
-  "rune.send.slow": "Enviando · o servidor ainda não respondeu · a mensagem foi guardada e será verificada se nenhuma resposta chegar",
+  "rune.send.slow": "Ainda enviando…",
   "rune.send.unconfirmed": "Não confirmado",
   "rune.send.uploading.description": "Envie novamente quando terminarem.",
   "rune.send.uploading.title": "Os anexos ainda estão sendo enviados",
