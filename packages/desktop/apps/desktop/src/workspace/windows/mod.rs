@@ -31,7 +31,7 @@ mod settings_sync;
 pub mod store;
 pub mod taskbar;
 pub mod tear;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) mod tear_stories;
 
 pub use open::{new_window, open_settings_window};
@@ -727,6 +727,20 @@ pub fn focused_main() -> Option<(String, WindowHandle, AppHandle<App>)> {
             .filter(|w| w.life.saved())
             .max_by_key(|w| w.focused)
             .map(|w| (w.id.clone(), w.handle.clone(), w.app.clone()))
+    })
+}
+
+/// Any live window's `AppHandle<App>` (preferring the focused main window), used for
+/// process-wide quit consent requests such as update restarts.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn any_app_handle() -> Option<AppHandle<App>> {
+    focused_main().map(|(_, _, app)| app).or_else(|| {
+        OPEN.with(|o| {
+            o.borrow()
+                .iter()
+                .find(|w| w.life != life::Life::Kept)
+                .map(|w| w.app.clone())
+        })
     })
 }
 

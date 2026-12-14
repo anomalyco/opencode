@@ -10,11 +10,11 @@ pub(crate) use self::pose::{
     code_pose_stamp, html_pose_doc_stamp, narrow_owns_pose, pane_pose_bottom_corners,
     pose_chrome_stamp,
 };
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod link_tip_stories;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod markdown_stories;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod stories;
 mod workspace;
 
@@ -108,6 +108,16 @@ impl FilesHost for App {
         crate::servers::health::home(server).unwrap_or_default().into()
     }
 
+    fn markdown_pictures(&self) -> Option<Pictures> {
+        // A tracked read: the store is touched as its pictures land and decode
+        // (`composer_input.attach`), so a file that draws images builds again.
+        let store = self.composer_ext.attach.store.markdown.clone();
+        Some(Pictures {
+            version: store.version(),
+            read: std::rc::Rc::new(move |directory, src| store.image(directory, src)),
+        })
+    }
+
     fn fixture_root(&self) -> Option<&Value> {
         matches!(*self.source, Source::Fixture)
             .then_some(&*self.fixture_run.fixture)
@@ -157,6 +167,10 @@ impl FilesHost for App {
     }
 
     fn visibility_stamp(&self) -> Option<u64> { reply::visibility_stamp(self) }
+
+    fn is_route_side_effects_armed(&self) -> bool {
+        crate::session::meta::open::is_route_side_effects_armed(self)
+    }
 
     fn visible_file_tabs(&self) -> Vec<(String, String)> {
         let Some(view_sid) = self.active_session_id() else {

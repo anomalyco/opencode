@@ -228,6 +228,31 @@ impl session_view::TimelineHost for App {
     fn session_waiting(&self, session: &str) -> Option<session_view::working::Waiting> {
         state::session_waiting(self, session)
     }
+    fn background_wait_detail(&self, session: &str) -> Option<String> {
+        use opencode_kit::model::JobKind;
+        use crate::subagents::activity;
+
+        // The wait tool watches only this session, not its descendants (core/src/tool/plugin/wait.ts).
+        let mut counts = [0usize; 3];
+        let mut task = None;
+        for job in self.running_jobs_untracked().filter(|j| j.session_id == session) {
+            match &job.kind {
+                JobKind::Subagent { description, .. } => {
+                    counts[0] += 1;
+                    task = description.lines().map(str::trim).find(|s| !s.is_empty());
+                }
+                JobKind::CodeMode => counts[1] += 1,
+                JobKind::Shell { .. } => counts[2] += 1,
+                // Don't present a partial inventory, raw command, path or job ID.
+                _ => return None,
+            }
+        }
+        match counts {
+            [0, 0, 0] => None,
+            [1, 0, 0] if task.is_some() => task.map(str::to_owned),
+            [agents, scripts, shells] => Some(activity::summary(agents, scripts, shells).label),
+        }
+    }
     fn subagents_awaited(&self, session: &str) -> usize {
         state::subagents_awaited(self, session)
     }
@@ -542,11 +567,11 @@ impl session_view::TimelineHost for App {
     fn pending_steer_label(&self, item: &opencode_kit::model::InboxItem) -> String {
         queue::pending_label(item)
     }
-    fn turn_tail_extra(&self, p: &palette::Pal, session: &str, lane: bool) -> Option<rune::El> {
+    fn turn_tail_extra(&self, p: &palette::Pal, session: &str, turn: &str) -> Option<rune::El> {
         let _paused = rune::tracked::Paused::new();
-        background::hint(self, p, session, lane)
+        background::hint(self, p, session, turn)
     }
-    fn turn_tail_extra_version(&self, session: &str) -> u64 {
+    fn turn_tail_extra_version(&self, session: &str) -> Option<(&str, u64)> {
         state::turn_tail_extra_version(self, session)
     }
     fn message_footer(&self, p: &palette::Pal, info: &session_view::timeline::MessageFooterInfo<'_>) -> Vec<rune::El> {

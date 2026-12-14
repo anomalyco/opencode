@@ -101,9 +101,11 @@ impl Wakes {
 
 struct SubQueue {
     items: VecDeque<Incoming>,
-    /// Barrier generation of each queued item (strictly parallel to `items`), so multiple
-    /// barriers inside `items` (`P1 -> barrier -> P2 -> barrier -> P3`) are preserved exactly.
+    /// `barrier_gen` of each queued item (strictly parallel to `items`), preserving coalescing
+    /// barriers across all `Incoming` variants.
     item_gens: VecDeque<u64>,
+    /// Non-quiet stream deliveries accumulated since this subscriber last drained empty.
+    unpolled_batches: u64,
     /// Monotonic barrier generation; incremented on every filtered-out barrier regardless of
     /// whether `items` is empty or non-empty.
     barrier_gen: u64,
@@ -149,13 +151,20 @@ impl SubQueue {
         let m = self.items.pop_front()?;
         let item_gen = self.item_gens.pop_front().unwrap_or(self.barrier_gen);
         self.current_gen_floor = self.current_gen_floor.saturating_sub(1);
+        if self.items.is_empty() {
+            self.unpolled_batches = 0;
+        }
         Some((item_gen, m))
     }
 
     fn shrink_if_oversized(&mut self) {
-        if self.items.is_empty() && self.items.capacity() > SUB_QUEUE_SHRINK_TRIGGER {
-            self.items.shrink_to(SUB_QUEUE_SHRINK_FLOOR);
-            self.item_gens.shrink_to(SUB_QUEUE_SHRINK_FLOOR);
+        if self.items.is_empty() {
+            if self.items.capacity() > SUB_QUEUE_SHRINK_TRIGGER {
+                self.items.shrink_to(SUB_QUEUE_SHRINK_FLOOR);
+            }
+            if self.item_gens.capacity() > SUB_QUEUE_SHRINK_TRIGGER {
+                self.item_gens.shrink_to(SUB_QUEUE_SHRINK_FLOOR);
+            }
         }
     }
 }
@@ -229,11 +238,25 @@ impl EventReceiver {
         limit: usize,
         dropped: &mut Vec<Incoming>,
     ) -> (usize, bool) {
+        let (drained, more, _) = self.drain_coalesced_with_batches_into(dst, limit, dropped);
+        (drained, more)
+    }
+
+    /// Like [`Self::drain_coalesced_into`], also returning the `unpolled_batches` count cleared
+    /// atomically under the same queue lock when the drain empties this receiver (`0` if items
+    /// remain).
+    pub fn drain_coalesced_with_batches_into(
+        &self,
+        dst: &mut VecDeque<Incoming>,
+        limit: usize,
+        dropped: &mut Vec<Incoming>,
+    ) -> (usize, bool, u64) {
         let non_empty = self.has_pending();
         if limit == 0 || !non_empty {
-            return (0, non_empty);
+            return (0, non_empty, 0);
         }
         let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        let batches_before = q.unpolled_batches;
         let mut drained = 0usize;
         while drained < limit
             && let Some((item_gen, m)) = q.pop_front()
@@ -253,9 +276,41 @@ impl EventReceiver {
             }
         }
         let more = !q.items.is_empty();
+        let cleared_batches = if !more {
+            q.unpolled_batches = 0;
+            batches_before
+        } else {
+            0
+        };
         q.shrink_if_oversized();
         self.state.store(q.state_bits(), Ordering::Release);
-        (drained, more)
+        (drained, more, cleared_batches)
+    }
+
+    /// Discards every queued item, advancing the barrier generation so subsequent coalescing never
+    /// merges across the discard boundary, and drops retired items outside the queue lock.
+    pub fn clear(&self) {
+        let drained = {
+            let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+            q.barrier_gen = q.barrier_gen.wrapping_add(1);
+            q.current_gen_floor = 0;
+            q.dst_segment = None;
+            q.unpolled_batches = 0;
+            q.item_gens.clear();
+            let items = std::mem::take(&mut q.items);
+            q.shrink_if_oversized();
+            self.state.store(q.state_bits(), Ordering::Release);
+            items
+        };
+        drop(drained);
+    }
+
+    /// Non-quiet stream deliveries accumulated since this receiver last drained empty.
+    pub fn unpolled_batches(&self) -> u64 {
+        if !self.has_pending() {
+            return 0;
+        }
+        self.queue.lock().unwrap_or_else(|e| e.into_inner()).unpolled_batches
     }
 
     /// Non-blocking approximate heap bytes retained by queued items (for export-time attribution).
@@ -278,6 +333,7 @@ impl Drop for EventReceiver {
             q.rx_closed = true;
             q.current_gen_floor = 0;
             q.dst_segment = None;
+            q.unpolled_batches = 0;
             q.item_gens.clear();
             let items = std::mem::take(&mut q.items);
             self.state.store(q.state_bits(), Ordering::Release);
@@ -343,6 +399,7 @@ impl Sub {
             retired.push(cloned);
             return SendOutcome::Closed;
         }
+        q.unpolled_batches = q.unpolled_batches.saturating_add(1);
         Self::push_locked(&mut q, &self.state, cloned, retired);
         SendOutcome::Sent
     }
@@ -361,6 +418,7 @@ impl Sub {
             retired.push(m);
             return SendOutcome::Closed;
         }
+        q.unpolled_batches = q.unpolled_batches.saturating_add(1);
         Self::push_locked(&mut q, &self.state, m, retired);
         SendOutcome::Sent
     }
@@ -380,6 +438,7 @@ impl Sub {
                 retired.extend(cloned);
                 return SendOutcome::Closed;
             }
+            q.unpolled_batches = q.unpolled_batches.saturating_add(1);
             for m in cloned {
                 Self::push_locked(&mut q, &self.state, m, retired);
             }
@@ -400,6 +459,7 @@ impl Sub {
             retired.extend(steps.into_iter().flatten());
             return SendOutcome::Closed;
         }
+        q.unpolled_batches = q.unpolled_batches.saturating_add(1);
         for step in steps {
             match step {
                 Some(m) => Self::push_locked(&mut q, &self.state, m, retired),
@@ -428,7 +488,12 @@ impl Sub {
                 retired.push(m);
             }
         }
-        if sent { SendOutcome::Sent } else { SendOutcome::Quiet }
+        if sent {
+            q.unpolled_batches = q.unpolled_batches.saturating_add(1);
+            SendOutcome::Sent
+        } else {
+            SendOutcome::Quiet
+        }
     }
 }
 
@@ -485,6 +550,7 @@ impl EventHub {
         let queue = Arc::new(Mutex::new(SubQueue {
             items: VecDeque::new(),
             item_gens: VecDeque::new(),
+            unpolled_batches: 0,
             barrier_gen: 0,
             current_gen_floor: 0,
             dst_segment: None,

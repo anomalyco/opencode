@@ -19,36 +19,13 @@ use std::io::{self, Write};
 
 use rune::present::{PoseRejectReason, PoseTelemetry};
 use rune_perf_monitor::ui::format_bytes_gauge;
+// Re-exported from `rune_present` by `rune_perf_monitor` (`rune::present` omits the subreason enums).
+use rune_perf_monitor::{PoseDirtySubreason, PoseNoArmedReason};
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::{PanelMode, WindowPerf};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::App;
-
-const ALL_REJECT_REASONS: [PoseRejectReason; PoseRejectReason::COUNT] = [
-    PoseRejectReason::NoArmedLayer,
-    PoseRejectReason::MultipleRetainedLayers,
-    PoseRejectReason::NonDirectCompositing,
-    PoseRejectReason::OutsidePaintedCoverage,
-    PoseRejectReason::AmbiguousOuterClip,
-    PoseRejectReason::FractionalOuterClip,
-    PoseRejectReason::EnclosingLayer,
-    PoseRejectReason::InnerLayersOrEffects,
-    PoseRejectReason::ResourceBudgetExceeded,
-    PoseRejectReason::UnrelatedDirtyOrCommit,
-    PoseRejectReason::ScrollChainHandoff,
-    PoseRejectReason::UnsupportedSubtree,
-    PoseRejectReason::GenerationMismatch,
-    PoseRejectReason::ViewportOrDpiChanged,
-    PoseRejectReason::AtlasOrBindingChanged,
-    PoseRejectReason::CompositorOrEffectPass,
-    PoseRejectReason::PostCompositeOverlay,
-    PoseRejectReason::SurfaceOrDeviceLost,
-    PoseRejectReason::SubmitFailed,
-    PoseRejectReason::EmptyOrClippedOut,
-    PoseRejectReason::DragOrResizeActive,
-    PoseRejectReason::WheelHandlerOrModifier,
-];
 
 /// Latest raw cumulative `PoseTelemetry` observed from the window's `PresentBridge`.
 #[cfg(not(target_arch = "wasm32"))]
@@ -156,6 +133,19 @@ fn saturating_delta(current: &PoseTelemetry, baseline: &PoseTelemetry) -> PoseTe
             .rejected_total
             .saturating_sub(baseline.rejected_total),
         rejections,
+        no_armed_subreasons: std::array::from_fn(|i| {
+            current.no_armed_subreasons[i].saturating_sub(baseline.no_armed_subreasons[i])
+        }),
+        dirty_subreasons: std::array::from_fn(|i| {
+            current.dirty_subreasons[i].saturating_sub(baseline.dirty_subreasons[i])
+        }),
+        blocking_anim_sources_mask: current.blocking_anim_sources_mask,
+        arms_committed: current
+            .arms_committed
+            .saturating_sub(baseline.arms_committed),
+        zero_yield_suppressions: current
+            .zero_yield_suppressions
+            .saturating_sub(baseline.zero_yield_suppressions),
     }
 }
 
@@ -190,6 +180,17 @@ fn saturating_add(lhs: &PoseTelemetry, rhs: &PoseTelemetry) -> PoseTelemetry {
             .saturating_add(rhs.pose_chrome_bytes_written),
         rejected_total: lhs.rejected_total.saturating_add(rhs.rejected_total),
         rejections,
+        no_armed_subreasons: std::array::from_fn(|i| {
+            lhs.no_armed_subreasons[i].saturating_add(rhs.no_armed_subreasons[i])
+        }),
+        dirty_subreasons: std::array::from_fn(|i| {
+            lhs.dirty_subreasons[i].saturating_add(rhs.dirty_subreasons[i])
+        }),
+        blocking_anim_sources_mask: lhs.blocking_anim_sources_mask | rhs.blocking_anim_sources_mask,
+        arms_committed: lhs.arms_committed.saturating_add(rhs.arms_committed),
+        zero_yield_suppressions: lhs
+            .zero_yield_suppressions
+            .saturating_add(rhs.zero_yield_suppressions),
     }
 }
 
@@ -203,10 +204,22 @@ fn raw_regressed(prev: &PoseTelemetry, next: &PoseTelemetry) -> bool {
         || next.pose_chrome_quad_writes < prev.pose_chrome_quad_writes
         || next.pose_chrome_bytes_written < prev.pose_chrome_bytes_written
         || next.rejected_total < prev.rejected_total
+        || next.arms_committed < prev.arms_committed
+        || next.zero_yield_suppressions < prev.zero_yield_suppressions
         || next
             .rejections
             .iter()
             .zip(prev.rejections.iter())
+            .any(|(n, p)| n < p)
+        || next
+            .no_armed_subreasons
+            .iter()
+            .zip(prev.no_armed_subreasons.iter())
+            .any(|(n, p)| n < p)
+        || next
+            .dirty_subreasons
+            .iter()
+            .zip(prev.dirty_subreasons.iter())
             .any(|(n, p)| n < p)
 }
 
@@ -456,6 +469,21 @@ pub(crate) fn on_frame_drawn(rt: &rune::Runtime<App>) {
     super::timeline_veto::on_frame_drawn(&rt.state, slot, pose);
 }
 
+fn write_summary_pairs(
+    out: &mut String,
+    prefix: &str,
+    entries: impl IntoIterator<Item = (&'static str, u64)>,
+) -> fmt::Result {
+    let mut sep = prefix;
+    for (name, count) in entries {
+        if count > 0 {
+            write!(out, "{sep} {name}={count}")?;
+            sep = ",";
+        }
+    }
+    Ok(())
+}
+
 fn write_summary(out: &mut String, tel: &PoseTelemetry) -> fmt::Result {
     write!(
         out,
@@ -466,28 +494,68 @@ fn write_summary(out: &mut String, tel: &PoseTelemetry) -> fmt::Result {
         tel.rejected_total,
         format_bytes_gauge(tel.total_pose_payload_bytes()),
     )?;
-    let mut sep = " |";
-    for reason in ALL_REJECT_REASONS {
-        let count = tel.rejection_count(reason);
-        if count > 0 {
-            write!(out, "{sep} {}={count}", reason.as_str())?;
-            sep = ",";
-        }
+    if tel.arms_committed > 0 {
+        write!(out, " arms {}", tel.arms_committed)?;
     }
-    Ok(())
+    if tel.zero_yield_suppressions > 0 {
+        write!(out, " zeroYield {}", tel.zero_yield_suppressions)?;
+    }
+    write_summary_pairs(
+        out,
+        " |",
+        PoseRejectReason::ALL
+            .into_iter()
+            .map(|r| (r.as_str(), tel.rejection_count(r))),
+    )?;
+    write_summary_pairs(
+        out,
+        " | noArmed:",
+        PoseNoArmedReason::ALL
+            .into_iter()
+            .map(|r| (r.as_str(), tel.no_armed_subreason_count(r))),
+    )?;
+    write_summary_pairs(
+        out,
+        " | dirty:",
+        PoseDirtySubreason::ALL
+            .into_iter()
+            .map(|r| (r.as_str(), tel.dirty_subreason_count(r))),
+    )
 }
 
 /// Appends a compact `poseScroll:` line to `CopySummary` output when this window evaluated a
-/// wheel frame or recorded a `PoseOnly` admission or rejection; omitted otherwise.
+/// wheel frame, committed a retained pose arm, suppressed a zero-yield attempt, or recorded a
+/// `PoseOnly` admission or rejection; omitted otherwise.
 pub(super) fn append_summary(out: &mut String, tel: Option<&PoseTelemetry>) {
-    let Some(tel) =
-        tel.filter(|t| t.wheel_frames_total > 0 || t.pose_only_frames > 0 || t.rejected_total > 0)
-    else {
+    let Some(tel) = tel.filter(|t| {
+        t.wheel_frames_total > 0
+            || t.pose_only_frames > 0
+            || t.rejected_total > 0
+            || t.arms_committed > 0
+            || t.zero_yield_suppressions > 0
+    }) else {
         return;
     };
     if write_summary(out, tel).is_err() {
         // Writing to `String` is infallible; ignore unreachable fmt error.
     }
+}
+
+fn write_nonzero_map(
+    out: &mut impl Write,
+    entries: impl IntoIterator<Item = (&'static str, u64)>,
+) -> io::Result<()> {
+    out.write_all(b"{")?;
+    let mut first = true;
+    for (key, count) in entries {
+        if count == 0 {
+            continue;
+        }
+        out.write_all(if first { b" " } else { b", " })?;
+        first = false;
+        write!(out, "\"{key}\": {count}")?;
+    }
+    out.write_all(if first { b"}" } else { b" }" })
 }
 
 /// Writes strictly valid RFC 8259 JSON for `"diagnostics.poseScroll"` using compile-time static keys.
@@ -500,7 +568,8 @@ pub(in crate::shell::perf) fn write_json(
         "{{ \"wheelFramesTotal\": {}, \"poseOnlyFrames\": {}, \"poseOnly16bWrites\": {}, \
          \"poseOnlyBytesWritten\": {}, \"poseChromeFrames\": {}, \"poseChromeQuadWrites\": {}, \
          \"poseChromeBytesWritten\": {}, \"totalPosePayloadBytes\": {}, \"rejectedTotal\": {}, \
-         \"rejections\": {{",
+         \"armsCommitted\": {}, \"zeroYieldSuppressions\": {}, \"blockingAnimSourcesMask\": {}, \
+         \"rejections\": ",
         tel.wheel_frames_total,
         tel.pose_only_frames,
         tel.pose_only_16b_writes,
@@ -510,22 +579,29 @@ pub(in crate::shell::perf) fn write_json(
         tel.pose_chrome_bytes_written,
         tel.total_pose_payload_bytes(),
         tel.rejected_total,
+        tel.arms_committed,
+        tel.zero_yield_suppressions,
+        tel.blocking_anim_sources_mask,
     )?;
-    let mut first = true;
-    for reason in ALL_REJECT_REASONS {
-        let count = tel.rejection_count(reason);
-        if count > 0 {
-            if first {
-                out.write_all(b" ")?;
-                first = false;
-            } else {
-                out.write_all(b", ")?;
-            }
-            write!(out, "\"{}\": {}", reason.as_str(), count)?;
-        }
-    }
-    if !first {
-        out.write_all(b" ")?;
-    }
-    out.write_all(b"} }")
+    write_nonzero_map(
+        out,
+        PoseRejectReason::ALL
+            .into_iter()
+            .map(|r| (r.as_str(), tel.rejection_count(r))),
+    )?;
+    out.write_all(b", \"noArmedSubreasons\": ")?;
+    write_nonzero_map(
+        out,
+        PoseNoArmedReason::ALL
+            .into_iter()
+            .map(|r| (r.as_str(), tel.no_armed_subreason_count(r))),
+    )?;
+    out.write_all(b", \"dirtySubreasons\": ")?;
+    write_nonzero_map(
+        out,
+        PoseDirtySubreason::ALL
+            .into_iter()
+            .map(|r| (r.as_str(), tel.dirty_subreason_count(r))),
+    )?;
+    out.write_all(b" }")
 }

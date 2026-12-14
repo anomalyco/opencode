@@ -67,10 +67,10 @@ impl RowRevealEntry {
         };
         let want_words = if show_words { 1.0 } else { 0.0 };
         let want_full = 1.0 - want_words;
-        let want_actions = if self.flight != FlightOwner::None {
-            0.0
-        } else if self.pending {
+        let want_actions = if self.pending {
             1.0
+        } else if self.flight != FlightOwner::None {
+            0.0
         } else {
             want_words
         };
@@ -242,6 +242,7 @@ impl RowReveals {
         row_key: &str,
         shown: Shown,
         pending: bool,
+        editing: bool,
         transfer_flying: bool,
         reduced_motion: bool,
         edit_gen: u64,
@@ -304,13 +305,15 @@ impl RowReveals {
             } else {
                 e.flight = FlightOwner::None;
             }
+            let interrupted = prev_flight != FlightOwner::None && !transfer_flying && (pending || editing);
             e.shown = shown;
             e.pending = pending;
             e.reduced_motion = reduced_motion;
             let edit_confirmed = e.seen_edit_gen != edit_gen;
             let takeoff_snap = prev_flight == FlightOwner::None && e.flight != FlightOwner::None;
             e.seen_edit_gen = edit_gen;
-            e.apply_targets(edit_confirmed || takeoff_snap, takeoff_snap);
+            let snap = takeoff_snap || interrupted;
+            e.apply_targets(edit_confirmed || snap, snap);
             RowBindings {
                 words: e.words.clone(),
                 full: e.full.clone(),

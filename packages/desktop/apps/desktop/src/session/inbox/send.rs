@@ -35,10 +35,52 @@ impl App {
     /// Sends the composer's prompt with explicit [`SubmitMode`] (`Default`, `Alternate`, or
     /// `QueueFirst`).
     pub fn submit_mode(&mut self, mode: SubmitMode, tx: &mut Tx) {
+        // Finish before capturing a draft or confirming a queue edit. The final
+        // transcript resumes at submit_mode_from with the original delivery mode.
+        if crate::dictation::submit_mode(self, mode, tx) { return; }
+        self.submit_mode_from(mode, None, tx);
+    }
+
+    pub(crate) fn submit_mode_from(&mut self, mode: SubmitMode, launch_from: Option<&str>, tx: &mut Tx) {
         let alternate = mode == SubmitMode::Alternate;
         if !self.kernel.slots.get(&crate::add_menu::ADD_MENU).shell() && attachments::stage_incompatible_audio(self) {
             crate::status_toast::say(self, opencode_i18n::t!("rune.send.uploading.title"), opencode_i18n::t!("rune.send.uploading.description"));
             return;
+        }
+        let active_draft = crate::restore::draft_key(&self.route);
+        let confirming_queue = matches!(
+            &*self.route,
+            Route::Session { id, .. }
+                if crate::queue::QueueHost::queue_ops(self)
+                    .get(id)
+                    .is_some_and(|q| !q.undoing() && q.editing().is_some())
+        );
+        if confirming_queue || !self.kernel.slots.get(&crate::add_menu::ADD_MENU).shell() {
+            let active_server = crate::servers::runtime::active(self);
+            let pending_reads = self
+                .composer_ext
+                .attach
+                .has_pending_reads_for(active_server, active_draft.as_deref());
+            let pending_uploads = self
+                .composer_ext
+                .attach
+                .has_pending_uploads_for(active_server, active_draft.as_deref());
+            if pending_reads || self.has_pending_draft_blobs() {
+                crate::status_toast::say(
+                    self,
+                    opencode_i18n::t!("rune.send.loadingAttachments.title"),
+                    opencode_i18n::t!("rune.send.loadingAttachments.description"),
+                );
+                return;
+            }
+            if pending_uploads {
+                crate::status_toast::say(
+                    self,
+                    opencode_i18n::t!("rune.send.uploading.title"),
+                    opencode_i18n::t!("rune.send.uploading.description"),
+                );
+                return;
+            }
         }
         // An undo of a queued prompt holds the submit; a queued prompt open in the composer goes
         // back to the queue (Return / Alt+Return) or steers (Mod+Return) instead of a new send
@@ -50,7 +92,7 @@ impl App {
                 return;
             }
             if q.editing().is_some() {
-                let from = self.composer_launch_from(&self.composer.text);
+                let from = launch_from.map_or_else(|| self.composer_launch_from(&self.composer.text), str::to_owned);
                 match self.confirm_queue_edit(alternate) {
                     crate::queue::ConfirmedEdit::Steered { id: steered } => {
                         let stay_in_place =
@@ -69,7 +111,7 @@ impl App {
                             tx.motion(opencode_ui::roll::SLIDE);
                             tx.follow_edge();
                             if let crate::queue::ConfirmedEdit::Queued { target } = other {
-                                tx.launch(from.as_str(), target);
+                                session_view::composer::launch_queued(&from, target, tx);
                             }
                         } else {
                             tx.instant();
@@ -84,11 +126,17 @@ impl App {
         // parked sessions, and shell mode leave the queue alone.
         if mode == SubmitMode::Alternate
             && !self.kernel.slots.get(&crate::add_menu::ADD_MENU).shell()
-            && !crate::dictation::is_active(self)
             && self.composer.text.trim().is_empty()
             && !self.composer_ext.attach.any()
             && self.composer_ext.attach.context.is_empty()
-            && self.composer_ext.attach.uploads.is_empty()
+            && !self.composer_ext.attach.has_pending_uploads_for(
+                crate::servers::runtime::active(self),
+                active_draft.as_deref(),
+            )
+            && !self.composer_ext.attach.has_pending_reads_for(
+                crate::servers::runtime::active(self),
+                active_draft.as_deref(),
+            )
             && !self.has_pending_draft_blobs()
             && !self.kernel.slots.get(&crate::quote::QUOTE).any()
         {
@@ -111,7 +159,7 @@ impl App {
         }
         let typed = !self.composer.text.is_empty();
         rune::marks::mark("send.submit");
-        self.record_sent(|s| s.send_prompt(mode, None, tx));
+        self.record_sent(|s| s.send_prompt(mode, launch_from, true, tx));
         rune::marks::mark("send.handled");
         // A narrow window lets go of the composer once it sends (`submit.ts:436`).
         if self.narrow() && typed && self.composer.text.is_empty() {
@@ -119,20 +167,43 @@ impl App {
         }
     }
 
-    fn send_prompt(&mut self, mode: SubmitMode, launch_from: Option<&str>, tx: &mut Tx) {
-        self.send_prompt_inner(mode, launch_from, true, tx);
-    }
-
-    fn send_prompt_inner(&mut self, mode: SubmitMode, launch_from: Option<&str>, clear_draft: bool, tx: &mut Tx) {
+    fn send_prompt(&mut self, mode: SubmitMode, launch_from: Option<&str>, clear_draft: bool, tx: &mut Tx) {
         let alternate = mode == SubmitMode::Alternate;
         // Held, not dropped, while the session still opens (`submit.rs`).
         if self.hold_submit(mode) { return; }
-        if crate::dictation::submit_mode(self, mode, tx) { return; }
         if self.kernel.slots.get(&crate::add_menu::ADD_MENU).shell() {
             if clear_draft {
                 self.flush_pending_draft();
             }
             return self.submit_shell(alternate, tx);
+        }
+        let prev_key = crate::restore::draft_key(&self.route);
+        if clear_draft {
+            let active_server = crate::servers::runtime::active(self);
+            if self
+                .composer_ext
+                .attach
+                .has_pending_reads_for(active_server, prev_key.as_deref())
+            {
+                crate::status_toast::say(
+                    self,
+                    opencode_i18n::t!("rune.send.loadingAttachments.title"),
+                    opencode_i18n::t!("rune.send.loadingAttachments.description"),
+                );
+                return;
+            }
+            if self
+                .composer_ext
+                .attach
+                .has_pending_uploads_for(active_server, prev_key.as_deref())
+            {
+                crate::status_toast::say(
+                    self,
+                    opencode_i18n::t!("rune.send.uploading.title"),
+                    opencode_i18n::t!("rune.send.uploading.description"),
+                );
+                return;
+            }
         }
         if matches!(mode, SubmitMode::Default | SubmitMode::InPlace) && self.retry_restored() {
             if session_view::TimelineHost::smooth_timeline(self)
@@ -148,7 +219,6 @@ impl App {
             }
             return;
         }
-        let prev_key = crate::restore::draft_key(&self.route);
         if clear_draft
             && (self.has_pending_draft_blobs()
                 || prev_key.as_deref().is_some_and(|k| self.retry_unhydrated_draft_blobs(k, true)))
@@ -164,7 +234,10 @@ impl App {
         if wire.text.is_empty() && !self.composer_ext.attach.any() && !self.kernel.slots.get(&crate::quote::QUOTE).any() {
             return;
         }
-        if !self.composer_ext.attach.uploads.is_empty() {
+        if self.composer_ext.attach.has_pending_uploads_for(
+            crate::servers::runtime::active(self),
+            prev_key.as_deref(),
+        ) {
             crate::status_toast::say(self, opencode_i18n::t!("rune.send.uploading.title"), opencode_i18n::t!("rune.send.uploading.description"));
             return;
         }
@@ -289,8 +362,12 @@ impl App {
             crate::session::composer::secrets::clear_attached(self);
             let queue_card = if queue && wire.display.trim().is_empty() && prompt.comments.is_empty() {
                 self.composer_ext.attach.files.iter().find(|f| !f.is_image())
-                    .map(opencode_kit::prompt::inline_attachment_key)
-                    .or_else(|| prompt.attachments.first().map(|f| opencode_kit::prompt::path_attachment_key(&f.path)))
+                    .map(|f| (opencode_kit::prompt::inline_attachment_key(f), f.name.clone(), false))
+                    .or_else(|| prompt.attachments.first().map(|f| (
+                        opencode_kit::prompt::path_attachment_key(&f.path),
+                        f.name.clone(),
+                        f.mime == opencode_kit::prompt::DIRECTORY_MIME,
+                    )))
             } else {
                 None
             };
@@ -308,13 +385,18 @@ impl App {
                         tx.follow_edge();
                     }
                     tx.motion(opencode_ui::roll::SLIDE);
-                    if admitted && let Some(file) = queue_card {
+                    if let Some((file, name, folder)) = queue_card {
                         // The empty editor has no outgoing text. Carry the file surface
                         // out of its scroll clip into the localized queue summary instead.
-                        crate::queue::transfer::enqueue_card(self, local, &file, tx);
-                        tx.unclipped_flights();
+                        if admitted && crate::queue::QueueHost::tray_flights(self, &id)
+                            && !crate::free_limit::replaces_composer(self)
+                        {
+                            crate::queue::transfer::enqueue_card(self, &id, &local, &file, move |p| {
+                                session_view::composer::attachments::file_caption(p, &name, folder)
+                            }, tx);
+                        }
                     } else {
-                        tx.launch(from.as_str(), format!("queued-{local}"));
+                        session_view::composer::launch_queued(&from, format!("queued-{local}"), tx);
                     }
                 } else {
                     tx.instant();
@@ -480,7 +562,7 @@ impl App {
         let saved_secrets = crate::session::composer::secrets::capture(self);
         crate::session::composer::secrets::clear_attached(self);
         let mode = if alternate { SubmitMode::Alternate } else { SubmitMode::Default };
-        self.send_prompt_inner(mode, launch_from, false, tx);
+        self.send_prompt(mode, launch_from, false, tx);
         if let Some((sid, list)) = saved_lc
             && let Some(session) = self.kernel.slots.get_mut(&crate::line_comments::LINE_COMMENTS).sessions.get_mut(&sid)
         {

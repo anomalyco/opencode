@@ -363,6 +363,7 @@ impl crate::App {
         let crate::Route::Session { id, server } = rune::Tracked::untracked(&self.route) else { return false };
         if *server != *crate::servers::runtime::active(self)
             || rune::Tracked::untracked(&self.transcripts).contains_key(id)
+            || crate::session::meta::open::is_page_load_deferred(self, server, id)
         {
             return false;
         }

@@ -146,6 +146,14 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
         "".into()
     }
 
+    /// The store a reply's Markdown images get their pictures from, lent to rendered Markdown
+    /// files so their images show as a reply's do; `None` shows each image's alt text. Reading
+    /// it subscribes the caller to the store, so a view that draws images builds again as
+    /// pictures land and decode.
+    fn markdown_pictures(&self) -> Option<crate::markdown::Pictures> {
+        None
+    }
+
     /// Live OpenCode server handle when connected, or `None` in fixture mode.
     fn live_server(&self) -> Option<&Server>;
     /// Fixture JSON root used when [`Self::live_server`] is `None`.
@@ -244,6 +252,11 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     /// state, and session/server routing so quiet `poll_files` frames do zero allocations.
     fn visibility_stamp(&self) -> Option<u64> {
         None
+    }
+    /// Whether background route side effects are currently deferred for the active route so
+    /// `poll_files` skips off-screen session housekeeping while a tab switch settles.
+    fn is_route_side_effects_armed(&self) -> bool {
+        false
     }
     /// Whether the side panel region is currently open.
     fn side_open(&self) -> bool {

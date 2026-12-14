@@ -4,13 +4,13 @@ use std::rc::Rc;
 
 use opencode_ui::keymap::Bind;
 use opencode_ui::palette::Pal;
-use opencode_ui::style::{UI, UI_MED};
+use opencode_ui::style::{UI, UI_MED, align_baseline, bubble_font};
 use rune::{El, Icon, KeyEvent, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
 use super::super::QueueHost;
 use super::super::machine::Queue;
-use super::super::transfer::Descent;
+use super::super::transfer::{CardFace, Descent};
 use super::reveal::{FlightOwner, RowReveals, Shown};
 use super::{Preview, QueueRow, format_counts, launch_row_steer, on_edit_press, on_handle_drag, on_handle_key, row_key};
 
@@ -36,7 +36,7 @@ pub(super) struct RowState {
     dragging: bool,
     offset: f32,
     key: String,
-    card_key: Option<String>,
+    card: Option<Rc<CardFace>>,
     transfer_flying: bool,
     edit_gen: u64,
     reduced_motion: bool,
@@ -46,6 +46,7 @@ pub(super) struct RowState {
 
 pub(super) fn row_state(host: &dyn QueueHost, session: &str, r: &QueueRow, k: usize, busy: bool) -> RowState {
     let ops = host.queue_ops().get(session);
+    let key = row_key(ops, r);
     RowState {
         busy,
         parked: !busy && k == 0,
@@ -54,12 +55,12 @@ pub(super) fn row_state(host: &dyn QueueHost, session: &str, r: &QueueRow, k: us
         lifted: host.queue_drag().lifted(session, &r.id),
         dragging: host.queue_drag().active(session),
         offset: host.queue_drag().offset(session, k),
-        key: row_key(ops, r),
-        card_key: if r.files > 0 && r.text.is_empty() && r.preview.is_none() {
-            host.queue_card().key_for(&r.id)
+        card: if !host.reduced_motion() && r.card_target(ops) {
+            host.queue_card().face_for(session, &key)
         } else {
             None
         },
+        key,
         transfer_flying: ops.and_then(|q| q.descent_for(&r.id)).is_some_and(Descent::is_flying),
         edit_gen: ops.map_or(0, |q| q.edit_gen(&r.id)),
         reduced_motion: host.reduced_motion(),
@@ -89,7 +90,13 @@ fn words_body(p: &Pal, r: &QueueRow, dim: bool, counts: &str, mut container: El)
     let color = if dim { p.faint } else { p.text };
     container = container.gap(8.0).center_y();
     if !r.text.is_empty() {
-        return container.child(text(r.text.clone()).key("label").font(UI).color(color).truncate_fade());
+        return container.child(
+            text(r.text.clone())
+                .key("label")
+                .font(bubble_font(p.dark))
+                .color(color)
+                .truncate_fade(),
+        );
     }
     match &r.preview {
         Some(Preview::Quote { text: quoted, comment }) => {
@@ -181,12 +188,14 @@ pub(super) fn queue_row<H: QueueHost + 'static>(p: &Pal, session: &str, r: &Queu
         (false, true) => Shown::Never,
         (false, false) => Shown::OnHover,
     };
-    let flying = st.transfer_flying || st.card_key.is_some();
+    let card = st.card.as_deref().filter(|_| ids.len() <= super::VIRTUAL_PAST);
+    let flying = st.transfer_flying || card.is_some();
     let (entry, reveal) = st.reveals.resolve(
         session,
         &st.key,
         shown,
         r.pending,
+        st.editing,
         flying,
         st.reduced_motion,
         st.edit_gen,
@@ -196,13 +205,23 @@ pub(super) fn queue_row<H: QueueHost + 'static>(p: &Pal, session: &str, r: &Queu
     let rtl = r.text.lines().next().and_then(rune::Direction::of) == Some(rune::Direction::Rtl);
     // The queue shows a count, not a filename (packages/app/src/session/composer/queue-panel.tsx).
     // Morph the card into just that line, leaving the reorder handle and actions in the tray.
-    let match_key = if st.transfer_flying && !session.is_empty() && !rtl {
-        Some(format!("pending-words-{session}-{}", r.id))
-    } else {
-        st.card_key
+    let pending_key = (st.transfer_flying && !session.is_empty() && !rtl)
+        .then(|| format!("pending-words-{session}-{}", r.id));
+    let face = card.filter(|_| pending_key.is_none());
+    let count = |owner, ink| match face {
+        Some(card) if reveal.flight == owner => card.count(ink),
+        _ => ink,
     };
-    let match_full = match_key.as_deref().filter(|_| reveal.flight == FlightOwner::Full);
-    let match_words = match_key.as_deref().filter(|_| reveal.flight == FlightOwner::Words);
+    let carry = |owner, line: El| {
+        // Land a preempted flight without replacing the line or its count on a normal landing.
+        if st.editing || r.pending { return line.instant_changes(); }
+        if reveal.flight != owner { return line; }
+        if let Some(card) = face { return card.carry(p, line); }
+        if let Some(key) = &pending_key {
+            return line.matched(key.as_str()).matched_crop().matched_motion(opencode_ui::roll::SLIDE);
+        }
+        line
+    };
 
     let steer_label = if busy { opencode_i18n::t!("session.queue.steer") } else { opencode_i18n::t!("session.queue.send") };
     let steer_ink = row()
@@ -274,7 +293,8 @@ pub(super) fn queue_row<H: QueueHost + 'static>(p: &Pal, session: &str, r: &Queu
         edit_btn.hover(p.hover).cursor(rune::Cursor::Text)
     };
 
-    let full_backing = if st.lifted { p.bg_base.alpha(0.0) } else { p.bg_base };
+    let has_words = !r.text.is_empty() || r.preview.is_some();
+    let full_backing = if st.editing || st.lifted { p.bg_base.alpha(0.0) } else { p.bg_base };
     let full_inner = words_body(
         p,
         r,
@@ -282,16 +302,18 @@ pub(super) fn queue_row<H: QueueHost + 'static>(p: &Pal, session: &str, r: &Queu
         &counts,
         row().key("words").transition(rune::Transition::none()).shrink().min_w(0.0),
     );
-    let mut full_line = full_line_el(p, r, &counts, full_inner, full_backing);
-    if let Some(mk) = match_full {
-        full_line = full_line.matched(mk).matched_crop().matched_motion(opencode_ui::roll::SLIDE);
-    }
-    let full_launch = row()
+    let full_inner = count(FlightOwner::Full, full_inner);
+    let full_line = carry(FlightOwner::Full, full_line_el(p, r, &counts, full_inner, full_backing));
+    let mut full_launch = row()
         .key(format!("full-words-{}", st.edit_gen))
         .transition(rune::Transition::none())
         .shrink()
         .min_w(0.0)
-        .child(full_line);
+        .center_y();
+    if has_words {
+        full_launch = full_launch.h_full();
+    }
+    let full_launch = full_launch.child(full_line);
     let full = row()
         .key(format!("full-{}", st.edit_gen))
         .transition(rune::Transition::none())
@@ -313,16 +335,25 @@ pub(super) fn queue_row<H: QueueHost + 'static>(p: &Pal, session: &str, r: &Queu
         .child(full);
 
     let words_backing = if st.editing || st.lifted { p.bg_base.alpha(0.0) } else { p.bg_base };
-    let mut words_line = words_line_el(p, r, &counts, edit_btn, words_backing, &reveal);
-    if let Some(mk) = match_words {
-        words_line = words_line.matched(mk).matched_crop().matched_motion(opencode_ui::roll::SLIDE);
-    }
-    let words_launch = row()
+    let edit_btn = count(FlightOwner::Words, edit_btn);
+    // A card owns the whole backing. A pinned, count-sized backing would punch a
+    // dark patch through the outgoing caption when the hover slot flies.
+    let words_line = if face.is_some() && reveal.flight == FlightOwner::Words {
+        full_line_el(p, r, &counts, edit_btn, words_backing)
+    } else {
+        words_line_el(p, r, &counts, edit_btn, words_backing, &reveal)
+    };
+    let words_line = carry(FlightOwner::Words, words_line);
+    let mut words_launch = row()
         .key(format!("words-{}", st.edit_gen))
         .transition(rune::Transition::none())
         .shrink()
         .min_w(0.0)
-        .child(words_line);
+        .center_y();
+    if has_words {
+        words_launch = words_launch.h_full();
+    }
+    let words_launch = words_launch.child(words_line);
     let mut words_slot = row()
         .key("words-slot")
         .transition(rune::Transition::none())
@@ -422,8 +453,13 @@ pub(super) fn queue_row<H: QueueHost + 'static>(p: &Pal, session: &str, r: &Queu
     }
 }
 
+fn counts_ref_font(p: &Pal, r: &QueueRow) -> rune::TextStyle {
+    if r.text.is_empty() { UI } else { bubble_font(p.dark) }
+}
+
 fn full_line_el(p: &Pal, r: &QueueRow, counts: &str, words: El, backing: rune::Color) -> El {
-    let line = row()
+    let has_words = !r.text.is_empty() || r.preview.is_some();
+    let mut line = row()
         .key("line")
         .transition(rune::Transition::none())
         .shrink()
@@ -431,10 +467,17 @@ fn full_line_el(p: &Pal, r: &QueueRow, counts: &str, words: El, backing: rune::C
         .gap(8.0)
         .center_y()
         .radius(4.0)
-        .fill(backing)
-        .child(words);
-    if (!r.text.is_empty() || r.preview.is_some()) && !counts.is_empty() {
-        line.child(text(counts.to_owned()).font(UI).color(p.muted))
+        .fill(backing);
+    if has_words {
+        line = line.h_full();
+    }
+    let line = line.child(words);
+    if has_words && !counts.is_empty() {
+        line.child(align_baseline(
+            text(counts.to_owned()).font(UI).color(p.muted),
+            counts_ref_font(p, r),
+            UI,
+        ))
     } else {
         line
     }
@@ -448,6 +491,7 @@ fn words_line_el(
     backing: rune::Color,
     reveal: &super::reveal::RowBindings,
 ) -> El {
+    let has_words = !r.text.is_empty() || r.preview.is_some();
     let bg = el()
         .key("backing")
         .transition(rune::Transition::none())
@@ -457,7 +501,7 @@ fn words_line_el(
         .a11y_hidden()
         .fill(backing)
         .live_opacity(reveal.words());
-    let line = row()
+    let mut line = row()
         .key("line")
         .transition(rune::Transition::none())
         .shrink()
@@ -465,10 +509,14 @@ fn words_line_el(
         .gap(8.0)
         .center_y()
         .radius(4.0)
-        .child(bg)
-        .child(edit_btn);
-    if (!r.text.is_empty() || r.preview.is_some()) && !counts.is_empty() {
-        line.child(
+        // The pinned backing takes over the card fill without another color spring.
+        .motion(rune::Spring::NONE);
+    if has_words {
+        line = line.h_full();
+    }
+    let line = line.child(bg).child(edit_btn);
+    if has_words && !counts.is_empty() {
+        line.child(align_baseline(
             row()
                 .key("counts")
                 .transition(rune::Transition::none())
@@ -476,7 +524,9 @@ fn words_line_el(
                 .a11y_hidden()
                 .live_opacity(reveal.words())
                 .child(text(counts.to_owned()).font(UI).color(p.muted)),
-        )
+            counts_ref_font(p, r),
+            UI,
+        ))
     } else {
         line
     }

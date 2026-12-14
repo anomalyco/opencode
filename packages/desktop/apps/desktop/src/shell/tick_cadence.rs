@@ -154,7 +154,7 @@ pub(crate) enum WakeEffect { None, At(f64), Cancel }
 pub(crate) enum CadenceWake { #[default] Idle, Armed(f64) }
 
 #[inline]
-fn want_wake(armed: &mut CadenceWake, want: WakeEffect) -> WakeEffect {
+pub(crate) fn want_wake(armed: &mut CadenceWake, want: WakeEffect) -> WakeEffect {
     match want {
         WakeEffect::None => WakeEffect::None,
         WakeEffect::At(due) if matches!(*armed, CadenceWake::Armed(p) if p.to_bits() == due.to_bits()) => WakeEffect::None,
@@ -627,8 +627,7 @@ pub(crate) fn quiet_extra_skip_mask(s: &crate::App, now: f64, timeline_quiet: bo
     if !files_has_pending_work(s) { mask |= SKIP_FILES_QUIET; }
     if timeline_quiet { mask |= SKIP_TIMELINE_QUIET; }
     let side_quiet = sl.try_untracked(&crate::panels::SIDE).is_none_or(|side| {
-        !side.edge_flight.due(now)
-            && side.closing.session().is_none()
+        side.closing.session().is_none()
             && matches!(side.empty_span, crate::panels::EmptySpan::Outside)
     });
     if side_quiet { mask |= SKIP_PANELS_QUIET; }
@@ -661,9 +660,10 @@ pub(crate) fn quiet_extra_skip_mask(s: &crate::App, now: f64, timeline_quiet: bo
     let layout_quiet = matches!(
         Tracked::untracked(&s.layout).motion,
         crate::layout_state::LayoutMotionState::AtRest(_)
-    ) && (*Tracked::untracked(&s.sidebar_open)
-        || (sl.try_untracked(&crate::layout_state::PEEK).is_none_or(|p| p.due().is_none())
-            && sl.try_untracked(&crate::layout_state::PEEK_INPUT).is_none_or(|pi| pi.queued.borrow().is_empty())));
+    ) && sl.try_untracked(&crate::layout_state::SIDEBAR_A11Y_DEFER).is_none_or(|d| d.due().is_none())
+        && (*Tracked::untracked(&s.sidebar_open)
+            || (sl.try_untracked(&crate::layout_state::PEEK).is_none_or(|p| p.due().is_none())
+                && sl.try_untracked(&crate::layout_state::PEEK_INPUT).is_none_or(|pi| pi.queued.borrow().is_empty())));
     if layout_quiet { mask |= SKIP_LAYOUT_QUIET; }
     if !s.kernel.overlays.contains(crate::diag_viewer::OVERLAY_ID) { mask |= SKIP_DIAG_VIEWER_QUIET; }
     if !Tracked::untracked(&s.popup).is_open() { mask |= SKIP_POPUP_QUIET; }

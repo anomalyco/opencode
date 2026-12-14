@@ -155,7 +155,7 @@ fn header_info_hash(s: &App, i: &SessionInfo) -> u64 {
         .kernel
         .slots
         .get(&crate::session_menu::MENUS)
-        .generating(crate::servers::runtime::active(s), &i.id);
+        .generating(s.checkout.active_untracked(), &i.id);
     let listed = s.session_untracked(&i.id).is_some();
     let proj_id = crate::plugin_host::services::session::session_project_id(s, i);
     let subagent_running = i.parent.is_some() && s.subtree_running(&i.id);
@@ -203,7 +203,7 @@ pub(super) fn header_with_context(
         (session_view::style::touch_controls(), session_view::style::settled_software(), launch),
         opencode_kit::model::project_sandboxes_version(),
         s.kernel.slots.version(&crate::new_worktree::NEW_WORKTREE),
-        crate::servers::version(),
+        crate::servers::runtime::active_server_semantic_stamp(s),
         info.map(|i| header_info_hash(s, i)),
         toggle_in_strip,
         (
@@ -228,7 +228,7 @@ pub(super) fn header_with_context(
 /// details, and any third-party `session.header` plugin slots). In a narrow window the location's
 /// worktree name hides, then its project name, then the actions drop their details; only then does
 /// the title truncate.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) fn header_in(s: &App, p: &Pal, info: Option<&SessionInfo>, t: Option<&Transcript>, scope: &str) -> El {
     let context = HeaderContext { toggle_in_strip: crate::panels::view::toggle_in_strip(s), launch: false, plugins: None };
     header_in_with_toggle(s, p, info, t, scope, context)
@@ -357,7 +357,7 @@ fn header_in_with_toggle(
 
 /// Every fit pass reads the same launch phase, even after the draft has left the layout.
 fn launching(s: &App, info: &SessionInfo) -> bool {
-    s.queue.starts.header_launching(&info.id) && session_view::TimelineHost::smooth_timeline(s)
+    !s.narrow() && s.queue.starts.header_launching(&info.id) && session_view::TimelineHost::smooth_timeline(s)
 }
 
 /// Move only the ink. Rune reserves the final width at mount and owns the entire
@@ -437,7 +437,7 @@ fn fit(
     // Preserve the tracked `subtree_running` read even when cached widths hit.
     let subagent_running = is_subagent && s.subtree_running(&info.id);
     let slot = scope.is_empty().then(|| s.kernel.slots.try_untracked(&HEADER_FIT)).flatten();
-    let session_key = FitLru::key_of(crate::servers::runtime::active(s).as_str(), &info.id);
+    let session_key = FitLru::key_of(s.checkout.active_untracked().as_str(), &info.id);
     let widths_key = {
         use std::hash::{Hash, Hasher};
         let mut h = rustc_hash::FxHasher::default();
@@ -492,7 +492,8 @@ fn fit(
         // of candidate. Reconstruct location + title_box from the header's fixed
         // insets, toggle, action margin and actions, not two moving child widths.
         let hdr_key = header_key(scope);
-        let toggle = rune::memo::layout_in_with(&hdr_key, "toggle-space", |r| r[2]).unwrap_or(0.0);
+        // Fit against the destination, not every tick of the live spacer.
+        let toggle = sidebar::collapsed_width(s);
         let inset_end = if s.tab_layout().has_sidebar() { 10.0 } else { 12.0 };
         let saved = match state { HeaderFit::Compact { saved, .. } => saved, _ => 0.0 };
         let reserved = 10.0 + inset_end + toggle + 6.0 + actions + title_w + saved;
@@ -546,7 +547,7 @@ fn header_title(s: &App, p: &Pal, info: &SessionInfo, launch: bool, beat: usize)
         // The page's one level-1 heading, as official's `<h1>`.
         return vec![text(title_of(info)).key("title").role("heading").level(1).font(CRUMB).color(p.text).truncate_fade().px(4.0).py(6.0).shrink().min_w(0.0).dir(rune::Direction::Auto)];
     }
-    let target = Target::on(crate::servers::runtime::active(s), &info.id, Spot::Header);
+    let target = Target::on(s.checkout.active_untracked(), &info.id, Spot::Header);
     let dots_target = target.clone();
     let marked = s.kernel.slots.get(&crate::session_menu::MENUS).on.as_ref() == Some(&target);
     let title = match crate::session_menu_view::field(s, p, &target, CRUMB) {
@@ -564,7 +565,7 @@ fn header_title(s: &App, p: &Pal, info: &SessionInfo, launch: bool, beat: usize)
             });
             // Keep the entrance on a stable layer when a server rename replaces
             // the words mid-flight. The button and its hit area stay in place.
-            let words = if s.kernel.slots.get(&crate::session_menu::MENUS).generating(crate::servers::runtime::active(s), &info.id) {
+            let words = if s.kernel.slots.get(&crate::session_menu::MENUS).generating(s.checkout.active_untracked(), &info.id) {
                 session_view::working::shimmer(s, p, &title_of(info), CRUMB).key("title-generating")
             } else {
                 crate::title_change::title(&s.diag.knobs, &format!("title-{}", info.id), title_of(info), CRUMB, p.text)

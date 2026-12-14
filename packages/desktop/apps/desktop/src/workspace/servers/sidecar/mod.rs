@@ -234,6 +234,23 @@ pub fn login_env() -> Option<BTreeMap<String, String>> {
     shell_env::login_env()
 }
 
+/// Bundled CLI version required before adopting `service.json` ahead of [`connection`].
+pub(crate) fn bundled_probe_version() -> Option<String> {
+    let (reuse, isolated) = server_flags();
+    if reuse || isolated { None } else { cli::bundled_probe_version() }
+}
+
+/// Rejects `head_start` candidates conflicting with a published sidecar or `bundled_probe_version`.
+pub(crate) fn head_start_matches(candidate: &Server) -> bool {
+    if let Some(cur) = current() && (cur.base != candidate.base || cur.auth_header() != candidate.auth_header()) {
+        return false;
+    }
+    let Some(required) = bundled_probe_version() else { return true };
+    let (reuse, isolated) = server_flags();
+    registration_file(reuse, isolated, None)
+        .is_some_and(|file| probe::registration_matches(&file, &candidate.base, candidate.auth_header(), &required))
+}
+
 /// Latest published local background service, if any (non-blocking).
 pub fn current() -> Option<Server> {
     let m = MANAGER.get()?;
@@ -568,6 +585,7 @@ fn dispatch_with(m: &Manager, event: Event, meta: DispatchMeta) {
 
 fn spawn_connect(attempt: Attempt, mode: ConnectMode, policy: VersionPolicy, cancel: Arc<AtomicBool>) {
     let _ = std::thread::Builder::new().name("opencode-sidecar".into()).spawn(move || {
+        procwatch::alloc::tag_thread("desktop.server_sse");
         let Some(m) = MANAGER.get() else { return };
         // Wait for any in-flight `disable()` stop to finish before probing or spawning.
         drop(STOP_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
@@ -609,6 +627,7 @@ fn spawn_connect(attempt: Attempt, mode: ConnectMode, policy: VersionPolicy, can
 
 fn spawn_verify(attempt: Attempt, cancel: Arc<AtomicBool>) {
     let _ = std::thread::Builder::new().name("opencode-sidecar-verify".into()).spawn(move || {
+        procwatch::alloc::tag_thread("desktop.server_sse");
         let Some(m) = MANAGER.get() else { return };
         if cancel.load(Ordering::Acquire) || m.disposed.load(Ordering::Acquire) {
             return;
@@ -635,7 +654,7 @@ fn spawn_verify(attempt: Attempt, cancel: Arc<AtomicBool>) {
 fn probe_initial() -> Option<ConnectedService> {
     let (reuse, isolated) = server_flags();
     let file = registration_file(reuse, isolated, None)?;
-    let required = if reuse || isolated { None } else { cli::bundled_probe_version() };
+    let required = bundled_probe_version();
     let found = service::discover(&file, required.as_deref())?;
     let password = found.endpoint.password.filter(|p| !p.is_empty())?;
     let origin = service::normalize_origin(&found.endpoint.url)?;
@@ -659,23 +678,8 @@ fn server_flags() -> (bool, bool) {
     (reuse, isolated)
 }
 
-fn lookup_env(env: Option<&BTreeMap<String, String>>, key: &str) -> Option<std::ffi::OsString> {
-    let Some(map) = env else {
-        return std::env::var_os(key);
-    };
-    map.get(key)
-        .or_else(|| {
-            if cfg!(windows) {
-                map.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v)
-            } else {
-                None
-            }
-        })
-        .map(std::ffi::OsString::from)
-}
-
 fn registration_file(reuse: bool, isolated: bool, env: Option<&BTreeMap<String, String>>) -> Option<PathBuf> {
-    let var = |k: &str| lookup_env(env, k);
+    let var = |k: &str| shell_env::lookup_env(env, k);
     if reuse {
         if let Some(custom) = var("OPENCODE_DESKTOP_REUSE_SERVICE_FILE").filter(|v| !v.is_empty()) {
             return Some(PathBuf::from(custom));

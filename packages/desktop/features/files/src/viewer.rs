@@ -55,35 +55,77 @@ fn toggle_file_wrap(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &mut Tx
     markdown::set_file_wrap(host, sid, path, !wrap);
 }
 
+#[inline(never)]
+fn files_placeholder(p: &Pal) -> El {
+    // `SessionFilePanelV2Empty` at the panel's top: the 20 px `file-tree` icon 8 px above a
+    // 13/500 title and the 13/440 hint, 8 px apart, in `text-weak`.
+    col().key("files-placeholder").grow(1.0).min_w(0.0).h_full().padding(24.0).items_center()
+        .child(icon(&PLACEHOLDER_ICON, 20.0).color(p.muted))
+        .child(el().h(16.0))
+        .child(text(opencode_i18n::t!("plugin.file.command.open")).font(UI_MED).color(p.text))
+        .child(el().h(8.0))
+        .child(el().h(20.0).center().child(text(opencode_i18n::t!("plugin.file.selectToOpen")).font(UI).color(p.muted)))
+}
+
+#[inline(never)]
+fn files_crumb(p: &Pal, path: &str, proj_title: &str, sidebar_open: bool, doc: Option<&CodeDocState>, rendered: bool) -> El {
+    let sel_badge = doc.filter(|_| !rendered).and_then(|d| d.selection()).map(|sel| {
+        let (a, b) = sel.ordered();
+        if a == b { format!("L{a}") } else { format!("L{a}–{b}") }
+    });
+    let (dir_part, base_name) = opencode_kit::path::split(path);
+    let dir_part = Some(dir_part.to_owned()).filter(|d| !d.is_empty());
+    let mut crumb = row().key("files-crumb").grow(1.0).shrink().min_w(0.0).gap(3.0).center_y();
+    if !sidebar_open && dir_part.is_none() {
+        crumb = crumb.child(text(format!("{proj_title}/")).font(UI_SMALL).color(p.faint).shrink().min_w(0.0).truncate_fade());
+    }
+    if let Some(d) = dir_part {
+        crumb = crumb.child(text(d).font(UI_SMALL).color(p.muted).shrink().min_w(0.0).truncate_fade());
+    }
+    crumb = crumb.child(text(base_name.to_owned()).font(UI_MED).color(p.text).shrink().min_w(0.0).truncate_fade());
+    if let Some(lbl) = sel_badge {
+        crumb = crumb.child(el().px(5.0).py(1.0).radius(4.0).fill(p.layer1).child(text(lbl).font(MONO_TINY).color(p.muted)));
+    }
+    crumb
+}
+
+#[inline(never)]
+fn media_meta(s: &dyn FilesHost, ws: &SessionFiles, path: &str) -> Option<Vec<String>> {
+    if s.files().stage_size.get()[0] <= META_MIN_W {
+        return None;
+    }
+    let picture = image::showing(ws, path);
+    let evicted_picture = picture.is_none().then(|| image::evicted(ws, path)).flatten();
+    picture
+        .map(image::FileImage::meta)
+        .or_else(|| evicted_picture.map(image::EvictedImage::meta))
+        .or_else(|| ws.pdfs.get(path).map(pdf::FilePdf::meta))
+}
+
+#[inline(never)]
+fn files_main_frame(p: &Pal, sidebar_open: bool, crumb: El, meta: Option<Vec<String>>, actions: Vec<El>, content: El) -> El {
+    let toolbar = row()
+        .key("files-toolbar").w_full().h(BAR_H)
+        // The tree toggle floats over the panel's corner; a closed tree's toolbar starts past it.
+        .pl(if sidebar_open { 12.0 } else { TOGGLE_INSET }).pr(12.0).gap(6.0).center_y()
+        .fill(p.bg_base).hover_group_focus().hover_motion(INSTANT, INSTANT)
+        .child(crumb)
+        .children(meta.map(|items| picture_meta(p, items)))
+        .children(actions);
+    col().key("files-main").grow(1.0).min_w(0.0).h_full()
+        .child(toolbar)
+        .child(el().w_full().h(0.5).fill(p.border_muted))
+        .child(content)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn files_main<H: FilesHost + PopupHost + 'static>(
-    s: &H,
-    p: &Pal,
-    session_id: &str,
-    proj_title: &str,
-    ws: &SessionFiles,
-    active_path: Option<&str>,
-    placeholder: bool,
-    sidebar_open: bool,
-    notes: Option<Rc<dyn LineNotes<H>>>,
+    s: &H, p: &Pal, session_id: &str, proj_title: &str, ws: &SessionFiles,
+    active_path: Option<&str>, placeholder: bool, sidebar_open: bool, notes: Option<Rc<dyn LineNotes<H>>>,
 ) -> El {
     let Some(path) = active_path.filter(|_| !placeholder) else {
-        // `SessionFilePanelV2Empty` at the panel's top: the 20 px `file-tree` icon 8 px above a
-        // 13/500 title and the 13/440 hint, 8 px apart, in `text-weak`.
-        return col()
-            .key("files-placeholder")
-            .grow(1.0)
-            .min_w(0.0)
-            .h_full()
-            .padding(24.0)
-            .items_center()
-            .child(icon(&PLACEHOLDER_ICON, 20.0).color(p.muted))
-            .child(el().h(16.0))
-            .child(text(opencode_i18n::t!("plugin.file.command.open")).font(UI_MED).color(p.text))
-            .child(el().h(8.0))
-            .child(el().h(20.0).center().child(text(opencode_i18n::t!("plugin.file.selectToOpen")).font(UI).color(p.muted)));
+        return files_placeholder(p);
     };
-
     let doc = ws.docs.get(path);
     if let Some(d) = doc && !ws.is_forced_source(path) {
         ws.diagram.prepare(session_id, path, d, p);
@@ -92,143 +134,52 @@ pub fn files_main<H: FilesHost + PopupHost + 'static>(
     let previewable = ws.previewable(path);
     let picture = image::showing(ws, path);
     let evicted_picture = picture.is_none().then(|| image::evicted(ws, path)).flatten();
-    let pdf_doc = ws.pdfs.get(path);
     // A picture, video, or inline PDF shows on its own stage, with no code lines to find or wrap.
-    let lines = picture.is_none() && evicted_picture.is_none() && !ws.videos.contains_key(path) && pdf_doc.is_none();
+    let lines = picture.is_none() && evicted_picture.is_none() && !ws.videos.contains_key(path) && !ws.pdfs.contains_key(path);
     let wrap_on = doc.is_some_and(|d| d.wrap());
     let find_on = doc.is_some_and(|d| d.find_open());
-    let sel_badge = doc.filter(|_| !rendered).and_then(|d| d.selection()).map(|sel| {
-        let (a, b) = sel.ordered();
-        if a == b { format!("L{a}") } else { format!("L{a}–{b}") }
-    });
-
-    let (dir_part, base_name) = opencode_kit::path::split(path);
-    let dir_part = Some(dir_part.to_owned()).filter(|d| !d.is_empty());
-    let mut crumb = row().key("files-crumb").grow(1.0).shrink().min_w(0.0).gap(3.0).center_y();
-    if !sidebar_open && dir_part.is_none() {
-        crumb = crumb.child(
-            text(format!("{proj_title}/"))
-                .font(UI_SMALL)
-                .color(p.faint)
-                .shrink()
-                .min_w(0.0)
-                .truncate_fade(),
-        );
-    }
-    if let Some(d) = dir_part {
-        crumb = crumb.child(text(d).font(UI_SMALL).color(p.muted).shrink().min_w(0.0).truncate_fade());
-    }
-    crumb = crumb.child(
-        text(base_name.to_owned())
-            .font(UI_MED)
-            .color(p.text)
-            .shrink()
-            .min_w(0.0)
-            .truncate_fade(),
-    );
-    if let Some(lbl) = sel_badge {
-        crumb = crumb.child(el().px(5.0).py(1.0).radius(4.0).fill(p.layer1).child(text(lbl).font(MONO_TINY).color(p.muted)));
-    }
+    let crumb = files_crumb(p, path, proj_title, sidebar_open, doc, rendered);
+    let meta = media_meta(s, ws, path);
 
     let at = |f: fn(&mut dyn FilesHost, &str, &str, &mut Tx)| {
         let (sid, path) = (session_id.to_owned(), path.to_owned());
         move |s: &mut H, tx: &mut Tx| f(s, &sid, &path, tx)
     };
     let path_copy = path.to_owned();
-
-    let toolbar = row()
-        .key("files-toolbar")
-        .w_full()
-        .h(BAR_H)
-        // The tree toggle floats over the panel's corner; a closed tree's toolbar starts past it.
-        .pl(if sidebar_open { 12.0 } else { TOGGLE_INSET })
-        .pr(12.0)
-        .gap(6.0)
-        .center_y()
-        .fill(p.bg_base)
-        .hover_group_focus()
-        .hover_motion(INSTANT, INSTANT)
-        .child(crumb)
-        .children(
-            (s.files().stage_size.get()[0] > META_MIN_W)
-                .then(|| {
-                    picture
-                        .map(image::FileImage::meta)
-                        .or_else(|| evicted_picture.map(image::EvictedImage::meta))
-                        .or_else(|| pdf_doc.map(pdf::FilePdf::meta))
-                })
-                .flatten()
-                .map(|items| picture_meta(p, items)),
-        )
-        .children(s.opens_as_page(path).then(|| {
-            let (sid, at) = (session_id.to_owned(), path.to_owned());
-            let label = opencode_i18n::t!("plugin.file.view.openInBrowser");
-            tool::<H>(p, "files-open-browser-btn", &ic::GLOBE, false, label, label, move |s: &mut H, tx: &mut Tx| {
-                tx.instant();
-                s.open_workspace_preview(&sid, &at, tx);
-            })
-        }))
-        .children(previewable.then(|| {
-            let (glyph, label) = if rendered {
-                (&ic::CODE_LINES, opencode_i18n::t!("plugin.file.view.viewSource"))
-            } else {
-                (&READ_ICON, opencode_i18n::t!("plugin.file.view.viewPreview"))
-            };
-            tool::<H>(p, "files-render-btn", glyph, false, label, label, at(markdown::toggle_rendered))
-        }))
-        .children(lines.then(|| {
-            tool::<H>(
-                p,
-                "files-find-btn",
-                &ic::MAGNIFYING_GLASS,
-                find_on,
-                opencode_i18n::t!("rune.files.find"),
-                opencode_i18n::t!("rune.files.find"),
-                at(toggle_file_find),
-            )
-            .help_keys(Bind::Find.keycaps())
-        }))
-        .children((!rendered && lines).then(|| {
-            tool::<H>(
-                p,
-                "files-wrap-btn",
-                &WRAP_ICON,
-                wrap_on,
-                opencode_i18n::t!("plugin.review.settings.wrapLines.title"),
-                opencode_i18n::t!("plugin.review.settings.wrapLines.title"),
-                at(toggle_file_wrap),
-            )
-        }))
-        .child(tool::<H>(
-            p,
-            "files-copy-path",
-            &ic::COPY,
-            false,
-            opencode_i18n::t!("plugin.file.open.copyPath"),
-            opencode_i18n::t!("plugin.file.open.copyPath"),
-            move |_s: &mut H, tx: &mut Tx| {
-                tx.copy(path_copy.clone());
-            },
-        ))
-        .children(open_in_button(s, p, "files-open-in", path));
-
-    let out = col()
-        .key("files-main")
-        .grow(1.0)
-        .min_w(0.0)
-        .h_full()
-        .child(toolbar)
-        .child(el().w_full().h(0.5).fill(p.border_muted));
-    out.child(code_area_on(
-        s,
-        p,
-        session_id,
-        ws,
-        path,
-        false,
-        notes,
-        Route::NarrowFiles,
-    ))
+    let mut actions = Vec::with_capacity(6);
+    if s.opens_as_page(path) {
+        let (sid, at_path) = (session_id.to_owned(), path.to_owned());
+        let label = opencode_i18n::t!("plugin.file.view.openInBrowser");
+        actions.push(tool::<H>(p, "files-open-browser-btn", &ic::GLOBE, false, label, label, move |s: &mut H, tx: &mut Tx| {
+            tx.instant();
+            s.open_workspace_preview(&sid, &at_path, tx);
+        }));
+    }
+    if previewable {
+        let (glyph, label) = if rendered {
+            (&ic::CODE_LINES, opencode_i18n::t!("plugin.file.view.viewSource"))
+        } else {
+            (&READ_ICON, opencode_i18n::t!("plugin.file.view.viewPreview"))
+        };
+        actions.push(tool::<H>(p, "files-render-btn", glyph, false, label, label, at(markdown::toggle_rendered)));
+    }
+    if lines {
+        let lbl = opencode_i18n::t!("rune.files.find");
+        actions.push(tool::<H>(p, "files-find-btn", &ic::MAGNIFYING_GLASS, find_on, lbl, lbl, at(toggle_file_find)).help_keys(Bind::Find.keycaps()));
+    }
+    if !rendered && lines {
+        let lbl = opencode_i18n::t!("plugin.review.settings.wrapLines.title");
+        actions.push(tool::<H>(p, "files-wrap-btn", &WRAP_ICON, wrap_on, lbl, lbl, at(toggle_file_wrap)));
+    }
+    let copy_lbl = opencode_i18n::t!("plugin.file.open.copyPath");
+    actions.push(tool::<H>(p, "files-copy-path", &ic::COPY, false, copy_lbl, copy_lbl, move |_s: &mut H, tx: &mut Tx| {
+        tx.copy(path_copy.clone());
+    }));
+    if let Some(open_in) = open_in_button(s, p, "files-open-in", path) {
+        actions.push(open_in);
+    }
+    let content = code_area_on(s, p, session_id, ws, path, false, notes, Route::NarrowFiles);
+    files_main_frame(p, sidebar_open, crumb, meta, actions, content)
 }
 
 /// Alias for [`code_area`]: renders the open file view with optional line comments `notes`.
@@ -305,34 +256,10 @@ fn code_area_on<H: FilesHost + PopupHost + 'static>(
                 && pdf_doc.is_none()
                 && plugin_view.is_none()
                 && doc.is_some_and(|d| d.content().is_text()));
-        let meta = (s.files().stage_size.get()[0] > META_MIN_W)
-            .then(|| {
-                picture
-                    .map(image::FileImage::meta)
-                    .or_else(|| evicted_picture.map(image::EvictedImage::meta))
-                    .or_else(|| pdf_doc.map(pdf::FilePdf::meta))
-            })
-            .flatten();
+        let meta = media_meta(s, ws, path);
         let menu_open = s.popup().open_at("files-artifact-menu");
         let root = s.session_directory(session_id).unwrap_or("");
-        let tb_hash = {
-            use std::hash::{Hash, Hasher};
-            let mut h = std::hash::DefaultHasher::new();
-            (
-                (p.theme, p.generation, p.dark),
-                opencode_i18n::locale().id(),
-                session_id,
-                root,
-                path,
-                rendered,
-                previewable,
-                source,
-                menu_open,
-                &meta,
-            )
-                .hash(&mut h);
-            h.finish()
-        };
+        let tb_hash = artifact_toolbar_hash(p, (session_id, root, path), [rendered, previewable, source, menu_open], &meta);
         out = out.child(rune::memo("files-artifact-toolbar", tb_hash, || {
             artifact_toolbar::<H>(p, session_id, root, path, rendered, previewable, source, menu_open, meta)
         }));
@@ -409,12 +336,7 @@ fn code_area_on<H: FilesHost + PopupHost + 'static>(
         return out.child(image::stage(s, p, img));
     }
     if evicted_picture.is_some() {
-        if s.is_live() && crate::data::read_directory(s, session_id, path).is_some() {
-            let is_vis = s.visible_file_tabs().iter().any(|(sid, p)| sid == session_id && p == path);
-            if is_vis || (s.side_open() && !ws.tab_opened.contains(path)) {
-                s.files_untracked().request_mounted_image(session_id, path);
-            }
-        }
+        maybe_request_evicted_image(s, ws, session_id, path);
         return out.child(image::evicted_stage(p));
     }
     // A failed decode renders a dedicated unsupported-format stage inside `video::stage` with
@@ -430,7 +352,7 @@ fn code_area_on<H: FilesHost + PopupHost + 'static>(
     }
     if rendered && markdown::is_markdown(path) && let Some(d) = doc {
         return out.child(over(
-            markdown::rendered::<H>(p, session_id, path, d, ws.md.get(path), ws.code_paths.get(path), artifact),
+            markdown::rendered::<H>(s, p, session_id, path, d, ws.md.get(path), ws.code_paths.get(path), artifact),
             bar,
         ));
     }
@@ -459,14 +381,36 @@ fn code_area_on<H: FilesHost + PopupHost + 'static>(
     // (`--opencode-diffs-bg`, `gui-plugins/src/file/artifact-view.css:3-7`). Plain text and code,
     // which have no preview to switch to, stay on the code view's own ground with their toolbar
     // (`[data-source-only]`, opencode#65976).
-    let code_pal = match (artifact, previewable) {
+    let code_pal = code_view_palette(p, artifact, previewable);
+    out.child(over(viewer.build(s, &code_pal), bar))
+}
+
+#[inline(never)]
+fn artifact_toolbar_hash(p: &Pal, ids: (&str, &str, &str), flags: [bool; 4], meta: &Option<Vec<String>>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    ((p.theme, p.generation, p.dark), opencode_i18n::locale().id(), ids, flags, meta).hash(&mut h);
+    h.finish()
+}
+
+#[inline(never)]
+fn maybe_request_evicted_image(s: &dyn FilesHost, ws: &SessionFiles, session_id: &str, path: &str) {
+    if s.is_live() && crate::data::read_directory(s, session_id, path).is_some() {
+        let is_vis = s.visible_file_tabs().iter().any(|(sid, p)| sid == session_id && p == path);
+        if is_vis || (s.side_open() && !ws.tab_opened.contains(path)) {
+            s.files_untracked().request_mounted_image(session_id, path);
+        }
+    }
+}
+
+#[inline(never)]
+fn code_view_palette(p: &Pal, artifact: bool, previewable: bool) -> Pal {
+    match (artifact, previewable) {
         (true, true) => Pal { code_bg: p.layer1, bg_base: p.layer1, ..*p },
         // Under the rows and past the last too, not the panel's base.
         (true, false) => Pal { bg_base: p.code_bg, ..*p },
         (false, _) => *p,
-    };
-
-    out.child(over(viewer.build(s, &code_pal), bar))
+    }
 }
 
 fn doc_ref<'a>(host: &'a dyn FilesHost, sid: &str, path: &str) -> &'a CodeDocState {

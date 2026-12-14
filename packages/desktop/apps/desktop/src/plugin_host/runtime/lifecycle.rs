@@ -1,10 +1,12 @@
 //! Plugin runtime lifecycle: stepping `Life`, `Trust`, and `Hot`, starting/stopping/reloading
 //! PsychoScript VMs, delivering host signals, and the per-frame `poll` loop.
 
+pub(super) mod reap;
 mod signals;
 #[path = "sync.rs"]
 pub(super) mod sync;
 
+pub(super) use self::reap::adopt_card_reload;
 pub use self::signals::fire_named;
 use self::signals::{VmDispatchCtx, dispatch_vm_work, fire_disposing};
 
@@ -110,9 +112,9 @@ pub(super) fn start_app_half(app: &mut App, id: &str) -> bool {
         return false;
     }
     super::first_screen::migrate_pairing_keep_screen_active(app, id);
-    let (manifest, origin, tier, precompiled) = (p.manifest.clone(), p.origin.clone(), p.tier, p.precompiled.clone());
+    let (manifest, origin, tier, precompiled, opts, prov) = (p.manifest.clone(), p.origin.clone(), p.tier, p.precompiled.clone(), p.half.options.borrow().clone(), p.half.provenance.borrow().clone());
     let (catalogs, sources, compiled) = super::precompile::resolve_app_half(app, id, &origin, precompiled, &entry);
-    app_half::ensure(app, tier, &manifest, catalogs, &origin, sources, compiled);
+    app_half::ensure(app, tier, &manifest, catalogs, &origin, sources, compiled, opts, prov);
     true
 }
 
@@ -137,9 +139,9 @@ fn start_loaded(app: &mut App, i: usize) {
     }
     super::first_screen::migrate_pairing_keep_screen_active(app, &id);
     let precompiled = app.plugins.list[i].precompiled.take();
-    let (manifest, origin, tier) = {
+    let (manifest, origin, tier, opts, prov) = {
         let p = &app.plugins.list[i];
-        (p.manifest.clone(), p.origin.clone(), p.tier)
+        (p.manifest.clone(), p.origin.clone(), p.tier, p.half.options.borrow().clone(), p.half.provenance.borrow().clone())
     };
     let folder = plugin_folder(&origin, &id);
     let (catalogs, sources, precompiled) =
@@ -160,7 +162,7 @@ fn start_loaded(app: &mut App, i: usize) {
         if !already_running {
             let app_compiled = compiled.as_ref().and_then(|c| c.with_entry(entry).ok());
             let app_sources = if app_compiled.is_some() { sources.clone().entry(entry) } else { origin.own_scripts(&folder, entry) };
-            app_half::ensure(app, tier, &manifest, catalogs, &origin, app_sources, app_compiled);
+            app_half::ensure(app, tier, &manifest, catalogs, &origin, app_sources, app_compiled, opts, prov);
         }
     }
     let options = vm::options(app.plugins.list[i].half.clone());
@@ -174,7 +176,7 @@ fn start_loaded(app: &mut App, i: usize) {
     let half = app.plugins.list[i].half.clone();
     let vm = script.vm_id();
     let adopted = half.adopt(vm);
-    reap_vm_resources(app, &id, &half, vm);
+    reap::reap_vm_resources(app, &id, &half, vm);
     // Preserve `model_badges` / `go_usage` across `LifeEvent::Sleep` wakes (cleared on disable/error/forget and reload).
     let timed_out = script.error().is_some_and(|e| e.kind == ErrorKind::Timeout);
     let event = match (script.error(), adopted) {
@@ -264,6 +266,7 @@ pub fn dispose_window(app: &mut App, reason: opencode_plugin_spec::DisposeReason
         services::reap(&half, None);
         if let Some(vm) = vm { services::store::withdraw_vm(&half.id, plugin::Kind::Window, vm); }
         services::browser_contract::revoke_half(&half.token, None);
+        half.clear_stopped_vm();
     }
     #[cfg(not(target_arch = "wasm32"))]
     opencode_plugin_runtime::process::flush_detached(std::time::Duration::from_millis(300));
@@ -279,12 +282,10 @@ fn stop(app: &mut App, i: usize, script: Script, sleeping: bool) {
     let vm = script.vm_id().or_else(|| half.adopted_vm.get());
     fire_disposing(app, &half, &script, opencode_plugin_spec::DisposeReason::Disable);
     script.close_completions();
+    half.clear_stopped_vm();
     drop(script);
-    half.adopted_vm.set(None);
-    half.in_flight_async.borrow_mut().clear();
-    *half.contribs.borrow_mut() = plugin::Contribs::default();
     crate::plugin_host::contrib::bump();
-    reap_plugin_surfaces(app, &half.id, &half, None);
+    reap::reap_plugin_surfaces(app, &half.id, &half, None);
     if let Some(vm) = vm {
         services::store::withdraw_vm(&half.id, plugin::Kind::Window, vm);
     }
@@ -297,13 +298,13 @@ fn stop(app: &mut App, i: usize, script: Script, sleeping: bool) {
     crate::plugin_host::icons::clear_plugin(&half.id);
     app.plugins.overlay.close_for(&half.id);
     crate::plugin_host::ui::titlebar_pill::clear_plugin(app, &half.id);
-    clear_transient_ui(app, &half.id, false, None);
+    reap::clear_transient_ui(app, &half.id, false, None);
     services::ui::clear_plugin_scroll(app, &half.id);
     opencode_ui::themes::unregister_plugin(&half.id);
     if app.settings.theme.starts_with(&format!("{}:", half.id)) {
         opencode_ui::themes::set_active(opencode_ui::themes::DEFAULT);
     }
-    close_plugin_dialog_if(app, |plugin, _| plugin == &*half.id);
+    reap::close_plugin_dialog_if(app, |plugin, _| plugin == &*half.id);
 }
 
 /// Reloads plugin `i` from its files now (`prepared`, when the watcher compiled them), keeping
@@ -313,15 +314,30 @@ pub fn reload(app: &mut App, i: usize, prepared: Option<hot::Prepared>) {
     if !p.running() && !matches!(p.life, Life::Errored { .. }) {
         return;
     }
+    if p.tier == crate::plugin_host::Tier::Package {
+        let id = p.manifest.id.clone();
+        let dir = p.origin.dir().map(std::path::Path::to_path_buf);
+        super::sidecar::request_package_reload(app, &id, dir);
+        return;
+    }
     let prepared = match prepared {
         Some(prep) => prep,
         // A folder is read again on a worker, never on the app's thread.
         None if p.origin.dir().is_some() => {
+            let origin_dir = p.origin.dir().map(std::path::Path::to_path_buf);
+            let half_instance = p.half.instance_id;
             let (origin, manifest, id, deliver) = (p.origin.clone(), p.manifest.clone(), p.manifest.id.clone(), app.deliverer());
             tasks::run(move || {
                 let prepared = hot::prepare(&origin, &manifest);
                 deliver(Box::new(move |app: &mut App, tx: &mut Tx| {
-                    let Some(i) = app.plugins.find(&id) else { return };
+                    let Some(i) = app.plugins.list.iter().position(|p| {
+                        p.manifest.id == id
+                            && p.half.instance_id == half_instance
+                            && !matches!(p.life, Life::Refused(_))
+                            && p.origin.dir() == origin_dir.as_deref()
+                    }) else {
+                        return;
+                    };
                     match prepared { Ok(prep) => reload(app, i, Some(prep)), Err(e) => console::push(&id, LogLevel::Error, &e) }
                     tx.instant();
                 }));
@@ -333,10 +349,13 @@ pub fn reload(app: &mut App, i: usize, prepared: Option<hot::Prepared>) {
             Err(e) => return console::push(&p.manifest.id, LogLevel::Error, &e),
         },
     };
-    // A folder plugin runs from what was read now; one from outside the app runs it only under an
-    // OK for those bytes.
-    if let Origin::Dir { dir, .. } = &p.origin {
-        app.plugins.list[i].origin = Origin::Dir { dir: dir.clone(), files: prepared.files.clone().into() };
+    // A folder plugin runs from what was read now; validate and adopt files, manifest, and
+    // capabilities atomically so a bad candidate never replaces the running snapshot.
+    if p.origin.dir().is_some()
+        && let Err(e) = app.plugins.list[i].adopt_dir_snapshot(prepared.files.clone().into(), prepared.manifest)
+    {
+        console::push(&app.plugins.list[i].manifest.id, LogLevel::Error, &e);
+        return;
     }
     app.plugins.list[i].precompiled = None;
     super::precompile::clear(app, &app.plugins.list[i].manifest.id);
@@ -371,7 +390,7 @@ pub fn reload(app: &mut App, i: usize, prepared: Option<hot::Prepared>) {
     let outcome = match result {
         Ok(report) => {
             half.adopt(vm);
-            finish_adopted(app, i, vm, None);
+            reap::finish_adopted(app, i, vm, None);
             console::reloaded(&id, report);
             Ok(())
         }
@@ -385,71 +404,7 @@ pub fn reload(app: &mut App, i: usize, prepared: Option<hot::Prepared>) {
     drive(app, i, LifeEvent::Reloaded(outcome));
 }
 
-fn reap_plugin_surfaces(app: &mut App, id: &str, half: &plugin::Half, keep_vm: Option<u64>) {
-    services::reap(half, keep_vm);
-    services::notifications::reap_window(app, id, keep_vm);
-    services::browser_contract::revoke_half(&half.token, keep_vm);
-    crate::plugin_host::native::embeds::reap_plugin(app, id, keep_vm);
-    crate::plugin_host::aux_windows::reap_plugin(app, id, keep_vm);
-    crate::plugin_host::services::composer_state::reap_plugin(app, id, keep_vm);
-    crate::plugin_host::native::custom_diff::reap_plugin(app, id, keep_vm);
-}
 
-fn clear_transient_ui(app: &mut App, id: &std::rc::Rc<str>, only_prompts: bool, tx: Option<&mut Tx>) {
-    crate::plugin_host::ui::tooltip::clear_plugin(app, id);
-    crate::plugin_host::ui::dnd::clear_plugin(app, id);
-    crate::plugin_host::ui::split_pane::clear_plugin(app, id);
-    cx::cancel_plugin_requests(app, id, only_prompts);
-    crate::plugin_host::ui::prompt_dialog::cancel_plugin(app, id, tx);
-}
-
-fn close_plugin_dialog_if(app: &mut App, pred: impl FnOnce(&str, &str) -> bool) {
-    if app.plugins.dialog.as_ref().is_some_and(|d| pred(&d.plugin, &d.id)) {
-        app.plugins.dialog = None;
-        opencode_kernel::AppOverlays::on_overlay_closed(app, "plugin.dialog");
-    }
-}
-
-fn reap_vm_resources(app: &mut App, id: &str, half: &plugin::Half, vm: Option<u64>) {
-    reap_plugin_surfaces(app, id, half, vm);
-    app.plugins.shared.images.borrow_mut().reap_vm(id, vm);
-    app.plugins.shared.videos.borrow_mut().reap_vm(id, vm);
-    app.plugins.shared.audio.borrow_mut().reap_vm(id, vm);
-    services::store::withdraw_owner(id, plugin::Kind::Window, vm);
-}
-
-/// Completes host-side cleanup after `half.adopt(vm)` installed a new VM's contributions.
-fn finish_adopted(app: &mut App, i: usize, vm: Option<u64>, tx: Option<&mut Tx>) {
-    let id = app.plugins.list[i].manifest.id.clone();
-    let half = app.plugins.list[i].half.clone();
-    reap_vm_resources(app, &id, &half, vm);
-    app.plugins.clear_model_badges(&id, vm);
-    clear_transient_ui(app, &half.id, true, tx);
-    close_plugin_dialog_if(app, |plugin, dialog_id| {
-        plugin == id && !half.contribs.borrow().dialogs.iter().any(|c| c.spec.id == dialog_id)
-    });
-}
-
-/// Adopts a VM swapped in by `rune-psychoscript`'s error-card Reload button (`reload_from_card`),
-/// which runs inside `ScriptOptions::around` instead of `lifecycle::reload`. Without this
-/// adoption, `half.contribs` keeps the previous VM's `JsFn` handles instead of the new VM's.
-pub(super) fn adopt_card_reload(app: &mut App, half: &std::rc::Rc<plugin::Half>, mut tx: Option<&mut Tx>) {
-    let Some(i) = app.plugins.list.iter().position(|p| std::rc::Rc::ptr_eq(&p.half, half)) else {
-        half.made.borrow_mut().take();
-        return;
-    };
-    let vm = app.plugins.list[i].script().and_then(Script::vm_id);
-    if !half.adopt(vm) {
-        return;
-    }
-    finish_adopted(app, i, vm, tx.as_deref_mut());
-    bump();
-    rune::Tracked::touch(&app.plugins);
-    crate::plugin_host::contrib::sync(app);
-    if let Some(tx) = tx {
-        tx.instant();
-    }
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct BadgeScopeKey {
@@ -507,7 +462,7 @@ pub fn poll(app: &mut App, fresh: bool, transcript_fresh: bool, watched_stamp: u
         app.plugins.clock.set(now);
         return false;
     }
-    let sync_changed = sync::poll_window(app, tx);
+    let sync_changed = sync::poll_window(app, tx) | super::sidecar::poll_window(app, tx);
     let (entry_epoch, entry_store_gen) = (epoch(), services::store::generation());
     let entry_wake_seq = rune::Tracked::untracked(&app.plugins).wake_seq.load(Ordering::Acquire);
     let poll_snap = poll_state::PollSnap { now, watched_stamp, transcript_stamp, entry_epoch, entry_store_gen, entry_wake_seq };
@@ -589,7 +544,17 @@ pub fn poll(app: &mut App, fresh: bool, transcript_fresh: bool, watched_stamp: u
                 requests::step_flyout(app, None, FlyoutEvent::AimDue { attempt }, tx);
                 post_c = true;
             }
-            for (i, event) in app.plugins.watcher.as_ref().map(hot::Watcher::take).unwrap_or_default() {
+            for (plugin_id, watched_dir, event) in app.plugins.watcher.as_ref().map(hot::Watcher::take).unwrap_or_default() {
+                let Some(i) = app.plugins.list.iter().position(|p| {
+                    p.manifest.id == plugin_id
+                        && !matches!(p.life, Life::Refused(_))
+                        && p.origin.dir() == Some(watched_dir.as_path())
+                }) else {
+                    continue;
+                };
+                if app.plugins.list[i].tier == crate::plugin_host::Tier::Package {
+                    continue;
+                }
                 let hot = std::mem::replace(&mut app.plugins.list[i].hot, Hot::Idle);
                 let (hot, effects) = hot.step(event);
                 app.plugins.list[i].hot = hot;

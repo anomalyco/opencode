@@ -325,9 +325,15 @@ pub fn push_unique(list: &mut Vec<Attachment>, a: Attachment) -> bool {
     true
 }
 
-/// Launches prompt `local`'s text bubble (when present) and text-bearing attachment cards from the
-/// composer into the timeline, while pairing image thumbnails across the bumped `Fades::launch`
-/// epoch for `El::matched` morphing.
+/// A direct send has already appended its user message. A busy send or edited
+/// steer only exists in the inbox, even though it flies to the same bubble key.
+fn transcript_prompt<S: crate::TimelineHost>(s: &S, session: &str, local: &str) -> Option<bool> {
+    s.with_transcript(session, |t| match t.messages.iter().rev().find(|m| matches!(m, Message::User { .. } | Message::Note { .. })) {
+        Some(Message::User { id, text }) if id == local => Some(!text.is_blank()),
+        _ => None,
+    }).flatten()
+}
+
 pub(super) fn launch_prompt<S: crate::TimelineHost>(
     s: &mut S,
     session: &str,
@@ -335,39 +341,35 @@ pub(super) fn launch_prompt<S: crate::TimelineHost>(
     from: &str,
     tx: &mut Tx,
 ) {
-    let gate = s.working_state().fades.launch(local);
+    let prompt = transcript_prompt(s, session, local);
+    let has_text = prompt.unwrap_or_else(|| s.inbox_for(session)
+        .and_then(|i| i.items.iter().find(|i| i.id == local))
+        .is_some_and(|i| !i.text.trim().is_empty()));
     let refs = opencode_kit::mention::user_path_attachments(local);
-    for (i, r) in refs.iter().enumerate() {
-        tx.launch_gated(
-            format!("attachments-strip/path-{}", r.path),
-            format!("ui-{local}/attachments/ref-{i}"),
-            gate.clone(),
-        );
-    }
     let files = opencode_kit::model::user_files(local);
-    for (i, f) in files.iter().enumerate().filter(|(_, f)| !f.is_image()) {
-        tx.launch_gated(
-            format!("attachments-strip/chip-{}", identity(f)),
-            format!("ui-{local}/attachments/file-{i}"),
-            gate.clone(),
-        );
-    }
-    let has_text = s
-        .with_transcript(session, |t| {
-            t.messages.iter().rev().find(|m| m.id() == local).is_some_and(|m| match m {
-                Message::User { text, .. } => !text.is_blank(),
-                _ => false,
-            })
-        })
-        .unwrap_or(false)
-        || s.inbox_for(session)
-            .and_then(|i| i.items.iter().find(|i| i.id == local))
-            .is_some_and(|i| !i.text.trim().is_empty());
     let has_bubble = has_text
         || !opencode_kit::model::user_comments(local).is_empty()
         || (refs.is_empty() && files.is_empty() && opencode_kit::model::user_secrets(local).is_empty());
+    let fades = &s.working_state().fades;
+    if files.iter().any(|f| f.is_image()) { fades.launch_attachments(local); }
+    // Pending owns its own presence fade. Only a real opening flight can hold Working.
+    let gate = (prompt.is_some() && (has_bubble || !refs.is_empty() || files.iter().any(|f| !f.is_image())))
+        .then(|| fades.launch(local));
+    let mut launch = |source: String, target: String| {
+        if let Some(gate) = &gate {
+            tx.launch_gated(source, target, gate.clone());
+        } else {
+            tx.launch(source, target);
+        }
+    };
+    for (i, r) in refs.iter().enumerate() {
+        launch(format!("attachments-strip/path-{}", r.path), format!("ui-{local}/attachments/ref-{i}"));
+    }
+    for (i, f) in files.iter().enumerate().filter(|(_, f)| !f.is_image()) {
+        launch(format!("attachments-strip/chip-{}", identity(f)), format!("ui-{local}/attachments/file-{i}"));
+    }
     if has_bubble {
-        tx.launch_gated(from, format!("u-{local}/bubble"), gate);
+        launch(from.to_owned(), format!("u-{local}/bubble"));
     }
 }
 
@@ -409,7 +411,7 @@ pub fn chips<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
     }
     let active_att = s.composer_active_attachment();
     let alt_held = s.composer_alt_held();
-    let att_epoch = s.working_state().fades.launches();
+    let att_epoch = s.working_state().fades.attachment_epoch();
     let queue_card = |card: El, file: &str| match s.composer_queue_card_key(file) {
         Some(key) => card.matched(key),
         None => card,
@@ -494,17 +496,25 @@ pub fn chips<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
             FADE_RIGHT.with(|o| o.set(if at.max[0] > 0.0 && at.offset[0] < at.max[0] - 1.0 { 1.0 } else { 0.0 }));
         })
         .child(r);
+    // Let the slot open before the first card becomes legible. The slot's
+    // feather ends in the strip's 4 pt bottom padding, clear of the resting card.
+    let arrival = if s.smooth_timeline() && !s.reduced_motion() {
+        let mut tr = Transition::opacity().springs(rune::SpringPair::new(opencode_ui::roll::SLIDE, rune::Spring::NONE));
+        tr.insertion.opacity_window = (0.35, 1.0);
+        tr
+    } else {
+        Transition::none()
+    };
     Some(
         el().key("attachments")
-            .transition(Transition::none())
-            // The first chip mounts whole on frame 0, with no 180 ms fade under Reduce Motion.
-            .instant_entrances()
+            .transition(arrival)
             .w_full()
             // The fades keep to the composer's rounded top corners.
             .clip_corners([10.0, 10.0, 0.0, 0.0])
-            .child(strip)
-            .child(fade("attachments-fade-left", &FADE_LEFT, std::f32::consts::FRAC_PI_2))
-            .child(fade("attachments-fade-right", &FADE_RIGHT, -std::f32::consts::FRAC_PI_2)),
+            // Only the outer strip fades in. The individual chips mount whole.
+            .child(strip.instant_entrances())
+            .child(fade("attachments-fade-left", &FADE_LEFT, std::f32::consts::FRAC_PI_2).instant_entrances())
+            .child(fade("attachments-fade-right", &FADE_RIGHT, -std::f32::consts::FRAC_PI_2).instant_entrances()),
     )
 }
 
@@ -582,14 +592,17 @@ fn attachment_chip(
 }
 
 fn card_frame(p: &Pal, fill: rune::Color, title: &str, subtitle: El) -> El {
-    col()
+    card_ink(p, title, subtitle).fill(fill).box_shadow(Pal::ring_in(p.border))
+}
+
+/// Also positions the queue label over a single arriving card, even in a narrow row.
+pub(crate) fn card_slot() -> El {
+    col().w(160.0).padding(8.0).gap(6.0).radius(6.0)
+}
+
+fn card_ink(p: &Pal, title: &str, subtitle: El) -> El {
+    card_slot()
         .key("card")
-        .w(160.0)
-        .padding(8.0)
-        .gap(6.0)
-        .radius(6.0)
-        .fill(fill)
-        .box_shadow(Pal::ring_in(p.border))
         .child(text(title.to_owned()).font(CARD_TITLE).color(p.text).truncate_fade().w_full())
         .child(subtitle)
 }
@@ -603,10 +616,8 @@ fn card_icon_subtitle(p: &Pal, glyph: &'static rune::Icon, label: String) -> El 
 /// Card for a path-referenced attachment: directories (`application/x-directory`) render a
 /// folder glyph beside the localized `Folder` subtitle; files use [`card`] with [`type_label`].
 pub fn path_card(p: &Pal, r: &opencode_kit::prompt::PathAttachment) -> El {
-    if r.mime != opencode_kit::prompt::DIRECTORY_MIME {
-        return card(p, &r.name, type_label(&r.name));
-    }
-    card_frame(p, p.hover, &r.name, card_icon_subtitle(p, &ic::FOLDER, opencode_i18n::t!("deepLink.open.folder").to_owned()))
+    file_caption(p, &r.name, r.mime == opencode_kit::prompt::DIRECTORY_MIME)
+        .fill(p.hover).box_shadow(Pal::ring_in(p.border))
 }
 
 /// Card for an attached write-only environment secret (`editor.tsx:957-983`, `message-content.tsx:539-548`).
@@ -624,8 +635,19 @@ pub fn secret_card(p: &Pal, name: &str, scope: opencode_kit::model::EnvSecretSco
 /// apart (the subtitle's line at least 16 tall), on the hover overlay with a 0.5 hairline in
 /// `border-base`.
 pub fn card(p: &Pal, title: &str, subtitle: String) -> El {
-    let sub = row().key("subtitle").w_full().min_h(16.0).center_y().child(text(subtitle).font(CARD_SUBTITLE).color(p.muted).truncate_fade());
-    card_frame(p, p.hover, title, sub)
+    card_frame(p, p.hover, title, file_subtitle(p, subtitle))
+}
+
+fn file_subtitle(p: &Pal, subtitle: String) -> El {
+    row().key("subtitle").w_full().min_h(16.0).center_y()
+        .child(text(subtitle).font(CARD_SUBTITLE).color(p.muted).truncate_fade())
+}
+
+/// Reuse the composer's exact two lines while its surface morphs into a queue row.
+pub fn file_caption(p: &Pal, name: &str, folder: bool) -> El {
+    if !folder { return card_ink(p, name, file_subtitle(p, type_label(name))); }
+    let sub = card_icon_subtitle(p, &ic::FOLDER, opencode_i18n::t!("deepLink.open.folder").to_owned());
+    card_ink(p, name, sub)
 }
 
 /// An upload's card (`editor.tsx:880-890`): its file's name over the progress ring and the

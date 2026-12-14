@@ -510,7 +510,13 @@ pub(crate) fn wire_stream(
 
     let answers = Arc::new(Answers::default());
     let (watched, watcher) = (answers.clone(), link.clone());
-    std::thread::Builder::new().name("rune-browser-answers".into()).spawn(move || watched.watch(&watcher)).ok();
+    std::thread::Builder::new()
+        .name("rune-browser-answers".into())
+        .spawn(move || {
+            crate::tag_thread("desktop.browser");
+            watched.watch(&watcher);
+        })
+        .ok();
 
     let asked = answers.clone();
     let tx_session = session.clone();
@@ -525,6 +531,7 @@ pub(crate) fn wire_stream(
     }
     let tx_done_err = tx_done.clone();
     let tx_spawn = std::thread::Builder::new().name("rune-browser-tx".into()).spawn(move || {
+        crate::tag_thread("desktop.browser");
         let mut tx_guard = TxDoneGuard { done: tx_done, shutdown_sent: false };
         const MAX_TX_BATCH: usize = 64;
         const TX_BATCH_INIT_CAP: usize = 16;
@@ -615,6 +622,7 @@ pub(crate) fn wire_stream(
 
     let rx_link = link.clone();
     std::thread::Builder::new().name("rune-browser-rx".into()).spawn(move || {
+        crate::tag_thread("desktop.browser");
         #[cfg(target_os = "linux")]
         let mut reader = crate::fd_lines::FdLines::new(reader_stream);
         #[cfg(not(target_os = "linux"))]

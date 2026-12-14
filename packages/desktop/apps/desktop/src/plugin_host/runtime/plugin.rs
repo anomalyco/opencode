@@ -6,10 +6,13 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-use opencode_plugin_spec::Manifest;
-use rune_psychoscript::{JsFn, JsVal, Script};
+use opencode_plugin_runtime::capabilities::{
+    self, CapabilitySet, builtin_only_error, denied_error, is_privileged_tier,
+};
+use opencode_plugin_spec::{Capability, Manifest};
+use rune_psychoscript::{JsError, JsFn, JsVal, Script};
 
 pub use opencode_plugin_runtime::contribs::{Contrib, Contribs, Kind};
 pub use opencode_plugin_runtime::js::Resource;
@@ -17,10 +20,20 @@ pub use opencode_plugin_runtime::js::Resource;
 use crate::plugin_host::cx::Dep;
 use crate::plugin_host::{Hot, Life, Origin, Tier, Trust};
 
+static NEXT_HALF_INSTANCE: AtomicU64 = AtomicU64::new(1);
+
 pub struct Half {
+    /// Monotonic process-wide ID unique to this `Half` instance (never reused across replacements).
+    pub instance_id: u64,
     pub id: Rc<str>,
     pub kind: Kind,
     pub tier: crate::plugin_host::Tier,
+    /// Effective capability bitmask (refreshed when an updated `plugin.toml` reloads).
+    pub capabilities: Cell<CapabilitySet>,
+    /// Package / host-supplied options merged with `opencode.json` for `ctx.options`.
+    pub options: RefCell<Arc<serde_json::Value>>,
+    /// Optional provenance label (e.g. npm package name/version) shown in trust UI and Settings.
+    pub provenance: RefCell<Option<String>>,
     /// Ownership token tracked by process-wide services (`askpass`) to prune entries when dropped.
     pub token: Rc<()>,
     /// A migrated bundled half explicitly invalidates its surfaces; other 1.0 plugins keep the implicit redraw.
@@ -143,11 +156,22 @@ impl Half {
         self.watches_raw_transcript() || self.watches_session_transcript()
     }
 
-    pub fn new(id: &str, kind: Kind, tier: crate::plugin_host::Tier) -> Rc<Half> {
+    pub fn new(
+        id: &str,
+        kind: Kind,
+        tier: crate::plugin_host::Tier,
+        capabilities: CapabilitySet,
+        options: Arc<serde_json::Value>,
+        provenance: Option<String>,
+    ) -> Rc<Half> {
         Rc::new(Half {
+            instance_id: NEXT_HALF_INSTANCE.fetch_add(1, Ordering::Relaxed),
             id: id.into(),
             kind,
             tier,
+            capabilities: Cell::new(capabilities),
+            options: RefCell::new(options),
+            provenance: RefCell::new(provenance),
             token: Rc::new(()),
             owns_redraw: super::redraw::explicit(tier, id),
             made: RefCell::default(),
@@ -194,6 +218,50 @@ impl Half {
         self.tier == crate::plugin_host::Tier::Bundled && &*self.id == id
     }
 
+    /// Whether this half is permitted to use `cap` (fail-closed default-deny on `User`/`Package`).
+    #[inline]
+    pub fn allows(&self, cap: Capability) -> bool {
+        capabilities::allows(self.tier, self.capabilities.get(), cap)
+    }
+
+    /// Fails closed with a descriptive JS runtime error unless this half is allowed `cap`.
+    pub fn require(&self, cap: Capability, api: &str) -> Result<(), JsError> {
+        if self.allows(cap) {
+            Ok(())
+        } else {
+            Err(JsError::runtime(denied_error(&self.id, api, cap)))
+        }
+    }
+
+    /// Fails closed unless this half belongs to a built-in/dev/override tier.
+    pub fn require_builtin_tier(&self, api: &str) -> Result<(), JsError> {
+        if is_privileged_tier(self.tier) {
+            Ok(())
+        } else {
+            Err(JsError::runtime(builtin_only_error(&self.id, api)))
+        }
+    }
+
+    /// Refreshes effective capabilities from an updated `manifest`.
+    pub fn set_capabilities(&self, manifest: &Manifest) {
+        self.capabilities.set(CapabilitySet::from_manifest(manifest, self.tier));
+    }
+
+    /// Effective options JSON object for `ctx.options` and `App.PluginOptions()`: merges cached
+    /// `opencode.json` / `/api/config` options with any package-supplied options on this half.
+    pub fn resolved_options(&self) -> serde_json::Value {
+        let mut merged = match crate::plugin_host::services::app_meta::plugin_options(&self.id) {
+            serde_json::Value::Object(m) => m,
+            _ => serde_json::Map::new(),
+        };
+        if let serde_json::Value::Object(extra) = self.options.borrow().as_ref() {
+            for (k, v) in extra {
+                merged.insert(k.clone(), v.clone());
+            }
+        }
+        serde_json::Value::Object(merged)
+    }
+
     /// Takes what VM `vm` contributed, if its setup is the one that ran last. Forgets the
     /// signals, events and cached values of the VM it replaces.
     pub fn adopt(&self, vm: Option<u64>) -> bool {
@@ -221,6 +289,64 @@ impl Half {
             }
             _ => false,
         }
+    }
+
+    /// Releases all VM-bound GC roots, cached reads, and signal/event tables when this half's VM
+    /// stops, sleeps, or disposes. Preserves dormant/static identity metadata (`id`, `kind`,
+    /// `tier`, `capabilities`, `options`, `provenance`, `token`, `owns_redraw`, `catalogs`,
+    /// monotonic resource counters, and broadcast sequence watermarks) so sleeping plugins wake
+    /// cleanly without retaining dead VM roots.
+    pub fn clear_stopped_vm(&self) {
+        self.adopted_vm.set(None);
+        self.made.borrow_mut().take();
+        *self.contribs.borrow_mut() = Contribs::default();
+        self.signals.borrow_mut().clear();
+        self.signal_mask.set(0);
+        {
+            let mut events = self.events.borrow_mut();
+            events.clear();
+            events.shrink_to_fit();
+        }
+        {
+            let mut fire = self.fire.borrow_mut();
+            fire.clear();
+            fire.shrink_to_fit();
+        }
+        {
+            let mut in_flight = self.in_flight_async.borrow_mut();
+            in_flight.clear();
+            in_flight.shrink_to_fit();
+        }
+        self.hot_save.borrow_mut().take();
+        self.hot_load.borrow_mut().take();
+        {
+            let mut resources = self.resources.borrow_mut();
+            resources.clear();
+            resources.shrink_to_fit();
+        }
+        {
+            let mut reads = self.reads.borrow_mut();
+            reads.clear();
+            reads.shrink_to_fit();
+        }
+        {
+            let mut seen = self.seen.borrow_mut();
+            seen.clear();
+            seen.shrink_to_fit();
+        }
+        self.sessions_read.set(None);
+        {
+            let mut failed = self.failed.borrow_mut();
+            failed.clear();
+            failed.shrink_to_fit();
+        }
+        {
+            let mut empty = self.empty.borrow_mut();
+            empty.clear();
+            empty.shrink_to_fit();
+        }
+        crate::plugin_host::services::timeline::invalidate_reader_cache();
+        crate::plugin_host::bump_signal_epoch();
     }
 }
 
@@ -271,5 +397,41 @@ impl Plugin {
     pub fn adopted_script(&self) -> Option<&Script> {
         let script = self.script()?;
         (self.half.adopted_vm.get() == script.vm_id()).then_some(script)
+    }
+
+    /// Validates the candidate `plugin.toml` and ID for a folder snapshot, then atomically
+    /// adopts `files`, `manifest`, and `half.capabilities` together (leaving the current
+    /// snapshot untouched on error).
+    pub fn adopt_dir_snapshot(
+        &mut self,
+        files: Arc<[(String, String)]>,
+        manifest: Option<Manifest>,
+    ) -> Result<(), String> {
+        let dir = match &self.origin {
+            Origin::Dir { dir, .. } => dir.clone(),
+            Origin::Embedded { .. } => return Ok(()),
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let next_manifest = match manifest {
+            Some(m) => {
+                if m.id != self.manifest.id {
+                    return Err(format!(
+                        "plugin.toml: id changed from {:?} to {:?} (restart to load under a new id)",
+                        self.manifest.id, m.id
+                    ));
+                }
+                m
+            }
+            None => opencode_plugin_runtime::hot::parse_manifest_from_files(
+                &files,
+                Some(&self.manifest.id),
+            )?,
+        };
+        #[cfg(target_arch = "wasm32")]
+        let next_manifest = manifest.unwrap_or_else(|| self.manifest.clone());
+        self.origin = Origin::Dir { dir, files };
+        self.half.set_capabilities(&next_manifest);
+        self.manifest = next_manifest;
+        Ok(())
     }
 }

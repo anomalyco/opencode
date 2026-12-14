@@ -285,6 +285,32 @@ pub(crate) struct SidebarTopAnchors {
 pub(crate) static SIDEBAR_TOP_ANCHORS: opencode_kernel::Slot<SidebarTopAnchors> =
     opencode_kernel::Slot::new();
 
+/// A new draft and its first send replace rows above the viewport. Pin before layout
+/// so Rune doesn't restore the old visible row or follow it when the list reorders.
+pub(crate) fn start_at_top(s: &mut App, tx: &mut Tx) {
+    use crate::tabs::actions::NavSurface;
+    use crate::shell::navigation;
+    // A keyboard reveal can still be waiting for its virtual row to mount.
+    let (key, anchor) = match s.nav_surface() {
+        NavSurface::NewNavSessions => {
+            *navigation::state(s).deferred_focus.borrow_mut() = navigation::DeferredFocus::Idle;
+            (navigation::list::SCROLL_KEY, &mut s.kernel.slots.get_mut(&SIDEBAR_TOP_ANCHORS).nav_sessions)
+        }
+        NavSurface::Inbox => {
+            if s.sidebar_inbox.focus_next.is_some() {
+                s.sidebar_inbox.focus_next = None;
+            }
+            ("inbox-scroll", &mut s.kernel.slots.get_mut(&SIDEBAR_TOP_ANCHORS).inbox)
+        }
+        NavSurface::Recent | NavSurface::ConsolidatedList => {
+            ("recent-scroll", &mut s.kernel.slots.get_mut(&SIDEBAR_TOP_ANCHORS).recent)
+        }
+        _ => return,
+    };
+    anchor.step(true);
+    tx.scroll_to_instant(key, 0.0, 0.0);
+}
+
 /// Binds `viewport` to its [`TopAnchor`] slot before `Scroller::hidden` / `Scroller::build`:
 /// disables scroll anchoring while `PinnedTop` (`scrollY <= 0.5`) and re-enables it once `Free`,
 /// touching `get_mut` only on `PinnedTop <-> Free` threshold crossings.

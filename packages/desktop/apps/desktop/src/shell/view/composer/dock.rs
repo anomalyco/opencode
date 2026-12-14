@@ -387,7 +387,6 @@ pub(in crate::shell::view) fn composer_dock_hash(
     s: &App,
     p: &Pal,
     composer_surfaces_ver: u64,
-    pill_tip_ver: u64,
     known_session_chrome: Option<(&str, u64)>,
 ) -> ComposerDockStamp {
     let (session_id, is_child) = match rune::Tracked::untracked(&s.route) {
@@ -431,7 +430,6 @@ pub(in crate::shell::view) fn composer_dock_hash(
         opencode_i18n::locale().id(),
         session_view::style::dock_w().to_bits(),
         composer_surfaces_ver,
-        pill_tip_ver,
         (is_child, missing, free_limited, session_chrome, queue_key, body_hash),
         (crate::go_limit::dock_stamp(s), pending_stamp, selected_badge),
     );
@@ -446,7 +444,6 @@ pub(in crate::shell::view) fn composer_dock(s: &App, p: &Pal) -> El {
         s,
         p,
         crate::plugin_host::composer_surfaces_version(s),
-        crate::plugin_host::ui::tooltip::slot_version_any(s, &["pill:"]),
         None,
     );
     composer_dock_with(s, p, stamp)
@@ -551,17 +548,13 @@ pub(in crate::shell::view) fn composer_dock_with(
     })
 }
 
-/// The composer. A timeline image dragged onto it attaches, as a file from Finder does; the page
-/// takes every other drop (`dropzone`).
+/// Timeline images dragged out of the page may only reattach on the composer.
 pub(in crate::shell::view) fn composer(s: &App, p: &Pal) -> El {
-    session_view::composer::composer(s, p)
-        .on_drop_files(crate::dropzone::drop)
-        .accepts_files(session_view::images::drag::is_own)
-        .on_drop_hover(crate::dropzone::hover)
+    crate::dropzone::composer(session_view::composer::composer(s, p))
 }
 
 /// The composer, keyed `{scope}-composer` when `scope` isn't empty (copies on one stage).
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) fn composer_in(s: &App, p: &Pal, scope: &str) -> El {
     session_view::composer::composer_in(s, p, scope)
 }

@@ -68,9 +68,13 @@ impl Log {
 pub fn open_outbox(host: &mut dyn SendFailedHost) {
     if !host.live_allow_send() { return; }
     let Some(server) = host.live_server() else { return };
-    let (base, waker, token) = (server.base, host.waker(), host.peer_token());
+    let live_base = server.base;
+    let Some(base) = host.outbox_server() else { return };
+    let (waker, token) = (host.waker(), host.peer_token());
     let has_waker = waker.is_some();
+    let is_sidecar = base == opencode_kit::servers::ServerKey::SIDECAR;
     if host.unsent_untracked().store.server() == Some(base.as_str()) {
+        if is_sidecar { host.note_outbox_sidecar_url(&live_base); }
         let wake_now = host.unsent_untracked().store.has_ready_read() || store::has_mail();
         store::listen(&base, waker.clone());
         if has_waker { note_listened(host.unsent_untracked(), &base, token); }
@@ -81,9 +85,11 @@ pub fn open_outbox(host: &mut dyn SendFailedHost) {
     *host.unsent_mut() = Log::default();
     if !host.persists() { return; }
     let window = host.window_id().to_owned();
+    let (adopt_urls, adopt_default_hash) = if is_sidecar { host.outbox_sidecar_adopt() } else { (Vec::new(), false) };
     store::listen(&base, waker);
     if has_waker { note_listened(host.unsent_untracked(), &base, token); }
-    let op = host.unsent_mut().store.start_read(base, &window);
+    let op = host.unsent_mut().store.start_read(base, &adopt_urls, adopt_default_hash, &window);
+    if is_sidecar { host.note_outbox_sidecar_url(&live_base); }
     host.with_storage(op);
 }
 
@@ -136,7 +142,7 @@ pub(super) fn take_mail(host: &mut dyn SendFailedHost) -> bool {
                     super::step_send(host, &id, Event::NotSaved { handoff });
                 }
                 Mail::NotSent { id, handoff } => {
-                    super::step_send(host, &id, Event::NotSent { why: "waiting for connection", handoff });
+                    super::step_send(host, &id, Event::NotSent { why: super::reason::WAITING_FOR_CONNECTION, handoff });
                 }
             }
         }
@@ -198,54 +204,54 @@ pub fn show_outbox(host: &mut dyn SendFailedHost) {
         .cloned()
         .collect();
     for s in &pending {
-        let already_in_inbox = host.inboxes().get(&s.session).is_some_and(|i| i.items.iter().any(|i| i.id == s.id));
-        if already_in_inbox {
-            continue;
-        }
-        let delivery = s.prompt.as_ref().and_then(|p| p.delivery).unwrap_or(Delivery::Steer);
-        let has_steering = host.inboxes().get(&s.session).is_some_and(|i| i.steering().next().is_some());
-        if s.inbox && (delivery == Delivery::Queue || has_steering || host.is_session_busy(&s.session)) {
-            let item = InboxItem { id: s.id.clone(), text: s.draft.text.clone(), files: s.files.clone(), delivery };
-            let later_pos = (delivery == Delivery::Queue)
-                .then(|| {
-                    host.inboxes().get(&s.session).and_then(|inbox| {
-                        inbox.items.iter().position(|other| {
-                            other.delivery == Delivery::Queue
-                                && pending.iter().any(|p| p.session == s.session && p.id == other.id && p.seq > s.seq)
+        if !matches!(s.phase, Phase::Failed { .. }) {
+            let already_in_inbox = host.inboxes().get(&s.session).is_some_and(|i| i.items.iter().any(|i| i.id == s.id));
+            if already_in_inbox {
+                continue;
+            }
+            let delivery = s.prompt.as_ref().and_then(|p| p.delivery).unwrap_or(Delivery::Steer);
+            let has_steering = host.inboxes().get(&s.session).is_some_and(|i| i.steering().next().is_some());
+            if s.inbox && (delivery == Delivery::Queue || has_steering || host.is_session_busy(&s.session)) {
+                let item = InboxItem { id: s.id.clone(), text: s.draft.text.clone(), files: s.files.clone(), delivery };
+                let later_pos = (delivery == Delivery::Queue)
+                    .then(|| {
+                        host.inboxes().get(&s.session).and_then(|inbox| {
+                            inbox.items.iter().position(|other| {
+                                other.delivery == Delivery::Queue
+                                    && pending.iter().any(|p| p.session == s.session && p.id == other.id && p.seq > s.seq)
+                            })
                         })
                     })
-                })
-                .flatten();
-            let inbox = host.inboxes_mut().entry(s.session.clone()).or_default();
-            match later_pos {
-                Some(at) => inbox.insert_at(at, item),
-                None => inbox.upsert(item),
+                    .flatten();
+                let inbox = host.inboxes_mut().entry(s.session.clone()).or_default();
+                match later_pos {
+                    Some(at) => inbox.insert_at(at, item),
+                    None => inbox.upsert(item),
+                }
+                opencode_kit::model::set_user_files(&s.id, s.files.clone());
+                opencode_kit::mention::set_user_path_attachments(&s.id, s.paths.clone());
+                if let Some(p) = &s.prompt {
+                    opencode_kit::model::set_user_comments(&s.id, p.comments.clone());
+                }
+                continue;
             }
-            opencode_kit::model::set_user_files(&s.id, s.files.clone());
-            opencode_kit::mention::set_user_path_attachments(&s.id, s.paths.clone());
-            if let Some(p) = &s.prompt {
-                opencode_kit::model::set_user_comments(&s.id, p.comments.clone());
-            }
+        }
+        let has_t = host.transcripts().contains_key(&s.session) && !host.is_transcript_cold(&s.session);
+        let show_new = host.is_session_here(&s.session) && (s.creates() || host.is_session_starting(&s.session));
+        if (!has_t && !show_new) || host.transcripts().get(&s.session).is_some_and(|t| t.contains_id(&s.id)) {
             continue;
         }
-        let t = host
-            .transcripts_mut()
-            .entry(s.session.clone())
-            .or_insert_with(|| Transcript::new(s.session.clone(), vec![]));
-        if !t.messages.iter().any(|m| m.id() == s.id) {
-            let msg = Message::User { id: s.id.clone(), text: s.draft.text.clone().into() };
-            let later_pos = t
-                .messages
-                .iter()
-                .position(|m| pending.iter().any(|p| p.session == s.session && p.id == m.id() && p.seq > s.seq));
-            match later_pos {
-                Some(at) => t.messages.insert(at, msg),
-                None => t.messages.push(msg),
-            }
-            opencode_kit::model::set_user_files(&s.id, s.files.clone());
-            if let Some(p) = &s.prompt {
-                opencode_kit::model::set_user_comments(&s.id, p.comments.clone());
-            }
+        let t = host.transcripts_mut().entry(s.session.clone()).or_insert_with(|| Transcript::new(s.session.clone(), vec![]));
+        let msg = Message::User { id: s.id.clone(), text: s.draft.text.clone().into() };
+        let later_pos = t.messages.iter().position(|m| pending.iter().any(|p| p.session == s.session && p.id == m.id() && p.seq > s.seq));
+        match later_pos {
+            Some(at) => t.messages.insert(at, msg),
+            None => t.messages.push(msg),
+        }
+        t.bump_structural_rev();
+        opencode_kit::model::set_user_files(&s.id, s.files.clone());
+        if let Some(p) = &s.prompt {
+            opencode_kit::model::set_user_comments(&s.id, p.comments.clone());
         }
     }
 }
@@ -376,7 +382,7 @@ fn enqueue_prompt_as(host: &mut dyn SendFailedHost, mut sent: Sent, write: Write
     sent.phase = if preparing {
         Phase::Preparing
     } else {
-        Phase::Waiting { why: if offline { "waiting for connection".into() } else { String::new() } }
+        Phase::Waiting { why: if offline { super::reason::WAITING_FOR_CONNECTION.into() } else { String::new() } }
     };
     let (id, session) = (sent.id.clone(), sent.session.clone());
     host.unsent_mut().note(sent);
@@ -563,7 +569,7 @@ pub fn pump_outbox(host: &mut dyn SendFailedHost) -> bool {
         let write = operation.write(session, prompt);
         if host.unsent().store.is_memory() {
             if writer.send(write).is_err() {
-                super::step_send(host, &id, Event::NotSent { why: "waiting for connection", handoff });
+                super::step_send(host, &id, Event::NotSent { why: super::reason::WAITING_FOR_CONNECTION, handoff });
             }
             continue;
         }
@@ -574,7 +580,7 @@ pub fn pump_outbox(host: &mut dyn SendFailedHost) -> bool {
                 }
             }
             None => {
-                super::step_send(host, &id, Event::NotSent { why: "waiting for connection", handoff });
+                super::step_send(host, &id, Event::NotSent { why: super::reason::WAITING_FOR_CONNECTION, handoff });
             }
         }
     }
@@ -744,9 +750,7 @@ pub(super) fn take_from_outbox(host: &mut dyn SendFailedHost, id: &str) -> Optio
     if let Some(op) = delete_op {
         host.with_storage(op);
     }
-    if let Some(t) = host.transcripts_mut().get_mut(&s.session) {
-        t.messages.retain(|m| m.id() != id);
-    }
+    host.remove_transcript_echo(&s.session, id);
     host.retain_echoes_without(id);
     Some(s)
 }

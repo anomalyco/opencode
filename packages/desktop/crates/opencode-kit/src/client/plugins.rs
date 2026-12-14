@@ -16,9 +16,9 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::Server;
-use crate::integration::location_query;
-use crate::model::{PluginInfo, SkillInfo, parse_plugins, parse_skills};
+use super::{Server, encode_component};
+use crate::integration::{location_query, with_location_query};
+use crate::model::{PluginGuiDescriptor, PluginInfo, SkillInfo, parse_plugin_gui, parse_plugins, parse_skills};
 use crate::wire_error::{WireError, WireKind};
 
 /// Outcome of calling an extension endpoint that older servers may not implement.
@@ -63,6 +63,42 @@ impl Server {
         let path = format!("/api/plugin{}", location_query(dir));
         match self.get(&path) {
             Ok(v) => Ok(PluginEndpoint::Supported(parse_plugins(&v))),
+            Err(e) if is_plugin_endpoint_unsupported(&e) => Ok(PluginEndpoint::Unsupported),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// `GET /api/plugin/gui?id=<id>` (`plugin.gui`, `packages/protocol/src/groups/plugin.ts`):
+    /// reads an active plugin's Psychoscript `./gui-experimental` manifest descriptor.
+    ///
+    /// Returns `Ok(PluginEndpoint::Supported(None))` on `404 PluginNotFoundError` (plugin removed
+    /// or exports no supported Psychoscript manifest) and `Ok(PluginEndpoint::Unsupported)` on
+    /// older servers without the route.
+    pub fn plugin_gui(
+        &self,
+        dir: Option<&str>,
+        id: &str,
+    ) -> Result<PluginEndpoint<Option<PluginGuiDescriptor>>, WireError> {
+        let base = format!("/api/plugin/gui?id={}", encode_component(id));
+        let path = with_location_query(&base, dir);
+        match self.get(&path) {
+            Ok(v) => match parse_plugin_gui(&v) {
+                Some(desc) => Ok(PluginEndpoint::Supported(Some(desc))),
+                None => Err(WireError::new(
+                    "GET",
+                    &path,
+                    WireKind::Shape("invalid Plugin.GuiBundle payload".to_owned()),
+                )),
+            },
+            Err(e)
+                if matches!(
+                    &e.kind,
+                    WireKind::Status { status: 404, tag: Some(tag), .. }
+                        if tag == "PluginNotFoundError"
+                ) =>
+            {
+                Ok(PluginEndpoint::Supported(None))
+            }
             Err(e) if is_plugin_endpoint_unsupported(&e) => Ok(PluginEndpoint::Unsupported),
             Err(e) => Err(e),
         }

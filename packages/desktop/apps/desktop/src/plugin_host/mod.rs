@@ -59,6 +59,11 @@ pub use machines::{Hot, HotEffect, Life, LifeEffect, LifeEvent, Trust, TrustEffe
 pub use plugin::{Half, Plugin};
 pub use runtime::boot::{boot_builtin, doze_owed, ensure_plugin_running, first_frame, setup};
 #[cfg(not(target_arch = "wasm32"))] pub use runtime::lifecycle::dispose_window;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use runtime::sidecar::{
+    on_plugins_updated as on_sidecar_plugins_updated,
+    retry_if_failed as retry_sidecar_plugins_if_failed,
+};
 pub use runtime::lifecycle::{drive, fire_named, poll, reload, toggle};
 pub use servers::{
     ServerRec, all as contributed_servers, authenticating as server_authenticating, changed as servers_changed,
@@ -69,7 +74,7 @@ pub use surfaces::{
     WindowSlotRender, dialog_card, dialog_view_in, draft_composer_after_slots, file_viewer, has_live_settings_section, has_running_slot, has_slot,
     home_main_slots, message_footer_slots, message_footer_version, message_menu_slots, pill_views, popover_view,
     settings_page, settings_page_actions, settings_page_icon, settings_page_ids, settings_page_key,
-    settings_page_title, settings_pages, sidebar_header_slots, sidebar_items, sidebar_section_slots, slot_with_orders, titlebar_items,
+    settings_page_title, settings_pages, sidebar_footer_slots, sidebar_header_slots, sidebar_items, sidebar_section_slots, slot_with_orders, titlebar_items,
     invalidate_perf_window_slots, window_overlay_slots, window_slot,
 };
 pub(crate) use surfaces::WINDOW_SLOT_REGIONS;
@@ -226,7 +231,7 @@ pub struct PluginHost {
     pub(crate) pill_vms: Cell<u64>,
     /// Per-window cache of each session's last step with token usage (`services::session`).
     pub(crate) last_usage: RefCell<HashMap<String, services::CachedUsage>>,
-    /// Per-window bulk `Sessions.Changed` / `Dep::Sessions` sweep cache shared across VMs.
+    /// Per-window bounded 8-server LRU `Sessions.Changed` / `Dep::Sessions` sweep cache shared across VMs.
     pub(crate) session_sweep: RefCell<services::CachedSessionSweep>,
     /// Display scale of the panel currently rendering (`ui.terminalSurface`, `ui.browserSurface`).
     pub(crate) panel_scale: PanelScale,

@@ -12,9 +12,10 @@ use serde_json::{Map, Value, json};
 use crate::api::{Api, LanguageProtocol};
 use crate::classify::{ProviderFailureInput, classify_provider_failure, reported_code};
 use crate::error::{AiError, AiErrorReason, ProviderProblem, Result};
+use crate::protocols::mistral_content;
 use crate::protocols::shared::{
     flatten_tools, json_number_f64, sends_prompt_cache_key, subtract_tokens, sum_tokens,
-    tool_call_from_json_text, tool_result_text, wrapped_system_update,
+    tool_call_from_json_text, wrapped_system_update,
 };
 use crate::schema::events::{
     EventStream, FinishEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent,
@@ -22,14 +23,10 @@ use crate::schema::events::{
     ToolInputDeltaEvent, ToolInputEndEvent, ToolInputStartEvent, Usage,
 };
 use crate::schema::finish::{FinishDetails, FinishReason};
-use crate::schema::media::MediaAsset;
-use crate::schema::messages::{
-    AssistantContentPart, AssistantMessage, MediaPart, Message, ToolCallPart, ToolMessage,
-    UserContentPart, UserMessage,
-};
+use crate::schema::messages::{AssistantContentPart, AssistantMessage, Message, ToolCallPart};
 use crate::schema::options::NativeMetadata;
 use crate::schema::request::Request;
-use crate::schema::tools::{ToolChoice, ToolResultContentPart, ToolResultValue};
+use crate::schema::tools::ToolChoice;
 use crate::transport::ExecutedResponse;
 use crate::transport::sse::{SseOptions, SseStream};
 
@@ -351,46 +348,6 @@ fn is_mistral_thinking_content(val: &Value) -> bool {
             .is_some_and(|arr| arr.iter().all(Value::is_object))
 }
 
-fn lower_media(part: &MediaPart) -> Result<Value> {
-    let mime = part.media.media_type.to_ascii_lowercase();
-    let url = part.media.wire_url().ok_or_else(|| {
-        AiError::invalid_request("Mistral Chat requires inline media (bytes or base64) or a URL")
-    })?;
-    if mime.starts_with("image/") {
-        return Ok(json!({ "type": "image_url", "image_url": url }));
-    }
-    if mime == "application/pdf" {
-        return Ok(json!({ "type": "document_url", "document_url": url }));
-    }
-    Err(AiError::invalid_request(format!(
-        "Mistral Chat does not support media type {}",
-        part.media.media_type
-    )))
-}
-
-fn lower_user(user: &UserMessage) -> Result<Value> {
-    let mut content = Vec::with_capacity(user.content.len());
-    let mut all_text = true;
-    let mut text_buf = String::new();
-    for part in &user.content {
-        match part {
-            UserContentPart::Text(t) => {
-                text_buf.push_str(&t.text);
-                content.push(json!({ "type": "text", "text": t.text }));
-            }
-            UserContentPart::Media(m) => {
-                all_text = false;
-                content.push(lower_media(m)?);
-            }
-        }
-    }
-    if all_text {
-        Ok(json!({ "role": "user", "content": text_buf }))
-    } else {
-        Ok(json!({ "role": "user", "content": content }))
-    }
-}
-
 fn lower_assistant(
     assistant: &AssistantMessage,
     norm: &mut MistralIdNormalizer,
@@ -476,63 +433,6 @@ fn lower_tool_call(call: &ToolCallPart, norm: &mut MistralIdNormalizer) -> Value
     })
 }
 
-fn lower_tool_results(
-    tool_msg: &ToolMessage,
-    norm: &mut MistralIdNormalizer,
-) -> Result<Vec<Value>> {
-    let mut out = Vec::with_capacity(tool_msg.content.len());
-    for part in &tool_msg.content {
-        let id = norm.normalize(&part.id);
-        match &part.result {
-            ToolResultValue::Json { .. }
-            | ToolResultValue::Text { .. }
-            | ToolResultValue::Error { .. } => {
-                out.push(json!({
-                    "role": "tool",
-                    "tool_call_id": id,
-                    "name": part.name,
-                    "content": tool_result_text(part),
-                }));
-            }
-            ToolResultValue::Content { value } => {
-                let mut content = Vec::with_capacity(value.len());
-                let mut all_text = true;
-                let mut text_buf = String::new();
-                for item in value {
-                    match item {
-                        ToolResultContentPart::Text { text } => {
-                            text_buf.push_str(text);
-                            content.push(json!({ "type": "text", "text": text }));
-                        }
-                        ToolResultContentPart::File {
-                            uri,
-                            data,
-                            mime,
-                            filename,
-                        } => {
-                            all_text = false;
-                            if let Some(asset) =
-                                MediaAsset::from_tool_file(uri.as_deref(), data.as_deref(), mime)
-                            {
-                                let mut mp = MediaPart::new(asset);
-                                mp.filename = filename.clone();
-                                content.push(lower_media(&mp)?);
-                            }
-                        }
-                    }
-                }
-                out.push(json!({
-                    "role": "tool",
-                    "tool_call_id": id,
-                    "name": part.name,
-                    "content": if all_text { Value::String(text_buf) } else { Value::Array(content) },
-                }));
-            }
-        }
-    }
-    Ok(out)
-}
-
 fn lower_messages(request: &Request) -> Result<Vec<Value>> {
     let mut norm = MistralIdNormalizer::from_messages(&request.messages);
     let mut messages = Vec::new();
@@ -558,7 +458,7 @@ fn lower_messages(request: &Request) -> Result<Vec<Value>> {
                 messages.push(json!({ "role": "user", "content": wrapped.text }));
             }
             Message::User(user) => {
-                messages.push(lower_user(user)?);
+                messages.push(mistral_content::user(user)?);
             }
             Message::Assistant(assistant) => {
                 if let Some(v) = lower_assistant(assistant, &mut norm)? {
@@ -566,7 +466,14 @@ fn lower_messages(request: &Request) -> Result<Vec<Value>> {
                 }
             }
             Message::Tool(tool_msg) => {
-                messages.extend(lower_tool_results(tool_msg, &mut norm)?);
+                for part in &tool_msg.content {
+                    messages.push(json!({
+                        "role": "tool",
+                        "tool_call_id": norm.normalize(&part.id),
+                        "name": part.name,
+                        "content": mistral_content::tool(part)?,
+                    }));
+                }
             }
         }
     }

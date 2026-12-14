@@ -208,8 +208,17 @@ fn hash_dep_unprobed(app: &App, plugins: &crate::plugin_host::PluginHost, dep: &
         cx::Dep::Flyout(plugin) => plugins.overlay.flyout_row(plugin).hash(h),
         cx::Dep::Dialog(plugin, id) => plugins.dialog.as_ref().is_some_and(|o| *o.plugin == **plugin && o.id == *id).hash(h),
         cx::Dep::AnyDialog => (plugins.dialog_open() || super::prompt_dialog::is_open(app) || crate::popup::modal_open_below_popup(app)).hash(h),
+        cx::Dep::Server => {
+            let active = app.checkout.active_untracked();
+            let (is_live, is_local, allow_send) = match &*app.source {
+                crate::Source::Live { server, allow_send, .. } => (true, server.is_local(), *allow_send),
+                crate::Source::Fixture => (false, false, false),
+            };
+            let can_write = allow_send && app.fixture_run.stage.is_none();
+            ((!active.is_sidecar()).then_some(active.as_str()), is_live, is_local, can_write).hash(h);
+        }
         cx::Dep::Servers => {
-            (crate::plugin_host::server_sources::version(), crate::servers::version(), crate::servers::runtime::version(), crate::servers::health::version(), plugins.shared.facts.health_version).hash(h);
+            (crate::plugin_host::server_sources::version(), crate::servers::runtime::servers_semantic_digest(), crate::servers::health::version(), plugins.shared.facts.health_version).hash(h);
         }
         cx::Dep::Plugin(other) => plugins.list.iter().find(|q| q.half.id == *other).map(|q| q.half.surface_version(q.script())).hash(h),
         cx::Dep::Image(plugin, id) => plugins.shared.images.borrow().dep_stamp(plugin, *id).hash(h),
@@ -351,9 +360,20 @@ fn take<S: Clone>(list: &[Contrib<S>], f: &str) -> Vec<(&'static str, S, Option<
 pub use super::slots::{
     draft_composer_after_slots, has_running_slot, has_slot, home_main_slots,
     message_footer_slots, message_footer_version, message_menu_slots, pill_views,
-    sidebar_header_slots, sidebar_items, sidebar_section_slots, slot_with_orders, titlebar_items,
-    window_overlay_slots,
+    sidebar_footer_slots, sidebar_header_slots, sidebar_items, sidebar_section_slots,
+    slot_with_orders, titlebar_items, window_overlay_slots,
 };
+
+pub(in crate::plugin_host) fn composer_pill_view(
+    app: &App, pl: &crate::plugin_host::Plugin, script: &Script, key: &'static str, session: &str, directory: &str,
+    get_show: impl FnOnce() -> Option<JsFn>,
+) -> Option<opencode_plugin_spec::ComposerPillView> {
+    super::slots::cached_composer_pill(app, pl, script, key, session, directory, get_show).map(|(_, v)| v)
+}
+
+pub(crate) fn session_composer_pills_semantic_hash(app: &App, session: &str, pill_tip_ver: u64) -> u64 {
+    crate::plugin_host::scopes::session_composer_pills_semantic_hash(app, session, pill_tip_ver)
+}
 pub(crate) use super::window_slots::WINDOW_SLOT_REGIONS;
 pub use super::window_slots::{WindowSlotRender, invalidate_perf_window_slots, window_slot};
 

@@ -219,8 +219,13 @@ impl<'a, 'd> GroupAccum<'a, 'd> {
     fn flush(&mut self) {
         let seeded = self.key.take().filter(|k| k.len() > 2);
         if !self.group.is_empty() {
-            let loc = self.at.first().copied().unwrap_or(Loc { entry: 0, part: 0, kind: LocKind::Direct });
-            let key = seeded.unwrap_or_else(|| format!("c-{}", fallback_step_id(self.scope, loc)));
+            // A thought-only group still draws the same disclosure as the live tail.
+            let key = if all_thoughts(&self.group) {
+                thought_row_key(&self.group, &self.at, self.scope)
+            } else {
+                let loc = self.at.first().copied().unwrap_or(Loc { entry: 0, part: 0, kind: LocKind::Direct });
+                seeded.unwrap_or_else(|| format!("c-{}", fallback_step_id(self.scope, loc)))
+            };
             self.out.push(Block::Group { key, steps: std::mem::take(&mut self.group), at: std::mem::take(&mut self.at) });
         }
     }
@@ -243,22 +248,19 @@ impl<'a, 'd> GroupAccum<'a, 'd> {
 
     /// The finished thoughts the rows so far end on, at or after `tail_floor`, with nothing after
     /// them, taken off: the open group's last steps, or the row of thoughts last pushed
-    /// (`trailingThoughts`, `projection.ts:632-637`), and the key they stood under. A live thought
-    /// row keeps the activity group's key (`c-`) it becomes when a call follows, and the group keeps it.
-    fn take_tail(&mut self, tail_floor: u32) -> (Vec<Step<'a>>, Vec<Loc>, Option<String>) {
+    /// (`trailingThoughts`, `projection.ts:632-637`).
+    fn take_tail(&mut self, tail_floor: u32) -> (Vec<Step<'a>>, Vec<Loc>) {
         if self.group.is_empty() {
             if !matches!(self.out.last(), Some(Block::Thought { live: false, at: locs, .. }) if locs.last().is_some_and(|l| l.entry >= tail_floor)) {
-                return (Vec::new(), Vec::new(), self.key.take());
+                return (Vec::new(), Vec::new());
             }
             return match self.out.pop() {
-                Some(Block::Thought { key: k, steps, at: locs, .. }) => (steps, locs, Some(k)),
-                _ => (Vec::new(), Vec::new(), self.key.take()),
+                Some(Block::Thought { steps, at, .. }) => (steps, at),
+                _ => (Vec::new(), Vec::new()),
             };
         }
         let from = self.group.iter().zip(self.at.iter()).rposition(|(s, loc)| !matches!(s, Step::Thought { .. }) || loc.entry < tail_floor).map_or(0, |i| i + 1);
-        let (tail_at, tail) = (self.at.split_off(from), self.group.split_off(from));
-        // Only a group of thoughts alone hands its key on; one a call remains in keeps it.
-        (tail, tail_at, (from == 0).then(|| self.key.take()).flatten())
+        (self.group.split_off(from), self.at.split_off(from))
     }
 
     /// Places one direct or flattened tool step according to `self.detail` (`turnRows`, `opencode#67341`).
@@ -270,7 +272,14 @@ impl<'a, 'd> GroupAccum<'a, 'd> {
         let loc = Loc { entry: mi as u32, part: pi as u32, kind: loc_kind };
         let id = if t.id.is_empty() { fallback_step_id(self.scope, loc) } else { t.id.to_owned() };
         let failed = rules::failed_summary(t.name, t.status, sum);
-        let placement = self.detail.placement(rule.category);
+        // Claimed results replace standalone notices, even when the Tools group is hidden.
+        let placement = if t.name == "wait" {
+            let claimed = *t.status == ToolStatus::Completed && sum.wait_output() != opencode_kit::model::WaitOutput::StatusOnly;
+            if !claimed && !failed { return; }
+            Placement::Separate
+        } else {
+            self.detail.placement(rule.category)
+        };
         if rule.category == Category::Subagents {
             if placement != Placement::Hidden {
                 self.flush();
@@ -520,7 +529,7 @@ pub(crate) fn fold_turn<'a>(
                     // moment before that part takes it. Grouped falls through and `take_tail`
                     // peels nonblank thoughts into their own measured row.
                     if !grouped && is_last && (completed.is_none() || text.is_blank()) {
-                        let (mut steps, mut locs, _kept) = acc.take_tail(tail_floor);
+                        let (mut steps, mut locs) = acc.take_tail(tail_floor);
                         acc.flush();
                         steps.push(step);
                         locs.push(loc);
@@ -569,7 +578,7 @@ pub(crate) fn fold_turn<'a>(
                     if rule.hidden { continue; }
                     if rules::stopped_summary(status, sum) && sum.input.empty_input {
                         // Reserve the original slot even when its first call no longer paints.
-                        if acc.key.is_none() && !rule.alone && rule.category != Category::Subagents
+                        if acc.key.is_none() && name != "wait" && !rule.alone && rule.category != Category::Subagents
                             && detail.placement(rule.category) == Placement::Grouped
                         {
                             let loc = Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Direct };
@@ -601,7 +610,7 @@ pub(crate) fn fold_turn<'a>(
             tail_floor = mi as u32 + 1;
         }
     }
-    let (tail, tail_at, _kept) = if phase != Phase::Settled && ends_on_thought { acc.take_tail(tail_floor) } else { (Vec::new(), Vec::new(), None) };
+    let (tail, tail_at) = if phase != Phase::Settled && ends_on_thought { acc.take_tail(tail_floor) } else { (Vec::new(), Vec::new()) };
     acc.flush();
     // A grouped thought with ink owns the same measured disclosure as a separate
     // thought. Stop only retires its shimmer; the clip and sticky anchor stay put.
@@ -730,6 +739,7 @@ pub fn tool_title(name: &str) -> &str {
         "subagent" | "task" => t!("ui.tool.agent.default"),
         "shell" | "bash" => t!("ui.tool.shell"),
         "execute" => t!("ui.tool.execute"),
+        "wait" => t!("rune.session.jobResult"),
         "edit" => t!("ui.messagePart.title.edit"),
         "write" => t!("ui.messagePart.title.write"),
         "patch" | "apply_patch" => t!("ui.tool.patch"),

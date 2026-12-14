@@ -29,23 +29,18 @@ serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 sha2 = "0.10"
 
-[build-dependencies]
-# Precompiles static host JS chunks (`chunk::eval` / `chunk::eval_call`) to stripped `.psbc`
-# bytecode on wasm32 so runtime JS compilation is omitted from the Wasm module.
-rune-psychoscript = { workspace = true, default-features = false, features = ["compiler"] }
-
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-getrandom = "0.3"
+getrandom = "0.4"
 net-trust = { path = "../net-trust" }
 notify = "8"
 # The pairing QR code's encoder (Qr service), without its image or SVG renderers.
 qrcode = { version = "0.14", default-features = false }
 rune-psychoscript = { workspace = true, default-features = false, features = ["runtime", "compiler", "serde"] }
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "serde"] }
-tungstenite = { version = "0.28", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
+tungstenite = { version = "0.28", default-features = false, features = ["handshake", "__rustls-tls"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-getrandom = { version = "0.3", features = ["wasm_js"] }
+getrandom = { version = "0.4", features = ["wasm_js"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -58,10 +53,9 @@ async-io = "2"
 futures-lite = { version = "2", default-features = false, features = ["std"] }
 zbus = { version = "5.19", default-features = false, features = ["async-io"] }
 
-[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
-cpal = "0.18"
-
 [target.'cfg(target_os = "windows")'.dependencies]
+# WASAPI audio input (`rune::AudioInputStream` / `rune::list_audio_input_devices`).
+rune = { workspace = true, features = ["windows-media"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_System_JobObjects", "Win32_System_Power", "Win32_System_Registry", "Win32_System_Threading"] }
 
 [lints]

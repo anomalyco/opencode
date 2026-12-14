@@ -6,9 +6,10 @@
 use std::any::TypeId;
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
+use std::rc::Rc;
 
 use opencode_ui::model_paint::{Event as PaintEvent, PaintTracker};
-use rune::{Align, Color, Cursor, Drag, El, EscapeBand, Key, KeyEvent, Phase, PointerButton, Side, TextEdit, TextStyle, Transition, Tx, col, el, icon, row, text};
+use rune::{Align, Color, Cursor, Drag, DragHandler, El, EscapeBand, Key, KeyEvent, Phase, PointerButton, Side, TextEdit, TextStyle, Transition, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 use rustc_hash::{FxHashSet, FxHasher};
 
@@ -589,10 +590,21 @@ fn memo_manage_row<S: PickerHost>(p: &Pal, m: &Model, shown: bool) -> El {
 }
 
 fn build_manage_row<S: PickerHost>(p: &Pal, m: &Model, shown: bool) -> El {
-    let key = m.key.to_string();
-    let press = key.clone();
+    let key: Rc<str> = Rc::from(m.key.as_ref());
     let layout_key = key.clone();
     let drag_key = key.clone();
+    let drag = DragHandler::new(move |s: &mut S, d, tx| manage_paint_drag(s, &drag_key, shown, d, tx));
+    let toggle = move |s: &mut S, tx: &mut Tx| {
+        if tx.press_point().is_some() && !tx.touch_tap()
+            && let Some(m) = s.pickers_mut().manage.as_mut()
+            && m.paint.suppresses_click()
+        {
+            let _ = m.paint.step(PaintEvent::ClickConsumed);
+            return;
+        }
+        tx.instant();
+        s.pickers_mut().set_shown(vec![key.to_string()], !shown);
+    };
     row()
         .role("switch")
         .label(m.name.to_string())
@@ -611,90 +623,57 @@ fn build_manage_row<S: PickerHost>(p: &Pal, m: &Model, shown: bool) -> El {
             }
             tx.live_only();
         })
-        .on_drag(move |s: &mut S, d: &mut Drag, tx: &mut Tx| {
-            manage_paint_drag(s, &drag_key, shown, d, tx);
-        })
-        .on_press(move |s: &mut S, tx: &mut Tx| {
-            tx.instant();
-            if consume_manage_paint_click(s) {
-                return;
-            }
-            s.pickers_mut().set_shown(vec![press.clone()], !shown);
-        })
+        .on_drag_handler(drag.clone())
+        .on_press(toggle.clone())
         .child(text(m.name.to_string()).font(UI_MED).color(p.text).grow(1.0).shrink().min_w(0.0).truncate())
-        .child(switch::<S>(p, "switch", shown, move |s: &mut S| {
-            if consume_manage_paint_click(s) {
-                return;
-            }
-            s.pickers_mut().set_shown(vec![key.clone()], !shown);
-        }))
+        .child(
+            rune_kit::Switch::new(shown)
+                .web()
+                .label(m.name.to_string())
+                .hide_label()
+                .on_toggle_tx(toggle)
+                .build(&crate::palette::kit(p))
+                .key("switch")
+                .on_drag_handler(drag),
+        )
 }
 
-fn consume_manage_paint_click<S: PickerHost>(s: &mut S) -> bool {
-    let Some(m) = s.pickers_mut().manage.as_mut() else { return false };
-    if !m.paint.suppresses_click() {
-        return false;
+fn manage_paint_drag<S: PickerHost>(s: &mut S, key: &str, shown: bool, d: &mut Drag, tx: &mut Tx) {
+    if d.touch() || tx.button() != PointerButton::Primary {
+        return tx.live_only();
     }
-    let _ = m.paint.step(PaintEvent::ClickConsumed);
-    true
-}
-
-fn manage_paint_drag<S: PickerHost>(s: &mut S, key: &str, shown: bool, d: &Drag, tx: &mut Tx) {
-    let effect = {
-        let Some(m) = s.pickers_mut().manage.as_mut() else { return tx.live_only() };
-        match d.phase {
-            Phase::Down => {
-                let mouse = tx.button() == PointerButton::Primary && !crate::style::touch_controls();
-                if !mouse {
-                    let _ = m.paint.step(PaintEvent::PointerIgnored);
-                    return tx.live_only();
-                }
-                m.paint.step(PaintEvent::RowPressed { key, visible: shown })
+    let point = d.window_point();
+    let from = d.data_xy();
+    d.set_data_xy(point);
+    match d.phase {
+        Phase::Down => {
+            let Some(m) = s.pickers_mut().manage.as_mut() else { return tx.live_only() };
+            if let Some(effect) = m.paint.step(PaintEvent::RowPressed { key, visible: shown }) {
+                tx.instant();
+                s.pickers_mut().set_shown(vec![effect.key], effect.visible);
             }
-            Phase::Move => {
-                if !m.paint.painting() {
-                    return tx.live_only();
-                }
-                let Some(hit) = m.paint.hit(d.window_point()) else { return tx.live_only() };
-                m.paint.step(PaintEvent::RowEntered { key: &hit })
-            }
-            Phase::Up => {
-                if !m.paint.painting() {
-                    return tx.live_only();
-                }
-                let ev = if d.cancelled() { PaintEvent::PointerCancelled } else { PaintEvent::PointerReleased };
-                let _ = m.paint.step(ev);
-                return tx.live_only();
-            }
+            return;
         }
-    };
-    if let Some(eff) = effect {
-        let cur = s.pickers().catalog.models.iter().find(|m| m.key.as_ref() == eff.key).map(|m| s.pickers().visible(m));
-        if cur != Some(eff.visible) {
-            tx.instant();
-            s.pickers_mut().set_shown(vec![eff.key], eff.visible);
-        } else {
-            tx.live_only();
+        Phase::Up if d.cancelled() => {
+            if let Some(m) = s.pickers_mut().manage.as_mut() {
+                let _ = m.paint.step(PaintEvent::PointerCancelled);
+            }
+            return tx.live_only();
         }
-    } else {
-        tx.live_only();
+        Phase::Move | Phase::Up => {}
     }
-}
 
-/// Desktop's switch (`switch.css:20-152`): 24 × 16 with 4 pt corners, a 12 pt thumb with 2 pt
-/// corners, track sheen, elevation, and depth-shaded thumb.
-fn switch<S: PickerHost>(p: &Pal, key: &str, on: bool, flip: impl Fn(&mut S) + 'static) -> El {
-    let label = if on { opencode_i18n::t!("project.settings.autoAccept.on") } else { opencode_i18n::t!("project.settings.autoAccept.off") };
-    rune_kit::Switch::new(on)
-        .web()
-        .label(label)
-        .hide_label()
-        .on_toggle_tx(move |s: &mut S, tx: &mut Tx| {
-            tx.instant();
-            flip(s);
-        })
-        .build(&crate::palette::kit(p))
-        .key(key.to_owned())
+    let pk = s.pickers();
+    let Some(m) = &pk.manage else { return tx.live_only() };
+    let effects = m.paint.sweep(from, point, &|key, visible| {
+        pk.catalog.models.find_key(key).is_some_and(|model| pk.visible(model) != visible)
+    });
+    if d.phase == Phase::Up && let Some(m) = s.pickers_mut().manage.as_mut() {
+        let _ = m.paint.step(PaintEvent::PointerReleased);
+    }
+    let Some(first) = effects.first() else { return tx.live_only() };
+    tx.instant();
+    s.pickers_mut().prefs.set_visibility(effects.iter().map(|effect| effect.key.as_str()), first.visible);
 }
 
 /// The header's `button-v2` neutral at size small with its plus (`manage.tsx:107-109`): it

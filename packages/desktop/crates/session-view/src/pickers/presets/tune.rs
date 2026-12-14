@@ -23,7 +23,6 @@ const MARGIN: f32 = 8.0;
 /// A level's side padding, in letters of its name, when the levels share their track by length.
 const LEVEL_PAD_CHARS: f32 = 3.0;
 const HINT_TEXT: TextStyle = TextStyle::new(11.0, 500.0).lh(14.0);
-const KBD_TEXT: TextStyle = TextStyle::new(10.0, 600.0).lh(14.0);
 const FOOTNOTE: TextStyle = TextStyle::new(11.0, 440.0).lh(14.0);
 
 pub(super) fn tune_bar<S: PickerHost>(
@@ -133,14 +132,14 @@ fn speed_button<S: PickerHost>(s: &S, p: &Pal, current: Option<&str>, offered: &
             tx.instant();
             flip_speed(s, true);
         });
-        (toggle, speed_name(Some(&only.id)), only.factor, keys_label(&[alt_label(), "F"]))
+        (toggle, speed_name(Some(&only.id)), only.factor, vec![alt_label().to_owned(), "F".to_owned()])
     } else {
         let menu = button.expanded(s.pickers().preset_menu.speed_menu.is_open()).on_press(|s: &mut S, tx: &mut Tx| {
             tx.instant();
             open_speeds(s, !s.pickers().preset_menu.speed_menu.is_open());
         });
         let label = format!("{} · {}", opencode_i18n::t!("model.presets.speeds"), speed_name(current));
-        (menu, label, speed_factor(current, offered), keys_label(&[alt_label(), "⇧", "F"]))
+        (menu, label, speed_factor(current, offered), vec![alt_label().to_owned(), "⇧".to_owned(), "F".to_owned()])
     };
     if let Some(factor) = factor {
         label.push_str(" · ");
@@ -153,7 +152,7 @@ fn speed_button<S: PickerHost>(s: &S, p: &Pal, current: Option<&str>, offered: &
             speed_icon(p, bolts).group_opacity(0.60, 1.0)
         }
     };
-    Some(button.help(format!("{label} · {shortcut}")).label(label).child(mark))
+    Some(button.help(label.clone()).help_keys(shortcut).label(label).child(mark))
 }
 
 fn speed_factor(speed: Option<&str>, offered: &[Speed]) -> Option<f64> {
@@ -342,13 +341,7 @@ pub(super) fn speed_submenu<S: PickerHost>(
 }
 
 pub(super) fn kbd_chip(p: &Pal, keys: &str) -> El {
-    row()
-        .h(16.0)
-        .px(4.0)
-        .radius(3.0)
-        .center()
-        .fill(p.pressed)
-        .child(text(keys.to_owned()).font(KBD_TEXT).color(p.muted))
+    crate::keycap::from_label(p, keys, crate::keycap::Size::Sm, crate::keycap::Tone::Row)
 }
 
 fn hint_item(p: &Pal, keys: &str, label: &str) -> El {

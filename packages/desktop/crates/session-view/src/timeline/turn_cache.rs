@@ -206,8 +206,8 @@ pub(super) fn rows<S: TimelineHost>(
         cursor = next;
         turn.chunks.push(chunk);
     }
-    if turn.chunks.iter().any(|c| !c.rows.is_empty()) {
-        out.flush_pending(t);
+    if let Some(first) = turn.chunks.iter().find_map(|c| c.rows.first()) {
+        out.flush_pending(t, Some(first));
         for chunk in &turn.chunks {
             if !chunk.rows.is_empty() {
                 out.push_chunk(chunk.rows.clone());

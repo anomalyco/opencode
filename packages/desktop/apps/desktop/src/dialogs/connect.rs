@@ -52,9 +52,7 @@ fn open_connected_draft(s: &mut App, dir: Option<String>, key: &str, model: open
         s.close_picker(false);
         s.close_project_switcher(false);
         s.project_state.home_menu_open = false;
-        *s.opening = None;
-        let draft_id = s.open_draft_tab();
-        crate::shell::navigation::list::reveal_draft(s, &draft_id, tx);
+        s.new_draft_tab(tx);
         if s.fixture_run.stage.is_none() && crate::auto_focus_composer(tx) {
             s.composer.focused = true;
         }
@@ -289,7 +287,7 @@ impl App {
     }
 
     /// Puts a scene's integrations and providers in the server's default slot, as a sync would.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
     pub(crate) fn seed_catalogs(&mut self, integrations: Vec<Integration>, providers: Vec<ProviderInfo>) { seed_catalogs(self, integrations, providers); }
     /// Reads `dir`'s integrations, providers, and model list again.
     pub(crate) fn sync_catalogs(&mut self, dir: Option<String>) { sync_catalogs(self, dir); }

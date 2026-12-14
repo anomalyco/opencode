@@ -251,6 +251,7 @@ pub(crate) fn rest_all(s: &mut App, tx: &mut rune::Tx) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     let mode = SweepMode::FullRest;
     sweep_all(s, mode, tx.clock(), false);
+    crate::view::sidebar::recent::rest_trim();
     opencode_storage::trim_cold();
     #[cfg(target_arch = "wasm32")]
     opencode_platform::web_fetch::clear();
@@ -291,12 +292,12 @@ pub(crate) fn resume_visible(s: &mut App, tx: &mut rune::Tx) {
 }
 
 /// Immediate cleanup when switching to another tab: closes any open lightbox, drains parked peer
-/// pixels, dehydrates departing-tab pixels while pinning the incoming tab's warm images, and trims
-/// tool inline diff TLS caches (`OPEN_DIFFS`, `CHAINED_DIFFS`, `DIFF_PREP_CACHE`). Warm UI
-/// memos and parked tab subtrees stay intact for instant tab switching.
+/// pixels, and dehydrates departing-tab pixels while pinning the incoming tab's warm images.
+/// Tool inline diff TLS caches (`OPEN_DIFFS`, `CHAINED_DIFFS`, `DIFF_PREP_CACHE`) stay warm
+/// across tab switches (trimmed on tab close, rest, and maintenance sweeps) so returning tabs do
+/// not re-parse and re-highlight inline diffs on every switch.
 pub(crate) fn on_tab_switched(s: &mut App, incoming_session: Option<&str>) {
     maintenance::on_tab_switched(s, incoming_session);
-    session_view::trim_diff_caches();
 }
 
 pub(crate) fn drop_transcripts_off_ui(transcripts: Vec<opencode_kit::model::Transcript>) {
@@ -540,6 +541,18 @@ pub(crate) fn on_tab_closed(
             .is_some_and(|lc| lc.has_prunable_sessions(|id| id != sid.as_str()))
         {
             let _ = s.kernel.slots.get_mut(&crate::line_comments::LINE_COMMENTS).forget_session(sid);
+        }
+        let parent_open = s.ancestors(sid).skip(1).any(|anc| {
+            s.tabs.iter().any(|t| !t.is_draft() && t.id == anc)
+                || matches!(&*s.route, Route::Session { id: rid, .. } if rid == anc)
+        });
+        if !parent_open
+            && s.kernel
+                .slots
+                .try_untracked(&crate::agent_rows::AGENT_ROWS)
+                .is_some_and(|ar| ar.has_session_data(sid))
+        {
+            s.kernel.slots.get_mut(&crate::agent_rows::AGENT_ROWS).forget_session(sid);
         }
         if s.panel_session_id() != Some(sid.as_str())
             && s.kernel

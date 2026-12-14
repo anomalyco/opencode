@@ -10,6 +10,7 @@ use opencode_i18n::t;
 
 mod auto_sections;
 pub(crate) mod customized;
+mod dock;
 mod list_stamp;
 mod menu;
 mod peek_chrome;
@@ -25,10 +26,11 @@ pub(crate) mod selection;
 pub(crate) mod tab_groups;
 pub(crate) mod state;
 
+pub(crate) use dock::{dock_arming, docked_flight, toggle_dock};
 use peek_chrome::CORRIDOR;
 pub use peek_chrome::{PEEK_DELAY, PEEK_IN, PEEK_OUT, PEEK_SHADOW, PEEK_SHADOW_BLUR};
 pub(crate) use peek_chrome::{collapsed_slot, peek};
-pub(super) use peek_chrome::{sidebar_toggle, toggle_button};
+pub(super) use peek_chrome::{collapsed_width, sidebar_toggle, toggle_button};
 
 // ---------------------------------------------------------------------------------------------
 // Sidebar: Desktop's vertical tabs (`shell.tsx`, `titlebar.tsx`, `tab-strip.tsx`). Top tabs have
@@ -42,7 +44,7 @@ pub const SIDEBAR_MAX: f32 = 640.0;
 pub(super) const INSET_START: f32 = 11.0;
 pub(super) const INSET_END: f32 = 3.0;
 /// The sidebars' shared spring, "smooth" (`panel-motion.ts`).
-pub(super) const SIDEBAR_SPRING: Spring = Spring::new(0.3, 0.0);
+pub(super) const SIDEBAR_SPRING: Spring = crate::panels::view::SIDE_SPRING;
 /// Under Reduce Motion a peek fades in place (`0.15s`).
 const PEEK_FADE: Spring = Spring::new(0.15, 0.0);
 /// How far a closed panel's contents dim at the end of the flight.
@@ -113,7 +115,9 @@ pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
     // panel keeps its place: scroll thumbs can run past the sidebar's end inside the aside's clip.
     // Snap springs and live resize to whole device pixels so docked tabs stay on `PaintKeep::shift`.
     let aside = el().key("sidebar").role("navigation").h_full().mr(-GAP_ROOM).motion(if switching { GLIDE } else { SIDEBAR_SPRING }).motion_snaps();
+    let lv = s.kernel.slots.untracked(&SIDEBAR_LIVE);
     if !s.shows_sidebar() {
+        lv.dock.cancel();
         return aside.w(GAP_ROOM).clip_soft(0.0);
     }
     let dragging = matches!(*s.gestures.sidebar_drag, Resize::Dragging(_));
@@ -123,11 +127,11 @@ pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
     // Past the window's start: closed, or a peek sliding away. Under Reduce Motion a peek fades
     // where it is instead.
     let away = !open && !peek.open();
-    // Away past the window's start edge: its left, or its right in a right-to-left window (an
-    // offset is physical, so it turns with the direction here).
     let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
     let surface = w + if peek_shown { GAP_ROOM } else { 0.0 };
-    let x = if away && !(reduced && peek_shown) { if rtl { surface } else { -surface } } else { 0.0 };
+    // Keep the dock's trailing edge on the split, including mid-reversal. A peek instead
+    // pins to the window's start and stays there as the dock opens underneath it.
+    let start = peek_shown.then_some(if away && !reduced { -surface } else { 0.0 });
     let slide = match peek {
         SidebarPeekState::Leaving { .. } => Spring::new(PEEK_OUT, 0.0),
         _ if peek_shown => Spring::new(PEEK_IN, 0.0),
@@ -161,10 +165,9 @@ pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
     let mut inner = col()
         .key("sidebar-inner")
         .w(surface)
-        .pin(Some(0.0), Some(row_h), None, Some(0.0))
+        .pin(start, Some(row_h), (!peek_shown).then_some(GAP_ROOM), Some(0.0))
         .fill(p.bg_deep)
-        .offset(x, 0.0)
-        .offset_motion(slide)
+        .frame_motion(slide)
         .motion_snaps()
         .opacity(inner_opacity)
         .opacity_motion(inner_fade)
@@ -184,25 +187,29 @@ pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
             .box_shadow(Shadow { color: tint(p.floating[2].color), ..p.floating[2] });
     }
     // Out of sight it's out of reach: no Tab stops past the window's edge and nothing in
-    // `A11yTree` (matching Desktop's `guardClosingFocus`). A leaving peek (`away && peek_shown`)
-    // is still visibly sliding out over the panel, so keep pointer shielding intact and apply
-    // only `.a11y_hidden()` rather than `.inert()`. `contents_region` stays mounted inside
-    // `sidebar-inner` while closed so Rune preserves sidebar scrollers' `ScrollState` across
-    // close/reopen, `SIDEBAR_SPRING` close slides never clip (target layout width snaps
-    // immediately), and hover-peek slides out the single cached layer without remounting rows.
+    // `A11yTree` once settled (matching Desktop's `guardClosingFocus`). On a docked close
+    // (`away && !peek_shown`), apply `.inert()` immediately on Frame 0 so keyboard focus, Tab stops,
+    // and pointer hits clear at once, while deferring `.a11y_hidden()` until `SIDEBAR_SPRING`
+    // settles so Frame 0 avoids a synchronous Windows UIA `StructureChanged` subtree teardown.
+    // A leaving peek (`away && peek_shown`) is still visibly sliding out over the panel, so keep
+    // pointer shielding intact and apply only `.a11y_hidden()` rather than `.inert()`.
+    // `contents_region` stays mounted inside `sidebar-inner` while closed so Rune preserves
+    // sidebar scrollers' `ScrollState` across close/reopen, `SIDEBAR_SPRING` close slides never
+    // clip, and hover-peek slides out the single cached layer without remounting rows.
     if away {
-        inner = inner.a11y_hidden();
         if !peek_shown {
             inner = inner.inert();
+            if !s.sidebar_a11y_deferred() {
+                inner = inner.a11y_hidden();
+            }
+        } else {
+            inner = inner.a11y_hidden();
         }
     }
-    let mut aside = aside.w(if open { w } else { 0.0 } + GAP_ROOM);
+    let aside = dock::width(s, aside, w, open);
     if open && dragging {
-        let lv = s.kernel.slots.untracked(&SIDEBAR_LIVE);
-        lv.aside_w.snap(w + GAP_ROOM);
         lv.inner_w.snap(surface);
         inner = inner.live_width(&lv.inner_w);
-        aside = aside.live_width(&lv.aside_w);
     }
     if peek_shown {
         // Over the panel, which comes after it; the aside's clip would hide it.
@@ -215,9 +222,9 @@ pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
 /// How far the aside reaches past the sidebar into the gap before the panel (`--shell-inline-inset`).
 const GAP_ROOM: f32 = 8.0;
 
-/// Per-window `Live` bindings for dragging the left sidebar divider via `El::live_width` +
-/// `Tx::live_only()` with zero `view()` calls or commits on steady 1 px drag frames.
+/// Per-window layout bindings for the docked spring and 1:1 sidebar resize.
 pub(crate) struct SidebarLive {
+    dock: dock::Dock,
     /// Untracked drag state machine (`current` updates per pixel without bumping tracked
     /// `sidebar_drag`, which stores only the coarse `Resize` phase and drag-start anchor).
     pub(crate) drag: std::cell::Cell<SplitDragState>,
@@ -227,19 +234,23 @@ pub(crate) struct SidebarLive {
     pub(crate) inner_w: rune::Live<f32>,
     /// `peek-corridor` width (`w + peek_gap + CORRIDOR`).
     pub(crate) corridor_w: rune::Live<f32>,
-    /// `sidebar-toggle` horizontal offset relative to `from` when `chrome().sidebar_header()`.
+    /// Space the header reserves for the toggle at the collapsed end of the flight.
+    space_w: rune::Live<f32>,
+    /// Physical displacement from the collapsed position, or from the drag anchor.
     pub(crate) toggle_offset: rune::Live<[f32; 2]>,
-    /// Right-pinned `bottom-dock-wrap` / `server_cover` width (`laid_w - w`) while dragging.
+    /// Right-pinned `bottom-dock-wrap` / `server_cover` width (`laid_w - w`).
     pub(crate) bottom_dock_w: rune::Live<f32>,
 }
 
 impl Default for SidebarLive {
     fn default() -> Self {
         Self {
+            dock: dock::Dock::default(),
             drag: std::cell::Cell::new(SplitDragState::Idle),
             aside_w: rune::Live::new(SIDEBAR_W + GAP_ROOM),
             inner_w: rune::Live::new(SIDEBAR_W),
             corridor_w: rune::Live::new(SIDEBAR_W + CORRIDOR),
+            space_w: rune::Live::new(0.0),
             toggle_offset: rune::Live::new([0.0, 0.0]),
             bottom_dock_w: rune::Live::new(0.0),
         }
@@ -299,12 +310,13 @@ pub(super) fn region_inputs(s: &App, p: &Pal) -> impl std::hash::Hash {
         chrome(),
         opencode_i18n::locale().id(),
         crate::plugin_host::sidebar_surfaces_version(s, chrome().layout != crate::layout_state::TabLayout::Horizontal),
-        crate::plugin_host::ui::tooltip::slot_version_any(s, &["slot:sidebar.header:", "slot:sidebar.section:", "titlebar:"]),
+        crate::plugin_host::ui::tooltip::slot_version_any(s, &["slot:sidebar.header:", "slot:sidebar.section:", "slot:sidebar.footer:", "titlebar:"]),
         crate::keymap::overrides::version(),
         sidebar_sessions_stamp(s),
         super::inbox::restore_stamp(s),
         (
-            crate::servers::version(),
+            crate::servers::runtime::servers_semantic_digest(),
+            crate::servers::runtime::snaps_digest(s),
             crate::servers::health::version(),
             crate::servers::runtime::sidecar_stamp(),
             crate::plugin_host::server_sources::version(),
@@ -320,7 +332,7 @@ pub(super) fn region_inputs(s: &App, p: &Pal) -> impl std::hash::Hash {
         // Native gutters are measured after layout, outside Tracked state. A list must
         // rebuild once when its scrollbar appears/disappears, even if its rows are unchanged.
         ["tab-groups-scroll", "customize-scroll", "recent-scroll", "consolidated-scroll",
-            crate::tabs::sections::SCROLL_KEY, "inbox-scroll", "inbox-working-rows"]
+            crate::tabs::sections::SCROLL_KEY, "inbox-scroll", "inbox-working-rows", "plugin-sidebar-footer-scroll"]
             .map(|key| opencode_ui::scroller::gutter(key) > 0.0),
     )
 }
@@ -401,6 +413,15 @@ fn contents(s: &App, p: &Pal, top: f32, peek_shown: bool, inputs: impl std::hash
             col().key("sidebar-list").w_full().grow(1.0).shrink().min_h(0.0).child(list(s, p))
         }))
         .children(selection::bar(s, p))
+        .children({
+            let footers = crate::plugin_host::sidebar_footer_slots(s, p);
+            (!footers.is_empty()).then(|| {
+                let inner = col().key("content").w_full().gap(8.0).children(footers);
+                let scroll = session_view::scroller::scroller("plugin-sidebar-footer-scroll")
+                    .build::<App>(p, col().w_full().shrink().min_h(0.0), inner);
+                col().key("plugin-sidebar-footer").w_full().mt(10.0).max_h(240.0).shrink().min_h(0.0).child(scroll)
+            })
+        })
         .children(crate::plugin_host::sidebar_items(s, p))
 }
 
@@ -569,11 +590,8 @@ pub(super) fn resize_handle(s: &App, w: f32) -> El {
             match d.phase {
                 Phase::Down => {
                     s.kernel.slots.untracked(&SIDEBAR_LIVE).drag.set(next_state);
-                    if !drag_changed {
-                        return tx.live_only();
-                    }
+                    if !drag_changed { return tx.live_only(); }
                     *s.gestures.sidebar_drag = next_drag;
-                    tx.instant();
                 }
                 Phase::Move => {
                     let next_w = effects.live();
@@ -648,6 +666,9 @@ pub(super) fn resize_handle(s: &App, w: f32) -> El {
                     if drag_changed {
                         *s.gestures.sidebar_drag = next_drag;
                     }
+                    // A press and release without a drag never took ownership of
+                    // the live widths. Leave an in-progress dock spring alone.
+                    if !prev_state.is_dragging() { return; }
                     if w_changed {
                         *s.sidebar_w = final_w;
                     }

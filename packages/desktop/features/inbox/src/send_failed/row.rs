@@ -255,7 +255,7 @@ pub fn sent(entry: OutboxEntry) -> Sent {
         }),
     );
     let phase = match row.state.as_str() {
-        _ if missing => Phase::Failed { why: "Couldn't read its attachment".into(), restored: false },
+        _ if missing => Phase::Failed { why: super::reason::ATTACHMENT_UNREADABLE.into(), restored: false },
         "Waiting" => Phase::Waiting { why },
         "Sending" => Phase::Sending { by: 0, then, handoff: 0, slow: super::SlowSend::Unstamped },
         "Unconfirmed" => Phase::Unconfirmed { why, then },

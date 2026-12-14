@@ -510,8 +510,8 @@ pub(super) fn spec_sig<S: TimelineHost>(
         RowContent::TurnFooter { reply, anchor, interrupted, sources, extra } => {
             let keep_copy = reply.is_some() && ctx.latest_copy == reply.map(|i| i as usize);
             if reply.is_some_and(|i| s.line_hold().is_draining(&t.session, t.messages[i as usize].id())) { return None; }
-            let sealing = s.working_state().sealed_footer_id(&t.session, &r.key);
-            (TAG_TURN_FOOTER, *reply, *anchor, *interrupted, *sources, keep_copy, sealing, extra.to_bits()).hash(&mut h);
+            if s.working_state().sealed_footer(&t.session, &r.key).is_some() { return None; }
+            (TAG_TURN_FOOTER, *reply, *anchor, *interrupted, *sources, keep_copy, extra.to_bits()).hash(&mut h);
             footer_dynamic_sig(s, t, *reply, ctx.narrow, &mut h);
         }
         _ => return None,
@@ -695,10 +695,11 @@ pub(super) fn turn_tail_ver_hash<S: TimelineHost>(
         let landing = row_key.strip_prefix("tail-").is_some_and(|turn| f.launched(turn));
         let status = super::tail::live_tracks(s, session, f, lane.working || drawn, landing);
         let footer = super::tail::live_tracks(s, session, f, lane.state.status().is_some(), landing);
-        (landing, f.launches(), status, footer, f.working.id(), f.interrupted.id(), f.footer.id())
+        (landing, status, footer, f.working.id(), f.interrupted.id(), f.footer.id())
     });
-    // Only an exiting status reads the previous activity instead of the lane's label.
-    let frozen = (!lane.working && lane.mask.is_some_and(|m| m[0])).then(|| w.fades.activity.borrow());
+    let hint = super::tail::extra_stamp(s, session, row_key);
+    // An exiting hint keeps the previous label's footprint past its fade.
+    let frozen = (!lane.working && lane.mask.is_some_and(|m| m[0] || hint != 0)).then(|| w.fades.activity.borrow());
     let sources = (ctx.sources_enabled && !interrupted).then(|| reply.and_then(|i| super::parts::sources_of(s, t, i))).flatten();
     let favicons = (sources.is_some() && ctx.sources_icons).then(|| s.media_store().markdown.version());
     let (copy_y, footer) = super::tail::geometry(t, reply, sources.is_some(), interrupted, tail_detail.tail);
@@ -712,11 +713,11 @@ pub(super) fn turn_tail_ver_hash<S: TimelineHost>(
     let turn_media_ver = (shown && !interrupted && s.transcript_media()).then(|| crate::media::turn::turn_media_stamp(s, t, reply.unwrap_or(anchor), ctx.media_cfg, ctx.detail));
     let ver = (
         ctx.turn(base), &**run, copy_id,
-        [tail_detail.busy, reply.is_some(), is_active, copied],
+        (tail_detail.prompt_lead, [tail_detail.busy, reply.is_some(), is_active, copied]),
         (lane, working_ver, fade_ver, frozen.as_deref()),
         tail_geom,
         (sources, favicons, meta),
-        (s.turn_tail_extra_version(session), footer_ver, footer_info, turn_media_ver),
+        (hint, footer_ver, footer_info, turn_media_ver),
     );
     hash_content_ver(TAG_TURN_TAIL, ver)
 }

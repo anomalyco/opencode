@@ -69,6 +69,10 @@ pub trait PanelsHost: opencode_kernel::AppEnv {
     fn sidebar_resizing(&self) -> bool {
         false
     }
+    /// The docked sidebar is moving the split through live layout.
+    fn sidebar_flying(&self) -> bool {
+        false
+    }
     /// Whether an active drag affecting `pane` should commit on 32 pt bucket boundaries (either a
     /// mounted plugin subscribes to `Dep::SideWidth` or `pane` shows a panel tab whose
     /// `props.width`/`props.height` breakpoints or terminal PTY grid update on 32 pt spans). All

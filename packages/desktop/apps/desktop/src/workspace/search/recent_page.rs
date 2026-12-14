@@ -777,7 +777,7 @@ impl App {
             Effect::Fetch => {
                 let win = self.window.id.as_str();
                 ARMED_RELOAD.with(|v| { let mut e = v.borrow_mut(); if !e.is_empty() { e.retain(|(id, tok, _, _)| !(id == win && *tok == token)); } });
-                if let Source::Live { requests: Some(r), .. } = &*self.source { r.send(Request::Sessions).ok(); }
+                if let Source::Live { requests: Some(r), .. } = &*self.source { r.send(Request::Sessions { epoch: 0 }).ok(); }
             }
             Effect::None => {
                 let win = self.window.id.as_str();

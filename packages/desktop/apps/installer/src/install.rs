@@ -217,9 +217,9 @@ pub fn install(p: &Product, location: &InstallLocation, desktop_shortcut: bool, 
         }
         return Err(format!("{} is still running. Close it and try again.", p.name()));
     }
-    let stable = p.id() == win_install::STABLE_ID;
+    let replaces_electron = location.atomic_receipt();
     let (preloaded, unpacked_app) = match prepared {
-        Prepared::Preloaded(stage) => (swap(root, Source::Preloaded(stage), stable, log)?, None),
+        Prepared::Preloaded(stage) => (swap(root, Source::Preloaded(stage), replaces_electron, log)?, None),
         Prepared::Unpacked(app) => (false, Some(app)),
         Prepared::Fallback => (false, None),
     };
@@ -228,7 +228,7 @@ pub fn install(p: &Product, location: &InstallLocation, desktop_shortcut: bool, 
     } else {
         let result = unpacked_app
             .unwrap_or_else(|| unpack(&staging))
-            .and_then(|app| swap(root, Source::Unpacked(&app), stable, log));
+            .and_then(|app| swap(root, Source::Unpacked(&app), replaces_electron, log));
         win_install::remove_dir(&staging);
         result?;
     }
@@ -238,7 +238,7 @@ pub fn install(p: &Product, location: &InstallLocation, desktop_shortcut: bool, 
     // Conservatively sweep superseded updater stages beside `root` now that `p.version()` is installed.
     sweep_superseded_updater_bundles(root, p.version());
     // Other channels retain their best-effort receipt; the updater repairs it from registration.
-    if !stable && let Err(e) = win_install::write_receipt(root) {
+    if !replaces_electron && let Err(e) = win_install::write_receipt(root) {
         log(&e);
     }
     let unpacked = started.elapsed();
@@ -354,7 +354,7 @@ enum Source<'a> {
 
 /// Put the bundle in place on the same volume. `false` means a cache donor couldn't move;
 /// the old install has been restored and it is safe to retry from the embedded archive.
-fn swap(root: &Path, mut source: Source<'_>, stable: bool, log: &dyn Fn(&str)) -> Result<bool, String> {
+fn swap(root: &Path, mut source: Source<'_>, replaces_electron: bool, log: &dyn Fn(&str)) -> Result<bool, String> {
     // Keep the installed version available during the final inspection. Only the two renames
     // need the install path to change; the source files stay pinned until the second rename.
     if let Source::Preloaded(stage) = &source && let Err(e) = stage.check_pins() {
@@ -379,7 +379,7 @@ fn swap(root: &Path, mut source: Source<'_>, stable: bool, log: &dyn Fn(&str)) -
     }
     // Keep Electron's files (including its registered uninstaller) until the new install
     // has a receipt. A failed receipt can then be retried from the same NSIS invocation.
-    if stable && let Err(e) = win_install::write_receipt(root) {
+    if replaces_electron && let Err(e) = win_install::write_receipt(root) {
         let app = match &source {
             Source::Unpacked(app) => *app,
             Source::Preloaded(stage) => stage.path.as_path(),
@@ -435,6 +435,8 @@ fn sweep_superseded_updater_bundles(root: &Path, installed_version: &str) {
     let active_receipt = win_install::read_stage_receipt(root);
     let ctx = win_install::ReadySweepContext {
         current_version: installed_version,
+        exe: win_install::EXE,
+        companion_dll: Some(win_install::DLL),
         keep_ready: active_receipt.as_ref().map(|r| (r.dir.as_str(), r.version.as_str())),
         self_pid: std::process::id(),
     };

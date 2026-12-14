@@ -40,11 +40,13 @@ const SKIP_DRAFT_QUIET: u64 = 1 << 32;
 pub(super) const SKIP_BG_SERVERS_QUIESCENT: u64 = 1 << 33;
 
 /// Reactive UI-coupled quiet skip bits cleared mid-tick whenever an earlier `Ingest` / `Derive`
-/// system reports `changed == true` (e.g. a live SSE event arriving in `tick.stream` mid-scroll),
-/// ensuring timeline, panels, layout, popup, plugins, `restore.show_draft`, `browser_rpc.poll`,
-/// `rune_mcp`, `line_reveal`, `tabs.navigation`, and `servers.background` react in the exact same
-/// tick (`0 ms`) while background housekeeping `SKIP_QUIET` systems stay throttled.
+/// system reports `changed == true` (e.g. a live SSE event arriving in `tick.stream` mid-scroll or
+/// `tabs.navigation` disarming deferred route side effects), ensuring timeline, `files.poll`,
+/// panels, layout, popup, plugins, `restore.show_draft`, `browser_rpc.poll`, `rune_mcp`,
+/// `line_reveal`, `tabs.navigation`, and `servers.background` react in the exact same tick
+/// (`0 ms`) while background housekeeping `SKIP_QUIET` systems stay throttled.
 pub(crate) const QUIET_DYNAMIC_CLEAR_MASK: u64 = SKIP_TIMELINE_QUIET
+    | SKIP_FILES_QUIET
     | SKIP_PANELS_QUIET
     | SKIP_LAYOUT_QUIET
     | SKIP_POPUP_QUIET
@@ -89,7 +91,7 @@ pub(super) const fn skip_mask_for(mode: PollMode, idle_mask: u64) -> u64 {
 /// (`80 ms`) on `PollMode::Quiet` scroll/inertia frames.
 pub(crate) fn system_skip_flags(name: &'static str) -> u64 {
     match name {
-        "windows.persist" | "tab_hibernate.poll" | "keep_awake.poll" | "annotations.poll_saved"
+        "windows.persist" | "restore.persist" | "tab_hibernate.poll" | "keep_awake.poll" | "annotations.poll_saved"
         | "updater.poll_owed" | "windows.peer.behind" | "reconnect.audit"
         | "free_limit.poll" | "servers.health" | "projects.home" | "launch.trace"
         | "appearance.poll" | "text_rendering.poll" | "language.poll" | "diag_capture.poll"
@@ -103,11 +105,10 @@ pub(crate) fn system_skip_flags(name: &'static str) -> u64 {
         | "settings.project" | "settings.about" | "settings.theme_picker"
         | "settings.secrets" | "settings.projects" => SKIP_SETTINGS_CLOSED,
         "restore.show_draft" => SKIP_DRAFT_QUIET,
-        "restore.persist"
-        | "restore.places" | "restore.undo" | "appearance.icons" | "speech.poll"
+        "restore.places" | "restore.undo" | "appearance.icons" | "speech.poll"
         | "notifications.poll" | "deep_links.drain" | "flags.poll" | "quote.poll"
         | "line_comments.poll" | "files.reply_links" | "turn_errors.poll" | "go_limit.poll" | "copied.poll"
-        | "diagram.poll" | "background.poll" | "location_missing.poll"
+        | "diagram.poll" | "location_missing.poll"
         | "session_menu.poll_rename" | "session_menu.poll_delete" | "turn_diffs.poll"
         | "review.poll" | "plugin_host.inspector.poll" | "tab_hints.poll" | "tab_preview.poll"
         | "sidebar-sections.poll" | "new_navigation.poll" | "inbox_model.poll"

@@ -102,6 +102,7 @@ fn zero_vm_queues_clean(app: &App, tx: &Tx) -> bool {
     allow_quiesce()
         && lifecycle::running_vm_count(app) == 0
         && !app_half::has_running()
+        && !super::super::sidecar::has_pending_work(app)
         && app.plugin_cert_queues_clean(focused_pill)
 }
 
@@ -208,7 +209,7 @@ fn try_quiescent_clean_hit(app: &App, slot: &PluginPollSlot, now: f64, tx: &Tx, 
     }
     let plugins = Tracked::untracked(&app.plugins);
     let focused_pill = tx.focused().and_then(|k| k.strip_prefix("plugin-titlebar-"));
-    if !app.plugin_cert_queues_clean(focused_pill) || capture_quiescent_clean_key(app, plugins, tx, entry.has_dormant_due) != entry.key {
+    if super::super::sidecar::has_pending_work(app) || !app.plugin_cert_queues_clean(focused_pill) || capture_quiescent_clean_key(app, plugins, tx, entry.has_dormant_due) != entry.key {
         return false;
     }
     match entry.scope {
@@ -575,6 +576,7 @@ fn host_queues_clean(
         || matches!(plugins.project, project_request::State::Waiting { .. })
         || matches!(&plugins.overlay, Overlay::Popover { flyout, .. } if flyout.due().is_some())
         || plugins.watcher.as_ref().is_some_and(hot::Watcher::has_ready)
+        || super::super::sidecar::has_pending_work(app)
         || !plugins.events.borrow().is_empty()
         || !plugins.pending_requests.borrow().is_empty()
         || plugins.shared.images.borrow().has_pending()

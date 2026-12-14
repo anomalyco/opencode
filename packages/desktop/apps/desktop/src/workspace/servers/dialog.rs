@@ -167,6 +167,21 @@ pub fn open(s: &mut App, edit: Option<&str>, tx: &mut Tx) {
         None => Target::Add,
     };
     let state = State::new(target);
+    open_with_state(s, state);
+}
+
+/// Opens Add/re-authenticate dialog pre-filled with the page server's URL (for multi-server web
+/// recovery when the page server returned 401).
+pub(crate) fn open_page_server(s: &mut App, tx: &mut Tx) {
+    tx.instant();
+    let mut state = State::new(Target::Add);
+    if let Some(own) = super::runtime::own_server() {
+        state.draft.url = own.base;
+    }
+    open_with_state(s, state);
+}
+
+fn open_with_state(s: &mut App, state: State) {
     let d = s.kernel.slots.get_mut(&DIALOG);
     d.link = TextEdit::new(&state.draft.link);
     d.url = TextEdit::new(&state.draft.url);
@@ -353,6 +368,14 @@ fn run(s: &mut App, effect: Effect, tx: &mut Tx) {
         Effect::TimerStop => {}
         // Settings' per-server pages follow the server saved (`onServerChange` selects it).
         Effect::Save(Save::Add(mut server)) => {
+            if cfg!(target_arch = "wasm32")
+                && super::find(&server.http.url, |_| ()).is_none()
+                && let Some(own) = super::runtime::own_server()
+                && super::runtime::same_endpoint_base(&server.http.url, &own.base)
+            {
+                apply_page_server_auth(s, &own, &server, tx);
+                return;
+            }
             // Re-pairing an address already in the registry keeps its display name (#64139).
             if let Some(state) = s.kernel.slots.untracked(&DIALOG).session.state()
                 && state.target == Target::Add
@@ -396,9 +419,38 @@ fn follow(s: &mut App, url: &str) {
     }
 }
 
+/// Applies verified credentials in-place to the hosting page server (`ServerKey::sidecar()`)
+/// without reloading the page or creating a duplicate `servers.json` entry.
+pub(super) fn apply_page_server_auth(
+    s: &mut App,
+    own: &opencode_kit::client::Server,
+    server: &machine::Saved,
+    tx: &mut Tx,
+) {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(pw) = server.http.password.as_ref() {
+        pw.expose_secret(|p| {
+            opencode_kit::local_service::remember_page_password(&own.base, p);
+            crate::page_sign_in::store_page_token(&own.base, p);
+        });
+    }
+    let mut http = opencode_kit::servers::HttpBase {
+        url: own.base.clone(),
+        username: server.http.username.as_deref().map(str::trim).filter(|u| !u.is_empty()).map(str::to_owned),
+        password: server.http.password.as_ref().map(|pw| pw.expose_secret(str::to_owned)),
+    };
+    let next = http.apply_auth(opencode_kit::client::Server::anonymous(&own.base));
+    if let Some(pw) = http.password.as_mut() {
+        machine::wipe_string(pw);
+    }
+    super::runtime::set_sidecar(&next);
+    super::runtime::poll(s, tx);
+    super::health::nudge(s, &opencode_kit::servers::ServerKey::sidecar(), tx);
+}
+
 /// `controller.ts`'s `pair`: redeems the link (or reuses the token of the code it redeemed last),
 /// then checks the server, the edited address first.
-fn pair(attempt: u64, value: &str, preferred: Option<String>, last: Option<(String, pairing::Pairing)>) -> (Event, Option<(String, pairing::Pairing)>) {
+pub(super) fn pair(attempt: u64, value: &str, preferred: Option<String>, last: Option<(String, pairing::Pairing)>) -> (Event, Option<(String, pairing::Pairing)>) {
     let failed = |error| (Event::SubmitFailed { attempt, error }, None);
     let Some(link) = pairing::pairing_link(value) else {
         if pairing::legacy_pairing_link(value) {
@@ -472,7 +524,7 @@ pub fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
     let hint = |words: &str| text(words.to_owned()).font(rune::TextStyle::new(13.0, 440.0).lh(20.0)).color(p.muted).wrap();
     let error = v.error.as_ref().map(|e| text(error_words(e)).font(rune::TextStyle::new(11.0, 440.0).lh(16.0)).color(token("state-fg-danger", p.danger)).wrap().role("alert").key("dialog-server-error"));
     let field = |key: &str, edit: &TextEdit, placeholder: &str, invalid: bool, pick: fn(&mut App) -> &mut TextEdit, which: Field| {
-        TextInput::new(edit).large().width(None).placeholder(placeholder.to_owned()).label(placeholder.to_owned()).invalid(invalid).disabled(v.disabled)
+        TextInput::new(edit).large().width(None).placeholder(placeholder.to_owned()).label(placeholder.to_owned()).selection_style(p.field_selection).invalid(invalid).disabled(v.disabled)
             .on_edit(move |s: &mut App| pick(s))
             .on_change(move |s: &mut App, tx: &mut Tx| {
                 let value = pick(s).text.clone();
@@ -503,7 +555,17 @@ pub fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
     }
     body = body.child(group(vec![label(t!("dialog.server.add.name")), field("dialog-server-name", &d.name, t!("dialog.server.add.namePlaceholder"), false, |s| &mut s.kernel.slots.get_mut(&DIALOG).name, Field::Name)]));
     if state.method == Method::Password {
-        let password_field = secret_field(k, &d.password, t!("dialog.server.add.passwordPlaceholder"), v.disabled);
+        let password_field = secret_field(
+            k,
+            p.field_selection,
+            &d.password,
+            t!("dialog.server.add.passwordPlaceholder"),
+            v.disabled,
+            "dialog-server-password",
+            |s| &mut s.kernel.slots.get_mut(&DIALOG).password,
+            |s, tx| dispatch(s, Event::PasswordChanged, tx),
+            submit_form,
+        );
         body = body.child(group(vec![
             label(t!("dialog.server.add.password")),
             password_field,
@@ -551,7 +613,18 @@ pub fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
 /// Single-line always-secure password input matching `rune_kit::TextInput::large().width(None)`
 /// chrome while binding directly to the non-`Clone` `SecretInput` via `rune::secret_input` and
 /// `El::on_secret_edit`.
-fn secret_field(k: &rune_kit::Kit, secret: &SecretInput, placeholder: &str, disabled: bool) -> El {
+#[allow(clippy::too_many_arguments)]
+pub(super) fn secret_field(
+    k: &rune_kit::Kit,
+    selection: rune::SelectionStyle,
+    secret: &SecretInput,
+    placeholder: &str,
+    disabled: bool,
+    key: &'static str,
+    on_edit: fn(&mut App) -> &mut SecretInput,
+    on_change: fn(&mut App, &mut Tx),
+    on_submit: fn(&mut App, &mut Tx),
+) -> El {
     let c = &k.c;
     let style = k.ty.ui_compact;
     let m = k.metrics.field.unwrap_or_else(|| rune_kit::FieldMetrics::kit(k));
@@ -562,11 +635,12 @@ fn secret_field(k: &rune_kit::Kit, secret: &SecretInput, placeholder: &str, disa
         .color(c.text_base)
         .placeholder(placeholder.to_owned(), c.text_faint)
         .caret(c.text_base, k.selection())
+        .selection_style(selection)
         .grow(1.0)
         .shrink()
         .min_w(0.0);
     if !disabled {
-        raw = raw.on_secret_edit(|s: &mut App| &mut s.kernel.slots.get_mut(&DIALOG).password);
+        raw = raw.on_secret_edit(on_edit);
     }
     let field = rune_kit::headless::TextField::wrap(raw)
         .single_line()
@@ -576,8 +650,8 @@ fn secret_field(k: &rune_kit::Kit, secret: &SecretInput, placeholder: &str, disa
         .invalid(false)
         .read_only(false)
         .secure(true)
-        .on_change(|s: &mut App, tx: &mut Tx| dispatch(s, Event::PasswordChanged, tx))
-        .on_submit(|s: &mut App, tx: &mut Tx| submit_form(s, tx))
+        .on_change(on_change)
+        .on_submit(on_submit)
         .build();
     let value = row()
         .key("value")
@@ -612,5 +686,5 @@ fn secret_field(k: &rune_kit::Kit, secret: &SecretInput, placeholder: &str, disa
     } else {
         k.elevate(surface, k.elevation.input())
     };
-    styled.key("dialog-server-password".to_owned())
+    styled.key(key.to_owned())
 }

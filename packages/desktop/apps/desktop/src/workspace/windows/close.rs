@@ -133,6 +133,7 @@ impl App {
                 Some(app) => {
                     self.window.hidden = true;
                     self.window.focused = false;
+                    crate::incoming::on_hidden(self, true, Some(tx));
                     if crate::plugin_host::services::app_meta::step_visibility(
                         self,
                         crate::plugin_host::services::app_meta::VisibilityEvent::Hidden(true),
@@ -167,6 +168,7 @@ impl App {
                 Some(app) if cfg!(target_os = "macos") && !rune::quitting() => {
                     self.window.hidden = true;
                     self.window.focused = false;
+                    crate::incoming::on_hidden(self, true, Some(tx));
                     if crate::plugin_host::services::app_meta::step_visibility(
                         self,
                         crate::plugin_host::services::app_meta::VisibilityEvent::Hidden(true),
@@ -197,6 +199,7 @@ impl App {
             app.open();
         }
         crate::plugin_host::aux_windows::show_all(self);
+        crate::incoming::on_hidden(self, false, None);
         true
     }
 

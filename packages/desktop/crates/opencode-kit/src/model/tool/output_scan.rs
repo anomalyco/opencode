@@ -2,6 +2,7 @@
 //! `script_notice`, and `projection::shape` (`sources_chip::hash_assistant_sources`) never
 //! decompress [`super::ColdStr`] payloads.
 
+use super::summary::WaitOutput;
 use std::borrow::Cow;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -14,6 +15,7 @@ pub(crate) struct OutputFacts {
     pub(crate) has_urls: bool,
     /// Matches the server's backgrounded `execute` placeholder (`Script <job_id> is still running;`).
     pub(crate) is_bg_placeholder: bool,
+    pub(crate) wait: WaitOutput,
     /// Number of `\n`-delimited lines in the cleaned, trimmed output (`0` when absent or omitted).
     pub(crate) clean_output_lines: u32,
     /// Non-zero structural hash of `## [title](url)` websearch result URLs (`0` when none).
@@ -44,9 +46,48 @@ pub(crate) fn scan_output_facts(
         has_clean_output,
         has_urls,
         is_bg_placeholder,
+        wait: if has_clean_output { wait_output(trimmed) } else { WaitOutput::StatusOnly },
         clean_output_lines,
         sources_hash,
     }
+}
+
+// A wait claims its results instead of delivering separate notices (core/src/tool/plugin/wait.ts).
+// Discard only known bookkeeping. A prepared finish can arrive before we know the tool name.
+fn wait_output(text: &str) -> WaitOutput {
+    use WaitOutput::{FailedResult, Result, StatusOnly};
+    if !text.starts_with(['J', 'W', 'N', 'S']) { return Result; }
+    let text = text.strip_prefix("Wait ended early because a user message arrived.").unwrap_or(text).trim_start();
+    if text.is_empty() || text == "No background jobs are currently running." { return StatusOnly; }
+    let jobs = text.rsplit_once("\n\nStill running:\n").map_or(text, |(jobs, _)| jobs);
+    if (jobs.starts_with("Still running:\n") && jobs.lines().skip(1).all(|s| s.starts_with("- ")))
+        || (jobs.starts_with("Wait timed out after ") && jobs.ends_with(" with no jobs finished."))
+    {
+        return StatusOnly;
+    }
+    let Some(jobs) = jobs.strip_prefix("Job ") else { return Result };
+    let mut outcome = StatusOnly;
+    for job in jobs.split("\n\nJob ") {
+        if !job.contains('\n') && job.ends_with("): its result arrives as a <background-result> message.") {
+            continue;
+        }
+        outcome = Result;
+        let Some((header, body)) = job.split_once("):\n") else { continue };
+        let Some((id, status)) = header.split_once(" (") else { continue };
+        let state = status.split_once(", took ").map_or(status, |(state, _)| state);
+        if state == "error" || (state == "completed" && id.starts_with("sh_") && shell_failed(body)) {
+            return FailedResult;
+        }
+    }
+    outcome
+}
+
+// Background shell jobs complete even on failure; the final notice carries the exit code.
+fn shell_failed(body: &str) -> bool {
+    let last = body.trim_end().rsplit("\n\n").next().unwrap_or_default();
+    if last.starts_with("Command timed out") && last.contains("\nExit code: ") { return true; }
+    let Some(code) = last.strip_prefix("Exit code: ") else { return false };
+    code == "unknown" || code.split_ascii_whitespace().next().is_some_and(|s| s.parse::<i32>().is_ok_and(|n| n != 0))
 }
 
 fn is_bg_placeholder_str(job_id: &str, trimmed: &str) -> bool {

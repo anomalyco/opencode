@@ -62,6 +62,11 @@ mod native {
     const DEFAULT_INPUT_BUFFER_SIZE: usize = 16 * 1024;
     /// Default per-transport output buffer size (`8 KiB`, vs `ureq 3.5.0`'s `128 KiB` default).
     const DEFAULT_OUTPUT_BUFFER_SIZE: usize = 8 * 1024;
+    /// Default idle connection pool caps (vs `ureq`'s `10` total / `3` per host), bounding
+    /// pooled `~60 KiB` rustls transports across multi-server and external agents without hurting
+    /// active request throughput.
+    const DEFAULT_MAX_IDLE_CONNECTIONS: usize = 4;
+    const DEFAULT_MAX_IDLE_CONNECTIONS_PER_HOST: usize = 2;
     /// Response-header cap (`64 KiB`) and single-header output buffer (`32 KiB`) for external URLs.
     const EXTERNAL_MAX_RESPONSE_HEADER_SIZE: usize = 64 * 1024;
     const EXTERNAL_OUTPUT_BUFFER_SIZE: usize = 32 * 1024;
@@ -75,6 +80,8 @@ mod native {
             .input_buffer_size(DEFAULT_INPUT_BUFFER_SIZE)
             .output_buffer_size(DEFAULT_OUTPUT_BUFFER_SIZE)
             .max_response_header_size(DEFAULT_INPUT_BUFFER_SIZE - 1)
+            .max_idle_connections(DEFAULT_MAX_IDLE_CONNECTIONS)
+            .max_idle_connections_per_host(DEFAULT_MAX_IDLE_CONNECTIONS_PER_HOST)
     }
 
     /// Widens a config builder's buffers to `64 KiB + 1` input (`64 KiB` max response headers,

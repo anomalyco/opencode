@@ -2,7 +2,7 @@
 
 pub use opencode_feature_inbox::send_failed::*;
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) mod stories;
 
 use std::collections::HashMap;
@@ -15,6 +15,46 @@ use rune::{TextEdit, Tx};
 use session_view::composer::history::Entry;
 
 use crate::{App, Route, Source};
+
+const SIDECAR_URL_NS: &str = "opencode.global.dat";
+const SIDECAR_URL_KEY: &str = "rune.outbox.sidecar_url";
+
+fn recorded_sidecar_urls() -> Vec<String> {
+    let Some(val) = crate::storage::json(SIDECAR_URL_NS, SIDECAR_URL_KEY) else { return Vec::new() };
+    match val {
+        serde_json::Value::String(s) if !s.is_empty() => vec![s],
+        serde_json::Value::Array(items) => items
+            .into_iter()
+            .filter_map(|v| match v {
+                serde_json::Value::String(s) if !s.is_empty() => Some(s),
+                _ => None,
+            })
+            .take(2)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Temporarily lifts unresolved local outbox echoes not yet present in `incoming` out of `t`
+/// so a live page merge never anchors a history gap on a local echo or appends server turns after it.
+pub(crate) fn lift_unresolved_echoes(unsent: &Log, t: &mut Transcript, incoming: &[Message]) -> Vec<Message> {
+    let mut lifted = Vec::new();
+    let mut i = 0;
+    while i < t.messages.len() {
+        let mid = t.messages[i].id();
+        if unsent.get(mid).is_some_and(|s| s.phase != Phase::Accepted)
+            && !incoming.iter().any(|m| m.id() == mid)
+        {
+            lifted.push(t.messages.remove(i));
+        } else {
+            i += 1;
+        }
+    }
+    if !lifted.is_empty() {
+        t.bump_structural_rev();
+    }
+    lifted
+}
 
 impl SendFailedHost for App {
     fn unsent(&self) -> &Log {
@@ -45,6 +85,26 @@ impl SendFailedHost for App {
         &mut self.transcripts
     }
 
+    fn remove_transcript_echo(&mut self, session: &str, id: &str) {
+        let Some(pos) = rune::Tracked::untracked(&self.transcripts)
+            .get(session)
+            .and_then(|t| t.messages.iter().position(|m| m.id() == id))
+        else {
+            return;
+        };
+        let now_empty = self.transcript_edits.edit(&mut self.transcripts, session, |t| {
+            t.messages.retain(|m| m.id() != id);
+            t.bump_structural_rev();
+            (Some(pos), t.messages.is_empty() && !t.has_cold())
+        });
+        if now_empty == Some(true) && !rune::Tracked::untracked(&self.pages).sync.live(session) {
+            self.transcript_edits.remove(&mut self.transcripts, session);
+            if rune::Tracked::untracked(&self.launch).cold_transcripts.contains_key(session) {
+                self.launch.cold_transcripts.remove(session);
+            }
+        }
+    }
+
     fn window_id(&self) -> &str {
         &self.window.id
     }
@@ -70,6 +130,90 @@ impl SendFailedHost for App {
             Source::Live { server, .. } => Some(server.clone()),
             Source::Fixture => None,
         }
+    }
+
+    fn outbox_server(&self) -> Option<String> {
+        let Source::Live { server, .. } = &*self.source else { return None };
+        let is_managed_sidecar = self.checkout.active_untracked().is_sidecar()
+            && crate::servers::has_local_server_slot()
+            && !crate::servers::local_server_disabled()
+            && server.is_local();
+        Some(if is_managed_sidecar {
+            opencode_kit::servers::ServerKey::SIDECAR.to_owned()
+        } else {
+            server.base.clone()
+        })
+    }
+
+    fn outbox_sidecar_adopt(&self) -> (Vec<String>, bool) {
+        if !self.checkout.active_untracked().is_sidecar()
+            || !crate::servers::has_local_server_slot()
+            || crate::servers::local_server_disabled()
+        {
+            return (Vec::new(), false);
+        }
+        let excluded: Vec<String> = crate::servers::list()
+            .into_iter()
+            .map(|s| s.url.trim_end_matches('/').to_owned())
+            .collect();
+        let is_excluded = |url: &str| excluded.iter().any(|e| e == url);
+        let mut urls = Vec::new();
+        let mut push = |raw: &str| {
+            let clean = raw.trim_end_matches('/');
+            if !clean.is_empty()
+                && clean != opencode_kit::servers::ServerKey::SIDECAR
+                && !is_excluded(clean)
+                && !urls.iter().any(|u: &String| u == clean)
+            {
+                urls.push(clean.to_owned());
+            }
+        };
+        if let Source::Live { server, .. } = &*self.source && server.is_local() {
+            push(&server.base);
+        }
+        for recorded in recorded_sidecar_urls() {
+            push(&recorded);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if let Some(actual) = crate::servers::sidecar::current() && actual.is_local() {
+                push(&actual.base);
+            }
+            if let Some(svc) = opencode_kit::local_service::read_local_service() {
+                push(&svc.base);
+            }
+        }
+        let adopt_default_hash = !is_excluded(opencode_kit::client::DEFAULT_SERVER);
+        (urls, adopt_default_hash)
+    }
+
+    fn note_outbox_sidecar_url(&mut self, url: &str) {
+        if !self.persists() {
+            return;
+        }
+        let clean = url.trim_end_matches('/');
+        if clean.is_empty()
+            || clean == opencode_kit::servers::ServerKey::SIDECAR
+            || crate::servers::list().iter().any(|s| s.url.trim_end_matches('/') == clean)
+        {
+            return;
+        }
+        let mut list = recorded_sidecar_urls();
+        if list.first().map(String::as_str) == Some(clean) {
+            return;
+        }
+        list.retain(|u| u != clean);
+        list.insert(0, clean.to_owned());
+        list.truncate(2);
+        crate::storage::set_json_owned(
+            SIDECAR_URL_NS,
+            SIDECAR_URL_KEY,
+            serde_json::Value::Array(list.into_iter().map(serde_json::Value::String).collect()),
+        );
+    }
+
+    fn is_transcript_cold(&self, session: &str) -> bool {
+        rune::Tracked::untracked(&self.launch).cold_transcripts.contains_key(session)
     }
 
     fn live_allow_send(&self) -> bool {
@@ -120,7 +264,11 @@ impl SendFailedHost for App {
     }
 
     fn composer_has_context_or_uploads(&self) -> bool {
-        !self.composer_ext.attach.context.is_empty() || !self.composer_ext.attach.uploads.is_empty()
+        let draft = crate::restore::draft_key(&self.route);
+        let server = crate::servers::runtime::active(self);
+        !self.composer_ext.attach.context.is_empty()
+            || self.composer_ext.attach.has_pending_uploads_for(server, draft.as_deref())
+            || self.composer_ext.attach.has_pending_reads_for(server, draft.as_deref())
     }
 
     fn composer_quotes(&self) -> Vec<PromptComment> {
@@ -190,7 +338,7 @@ impl SendFailedHost for App {
 }
 
 impl App {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
     pub(crate) fn step_send(&mut self, id: &str, event: machine::Event) -> bool {
         step_send(self, id, event)
     }

@@ -10,7 +10,7 @@ pub use opencode_feature_notifications::{
     Ask, CAP, Choice, Coordinator, Kind, Kinds, Note, NotificationReply, NotificationsHost,
     Notifier, Outcome, PLUGIN_CAP, PluginNotice, Sink, actions, answered, claim_plugin_notice,
     clear_all_extensions, clear_extension, clear_plugin_notifications, extension_notifications_allowed,
-    has_extension_notifications, host, notify_event, on_action, poll, post_extension, post_plugin_os, quitting,
+    has_extension_notifications, host, notify_event, notify_resync_request, notify_resync_session, on_action, poll, post_extension, post_plugin_os, quitting,
     seen, seen_if_shown, take_extension_evicted,
 };
 
@@ -45,6 +45,12 @@ pub fn seen_if_shown(_: &mut App, _: &str) {}
 
 #[cfg(target_arch = "wasm32")]
 pub fn quitting(_: &mut App) {}
+
+#[cfg(target_arch = "wasm32")]
+pub fn notify_resync_session(_: &mut App, _: &str, _: bool) -> bool { false }
+
+#[cfg(target_arch = "wasm32")]
+pub fn notify_resync_request(_: &mut App, _: &opencode_kit::model::Pending) -> bool { false }
 
 /// Clears any delivered `"Response ready"` / `"Session error"` notification for the session
 /// currently shown in this window (resolving subagent routes to their root session on the route's
@@ -112,6 +118,51 @@ impl NotificationsHost for App {
         self.session(session_id)
             .or_else(|| self.inbox_archived().iter().find(|a| a.id == session_id))
             .map(|s| s.title.to_string())
+    }
+
+    fn session_reply_text(&self, session_id: &str) -> Option<String> {
+        let transcript = rune::Tracked::untracked(&self.transcripts).get(session_id)?;
+        for msg in transcript.messages.iter().rev() {
+            match msg {
+                opencode_kit::model::Message::User { .. } => break,
+                opencode_kit::model::Message::Assistant(a) => {
+                    for part in a.parts.iter().rev() {
+                        if let opencode_kit::model::Part::Text { text } = part
+                            && !text.is_blank()
+                        {
+                            return Some(text.as_cow().into_owned());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn session_error_text(&self, session_id: &str) -> Option<String> {
+        let transcript = rune::Tracked::untracked(&self.transcripts).get(session_id)?;
+        for msg in transcript.messages.iter().rev() {
+            match msg {
+                opencode_kit::model::Message::User { .. } => break,
+                opencode_kit::model::Message::Assistant(a) => {
+                    if let Some(failure) = a.failure() {
+                        let detail = failure.message.trim();
+                        if !detail.is_empty() {
+                            return Some(detail.to_owned());
+                        }
+                    }
+                    if let Some(error) = a.error() {
+                        let detail = error.trim();
+                        if !detail.is_empty() {
+                            return Some(detail.to_owned());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
     }
 
     fn root_session_id<'a>(&'a self, session_id: &'a str) -> &'a str {

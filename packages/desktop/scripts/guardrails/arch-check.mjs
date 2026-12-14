@@ -31,7 +31,7 @@ const CORE_FORBID_UNSAFE = [
   "crates/opencode-ui/src/lib.rs",
 ];
 
-const FEATURE_UNSAFE_ALLOWLIST = new Set(["egg", "office", "open-in", "updater"]);
+const FEATURE_UNSAFE_ALLOWLIST = new Set(["egg", "office", "open-in"]);
 
 const CORE_ISOLATION = {
   "opencode-kernel": new Set([

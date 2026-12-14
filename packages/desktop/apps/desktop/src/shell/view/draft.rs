@@ -33,6 +33,26 @@ pub(super) fn composer_stamp(s: &App, p: &Pal) -> u64 {
     h.finish()
 }
 
+/// Only the swap that launches the session retires the draft this way. Rune has already
+/// lifted the prompt and matched the composer, leaving the wordmark and location below
+/// them. Clear the old ink before the dock passes it, so it can't reappear above the dock.
+pub(crate) fn draft_handoff(s: &App, panel: El) -> El {
+    use rune::{Curve, Easing, Transition};
+    if let Route::Session { id, .. } = rune::Tracked::untracked(&s.route)
+        && !s.settings_open()
+        && rune::Tracked::untracked(&s.queue.starts).header_launching(id)
+        && super::composer::composer_launch_token(s).is_some()
+    {
+        // The tray clears first. A broad feather passes up through the wordmark
+        // as the whole page drifts down and slightly across, under the prompt.
+        let mut exit = Transition::offset(1.5, 6.0).combined(Transition::opacity());
+        exit.removal.reveal = Some(rune::Reveal { edge: rune::Edge::Top, feather: 288.0 });
+        panel.child_exit(exit).child_exit_motion(Curve::tween(0.14, Easing::LINEAR))
+    } else {
+        panel
+    }
+}
+
 /// The new-session page, as Desktop's `new-session/view.tsx`: the wordmark about a quarter of
 /// the way down, the composer 32 below it with where the session will start under that, and the
 /// wordmark's Easter egg (`egg`) about them while it's out.
@@ -102,11 +122,7 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
         Some(h) => el().key("above").h(h).shrink(),
         None => el().key("above").grow(0.3),
     };
-    // Cut the outgoing `Route::Draft` root on frame 0 (`Transition::none()`) so the wordmark and
-    // location footer never ghost behind the descending composer; `capture_launch` and
-    // `match_elements` run before `retire_removed_nodes`, so the prompt launch and editor match
-    // still take off cleanly.
-    let root = col().key("draft").transition(rune::Transition::none()).grow(1.0).w_full();
+    let root = col().key("draft").paint_order(-1).transition(rune::Transition::none()).grow(1.0).w_full();
     #[cfg(not(target_arch = "wasm32"))]
     let root = root.children(crate::egg::view::under(s).into_iter().flatten());
     let root = root

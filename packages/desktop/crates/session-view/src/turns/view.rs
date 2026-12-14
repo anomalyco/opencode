@@ -24,6 +24,7 @@ use crate::style::{HOVER_FADE, arrow};
 /// `context-tool-group-list { gap: var(--timeline-gap-s) }`, `timeline-next.css:416,426-427,475-486`,
 /// `opencode#67760`).
 const GROUP_GAP: f32 = crate::timeline::rhythm::S;
+const STEP_INSET: f32 = 14.0;
 /// A 28 pt trigger's empty vertical overhang on each side of its 16 pt line
 /// (`timeline-next.css:402` uses `padding-block: 6px; margin-block: -6px`; Rune keeps the 28 pt
 /// box and subtracts each row's overhang from the gap between rows).
@@ -62,7 +63,9 @@ pub fn group<S: TimelineHost>(
     extra_after: &std::collections::HashSet<&str>,
 ) -> El {
     if steps.iter().all(|st| matches!(st, Step::Thought { .. })) {
-        return thoughts_in_row(s, p, steps, &[], live, false, fade, crate::style::sticky_top(), Some(key));
+        // Match the live thought row's outer padding slot, keeping the keyed header in place.
+        let inner = thoughts_in_row(s, p, steps, &[], live, false, fade, crate::style::sticky_top(), Some(key));
+        return col().w_full().child(inner);
     }
     if steps.iter().all(is_work) {
         let work = activity::work_events(steps);
@@ -277,9 +280,16 @@ fn draw_group<S: TimelineHost>(
         // The rail only collapses open groups: while shutting it goes inert without changing its
         // `rail` -> `rail-line` node tree, so closing never morphs the 14 pt hover strip into a
         // 1 pt filled bar (`nested-rail.ts`, #460).
-        let rail = crate::style::nested_rail(&p, rail_top, rail_bottom, crate::disclosure::collapse_group::<S>(key.to_owned()));
+        // Keep the inset through step arrivals and folds. A rising tail already rides the
+        // bottom as a unit; a shutting group's steps hang outside its zero-height box.
+        let collapse = crate::disclosure::collapse_group::<S>(key.to_owned());
+        let rail = if open && !rising_tail && !settling_tail {
+            crate::style::growing_rail(&p, rail_top, rail_bottom, collapse)
+        } else {
+            crate::style::nested_rail(&p, rail_top, rail_bottom, collapse)
+        };
         let rail = if open { rail } else { rail.inert() };
-        let list = col().key("steps").w_full().pt(top_gap).pb(pb).pl(14.0).transition(rune::Transition::none()).child(rail).child(list);
+        let list = col().key("steps").w_full().pt(top_gap).pb(pb).pl(STEP_INSET).transition(rune::Transition::none()).child(rail).child(list);
         // While rising open at the pinned end (or reversing shut from a partial rise), anchor
         // the step list to the row's moving bottom so items stay stationary while the header and
         // top feather uncover or re-cover them.
@@ -510,7 +520,7 @@ fn step_item<S: TimelineHost>(
         st if grouped_read(st) => {
             let calls: Vec<crate::tools::Call> = steps.iter().filter_map(call).collect();
             with_key(format_args!("reads-{}", calls[0].id), |k| {
-                col().key(k).w_full().child(crate::tools::cached(s, p, cx, &calls, || crate::tools::read_group(s, p, cx, &calls)))
+                col().key(k).w_full().child(crate::tools::cached_reads(s, p, cx, &calls, STEP_INSET))
             })
         }
         st if file_like(st) => file_runs_owned(s, p, cx, steps, output_after),
@@ -525,7 +535,7 @@ fn step_item<S: TimelineHost>(
             let c = crate::tools::Call::from_payload(t.id, t.name, t.status, t.payload);
             let after_changes = after_ids.contains(t.id);
             with_key(format_args!("step-{}", t.id), |k| {
-                col().key(k).w_full().child(crate::tools::view_with(s, p, cx, &c, after_changes))
+                col().key(k).w_full().child(crate::tools::view_in(s, p, cx, &c, after_changes, STEP_INSET))
             })
         }
         Step::Change { .. } => file_runs_owned(s, p, cx, steps, output_after),

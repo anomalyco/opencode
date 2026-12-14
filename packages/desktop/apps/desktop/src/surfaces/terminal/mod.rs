@@ -2,7 +2,7 @@
 
 pub use opencode_feature_terminal_surface::*;
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub mod story;
 
 use std::path::PathBuf;
@@ -119,7 +119,7 @@ impl TerminalSurfaceHost for App {
     }
 
     fn poll_story_variant(&mut self) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
         if self.fixture_run.stage.is_some()
             && self.kernel.slots.get(&TERMINAL).story.needs_rebuild(*self.fixture_run.variant)
         {
@@ -372,7 +372,7 @@ impl App {
     forward_to_feature! {
         pub(crate) fn select_session_terminal(&mut self, sid: &str, id: &str, focus: bool);
         pub(crate) fn live_terminals(&self) -> Option<(Server, bool)>;
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
         pub(crate) fn terminal_dark(&self) -> bool;
         pub fn terminal_waker(&self) -> Waker;
         pub fn terminal_workspace_key_for_session(&self, session_id: &str) -> String;
@@ -394,7 +394,7 @@ impl App {
         pub fn load_persisted_terminals(&mut self, server_base: &str);
         pub fn queue_terminal_save(&mut self);
         pub fn ensure_terminal_workspace_hydrated(&mut self, ws_key: &str) -> bool;
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
         pub(crate) fn paste_into_terminal(&mut self, ws: &str, tab: &str, text: String, tx: &mut Tx);
     }
 

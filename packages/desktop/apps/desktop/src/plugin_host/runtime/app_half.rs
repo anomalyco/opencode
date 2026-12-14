@@ -170,6 +170,7 @@ pub(super) fn has_running() -> bool {
 /// `compiled` is supplied (shared from batch boot or the window half via `Compiled::with_entry`),
 /// the app half skips parsing/compiling completely; otherwise it compiles lazily so an app half
 /// starting ahead of its window half only compiles the modules it actually `require`s.
+#[allow(clippy::too_many_arguments)]
 pub fn ensure(
     app: &App,
     tier: Tier,
@@ -178,6 +179,8 @@ pub fn ensure(
     origin: &Origin,
     sources: Sources,
     compiled: Option<Compiled>,
+    options: Arc<serde_json::Value>,
+    provenance: Option<String>,
 ) {
     #[cfg(not(target_arch = "wasm32"))]
     if QUIT_PHASE.get() != AppQuitPhase::Running {
@@ -189,7 +192,8 @@ pub fn ensure(
     if HALVES.with_borrow(|h| h.iter().any(|a| *a.half.id == *manifest.id)) {
         return;
     }
-    let half = Half::new(&manifest.id, Kind::App, tier);
+    let caps = opencode_plugin_runtime::capabilities::CapabilitySet::from_manifest(manifest, tier);
+    let half = Half::new(&manifest.id, Kind::App, tier, caps, options, provenance);
     *half.catalogs.borrow_mut() = catalogs;
     let options = vm::options(half.clone()).with_ui(false);
     let compiled = match compiled {
@@ -295,6 +299,7 @@ pub fn stop(id: &str) {
         fire_half_signal(&a, None, "ctx.Disposing", Some(Data::String(DisposeReason::Disable.as_str().to_owned())));
         a.script.close_completions();
         services::reap(&a.half, None);
+        a.half.clear_stopped_vm();
         services::notifications::reap_app(id);
         services::store::withdraw_owner(id, Kind::App, None);
         bump_wake_seq();
@@ -371,6 +376,7 @@ fn run_dispose_all(app: Option<&App>) {
         fire_half_signal(&a, app, "ctx.Disposing", Some(Data::String(DisposeReason::Quit.as_str().to_owned())));
         a.script.close_completions();
         services::reap(&a.half, None);
+        a.half.clear_stopped_vm();
         services::store::withdraw_owner(&a.half.id, Kind::App, None);
     }
     opencode_plugin_runtime::process::flush_detached(Duration::from_millis(500));
@@ -763,10 +769,7 @@ pub(super) fn ensure_menubar_halves(app: &mut App) {
         {
             continue;
         }
-        let catalogs = found.origin.own_catalogs();
-        let folder = super::lifecycle::plugin_folder(&found.origin, id);
-        let sources = found.origin.own_scripts(&folder, entry);
-        ensure(app_ref, found.tier, &found.manifest, catalogs, &found.origin, sources, None);
+        super::boot::start_deferred_app_half(app_ref, found, entry);
         started |= runs(id);
     }
     if started {

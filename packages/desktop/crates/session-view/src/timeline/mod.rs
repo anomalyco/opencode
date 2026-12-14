@@ -118,6 +118,7 @@ pub struct TurnRow {
 pub struct TurnTailDetail {
     pub run: Box<str>,
     pub tail: f32,
+    pub prompt_lead: rhythm::PromptLead,
     pub busy: bool,
 }
 
@@ -343,7 +344,9 @@ pub fn turn_words((turn, turns): (usize, usize), more: bool, text: &str) -> Stri
 /// activity pills float inside the rest so they never push rows above or double-count the lane.
 const TAIL: f32 = 92.0;
 /// Viewport multiplier kept mounted either side of the timeline's virtual window.
-pub(crate) const BOTTOM_OVERSCAN: f32 = 0.5;
+/// Paired with a `0.25` vp refill edge, `0.75` vp per side doubles uninterrupted `PoseOnly`
+/// scroll travel (`0.25` -> `0.50` vp) while keeping per-refill Markdown shaping tightly bounded.
+pub(crate) const BOTTOM_OVERSCAN: f32 = 0.75;
 
 /// Shared environment captured once behind `Rc` by `timeline()`'s virtual-list closures
 /// (`on_visible_rows`, row keys, row builder, known heights, and unmeasured estimates) so every
@@ -395,7 +398,18 @@ fn timeline_inner<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcri
             else { m.insert_or_evict(lru::OwnedSessionKey(lookup.0, t.session.clone()), ()); }
         });
     }
-    let fade_floor = parts::fade_floor(s, &specs, lane);
+    let eager = EAGER_ROWS.get();
+    // Where it's drawn, for its place when it shows again (`recall`).
+    let marks = s.ends().recall.marks(id);
+    marks.set_header(sticky);
+    let more_above = s.more_above(id);
+    let nested = t.is_none() && s.partial_output(id).is_some();
+    let has_inline_header = header.is_some();
+    // Record the scrollport's structure for the fast-scroll probe and composer launches.
+    let mut facts = crate::recall::ScrollFacts::timeline(top > 0.0 || has_inline_header, has_inline_header, t.map(|_| eager), nested, more_above);
+    if lane > 0.0 { facts.0 |= crate::recall::ScrollFacts::ACTIVITY_LANE; }
+    marks.set_scroll_facts(facts);
+    let fade_floor = parts::fade_floor(s, id, &specs, lane);
     let scroll_key = format!("scroll-{id}");
     let shared_focus_key: std::rc::Rc<str> = std::rc::Rc::from(scroll_key.as_str());
     let select_key = std::rc::Rc::clone(&shared_focus_key);
@@ -416,10 +430,6 @@ fn timeline_inner<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcri
         // Rows stack on whole points, as Desktop's virtualizer rounds each row's measured
         // height and places it at the running total (`virtualizer.tsx:362,370,1081`).
         .whole_rows().growth(GrowthSpec { spring: growth_spring, edge: e });
-    let eager = EAGER_ROWS.get();
-    // Where it's drawn, for its place when it shows again (`recall`).
-    let marks = s.ends().recall.marks(id);
-    marks.set_header(sticky);
     stack = marks.stack(stack);
     let latest_copy = t.and_then(|t| parts::latest_copy_message(s, t));
     // Eager construction is the benchmark and regression-test reference.
@@ -518,11 +528,9 @@ fn timeline_inner<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcri
                 },
             )
             .virtual_rows_version(version)
-            // Desktop mounts the visible rows plus a small overscan (`packages/app/src/
-            // session/timeline/virtualizer.tsx`, `defaultRangeExtractor` with overscan: 2).
-            // Rune's generic pinned-list default forces at least 32 rows to mount. A chat
-            // row can be many screens of Markdown, making every tab visit shape and lay out
-            // dozens of invisible replies. Use a viewport budget instead, including at end.
+            // Desktop mounts the visible rows plus overscan (`virtualizer.tsx`). Passing explicit
+            // `(overscan, edge)` drops Rune's 32-row pinned floor (cold-open still mounts visible +
+            // 0.05 vp first) while giving `0.75 - 0.25 = 0.50` vp of uninterrupted `PoseOnly` runway.
             .virtual_overscan(BOTTOM_OVERSCAN, 0.25)
             // Switching back starts from the heights this tab already drew, rather than
             // mounting a screenful of 80 pt estimates that may each be 2,000 pt replies.
@@ -581,13 +589,6 @@ fn timeline_inner<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcri
             );
         }
     }
-    let more_above = s.more_above(id);
-    let nested = t.is_none() && s.partial_output(id).is_some();
-    let has_inline_header = header.is_some();
-    // Record the scrollport's structure for the fast-scroll probe and composer launches.
-    let mut facts = crate::recall::ScrollFacts::timeline(top > 0.0 || has_inline_header, has_inline_header, t.map(|_| eager), nested, more_above);
-    if lane > 0.0 { facts.0 |= crate::recall::ScrollFacts::ACTIVITY_LANE; }
-    marks.set_scroll_facts(facts);
     let top_slot = header.or_else(|| {
         (top > 0.0).then(|| el().key("header-spacer").w_full().h(crate::style::HEADER_H).shrink_by(0.0).inert().a11y_hidden())
     });

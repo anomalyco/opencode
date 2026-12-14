@@ -53,6 +53,11 @@ pub struct Row {
 }
 
 impl Row {
+    pub(super) fn card_target(&self, ops: Option<&Queue>) -> bool {
+        self.files > 0 && self.text.is_empty() && self.preview.is_none() && !self.pending
+            && !ops.is_some_and(|q| q.editing() == Some(self.id.as_str()) || q.edit_gen(&self.id) != 0)
+    }
+
     /// Timeline destination key when this queued row promotes to a pending/delivered steer:
     /// attachment-only rows (with zero comments of any kind, including `PromptComment::File`)
     /// mount `ui-{id}/attachments` without a `u-{id}/bubble` text bubble (`span.rs`,
@@ -377,6 +382,15 @@ fn shown_rows(host: &dyn QueueHost, session: &str) -> Vec<QueueRow> {
     super::rows(host, session)
 }
 
+/// A lazy row can first mount on a later scroll, after its source is gone.
+/// Only eager rows can take the composer's caption in the send commit.
+pub(super) fn card_targets(host: &dyn QueueHost, session: &str) -> Vec<String> {
+    let rows = shown_rows(host, session);
+    if rows.len() > VIRTUAL_PAST { return Vec::new(); }
+    let ops = host.queue_ops().get(session);
+    rows.iter().filter(|r| r.card_target(ops)).map(|r| row_key(ops, r)).collect()
+}
+
 /// Launches a queued strip row's flight into its promoted timeline steer target (or snaps via
 /// `tx.instant()` when smooth flights are off, Reduce Motion is on, or the timeline is detached).
 pub fn launch_row_steer(
@@ -398,7 +412,8 @@ pub fn launch_row_steer(
             .and_then(|q| q.descent_for(id))
             .is_some_and(super::transfer::Descent::is_flying);
         if !reversing_descent {
-            if let Some(gate) = host.pending_launch_gate(id) {
+            host.prepare_file_delivery(from, target, id, tx);
+            if let Some(gate) = host.turn_launch_gate(session, id) {
                 tx.launch_gated(from.to_owned(), target.to_owned(), gate);
             } else {
                 tx.launch(from.to_owned(), target.to_owned());

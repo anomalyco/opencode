@@ -169,6 +169,9 @@ impl EngineManager {
                 target_url,
                 &mut first_load_url,
             );
+            if first_load_url.is_some() {
+                deferred_initial.store(true, Ordering::Release);
+            }
             (init, display, isolated, allow_ext, is_popup_valid)
         };
         let is_preview = preview_grant.is_some();
@@ -200,6 +203,7 @@ impl EngineManager {
         crate::handlers::clear_macos_tab_accepted_frame(tab_id);
         let (frames, shared_texture, cpu_popup, cpu_shm) = self.new_tab_frame_state(tab_id);
         let awake = Arc::new(AtomicBool::new(true));
+        let selection = Arc::new(Mutex::new(crate::selection::TabSelectionState::default()));
         let render = TabRenderHandler::new(
             tab_id,
             view_state.clone(),
@@ -213,6 +217,7 @@ impl EngineManager {
             self.events.clone(),
             #[cfg(not(target_os = "linux"))]
             (),
+            Some(selection.clone()),
         );
         let prompts = Arc::new(crate::prompts::TabPrompts::default());
         prompts.open_as(agent_driven, preview_grant.is_some());
@@ -298,6 +303,17 @@ impl EngineManager {
             preview_grant.clone(), ext_menus, menu_state.clone(), self.out_tx.clone(),
         );
         let passkeys = Arc::new(crate::passkeys::TabPasskeyGate::new(tab_id, agent_driven));
+        let ext_cw = is_allowed_ext_url.as_deref().is_some_and(|id| self.ext_clipboard_write_ids.lock().unwrap().contains(id));
+        #[cfg(target_os = "linux")]
+        let host_clipboard = crate::linux_gpu::uses_host_clipboard();
+        #[cfg(not(target_os = "linux"))]
+        let host_clipboard = false;
+        let native_host_clipboard = host_clipboard && !is_preview;
+        let clipboard_gate = Arc::new(crate::clipboard_gate::TabClipboardGate::new(
+            is_popup, is_preview, agent_driven, ext_cw, host_clipboard, self.ext_clipboard_write_ids.clone(), first_load_url,
+        ));
+        let host_clipboard_writes =
+            Arc::new(Mutex::new(crate::host_clipboard::TabHostClipboardState::default()));
         let mut client = SidecarTabClient::new(
             render,
             display,
@@ -320,10 +336,14 @@ impl EngineManager {
             Some(TabNativeBridge {
                 tab_id,
                 is_preview,
+                host_clipboard: native_host_clipboard,
                 context_ready: context_ready.clone(),
                 snap: snap.clone(),
                 passkeys: passkeys.clone(),
                 notification_gate: notification_gate.clone(),
+                clipboard_gate: clipboard_gate.clone(),
+                host_clipboard_writes: host_clipboard_writes.clone(),
+                selection: selection.clone(),
                 permissions: self.permissions.clone(),
                 scope_id,
                 out_tx: self.out_tx.clone(),
@@ -351,7 +371,7 @@ impl EngineManager {
             Some(&mut client),
             Some(&CefString::from(initial_url.as_str())),
             Some(&browser_settings),
-            crate::tab_client::print_gate_info(agent_driven || is_preview).as_mut(),
+            crate::tab_client::browser_extra_info(agent_driven || is_preview, native_host_clipboard).as_mut(),
             req_ctx.as_mut(),
         ) else {
             if let Some(req_id) = ext_open_request_id
@@ -372,14 +392,6 @@ impl EngineManager {
 
         let cdp_id_map = Arc::new(Mutex::new(HashMap::new()));
         let cdp_ledger = Arc::new(Mutex::new(crate::cdp_ledger::EngineCdpLedger::with_registered_exts(self.registered_ext_ids.clone())));
-        let ext_cw = is_allowed_ext_url.as_deref().is_some_and(|id| self.ext_clipboard_write_ids.lock().unwrap().contains(id));
-        #[cfg(target_os = "linux")]
-        let host_clipboard = crate::linux_gpu::uses_host_clipboard();
-        #[cfg(not(target_os = "linux"))]
-        let host_clipboard = false;
-        let clipboard_gate = Arc::new(crate::clipboard_gate::TabClipboardGate::new(
-            is_popup, is_preview, agent_driven, ext_cw, host_clipboard, self.ext_clipboard_write_ids.clone(), first_load_url,
-        ));
         let internal_picked = Arc::new(Mutex::new(Vec::new()));
         let pending_clears = Arc::new(Mutex::new(Vec::new()));
         let ext_deferred = is_popup || is_allowed_ext_url.is_some();
@@ -393,7 +405,7 @@ impl EngineManager {
                 preview: preview_grant,
                 preview_spec,
                 view_state, snap, cdp_id_map, cdp_ledger, passkeys, media_gate, notification_gate,
-                clipboard_gate, input_guard, emulation_scale, internal_picked, pending_clears,
+                selection, clipboard_gate, host_clipboard_writes, input_guard, emulation_scale, internal_picked, pending_clears,
                 prompts, menu: menu_state, download_gen, prior_download_gens, download_alive,
                 context: effective_context, last_loading: false, generation: tab_generation,
                 context_ready, deferred_initial, _cdp_reg: None, cdp_armed: false, held_buttons: 0,
@@ -454,8 +466,10 @@ impl EngineManager {
             t.passkeys.clone(),
             t.media_gate.clone(),
             t.clipboard_gate.clone(),
+            t.host_clipboard_writes.clone(),
             t.allowed_ext_ids.clone(),
             t.context_ready.clone(),
+            t.deferred_initial.clone(),
             self.prompt_shared.clone(),
             t.input_guard.clone(),
             t.emulation_scale.clone(),
@@ -485,7 +499,7 @@ impl EngineManager {
         };
         arm.extend(t.passkeys.attach_messages(None));
         arm.extend(t.media_gate.attach_messages(None));
-        arm.extend(t.clipboard_gate.attach_messages(None));
+        let clipboard_msgs = t.clipboard_gate.attach_messages(None);
         let agent_driven = t.prompts.agent_driven.load(Ordering::Acquire);
         if agent_driven || t.preview.is_some() {
             arm.push(t.passkeys.file_chooser_intercept_msg(true, None));
@@ -493,10 +507,30 @@ impl EngineManager {
         if !t.passkeys.native() || agent_driven {
             arm.extend(t.passkeys.enforce_messages());
         }
+        let observer_ok = t._cdp_reg.is_some();
         for raw in arm {
-            t.host.send_dev_tools_message(Some(raw.as_bytes()));
+            let _ = t.host.send_dev_tools_message(Some(raw.as_bytes()));
+        }
+        let mut clipboard_send_ok = !clipboard_msgs.is_empty();
+        for raw in clipboard_msgs {
+            if t.host.send_dev_tools_message(Some(raw.as_bytes())) != 1 {
+                clipboard_send_ok = false;
+            }
         }
         t.cdp_armed = true;
+        if !observer_ok || !clipboard_send_ok {
+            t.clipboard_gate.mark_script_reg_settled();
+            crate::cdp_ledger::dispatch_ready_first_load(
+                tab_id,
+                Some(&t.browser),
+                &t.clipboard_gate,
+                &t.prompts,
+                &t.deferred_initial,
+                &t.snap,
+                &self.out_tx,
+                &self.events,
+            );
+        }
     }
 
     /// Attaches the observer or arms full CDP strictly on demand before dispatching `msg`,
@@ -523,14 +557,9 @@ impl EngineManager {
             }
             M::SiteCookies { tab_id, .. }
             | M::ClearSite { tab_id, .. }
-            | M::CopySelection { tab_id, .. }
             | M::ContextMenuAction {
                 tab_id,
-                action: Some(
-                    ContextMenuCommand::CopyImage
-                    | ContextMenuCommand::CopyToHost
-                    | ContextMenuCommand::CutToHost,
-                ),
+                action: Some(ContextMenuCommand::CopyImage),
                 ..
             } => {
                 self.ensure_tab_cdp_observer(*tab_id);

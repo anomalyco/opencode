@@ -329,6 +329,8 @@ pub fn timeline_top() -> f32 {
 pub const BUBBLE_MAX: f32 = 570.5;
 
 pub const ACTIVE_KEY: &str = "find-active";
+/// Key of the painted partial transcript, shared by the microphone and send animations.
+pub const DICTATION_HEARD: &str = "dictation-heard";
 
 /// What a reply's file-naming inline code links to: this, then the code as written.
 pub const CODE_LINK: &str = "opencode-code-path:";
@@ -381,8 +383,21 @@ pub fn nested(p: &Pal, gap: f32, content: El) -> El {
 /// holding a 1 pt rail 2 pt in that rests at half `p.border`, brightens to full `p.border` on
 /// hover, and runs `collapse` on click without entering Tab order.
 pub fn nested_rail<S: 'static>(p: &Pal, top: f32, bottom: f32, collapse: impl Fn(&mut S, &mut rune::Tx) + 'static) -> El {
+    let (strip, line) = rail_parts(p, top, bottom, collapse);
+    strip.child(line)
+}
+
+/// A rail spanning a growth row. Stretching the hit strip leaves its children's layout
+/// alone, so the ink needs to follow the same presented bottom independently.
+pub fn growing_rail<S: 'static>(p: &Pal, top: f32, bottom: f32, collapse: impl Fn(&mut S, &mut rune::Tx) + 'static) -> El {
+    let (strip, line) = rail_parts(p, top, bottom, collapse);
+    strip.stretch_bottom().child(line.stretch_bottom())
+}
+
+fn rail_parts<S: 'static>(p: &Pal, top: f32, bottom: f32, collapse: impl Fn(&mut S, &mut rune::Tx) + 'static) -> (El, El) {
     let line = el().key("rail-line").pin(Some(2.0), Some(0.0), None, Some(0.0)).w(1.0).fill(p.border).group_opacity(0.5, 1.0);
-    el().key("rail").pin(Some(0.0), Some(top), None, Some(bottom)).w(14.0).hover_group().hover_motion(INSTANT, INSTANT).focusable(false).on_press(collapse).child(line)
+    let strip = el().key("rail").pin(Some(0.0), Some(top), None, Some(bottom)).w(14.0).hover_group().hover_motion(INSTANT, INSTANT).focusable(false).on_press(collapse);
+    (strip, line)
 }
 
 /// Like [`nested`], with an interactive rail strip that brightens on hover and collapses the

@@ -8,10 +8,6 @@ mod boot;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod drive;
 #[cfg(target_os = "windows")]
-pub mod compat_layer;
-#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-pub mod image_pages;
-#[cfg(target_os = "windows")]
 pub mod io_trace;
 pub mod last_exit;
 mod network;
@@ -20,18 +16,24 @@ pub mod saved;
 #[cfg(not(target_arch = "wasm32"))]
 mod shifts;
 pub mod trace;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-pub(crate) mod update_ready;
 
 #[cfg(target_arch = "wasm32")]
 pub use boot::start_first_reads;
 pub use saved::{catalog as saved_catalog, gutters as saved_gutters, list as saved_list};
 #[cfg(windows)]
-pub use boot::{leave_install_folder, warm_gpu_if_asked};
-#[cfg(target_os = "linux")]
-pub use boot::exit_after_appimage_install_if_asked;
-#[cfg(target_os = "macos")]
-pub use update_ready::stage_warm_if_asked;
+pub use boot::warm_gpu_if_asked;
+
+/// Base address of the PE image this code is linked into (the exe, or `opencode-desktop.dll` in
+/// packaged thin-launcher builds).
+#[cfg(target_os = "windows")]
+#[allow(unsafe_code)]
+pub(crate) fn pe_module_base() -> *const u8 {
+    unsafe extern "C" {
+        static __ImageBase: u8;
+    }
+    // SAFETY: `__ImageBase` is the linker-defined start symbol of the current PE module.
+    &raw const __ImageBase
+}
 pub use boot::{Accepted, FIRST_PATIENCE, First, GRACE, Ready, defer, deferred, initial_server, window_title};
 #[cfg(not(target_arch = "wasm32"))]
 pub use boot::{apply_app_icon, attach_console, head_start, instance_id, print_version_if_asked, product, unwind_check_if_asked, write_profile};
@@ -288,7 +290,7 @@ pub(crate) fn save_first_screen(s: &mut App) {
 
 /// A story's window whose server didn't answer; `checking` while a Retry the person pressed is
 /// on its way (its answer never comes).
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) fn story_offline(s: &mut App, checking: bool) {
     let Some(server) = window_server(s) else { return };
     let phase = if checking {
@@ -412,7 +414,6 @@ pub fn browser_waker(handle: rune::AppHandle<App>) -> rune::Waker {
 
 /// `on_ready`, after the first frame: starts the probe, Beta tab read and first server reads once.
 pub fn ready(s: &mut App, tx: &mut Tx) -> bool {
-    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))] image_pages::first_frame();
     crate::view::splash::on_ready(s, tx);
     if s.live() {
         s.launch.network_change = (*s.waker).clone().and_then(network::subscribe);
@@ -639,6 +640,18 @@ pub(super) fn flush_pending_beta_tabs(s: &mut App, tx: &mut Tx) {
     crate::view::splash::reveal_now(s, tx);
 }
 
+fn queue_beta_tabs(s: &mut App, tabs: Vec<crate::tabs::Tab>, tx: &mut Tx) {
+    s.launch.pending_beta_tabs = Some(tabs);
+    if crate::storage::is_ready() {
+        flush_pending_beta_tabs(s, tx);
+    } else {
+        // Flush pending beta tabs once Stage B reports its seed disposition. Any successful
+        // connection schedules its own onboarding callback (which flushes pending tabs first).
+        let deliver = s.deliverer();
+        crate::storage::with_storage(move |_| deliver(Box::new(flush_pending_beta_tabs)));
+    }
+}
+
 /// The first reads land at once (nothing animates in on the first load), then connect.
 fn first_reads(s: &mut App, tx: &mut Tx) -> bool {
     if s.launch.network_change.as_ref().is_some_and(|n| n.take()) { network_available(s, tx); }
@@ -668,6 +681,16 @@ fn first_reads(s: &mut App, tx: &mut Tx) -> bool {
         Err(TryRecvError::Empty) => return slow,
         Err(TryRecvError::Disconnected) => Ready { first: Some(Err("The first server reads stopped".into())), ..Default::default() },
     };
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(server_id) = window_server(s) {
+        let grace = probe_grace(s, &server_id);
+        let defer_plugins = matches!(window_phase(s), Some(Phase::Probing { defer_plugins: true, .. }));
+        if let Some((rx, accepted)) = boot::supersede_stale_sidecar(s, &ready, grace, tx) {
+            if let Some(tabs) = ready.beta_tabs { queue_beta_tabs(s, tabs, tx); }
+            s.launch.set_phase(&server_id, Phase::Probing { rx, again: None, accepted, defer_plugins });
+            return true;
+        }
+    }
     let reached = ready.first.as_ref().map(Result::is_ok);
     s.launch.early_page = ready.page;
     // A launch that reached nobody must not read as one whose server answered: the reads that
@@ -690,20 +713,11 @@ fn first_reads(s: &mut App, tx: &mut Tx) -> bool {
         && !crate::servers::local_server_disabled()
         && let (Some(actual), Source::Live { server, .. }) = (ready.server, &mut *s.source)
     {
-        *server = actual.clone();
+        *server = actual.clone().with_scope(opencode_kit::servers::ServerKey::SIDECAR);
         crate::servers::runtime::moved(s, &actual);
+        s.open_outbox();
     }
-    if let Some(tabs) = ready.beta_tabs {
-        s.launch.pending_beta_tabs = Some(tabs);
-        if crate::storage::is_ready() {
-            flush_pending_beta_tabs(s, tx);
-        } else {
-            // Flush pending beta tabs once Stage B reports its seed disposition. Any successful
-            // connection schedules its own onboarding callback (which flushes pending tabs first).
-            let deliver = s.deliverer();
-            crate::storage::with_storage(move |_| deliver(Box::new(flush_pending_beta_tabs)));
-        }
-    }
+    if let Some(tabs) = ready.beta_tabs { queue_beta_tabs(s, tabs, tx); }
     match result {
         Ok(first) => {
             s.apply_first(first);

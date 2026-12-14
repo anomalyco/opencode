@@ -32,9 +32,15 @@ pub enum Undoable {
     Archived,
     /// A server added by address, removed: it's listed again where it was, password and all.
     Server { server: crate::servers::Server, index: usize },
-    /// Session `session` on `server` and its subagents (`hidden`), deleted: off the list at once,
-    /// the delete sent only when the toast goes (`session_menu::delete`). Undo lists them again.
-    Deleted { server: ServerKey, session: String, hidden: Vec<opencode_kit::model::SessionInfo> },
+    /// Session `session` on `server` and its subagents (`hidden`), deleted: off the list and
+    /// tabs at once, the delete sent only when the toast goes (`session_menu::delete`). Undo
+    /// lists them again and restores any hidden tabs (`tabs`).
+    Deleted {
+        server: ServerKey,
+        session: String,
+        hidden: Vec<opencode_kit::model::SessionInfo>,
+        tabs: Vec<crate::session_menu::DeletedTab>,
+    },
     /// A queued prompt of `session`, removed: it goes back into the queue where it was (into the
     /// composer once the session's turn has ended).
     Unqueued { session: String, removed: opencode_feature_inbox::queue::Removed },
@@ -42,9 +48,9 @@ pub enum Undoable {
     Comment(crate::line_comments::Discarded),
     /// Sidebar sections as they were before one was removed: they come back, tabs and all.
     Sections(Box<crate::tabs::sections::Doc>),
-    /// Several sessions deleted at once (`tabs::sections::delete`), each on its server with its
-    /// subagents: as `Deleted`, sent only when the toast goes.
-    DeletedMany(Vec<(ServerKey, String, Vec<opencode_kit::model::SessionInfo>)>),
+    /// Several sessions deleted at once (`tabs::sections::delete`, sidebar bulk delete), each on
+    /// its server with its subagents and hidden tabs: as `Deleted`, sent only when the toast goes.
+    DeletedMany(Vec<crate::session_menu::DeletedEntry>),
     /// Tab `uid`, snoozed (`tabs::snooze`): it comes back in its place, shown if it was.
     Snoozed { uid: String, shown: bool },
 }
@@ -321,6 +327,30 @@ pub fn toast_closed(s: &mut App, toast: u64) {
     }
 }
 
+/// Visits every tab currently detached in a pending (uncommitted) delete undo offer.
+pub(crate) fn visit_pending_deleted_tabs<'a>(
+    s: &'a App,
+    mut f: impl FnMut(&'a crate::session_menu::DeletedTab),
+) {
+    for offer in &s.composer_ext.undos.offers {
+        match &offer.what {
+            Undoable::Deleted { tabs, .. } => {
+                for item in tabs {
+                    f(item);
+                }
+            }
+            Undoable::DeletedMany(all) => {
+                for entry in all {
+                    for item in &entry.tabs {
+                        f(item);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// The app quits: everything still waiting on its toast is done now.
 pub fn commit_all(s: &mut App) {
     let toasts: Vec<u64> = s.composer_ext.undos.offers.iter().filter(|o| o.what.deferred()).map(|o| o.toast).collect();
@@ -331,12 +361,8 @@ pub fn commit_all(s: &mut App) {
 
 fn commit(s: &mut App, what: Undoable, tx: &mut Tx) {
     match what {
-        Undoable::Deleted { server, session, hidden } => s.send_delete(server, session, hidden, tx),
-        Undoable::DeletedMany(all) => {
-            for (server, session, hidden) in all {
-                s.send_delete(server, session, hidden, tx);
-            }
-        }
+        Undoable::Deleted { server, session, hidden, tabs } => s.send_delete(server, session, hidden, tabs, tx),
+        Undoable::DeletedMany(all) => s.send_deletes_bulk(all, tx),
         _ => {}
     }
 }
@@ -349,13 +375,13 @@ fn run(s: &mut App, what: Undoable, toast: u64, tx: &mut Tx) {
         // Its batch is the trail's (`pressed`).
         Undoable::Archived => {}
         Undoable::Server { server, index } => crate::servers::put_back(server, index),
-        Undoable::Deleted { server, hidden, .. } => s.undelete(&server, hidden),
+        Undoable::Deleted { server, session, hidden, tabs } => s.undelete(&server, &session, hidden, tabs, tx),
         Undoable::Unqueued { session, removed } => s.unwithdraw(&session, removed),
         Undoable::Comment(discarded) => s.restore_discarded_comment(discarded, tx),
         Undoable::Sections(doc) => crate::tabs::sections::put_back(s, *doc, toast),
         Undoable::DeletedMany(all) => {
-            for (server, _, hidden) in all {
-                s.undelete(&server, hidden);
+            for entry in all.into_iter().rev() {
+                s.undelete(&entry.server, &entry.session, entry.hidden, entry.tabs, tx);
             }
         }
         Undoable::Snoozed { uid, shown } => crate::tabs::snooze::wake(s, &uid, crate::tabs::snooze::How::Undone { shown }, tx),

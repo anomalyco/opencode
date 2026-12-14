@@ -199,10 +199,12 @@ fn field(a: &mut NodeArgs) -> Result<El, String> {
         if a.flag("multiline") || a.flag("lineNumbers") {
             return Ok(super::code_field::build(a, edit, plugin, index, handed_keys(a)));
         }
+        let pal = p(a);
         let read_only = a.flag("readOnly") || in_aux;
         let edit_plugin = plugin.clone();
         let mut input = rune_kit::TextInput::new(edit)
             .placeholder(a.string("placeholder").unwrap_or_default().to_owned())
+            .selection_style(pal.field_selection)
             .invalid(a.flag("invalid"))
             .disabled(a.flag("disabled"));
         // A read-only field draws as usual and takes no edit.
@@ -227,7 +229,7 @@ fn field(a: &mut NodeArgs) -> Result<El, String> {
             match named_icon(name) {
                 rune::IconSource::Static(ic) => input = input.leading_icon(ic),
                 rune::IconSource::Dynamic(ic) => {
-                    let k = kit(&p(a));
+                    let k = kit(&pal);
                     input = input.leading(rune::icon(ic, k.text_size(16.0)).color(k.c.icon_muted).a11y_hidden());
                 }
             }
@@ -284,7 +286,7 @@ fn field(a: &mut NodeArgs) -> Result<El, String> {
                 fire_submit(app, &plugin, index, on_submit_cb.as_ref(), tx);
             });
         }
-        Ok(input.build(&kit(&p(a))))
+        Ok(input.build(&kit(&pal)))
     })
     .ok_or_else(|| "ui.field draws only in a render".to_owned())?
 }
@@ -465,6 +467,7 @@ fn filter_field(a: &NodeArgs, edit: &rune::TextEdit, plugin: String, index: usiz
             .placeholder(placeholder)
             .width(None)
             .height(28.0)
+            .selection_style(pal.field_selection)
             .build(&kit(&pal))
             .key(key);
     }

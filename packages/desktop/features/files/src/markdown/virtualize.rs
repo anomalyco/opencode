@@ -13,12 +13,12 @@ use std::rc::Rc;
 
 use opencode_ui::palette::{Elevate as _, Pal};
 use opencode_ui::style::markdown_mark;
-use rune::{El, GrowthSpec, ScrollAnchor, TextSelection, Tx, col, el, memo};
+use rune::{El, GrowthSpec, TextSelection, Tx, col, el, memo};
 use rune_kit::markdown::{Block, Inline, parse_with};
 use rustc_hash::FxHashSet;
 
 use super::blocks::unpad_inline;
-use super::cache::{self, AnchorEffect, PreparedDoc, SavedScroll, VirtualSlot};
+use super::cache::{self, PreparedDoc, VirtualSlot};
 use super::index::VirtualDoc;
 use super::{MdSliceOpts, PropertiesShown, build_markdown_slice, heading_key, scroll_key};
 use crate::FilesHost;
@@ -41,27 +41,6 @@ struct SharedRowCtx {
     style_stamp: u64,
     table_layout_stamp: u64,
     paths_rev: Option<u64>,
-}
-
-/// Resolves the actual reading-column width from the scroller's last drawn viewport rect
-/// (quantized to whole points so subpixel jitter never invalidates `TablePlan` caches),
-/// falling back to `768.0` in artifact-sheet `page` mode and `READ_W` in standard panel mode.
-fn effective_read_width(slot: &VirtualSlot, page: bool) -> f32 {
-    let [_, _, vw, _] = slot.recall.view_drawn.get();
-    let max_w = if page { 768.0 } else { super::READ_W };
-    if !(vw > 0.0 && vw.is_finite()) {
-        return max_w;
-    }
-    let avail = if page {
-        if vw <= 600.0 {
-            vw - 48.0
-        } else {
-            vw * 0.75 - opencode_ui::scroller::GUTTER * 0.25
-        }
-    } else {
-        vw - 56.0
-    };
-    avail.clamp(160.0, max_w).round()
 }
 
 fn compute_env_stamp(p: &Pal) -> u64 {
@@ -93,42 +72,6 @@ fn compute_style_stamp(p: &Pal, env_stamp: u64) -> u64 {
     h.finish()
 }
 
-/// Attaches scroll-anchor live rect tracking and one-shot `El::on_mount` reading-place restoration
-/// onto `(viewport, content)` for a virtualized Markdown scroller.
-pub(super) fn attach_scroll_recall<H: FilesHost + 'static>(
-    sid: &str,
-    path: &str,
-    slot: &VirtualSlot,
-    viewport: El,
-    content: El,
-) -> (El, El) {
-    let recall = Rc::clone(&slot.recall);
-    let vdoc = Rc::clone(&slot.doc);
-    let skey = scroll_key(sid, path);
-    let content = content.drawn_rect_into(&recall.content_drawn);
-    let viewport =
-        viewport
-            .drawn_rect_into(&recall.view_drawn)
-            .on_mount(move |_: &mut H, tx: &mut Tx| match recall.on_mount() {
-                AnchorEffect::None => tx.live_only(),
-                AnchorEffect::Restore(SavedScroll::OffsetY(y)) => {
-                    tx.scroll_to_y(skey.clone(), y);
-                    tx.live_only();
-                }
-                AnchorEffect::Restore(SavedScroll::RowAnchor { row, rel_top }) => {
-                    if (row as usize) < vdoc.rows.len() {
-                        let anchor = ScrollAnchor::from_viewport_offset(
-                            vdoc.row_key(row as usize),
-                            f64::from(rel_top),
-                        );
-                        tx.scroll_to_anchor(anchor);
-                    }
-                    tx.live_only();
-                }
-            });
-    (viewport, content)
-}
-
 /// Builds the virtualized Markdown body (with optional leading frontmatter properties) inside the
 /// outer reading column.
 pub(super) fn build_body<H: FilesHost + 'static>(
@@ -147,7 +90,7 @@ pub(super) fn build_body<H: FilesHost + 'static>(
     let fences = Rc::clone(&slot.fences);
     let mount_guard = recall.acquire_mount();
 
-    let read_w = effective_read_width(slot, page);
+    let read_w = cache::effective_read_width(sid, path, slot, page);
     let env_stamp = compute_env_stamp(p);
     let style_stamp = compute_style_stamp(p, env_stamp);
     let paths_rev = paths.map(|c| c.rev);
@@ -236,7 +179,7 @@ pub(super) fn build_body<H: FilesHost + 'static>(
             move |_: &H, row_idx| Cow::Owned(key_vdoc.row_key(row_idx)),
             build_fn,
         )
-        .virtual_rows_version((vdoc.keys_rev, vdoc.doc_rev, vdoc.pane_tag, rune_kit::syntax::web_ready_generation(), rune_kit::mermaid::web_ready_generation()))
+        .virtual_rows_version((vdoc.keys_rev, vdoc.doc_rev, vdoc.pane_tag, read_w.to_bits(), rune_kit::syntax::web_ready_generation(), rune_kit::mermaid::web_ready_generation()))
         .virtual_overscan(BLOCK_OVERSCAN_VP, BLOCK_EDGE_VP)
         .virtual_row_estimates(estimate_fn)
         .virtual_row_estimates_version((vdoc.keys_rev, vdoc.doc_rev, env_stamp, table_layout_stamp))
@@ -307,6 +250,20 @@ fn render_virtual_row<H: FilesHost + 'static>(
     let fence_syntax_state = row_meta
         .fence_piece()
         .map_or((0u8, 0u64), |(fi, ord)| fences.borrow().band_state(fi, ord));
+    // A block that writes an image reads the picture store as the row builds (not when the body
+    // did), which subscribes it, so it builds again as its picture lands. Split table and fence
+    // pieces get none: Rune's Markdown draws only an image that is its own block, and an image
+    // in a table cell stays its alt text in a short document's table too (`lift_image` in
+    // rune-kit's `markdown/parser/builder.rs`).
+    let row_pictures = (vdoc.images
+        && row_meta.table_piece().is_none()
+        && row_meta.fence_piece().is_none()
+        && vdoc
+            .body_str(doc.text())
+            .and_then(|body| body.get(row_meta.src_range()))
+            .is_some_and(super::index::writes_image))
+    .then(|| super::FilePictures::new(host, &ctx.sid))
+    .flatten();
     let row_memo_key = vdoc.row_key(row_idx);
     let memo_stamp = (
         vdoc.keys_rev,
@@ -319,10 +276,10 @@ fn render_virtual_row<H: FilesHost + 'static>(
         match_range.start,
         match_range.end,
         active_in_row,
-        fence_syntax_state,
+        (fence_syntax_state, row_pictures.as_ref().map(super::FilePictures::version)),
     );
 
-    let live_rect = recall.row_live(row_idx as u32);
+    let row_yh = recall.row_yh(row_idx as u32);
     let heights_ref = Rc::clone(heights);
     let env_stamp = ctx.env_stamp;
 
@@ -417,6 +374,7 @@ fn render_virtual_row<H: FilesHost + 'static>(
                 block_keys,
                 inherited_dir: row_meta.inherited_dir(),
                 join_outer_selection: true,
+                pictures: row_pictures,
             },
         )
     });
@@ -426,14 +384,13 @@ fn render_virtual_row<H: FilesHost + 'static>(
     } else {
         col().w_full().child(inner)
     };
-    shell
-        .drawn_rect_into(&live_rect)
-        .on_layout_any(move |rect, tx| {
-            if let Ok(mut tbl) = heights_ref.try_borrow_mut() {
-                tbl.record(env_stamp, rect[2], row_idx, rect[3]);
-            }
-            tx.live_only();
-        })
+    shell.on_layout_any(move |rect, tx| {
+        row_yh.set((rect[1], rect[3]));
+        if let Ok(mut tbl) = heights_ref.try_borrow_mut() {
+            tbl.record(env_stamp, rect[2], row_idx, rect[3]);
+        }
+        tx.live_only();
+    })
 }
 
 fn truncated_copy_fallback(vdoc: &VirtualDoc, sel: &TextSelection) -> Option<String> {
@@ -677,15 +634,17 @@ pub(super) fn wrap_scroller<H: FilesHost + 'static>(
             .items_center()
             .py(pad_y)
             .child(column.items_center().child(body.w_full().max_w(768.0)));
-        let (viewport, content) = match virtual_slot {
-            Some(slot) => attach_scroll_recall::<H>(sid, path, slot, viewport, content),
-            None => (viewport, content),
-        };
         // `scrollbar-gutter: stable` (`document-surface.css:23-26`): the bar's 8 pt gutter is there
         // whether or not the document overflows, inside the sheet's right edge.
-        let scroll = opencode_ui::scroller::scroller(key)
-            .stable_gutter()
-            .build::<H>(p, viewport, content);
+        let build = |vp, ct| {
+            opencode_ui::scroller::scroller(key)
+                .stable_gutter()
+                .build::<H>(p, vp, ct)
+        };
+        let scroll = match virtual_slot {
+            Some(slot) => cache::attach_scroll_recall::<H>(sid, path, slot, page, viewport, content, build),
+            None => build(viewport, content),
+        };
         // `min-height: 100%`: the sheet runs to the view's foot however short the text.
         let sheet = col()
             .key("artifact-markdown-page")
@@ -731,11 +690,11 @@ pub(super) fn wrap_scroller<H: FilesHost + 'static>(
         .pt(20.0)
         .pb(48.0)
         .child(body.w_full().max_w(super::READ_W));
-    let (viewport, content) = match virtual_slot {
-        Some(slot) => attach_scroll_recall::<H>(sid, path, slot, viewport, content),
-        None => (viewport, content),
-    };
-    opencode_ui::scroller::scroller(key).build::<H>(p, viewport, content)
+    let build = |vp, ct| opencode_ui::scroller::scroller(key).build::<H>(p, vp, ct);
+    match virtual_slot {
+        Some(slot) => cache::attach_scroll_recall::<H>(sid, path, slot, page, viewport, content, build),
+        None => build(viewport, content),
+    }
 }
 
 /// The rendered file's top edge: text scrolled up under the toolbar (or a page's sheet edge)

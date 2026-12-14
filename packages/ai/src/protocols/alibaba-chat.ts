@@ -55,7 +55,7 @@ export const protocol = Protocol.extend(OpenAIChat.protocol, {
   from: Effect.fn("AlibabaChat.fromRequest")(function* (req) {
     const opts = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(req.native ?? {})
     return {
-      ...(yield* OpenAIChat.fromRequest(req, { cacheControl: cacheControl() })),
+      ...(yield* OpenAIChat.fromRequest(req, { cacheControl: cacheControl(), audioData: "data-url" })),
       enable_thinking: opts.enableThinking,
       // Alibaba also rejects an explicit budget that is not below `max_completion_tokens`.
       thinking_budget:

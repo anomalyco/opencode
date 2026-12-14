@@ -12,7 +12,8 @@ home=$(mktemp -d "${TMPDIR:-/tmp}/opencode-rune-smoke.XXXXXX")
 pid=
 trap '[ -z "$pid" ] || kill -KILL "$pid" 2>/dev/null || true; rm -rf "$home"' EXIT HUP INT TERM
 
-exe="$bundle/Contents/MacOS/opencode-desktop"
+exe_name=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$bundle/Contents/Info.plist" 2>/dev/null || printf 'opencode-desktop')
+exe="$bundle/Contents/MacOS/$exe_name"
 [ -x "$exe" ] || { echo "Missing executable $exe" >&2; exit 1; }
 
 if [ "${OPENCODE_RUNE_SMOKE_HEADLESS:-0}" = "1" ]; then
@@ -23,76 +24,7 @@ if [ "${OPENCODE_RUNE_SMOKE_HEADLESS:-0}" = "1" ]; then
   }
   [ -s "$home/no-server.png" ] || { echo "Expected non-empty $home/no-server.png" >&2; exit 1; }
   echo "OpenCode (Rune) rendered headless snapshot from $bundle."
-  # Headless motion-gate check on timeline disclosures (thinking toggle + tool row fold).
-  run_motion_gate() {
-    name=$1
-    story=$2
-    variant=$3
-    dur=$4
-    gate="$home/motion-$name.gate.txt"
-    tree="$home/motion-$name.tree.json"
-    log="$home/motion-$name.log"
-    if [ -n "$variant" ]; then
-      RUNE_MOTION_GATE="$gate" HOME="$home" "$exe" --server http://127.0.0.1:9 \
-        --playground "$story" --variant "$variant" --size 1280x800 --fps 60 --duration "$dur" --tree "$tree" \
-        > "$log" 2>&1 || {
-          cat "$log" >&2 || true
-          echo "OpenCode (Rune) headless motion gate ($story / $variant) failed" >&2
-          exit 1
-        }
-    else
-      RUNE_MOTION_GATE="$gate" HOME="$home" "$exe" --server http://127.0.0.1:9 \
-        --playground "$story" --size 1280x800 --fps 60 --duration "$dur" --tree "$tree" \
-        > "$log" 2>&1 || {
-          cat "$log" >&2 || true
-          echo "OpenCode (Rune) headless motion gate ($story) failed" >&2
-          exit 1
-        }
-    fi
-    [ -f "$gate" ] || { echo "Expected $gate from $story" >&2; exit 1; }
-    if [ -s "$gate" ]; then
-      echo "Motion gate summary for $story:"
-      cat "$gate"
-      bad="$home/motion-$name.fail.txt"
-      awk '
-        {
-          kind = $1
-          elem = $2
-          frame = -1
-          if (match($0, /@[0-9]+/)) {
-            frame = substr($0, RSTART + 1, RLENGTH - 1) + 0
-          }
-          if (kind == "pixel-jitter" ||
-              kind == "pinned-tail-jitter" ||
-              kind == "fold-header-overlap" ||
-              kind == "scroll-fight" ||
-              kind == "reversal" ||
-              kind == "never-settles") {
-            print
-            next
-          }
-          if (frame >= 10 && kind == "ink-overlap" && index($0, "label/sheen") == 0) {
-            print
-            next
-          }
-          if (frame >= 10 && kind == "jump" && elem !~ /\.reel$/ && elem !~ /\/words$/) {
-            print
-            next
-          }
-        }
-      ' "$gate" > "$bad"
-      if [ -s "$bad" ]; then
-        echo "OpenCode (Rune) motion gate regressions for $story:" >&2
-        cat "$bad" >&2
-        exit 1
-      fi
-    fi
-  }
-  run_motion_gate thinking "Timeline/Thinking toggle" "Fold above prompt" 3.6
-  run_motion_gate tool-fold "Timeline/Tool row fold" "" 5.2
-  run_motion_gate compacted-fold "Timeline/Compacted summary" "Expand and collapse" 3.6
-  run_motion_gate compacted-prepend "Timeline/Compacted summary" "Older page lands while stuck" 3.6
-  echo "OpenCode (Rune) headless motion gate passed (Timeline/Thinking toggle, Timeline/Tool row fold, Timeline/Compacted summary)."
+  # Motion audits are excluded per packages/desktop/AGENTS.md ("No tests ... no motion audits").
   # Check the lazy office-engine configuration (or installed sidecar handshake).
   HOME="$home" "$exe" --office-check > "$home/office.log" 2>&1 || {
     cat "$home/office.log" >&2 || true

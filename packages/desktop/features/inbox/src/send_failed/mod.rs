@@ -58,6 +58,8 @@ pub trait SendFailedHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback
     fn transcripts(&self) -> &HashMap<String, Transcript>;
     /// Mutable session transcripts.
     fn transcripts_mut(&mut self) -> &mut HashMap<String, Transcript>;
+    /// Removes message `id` from `session`'s transcript, dropping an empty un-synced shell.
+    fn remove_transcript_echo(&mut self, session: &str, id: &str) { store::remove_transcript_echo(self, session, id); }
 
     /// Stable window identifier used to adopt legacy per-window outbox rows on open.
     fn window_id(&self) -> &str { "" }
@@ -76,6 +78,14 @@ pub trait SendFailedHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback
     fn is_reconnect_down(&self) -> bool { false }
     /// Active live OpenCode server client, if connected to a live server.
     fn live_server(&self) -> Option<Server>;
+    /// Stable outbox storage key (`"sidecar"` for the managed local sidecar, else `server.base`).
+    fn outbox_server(&self) -> Option<String> { self.live_server().map(|s| s.base) }
+    /// Positively-owned legacy managed-sidecar URLs and whether `DEFAULT_SERVER` hashes may adopt.
+    fn outbox_sidecar_adopt(&self) -> (Vec<String>, bool) { (Vec::new(), false) }
+    /// Records the live managed sidecar URL for exact adoption after a future port change.
+    fn note_outbox_sidecar_url(&mut self, _url: &str) {}
+    /// Whether `session`'s resident transcript is still an un-synced cold boot preview.
+    fn is_transcript_cold(&self, _session: &str) -> bool { false }
     /// Whether the live server connection permits sending prompts (`allow_send`).
     fn live_allow_send(&self) -> bool { false }
     /// Live server write channel sender, if connected and writable.
@@ -238,7 +248,7 @@ impl Log {
     /// Non-mutating O(1) tri-state readiness probe for parked server halves (`inbox.sends` +
     /// `inbox.outbox`), scoped to this server's own mailbox and completed receipt checks.
     pub fn parked_readiness(&self, server_base: Option<&str>, now: f64) -> OutboxReadiness {
-        let base = server_base.or_else(|| self.store.server());
+        let base = self.store.server().or(server_base);
         if base.is_some_and(store::has_mail_for)
             || self.store.has_ready_read()
             || self.restores.iter().any(|r| r.ready())
@@ -520,12 +530,7 @@ fn send_effect(host: &mut dyn SendFailedHost, id: &str, effect: Effect) {
                 opencode_platform::telemetry::send_receipt(&session, id, "accepted", 0);
                 host.unsent_mut().retry = Retry::Ready;
             }
-            if late {
-                host.toast_say(
-                    "Message already sent".into(),
-                    "The server received it before your change.".into(),
-                );
-            }
+            if late { host.toast_say(opencode_i18n::t!("rune.sendFailed.alreadySent.title").into(), opencode_i18n::t!("rune.sendFailed.alreadySent.description").into()); }
         }
         Effect::Slow => {}
     }
@@ -643,10 +648,10 @@ fn apply_receipts(host: &mut dyn SendFailedHost, session: &str, batch: receipt::
         }
         let found = match result {
             Ok(receipt::Receipt::Delivered(message)) => {
-                host.transcripts_mut().entry(session.to_owned()).or_insert_with(|| Transcript::new(session.to_owned(), vec![])).merge(vec![*message]);
-                if let Some(inbox) = host.inboxes_mut().get_mut(session) {
-                    inbox.remove(&id);
+                if host.transcripts().contains_key(session) && let Some(t) = host.transcripts_mut().get_mut(session) {
+                    t.merge(vec![*message]);
                 }
+                if let Some(inbox) = host.inboxes_mut().get_mut(session) { inbox.remove(&id); }
                 Found::Arrived
             }
             Ok(receipt::Receipt::Admitted(items)) => {
@@ -656,13 +661,9 @@ fn apply_receipts(host: &mut dyn SendFailedHost, session: &str, batch: receipt::
                 let admitted = inbox.item_revision(&id) == Some(since);
                 let kept = host.unsent().keep_in_inbox(session, dropped);
                 if !kept.is_empty() && let Some(inbox) = host.inboxes_mut().get_mut(session) {
-                    for item in kept {
-                        inbox.upsert(item);
-                    }
+                    for item in kept { inbox.upsert(item); }
                 }
-                if admitted {
-                    admitted_send(host, &id);
-                }
+                if admitted { admitted_send(host, &id); }
                 continue;
             }
             Ok(receipt::Receipt::Missing) => Found::Missing,
@@ -694,9 +695,7 @@ pub fn judge_sends_by_inbox(host: &mut dyn SendFailedHost, session: &str, ids: &
 }
 
 fn move_to_inbox(host: &mut dyn SendFailedHost, sent: &Sent, skip_existing: bool) {
-    if let Some(t) = host.transcripts_mut().get_mut(&sent.session) {
-        t.messages.retain(|m| m.id() != sent.id);
-    }
+    host.remove_transcript_echo(&sent.session, &sent.id);
     let inbox = host.inboxes_mut().entry(sent.session.clone()).or_default();
     if skip_existing && inbox.items.iter().any(|item| item.id == sent.id) {
         return;
@@ -760,16 +759,17 @@ pub fn accept_send(host: &mut dyn SendFailedHost, id: &str) -> bool {
 /// Shows prompt `id` as failed where it was: out of the inbox, its bubble in the timeline.
 fn fail_send(host: &mut dyn SendFailedHost, id: &str) {
     let Some(sent) = host.unsent().get(id).cloned() else { return };
-    if let Some(i) = host.inboxes_mut().get_mut(&sent.session) {
-        i.remove(id);
-    }
-    let t = host.transcripts_mut().entry(sent.session.clone()).or_insert_with(|| Transcript::new(sent.session.clone(), vec![]));
-    if !t.messages.iter().any(|m| m.id() == id) {
+    if let Some(i) = host.inboxes_mut().get_mut(&sent.session) { i.remove(id); }
+    let has_t = host.transcripts().contains_key(&sent.session) && !host.is_transcript_cold(&sent.session);
+    let show_new = host.is_session_here(&sent.session) && (sent.creates() || host.is_session_starting(&sent.session));
+    if (has_t || show_new) && !host.transcripts().get(&sent.session).is_some_and(|t| t.contains_id(id)) {
+        let t = host.transcripts_mut().entry(sent.session.clone()).or_insert_with(|| Transcript::new(sent.session.clone(), vec![]));
         t.messages.push(Message::User { id: id.into(), text: sent.draft.text.clone().into() });
+        t.bump_structural_rev();
     }
     host.retain_echoes_without(id);
     if !sent.journaled {
-        host.toast_fail(opencode_i18n::t!("prompt.toast.promptSendFailed.title").into(), sent.why().into());
+        host.toast_fail(opencode_i18n::t!("prompt.toast.promptSendFailed.title").into(), reason::localize(sent.why()).into());
     }
 }
 

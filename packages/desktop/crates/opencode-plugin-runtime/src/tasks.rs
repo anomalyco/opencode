@@ -140,6 +140,15 @@ mod native {
         ON_IDLE.set(on_idle).ok();
     }
 
+    /// Optional host allocator thread-tagging callback (e.g. `procwatch::alloc::tag_thread`)
+    /// applied once when each elastic plugin worker thread starts.
+    static THREAD_TAG: OnceLock<fn(&'static str)> = OnceLock::new();
+
+    /// Registers the once-per-process worker thread-tagging callback (idempotent; first caller wins).
+    pub fn configure_thread_tag(tag: fn(&'static str)) {
+        THREAD_TAG.set(tag).ok();
+    }
+
     /// Explicit state machine tracking a worker's post-job heap-collection grace and idle
     /// retirement deadline.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -343,6 +352,9 @@ mod native {
     }
 
     fn work(shared: &SharedQueue) {
+        if let Some(tag) = THREAD_TAG.get() {
+            tag("desktop.plugins");
+        }
         let mut guard = WorkerGuard { shared, armed: true };
         let mut state = WorkerState::Clean { exit_at: rune::time::now() + IDLE_EXIT_DELAY };
         loop {
@@ -399,7 +411,7 @@ mod native {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::configure_on_idle;
+pub use native::{configure_on_idle, configure_thread_tag};
 
 /// Writes a plugin host log line from a worker: stderr can block (redirected to a file, it
 /// held the app's thread for hundreds of milliseconds), so the app's thread never writes it.

@@ -19,6 +19,31 @@ fn host_is_wayland() -> bool {
     })
 }
 
+/// Normalized logical key identity for swallowing matching key-ups after an intercepted shortcut
+/// key-down, even if modifiers (`Ctrl`/`Cmd`/`Shift`) are released first. Matches logical keys
+/// only (`rune::KeyEvent` carries no physical scancode, so non-Latin layouts releasing `Ctrl`
+/// before the character key may still emit a logical key-up).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum SuppressedKey {
+    Char(char),
+    Insert,
+    Delete,
+}
+
+fn suppressed_key_for(key: &Key) -> Option<SuppressedKey> {
+    match key {
+        Key::Command(c) => Some(SuppressedKey::Char(c.to_ascii_lowercase())),
+        Key::Text(s) => {
+            let mut chars = s.chars();
+            let ch = chars.next()?;
+            chars.next().is_none().then_some(SuppressedKey::Char(ch.to_ascii_lowercase()))
+        }
+        Key::Insert => Some(SuppressedKey::Insert),
+        Key::Delete => Some(SuppressedKey::Delete),
+        _ => None,
+    }
+}
+
 /// Result of forwarding a keyboard event to a browser tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum KeyForward {
@@ -57,6 +82,21 @@ impl BrowserHost {
         self.send(HostMsg::PasteText { tab_id, text: text.to_owned() });
     }
 
+    /// Confirms that the host wrote a cut selection to the OS clipboard so the engine may delete it.
+    pub fn confirm_cut(&mut self, tab_id: u64, token: u64) {
+        let known = self.has_tab(tab_id) || self.popup_tab_id() == Some(tab_id);
+        if !known {
+            return;
+        }
+        self.send(HostMsg::ConfirmCut { tab_id, token });
+    }
+
+    /// Reports whether the host wrote a page `navigator.clipboard.writeText()` payload to the OS
+    /// clipboard so the engine can settle the originating page `Promise` (#70903).
+    pub fn confirm_clipboard_write(&mut self, tab_id: u64, token: u64, ok: bool) {
+        self.send(HostMsg::ConfirmClipboardWrite { tab_id, token, ok });
+    }
+
     pub fn ime(&mut self, ime: &Ime) -> bool {
         let Some(tab_id) = self.popup_tab_id().filter(|_| self.popup_focused()).or(self.focused_tab) else {
             return false;
@@ -77,9 +117,25 @@ impl BrowserHost {
         }
     }
 
+    pub(crate) fn clear_suppressed_keys(&mut self) {
+        self.suppressed_keys.clear();
+    }
+
+    fn record_suppressed_key(&mut self, key: &Key) {
+        if let Some(sk) = suppressed_key_for(key) {
+            self.suppressed_keys.insert(sk);
+        }
+    }
+
     pub(crate) fn forward_key(&mut self, tab_id: u64, ev: &KeyEvent, down: bool) -> KeyForward {
         if self.tab(tab_id).is_some_and(|t| t.prompts.has_blocking_modal()) {
             return KeyForward::Ignored;
+        }
+        if !down
+            && let Some(sk) = suppressed_key_for(&ev.key)
+            && self.suppressed_keys.remove(&sk)
+        {
+            return KeyForward::Forwarded;
         }
         if ev.key == Key::Escape
             && !(ev.mods.ctrl || ev.mods.cmd || ev.mods.alt || ev.mods.shift)
@@ -102,49 +158,107 @@ impl BrowserHost {
             }
             return KeyForward::Forwarded;
         }
+        let no_extra_mods =
+            !ev.mods.alt && if cfg!(target_os = "macos") { !ev.mods.ctrl } else { !ev.mods.logo };
         if self.uses_host_clipboard() {
-            if ev.key == Key::Delete && ev.mods.shift && !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt {
+            if ev.key == Key::Delete
+                && ev.mods.shift
+                && !ev.mods.ctrl
+                && !ev.mods.cmd
+                && !ev.mods.alt
+                && !ev.mods.logo
+            {
                 if down {
+                    self.record_suppressed_key(&ev.key);
                     self.send(HostMsg::CopySelection { tab_id, cut: true });
                 }
                 return KeyForward::Forwarded;
             }
-            if down && let Key::Command(c) = ev.key && !ev.mods.alt {
-                match c {
+            if ev.key == Key::Insert
+                && ev.mods.ctrl
+                && !ev.mods.shift
+                && !ev.mods.alt
+                && !ev.mods.logo
+            {
+                if down {
+                    self.record_suppressed_key(&ev.key);
+                    self.send(HostMsg::CopySelection { tab_id, cut: false });
+                }
+                return KeyForward::Forwarded;
+            }
+            if ev.key == Key::Insert
+                && ev.mods.shift
+                && !ev.mods.ctrl
+                && !ev.mods.cmd
+                && !ev.mods.alt
+                && !ev.mods.logo
+            {
+                if down {
+                    self.record_suppressed_key(&ev.key);
+                    return KeyForward::PasteHost;
+                }
+                return KeyForward::Forwarded;
+            }
+            if let Key::Command(c) = ev.key
+                && no_extra_mods
+            {
+                match c.to_ascii_lowercase() {
                     'c' if !ev.mods.shift => {
-                        self.send(HostMsg::CopySelection { tab_id, cut: false });
+                        if down {
+                            self.record_suppressed_key(&ev.key);
+                            self.send(HostMsg::CopySelection { tab_id, cut: false });
+                        }
                         return KeyForward::Forwarded;
                     }
                     'x' if !ev.mods.shift => {
-                        self.send(HostMsg::CopySelection { tab_id, cut: true });
+                        if down {
+                            self.record_suppressed_key(&ev.key);
+                            self.send(HostMsg::CopySelection { tab_id, cut: true });
+                        }
                         return KeyForward::Forwarded;
                     }
-                    'v' => return KeyForward::PasteHost,
+                    'v' => {
+                        if down {
+                            self.record_suppressed_key(&ev.key);
+                            return KeyForward::PasteHost;
+                        }
+                        return KeyForward::Forwarded;
+                    }
                     _ => {}
                 }
             }
         }
-        if down && let Key::Command(c) = ev.key {
-            let cmd = match c {
-                'a' => Some("select_all"),
-                'c' => Some("copy"),
+        if let Key::Command(c) = ev.key
+            && no_extra_mods
+        {
+            let lc = c.to_ascii_lowercase();
+            if lc == 'r' {
+                if down {
+                    self.record_suppressed_key(&ev.key);
+                    if ev.mods.shift {
+                        self.reload_ignore_cache(tab_id);
+                    } else {
+                        self.reload(tab_id);
+                    }
+                    return KeyForward::StateChanged;
+                }
+                return KeyForward::Forwarded;
+            }
+            let cmd = match lc {
+                'a' if !ev.mods.shift => Some("select_all"),
+                'c' if !ev.mods.shift => Some("copy"),
                 'v' if ev.mods.shift && self.caps.host_clipboard() => Some("paste_plain"),
-                'v' => Some("paste"),
-                'x' => Some("cut"),
+                'v' if !ev.mods.shift => Some("paste"),
+                'x' if !ev.mods.shift => Some("cut"),
                 'z' if ev.mods.shift => Some("redo"),
                 'z' => Some("undo"),
-                'r' if ev.mods.shift => {
-                    self.reload_ignore_cache(tab_id);
-                    return KeyForward::StateChanged;
-                }
-                'r' => {
-                    self.reload(tab_id);
-                    return KeyForward::StateChanged;
-                }
                 _ => None,
             };
             if let Some(cmd) = cmd {
-                self.send(HostMsg::EditCmd { tab_id, cmd: cmd.into() });
+                if down {
+                    self.record_suppressed_key(&ev.key);
+                    self.send(HostMsg::EditCmd { tab_id, cmd: cmd.into() });
+                }
                 return KeyForward::Forwarded;
             }
         }

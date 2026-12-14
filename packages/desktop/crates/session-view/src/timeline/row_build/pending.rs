@@ -7,7 +7,7 @@ use rune::{El, col};
 use super::RowShell;
 use super::super::group_hash::RowMemoContext;
 use super::super::stamp_cache::{self, CacheWrite, TimelineRowCtx};
-use super::super::{Place, Projection, RowSpec, parts, turn_of, user_bubble};
+use super::super::{Place, Projection, PromptPosition, RowSpec, parts, turn_of, user_bubble};
 use crate::TimelineHost;
 use crate::palette::Pal;
 
@@ -18,8 +18,13 @@ pub(super) struct PromptLayout {
     pub(super) top: f32,
 }
 
+pub(super) fn position(proj: &Projection, id: &str) -> PromptPosition {
+    if parts::pending_tail(proj) == Some(id) { PromptPosition::PendingTail } else { PromptPosition::Pending }
+}
+
 struct MemoPromptFold {
     fold: crate::fold::Fold,
+    clearance: u32,
     flags: [bool; 6],
     quotes_spring: (u64, Option<[u32; 2]>),
 }
@@ -70,6 +75,7 @@ fn memo_prompt_fold<S: TimelineHost>(
     (
         MemoPromptFold {
             fold: crate::fold::Fold { viewport, past },
+            clearance: if fold_user && (open || shutting) { crate::jump::prompt_clearance(s, session).to_bits() } else { 0 },
             flags: [past, fold_user, prompt_present, open, shutting, ctx.springing],
             quotes_spring: (quotes, fold_spring),
         },
@@ -140,7 +146,7 @@ impl RowSpec {
             text,
             ([above, below, ctx.smooth_timeline, ctx.assistive], pf.flags),
             pf.quotes_spring,
-            [pf.fold.viewport.to_bits(), top.to_bits(), crate::fold::pin_inset(s).to_bits()],
+            [pf.fold.viewport.to_bits(), top.to_bits(), pf.clearance],
             (s.user_status_version(id), md_aux),
             (turn, more),
         );
@@ -150,7 +156,7 @@ impl RowSpec {
         }
         Some(self.memo_row_hashed(p, shell, ver_hash, || {
             let run = Place { above, below, top, fold: pf.fold };
-            self.wrap_turn(s, turn, more, &text_cow, user_bubble(s, p, &t.session, id, &text_cow, run, 0.0, false, None))
+            self.wrap_turn(s, turn, more, &text_cow, user_bubble(s, p, &t.session, id, &text_cow, run, 0.0, PromptPosition::Delivered, None))
         }))
     }
 
@@ -163,7 +169,7 @@ impl RowSpec {
         ctx: &TimelineRowCtx,
         cx: &RowMemoContext<'_>,
         shell: Option<RowShell<'_>>,
-        (id, layout): (&str, PromptLayout),
+        (id, layout, position): (&str, PromptLayout, PromptPosition),
     ) -> Option<El> {
         let PromptLayout { above, below, top } = layout;
         let item = s.inbox_for(&t.session).and_then(|i| i.items.iter().find(|i| i.id == id))?;
@@ -177,14 +183,15 @@ impl RowSpec {
             cx.base,
             id,
             label.as_str(),
+            position,
             ([above, below, ctx.smooth_timeline], pf.flags),
             pf.quotes_spring,
-            [pf.fold.viewport.to_bits(), top.to_bits(), crate::fold::pin_inset(s).to_bits()],
-            (s.user_status_version(id), md_aux),
+            [pf.fold.viewport.to_bits(), top.to_bits(), pf.clearance],
+            ((position != PromptPosition::PendingTail).then(|| s.user_status_version(id)), md_aux),
         );
         Some(self.memo_row(p, shell, stamp_cache::TAG_PENDING, ver, || {
             let run = Place { above, below, top, fold: pf.fold };
-            self.wrap(s, user_bubble(s, p, &t.session, id, &label, run, 0.0, true, None))
+            self.wrap(s, user_bubble(s, p, &t.session, id, &label, run, 0.0, position, None))
         }))
     }
 
@@ -195,9 +202,10 @@ impl RowSpec {
         ctx: &TimelineRowCtx,
         cx: &RowMemoContext<'_>,
         shell: Option<RowShell<'_>>,
+        id: Option<&str>,
     ) -> El {
-        let ver = (cx.base, ctx.reduced_motion, ctx.smooth_timeline);
-        self.memo_row(p, shell, stamp_cache::TAG_PENDING_FOOTER, ver, || self.wrap(s, parts::pending_footer_row(s, p)))
+        let ver = (cx.base, ctx.reduced_motion, ctx.smooth_timeline, id.map(|id| (id, s.user_status_version(id))));
+        self.memo_row(p, shell, stamp_cache::TAG_PENDING_FOOTER, ver, || self.wrap(s, parts::pending_footer_row(s, p, id)))
     }
 
     pub(super) fn build_user_unmemoized<S: TimelineHost>(
@@ -224,7 +232,7 @@ impl RowSpec {
             &text_cow,
             run,
             glow,
-            false,
+            PromptPosition::Delivered,
             crate::user_parts::quotes_on_message(s, p, &t.session, id, &text_cow, false),
         );
         if !s.assistive() {
@@ -239,6 +247,7 @@ impl RowSpec {
         p: &Pal,
         t: &Transcript,
         id: &str,
+        position: PromptPosition,
         layout: PromptLayout,
     ) -> El {
         let PromptLayout { above, below, top } = layout;
@@ -249,7 +258,7 @@ impl RowSpec {
                 let label = if cards.is_some() { item.text.clone() } else { s.pending_steer_label(item) };
                 let fold = unmemoized_prompt_fold(s, &t.session, id, &label);
                 let run = Place { above, below, top, fold };
-                user_bubble(s, p, &t.session, id, &label, run, 0.0, true, cards)
+                user_bubble(s, p, &t.session, id, &label, run, 0.0, position, cards)
             }
             None => col(),
         };

@@ -786,9 +786,7 @@ impl App {
             self.sidebar_inbox.branches.enqueue(&server, [dir.clone()]);
             *self.default_dir = dir;
         }
-        *self.opening = None;
-        let draft_id = self.open_draft_tab();
-        crate::shell::navigation::list::reveal_draft(self, &draft_id, tx);
+        self.new_draft_tab(tx);
         if self.fixture_run.stage.is_none() && auto_focus_composer(tx) { self.composer.focused = true; }
         tx.settle();
     }

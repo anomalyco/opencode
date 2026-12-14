@@ -51,9 +51,9 @@ pub use host::{
 };
 pub use links::{Link, ReplyFileClick, click_reply_link, link_directory, open_link, open_reply_link};
 pub use markdown::{
-    MdView, PreviewMode, PreviewModeEvent, READ_ICON, READ_W, WRAP_STORAGE_KEY, WRAP_STORAGE_NS,
-    WrapPrefs, file_find_step, scroll_to_heading, set_file_wrap, sync_rendered_find,
-    toggle_rendered,
+    MdView, Pictures, PreviewMode, PreviewModeEvent, READ_ICON, READ_W, ReadPicture,
+    WRAP_STORAGE_KEY, WRAP_STORAGE_NS, WrapPrefs, file_find_step, scroll_to_heading,
+    set_file_wrap, sync_rendered_find, toggle_rendered,
 };
 pub use ops::{
     apply_reply, ensure_file_loaded, ensure_workspace_files, execute_job, filtered_files,
@@ -537,6 +537,8 @@ pub struct FilesPane {
     pub(crate) shown_side_open: bool,
     /// Last settled [`FilesHost::visibility_stamp`] for zero-alloc quiet `poll_files` ticks.
     pub(crate) last_vis_stamp: std::cell::Cell<Option<u64>>,
+    /// Pending image/cache trims deferred while route side effects are armed.
+    pub(crate) deferred_trims: std::cell::Cell<poll::TrimDeferred>,
     /// Last observed set of concrete visible `file:` tabs across `Side`, `Split`, `Bottom`, narrow.
     pub(crate) shown_visible: Vec<(String, String)>,
     /// The session on screen last, so one that comes to show reads what changed meanwhile.
@@ -606,6 +608,7 @@ impl Default for FilesPane {
             shown_watched: None,
             shown_side_open: false,
             last_vis_stamp: std::cell::Cell::new(None),
+            deferred_trims: std::cell::Cell::new(poll::TrimDeferred::None),
             shown_visible: Vec::new(),
             shown_session: None,
             shown_tree: None,

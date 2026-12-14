@@ -15,9 +15,9 @@
 //! or opens mid-stream loses nothing: the events wait in the peer, not in a window. A window
 //! that changes the copy from what only it heard (its own reads' replies, a press of Stop)
 //! marks it ([`touch`]), and the others draw it when its turn ends. The app's server runtime
-//! (`servers::runtime`) holds each listed server's peer, so it lives as long as the server is
-//! listed, with or without windows; a window works against one server at a time, and its halves
-//! of the others keep what they read before joining (`stash`, `unstash`).
+//! (`servers::runtime`) shares each listed server's peer while at least one window remains a
+//! member and drops it when the last window leaves; a window works against one server at a time,
+//! and its halves of the others keep what they read before joining (`stash`, `unstash`).
 
 #![forbid(unsafe_code)]
 
@@ -33,7 +33,7 @@ use rune::Tracked;
 mod heard;
 mod vault;
 
-pub use heard::heard;
+pub use heard::{discard_member_backlog, discard_server_backlog, heard, stream_gap_stats, take_resync_owed};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use vault::browser_rpc_ver;
@@ -56,7 +56,10 @@ struct Member {
     wake: Option<rune::Waker>,
     /// Stream events applied to the copy that it hasn't reacted to yet, in order.
     heard: VecDeque<Rc<Heard>>,
+    /// Sibling fan-out batches accumulated in `heard` since this member last drained empty.
+    unpolled_batches: u64,
     view: View,
+    resync_owed: bool,
     /// Whether this window's plugins (or fixture recorder) currently listen for
     /// `session.tool.progress` metadata; updated on `join`, `leave`, and `heard`.
     wants_tool_progress_meta: bool,
@@ -72,6 +75,9 @@ struct Stream {
     events: EventReceiver,
     /// Events drained and coalesced from `events` awaiting `apply_shared` within frame budgets.
     pending: RefCell<VecDeque<Incoming>>,
+    /// Unpolled delivery batches transferred from `events` into `pending` that have not yet
+    /// finished applying (`0` once `pending` drains empty or is discarded).
+    pending_unpolled: Cell<u64>,
 }
 
 /// One server's shared data and stream, held by its windows.
@@ -119,7 +125,7 @@ impl ServerPeer {
     pub(crate) fn has_pending_events(&self, token: u64) -> bool {
         self.stream.events.has_pending()
             || !self.stream.pending.borrow().is_empty()
-            || self.members.borrow().iter().any(|m| m.token == token && !m.heard.is_empty())
+            || self.members.borrow().iter().any(|m| m.token == token && (!m.heard.is_empty() || m.resync_owed))
     }
 
     /// Approximate heap bytes retained by queued SSE events (`stream.events`, `stream.pending`)
@@ -250,6 +256,11 @@ impl Link {
     /// Whether this server's known session list contains `sid` without swapping or subscribing.
     pub(crate) fn has_session_untracked(&self, sid: &str) -> bool {
         self.with_vault_data(|d| Tracked::untracked(&d.sessions).iter().any(|s| s.id == sid)).unwrap_or(false)
+    }
+
+    /// Read independently of inbox readiness, which can mask a future timeout.
+    pub(crate) fn next_stop_timeout(&self, now_ms: i64) -> Option<f64> {
+        self.with_vault_data(|d| Tracked::untracked(&d.stops).next_timeout(now_ms)).flatten()
     }
 
     /// Non-swapping O(1) tri-state readiness over parked `stops`, `unsent`, and `recent_reload`,
@@ -429,7 +440,9 @@ fn push_member(
         token,
         wake,
         heard: VecDeque::new(),
+        unpolled_batches: 0,
         view: View::Current,
+        resync_owed: false,
         wants_tool_progress_meta,
         wants_tool_event_data,
     });
@@ -574,12 +587,12 @@ pub fn join(s: &mut App, wake: Option<rune::Waker>) {
             };
             let peer = Rc::new(ServerPeer {
                 vault: RefCell::new(vault),
-                stream: Stream { hub, events, pending: RefCell::default() },
+                stream: Stream { hub, events, pending: RefCell::default(), pending_unpolled: Cell::new(0) },
                 members: RefCell::default(),
                 wakers,
                 #[cfg(not(target_arch = "wasm32"))] browser_rpc_ver: Cell::new(0),
             });
-            // The runtime holds it while the server is listed, whatever windows come and go.
+            // The runtime shares it across windows while at least one window remains a member.
             crate::servers::runtime::keep_peer(&key, &peer);
             peer
         }
@@ -589,26 +602,69 @@ pub fn join(s: &mut App, wake: Option<rune::Waker>) {
     **s.store = Link { peer: Some(peer), token, edit: Edit::Dirty, ..Default::default() };
 }
 
-/// What a window has read of its server and can show without it: its projects, sessions and
-/// loaded transcripts, copied out of the copy.
+/// What a window has read of its server and can show without it: its projects, sessions,
+/// loaded transcripts, and cold/unexhausted history provenance, copied out of the copy.
 pub struct Reading {
     recent_page: crate::recent_page::Page,
     projects: Vec<Project>,
     sessions: Vec<SessionInfo>,
     transcripts: HashMap<String, Transcript>,
+    /// Retained transcripts whose pagination history was not `History::Exhausted` before server
+    /// replacement (`session_id -> has_older` for `cold_transcripts`).
+    cold_transcripts: HashMap<String, bool>,
 }
 
 /// The window's reading of its server, before its half is replaced (the server signed us out,
 /// moved, or signed back in): what it read stays on screen instead of going with the copy.
 pub fn reading(s: &App) -> Reading {
-    Reading { recent_page: (*s.recent_page).clone(), projects: (*s.projects).clone(), sessions: (*s.sessions).clone(), transcripts: (*s.transcripts).clone() }
+    let transcripts = (*s.transcripts).clone();
+    let pages = Tracked::untracked(&s.pages);
+    let existing_cold = &Tracked::untracked(&s.launch).cold_transcripts;
+    let mut cold_transcripts = HashMap::new();
+    for (id, t) in &transcripts {
+        let exhausted = pages.first_read_done(id) && !pages.more_above(id);
+        if !exhausted {
+            let has_older = pages.more_above(id)
+                || t.has_cold()
+                || existing_cold.get(id).copied().unwrap_or(false);
+            cold_transcripts.insert(id.clone(), has_older);
+        }
+    }
+    Reading {
+        recent_page: (*s.recent_page).clone(),
+        projects: (*s.projects).clone(),
+        sessions: (*s.sessions).clone(),
+        transcripts,
+        cold_transcripts,
+    }
 }
 
-/// Puts `reading` into a fresh half's empty fields.
+/// Puts `reading` into a fresh half's empty fields, arming stream-gap anchors and restoring
+/// unexhausted history provenance so retained transcripts reconcile cleanly after server replacement.
 pub fn keep_reading(s: &mut App, reading: Reading) {
     if s.projects.is_empty() { *s.projects = reading.projects; }
     if s.sessions.is_empty() { *s.recent_page = reading.recent_page; *s.sessions = reading.sessions; }
-    for (id, t) in reading.transcripts { s.transcripts.entry(id).or_insert(t); }
+    let had_any = !reading.transcripts.is_empty();
+    for (id, t) in reading.transcripts {
+        if !Tracked::untracked(&s.transcripts).contains_key(&id) {
+            s.transcript_edits.edit_or_insert(&mut s.transcripts, &id, |dst, _| {
+                *dst = t;
+                (Some(0), ())
+            });
+        }
+    }
+    if had_any {
+        crate::reconnect::arm_stream_gaps(s);
+    }
+    for (id, has_older) in reading.cold_transcripts {
+        if Tracked::untracked(&s.transcripts).contains_key(&id) {
+            s.launch
+                .cold_transcripts
+                .entry(id)
+                .and_modify(|older| *older |= has_older)
+                .or_insert(has_older);
+        }
+    }
 }
 
 fn leave_server_inner(s: &mut App, touch: bool) {
@@ -645,9 +701,22 @@ fn leave_server_inner(s: &mut App, touch: bool) {
             Tracked::untracked(&s.store).touch_server_data();
         }
         let _ = s.store.peer.take();
-        peer.members.borrow_mut().retain(|m| m.token != token);
+        let empty = {
+            let mut members = peer.members.borrow_mut();
+            members.retain(|m| m.token != token);
+            members.is_empty()
+        };
         peer.wakers.lock().unwrap_or_else(|e| e.into_inner()).retain(|(t, _)| *t != token);
         finish_dirty(s, &peer, token);
+        if empty {
+            {
+                let mut pending = peer.stream.pending.borrow_mut();
+                pending.clear();
+                pending.shrink_to_fit();
+            }
+            peer.stream.pending_unpolled.set(0);
+            crate::servers::runtime::drop_peer(&peer);
+        }
     } else {
         s.clear_inbox_list_reads();
         Tracked::untracked(&s.store).local.borrow_mut().clear_list_reads();

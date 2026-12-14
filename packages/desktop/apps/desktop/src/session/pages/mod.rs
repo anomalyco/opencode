@@ -38,7 +38,7 @@ mod worker;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use cache_ref::CacheRef;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) use worker::effective_next_cursor;
 pub(crate) use shown::{HOVER_PREFETCH, poll_hover_prefetch};
 pub use early::Early;
@@ -644,8 +644,10 @@ impl crate::App {
         let raw_len = slice.len();
         let added = slice.iter().filter(|m| !self.transcripts.get(id).is_some_and(|t| t.contains_id(m.id()))).count();
         let cold = self.launch.cold_transcripts.contains_key(id);
+        let unsent = rune::Tracked::untracked(&self.unsent);
         let echoes = &mut self.composer_ext.attach.echoes;
         let gaps = &mut self.pages.gaps;
+        let had_gap = !page.history && !stale_cache && self.transcript_edits.has_unhealed_gap(id);
         let (first, delivered) = self.transcript_edits.edit_or_insert_with_gap(&mut self.transcripts, id, |t, first, stream_gap| {
             // Fast path: adopt worker-prepared `Transcript` directly into an empty hot transcript
             // with zero `Vec<Message>` clone, zero `shrink_to_fit`, and zero UI-thread index rebuild.
@@ -694,6 +696,7 @@ impl crate::App {
             if !split_older.is_empty() { crate::attachments::reconcile(echoes, t, &split_older); }
             let echo_dropped = t.messages.len() != before_reconcile;
             let delivered: Vec<_> = split_older.iter().chain(messages.iter()).map(|m| m.id().to_owned()).collect();
+            let lifted = if !page.history && unsent.has_unresolved_for_session(id) { crate::send_failed::lift_unresolved_echoes(unsent, t, &messages) } else { Vec::new() };
             let disjoint_preview = cold && !page.history && !t.messages.is_empty() && !messages.is_empty() && !messages.iter().any(|m| t.contains_id(m.id()));
             if cold && !page.history && added == raw_len && page.cursor.is_some() && let Some(last) = t.messages.last() {
                 gaps.insert(id.clone(), last.id().to_owned());
@@ -738,14 +741,16 @@ impl crate::App {
                 t.bump_structural_rev();
                 from
             } else if stale_cache {
-                t.merge_from(messages)
+                if messages.is_empty() { usize::MAX } else { t.merge_from(messages) }
             } else {
                 match stream_gap {
                     Some(gapped) => { t.merge_caught(messages, gapped); 0 }
                     None => t.merge_from(messages),
                 }
             };
-            let dirty = if echo_dropped { 0 } else { dirty };
+            let lifted_any = !lifted.is_empty();
+            if lifted_any { t.messages.extend(lifted); t.bump_structural_rev(); }
+            let dirty = if echo_dropped || lifted_any { 0 } else { dirty };
             ((dirty != usize::MAX).then_some(dirty), (first, delivered))
         });
         if first && !page.history {
@@ -764,12 +769,12 @@ impl crate::App {
         let active_srv = crate::servers::runtime::active(self).clone();
         crate::restore::clear_boot_preview(self, &active_srv, id);
         if cold { self.launch.cold_transcripts.remove(id); }
+        if rune::Tracked::untracked(&self.unsent).has_unresolved_for_session(id) { self.show_outbox(); }
         // Seed `History::Expanding` before `land_place` projects rows so `more_above` stays
         // true across boot preview -> `LATEST` -> `Filling` -> `Idle` without flipping the
         // `"above"` spacer or row 0's top spacing.
         self.schedule_history(page, tx);
-        // A timeline read up from its end (a place kept from the last run) isn't carried to it.
-        if (first || cold) && self.route == crate::Route::here(id.clone()) { session_view::jump::settle(self, tx); }
+        if (first || cold || had_gap) && self.route == crate::Route::here(id.clone()) { session_view::line_reveal::settle(self, tx); session_view::jump::settle(self, tx); }
         // A place coming back whose row this page brought lands in this commit
         // (`session_view::returning`); one still further up waits on for the next.
         if !self.land_place(id, tx) { self.timeline_fx.ends.progress(id); }

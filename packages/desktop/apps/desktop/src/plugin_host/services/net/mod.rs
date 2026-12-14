@@ -14,7 +14,7 @@ use opencode_plugin_spec as spec;
 use super::{Completer, Data, DirectArgs, HostCtx, JsError, JsResult, Val, arg_str, arg_val, async_method, spec_half};
 use crate::App;
 use crate::plugin_host::cx;
-use crate::plugin_host::plugin::Kind;
+use crate::plugin_host::plugin::{Half, Kind};
 use crate::plugin_host::vm::Vmx;
 use response::dispatch_server_response;
 
@@ -59,10 +59,11 @@ pub(super) fn attach_server_asyncs(
     vmx: &Rc<Vmx>,
     obj: Val,
 ) -> JsResult<()> {
-    let app_half = vmx.half.kind == Kind::App;
-    let is_builtin_goal = !app_half && vmx.half.is_builtin("goal");
+    let half = vmx.half.clone();
+    let app_half = half.kind == Kind::App;
+    let is_builtin_goal = !app_half && half.is_builtin("goal");
     async_method(ctx, obj, server_binding::KEY_REQUEST_ASYNC.as_str(), move |ctx, args, done| {
-        request(ctx, args, done, app_half, is_builtin_goal)
+        request(ctx, args, done, &half, app_half, is_builtin_goal)
     })
 }
 
@@ -170,10 +171,14 @@ fn request(
     ctx: &mut HostCtx<'_>,
     args: DirectArgs<'_>,
     done: Completer,
+    half: &Half,
     app_half: bool,
     is_builtin_goal: bool,
 ) -> JsResult<()> {
     let method = arg_str(ctx, args, 0)?;
+    if !matches!(method.trim().to_ascii_uppercase().as_str(), "GET" | "HEAD") {
+        half.require(spec::Capability::ServerWrite, "Server.RequestAsync")?;
+    }
     let path = arg_str(ctx, args, 1)?;
     let body_val = arg_val(args, 2);
     let options = arg_val(args, 3);
@@ -188,10 +193,12 @@ fn request(
 
 /// `Server.PairAsync(options?)`: calls `POST /api/pair` on the target server.
 pub(super) fn pair_spec(
+    half: &Half,
     options: Option<spec::ServerRequestOptions>,
     done: TypedCompleter<Option<spec::PairingCode>>,
     app_half: bool,
 ) -> JsResult<()> {
+    half.require(spec::Capability::ServerWrite, "Server.PairAsync")?;
     let (explicit_server, params) = server_opts_from_spec(options);
     let done = std::sync::Arc::new(std::sync::Mutex::new(Some(done)));
     let done_err = done.clone();
@@ -245,6 +252,7 @@ fn valid_rpc_segment(seg: &str) -> bool {
 /// `Server.RpcAsync(rpcId, method, input?, options?)`: `POST /api/rpc/<rpcId>/<method>`.
 pub(super) fn rpc_spec(
     ctx: &mut HostCtx<'_>,
+    half: &Half,
     rpc_id: String,
     method: String,
     input: Option<Val>,
@@ -252,6 +260,7 @@ pub(super) fn rpc_spec(
     done: TypedCompleter<spec::ServerResponse>,
     app_half: bool,
 ) -> JsResult<()> {
+    half.require(spec::Capability::ServerWrite, "Server.RpcAsync")?;
     let (rpc_id, method) = (rpc_id.trim(), method.trim());
     if !valid_rpc_segment(rpc_id) || !valid_rpc_segment(method) {
         done.resolve(spec::ServerResponse {
