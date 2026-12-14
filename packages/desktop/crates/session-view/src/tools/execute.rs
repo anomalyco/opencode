@@ -7,7 +7,7 @@ mod plan;
 mod viewable;
 
 use plan::flat_calls_plan;
-pub(super) use plan::{flat_calls_cache_bytes, rest_trim};
+pub(super) use plan::{call_args_summary, flat_calls_cache_bytes, rest_trim};
 pub(crate) use viewable::enter_viewable_pass;
 pub(super) use viewable::{can_view_code, forget_viewable_sessions, viewable_cache_bytes, viewable_rest_trim};
 

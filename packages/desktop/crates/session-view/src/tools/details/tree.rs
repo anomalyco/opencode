@@ -1,0 +1,189 @@
+//! A JSON result laid out by shape: keys muted, strings unquoted and unescaped with their line
+//! breaks kept, long strings as wrapped prose blocks, and each item of a top-level array as its
+//! own block numbered in the gutter.
+
+use rune::{Color, Direction, El, Span, col, row, text};
+use serde_json::Value;
+
+use super::lines::{GutterMark, LineLayout, display_cols, gutter_cell, wrap_line};
+use super::{CODE_FONT, CODE_PL, CODE_PR, LINE_H, PAD_Y};
+use crate::palette::Pal;
+use crate::style::readable;
+
+#[derive(Clone, Copy)]
+pub(super) enum Ink {
+    Key,
+    Str,
+    Prose,
+    Num,
+    Punct,
+}
+
+pub(super) struct TreeLine {
+    indent: u16,
+    mark: GutterMark,
+    text: String,
+    segs: Vec<(u32, u32, Ink)>,
+}
+
+const DEPTH_COLS: usize = 2;
+
+struct Builder {
+    cols: usize,
+    out: Vec<TreeLine>,
+}
+
+impl Builder {
+    fn line(&mut self, depth: usize, mark: &mut Option<GutterMark>, parts: &[(&str, Ink)]) {
+        let indent = depth * DEPTH_COLS;
+        let mut buf = String::new();
+        let mut segs = Vec::with_capacity(parts.len());
+        for (s, ink) in parts {
+            let start = buf.len() as u32;
+            buf.push_str(s);
+            segs.push((start, buf.len() as u32, *ink));
+        }
+        let pieces = wrap_line(&buf, self.cols.saturating_sub(indent).max(16));
+        for (k, (s, e, hang)) in pieces.into_iter().enumerate() {
+            let (s32, e32) = (s as u32, e as u32);
+            let sub = segs
+                .iter()
+                .filter(|(a, b, _)| *b > s32 && *a < e32)
+                .map(|(a, b, ink)| ((*a).max(s32) - s32, (*b).min(e32) - s32, *ink))
+                .collect();
+            self.out.push(TreeLine {
+                indent: (indent + usize::from(hang)) as u16,
+                mark: if k == 0 { mark.take().unwrap_or(GutterMark::Blank) } else { GutterMark::Blank },
+                text: buf[s..e].to_owned(),
+                segs: sub,
+            });
+        }
+    }
+
+    fn walk(&mut self, v: &Value, depth: usize, mark: &mut Option<GutterMark>, key: Option<&str>) {
+        let label = key.map(|k| format!("{k}:"));
+        let head = |ink: Ink| label.as_deref().map(|l| (l, ink));
+        match v {
+            Value::Object(map) if map.is_empty() => self.scalar(depth, mark, head(Ink::Key), "{}", Ink::Punct),
+            Value::Array(arr) if arr.is_empty() => self.scalar(depth, mark, head(Ink::Key), "[]", Ink::Punct),
+            Value::Object(map) => {
+                let inner = if let Some((l, ink)) = head(Ink::Key) {
+                    self.line(depth, mark, &[(l, ink)]);
+                    depth + 1
+                } else {
+                    depth
+                };
+                for (k, cv) in map {
+                    self.walk(cv, inner, mark, Some(k));
+                }
+            }
+            Value::Array(arr) => {
+                if let Some((l, ink)) = head(Ink::Key) {
+                    self.line(depth, mark, &[(l, ink)]);
+                }
+                for (i, item) in arr.iter().enumerate() {
+                    if depth == 0 && key.is_none() {
+                        let mut m = Some(GutterMark::Number(i));
+                        self.walk(item, 0, &mut m, None);
+                    } else {
+                        let mut m = mark.take();
+                        self.bullet(item, depth + 1, &mut m);
+                    }
+                }
+            }
+            Value::String(s) => {
+                let avail = self.cols.saturating_sub(depth * DEPTH_COLS + label.as_ref().map_or(0, |l| l.len() + 1));
+                if s.contains('\n') || display_cols(s) > avail {
+                    let inner = if let Some((l, ink)) = head(Ink::Key) {
+                        self.line(depth, mark, &[(l, ink)]);
+                        depth + 1
+                    } else {
+                        depth
+                    };
+                    for ln in s.split('\n') {
+                        self.line(inner, mark, &[(ln, Ink::Prose)]);
+                    }
+                } else {
+                    self.scalar(depth, mark, head(Ink::Key), s, Ink::Str);
+                }
+            }
+            Value::Number(n) => self.scalar(depth, mark, head(Ink::Key), &n.to_string(), Ink::Num),
+            Value::Bool(b) => self.scalar(depth, mark, head(Ink::Key), if *b { "true" } else { "false" }, Ink::Num),
+            Value::Null => self.scalar(depth, mark, head(Ink::Key), "null", Ink::Num),
+        }
+    }
+
+    fn bullet(&mut self, v: &Value, depth: usize, mark: &mut Option<GutterMark>) {
+        match v {
+            Value::Object(_) | Value::Array(_) => {
+                self.line(depth, mark, &[("-", Ink::Punct)]);
+                self.walk(v, depth + 1, mark, None);
+            }
+            Value::String(s) if !s.contains('\n') && display_cols(s) + 2 <= self.cols.saturating_sub(depth * DEPTH_COLS) => {
+                self.line(depth, mark, &[("- ", Ink::Punct), (s, Ink::Str)]);
+            }
+            Value::String(s) => {
+                let mut first = true;
+                for ln in s.split('\n') {
+                    let lead = if first { "- " } else { "  " };
+                    first = false;
+                    self.line(depth, mark, &[(lead, Ink::Punct), (ln, Ink::Prose)]);
+                }
+            }
+            _ => {
+                let s = v.to_string();
+                self.line(depth, mark, &[("- ", Ink::Punct), (&s, Ink::Num)]);
+            }
+        }
+    }
+
+    fn scalar(&mut self, depth: usize, mark: &mut Option<GutterMark>, key: Option<(&str, Ink)>, val: &str, ink: Ink) {
+        match key {
+            Some((k, kink)) => self.line(depth, mark, &[(k, kink), (" ", Ink::Punct), (val, ink)]),
+            None => self.line(depth, mark, &[(val, ink)]),
+        }
+    }
+}
+
+/// The tree's visual rows for `v`, wrapped at `cols` columns.
+pub(super) fn build_tree(v: &Value, cols: usize) -> Vec<TreeLine> {
+    let mut b = Builder { cols, out: Vec::new() };
+    let mut mark = None;
+    b.walk(v, 0, &mut mark, None);
+    b.out
+}
+
+fn ink(p: &Pal, i: Ink) -> Color {
+    match i {
+        Ink::Key => p.muted,
+        Ink::Str => p.syntax.string,
+        Ink::Prose => p.text,
+        Ink::Num => p.syntax.constant,
+        Ink::Punct => p.faint,
+    }
+}
+
+pub(super) fn build_tree_lines(p: &Pal, lines: &[TreeLine], layout: LineLayout) -> (El, f32) {
+    let mut list = col().key("rows").dir(Direction::Ltr).w_full().min_w(layout.dialog_w).py(PAD_Y).selection_group(true);
+    for (idx, l) in lines.iter().enumerate() {
+        let spans: Vec<Span> = l
+            .segs
+            .iter()
+            .map(|(a, b, i)| {
+                let mut sp = Span::new(*a as usize, *b as usize);
+                sp.color = Some(ink(p, *i));
+                sp
+            })
+            .collect();
+        list = list.child(
+            row()
+                .key(format!("t-{idx}")).w_full().h(LINE_H).items_start()
+                .children(gutter_cell(layout, l.mark))
+                .child(
+                    row().key("c").h(LINE_H).pl(CODE_PL + layout.ch * f32::from(l.indent)).pr(CODE_PR).center_y()
+                        .child(readable(p, text(l.text.clone()).font(CODE_FONT).color(p.text).spans(spans).nowrap())),
+                ),
+        );
+    }
+    (list, layout.dialog_w)
+}
