@@ -26,12 +26,21 @@ fn save(s: &App) {
     }
 }
 
-fn remember(s: &mut App, key: String, view: SubagentView) {
+fn remember(s: &mut App, key: String, view: SubagentView) -> bool {
     let rows = &mut state_mut(s).subagents;
     rows.retain(|(k, _)| *k != key);
+    if rows.len() == LIMIT {
+        // Preview is the automatic "has children" hint. Only another explicit
+        // choice can displace a fold or View all, even during a burst of creates.
+        let hint = rows.iter().rposition(|(_, v)| *v == SubagentView::Preview);
+        if hint.is_none() && view == SubagentView::Preview {
+            return false;
+        }
+        rows.remove(hint.unwrap_or(LIMIT - 1));
+    }
     rows.insert(0, (key, view));
-    rows.truncate(LIMIT);
     save(s);
+    true
 }
 
 pub(crate) fn enabled(s: &App) -> bool {
@@ -54,10 +63,10 @@ pub(crate) fn note(s: &mut App, parent: &str, has_children: bool) -> bool {
         (Some(i), false) => {
             state_mut(s).subagents.remove(i);
             save(s);
+            true
         }
-        _ => return false,
+        _ => false,
     }
-    true
 }
 
 pub(super) fn set(s: &mut App, key: &str, view: SubagentView) {
