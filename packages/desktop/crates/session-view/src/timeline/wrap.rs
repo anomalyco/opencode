@@ -1,15 +1,14 @@
 //! How a timeline row wraps what it shows: the spring it glides on, whether it folds open and
 //! shut under its header, and the clip it keeps while it folds. A fold is the innermost row
-//! containing the body that toggled that moves on the fold's spring; a container row above it
-//! (`c-` tool groups) never feathers the rows it holds, so a child's fold can't fade or clip
-//! the cards beside it (#1362).
+//! containing the body that toggled that moves on the fold's spring. A live tool group softens
+//! only its moving bottom inset, leaving the rail and the cards beside a fold clear (#1362).
 
 use rune::{El, col, el};
 
 use crate::TimelineHost;
 use crate::detail::Category;
 
-use super::{RowContent, RowSpec, turn_words};
+use super::{RowContent, RowSpec, TurnRowKind, turn_words};
 
 /// Bottom feather (points) for compact single-line 28 pt rows (`Subagent`, `CompactionQueued`,
 /// and closed `folds()` triggers) so a 24 pt stack mask neither buries a 28 pt arrival nor leaves
@@ -21,7 +20,7 @@ const DIVIDER_FEATHER: f32 = 6.0;
 /// How a foldable row ([`RowSpec::folds`]) clips and feathers its moving bottom edge.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FoldEdge {
-    /// Open container or multi-line error (`#1362`): `0.0` feather so nested cards never clip.
+    /// Open container or multi-line error: leave nested folds to their own rows.
     Open,
     /// Springing shut (`Disclosure::Shutting`): clips and feathers over `FOLD_FEATHER`.
     Closing,
@@ -108,6 +107,17 @@ impl RowSpec {
                 || crate::disclosure::is_shutting(s, &format!("{base}-error"));
         }
         self.key.strip_prefix("q-").is_some_and(|id| crate::disclosure::is_shutting(s, &crate::tools::key(id)))
+    }
+
+    /// Only a group with its own disclosure has a rail and a virtual stack of steps.
+    /// Thought-only and work-only groups fold by a different key.
+    fn live_tool_group(&self) -> bool {
+        let RowContent::Turn { detail, .. } = &self.content else { return false };
+        detail.live && match detail.kind {
+            TurnRowKind::Group { fold: None, .. } => true,
+            TurnRowKind::Fallback { fold: None } => self.key.starts_with("c-") && !self.key.starts_with("c-ev-"),
+            _ => false,
+        }
     }
 
     /// Classifies a foldable row's bottom-edge feather phase (`Open`, `Closing`, or `Closed`).
@@ -391,10 +401,7 @@ impl RowSpec {
             // Interactive open/close glides on the quick disclosure fold spring (`0.20 s`).
             // Shutting, what it showed hangs below the header until it unmounts, and Rune clips a
             // row only while its height moves: a short group lands first, and its steps flashed
-            // over the rows below (t1107). An open group is a container: a tool or file toggling
-            // inside it moves its height, so it feathers nothing and its cards and trailing Output
-            // rows are never faded or clipped by a child's fold (#1362). While closed (such as
-            // when mounting at the live tail), it keeps a proportional 10 pt feather; in smooth
+            // over the rows below (t1107). A closed row keeps a 10 pt feather; in smooth
             // mode it glides on `growth(k)` (`0.32 s`, matching `TurnTail`) so newly arriving
             // closed tool rows never outrun a shrinking `TurnTail` or reverse rows downward.
             let disc_state = s.expanded().get(&self.disclosure());
@@ -404,6 +411,11 @@ impl RowSpec {
             let edge = self.fold_edge_state(s, body_open);
             let (row, feather) = match edge {
                 FoldEdge::Closing => (row.clip_soft(0.0), if shutting_tail { 0.0 } else { fold_edge }),
+                // A new virtual step can land at full height while the group still grows.
+                // Then only this clip crosses the ink. Stay inside the rail's bottom inset
+                // so neither the rail nor the preceding step dims as the edge starts moving.
+                FoldEdge::Open if matches!(disc_state, Some(crate::disclosure::Disclosure::Open))
+                    && self.live_tool_group() && !s.reduced_motion() => (row, crate::style::TRIGGER_INSET.min(fold_edge)),
                 FoldEdge::Open => (row, 0.0),
                 FoldEdge::Closed => (row, COMPACT_FEATHER.min(fold_edge)),
             };
