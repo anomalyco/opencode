@@ -90,6 +90,7 @@ rune-i18n = { git = "https://github.com/anomalyco/rune", rev = "2b85dcf335ec841a
 procwatch = { git = "https://github.com/anomalyco/rune", rev = "2b85dcf335ec841a86edf9cb0a66f03923833d4d" }
 rune-knobs = { git = "https://github.com/anomalyco/rune", rev = "2b85dcf335ec841a86edf9cb0a66f03923833d4d" }
 rune-mac = { git = "https://github.com/anomalyco/rune", rev = "2b85dcf335ec841a86edf9cb0a66f03923833d4d" }
+rune-media = { git = "https://github.com/anomalyco/rune", rev = "2b85dcf335ec841a86edf9cb0a66f03923833d4d", default-features = false, features = ["windows-media"] }
 rune-notify = { git = "https://github.com/anomalyco/rune", rev = "2b85dcf335ec841a86edf9cb0a66f03923833d4d" }
 rune-perf-monitor = { git = "https://github.com/anomalyco/rune", rev = "2b85dcf335ec841a86edf9cb0a66f03923833d4d", features = ["ui"] }
 rune-register = { git = "https://github.com/anomalyco/rune", rev = "2b85dcf335ec841a86edf9cb0a66f03923833d4d" }

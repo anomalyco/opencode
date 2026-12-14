@@ -497,6 +497,9 @@ fn write_summary(out: &mut String, tel: &PoseTelemetry) -> fmt::Result {
     if tel.arms_committed > 0 {
         write!(out, " arms {}", tel.arms_committed)?;
     }
+    if tel.zero_yield_suppressions > 0 {
+        write!(out, " zeroYield {}", tel.zero_yield_suppressions)?;
+    }
     write_summary_pairs(
         out,
         " |",
@@ -521,11 +524,16 @@ fn write_summary(out: &mut String, tel: &PoseTelemetry) -> fmt::Result {
 }
 
 /// Appends a compact `poseScroll:` line to `CopySummary` output when this window evaluated a
-/// wheel frame or recorded a `PoseOnly` admission or rejection; omitted otherwise.
+/// wheel frame, committed a retained pose arm, suppressed a zero-yield attempt, or recorded a
+/// `PoseOnly` admission or rejection; omitted otherwise.
 pub(super) fn append_summary(out: &mut String, tel: Option<&PoseTelemetry>) {
-    let Some(tel) =
-        tel.filter(|t| t.wheel_frames_total > 0 || t.pose_only_frames > 0 || t.rejected_total > 0)
-    else {
+    let Some(tel) = tel.filter(|t| {
+        t.wheel_frames_total > 0
+            || t.pose_only_frames > 0
+            || t.rejected_total > 0
+            || t.arms_committed > 0
+            || t.zero_yield_suppressions > 0
+    }) else {
         return;
     };
     if write_summary(out, tel).is_err() {

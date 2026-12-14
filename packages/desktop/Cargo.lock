@@ -3081,6 +3081,7 @@ dependencies = [
  "rune-kit-core",
  "rune-knobs",
  "rune-mac",
+ "rune-media",
  "rune-notify",
  "rune-parts",
  "rune-perf-monitor",
