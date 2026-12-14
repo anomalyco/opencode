@@ -15,9 +15,9 @@
 //! or opens mid-stream loses nothing: the events wait in the peer, not in a window. A window
 //! that changes the copy from what only it heard (its own reads' replies, a press of Stop)
 //! marks it ([`touch`]), and the others draw it when its turn ends. The app's server runtime
-//! (`servers::runtime`) holds each listed server's peer, so it lives as long as the server is
-//! listed, with or without windows; a window works against one server at a time, and its halves
-//! of the others keep what they read before joining (`stash`, `unstash`).
+//! (`servers::runtime`) shares each listed server's peer while at least one window remains a
+//! member and drops it when the last window leaves; a window works against one server at a time,
+//! and its halves of the others keep what they read before joining (`stash`, `unstash`).
 
 #![forbid(unsafe_code)]
 

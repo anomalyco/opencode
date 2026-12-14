@@ -355,7 +355,6 @@ pub(super) fn run_tail_hooks(
         }
         SweepMode::Maintenance => {
             run_quiet_tail_body(s);
-            s.later(Box::new(|_: &mut App, tx: &mut rune::Tx| tx.request_cold_trim()));
             let _ = crate::plugin_host::PluginHostFeature::prune_caches_maintenance(
                 s,
                 &|id| kept_ids.contains(id),

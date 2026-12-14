@@ -2,8 +2,8 @@
 //! (`packages/app/src/runtime/server/machine.ts`, `runtime.tsx:62-138`): the app's own server
 //! (`"sidecar"`), the servers added by address (`servers.json`) and plugins' ready servers, each
 //! listed with a controller ([`opencode_kit::servers::controllers`]) and its one shared copy of
-//! the session data and event stream ([`ServerPeer`]), held for as long as it's listed, whatever
-//! windows come and go.
+//! the session data and event stream ([`ServerPeer`]), shared while listed and torn down when
+//! its last member window leaves.
 //!
 //! A window holds a half of its own for each server ([`Half`]: its reads' and writes' channels,
 //! page loads, jobs, model catalog and used projects), and works against one server at a time,
