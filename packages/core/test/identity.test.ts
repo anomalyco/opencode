@@ -11,6 +11,7 @@ import { Model } from "@opencode/core/model"
 import { ModelResolver } from "@opencode/core/model-resolver"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
+import { make as makeAzurePlugin } from "@opencode/core/plugin/provider/azure"
 import { Provider } from "@opencode/core/provider"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { SessionSchema } from "@opencode/core/session/schema"
@@ -253,6 +254,48 @@ describe("Identity", () => {
       }
     }),
   )
+
+  for (const key of [false, true])
+    it.live(`keeps Azure listed through the identity's sign-in ${key ? "with" : "without"} a saved key`, () =>
+      Effect.gen(function* () {
+        const idp = identityProvider()
+        yield* Effect.addFinalizer(() => Effect.promise(() => idp.server.stop(true)))
+        const providers = yield* Provider.Service
+        yield* providers.transform((editor) => {
+          editor.update(Provider.ID.azure, (provider) => {
+            provider.package = "@opencode/ai/providers/azure/responses"
+          })
+          editor.models.update(Provider.ID.azure, Model.ID.make("gpt-5"), () => {})
+        })
+        if (key)
+          yield* (yield* Credential.Service).create({
+            integrationID: Integration.ID.make("azure"),
+            value: Credential.Key.make({ type: "key", key: "sk", metadata: { resourceName: "key-resource" } }),
+          })
+        // Nothing listens here, so the saved key lists no deployments.
+        yield* makeAzurePlugin({ resource: () => "http://127.0.0.1:1/openai", management: "http://127.0.0.1:1" }).effect(
+          yield* PluginHost.make(yield* Plugin.Service, "test"),
+        )
+        yield* configure({
+          identities: oidc(idp.issuer).identities,
+          providers: { azure: { identity: "acme", settings: { resourceName: "contoso-ai" } } },
+        })
+        const listed = Effect.gen(function* () {
+          const available = (yield* providers.available()).some((provider) => provider.id === Provider.ID.azure)
+          const models = (yield* (yield* Model.Service).available()).filter(
+            (model) => model.providerID === Provider.ID.azure,
+          )
+          return { available, models: models.map((model): string => model.id) }
+        })
+
+        // Config names the provider, so it is listed before the sign-in too, and chat asks for one.
+        expect(yield* listed).toEqual({ available: true, models: ["gpt-5"] })
+        expect((yield* signIn(Integration.ID.make("azure"))).status.status).toBe("complete")
+        yield* providers.reload()
+        expect(yield* listed).toEqual({ available: true, models: ["gpt-5"] })
+        expect((yield* providers.get(Provider.ID.azure))?.settings?.resourceName).toBe("contoso-ai")
+      }),
+    )
 
   it.live("connects every provider that uses the identity with one sign-in, and renews its token", () =>
     Effect.gen(function* () {
