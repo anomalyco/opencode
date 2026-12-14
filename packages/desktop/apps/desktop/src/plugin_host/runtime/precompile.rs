@@ -48,8 +48,13 @@ mod imp {
     /// network/health jobs sharing `tasks::run` cannot starve hover/surface wakes.
     const NEXT_WAIT_TIMEOUT: Duration = Duration::from_millis(100);
 
-    struct FinishOnDrop<F: FnOnce(Option<(Prepared, usize)>)>(Option<F>);
-    impl<F: FnOnce(Option<(Prepared, usize)>)> Drop for FinishOnDrop<F> {
+    #[cfg(feature = "perf-monitor")]
+    type CompiledReady = (Prepared, usize);
+    #[cfg(not(feature = "perf-monitor"))]
+    type CompiledReady = Prepared;
+
+    struct FinishOnDrop<F: FnOnce(Option<CompiledReady>)>(Option<F>);
+    impl<F: FnOnce(Option<CompiledReady>)> Drop for FinishOnDrop<F> {
         fn drop(&mut self) {
             if let Some(f) = self.0.take() {
                 f(None);
@@ -233,10 +238,6 @@ mod imp {
         let locale = opencode_i18n::locale().id().to_owned();
         let id_owned = id.to_owned();
         let deliver = app.deliverer();
-        #[cfg(feature = "perf-monitor")]
-        type CompiledReady = (Prepared, usize);
-        #[cfg(not(feature = "perf-monitor"))]
-        type CompiledReady = Prepared;
         let finish = move |compiled: Option<CompiledReady>| {
             deliver(Box::new(move |app: &mut App, tx: &mut Tx| {
                 let plugins = rune::Tracked::untracked(&app.plugins);

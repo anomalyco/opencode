@@ -13,8 +13,8 @@ use rune::Tracked;
 use rustc_hash::FxHashMap;
 
 #[cfg(feature = "perf-monitor")]
-use super::model::Archive;
-use super::model::{Row, SidebarInboxState, is_worktree};
+use super::model::{Archive, SidebarInboxState};
+use super::model::{Row, is_worktree};
 use crate::App;
 use crate::layout_state::TabLayout;
 use crate::servers::runtime::{CellVer, CoreServerStamp, cell};
