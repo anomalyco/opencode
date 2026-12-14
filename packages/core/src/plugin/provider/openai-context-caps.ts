@@ -17,8 +17,7 @@ export const OpenAIContextCapsPlugin = define({
           if (!/^gpt(?:-|$)/.test(model.family ?? "") && !gpt.test(model.id) && !gpt.test(model.modelID ?? "")) continue
           if (SessionCompaction.inputWindow(model.limit) <= input) continue
           models.update(item.provider.id, model.id, (draft) => {
-            const context = Math.min(draft.limit.context || Infinity, input + draft.limit.output)
-            draft.limit = { ...draft.limit, input, context }
+            draft.limit = { ...draft.limit, input }
           })
         }
       }
