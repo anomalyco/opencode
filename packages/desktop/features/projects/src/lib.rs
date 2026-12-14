@@ -188,27 +188,51 @@ pub fn touch_project(host: &mut dyn ProjectsHost, id: &str) {
     if id.is_empty() {
         return;
     }
-    let now = host.now_ms();
-    if let Some(idx) = host.projects().iter().position(|p| p.id == id)
-        && host.projects()[idx].active < now
-    {
-        host.projects_mut()[idx].active = now;
-    }
-    let dir = host.project(id).map(|p| opencode_servers::home::same_directory_key(&p.directory));
-    let reopen_ids: HashSet<String> = host
-        .projects()
-        .iter()
-        .filter(|p| p.id == id || dir.as_deref().is_some_and(|d| opencode_servers::home::same_directory_key(&p.directory) == d))
-        .map(|p| p.id.clone())
-        .collect();
-    let (already_first, was_closed) = {
+    let (already_first, has_closed) = {
         let used = Tracked::untracked(&host.project_state().used);
         let closed = Tracked::untracked(&host.project_state().closed);
         (
             used.first().map(String::as_str) == Some(id) && !used[1..].iter().any(|x| x == id),
-            closed.iter().any(|x| x == id || reopen_ids.contains(x)),
+            !closed.is_empty(),
         )
     };
+    let reopen_ids: HashSet<String> = if has_closed {
+        let dir = host.project(id).map(|p| opencode_servers::home::same_directory_key(&p.directory));
+        host.projects()
+            .iter()
+            .filter(|p| p.id == id || dir.as_deref().is_some_and(|d| opencode_servers::home::same_directory_key(&p.directory) == d))
+            .map(|p| p.id.clone())
+            .collect()
+    } else {
+        HashSet::new()
+    };
+    let was_closed = has_closed
+        && Tracked::untracked(&host.project_state().closed)
+            .iter()
+            .any(|x| x == id || reopen_ids.contains(x));
+    let now = host.now_ms();
+    let projects = host.projects();
+    if let Some(idx) = projects.iter().position(|p| p.id == id) {
+        let cur_active = projects[idx].active;
+        // `Project.active` is used solely as a recency sort key (`unique_projects`,
+        // `remote_picker`, `App::sort_projects`, `incoming.rs`), never rendered as a
+        // timestamp. When `id` is already first, not closed, and strictly ahead of every
+        // other project's `active` and latest session timestamp, skip mutating
+        // `Tracked<Vec<Project>>` so switching tabs within the active project leaves
+        // sidebar, `ChromeKey.projects`, and `TabSnapStamp.core.projects` clean.
+        let already_top_active = already_first
+            && !was_closed
+            && cur_active > 0
+            && projects.iter().enumerate().all(|(i, p)| i == idx || cur_active > p.active)
+            && host
+                .sessions()
+                .iter()
+                .filter(|s| s.project.as_str() != id)
+                .all(|s| cur_active > host.session_active_ms(s).max(s.active_ms()));
+        if cur_active < now && !already_top_active {
+            host.projects_mut()[idx].active = now;
+        }
+    }
     if !already_first || was_closed {
         let st = host.project_state_mut();
         if !already_first {

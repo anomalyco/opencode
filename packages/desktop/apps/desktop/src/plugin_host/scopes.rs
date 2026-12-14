@@ -265,7 +265,16 @@ fn surfaces_version_for(app: &App, scope: SurfaceScope, include_titlebar_hover: 
     let mut h = std::hash::DefaultHasher::new();
     (scope_epoch(scope), opencode_i18n::locale().id(), *app.appearance_state.reduced_motion).hash(&mut h);
     if scope == SurfaceScope::Panels {
-        crate::files::view::tree_width_generation().hash(&mut h);
+        (
+            crate::files::view::tree_width_generation(),
+            plugins.panel_scale.get().to_bits(),
+            plugins.panel_width.get().to_bits(),
+            plugins.last_sidebar_panel_w.get().to_bits(),
+            plugins.dialog_open(),
+            plugins.plugin_available(crate::surfaces::browser::PLUGIN),
+            plugins.is_builtin_plugin("file"),
+        )
+            .hash(&mut h);
     }
     if include_titlebar_hover {
         (&plugins.titlebar_hover, &plugins.titlebar_focus, &plugins.titlebar_popovers, ui::titlebar_pill::overlay_owner(plugins), ui::titlebar_pill::attention_version(app)).hash(&mut h);

@@ -109,7 +109,7 @@ pub(crate) fn open_file_spec(
     with_app("Workspace.OpenFile", |app| {
         #[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
         let (dir, path) = resolve_confined_session_path(app, "Workspace.OpenFile", &sid, &path, &tool_sid)?;
-        let is_builtin = caller.as_deref().is_some_and(|id| app.plugins.is_builtin_plugin(id));
+        let is_builtin = caller.as_deref().is_some_and(|id| rune::Tracked::untracked(&app.plugins).is_builtin_plugin(id));
         let in_tool = tool_sid.is_some() || (!is_builtin && !in_flight.is_empty());
         // Any tool-scoped call (built-in `file` `open_file` included) is an agent request:
         // hidden/secret HTML entries are refused synchronously and allowed HTML previews are
@@ -321,7 +321,7 @@ pub(crate) fn open_document_spec(ctx: &mut HostCtx<'_>, path: String) -> JsResul
         // outside the folder keeps the `/` its absolute path starts at, and a skill's virtual
         // file its `skill://<id>/<file>` whole.
         let path = crate::files::data::document_path(&path);
-        let tab_scoped = caller.as_deref() == Some(PLUGIN) && app.plugins.is_builtin_plugin(PLUGIN);
+        let tab_scoped = caller.as_deref() == Some(PLUGIN) && rune::Tracked::untracked(&app.plugins).is_builtin_plugin(PLUGIN);
         Ok((sid, path, tab_scoped))
     })?;
     Ok(document(ctx, &sid, &path, tab_scoped))
