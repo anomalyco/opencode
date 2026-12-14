@@ -63,6 +63,16 @@ pub trait NotificationsHost: opencode_kernel::AppEnv {
         let _ = session_id;
         None
     }
+    /// Latest assistant reply text from the current turn of `session_id`, if loaded.
+    fn session_reply_text(&self, session_id: &str) -> Option<String> {
+        let _ = session_id;
+        None
+    }
+    /// Latest assistant error text from the current turn of `session_id`, if loaded.
+    fn session_error_text(&self, session_id: &str) -> Option<String> {
+        let _ = session_id;
+        None
+    }
     /// Root session ID for `session_id` (or `session_id` itself for root/unknown sessions).
     fn root_session_id<'a>(&'a self, session_id: &'a str) -> &'a str {
         session_id
