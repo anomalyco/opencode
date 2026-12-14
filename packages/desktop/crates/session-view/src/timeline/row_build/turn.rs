@@ -6,6 +6,8 @@ mod inner;
 #[path = "unmemo.rs"]
 mod unmemo;
 
+use std::cell::{Cell, RefCell};
+
 use opencode_kit::model::{Message, Transcript};
 use rune::{El, col};
 
@@ -218,20 +220,72 @@ impl RowSpec {
                     },
                 },
             ),
-            TurnRowKind::Subagent { loc: at } => inner::memo_subagent_row(
-                self,
-                p,
-                t,
-                turn_cx,
-                shell,
-                start,
-                pt,
-                *at,
-                script_diffs,
-                &|step| group_hash::subagent_row_stamp(s, &t.session, step),
-                &|mi| group_hash::detail_of(s, t, mi..mi + 1, &detail, script_diffs, flatten_cm),
-                &|step| self.wrap(s, turns::subagent_row(s, p, &t.session, step, block).pt(pt)),
-            ),
+            TurnRowKind::Subagent { loc: at } => {
+                let detail_cell: Cell<Option<(usize, u64)>> = Cell::new(None);
+                let sub_cell: RefCell<Option<group_hash::SubagentRowStamp>> = RefCell::new(None);
+                let el = inner::memo_subagent_row(
+                    self,
+                    p,
+                    t,
+                    turn_cx,
+                    shell,
+                    start,
+                    pt,
+                    *at,
+                    script_diffs,
+                    &|step| {
+                        let sub = group_hash::subagent_row_stamp(s, &t.session, step);
+                        if cache.is_some()
+                            && !turn_live
+                            && !stamp_cache::is_subagent_running(
+                                s,
+                                &t.session,
+                                ctx.tiles(),
+                                step,
+                                &sub,
+                            )
+                        {
+                            *sub_cell.borrow_mut() = Some(sub.clone());
+                        }
+                        sub
+                    },
+                    &|mi| {
+                        let dh = group_hash::detail_of(
+                            s,
+                            t,
+                            mi..mi + 1,
+                            &detail,
+                            script_diffs,
+                            flatten_cm,
+                        );
+                        detail_cell.set(Some((mi, dh)));
+                        dh
+                    },
+                    &|step| self.wrap(s, turns::subagent_row(s, p, &t.session, step, block).pt(pt)),
+                );
+                if let Some(w) = cache
+                    && let Some((mi, detail_h)) = detail_cell.get()
+                    && let Some(sub) = sub_cell.into_inner()
+                {
+                    let ver = (turn_cx, detail_h, *at, sub, pt.to_bits());
+                    let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_SUBAGENT, ver);
+                    stamp_cache::store(
+                        s,
+                        t,
+                        self,
+                        proj,
+                        ctx,
+                        w,
+                        ver_hash,
+                        mi + 1,
+                        false,
+                        false,
+                        None,
+                        Box::new([]),
+                    );
+                }
+                el
+            }
             TurnRowKind::Question { loc: at } => inner::memo_question_row(
                 self,
                 p,

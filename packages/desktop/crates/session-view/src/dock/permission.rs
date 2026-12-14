@@ -151,10 +151,10 @@ fn queue<S: DockHost>(s: &S) -> Vec<Pending> {
 /// Last reconciled permission-sync inputs stored directly on `Dock` (interior-mutable so
 /// settled-frame updates never dirty the tracked `Dock` slot, with full per-host isolation).
 pub(super) struct SettledSync {
-    session: String,
+    pub(super) session: String,
     stamp: u64,
     auto_accept: bool,
-    pinned: Option<String>,
+    pub(super) pinned: Option<String>,
 }
 
 fn queue_matches(state: &QueueState, session: &str, pinned: Option<&str>) -> bool {

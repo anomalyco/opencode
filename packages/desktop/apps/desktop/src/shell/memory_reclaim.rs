@@ -477,17 +477,7 @@ pub(crate) fn on_tab_closed(
         offload_transcripts(dropped_transcripts);
         trim_media_after_tab_close(s, was_shown, !dropped_ids.is_empty());
         if !other_unreported && !dropped_ids.is_empty() {
-            let any_tab_here = Tracked::untracked(&s.tabs).iter().any(|t| same_srv(&t.server));
-            let route_here =
-                matches!(Tracked::untracked(&s.route), Route::Session { server, .. } if same_srv(server));
-            let opening_here = Tracked::untracked(&s.opening).as_ref().is_some_and(|o| {
-                matches!(&o.from, Route::Session { server, .. } if same_srv(server))
-            });
-            let parked_zero_tab = !is_active_srv
-                && !any_tab_here
-                && !route_here
-                && !opening_here
-                && other_shown.is_empty();
+            let parked_zero_tab = s.is_parked_zero_tab_server(&active_server, is_active_srv);
             let _ = s.prune_sessions_on_reclaim(parked_zero_tab);
         }
     }).is_none()

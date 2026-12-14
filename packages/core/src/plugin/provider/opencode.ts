@@ -176,6 +176,23 @@ function oauth(http: HttpClient.HttpClient) {
                 },
         }
       }),
+    // Revoking the refresh token also ends the sessions issued from it.
+    revoke: (credential) =>
+      http
+        .execute(
+          HttpClientRequest.post(`${ConsoleAccess.server(credential)}/auth/oauth/revoke`).pipe(
+            HttpClientRequest.bodyUrlParams({
+              token: credential.refresh,
+              token_type_hint: "refresh_token",
+              client_id: clientID,
+            }),
+          ),
+        )
+        .pipe(
+          Effect.flatMap(HttpClientResponse.filterStatusOk),
+          // Removal waits on this, so give up quickly; an unrevoked token just expires unused.
+          Effect.timeout("5 seconds"),
+        ),
     label: (credential) => (typeof credential.metadata?.orgName === "string" ? credential.metadata.orgName : undefined),
   } satisfies IntegrationOAuthMethodRegistration
 }

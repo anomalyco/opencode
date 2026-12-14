@@ -103,9 +103,9 @@ pub(super) fn build_row_ctx(
     );
     let media_cfg = crate::media::Config::read(inp.transcript_media, k).stamp();
     let narrow = crate::style::narrow();
-    // Omit `latest_copy` and `last_text_part` from `ctx_hash`: they are validated per-row
-    // inside `spec_sig` (`TurnFooter` / `TurnText`) so opening or finishing a new assistant
-    // text part during multi-step streaming never clears all cached historical rows.
+    // Omit `latest_copy`, `last_text_part`, and global `springing` from `ctx_hash`: they are
+    // validated per-row inside `spec_sig` (`TurnFooter`, `TurnText`, and open/shutting disclosure
+    // rows) so streaming transitions or fold-motion toggles never evict settled historical rows.
     let mut h = DefaultHasher::new();
     (
         look,
@@ -114,13 +114,19 @@ pub(super) fn build_row_ctx(
         inp.detail,
         fold,
         fold_bounce_bits,
-        turn_flags,
+        [
+            inp.script_diffs,
+            inp.flatten_cm,
+            inp.wrap_code,
+            inp.reduced_motion,
+            inp.smooth_timeline,
+            inp.tiles,
+        ],
         (tile_knobs, working_shimmer_knobs),
         experiments_ver,
         [
             inp.fold_user,
             inp.assistive,
-            inp.springing,
             sources_enabled,
             sources_icons,
             narrow,

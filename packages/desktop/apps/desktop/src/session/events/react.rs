@@ -171,7 +171,11 @@ impl App {
         self.react_with(e, None)
     }
 
-    fn react_with(&mut self, e: &StreamEvent, mut tx: Option<&mut Tx>) -> bool {
+    fn react_with(
+        &mut self,
+        e: &StreamEvent,
+        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))] mut tx: Option<&mut Tx>,
+    ) -> bool {
         let (ty, data, done) = (e.ty.as_str(), e.data.as_ref(), &e.done);
         let sid = data["sessionID"].as_str().unwrap_or("");
         if let Some(raw) = e.raw_progress.as_deref() {

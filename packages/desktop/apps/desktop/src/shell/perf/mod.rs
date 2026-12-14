@@ -89,9 +89,9 @@ pub(crate) use self::pose::on_frame_drawn;
 #[cfg(feature = "perf-monitor")]
 use self::process::AllocatorStats;
 #[cfg(all(feature = "perf-monitor", not(target_arch = "wasm32")))]
-pub use self::scenes::seed_view_data;
+pub(crate) use self::scenes::seed_view_data;
 #[cfg(all(feature = "perf-monitor", target_arch = "wasm32"))]
-pub fn seed_view_data(_app: &App) -> crate::plugin_host::services::Data {
+pub(crate) fn seed_view_data(_app: &App) -> crate::plugin_host::services::Data {
     crate::plugin_host::services::Data::Nil
 }
 #[cfg(feature = "perf-monitor")]

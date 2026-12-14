@@ -127,6 +127,7 @@ fn abort_inactive_fg(q: &super::Queue, active: Option<&str>) {
 pub(super) struct PoolHandle(#[cfg(not(target_arch = "wasm32"))] Option<u64>);
 
 impl PoolHandle {
+    #[cfg(any(not(target_arch = "wasm32"), feature = "frame-profile"))]
     pub(super) fn none() -> Self { Self(#[cfg(not(target_arch = "wasm32"))] None) }
 
     pub(super) fn register(shared: &Shared, io: &super::WorkerIo) -> Self {
@@ -527,7 +528,7 @@ impl super::Pages {
     /// Updates the currently routed session (`P0`), cancels unstarted foreground jobs for tabs
     /// the reader left, and aborts superseded in-flight foreground fetches on `wasm32` so rapid
     /// tab switches never pile up abandoned downloads on JSPI fibers.
-    pub fn set_active(&self, id: Option<&str>) {
+    pub(crate) fn set_active(&self, id: Option<&str>) {
         {
             let mut last = self.last_active.borrow_mut();
             if last.as_deref() == id { return; }
@@ -553,13 +554,13 @@ impl super::Pages {
     }
 
     /// How long the open lane has gone without an answer from the server, if it has.
-    pub fn stalled_for(&self) -> Option<Duration> {
+    pub(crate) fn stalled_for(&self) -> Option<Duration> {
         if !self.shared.is_stalled() { return None; }
         self.with_queue(None, |q| q.health.stalled_for(now()))
     }
 
     /// Starts the silence over, as when the event stream comes back.
-    pub fn forgive(&self) {
+    pub(crate) fn forgive(&self) {
         {
             let mut guard = self.shared.lock_mut();
             guard.step(QueueEvent::Health(LaneHealthEvent::Forgiven));

@@ -43,6 +43,28 @@ impl Default for Cursor { fn default() -> Self { Self::Idle(0) } }
 enum Event { Location(Place), Back(Option<Place>), Forward }
 
 impl History {
+    /// Approximate heap bytes owned by the navigation history stack, deduplicating shared
+    /// `ServerKey` strings against `seen_bytes`.
+    #[cfg(feature = "perf-monitor")]
+    pub(crate) fn estimated_bytes(&self, seen_bytes: &mut std::collections::HashSet<usize>) -> usize {
+        let mut total = self.stack.capacity().saturating_mul(size_of::<Place>());
+        for place in &self.stack {
+            match &place.route {
+                Route::Session { id, server } => {
+                    total = total.saturating_add(id.capacity());
+                    if !server.0.is_empty()
+                        && seen_bytes.insert(std::sync::Arc::as_ptr(&server.0).cast::<()>().addr())
+                    {
+                        total = total.saturating_add(server.0.len());
+                    }
+                }
+                Route::Draft(id) => total = total.saturating_add(id.capacity()),
+                Route::Home | Route::Automations => {}
+            }
+        }
+        total
+    }
+
     pub fn places(&self) -> Vec<Place> {
         self.stack.clone()
     }
