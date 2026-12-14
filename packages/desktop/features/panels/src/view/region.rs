@@ -15,7 +15,7 @@ use self::frame::{
     side_bottom_corners, side_card_base, side_region_outer_base, wrap_body_clip,
     wrap_side_body_inner,
 };
-use self::slot::{SlotEvent, dispatch_slot, prepare_slot_width};
+use self::slot::{SlotEvent, SlotWidthPrep, dispatch_slot, prepare_slot_width};
 use super::{pane_box, split_handle};
 use crate::SessionPane;
 use crate::host::PanelsHost;
@@ -36,8 +36,8 @@ fn apply_slot_width<H: PanelsHost + 'static>(
 ) -> El {
     let (node, token) =
         match prepare_slot_width(host, node, slot, motion, target, animate, dragging) {
-            Ok(done) => return done,
-            Err(pending) => pending,
+            SlotWidthPrep::Ready(done) => return done,
+            SlotWidthPrep::Flight { node, token } => (node, token),
         };
     let (m_mount, l_mount) = (Rc::clone(motion), slot.clone());
     let (m_done, l_done) = (Rc::clone(motion), slot.clone());

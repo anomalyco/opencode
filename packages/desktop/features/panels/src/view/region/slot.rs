@@ -3,7 +3,7 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
-use rune::El;
+use rune::{AnimExt as _, El};
 
 use super::super::SIDE_SPRING;
 use crate::host::PanelsHost;
@@ -120,6 +120,11 @@ pub(super) fn dispatch_slot(
     phase
 }
 
+pub(super) enum SlotWidthPrep {
+    Ready(El),
+    Flight { node: El, token: u64 },
+}
+
 #[inline(never)]
 pub(super) fn prepare_slot_width(
     host: &dyn PanelsHost,
@@ -129,7 +134,7 @@ pub(super) fn prepare_slot_width(
     target: f32,
     animate: bool,
     dragging: bool,
-) -> Result<El, (El, u64)> {
+) -> SlotWidthPrep {
     // Navigation never inherits a previous session's in-flight width. Don't make
     // a parked session header depend on the window's route.
     let session = if animate
@@ -156,8 +161,8 @@ pub(super) fn prepare_slot_width(
         },
     );
     let token = match next {
-        SlotPhase::Resting(w) => return Ok(node.w(w)),
-        SlotPhase::Dragging => return Ok(node.w(target).live_width(slot)),
+        SlotPhase::Resting(w) => return SlotWidthPrep::Ready(node.w(w)),
+        SlotPhase::Dragging => return SlotWidthPrep::Ready(node.w(target).live_width(slot)),
         SlotPhase::Arming(f) | SlotPhase::Flying(f) => f.token,
     };
 
@@ -174,5 +179,5 @@ pub(super) fn prepare_slot_width(
             tx.live_only();
         });
     }
-    Err((node, token))
+    SlotWidthPrep::Flight { node, token }
 }

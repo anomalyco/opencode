@@ -175,7 +175,7 @@ fn removed_by<O>(stack: &ToastStack<O>, event: &ToastEvent<O>) -> Vec<u64> {
 
 #[inline(never)]
 fn apply_toast_effects(
-    effects: Vec<ToastEffect>,
+    effects: rune::machine::Effects<ToastEffect>,
     pulse: &mut Pulse,
     reduced_motion: bool,
     now: f64,
@@ -609,12 +609,18 @@ pub fn dismiss_id<S: ToastHost>(s: &mut S, id: u64) {
 }
 
 #[inline(never)]
-fn poll_pulse(pulse: &mut Pulse, now: f64, tx: &mut Tx) -> bool {
-    match pulse.due() {
+fn step_pulse_tick(pulse: &mut Pulse, now: f64, tx: &mut Tx) {
+    if let Some(next) = pulse.step(PulseEvent::Tick { now }) {
+        tx.wake_at(next);
+    }
+}
+
+/// Closes toasts whose time ran out, and the upload toast once no upload is left; wakes for the
+/// next timer.
+pub fn poll<S: ToastHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
+    let pulsed = match s.toast().pulse.due() {
         Some(due) if now + 1e-3 >= due => {
-            if let Some(next) = pulse.step(PulseEvent::Tick { now }) {
-                tx.wake_at(next);
-            }
+            step_pulse_tick(&mut s.toast_mut().pulse, now, tx);
             true
         }
         Some(due) => {
@@ -622,13 +628,7 @@ fn poll_pulse(pulse: &mut Pulse, now: f64, tx: &mut Tx) -> bool {
             false
         }
         None => false,
-    }
-}
-
-/// Closes toasts whose time ran out, and the upload toast once no upload is left; wakes for the
-/// next timer.
-pub fn poll<S: ToastHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
-    let pulsed = poll_pulse(&mut s.toast_mut().pulse, now, tx);
+    };
     toast_timers(s, now, tx) || pulsed
 }
 

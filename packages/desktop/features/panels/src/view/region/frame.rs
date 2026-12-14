@@ -4,7 +4,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
 use opencode_ui::palette::{Elevate as _, Pal};
-use rune::{Anim, AnimExt as _, Curve, Easing, El, col, el};
+use rune::{Anim, Curve, Easing, El, col, el};
 
 use super::super::{SIDE_SPRING, toggle_in_strip};
 use super::slot::SLOT_EPS;
