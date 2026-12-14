@@ -195,6 +195,23 @@ pub(super) struct Lane {
     pub retry: Option<(String, String)>,
 }
 
+/// A grouped thought can acquire ink before the label dwell expires. The poll
+/// timer and the lane must agree on the first frame the row owns that ink.
+pub(crate) fn thought_row<S: TimelineHost>(s: &S, t: &Transcript, busy: bool, activity: Option<LiveActivity>) -> bool {
+    let session = t.session.as_str();
+    let settings = s.timeline_detail();
+    match settings.placement(crate::detail::Category::Thinking) {
+        crate::detail::Placement::Separate => activity == Some(LiveActivity::Thinking),
+        crate::detail::Placement::Grouped if busy && s.working_label_for(session).is_none()
+            && s.subagents_awaited(session) == 0 && s.session_revert(session).is_none()
+            && !matches!(activity, Some(LiveActivity::Retrying | LiveActivity::WaitingUser(_))) =>
+        {
+            crate::working::walk_trailing_thoughts(&t.messages, &settings, s.is_session_executing(session), |_, _, body, _| body.is_blank())
+        }
+        _ => false,
+    }
+}
+
 pub(super) fn lane_state<S: TimelineHost>(
     s: &S, t: &Transcript, tk: &str, reply: Option<usize>, anchor: usize, detail: &super::TurnTailDetail,
 ) -> Lane {
@@ -206,20 +223,7 @@ pub(super) fn lane_state<S: TimelineHost>(
     let interrupted = state == TurnTailState::Interrupted;
     let copy = reply.is_some() && state.status().is_none() && !draining && !settling
         && run != crate::run_state::SessionRunState::Stopping;
-    let thinking = state.status() == Some(LiveActivity::Thinking);
-    let settings = s.timeline_detail();
-    // A grouped thought can acquire ink before Steady's label dwell expires.
-    // Suppress the status as soon as the measured row owns that ink.
-    let thought_row = match settings.placement(crate::detail::Category::Thinking) {
-        crate::detail::Placement::Separate => thinking,
-        crate::detail::Placement::Grouped if detail.busy && s.working_label_for(session).is_none()
-            && s.subagents_awaited(session) == 0 && s.session_revert(session).is_none()
-            && !matches!(state.status(), Some(LiveActivity::Retrying | LiveActivity::WaitingUser(_))) =>
-        {
-            crate::working::walk_trailing_thoughts(&t.messages, &settings, s.is_session_executing(session), |_, _, body, _| body.is_blank())
-        }
-        _ => false,
-    };
+    let thought_row = thought_row(s, t, detail.busy, state.status());
     let compacting = state.status() == Some(LiveActivity::Working) && live_compaction(t, s.session_revert(session));
     let working = state.status().is_some() && !thought_row && !compacting;
     let heading = match state.status() {
@@ -237,7 +241,7 @@ pub(super) fn lane_state<S: TimelineHost>(
         let f = &w.fades;
         let now = w.poll_clock();
         let quiet = s.reduced_motion() || s.software_decorative_reduced();
-        f.working.show_fresh_in(tk, working, now, quiet);
+        f.working.show_working(tk, working, now, quiet, thought_row && s.smooth_timeline());
         f.interrupted.show(tk, interrupted, now, quiet);
         f.footer.show(tk, copy, now, quiet);
         f.visible_mask(tk)
@@ -289,8 +293,7 @@ pub(super) fn turn_tail<S: TimelineHost>(
             *f.activity.borrow_mut() = std::mem::take(&mut activity);
         }
         let hint = status_hint(s, p, session, row_key, &f.activity.borrow());
-        // Working leaves in 90 ms, the hint in 140. Its anchor survives even
-        // when a live thought replaces the status before the turn ends.
+        // Keep the anchor until the label and its hint have both left.
         if !state.working && !drawn && hint.is_none() {
             *f.activity.borrow_mut() = Activity::Empty;
         }

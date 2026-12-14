@@ -1,7 +1,8 @@
 //! Fades on the active session's last lane: Working's words, a stopped turn's Interrupted, and
 //! the finished turn's Copy/Sources.
 //!
-//! Turn-end handoff choreography (230 ms total, 0.0 pt layout shift):
+//! Normal turn-end handoff (230 ms total). If stopped while yielding to a growing thought,
+//! the footer waits out the rest of that longer exit.
 //! - t = 0..90 ms: `Working` fades `1.0 -> 0.0` (`Easing::EXIT`, <18% by 60 ms, 0% at 90 ms).
 //! - t = 90..230 ms: `Copy`, `Sources`, and `Interrupted` fade `0.0 -> 1.0` (`Easing::EASE_OUT`).
 //! - Reverse guard: leaving `Copy` uses `0 ms` delay (`90 ms EXIT`), while re-entering `Working`
@@ -18,8 +19,11 @@ pub(super) const FADE_OUT: f32 = 0.09;
 pub(super) const HANDOFF_DELAY: f32 = FADE_OUT;
 /// How long an entering status or footer element fades in (`Easing::EASE_OUT`).
 pub(super) const FADE_IN: f32 = 0.14;
-/// Kept for callers asking for the leaving duration.
-pub(super) const FADE: f32 = FADE_OUT;
+/// A new thought row first reveals its top padding. Keep the old word
+/// visible below that edge until the incoming glyphs clear the feather.
+pub(super) fn status_exit(growing_thought: bool) -> f32 {
+    if growing_thought { FADE_IN } else { FADE_OUT }
+}
 
 /// Last mounted activity, held through the exit even if the transcript changes.
 #[derive(Default, Hash)]
@@ -165,6 +169,11 @@ impl Fades {
     pub fn resting(&self) -> bool {
         self.leaving_until().is_none()
     }
+    /// A stop or steer may arrive partway through a longer thought handoff.
+    pub(crate) fn handoff_delay(&self, now: f64) -> f32 {
+        let remaining = self.working.leaving_until().unwrap_or(now) - now;
+        HANDOFF_DELAY.max(remaining as f32)
+    }
     /// When the first fade still leaving finishes, on the app clock.
     pub fn leaving_until(&self) -> Option<f64> {
         [&self.working, &self.interrupted, &self.footer]
@@ -242,7 +251,7 @@ enum Phase {
     Out,
     In,
     /// Fading out until `until` on the app clock: it still draws.
-    Leaving { until: f64 },
+    Leaving { until: f64, duration: f32 },
 }
 
 impl Phase {
@@ -252,7 +261,7 @@ impl Phase {
 }
 
 enum Event<'a> {
-    Seen { key: &'a str, on: bool, now: f64, reduced: bool, fade_fresh_in: bool },
+    Seen { key: &'a str, on: bool, now: f64, reduced: bool, fade_fresh_in: bool, exit: f32 },
     Tick { now: f64 },
 }
 
@@ -270,15 +279,15 @@ fn same_session(a: &str, b: &str) -> bool {
 
 fn step(state: &mut State, event: Event) -> Effects {
     match event {
-        Event::Seen { key, on, now, reduced, fade_fresh_in } => {
+        Event::Seen { key, on, now, reduced, fade_fresh_in, exit } => {
             let fresh = state.key != key;
             let live_transfer = fresh && on && state.phase == Phase::In && same_session(&state.key, key);
             let smooth_fresh = fresh && !live_transfer && fade_fresh_in && on && !reduced && same_session(&state.key, key);
             let next = match (state.phase, on) {
                 (_, true) => Phase::In,
                 _ if fresh || reduced => Phase::Out,
-                (Phase::In, false) => Phase::Leaving { until: now + f64::from(FADE_OUT) },
-                (Phase::Leaving { until }, false) if now < until => Phase::Leaving { until },
+                (Phase::In, false) => Phase::Leaving { until: now + f64::from(exit), duration: exit },
+                (phase @ Phase::Leaving { until, .. }, false) if now < until => phase,
                 _ => Phase::Out,
             };
             let publish = if smooth_fresh {
@@ -299,7 +308,7 @@ fn step(state: &mut State, event: Event) -> Effects {
             Effects { publish, changed }
         }
         Event::Tick { now } => match state.phase {
-            Phase::Leaving { until } if now >= until => {
+            Phase::Leaving { until, .. } if now >= until => {
                 state.phase = Phase::Out;
                 Effects { publish: None, changed: true }
             }
@@ -310,16 +319,18 @@ fn step(state: &mut State, event: Event) -> Effects {
 
 impl Fade {
     pub fn show(&self, key: &str, on: bool, now: f64, reduced: bool) -> bool {
-        self.show_with(key, on, now, reduced, false)
+        self.show_with(key, on, now, reduced, None)
     }
 
-    pub fn show_fresh_in(&self, key: &str, on: bool, now: f64, reduced: bool) -> bool {
-        self.show_with(key, on, now, reduced, true)
+    pub fn show_working(&self, key: &str, on: bool, now: f64, reduced: bool, thought_entering: bool) -> bool {
+        self.show_with(key, on, now, reduced, Some(status_exit(thought_entering)))
     }
 
-    fn show_with(&self, key: &str, on: bool, now: f64, reduced: bool, fade_fresh_in: bool) -> bool {
+    fn show_with(&self, key: &str, on: bool, now: f64, reduced: bool, working_exit: Option<f32>) -> bool {
+        let fade_fresh_in = working_exit.is_some();
+        let exit = working_exit.unwrap_or(FADE_OUT);
         let mut state = self.state.borrow_mut();
-        let fx = step(&mut state, Event::Seen { key, on, now, reduced, fade_fresh_in });
+        let fx = step(&mut state, Event::Seen { key, on, now, reduced, fade_fresh_in, exit });
         if let Some((from, to, snap)) = fx.publish {
             if let Some(start) = from {
                 let _ = self.opacity.snap(start);
@@ -340,9 +351,9 @@ impl Fade {
         self.opacity.smooth_with(Curve::tween(FADE_IN, Easing::EASE_OUT)).rest_with(Curve::tween(FADE_OUT, Easing::EXIT))
     }
 
-    pub fn binding_after_fade(&self) -> rune::live::Binding<f32> {
+    pub fn binding_after(&self, delay: f32) -> rune::live::Binding<f32> {
         self.opacity
-            .smooth_with(Anim::from(Curve::tween(FADE_IN, Easing::EASE_OUT)).delay(HANDOFF_DELAY))
+            .smooth_with(Anim::from(Curve::tween(FADE_IN, Easing::EASE_OUT)).delay(delay))
             .rest_with(Curve::tween(FADE_OUT, Easing::EXIT))
     }
 
@@ -352,12 +363,16 @@ impl Fade {
         } else {
             Anim::from(Curve::tween(FADE_IN, Easing::EASE_OUT))
         };
-        self.opacity.smooth_with(enter).rest_with(Curve::tween(FADE_OUT, Easing::EXIT))
+        let exit = match self.state.borrow().phase {
+            Phase::Leaving { duration, .. } => duration,
+            _ => FADE_OUT,
+        };
+        self.opacity.smooth_with(enter).rest_with(Curve::tween(exit, Easing::EXIT))
     }
 
     fn leaving_until(&self) -> Option<f64> {
         match self.state.borrow().phase {
-            Phase::Leaving { until } => Some(until),
+            Phase::Leaving { until, .. } => Some(until),
             _ => None,
         }
     }
