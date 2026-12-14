@@ -811,7 +811,7 @@ jobs:
     timeout-minutes: 90
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
     permissions: { contents: read, id-token: write }
-    env: { OPENCODE_VERSION: "${{ needs.plan.outputs.version }}", OPENCODE_CHANNEL: "${{ needs.plan.outputs.channel }}", OPENCODE_DRY_RUN: "${{ needs.plan.outputs.dry_run }}", AZURE_SIGN_FILTER: exe,dll }
+    env: { OPENCODE_VERSION: "${{ needs.plan.outputs.version }}", OPENCODE_CHANNEL: "${{ needs.plan.outputs.channel }}", OPENCODE_DRY_RUN: "${{ needs.plan.outputs.dry_run }}", AZURE_SIGN_FILTER: "exe,dll" }
     outputs: { digest: "${{ steps.upload.outputs.digest }}" }
     steps:
       - *checkout-release
