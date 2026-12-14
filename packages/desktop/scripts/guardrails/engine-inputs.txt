@@ -15,7 +15,7 @@ ca1eb1771d3fa17ab0fdf8c400ea1ac0abd3c81a apps/browser-engine/src/agent.rs
 dd3064014c9a9eddda7f7f3faaa7ced684ace92e apps/browser-engine/src/bin/opencode_browser_engine_helper.rs
 3390fe39999ce6d76741bc3ab5918257c153b53e apps/browser-engine/src/cdp_ledger/dispatch.rs
 c590701ce14dcbb213fa23fee09670a5c4e460e3 apps/browser-engine/src/cdp_ledger/mod.rs
-5890e337701aad44ddd185fb9843760320ee33dd apps/browser-engine/src/cdp_ledger/observer/events.rs
+7b371db7ebb1bd1a2d768057b5e4de2b26ebdd53 apps/browser-engine/src/cdp_ledger/observer/events.rs
 8db0ed6ebc8d432c62001a88fcb21f694e550f97 apps/browser-engine/src/cdp_ledger/observer/mod.rs
 3edbb20690580df1f147aebb90f7da586b7ed8de apps/browser-engine/src/cdp_ledger/scanner.rs
 d35ea469ee30a83c426819846918a8066c56990c apps/browser-engine/src/cef_runtime.rs
@@ -81,7 +81,7 @@ e16b039522f93f616310293d4854268c619fc81d apps/browser-engine/src/handlers/mod.rs
 43daed9c34071bbe5e94b438ad698001e01d1a91 apps/browser-engine/src/handlers/render.rs
 3f8fa6024c4b03046904b40d7c0cff0d90477a3a apps/browser-engine/src/handlers/request.rs
 e53f2cdd7cc641d4243b0ee8f7a0bc31dedd2297 apps/browser-engine/src/helper.rs
-2d864b40a0ac04a8c6b1aa15fc9d5967478c8b43 apps/browser-engine/src/host_clipboard.rs
+638ceb612f54cd642c5a366505c8b614e929de4d apps/browser-engine/src/host_clipboard.rs
 4a07d0c424d9ea7631c4794f7c4e7beba0d2613f apps/browser-engine/src/ime_bounds.rs
 028e6577fc2aaf4f547ce7ac4f2dea7942c53cd9 apps/browser-engine/src/input_fps.rs
 6d25cbb05c56bcf17c6a5bdce027a8255c5f1796 apps/browser-engine/src/input_guard.rs

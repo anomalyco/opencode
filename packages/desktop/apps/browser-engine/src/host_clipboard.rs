@@ -56,14 +56,8 @@ pub(crate) struct TabHostClipboardState {
 }
 
 fn send_write_text_result(frame: &Frame, ctx_gen: i32, req_id: i32, allowed: bool) {
-    if frame.is_valid() == 0 {
-        return;
-    }
-    let Some(mut reply) =
-        cef::process_message_create(Some(&CefString::from(MSG_CLIPBOARD_WRITE_TEXT_RESULT)))
-    else {
-        return;
-    };
+    if frame.is_valid() == 0 { return; }
+    let Some(mut reply) = cef::process_message_create(Some(&CefString::from(MSG_CLIPBOARD_WRITE_TEXT_RESULT))) else { return };
     if let Some(list) = reply.argument_list() {
         list.set_int(0, ctx_gen);
         list.set_int(1, req_id);
@@ -252,9 +246,8 @@ fn settle_pending_write(browser: &Browser, reply: PendingClipboardReply, ok: boo
     }
 }
 
-/// Queues a CDP `bridgeWriteText()` host clipboard write for end-to-end host acknowledgement.
-/// Returns `Some(deny_msg)` immediately if sending to the host fails; otherwise returns `None`
-/// and settles via `confirm_write` / `fail_all_pending`.
+/// Queues a CDP `bridgeWriteText()` host write and returns any CDP deny replies for `outbox`
+/// (evicted prior CDP write and/or send failure) without re-entering `send_dev_tools_message`.
 pub(crate) fn queue_cdp_write(
     tab_id: u64,
     browser: Option<&Browser>,
@@ -263,22 +256,26 @@ pub(crate) fn queue_cdp_write(
     text: String,
     allow_msg: String,
     deny_msg: String,
-) -> Option<String> {
+) -> Vec<String> {
+    let mut cdp_replies = Vec::new();
     let (token, evicted) =
         enqueue_pending(state, PendingClipboardReply::Cdp { allow_msg, deny_msg: deny_msg.clone() });
-    if let Some(ev) = evicted
-        && let Some(b) = browser
-    {
-        settle_pending_write(b, ev.reply, false);
+    if let Some(ev) = evicted {
+        match ev.reply {
+            PendingClipboardReply::Cdp { deny_msg: ev_deny, .. } => cdp_replies.push(ev_deny),
+            reply @ PendingClipboardReply::Native { .. } => {
+                if let Some(b) = browser { settle_pending_write(b, reply, false); }
+            }
+        }
     }
     if out_tx
         .send(EngineMsg::CopiedText { tab_id, text, cut_token: None, write_token: Some(token) })
         .is_err()
     {
         state.lock().unwrap().pending.retain(|p| p.token != token);
-        return Some(deny_msg);
+        cdp_replies.push(deny_msg);
     }
-    None
+    cdp_replies
 }
 
 /// Settles the originating renderer or CDP `writeText()` `Promise` once the host reports whether
