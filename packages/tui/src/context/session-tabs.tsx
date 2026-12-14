@@ -117,6 +117,12 @@ export const { use: useSessionTabs, provider: SessionTabsProvider } = createSimp
       )
     }
 
+    // A direct link may open a side thread before we have listed its parent's threads.
+    createEffect(() => {
+      if (route.data.type !== "session") return
+      void data.session.syncSideParent(route.data.sessionID).catch(() => undefined)
+    })
+
     // A /btw side thread stays in its session's tab.
     const root = (sessionID: string) => data.session.root(data.session.sideParent(sessionID) ?? sessionID)
     const title = (sessionID: string, persisted?: string, fallback?: string) => {

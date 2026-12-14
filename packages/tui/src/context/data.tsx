@@ -4,7 +4,6 @@ import type { Plugin } from "@opencode/plugin/tui"
 import { createEffect, on, onCleanup } from "solid-js"
 import { createStore } from "solid-js/store"
 import { createSimpleContext } from "./helper"
-import { useRoute } from "./route"
 import { useClient } from "./client"
 import { useTranscriptMedia } from "../config/flag"
 
@@ -43,22 +42,12 @@ export const {
     // /btw is experimental. Keep its parent links separate from ordinary Session.Info.
     // Create/list already tell us the parent. A direct link to a fork needs one lookup.
     const [sides, setSides] = createStore<Record<string, string | null | undefined>>({})
-    const route = useRoute()
     onCleanup(
       client.event.on("session.forked", (event) => {
         setSides(event.data.sessionID, event.metadata?.sideThread === true ? event.data.parentID : null)
       }),
     )
     onCleanup(client.event.on("session.deleted", (event) => setSides(event.data.sessionID, undefined)))
-    createEffect(() => {
-      if (route.data.type !== "session") return
-      const sessionID = route.data.sessionID
-      if (!data.session.get(sessionID)?.fork || sides[sessionID] !== undefined) return
-      void client.api.experimental.session.side
-        .metadata({ sessionID })
-        .then((metadata) => setSides(sessionID, metadata?.mainSessionID ?? null))
-        .catch(() => undefined)
-    })
     data satisfies Plugin.Context["data"]
     const [generatingTitles, setGeneratingTitles] = createStore<Record<string, boolean | undefined>>({})
     return {
@@ -73,6 +62,11 @@ export const {
       session: {
         ...data.session,
         sideParent: (id: string) => sides[id] ?? undefined,
+        async syncSideParent(sessionID: string) {
+          if (!data.session.get(sessionID)?.fork || sides[sessionID] !== undefined) return
+          const metadata = await client.api.experimental.session.side.metadata({ sessionID })
+          setSides(sessionID, metadata?.mainSessionID ?? null)
+        },
         rememberSide(parent: string, thread: SessionInfo) {
           setSides(thread.id, parent)
           data.session.remember(thread)
