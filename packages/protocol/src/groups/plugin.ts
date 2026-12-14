@@ -33,9 +33,9 @@ export const PluginGroup = HttpApiGroup.make("server.plugin")
       .annotateMerge(
         OpenApi.annotations({
           identifier: "plugin.gui",
-          summary: "Read plugin GUI bundle",
+          summary: "Read plugin GUI manifest",
           description:
-            "Read an active plugin's prebuilt CommonJS `./gui-experimental` bundle. Desktop app windows run its default export; the desktop app's main process runs its `main` export. Fails with not found when no active plugin has the id or the plugin exports no `./gui-experimental`.",
+            "Read an active plugin's Psychoscript `./gui-experimental` manifest descriptor (`directory`, `manifest`, `revision`, and `options`). Fails with not found when no active plugin has the id or the plugin exports no supported `./gui-experimental` manifest.",
         }),
       ),
   )

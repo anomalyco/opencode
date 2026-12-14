@@ -1,0 +1,32 @@
+[package]
+name = "opencode-feature-updater"
+version = "0.0.1"
+description = "Thin OpenCode desktop updater adapter over rune-update + net-trust"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+browser-policy = { path = "../../crates/browser-policy" }
+harness-log = { path = "../../crates/harness-log" }
+net-trust = { path = "../../crates/net-trust" }
+opencode-i18n = { path = "../../crates/opencode-i18n" }
+opencode-kernel = { path = "../../crates/opencode-kernel" }
+opencode-platform = { path = "../../crates/opencode-platform" }
+opencode-storage = { path = "../../crates/opencode-storage" }
+rune.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rune-update = { workspace = true, features = ["in-app", "tar-zst", "delta", "native-dialog"] }
+ureq = { workspace = true, features = ["rustls"] }
+url.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+authenticode = { path = "../../crates/authenticode" }
+rune-update = { workspace = true, features = ["authenticode", "win-install"] }
+win-install = { path = "../../crates/win-install" }
+
+[lints]
+workspace = true

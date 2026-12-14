@@ -181,13 +181,18 @@ export type Snapshot = {
   readonly speeds?: readonly Model.Info[]
   readonly voices?: readonly VoiceModel[]
   readonly environment: readonly string[]
-  /** On `openai` only: the model IDs (modes included) each ChatGPT subscription sign-in can use; see `OPENAI_SUBSCRIPTIONS`. */
-  readonly subscriptions?: Readonly<Record<string, readonly string[]>>
+  /** On `openai` only: models and modes for each ChatGPT subscription sign-in. */
+  readonly subscriptions?: Readonly<Record<string, readonly SubscriptionModel[]>>
+}
+
+type SubscriptionModel = {
+  readonly id: string
+  readonly modalities?: Pick<Model.Capabilities, "input" | "output">
 }
 
 // Temporary stopgap until the official v2 models.dev API, which returns these by default: the ChatGPT subscription
 // sign-ins (Codex, Sign in with ChatGPT) serve a subset of OpenAI's models. models.dev lists each as a provider it hides
-// unless asked for. They never become providers here: their model IDs are attached to `openai`, for that sign-in's
+// unless asked for. They never become providers here: their models are attached to `openai`, for that sign-in's
 // plugin to read (see plugin/provider/openai-subscription-models.ts).
 const OPENAI_SUBSCRIPTIONS = ["openai-codex", "openai-chatgpt"]
 const Subscription = Schema.Struct({
@@ -195,13 +200,13 @@ const Subscription = Schema.Struct({
     Schema.String,
     Schema.Struct({
       id: Schema.String,
-      experimental: Schema.optional(
-        Schema.Struct({ modes: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)) }),
-      ),
+      modalities: Schema.optional(Schema.Unknown),
+      experimental: SourceModel.fields.experimental,
     }),
   ),
 })
 const decodeSubscription = Schema.decodeUnknownOption(Subscription)
+const decodeModalities = Schema.decodeUnknownOption(SourceModel.fields.modalities)
 
 type Route = {
   readonly protocol: string
@@ -247,11 +252,15 @@ const normalize = Effect.fnUntraced(function* (catalog: Record<string, unknown>,
     OPENAI_SUBSCRIPTIONS.flatMap((id) => {
       const list = Option.getOrUndefined(decodeSubscription(source[id]))
       if (!list) return []
-      const ids = Object.values(list.models).flatMap((model) => [
-        model.id,
-        ...Object.keys(model.experimental?.modes ?? {}).map((mode) => `${model.id}-${mode}`),
-      ])
-      return [[id, ids]]
+      const models = Object.values(list.models).flatMap((model) => {
+        const values = Option.getOrUndefined(decodeModalities(model.modalities))
+        const modalities = values && modelModalities(values)
+        return [
+          { id: model.id, modalities },
+          ...Object.keys(model.experimental?.modes ?? {}).map((mode) => ({ id: `${model.id}-${mode}`, modalities })),
+        ]
+      })
+      return [[id, models]]
     }),
   )
   const snapshots = Object.values(source).flatMap((value) => {
@@ -756,8 +765,8 @@ function modality(value: string) {
   return kind === "text" || kind === "image" || kind === "audio" || kind === "video" ? kind : value
 }
 
-function modalities(values: readonly string[]) {
-  return [...new Set(values.map(modality))]
+function modelModalities(values: SourceModel["modalities"]) {
+  return { input: [...new Set(values.input.map(modality))], output: [...new Set(values.output.map(modality))] }
 }
 
 function modelInfo(
@@ -801,8 +810,7 @@ function modelInfo(
     capabilities: {
       tools: model.capabilities.tools.supported,
       ...(source.route.freeform && { freeform: source.route.freeform }),
-      input: modalities(model.modalities.input),
-      output: modalities(model.modalities.output),
+      ...modelModalities(model.modalities),
       temperature: model.capabilities.temperature,
     },
     variants: [...(input.variants ?? [])],
@@ -992,9 +1000,10 @@ const bundledSnapshot = Effect.suspend(() => {
 })
 
 // Versioned so an entry cached for another catalog query or format is never read: v1 was the v1 API, v2 had no
-// realtime models, v3 no embedding or transcription models, v4 stored raw JSON bodies, v5 had no speeds, v6 no promotions.
+// realtime models, v3 no embedding or transcription models, v4 stored raw JSON bodies, v5 had no speeds, v6 no promotions,
+// v7 only stored subscription model IDs.
 const cacheKey = (source: string) =>
-  source === defaultSource ? "models-dev:v7:catalog" : `models-dev:v7:catalog:${Hash.fast(source)}`
+  source === defaultSource ? "models-dev:v8:catalog" : `models-dev:v8:catalog:${Hash.fast(source)}`
 
 export const bodyDigest = (text: string) => Hash.sha256(text)
 
@@ -1034,8 +1043,8 @@ export const layer = (options?: Options) =>
 
       // Free the multi-MB rows cached under earlier keys.
       yield* Effect.forEach(
-        ["models-dev:", "models-dev:v2:", "models-dev:v3:", "models-dev:v4:", "models-dev:v5:", "models-dev:v6:"].map(
-          (prefix) => key.replace("models-dev:v7:", prefix),
+        ["", "v2:", "v3:", "v4:", "v5:", "v6:", "v7:"].map((version) =>
+          key.replace("models-dev:v8:", `models-dev:${version}`),
         ),
         (old) => Effect.andThen(kv.remove(old), kv.remove(`${old}:meta`)),
         { discard: true },

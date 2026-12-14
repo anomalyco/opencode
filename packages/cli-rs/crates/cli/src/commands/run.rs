@@ -110,7 +110,7 @@ async fn execute(
         }
     };
     if let Some(worktree) = &worktree {
-        let root = opencode_ui::terminal_text(&worktree.root);
+        let root = opencode_tui_ui::terminal_text(&worktree.root);
         ui::println(&[&format!("{}worktree {root}{}", ui::TEXT_DIM, ui::TEXT_NORMAL)]);
     }
     let target = target::resolve_session_target(

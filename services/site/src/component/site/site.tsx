@@ -1405,7 +1405,7 @@ export function Site(props: {
           </Dynamic>
         </Show>
         {/* After the nav in reading order; fixed in the top-right corner (site.css). */}
-        <Show when={!props.bare}>{githubLink("corner")}</Show>
+        <Show when={!props.bare && props.page !== "product"}>{githubLink("corner")}</Show>
 
         <main data-component="content" id="content" tabIndex={-1} ref={content} data-enter={enter ? "" : undefined}>
           <div data-slot="page" ref={page}>

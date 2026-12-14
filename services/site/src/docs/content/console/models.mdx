@@ -142,7 +142,6 @@ translates. See [Base URLs](/console/harnesses#base-urls) for the full set.
 | Big Pickle                  | big-pickle                  | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Muse Ember 1.1 Free         | muse-ember-1.1-free         | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
 | Tidepool Alpha Free         | tidepool-alpha-free         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
-| Seaglass Alpha Free         | seaglass-alpha-free         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Iceman Free                 | iceman-free                 | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | DeepSeek V4.1 Flash Free    | deepseek-v4.1-flash-free    | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Flint 1.1 Free              | flint-v1.1-free             | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
@@ -269,7 +268,8 @@ curl https://opencode.ai/inference/openai/v1/images/generations \
 ```
 
 Google takes its native `contents` and `generationConfig`, and xAI its native options such as `resolution` and
-`quality`. OpenAI Images and xAI Images also accept edits at `/images/edits`.
+`quality`. OpenAI Images and xAI Images also accept edits at `/images/edits`. See the [Images API](/console/api/images)
+for request and edit examples.
 
 The `seedream-5.5` endpoint is `https://opencode.ai/inference/openrouter/api/v1/images`; a compatibility endpoint is
 also available at `https://opencode.ai/inference/openrouter/api/v1/images/generations`. It accepts up to 10
@@ -287,7 +287,8 @@ The `@opencode/ai/providers/xai/videos` package drives the create and poll from 
 A create posts to `https://opencode.ai/inference/xai/v1/videos/generations` and answers a `request_id`. Poll
 `https://opencode.ai/inference/xai/v1/videos/<request_id>` for `status` and `progress`, and once the job is done, for
 `video.url` and `usage`. xAI offers no cancel for a running job, so a job finishes on its own. xAI retains these
-requests for 30 days, as [Privacy](#privacy) notes.
+requests for 30 days, as [Privacy](#privacy) notes. See the [Videos API](/console/api/videos) for request and response
+examples.
 
 ### Embedding models
 
@@ -326,7 +327,6 @@ video models priced per second where noted.
 | Big Pickle                          | Free            | Free              | Free               | -            |
 | Muse Ember 1.1 Free                 | Free            | Free              | Free               | -            |
 | Tidepool Alpha Free                 | Free            | Free              | Free               | -            |
-| Seaglass Alpha Free                 | Free            | Free              | Free               | -            |
 | Iceman Free                         | Free            | Free              | Free               | -            |
 | DeepSeek V4.1 Flash Free            | Free            | Free              | Free               | -            |
 | Flint 1.1 Free                      | Free            | Free              | Free               | -            |
@@ -508,7 +508,6 @@ Embedding models charge for input tokens only. Prices are **per 1M tokens**.
 - Big Pickle is a stealth model that's free on OpenCode for a limited time. The team is using this time to collect feedback and improve the model.
 - Muse Ember 1.1 Free is free on OpenCode for a limited time. It's only available in certain regions and has its own daily request limit.
 - Tidepool Alpha Free is a stealth model that's free on OpenCode for a limited time. The team is using this time to collect feedback and improve the model.
-- Seaglass Alpha Free is a stealth model that's free on OpenCode for a limited time. The team is using this time to collect feedback and improve the model.
 - Iceman Free is a stealth model that's free on OpenCode for a limited time. The team is using this time to collect feedback and improve the model.
 - Flint 1.1 Free is free on OpenCode for a limited time. The team is using this time to collect feedback and improve the model.
 - Hy4 flash Free is free on OpenCode for a limited time. Its provider follows a zero-retention policy and does not use your data for model training.
@@ -562,7 +561,6 @@ All our models are hosted in the US and EU. Our providers follow a zero-retentio
 - Big Pickle: During its free period, collected data may be used to improve the model.
 - Muse Ember 1.1 Free: Not used for model training. Data is retained for 30 days.
 - Tidepool Alpha Free: During its free period, collected data is retained and used to improve the model.
-- Seaglass Alpha Free: During its free period, collected data is retained and used to improve the model.
 - Iceman Free: During its free period, collected data is retained and used to improve the model.
 - Flint 1.1 Free: During its free period, collected data may be used to improve the model. Data is retained for 30 days.
 - SubQ Savant 1.4 Free: Not used for model training, but requests are retained and may be reviewed by the provider to detect misuse.
