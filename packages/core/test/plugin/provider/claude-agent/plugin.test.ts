@@ -254,6 +254,8 @@ describe("ClaudeAgentPlugin models", () => {
           { ...large, id: "sonnet[1m]", name: "Sonnet 4.6" },
           { ...large, id: "work", name: "Work", resolvedModel: "claude-fable-5-1" },
           { ...large, id: "custom", name: "Opus" },
+          { id: "haiku", name: "Custom", efforts: [], resolvedModel: "my-gateway-model" },
+          { id: "us.anthropic.claude-3-5-haiku-20241022", name: "Legacy", efforts: [] },
         ],
       })
       yield* connect
@@ -262,6 +264,8 @@ describe("ClaudeAgentPlugin models", () => {
       expect(find(models, "opus").family).toBe(Model.Family.make("claude-opus"))
       expect(find(models, "sonnet[1m]").family).toBe(Model.Family.make("claude-sonnet"))
       expect(find(models, "work").family).toBe(Model.Family.make("claude-fable"))
+      expect(find(models, "haiku").family).toBe(Model.Family.make("claude-haiku"))
+      expect(find(models, "us.anthropic.claude-3-5-haiku-20241022").family).toBe(Model.Family.make("claude-haiku"))
       expect(find(models, "work").limit.context).toBe(432_000)
       expect(find(models, "custom").limit.context).toBe(1_000_000)
     }),

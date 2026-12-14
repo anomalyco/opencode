@@ -161,7 +161,7 @@ function priceSource(account: AccountInfo, baseURL: string | undefined) {
 // doesn't is a raw ID (`us.anthropic.claude-opus-4-6-v1` on Bedrock, Vertex or Foundry), a name the user set in
 // `ANTHROPIC_DEFAULT_*_MODEL_NAME`, or one Anthropic's server sent, and stays as Claude Code gave it.
 const FAMILY_LABEL = /^(Opus|Sonnet|Haiku|Fable|Mythos)\b/
-const FAMILY_ID = new RegExp(FAMILY_LABEL.source, "i")
+const FAMILY_ID = /(?:^|\bclaude-(?:\d+-)*)(opus|sonnet|haiku|fable|mythos)\b/i
 
 function modelName(label: string) {
   return FAMILY_LABEL.test(label) ? `Claude ${label}` : label
@@ -174,7 +174,7 @@ function toModel(model: CatalogModel, prices: ReadonlyMap<string, Model.Info> | 
   // Mantle names models `anthropic.claude-…`, and Vertex lists current models as `claude-…@default`
   const priced = prices?.get(id) ?? prices?.get(id.replace(/^anthropic\./, "")) ?? prices?.get(`${id}@default`)
   // Subscriptions have no price catalog. Claude Code reports both aliases (opus) and provider-qualified IDs.
-  const family = FAMILY_ID.exec(id.replace(/^.*\bclaude-/, ""))?.[1]
+  const family = FAMILY_ID.exec(id)?.[1] ?? FAMILY_ID.exec(model.id)?.[1]
   return {
     ...defaults,
     name: modelName(model.name),
