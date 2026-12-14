@@ -45,33 +45,50 @@ pub(crate) struct SessionCache {
     last_branch_sync: Option<BranchSyncMark>,
 }
 
-fn nav_projects_bytes(list: Option<&[NavProject]>) -> usize {
-    list.map_or(0, |list| {
-        list.iter().fold(
-            list.len().saturating_mul(std::mem::size_of::<NavProject>()),
-            |acc, p| acc.saturating_add(p.id.len()).saturating_add(p.name.len()),
-        )
-    })
+pub(super) fn nav_projects_rc_bytes(
+    list: Option<&Rc<[NavProject]>>,
+    seen_bytes: &mut HashSet<usize>,
+) -> usize {
+    let Some(rc) = list else { return 0 };
+    if !seen_bytes.insert(Rc::as_ptr(rc).cast::<()>().addr()) {
+        return 0;
+    }
+    rc.iter().fold(
+        rc.len().saturating_mul(std::mem::size_of::<NavProject>()),
+        |acc, p| acc.saturating_add(p.id.len()).saturating_add(p.name.len()),
+    )
+}
+
+pub(super) fn nav_session_rc_bytes(
+    n: &Rc<NavSession>,
+    seen_bytes: &mut HashSet<usize>,
+) -> usize {
+    if !seen_bytes.insert(Rc::as_ptr(n).addr()) {
+        return 0;
+    }
+    std::mem::size_of::<NavSession>()
+        .saturating_add(n.key.len() + n.uid.len() + n.id.capacity())
+        .saturating_add(n.parent_id.heap_bytes(seen_bytes) + n.title.len() + n.directory.len())
+        .saturating_add(n.project_id.as_deref().map_or(0, str::len) + n.project_name.len())
+        .saturating_add(n.branch.as_deref().map_or(0, str::len) + n.worktree.as_deref().map_or(0, str::len))
 }
 
 impl SessionCache {
     /// Approximate owned heap bytes retained by this window's navigation session/project cache
     /// (excluding shared `ServerKey` `Arc<str>` backing bytes owned by the server registry).
     pub(crate) fn estimated_bytes(&self, seen_bytes: &mut std::collections::HashSet<usize>) -> usize {
-        let mut total = nav_projects_bytes(self.all_projects.as_deref())
+        let mut total = nav_projects_rc_bytes(self.all_projects.as_ref(), seen_bytes)
             .saturating_add(self.all_projects_key.capacity().saturating_mul(std::mem::size_of::<(ServerKey, ProjectStamp)>()))
             .saturating_add(self.servers.capacity().saturating_mul(std::mem::size_of::<ServerKey>() + std::mem::size_of::<ServerSessionCache>() + 1));
         let bucket = std::mem::size_of::<Box<str>>() + std::mem::size_of::<CachedSession>() + 1;
         for sc in self.servers.values() {
-            total = total.saturating_add(nav_projects_bytes(sc.projects.as_deref())).saturating_add(sc.by_id.capacity().saturating_mul(bucket));
+            total = total
+                .saturating_add(nav_projects_rc_bytes(sc.projects.as_ref(), seen_bytes))
+                .saturating_add(sc.by_id.capacity().saturating_mul(bucket));
             for (k, c) in &sc.by_id {
-                let n = &c.nav;
                 total = total
-                    .saturating_add(k.len() + c.raw_project.len() + c.raw_dir.len() + std::mem::size_of::<NavSession>())
-                    .saturating_add(n.key.len() + n.uid.len() + n.id.capacity())
-                    .saturating_add(n.parent_id.heap_bytes(seen_bytes) + n.title.len() + n.directory.len())
-                    .saturating_add(n.project_id.as_deref().map_or(0, str::len) + n.project_name.len())
-                    .saturating_add(n.branch.as_deref().map_or(0, str::len) + n.worktree.as_deref().map_or(0, str::len));
+                    .saturating_add(k.len() + c.raw_project.len() + c.raw_dir.len())
+                    .saturating_add(nav_session_rc_bytes(&c.nav, seen_bytes));
             }
         }
         total

@@ -114,6 +114,32 @@ impl Selections {
         self.0.remove(scope);
     }
 
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        fn target_bytes(t: &CommitTarget) -> usize {
+            t.agent
+                .capacity()
+                .saturating_add(t.model.id.capacity())
+                .saturating_add(t.model.provider.capacity())
+                .saturating_add(t.model.variant.capacity())
+        }
+        let mut total = self
+            .0
+            .capacity()
+            .saturating_mul(size_of::<String>() + size_of::<SelectionEntry>() + 1);
+        for (scope, e) in &self.0 {
+            total = total
+                .saturating_add(scope.capacity())
+                .saturating_add(size_of::<Selection>())
+                .saturating_add(e.pick.agent.capacity())
+                .saturating_add(e.pick.model.id.capacity())
+                .saturating_add(e.pick.model.provider.capacity())
+                .saturating_add(e.pick.model.variant.capacity())
+                .saturating_add(e.awaiting.as_ref().map_or(0, target_bytes))
+                .saturating_add(e.ignored.as_ref().map_or(0, target_bytes));
+        }
+        total
+    }
+
     /// The edit a prompt carries, for its admission to release: only when the prompt names the
     /// agent or model this session's pick holds. A pick that chose no effort holds its model at
     /// whichever effort the prompt went out with.

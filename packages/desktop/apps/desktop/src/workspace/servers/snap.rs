@@ -5,6 +5,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::Arc;
 
 use opencode_kit::model::Project;
 use opencode_kit::servers::ServerKey;
@@ -21,7 +22,7 @@ pub(crate) type CellVer = (u64, u64);
 pub(super) struct Snap {
     pub(super) read_menu: Option<bool>,
     pub(super) status: Option<TabStatus>,
-    pub(super) project: Option<Project>,
+    pub(super) project: Option<Arc<Project>>,
     /// Its server has its session.
     pub(super) known: bool,
     /// Whether this tab's session family was actively busy (running, inbox pending, or permission)
@@ -42,7 +43,7 @@ impl PartialEq for Snap {
             && self.known == other.known
             && self.busy == other.busy
             && match (&self.project, &other.project) {
-                (Some(a), Some(b)) => same_project(a, b),
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b) || same_project(a, b),
                 (None, None) => true,
                 _ => false,
             }
@@ -285,8 +286,38 @@ fn refresh_tabs(s: &mut App, key: &ServerKey, stamp: TabSnapStamp) -> (bool, boo
     (true, diff, updated)
 }
 
+/// Shares one `Arc<Project>` per distinct project across tabs in `snaps`, reusing any
+/// unchanged `Arc<Project>` already stored in `s.checkout.state_untracked().snaps`.
+fn share_snap_project(
+    s: &App,
+    proj: Option<&Project>,
+    cache: &mut FxHashMap<usize, Arc<Project>>,
+) -> Option<Arc<Project>> {
+    let p = proj?;
+    let addr = std::ptr::from_ref(p).addr();
+    if let Some(arc) = cache.get(&addr) {
+        return Some(Arc::clone(arc));
+    }
+    let arc = s
+        .checkout
+        .state_untracked()
+        .snaps
+        .values()
+        .filter_map(|sn| sn.project.as_ref())
+        .find(|existing| same_project(existing, p))
+        .cloned()
+        .unwrap_or_else(|| {
+            let mut owned = p.clone();
+            owned.shrink_to_fit();
+            Arc::new(owned)
+        });
+    cache.insert(addr, Arc::clone(&arc));
+    Some(arc)
+}
+
 fn snap_tabs(s: &mut App, key: &ServerKey) -> bool {
     let mut changed = false;
+    let mut shared_projects: FxHashMap<usize, Arc<Project>> = FxHashMap::default();
     let synced = Tracked::untracked(&s.stops).active_sync.synced();
     let ids: Vec<String> = Tracked::untracked(&s.tabs)
         .iter()
@@ -311,7 +342,11 @@ fn snap_tabs(s: &mut App, key: &ServerKey) -> bool {
             .map(|t| t.directory.clone())
             .unwrap_or_default();
         let info = s.session(&id);
-        let project = info.and_then(|i| s.project_for_session(i)).or_else(|| s.project_at(&dir)).cloned();
+        let project = share_snap_project(
+            s,
+            info.and_then(|i| s.project_for_session(i)).or_else(|| s.project_at(&dir)),
+            &mut shared_projects,
+        );
         let (known, was_idle) = (info.is_some(), info.is_some_and(|i| i.idle.is_some()));
         let marks = s.marks(s.root_of(&id));
         let busy = synced && s.family_busy(&id);
@@ -327,7 +362,7 @@ fn snap_tabs(s: &mut App, key: &ServerKey) -> bool {
         .map(|t| (t.id.clone(), t.directory.clone()))
         .collect();
     for (id, dir) in drafts {
-        let project = s.project_at(&dir).cloned();
+        let project = share_snap_project(s, s.project_at(&dir), &mut shared_projects);
         changed |= upsert_snap(s, key, id, Snap { project, ..Snap::default() });
     }
     changed
@@ -337,7 +372,7 @@ fn hash_snap_entry(server: &ServerKey, id: &str, snap: &Snap) -> u64 {
     let mut h = DefaultHasher::new();
     (server.as_str(), id, snap.read_menu, snap.status, snap.known, snap.busy).hash(&mut h);
     if let Some(p) = &snap.project {
-        let Project { id, name, directory, active, icon } = p;
+        let Project { id, name, directory, active, icon } = p.as_ref();
         (
             true,
             id.as_str(),

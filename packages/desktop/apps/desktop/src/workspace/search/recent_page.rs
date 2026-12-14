@@ -42,11 +42,21 @@ enum SendTime {
 }
 
 impl Page {
+    /// Approximate heap bytes owned by this page (deduplicating shared `Arc<str>` session IDs).
+    pub(crate) fn estimated_bytes(&self, seen: &mut HashSet<usize>) -> usize {
+        let mut n = self.entries.capacity().saturating_mul(size_of::<Arc<str>>() + size_of::<(i64, i64)>() + 1)
+            .saturating_add(self.sends.capacity().saturating_mul(size_of::<String>() + size_of::<SendTime>() + 1))
+            .saturating_add(self.receipts.capacity().saturating_mul(size_of::<(String, String)>()));
+        for k in self.entries.keys() { if !k.is_empty() && seen.insert(Arc::as_ptr(k).cast::<()>().addr()) { n = n.saturating_add(k.len()); } }
+        for k in self.sends.keys() { n = n.saturating_add(k.capacity()); }
+        for (s, p) in &self.receipts { n = n.saturating_add(s.capacity()).saturating_add(p.capacity()); }
+        n
+    }
+
     fn listed(&mut self, list: &[SessionInfo]) {
         self.entries.clear();
-        if self.entries.capacity() > list.len().saturating_mul(2).saturating_add(64) {
-            self.entries.shrink_to(list.len());
-        }
+        let target = list.len().saturating_add(SHRINK_HEADROOM);
+        if self.entries.capacity() > target.saturating_add(32) { self.entries.shrink_to(target); }
         for session in list {
             self.observe(session);
             self.entries.insert(session.id.clone_arc(), (session.active_ms(), session.idle.unwrap_or(0)));
@@ -356,6 +366,7 @@ impl App {
             list.shrink_to(floor.saturating_add(SHRINK_HEADROOM));
         }
         *self.sessions = list;
+        self.prune_recent_page_entries();
         if let Source::Live { requests: Some(r), .. } = &*self.source {
             for id in verify { r.send(Request::Lookup(id)).ok(); }
         }
@@ -450,25 +461,23 @@ impl App {
         true
     }
 
-    /// Drops evicted session IDs from `recent_page.entries` while keeping `range` intact, skipping
-    /// any mutation to `Tracked<Page>` when all indexed entries still survive.
+    /// Drops evicted session IDs from `recent_page.{entries, sends, receipts}` while keeping `range`
+    /// intact, skipping any mutation to `Tracked<Page>` when all entries still survive.
     fn prune_recent_page_entries(&mut self) -> bool {
-        let needs_prune = {
-            let entries = &rune::Tracked::untracked(&self.recent_page).entries;
-            if entries.is_empty() {
-                false
-            } else {
+        let (pe, ps, pr) = {
+            let p = rune::Tracked::untracked(&self.recent_page);
+            if p.entries.is_empty() && p.sends.is_empty() && p.receipts.is_empty() { (false, false, false) } else {
                 let live: HashSet<&str> = rune::Tracked::untracked(&self.sessions).iter().map(|s| s.id.as_str()).collect();
-                entries.keys().any(|id| !live.contains(&**id))
+                (p.entries.keys().any(|id| !live.contains(&**id)), p.sends.keys().any(|id| !live.contains(id.as_str())), p.receipts.iter().any(|(s, _)| !live.contains(s.as_str())))
             }
         };
-        if !needs_prune { return false; }
+        if !pe && !ps && !pr { return false; }
         let live: HashSet<Arc<str>> = rune::Tracked::untracked(&self.sessions).iter().map(|s| s.id.clone_arc()).collect();
-        let entries = &mut self.recent_page.entries;
-        entries.retain(|id, _| live.contains(id));
-        let target = entries.len().saturating_mul(2).max(64);
-        if entries.capacity() > target.saturating_add(64) { entries.shrink_to(target); }
-        true
+        let p = &mut *self.recent_page;
+        if pe { p.entries.retain(|id, _| live.contains(id)); let t = p.entries.len().saturating_add(SHRINK_HEADROOM); if p.entries.capacity() > t.saturating_add(32) { p.entries.shrink_to(t); } }
+        if ps { p.sends.retain(|id, _| live.contains(id.as_str())); let t = p.sends.len().saturating_add(SHRINK_HEADROOM); if p.sends.capacity() > t.saturating_add(32) { p.sends.shrink_to(t); } }
+        if pr { p.receipts.retain(|(s, _)| live.contains(s.as_str())); let t = p.receipts.len().saturating_add(SHRINK_HEADROOM); if p.receipts.capacity() > t.saturating_add(32) { p.receipts.shrink_to(t); } }
+        pe
     }
 
     /// Bounds monotonic `ServerData::sessions` growth across long multi-server runs by trimming

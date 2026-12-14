@@ -317,6 +317,15 @@ impl Link {
         }
     }
 
+    /// Reads parked `ServerData` auxiliary stores without swapping or subscribing.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn with_breakdown_extra<R>(
+        &self,
+        f: impl FnOnce(&crate::recent_page::Page, &crate::events::TranscriptEdits, &HashSet<String>, &crate::stop::Stops, &HashSet<(String, String)>, (&[Pending], usize), &crate::send_failed::Log) -> R,
+    ) -> Option<R> {
+        self.with_vault_data(|d| { let p = Tracked::untracked(&d.pending); f(Tracked::untracked(&d.recent_page), &d.transcript_edits, Tracked::untracked(&d.running), Tracked::untracked(&d.stops), Tracked::untracked(&d.requests), (p.as_slice(), p.capacity()), Tracked::untracked(&d.unsent)) })
+    }
+
     /// Reads this parked server's navigation session-list cells without swapping or subscribing
     /// when its vault is at home (or local before joining a peer).
     #[allow(clippy::type_complexity)]

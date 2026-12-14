@@ -103,6 +103,179 @@ pub(crate) fn state_mut(s: &mut App) -> &mut NavState {
     s.kernel.slots.get_mut(&NEW_NAV)
 }
 
+fn groups_doc_bytes(doc: &groups::GroupsDoc) -> usize {
+    let mut total = doc
+        .groups
+        .capacity()
+        .saturating_mul(size_of::<groups::NavGroup>())
+        .saturating_add(
+            doc.membership
+                .capacity()
+                .saturating_mul(size_of::<String>() + size_of::<String>() + 1),
+        )
+        .saturating_add(doc.order.capacity().saturating_mul(size_of::<String>()));
+    for g in &doc.groups {
+        total = total.saturating_add(g.id.capacity()).saturating_add(g.name.capacity());
+    }
+    for (k, v) in &doc.membership {
+        total = total.saturating_add(k.capacity()).saturating_add(v.capacity());
+    }
+    for id in &doc.order {
+        total = total.saturating_add(id.capacity());
+    }
+    total
+}
+
+fn nav_draft_bytes(d: &model::NavDraft) -> usize {
+    d.key
+        .len()
+        .saturating_add(d.uid.len())
+        .saturating_add(d.id.len())
+        .saturating_add(d.project_id.as_deref().map_or(0, str::len))
+        .saturating_add(d.preview.len())
+}
+
+impl NavState {
+    /// Approximate heap bytes owned by `NavState` (`session_cache`, `view_cache`, `groups`,
+    /// `collapsed`, `expanded`, `subagents`, and `deferred_focus`), deduplicating shared
+    /// `Rc<NavSession>` and `Rc<[NavProject]>` handles against `seen_bytes`.
+    pub(crate) fn estimated_bytes(&self, seen_bytes: &mut HashSet<usize>) -> usize {
+        use std::rc::Rc;
+        let mut total = self
+            .session_cache
+            .try_borrow()
+            .map_or(0, |cache| cache.estimated_bytes(seen_bytes))
+            .saturating_add(groups_doc_bytes(&self.groups.doc))
+            .saturating_add(self.collapsed.capacity().saturating_mul(size_of::<String>() + 1))
+            .saturating_add(
+                self.expanded
+                    .capacity()
+                    .saturating_mul(size_of::<String>() + size_of::<usize>() + 1),
+            )
+            .saturating_add(
+                self.subagents
+                    .capacity()
+                    .saturating_mul(size_of::<(String, model::SubagentView)>()),
+            );
+        for k in &self.collapsed {
+            total = total.saturating_add(k.capacity());
+        }
+        for k in self.expanded.keys() {
+            total = total.saturating_add(k.capacity());
+        }
+        for (k, _) in &self.subagents {
+            total = total.saturating_add(k.capacity());
+        }
+        if let Ok(focus) = self.deferred_focus.try_borrow()
+            && let DeferredFocus::Row(r) = &*focus
+        {
+            total = total.saturating_add(r.capacity());
+        }
+        if let Ok(cache) = self.view_cache.try_borrow()
+            && let Some((_, _, input, list)) = cache.as_ref()
+        {
+            if seen_bytes.insert(Rc::as_ptr(input).addr()) {
+                total = total
+                    .saturating_add(size_of::<model::ViewInput>())
+                    .saturating_add(input.sessions.capacity().saturating_mul(size_of::<Rc<model::NavSession>>()))
+                    .saturating_add(input.drafts.capacity().saturating_mul(size_of::<model::NavDraft>()))
+                    .saturating_add(input.pins.capacity().saturating_mul(size_of::<String>()))
+                    .saturating_add(groups_doc_bytes(&input.groups))
+                    .saturating_add(input.selected.as_ref().map_or(0, String::capacity))
+                    .saturating_add(input.servers.capacity().saturating_mul(size_of::<model::NavServer>()))
+                    .saturating_add(source::nav_projects_rc_bytes(Some(&input.projects), seen_bytes))
+                    .saturating_add(input.collapsed.capacity().saturating_mul(size_of::<String>() + 1))
+                    .saturating_add(input.expanded.capacity().saturating_mul(size_of::<String>() + size_of::<usize>() + 1))
+                    .saturating_add(input.subagents.capacity().saturating_mul(size_of::<String>() + size_of::<model::SubagentView>() + 1));
+                for s in &input.sessions {
+                    total = total.saturating_add(source::nav_session_rc_bytes(s, seen_bytes));
+                }
+                for d in &input.drafts {
+                    total = total.saturating_add(nav_draft_bytes(d));
+                }
+                for p in &input.pins {
+                    total = total.saturating_add(p.capacity());
+                }
+                for srv in &input.servers {
+                    total = total.saturating_add(srv.name.capacity());
+                }
+                for k in &input.collapsed {
+                    total = total.saturating_add(k.capacity());
+                }
+                for k in input.expanded.keys() {
+                    total = total.saturating_add(k.capacity());
+                }
+                for k in input.subagents.keys() {
+                    total = total.saturating_add(k.capacity());
+                }
+            }
+            if seen_bytes.insert(Rc::as_ptr(list).addr()) {
+                total = total
+                    .saturating_add(size_of::<model::ListView>())
+                    .saturating_add(list.sections.capacity().saturating_mul(size_of::<model::Section>()))
+                    .saturating_add(list.order.capacity().saturating_mul(size_of::<String>()));
+                for k in &list.order {
+                    total = total.saturating_add(k.capacity());
+                }
+                for sec in &list.sections {
+                    total = total
+                        .saturating_add(sec.id.capacity())
+                        .saturating_add(sec.vhdr_key.capacity())
+                        .saturating_add(sec.vmore_key.capacity())
+                        .saturating_add(sec.rows.capacity().saturating_mul(size_of::<model::Row>()))
+                        .saturating_add(sec.unread.capacity().saturating_mul(size_of::<(opencode_kit::servers::ServerKey, String)>()))
+                        .saturating_add(sec.read.capacity().saturating_mul(size_of::<(opencode_kit::servers::ServerKey, String)>()));
+                    if let Some(h) = &sec.heading {
+                        total = total.saturating_add(match h {
+                            model::SectionHeading::Project { project_id, name, shelf, .. } => {
+                                project_id
+                                    .as_ref()
+                                    .map_or(0, String::capacity)
+                                    .saturating_add(name.capacity())
+                                    .saturating_add(shelf.as_ref().map_or(0, |l| l.first_uid.len()))
+                            }
+                            model::SectionHeading::Server { name } => name.capacity(),
+                            model::SectionHeading::Group(g) => g.id.capacity().saturating_add(g.name.capacity()),
+                            model::SectionHeading::Pinned
+                            | model::SectionHeading::Status(_)
+                            | model::SectionHeading::Running
+                            | model::SectionHeading::Archived => 0,
+                        });
+                    }
+                    for (_, sid) in &sec.unread {
+                        total = total.saturating_add(sid.capacity());
+                    }
+                    for (_, sid) in &sec.read {
+                        total = total.saturating_add(sid.capacity());
+                    }
+                    for row in &sec.rows {
+                        match row {
+                            model::Row::Draft(d) => {
+                                total = total
+                                    .saturating_add(d.uid.capacity())
+                                    .saturating_add(d.vkey.capacity())
+                                    .saturating_add(nav_draft_bytes(&d.draft));
+                            }
+                            model::Row::Session(sr) => {
+                                total = total
+                                    .saturating_add(sr.vkey.len())
+                                    .saturating_add(source::nav_session_rc_bytes(&sr.session, seen_bytes))
+                                    .saturating_add(sr.more.capacity().saturating_mul(size_of::<model::SubagentMore>()));
+                                for m in &sr.more {
+                                    total = total
+                                        .saturating_add(m.parent_key.capacity())
+                                        .saturating_add(m.parent_uid.capacity());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        total
+    }
+}
+
 fn focus_in_panes(tx: &rune::Tx) -> bool {
     tx.focused().is_none_or(|f| {
         f == "nav-sessions-panes"
