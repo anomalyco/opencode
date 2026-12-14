@@ -327,14 +327,16 @@ fn window(mut w: Window, frame: Option<Frame>) -> WindowSpec<App> {
     };
     let app = app
         .on_ready(move |_| {
-            // The first frame is up: the storage's second stage is taken off the UI thread.
-            crate::storage::presented();
             // Stream batches wake the window for a quiet poll, which draws only what they change.
             let wake = crate::launch::inbox_waker(ready.clone());
             // The web has no browser engine: nothing for its messages to wake.
             #[cfg(not(target_arch = "wasm32"))]
             let browser = crate::launch::browser_waker(ready.clone());
             ready.update_if(move |s, tx| {
+                // Hydrate deferred launch stores and stash background boot previews while the
+                // boot packet is still alive, then join storage stage B off the UI thread.
+                s.hydrate_deferred_launch(tx);
+                crate::storage::presented();
                 s.launch.inbox_wake = Some(wake);
                 #[cfg(not(target_arch = "wasm32"))]
                 s.workspace_panes.browser.host.set_message_waker(browser);
