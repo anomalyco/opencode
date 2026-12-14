@@ -373,10 +373,10 @@ general_settings:
 curl https://ai.company.example/team/new \
   -H "Authorization: Bearer $LITELLM_MASTER_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"team_id": "platform", "models": ["platform-coder", "platform-vision"]}'
+  -d '{"team_id": "platform", "models": ["claude-sonnet-5-5", "gpt-6-astra"]}'
 ```
 
-- 登入後，OpenCode 只會列出該使用者所屬團隊的模型。請求其他模型會以 LiteLLM 的 `team_model_access_denied` 失敗。
+- 登入後，OpenCode 會列出該使用者所屬團隊的模型。若使用者屬於多個團隊，LiteLLM 只會列出其中一個團隊的模型，但請求可以使用其任一團隊的模型。請求其所有團隊都沒有的模型會以 LiteLLM 的 `team_model_access_denied` 失敗。
 - LiteLLM 會在第一次使用時建立使用者，並統計該使用者與團隊的費用。
 - 為每個可登入的群組建立 team。若使用者所屬的群組都不符合任何 team，LiteLLM 會列出所有模型，但拒絕對所有模型的請求。
 

@@ -68,6 +68,9 @@ pub trait PickerHost: ComposerHost {
     /// A key the model search field doesn't use, for the host's own shortcuts.
     fn picker_search_key(&mut self, _ev: &KeyEvent, _tx: &mut Tx) -> bool { false }
 
+    /// Called before reading or mutating model preferences (such as opening the model picker or
+    /// directly cycling effort/speed) so hosts with deferred preference hydration can load first.
+    fn picker_prepare_prefs(&mut self) {}
     /// Lets a live host refresh a partial list or notify plugins without delaying the dialog or its input.
     fn picker_model_opening(&mut self, _tx: &mut Tx) {}
     /// Lets a live host sync or retry the active workspace's agent catalog before listing agents.
@@ -318,6 +321,7 @@ pub trait PickerHost: ComposerHost {
     }
 
     fn open_picker_with(&mut self, kind: Kind, gesture: menu::Gesture, tx: &mut Tx) {
+        self.picker_prepare_prefs();
         let opening_model = kind == Kind::Model && self.pickers().open() != Some(Kind::Model);
         let opening_agent = kind == Kind::Agent && self.pickers().open() != Some(Kind::Agent);
         if opening_model
@@ -368,6 +372,7 @@ pub trait PickerHost: ComposerHost {
     /// Opens `DialogSelectModel` filtered to `provider` (`DialogSelectModel provider="..."`,
     /// `opencode#69823`), bypassing the unpaid free-model dialog and preset popover.
     fn open_model_picker_for_provider(&mut self, provider: &str, tx: &mut Tx) {
+        self.picker_prepare_prefs();
         let pk = self.pickers_mut();
         if pk.open().is_some() {
             let _ = menu::step(&mut pk.menu, menu::Event::Close(menu::CloseReason::Replaced));
@@ -459,6 +464,7 @@ pub trait PickerHost: ComposerHost {
     /// ⌘. and ⇧⌘D: the next (or previous) agent or variant, picked directly without opening the
     /// menu or moving keyboard focus (`composer/commands.tsx:152-160`).
     fn cycle_picker(&mut self, kind: Kind, backwards: bool, tx: &mut Tx) {
+        self.picker_prepare_prefs();
         if kind == Kind::Agent {
             self.picker_agent_opening(tx);
         }

@@ -375,10 +375,10 @@ general_settings:
 curl https://ai.company.example/team/new \
   -H "Authorization: Bearer $LITELLM_MASTER_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"team_id": "platform", "models": ["platform-coder", "platform-vision"]}'
+  -d '{"team_id": "platform", "models": ["claude-sonnet-5-5", "gpt-6-astra"]}'
 ```
 
-- После входа OpenCode показывает только модели команд пользователя. Запрос другой модели завершается ошибкой LiteLLM `team_model_access_denied`.
+- После входа OpenCode показывает модели команды пользователя. Если пользователь состоит в нескольких командах, LiteLLM показывает модели только одной из них, но в запросах можно использовать модели любой из его команд. Запрос модели, которой нет ни в одной из его команд, завершается ошибкой LiteLLM `team_model_access_denied`.
 - LiteLLM создаёт пользователя при первом обращении и учитывает расходы пользователя и команды.
 - Создайте команду для каждой группы, которой разрешён вход. Если ни одна из групп пользователя не соответствует команде, LiteLLM выводит все модели, но отклоняет запросы ко всем ним.
 

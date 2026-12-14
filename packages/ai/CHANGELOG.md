@@ -67,6 +67,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 - **Media usage, uploads, and queued jobs:** included thinking tokens, cache reads, tool-use prompt tokens, and native fields in Gemini media usage, ignored empty and negative speech usage headers, forwarded body and `http.query` parameters on media prepare uploads, and preserved job IDs when OpenRouter video or AssemblyAI transcription returns an unknown start status.
 - **Venice, Cohere, and Mistral:** forwarded `promptCacheKey` and preserved `toolChoice.disableParallelToolUse` in Venice Chat, failed Cohere Chat streams with `AIError` (`Provider`) on `ERROR` and `TIMEOUT` finish reasons, and serialized `undefined` tool-call inputs as `{}` in Mistral Chat and Cohere Chat.
 - **Amazon Bedrock and Cloudflare AI Gateway:** treated `apiKey: null` like an omitted key in `amazonBedrock()`, and kept Workers AI compatibility settings when creating `workers-ai/*` models via `@opencode/ai/providers/cloudflare-ai-gateway`.
+- **`apiKey: false` on Azure and Google Vertex:** Azure keeps the caller's `authorization` header instead of removing it, and Google Vertex no longer throws, uses no Express Mode key or Application Default Credentials, and serves Chat, Responses, Messages and Mistral, so a bearer token in `headers` authenticates every API.
 
 ### Security
 

@@ -73,7 +73,75 @@ pub(super) fn collect(
     push("app.session.meta", session_meta_bytes(app));
     push("app.timeline.fx", timeline_fx_bytes(app));
     push("app.composer.attachments", composer_attachments_bytes(app, seen_bytes));
+    push("app.composer.pickers_state", app.composer_ext.pickers.state_estimated_bytes());
+    let (media_overhead, projects_state) = half_and_projects_state_bytes(app, seen_bytes);
+    push("app.media.overhead", media_overhead);
+    push("app.workspace.projects_state", projects_state);
     push("app.mcp.hub", mcp_hub_bytes(app, seen_bytes));
+}
+
+fn string_slice_bytes(items: &[String], cap: usize) -> usize {
+    cap.saturating_mul(size_of::<String>()).saturating_add(sat_sum(items.iter().map(String::capacity)))
+}
+
+/// Estimates disjoint heap bytes for active + parked `Half::{media, used, closed, new_worktree}`
+/// and window-scoped `App::project_state` (`ProjectsInner`), without touching `Tracked` cells.
+fn half_and_projects_state_bytes(app: &App, seen_bytes: &mut HashSet<usize>) -> (usize, usize) {
+    let mut media_overhead = Tracked::untracked(&app.composer_ext.attach.store).overhead_bytes(seen_bytes);
+    let active_used = Tracked::untracked(&app.project_state.used);
+    let active_closed = Tracked::untracked(&app.project_state.closed);
+    let mut projects_state = string_slice_bytes(active_used.as_slice(), active_used.capacity())
+        .saturating_add(string_slice_bytes(active_closed.as_slice(), active_closed.capacity()))
+        .saturating_add(
+            app.kernel
+                .slots
+                .try_untracked(&crate::new_worktree::NEW_WORKTREE)
+                .map_or(0, crate::new_worktree::NewWorktree::estimated_bytes),
+        );
+    app.checkout.for_each_parked_extras(|media, (used, used_cap), (closed, closed_cap), nw| {
+        media_overhead = media_overhead.saturating_add(media.overhead_bytes(seen_bytes));
+        projects_state = projects_state
+            .saturating_add(string_slice_bytes(used, used_cap))
+            .saturating_add(string_slice_bytes(closed, closed_cap))
+            .saturating_add(nw.estimated_bytes());
+    });
+    let inner = app.project_state.state_untracked();
+    projects_state = projects_state
+        .saturating_add(string_set_bytes(&inner.organize_expanded))
+        .saturating_add(
+            inner
+                .organize_order
+                .len()
+                .saturating_mul(size_of::<(String, Vec<String>)>().saturating_mul(2)),
+        )
+        .saturating_add(sat_sum(
+            inner
+                .organize_order
+                .iter()
+                .map(|(k, v)| k.capacity().saturating_add(string_slice_bytes(v.as_slice(), v.capacity()))),
+        ))
+        .saturating_add(
+            inner
+                .customize
+                .collapsed
+                .len()
+                .saturating_mul(size_of::<(String, bool)>().saturating_mul(2)),
+        )
+        .saturating_add(sat_sum(inner.customize.collapsed.keys().map(String::capacity)))
+        .saturating_add(vec_bytes(&inner.customize.filters.status))
+        .saturating_add(string_slice_bytes(&inner.customize.filters.server, inner.customize.filters.server.capacity()))
+        .saturating_add(string_slice_bytes(&inner.customize.filters.project, inner.customize.filters.project.capacity()))
+        .saturating_add(table_bytes::<String, usize>(inner.customize.limits.capacity()))
+        .saturating_add(sat_sum(inner.customize.limits.keys().map(String::capacity)))
+        .saturating_add(string_slice_bytes(&inner.recent.pins, inner.recent.pins.capacity()));
+    match &inner.import.state {
+        crate::projects::import::State::Idle => {}
+        crate::projects::import::State::Picking { target, .. }
+        | crate::projects::import::State::Importing { target, .. } => {
+            projects_state = projects_state.saturating_add(target.directory.capacity());
+        }
+    }
+    (media_overhead, projects_state)
 }
 
 fn server_http_agents_bytes(app: &App, seen_bytes: &mut HashSet<usize>) -> usize {

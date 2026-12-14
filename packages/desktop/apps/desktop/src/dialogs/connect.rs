@@ -20,6 +20,7 @@ pub(crate) fn catalogs_estimated_bytes(app: &App) -> usize {
 }
 
 fn pick_model(s: &mut App, scope: String, key: &str, provider: String, id: String, variant: String) {
+    crate::model_prefs::ensure_loaded(s);
     let mut selection = s.selection();
     selection.model = opencode_kit::model::ModelRef { id, provider, variant };
     s.composer_ext.pickers.prefs.picked(key);
@@ -68,6 +69,7 @@ fn open_connected_draft(s: &mut App, dir: Option<String>, key: &str, model: open
         // broken empty-directory draft or clobber a local session's model; ask for the server
         // directory, stay on Home, and remember the picked model for the next draft.
         crate::start_location::ask(s);
+        crate::model_prefs::ensure_loaded(s);
         s.composer_ext.pickers.prefs.picked(key);
         if s.kernel.slots.get(&crate::projects::HOME_STATE).last_project.as_ref().is_some_and(|(k, _)| *k != server) {
             s.kernel.slots.get_mut(&crate::projects::HOME_STATE).last_project = None;
@@ -211,7 +213,10 @@ impl ConnectHost for App {
     }
 
     fn finish_picker_batch(&mut self) { self.composer_ext.pickers.sync_model_groups(); }
-    fn reveal_models(&mut self, keys: &[String]) { self.composer_ext.pickers.prefs.set_visibility(keys.iter().map(String::as_str), true); }
+    fn reveal_models(&mut self, keys: &[String]) {
+        crate::model_prefs::ensure_loaded(self);
+        self.composer_ext.pickers.prefs.set_visibility(keys.iter().map(String::as_str), true);
+    }
 
     fn apply_connected_model(&mut self, key: &str, variant: Option<&str>, scope: Option<&str>, tx: &mut Tx) {
         let Some(m) = self.composer_ext.pickers.catalog.models.iter().find(|m| m.key.as_ref() == key).cloned() else { return };

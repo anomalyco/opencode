@@ -145,7 +145,8 @@ fn child_activity(s: &App, id: &str) -> (u64, bool, Option<i64>) {
     use crate::agent_rows::AgentRowsHost;
     let rows = s.kernel.slots.untracked(&crate::agent_rows::AGENT_ROWS);
     let job = s.child_job_running(id);
-    let clock = if job || rows.is_child_running(id) { rows.polled_ms() } else { None };
+    let running = job || rows.is_child_running(id) || rune::Tracked::untracked(&s.running).contains(id);
+    let clock = if running { rows.polled_ms() } else { None };
     (rows.child_stamp(id), job, clock)
 }
 
@@ -587,7 +588,11 @@ pub(super) fn timeline_fx_stamp(s: &App, shown: &str) -> u64 {
     };
     let agent_rows_live = live.then(|| {
         let ar = s.kernel.slots.untracked(&crate::agent_rows::AGENT_ROWS);
-        (ar.polled_ms(), ar.called.len())
+        let polled = ar.polled_ms().filter(|_| {
+            let _paused = rune::tracked::Paused::new();
+            crate::agent_rows::has_shown_running_subagent_row(s, shown)
+        });
+        (polled, ar.called.len())
     });
 
     (

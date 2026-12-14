@@ -106,6 +106,60 @@ impl NewWorktree {
     pub fn forget_refreshed(&mut self, server: &str) {
         self.refreshed.retain(|(s, _)| s != server);
     }
+
+    /// Approximate heap bytes owned by this server's worktree inventory and branch picker.
+    pub fn estimated_bytes(&self) -> usize {
+        let mut total = self
+            .drafts
+            .capacity()
+            .saturating_mul(size_of::<String>() + size_of::<Option<String>>() + 1)
+            .saturating_add(
+                self.listed
+                    .capacity()
+                    .saturating_mul(size_of::<String>() + size_of::<path::Directories>() + 1),
+            )
+            .saturating_add(
+                self.managed
+                    .capacity()
+                    .saturating_mul(size_of::<String>() + size_of::<Vec<String>>() + 1),
+            )
+            .saturating_add(
+                self.existing
+                    .capacity()
+                    .saturating_mul(size_of::<String>() + size_of::<String>() + 1),
+            )
+            .saturating_add(
+                self.refreshed
+                    .capacity()
+                    .saturating_mul(size_of::<(String, String)>() + 1),
+            )
+            .saturating_add(self.picker.estimated_bytes());
+        for (k, v) in &self.drafts {
+            total = total
+                .saturating_add(k.capacity())
+                .saturating_add(v.as_ref().map_or(0, String::capacity));
+        }
+        for (k, dirs) in &self.listed {
+            total = total
+                .saturating_add(k.capacity())
+                .saturating_add(dirs.estimated_bytes());
+        }
+        for (k, list) in &self.managed {
+            total = total
+                .saturating_add(k.capacity())
+                .saturating_add(list.capacity().saturating_mul(size_of::<String>()));
+            for d in list {
+                total = total.saturating_add(d.capacity());
+            }
+        }
+        for (k, v) in &self.existing {
+            total = total.saturating_add(k.capacity()).saturating_add(v.capacity());
+        }
+        for (s, t) in &self.refreshed {
+            total = total.saturating_add(s.capacity()).saturating_add(t.capacity());
+        }
+        total
+    }
 }
 
 /// Where the open draft's session starts, as `cycleNewSessionWorktree` steps through it.
@@ -156,6 +210,22 @@ enum Close {
 impl BranchPicker {
     pub fn is_open(&self) -> bool {
         self.popover == Popover::Open
+    }
+
+    pub fn estimated_bytes(&self) -> usize {
+        let mut total = self
+            .search
+            .text
+            .capacity()
+            .saturating_add(self.directory.capacity())
+            .saturating_add(self.typeahead.estimated_bytes());
+        if let Some(list) = &self.listed {
+            total = total.saturating_add(list.capacity().saturating_mul(size_of::<String>()));
+            for b in list {
+                total = total.saturating_add(b.capacity());
+            }
+        }
+        total
     }
 
     /// True when the branch picker popover is open or its typeahead machine has a pending timer.
