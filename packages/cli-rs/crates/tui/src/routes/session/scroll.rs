@@ -226,6 +226,18 @@ impl Inner {
                 inner.update_away();
             }
         }));
+        // The view's own height changes as the prompt grows or shrinks, or a dock or Find's bar comes or goes; the hint
+        // and Quiet's line follow once the view follows its bottom.
+        self.transcript.scroll().on_resize(bind!(self.this, |inner, cx, _| {
+            after_layout(
+                cx.app(),
+                bind!(inner.this, |inner| {
+                    if !inner.transcript.resizing() {
+                        inner.update_away();
+                    }
+                }),
+            );
+        }));
         self.transcript.on_placed(bind!(self.this, |inner| inner.update_away()));
         self.transcript.on_regroup(bind!(self.this, |inner| inner.clear_navigation()));
         // A resize ends message navigation and drops its slack; the hint follows once the new size is laid out.
@@ -726,15 +738,16 @@ impl Inner {
     }
 
     /// Whether the transcript's last row, where Quiet's live line is, is out of the view: the reader scrolled up from
-    /// it, or the window stops short of it. Message navigation's slack, the background hint and the revert banner below
-    /// the rows leave it in view. The rows end where the content does but for those: the content view's resize, which
-    /// runs this, comes before its rows are laid out in that round, so a row's place, the slack's too, is still the last
-    /// frame's.
+    /// it, a tall revert banner below the rows pushed it above the view, or the window stops short of it. Message
+    /// navigation's slack, the background hint and the revert banner below the rows leave it in view otherwise. The
+    /// rows end where the content does but for those: the content view's resize, which runs this, comes before its rows
+    /// are laid out in that round, so a row's place, the slack's too, is still the last frame's.
     fn line_away(&self) -> bool {
         let scroll = self.transcript.scroll();
         let below = self.slack_height.get() + self.transcript.trailing_height();
         let rows = f64::from(scroll.content_view().rect().height) - below;
-        !self.transcript.at_end() || scroll.scroll_position().1 < (rows - self.height()).max(0.0).floor()
+        let top = scroll.scroll_position().1;
+        !self.transcript.at_end() || top < (rows - self.height()).max(0.0).floor() || rows > 0.0 && top >= rows
     }
 
     fn is_away(&self) -> bool {

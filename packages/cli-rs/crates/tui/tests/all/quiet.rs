@@ -12,16 +12,15 @@ use opencode_store::SessionStatus;
 use opencode_tui::Deps;
 use opencode_tui::dialogs::settings;
 use opentui::keymap::RunResult;
-use serde_json::json;
+use serde_json::{Value, json};
 
 const SESSION: &str = "ses_a";
 
-/// A reply that wrote more than a screen, read a file and runs a command.
-fn routes() -> Vec<MemoryRoute> {
+/// A reply that wrote more than a screen, read a file and runs a command, newest first as the server pages them.
+fn reply() -> Value {
     let text: Vec<String> =
         (1..=40).map(|n| format!("Paragraph {n}.")).chain(["Checking the parser.".into()]).collect();
-    // Newest first, as the server pages them.
-    let messages = json!([
+    json!([
         {
             "id": "msg_2", "type": "assistant", "agent": "build",
             "model": { "providerID": "provider", "id": "model" }, "time": { "created": 1500 },
@@ -34,7 +33,38 @@ fn routes() -> Vec<MemoryRoute> {
             ],
         },
         { "id": "msg_1", "type": "user", "text": "Run the tests", "time": { "created": 1000 } },
-    ]);
+    ])
+}
+
+/// `count` turns of `Question n` and `Answer n.`, each answered after `reads(n)` reads, newest first.
+fn turns(count: usize, reads: impl Fn(usize) -> usize) -> Value {
+    let read = |turn: usize, n: usize| {
+        json!({
+            "type": "tool", "id": format!("call_{turn}_{n}"), "name": "read",
+            "time": { "created": 1500, "ran": 1500, "completed": 1501 },
+            "state": { "status": "completed", "input": { "path": format!("/project/t{turn}/f{n}.rs") }, "content": [] },
+        })
+    };
+    let mut messages = Vec::new();
+    for turn in 1..=count {
+        let at = 1000 * turn;
+        messages.push(json!({
+            "id": format!("msg_{turn:02}_u"), "type": "user", "text": format!("Question {turn}"),
+            "time": { "created": at },
+        }));
+        let mut content: Vec<Value> = (0..reads(turn)).map(|n| read(turn, n)).collect();
+        content.push(json!({ "type": "text", "text": format!("Answer {turn}.") }));
+        messages.push(json!({
+            "id": format!("msg_{turn:02}_a"), "type": "assistant", "agent": "build",
+            "model": { "providerID": "provider", "id": "model" },
+            "time": { "created": at + 1, "completed": at + 2 }, "content": content,
+        }));
+    }
+    messages.reverse();
+    Value::from(messages)
+}
+
+fn routes(messages: Value) -> Vec<MemoryRoute> {
     let session = support::merge(support::test_session(SESSION, "Fix the parser"), json!({ "agent": "build" }));
     let mut routes: Vec<MemoryRoute> = support::session_routes(&session)
         .into_iter()
@@ -51,6 +81,11 @@ fn routes() -> Vec<MemoryRoute> {
 /// Mounts the running session at `verbosity`, with the experiment `quiet`, on a clock that moves only as the test
 /// advances it.
 fn mount(quiet: bool, verbosity: &str) -> support::Harness {
+    mount_with(quiet, verbosity, reply(), "Checking the parser.")
+}
+
+/// [`mount`] of `messages`, once `ready` shows.
+fn mount_with(quiet: bool, verbosity: &str, messages: Value, ready: &str) -> support::Harness {
     let config = json!({
         "animations": false,
         "tabs": { "enabled": false },
@@ -59,12 +94,12 @@ fn mount(quiet: bool, verbosity: &str) -> support::Harness {
     });
     let deps = Deps {
         config: support::config(support::decode(&config.to_string())),
-        ..support::deps(Arc::new(Memory::new(routes())))
+        ..support::deps(Arc::new(Memory::new(routes(messages))))
     };
     let h = support::mount_still(100, 30, deps);
     h.tui.data.set_status(&SessionID(SESSION.into()), SessionStatus::Running);
     h.tui.navigate(support::session_route(SESSION));
-    h.wait_for("Checking the parser.");
+    h.wait_for(ready);
     h
 }
 
@@ -183,4 +218,64 @@ fn quiet_reads_the_work_again_as_it_comes_back() {
     shell_started(&h);
     verbosity(&h, "low");
     h.wait_for("Running command · 1 shell");
+}
+
+/// The row of `text` on the screen.
+fn row(h: &support::Harness, text: &str) -> Option<u16> {
+    h.app.text().lines().position(|line| line.contains(text)).map(|row| row as u16)
+}
+
+/// `<leader>d` keeps the prompt that message navigation put at the view's top there, though navigation ends.
+#[test]
+fn details_keeps_the_prompt_navigation_put_on_top() {
+    let h = mount_with(true, "low", turns(2, |turn| if turn == 2 { 30 } else { 0 }), "Answer 2.");
+    h.dispatch("session.messages_last_user");
+    h.wait("the last prompt on top", || row(&h, "Question 2").is_some_and(|row| row <= 3));
+    h.leader("d");
+    h.wait_for("t2/f0.rs");
+    assert!(row(&h, "Question 2").is_some_and(|row| row <= 3), "{}", h.app.text());
+}
+
+/// Folding Quiet's work with only a group in view keeps the prompt above it on its line, and the rows around it.
+#[test]
+fn folding_the_work_with_only_a_group_in_view_keeps_the_rows_around_it() {
+    let h = mount_with(true, "low", turns(30, |turn| if turn <= 5 { 30 } else { 1 }), "Answer 30.");
+    h.dispatch("session.first");
+    h.wait("the first prompt on top", || row(&h, "Question 1").is_some_and(|row| row <= 3));
+    while row(&h, "Question 3").is_some_and(|row| row > 1) {
+        h.dispatch("session.line.down");
+    }
+    h.leader("d");
+    h.wait_for("t3/f0.rs");
+    // Past the prompt's three rows and the blank row below it.
+    for _ in 0..4 {
+        h.dispatch("session.line.down");
+    }
+    let screen = h.app.text();
+    assert!(!screen.contains("Question 3") && !screen.contains("Answer 3."), "only the group shows:\n{screen}");
+    h.leader("d");
+    h.wait_for("Answer 3.");
+}
+
+/// As the prompt grows and shrinks, the view's height changes, and the footer's pill or Quiet's live line, never
+/// both, counts the work wherever the reader is.
+#[test]
+fn the_pill_or_the_line_counts_the_work_as_the_views_height_changes() {
+    let h = mount(true, "low");
+    shell_started(&h);
+    h.app.advance(Duration::from_millis(1));
+    h.app.advance(Duration::from_millis(400));
+    h.wait_for("Running command · 1 shell");
+    let once = |h: &support::Harness| h.app.text().matches("1 shell").count() == 1;
+    for _ in 0..3 {
+        h.app.type_text("line");
+        h.app.press("ctrl+j");
+    }
+    h.wait("the line alone", || h.app.text().contains("Running command · 1 shell") && once(&h));
+    for _ in 0..3 {
+        h.dispatch("session.line.up");
+    }
+    h.wait("the pill alone", || !h.app.text().contains("Running command") && once(&h));
+    h.dispatch("prompt.clear");
+    h.wait("the line or the pill", || once(&h));
 }

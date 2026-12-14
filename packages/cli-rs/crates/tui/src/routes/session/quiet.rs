@@ -74,7 +74,7 @@ fn role(spec: &Spec, index: Messages<'_>, blocked: &HashSet<&str>) -> Role {
             }
             Some(SessionMessageInfo::System(_)) => Role::Hidden,
             Some(message @ SessionMessageInfo::Synthetic(synthetic)) => {
-                let hidden = report(synthetic) || has_instruction_paths(Some(message));
+                let hidden = !failed_command(synthetic) && (report(synthetic) || has_instruction_paths(Some(message)));
                 if hidden { Role::Hidden } else { Role::Input }
             }
             Some(SessionMessageInfo::Idle(_)) => Role::Shown,
@@ -107,6 +107,15 @@ fn report(synthetic: &SessionMessageSynthetic) -> bool {
     matches!(meta(synthetic, "source"), Some("subagent" | "shell" | "codemode")) || meta(synthetic, "jobID").is_some()
 }
 
+/// The user's own shell command that failed to start, which the server reports without a shell or a job: it shows as
+/// the input it was, and no reply's failure.
+fn failed_command(synthetic: &SessionMessageSynthetic) -> bool {
+    meta(synthetic, "source") == Some("shell")
+        && meta(synthetic, "state") == Some("error")
+        && meta(synthetic, "shellID").is_none()
+        && meta(synthetic, "jobID").is_none()
+}
+
 fn meta<'a>(synthetic: &'a SessionMessageSynthetic, key: &str) -> Option<&'a str> {
     synthetic.metadata.as_ref()?.get(key)?.as_str()
 }
@@ -125,8 +134,7 @@ struct Open {
     start: Option<MessageKey>,
     /// The reply's messages, kept only where the rows reach the newest reply, whose last row lists them.
     messages: Vec<MessageKey>,
-    /// Some row hid since the last one shown, and some of them was work, not only footers.
-    hid: bool,
+    /// Some row hidden since the last one shown was work, not only a footer.
     worked: bool,
     /// The hidden rows since the last one shown, kept only to fold them in with `reveal`.
     hidden: Vec<Spec>,
@@ -137,7 +145,6 @@ struct Open {
 impl Open {
     /// Hides `spec`, and with `reveal` keeps it for the group it folds into.
     fn hide(&mut self, spec: Spec, reveal: bool) {
-        self.hid = true;
         self.worked |= matches!(spec, Spec::Message(_) | Spec::Part { .. });
         if reveal {
             self.hidden.push(spec);
@@ -148,7 +155,6 @@ impl Open {
     /// row goes after the work they did. A group is `completed` unless the reply still works on it.
     fn flush(&mut self, out: &mut Vec<Spec>, index: Messages<'_>, reveal: bool, completed: bool) {
         let hidden = std::mem::take(&mut self.hidden);
-        self.hid = false;
         if !std::mem::take(&mut self.worked) {
             return;
         }
@@ -171,15 +177,16 @@ impl Open {
     /// interruption's or error's own row as its only mark.
     fn close(mut self, out: &mut Vec<Spec>, index: Messages<'_>, live: bool, reveal: bool) {
         let mut end = self.end;
-        // The closing line says an interruption that ended the reply; one its agents went on after keeps its row.
+        // The closing line says an interruption that ended the reply, also before an aside such as a compaction; one
+        // its agents went on after keeps its row.
+        let last = self.messages.iter().rev().find(|key| !compaction(index, **key));
         if !live
-            && !self.hid
-            && end == out.len()
-            && let Some(Spec::Footer(key)) = out.last()
+            && let Some(Spec::Footer(key)) = end.checked_sub(1).and_then(|at| out.get(at))
+            && last == Some(key)
             && index.assistant(*key).is_some_and(interrupted)
         {
-            out.pop();
-            end = out.len();
+            out.remove(end - 1);
+            end -= 1;
         }
         let answered = live || self.messages.iter().any(|key| index.assistant(*key).is_some());
         let worked = self.worked;
@@ -218,9 +225,10 @@ pub fn project(
             open.messages.clear();
             continue;
         }
+        // A compaction counts too: its live line says `Compacting` until it ends in place.
         if let Spec::Message(key) | Spec::Part { message: key, .. } | Spec::Footer(key) = &spec
             && tail
-            && !matches!(role, Role::Aside)
+            && (!matches!(role, Role::Aside) || compaction(index, *key))
             && open.messages.last() != Some(key)
         {
             open.messages.push(*key);
@@ -245,6 +253,10 @@ pub fn project(
     }
     open.close(&mut out, index, live, reveal);
     out
+}
+
+fn compaction(index: Messages<'_>, key: MessageKey) -> bool {
+    matches!(index.get(key), Some(SessionMessageInfo::Compaction(_)))
 }
 
 /// How a call ended.
@@ -983,12 +995,12 @@ mod tests {
         Spec::Part { message: MessageKey(message), part }
     }
 
-    /// The rows as `user`, `text`, `tool`, `footer`, `group:<entries>` and `reply:<start>:<live>`.
+    /// The rows as `message`, `text`, `tool`, `footer`, `group:<entries>` and `reply:<start>:<live>`.
     fn kinds(specs: &[Spec]) -> Vec<String> {
         specs
             .iter()
             .map(|spec| match spec {
-                Spec::Message(_) => "user".to_owned(),
+                Spec::Message(_) => "message".to_owned(),
                 Spec::Part { part: Part::Text(_), .. } => "text".to_owned(),
                 Spec::Part { .. } => "tool".to_owned(),
                 Spec::Footer(_) => "footer".to_owned(),
@@ -1035,16 +1047,19 @@ mod tests {
         let index = Messages::of(&list);
         let none = HashSet::new();
         let quiet = project(rows.clone(), index, &none, false, true, false);
-        assert_eq!(kinds(&quiet), ["user", "text", "user", "text", "reply:2:false"]);
+        assert_eq!(kinds(&quiet), ["message", "text", "message", "text", "reply:2:false"]);
         // Short of the tail no reply ends.
-        assert_eq!(kinds(&project(rows.clone(), index, &none, false, false, false)), ["user", "text", "user", "text"]);
+        assert_eq!(
+            kinds(&project(rows.clone(), index, &none, false, false, false)),
+            ["message", "text", "message", "text"]
+        );
         // Revealed, each run of work is one group in its place, without the footers.
         let revealed = project(rows.clone(), index, &none, true, true, true);
-        assert_eq!(kinds(&revealed), ["user", "group:2", "text", "user", "group:1", "text", "reply:2:true"]);
+        assert_eq!(kinds(&revealed), ["message", "group:2", "text", "message", "group:1", "text", "reply:2:true"]);
         // A call that waits on a permission request shows.
         let blocked = HashSet::from(["c2"]);
         let waiting = project(rows, index, &blocked, true, true, false);
-        assert_eq!(kinds(&waiting), ["user", "text", "user", "tool", "text", "reply:2:true"]);
+        assert_eq!(kinds(&waiting), ["message", "text", "message", "tool", "text", "reply:2:true"]);
     }
 
     #[test]
@@ -1055,17 +1070,58 @@ mod tests {
         let none = HashSet::new();
         assert_eq!(
             kinds(&project(rows.clone(), index, &none, false, true, false)),
-            ["user", "text", "user", "text", "reply:2:false"]
+            ["message", "text", "message", "text", "reply:2:false"]
         );
         // While the reply still works, and in a past reply, the interruption keeps its row.
         assert_eq!(
             kinds(&project(rows.clone(), index, &none, true, true, false)),
-            ["user", "text", "user", "text", "footer", "reply:2:true"]
+            ["message", "text", "message", "text", "footer", "reply:2:true"]
         );
         assert_eq!(
-            kinds(&project(rows, index, &none, false, false, false)),
-            ["user", "text", "user", "text", "footer"]
+            kinds(&project(rows.clone(), index, &none, false, false, false)),
+            ["message", "text", "message", "text", "footer"]
         );
+        // A compaction after it changes neither, and the live line follows the compaction.
+        let mut list = list.clone();
+        let compaction = json!({
+            "id": "c1", "type": "compaction", "status": "running", "reason": "auto", "summary": "",
+            "time": { "created": 3 },
+        });
+        list.push(serde_json::from_value(compaction).unwrap());
+        let mut rows = [rows, vec![Spec::Message(MessageKey(4))]].concat();
+        let index = Messages::of(&list);
+        let quiet = project(rows.clone(), index, &none, false, true, false);
+        assert_eq!(kinds(&quiet), ["message", "text", "message", "text", "reply:2:false", "message"]);
+        let live = project(rows.clone(), index, &none, true, true, false);
+        assert!(matches!(live.last(), Some(Spec::Reply(reply)) if reply.messages.contains(&MessageKey(4))));
+        // An agent's report after the interruption, before the compaction: the reply went on, and the row stays.
+        let report = json!({ "id": "s1", "type": "synthetic", "text": "done", "time": { "created": 3 },
+                             "metadata": { "source": "subagent", "childID": "ses_c" } });
+        list.insert(4, serde_json::from_value(report).unwrap());
+        rows.pop();
+        rows.extend([Spec::Message(MessageKey(4)), Spec::Message(MessageKey(5))]);
+        let went_on = project(rows, Messages::of(&list), &none, false, true, false);
+        assert_eq!(kinds(&went_on), ["message", "text", "message", "text", "footer", "reply:2:false", "message"]);
+    }
+
+    #[test]
+    fn a_users_command_that_failed_to_start_shows_as_its_input() {
+        let list = messages(json!([
+            user("u1"),
+            assistant("a1", json!([tool("c1", "shell"), { "type": "text", "text": "One." }]), json!({})),
+            { "id": "s1", "type": "synthetic", "text": "User shell command failed to start", "description": "make",
+              "time": { "created": 2 }, "metadata": { "source": "shell", "state": "error" } },
+        ]));
+        let rows = vec![
+            Spec::Message(MessageKey(0)),
+            part(1, Part::Tool(0)),
+            part(1, Part::Text(0)),
+            Spec::Footer(MessageKey(1)),
+            Spec::Message(MessageKey(2)),
+        ];
+        // It ends the reply before it, with no failure to charge it, and waits for no answer of its own.
+        let quiet = project(rows, Messages::of(&list), &HashSet::new(), false, true, false);
+        assert_eq!(kinds(&quiet), ["message", "text", "message"]);
     }
 
     #[test]

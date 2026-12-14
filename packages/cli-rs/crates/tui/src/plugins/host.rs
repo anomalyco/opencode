@@ -1104,8 +1104,12 @@ impl abi::Read for Reader<'_> {
             return Some(Value::from(format!("#{:02x}{:02x}{:02x}{:02x}", color.r, color.g, color.b, color.a)));
         }
         // Quiet, whose live line counts the background work the footer then leaves out; a constant for the same scan.
+        // Only the built-in footer gets it.
         const QUIET: &str = super::prompt_footer::QUIET;
         if name == QUIET {
+            if self.built_in != Some(super::prompt_footer::ID) {
+                return None;
+            }
             return Some(Value::Bool(crate::routes::session::grouping::quiet(&self.tui.settings.info())));
         }
         // Whether the reader scrolled a session's transcript up from Quiet's live line, `session.away.<id>`, where the

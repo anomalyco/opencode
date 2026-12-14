@@ -958,8 +958,10 @@ impl Transcript {
     /// The rows the background hint and the revert banner take after the transcript's rows, each with the blank row
     /// above it.
     pub fn trailing_height(&self) -> f64 {
+        // A view hidden in this round still has the height of the last.
         [self.0.background.root(), self.0.revert.root()]
             .into_iter()
+            .filter(|view| view.is_visible())
             .map(|view| f64::from(view.rect().height))
             .filter(|height| *height > 0.0)
             .map(|height| height + 1.0)
@@ -1153,18 +1155,26 @@ impl Transcript {
         if !groups.details() {
             return;
         }
-        // Message navigation's slack was laid out for the rows as they were.
-        let regroup = inner.hooks.borrow().regroup.clone();
-        if let Some(regroup) = regroup {
-            regroup();
-        }
+        // Read before navigation ends: a row navigation put on top stays there.
         let following = {
             let model = inner.model.borrow();
             model.at_end() && !model.navigating
         } && inner.scroll.scroll_position().1 >= inner.bottom().floor();
         let quiet = groups.quiet();
-        let line = if quiet { inner.prose_line().or_else(|| inner.anchor()) } else { inner.anchor() };
+        // Folding Quiet's work takes its groups away, so a row that stays keeps its line.
+        let folding = quiet && groups.revealed.get();
+        let line = match quiet {
+            true => {
+                inner.prose_line().or_else(|| inner.anchor_where(|key| !folding || !matches!(key, RowKey::Group(_))))
+            }
+            false => inner.anchor(),
+        };
         let line = line.filter(|_| !following);
+        // Message navigation's slack was laid out for the rows as they were.
+        let regroup = inner.hooks.borrow().regroup.clone();
+        if let Some(regroup) = regroup {
+            regroup();
+        }
         groups.reveal();
         if let Some(session) = self.session() {
             tui.tabs.set_expanded_groups(&session.0, groups.expanded.borrow().clone());
@@ -1186,11 +1196,17 @@ impl Transcript {
         inner.scroll.sticky(false);
         *inner.line.borrow_mut() = Some(LinePin { row, y, frame: tui.app.frame_number() });
         inner.render_with(tui, changed, |model, plan, layout| {
-            let Some(index) = plan.specs.iter().position(|spec| spec.key() == row) else { return };
-            let start = grouping::rows_before(&plan.weights, index, BACKFILL_CHUNK);
-            let end = grouping::rows_after(&plan.weights, index, BACKFILL_CHUNK);
-            model.start = if start == 0 { Start::Top } else { Start::Row(plan.specs[start].key()) };
-            model.end = (end < plan.specs.len()).then_some(End::Index(end));
+            // A row that went holds the window by its message's first row that stays, else the window follows the tail.
+            let index = plan.specs.iter().position(|spec| spec.key() == row).or_else(|| {
+                let message = row.message()?;
+                plan.specs.iter().position(|spec| spec.key().message() == Some(message))
+            });
+            (model.start, model.end) = index.map_or((Start::Tail, None), |index| {
+                let start = grouping::rows_before(&plan.weights, index, BACKFILL_CHUNK);
+                let end = grouping::rows_after(&plan.weights, index, BACKFILL_CHUNK);
+                let start = if start == 0 { Start::Top } else { Start::Row(plan.specs[start].key()) };
+                (start, (end < plan.specs.len()).then_some(End::Index(end)))
+            });
             model.place(plan, layout, false);
         });
     }
@@ -1220,6 +1236,10 @@ impl Inner {
             let target = (y - pin.y).max(0.0).round();
             if self.scroll.scroll_position().1 != target.min(self.bottom()) {
                 self.scroll.scroll_to(0.0, target);
+                // A program's scroll tells no one: the hint and Quiet's line follow it once it is laid out.
+                if let Some(placed) = self.hooks.borrow().placed.clone() {
+                    tui.app.defer(move |_| placed());
+                }
             }
         }
     }
@@ -1522,10 +1542,15 @@ impl Inner {
 
     /// The row `saveScrollAnchor` keeps and its distance below the view's top.
     fn anchor(&self) -> Option<(RowKey, f64)> {
+        self.anchor_where(|_| true)
+    }
+
+    /// [`Self::anchor`] among the rows `keep` takes.
+    fn anchor_where(&self, keep: impl Fn(&RowKey) -> bool) -> Option<(RowKey, f64)> {
         let (_, top) = self.scroll.scroll_position();
         let mut first = None;
         let mut anchor: Option<(RowKey, f64)> = None;
-        for key in self.model.borrow().mounted.iter() {
+        for key in self.model.borrow().mounted.iter().filter(|key| keep(key)) {
             let inset = match key {
                 RowKey::Message(_) => 0.0,
                 RowKey::Part(..) | RowKey::Group(_) => 1.0,

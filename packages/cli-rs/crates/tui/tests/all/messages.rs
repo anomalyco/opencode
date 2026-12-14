@@ -4,7 +4,7 @@ use crate::support::{self, Fake, Harness, Log, WAIT, deref_harness, user};
 
 use std::sync::Arc;
 
-use opencode_api::generated::SessionMessageInfo;
+use opencode_api::generated::{SessionMessageInfo, V2Event};
 use opencode_local::cli_config::{Info, Session, Verbosity};
 use opencode_tui::{Deps, Route};
 use serde_json::{Value, json};
@@ -774,4 +774,55 @@ fn a_wrapped_url_in_a_prompt_opens_in_full_from_any_row_without_the_message_dial
     h.app.click(column(tail, "Then reply") + 2, tail);
     assert!(h.tui.dialogs.is_open(), "{}", h.app.text());
     assert_eq!(capture.0.opened.borrow().len(), 1);
+}
+
+/// Without the quiet-transcript experiment, an open group's rows follow its calls in order as one comes, changes in
+/// place, waits on a permission request after the group, and comes back to its place (`GroupView::children`).
+#[test]
+fn an_open_groups_rows_follow_its_calls_in_place() {
+    let read = |id: &str, path: &str| {
+        json!({
+            "type": "tool", "id": id, "name": "read", "time": { "created": 2000, "ran": 2000 },
+            "state": { "status": "completed", "input": { "path": path }, "content": [] },
+        })
+    };
+    let reads = json!([read("call_a", "/project/alpha.rs"), read("call_b", "/project/beta.rs")]);
+    let messages = vec![user("msg_1", 1000, "Look"), assistant("msg_2", 2000, reads)];
+    let h = open(30, session(json!({})), messages, Vec::new(), folding("high"));
+    in_order(&h.wait_for("beta.rs"), &["alpha.rs", "beta.rs"]);
+    let call = |seq: u64, kind: &str, data: Value| {
+        h.apply(
+            kind,
+            seq,
+            support::merge(json!({ "sessionID": ID, "assistantMessageID": "msg_2", "id": "call_c" }), data),
+        );
+    };
+    call(1, "session.tool.input.started", json!({ "name": "read" }));
+    call(2, "session.tool.called", json!({ "input": { "path": "/project/gamma.rs" }, "executed": true }));
+    in_order(&h.wait_for("gamma.rs"), &["alpha.rs", "beta.rs", "gamma.rs"]);
+    call(
+        3,
+        "session.tool.success",
+        json!({ "executed": true, "content": [{ "type": "text", "text": "fn main() {}" }] }),
+    );
+    h.app.render();
+    in_order(&h.app.text(), &["alpha.rs", "beta.rs", "gamma.rs"]);
+
+    let event = |value: Value| h.tui.data.apply(vec![serde_json::from_value::<V2Event>(value).unwrap()]);
+    event(json!({
+        "id": "evt_ask", "created": 10, "type": "permission.asked",
+        "data": {
+            "id": "per_1", "sessionID": ID, "action": "read", "resources": ["*"], "save": [],
+            "source": { "type": "tool", "messageID": "msg_2", "id": "call_a" },
+        },
+    }));
+    let waits = |screen: &str| screen.find("gamma.rs") < screen.find("alpha.rs");
+    assert!(h.app.wait_until(WAIT, || waits(&h.app.text())), "{}", h.app.text());
+    in_order(&h.app.text(), &["beta.rs", "gamma.rs", "alpha.rs"]);
+    event(json!({
+        "id": "evt_reply", "created": 11, "type": "permission.replied",
+        "data": { "sessionID": ID, "requestID": "per_1", "reply": "once" },
+    }));
+    assert!(h.app.wait_until(WAIT, || !waits(&h.app.text())), "{}", h.app.text());
+    in_order(&h.app.text(), &["alpha.rs", "beta.rs", "gamma.rs"]);
 }
