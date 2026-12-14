@@ -137,6 +137,52 @@ async fn answers_with_the_newest_selection_when_an_earlier_switch_echo_lands_lat
 }
 
 #[tokio::test]
+async fn reports_the_default_agents_pinned_model_variant_as_the_initial_effort() {
+    for (variant, expected) in [(None, "default"), (Some("high"), "high"), (Some("xhigh"), "xhigh")] {
+        let acp = start_wire(WireOptions::default()).await;
+        {
+            let mut state = acp.server.state();
+            state.models[0]["variants"].as_array_mut().unwrap().push(json!({ "id": "xhigh" }));
+            if let Some(variant) = variant {
+                state.agents[0]["model"] = json!({ "providerID": "test", "id": "test-model", "variant": variant });
+            }
+        }
+        acp.initialize(json!({})).await;
+        let session = acp.new_session("/workspace", json!([])).await.unwrap();
+
+        assert_eq!(current_value(&session, "model"), "test/test-model");
+        assert_eq!(current_value(&session, "effort"), expected);
+        assert_eq!(current_value(&session, "mode"), "build");
+
+        if variant == Some("high") {
+            let selected = acp
+                .request(
+                    "session/set_config_option",
+                    json!({ "sessionId": session["sessionId"], "configId": "effort", "value": "default" }),
+                )
+                .await
+                .unwrap();
+            assert_eq!(current_value(&selected, "effort"), "default");
+        }
+    }
+}
+
+#[tokio::test]
+async fn does_not_apply_a_pinned_variant_from_an_agent_using_another_model() {
+    let acp = start_wire(WireOptions::default()).await;
+    {
+        let mut state = acp.server.state();
+        state.agents[0]["model"] = json!({ "providerID": "test", "id": "second-model", "variant": "medium" });
+    }
+    acp.initialize(json!({})).await;
+    let session = acp.new_session("/workspace", json!([])).await.unwrap();
+
+    assert_eq!(current_value(&session, "model"), "test/test-model");
+    assert_eq!(current_value(&session, "effort"), "default");
+    assert_eq!(current_value(&session, "mode"), "build");
+}
+
+#[tokio::test]
 async fn answers_the_first_session_after_a_cold_location_activates_its_plugins() {
     let acp = start_wire(WireOptions::default()).await;
     let plugins = {
