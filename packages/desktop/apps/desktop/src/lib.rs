@@ -505,6 +505,13 @@ pub fn run_native() {
     // Configure mimalloc on Linux before any `run_native` helper allocates on the main thread so
     // initial small pages commit in 16 KiB steps on demand (no-op on Windows/macOS system heaps).
     commit_pages_on_demand();
+    // Tag the UI thread and register the allocator tagger for workspace worker crates before any
+    // long-lived background threads start so `diagnostics.allocator.tags` breaks down live heap.
+    procwatch::alloc::tag_thread("desktop.ui");
+    opencode_storage::native::configure_thread_tag(procwatch::alloc::tag_thread);
+    opencode_kit::configure_thread_tag(procwatch::alloc::tag_thread);
+    browser_pane::configure_thread_tag(procwatch::alloc::tag_thread);
+    opencode_plugin_runtime::tasks::configure_thread_tag(procwatch::alloc::tag_thread);
     // Release idle TLS libzstd contexts on all native platforms (and collect Linux mimalloc heaps)
     // before shared task-pool workers (`opencode-fetch`, `opencode-write`, `bg-drop`, plugin/restore
     // workers, retiring burst workers) and `rune::task::idle()` loops park idle.

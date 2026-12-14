@@ -585,6 +585,7 @@ fn adopt_pipelined(app: &mut App, found: Vec<sources::Found>) {
                 .name("plugin-compile".to_owned())
                 .stack_size(COMPILE_WORKER_STACK_BYTES)
                 .spawn_scoped(scope, move || {
+                    procwatch::alloc::tag_thread("desktop.plugins");
                     let _worker_guard = WorkerGuard { live: live_ref, ready: ready_ref };
                     loop {
                         let slot = next_ref.fetch_add(1, Ordering::Relaxed);

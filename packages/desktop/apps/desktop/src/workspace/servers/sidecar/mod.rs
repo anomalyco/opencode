@@ -585,6 +585,7 @@ fn dispatch_with(m: &Manager, event: Event, meta: DispatchMeta) {
 
 fn spawn_connect(attempt: Attempt, mode: ConnectMode, policy: VersionPolicy, cancel: Arc<AtomicBool>) {
     let _ = std::thread::Builder::new().name("opencode-sidecar".into()).spawn(move || {
+        procwatch::alloc::tag_thread("desktop.server_sse");
         let Some(m) = MANAGER.get() else { return };
         // Wait for any in-flight `disable()` stop to finish before probing or spawning.
         drop(STOP_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
@@ -626,6 +627,7 @@ fn spawn_connect(attempt: Attempt, mode: ConnectMode, policy: VersionPolicy, can
 
 fn spawn_verify(attempt: Attempt, cancel: Arc<AtomicBool>) {
     let _ = std::thread::Builder::new().name("opencode-sidecar-verify".into()).spawn(move || {
+        procwatch::alloc::tag_thread("desktop.server_sse");
         let Some(m) = MANAGER.get() else { return };
         if cancel.load(Ordering::Acquire) || m.disposed.load(Ordering::Acquire) {
             return;

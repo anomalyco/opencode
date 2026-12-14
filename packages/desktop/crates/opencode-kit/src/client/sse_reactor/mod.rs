@@ -158,6 +158,7 @@ pub(super) fn attach_to_reactor(
 }
 
 fn run_reactor(poller: Arc<polling::Poller>) {
+    crate::tag_thread("desktop.server_sse");
     let mut guard = ReactorGuard { conns: HashMap::new(), pending_attach: VecDeque::new(), active: true };
     let mut next_key: usize = 1;
     let mut events = std::num::NonZeroUsize::new(64).map_or_else(polling::Events::new, polling::Events::with_capacity);
