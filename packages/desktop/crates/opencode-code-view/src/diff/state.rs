@@ -294,13 +294,13 @@ impl DiffDocState {
         let (vis, only, total) = (self.state.visible_rows(), self.state.only(), self.state.row_count());
         let vis_empty = vis.is_empty();
         let range = if vis_empty { 0..total.min(96) } else { vis.start.min(total)..vis.end.min(total) };
-        let mut spans: Option<VisibleChunkSpans> = None;
+        let mut visible: Option<VisibleChunks> = None;
         let changed = self.syntax.poll(|f, c| {
             if only == Some(f as usize) && vis_empty {
                 return true;
             }
-            spans
-                .get_or_insert_with(|| VisibleChunkSpans::collect(&self.state, range.clone()))
+            visible
+                .get_or_insert_with(|| VisibleChunks::collect(&self.state, range.clone()))
                 .contains_near(f, c)
         });
         if changed { self.state.invalidate_highlights(); }
@@ -338,52 +338,36 @@ impl DiffDocState {
     }
 }
 
-/// Per-file visible `(file, min_chunk, max_chunk)` spans precomputed in one pass over
-/// `visible_rows` so `DiffSyntax::poll`'s `near(f, c)` check stays `O(1)` instead of `O(rows)`.
-struct VisibleChunkSpans {
-    inline: [(u32, u32, u32); 4],
-    inline_len: usize,
-    overflow: Vec<(u32, u32, u32)>,
-}
+/// Compact sorted, deduplicated `(file, chunk)` pairs present in `visible_rows`, collected in one
+/// pass so `DiffSyntax::poll`'s `near(f, c)` check runs in `O(log visible_chunks)` with exact `±1`
+/// chunk semantics (even across folded gaps between distant hunks).
+struct VisibleChunks(Vec<(u32, u32)>);
 
-impl VisibleChunkSpans {
+impl VisibleChunks {
     fn collect(state: &DiffState, range: std::ops::Range<usize>) -> Self {
-        let mut out = Self { inline: [(0, 0, 0); 4], inline_len: 0, overflow: Vec::new() };
+        let mut chunks = Vec::new();
         for r in range {
             let Some(m) = state.row_meta(r) else { continue };
             let file = m.file as u32;
             for ln in [m.old_line, m.new_line].into_iter().flatten() {
-                out.record(file, ln.saturating_sub(1) / crate::CHUNK_LINES);
+                let entry = (file, ln.saturating_sub(1) / crate::CHUNK_LINES);
+                if chunks.last() != Some(&entry) {
+                    chunks.push(entry);
+                }
             }
         }
-        out
-    }
-
-    fn record(&mut self, file: u32, chunk: u32) {
-        if let Some(slot) = self.inline[..self.inline_len]
-            .iter_mut()
-            .chain(self.overflow.iter_mut())
-            .find(|s| s.0 == file)
-        {
-            slot.1 = slot.1.min(chunk);
-            slot.2 = slot.2.max(chunk);
-            return;
-        }
-        if self.inline_len < self.inline.len() {
-            self.inline[self.inline_len] = (file, chunk, chunk);
-            self.inline_len += 1;
-        } else {
-            self.overflow.push((file, chunk, chunk));
-        }
+        chunks.sort_unstable();
+        chunks.dedup();
+        Self(chunks)
     }
 
     fn contains_near(&self, file: u32, chunk: u32) -> bool {
-        self.inline[..self.inline_len]
-            .iter()
-            .chain(self.overflow.iter())
-            .any(|&(f, lo, hi)| {
-                f == file && (lo.saturating_sub(1)..=hi.saturating_add(1)).contains(&chunk)
-            })
+        let lo = chunk.saturating_sub(1);
+        let hi = chunk.saturating_add(1);
+        let idx = self.0.partition_point(|&entry| entry < (file, lo));
+        self.0
+            .get(idx)
+            .is_some_and(|&(f, c)| f == file && c <= hi)
     }
 }
 

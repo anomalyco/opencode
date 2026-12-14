@@ -4,6 +4,8 @@
 //! a small stack buffer eliminates per-row `String` heap allocations while preserving exact key
 //! bytes.
 
+use std::borrow::Cow;
+
 /// Formats `"{prefix}{n}"` onto a 64-byte stack buffer (falling back to a heap `String` only when
 /// `prefix.len() + decimal_digits(n) > 64`) and passes the short-lived `&str` directly to `emit`.
 #[inline]
@@ -36,10 +38,10 @@ pub fn emit_index_key(prefix: &str, mut n: usize, emit: &mut dyn FnMut(&str)) {
 }
 
 /// Formats `"{prefix}{n}"` into a caller-owned 32-byte stack buffer with zero heap allocation
-/// (requires valid UTF-8 `prefix` with `prefix.len() + decimal_digits(n) <= 32`; max 20 decimal
-/// digits for 64-bit `usize`, leaving room for prefixes up to 12 bytes).
+/// whenever `prefix.len() + decimal_digits(n) <= 32` (`Cow::Borrowed`), falling back losslessly
+/// to `Cow::Owned` if a longer prefix exceeds the stack buffer.
 #[inline]
-pub fn format_index_key<'a>(prefix: &[u8], mut n: usize, buf: &'a mut [u8; 32]) -> &'a str {
+pub fn format_index_key<'a>(prefix: &[u8], mut n: usize, buf: &'a mut [u8; 32]) -> Cow<'a, str> {
     let mut pos = buf.len();
     loop {
         pos -= 1;
@@ -49,15 +51,21 @@ pub fn format_index_key<'a>(prefix: &[u8], mut n: usize, buf: &'a mut [u8; 32]) 
             break;
         }
     }
-    debug_assert!(
-        prefix.len() <= pos,
-        "virtual key prefix exceeds 32-byte stack buffer"
-    );
-    let Some(start) = pos.checked_sub(prefix.len()) else {
-        return "";
-    };
-    buf[start..pos].copy_from_slice(prefix);
-    std::str::from_utf8(&buf[start..]).unwrap_or("")
+    if let Some(start) = pos.checked_sub(prefix.len()) {
+        buf[start..pos].copy_from_slice(prefix);
+        if let Ok(s) = std::str::from_utf8(&buf[start..]) {
+            return Cow::Borrowed(s);
+        }
+    }
+    let mut owned = String::with_capacity(prefix.len().saturating_add(buf.len() - pos));
+    match std::str::from_utf8(prefix) {
+        Ok(p) => owned.push_str(p),
+        Err(_) => owned.push_str(&String::from_utf8_lossy(prefix)),
+    }
+    if let Ok(ds) = std::str::from_utf8(&buf[pos..]) {
+        owned.push_str(ds);
+    }
+    Cow::Owned(owned)
 }
 
 /// Emits `"{prefix}{body}"` using a 256-byte stack buffer for ordinary paths and keys, falling

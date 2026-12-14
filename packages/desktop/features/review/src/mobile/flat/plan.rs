@@ -379,7 +379,7 @@ pub(super) fn emit_flat_row_key(
                     let mut stale_buf = [0u8; 32];
                     let stale =
                         opencode_ui::virtual_key::format_index_key(b"stale-", row_idx, &mut stale_buf);
-                    emit_row_key(b"nr:d:", enc, Some(stale), emit);
+                    emit_row_key(b"nr:d:", enc, Some(stale.as_ref()), emit);
                 }
             }
         }
