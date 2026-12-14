@@ -1,6 +1,6 @@
 //! Restore or delete stashed prompts.
 
-use opencode_ui::select::{Select, SelectAction};
+use opencode_tui_ui::select::{Select, SelectAction};
 use opencode_util::time::Zone;
 
 use crate::prelude::*;
@@ -61,7 +61,7 @@ struct List {
 impl List {
     fn options(&self) -> Vec<SelectOption<usize>> {
         let Some(tui) = self.tui.upgrade() else { return Vec::new() };
-        let theme = tui.page().surface(opencode_ui::theme::Surface::Dialog);
+        let theme = tui.page().surface(opencode_tui_ui::theme::Surface::Dialog);
         let key = tui.keymap.shortcut("stash.delete").unwrap_or_default();
         let now = crate::dialogs::session_list::now_ms();
         let deleting = self.to_delete.get();

@@ -5,16 +5,16 @@ import { createEffect, on } from "solid-js"
 import { createStore } from "solid-js/store"
 import { createSimpleContext } from "./helper"
 import { useClient } from "./client"
-import { useConfig } from "../config"
+import { useTranscriptMedia } from "../config/flag"
 
 export { locationKey } from "@opencode/client/solid"
 export type { FormWithLocation } from "@opencode/client/solid"
 
-export const { use: useData, provider: DataProvider } = createSimpleContext({
+export const { use: useData, provider: DataProvider, context: DataContext } = createSimpleContext({
   name: "Data",
   init: (props: { directory: string }) => {
     const client = useClient()
-    const config = useConfig()
+    const transcriptMedia = useTranscriptMedia()
     const data = createData({
       // Only the transcript store reads stored media as `media:<hash>` refs; plugins and other callers keep inline bytes.
       api: () => withMediaRefs(client.api),
@@ -23,12 +23,12 @@ export const { use: useData, provider: DataProvider } = createSimpleContext({
       directory: props.directory,
       // Live tool events carry screenshots as inline base64, which open tabs would otherwise hold for the whole run.
       // Read per event, so toggling previews applies to new results without a restart.
-      omitToolFileData: () => !config.data.session?.image_preview,
+      omitToolFileData: () => !transcriptMedia(),
     })
     // Turning previews on brings back the screenshots dropped while they were off.
     createEffect(
       on(
-        () => config.data.session?.image_preview === true,
+        transcriptMedia,
         (preview) => {
           if (preview) void data.session.message.restoreFiles()
         },

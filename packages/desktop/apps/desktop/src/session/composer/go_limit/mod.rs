@@ -1,0 +1,572 @@
+//! OpenCode Go usage-limit & subscription-standing tray (`packages/app/src/session/composer/go-limit-tray.tsx`,
+//! `anomalyco/opencode#68526`, `#69590`, `#69619`, `#69823`).
+//!
+//! A tray that sits above and tucks under the session composer (like the queue tray) when an
+//! OpenCode Go subscriber hits a usage limit, when Go refuses for its subscription standing
+//! (`ended`, `lapsed`, `paused`), on an empty balance (`402`), or when a free-limit refusal says
+//! the workspace has OpenCode Go (`provider.go-active`).
+//!
+//! State lives in an explicit per-window state machine (`State::Hidden` | `State::Shown`) stored in
+//! `App::kernel.slots`.
+
+#[cfg(not(target_arch = "wasm32"))]
+mod scenes;
+mod view;
+
+use std::cell::Cell;
+use std::collections::HashSet;
+
+use opencode_kernel::{Feature, KernelBuilder, Slot};
+use opencode_kit::model::{
+    GoAction, GoActionKind, GoFundingSource, GoProduct, GoReason, GoWindow, Message, ModelRef,
+    NoticeKind, decode_go_limit_legacy, decode_go_refusal, has_raw_go_action, legacy_go_link,
+};
+use rune::{Tracked, Tx};
+use serde_json::Value;
+
+use crate::jobs::Apply;
+use crate::pickers::PickerHost as _;
+use crate::{App, Route};
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use scenes::{go_access_error, go_limit_error};
+pub(crate) use view::tray;
+
+/// Window in which a refused step loaded from history still opens the tray once
+/// (`recentFailure`, `go-limit-tray.tsx:87-99`, `opencode#69590`).
+const RECENT_FAILURE_MS: i64 = 60_000;
+
+pub(crate) static GO_LIMIT: Slot<GoLimitTray> = Slot::new();
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LapsedBody {
+    Pay,
+    UpdatePayment,
+    None,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GoNextKind {
+    EmptyBalance { go_balance: bool, admin_only: bool },
+    Limit { window: Option<GoWindow>, admin_only: bool },
+    AccessEnded,
+    AccessLapsed { body_kind: LapsedBody },
+    AccessPaused { resumes_at: Option<i64> },
+    /// Free limit refused a workspace that has OpenCode Go (`provider.go-active`, `opencode#69823`).
+    GoActive,
+}
+
+/// What OpenCode Console's refusal metadata says, and the steps it offers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GoNext {
+    pub kind: GoNextKind,
+    pub product: GoProduct,
+    pub actions: Vec<GoAction>,
+}
+
+/// Payload for an active Go limit / refusal tray.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GoLimit {
+    pub name: Option<String>,
+    pub reset_at: Option<i64>,
+    pub link: String,
+    pub next: Option<GoNext>,
+}
+
+impl GoLimit {
+    pub fn is_go_active(&self) -> bool {
+        self.next.as_ref().is_some_and(|n| matches!(n.kind, GoNextKind::GoActive))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shown {
+    pub session_id: String,
+    pub model_key: Option<String>,
+    pub limit: GoLimit,
+}
+
+/// Explicit Go-limit tray lifecycle: either hidden or shown for one session and model selection.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum State {
+    #[default]
+    Hidden,
+    Shown(Shown),
+}
+
+#[derive(Debug, Default)]
+pub struct GoLimitTray {
+    pub state: State,
+    /// Whole-window set of already-shown refusal keys (`{session_id}:{assistant_id}:{created_ms}`),
+    /// so leaving a session and coming back while its refusal is still fresh does not re-show it.
+    pub(super) handled: HashSet<String>,
+    /// Stamp gate `(route_ver, transcripts_ver, sessions_ver, catalog_len)` so steady frames skip
+    /// history scans.
+    poll_stamp: Cell<(u64, u64, u64, usize)>,
+    /// Monotonic id for in-flight "Choose a Go model" catalog reloads.
+    choose_seq: u64,
+    /// Active reload id while waiting on `/api/provider` + `/api/model`; cleared on completion
+    /// or any tray state transition.
+    choosing: Option<u64>,
+}
+
+pub enum Event {
+    StepFailed { session_id: String, model_key: Option<String>, limit: GoLimit },
+    StepStarted { session_id: String },
+    ModelChanged { session_id: String, model_key: Option<String> },
+    SessionDeleted { session_id: String },
+    Dismiss,
+}
+
+pub fn step(state: &mut State, event: Event) -> bool {
+    match event {
+        Event::StepFailed { session_id, model_key, limit } => {
+            let next = State::Shown(Shown { session_id, model_key, limit });
+            if *state == next {
+                return false;
+            }
+            *state = next;
+            true
+        }
+        Event::StepStarted { session_id } | Event::SessionDeleted { session_id } => match state {
+            State::Shown(shown) if shown.session_id == session_id => {
+                *state = State::Hidden;
+                true
+            }
+            _ => false,
+        },
+        Event::ModelChanged { session_id, model_key } => match state {
+            // Switching models dismisses the tray; the session's model loading after a refusal it
+            // shows from history records the key without dismissing (`go-limit-tray.tsx:236-245`).
+            State::Shown(shown) if shown.session_id == session_id => match (&shown.model_key, model_key) {
+                (None, Some(next)) => {
+                    shown.model_key = Some(next);
+                    true
+                }
+                (Some(prev), Some(next)) if *prev != next => {
+                    *state = State::Hidden;
+                    true
+                }
+                _ => false,
+            },
+            _ => false,
+        },
+        Event::Dismiss => {
+            if matches!(state, State::Hidden) {
+                return false;
+            }
+            *state = State::Hidden;
+            true
+        }
+    }
+}
+
+pub(super) fn dispatch(s: &mut App, event: Event) -> bool {
+    let dominated_noop = match (&s.kernel.slots.untracked(&GO_LIMIT).state, &event) {
+        (State::Hidden, Event::StepStarted { .. } | Event::ModelChanged { .. } | Event::SessionDeleted { .. } | Event::Dismiss) => true,
+        (State::Shown(shown), Event::StepStarted { session_id } | Event::SessionDeleted { session_id }) if shown.session_id != *session_id => true,
+        (State::Shown(shown), Event::ModelChanged { session_id, model_key })
+            if shown.session_id != *session_id || model_key.is_none() || shown.model_key == *model_key =>
+        {
+            true
+        }
+        _ => false,
+    };
+    if dominated_noop {
+        return false;
+    }
+    let mut probe = s.kernel.slots.untracked(&GO_LIMIT).state.clone();
+    if !step(&mut probe, event) {
+        return false;
+    }
+    let slot = s.kernel.slots.get_mut(&GO_LIMIT);
+    slot.state = probe;
+    slot.choosing = None;
+    true
+}
+
+fn non_empty_model(m: &ModelRef) -> Option<String> {
+    (!m.provider.is_empty() && !m.id.is_empty()).then(|| format!("{}:{}", m.provider, m.id))
+}
+
+/// Resolves `session_id`'s own model key without mistaking an unloaded session's catalog fallback
+/// for the session's model (`go-limit-tray.tsx:236-245`).
+fn model_key_for(s: &App, session_id: &str) -> Option<String> {
+    if let Some(sel) = s.composer_ext.pickers.selections.get(session_id)
+        && let Some(key) = non_empty_model(&sel.model)
+    {
+        return Some(key);
+    }
+    if let Some(info) = s.session(session_id) {
+        if let Some(key) = info.model.as_deref().and_then(non_empty_model) {
+            return Some(key);
+        }
+        if matches!(&*s.route, Route::Session { id, .. } if id == session_id) {
+            return non_empty_model(&s.selection().model);
+        }
+    }
+    None
+}
+
+/// Decodes the structured Go notice from a `session.step.failed` error
+/// (`next()` in `packages/app/src/session/composer/go-limit-tray.tsx:136-216`).
+fn decode_next(ty: &str, status: Option<u16>, body: Option<&str>) -> Option<GoNext> {
+    let refusal = decode_go_refusal(body)?;
+    let product = GoProduct::from_product(refusal.product.as_deref());
+    let raw_action = has_raw_go_action(body);
+    let actions: Vec<GoAction> = [refusal.action, refusal.secondary].into_iter().flatten().collect();
+
+    if status == Some(402) {
+        let source = refusal.source?;
+        if actions.is_empty() && (refusal.workspace.is_none() || raw_action) {
+            return None;
+        }
+        return Some(GoNext {
+            kind: GoNextKind::EmptyBalance {
+                go_balance: source == GoFundingSource::GoBalance,
+                admin_only: actions.is_empty(),
+            },
+            product,
+            actions,
+        });
+    }
+
+    if ty == "provider.go-limit" {
+        let window = refusal.limit_name.as_deref().and_then(GoWindow::from_limit_name);
+        let admin_only = actions.is_empty();
+        if admin_only && (refusal.workspace.is_none() || raw_action) {
+            return None;
+        }
+        return Some(GoNext { kind: GoNextKind::Limit { window, admin_only }, product, actions });
+    }
+
+    if actions.is_empty() {
+        return None;
+    }
+
+    match refusal.reason? {
+        GoReason::Ended => Some(GoNext { kind: GoNextKind::AccessEnded, product, actions }),
+        GoReason::Lapsed => {
+            let body_kind = match actions.first().map(|a| a.kind) {
+                Some(GoActionKind::Pay) => LapsedBody::Pay,
+                Some(GoActionKind::UpdatePayment) => LapsedBody::UpdatePayment,
+                _ => LapsedBody::None,
+            };
+            Some(GoNext { kind: GoNextKind::AccessLapsed { body_kind }, product, actions })
+        }
+        GoReason::Paused => Some(GoNext {
+            kind: GoNextKind::AccessPaused { resumes_at: refusal.resumes_at },
+            product,
+            actions,
+        }),
+        GoReason::None | GoReason::Upcoming => None,
+    }
+}
+
+/// Handles live session events for the Go limit tray (`go-limit-tray.tsx:236-274`).
+pub(crate) fn on_event(s: &mut App, ty: &str, session_id: &str, data: &Value, deleted: &[String], selected: bool) -> bool {
+    let mut changed = false;
+    if selected && !session_id.is_empty() {
+        changed |= on_model_changed(s, session_id);
+    }
+    for del in deleted {
+        changed |= dispatch(s, Event::SessionDeleted { session_id: del.clone() });
+    }
+    if ty == "session.step.failed" && matches!(&*s.route, Route::Session { id, .. } if id == session_id) {
+        changed |= on_step_failed(s, session_id, data);
+    } else if ty == "session.step.started" && !session_id.is_empty() {
+        changed |= dispatch(s, Event::StepStarted { session_id: session_id.to_owned() });
+    }
+    changed
+}
+
+struct FailureRef<'a> {
+    assistant_id: &'a str,
+    created_ms: i64,
+    ty: &'a str,
+    status: Option<u16>,
+    retry_after_ms: Option<i64>,
+    body: Option<&'a str>,
+}
+
+fn claim_tray(s: &mut App, session_id: &str, assistant_id: &str, created_ms: i64) -> bool {
+    let key = format!("{session_id}:{assistant_id}:{created_ms}");
+    if s.kernel.slots.untracked(&GO_LIMIT).handled.contains(&key) {
+        return false;
+    }
+    let handled = &mut s.kernel.slots.get_mut(&GO_LIMIT).handled;
+    if handled.len() >= 256 {
+        handled.clear();
+    }
+    handled.insert(key);
+    true
+}
+
+fn show_failure(s: &mut App, session_id: &str, f: FailureRef<'_>) -> bool {
+    if s.session(session_id).is_some_and(|i| i.parent.is_some()) {
+        return false;
+    }
+    if f.ty != "provider.go-limit"
+        && f.ty != "provider.go-access"
+        && f.ty != "provider.go-active"
+        && f.status != Some(402)
+    {
+        return false;
+    }
+    if !f.assistant_id.is_empty() && !claim_tray(s, session_id, f.assistant_id, f.created_ms) {
+        return false;
+    }
+    let next = if f.ty == "provider.go-active" {
+        Some(GoNext { kind: GoNextKind::GoActive, product: GoProduct::Go, actions: Vec::new() })
+    } else {
+        decode_next(f.ty, f.status, f.body)
+    };
+    if f.ty != "provider.go-limit" && next.is_none() {
+        return false;
+    }
+    let reset_at = if f.ty == "provider.go-limit" {
+        crate::free_limit::limit_reset_at(f.created_ms, f.retry_after_ms)
+    } else {
+        None
+    };
+    let legacy = decode_go_limit_legacy(f.body);
+    let name = legacy.as_ref().and_then(|(_, limit_name)| limit_name.clone());
+    let link = legacy_go_link(legacy.as_ref().and_then(|(ws, _)| ws.as_deref()));
+    let model_key = model_key_for(s, session_id);
+    dispatch(
+        s,
+        Event::StepFailed {
+            session_id: session_id.to_owned(),
+            model_key,
+            limit: GoLimit { name, reset_at, link, next },
+        },
+    )
+}
+
+/// Handles a live `session.step.failed` event on the active session
+/// (`go-limit-tray.tsx:247-257`).
+pub(crate) fn on_step_failed(s: &mut App, session_id: &str, data: &Value) -> bool {
+    let err = &data["error"];
+    let ty = err["type"].as_str().unwrap_or("");
+    let status = err["status"].as_u64().filter(|n| (100..=599).contains(n)).map(|n| n as u16);
+    let created_ms = data["eventCreated"].as_i64().unwrap_or(*s.now_ms);
+    let retry_after_ms = err["retryAfterMs"]
+        .as_i64()
+        .or_else(|| err["retryAfterMs"].as_f64().filter(|x| x.is_finite() && *x >= 0.0).map(|x| x as i64));
+    let assistant_id = data["assistantMessageID"].as_str().unwrap_or("");
+    let body = err["response"]["body"].as_str();
+    show_failure(s, session_id, FailureRef { assistant_id, created_ms, ty, status, retry_after_ms, body })
+}
+
+/// Clears the tray when `session_id`'s model selection changes (`go-limit-tray.tsx:236-245`).
+pub(crate) fn on_model_changed(s: &mut App, session_id: &str) -> bool {
+    let matches_shown = matches!(
+        &s.kernel.slots.untracked(&GO_LIMIT).state,
+        State::Shown(shown) if shown.session_id == session_id
+    );
+    if !matches_shown {
+        return false;
+    }
+    let Some(model_key) = model_key_for(s, session_id) else {
+        return false;
+    };
+    dispatch(s, Event::ModelChanged { session_id: session_id.to_owned(), model_key: Some(model_key) })
+}
+
+/// Recovers a fresh (`<= 60 s`) Go/limit refusal from the active session's history when the
+/// refusal arrived before the session view was routed (e.g. a new session's first prompt while
+/// its draft was promoting), and records the session's model once it finishes loading
+/// (`go-limit-tray.tsx:261-266`, `region.tsx:294-300`, `opencode#69590`).
+fn poll(s: &mut App, _now: f64, _tx: &mut Tx) -> bool {
+    let stamp = (
+        Tracked::version(&s.route),
+        Tracked::version(&s.transcripts),
+        Tracked::version(&s.sessions),
+        s.composer_ext.pickers.catalog.models.len(),
+    );
+    let slot = s.kernel.slots.untracked(&GO_LIMIT);
+    if slot.poll_stamp.get() == stamp {
+        return false;
+    }
+    slot.poll_stamp.set(stamp);
+
+    let Route::Session { id, .. } = Tracked::untracked(&s.route) else {
+        return false;
+    };
+    let session_id = id.clone();
+    let mut changed = false;
+
+    if matches!(&s.kernel.slots.untracked(&GO_LIMIT).state, State::Shown(shown) if shown.session_id == session_id && shown.model_key.is_none())
+        && let Some(model_key) = model_key_for(s, &session_id)
+    {
+        changed |= dispatch(s, Event::ModelChanged { session_id: session_id.clone(), model_key: Some(model_key) });
+    }
+
+    let now_ms = *s.now_ms;
+    let recent = Tracked::untracked(&s.transcripts).get(&session_id).and_then(|t| {
+        let last = t
+            .messages
+            .iter()
+            .rfind(|m| !matches!(m, Message::Notice(n) if matches!(n.kind, NoticeKind::Idle)))?;
+        let Message::Assistant(a) = last else { return None };
+        let failure = a.failure()?;
+        let completed = a.completed.get()?;
+        if now_ms.saturating_sub(completed) > RECENT_FAILURE_MS {
+            return None;
+        }
+        Some((a.id.clone(), completed, failure.clone()))
+    });
+    if let Some((assistant_id, created_ms, err)) = recent {
+        changed |= show_failure(
+            s,
+            &session_id,
+            FailureRef {
+                assistant_id: &assistant_id,
+                created_ms,
+                ty: &err.kind,
+                status: err.status,
+                retry_after_ms: err.retry_after_ms,
+                body: err.body.as_deref(),
+            },
+        );
+        changed |= crate::rewind::take_back::recall_recent_limit(s, &session_id);
+    }
+    changed
+}
+
+/// Whether the Go limit tray is currently shown for `session_id`.
+pub(crate) fn shown_for(s: &App, session_id: &str) -> bool {
+    matches!(
+        &s.kernel.slots.untracked(&GO_LIMIT).state,
+        State::Shown(shown) if shown.session_id == session_id
+    )
+}
+
+/// Narrow memoization stamp for `composer-dock`: `None` while hidden so the composer keystroke
+/// hot path pays zero clock or catalog checks when no Go tray is shown.
+pub(crate) fn dock_stamp(s: &App) -> Option<(u64, i64, bool)> {
+    let Route::Session { id, .. } = &*s.route else { return None };
+    if !shown_for(s, id) {
+        return None;
+    }
+    Some((s.kernel.slots.version(&GO_LIMIT), s.now_minute_ms(), has_free_model(s)))
+}
+
+fn is_listed_free_model(s: &App, m: &opencode_kit::model::Model) -> bool {
+    let pk = &s.composer_ext.pickers;
+    let cat = &*pk.catalog;
+    let connected = cat.provider_order.is_empty() || cat.provider_order.iter().any(|p| p.as_str() == m.provider());
+    m.free() && !m.is_speed() && pk.visible(m) && connected
+}
+
+pub(super) fn has_free_model(s: &App) -> bool {
+    s.composer_ext.pickers.catalog.models.iter().any(|m| is_listed_free_model(s, m))
+}
+
+pub(super) fn free_model_key(s: &App) -> Option<String> {
+    s.composer_ext
+        .pickers
+        .catalog
+        .models
+        .iter()
+        .find(|m| is_listed_free_model(s, m))
+        .map(|m| m.key.to_string())
+}
+
+fn go_model_keys(s: &App) -> Vec<String> {
+    let cat = &*s.composer_ext.pickers.catalog;
+    let connected = cat.provider_order.is_empty() || cat.provider_order.iter().any(|p| p.as_str() == "opencode-go");
+    if !connected {
+        return Vec::new();
+    }
+    cat.models
+        .iter()
+        .filter(|m| m.provider() == "opencode-go" && !m.is_speed())
+        .map(|m| m.key.to_string())
+        .collect()
+}
+
+fn finish_choose_go_synced(s: &mut App, tx: &mut Tx) {
+    dispatch(s, Event::Dismiss);
+    let keys = go_model_keys(s);
+    // The refusal names the workspace that has Go. If this client is signed in to another one,
+    // its catalog has no Go models to pick, so connecting the OpenCode account fixes it.
+    if keys.is_empty() {
+        s.open_connect(Some("opencode"), false, tx);
+        return;
+    }
+    s.composer_ext.pickers.prefs.set_visibility(keys.iter().map(String::as_str), true);
+    s.open_model_picker_for_provider("opencode-go", tx);
+}
+
+fn finish_choose_go(
+    s: &mut App,
+    seq: u64,
+    session_id: &str,
+    dir: Option<&str>,
+    read: crate::connect::ProviderModelsRead,
+    tx: &mut Tx,
+) {
+    let synced = crate::connect::apply_provider_models(s, dir, read, tx);
+    let still_waiting = {
+        let slot = s.kernel.slots.untracked(&GO_LIMIT);
+        slot.choosing == Some(seq)
+            && matches!(&slot.state, State::Shown(shown) if shown.session_id == session_id && shown.limit.is_go_active())
+    };
+    if s.kernel.slots.untracked(&GO_LIMIT).choosing == Some(seq) {
+        s.kernel.slots.get_mut(&GO_LIMIT).choosing = None;
+    }
+    // A failed sync leaves the tray in place so the user can try again; it says nothing about the workspace.
+    if !still_waiting || !synced {
+        return;
+    }
+    if !matches!(&*s.route, Route::Session { id, .. } if id == session_id) {
+        return;
+    }
+    finish_choose_go_synced(s, tx);
+}
+
+/// Reloads `/api/provider` and `/api/model` before opening Go's models (the refusal can arrive
+/// before the periodic Console config refresh brought Go in; `chooseGo` in `go-limit-tray.tsx`,
+/// `opencode#69823`).
+pub(super) fn choose_go(s: &mut App, tx: &mut Tx) {
+    let session_id = match &s.kernel.slots.untracked(&GO_LIMIT).state {
+        State::Shown(shown) if shown.limit.is_go_active() => shown.session_id.clone(),
+        _ => return,
+    };
+    if !s.live() {
+        finish_choose_go_synced(s, tx);
+        return;
+    }
+    if s.kernel.slots.untracked(&GO_LIMIT).choosing.is_some() {
+        return;
+    }
+    let seq = {
+        let slot = s.kernel.slots.get_mut(&GO_LIMIT);
+        slot.choose_seq = slot.choose_seq.wrapping_add(1);
+        let seq = slot.choose_seq;
+        slot.choosing = Some(seq);
+        seq
+    };
+    let dir = crate::connect::ConnectHost::agent_directory(s);
+    s.job(move |srv| {
+        let read = crate::connect::fetch_provider_models(srv, dir.as_deref());
+        Box::new(move |s: &mut App, tx: &mut Tx| {
+            finish_choose_go(s, seq, &session_id, dir.as_deref(), read, tx);
+        }) as Apply
+    });
+}
+
+/// Kernel feature registration for the Go usage-limit / refusal composer tray.
+pub struct GoLimitFeature;
+
+impl Feature<App> for GoLimitFeature {
+    fn id(&self) -> &'static str {
+        "feature.go_limit"
+    }
+
+    fn register(&self, builder: &mut KernelBuilder<App>) {
+        builder.register_slot(&GO_LIMIT);
+        builder.schedule(crate::tick::stage::DERIVE_TIMELINE, "go_limit.poll", poll);
+    }
+}

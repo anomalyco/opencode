@@ -1,6 +1,7 @@
 import type { AnyNode, BlockStatement, ModuleDeclaration, Pattern, Program, Statement } from "acorn"
 import { Result } from "effect"
 import type { Diagnostic } from "./codemode.js"
+import { diagnostic } from "./diagnostic.js"
 import { formatLocation, moduleName, parseProgram } from "psychoscript/effect"
 
 /**
@@ -8,7 +9,10 @@ import { formatLocation, moduleName, parseProgram } from "psychoscript/effect"
  * dynamic bracket access (`tools[name]`), or aliasing/passing `tools` rather than calling `tools.<path>(...)` directly.
  */
 export function scanTools(code: string): Result.Result<ReadonlyArray<string>, Diagnostic> {
-  return scanProgram(code, []).pipe(Result.map((scanned) => scanned.tools))
+  if (code.trim().length === 0) return Result.fail({ kind: "ParseError", message: "Code cannot be empty." })
+  const parsed = parseProgram(code)
+  if (!parsed.ok) return Result.fail(diagnostic(parsed.error))
+  return scanProgram(parsed.program, []).pipe(Result.map((scanned) => scanned.tools))
 }
 
 interface ProgramScan {
@@ -23,24 +27,17 @@ interface GlobalUse {
   readonly resultMembers: Iterable<string | undefined>
 }
 
-/** Scans static tool calls, references to the given globals, and literal module loads. */
+/** Scans a parsed program's static tool calls, references to the given globals, and literal module loads. */
 export function scanProgram(
-  code: string,
+  program: Program,
   globals: ReadonlyArray<string>,
   forwardingMembers: ReadonlyArray<string> = [],
 ): Result.Result<ProgramScan, Diagnostic> {
-  if (code.trim().length === 0) {
-    return Result.fail({ kind: "ParseError", message: "Code cannot be empty." })
-  }
-  const parsed = parseProgram(code)
-  // A parse failure's kind is always ParseError.
-  if (!parsed.ok) return Result.fail(parsed.error as Diagnostic)
-
   const tools = new Set<string>()
   const referenced = new Map<string, GlobalUse[]>()
   const localUses = new Map<Set<string>, Map<string, Set<string | undefined>>>()
   const modules = new Set<string>()
-  const scopes: Array<Set<string>> = [collectScope(parsed.program, true)]
+  const scopes: Array<Set<string>> = [collectScope(program, true)]
   const ancestors: Array<AnyNode> = []
 
   // A binding may be referenced in a closure before its initializer appears in the walk.
@@ -132,8 +129,8 @@ export function scanProgram(
     return error
   }
 
-  const diagnostic = visit(parsed.program)
-  if (diagnostic) return Result.fail(diagnostic)
+  const failure = visit(program)
+  if (failure) return Result.fail(failure)
   return Result.succeed({ tools: [...tools], globals: referenced, modules })
 }
 
@@ -276,18 +273,15 @@ function enterNodeScope(node: AnyNode): Set<string> | undefined {
     if (node.param) collectPattern(node.param, names)
     return names
   }
-  if (node.type === "ForStatement" && node.init?.type === "VariableDeclaration" && node.init.kind !== "var") {
+  const loopHead =
+    node.type === "ForStatement"
+      ? node.init
+      : node.type === "ForInStatement" || node.type === "ForOfStatement"
+        ? node.left
+        : undefined
+  if (loopHead?.type === "VariableDeclaration" && loopHead.kind !== "var") {
     const names = new Set<string>()
-    for (const decl of node.init.declarations) collectPattern(decl.id, names)
-    return names
-  }
-  if (
-    (node.type === "ForInStatement" || node.type === "ForOfStatement") &&
-    node.left.type === "VariableDeclaration" &&
-    node.left.kind !== "var"
-  ) {
-    const names = new Set<string>()
-    for (const decl of node.left.declarations) collectPattern(decl.id, names)
+    for (const decl of loopHead.declarations) collectPattern(decl.id, names)
     return names
   }
   return undefined

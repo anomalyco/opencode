@@ -1,7 +1,7 @@
 export * as SessionTitle from "./title.js"
 
 import { isDeepStrictEqual } from "node:util"
-import { LLMClient, LLMEvent, Message, SystemPart } from "@opencode/ai/effect"
+import { AI, Message, SystemPart } from "@opencode/ai/effect"
 import type { Agent } from "@opencode/schema/agent"
 import { Context, Data, DateTime, Effect, Layer, Stream } from "effect"
 import { Database } from "../database/database.js"
@@ -9,7 +9,7 @@ import { Bus } from "../bus.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { isExactRootFallback } from "@opencode/util/session-title-fallback"
 import { TextBoundary } from "@opencode/util/text-boundary"
-import { llmClient } from "../effect/app-node-platform.js"
+import { aiClient } from "../effect/app-node-platform.js"
 import { SessionContext } from "./context.js"
 import { SessionEvent } from "./event.js"
 import { SessionHistory } from "./history.js"
@@ -52,10 +52,21 @@ export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const bus = yield* Bus.Service
-    const llm = yield* LLMClient.Service
+    const llm = yield* AI.Service
     const context = yield* SessionContext.Service
     const store = yield* SessionStore.Service
     const db = (yield* Database.Service).db
+    // Generations in flight per session; a rename committed meanwhile marks them stale, even when it keeps the same text.
+    const inFlight = new Map<SessionSchema.ID, Set<{ renamed: boolean }>>()
+    // Location layers are rebuilt; remove the projector with this layer so it does not outlive it.
+    const unproject = yield* bus.project(SessionEvent.Renamed, (event) =>
+      Effect.sync(() =>
+        inFlight.get(event.data.sessionID)?.forEach((watch) => {
+          watch.renamed = true
+        }),
+      ),
+    )
+    yield* Effect.addFinalizer(() => unproject)
 
     const attempt = Effect.fn("SessionTitle.attempt")(function* (input: {
       readonly session: SessionSchema.Info
@@ -84,17 +95,17 @@ export const layer = Layer.effect(
         messages: [Message.user(input.text)],
       })
       if (prepared.event.result !== undefined) return prepared.event.result
-      const metadataKey = prepared.request.model.route.providerMetadataKey ?? prepared.request.model.provider
+      const metadataKey = prepared.request.model.api.metadataKey ?? prepared.request.model.provider
       yield* llm.stream(prepared.request, prepared.options).pipe(
         Stream.runForEach((event) => {
           // Responses can classify a text block only when it ends; filter after the stream completes.
-          if (LLMEvent.is.textStart(event) || LLMEvent.is.textDelta(event) || LLMEvent.is.textEnd(event)) {
-            const phase = event.providerMetadata?.[metadataKey]?.phase
+          if (event.type === "text-start" || event.type === "text-delta" || event.type === "text-end") {
+            const phase = event.native?.[metadataKey]?.phase
             if (phase === "commentary") commentary.add(event.id)
             if (phase === "final_answer" || phase === null) commentary.delete(event.id)
           }
-          if (LLMEvent.is.textDelta(event)) chunks.push({ id: event.id, text: event.text })
-          if (LLMEvent.is.stepFinish(event)) {
+          if (event.type === "text-delta") chunks.push({ id: event.id, text: event.text })
+          if (event.type === "finish") {
             const step = SessionUsage.record(event.usage, input.model.cost)
             usage = usage ? SessionUsage.add(usage, step) : step
           }
@@ -119,6 +130,19 @@ export const layer = Layer.effect(
     })
 
     const generate = Effect.fn("SessionTitle.generate")(function* (sessionID: SessionSchema.ID) {
+      const watch = yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          const watch = { renamed: false }
+          inFlight.set(sessionID, (inFlight.get(sessionID) ?? new Set()).add(watch))
+          return watch
+        }),
+        (watch) =>
+          Effect.sync(() => {
+            const watches = inFlight.get(sessionID)
+            watches?.delete(watch)
+            if (watches?.size === 0) inFlight.delete(sessionID)
+          }),
+      )
       const session = yield* store.get(sessionID)
       if (!session) return
       const firstUser = yield* SessionHistory.firstUserMessage(db, session.id)
@@ -157,7 +181,7 @@ export const layer = Layer.effect(
       if (!title) return
       const expectedSequence = (yield* Bus.latestSequence(db, sessionID)) + 1
       const current = yield* store.get(sessionID)
-      if (!current || current.title !== session.title || current.title === truncate(title)) return
+      if (!current || watch.renamed || current.title !== session.title || current.title === truncate(title)) return
       yield* bus
         .publish(
           SessionEvent.Renamed,
@@ -168,7 +192,7 @@ export const layer = Layer.effect(
           { commit: (sequence) => (sequence === expectedSequence ? Effect.void : Effect.fail(new TitleChanged())) },
         )
         .pipe(Effect.catchTag("SessionTitle.TitleChanged", () => Effect.void))
-    })
+    }, Effect.scoped)
     return Service.of({ generate })
   }),
 )
@@ -176,5 +200,5 @@ export const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Bus.node, llmClient, SessionContext.node, SessionStore.node, Database.node],
+  deps: [Bus.node, aiClient, SessionContext.node, SessionStore.node, Database.node],
 })

@@ -22,6 +22,7 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { Database } from "../../src/database/database"
 import { Bus } from "../../src/bus"
 import { tempGlobalLayer } from "../fixture/global"
+import { Watcher } from "@opencode/core/filesystem/watcher"
 import { offlineModels } from "../fixture/models"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { advance, drain } from "../lib/clock"
@@ -67,6 +68,7 @@ const instances = Layer.effect(
     const bindings: LayerNode.Replacements = [
       Global.node.replace(tempGlobalLayer),
       offlineModels,
+      Watcher.node.replace(Watcher.configured({ enabled: false })),
       ConfigPluginSource.node.replace(sourceLayer),
       Npm.node.replace(
         Layer.succeed(

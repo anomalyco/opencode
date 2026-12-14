@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Context, Effect, Fiber, Schema } from "effect"
-import { CodeMode, Extension, Tool } from "../src/index.js"
+import { CodeMode, Extension, Host, Tool } from "../src/index.js"
 
 // Suspending a run, saving its state, and resuming it in a brand-new runtime.
 
@@ -33,6 +33,7 @@ const latch = <A = void>() => {
 /** A tool that announces each call and waits for the test to answer it. */
 const manual = () => {
   const calls: Array<{ input: number; answer: (value: number) => void }> = []
+  const counted: Array<{ count: number; reached: () => void }> = []
   let called = latch()
   const tool = Tool.make({
     description: "Waits for the test",
@@ -42,12 +43,20 @@ const manual = () => {
       Effect.callback<{ value: number }>((resume) => {
         calls.push({ input: input.value, answer: (value) => resume(Effect.succeed({ value })) })
         called.resolve()
+        counted.filter((waiter) => waiter.count <= calls.length).forEach((waiter) => waiter.reached())
       }),
   })
   return {
     tool,
     calls,
     called: () => called.promise,
+    /** Resolves once the tool has been called `count` times. */
+    calledTimes: (count: number) => {
+      if (calls.length >= count) return Promise.resolve()
+      const reached = latch()
+      counted.push({ count, reached: reached.resolve })
+      return reached.promise
+    },
     reset: () => {
       called = latch()
     },
@@ -172,6 +181,37 @@ const suspendedOf = (outcome: CodeMode.Result | CodeMode.Suspended): CodeMode.Su
 }
 
 /** Runs `code` until `step` has completed and the VM is yielding at a slice boundary with no host call running. */
+/**
+ * A host global the guest spins on, `while (held()) {}`, so a suspend lands inside the loop. It answers true until a
+ * suspend has landed, so the resumed run leaves the loop. Resuming runtimes need `hold.extension` too.
+ */
+const holding = () => {
+  const entered = latch()
+  let held = true
+  return {
+    extension: Extension.make({
+      name: "hold",
+      globals: {
+        held: () => {
+          entered.resolve()
+          return held
+        },
+      },
+    }),
+    /** Resolves once the guest is spinning. */
+    entered: () => entered.promise,
+    /** Suspends the run and lets the resumed one leave the loop. */
+    suspend: <A, E>(suspend: Effect.Effect<A, E>) =>
+      suspend.pipe(
+        Effect.tap(() =>
+          Effect.sync(() => {
+            held = false
+          }),
+        ),
+      ),
+  }
+}
+
 const suspendBetweenCalls = async (
   code: string,
   options: {
@@ -180,15 +220,15 @@ const suspendBetweenCalls = async (
   } = {},
 ) => {
   const step = stepTool()
+  const hold = holding()
   const runtime = CodeMode.make({
     tools: { step: step.tool },
-    ...(options.extensions ? { extensions: options.extensions } : {}),
+    extensions: [...(options.extensions ?? []), hold.extension],
     ...(options.limits ? { limits: options.limits } : {}),
   })
-  const run = background(runtime.program(code))
-  await step.called()
-  await Bun.sleep(10)
-  return { step, runtime, run }
+  const program = background(runtime.program(code))
+  await hold.entered()
+  return { step, hold, runtime, run: { ...program, suspend: hold.suspend(program.suspend) } }
 }
 
 describe("suspend", () => {
@@ -294,7 +334,7 @@ describe("suspend", () => {
         { runId: "n" },
       ),
     )
-    while (slow.calls.length < 2) await Bun.sleep(1)
+    await slow.calledTimes(2)
     expect((await blocked(run)).running).toEqual([
       { key: "n:0", path: 'tools["a-b"].work' },
       { key: "n:1", path: "tools.slow" },
@@ -304,31 +344,38 @@ describe("suspend", () => {
 
 describe("resume", () => {
   const suspendAt = async (code: string, extensions: ReadonlyArray<Extension.Extension> = []) => {
-    const { step, run } = await suspendBetweenCalls(code, { extensions })
-    return { step, suspended: suspendedOf(await Effect.runPromise(run.suspend)) }
+    const { step, hold, run } = await suspendBetweenCalls(code, { extensions })
+    return { step, hold, suspended: suspendedOf(await Effect.runPromise(run.suspend)) }
   }
 
   test("a resumed run keeps the limits it was saved with", async () => {
-    const { step, run } = await suspendBetweenCalls(
-      `await tools.step({ value: 1 }); const t = Date.now(); while (Date.now() - t < 300) {} await tools.step({ value: 2 }); await tools.step({ value: 3 }); return "done"`,
+    const { step, hold, run } = await suspendBetweenCalls(
+      `await tools.step({ value: 1 }); while (held()) {} await tools.step({ value: 2 }); await tools.step({ value: 3 }); return "done"`,
       { limits: { maxToolCalls: 2, maxOutputBytes: 10 } },
     )
     const suspended = suspendedOf(await Effect.runPromise(run.suspend))
-    expect(suspended.state.header.limits).toEqual({ timeoutMs: null, maxOutputBytes: 10 })
+    expect(suspended.state.header.limits).toEqual({ timeoutMs: null, maxOutputBytes: 10, maxValueDepth: 256 })
     expect(suspended.state.header.metadata).toMatchObject({ maxToolCalls: 2 })
     // The resuming runtime has no limits of its own; the saved ones apply.
     const result = await Effect.runPromise(
-      background(CodeMode.make({ tools: { step: step.tool } }).resume(suspended.state)).result,
+      background(CodeMode.make({ tools: { step: step.tool }, extensions: [hold.extension] }).resume(suspended.state))
+        .result,
     )
     expect(result).toMatchObject({ ok: false, error: { kind: "ToolCallLimitExceeded" } })
 
-    const { step: step2, run: long } = await suspendBetweenCalls(
-      `await tools.step({ value: 1 }); const t = Date.now(); while (Date.now() - t < 300) {} return "x".repeat(100)`,
-      { limits: { maxOutputBytes: 10 } },
-    )
+    const {
+      step: step2,
+      hold: hold2,
+      run: long,
+    } = await suspendBetweenCalls(`await tools.step({ value: 1 }); while (held()) {} return "x".repeat(100)`, {
+      limits: { maxOutputBytes: 10 },
+    })
     const saved = suspendedOf(await Effect.runPromise(long.suspend))
     expect(
-      await Effect.runPromise(background(CodeMode.make({ tools: { step: step2.tool } }).resume(saved.state)).result),
+      await Effect.runPromise(
+        background(CodeMode.make({ tools: { step: step2.tool }, extensions: [hold2.extension] }).resume(saved.state))
+          .result,
+      ),
     ).toMatchObject({ ok: true, truncated: true })
   })
 
@@ -359,33 +406,33 @@ describe("resume", () => {
     const later = Extension.make({ name: "later", globals: { later: () => 8 } })
     const unused = Extension.make({ name: "unused", globals: { unused: () => 1 } })
     const step = stepTool()
-    const runtime = CodeMode.make({ tools: { step: step.tool }, extensions: [now, later, unused] })
+    const hold = holding()
+    const runtime = CodeMode.make({ tools: { step: step.tool }, extensions: [now, later, unused, hold.extension] })
     const run = background(
       runtime.program(
-        `await tools.step({ value: 1 }); const t = Date.now(); while (Date.now() - t < 300) {} return [now(), later(), typeof unused]`,
+        `await tools.step({ value: 1 }); while (held()) {} return [now(), later(), typeof unused]`,
         undefined,
-        { extensions: [later, now] },
+        { extensions: [later, hold.extension, now] },
       ),
     )
-    await step.called()
-    await Bun.sleep(10)
-    const state = suspendedOf(await Effect.runPromise(run.suspend)).state
+    await hold.entered()
+    const state = suspendedOf(await Effect.runPromise(hold.suspend(run.suspend))).state
     expect((await refusal(runtime.resume(state))).message).toMatch("saved by a runtime with other host globals")
-    expect((await refusal(runtime.resume(state, { extensions: [now] }))).message).toMatch(
+    expect((await refusal(runtime.resume(state, { extensions: [now, hold.extension] }))).message).toMatch(
       "saved by a runtime with other host globals",
     )
     expect(
-      await Effect.runPromise(background(runtime.resume(state, { extensions: [now, later, now] })).result),
+      await Effect.runPromise(
+        background(runtime.resume(state, { extensions: [hold.extension, now, later, now] })).result,
+      ),
     ).toMatchObject({ ok: true, value: [7, 8, "undefined"] })
   })
 
   test("a state is refused by another build, other extensions, or a changed source", async () => {
-    const { suspended } = await suspendAt(
-      `await tools.step({ value: 1 }); const t = Date.now(); while (Date.now() - t < 300) {} return 1`,
-    )
+    const { hold, suspended } = await suspendAt(`await tools.step({ value: 1 }); while (held()) {} return 1`)
     const state = suspended.state
     const header = state.header
-    const runtime = CodeMode.make({ tools: {} })
+    const runtime = CodeMode.make({ tools: {}, extensions: [hold.extension] })
     expect((await refusal(runtime.resume({ ...state, header: { ...header, build: "0.0.0+0" } }))).message).toMatch(
       /saved by another psychoscript build \(0\.0\.0\+0\)/,
     )
@@ -413,13 +460,12 @@ describe("resume", () => {
           },
       },
     })
-    const { step, suspended } = await suspendAt(
+    const { step, hold, suspended } = await suspendAt(
       `
       const inc = make()
       const before = inc(1)
       await tools.step({ value: 0 })
-      const t = Date.now()
-      while (Date.now() - t < 300) {}
+      while (held()) {}
       try {
         return { before, after: inc(1) }
       } catch (error) {
@@ -428,7 +474,9 @@ describe("resume", () => {
       [extension],
     )
     const outcome = await Effect.runPromise(
-      background(CodeMode.make({ tools: { step: step.tool }, extensions: [extension] }).resume(suspended.state)).result,
+      background(
+        CodeMode.make({ tools: { step: step.tool }, extensions: [extension, hold.extension] }).resume(suspended.state),
+      ).result,
     )
     expect(outcome).toMatchObject({
       ok: true,
@@ -488,7 +536,6 @@ describe("idempotent and durable tools", () => {
       toolCalls: [{ name: "read" }, { name: "read" }],
     })
     expect(events).toEqual([
-      "before read rr:0",
       "before read rr:0",
       "after read rr:0 success",
       "before read rr:1",
@@ -744,12 +791,7 @@ describe("idempotent and durable tools", () => {
       value: ["custom-run:0", 42, "custom-run:2"],
       toolCalls: [{ name: "echo" }, { name: "read" }, { name: "echo" }],
     })
-    expect(seenKeys).toEqual([
-      "hook:echo:custom-run:0",
-      "hook:read:custom-run:1",
-      "hook:read:custom-run:1",
-      "hook:echo:custom-run:2",
-    ])
+    expect(seenKeys).toEqual(["hook:echo:custom-run:0", "hook:read:custom-run:1", "hook:echo:custom-run:2"])
 
     // Without an explicit runId, a generated UUID prefixes every key.
     const auto = await Effect.runPromise(runtime.program(`return await tools.echo({ value: 1 })`).run())
@@ -904,8 +946,10 @@ describe("idempotent and durable tools", () => {
         }),
       ),
     })
+    const hold = holding()
     const runtime = CodeMode.make({
       tools: { idem },
+      extensions: [hold.extension],
       hooks: {
         "tool.after": (call, res) => Effect.sync(() => void afterEvents.push(`${call.key}:${res.status}`)),
       },
@@ -913,13 +957,12 @@ describe("idempotent and durable tools", () => {
     // Run a busy loop alongside the in-flight idempotent call so suspend lands at a slice.
     const code = `
       const p = tools.idem({ value: 1 })
-      const started = Date.now()
-      while (Date.now() - started < 300) {}
+      while (held()) {}
       return (await p).value`
     const run = background(runtime.program(code, undefined, { runId: "sl" }))
-    await idemCalled.promise
+    await Promise.all([idemCalled.promise, hold.entered()])
     // Resolve the underlying promise right as suspend detaches, so the fiber settles with success while detaching.
-    const suspendPromise = Effect.runPromise(run.suspend)
+    const suspendPromise = Effect.runPromise(hold.suspend(run.suspend))
     resolveIdem(41)
     const suspended = suspendedOf(await suspendPromise)
     expect(afterEvents).toEqual([])
@@ -1031,8 +1074,12 @@ describe("idempotent and durable tools", () => {
     // Complete `job` while `read` is still running: `job` moves to the inbox with its `data` cleared.
     const jobs2 = durableJobs()
     const read2 = idempotentManual()
+    const jobDone = latch()
     const run2 = background(
-      CodeMode.make({ tools: { job: jobs2.tool, read: read2.tool } }).program(
+      CodeMode.make({
+        tools: { job: jobs2.tool, read: read2.tool },
+        hooks: { "tool.after": (call) => Effect.sync(() => void (call.key === "chg2:0" && jobDone.resolve())) },
+      }).program(
         `const [a, b] = await Promise.all([tools.job({ value: 1 }), tools.read({ value: 2 })]); return a.value + b.value`,
         undefined,
         { runId: "chg2" },
@@ -1040,7 +1087,7 @@ describe("idempotent and durable tools", () => {
     )
     await Promise.all([jobs2.waiting(), read2.called()])
     jobs2.finish("chg2:0", 10)
-    await Bun.sleep(10)
+    await jobDone.promise
     const suspendedAfterJob = suspendedOf(await Effect.runPromise(run2.suspend))
     expect(JSON.stringify(suspendedAfterJob.state)).not.toContain('"tags"')
     read2.reset()
@@ -1057,7 +1104,245 @@ describe("idempotent and durable tools", () => {
   })
 })
 
-describe("extension snapshot hooks", () => {
+describe("idempotent and durable extension calls", () => {
+  test("an idempotent extension call in flight can be suspended, is interrupted without firing after, and reruns on resume with the same key", async () => {
+    const attempts: Array<{ key: string; interrupted: boolean; answer: (value: number) => void }> = []
+    let called = latch()
+    const read = Host.fn(
+      (_args, call) =>
+        Effect.callback<number>((resume) => {
+          const attempt = {
+            key: call.key,
+            interrupted: false,
+            answer: (value: number) => resume(Effect.succeed(value)),
+          }
+          attempts.push(attempt)
+          called.resolve()
+          return Effect.sync(() => void (attempt.interrupted = true))
+        }),
+      { type: "async", idempotent: true },
+    )
+    const extension = Extension.make({ name: "read", globals: { read } })
+    const events: Array<string> = []
+    const hooks: CodeMode.Hooks = {
+      "extension.before": (call) => Effect.sync(() => void events.push(`before ${call.name} ${call.args[0]}`)),
+      "extension.after": (call, result) => Effect.sync(() => void events.push(`after ${call.name} ${result.status}`)),
+    }
+    const run = background(
+      CodeMode.make({ extensions: [extension], hooks }).program(`return (await read(41)) + 1`, undefined, {
+        runId: "rx",
+      }),
+    )
+    await called.promise
+    expect(attempts).toHaveLength(1)
+    expect(attempts[0]!.key).toBe("rx:0")
+
+    const suspended = suspendedOf(await Effect.runPromise(run.suspend))
+    expect(suspendedOf(await Effect.runPromise(run.result))).toBe(suspended)
+    expect(attempts[0]!.interrupted).toBe(true)
+    // Detaching to suspend does not fire extension.after.
+    expect(events).toEqual(["before read 41"])
+
+    called = latch()
+    const resumed = background(
+      CodeMode.make({ extensions: [extension], hooks }).resume(CodeMode.toBytes(suspended.state)),
+    )
+    await called.promise
+    expect(attempts).toHaveLength(2)
+    expect(attempts[1]!.key).toBe("rx:0")
+    attempts[1]!.answer(41)
+    expect(await Effect.runPromise(resumed.result)).toEqual({ ok: true, value: 42, toolCalls: [] })
+    expect(events).toEqual(["before read 41", "after read success"])
+  })
+
+  test("an idempotent extension call fires before and after once across two suspends", async () => {
+    const attempts: Array<(value: number) => void> = []
+    let called = latch()
+    const read = Host.fn(
+      () =>
+        Effect.callback<number>((resume) => {
+          attempts.push((value) => resume(Effect.succeed(value)))
+          called.resolve()
+        }),
+      { type: "async", idempotent: true },
+    )
+    const extension = Extension.make({ name: "read", globals: { read } })
+    const events: Array<string> = []
+    const hooks: CodeMode.Hooks = {
+      "extension.before": (call) => Effect.sync(() => void events.push(`before ${call.name}`)),
+      "extension.after": (call, result) => Effect.sync(() => void events.push(`after ${call.name} ${result.status}`)),
+    }
+    const runtime = () => CodeMode.make({ extensions: [extension], hooks })
+    let run: ReturnType<typeof background<unknown>> = background<unknown>(
+      runtime().program(`return (await read()) + 1`, undefined, { runId: "r2" }),
+    )
+    for (let cycle = 0; cycle < 2; cycle++) {
+      await called.promise
+      called = latch()
+      const suspended = suspendedOf(await Effect.runPromise(run.suspend))
+      run = background(runtime().resume(CodeMode.toBytes(suspended.state)))
+    }
+    await called.promise
+    expect(attempts).toHaveLength(3)
+    attempts[2]!(41)
+    expect(await Effect.runPromise(run.result)).toEqual({ ok: true, value: 42, toolCalls: [] })
+    expect(events).toEqual(["before read", "after read success"])
+  })
+
+  test("a suspend that interrupts an extension call's before fires it again on resume", async () => {
+    let entered = latch()
+    const read = Host.fn(() => Effect.succeed(41), { type: "async", idempotent: true })
+    const extension = Extension.make({ name: "read", globals: { read } })
+    const events: Array<string> = []
+    let blocking = true
+    const hooks: CodeMode.Hooks = {
+      "extension.before": () =>
+        Effect.suspend(() => {
+          events.push("before start")
+          entered.resolve()
+          return blocking ? Effect.never : Effect.sync(() => void events.push("before end"))
+        }),
+      "extension.after": (_call, result) => Effect.sync(() => void events.push(`after ${result.status}`)),
+    }
+    const run = background(
+      CodeMode.make({ extensions: [extension], hooks }).program(`return (await read()) + 1`, undefined, {
+        runId: "rb",
+      }),
+    )
+    await entered.promise
+    const state = suspendedOf(await Effect.runPromise(run.suspend)).state
+    blocking = false
+    entered = latch()
+    const resumed = background(CodeMode.make({ extensions: [extension], hooks }).resume(CodeMode.toBytes(state)))
+    expect(await Effect.runPromise(resumed.result)).toEqual({ ok: true, value: 42, toolCalls: [] })
+    expect(events).toEqual(["before start", "before start", "before end", "after success"])
+  })
+
+  /** A durable extension over an in-memory job table, with an optional gate on `start`. */
+  const durableExtension = () => {
+    const jobs = new Map<string, { result: ReturnType<typeof latch<number>>; cancelled: number }>()
+    const log: Array<string> = []
+    let started = latch()
+    let waiting = latch()
+    let gate: Promise<void> | undefined
+    const extension = Extension.make({
+      name: "jobs",
+      globals: {
+        job: Host.durableFn({
+          start: (args, { key }) =>
+            Effect.gen(function* () {
+              log.push(`start ${key}`)
+              jobs.set(key, { result: latch<number>(), cancelled: 0 })
+              started.resolve()
+              if (gate !== undefined) yield* Effect.promise(() => gate!)
+              return { job: key, value: args[0] as number }
+            }),
+          wait: (data) =>
+            Effect.promise(() => {
+              log.push(`wait ${data.job}`)
+              waiting.resolve()
+              return jobs.get(data.job)!.result.promise.then((value) => ({ value }))
+            }),
+          cancel: ({ job }) =>
+            Effect.sync(() => {
+              log.push(`cancel ${job}`)
+              jobs.get(job)!.cancelled += 1
+            }),
+        }),
+      },
+    })
+    return {
+      extension,
+      jobs,
+      log,
+      gate: (promise: Promise<void>) => (gate = promise),
+      started: () => started.promise,
+      waiting: () => waiting.promise,
+      finish: (key: string, value: number) => jobs.get(key)!.result.resolve(value),
+      // A fresh runtime starts new waits; the log and jobs outlive it.
+      reset: () => {
+        started = latch()
+        waiting = latch()
+        gate = undefined
+      },
+    }
+  }
+
+  test("a durable extension call blocks suspend while starting, then suspends while waiting and reconnects on resume", async () => {
+    const jobs = durableExtension()
+    const held = latch()
+    jobs.gate(held.promise)
+    const events: Array<string> = []
+    const hooks: CodeMode.Hooks = {
+      "extension.before": (call) => Effect.sync(() => void events.push(`before ${call.name} ${call.args[0]}`)),
+      "extension.after": (call, result) =>
+        Effect.sync(() => void events.push(`after ${call.name} ${call.args[0]} ${result.status}`)),
+    }
+    const run = background(
+      CodeMode.make({ extensions: [jobs.extension], hooks }).program(`return (await job(21)).value`, undefined, {
+        runId: "dx",
+      }),
+    )
+    await jobs.started()
+    expect((await blocked(run)).running).toEqual([{ key: "dx:0", path: "job" }])
+    held.resolve()
+    await jobs.waiting()
+    expect(jobs.log).toEqual(["start dx:0", "wait dx:0"])
+    expect(events).toEqual(["before job 21"])
+
+    const suspended = suspendedOf(await Effect.runPromise(run.suspend))
+    // Suspend detaches the wait: no cancel, and no after until the resumed wait ends.
+    expect(jobs.log).toEqual(["start dx:0", "wait dx:0"])
+    expect(jobs.jobs.get("dx:0")!.cancelled).toBe(0)
+    expect(events).toEqual(["before job 21"])
+
+    jobs.reset()
+    const resumed = background(
+      CodeMode.make({ extensions: [jobs.extension], hooks }).resume(CodeMode.toBytes(suspended.state)),
+    )
+    await jobs.waiting()
+    expect(jobs.log).toEqual(["start dx:0", "wait dx:0", "wait dx:0"])
+    // before fires on start only, not again when the wait reconnects.
+    expect(events).toEqual(["before job 21"])
+    jobs.finish("dx:0", 21)
+    expect(await Effect.runPromise(resumed.result)).toEqual({ ok: true, value: 21, toolCalls: [] })
+    // The resumed wait rebuilds the call's arguments for its after hook.
+    expect(events).toEqual(["before job 21", "after job 21 success"])
+  })
+
+  test("a durable extension call runs cancel and reports interrupted on a real abort, never on suspend", async () => {
+    const jobs = durableExtension()
+    const events: Array<string> = []
+    const hooks: CodeMode.Hooks = {
+      "extension.before": (call) => Effect.sync(() => void events.push(`before ${call.name} ${call.args[0]}`)),
+      "extension.after": (call, result) =>
+        Effect.sync(() => void events.push(`after ${call.name} ${call.args[0]} ${result.status}`)),
+    }
+    const program = CodeMode.make({ extensions: [jobs.extension], hooks }).program(
+      `return (await job(7)).value`,
+      undefined,
+      { runId: "dc" },
+    )
+    const fiber = Effect.runFork(program.run())
+    await jobs.waiting()
+    const suspended = suspendedOf(await Effect.runPromise(program.suspend()))
+    expect(await Effect.runPromise(Fiber.join(fiber))).toMatchObject({ ok: "suspended" })
+    expect(jobs.jobs.get("dc:0")!.cancelled).toBe(0)
+    expect(events).toEqual(["before job 7"])
+
+    jobs.reset()
+    const resumed = CodeMode.make({ extensions: [jobs.extension], hooks }).resume(CodeMode.toBytes(suspended.state))
+    const resumedFiber = Effect.runFork(resumed.run())
+    await jobs.waiting()
+    await Effect.runPromise(Fiber.interrupt(resumedFiber))
+    expect(jobs.jobs.get("dc:0")!.cancelled).toBe(1)
+    expect(jobs.log).toEqual(["start dc:0", "wait dc:0", "wait dc:0", "cancel dc:0"])
+    // The wait's interruption ends the call, so cancel does not report it a second time.
+    expect(events).toEqual(["before job 7", "after job 7 interrupted"])
+  })
+})
+
+describe("per-function snapshot hooks", () => {
   type Saved = {
     readonly url: string
     readonly status: number
@@ -1066,8 +1351,8 @@ describe("extension snapshot hooks", () => {
   }
   const savedSymbol = Symbol("saved")
 
-  /** A fetch-like extension whose resolved responses save and restore their methods through `snapshot` hooks. */
-  const web = (snapshot: Partial<Extension.Snapshot> = {}) => {
+  /** A fetch-like extension whose resolved responses save and restore their methods through `Host.fn` hooks. */
+  const web = (snapshot: Partial<Host.Snapshot> = {}) => {
     const counts = { encode: 0, decode: 0 }
     const makeResponse = (saved: Saved) => {
       const headers = Object.fromEntries(saved.headers)
@@ -1089,19 +1374,23 @@ describe("extension snapshot hooks", () => {
     const extension = Extension.make({
       name: "fetch",
       globals: {
-        fetch: Extension.async(async (url: string) =>
-          makeResponse({
-            url,
-            status: 200,
-            headers: [["x-id", "7"]],
-            body: new TextEncoder().encode(JSON.stringify({ url, ok: true })),
-          }),
+        fetch: Host.fn(
+          (args) =>
+            makeResponse({
+              url: args[0] as string,
+              status: 200,
+              headers: [["x-id", "7"]],
+              body: new TextEncoder().encode(JSON.stringify({ url: args[0], ok: true })),
+            }),
+          {
+            type: "async",
+            snapshot: {
+              encode: (value) => (counts.encode++, (value as { readonly [savedSymbol]: Saved })[savedSymbol]),
+              decode: (data) => (counts.decode++, makeResponse(data as Saved)),
+              ...snapshot,
+            },
+          },
         ),
-      },
-      snapshot: {
-        encode: (value) => (counts.encode++, (value as { readonly [savedSymbol]: Saved })[savedSymbol]),
-        decode: (data) => (counts.decode++, makeResponse(data as Saved)),
-        ...snapshot,
       },
     })
     return { extension, counts }
@@ -1162,17 +1451,21 @@ describe("extension snapshot hooks", () => {
   test("a restored function passed back to the host arrives as the restored host function", async () => {
     const files = () => {
       const texts = new WeakSet<Function>()
-      const file = (name: string) => {
+      const makeFile = (name: string) => {
         const text = () => name
         texts.add(text)
         return { name, text }
       }
       return Extension.make({
         name: "files",
-        globals: { file, known: (text: Function) => texts.has(text) },
-        snapshot: {
-          encode: (value) => ({ name: (value as { readonly name: string }).name }),
-          decode: (data) => file((data as { readonly name: string }).name),
+        globals: {
+          file: Host.fn((args) => makeFile(args[0] as string), {
+            snapshot: {
+              encode: (value) => ({ name: (value as { readonly name: string }).name }),
+              decode: (data) => makeFile((data as { readonly name: string }).name),
+            },
+          }),
+          known: Host.fn((args) => texts.has(args[0] as Function), { takesFunctions: true }),
         },
       })
     }
@@ -1196,7 +1489,7 @@ describe("extension snapshot hooks", () => {
   })
 
   test("a suspend fails, and the run goes on, when encode throws or returns non-plain data", async () => {
-    const cases: ReadonlyArray<readonly [Partial<Extension.Snapshot>, string]> = [
+    const cases: ReadonlyArray<readonly [Partial<Host.Snapshot>, string]> = [
       [
         { encode: () => undefined },
         "The run's state couldn't be saved: The host function fetch saved a value it returned as data holding undefined; snapshot.encode must give plain data (JSON values and Uint8Arrays).",
@@ -1274,7 +1567,10 @@ describe("extension snapshot hooks", () => {
     const { extension } = web()
     const { jobs, run } = await suspendWith(extension)
     const suspended = suspendedOf(await Effect.runPromise(run.suspend))
-    const unhooked = Extension.make({ name: "fetch", globals: extension.globals })
+    const unhooked = Extension.make({
+      name: "fetch",
+      globals: { fetch: Host.fn((args) => ({ url: args[0] }), { type: "async" }) },
+    })
     for (const extensions of [[], [unhooked]]) {
       expect(
         (await refusal(CodeMode.make({ tools: { job: jobs.tool }, extensions }).resume(suspended.state))).message,

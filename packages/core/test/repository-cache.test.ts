@@ -18,7 +18,7 @@ const it = testEffect(Layer.empty)
 // Cold Git setup and cloning can exceed Bun's five-second default on Windows.
 setDefaultTimeout(30_000)
 
-describe("RepositoryCache", () => {
+describe.concurrent("RepositoryCache", () => {
   it.live("persists the daily throttle across cache recreation and serializes competing refreshes", () =>
     withRemote((fixture) =>
       Effect.gen(function* () {

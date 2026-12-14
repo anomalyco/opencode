@@ -62,6 +62,23 @@
     pointer-events: none;
   }
 
+  /* The logo and wordmark items are buttons (they copy), drawn as the link cards. */
+  button[role="menuitem"] {
+    appearance: none;
+    border: 0;
+    cursor: pointer;
+    text-align: start;
+  }
+
+  [data-slot="status"] {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
   [role="menuitem"] {
     position: relative;
     display: flex;
@@ -114,9 +131,7 @@
       }
     }
 
-    &:active {
-      scale: 0.98;
-    }
+    /* A press shows only in the fill and ring above: the card keeps its size and place. */
   }
 
   /* The thumbnail: 38 × 28; its inline-end edge is the divider. */
@@ -182,10 +197,6 @@
     [role="menuitem"],
     [data-slot="thumb"] {
       transition: none !important;
-    }
-
-    [role="menuitem"]:active {
-      scale: none;
     }
   }
 }

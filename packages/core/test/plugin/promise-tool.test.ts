@@ -7,6 +7,7 @@ import { PluginPromise } from "@opencode/core/plugin/promise"
 import { Tool } from "@opencode/core/tool"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
+import { durable, durablePhases, idempotent, isIdempotent, type Info } from "@opencode/schema/tool"
 import { Cause, Deferred, Effect, Exit, Fiber, Option, Schema } from "effect"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
@@ -134,6 +135,55 @@ it.live("Promise tools that rethrow a decline attach it to the tool failure", ()
 
     const exit = yield* execute(yield* tools.snapshot(), "guarded")
     expect(Option.getOrUndefined(Exit.findErrorOption(exit))?.error).toBe(declined)
+  }),
+)
+
+it.live("Promise plugins that only change a description keep a tool's durable and idempotent markers", () =>
+  Effect.gen(function* () {
+    const plugins = yield* Plugin.Service
+    const tools = yield* Tool.Service
+    yield* tools.transform((editor) => {
+      editor.add({
+        name: "durable",
+        description: "Durable",
+        input: Schema.Struct({}),
+        execute: durable({
+          start: (_input: {}) => Effect.succeed(null),
+          wait: () => Effect.succeed({ content: "done" }),
+          cancel: () => Effect.void,
+        }),
+      })
+      editor.add({
+        name: "idempotent",
+        description: "Idempotent",
+        input: Schema.Struct({}),
+        execute: idempotent((_input: {}) => Effect.succeed({ content: "done" })),
+      })
+    })
+    yield* PluginPromise.fromPromise({
+      id: "describing-tool",
+      async setup(context) {
+        await context.tool.transform((editor) => {
+          editor.update("durable", (tool) => {
+            tool.description = "Durable, described"
+          })
+          editor.update("idempotent", (tool) => {
+            tool.description = "Idempotent, described"
+          })
+        })
+      },
+    }).effect(yield* PluginHost.make(plugins, "test"))
+
+    const updated = new Map<string, Info>()
+    yield* tools.transform((editor) => {
+      for (const name of ["durable", "idempotent"]) {
+        const tool = editor.get(name)
+        if (tool) updated.set(name, tool)
+      }
+    })
+    expect(updated.get("durable")?.description).toBe("Durable, described")
+    expect(durablePhases(updated.get("durable")?.execute)).toBeDefined()
+    expect(isIdempotent(updated.get("idempotent")?.execute)).toBe(true)
   }),
 )
 

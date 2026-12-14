@@ -37,7 +37,9 @@ export const ModelsDevPlugin = define({
     const modelsDev = yield* ModelsDev.Service
     const bus = yield* Bus.Service
     const flags = yield* Flag.Service
-    const get = Effect.suspend(() => modelsDev.get(flags.current().model_speeds.enabled))
+    const get = Effect.suspend(() =>
+      modelsDev.get(flags.current().model_speeds.enabled, flags.current().model_promotions.enabled),
+    )
     // Filtering and definition indexes are shared across Locations. Only Model materialization
     // makes mutable copies, after provider configuration and access have been resolved.
     const loaded = { data: snapshots(yield* get) }
@@ -79,7 +81,7 @@ export const ModelsDevPlugin = define({
       Effect.forkScoped({ startImmediately: true }),
     )
     yield* flags.changes().pipe(
-      Stream.filter((keys) => keys.has("model_speeds")),
+      Stream.filter((keys) => keys.has("model_speeds") || keys.has("model_promotions")),
       Stream.runForEach(() => get.pipe(Effect.flatMap(apply))),
       Effect.forkScoped({ startImmediately: true }),
     )

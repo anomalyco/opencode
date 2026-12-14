@@ -4,8 +4,9 @@ import { Socket } from "effect/socket"
 import FastCheck from "fast-check"
 import { type Outbound, runPtySocket } from "../src/handlers/pty-socket"
 
-// Latencies are mostly scheduler yields so interleavings stay dense and fast; a few are real sleeps.
-type Latency = { readonly yields: number } | { readonly millis: number }
+// Latencies are mostly scheduler yields so interleavings stay dense and fast; a few wait out whole event-loop turns,
+// so socket work also crosses macrotask boundaries, with no clock involved.
+type Latency = { readonly yields: number } | { readonly turns: number }
 
 type Step =
   | { readonly type: "inbound"; readonly message: string | Uint8Array }
@@ -36,7 +37,7 @@ type Entry =
 
 const latency: FastCheck.Arbitrary<Latency> = FastCheck.oneof(
   { weight: 12, arbitrary: FastCheck.record({ yields: FastCheck.nat(6) }) },
-  { weight: 1, arbitrary: FastCheck.record({ millis: FastCheck.integer({ min: 1, max: 3 }) }) },
+  { weight: 1, arbitrary: FastCheck.record({ turns: FastCheck.integer({ min: 1, max: 3 }) }) },
 )
 const payload = FastCheck.oneof(FastCheck.string({ maxLength: 8 }), FastCheck.uint8Array({ maxLength: 8 }))
 const code = FastCheck.constantFrom(1000, 1001, 1006, 4404)
@@ -61,7 +62,10 @@ const scenario: FastCheck.Arbitrary<Scenario> = FastCheck.record({
 
 const wait = (value: Latency) =>
   Effect.gen(function* () {
-    if ("millis" in value) return yield* Effect.sleep(value.millis)
+    if ("turns" in value) {
+      for (let i = 0; i < value.turns; i++) yield* Effect.promise(() => new Promise((resolve) => setImmediate(resolve)))
+      return
+    }
     for (let i = 0; i < value.yields; i++) yield* Effect.yieldNow
   })
 
@@ -93,9 +97,7 @@ const simulate = (input: Scenario) =>
                 }),
               ),
             ),
-            Effect.flatMap((batch) =>
-              nonEmpty(batch) ? Effect.succeed(batch) : Effect.die(new Error("empty batch")),
-            ),
+            Effect.flatMap((batch) => (nonEmpty(batch) ? Effect.succeed(batch) : Effect.die(new Error("empty batch")))),
           ),
           upgrade: Socket.SocketUpgradeError.unsupported,
         }),

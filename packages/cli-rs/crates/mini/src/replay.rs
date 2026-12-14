@@ -787,12 +787,14 @@ impl Transcript {
             }
             return Output::default();
         }
-        let name = opencode_ui::tool_info::canonical_tool_name(&part.name).to_owned();
+        let name = opencode_tui_ui::tool_info::canonical_tool_name(&part.name).to_owned();
         let directory = self.directory.clone();
         let directory = directory.as_deref();
         let current = self.tool_tracks.get(&key).cloned();
-        let output =
-            opencode_ui::tool_info::tool_output_text(&name, &opencode_ui::tool_info::tool_display_content(&part.state));
+        let output = opencode_tui_ui::tool_info::tool_output_text(
+            &name,
+            &opencode_tui_ui::tool_info::tool_display_content(&part.state),
+        );
         let prefix = current.as_ref().is_some_and(|current| output.starts_with(&current.output));
         let version = match &current {
             Some(current) if !prefix => current.version + 1,
@@ -1337,6 +1339,7 @@ impl Transcript {
                     status: tag::Running,
                     input: data.input.clone(),
                     metadata: Default::default(),
+                    data: None,
                 });
                 let name = part.as_ref().map_or("tool".into(), |part| part.name.clone());
                 let created = part.as_ref().map_or(called.created, |part| part.time.created);
@@ -1355,6 +1358,7 @@ impl Transcript {
                     status: tag::Running,
                     input: input_of(&part),
                     metadata: data.metadata.clone(),
+                    data: None,
                 });
                 let name = part.as_ref().map_or("tool".into(), |part| part.name.clone());
                 let created = part.as_ref().map_or(progress.created, |part| part.time.created);

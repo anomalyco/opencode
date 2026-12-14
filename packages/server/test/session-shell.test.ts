@@ -1,6 +1,5 @@
 import { expect } from "bun:test"
 import { EnvironmentHost } from "@opencode/core/environment/host"
-import { EnvironmentUnavailable } from "@opencode/core/environment/unavailable"
 import { Session } from "@opencode/schema/session"
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { Effect, Schema } from "effect"
@@ -9,6 +8,11 @@ import { it } from "../../core/test/lib/effect"
 import { ServerFetch } from "../src/fetch"
 
 const SessionResponse = Schema.Struct({ data: Schema.toEncoded(Session.Info) })
+
+const noHostOverrides = [
+  CrossSpawnSpawner.node.replace(EnvironmentHost.unavailableSpawnerLayer),
+  EnvironmentHost.node.replace(EnvironmentHost.unavailableLayer),
+]
 
 it.live("a shell command that cannot start answers 503, a declared status, instead of 500", () =>
   Effect.gen(function* () {
@@ -20,7 +24,7 @@ it.live("a shell command that cannot start answers 503, a declared status, inste
         fs: { filewatcher: false },
         models: { fetch: false },
       },
-      { overrides: [CrossSpawnSpawner.node.replace(EnvironmentUnavailable.layer)] },
+      { overrides: noHostOverrides },
     )
     const request = (path: string, body: unknown) =>
       Effect.promise(() =>
@@ -54,12 +58,7 @@ it.live("POST /api/shell and POST /api/pty answer 503 when the host has no execu
         fs: { filewatcher: false },
         models: { fetch: false },
       },
-      {
-        overrides: [
-          CrossSpawnSpawner.node.replace(EnvironmentUnavailable.layer),
-          EnvironmentHost.node.replace(EnvironmentHost.unavailableLayer),
-        ],
-      },
+      { overrides: noHostOverrides },
     )
     const post = (pathname: string, body: unknown) =>
       Effect.promise(() => {

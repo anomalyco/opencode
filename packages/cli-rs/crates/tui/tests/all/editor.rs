@@ -6,8 +6,8 @@ use std::sync::Arc;
 use opencode_api::generated::SessionID;
 use opencode_tui::Route;
 use opencode_tui::prompt::editor_context::{self, LabelState, Source, zed};
-use opencode_ui::path::Flavor;
-use opencode_ui::prompt_input::parse::file_url;
+use opencode_tui_ui::path::Flavor;
+use opencode_tui_ui::prompt_input::parse::file_url;
 use serde_json::{Value, json};
 
 use crate::support::ide;
@@ -153,7 +153,7 @@ fn ide_mentions_insert_file_parts_with_their_lines() {
         json!([
             { "uri": format!("{}?start=12&end=20", url("/project/src/lib.rs")), "name": "src/lib.rs#12-20",
               "mention": { "start": 8, "end": 25, "text": "@src/lib.rs#12-20" } },
-            { "uri": format!("{}?start=4", url("/elsewhere/a b.ts")), "name": elsewhere,
+            { "uri": format!("{}?start=4&end=4", url("/elsewhere/a b.ts")), "name": elsewhere,
               "mention": { "start": 26, "end": 27 + elsewhere.len(), "text": format!("@{elsewhere}") } },
         ])
     );

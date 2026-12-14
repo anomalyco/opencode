@@ -18,9 +18,12 @@ export default Runtime.handler(
       return yield* Effect.fail(new Error("Plugin target must be an npm registry package or Git package specifier"))
     const npm = yield* Npm.Service
     const installed = yield* npm.add(input.package)
-    const target = configurationTarget(Host.resolve(installed))
+    const entrypoints = Host.resolve(installed)
+    const target = configurationTarget(entrypoints)
     if (!target)
       return yield* Effect.fail(new Error(`Plugin package has no server, GUI, or TUI entrypoint: ${input.package}`))
+    const warning = legacyGuiWarning(input.package, entrypoints)
+    if (warning) process.stderr.write(warning + EOL)
 
     if (target === "server") {
       const global = yield* Global.Service
@@ -48,6 +51,11 @@ export default Runtime.handler(
 export function configurationTarget(entrypoints: Host.Entrypoints) {
   if (entrypoints.server || entrypoints.gui) return "server" as const
   if (entrypoints.tui) return "tui" as const
+}
+
+export function legacyGuiWarning(spec: string, entrypoints: Host.Entrypoints) {
+  if (entrypoints.gui?.format !== "legacy-cjs") return undefined
+  return `Warning: plugin "${spec}" exports a legacy CommonJS ./gui-experimental bundle that is no longer supported by OpenCode Desktop; export a Psychoscript plugin.toml manifest from ./gui-experimental instead.`
 }
 
 export async function writePluginConfig(configPath: string, spec: string) {

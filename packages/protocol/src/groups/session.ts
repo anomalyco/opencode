@@ -2,6 +2,7 @@ import { SessionMessage } from "@opencode/schema/session-message"
 import { SessionInbox } from "@opencode/schema/session-inbox"
 import { PromptInput } from "@opencode/schema/prompt-input"
 import { Session } from "@opencode/schema/session"
+import { SessionContextUsage } from "@opencode/schema/session-context-usage"
 import { SessionStats } from "@opencode/schema/session-stats"
 import { TokenUsage } from "@opencode/schema/token-usage"
 import { Money } from "@opencode/schema/money"
@@ -407,7 +408,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
             identifier: "session.prompt",
             summary: "Send message",
             description:
-              "Send a user message and start the agent unless resume is false. Returns once the message is queued, not when the agent finishes: wait with POST /api/experimental/session/:sessionID/wait or the session.execution.* events, then read the reply with GET /api/session/:sessionID/message. An archived session is unarchived.",
+              "Send a user message and start the agent unless resume is false. Returns once the message is queued, not when the agent finishes: wait with POST /api/experimental/session/:sessionID/wait or the session.execution.* events, then read the reply with GET /api/session/:sessionID/message.",
           }),
         ),
     )
@@ -431,7 +432,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
             identifier: "session.command",
             summary: "Run command",
             description:
-              "Run a named command in the session. Most commands send a prompt, so like session.prompt this returns before the agent finishes. An archived session is unarchived.",
+              "Run a named command in the session. Most commands send a prompt, so like session.prompt this returns before the agent finishes.",
           }),
         ),
     )
@@ -443,15 +444,14 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
           resume: Schema.Boolean.pipe(Schema.optional),
         }),
         success: HttpApiSchema.NoContent,
-        error: [SessionNotFoundError, SkillNotFoundError, SkillLoadError],
+        error: [ConflictError, SessionNotFoundError, SkillNotFoundError, SkillLoadError],
       })
         .middleware(sessionLocationMiddleware)
         .annotateMerge(
           OpenApi.annotations({
             identifier: "experimental.session.skill",
             summary: "Activate skill",
-            description:
-              "Activate a skill for a session by appending a skill message and resuming execution. An archived session is unarchived.",
+            description: "Activate a skill for a session by appending a skill message and resuming execution.",
           }),
         ),
     )
@@ -497,7 +497,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
           command: Schema.String,
         }),
         success: HttpApiSchema.NoContent,
-        error: [SessionNotFoundError, ServiceUnavailableError],
+        error: [ConflictError, SessionNotFoundError, ServiceUnavailableError],
       })
         .middleware(sessionLocationMiddleware)
         .annotateMerge(
@@ -505,7 +505,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
             identifier: "session.shell",
             summary: "Run shell command",
             description:
-              "Execute one shell command in the session's working directory. Emits a shell.started event before execution and a shell.ended event with the merged output after. An archived session is unarchived.",
+              "Execute one shell command in the session's working directory. Emits a shell.started event before execution and a shell.ended event with the merged output after.",
           }),
         ),
     )
@@ -572,6 +572,55 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
         success: HttpApiSchema.NoContent,
         error: [SessionNotFoundError, SessionBusyError],
       }).annotateMerge(OpenApi.annotations({ identifier: "session.revert.commit", summary: "Commit staged revert" })),
+    )
+    .add(
+      HttpApiEndpoint.get("session.contextUsage", "/api/experimental/session/:sessionID/context/usage", {
+        params: { sessionID: Session.ID },
+        query: Schema.Struct({
+          topItems: Schema.optional(
+            Schema.NumberFromString.check(
+              Schema.isInt(),
+              Schema.isGreaterThanOrEqualTo(1),
+              Schema.isLessThanOrEqualTo(50),
+            ),
+          ).annotateKey({
+            description: "Maximum number of top items returned per bucket (1-50). Defaults to 12.",
+          }),
+          includeText: BooleanFromString.pipe(Schema.optional).annotateKey({
+            description:
+              "When true, include verbatim text/JSON bodies on prompt.system[] and prompt.tools[] entries. Defaults to false.",
+          }),
+        }),
+        success: Schema.Struct({ data: SessionContextUsage.Info }),
+        error: [SessionNotFoundError, UnknownError],
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.session.contextUsage",
+          summary: "Get session context usage",
+          description:
+            "Experimental: may change without compatibility guarantees. Compute per-step provider-delta context occupancy and bucket breakdown for a session's active epoch.",
+        }),
+      ),
+    )
+    .add(
+      HttpApiEndpoint.get("session.contextRaw", "/api/experimental/session/:sessionID/context/raw", {
+        params: { sessionID: Session.ID },
+        query: Schema.Struct({
+          includePrompt: BooleanFromString.pipe(Schema.optional).annotateKey({
+            description:
+              "When true, embed verbatim text on system and tools parts only (message bodies stay lazy). Defaults to false.",
+          }),
+        }),
+        success: Schema.Struct({ data: SessionContextUsage.RawInfo }),
+        error: [SessionNotFoundError, UnknownError],
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.session.contextRaw",
+          summary: "Get ordered raw session context index",
+          description:
+            "Experimental: may change without compatibility guarantees. Return a lightweight wire-ordered index of system prompt slices, tool definitions, and active epoch messages.",
+        }),
+      ),
     )
     .add(
       HttpApiEndpoint.get("session.context", "/api/session/:sessionID/context", {

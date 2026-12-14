@@ -1,0 +1,188 @@
+//! Desktop host adapter for `opencode-feature-annotations::quote` (`features/annotations`).
+
+pub use opencode_feature_annotations::quote::*;
+
+#[cfg(not(target_arch = "wasm32"))]
+mod card_stories;
+#[cfg(not(target_arch = "wasm32"))]
+mod stories;
+
+use opencode_kit::client::Server;
+use rune::Tx;
+use rune_knobs::Knobs;
+
+use crate::{App, Route, Source};
+
+pub(crate) static QUOTE: opencode_kernel::Slot<Quotes> = opencode_kernel::Slot::new();
+
+/// Per-session expanded quote-card sets (`"Show more"` on sent prompts), isolated from global
+/// [`QUOTE`] composer edits so expanding quotes in Session B produces zero stamp changes in
+/// Session A and composer quote drafts never invalidate timeline regions.
+#[derive(Default)]
+pub(crate) struct QuoteMore {
+    open: std::collections::HashSet<String>,
+    session_vers: std::collections::HashMap<String, u64>,
+    fallback: u64,
+}
+
+impl QuoteMore {
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        let open_b = self
+            .open
+            .capacity()
+            .saturating_mul(std::mem::size_of::<String>() + 1)
+            .saturating_add(self.open.iter().fold(0usize, |a, s| a.saturating_add(s.capacity())));
+        let vers_b = self
+            .session_vers
+            .capacity()
+            .saturating_mul(std::mem::size_of::<(String, u64)>() + 1)
+            .saturating_add(
+                self.session_vers
+                    .keys()
+                    .fold(0usize, |a, s| a.saturating_add(s.capacity())),
+            );
+        open_b.saturating_add(vers_b)
+    }
+}
+
+pub(crate) static QUOTE_MORE: opencode_kernel::Slot<QuoteMore> = opencode_kernel::Slot::new();
+
+pub(crate) fn open_more(app: &mut App, session: Option<&str>, id: String) {
+    if app.kernel.slots.try_untracked(&QUOTE_MORE).is_some_and(|m| m.open.contains(&id)) {
+        return;
+    }
+    let m = app.kernel.slots.get_or_default(&QUOTE_MORE);
+    if m.open.insert(id) {
+        match session.filter(|s| !s.is_empty()) {
+            Some(sid) => {
+                if let Some(v) = m.session_vers.get_mut(sid) {
+                    *v = v.wrapping_add(1);
+                } else {
+                    m.session_vers.insert(sid.to_owned(), 1);
+                }
+            }
+            None => m.fallback = m.fallback.wrapping_add(1),
+        }
+    }
+}
+
+#[inline]
+pub(crate) fn is_more_open(app: &App, id: &str) -> bool {
+    app.kernel.slots.try_untracked(&QUOTE_MORE).is_some_and(|m| m.open.contains(id))
+}
+
+#[inline]
+pub(crate) fn more_session_stamp(app: &App, session: &str) -> u64 {
+    let Some(m) = app.kernel.slots.try_untracked(&QUOTE_MORE) else {
+        return 0;
+    };
+    let sv = m.session_vers.get(session).copied().unwrap_or(0);
+    if m.fallback == 0 {
+        sv
+    } else {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        (sv, m.fallback).hash(&mut h);
+        h.finish()
+    }
+}
+
+impl QuoteHost for App {
+    fn quotes(&self) -> &Quotes {
+        self.kernel.slots.get(&QUOTE)
+    }
+
+    fn quotes_mut(&mut self) -> &mut Quotes {
+        self.kernel.slots.get_mut(&QUOTE)
+    }
+
+    fn quote_session(&self) -> Option<&str> {
+        let Route::Session { id, .. } = &*self.route else { return None };
+        let child = self.session_untracked(id).is_some_and(|i| i.parent.is_some());
+        (!child && !self.kernel.slots.get(&crate::add_menu::ADD_MENU).shell() && !self.settings_open()).then_some(id.as_str())
+    }
+
+    fn quote_session_busy(&self) -> bool {
+        matches!(&*self.route, Route::Session { id, .. } if self.busy(id))
+    }
+
+    fn quote_follow_up(&self) -> FollowUp {
+        match self.settings.follow_up {
+            crate::settings::FollowUp::Queue => FollowUp::Queue,
+            crate::settings::FollowUp::Steer => FollowUp::Steer,
+        }
+    }
+
+    fn can_send_quote(&self) -> bool {
+        matches!(*self.route, Route::Session { .. })
+            && self.composer_ext.attach.uploads.is_empty()
+            && self.opening.is_none()
+    }
+
+    fn send_quote(&mut self, key: u64, from: Option<&str>, tx: &mut Tx) -> Option<Option<String>> {
+        App::send_quote(self, key, from, tx)
+    }
+
+    fn send_comment(&mut self, key: u64, from: Option<&str>, tx: &mut Tx) -> Option<Option<String>> {
+        App::send_comment(self, key, false, from, tx)
+    }
+
+    fn quote_send_result(&self, id: &str) -> Option<SendResult> {
+        self.send_result(id)
+    }
+
+    fn delete_failed_quote_prompt(&mut self, id: &str) {
+        self.outbox_action(id, "outbox-delete");
+    }
+
+    fn narrow(&self) -> bool {
+        App::narrow(self)
+    }
+
+    fn knobs(&self) -> &Knobs {
+        &self.diag.knobs
+    }
+
+    fn auto_focus_composer(&self, tx: &Tx) -> bool {
+        crate::auto_focus_composer(tx)
+    }
+
+    fn set_composer_focused(&mut self, focused: bool) {
+        self.composer.focused = focused;
+    }
+
+    fn live_server(&self) -> Option<Server> {
+        match &*self.source {
+            Source::Live { server, .. } => Some(server.clone()),
+            Source::Fixture => None,
+        }
+    }
+
+    fn active_directory(&self) -> String {
+        self.composer_directory()
+    }
+
+    fn search_local_paths(&self, query: &str, limit: usize) -> Vec<String> {
+        self.kernel.slots.get(&crate::mentions::MENTIONS).local_paths(query, limit)
+    }
+
+    fn active_line_comment_card(&self) -> Option<u64> {
+        self.kernel.slots.get(&crate::line_comments::LINE_COMMENTS).active_card
+    }
+
+    fn open_line_comment_card(&mut self, key: u64, tx: &mut Tx) {
+        App::open_line_comment_card(self, key, tx);
+    }
+
+    fn remove_line_comment_card(&mut self, key: u64) {
+        App::remove_line_comment_card(self, key);
+    }
+
+    fn open_note_card(&mut self, origin: &str, href: &str, tx: &mut Tx) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if origin == "browser" {
+            self.reveal_browser_note_href(href, tx);
+        }
+        let _ = (origin, href, tx);
+    }
+}
