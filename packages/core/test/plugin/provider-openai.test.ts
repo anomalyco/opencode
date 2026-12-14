@@ -526,6 +526,46 @@ describe("OpenAIPlugin", () => {
     }),
   )
 
+  it.effect("follows the agent's model for Persistent mode when the session has none", () =>
+    Effect.gen(function* () {
+      yield* addPlugin()
+      const plugin = yield* Plugin.Service
+      const host = yield* PluginHost.make(plugin, "test")
+      yield* host.agent.transform((editor) =>
+        editor.update("build", (agent) => {
+          agent.model = {
+            providerID: Provider.ID.openai,
+            id: Model.ID.make("gpt-6.3-astra"),
+            variant: Model.VariantID.make("persistent"),
+          }
+        }),
+      )
+      const hooks = yield* PluginHooks.Service
+      const bus = yield* Bus.Service
+      const sessions = yield* Session.Service
+      const location = yield* Location.Service
+      const entries = yield* InstructionEntry.Service
+      const session = yield* sessions.create({ location, agent: Agent.ID.make("build") })
+      const keys = entries.list(session.id).pipe(Effect.map((items) => items.map((item) => item.key)))
+
+      yield* hooks.trigger("session", "prompt", {
+        sessionID: session.id,
+        messageID: SessionMessage.ID.create(),
+        prompt: { text: "start" },
+        delivery: "steer",
+      })
+      expect(yield* keys).toEqual(["openai.persistent-mode"])
+      yield* host.agent.transform((editor) =>
+        editor.update("build", (agent) => {
+          agent.model = { providerID: Provider.ID.openai, id: Model.ID.make("gpt-6.3-astra") }
+        }),
+      )
+      yield* bus.publish(SessionEvent.AgentSelected, { sessionID: session.id, agent: Agent.ID.make("build") })
+      yield* drain
+      expect(yield* keys).toEqual([])
+    }),
+  )
+
   it.effect("exposes the persistent variant on OpenAI gpt-6.3-astra for both API key and OAuth", () =>
     Effect.gen(function* () {
       const providers = yield* Provider.Service

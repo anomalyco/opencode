@@ -368,25 +368,25 @@ export const OpenAIPlugin = define({
         }),
       { providerID: Provider.ID.openai },
     )
-    const syncPersistent = (sessionID: Session.ID, model: Model.Ref | undefined) =>
+    // A session without its own model runs its agent's, so the agent decides then.
+    const syncPersistent = (sessionID: Session.ID) =>
       Effect.gen(function* () {
+        const session = yield* ctx.session.get({ sessionID })
+        // The default agent comes first, and it also stands in for one that no longer exists.
+        const agents = session.model ? [] : (yield* ctx.agent.list()).data
+        const agent = agents.find((item) => item.id === session.agent) ?? agents[0]
+        const active = isPersistent(session.model ?? agent?.model)
         const entries = yield* ctx.session.instructions.entry.list({ sessionID })
         const present = entries.some((entry) => entry.key === PERSISTENT_KEY)
-        if (isPersistent(model) && !present)
+        if (active && !present)
           yield* ctx.session.instructions.entry.put({ sessionID, key: PERSISTENT_KEY, value: PERSISTENT_INSTRUCTIONS })
-        if (!isPersistent(model) && present)
-          yield* ctx.session.instructions.entry.remove({ sessionID, key: PERSISTENT_KEY })
+        if (!active && present) yield* ctx.session.instructions.entry.remove({ sessionID, key: PERSISTENT_KEY })
       }).pipe(Effect.catchCause((cause) => Effect.logWarning("failed to sync Persistent mode", { sessionID, cause })))
     // A prompt is admitted before its step reads instructions, so the first Persistent step already sees them.
-    yield* ctx.session.hook("prompt", (event) =>
-      ctx.session.get({ sessionID: event.sessionID }).pipe(
-        Effect.flatMap((session) => syncPersistent(session.id, session.model)),
-        Effect.catchCause((cause) => Effect.logWarning("failed to sync Persistent mode", { cause })),
-      ),
-    )
+    yield* ctx.session.hook("prompt", (event) => syncPersistent(event.sessionID))
     // Switching mid-turn applies from the next step.
-    yield* ctx.event.subscribe({ types: ["session.model.selected"] }).pipe(
-      Stream.runForEach((event) => syncPersistent(event.data.sessionID, event.data.model)),
+    yield* ctx.event.subscribe({ types: ["session.model.selected", "session.agent.selected"] }).pipe(
+      Stream.runForEach((event) => syncPersistent(event.data.sessionID)),
       Effect.forkScoped({ startImmediately: true }),
     )
     // The ChatGPT backend rejects a requested output limit, and OpenAI counts one against rate limits.
