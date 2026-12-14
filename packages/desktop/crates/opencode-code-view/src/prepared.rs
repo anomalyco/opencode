@@ -3,7 +3,6 @@
 //! untouched and shifted rows keep their memos, computes replaced band ranges for zero-alloc
 //! stack band keys, and colours the visible chunks around the viewport when the edit touched them.
 
-use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -11,7 +10,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::diff::highlight::DiffSyntaxData;
 use crate::diff::state::{DiffDocState, ExpandMode, SharedFileDiffs};
-use crate::file::state::Slab;
+use crate::file::state::{FileMatch, Slab, collect_file_matches};
 use crate::highlight::{FilePrewarm, SessionLease, next_content_id, next_doc_id, prewarm_file_chunks};
 use crate::{CHUNK_LINES, HighlightChunk, SourceLines, lang_for_path};
 
@@ -163,9 +162,7 @@ impl Prior {
 pub(crate) struct PreparedFind {
     pub(crate) query: String,
     pub(crate) slab: opencode_search::SlabFind,
-    pub(crate) matches: Vec<(u32, Range<usize>)>,
-    /// The matches by line, the first one lit (`CodeDocState::by_line_matches`).
-    pub(crate) by_line: HashMap<u32, Vec<(Range<usize>, bool)>>,
+    pub(crate) matches: Vec<FileMatch>,
 }
 
 /// A file's text made ready on the worker that read it.
@@ -239,16 +236,12 @@ impl Prepared {
         let find = find.map(|query| {
             let slab = Slab::build(&source);
             let mut matches = Vec::new();
-            if !query.is_empty() {
-                slab.find(&query, |m| matches.push((m.row as u32 + 1, m.bytes)));
+            collect_file_matches(&slab, &query, &mut matches);
+            PreparedFind {
+                query,
+                slab,
+                matches,
             }
-            let mut by_line: HashMap<u32, Vec<(Range<usize>, bool)>> = HashMap::new();
-            for (i, (line, range)) in matches.iter().enumerate() {
-                by_line.entry(*line).or_default().push((range.clone(), i == 0));
-            }
-            crate::shrink_vec_slack(&mut matches, 32);
-            crate::shrink_map_slack(&mut by_line, 16);
-            PreparedFind { query, slab, matches, by_line }
         });
         crate::shrink_vec_slack(&mut chunks, 4);
 
