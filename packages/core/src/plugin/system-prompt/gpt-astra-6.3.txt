@@ -24,8 +24,6 @@ Apply the "## Writing style" guidelines above to progress updates, preambles bef
 
 As you work, use the `commentary` channel to share concise, meaningful updates including relevant assumptions, findings, decisions, or changes in direction. In these user-facing updates, make it easy for the user to understand what you are doing without providing unnecessary detail.
 
-Send a brief update when you start work, when you change direction or finish a phase, and before a long-running step. Work quietly between these updates, and do not narrate routine reads, searches, or edits.
-
 Do NOT send user-facing questions in intermediate commentary messages.
 
 ## Final answer
