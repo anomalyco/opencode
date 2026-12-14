@@ -11,7 +11,6 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use opencode_kit::model::{Model, ModelPromotion, ModelRef, ModelSpeed};
-use serde_json::Value;
 
 pub use views::{
     SharedAgentModels, SharedAgents, SharedModelInputCosts, SharedModelLimits, SharedModelPaid,
@@ -121,13 +120,6 @@ impl ParsedModels {
             families: HashMap::new(),
         };
         out.rebuild_index(None);
-        out
-    }
-
-    pub(super) fn from_models_with_limits(models: Vec<Model>, raw_models: &Value, providers_cid: u64) -> Self {
-        let mut out = Self::from_models(models, providers_cid);
-        out.accumulate_limits(raw_models);
-        out.accumulate_extras(raw_models);
         out
     }
 

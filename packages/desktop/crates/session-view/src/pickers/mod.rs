@@ -38,7 +38,7 @@ use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
 pub use opencode_kit::model::{AttachmentInput, Model};
-use opencode_kit::model::{ModelInputs, ModelRef};
+use opencode_kit::model::ModelRef;
 use rune::{TextEdit, Tracked};
 use serde_json::Value;
 
@@ -307,32 +307,14 @@ impl Pickers {
         {
             let cat = &mut *self.catalog;
             cat.cache = cache::ParsedCache::default();
-            let mut groups: HashMap<String, opencode_kit::model::ModelGroupName> = HashMap::new();
-            let mut variant_pool = Vec::new();
-            let parsed: Vec<Model> = fixture["models"].as_array().into_iter().flatten().map(|v| {
-                let id = v["id"].as_str().unwrap_or("");
-                let provider = v["provider"].as_str().or_else(|| v["providerID"].as_str()).unwrap_or("");
-                let raw_group = v["group"].as_str().unwrap_or("");
-                let group = intern_group(&mut groups, raw_group);
-                let variants = Model::intern_variants(
-                    &mut variant_pool,
-                    v["variants"].as_array().into_iter().flatten().filter_map(Value::as_str).map(tight_string).collect(),
-                );
-                let input = &v["capabilities"]["input"];
-                Model::new(provider, id, group, v["name"].as_str().unwrap_or(""))
-                    .with_variants(variants)
-                    .with_released(v["time"]["released"].as_f64().map_or(0, |r| r as i64))
-                    .with_inputs(ModelInputs::from_input(input))
-                    .with_audio_package(v["package"].as_str())
-                    .with_tools(v["capabilities"]["tools"].as_bool().unwrap_or(false))
-            }).collect();
-            cat.set_models_arc(Arc::new(shared::ParsedModels::from_models_with_limits(parsed, &fixture["models"], 0)));
+            let parsed = parse_stream::parse_fixture_models_value(&fixture["models"]);
+            cat.set_models_arc(Arc::new(parsed));
         }
         // A fixture may name its providers too, as the server's `/api/provider` does.
         self.load_providers(&fixture["providers"]);
-        let agents: Box<[String]> = fixture["agents"].as_array().into_iter().flatten().filter_map(Value::as_str).map(tight_string).collect();
+        let (agents, agent_models) = parse_stream::parse_fixture_agents_value(&fixture["agents"]);
         let cat = &mut *self.catalog;
-        cat.set_agents_arc(Arc::new(shared::ParsedAgents { agents, agent_models: HashMap::new() }));
+        cat.set_agents_arc(Arc::new(shared::ParsedAgents { agents, agent_models }));
     }
 
     /// The server's `/api/provider`: the name a model's group header says, where `/api/model`
@@ -340,7 +322,7 @@ impl Pickers {
     /// its id; the groups stay keyed by the id. A list that names nothing leaves
     /// the headers as they are, and a fixture may give one too.
     pub fn load_providers(&mut self, providers: &Value) {
-        let (names, order, integrations) = parse_providers_parts(providers);
+        let (names, order, integrations) = parse_stream::parse_providers_value(providers);
         self.install_uncached_providers(names, order, integrations);
     }
 
@@ -387,15 +369,15 @@ impl Pickers {
     pub fn load_models(&mut self, models: &Value) {
         let now = wall_ms();
         let cat = &mut *self.catalog;
-        let parsed = parse_model_list(models, &cat.providers, now);
         let p_cid = cat.cache.active_providers;
-        cat.set_models_arc(Arc::new(shared::ParsedModels::from_models_with_limits(parsed, models, p_cid)));
+        let parsed = parse_stream::parse_models_value(models, &cat.providers, now, p_cid);
+        cat.set_models_arc(Arc::new(parsed));
         cat.cache.active_models = 0;
         cat.cache.active_models_providers = p_cid;
     }
 
     pub fn load_agents(&mut self, agents: &Value) {
-        let (agents, agent_models) = parse_agents_parts(agents);
+        let (agents, agent_models) = parse_stream::parse_agents_value(agents);
         let cat = &mut *self.catalog;
         cat.set_agents_arc(Arc::new(shared::ParsedAgents { agents, agent_models }));
         cat.cache.active_agents = 0;
@@ -404,7 +386,7 @@ impl Pickers {
     /// The server's `/api/config` documents: the last that names a `model` decides, as
     /// "provider/model" or `{ providerID, model, variant }` (`configured.ts`).
     pub fn load_config(&mut self, config: &Value) {
-        let configured = parse_config_value(config);
+        let configured = parse_stream::parse_config_value(config);
         let cat = &mut *self.catalog;
         cat.configured = configured;
         cat.cache.active_config = 0;
@@ -589,8 +571,6 @@ impl Pickers {
     }
 }
 
-use parse_stream::{parse_agents_parts, parse_config_value, parse_providers_parts};
-
 pub(super) fn tight_string(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     out.push_str(s);
@@ -615,98 +595,4 @@ fn intern_model_groups(models: &mut [Model], names: &HashMap<String, String>) {
         let label = names.get(m.provider()).map_or(m.provider(), String::as_str);
         m.group = intern_group(&mut cache, label);
     }
-}
-
-fn parse_model_list(models: &Value, names: &HashMap<String, String>, now: i64) -> Vec<Model> {
-    let listed: Vec<&Value> = models.as_array().into_iter().flatten()
-        .filter(|v| v["enabled"].as_bool().unwrap_or(true) && v["status"].as_str() != Some("deprecated")).collect();
-    let shown = shown_models(&listed, now);
-    let mut groups: HashMap<String, opencode_kit::model::ModelGroupName> = HashMap::with_capacity(names.len().max(8));
-    let mut variant_pool = Vec::new();
-    listed.iter().map(|v| {
-        let id = v["id"].as_str().unwrap_or("");
-        let provider = v["providerID"].as_str().unwrap_or("");
-        let raw_name = v["name"].as_str().unwrap_or("");
-        let latest = raw_name.contains("(latest)");
-        let name: Box<str> = if latest {
-            raw_name.replace("(latest)", "").trim().into()
-        } else {
-            raw_name.trim().into()
-        };
-        let group_label = names.get(provider).map_or(provider, String::as_str);
-        let group = intern_group(&mut groups, group_label);
-        let input = &v["capabilities"]["input"];
-        let variants = Model::intern_variants(
-            &mut variant_pool,
-            v["variants"].as_array().into_iter().flatten()
-                .filter_map(|x| x["id"].as_str().or(x.as_str())).map(tight_string).collect(),
-        );
-        let model = Model::new(provider, id, group, name);
-        let hidden = !shown.contains(model.key.as_ref());
-        model
-            .with_variants(variants)
-            .with_hidden(hidden)
-            .with_free(is_free(v))
-            .with_latest(latest)
-            .with_released(v["time"]["released"].as_f64().map_or(0, |r| r as i64))
-            .with_inputs(ModelInputs::from_input(input))
-            .with_audio_package(v["package"].as_str())
-            .with_tools(v["capabilities"]["tools"].as_bool().unwrap_or(false))
-    }).collect()
-}
-
-/// OpenCode's models that cost nothing (Desktop's `isFreeModel`): the untiered cost's input is 0.
-fn is_free(m: &Value) -> bool {
-    m["providerID"] == "opencode" && m["cost"].as_array().and_then(|c| c.iter().find(|c| c.get("tier").is_none()).or(c.first())).is_none_or(|c| c["input"].as_f64() == Some(0.0))
-}
-
-/// Structured speed-variant metadata (`experimental.speed` or `speed`), returning `(base, id)`
-/// when both are non-empty.
-fn speed_meta(m: &Value) -> Option<(&str, &str)> {
-    let sp = if m["experimental"]["speed"].is_object() { &m["experimental"]["speed"] } else { &m["speed"] };
-    let base = sp["base"].as_str().filter(|s| !s.is_empty())?;
-    let id = sp["id"].as_str().filter(|s| !s.is_empty())?;
-    Some((base, id))
-}
-
-/// Speed-tier partition for default family deduplication so a standalone speed variant
-/// (e.g. `<base>-fast` or `<base>-fast-20261212`) does not evict the standard model sharing
-/// `(providerID, family)`.
-fn speed_tier(m: &Value) -> &str {
-    speed_meta(m).map_or_else(|| order::speed_tier_of_id(m["id"].as_str().unwrap_or("")), |(_, sid)| sid)
-}
-
-/// Desktop's default model list (`models.tsx:128-140` `visible`): each provider's newest model
-/// per `(family, free, speed_tier)` released in the last six months, OpenCode's free models, and
-/// models with no release date (`time.released == 0`, `global-sync/utils.ts:122`). Speed variants
-/// folded onto an existing base via `experimental.speed` are skipped so they never evict their
-/// base model. Manage models controls explicit visibility; an explicit picker search also
-/// discovers default-collapsed models matching the query by name or ID.
-fn shown_models(models: &[&Value], now_ms: i64) -> HashSet<String> {
-    const SIX_MONTHS: f64 = 6.0 * 30.436875 * 24.0 * 3600.0 * 1000.0;
-    let present: HashSet<(&str, &str)> = models
-        .iter()
-        .map(|m| (m["providerID"].as_str().unwrap_or(""), m["id"].as_str().unwrap_or("")))
-        .collect();
-    let mut out = HashSet::new();
-    let mut newest: HashMap<(&str, &str, bool, &str), (i64, String)> = HashMap::new();
-    for m in models {
-        let provider = m["providerID"].as_str().unwrap_or("");
-        let id = m["id"].as_str().unwrap_or("");
-        if speed_meta(m).is_some_and(|(base, _)| base != id && present.contains(&(provider, base))) {
-            continue;
-        }
-        let key = format!("{provider}:{id}");
-        let Some(released) = m["time"]["released"].as_f64().filter(|r| *r != 0.0) else { out.insert(key); continue };
-        let free = is_free(m);
-        if free { out.insert(key.clone()); }
-        if (now_ms as f64 - released).abs() >= SIX_MONTHS { continue; }
-        let bucket = (provider, m["family"].as_str().unwrap_or(""), free, speed_tier(m));
-        // A tie keeps the first listed.
-        if newest.get(&bucket).is_none_or(|(t, _)| released as i64 > *t) {
-            newest.insert(bucket, (released as i64, key));
-        }
-    }
-    out.extend(newest.into_values().map(|(_, k)| k));
-    out
 }
