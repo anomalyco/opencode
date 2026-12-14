@@ -471,19 +471,9 @@ impl Footer {
         Self { down: rune::Live::new([0.0; 2]), up: rune::Live::new([0.0; 2]) }
     }
 
-    pub(crate) fn sync(&self, clearance: f32, snap: bool, hold: f32) {
-        let old = self.down.get()[1];
-        if !snap && old == clearance { return; }
-        for (live, sign) in [(&self.down, 1.0), (&self.up, -1.0)] {
-            let to = [0.0, sign * clearance];
-            if snap {
-                live.snap(to);
-            } else if clearance < old {
-                // Let a departing button fade before reclaiming its space.
-                live.pulse(live.get(), to, std::time::Duration::from_secs_f32(hold));
-            } else {
-                live.set(to);
-            }
+    pub(crate) fn sync(&self, clearance: f32, quiet: bool) {
+        for (live, dy) in [(&self.down, clearance), (&self.up, -clearance)] {
+            if quiet { live.snap([0.0, dy]); } else { live.set([0.0, dy]); }
         }
     }
 }
@@ -550,15 +540,13 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, shown: &st
     let mut body = col();
     if open || shutting {
         let footer = crate::jump::footer(s, session);
-        let motion = |live: &rune::Live<[f32; 2]>| {
-            live.smooth(rune::Spring::new(0.12, 0.0)).rest(opencode_ui::roll::SLIDE)
-        };
-        body = body.live_offset(motion(&footer.down));
-        clip = clip.live_offset(motion(&footer.up));
-        band = band.live_offset(motion(&footer.up));
+        let slide = rune::Spring::new(0.12, 0.0);
+        body = body.live_offset(footer.down.smooth(slide));
+        clip = clip.live_offset(footer.up.smooth(slide));
+        band = band.live_offset(footer.up.smooth(slide));
         // One sticky transform: the skirt starts at the band's bottom even on the very
         // first point of travel. Only the veil fades; the mask must stay opaque.
-        let cover = crate::jump::prompt_clearance() + 8.0;
+        let cover = crate::jump::prompt_cover();
         let skirt = backing(surface)
             .key("fold-skirt")
             .pin(Some(0.0), None, Some(0.0), Some(-cover))

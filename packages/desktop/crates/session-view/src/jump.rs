@@ -504,9 +504,8 @@ pub(crate) fn footer<S: TimelineHost>(s: &S, id: &str) -> crate::fold::Footer {
     looks.entry(id.to_owned()).or_insert_with(|| Look::new(ends.is_far_untracked(id), rise(s))).footer.clone()
 }
 
-/// Scroll range must let the last prompt clear even stacked controls without
-/// changing the height of the timeline as pills arrive or the button fades.
-pub(crate) fn prompt_clearance() -> f32 { styles::crowded_lift() + chip_height() }
+/// The opaque skirt must reach the composer even with stacked controls.
+pub(crate) fn prompt_cover() -> f32 { styles::crowded_lift() + chip_height() + 8.0 }
 
 /// Reserve `top` points above the scroll for the stationary session header,
 /// its 16 pt gradient (`session-identity-header.tsx:61-64`) and the scrollbar.
@@ -710,21 +709,18 @@ pub fn over_scroll_counted<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fad
     let next_centre = was_centre.sync(&look.centre_lift, centre_dy.filter(|_| shown), quiet, room);
     look.lifts.set((next_lane, next_centre));
 
-    // Reuse the resolved overlay geometry. A provisional crowded fit doesn't
-    // move the footer, and crossing the jump threshold doesn't rebuild rows.
-    if room != Fit::Measuring {
-        let pills = if has_pills { pills_bottom + chip_height() } else { 0.0 };
-        let jump = match styles::placement(style) {
-            _ if !shown => 0.0,
-            styles::Placement::ComposerRim { .. } =>
-                styles::TAB_H + if rim_attached { 0.0 } else { styles::TAB_DETACHED_LIFT },
-            _ => centre_dy.map_or(GAP, |dy| styles::LIFT_DEFAULT - dy) + chip_height(),
-        };
-        let controls = pills.max(jump);
-        let clearance = fade(s, 0.0).max(if controls > 0.0 { controls + 8.0 } else { 0.0 });
-        let hold = if shown { 0.0 } else { s.knobs().get(&crate::knobs::JUMP_OUT) };
-        look.footer.sync(clearance, quiet || was_lane == LiftSlot::Unmounted, hold);
-    }
+    // Even while measuring, the controls occupy their current lift targets,
+    // not the provisional crowded fit. Rune snaps a live binding's first read.
+    let pills = if has_pills { GAP - look.lane_lift.get()[1] + chip_height() } else { 0.0 };
+    let jump = match styles::placement(style) {
+        _ if !shown => 0.0,
+        styles::Placement::ComposerRim { .. } =>
+            styles::TAB_H + if rim_attached { 0.0 } else { styles::TAB_DETACHED_LIFT },
+        _ if centre_dy.is_some() => styles::LIFT_DEFAULT - look.centre_lift.get()[1] + chip_height(),
+        _ => lane(true),
+    };
+    let controls = pills.max(jump);
+    look.footer.sync(fade(s, 0.0).max(if controls > 0.0 { controls + 8.0 } else { 0.0 }), quiet);
 
     col()
         .key("timeline-area")

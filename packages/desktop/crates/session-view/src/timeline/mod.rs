@@ -407,7 +407,9 @@ fn timeline_inner<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcri
     let mut facts = crate::recall::ScrollFacts::timeline(top > 0.0 || has_inline_header, has_inline_header, t.map(|_| eager), nested, more_above);
     if lane > 0.0 { facts.0 |= crate::recall::ScrollFacts::ACTIVITY_LANE; }
     marks.set_scroll_facts(facts);
-    let fade_floor = parts::fade_floor(s, &specs, lane);
+    // At the end Jump to latest is hidden. The ordinary lane and fade clear
+    // the last line regardless of which prompt is open or how its controls fit.
+    let fade_floor = crate::jump::fade(s, crate::jump::lane(true).max(lane));
     let scroll_key = format!("scroll-{id}");
     let shared_focus_key: std::rc::Rc<str> = std::rc::Rc::from(scroll_key.as_str());
     let select_key = std::rc::Rc::clone(&shared_focus_key);
