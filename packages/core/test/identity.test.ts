@@ -196,6 +196,64 @@ describe("Identity", () => {
     }),
   )
 
+  it.live("sends the identity's token to Azure and Google Vertex instead of their own credentials", () =>
+    Effect.gen(function* () {
+      // Azure and Vertex: records each request's headers and refuses it.
+      const requests: { path: string; headers: Headers }[] = []
+      const server = Bun.serve({
+        port: 0,
+        fetch: (request) => {
+          requests.push({ path: new URL(request.url).pathname, headers: request.headers })
+          return Response.json({ error: { message: "captured" } }, { status: 400 })
+        },
+      })
+      yield* Effect.addFinalizer(() => Effect.promise(() => server.stop(true)))
+      const models = { chat: { name: "Chat" } }
+      const azure = { identity: "corp", settings: { baseURL: `${server.url.origin}/azure` }, models }
+      const vertex = { identity: "corp", settings: { project: "p", baseURL: `${server.url.origin}/vertex` }, models }
+      yield* configure({
+        identities: {
+          corp: {
+            type: "command",
+            name: "Corp",
+            command: [process.execPath, "-e", "process.stdout.write('corp-token')"],
+          },
+        },
+        providers: {
+          "azure-openai": { ...azure, package: "@opencode/ai/providers/azure" },
+          "azure-claude": { ...azure, package: "@opencode/ai/providers/azure/messages" },
+          "vertex-gemini": { ...vertex, package: "@opencode/ai/providers/google-vertex" },
+          "vertex-claude": { ...vertex, package: "@opencode/ai/providers/google-vertex/messages" },
+          "vertex-header": {
+            ...vertex,
+            package: "@opencode/ai/providers/google-vertex",
+            headers: { authorization: "Bearer {identity:corp}" },
+          },
+        },
+      })
+      const resolver = yield* ModelResolver.Service.pipe(Effect.provide(ModelResolver.layer))
+      for (const id of ["azure-openai", "azure-claude", "vertex-gemini", "vertex-claude", "vertex-header"]) {
+        const selected = yield* (yield* Model.Service).get(Provider.ID.make(id), Model.ID.make("chat"))
+        if (!selected) throw new Error(`Expected the configured model of ${id}`)
+        const resolved = yield* resolver.resolveModel(selected)
+        yield* ai.generate({ model: resolved.model, prompt: "Hello" }).pipe(Effect.provide(AI.layer), Effect.exit)
+      }
+      expect(requests.map((request) => request.path.split("/")[1])).toEqual([
+        "azure",
+        "azure",
+        "vertex",
+        "vertex",
+        "vertex",
+      ])
+      for (const request of requests) {
+        expect(request.headers.get("authorization")).toBe("Bearer corp-token")
+        expect(request.headers.get("api-key")).toBeNull()
+        expect(request.headers.get("x-api-key")).toBeNull()
+        expect(request.headers.get("x-goog-api-key")).toBeNull()
+      }
+    }),
+  )
+
   it.live("connects every provider that uses the identity with one sign-in, and renews its token", () =>
     Effect.gen(function* () {
       const idp = identityProvider()
