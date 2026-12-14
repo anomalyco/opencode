@@ -8,7 +8,9 @@ mod dispatch;
 
 pub use dispatch::{baseline, fire_watched, sync_editor_watches};
 
-use std::collections::{HashSet, VecDeque};
+#[cfg(feature = "perf-monitor")]
+use std::collections::HashSet;
+use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
@@ -51,6 +53,7 @@ fn list_hash_seed(len: usize) -> u64 {
     (len as u64).wrapping_mul(0x517c_c1b7_2722_0a95)
 }
 
+#[cfg(feature = "perf-monitor")]
 fn arc_str_bytes(s: &Arc<str>, seen_bytes: &mut HashSet<usize>) -> usize {
     if !s.is_empty() && seen_bytes.insert(Arc::as_ptr(s).cast::<()>().addr()) {
         s.len()
@@ -127,6 +130,7 @@ impl CachedSessionSweep {
         }
     }
 
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn estimated_bytes(&self, seen_bytes: &mut HashSet<usize>) -> usize {
         let mut total = self.entries.capacity().saturating_mul(size_of::<ServerSweepEntry>());
         for entry in &self.entries {
