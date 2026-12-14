@@ -675,11 +675,11 @@ pub(super) fn sweep_current_server(
         kept_inboxes.iter().any(|k| k == id)
     });
     if !other_unreported {
+        let parked_zero_tab = !is_initial && !any_tab_here && !route_here && !opening_here && other_shown.is_empty();
         if mode.is_rest_or_maintenance() {
-            let parked_zero_tab = !is_initial && !any_tab_here && !route_here && !opening_here && other_shown.is_empty();
             let _ = s.prune_sessions_on_reclaim(parked_zero_tab);
         } else {
-            let _ = s.trim_sessions_on_active_sweep();
+            let _ = s.trim_sessions_on_active_sweep(parked_zero_tab);
         }
     }
     if acc.rest_search { s.rest_session_search(); }
