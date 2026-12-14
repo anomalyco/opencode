@@ -17,13 +17,14 @@ use crate::detail::{Category, Detail};
 use crate::disclosure::{Disclosure, Disclosures};
 use crate::palette::Pal;
 use crate::style::ThoughtStreamMeta;
-use crate::turns::{self, Block, GroupPlan, Step};
+use crate::turns::plan::GroupPlan;
+use crate::turns::{self, Block, Step};
 
 type BuildGroupFn<'a> =
     dyn Fn(&[Step<'_>], &Rc<GroupLocs>, Range<usize>, bool, &HashSet<&str>) -> El + 'a;
 type BuildCallsFn<'a> =
     dyn Fn(turns::Calls, &[Step<'_>], bool, bool, &HashMap<String, (&str, String)>) -> El + 'a;
-type BuildTextFn<'a> = dyn Fn(usize, usize, &str, bool, Option<usize>) -> El + 'a;
+type BuildTextFn<'a> = dyn Fn(usize, usize, &str, bool, bool) -> El + 'a;
 
 struct UnmemoHooks<'a> {
     expanded: &'a dyn Fn() -> &'a Disclosures,

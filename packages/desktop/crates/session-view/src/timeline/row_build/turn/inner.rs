@@ -22,7 +22,8 @@ use crate::detail::Category;
 use crate::disclosure::{Disclosure, Disclosures};
 use crate::palette::Pal;
 use crate::style::ThoughtStreamMeta;
-use crate::turns::{self, GroupPlan, Loc, Step};
+use crate::turns::plan::GroupPlan;
+use crate::turns::{self, Loc, Step};
 
 #[inline]
 fn disc_open(expanded: &Disclosures, key: &str, default: bool) -> bool {
@@ -196,7 +197,7 @@ pub(super) fn memo_events_row(
     start: usize,
     pt: f32,
     live: bool,
-    group: &Rc<GroupLocs>,
+    group: &[Loc],
     expanded: &Disclosures,
     hooks: &EventsRowHooks<'_>,
 ) -> Option<El> {
@@ -206,14 +207,8 @@ pub(super) fn memo_events_row(
     let shutting = !open && disc_shutting(expanded, &spec.key);
     let tile_ver = (hooks.tile_ver)(range.clone());
     let slice_hash = (hooks.slice_hash)(range.clone());
-    let ver_hash = hash::hash_events_ver(
-        turn_cx,
-        slice_hash,
-        group.as_ref(),
-        pt,
-        [open, shutting],
-        tile_ver,
-    );
+    let ver_hash =
+        hash::hash_events_ver(turn_cx, slice_hash, group, pt, [open, shutting], tile_ver);
     if let Some(w) = cache
         && !live
         && !ctx.tiles()
@@ -334,7 +329,7 @@ pub(super) fn memo_thought_row(
     pt: f32,
     live: bool,
     thinking: bool,
-    group: &Rc<GroupLocs>,
+    group: &[Loc],
     expanded: &Disclosures,
     hooks: &ThoughtRowHooks<'_>,
 ) -> Option<El> {
@@ -414,7 +409,7 @@ pub(super) fn memo_thought_row(
     let ver_hash = hash::hash_thought_ver(hash::ThoughtVerInputs {
         turn_cx,
         content_hash,
-        group: group.as_ref(),
+        group: group,
         flags: [live, thinking, open, shutting],
         pt,
         fade: ctx.fade,
@@ -467,7 +462,7 @@ pub(super) fn memo_calls_row(
     ckind: turns::Calls,
     after_changes: bool,
     script_loc: Option<Loc>,
-    group: &Rc<GroupLocs>,
+    group: &[Loc],
     hooks: &CallsRowHooks<'_>,
 ) -> Option<El> {
     let (first, last) = group.first().zip(group.last())?;
@@ -486,7 +481,7 @@ pub(super) fn memo_calls_row(
     let ver_hash = hash::hash_calls_ver(hash::CallsVerInputs {
         turn_cx,
         detail_hash: (hooks.detail_of)(range.clone()),
-        group: group.as_ref(),
+        group: group,
         ckind,
         after,
         eff_script,
