@@ -100,25 +100,14 @@ if ($profileOverride) {
         $stamp = [IO.Path]::ChangeExtension($profdata, '.txt')
     }
 } else {
-    $keyedProfdata = Join-Path $root "apps/desktop/pgo/$triple-$Profile.profdata"
-    $keyedStamp = Join-Path $root "apps/desktop/pgo/$triple-$Profile.txt"
-    if (Test-Path -LiteralPath $keyedProfdata -PathType Leaf) {
-        $profdata = $keyedProfdata
-        $defaultStamp = $keyedStamp
-    } elseif ($Profile -eq 'release') {
-        $profdata = Join-Path $root "apps/desktop/pgo/$triple.profdata"
-        $defaultStamp = Join-Path $root "apps/desktop/pgo/$triple.txt"
-    } else {
-        $profdata = $keyedProfdata
-        $defaultStamp = $keyedStamp
-    }
+    $profdata = Join-Path $root "apps/desktop/pgo/$triple.profdata"
     $stamp = if ($stampOverride) {
         if (-not (Test-Path -LiteralPath $stampOverride -PathType Leaf)) {
             throw "PGO stamp not found: $stampOverride"
         }
         (Resolve-Path -LiteralPath $stampOverride).Path
     } else {
-        $defaultStamp
+        Join-Path $root "apps/desktop/pgo/$triple.txt"
     }
 }
 
@@ -132,6 +121,9 @@ if ($wantOff) {
 } elseif ($branchInstrument -and $hasProfile) {
     # On `pgo-train/` PR branches, only targets that carry a profile are instrumented (Windows ARM64 stays as it is).
     $pgoMode = 'instrument'
+} elseif ($Profile -ne 'release' -and -not $profileOverride) {
+    $pgoMode = 'off'
+    $offReason = "non-release profile ($Profile)"
 } elseif ($hasProfile) {
     $pgoMode = 'use'
 } else {
