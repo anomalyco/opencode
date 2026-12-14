@@ -588,10 +588,19 @@ describe("OpenAIPlugin", () => {
         prompt: { text: "start" },
         delivery: "steer",
       })
+      // Records each step's reminders as the runner does: the plugin reads its state back from them.
       const step = (reason: "turn" | "step" | "compaction") =>
-        hooks
-          .trigger("session", "experimental.step", { sessionID: session.id, reason, synthetic: [] })
-          .pipe(Effect.map((event) => event.synthetic))
+        Effect.gen(function* () {
+          const event = yield* hooks.trigger("session", "experimental.step", {
+            sessionID: session.id,
+            reason,
+            synthetic: [],
+          })
+          yield* Effect.forEach(event.synthetic, (item) =>
+            bus.publish(SessionEvent.Synthetic, { sessionID: session.id, text: item.text, metadata: item.metadata }),
+          )
+          return event.synthetic
+        })
       const texts = (reason: "turn" | "step" | "compaction") =>
         step(reason).pipe(Effect.map((items) => items.map((item) => item.text)))
       const budget = (deadline: string) =>
@@ -635,6 +644,46 @@ describe("OpenAIPlugin", () => {
       yield* drain
       expect(yield* texts("step")).toEqual(["The previous reasoning budget and deadline no longer apply."])
       expect(yield* texts("turn")).toEqual([])
+    }),
+  )
+  it.effect("reads the Persistent deadline back from history, so it outlives the plugin's memory", () =>
+    Effect.gen(function* () {
+      yield* addPlugin()
+      const hooks = yield* PluginHooks.Service
+      const bus = yield* Bus.Service
+      const sessions = yield* Session.Service
+      const location = yield* Location.Service
+      const session = yield* sessions.create({
+        location,
+        model: Model.Ref.make({
+          providerID: Provider.ID.openai,
+          id: Model.ID.make("gpt-6.3-astra"),
+          variant: Model.VariantID.make("persistent"),
+        }),
+      })
+      yield* hooks.trigger("session", "prompt", {
+        sessionID: session.id,
+        messageID: SessionMessage.ID.create(),
+        prompt: { text: "start" },
+        delivery: "steer",
+      })
+      // A reminder an earlier process wrote, before a compaction.
+      yield* bus.publish(SessionEvent.Synthetic, {
+        sessionID: session.id,
+        text: "<current_time_reminder>It is 1970-01-01 00:00:00 UTC.</current_time_reminder>",
+        metadata: { "openai.persistent-reminder": { clock: 0, budget: { deadline: 3_600_000, renewed: 0 } } },
+      })
+      yield* TestClock.adjust("1 second")
+
+      const event = yield* hooks.trigger("session", "experimental.step", {
+        sessionID: session.id,
+        reason: "compaction",
+        synthetic: [],
+      })
+      expect(event.synthetic.map((item) => item.text)).toEqual([
+        expect.stringMatching(/The task deadline is 1970-01-01 01:00:00 UTC\.$/),
+        "<current_time_reminder>It is 1970-01-01 00:00:01 UTC.</current_time_reminder>",
+      ])
     }),
   )
   it.effect("exposes the persistent variant on OpenAI gpt-6.3-astra for both API key and OAuth", () =>

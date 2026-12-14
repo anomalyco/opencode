@@ -2,7 +2,6 @@ import { Message } from "@opencode/ai/effect"
 import type { IntegrationOAuthMethodRegistration } from "@opencode/plugin/effect/integration"
 import { define } from "@opencode/plugin/effect/plugin"
 import type { SessionRequest } from "@opencode/plugin/effect/session"
-import type { Session } from "@opencode/schema/session"
 import { Clock, Context, Deferred, Effect, Exit, Option, Schema, Semaphore, Stream } from "effect"
 import type { Server } from "node:http"
 import { App } from "../../app.js"
@@ -13,6 +12,7 @@ import { OauthLoopback } from "../../oauth/loopback.js"
 import { OauthCallbackPage } from "../../oauth/page.js"
 import { OauthRedirect } from "../../oauth/redirect.js"
 import { Provider } from "../../provider.js"
+import { Session } from "../../session.js"
 import { SessionAffinity } from "../../session/affinity.js"
 import type { PluginInternal } from "../internal.js"
 import { configuredSettings } from "./configured.js"
@@ -266,6 +266,11 @@ You will be given a deadline to complete your task. Make sure to be as thorough 
 const PERSISTENT_BUDGET_MS = 86_400_000
 const PERSISTENT_RENEWAL_MS = 43_200_000
 const PERSISTENT_CLOCK_MS = 1_000
+const PersistentReminder = Schema.Struct({
+  clock: Schema.Number,
+  budget: Schema.optionalKey(Schema.Struct({ deadline: Schema.Number, renewed: Schema.Number })),
+})
+const decodeReminder = Schema.decodeUnknownOption(PersistentReminder)
 
 const utc = (at: number) => `${new Date(at).toISOString().slice(0, 19).replace("T", " ")} UTC`
 
@@ -407,39 +412,47 @@ export const OpenAIPlugin = define({
       Stream.runForEach((event) => syncPersistent(event.data.sessionID)),
       Effect.forkScoped({ startImmediately: true }),
     )
-    // Like Codex, the turn's deadline lives in memory: a restart starts a fresh budget.
-    const budgets = new Map<Session.ID, { renewed: number; deadline: number; clock: number }>()
+    // HACK: core's own session service, until plugins can read history (planned with this hack's replacement). Every
+    // reminder carries the state after it, so the latest one, compacted or not, survives restarts and reloads.
+    const sessions = yield* Session.Service
+    const lastReminder = Effect.fn("OpenAIPlugin.lastReminder")(function* (sessionID: Session.ID) {
+      const messages = yield* sessions.messages({ sessionID, type: "synthetic", order: "desc", limit: 20 })
+      return Option.firstSomeOf(messages.map((message) => decodeReminder(message.metadata?.[PERSISTENT_REMINDER])))
+    })
     yield* ctx.session.hook("experimental.step", (event) =>
       Effect.gen(function* () {
-        const budget = budgets.get(event.sessionID)
-        const remind = (text: string) => event.synthetic.push({ text, metadata: { [PERSISTENT_REMINDER]: true } })
+        const last = Option.getOrUndefined(yield* lastReminder(event.sessionID))
+        const remind = (texts: ReadonlyArray<string>, state: typeof PersistentReminder.Type) =>
+          texts.forEach((text) => event.synthetic.push({ text, metadata: { [PERSISTENT_REMINDER]: state } }))
         const entries = yield* ctx.session.instructions.entry.list({ sessionID: event.sessionID })
         const session = yield* ctx.session.get({ sessionID: event.sessionID })
         if (!entries.some((entry) => entry.key === PERSISTENT_KEY) || session.parentID) {
-          if (!budget) return
-          budgets.delete(event.sessionID)
-          remind("The previous reasoning budget and deadline no longer apply.")
+          if (last?.budget)
+            remind(["The previous reasoning budget and deadline no longer apply."], { clock: last.clock })
           return
         }
         const now = yield* Clock.currentTimeMillis
-        const fresh = budget === undefined || event.reason === "turn"
-        const renew = fresh || now - budget.renewed >= PERSISTENT_RENEWAL_MS
+        const budget = event.reason === "turn" ? undefined : last?.budget
+        const renew = budget === undefined || now - budget.renewed >= PERSISTENT_RENEWAL_MS
+        const renewed = renew ? now : budget.renewed
         const deadline = renew ? now + PERSISTENT_BUDGET_MS : budget.deadline
-        if (fresh || event.reason === "compaction")
-          remind(
-            `<developer_instructions>${PERSISTENT_BUDGET}</developer_instructions>\n\nThe task deadline is ${utc(deadline)}.`,
-          )
-        else if (renew)
-          remind(
-            `<developer_instructions>The task deadline is ${utc(deadline)}. This replaces the previous task deadline.</developer_instructions>`,
-          )
-        const tick = fresh || event.reason === "compaction" || now - budget.clock >= PERSISTENT_CLOCK_MS
-        if (tick) remind(`<current_time_reminder>It is ${utc(now)}.</current_time_reminder>`)
-        budgets.set(event.sessionID, {
-          renewed: renew ? now : budget.renewed,
-          deadline,
-          clock: tick ? now : budget.clock,
-        })
+        const full = budget === undefined || event.reason === "compaction"
+        const tick = full || last === undefined || now - last.clock >= PERSISTENT_CLOCK_MS
+        remind(
+          [
+            ...(full
+              ? [
+                  `<developer_instructions>${PERSISTENT_BUDGET}</developer_instructions>\n\nThe task deadline is ${utc(deadline)}.`,
+                ]
+              : renew
+                ? [
+                    `<developer_instructions>The task deadline is ${utc(deadline)}. This replaces the previous task deadline.</developer_instructions>`,
+                  ]
+                : []),
+            ...(tick ? [`<current_time_reminder>It is ${utc(now)}.</current_time_reminder>`] : []),
+          ],
+          { clock: tick ? now : (last?.clock ?? now), budget: { deadline, renewed } },
+        )
       }).pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("failed to remind Persistent mode", { sessionID: event.sessionID, cause }),
@@ -449,7 +462,7 @@ export const OpenAIPlugin = define({
     const asDeveloper = (event: SessionRequest) =>
       Effect.sync(() => {
         event.messages = event.messages.map((message) =>
-          message.metadata?.[PERSISTENT_REMINDER] === true
+          message.metadata?.[PERSISTENT_REMINDER] !== undefined
             ? Message.system(message.content.flatMap((part) => (part.type === "text" ? [part] : [])))
             : message,
         )
