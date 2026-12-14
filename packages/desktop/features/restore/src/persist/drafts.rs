@@ -31,6 +31,9 @@ pub(super) fn drafts_now(host: &dyn RestoreHost) -> HashMap<String, String> {
     for k in r.drafts.keys().chain(r.parked.keys()).chain(r.blobs_pending()) {
         modes.entry(k.clone()).or_insert(Mode::Normal);
     }
+    for k in parked::parked_attachment_keys(host.window_id(), &host.active_server()) {
+        modes.entry(k).or_insert(Mode::Normal);
+    }
     for (k, mode) in host.parked_composer_modes() {
         modes.insert(k, mode);
     }
@@ -40,7 +43,8 @@ pub(super) fn drafts_now(host: &dyn RestoreHost) -> HashMap<String, String> {
         .filter(|(k, _)| shown != Some(k.as_str()))
         .filter_map(|(k, mode)| {
             let text = r.drafts.get(&k).map_or(std::borrow::Cow::Borrowed(""), crate::DraftText::as_cow);
-            let parts = r.parked.get(&k).map(draft_doc::Parts::of);
+            let merged = parked::merged_inactive_parked(host, &k);
+            let parts = merged.as_ref().or_else(|| r.parked.get(&k)).map(draft_doc::Parts::of);
             let v = draft_doc::encode(
                 &text,
                 mode == Mode::Shell,

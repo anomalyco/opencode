@@ -556,6 +556,7 @@ pub fn show_draft(host: &mut dyn RestoreHost) -> bool {
     host.restore_mut().shown = key.clone();
     if let Some(next) = key.as_deref() {
         host.resume_queue_edit(next);
+        parked::deliver_parked_attachments(host, next);
     }
     true
 }

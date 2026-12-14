@@ -105,6 +105,75 @@ fn has_parked_inlines(window_id: &str, server: &opencode_kit::servers::ServerKey
     })
 }
 
+pub(crate) fn parked_attachment_keys(window_id: &str, server: &opencode_kit::servers::ServerKey) -> Vec<String> {
+    let mut keys = Vec::new();
+    PARKED_UPLOADS.with(|map| {
+        for ((w, s, k), v) in map.borrow().iter() {
+            if w == window_id && s == server && !v.is_empty() {
+                keys.push(k.clone());
+            }
+        }
+    });
+    PARKED_INLINE_FILES.with(|map| {
+        for ((w, s, k), v) in map.borrow().iter() {
+            if w == window_id && s == server && !v.is_empty() && !keys.iter().any(|x| x == k) {
+                keys.push(k.clone());
+            }
+        }
+    });
+    keys
+}
+
+pub(crate) fn all_parked_inlines(window_id: &str, server: &opencode_kit::servers::ServerKey) -> Vec<Attachment> {
+    let mut out = Vec::new();
+    PARKED_INLINE_FILES.with(|map| {
+        for ((w, s, _), files) in map.borrow().iter() {
+            if w == window_id && s == server {
+                out.extend(files.iter().cloned());
+            }
+        }
+    });
+    out
+}
+
+/// Returns a merged [`Parked`] view for inactive draft `key` when background uploads or async
+/// inline files landed for `(window_id, server, key)`, or `None` on the fast path with none.
+pub(crate) fn merged_inactive_parked(host: &dyn RestoreHost, key: &str) -> Option<Parked> {
+    let window_id = host.window_id();
+    let server = host.active_server();
+    let uploads = clone_parked_uploads(window_id, &server, key);
+    let inlines = clone_parked_inlines(window_id, &server, key);
+    if uploads.is_empty() && inlines.is_empty() {
+        return None;
+    }
+    let mut p = host.restore().parked.get(key).cloned().unwrap_or_default();
+    for r in uploads {
+        if !p.paths.iter().any(|x| x.path == r.path) {
+            p.paths.push(r);
+        }
+    }
+    for f in inlines {
+        if !p.files.iter().any(|x| x.as_loaded().is_some_and(|a| a.bytes == f.bytes && a.media == f.media)) {
+            p.files.push(ParkedFile::loaded(f));
+        }
+    }
+    Some(p)
+}
+
+/// Delivers background uploads and async inline files that completed for `key` while another draft
+/// was shown. Called in [`crate::show_draft`] after [`RestoreHost::resume_queue_edit`] so files
+/// picked during a parked queue edit land onto the resumed edit rather than being stashed away.
+pub(crate) fn deliver_parked_attachments(host: &mut dyn RestoreHost, key: &str) {
+    let window_id = host.window_id().to_owned();
+    let server = host.active_server();
+    for f in take_parked_inlines(&window_id, &server, key) {
+        let _ = host.add_attach_file(f);
+    }
+    for r in take_parked_uploads(&window_id, &server, key) {
+        host.add_attach_path(r);
+    }
+}
+
 use opencode_kit::client::{Mention, PathAttachment};
 use opencode_kit::model::{Attachment, PromptComment};
 use opencode_runtime::SavedDraft;
@@ -595,13 +664,6 @@ pub(crate) fn put_composer_draft(host: &mut dyn RestoreHost, key: Option<&str>) 
         }
         _ => (Parked::default(), None),
     };
-    if let Some(k) = key {
-        for r in take_parked_uploads(host.window_id(), &host.active_server(), k) {
-            if !parked.paths.iter().any(|x| x.path == r.path) {
-                parked.paths.push(r);
-            }
-        }
-    }
     let edit = kept.unwrap_or_else(|| parked.edit(&text));
     let mut loaded = Vec::new();
     let mut dehydrated = Vec::new();
@@ -609,13 +671,6 @@ pub(crate) fn put_composer_draft(host: &mut dyn RestoreHost, key: Option<&str>) 
         match pf {
             ParkedFile::Loaded { attachment, .. } => loaded.push(attachment),
             ParkedFile::Dehydrated(d) => dehydrated.push((slot, d)),
-        }
-    }
-    if let Some(k) = key {
-        for f in take_parked_inlines(host.window_id(), &host.active_server(), k) {
-            if !loaded.iter().any(|x| x.bytes == f.bytes && x.media == f.media) {
-                loaded.push(f);
-            }
         }
     }
     let composer = host.composer_mut();
@@ -698,6 +753,7 @@ pub fn land_upload(host: &mut dyn RestoreHost, server: &opencode_kit::servers::S
         Some(k) if same_server && composer_holds(host, k) => host.add_attach_path(r),
         Some(k) if same_server || host.tabs().iter().any(|t| t.id == k && t.server == *server) => {
             push_parked_upload(host.window_id(), server, k, r);
+            host.restore().note_parked_drafts_changed();
         }
         Some(_) => {}
         None if same_server => host.add_attach_path(r),
@@ -720,6 +776,7 @@ pub fn land_inline(
         Some(k) if same_server && composer_holds(host, k) => host.add_attach_file(file),
         Some(k) if same_server || host.tabs().iter().any(|t| t.id == k && t.server == *server) => {
             push_parked_inline(host.window_id(), server, k, file);
+            host.restore().note_parked_drafts_changed();
             true
         }
         Some(_) => true,
