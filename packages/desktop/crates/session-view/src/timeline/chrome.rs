@@ -443,3 +443,77 @@ pub(super) fn has_row_fast(
     }
     HasRowFast::Fallback
 }
+
+#[inline(never)]
+pub(super) fn stream_growth_spec(
+    knobs: &rune_knobs::Knobs,
+    suppress_decorative: bool,
+) -> (f32, rune::GrowthSpec) {
+    let edge = crate::experiments::stream_edge_for(knobs, suppress_decorative);
+    let spring = if suppress_decorative {
+        rune::Spring::NONE
+    } else {
+        crate::knobs::growth(knobs)
+    };
+    (edge.word_fade, rune::GrowthSpec { spring, edge })
+}
+
+pub(super) struct VirtualRowHooks<'a> {
+    pub(super) find_row_version: &'a dyn Fn(&str) -> u64,
+    pub(super) stamp_lookup: &'a dyn Fn(u64) -> Option<super::stamp_cache::CacheHit>,
+    pub(super) hold_math: &'a dyn Fn(),
+    pub(super) build_unmemoized: &'a dyn Fn() -> El,
+    pub(super) shape: &'a dyn Fn() -> Option<u64>,
+    pub(super) build_with: &'a dyn Fn(
+        Option<super::row_build::RowShell<'_>>,
+        Option<super::stamp_cache::CacheWrite>,
+    ) -> El,
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+pub(super) fn build_virtual_row_in_transcript(
+    r: &super::RowSpec,
+    i: usize,
+    specs: &Projection,
+    marks: &crate::recall::Marks,
+    pal: &Pal,
+    focus_key: &str,
+    highlighted: bool,
+    hooks: &VirtualRowHooks<'_>,
+) -> El {
+    let make_shell = |shape: Option<u64>| super::row_build::RowShell {
+        highlighted,
+        marks,
+        shaped: shape.is_some(),
+        mark_id: marks.prepare_row(&r.key, shape),
+        focus_key,
+    };
+    let settle_eligible = i < specs.stamp_settled_rows
+        && !r.streaming
+        && !r.is_live_turn_row(specs)
+        && !super::EAGER_ROWS.get();
+    if settle_eligible {
+        let find_ver = (hooks.find_row_version)(&r.key);
+        if let Some(hit) = (hooks.stamp_lookup)(find_ver) {
+            if hit.hold_math {
+                (hooks.hold_math)();
+            }
+            let shell = make_shell(hit.shape);
+            let combined = super::stamp_cache::combine_shell_ver(hit.ver_hash, Some(shell));
+            return rune::memo(r.key.as_str(), combined, || {
+                let el = if hit.collect_math {
+                    rune_kit::math::collect(&r.key, || (hooks.build_unmemoized)())
+                } else {
+                    (hooks.build_unmemoized)()
+                };
+                r.apply_shell(pal, Some(shell), el)
+            });
+        }
+        let shape = (hooks.shape)();
+        let write = super::stamp_cache::CacheWrite { shape, find_ver };
+        return (hooks.build_with)(Some(make_shell(shape)), Some(write));
+    }
+    let shape = (hooks.shape)();
+    (hooks.build_with)(Some(make_shell(shape)), None)
+}
