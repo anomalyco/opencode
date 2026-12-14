@@ -151,7 +151,7 @@ fn hash_pinned_session(s: &App, sid: &str, h: &mut DefaultHasher) {
 
 /// Computes `(lineage_cell_id, digest)` for list-based sidebar surfaces without touching any
 /// `Tracked` cells outside `sidebar-contents`'s own subscriptions.
-pub(super) fn stamp(s: &App, surface: NavSurface) -> (u8, u64, u64) {
+pub(crate) fn stamp(s: &App, surface: NavSurface) -> (u8, u64, u64) {
     let lineage = crate::session_cost::sessions_lineage_version(s);
     let structural = crate::session_cost::sessions_structural_version(s);
     let recent_page_ver = (Tracked::id(&s.recent_page), Tracked::version(&s.recent_page));

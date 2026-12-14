@@ -201,7 +201,7 @@ pub(super) fn active_context(app: &App) -> (&str, Option<Cow<'_, str>>) {
     match &*app.route {
         Route::Session { id, .. } => {
             let server = app.tab(id).map(|t| t.server.as_str()).unwrap_or_else(|| crate::servers::runtime::active(app).as_str());
-            let dir = app.session(id).map(|s| Cow::Borrowed(s.directory.as_str()));
+            let dir = app.session_untracked(id).map(|s| Cow::Borrowed(s.directory.as_str()));
             (server, dir)
         }
         Route::Draft(id) => {
@@ -229,7 +229,7 @@ pub fn slot_with_orders(
     compact: bool,
 ) -> Vec<(i64, El)> {
     let Some(found) = some_slots(app, name) else { return Vec::new() };
-    let directory = app.session(session).map_or("", |s| s.directory.as_str());
+    let directory = app.session_untracked(session).map_or("", |s| s.directory.as_str());
     let ph = hash_of(&(session, directory, active, compact, true));
     let props = || {
         map([
