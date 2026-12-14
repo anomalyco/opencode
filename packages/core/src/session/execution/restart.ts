@@ -871,6 +871,7 @@ export const layer = (options?: Options) =>
         if (calls.length === 0) return
         const shell = yield* shellOf(sessionID)
         if (!shell) return
+        const wait = yield* fullCodemode(sessionID)
         yield* Effect.forEach(
           calls,
           Effect.fnUntraced(function* (call) {
@@ -880,7 +881,7 @@ export const layer = (options?: Options) =>
               callID: call.part.id,
             })
             if (!info) return
-            const result = ShellTool.backgroundToolResult(info)
+            const result = ShellTool.backgroundToolResult(info, wait)
             if (!isReadonlyArrayNonEmpty(result.content)) return
             yield* bus.publish(SessionEvent.Tool.Success, {
               sessionID,

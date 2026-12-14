@@ -24,9 +24,13 @@ use crate::{
     TransportOperation, TransportType, WebSocketEventType, WebSocketFallback, WebSocketPool,
     WebSocketPoolSettings,
 };
+#[cfg(feature = "websocket")]
 use bytes::Bytes;
-use futures_util::{SinkExt, StreamExt};
+#[cfg(feature = "websocket")]
+use futures_util::SinkExt;
+use futures_util::StreamExt;
 use serde_json::json;
+#[cfg(feature = "websocket")]
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 

@@ -1,9 +1,13 @@
 //! Streaming tool loop and `collect` — mirrors `packages/ai/examples/tools/loop.ts`.
 
-use opencode_ai::providers::openai;
-use opencode_ai::{Client, JsonSchema, Model, Request, Result, StreamEvent, Tool};
+// #region docs
+use opencode_ai::providers::openai::OpenAi;
+use opencode_ai::{Client, JsonSchema, Request, Result, Tool};
 use serde::{Deserialize, Serialize};
+// #endregion
+use opencode_ai::{Model, StreamEvent};
 
+// #region docs
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct WeatherInput {
@@ -14,6 +18,7 @@ struct WeatherInput {
 struct WeatherOutput {
     celsius: i32,
 }
+// #endregion
 
 pub async fn run(client: &Client, model: Model) -> Result<String> {
     // #region loop
@@ -54,9 +59,30 @@ pub async fn run(client: &Client, model: Model) -> Result<String> {
     Ok(result.message.text())
 }
 
+#[expect(dead_code)]
+async fn docs_example() -> Result<()> {
+    // #region docs
+    let client = Client::default_http();
+    let model = OpenAi::from_env().model("gpt-4.1-mini");
+    let weather = Tool::typed::<WeatherInput>("weather", "Get the current temperature for a city.")
+        .execute(|input, _ctx| async move {
+            Ok(WeatherOutput {
+                celsius: if input.city == "Paris" { 18 } else { 25 },
+            })
+        });
+
+    let result = client
+        .agent_loop(Request::prompt(model, "How warm is Paris?").tools([weather]))
+        .collect()
+        .await?;
+    println!("{}", result.message.text());
+    // #endregion
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
-    let model = openai::OpenAi::from_env().model("gpt-4.1-mini");
+    let model = OpenAi::from_env().model("gpt-4.1-mini");
     let answer = run(&Client::default_http(), model).await?;
     println!("{answer}");
     Ok(())
@@ -67,7 +93,7 @@ mod tests {
     use std::sync::Arc;
 
     use opencode_ai::Client;
-    use opencode_ai::providers::openai;
+    use opencode_ai::providers::openai::OpenAi;
     use opencode_ai_replay::{CassetteTransport, ReplayOptions};
 
     use super::run;
@@ -80,9 +106,7 @@ mod tests {
             .transport(Arc::new(transport.clone()))
             .build()
             .unwrap();
-        let model = openai::OpenAi::from_env()
-            .api_key("fixture")
-            .model("gpt-4.1-mini");
+        let model = OpenAi::from_env().api_key("fixture").model("gpt-4.1-mini");
 
         let answer = run(&client, model).await.unwrap();
         assert!(!answer.is_empty());

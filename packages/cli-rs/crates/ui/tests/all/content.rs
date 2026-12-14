@@ -1,7 +1,7 @@
 use indexmap::IndexMap;
 use opencode_parity::{Fixture, compare, fixtures_dir};
-use opencode_ui::theme::{Catalog, TerminalColors, Theme, ThemeMode, from_hex, generate_system};
-use opencode_ui::{code, diff, markdown};
+use opencode_tui_ui::theme::{Catalog, TerminalColors, Theme, ThemeMode, from_hex, generate_system};
+use opencode_tui_ui::{code, diff, markdown};
 use opentui::native::Capture;
 use opentui::prelude::*;
 use opentui::style::Attributes;

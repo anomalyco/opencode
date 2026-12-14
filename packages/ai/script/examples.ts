@@ -47,12 +47,17 @@ export const snippets = () =>
 
 const regions = (text: string) => {
   const lines = text.split("\n")
+  const marker = /^\s*\/\/ #(?:region|endregion)\b/
   return lines.flatMap((line, index) => {
     const id = /^\s*\/\/ #region (\S+)/.exec(line)?.[1]
     if (id === undefined) return []
-    const end = lines.findIndex((next, at) => at > index && /^\s*\/\/ #endregion/.test(next))
+    const end = lines.findIndex((next, at) => {
+      if (at <= index) return false
+      const match = /^\s*\/\/ #endregion(?:\s+(\S+))?\s*$/.exec(next)
+      return match !== null && (match[1] === undefined || match[1] === id)
+    })
     if (end === -1) throw new Error(`Region ${id} has no #endregion`)
-    return [{ id, code: dedent(lines.slice(index + 1, end)) }]
+    return [{ id, code: dedent(lines.slice(index + 1, end).filter((l) => !marker.test(l))) }]
   })
 }
 

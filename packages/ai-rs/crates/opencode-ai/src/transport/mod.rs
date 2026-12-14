@@ -29,20 +29,18 @@ use crate::error::{
 };
 use crate::schema::options::TimeoutConfig;
 
-#[cfg(test)]
-#[allow(unused_imports)]
+#[cfg(any(test, proto_anthropic_messages, feature = "openai-responses"))]
+pub(crate) use continuation::ChannelCheckpoint;
+pub(crate) use continuation::Continuation;
+#[cfg(any(test, proto_anthropic_messages))]
+pub(crate) use continuation::ContinuationAttempt;
+#[cfg(all(test, feature = "anthropic"))]
 pub(crate) use continuation::MemoryContinuation;
-#[allow(unused_imports)]
-pub(crate) use continuation::{ChannelCheckpoint, Continuation, ContinuationAttempt};
 #[cfg(feature = "reqwest-transport")]
 pub use reqwest_transport::ReqwestTransport;
 #[cfg(feature = "websocket")]
 pub use websocket::TungsteniteConnector;
-#[allow(unused_imports)]
-pub(crate) use websocket::{
-    ChannelCreate, ChannelMode, ChannelObservation, WebSocketChannelDriver,
-    WebSocketChannelExchange, WebSocketChannelExecution, to_websocket_url,
-};
+pub(crate) use websocket::{WebSocketChannelDriver, WebSocketChannelExecution};
 pub use websocket::{
     WebSocketEvent, WebSocketEventType, WebSocketFallback, WebSocketHookContext, WebSocketPool,
     WebSocketPoolSettings, WebSocketSource,
@@ -284,6 +282,7 @@ impl ExecutedResponse {
             .map(String::as_str)
     }
 
+    #[cfg(any_media_modality)]
     pub fn http_context(&self) -> HttpContext {
         HttpContext {
             url: self.url.clone(),
@@ -302,6 +301,7 @@ impl ExecutedResponse {
     }
 
     /// Consume the response body into a UTF-8 string, enforcing chunk/total timeouts.
+    #[cfg(any(test, any_queued_media))]
     pub async fn text(self) -> Result<String> {
         let bytes = self.bytes().await?;
         Ok(String::from_utf8_lossy(&bytes).into_owned())

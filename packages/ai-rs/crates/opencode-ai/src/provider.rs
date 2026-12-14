@@ -351,12 +351,6 @@ impl ModelDefinition {
         self
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn native_defaults(mut self, defaults: NativeOptions) -> Self {
-        deep_merge_json(&mut self.native_defaults, defaults);
-        self
-    }
-
     /// Set limits.
     pub fn limits(mut self, limits: ModelLimits) -> Self {
         self.limits = Some(limits);
@@ -506,6 +500,7 @@ impl Model {
         self.0.api.supports_compaction(mechanism)
     }
 
+    #[cfg(proto_openai_chat)]
     pub(crate) fn with_capabilities_internal(mut self, capabilities: Capabilities) -> Self {
         Arc::make_mut(&mut self.0).capabilities = capabilities;
         self
@@ -792,6 +787,7 @@ impl Provider {
     }
 
     /// Resolve the default language model on a statically-guaranteed typed built-in provider.
+    #[cfg(any_provider)]
     pub(crate) fn expect_default_language_model(&self, model_id: impl Into<ModelId>) -> Model {
         self.try_model(model_id)
             .expect("typed built-in provider serves at least one language API")
@@ -801,6 +797,7 @@ impl Provider {
     ///
     /// Dynamic [`Provider`] callers use fallible `try_*` methods; only typed built-in provider
     /// handles (which only expose modalities/APIs they register) route through this helper.
+    #[cfg(any_provider)]
     pub(crate) fn expect_model_for_kind(
         &self,
         kind: ApiKind,
@@ -1043,7 +1040,7 @@ impl ProviderBuilder {
         self
     }
 
-    #[cfg_attr(not(feature = "deepinfra"), allow(dead_code))]
+    #[cfg(feature = "deepinfra")]
     pub(crate) fn base_url_transform(
         mut self,
         transform: impl Fn(&str) -> String + Send + Sync + 'static,
@@ -1121,7 +1118,11 @@ impl ProviderBuilder {
         self
     }
 
-    #[allow(dead_code)]
+    #[cfg(any(
+        feature = "azure",
+        feature = "amazon-bedrock",
+        feature = "google-vertex"
+    ))]
     pub(crate) fn native_defaults(mut self, defaults: NativeOptions) -> Self {
         deep_merge_json(&mut self.native_defaults, defaults);
         self

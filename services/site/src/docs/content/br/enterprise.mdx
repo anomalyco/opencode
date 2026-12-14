@@ -415,11 +415,12 @@ ID da equipe e os modelos que esse grupo pode usar:
 curl https://ai.company.example/team/new \
   -H "Authorization: Bearer $LITELLM_MASTER_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"team_id": "platform", "models": ["platform-coder", "platform-vision"]}'
+  -d '{"team_id": "platform", "models": ["claude-sonnet-5-5", "gpt-6-astra"]}'
 ```
 
-- Depois do login, o OpenCode lista apenas os modelos das equipes da pessoa. Uma requisição para outro modelo falha com
-  `team_model_access_denied` do LiteLLM.
+- Depois do login, o OpenCode lista os modelos da equipe da pessoa. Para quem está em várias equipes, o LiteLLM lista os
+  modelos de uma só equipe, mas as requisições podem usar os modelos de qualquer uma delas. Uma requisição para um
+  modelo que nenhuma das equipes da pessoa tem falha com `team_model_access_denied` do LiteLLM.
 - O LiteLLM cria o usuário no primeiro uso e contabiliza os gastos para o usuário e a equipe.
 - Dê uma equipe a cada grupo que fizer login. Quando nenhum dos grupos de uma pessoa corresponder a uma equipe, o LiteLLM listará todos os modelos, mas
   recusará requisições para todos eles.

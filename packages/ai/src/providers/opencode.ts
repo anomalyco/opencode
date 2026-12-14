@@ -71,8 +71,9 @@ export const opencode = Provider.make({
       SeedanceVideo.api.with({ baseURL: "https://opencode.ai/inference/byteplus/api/v3" }),
     ],
     transcription: OpenAITranscription.api,
-    // Every speech model, whoever makes it, speaks OpenAI's speech API at OpenCode's inference.
-    speech: OpenAISpeech.api,
+    // Every speech model, whoever makes it, speaks OpenAI's speech API at OpenCode's inference, which also takes a
+    // `language` that OpenAI's own rejects.
+    speech: { ...OpenAISpeech.api, protocol: { ...OpenAISpeech.protocol, unsupported: [] } },
     embedding: OpenAIEmbeddings.api.with<OpenAIEmbeddingOptions>({}),
     decision: [
       // TypeSafe's image opt-in header; text-only requests are unchanged with it.

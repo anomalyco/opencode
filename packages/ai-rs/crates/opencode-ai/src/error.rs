@@ -352,10 +352,6 @@ impl AiError {
     }
 
     /// Attach HTTP response context to this error if it does not already carry one.
-    #[cfg_attr(
-        not(any(feature = "image", feature = "speech", feature = "transcription")),
-        allow(dead_code)
-    )]
     pub(crate) fn with_http_context(mut self, context: HttpContext) -> Self {
         if self.0.http.is_none()
             && !matches!(

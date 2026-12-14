@@ -78,6 +78,8 @@ OpenCode is also available as a desktop application. Download it from [opencode.
 brew install --cask opencode-desktop
 ```
 
+To build OpenCode (Rune) from source or try `dev` desktop builds, see [`packages/desktop`](./packages/desktop).
+
 #### Installation Directory
 
 The install script installs OpenCode to `$HOME/.opencode/bin`.

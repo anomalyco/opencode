@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use opencode_ui::markdown::CodeBlockRenderers;
+use opencode_tui_ui::markdown::CodeBlockRenderers;
 use opentui::widget::{InlineContext, InlineSpan, Markdown};
 
 use crate::prelude::*;
@@ -92,7 +92,7 @@ impl Links {
     /// Draws the links: registers the inline hook, after the inline math renderer of `renderers`.
     pub fn hook(&self, tui: &Tui, renderers: &CodeBlockRenderers) {
         let (weak, used) = (tui.weak(), self.used.clone());
-        opencode_ui::markdown::inline_hook(&self.markdown, renderers, move |spans, cx| match weak.upgrade() {
+        opencode_tui_ui::markdown::inline_hook(&self.markdown, renderers, move |spans, cx| match weak.upgrade() {
             Some(tui) => link_spans(&tui, Some(&used), spans, cx),
             None => spans,
         });

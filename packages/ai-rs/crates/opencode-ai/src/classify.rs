@@ -240,12 +240,48 @@ pub fn aws_error_type(value: Option<&str>) -> Option<String> {
     Some(shape.to_owned())
 }
 
+/// Google/Vertex streaming endpoints (e.g. `:streamRawPredict`) wrap `{ "error": {...} }`
+/// in a one-element JSON array.
+fn unwrap_error_array(value: &Value) -> Option<&serde_json::Map<String, Value>> {
+    let [only] = value.as_array()?.as_slice() else {
+        return None;
+    };
+    only.as_object()?.get("error")?.as_object()
+}
+
+fn push_error_object_codes(err: &serde_json::Map<String, Value>, out: &mut Vec<String>) {
+    let push_str = |v: Option<&Value>, out: &mut Vec<String>| {
+        if let Some(s) = v.and_then(Value::as_str) {
+            out.push(s.to_owned());
+        }
+    };
+    push_str(err.get("code"), out);
+    push_str(err.get("type"), out);
+    push_str(err.get("status"), out);
+    push_str(err.get("error_type"), out);
+    if let Some(details) = err.get("details").and_then(Value::as_array) {
+        for detail in details {
+            push_str(detail.as_object().and_then(|d| d.get("reason")), out);
+        }
+    }
+    if let Some(inner) = err.get("innererror").and_then(Value::as_object) {
+        push_str(inner.get("code"), out);
+    }
+    if let Some(metadata) = err.get("metadata").and_then(Value::as_object) {
+        push_str(metadata.get("error_type"), out);
+    }
+}
+
 /// Error codes carried by a provider JSON payload, preserving original case.
 pub fn provider_codes_from_value(value: &Value) -> Vec<String> {
-    let Some(obj) = value.as_object() else {
-        return Vec::new();
-    };
     let mut out = Vec::new();
+    if let Some(err) = unwrap_error_array(value) {
+        push_error_object_codes(err, &mut out);
+        return out;
+    }
+    let Some(obj) = value.as_object() else {
+        return out;
+    };
     let push_str = |v: Option<&Value>, out: &mut Vec<String>| {
         if let Some(s) = v.and_then(Value::as_str) {
             out.push(s.to_owned());
@@ -265,21 +301,7 @@ pub fn provider_codes_from_value(value: &Value) -> Vec<String> {
     push_str(obj.get("error_type"), &mut out);
 
     if let Some(err) = obj.get("error").and_then(Value::as_object) {
-        push_str(err.get("code"), &mut out);
-        push_str(err.get("type"), &mut out);
-        push_str(err.get("status"), &mut out);
-        push_str(err.get("error_type"), &mut out);
-        if let Some(details) = err.get("details").and_then(Value::as_array) {
-            for detail in details {
-                push_str(detail.as_object().and_then(|d| d.get("reason")), &mut out);
-            }
-        }
-        if let Some(inner) = err.get("innererror").and_then(Value::as_object) {
-            push_str(inner.get("code"), &mut out);
-        }
-        if let Some(metadata) = err.get("metadata").and_then(Value::as_object) {
-            push_str(metadata.get("error_type"), &mut out);
-        }
+        push_error_object_codes(err, &mut out);
     }
     if let Some(resp) = obj.get("response").and_then(Value::as_object) {
         if let Some(rerr) = resp.get("error").and_then(Value::as_object) {
@@ -312,12 +334,15 @@ pub fn reported_code(body: Option<&str>, http: Option<&HttpContext>) -> Option<S
 /// Extract a human-readable provider error message from common JSON error layouts.
 pub fn provider_error_message(body: &str) -> Option<String> {
     let value: Value = serde_json::from_str(body).ok()?;
-    let obj = value.as_object()?;
     let non_empty = |v: Option<&Value>| {
         v.and_then(Value::as_str)
             .filter(|s| s.chars().any(|c| !c.is_whitespace()))
             .map(str::to_owned)
     };
+    if let Some(err) = unwrap_error_array(&value) {
+        return non_empty(err.get("message"));
+    }
+    let obj = value.as_object()?;
     if let Some(msg) = non_empty(
         obj.get("error")
             .and_then(Value::as_object)
@@ -911,5 +936,40 @@ mod tests {
             parse_retry_after_ms_at(&headers, 1_792_567_685_000),
             Some(0)
         );
+    }
+
+    #[test]
+    fn unwraps_array_wrapped_google_error_bodies() {
+        let quota_msg = "Quota exceeded for aiplatform.googleapis.com/global_online_prediction_requests_per_base_model";
+        let quota_body = format!(
+            r#"[{{"error":{{"code":429,"message":"{quota_msg}","status":"RESOURCE_EXHAUSTED"}}}}]"#
+        );
+        assert_eq!(
+            provider_error_message(&quota_body).as_deref(),
+            Some(quota_msg)
+        );
+        let quota_err = classify(Some(429), &quota_body, BTreeMap::new());
+        assert!(matches!(
+            quota_err.reason(),
+            AiErrorReason::QuotaExceeded { .. }
+        ));
+        assert_eq!(quota_err.message(), quota_msg);
+        assert_eq!(quota_err.code(), Some("RESOURCE_EXHAUSTED"));
+
+        let auth_body = r#"[{"error":{"code":400,"message":"API key not valid.","status":"INVALID_ARGUMENT","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"API_KEY_INVALID"}]}}]"#;
+        let auth_err = classify(Some(400), auth_body, BTreeMap::new());
+        assert!(matches!(auth_err.reason(), AiErrorReason::Authentication));
+        assert_eq!(auth_err.message(), "API key not valid.");
+        assert_eq!(auth_err.code(), Some("INVALID_ARGUMENT"));
+
+        for ignored in [
+            "[]",
+            r#"[{"message":"outer"}]"#,
+            r#"[{"error":"plain"}]"#,
+            r#"[{"error":{"message":"a"}},{"error":{"message":"b"}}]"#,
+        ] {
+            assert_eq!(provider_error_message(ignored), None);
+            assert!(provider_codes_from_str(ignored).is_empty());
+        }
     }
 }

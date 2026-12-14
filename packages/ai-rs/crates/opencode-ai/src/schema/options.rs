@@ -381,12 +381,19 @@ impl CacheHint {
     }
 
     /// Format `self.ttl` as the canonical wire TTL string, when set.
+    #[cfg(any(
+        test,
+        proto_anthropic_messages,
+        proto_openai_chat,
+        feature = "amazon-bedrock"
+    ))]
     pub(crate) fn ttl_wire(&self) -> Option<String> {
         self.ttl.map(format_cache_ttl)
     }
 }
 
 /// Check whether `value` matches the models.dev cache TTL grammar (`^\d+(ms|s|m|h|d)$`).
+#[cfg(any(test, proto_anthropic_messages))]
 pub(crate) fn is_valid_cache_ttl(value: &str) -> bool {
     let suffix_len = if value.ends_with("ms") {
         2

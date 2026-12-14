@@ -40,15 +40,17 @@ or one of the legacy **Codex** sign-in methods. Usage counts against your plan, 
 
 ### Context limits
 
-By default, OpenCode caps the context window for these sign-ins below each model's real limit. The caps match the
-defaults in Codex, so your plan usage is consumed at a similar rate as it would be in other OpenAI products.
+With a ChatGPT or legacy Codex sign-in, OpenCode follows Codex's default input limits: 272,000 tokens for Astra and models
+before GPT-6.1, and 500,000 for other GPT-6.1 and newer models.
 
-| Model                 | Input limit |
-| --------------------- | ----------- |
-| GPT-6.1 Sol and newer | 500,000     |
-| Older models          | 272,000     |
+Direct OpenAI API keys also use Codex's 500,000-token input window for GPT-6.1 and newer Sol and Terra models.
+OpenAI's long-context API rates still apply above 272,000 input tokens.
 
-To opt out, disable the cap plugin in your config. The `-` prefix turns off a built-in plugin; all other plugins stay
+For other GPT API models and providers such as Zen and OpenRouter, OpenCode caps input at the first context
+length where the provider's catalog prices increase. Models without a recorded price increase, such as GPT-4.1,
+keep their catalog limits. Automatic compaction starts before the input limit to leave room for the next step.
+
+To opt out across providers, disable the cap plugin in your config. The `-` prefix turns off a built-in plugin; all other plugins stay
 enabled.
 
 ```jsonc title="opencode.jsonc"
@@ -330,6 +332,7 @@ ID sent to the provider.
 | `type` | What the model produces: `chat`, `decision`, `image`, `video`, `realtime`, `embedding` or `transcription`. Defaults to `chat`; only chat models are offered for sessions. Realtime models that answer in speech are offered for voice, and set to `disabled: true` they aren't. |
 | `releaseDate` | Release date as `YYYY-MM-DD` or `YYYY-MM`. |
 | `package` | Runtime override for this model. A transcription model names its transcription protocol, such as `@opencode/ai/protocols/openai-transcription`; a realtime model takes none, since voice sessions start through its API. |
+| `realtime` | Voice protocol (`openai-realtime`, `openai-live`, `xai-realtime`, or `gemini-live`), optional supported `transports` (`webrtc`, `websocket`), and optional WebSocket `auth` mode (`ephemeral`, `none`, or `direct`) for custom gateway or local realtime models. |
 | `settings` | Model-level OpenCode controls and package-specific JSON settings. |
 | `headers` | Additional string-valued request headers. |
 | `body` | Additional JSON request body fields. |
@@ -388,6 +391,9 @@ select both explicitly.
 az login --tenant TENANT_ID
 az account set --subscription NAME_OR_ID
 ```
+
+To have people sign in with your company's Entra ID instead of the Azure CLI, see
+[Microsoft Foundry](/enterprise#microsoft-foundry).
 
 Instead of configuration, `AZURE_RESOURCE_NAME` supplies the resource name to the OpenCode server. The legacy
 `AZURE_COGNITIVE_SERVICES_RESOURCE_NAME` variable also works.
@@ -518,7 +524,7 @@ gcloud auth application-default login
 
 OpenCode also resolves the project from `GOOGLE_VERTEX_PROJECT`, `GOOGLE_CLOUD_PROJECT`, `GCP_PROJECT`, or
 `GCLOUD_PROJECT`, in that order. It resolves the location from `GOOGLE_VERTEX_LOCATION`, `GOOGLE_CLOUD_LOCATION`, or
-`VERTEX_LOCATION`, and defaults to `us-central1`.
+`VERTEX_LOCATION`, and defaults to `global`, which serves the most models.
 
 ```bash
 GOOGLE_CLOUD_PROJECT=my-project GOOGLE_VERTEX_LOCATION=europe-west4 opencode --standalone
@@ -535,6 +541,8 @@ opencode --standalone
 
 Use the single `google-vertex` provider ID for Gemini, Anthropic, and OpenAI-compatible Vertex catalog models. The old
 `google-vertex-anthropic` provider ID is unavailable in V2.
+
+To send a company sign-in's token instead of ADC, see [Vertex AI](/enterprise#vertex-ai).
 
 ## Copilot
 
@@ -565,7 +573,8 @@ Advanced plugin in its default OpenAI format. Use the route's URL as Kong serves
 `/connect`, select Kong AI Gateway, and enter the route URL and your key; the URL is skipped when config or
 `KONG_BASE_URL` sets it. You can also provide `KONG_API_KEY` to the OpenCode server. The key goes in the `apikey` header
 that Kong's [key-auth](https://developer.konghq.com/plugins/key-auth/) plugin reads by default; for a route whose
-`key_names` name another header, set that header in `headers` instead of saving a key.
+`key_names` name another header, set that header in `headers` instead of saving a key. A `kong` provider that sets its
+own `package`, as one written before Kong support had to, keeps sending its key as `Authorization: Bearer`.
 
 Kong has no endpoint that lists models. When a route answers `GET <route>/models` with an OpenAI model list, as Kong's
 guides set up for clients that need one, OpenCode adds those models and refreshes them every 10 minutes. Otherwise list
@@ -649,6 +658,50 @@ LM Studio and vLLM also have built-in local discovery. Their default endpoints a
 LM Studio discovers language models from `/api/v1/models`. vLLM checks `/health` before reading `/v1/models`; its
 discovery cannot infer tool support, so discovered vLLM models start with tools disabled. For another OpenAI-compatible
 runtime, use the [custom provider](#custom) recipe and list its models explicitly.
+
+## Bifrost
+
+<Callout type="warning">
+  Bifrost support is experimental and may change in any release. It's on in development builds; in releases, turn it on
+  with `"experimental": { "bifrost": true }` or `OPENCODE_FLAGS=bifrost`.
+</Callout>
+
+Run `/connect`, select Bifrost, and enter your [Bifrost](https://docs.getbifrost.ai) gateway's URL, such as
+`http://localhost:8080`, with or without `/v1`, and a [virtual key](https://docs.getbifrost.ai/features/governance/virtual-keys).
+The URL is skipped when config or `BIFROST_BASE_URL` sets it. You can also provide `BIFROST_API_KEY` to the OpenCode
+server, or set them in config, where the URL includes `/v1`. A gateway that doesn't enforce virtual keys works with the
+URL alone.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "experimental": { "bifrost": true },
+  "providers": {
+    "bifrost": {
+      "settings": {
+        "baseURL": "https://bifrost.example.com/v1",
+        "apiKey": "{env:BIFROST_API_KEY}",
+      },
+      "headers": { "x-bf-dim-team": "platform" },
+    },
+  },
+}
+```
+
+OpenCode lists the models the virtual key may use from `/v1/models` by Bifrost's ID, such as `bifrost/openai/gpt-5.2`,
+with the context and output limits and prices Bifrost reports, which its budgets use. Tool, image and reasoning support
+come from the same model on models.dev; a model models.dev doesn't know keeps tool calling on, and embedding, image and
+audio models are left out. The list refreshes every 10 minutes and when the key or config changes, and the last list
+stays during an outage. Override a model under `models`; your values win.
+
+The key goes in Bifrost's `x-bf-vk` header, which also takes keys without the `sk-bf-` prefix. Discovery sends the same
+headers as chat requests. A rejected key shows as needing a new key in `/connect`, and Bifrost's refusals, such as a
+model outside the key's allow-list, say what to change. Budget and rate limits come back as Bifrost words them.
+
+Bifrost Enterprise also accepts a token from your identity provider in place of a virtual key. Define the identity under
+`identities` (see [company sign-in](/enterprise#company-sign-in)) and name it as the provider's `identity`: `/connect` then
+offers only its sign-in, discovery and chat send its token as the bearer token, and while it is signed out the discovered
+models are hidden. Open-source Bifrost doesn't validate these tokens.
 
 ## Portkey
 
@@ -812,8 +865,9 @@ OpenCode reads the proxy's `/v1/model/info` and adds its chat models with their 
 image and PDF input, reasoning efforts, and prices. Embedding, image, audio and other non-chat models are left out. Tools
 and images stay off for a model unless LiteLLM reports them. Claude models get Anthropic prompt-cache breakpoints. When a
 model name has several deployments, OpenCode uses the smallest limits among them. A key that may not read model info
-falls back to `/v1/models`, which gives limits but no capabilities. Without a cache price, cached tokens are priced as
-input. The list refreshes every 10 minutes and when the key or config changes, and the last list stays during an outage.
+falls back to `/v1/models`, which gives limits but no capabilities, so models you list under `models` keep their own.
+Without a cache price, cached tokens are priced as input. The list refreshes every 10 minutes and when the key or config
+changes, and the last list stays during an outage.
 
 Override a discovered model under `models`; your values win and the rest comes from LiteLLM. LiteLLM reports no type
 for some image models, so disable one that shows up as a chat model:

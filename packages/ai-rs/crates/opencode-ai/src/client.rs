@@ -10,10 +10,12 @@ use futures_util::StreamExt;
 use crate::api::{ApiImpl, CompiledRequest, LanguageProtocol};
 use crate::async_tools::apply_async_tools;
 use crate::error::{AiError, AiErrorReason, Result};
-use crate::generation::{Clock, SystemClock};
 use crate::loop_runner::{
     Collected, LoopOptions, drive_loop, incomplete_answer_error, single_step_stream,
 };
+use crate::media::job::Clock;
+#[cfg(any_queued_media)]
+use crate::media::job::SystemClock;
 use crate::protocols::prepare::{
     apply_cache_policy, apply_effort_updates, normalize_tool_history, plan_tool_updates,
     tools_update,
@@ -68,8 +70,7 @@ impl RunOptions {
         self
     }
 
-    #[cfg(test)]
-    #[cfg_attr(not(feature = "anthropic"), allow(dead_code))]
+    #[cfg(all(test, feature = "anthropic"))]
     pub(crate) fn continuation(mut self, continuation: Arc<dyn Continuation>) -> Self {
         self.continuation = Some(continuation);
         self
@@ -99,6 +100,7 @@ enum ClientBackend {
 
 struct ClientInner {
     backend: ClientBackend,
+    #[cfg(any_queued_media)]
     clock: Arc<dyn Clock>,
     disposed: AtomicBool,
 }
@@ -155,6 +157,7 @@ impl Client {
         Self {
             inner: Arc::new(ClientInner {
                 backend: ClientBackend::Test(backend),
+                #[cfg(any_queued_media)]
                 clock: Arc::new(SystemClock),
                 disposed: AtomicBool::new(false),
             }),
@@ -193,18 +196,7 @@ impl Client {
         }
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn websocket_connector(&self) -> Option<&Arc<dyn WebSocketConnector>> {
-        match &self.inner.backend {
-            ClientBackend::Live {
-                websocket: Some(WebSocketSource::Connector(c)),
-                ..
-            } => Some(c),
-            _ => None,
-        }
-    }
-
-    #[cfg_attr(not(any(feature = "image", feature = "video")), allow(dead_code))]
+    #[cfg(any_queued_media)]
     pub(crate) fn clock(&self) -> &Arc<dyn Clock> {
         &self.inner.clock
     }
@@ -997,6 +989,7 @@ pub struct ClientBuilder {
     middlewares: Vec<Arc<dyn HttpMiddleware>>,
     websocket: Option<WebSocketSource>,
     websocket_pool_settings: Option<WebSocketPoolSettings>,
+    #[cfg(any_queued_media)]
     clock: Option<Arc<dyn Clock>>,
 }
 
@@ -1050,7 +1043,14 @@ impl ClientBuilder {
 
     /// Inject a custom [`Clock`] for deterministic polling, retry backoff, and URL expiry.
     pub fn clock(mut self, clock: Arc<dyn Clock>) -> Self {
-        self.clock = Some(clock);
+        #[cfg(any_queued_media)]
+        {
+            self.clock = Some(clock);
+        }
+        #[cfg(not(any_queued_media))]
+        {
+            let _ = (&mut self, clock);
+        }
         self
     }
 
@@ -1087,6 +1087,7 @@ impl ClientBuilder {
                     websocket,
                     owned_websocket_pool,
                 },
+                #[cfg(any_queued_media)]
                 clock: self.clock.unwrap_or_else(|| Arc::new(SystemClock)),
                 disposed: AtomicBool::new(false),
             }),

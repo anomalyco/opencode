@@ -18,8 +18,8 @@ use opencode_plugin::claim::{Shown, ledger, mounted};
 use opencode_plugin::node::{self, Act};
 use opencode_tui::Deps;
 use opencode_tui::plugins::host::host;
-use opencode_ui::markdown::CodeBlockRenderers;
-use opencode_ui::theme::Theme;
+use opencode_tui_ui::markdown::CodeBlockRenderers;
+use opencode_tui_ui::theme::Theme;
 use opentui::input::MouseEventKind;
 use opentui::prelude::*;
 use opentui::testing::{Capture, TestApp};
@@ -491,15 +491,15 @@ impl World {
 }
 
 /// `node` mounted fresh, `width` by `height`, in `theme`: ABI 1.x nodes through `node::add`, the host's mount path
-/// for plugin claims of 1.x, and Markdown as `opencode_ui` draws it. No reconcile. Also the rows it takes.
+/// for plugin claims of 1.x, and Markdown as `opencode_tui_ui` draws it. No reconcile. Also the rows it takes.
 fn fresh(node: &v2::Node, width: u16, height: u16, theme: &Theme) -> (Capture, u32) {
     let app = TestApp::new(width, height);
     let parent = View::new(&app).column().width(Length::percent(100.0));
     app.root().add(&parent);
     let act: Act = Rc::new(|_| {});
-    let syntax = opencode_ui::code::syntax_theme(theme);
+    let syntax = opencode_tui_ui::code::syntax_theme(theme);
     let markdown = |text: &str| {
-        opencode_ui::markdown::view(&app, theme, &syntax, &CodeBlockRenderers::default(), true, false)
+        opencode_tui_ui::markdown::view(&app, theme, &syntax, &CodeBlockRenderers::default(), true, false)
             .set_markdown(text)
             .as_any()
     };

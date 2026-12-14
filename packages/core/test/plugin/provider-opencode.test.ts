@@ -29,6 +29,7 @@ import { PluginHost } from "@opencode/core/plugin/host"
 import { OpenAIPlugin } from "@opencode/core/plugin/provider/openai"
 import { OpencodePlugin } from "@opencode/core/plugin/provider/opencode"
 import { Provider } from "@opencode/core/provider"
+import { UsageLimits } from "@opencode/core/usage-limits"
 import { Session } from "@opencode/core/session"
 import { Skill } from "@opencode/core/skill"
 import { WebSearch } from "@opencode/core/websearch"
@@ -1465,6 +1466,95 @@ describe("OpencodePlugin", () => {
       expect(state.requests).toBe(2)
     }),
   )
+
+  // The Go usage body inference answers once a workspace subscribes.
+  const goUsage = {
+    usage: {
+      rolling: { status: "ok", percent: 1, resetsAt: "2026-10-24T17:00:00.000Z" },
+      weekly: { status: "ok", percent: 2, resetsAt: "2026-10-24T17:00:00.000Z" },
+      monthly: { status: "ok", percent: 3, resetsAt: "2026-10-24T17:00:00.000Z" },
+    },
+  }
+
+  /** A fake Console and inference origin whose Go usage and config the test decides, counting config fetches. */
+  const goConsole = (input: { go: boolean; config: boolean }) => {
+    const state = { ...input, configs: 0 }
+    const server = {
+      fetch: (request: Request) => {
+        const path = new URL(request.url).pathname
+        if (path === "/api/v2/config") {
+          state.configs++
+          return Response.json({ providers: state.config ? { "opencode-go": { name: "OpenCode Go" } } : {} })
+        }
+        if (path === "/zen/go/v1/usage") return state.go ? Response.json(goUsage) : new Response(null, { status: 403 })
+        if (path === "/api/policies/current-budgets") return Response.json([])
+        return new Response(null, { status: 404 })
+      },
+    }
+    return { server, state }
+  }
+
+  /** Signs a key in to the fake Console, which is also what usage limits read Go from. */
+  const signIn = Effect.fnUntraced(function* () {
+    yield* (yield* Credential.Service).create({
+      integrationID: Integration.ID.make("opencode"),
+      value: Credential.Key.make({
+        type: "key",
+        key: "secret",
+        metadata: { server: "https://console.test", orgID: "wrk_go" },
+      }),
+    })
+  })
+
+  it.effect("reloads the Console config once a minute while usage limits report Go the cached config lacks", () => {
+    const { server, state } = goConsole({ go: true, config: false })
+    return Effect.gen(function* () {
+      yield* signIn()
+      yield* addPlugin().pipe(inProcess(server))
+      expect(state.configs).toBe(1)
+
+      const limits = yield* UsageLimits.Service.pipe(Effect.provide(UsageLimits.layer))
+      yield* limits.get()
+      yield* eventually(
+        Effect.sync(() => state.configs),
+        (count) => count === 2,
+      )
+      expect(state.configs).toBe(2)
+
+      // Checkout polling reads again moments later; the window keeps the stale config from re-fetching every read.
+      yield* limits.get()
+      yield* drain
+      expect(state.configs).toBe(2)
+
+      yield* TestClock.adjust("1 minute")
+      yield* limits.get()
+      yield* eventually(
+        Effect.sync(() => state.configs),
+        (count) => count === 3,
+      )
+      expect(state.configs).toBe(3)
+    }).pipe(inProcess(server))
+  })
+
+  it.effect("leaves the Console config alone when it already lists Go", () => {
+    const { server, state } = goConsole({ go: true, config: true })
+    return Effect.gen(function* () {
+      yield* signIn()
+      yield* addPlugin().pipe(inProcess(server))
+      expect(state.configs).toBe(1)
+
+      const limits = yield* UsageLimits.Service.pipe(Effect.provide(UsageLimits.layer))
+      yield* limits.get()
+      yield* drain
+      expect(state.configs).toBe(1)
+
+      // Past the window the read may ask again, and the config still already lists Go.
+      yield* TestClock.adjust("1 minute")
+      yield* limits.get()
+      yield* drain
+      expect(state.configs).toBe(1)
+    }).pipe(inProcess(server))
+  })
 
   it.live("loads and executes hosted web search from the connected OpenCode server", () =>
     Effect.acquireUseRelease(

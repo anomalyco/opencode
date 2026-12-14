@@ -52,7 +52,8 @@ export const register = Effect.fn("ClaudeProvider.register")(function* (
 
   yield* ctx.provider.transform((editor) => {
     const source = current.catalog.priceSource
-    const prices = source ? editor.get(source)?.models : undefined
+    // Subscriptions still use Anthropic’s family metadata, but never its API prices.
+    const catalog = editor.get(source ?? Provider.ID.anthropic)?.models
     editor.add({
       info: {
         id: ID,
@@ -60,7 +61,7 @@ export const register = Effect.fn("ClaudeProvider.register")(function* (
         activation: "auto",
         package: Provider.aisdk(PACKAGE),
       },
-      models: current.catalog.models.map((model) => toModel(model, prices)),
+      models: current.catalog.models.map((model) => toModel(model, catalog, !!source)),
     })
   })
 
@@ -161,27 +162,33 @@ function priceSource(account: AccountInfo, baseURL: string | undefined) {
 // doesn't is a raw ID (`us.anthropic.claude-opus-4-6-v1` on Bedrock, Vertex or Foundry), a name the user set in
 // `ANTHROPIC_DEFAULT_*_MODEL_NAME`, or one Anthropic's server sent, and stays as Claude Code gave it.
 const FAMILY_LABEL = /^(Opus|Sonnet|Haiku|Fable|Mythos)\b/
+const FAMILY_ALIAS = new RegExp(FAMILY_LABEL.source, "i")
 
 function modelName(label: string) {
   return FAMILY_LABEL.test(label) ? `Claude ${label}` : label
 }
 
-function toModel(model: CatalogModel, prices: ReadonlyMap<string, Model.Info> | undefined): Model.Info {
+function toModel(
+  model: CatalogModel,
+  catalog: ReadonlyMap<string, Model.Info> | undefined,
+  billable: boolean,
+): Model.Info {
   const defaults = Model.Info.default(ID, Model.ID.make(model.id))
   // The 1M context version's price tiers are on the base model
   const id = (model.resolvedModel ?? model.id).replace(/\[1m\]$/, "")
   // Mantle names models `anthropic.claude-…`, and Vertex lists current models as `claude-…@default`
-  const priced = prices?.get(id) ?? prices?.get(id.replace(/^anthropic\./, "")) ?? prices?.get(`${id}@default`)
+  const listed = catalog?.get(id) ?? catalog?.get(id.replace(/^anthropic\./, "")) ?? catalog?.get(`${id}@default`)
+  // A saved alias or provider-qualified ID may not have an exact catalog entry.
+  const family = FAMILY_ALIAS.exec(id.replace(/^.*\bclaude-(?:\d+-)*/, ""))?.[1] ?? FAMILY_ALIAS.exec(model.id)?.[1]
   return {
     ...defaults,
     name: modelName(model.name),
     // The SDK reports context windows before a prompt, but not output limits. 0 means unknown in OpenCode.
     limit: { context: model.contextWindow ?? defaults.limit.context, output: 0 },
-    // OpenCode picks the title model by family (Model.small).
-    family: model.id.includes("haiku") ? Model.Family.make("claude-haiku") : undefined,
+    family: listed?.family ?? (family ? Model.Family.make(`claude-${family.toLowerCase()}`) : undefined),
     capabilities: { tools: true, input: ["text", "image", "pdf"], output: ["text"] },
     variants: model.efforts.map((effort) => ({ id: Model.VariantID.make(effort), settings: { effort } })),
-    cost: priced?.cost ?? [],
+    cost: billable ? (listed?.cost ?? []) : [],
     // opencode keeps a deprecated model out of its pickers and still runs chats on it
     status: model.hidden ? "deprecated" : defaults.status,
   }

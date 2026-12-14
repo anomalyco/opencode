@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use opencode_ui::theme::ActionStates;
+use opencode_tui_ui::theme::ActionStates;
 use opentui::app::TimerId;
 use opentui::native::VideoInfo;
 use opentui::style::{Span, Style};

@@ -504,13 +504,15 @@ const layer = Layer.effect(
       const target = yield* subagent(owner, to.subagent, undefined, to.model)
       // The id is derived from the run too, so a retry adopts the child it already started instead of leaking one.
       // Like the subagent tool's children it inherits the parent's location and permissions, but it reports to no one.
-      const child = yield* sessions.create({
-        id: runSessionID(record.id, run.runCount + 1),
-        parentID: owner.id,
-        agent: target.agent.id,
-        model: target.model ?? target.agent.model ?? owner.model,
-        title: record.name,
-      })
+      const child = yield* sessions
+        .create({
+          id: runSessionID(record.id, run.runCount + 1),
+          parentID: owner.id,
+          agent: target.agent.id,
+          model: target.model ?? target.agent.model ?? owner.model,
+          title: record.name,
+        })
+        .pipe(Effect.catchTag("Session.FolderNotFoundError", (error) => new InvalidError({ reason: error.message })))
       // Session.create adopts an existing ID, even if its caller requested a different parent, agent or model.
       if (
         child.parentID !== owner.id ||

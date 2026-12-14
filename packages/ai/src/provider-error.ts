@@ -180,23 +180,29 @@ const SERVER_ERROR_TEXT =
 
 const Message = Schema.String.check(Schema.isPattern(/\S/))
 
-const messageAt = <Fields extends Schema.Struct.Fields>(
-  fields: Fields,
-  message: (body: Schema.Struct<Fields>["Type"]) => string,
-) =>
-  Schema.Struct(fields).pipe(
+const ErrorEnvelope = Schema.Struct({ error: Schema.Struct({ message: Message }) })
+
+const messageFrom = <S extends Schema.Top>(schema: S, message: (body: S["Type"]) => string) =>
+  schema.pipe(
     Schema.decodeTo(Schema.String, {
       decode: SchemaGetter.transform(message),
       encode: SchemaGetter.forbidden(() => "Provider error messages are decode-only"),
     }),
   )
 
+const messageAt = <Fields extends Schema.Struct.Fields>(
+  fields: Fields,
+  message: (body: Schema.Struct<Fields>["Type"]) => string,
+) => messageFrom(Schema.Struct(fields), message)
+
 // Common error body layouts that carry a human-readable message, in priority order.
 // Provider-specific layouts belong in their protocol.
 const decodeMessage = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Union([
-      messageAt({ error: Schema.Struct({ message: Message }) }, (body) => body.error.message),
+      messageFrom(ErrorEnvelope, (body) => body.error.message),
+      // Google/Vertex streaming endpoints (e.g. `:streamRawPredict`) wrap `{ error }` in a one-element array.
+      messageFrom(Schema.Tuple([ErrorEnvelope]), ([body]) => body.error.message),
       messageAt({ error: Message }, (body) => body.error),
       messageAt({ message: Message }, (body) => body.message),
       // AWS services
