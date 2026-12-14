@@ -201,6 +201,80 @@ describe("Host.resolve", () => {
     })
   })
 
+  it("bridges a legacy CommonJS GUI export to a ./gui-rune Psychoscript folder", async () => {
+    await using plugin = await fixture(
+      {
+        "package.json": JSON.stringify({
+          name,
+          exports: {
+            ".": "./dist/server.js",
+            "./gui-experimental": "./dist/gui-experimental.cjs",
+            "./gui-rune": "./gui/plugin.toml",
+          },
+        }),
+        "dist/server.js": source,
+        "dist/gui-experimental.cjs": source,
+        "gui/plugin.toml": 'id = "fixture-gui"\n',
+      },
+      true,
+    )
+    assert.deepEqual(Host.resolve(plugin.target), {
+      server: plugin.url("dist/server.js"),
+      tui: undefined,
+      rpc: undefined,
+      gui: { format: "psychoscript", manifest: plugin.url("gui/plugin.toml") },
+    })
+  })
+
+  it("keeps a legacy CommonJS GUI export when ./gui-rune is declared but missing", async () => {
+    await using plugin = await fixture(
+      {
+        "package.json": JSON.stringify({
+          name,
+          exports: {
+            ".": "./dist/server.js",
+            "./gui-experimental": "./dist/gui-experimental.cjs",
+            "./gui-rune": "./gui/missing.toml",
+          },
+        }),
+        "dist/server.js": source,
+        "dist/gui-experimental.cjs": source,
+      },
+      true,
+    )
+    assert.deepEqual(Host.resolve(plugin.target), {
+      server: plugin.url("dist/server.js"),
+      tui: undefined,
+      rpc: undefined,
+      gui: { format: "legacy-cjs", file: plugin.url("dist/gui-experimental.cjs") },
+    })
+  })
+
+  it("keeps a legacy CommonJS GUI export when ./gui-rune is not a Psychoscript manifest", async () => {
+    await using plugin = await fixture(
+      {
+        "package.json": JSON.stringify({
+          name,
+          exports: {
+            ".": "./dist/server.js",
+            "./gui-experimental": "./dist/gui-experimental.cjs",
+            "./gui-rune": "./dist/gui-rune.cjs",
+          },
+        }),
+        "dist/server.js": source,
+        "dist/gui-experimental.cjs": source,
+        "dist/gui-rune.cjs": source,
+      },
+      true,
+    )
+    assert.deepEqual(Host.resolve(plugin.target), {
+      server: plugin.url("dist/server.js"),
+      tui: undefined,
+      rpc: undefined,
+      gui: { format: "legacy-cjs", file: plugin.url("dist/gui-experimental.cjs") },
+    })
+  })
+
   it("resolves a local directory through its package.json exports, as the published package", async () => {
     await using plugin = await fixture({
       "package.json": JSON.stringify({

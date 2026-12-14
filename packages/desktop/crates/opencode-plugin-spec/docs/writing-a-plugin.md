@@ -81,6 +81,21 @@ module.exports = plugin.defineWindow((ctx) => {
 - Each `ctx.Add*` call adds a [contribution](api.md#contributions). The host withdraws it when the half goes away.
 - The halves share values through [`Contracts`](api.md#contracts): `Contracts.Provide("my-plugin", api)` in one, `Contracts.Use("my-plugin")` in the other.
 
+### Dual-host packages
+
+A package that must keep its Electron `./gui-experimental` CommonJS bundle can also export a Psychoscript folder at `./gui-rune`:
+
+```json
+{
+  "exports": {
+    "./gui-experimental": "./dist/gui-experimental.cjs",
+    "./gui-rune": "./gui/plugin.toml"
+  }
+}
+```
+
+Rune reads `./gui-rune` when `./gui-experimental` resolves to a legacy CommonJS bundle; Electron keeps using the bundle. Without `./gui-rune` the package behaves as before.
+
 ## 3. Build UI with `ui.*`
 
 ```js

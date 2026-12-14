@@ -114,6 +114,12 @@ function resolveGui(
         return {}
       }
       const gui = classifyGui(file)
+      if (gui?.format === "psychoscript") return { gui }
+      // Migration bridge: a package that still ships the Electron bundle may also export the
+      // Psychoscript folder. Only the new host reads this subpath.
+      const rune = entry(["gui-rune"])
+      const psychoscript = rune ? classifyGui(rune) : undefined
+      if (psychoscript?.format === "psychoscript") return { gui: psychoscript }
       return gui ? { gui } : { guiError: `Unsupported ./gui-experimental target: ${file}` }
     }
     const file = entry(["plugin.toml", "gui-experimental.cjs", "gui-experimental.js"])
