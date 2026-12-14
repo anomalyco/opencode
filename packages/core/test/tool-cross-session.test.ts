@@ -107,6 +107,33 @@ describe("cross-session tools", () => {
     }),
   )
 
+  it.effect("refuses a subagent prompting its parent or another ancestor", () =>
+    Effect.gen(function* () {
+      const { root, child, run } = yield* setup
+      const config = yield* Config.Test
+      const db = (yield* Database.Service).db
+      const parent = yield* root()
+      const subagent = yield* child(parent.id)
+      const prompt = (from: Session.ID, to: Session.ID) =>
+        run(from, `tools.opencode.session.prompt({ sessionID: "${to}", text: "hi" })`)
+      const refused = `Session ${parent.id} is a parent of this session. Report results through your normal final response instead.`
+
+      expect(yield* prompt(subagent.id, parent.id)).toContain(refused)
+      expect(yield* SessionInbox.list(db, parent.id)).toEqual([])
+
+      // A deeper descendant can't reach its grandparent either when the depth limit allows the call.
+      yield* config.setEntries([
+        new Document({
+          type: "document",
+          info: new Info({ experimental: new ConfigExperimental.Info({ subagent_depth: 3 }) }),
+        }),
+      ])
+      const nested = yield* child(subagent.id)
+      expect(yield* prompt(nested.id, parent.id)).toContain(refused)
+      expect(yield* SessionInbox.list(db, parent.id)).toEqual([])
+    }),
+  )
+
   it.effect("refuses a subagent caller at the subagent depth limit", () =>
     Effect.gen(function* () {
       const { root, child, run } = yield* setup

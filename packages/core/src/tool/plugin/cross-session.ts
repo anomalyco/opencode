@@ -146,6 +146,15 @@ export const Plugin = {
                 return yield* new ToolFailure({
                   message: `Session ${target.id} is a subagent. Send it follow-ups with the subagent tool instead.`,
                 })
+              // Subagents report to their parent through the normal final response, not session prompts.
+              let ancestor = from.parentID
+              while (ancestor !== undefined) {
+                if (ancestor === target.id)
+                  return yield* new ToolFailure({
+                    message: `Session ${target.id} is a parent of this session. Report results through your normal final response instead.`,
+                  })
+                ancestor = (yield* sessions.get(ancestor)).parentID
+              }
               yield* sessions.prompt({
                 sessionID: target.id,
                 text: input.text,
