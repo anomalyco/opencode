@@ -1444,6 +1444,11 @@ describe("SessionTransfer", () => {
       })
 
       expect((yield* transfer.export({ sessionID: source.id })).messages).toMatchObject([Expected.user("Settled")])
+      const first = yield* transfer.export({ sessionID: source.id, limit: 1, sanitize: true })
+      const running = yield* transfer.export({ sessionID: source.id, limit: 1, after: first.next })
+      expect(running.messages).toEqual([])
+      expect(running.next).toBeDefined()
+      expect(running.next).not.toBe(first.next)
     }),
   )
 

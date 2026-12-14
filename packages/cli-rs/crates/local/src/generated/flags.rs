@@ -3,6 +3,7 @@
 /// Every feature flag, in registry order.
 pub const FLAGS: &[&str] = &[
     "todo",
+    "export_system_prompt",
     "media_blob",
     "artifacts",
     "console_watches",
@@ -36,6 +37,7 @@ pub const OPT_IN_ONLY: &[&str] = &[
     "codemode_wait",
     "env_secrets",
     "model_speeds",
+    "export_system_prompt",
 ];
 
 /// Flags that stay off outside local and dev builds, whatever turns them on.

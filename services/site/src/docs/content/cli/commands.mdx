@@ -144,7 +144,19 @@ Export session data as JSON.
 $ opencode session export ses_4f2a1c
 ```
 
-Redact sensitive transcript and file data when exporting.
+To include system prompts in JSON exports, enable recording in `opencode.json` **before** sending a prompt:
+
+```json
+{
+  "experimental": {
+    "export_system_prompt": true
+  }
+}
+```
+
+OpenCode records the system text passed to the model adapter after plugins run. The optional `systemPrompts` array contains the first recorded prompt and each change. Each entry has the assistant `messageID` where it took effect and the ordered text `parts`. Earlier prompts aren't reconstructed. Importing the transcript doesn't replay these instructions.
+
+System prompts can include private instructions and local paths. Recording is off by default. Use `--sanitize` to omit recorded prompts and redact sensitive transcript and file data.
 
 ```bash
 $ opencode session export ses_4f2a1c --sanitize

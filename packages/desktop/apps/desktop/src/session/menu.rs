@@ -44,6 +44,10 @@ impl SessionMenuHost for App {
         fn record_inbox_shown(&mut self);
     }
 
+    fn export_system_prompt(&self, id: &str) -> bool {
+        crate::session::meta::flags::flag(self, id, "export_system_prompt")
+    }
+
     fn session(&self, id: &str) -> Option<&SessionInfo> {
         App::session(self, id)
             .or_else(|| self.inbox_archived().iter().find(|a| a.id == id))

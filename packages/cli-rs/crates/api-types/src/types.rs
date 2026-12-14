@@ -3108,13 +3108,26 @@ pub type ExperimentalSessionImportOutput = SessionInfo;
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExperimentalSessionExportInput {
     pub session_id: SessionID,
+    pub limit: Option<i64>,
+    pub after: Option<SessionMessageID>,
     pub sanitize: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionTransferDataSystemPromptsItem {
+    #[serde(rename = "messageID")]
+    pub message_id: SessionMessageID,
+    pub parts: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct SessionTransferData {
     pub info: SessionInfo,
     pub messages: Vec<SessionMessageInfo>,
+    #[serde(rename = "systemPrompts", default, skip_serializing_if = "Option::is_none")]
+    pub system_prompts: Option<Vec<SessionTransferDataSystemPromptsItem>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<SessionMessageID>,
 }
 
 /// Output of `Client::experimental_session_export`.
@@ -14681,6 +14694,8 @@ pub struct ConfigEntryDocumentInfoExperimental {
     pub all_flags: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub todo: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub export_system_prompt: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media_blob: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

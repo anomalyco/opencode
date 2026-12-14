@@ -62,6 +62,9 @@ pub trait SessionMenuHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlay
     /// Session menu state (tracked write — callers only invoke when mutating).
     fn menus_mut(&mut self) -> &mut Menus;
 
+    /// Whether this session's location opts into recording and exporting system prompts.
+    fn export_system_prompt(&self, id: &str) -> bool;
+
     /// Loaded sessions on the currently checked-out server.
     fn sessions(&self) -> &[SessionInfo] {
         &[]

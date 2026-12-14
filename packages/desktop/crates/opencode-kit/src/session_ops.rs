@@ -28,6 +28,8 @@ struct ShellBody<'a> {
 struct ExportPayload<'a> {
     info: &'a Value,
     messages: &'a [Value],
+    #[serde(rename = "systemPrompts", skip_serializing_if = "Vec::is_empty")]
+    system_prompts: Vec<Value>,
 }
 
 #[derive(Serialize)]
@@ -175,12 +177,12 @@ impl Server {
         self.write("POST", &format!("/api/session/{session}/compact"), Some(body)).map(|_| ())
     }
 
-    /// What Desktop's Export saves: `{ info, messages }`, the messages oldest first in pages of
+    /// Exports session info, messages and optional prompt changes, oldest first in pages of
     /// 200, with the file name it gives it. Shrinks page `limit` (`200 -> 50 -> 10 -> 1`, raising
     /// the single-message inline budget to `SINGLE_MESSAGE_INLINE_LIMIT` at `limit == 1`) when a
     /// screenshot-heavy page exceeds `MESSAGE_INLINE_LIMIT` (32 MiB), without sending
     /// `X-OpenCode-Capabilities: experimental-media-uri` so exports stay self-contained.
-    pub fn export_session(&self, session: &str) -> Result<(String, String), WireError> {
+    pub fn export_session(&self, session: &str, prompts: bool) -> Result<(String, String), WireError> {
         let mut v = self.get_json(&format!("/api/session/{session}"), None, Duration::from_secs(60)).map(|(v, _)| v)?;
         let info = if let Some(data) = v.as_object_mut().and_then(|m| m.remove("data")) {
             data
@@ -188,15 +190,17 @@ impl Server {
             v
         };
         let mut messages = Vec::new();
+        let mut system_prompts = Vec::new();
         let mut cursor: Option<String> = None;
         let mut cursor_retried = false;
         'pages: loop {
             let mut page_limit: usize = 200;
             let (path, mut page) = loop {
-                // A cursor carries its order; the server refuses both together.
-                let path = match &cursor {
-                    Some(c) => format!("/api/session/{session}/message?limit={page_limit}&cursor={}", encode_component(c)),
-                    None => format!("/api/session/{session}/message?limit={page_limit}&order=asc"),
+                let path = match (prompts, &cursor) {
+                    (true, Some(c)) => format!("/api/experimental/session/{session}/export?limit={page_limit}&after={}", encode_component(c)),
+                    (true, None) => format!("/api/experimental/session/{session}/export?limit={page_limit}"),
+                    (false, Some(c)) => format!("/api/session/{session}/message?limit={page_limit}&cursor={}", encode_component(c)),
+                    (false, None) => format!("/api/session/{session}/message?limit={page_limit}&order=asc"),
                 };
                 match self.read_inline_page(&path, page_limit == 1) {
                     Ok(v) => break (path, v),
@@ -204,6 +208,7 @@ impl Server {
                         cursor = None;
                         cursor_retried = true;
                         messages.clear();
+                        system_prompts.clear();
                         continue 'pages;
                     }
                     Err(e) if matches!(e.kind, WireKind::TooLarge { .. } | WireKind::PartialOutput { .. }) && page_limit > 1 => {
@@ -216,17 +221,29 @@ impl Server {
                     Err(e) => return Err(e),
                 }
             };
-            let Some(rows) = page["data"].as_array_mut() else {
+            let rows = if prompts {
+                let Some(data) = page.get_mut("data") else {
+                    return Err(WireError::new("GET", &path, WireKind::Shape("missing export page".into())));
+                };
+                cursor = data["next"].as_str().map(str::to_owned);
+                if let Some(changes) = data.get_mut("systemPrompts").and_then(Value::as_array_mut) {
+                    system_prompts.append(changes);
+                }
+                data.get_mut("messages").and_then(Value::as_array_mut)
+            } else {
+                cursor = page["cursor"]["next"].as_str().map(str::to_owned);
+                page["data"].as_array_mut()
+            };
+            let Some(rows) = rows else {
                 return Err(WireError::new("GET", &path, WireKind::Shape("missing message list".into())));
             };
             messages.append(rows);
-            cursor = page["cursor"]["next"].as_str().map(str::to_owned);
             if cursor.is_none() {
                 break;
             }
         }
         let name = export_filename(&info, session);
-        let json = serde_json::to_string_pretty(&ExportPayload { info: &info, messages: &messages })
+        let json = serde_json::to_string_pretty(&ExportPayload { info: &info, messages: &messages, system_prompts })
             .map_err(|e| WireError::new("GET", &format!("/api/session/{session}/message"), WireKind::Other(e.to_string())))?;
         Ok((name, json))
     }

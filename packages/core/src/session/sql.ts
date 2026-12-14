@@ -106,6 +106,25 @@ export const SessionMessageTable = sqliteTable(
   ],
 )
 
+// Local export diagnostics only. Removing the assistant message also removes its recorded prompt.
+export const SessionSystemPromptTable = sqliteTable(
+  "session_system_prompt",
+  {
+    session_id: text().$type<SessionSchema.ID>().notNull(),
+    message_id: text()
+      .$type<SessionMessage.ID>()
+      .notNull()
+      .references(() => SessionMessageTable.id, { onDelete: "cascade" }),
+    seq: integer().notNull(),
+    hash: text().notNull(),
+    parts: text({ mode: "json" }).notNull().$type<readonly string[]>(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.session_id, table.seq] }),
+    index("session_system_prompt_message_idx").on(table.message_id),
+  ],
+)
+
 export const SessionPartTable = sqliteTable(
   "session_part",
   {

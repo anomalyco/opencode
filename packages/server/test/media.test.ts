@@ -161,6 +161,12 @@ it.live("serves stored media as refs only to clients that opt in while experimen
         expect(single).toMatchObject({ files: [{ uri: media(png) }, { data: text }, {}, {}] })
         expect(await plain.session.message.get({ sessionID, messageID: "msg_media_user" })).toEqual(user)
         expect((await opted.experimental.session.export({ sessionID })).messages).toEqual([user, assistant])
+        const first = await opted.experimental.session.export({ sessionID, limit: 1 })
+        expect(first.messages).toEqual([user])
+        expect(first.next).toBe(user.id)
+        const rest = await opted.experimental.session.export({ sessionID, after: first.next, limit: 50 })
+        expect(rest.messages).toEqual([assistant])
+        expect(rest.next).toBeUndefined()
 
         // The route serves raw bytes as downloads, with immutable caching and a 304; image types stay usable by <img>.
         const image = await handler(new Request(route(png)))

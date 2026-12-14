@@ -37,6 +37,7 @@ import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { aiClient } from "../../effect/app-node-platform.js"
 import { StepFailedError } from "../error.js"
 import { SessionRunnerRetry } from "./retry.js"
+import { SystemPromptHistory } from "../system-prompt-history.js"
 import { SessionStep } from "./step.js"
 import { PersistentPty } from "../../persistent-pty/index.js"
 import { ToolOutput } from "../../tool-output.js"
@@ -339,8 +340,9 @@ const layer = Layer.effect(
         const estimate = loaded === checked ? checkedEstimate : SessionCompaction.estimatePrompt(loaded)
         yield* compaction.precompute(Effect.succeed(loaded), estimate)
         const stepLimitReached = loaded.agent.info.steps !== undefined && step >= loaded.agent.info.steps
+        const stepFlags = yield* flags.all
         const endsTurnTool =
-          (yield* flags.enabled("codemode_agents")) &&
+          stepFlags.codemode_agents.enabled &&
           CodeModeAgents.sessionMarker(loaded.session.id, loaded.session.metadata)?.structured === true
             ? CodeModeAgents.OUTPUT_TOOL
             : undefined
@@ -394,6 +396,14 @@ const layer = Layer.effect(
             handoffPrepared: () => pty.handoffPrepared() || (flags.current().full_codemode.enabled && handoff.active()),
             sessionID,
             assistantMessageID,
+            recordSystemPrompt: stepFlags.export_system_prompt.enabled
+              ? SystemPromptHistory.capture(
+                  db,
+                  sessionID,
+                  assistantMessageID,
+                  prepared.request.system.map((part) => part.text),
+                )
+              : undefined,
             agent: loaded.agent.id,
             model: loaded.model,
             prepared: {

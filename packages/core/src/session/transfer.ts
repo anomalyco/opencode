@@ -23,6 +23,7 @@ import { SessionBlob } from "./blob.js"
 import { SessionEvent } from "./event.js"
 import { SessionMessage } from "./message.js"
 import { SessionProjector } from "./projector.js"
+import { SystemPromptHistory } from "./system-prompt-history.js"
 import { SessionMessageTable, SessionTable } from "./sql.js"
 
 export const Data = SessionTransfer.Data
@@ -43,6 +44,8 @@ export interface Interface {
   readonly export: (input: {
     sessionID: Session.ID
     sanitize?: boolean
+    limit?: number
+    after?: SessionMessage.ID
   }) => Effect.Effect<Data, Session.NotFoundError | Session.MessageDecodeError>
   readonly import: (input: {
     data: Data
@@ -65,11 +68,20 @@ const layer = Layer.effect(
 
     return Service.of({
       export: Effect.fn("SessionTransfer.export")(function* (input) {
-        const data = {
-          info: yield* sessions.get(input.sessionID),
-          messages: (yield* sessions.messages({ sessionID: input.sessionID, order: "asc" })).filter(isSettled),
-        }
-        return input.sanitize ? sanitize(data) : data
+        const info = yield* sessions.get(input.sessionID)
+        const rows = yield* sessions.messages({
+          sessionID: input.sessionID,
+          order: "asc",
+          limit: input.limit,
+          cursor: input.after ? { id: input.after, direction: "next" } : undefined,
+        })
+        // Advance past unsettled rows too, even when they fill an entire page.
+        const next = rows.length === input.limit ? { next: rows.at(-1)?.id } : {}
+        const data = { info, messages: rows.filter(isSettled), ...next }
+        if (input.sanitize) return { ...sanitize(data), ...next }
+        const ids = data.messages.filter((message) => message.type === "assistant").map((message) => message.id)
+        const systemPrompts = yield* SystemPromptHistory.list(db, input.sessionID, ids)
+        return systemPrompts.length ? { ...data, systemPrompts } : data
       }),
       import: Effect.fn("SessionTransfer.import")(function* (input) {
         const sessionID = input.data.info.id

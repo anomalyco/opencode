@@ -657,7 +657,7 @@ fn transcript(
     let client = tui.data.client().clone();
     let session = session.clone();
     async move {
-        let input = ExperimentalSessionExportInput { session_id: session, sanitize };
+        let input = ExperimentalSessionExportInput { session_id: session, sanitize, ..Default::default() };
         let mut body: Value = client.json(Client::experimental_session_export_call(&input)?).await?;
         Ok(body["data"].take())
     }

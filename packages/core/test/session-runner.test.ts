@@ -38,6 +38,7 @@ import { StepFailedError } from "@opencode/core/session/error"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionCompaction } from "@opencode/core/session/compaction"
 import { SessionInbox } from "@opencode/core/session/inbox"
+import { SessionTransfer } from "@opencode/core/session/transfer"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionModelTransport } from "@opencode/core/session/model-transport"
 import { Money } from "@opencode/schema/money"
@@ -67,6 +68,7 @@ import {
   SessionInboxTable,
   SessionMessageTable,
   SessionPartTable,
+  SessionSystemPromptTable,
   SessionTable,
 } from "@opencode/core/session/sql"
 import { InstructionEntry } from "@opencode/core/session/instruction-entry"
@@ -570,6 +572,7 @@ const layer = Layer.unwrap(
         SessionRunnerLLM.node,
         SessionExecution.node,
         Session.node,
+        SessionTransfer.node,
       ]),
       [
         TestDatabase.replacement,
@@ -1203,6 +1206,53 @@ describe("SessionRunnerLLM", () => {
         Expected.completedTool({ id: "call-location" }, { content: [Expected.text('{"answer":"HELLO"}')] }),
       ]),
     ])
+  })
+
+  scenario("exports only recorded changes to the system prompt after session hooks", function* (s) {
+    const transfer = yield* SessionTransfer.Service
+    const hooks = yield* PluginHooks.Service
+    const extra = ["uncaptured", "first prompt", "first prompt", "changed prompt"]
+    yield* hooks.register("session", "context", (event) =>
+      Effect.sync(() => {
+        event.system = [SystemPart.make("project instructions"), SystemPart.make(extra.shift() ?? "uncaptured")]
+      }),
+    )
+    yield* s.llm.push(TestLLM.text("before", "text-before"))
+    yield* s.runPrompt("before recording")
+    expect(yield* transfer.export({ sessionID })).not.toHaveProperty("systemPrompts")
+
+    s.experimental = new ConfigExperimental.Info({ export_system_prompt: true })
+    yield* s.llm.push(
+      TestLLM.text("one", "text-one"),
+      TestLLM.text("two", "text-two"),
+      TestLLM.text("three", "text-three"),
+    )
+    yield* s.runPrompt("first")
+    yield* s.runPrompt("second")
+    yield* s.runPrompt("third")
+
+    const raw = yield* transfer.export({ sessionID })
+    const assistants = raw.messages.filter((message) => message.type === "assistant")
+    expect(assistants).toHaveLength(4)
+    expect(raw.systemPrompts).toEqual([
+      { messageID: assistants[1]?.id, parts: ["project instructions", "first prompt"] },
+      { messageID: assistants[3]?.id, parts: ["project instructions", "changed prompt"] },
+    ])
+    const limit = raw.messages.findIndex((message) => message.id === assistants[1]?.id) + 1
+    const first = yield* transfer.export({ sessionID, limit })
+    expect(first.next).toBe(assistants[1]?.id)
+    expect(first.systemPrompts).toEqual(raw.systemPrompts?.slice(0, 1))
+    const rest = yield* transfer.export({ sessionID, after: first.next, limit: 200 })
+    expect(rest.next).toBeUndefined()
+    expect(rest.systemPrompts).toEqual(raw.systemPrompts?.slice(1))
+    expect([...first.messages, ...rest.messages]).toEqual([...raw.messages])
+    expect(JSON.stringify(raw.messages)).not.toContain("project instructions")
+    const sanitized = yield* transfer.export({ sessionID, sanitize: true })
+    expect(sanitized).not.toHaveProperty("systemPrompts")
+    expect(JSON.stringify(sanitized)).not.toContain("project instructions")
+
+    yield* s.session.remove(sessionID)
+    expect(yield* s.db.select().from(SessionSystemPromptTable).all()).toEqual([])
   })
 
   scenario("executes a tool renamed by a session context hook", function* (s) {

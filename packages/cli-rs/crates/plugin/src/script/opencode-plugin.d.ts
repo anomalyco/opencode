@@ -1474,6 +1474,7 @@ declare module "opencode:plugin" {
       codemode_vm?: boolean
       all_flags?: boolean
       todo?: boolean
+      export_system_prompt?: boolean
       media_blob?: boolean
       artifacts?: boolean
       console_watches?: boolean
@@ -4230,6 +4231,11 @@ declare module "opencode:plugin" {
   export type SessionTransferData = {
     info: SessionInfo
     messages: SessionMessageInfo[]
+    systemPrompts?: Array<{
+      messageID: SessionMessageID
+      parts: string[]
+    }>
+    next?: SessionMessageID
   }
 
   export type SessionUnarchived = _Event2<"session.unarchived", {
@@ -5372,6 +5378,8 @@ declare module "opencode:plugin" {
         }) => Promise<SessionContextUsageInfo>
         export: (input: {
           sessionID: string
+          limit?: number
+          after?: string
           sanitize?: boolean
         }) => Promise<SessionTransferData>
         import: (input: {
