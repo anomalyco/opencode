@@ -233,22 +233,29 @@ r2_credentials() {
   export AWS_DEFAULT_REGION=auto AWS_REQUEST_CHECKSUM_CALCULATION=when_required AWS_RESPONSE_CHECKSUM_VALIDATION=when_required
 }
 
-# Registers one artifact with the update server: publish_update <name> <distribution> <metadata json>.
+# Registers one artifact with the update server: publish_update <name> <distribution> <metadata json | @metadata-file>.
+# Uses temp files + curl --data-binary @file so large desktop manifests (>128 KiB with history) never hit Linux MAX_ARG_STRLEN.
 publish_update() {
-  local body status token attempt
-  body=$(jq -n --arg channel "$OPENCODE_CHANNEL" --arg version "$OPENCODE_VERSION" --arg name "$1" --arg distribution "$2" \
-    --argjson metadata "$3" '{channel: $channel, name: $name, distribution: $distribution, version: $version, metadata: $metadata}')
-  echo "$body" | jq .
-  if dry_run; then return; fi
+  local body_file status token attempt
+  body_file=$(mktemp)
+  if [[ "$3" == @* ]]; then
+    jq -n --arg channel "$OPENCODE_CHANNEL" --arg version "$OPENCODE_VERSION" --arg name "$1" --arg distribution "$2" \
+      --slurpfile metadata "${3#@}" '{channel: $channel, name: $name, distribution: $distribution, version: $version, metadata: $metadata[0]}' > "$body_file"
+  else
+    printf '%s' "$3" | jq --arg channel "$OPENCODE_CHANNEL" --arg version "$OPENCODE_VERSION" --arg name "$1" --arg distribution "$2" \
+      '{channel: $channel, name: $name, distribution: $distribution, version: $version, metadata: .}' > "$body_file"
+  fi
+  jq . "$body_file"
+  if dry_run; then rm -f "$body_file"; return; fi
   token=$(curl -fsS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
     "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://update.opencode.ai" | jq -er .value)
   for attempt in 1 2 3; do
-    status=$(curl -sS -o "$RUNNER_TEMP/update-response" -w '%{http_code}' -X POST "${OPENCODE_UPDATE_BASE_URL:-https://opencode.ai/update}/api/publish" \
-      -H "Authorization: Bearer $token" -H "Content-Type: application/json" --data "$body")
-    if [ "$status" -lt 300 ]; then return; fi
+    status=$(curl -sS -o "$RUNNER_TEMP/update-response" -w '%{http_code}' -X POST https://opencode.ai/update/api/publish \
+      -H "Authorization: Bearer $token" -H "Content-Type: application/json" --data-binary "@$body_file")
+    if [ "$status" -lt 300 ]; then rm -f "$body_file"; return; fi
     cat "$RUNNER_TEMP/update-response"
     # D1 can commit the upsert and still time out. Replaying the same artifact is safe.
-    if [ "$status" -lt 500 ] || [ "$attempt" = 3 ]; then die "Update server returned $status"; fi
+    if [ "$status" -lt 500 ] || [ "$attempt" = 3 ]; then rm -f "$body_file"; die "Update server returned $status"; fi
     sleep "$attempt"
   done
 }

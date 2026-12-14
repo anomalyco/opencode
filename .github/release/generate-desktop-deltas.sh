@@ -12,7 +12,11 @@ case "$OPENCODE_CHANNEL" in
   *) die "Unsupported OPENCODE_CHANNEL '$OPENCODE_CHANNEL'" ;;
 esac
 
-feed_url="${OPENCODE_UPDATE_BASE_URL:-https://opencode.ai/update}/api/$wire_channel/desktop/opencode"
+update_base="https://opencode.ai/update"
+if dry_run && [[ "${OPENCODE_UPDATE_BASE_URL:-}" =~ ^http://127\.0\.0\.1:[0-9]+$ ]]; then
+  update_base="$OPENCODE_UPDATE_BASE_URL"
+fi
+feed_url="$update_base/api/$wire_channel/desktop/opencode"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 

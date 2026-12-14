@@ -10,7 +10,11 @@ case "${OPENCODE_CHANNEL:-}" in
   *) die "Unsupported OPENCODE_CHANNEL '${OPENCODE_CHANNEL:-}'" ;;
 esac
 
-feed_url="${OPENCODE_UPDATE_BASE_URL:-https://opencode.ai/update}/api/$wire_channel/desktop/opencode"
+update_base="https://opencode.ai/update"
+if dry_run && [[ "${OPENCODE_UPDATE_BASE_URL:-}" =~ ^http://127\.0\.0\.1:[0-9]+$ ]]; then
+  update_base="$OPENCODE_UPDATE_BASE_URL"
+fi
+feed_url="$update_base/api/$wire_channel/desktop/opencode"
 rollout_percent=${OPENCODE_STAGING_PERCENTAGE:-100}
 [[ "$rollout_percent" =~ ^([0-9]|[1-9][0-9]|100)$ ]] ||
   die "Invalid OPENCODE_STAGING_PERCENTAGE '$rollout_percent' (expected integer 0..100)"
@@ -41,14 +45,14 @@ cmd_set_staging() {
   fi
   jq -e '.metadata | type == "object" and (.targets | type == "object") and (.files | type == "object") and (.manifests | type == "object")' "$live" > /dev/null ||
     die "Live latest desktop metadata is missing targets/files/manifests"
-  updated=$(jq -c --argjson pct "$rollout_percent" '
+  jq -c --argjson pct "$rollout_percent" '
     .metadata
     | (if (.release_github == null and (.github | type == "object")) then .release_github = .github else . end)
     | del(.github)
     | .rollout_percent = $pct
     | .manifests |= with_entries(.value |= (if $pct < 100 then .stagingPercentage = $pct else del(.stagingPercentage) end))
-  ' "$live")
-  publish_update desktop opencode "$updated"
+  ' "$live" > "$work/metadata.json"
+  publish_update desktop opencode "@$work/metadata.json"
 }
 
 cmd_revoke() {
@@ -83,16 +87,32 @@ cmd_revoke() {
   ' "$live" > /dev/null 2>&1 ||
     die "Live desktop feed $feed_url is missing authoritative Rune metadata.targets or has malformed metadata; refusing revoke"
 
-  payload=$(jq -e --arg ch "$wire_channel" --argjson revs "$rev_json" '
+  jq -e --arg ch "$wire_channel" --argjson revs "$rev_json" '
+    def required_targets: [
+      "macos-arm64-zst","macos-arm64","macos-arm64-dmg",
+      "macos-x64-zst","macos-x64","macos-x64-dmg",
+      "windows-x64-zst","windows-x64","windows-x64-setup",
+      "windows-arm64-zst","windows-arm64","windows-arm64-setup",
+      "linux-x64-zst","linux-x64-appimage","linux-x64-deb","linux-x64-rpm",
+      "linux-arm64-zst","linux-arm64-appimage","linux-arm64-deb","linux-arm64-rpm"
+    ];
+    def required_manifests: ["desktop.yml","desktop-mac.yml","desktop-linux.yml","desktop-linux-arm64.yml"];
+    def valid_file:
+      type == "object"
+      and (.url | type == "string" and test("^https://opencode\\.ai/files/"))
+      and (.size | type == "number" and . > 0 and . == floor)
+      and (.sha256 | type == "string" and test("^[0-9a-f]{64}$"));
     def norm_meta:
       (if (.release_github == null and (.github | type == "object")) then .release_github = .github else . end)
       | del(.github, .revokedVersions);
     def complete_entry:
       type == "object"
       and (.version | type == "string")
-      and (.targets | type == "object") and ((.targets | length) > 0)
+      and (.targets | type == "object")
+      and (.targets as $t | all(required_targets[]; ($t[.] | valid_file)))
       and (.files | type == "object") and ((.files | length) > 0)
-      and (.manifests | type == "object") and ((.manifests | length) > 0);
+      and (.manifests | type == "object")
+      and (.manifests as $m | all(required_manifests[]; ($m[.] | type == "object" and (.files | type == "array" and length > 0))));
     (([(.metadata.revoked_versions // []), (.metadata.revokedVersions // []), (.revoked_versions // []), (.revokedVersions // [])] | add) + $revs | unique) as $rev
     | (.version) as $cur
     | ((.metadata.history // []) | map(select(type == "object" and (.version | type == "string") and (.targets | type == "object")))) as $hist
@@ -101,6 +121,7 @@ cmd_revoke() {
         | if ($candidates | length) > 0 then
             ($candidates[0]) as $next
             | {
+                paused: false,
                 version: $next.version,
                 metadata: {
                   notes_url: ($next.notes_url // (if $ch == "latest" then "https://github.com/anomalyco/opencode/releases/tag/v" + $next.version else "https://github.com/anomalyco/opencode" end)),
@@ -114,9 +135,11 @@ cmd_revoke() {
               }
           else
             {
+              paused: true,
               version: .version,
               metadata: (
                 .metadata | norm_meta
+                | del(.required)
                 | .revoked_versions = $rev
                 | .rollout_percent = 0
                 | if (.manifests | type) == "object" then .manifests |= with_entries(.value |= (.stagingPercentage = 0)) else . end
@@ -125,6 +148,7 @@ cmd_revoke() {
           end
       else
         {
+          paused: false,
           version: .version,
           metadata: (
             .metadata | norm_meta
@@ -132,11 +156,14 @@ cmd_revoke() {
           )
         }
       end
-  ' "$live") || die "Failed to compute revoked desktop manifest for $*"
+  ' "$live" > "$work/payload.json" || die "Failed to compute revoked desktop manifest for $*"
 
-  target_ver=$(jq -er '.version' <<< "$payload" | tr -d '\r')
-  metadata=$(jq -c '.metadata' <<< "$payload")
-  OPENCODE_CHANNEL="$wire_channel" OPENCODE_VERSION="$target_ver" publish_update desktop opencode "$metadata"
+  if jq -e '.paused == true' "$work/payload.json" > /dev/null && jq -e '.minimum == true' "$live" > /dev/null; then
+    die "Cannot pause desktop version $(jq -r '.version' "$live") while server-side minimum=true is set (rune-update ignores rollout_percent=0 when minimum=true). Clear minimum in https://opencode.ai/update/admin first, then re-run revoke_desktop."
+  fi
+  target_ver=$(jq -er '.version' "$work/payload.json" | tr -d '\r')
+  jq -c '.metadata' "$work/payload.json" > "$work/metadata.json"
+  OPENCODE_CHANNEL="$wire_channel" OPENCODE_VERSION="$target_ver" publish_update desktop opencode "@$work/metadata.json"
 }
 
 feed_manifest() {
@@ -187,13 +214,15 @@ cmd_publish() {
   for f in "${all_files[@]}"; do test -s "$f" || die "Missing desktop release file: $f"; done
 
   # Fetch prior feed via shared fail-closed validator (rejects rollout-hidden 404, malformed 200, inactive fallback, and revoked target version).
-  local live="$work/live.json" feed_kind history='[]' revoked='[]'
+  local live="$work/live.json" feed_kind
+  printf '[]\n' > "$work/history.json"
+  printf '[]\n' > "$work/revoked.json"
   feed_kind=$(read_desktop_feed "$feed_url" "$live" "$wire_channel" "$OPENCODE_VERSION")
   if [ "$feed_kind" != empty ]; then
-    revoked=$(jq -c '[(.metadata.revoked_versions // []), (.metadata.revokedVersions // []), (.revoked_versions // []), (.revokedVersions // [])] | add | unique' "$live")
+    jq -c '[(.metadata.revoked_versions // []), (.metadata.revokedVersions // []), (.revoked_versions // []), (.revokedVersions // [])] | add | unique' "$live" > "$work/revoked.json"
   fi
   if [ "$feed_kind" = rune ]; then
-    history=$(jq -c --arg cur "$OPENCODE_VERSION" '
+    jq -c --arg cur "$OPENCODE_VERSION" '
       ([{version: .version, targets: .metadata.targets, files: .metadata.files, manifests: .metadata.manifests, notes_url: .metadata.notes_url}]
        + ((.metadata.history // []) | if type == "array" then map(select(type == "object" and (.version | type == "string") and (.targets | type == "object"))) else [] end))
       | reduce .[] as $e ({seen: [$cur], out: []};
@@ -205,7 +234,7 @@ cmd_publish() {
             + (if ($e.notes_url | type) == "string" then {notes_url: $e.notes_url} else {} end)
           ])} end)
       | .out[:8]
-    ' "$live")
+    ' "$live" > "$work/history.json"
   fi
 
   # Verify ocpatch-v1 headers, digests, and manifest file lists against signed .tar.zst targets before uploading patches.
@@ -283,10 +312,10 @@ cmd_publish() {
         if (!st.isFile() || st.isSymbolicLink()) die("missing patch " + pp);
         const buf = fs.readFileSync(pp);
         if (buf.length !== sz || buf.length <= 0 || buf.length * 100 >= zsize * 75) die("invalid patch size " + fn);
-        if (buf.subarray(0, 8).toString("ascii") !== "OCPTCH01") die("bad magic " + fn);
+        if (!buf.subarray(0, 8).equals(Buffer.from("OCPTCH01"))) die("bad magic " + fn);
         const hlen = buf.readUInt32LE(8);
         if (hlen === 0 || hlen > 4 * 1024 * 1024 || 12 + hlen > buf.length) die("bad header len " + fn);
-        const hdr = JSON.parse(buf.subarray(12, 12 + hlen).toString("utf8"));
+        const hdr = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(buf.subarray(12, 12 + hlen)));
         if (hdr.format !== "ocpatch-v1" || hdr.from_sha256 !== fsha || hdr.to_sha256 !== zsha) die("header mismatch " + fn);
         if (!Array.isArray(hdr.entries) || hdr.entries.length === 0) die("empty patch entries " + fn);
         const pFiles = [];
@@ -315,9 +344,11 @@ cmd_publish() {
     while IFS= read -r pf; do [ -n "$pf" ] && patch_files+=("$pf"); done < <(jq -r '.files[]' "$verified_json" | tr -d '\r')
   fi
 
-  local uploaded files targets manifests metadata notes_url date_str
-  uploaded=$(upload_files "${all_files[@]}" "${patch_files[@]}")
-  targets=$(jq -n --argjson f "$uploaded" --argjson p "$patches_map" '
+  local notes_url date_str
+  printf '%s\n' "$patches_map" > "$work/patches-map.json"
+  upload_files "${all_files[@]}" "${patch_files[@]}" > "$work/uploaded.json"
+  jq -n --slurpfile fa "$work/uploaded.json" --slurpfile pa "$work/patches-map.json" '
+    ($fa[0]) as $f | ($pa[0]) as $p |
     def t($name): $f[$name] // error("missing uploaded file " + $name);
     def tz($key; $name): t($name) + (if ($p[$key] // [] | length) > 0 then {patches: $p[$key]} else {} end);
     {
@@ -342,9 +373,9 @@ cmd_publish() {
       "linux-arm64-deb": t("opencode-desktop-linux-arm64.deb"),
       "linux-arm64-rpm": t("opencode-desktop-linux-aarch64.rpm")
     }
-  ')
-  files=$(jq -n --argjson f "$uploaded" '
-    $f + {
+  ' > "$work/targets.json"
+  jq -n --slurpfile fa "$work/uploaded.json" '
+    ($fa[0]) as $f | $f + {
       "macos-arm64-dmg": $f["opencode-desktop-mac-arm64.dmg"],
       "macos-x64-dmg": $f["opencode-desktop-mac-x64.dmg"],
       "windows-x64-setup": $f["opencode-desktop-win-x64.exe"],
@@ -362,23 +393,23 @@ cmd_publish() {
       "linux-arm64-rpm": $f["opencode-desktop-linux-aarch64.rpm"],
       "linux-aarch64-rpm": $f["opencode-desktop-linux-aarch64.rpm"]
     }
-  ')
+  ' > "$work/files.json"
 
   date_str=$(date -u +%Y-%m-%dT%H:%M:%S.000Z)
-  manifests=$(jq -n \
+  jq -n \
     --argjson win "$(feed_manifest "$rollout_percent" "$date_str" "$win_arm64_setup" "$win_x64_setup")" \
     --argjson mac "$(feed_manifest "$rollout_percent" "$date_str" "$mac_arm64_zip" "$mac_arm64_dmg" "$mac_x64_zip" "$mac_x64_dmg")" \
     --argjson lin "$(feed_manifest "$rollout_percent" "$date_str" "$lin_x64_app" "$lin_x64_deb" "$lin_x64_rpm")" \
     --argjson larm "$(feed_manifest "$rollout_percent" "$date_str" "$lin_arm64_app" "$lin_arm64_deb" "$lin_arm64_rpm")" \
-    '{"desktop.yml": $win, "desktop-mac.yml": $mac, "desktop-linux.yml": $lin, "desktop-linux-arm64.yml": $larm}')
+    '{"desktop.yml": $win, "desktop-mac.yml": $mac, "desktop-linux.yml": $lin, "desktop-linux-arm64.yml": $larm}' > "$work/manifests.json"
 
   notes_url="https://github.com/anomalyco/opencode"
   [ "$OPENCODE_CHANNEL" != latest ] || notes_url="https://github.com/anomalyco/opencode/releases/tag/v$OPENCODE_VERSION"
-  metadata=$(jq -n --arg notes_url "$notes_url" --argjson rollout_percent "$rollout_percent" \
-    --argjson revoked_versions "$revoked" --argjson targets "$targets" --argjson history "$history" \
-    --argjson files "$files" --argjson manifests "$manifests" \
-    '{notes_url: $notes_url, rollout_percent: $rollout_percent, revoked_versions: $revoked_versions, targets: $targets, history: $history, files: $files, manifests: $manifests}')
-  publish_update desktop opencode "$metadata"
+  jq -n --arg notes_url "$notes_url" --argjson rollout_percent "$rollout_percent" \
+    --slurpfile revoked "$work/revoked.json" --slurpfile targets "$work/targets.json" --slurpfile history "$work/history.json" \
+    --slurpfile files "$work/files.json" --slurpfile manifests "$work/manifests.json" \
+    '{notes_url: $notes_url, rollout_percent: $rollout_percent, revoked_versions: $revoked[0], targets: $targets[0], history: $history[0], files: $files[0], manifests: $manifests[0]}' > "$work/metadata.json"
+  publish_update desktop opencode "@$work/metadata.json"
 }
 
 case "${1:-}" in
