@@ -1,7 +1,9 @@
 export * as WarmingPlugin from "./warming.js"
 
+import type { Capabilities } from "@opencode/ai/effect"
 import { define } from "@opencode/plugin/effect/plugin"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
+import type { Model } from "@opencode/schema/model"
 import type { Provider } from "@opencode/schema/provider"
 import type { Session } from "@opencode/schema/session"
 import { ConfigWarming } from "@opencode/schema/config/warming"
@@ -12,6 +14,8 @@ import { ModelResolver } from "../model-resolver.js"
 import { resolveModel } from "./optimize.js"
 
 const decodeWarming = Schema.decodeUnknownOption(ConfigWarming.Warming)
+
+type ExplicitCache = Exclude<Capabilities["cache"], false | undefined>["explicit"]
 
 const defaults = {
   prompt: "This is a keep-alive request. Do not perform any work or use tools. Reply with exactly: OK",
@@ -49,6 +53,18 @@ export const Plugin = define({
   effect: Effect.fn(function* (ctx) {
     const config = yield* Config.Service
     const resolver = yield* ModelResolver.Service
+    // Resolving a model reads credentials and builds it, so each model's capability is read once. A failure is retried.
+    const explicitCaches = new Map<string, ExplicitCache>()
+    const explicitCache = Effect.fnUntraced(function* (model: Model.Info) {
+      const key = `${model.providerID}/${model.id}`
+      if (explicitCaches.has(key)) return explicitCaches.get(key)
+      const resolved = yield* resolver.resolveModel(model).pipe(Effect.orElseSucceed(() => undefined))
+      if (!resolved) return undefined
+      const cache = resolved.model.capabilities?.cache
+      const explicit = cache === false ? undefined : cache?.explicit
+      explicitCaches.set(key, explicit)
+      return explicit
+    })
     // A model's or provider's `cache.warming` overrides the top-level `warming`.
     const decide = Effect.fn("WarmingPlugin.decide")(function* (event: SessionHooks["context"]) {
       // Warming must never fail the request it hooks, so an unreadable catalog falls back to the top-level setting.
@@ -71,11 +87,7 @@ export const Plugin = define({
       const auto = settings.interval === "auto"
       // "auto" only warms models whose requests carry cache markers, the same check the AI package uses to place them.
       // An explicit interval warms any model, since the user chose that timing.
-      const capability =
-        auto && model
-          ? (yield* resolver.resolveModel(model).pipe(Effect.orElseSucceed(() => undefined)))?.model.capabilities?.cache
-          : undefined
-      const explicit = capability === false ? undefined : capability?.explicit
+      const explicit = auto && model ? yield* explicitCache(model) : undefined
       if (auto && !explicit) return Decision.NoExplicitCache()
       // The configured TTL wins over the shortest one the model takes.
       const ttl = parseTTL(cache?.ttl) ?? (typeof explicit === "object" ? shortestTTL(explicit.ttl) : undefined)

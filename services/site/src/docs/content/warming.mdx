@@ -70,9 +70,9 @@ price without keeping anything warm, so `"auto"` skips these models and logs
 it once per session. Set an explicit `interval` to warm them anyway.
 
 OpenCode uses 90% of the model's [`cache.ttl`](/models#cache-lifetime)
-setting, so a `"5m"` cache is warmed every 4.5 minutes. Without one, it uses
-the shortest cache lifetime the model declares, and otherwise warms every four
-minutes.
+setting, so a `"5m"` cache is warmed every 4.5 minutes. Models without a
+`cache.ttl` are warmed every four minutes, a little under the five minutes
+these caches last by default.
 
 ```jsonc title="opencode.jsonc"
 {
