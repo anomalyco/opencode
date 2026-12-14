@@ -1322,6 +1322,36 @@ describe("SessionRunnerLLM", () => {
     expect(idles).toEqual([2])
   })
 
+  scenario("records step hook messages ahead of the step's prompt, once per step and not per retry", function* (s) {
+    const hooks = yield* PluginHooks.Service
+    const firsts: boolean[] = []
+    yield* hooks.register("session", "experimental.step", (event) =>
+      Effect.sync(() => {
+        firsts.push(event.first)
+        event.messages.push({ text: `Reminder ${firsts.length}`, metadata: { reminder: true } })
+      }),
+    )
+    yield* hooks.register("session", "retry", (event) =>
+      Effect.sync(() => {
+        event.decision = { retry: true, delay: 0 }
+      }),
+    )
+    yield* s.llm.push(
+      TestLLM.complete({ reason: "content-filter", raw: "refusal", detail: "Output flagged by safety filter." }),
+      TestLLM.toolCall("call-echo", "echo", { text: "hello" }),
+      TestLLM.text("Done", "text-done"),
+    )
+
+    yield* s.runPrompt("Start")
+
+    expect(s.requests).toHaveLength(3)
+    expect(firsts).toEqual([true, false])
+    const context = yield* s.context
+    expect(context.map((message) => message.type)).toEqual(["synthetic", "user", "assistant", "synthetic", "assistant"])
+    expect(context[0]).toMatchObject({ type: "synthetic", text: "Reminder 1", metadata: { reminder: true } })
+    expect(context[3]).toMatchObject({ type: "synthetic", text: "Reminder 2" })
+    expect(s.requests[0]?.messages.map((message) => message.role)).toEqual(["user", "user"])
+  })
   scenario("passes background work of the session and its descendants to the idle hook", function* (s) {
     const jobs = yield* Job.Service
     const hooks = yield* PluginHooks.Service
@@ -3003,6 +3033,29 @@ describe("SessionRunnerLLM", () => {
     expect(yield* s.inbox).toEqual([])
   })
 
+  scenario("runs the step hook again, not as the first step, when a compaction takes over the boundary", function* (s) {
+    const hooks = yield* PluginHooks.Service
+    yield* s.runPrompt("Earlier work")
+    yield* s.admit("STEER_A")
+    const firsts: boolean[] = []
+    yield* hooks.register("session", "experimental.step", (event) => Effect.sync(() => firsts.push(event.first)))
+    const preparing = yield* Deferred.make<void>()
+    const release = yield* Deferred.make<void>()
+    s.systemLoadHook = Deferred.succeed(preparing, undefined).pipe(Effect.andThen(Deferred.await(release)))
+    yield* s.llm.push(
+      TestLLM.text("## Objective\n- Earlier work checkpoint", "summary"),
+      TestLLM.text("Steer complete", "steer"),
+    )
+    const run = yield* s.resume.pipe(Effect.forkChild)
+    yield* Deferred.await(preparing)
+    yield* s.session.compact({ sessionID })
+    yield* Deferred.succeed(release, undefined)
+    yield* Fiber.join(run)
+
+    expect(s.requests).toHaveLength(3)
+    expect(firsts).toEqual([true, false])
+  })
+
   for (const outcome of ["cancelled", "failed"] as const) {
     scenario(`preserves both earlier steers when prioritized compaction is ${outcome}`, function* (s) {
       yield* s.llm.push(TestLLM.text("Active complete", "active"))
@@ -4039,6 +4092,36 @@ describe("SessionRunnerLLM", () => {
     })
   })
 
+  scenario("records step hook messages after an automatic compaction, without compacting again", function* (s) {
+    const store = yield* SessionStore.Service
+    const hooks = yield* PluginHooks.Service
+    yield* s.llm.push(TestLLM.textWithUsage("Earlier answer", "text-first", 3_950))
+    yield* s.runPrompt("Earlier question ".repeat(180))
+
+    s.currentModel = compactModel
+    s.requests.length = 0
+    const firsts: boolean[] = []
+    yield* hooks.register("session", "experimental.step", (event) =>
+      Effect.sync(() => {
+        firsts.push(event.first)
+        event.messages.push({ text: `Reminder ${firsts.length}` })
+      }),
+    )
+    yield* s.llm.push(
+      TestLLM.text("## Objective\n- Preserve the task", "text-summary"),
+      TestLLM.textWithUsage("Continued", "text-final", 3_950),
+    )
+    yield* s.runPrompt("Recent exact request ".repeat(180))
+
+    expect(s.requests).toHaveLength(2)
+    expect(firsts).toEqual([true, false])
+    expect(JSON.stringify(s.requests[1].messages)).toContain("Reminder 2")
+    expect((yield* store.context(sessionID)).map((message) => message.type)).toEqual([
+      "compaction",
+      "synthetic",
+      "assistant",
+    ])
+  })
   scenario("automatically persists native windows, retains earlier users, and waits for fresh usage", function* (s) {
     s.currentModel = openai().model("native")
     modelLimits.set("native", { context: 11_000, output: 1_000 })
@@ -5109,8 +5192,8 @@ describe("SessionRunnerLLM", () => {
         type: "tool-result",
         id: "hosted-search",
         name: "web_search",
-        // The generic replay result derives from canonical stored content.
-        result: { type: "text", value: '[{"title":"Effect"}]' },
+        // JSON hosted results round-trip as structured JSON so provider replay items restore verbatim.
+        result: { type: "json", value: [{ title: "Effect" }] },
         providerExecuted: true,
         native: { openai: { blockType: "web_search_tool_result" } },
       },
@@ -8605,5 +8688,52 @@ describe("SessionRunnerLLM", () => {
     expect(defect).toBeInstanceOf(Error)
     if (!(defect instanceof Error)) return
     expect(defect.message).toBe("Tool input delta before start: call-1")
+  })
+
+  scenario("replays provider-executed Responses hosted tool items verbatim on follow-up turns", function* (s) {
+    s.currentModel = openai({ apiKey: "test" }).model("gpt-5")
+    const hostedItem = {
+      type: "web_search_call",
+      id: "ws_hosted_1",
+      status: "completed",
+      action: { type: "search", query: "weather in Paris" },
+    }
+    yield* s.llm.push(
+      TestLLM.stop(
+        StreamEvent.toolCall({
+          id: "ws_hosted_1",
+          name: "web_search",
+          input: hostedItem.action,
+          providerExecuted: true,
+          native: { openai: { itemId: "ws_hosted_1" } },
+        }),
+        StreamEvent.toolResult({
+          id: "ws_hosted_1",
+          name: "web_search",
+          result: { type: "json", value: hostedItem },
+          providerExecuted: true,
+          native: { openai: { itemId: "ws_hosted_1" } },
+        }),
+        StreamEvent.textStart({ id: "msg_1" }),
+        StreamEvent.textDelta({ id: "msg_1", text: "It is sunny." }),
+        StreamEvent.textEnd({ id: "msg_1", native: { openai: { itemId: "msg_1" } } }),
+      ),
+      TestLLM.text("Still sunny.", "msg_2"),
+    )
+
+    yield* s.runPrompt("Weather in Paris?")
+    yield* s.runPrompt("And tomorrow?")
+
+    const compiled = yield* compileRequest(s.requests[1]!)
+    const input = (compiled.body as { input: ReadonlyArray<Record<string, unknown>> }).input
+    expect(input).toContainEqual(hostedItem)
+    expect(
+      input.some(
+        (item) =>
+          item.type === "message" &&
+          item.role === "user" &&
+          JSON.stringify(item.content).includes("web_search_call"),
+      ),
+    ).toBe(false)
   })
 })

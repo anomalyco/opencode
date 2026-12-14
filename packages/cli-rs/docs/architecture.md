@@ -107,8 +107,9 @@ old service is never sent twice. `stop.rs` serves `service stop`, `restart` and 
 
 - paths (`paths.rs`, `channel.rs`): the XDG roots, `OPENCODE_CONFIG_DIR`, and the channel that picks the registration
   and storage files;
-- `cli.json` (`cli_config.rs`, `jsonc.rs`, `migrate.rs`): decoding is strict, so a wrong type anywhere reads the
-  document as `{}`, and unknown keys are dropped;
+- `cli.json` (`cli_config.rs`, `jsonc.rs`, `migrate.rs`): decoding is strict, so a wrong type anywhere makes the
+  document invalid, and unknown keys are dropped. An invalid document reads as `{}` at startup, keeps the last good
+  config on a reload, and fails an update;
 - TUI storage (`storage.rs`): `<state>/<channel>/tui/<key>.json`, kept as `serde_json::Value`, so fields the other
   client wrote survive a write;
 - prompt history, stash and frecency (`jsonl.rs`), `model.json` (`model_pref.rs`), pinned sessions (`pins.rs`,

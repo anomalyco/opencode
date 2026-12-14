@@ -541,7 +541,8 @@ fn a_resize_at_the_bottom_keeps_following() {
     }
 }
 
-/// A recorded sequence of multi-step timings spans a turn across the page boundary.
+/// A recorded sequence of multi-step timings spans a turn across the page boundary, also when the newest page starts at
+/// a steer and an idle marker ends the turn.
 #[test]
 fn the_footer_spans_a_turn_whose_prompt_is_on_an_older_page() {
     const PROMPT: u64 = 1_787_836_326_838;
@@ -569,7 +570,7 @@ fn the_footer_spans_a_turn_whose_prompt_is_on_an_older_page() {
         (1_787_837_771_391, 1_787_837_777_069, 1_787_837_777_107),
     ];
     let last = STEPS.len() - 1;
-    let messages: Vec<Value> = std::iter::once(user("msg_00", PROMPT, "Why are both speakers muted?"))
+    let mut messages: Vec<Value> = std::iter::once(user("msg_00", PROMPT, "Why are both speakers muted?"))
         .chain(STEPS.iter().enumerate().map(|(index, (created, streamed, completed))| {
             let content = if index == last {
                 json!([{ "type": "text", "text": "Both streams play again." }])
@@ -590,12 +591,27 @@ fn the_footer_spans_a_turn_whose_prompt_is_on_an_older_page() {
             })
         }))
         .collect();
-    let h = open(100, 30, "ses_t", messages, Info::default());
-    h.gate.add_permits(10);
-    // 1,450,269 ms from the prompt; the last step alone took 5.7s.
-    let screen = h.wait_for("Build · provider/model · 24m 10s");
-    assert!(!screen.contains("5.7s"), "{screen}");
-    assert_eq!(h.older.load(Ordering::SeqCst), 1);
+    for steered in [false, true] {
+        if steered {
+            messages.insert(4, user("msg_03s", STEPS[3].0 - 1000, "Check the mixer too."));
+            messages.push(
+                json!({ "id": "msg_22", "type": "idle", "outcome": "succeeded", "time": { "created": STEPS[last].2 } }),
+            );
+        }
+        let h = open(100, 30, "ses_t", messages.clone(), Info::default());
+        if steered {
+            // The reader reaches the loaded top while the boundary's page waits: it lands for them, hint and all.
+            h.wait_for("Both streams play again.");
+            h.app.press("pageup");
+            h.wait_for("Loading session history…");
+        }
+        h.gate.add_permits(10);
+        // 1,450,269 ms from the prompt; the last step alone took 5.7s.
+        let screen = h.wait_for("Build · provider/model · 24m 10s");
+        assert!(!screen.contains("5.7s"), "{screen}");
+        h.wait_gone("Loading session history…");
+        assert_eq!(h.older.load(Ordering::SeqCst), 1);
+    }
 }
 
 #[test]

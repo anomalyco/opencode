@@ -37,6 +37,7 @@ const proxy = Effect.acquireRelease(
   Effect.sync(() => {
     const state = {
       info: captured.model_info as unknown,
+      infoStatus: 200,
       refusal: undefined as string | undefined,
       challenge: "",
       redirect: "",
@@ -109,7 +110,7 @@ const proxy = Effect.acquireRelease(
         }
         if (!authorized) return Response.json({ error: { message: "No api key passed in." } }, { status: 401 })
         if (url.pathname === "/team/info") return Response.json({ team_info: { team_alias: "Payments" } })
-        if (url.pathname === "/v1/model/info") return Response.json(state.info)
+        if (url.pathname === "/v1/model/info") return Response.json(state.info, { status: state.infoStatus })
         if (url.pathname === "/v1/models") return Response.json(captured.models)
         return new Response(null, { status: 404 })
       },
@@ -176,6 +177,20 @@ const expireSoon = Effect.gen(function* () {
 })
 
 describe("LiteLLMPlugin", () => {
+  // Discovery can't reach the gateway, as for one that is down or a proxy before its sign-in, so the provider has no
+  // name of its own yet.
+  it.effect("names the provider config lists after its integration before discovery succeeds", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const providers = yield* Provider.Service
+        yield* configure({ litellm: { settings: { baseURL: "http://127.0.0.1:9" } } })
+        yield* install()
+        yield* installConfig()
+        expect((yield* providers.available()).find((provider) => provider.id === providerID)?.name).toBe("LiteLLM")
+      }),
+    ),
+  )
+
   it.effect("discovers the key's chat models with their limits, capabilities and cost", () =>
     withEnv(unset, () =>
       Effect.gen(function* () {
@@ -244,6 +259,32 @@ describe("LiteLLMPlugin", () => {
           limit: { context: 200_000, output: 64_000 },
         })
         expect(yield* modelIDs).toEqual(["claude-sonnet", "stub-chat"])
+      }),
+    ),
+  )
+
+  it.effect("keeps a hand-written model's capabilities when the key can't read model info", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const litellm = yield* proxy
+        const models = yield* Model.Service
+        // What LiteLLM answers a key limited to inference routes.
+        litellm.state.infoStatus = 401
+        litellm.state.info = { error: { message: "key not allowed to access route" } }
+        yield* configure({
+          litellm: {
+            package: "@opencode/ai/providers/openai-compatible",
+            settings: { baseURL: litellm.origin, apiKey: "sk-key" },
+            models: { "claude-sonnet": {} },
+          },
+        })
+        yield* install()
+        yield* installConfig()
+
+        expect(yield* discoveredModel("stub-chat")).toMatchObject({ capabilities: { tools: false, input: ["text"] } })
+        expect((yield* models.get(providerID, Model.ID.make("claude-sonnet")))?.capabilities).toEqual(
+          Model.Capabilities.default(),
+        )
       }),
     ),
   )

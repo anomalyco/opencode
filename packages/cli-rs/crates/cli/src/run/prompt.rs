@@ -14,8 +14,8 @@ use opencode_api::error::Error as ApiError;
 use opencode_api::generated::*;
 use opencode_api::js::{is_whitespace, truthy};
 use opencode_api::transport::SseResponse;
-use opencode_ui::terminal_text;
-use opencode_ui::tool_info::{tool_inline_info, tool_output_text};
+use opencode_tui_ui::terminal_text;
+use opencode_tui_ui::tool_info::{tool_inline_info, tool_output_text};
 use opencode_util::json_object;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
@@ -1047,7 +1047,7 @@ impl Renderer {
 
 /// `toolInlineInfo` over the JSON part, its text without control characters. The generated type needs `metadata`
 /// and `content`, which the TS summary reads as optional.
-fn inline(part: &Value, directory: &str) -> Option<opencode_ui::tool_info::ToolInline> {
+fn inline(part: &Value, directory: &str) -> Option<opencode_tui_ui::tool_info::ToolInline> {
     let mut part = part.clone();
     if let Some(state) = part["state"].as_object_mut() {
         state.entry("metadata").or_insert_with(|| json!({}));

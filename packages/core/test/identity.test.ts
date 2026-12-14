@@ -11,6 +11,7 @@ import { Model } from "@opencode/core/model"
 import { ModelResolver } from "@opencode/core/model-resolver"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
+import { make as makeAzurePlugin } from "@opencode/core/plugin/provider/azure"
 import { Provider } from "@opencode/core/provider"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { SessionSchema } from "@opencode/core/session/schema"
@@ -196,6 +197,106 @@ describe("Identity", () => {
     }),
   )
 
+  it.live("sends the identity's token to Azure and Google Vertex instead of their own credentials", () =>
+    Effect.gen(function* () {
+      // Azure and Vertex: records each request's headers and refuses it.
+      const requests: { path: string; headers: Headers }[] = []
+      const server = Bun.serve({
+        port: 0,
+        fetch: (request) => {
+          requests.push({ path: new URL(request.url).pathname, headers: request.headers })
+          return Response.json({ error: { message: "captured" } }, { status: 400 })
+        },
+      })
+      yield* Effect.addFinalizer(() => Effect.promise(() => server.stop(true)))
+      const models = { chat: { name: "Chat" } }
+      const azure = { identity: "corp", settings: { baseURL: `${server.url.origin}/azure` }, models }
+      const vertex = { identity: "corp", settings: { project: "p", baseURL: `${server.url.origin}/vertex` }, models }
+      yield* configure({
+        identities: {
+          corp: {
+            type: "command",
+            name: "Corp",
+            command: [process.execPath, "-e", "process.stdout.write('corp-token')"],
+          },
+        },
+        providers: {
+          "azure-openai": { ...azure, package: "@opencode/ai/providers/azure" },
+          "azure-claude": { ...azure, package: "@opencode/ai/providers/azure/messages" },
+          "vertex-gemini": { ...vertex, package: "@opencode/ai/providers/google-vertex" },
+          "vertex-claude": { ...vertex, package: "@opencode/ai/providers/google-vertex/messages" },
+          "vertex-header": {
+            ...vertex,
+            package: "@opencode/ai/providers/google-vertex",
+            headers: { authorization: "Bearer {identity:corp}" },
+          },
+        },
+      })
+      const resolver = yield* ModelResolver.Service.pipe(Effect.provide(ModelResolver.layer))
+      for (const id of ["azure-openai", "azure-claude", "vertex-gemini", "vertex-claude", "vertex-header"]) {
+        const selected = yield* (yield* Model.Service).get(Provider.ID.make(id), Model.ID.make("chat"))
+        if (!selected) throw new Error(`Expected the configured model of ${id}`)
+        const resolved = yield* resolver.resolveModel(selected)
+        yield* ai.generate({ model: resolved.model, prompt: "Hello" }).pipe(Effect.provide(AI.layer), Effect.exit)
+      }
+      expect(requests.map((request) => request.path.split("/")[1])).toEqual([
+        "azure",
+        "azure",
+        "vertex",
+        "vertex",
+        "vertex",
+      ])
+      for (const request of requests) {
+        expect(request.headers.get("authorization")).toBe("Bearer corp-token")
+        expect(request.headers.get("api-key")).toBeNull()
+        expect(request.headers.get("x-api-key")).toBeNull()
+        expect(request.headers.get("x-goog-api-key")).toBeNull()
+      }
+    }),
+  )
+
+  for (const key of [false, true])
+    it.live(`keeps Azure listed through the identity's sign-in ${key ? "with" : "without"} a saved key`, () =>
+      Effect.gen(function* () {
+        const idp = identityProvider()
+        yield* Effect.addFinalizer(() => Effect.promise(() => idp.server.stop(true)))
+        const providers = yield* Provider.Service
+        yield* providers.transform((editor) => {
+          editor.update(Provider.ID.azure, (provider) => {
+            provider.package = "@opencode/ai/providers/azure/responses"
+          })
+          editor.models.update(Provider.ID.azure, Model.ID.make("gpt-5"), () => {})
+        })
+        if (key)
+          yield* (yield* Credential.Service).create({
+            integrationID: Integration.ID.make("azure"),
+            value: Credential.Key.make({ type: "key", key: "sk", metadata: { resourceName: "key-resource" } }),
+          })
+        // Nothing listens here, so the saved key lists no deployments.
+        yield* makeAzurePlugin({ resource: () => "http://127.0.0.1:1/openai", management: "http://127.0.0.1:1" }).effect(
+          yield* PluginHost.make(yield* Plugin.Service, "test"),
+        )
+        yield* configure({
+          identities: oidc(idp.issuer).identities,
+          providers: { azure: { identity: "acme", settings: { resourceName: "contoso-ai" } } },
+        })
+        const listed = Effect.gen(function* () {
+          const available = (yield* providers.available()).some((provider) => provider.id === Provider.ID.azure)
+          const models = (yield* (yield* Model.Service).available()).filter(
+            (model) => model.providerID === Provider.ID.azure,
+          )
+          return { available, models: models.map((model): string => model.id) }
+        })
+
+        // Config names the provider, so it is listed before the sign-in too, and chat asks for one.
+        expect(yield* listed).toEqual({ available: true, models: ["gpt-5"] })
+        expect((yield* signIn(Integration.ID.make("azure"))).status.status).toBe("complete")
+        yield* providers.reload()
+        expect(yield* listed).toEqual({ available: true, models: ["gpt-5"] })
+        expect((yield* providers.get(Provider.ID.azure))?.settings?.resourceName).toBe("contoso-ai")
+      }),
+    )
+
   it.live("connects every provider that uses the identity with one sign-in, and renews its token", () =>
     Effect.gen(function* () {
       const idp = identityProvider()
@@ -306,6 +407,59 @@ describe("Identity", () => {
       expect(yield* connections(gateway)).toEqual([])
       expect(yield* connections(acmeAI)).toEqual([])
       expect(yield* failure(identities.token("acme"))).toContain("Sign in to Acme SSO in /connect.")
+    }),
+  )
+
+  it.live("asks each provider that uses the identity for a sign-in while nobody is signed in to it", () =>
+    Effect.gen(function* () {
+      const idp = identityProvider()
+      yield* Effect.addFinalizer(() => Effect.promise(() => idp.server.stop(true)))
+      const integrations = yield* Integration.Service
+      yield* configure({ ...oidc(idp.issuer), experimental: { identity_status: true } })
+      const required = { status: { status: "needs_auth" as const, message: "Sign in with Acme SSO" } }
+
+      expect((yield* integrations.get(acmeAI))?.experimental).toEqual(required)
+      expect((yield* integrations.list()).find((integration) => integration.id === acmeAI)?.experimental).toEqual(
+        required,
+      )
+      yield* signIn()
+      expect((yield* integrations.get(acmeAI))?.experimental).toBeUndefined()
+
+      const [connection] = yield* connections(acmeAI)
+      if (connection?.type !== "credential") throw new Error("Expected the shared sign-in")
+      yield* integrations.connection.remove(connection.id)
+      expect((yield* integrations.get(acmeAI))?.experimental).toEqual(required)
+    }),
+  )
+
+  it.live("asks for no sign-in while its flag is off", () =>
+    Effect.gen(function* () {
+      const idp = identityProvider()
+      yield* Effect.addFinalizer(() => Effect.promise(() => idp.server.stop(true)))
+      yield* configure({ ...oidc(idp.issuer), experimental: { identity_status: false } })
+
+      expect((yield* (yield* Integration.Service).get(acmeAI))?.experimental).toBeUndefined()
+    }),
+  )
+
+  it.live("asks for no sign-in for a command identity, which needs none", () =>
+    Effect.gen(function* () {
+      const integrations = yield* Integration.Service
+      yield* integrations.transform((editor) => {
+        editor.update(gateway, (integration) => {
+          integration.name = "Gateway"
+        })
+        editor.method.update({ integrationID: gateway, method: { type: "key", label: "API key" } })
+      })
+      yield* configure({
+        experimental: { identity_status: true },
+        identities: { acme: { type: "command", name: "Acme SSO", command: ["acme-token"] } },
+        providers: { gateway: { package: "@opencode/ai/providers/openai-compatible", identity: "acme" } },
+      })
+
+      // It keeps its own methods, since the command's token needs no sign-in.
+      expect(yield* integrations.get(gateway)).toMatchObject({ methods: [{ type: "key" }] })
+      expect((yield* integrations.get(gateway))?.experimental).toBeUndefined()
     }),
   )
 

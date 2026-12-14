@@ -25,17 +25,19 @@ export const Features = Schema.Struct({
   server: Schema.Literal(true).pipe(optional),
   tui: Schema.Literal(true).pipe(optional),
   rpc: Schema.Literal(true).pipe(optional),
-  /** The package exports `./gui-experimental`, the GUI bundle the desktop app loads. */
+  /** The package exports `./gui-experimental`, the GUI entrypoint the desktop app inspects. */
   gui: Schema.Literal(true).pipe(optional),
 }).annotate({ identifier: "Plugin.Features" })
 export type Features = typeof Features.Type
 
-/** A plugin's prebuilt CommonJS `./gui-experimental` bundle. */
+/** A plugin's Psychoscript `./gui-experimental` manifest descriptor. */
 export interface GuiBundle extends Schema.Schema.Type<typeof GuiBundle> {}
 export const GuiBundle = Schema.Struct({
-  /** The bundle's CommonJS code. */
-  code: Schema.String,
-  /** An opaque value that changes whenever the plugin, its options or its bundle change. */
+  /** Absolute path to the Psychoscript plugin directory containing `plugin.toml`. */
+  directory: Schema.String,
+  /** Absolute path to the Psychoscript `plugin.toml` manifest. */
+  manifest: Schema.String,
+  /** An opaque value that changes whenever the plugin, its options or its manifest change. */
   revision: Schema.String,
   /** The plugin's options from its `opencode.json` entry, as its server entry receives them. */
   options: Schema.Record(Schema.String, Schema.Json),

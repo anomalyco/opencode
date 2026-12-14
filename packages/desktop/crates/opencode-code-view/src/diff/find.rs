@@ -1,0 +1,228 @@
+//! Find in a diff (⌘F in Review) over [`DiffDocState`]'s rendered rows, feeding [`rune_kit::diff::DiffView::marks`].
+
+use std::collections::HashMap;
+use std::ops::Range;
+
+use rune::{Key, KeyEvent, TextEdit, Tx};
+use rune_kit::diff::{DiffMode, DiffRowKind, LineRef, Mark, Side};
+
+use super::state::DiffDocState;
+use crate::KeyMatch;
+use crate::file::state::{DocFind, DocFindEvent};
+
+type LineId = (u32, Side, u32);
+type ShownLine = (LineId, Option<u32>);
+type FindSlab = (u64, Vec<ShownLine>, opencode_search::SlabFind);
+
+#[derive(Default)]
+pub struct DiffFind {
+    pub input: TextEdit,
+    state: DocFind,
+    slab: Option<FindSlab>,
+    hits: Vec<(ShownLine, Range<usize>)>,
+    by_line: HashMap<LineId, Vec<(Range<usize>, bool)>>,
+    rev: u64,
+}
+
+impl DiffFind {
+    #[inline]
+    pub(super) fn clear_slab(&mut self) {
+        self.slab = None;
+    }
+
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        let slab_bytes = self.slab.as_ref().map_or(0, |(_, lines, slab)| {
+            lines
+                .capacity()
+                .saturating_mul(std::mem::size_of::<ShownLine>())
+                .saturating_add(slab.estimated_bytes())
+        });
+        let hits_bytes = self
+            .hits
+            .capacity()
+            .saturating_mul(std::mem::size_of::<(ShownLine, Range<usize>)>());
+        let by_line_bytes = self
+            .by_line
+            .capacity()
+            .saturating_mul(std::mem::size_of::<(LineId, Vec<(Range<usize>, bool)>)>() + 1)
+            .saturating_add(self.by_line.values().fold(0usize, |acc, v| {
+                acc.saturating_add(
+                    v.capacity()
+                        .saturating_mul(std::mem::size_of::<(Range<usize>, bool)>()),
+                )
+            }));
+        self.input
+            .text
+            .capacity()
+            .saturating_add(slab_bytes)
+            .saturating_add(hits_bytes)
+            .saturating_add(by_line_bytes)
+    }
+}
+
+impl DiffDocState {
+    pub fn find_open(&self) -> bool { matches!(self.find.state, DocFind::Open { .. }) }
+    pub fn find_query(&self) -> Option<String> { self.find_open().then(|| self.find.input.text.clone()) }
+    pub fn find_count(&self) -> usize { self.find.hits.len() }
+    pub fn find_index(&self) -> usize { self.find.state.active() }
+    pub(crate) fn find_rev(&self) -> u64 { self.find.rev }
+    pub(crate) fn find_hit_lines(&self) -> impl Iterator<Item = (usize, Side, u32, bool)> + '_ {
+        let active = self.find.state.active();
+        self.find.hits.iter().enumerate().map(move |(i, (((f, side, line), _), _))| (*f as usize, *side, *line, i == active))
+    }
+
+    pub(super) fn seed_find(&mut self, query: String) {
+        self.find.state.step(DocFindEvent::Open);
+        self.find.state.step(DocFindEvent::Query(&query));
+        self.find.input = TextEdit::new(&query);
+    }
+
+    pub fn carry_find_from(&mut self, prev: &Self) {
+        if !prev.find_open() {
+            if self.find_open() { self.set_find_open(false); } else { self.find.slab = None; }
+            return;
+        }
+        if !self.find_open() { self.find.state.step(DocFindEvent::Open); }
+        self.find.input.clone_from(&prev.find.input);
+        self.sync_find_query();
+    }
+
+    pub fn set_find_open(&mut self, open: bool) {
+        if self.find.state.step(if open { DocFindEvent::Open } else { DocFindEvent::Close }) {
+            self.find.input = TextEdit::new("");
+            self.find.slab = None;
+            self.refind();
+        } else if !open {
+            self.find.slab = None;
+        }
+        self.find.input.focused = open;
+    }
+
+    pub fn sync_find_query(&mut self) -> bool {
+        if !self.find.state.step(DocFindEvent::Query(&self.find.input.text)) { return false; }
+        self.refind();
+        true
+    }
+
+    pub fn step_find(&mut self, forward: bool, tx: &mut Tx) {
+        let prev = self.find.state.active();
+        if !self.find.state.step(DocFindEvent::Step { forward, count: self.find.hits.len() }) { return; }
+        let next = self.find.state.active();
+        if prev != next {
+            self.set_hit_active(prev, false);
+            self.set_hit_active(next, true);
+            self.find.rev = self.find.rev.wrapping_add(1);
+            self.state.invalidate_highlights();
+        }
+        let ((f, side, line), _) = self.find.hits[next].0;
+        tx.instant();
+        self.state.scroll_to_line(f as usize, LineRef::new(side, line), tx);
+    }
+
+    pub(crate) fn find_marks(&self, f: usize, at: LineRef) -> Vec<(Range<usize>, Mark)> {
+        if self.find.by_line.is_empty() {
+            return Vec::new();
+        }
+        self.find.by_line.get(&(f as u32, at.side, at.line))
+            .map(|h| h.iter().map(|(r, a)| (r.clone(), if *a { Mark::Active } else { Mark::Match })).collect())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn find_key(&mut self, ev: &KeyEvent, tx: &mut Tx, keys: &dyn KeyMatch) -> bool {
+        if keys.is_find(ev, tx) { tx.instant(); self.set_find_open(true); return true; }
+        if !self.find_open() || !self.find.input.focused || self.find.input.is_composing() { return false; }
+        match ev.key {
+            Key::Escape => { tx.instant(); self.set_find_open(false); true }
+            Key::Enter => { self.sync_find_query(); self.step_find(!ev.mods.shift, tx); true }
+            _ => false,
+        }
+    }
+
+    pub(super) fn refind(&mut self) {
+        self.find.hits.clear();
+        let query = self.find.state.query().to_owned();
+        if !self.find_open() || query.is_empty() {
+            self.find.by_line.clear();
+            if !self.find_open() {
+                self.find.slab = None;
+                self.find.hits.shrink_to_fit();
+                self.find.by_line.shrink_to_fit();
+            }
+            self.find.rev = self.find.rev.wrapping_add(1);
+            self.state.invalidate_highlights();
+            return;
+        }
+        let keys_rev = self.state.keys_rev();
+        if self.find.slab.as_ref().is_none_or(|(rev, ..)| *rev != keys_rev) {
+            let lines = self.shown_lines();
+            let mut slab = opencode_search::SlabFind::default();
+            for &((f, side, n), _) in &lines { slab.push(self.side_line(f as usize, side, n).unwrap_or("")); }
+            self.find.slab = Some((keys_rev, lines, slab));
+        }
+        if let Some((_, lines, slab)) = &self.find.slab {
+            slab.find(&query, |m| self.find.hits.push((lines[m.row], m.bytes)));
+            crate::shrink_vec_slack(&mut self.find.hits, 32);
+        }
+        if self.find.state.active() >= self.find.hits.len() {
+            self.find.state.step(DocFindEvent::Query(""));
+            self.find.state.step(DocFindEvent::Query(&query));
+        }
+        self.light();
+    }
+
+    fn set_hit_active(&mut self, idx: usize, active: bool) {
+        let Some(((line, split_old), range)) = self.find.hits.get(idx) else {
+            return;
+        };
+        let (line, split_old, start, end) = (*line, *split_old, range.start, range.end);
+        let flip = |by_line: &mut HashMap<LineId, Vec<(Range<usize>, bool)>>, key: LineId| {
+            if let Some(entries) = by_line.get_mut(&key) {
+                for (r, is_active) in entries.iter_mut() {
+                    if r.start == start && r.end == end && *is_active != active {
+                        *is_active = active;
+                        break;
+                    }
+                }
+            }
+        };
+        flip(&mut self.find.by_line, line);
+        if let Some(old) = split_old {
+            flip(&mut self.find.by_line, (line.0, Side::Old, old));
+        }
+    }
+
+    fn light(&mut self) {
+        let active = self.find.state.active();
+        self.find.by_line.clear();
+        for (i, ((line, split_old), range)) in self.find.hits.iter().enumerate() {
+            let hit = (range.clone(), i == active);
+            self.find.by_line.entry(*line).or_default().push(hit.clone());
+            if let Some(old) = split_old {
+                self.find.by_line.entry((line.0, Side::Old, *old)).or_default().push(hit);
+            }
+        }
+        crate::shrink_map_slack(&mut self.find.by_line, 16);
+        self.find.rev = self.find.rev.wrapping_add(1);
+        self.state.invalidate_highlights();
+    }
+
+    fn shown_lines(&self) -> Vec<ShownLine> {
+        let split = self.state.mode() == DiffMode::Split;
+        let mut out = Vec::new();
+        for i in 0..self.state.row_count() {
+            let Some(m) = self.state.row_meta(i).filter(|m| m.kind == DiffRowKind::Line) else { continue };
+            let f = m.file as u32;
+            match (m.old_line, m.new_line) {
+                (Some(o), Some(n)) if self.side_line(m.file, Side::Old, o) == self.side_line(m.file, Side::New, n) => {
+                    out.push(((f, Side::New, n), split.then_some(o)));
+                }
+                (old, new) => {
+                    if let Some(o) = old { out.push(((f, Side::Old, o), None)); }
+                    if let Some(n) = new { out.push(((f, Side::New, n), None)); }
+                }
+            }
+        }
+        crate::shrink_vec_slack(&mut out, 32);
+        out
+    }
+}

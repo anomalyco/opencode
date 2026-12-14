@@ -4,11 +4,11 @@ use opencode_api::generated::{
     ProjectID, SessionGetInput, SessionInfo, SessionListInput, SessionListInputOrder, WorktreeCreateInput,
     WorktreeListInput, WorktreeRefreshInput,
 };
-use opencode_ui::dialog::DIALOG_LIST_INSET;
-use opencode_ui::motion::Spinner;
-use opencode_ui::path::abbreviate_home;
-use opencode_ui::prompt::{Prompt, PromptProps, prompt};
-use opencode_ui::select::{FooterHint, Gutter, Select};
+use opencode_tui_ui::dialog::DIALOG_LIST_INSET;
+use opencode_tui_ui::motion::Spinner;
+use opencode_tui_ui::path::abbreviate_home;
+use opencode_tui_ui::prompt::{Prompt, PromptProps, prompt};
+use opencode_tui_ui::select::{FooterHint, Gutter, Select};
 use std::collections::{HashMap, HashSet};
 use unicode_width::UnicodeWidthStr;
 

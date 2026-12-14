@@ -21,6 +21,7 @@ if [ -f "$root/SHA256SUMS" ]; then
   mv "$staging" "$root/$name"
 fi
 shopt -s nullglob
+verified_names=" "
 for dir in "$root"/*/; do
   name=$(basename "$dir")
   digest=""
@@ -39,5 +40,18 @@ for dir in "$root"/*/; do
     diff <(find . -type f ! -name SHA256SUMS | sed 's|^\./||' | LC_ALL=C sort) <(cut -c67- SHA256SUMS | LC_ALL=C sort) ||
       die "Unexpected files in $name"
   )
+  verified_names+="$name "
   echo "verified $name${digest:+ ($digest)}"
 done
+if [ "${OPENCODE_REQUIRE_DIGESTS:-false}" = true ]; then
+  [ -n "${OPENCODE_DIGESTS:-}" ] || die "OPENCODE_REQUIRE_DIGESTS=true requires OPENCODE_DIGESTS"
+  for pair in ${OPENCODE_DIGESTS:-}; do
+    req_name=${pair%%=*}
+    req_digest=${pair#*=}
+    [ "$req_name" != "$pair" ] && [[ "$req_digest" =~ ^[0-9a-f]{64}$ ]] || die "Invalid digest pair: $pair"
+    case "$verified_names" in
+      *" $req_name "*) ;;
+      *) die "Declared artifact '$req_name' was not downloaded and verified" ;;
+    esac
+  done
+fi
