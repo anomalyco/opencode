@@ -66,6 +66,10 @@ impl AttachmentsHost for App {
         self.suggest_edited();
     }
 
+    fn on_attachment_added(&mut self) {
+        self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_cache();
+    }
+
     fn on_attachment_replaced(&mut self, file: &opencode_kit::model::Attachment, path: &str) {
         let old = format!("attachment:{}", opencode_kit::prompt::inline_attachment_key(file));
         if self.composer.pills().any(|(_, id)| id == old) {

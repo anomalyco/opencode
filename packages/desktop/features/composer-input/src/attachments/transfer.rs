@@ -10,8 +10,8 @@ use rune::machine::Effects;
 use session_view::composer::attachments::audio;
 
 use super::{
-    AttachmentsHost, Copied, FailKind, Failed, MAX_BYTES, UploadRun, from_path, head, mime_for,
-    name_of, native_mime_for, uploads,
+    AttachmentsHost, Copied, FailKind, Failed, FallbackUploadSource, MAX_BYTES, UploadRun,
+    from_path, head, mime_for, name_of, native_mime_for, uploads,
 };
 
 /// How often a moving body's progress reaches the window.
@@ -151,9 +151,15 @@ pub(super) enum UploadSource {
     File(PathBuf),
     Clipboard(Vec<u8>),
     Inline(Arc<[u8]>),
+    Handle {
+        handle: rune::FileHandle,
+        /// `Some` when MIME was already resolved from extension or `handle.mime()`;
+        /// `None` when the upload worker should sniff the first 4 KB via `mime_for`.
+        known_mime: Option<String>,
+    },
 }
 
-fn upload(host: &mut dyn AttachmentsHost, server: Server, name: String, mime: String, size: u64, source: UploadSource) {
+pub(super) fn upload(host: &mut dyn AttachmentsHost, server: Server, name: String, mime: String, size: u64, source: UploadSource) {
     // Each upload is its own (`attachments.ts:132`, a fresh id), so the same file twice
     // copies twice and lands once (`add_path` keeps one per path).
     let id = opencode_kit::client::message_id();
@@ -196,24 +202,75 @@ fn upload(host: &mut dyn AttachmentsHost, server: Server, name: String, mime: St
         // The body's progress reaches the window about as often as an XHR's does (every 50 ms
         // while it moves), and once all of it has gone.
         let mut last: Option<rune::time::Instant> = None;
-        let mut sent = |n: u64| {
-            if last.is_none_or(|t| t.elapsed() >= PROGRESS_EVERY) || n >= size {
-                last = Some(rune::time::Instant::now());
-                out.send(Copied::Progress(attempt, n)).ok();
-                woke();
-            }
-            !stop.load(Ordering::Relaxed)
+        let mut send_with = |body: &mut dyn std::io::Read, total: u64| {
+            let mut sent = |n: u64| {
+                if last.is_none_or(|t| t.elapsed() >= PROGRESS_EVERY) || n >= total {
+                    last = Some(rune::time::Instant::now());
+                    out.send(Copied::Progress(attempt, n)).ok();
+                    woke();
+                }
+                !stop.load(Ordering::Relaxed)
+            };
+            server.upload_tagged(&tag, &directory, &name, body, total, &mut sent)
         };
-        let mut send = |body: &mut dyn std::io::Read| server.upload_tagged(&tag, &directory, &name, body, size, &mut sent);
+        let mut final_mime = mime;
         let copied = match &*source {
             UploadSource::File(path) => std::fs::File::open(path)
                 .map_err(|e| UploadError::failed(format!("{name}: {e}")))
-                .and_then(|mut file| send(&mut file)),
-            UploadSource::Clipboard(bytes) => send(&mut bytes.as_slice()),
-            UploadSource::Inline(bytes) => send(&mut bytes.as_ref()),
+                .and_then(|mut file| send_with(&mut file, size)),
+            UploadSource::Clipboard(bytes) => send_with(&mut bytes.as_slice(), size),
+            UploadSource::Inline(bytes) => send_with(&mut bytes.as_ref(), size),
+            UploadSource::Handle { handle, known_mime } => {
+                if stop.load(Ordering::Relaxed) {
+                    Err(UploadError::Aborted)
+                } else if let Some(known_size) = handle.size() {
+                    let head_mime = match known_mime {
+                        Some(_) => Ok(None),
+                        None => handle
+                            .read_range_bytes(0, 4096)
+                            .map(|head_bytes| Some(mime_for(Path::new(&name), &head_bytes).to_owned()))
+                            .map_err(|e| UploadError::failed(format!("{name}: {e}"))),
+                    };
+                    match head_mime {
+                        Ok(resolved) => {
+                            if let Some(m) = resolved {
+                                final_mime = m;
+                            }
+                            if stop.load(Ordering::Relaxed) {
+                                Err(UploadError::Aborted)
+                            } else {
+                                handle
+                                    .reader()
+                                    .map_err(|e| UploadError::failed(format!("{name}: {e}")))
+                                    .and_then(|mut reader| send_with(&mut reader, known_size))
+                            }
+                        }
+                        Err(err) => Err(err),
+                    }
+                } else {
+                    match handle
+                        .read_bytes()
+                        .map_err(|e| UploadError::failed(format!("{name}: {e}")))
+                    {
+                        Ok(bytes) => {
+                            if known_mime.is_none() {
+                                let head_len = bytes.len().min(4096);
+                                final_mime = mime_for(Path::new(&name), &bytes[..head_len]).to_owned();
+                            }
+                            if stop.load(Ordering::Relaxed) {
+                                Err(UploadError::Aborted)
+                            } else {
+                                let actual_size = bytes.len() as u64;
+                                send_with(&mut bytes.as_slice(), actual_size)
+                            }
+                        }
+                        Err(err) => Err(err),
+                    }
+                }
+            }
         };
         let done = match copied {
-            Ok(at) => Ok(PathAttachment { name, mime, path: at, mentions: Vec::new() }),
+            Ok(at) => Ok(PathAttachment { name, mime: final_mime, path: at, mentions: Vec::new() }),
             Err(UploadError::Aborted) => Err(None),
             Err(UploadError::Unauthorized(status)) => Err(Some(Failed {
                 error: format!("Upload failed with status {status}"),
@@ -260,25 +317,89 @@ pub fn poll_uploads(host: &mut dyn AttachmentsHost, tx: &mut Tx) -> bool {
     }
     let mut changed = false;
     for copied in events {
-        let (event, done) = match copied {
-            Copied::Progress(attempt, loaded) => (uploads::Event::Progress { attempt, loaded, now }, None),
+        match copied {
+            Copied::InlineReady { server, draft, attachment } => {
+                finish_pending_reads(host, 1);
+                if host.active_server() == server && host.draft_key() == draft {
+                    host.on_draft_edited();
+                    if host.attach_mut().add(attachment) {
+                        host.on_attachment_added();
+                    } else {
+                        host.toast_say(
+                            opencode_i18n::t!("prompt.toast.attachmentDuplicate.title").into(),
+                            String::new(),
+                        );
+                    }
+                    tx.animated();
+                    tx.follow_edge();
+                }
+                changed = true;
+            }
+            Copied::FallbackUpload { server, draft, name, mime, source } => {
+                finish_pending_reads(host, 1);
+                if host.active_server() == server && host.draft_key() == draft {
+                    if let Some(live_server) = host.live_server() {
+                        host.on_draft_edited();
+                        let (size, upload_source) = match source {
+                            FallbackUploadSource::Bytes(bytes) => {
+                                (bytes.len() as u64, UploadSource::Clipboard(bytes))
+                            }
+                            FallbackUploadSource::Handle(handle) => {
+                                let size = handle.size().unwrap_or(0);
+                                (size, UploadSource::Handle { handle, known_mime: Some(mime.clone()) })
+                            }
+                        };
+                        upload(host, live_server, name, mime, size, upload_source);
+                        tx.animated();
+                        tx.follow_edge();
+                    } else {
+                        host.toast_fail(
+                            opencode_i18n::t!("rune.attach.failed").into(),
+                            opencode_i18n::t!("common.requestFailed").into(),
+                        );
+                    }
+                }
+                changed = true;
+            }
+            Copied::ReadFailed { name, error } => {
+                finish_pending_reads(host, 1);
+                host.toast_fail(
+                    opencode_i18n::t!("rune.attach.failed").into(),
+                    format!("{name}: {}", opencode_ui::toast::plain(&error)),
+                );
+                changed = true;
+            }
+            Copied::ReadAborted(count) => {
+                finish_pending_reads(host, count);
+                changed = true;
+            }
+            Copied::Progress(attempt, loaded) => {
+                let event = uploads::Event::Progress { attempt, loaded, now };
+                let (effects, step_changed) = {
+                    let a = host.attach_mut();
+                    let before = a.uploads.clone();
+                    let effects = uploads::step(&mut a.runner.seq, a.uploads, event);
+                    (effects, *a.uploads != before)
+                };
+                changed |= step_changed;
+                upload_effects(host, effects, None, tx);
+            }
             Copied::Done(attempt, done) => {
                 let event = if done.is_ok() {
                     uploads::Event::Succeeded { attempt }
                 } else {
                     uploads::Event::Failed { attempt }
                 };
-                (event, Some(done))
+                let (effects, step_changed) = {
+                    let a = host.attach_mut();
+                    let before = a.uploads.clone();
+                    let effects = uploads::step(&mut a.runner.seq, a.uploads, event);
+                    (effects, *a.uploads != before)
+                };
+                changed |= step_changed;
+                upload_effects(host, effects, Some(done), tx);
             }
-        };
-        let (effects, step_changed) = {
-            let a = host.attach_mut();
-            let before = a.uploads.clone();
-            let effects = uploads::step(&mut a.runner.seq, a.uploads, event);
-            (effects, *a.uploads != before)
-        };
-        changed |= step_changed;
-        upload_effects(host, effects, done, tx);
+        }
     }
     if host.attach_ref().uploads.next_stall().is_some_and(|due| now + 1e-9 >= due) {
         let effects = {
@@ -350,6 +471,11 @@ fn upload_effects(
             }
         }
     }
+}
+
+fn finish_pending_reads(host: &mut dyn AttachmentsHost, count: usize) {
+    let pending = &mut host.attach_mut().runner.pending_reads;
+    *pending = pending.saturating_sub(count);
 }
 
 /// The upload card's cancel (`upload.cancelled`): it leaves the composer, its copy stops,

@@ -95,6 +95,7 @@ impl App {
             && !self.composer_ext.attach.any()
             && self.composer_ext.attach.context.is_empty()
             && self.composer_ext.attach.uploads.is_empty()
+            && !self.composer_ext.attach.has_pending_reads()
             && !self.has_pending_draft_blobs()
             && !self.kernel.slots.get(&crate::quote::QUOTE).any()
         {
@@ -152,6 +153,7 @@ impl App {
         let prev_key = crate::restore::draft_key(&self.route);
         if clear_draft
             && (self.has_pending_draft_blobs()
+                || self.composer_ext.attach.has_pending_reads()
                 || prev_key.as_deref().is_some_and(|k| self.retry_unhydrated_draft_blobs(k, true)))
         {
             crate::status_toast::say(
