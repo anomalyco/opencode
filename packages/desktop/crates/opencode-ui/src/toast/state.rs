@@ -10,14 +10,14 @@ pub(super) use self::inner::Pulse;
 use self::inner::{
     RetitleTiming, apply_retitle_meta, apply_toast_effects, check_timer_due, config_reloaded_title,
     finish_hotkey_focus, format_announcement, format_entry_key, is_plain_escape, is_toast_hotkey,
-    maybe_pulse_later, poll_pulse_due, prepare_failure, prepare_noted, prepare_update_meta,
-    should_expand_for_focus,
+    maybe_pulse_later, prepare_failure, prepare_noted, prepare_update_meta, pulse_due_ready,
+    should_expand_for_focus, step_pulse_tick,
 };
 pub use self::inner::{plain, write_title};
 use super::{DURATION, Entry, FailureNotice, MOVE, Shown, ToastAction, ToastHost};
 
 /// Toast ids that `event` removes from `stack` without `ToastStack::step` emitting
-/// [`ToastEffect::Closed`]: explicit dismissals (`Dismissed`) and a new toast displacing a
+/// [`rune_kit::ToastEffect::Closed`]: explicit dismissals (`Dismissed`) and a new toast displacing a
 /// buried toast with the same key (`Shown`).
 fn removed_by<O>(stack: &ToastStack<O>, event: &ToastEvent<O>) -> Vec<u64> {
     match event {
@@ -374,8 +374,9 @@ pub fn dismiss_id<S: ToastHost>(s: &mut S, id: u64) {
 /// next timer.
 #[inline(never)]
 pub fn poll<S: ToastHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
-    let pulsed = if s.toast().pulse.due().is_some() {
-        poll_pulse_due(&mut s.toast_mut().pulse, now, tx)
+    let pulsed = if pulse_due_ready(s.toast().pulse.due(), now, tx) {
+        step_pulse_tick(&mut s.toast_mut().pulse, now, tx);
+        true
     } else {
         false
     };

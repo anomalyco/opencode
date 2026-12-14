@@ -364,19 +364,21 @@ pub fn plain(e: &str) -> String {
 }
 
 #[inline(never)]
-pub(super) fn poll_pulse_due(pulse: &mut Pulse, now: f64, tx: &mut Tx) -> bool {
-    match pulse.due() {
-        Some(due) if now + 1e-3 >= due => {
-            if let Some(next) = pulse.step(PulseEvent::Tick { now }) {
-                tx.wake_at(next);
-            }
-            true
-        }
+pub(super) fn pulse_due_ready(due: Option<f64>, now: f64, tx: &mut Tx) -> bool {
+    match due {
+        Some(due) if now + 1e-3 >= due => true,
         Some(due) => {
             tx.wake_at(due);
             false
         }
         None => false,
+    }
+}
+
+#[inline(never)]
+pub(super) fn step_pulse_tick(pulse: &mut Pulse, now: f64, tx: &mut Tx) {
+    if let Some(next) = pulse.step(PulseEvent::Tick { now }) {
+        tx.wake_at(next);
     }
 }
 
