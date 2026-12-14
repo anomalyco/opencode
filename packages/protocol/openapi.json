@@ -21669,6 +21669,9 @@
               "bifrost": {
                 "type": "boolean"
               },
+              "identity_status": {
+                "type": "boolean"
+              },
               "browser_stream_tunnel": {
                 "type": "boolean"
               },
@@ -25260,6 +25263,15 @@
             "items": {
               "$ref": "#/components/schemas/Connection.Info"
             }
+          },
+          "experimental": {
+            "type": "object",
+            "properties": {
+              "status": {
+                "$ref": "#/components/schemas/Connection.Status"
+              }
+            },
+            "additionalProperties": false
           }
         },
         "required": ["id", "name", "methods", "connections"],

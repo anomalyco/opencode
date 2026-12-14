@@ -367,6 +367,59 @@ describe("Identity", () => {
     }),
   )
 
+  it.live("asks each provider that uses the identity for a sign-in while nobody is signed in to it", () =>
+    Effect.gen(function* () {
+      const idp = identityProvider()
+      yield* Effect.addFinalizer(() => Effect.promise(() => idp.server.stop(true)))
+      const integrations = yield* Integration.Service
+      yield* configure({ ...oidc(idp.issuer), experimental: { identity_status: true } })
+      const required = { status: { status: "needs_auth" as const, message: "Sign in with Acme SSO" } }
+
+      expect((yield* integrations.get(acmeAI))?.experimental).toEqual(required)
+      expect((yield* integrations.list()).find((integration) => integration.id === acmeAI)?.experimental).toEqual(
+        required,
+      )
+      yield* signIn()
+      expect((yield* integrations.get(acmeAI))?.experimental).toBeUndefined()
+
+      const [connection] = yield* connections(acmeAI)
+      if (connection?.type !== "credential") throw new Error("Expected the shared sign-in")
+      yield* integrations.connection.remove(connection.id)
+      expect((yield* integrations.get(acmeAI))?.experimental).toEqual(required)
+    }),
+  )
+
+  it.live("asks for no sign-in while its flag is off", () =>
+    Effect.gen(function* () {
+      const idp = identityProvider()
+      yield* Effect.addFinalizer(() => Effect.promise(() => idp.server.stop(true)))
+      yield* configure({ ...oidc(idp.issuer), experimental: { identity_status: false } })
+
+      expect((yield* (yield* Integration.Service).get(acmeAI))?.experimental).toBeUndefined()
+    }),
+  )
+
+  it.live("asks for no sign-in for a command identity, which needs none", () =>
+    Effect.gen(function* () {
+      const integrations = yield* Integration.Service
+      yield* integrations.transform((editor) => {
+        editor.update(gateway, (integration) => {
+          integration.name = "Gateway"
+        })
+        editor.method.update({ integrationID: gateway, method: { type: "key", label: "API key" } })
+      })
+      yield* configure({
+        experimental: { identity_status: true },
+        identities: { acme: { type: "command", name: "Acme SSO", command: ["acme-token"] } },
+        providers: { gateway: { package: "@opencode/ai/providers/openai-compatible", identity: "acme" } },
+      })
+
+      // It keeps its own methods, since the command's token needs no sign-in.
+      expect(yield* integrations.get(gateway)).toMatchObject({ methods: [{ type: "key" }] })
+      expect((yield* integrations.get(gateway))?.experimental).toBeUndefined()
+    }),
+  )
+
   it.live("uses only a credential issued by the identity's issuer for its client", () =>
     Effect.gen(function* () {
       const idp = identityProvider()
