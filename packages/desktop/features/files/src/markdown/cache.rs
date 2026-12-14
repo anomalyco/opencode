@@ -316,6 +316,8 @@ pub(super) struct EagerSlot {
     pub slot_id: NonZeroU64,
     pub properties: Option<Rc<[Property]>>,
     pub headings: Rc<[HeadingEntry]>,
+    /// Its source writes an image, so its body builds again as pictures land.
+    pub images: bool,
 }
 
 /// Handle returned to `rendered(...)` for an active virtualized Markdown document.

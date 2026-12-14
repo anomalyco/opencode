@@ -108,6 +108,16 @@ impl FilesHost for App {
         crate::servers::health::home(server).unwrap_or_default().into()
     }
 
+    fn markdown_pictures(&self) -> Option<Pictures> {
+        // A tracked read: the store is touched as its pictures land and decode
+        // (`composer_input.attach`), so a file that draws images builds again.
+        let store = self.composer_ext.attach.store.markdown.clone();
+        Some(Pictures {
+            version: store.version(),
+            read: std::rc::Rc::new(move |directory, src| store.image(directory, src)),
+        })
+    }
+
     fn fixture_root(&self) -> Option<&Value> {
         matches!(*self.source, Source::Fixture)
             .then_some(&*self.fixture_run.fixture)

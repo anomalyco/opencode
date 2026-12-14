@@ -430,7 +430,7 @@ fn code_area_on<H: FilesHost + PopupHost + 'static>(
     }
     if rendered && markdown::is_markdown(path) && let Some(d) = doc {
         return out.child(over(
-            markdown::rendered::<H>(p, session_id, path, d, ws.md.get(path), ws.code_paths.get(path), artifact),
+            markdown::rendered::<H>(s, p, session_id, path, d, ws.md.get(path), ws.code_paths.get(path), artifact),
             bar,
         ));
     }

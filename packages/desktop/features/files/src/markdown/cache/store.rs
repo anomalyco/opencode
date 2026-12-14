@@ -73,10 +73,11 @@ impl CachedDoc {
         let raw_id = NEXT_SLOT_ID.fetch_add(1, Ordering::Relaxed);
         let slot_id = NonZeroU64::new(raw_id).unwrap_or(NonZeroU64::MIN);
         let slot = match plan {
-            DocPlan::Eager(headings) => PreparedDoc::Eager(EagerSlot {
+            DocPlan::Eager { headings, images } => PreparedDoc::Eager(EagerSlot {
                 slot_id,
                 properties,
                 headings,
+                images,
             }),
             DocPlan::Virtual(doc) => PreparedDoc::Virtual(VirtualSlot {
                 slot_id,
@@ -357,7 +358,7 @@ pub(crate) fn install_prebuilt_plan(
 ) {
     let properties = prebuilt.properties.map(Rc::<[Property]>::from);
     let plan = match prebuilt.plan {
-        RawDocPlan::Eager(headings) => DocPlan::Eager(Rc::from(headings)),
+        RawDocPlan::Eager { headings, images } => DocPlan::Eager { headings: Rc::from(headings), images },
         RawDocPlan::Virtual(mut vdoc) => {
             vdoc.pane_tag = pane_tag(sid, path);
             vdoc.keys_rev = keys_rev;
