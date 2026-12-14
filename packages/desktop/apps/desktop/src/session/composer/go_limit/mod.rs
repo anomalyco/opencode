@@ -495,6 +495,7 @@ fn finish_choose_go_synced(s: &mut App, tx: &mut Tx) {
         s.open_connect(Some("opencode"), false, tx);
         return;
     }
+    crate::model_prefs::ensure_loaded(s);
     s.composer_ext.pickers.prefs.set_visibility(keys.iter().map(String::as_str), true);
     s.open_model_picker_for_provider("opencode-go", tx);
 }

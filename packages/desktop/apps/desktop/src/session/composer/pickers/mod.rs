@@ -28,7 +28,11 @@ impl PickerHost for App {
         &self.composer_ext.pickers
     }
     fn pickers_mut(&mut self) -> &mut Pickers {
+        crate::model_prefs::ensure_loaded(self);
         &mut self.composer_ext.pickers
+    }
+    fn picker_prepare_prefs(&mut self) {
+        crate::model_prefs::ensure_loaded(self);
     }
     fn picker_provider_mark(&self, p: &crate::palette::Pal, provider: &str) -> Option<rune::El> {
         Some(crate::widgets::provider_mark(provider, p.icon))

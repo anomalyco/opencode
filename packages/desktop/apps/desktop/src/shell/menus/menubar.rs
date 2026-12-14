@@ -83,25 +83,12 @@ fn can_refresh() -> bool {
 }
 
 /// Whether this launch needs the native `MenuItem` tree installed before window creation.
-/// Live Linux and web discard native menus (the menu is built on open in `app_menu`), except
-/// when `--inspect-socket` or `--script` drives menu items by ID on Linux.
+/// Live web (`wasm32`) discards native menus (the menu is built on open in `app_menu`); native
+/// targets keep them installed for macOS AppKit, Windows, Linux (`com.canonical.dbusmenu` global
+/// menu export via Rune's `dbus` feature), and `--inspect-socket` / `--native --script` dispatch.
 #[inline]
 fn needs_native_menu() -> bool {
-    if can_refresh() {
-        return true;
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        std::env::args().any(|a| {
-            matches!(a.as_str(), "--inspect-socket" | "--script")
-                || a.starts_with("--inspect-socket=")
-                || a.starts_with("--script=")
-        })
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        false
-    }
+    !cfg!(target_arch = "wasm32") || crate::headless()
 }
 
 /// `item` with `bind`'s first chord as its key equivalent, none while the command is unbound.
@@ -347,9 +334,9 @@ fn help() -> Vec<MenuItem<App>> {
 }
 
 /// Every window is an App with these items; the key window's are on the menu bar (Rune), and
-/// they act in that window. Skips allocating the native `MenuItem` tree on live Linux and web
-/// where the platform discards it (while preserving `--inspect-socket` and `--native --script`
-/// dispatch by ID).
+/// they act in that window. Skips allocating the native `MenuItem` tree on live web (`wasm32`)
+/// where the platform discards it while preserving macOS, Windows, Linux `dbus` global menus, and
+/// `--inspect-socket` / `--native --script` dispatch by ID.
 pub fn install(app: rune::App<App>) -> rune::App<App> {
     if !needs_native_menu() {
         return app;

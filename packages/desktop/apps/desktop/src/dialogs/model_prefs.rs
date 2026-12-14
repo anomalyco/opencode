@@ -93,27 +93,25 @@ enum Store {
     ModelPrefs = 1,
     ModelPresets = 2,
     Pins = 3,
-    Snooze = 4,
-    NavGroups = 5,
-    NavSubagents = 6,
-    NavSwitch = 7,
-    RecentView = 8,
-    TabGroups = 9,
-    AutoGroups = 10,
-    Sections = 11,
-    OpenIn = 12,
-    WrapPrefs = 13,
-    PanelSidebar = 14,
-    PromptHistory = 15,
+    NavGroups = 4,
+    NavSubagents = 5,
+    NavSwitch = 6,
+    RecentView = 7,
+    TabGroups = 8,
+    AutoGroups = 9,
+    Sections = 10,
+    OpenIn = 11,
+    WrapPrefs = 12,
+    PanelSidebar = 13,
+    PromptHistory = 14,
 }
 
 impl Store {
-    const ALL: [Store; 16] = [
+    const ALL: [Store; 15] = [
         Self::BootPreviews,
         Self::ModelPrefs,
         Self::ModelPresets,
         Self::Pins,
-        Self::Snooze,
         Self::NavGroups,
         Self::NavSubagents,
         Self::NavSwitch,
@@ -127,9 +125,8 @@ impl Store {
         Self::PromptHistory,
     ];
 
-    const LAYOUT: [Store; 9] = [
+    const LAYOUT: [Store; 8] = [
         Self::Pins,
-        Self::Snooze,
         Self::NavGroups,
         Self::NavSubagents,
         Self::NavSwitch,
@@ -209,7 +206,6 @@ fn hydrate_store(s: &mut App, store: Store, tx: Option<&mut Tx>) {
             s.composer_ext.pickers.clear_items_cache();
         }
         Store::Pins => crate::tabs::pins::restore(s),
-        Store::Snooze => crate::tabs::snooze::restore(s),
         Store::NavGroups => crate::shell::navigation::groups::restore(s),
         Store::NavSubagents => crate::shell::navigation::subagents::restore(s),
         Store::NavSwitch => {
@@ -265,7 +261,14 @@ pub(crate) fn hydrate_or_defer_launch(
 
     let attended = crate::attended();
     let eager_layout = !deferred || crate::arg("--tab-layout").is_some();
-    let side_open = !is_settings && s.side_open();
+    // Both side-docked and bottom-docked Review/Files panels can paint on Frame 0
+    // (`plugin_host/runtime/first_screen.rs`), so keep panel-rendered stores eager whenever
+    // either pane is restored open.
+    let any_panel_open = !is_settings && (s.side_open() || s.bottom_open());
+
+    // Keep snoozed tabs eager: tiny JSON load that prevents early snooze overwrites and preserves
+    // first-poll expired-tab restoration.
+    crate::tabs::snooze::restore(s);
 
     // Model preferences: `model.presets` is never read on Frame 0; `model` (`prefs`) is only
     // needed on Frame 0 when the composer falls back to `prefs.recent` / `prefs.variant` or
@@ -277,11 +280,11 @@ pub(crate) fn hydrate_or_defer_launch(
     );
     load_or_defer(s, Store::ModelPresets, !deferred);
 
-    // Side-panel and composer-auxiliary stores.
-    load_or_defer(s, Store::OpenIn, !deferred || side_open);
+    // Side/bottom-panel and composer-auxiliary stores.
+    load_or_defer(s, Store::OpenIn, !deferred || any_panel_open);
     if attended {
-        load_or_defer(s, Store::WrapPrefs, !deferred);
-        load_or_defer(s, Store::PanelSidebar, !deferred || side_open);
+        load_or_defer(s, Store::WrapPrefs, !deferred || any_panel_open);
+        load_or_defer(s, Store::PanelSidebar, !deferred || any_panel_open);
     }
     load_or_defer(s, Store::PromptHistory, !deferred);
 
@@ -309,7 +312,6 @@ pub(crate) fn hydrate_or_defer_launch(
                         && s.settings.navigation() == Navigation::List))));
 
     load_or_defer(s, Store::Pins, need_pins);
-    load_or_defer(s, Store::Snooze, !is_settings && !deferred);
     load_or_defer(s, Store::NavGroups, need_nav_groups);
     load_or_defer(s, Store::NavSubagents, need_nav_subagents);
     load_or_defer(s, Store::RecentView, need_recent_view);
