@@ -543,8 +543,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         })
       }
 
-      // Pins outlive a run, but the data store only holds sessions seen in this one. Load them so their slots
-      // and Pinned rows exist before they are opened.
+      // The data store only holds sessions seen in this run, so load pins for their slots and Pinned rows.
       function load(sessionIDs: readonly string[]) {
         for (const sessionID of sessionIDs) {
           if (!data.session.get(sessionID)) void data.session.sync(sessionID).catch(() => {})

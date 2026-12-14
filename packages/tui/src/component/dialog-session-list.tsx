@@ -158,8 +158,7 @@ export function DialogSessionList() {
         .filter(visible)
         .map((session) => [session.id, session]),
     )
-    // Pins in scope are listed even when they fall outside the 50-session page. A pin the query did not return comes
-    // from the data store, which loads every pin, and goes through the same scope and search checks.
+    // Pins outside the 50-session page come from the data store, so apply the server's scope and search here.
     const query = filter().trim().toLowerCase()
     const current = data.location.info(pickerLocation())
     const scope = allProjects() || !current ? undefined : scopeFilter(current)
@@ -333,7 +332,6 @@ export function DialogSessionList() {
 
 type Scope = { directory: string } | { project: string; subpath: string }
 
-// The "current directory" list filter, sent to the server and applied to pins the server did not return.
 function scopeFilter(current: { directory: string; project: { id: string; directory: string } }): Scope {
   if (current.project.id === Project.ID.global) return { directory: current.directory }
   return {

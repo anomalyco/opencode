@@ -175,7 +175,6 @@ test("pin toggle keeps the cursor on the toggled session", async () => {
 
 test("all projects lists pins outside the loaded page with their quick-switch slot", async () => {
   const now = Date.now()
-  // An old pin from another directory: the list query never returns it, only a lookup by ID does.
   const old = { ...session("ses_old", "pinned-elsewhere", now - 1e9), location: { directory: "/elsewhere" } }
   await using setup = await renderSessionList(
     [session("ses_new", "session-new", now)],
@@ -205,15 +204,15 @@ test("current directory lists only its own pins, including ones outside the load
     },
     { pinned: ["ses_there", "ses_here"], scope: "cwd" },
   )
-  await setup.app.waitForFrame((frame) => frame.includes("session-new"))
-  // Both pins must be loaded, or hiding pinned-there would prove nothing.
-  while (setup.local.session.slots().length < 2) await Bun.sleep(10)
-  const frame = await setup.app.waitForFrame((frame) => frame.includes("pinned-here"))
-  expect(frame.indexOf("Pinned")).toBeLessThan(frame.indexOf("pinned-here"))
-  expect(frame).not.toContain("pinned-there")
-  // Slots stay global: ctrl+a shows the other pin with its number.
+  await setup.app.waitForFrame((frame) => frame.includes("pinned-here"))
   setup.app.mockInput.pressKey("a", { ctrl: true })
   await setup.app.waitForFrame((frame) => frame.includes("pinned-there") && frame.includes("pinned-here"))
+  setup.app.mockInput.pressKey("a", { ctrl: true })
+  const frame = await setup.app.waitForFrame(
+    (frame) => frame.includes("pinned-here") && !frame.includes("pinned-there"),
+  )
+  expect(frame.indexOf("Pinned")).toBeLessThan(frame.indexOf("pinned-here"))
+  expect(setup.local.session.slots()).toEqual(["ses_there", "ses_here"])
 })
 
 test("rename after arming delete prefills the session title", async () => {
