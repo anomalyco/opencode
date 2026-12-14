@@ -23,7 +23,7 @@ import { withTempDir } from "./fixture/tmpdir"
 import { Tool } from "@opencode/core/tool"
 import { ReadTool } from "@opencode/core/tool/plugin/read"
 import { openai } from "@opencode/ai/providers/openai"
-import { mediaRequest } from "@opencode/core/session/model-request"
+import { SessionModelRequest } from "@opencode/core/session/model-request"
 import { Message, ToolResultPart } from "@opencode/ai/effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { SessionInstructions } from "@opencode/core/session/instructions"
@@ -658,7 +658,7 @@ describe("ReadTool", () => {
       if (result.status !== "completed") return
 
       const sent = (input: string[]) =>
-        mediaRequest({
+        SessionModelRequest.build({
           model: { model: openai().model("test"), capabilities: { tools: true, input, output: ["text"] } },
           messages: [
             Message.tool(

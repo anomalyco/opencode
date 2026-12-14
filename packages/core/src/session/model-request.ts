@@ -293,8 +293,8 @@ const replaceMedia = (
   })
 }
 
-/** Use the active connection's modalities. Budget and estimate only attachments the AI request retained. */
-export function mediaRequest(
+/** Apply the active connection's modalities before counting attachments against the request budget. */
+export function build(
   input: Omit<LLMRequestInput, "model" | "messages" | "prompt"> & {
     readonly model: Pick<SessionRunnerModel.Resolved, "model" | "capabilities">
     readonly messages: LLMRequest["messages"]
@@ -512,7 +512,7 @@ export const layer = Layer.effect(
           return metadata === undefined ? message : Message.make(rest)
         },
       )
-      const base = mediaRequest({
+      const base = build({
         model,
         messages,
         limits: mediaLimits?.bounds(session.id, model),

@@ -10,7 +10,7 @@ import {
   TextPart,
 } from "@opencode/ai/effect"
 import { anthropic, google, openai, xai } from "@opencode/ai/providers"
-import { boundMedia, mediaRequest } from "@opencode/core/session/model-request"
+import { boundMedia, SessionModelRequest } from "@opencode/core/session/model-request"
 
 const capabilities = (input: string[]) => ({ tools: true, input, output: ["text"] })
 
@@ -20,9 +20,9 @@ const prepare = (
   messages: readonly Message[],
   caps: ReturnType<typeof capabilities>,
   model: LanguageModel = responses,
-) => mediaRequest({ model: { model, capabilities: caps }, messages }).messages
+) => SessionModelRequest.build({ model: { model, capabilities: caps }, messages }).messages
 
-describe("SessionModelRequest.mediaRequest", () => {
+describe("SessionModelRequest.build", () => {
   test("replaces unsupported user media with a visible error", () => {
     const messages = prepare(
       [
@@ -346,7 +346,7 @@ describe("SessionModelRequest.mediaRequest", () => {
   })
 })
 
-describe("SessionModelRequest.mediaRequest audio and video", () => {
+describe("SessionModelRequest.build audio and video", () => {
   test("preserves media the protocol can encode and marks unsupported formats", () => {
     const messages = [
       Message.user([
