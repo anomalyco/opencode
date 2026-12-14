@@ -1344,6 +1344,7 @@ export function make(options: ClientOptions) {
                 audio: input["audio"],
                 language: input["language"],
                 prompt: input["prompt"],
+                timestamps: input["timestamps"],
               },
               successStatus: 200,
               declaredStatuses: [400, 401, 404, 422, 502, 503],

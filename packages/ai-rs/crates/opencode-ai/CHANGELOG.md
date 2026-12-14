@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- **OpenAI Transcription:** OpenCode's `jeff-asr` accepts `TranscriptionTimestamps::Segment` or `TranscriptionTimestamps::Word`, requesting `verbose_json` and returning timed segments and words.
 - **Bedrock Converse:** user messages and tool results now accept inline audio and `s3://` audio URLs.
 - **Cohere Chat:** tool results can include images alongside text, keeping each image with its tool call.
 - **Inline audio input:** Chat Completions, Mistral Chat and Meta Responses encode user and tool-result audio as native `input_audio` parts, including Alibaba Chat's data URL format.

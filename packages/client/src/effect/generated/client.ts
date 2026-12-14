@@ -1078,7 +1078,13 @@ const EndpointExperimentalGenerateTranscription =
   (raw: RawClient["server.generate"]) => (input: ExperimentalGenerateTranscriptionInput) =>
     preserveEffect<ExperimentalGenerateTranscriptionOutput>()(
       raw["generate.transcription"]({
-        payload: { model: input["model"], audio: input["audio"], language: input["language"], prompt: input["prompt"] },
+        payload: {
+          model: input["model"],
+          audio: input["audio"],
+          language: input["language"],
+          prompt: input["prompt"],
+          timestamps: input["timestamps"],
+        },
       }).pipe(
         Effect.mapError(mapClientError),
         Effect.map((value) => value.data),

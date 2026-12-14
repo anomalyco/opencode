@@ -48,6 +48,7 @@ Body:
 - `audio: Generate.File`
 - `language?: string`
 - `prompt?: string`
+- `timestamps?: "segment" | "word"`
 
 Returns: `GenerateTranscriptionResponse`
 
@@ -113,7 +114,8 @@ Returns: `GenerateDecisionsResponse`
 - `Generate.PredicateQuestion`: `{ type: "predicate"; name: string; instructions: string; criteria?: { true, false } }` The probability that a statement is true
 - `Generate.ScoreAnswer`: `{ type: "score"; name: string; score: number; probabilities: { value, label, probability }[]; confidence: number }`
 - `Generate.ScoreQuestion`: `{ type: "score"; name: string; instructions: string; levels: { label, description }[] }` Place the input on ordered levels, lowest first
-- `Generate.TranscriptionResult`: `{ text: string; language?: string; duration?: number; cost?: number; tokens?: Generate.Usage; native?: Record<string, unknown> }`
+- `Generate.TranscriptionResult`: `{ text: string; language?: string; duration?: number; segments?: Generate.TranscriptionTiming[]; words?: Generate.TranscriptionTiming[]; cost?: number; tokens?: Generate.Usage; native?: Record<string, unknown> }`
+- `Generate.TranscriptionTiming`: `{ text: string; startSeconds: number; endSeconds: number }`
 - `Generate.Usage`: `{ input?: number; output?: number }` Token counts, when the provider reports them
 - `Generate.VideoAspect`: `string | "auto"` Aspect ratio as width:height, or auto to follow the start image
 - `Generate.VideoCompleted`: `{ id: string; status: "completed"; blobs: Blob.Info[] }`

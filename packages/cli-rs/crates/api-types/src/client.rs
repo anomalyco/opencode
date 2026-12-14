@@ -788,6 +788,9 @@ pub fn experimental_generate_transcription(
     if let Some(value) = &input.prompt {
         call.field("prompt", value);
     }
+    if let Some(value) = &input.timestamps {
+        call.field("timestamps", value);
+    }
     call
 }
 
@@ -2957,6 +2960,7 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
                 audio: field(input, "audio")?,
                 language: field(input, "language")?,
                 prompt: field(input, "prompt")?,
+                timestamps: field(input, "timestamps")?,
             })
             .cast())
         })()),

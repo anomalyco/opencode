@@ -1582,6 +1582,7 @@ export type ExperimentalGenerateTranscriptionInput = {
   readonly audio: Generate.File
   readonly language?: string | undefined
   readonly prompt?: string | undefined
+  readonly timestamps?: "segment" | "word" | undefined
 }
 export type ExperimentalGenerateTranscriptionOutput = Generate.TranscriptionResult
 export type ExperimentalGenerateTranscriptionOperation<E = never> = (

@@ -990,6 +990,68 @@ async fn requests_whisper_1_segment_timestamps_as_verbose_json() {
 }
 
 #[tokio::test]
+async fn requests_opencode_jeff_asr_word_timestamps_as_verbose_json() {
+    let calls = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+    let c = calls.clone();
+    let client = Client::builder()
+        .transport(Arc::new(FnTransport(move |req: HttpRequest| {
+            c.lock().unwrap().push((
+                req.url.clone(),
+                String::from_utf8_lossy(req.body.as_ref().unwrap()).into_owned(),
+            ));
+            Ok(json_response(
+                200,
+                json!({
+                    "task": "transcribe",
+                    "text": "Hello world",
+                    "language": "en",
+                    "duration": 1.25,
+                    "words": [
+                        { "word": "Hello", "start": 0.0, "end": 0.44 },
+                        { "word": "world", "start": 0.48, "end": 0.92 }
+                    ],
+                    "segments": [{ "id": 0, "seek": 0, "text": " Hello world", "start": 0.0, "end": 0.92 }]
+                }),
+            ))
+        })))
+        .build()
+        .unwrap();
+
+    let model = opencode::OpenCode::from_env()
+        .api_key("test")
+        .transcription("jeff-asr");
+
+    let response = client
+        .transcription()
+        .generate(
+            TranscriptionRequest::new(model, tiny_mp3()).timestamps(TranscriptionTimestamps::Word),
+        )
+        .await
+        .unwrap();
+
+    let (url, body) = calls.lock().unwrap()[0].clone();
+    assert_eq!(
+        url,
+        "https://opencode.ai/inference/openai/v1/audio/transcriptions"
+    );
+    let fields = parse_multipart_fields(&body);
+    assert!(fields.contains(&("model".into(), "jeff-asr".into())));
+    assert!(fields.contains(&("response_format".into(), "verbose_json".into())));
+    assert!(fields.contains(&("timestamp_granularities[]".into(), "word".into())));
+
+    assert_eq!(response.text, "Hello world");
+    assert_eq!(response.duration_seconds, Some(1.25));
+    let words = response.words.unwrap();
+    assert_eq!(words.len(), 2);
+    assert_eq!(words[1].text, "world");
+    assert_eq!(words[1].start_seconds, 0.48);
+    assert_eq!(words[1].end_seconds, 0.92);
+    let segs = response.segments.unwrap();
+    assert_eq!(segs.len(), 1);
+    assert_eq!(segs[0].text, "Hello world");
+}
+
+#[tokio::test]
 async fn fails_openai_tx_stream_ending_without_done_as_incomplete() {
     let client = Client::builder()
         .transport(Arc::new(FnTransport(|_: HttpRequest| {
