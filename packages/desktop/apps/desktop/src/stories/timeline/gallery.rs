@@ -49,17 +49,20 @@ fn pictures() -> &'static [Attachment] {
 /// A `w`×`h` PNG shading from `a` to `b`, with a light frame so its edges show when clipped.
 fn gradient((w, h): (u32, u32), a: [u8; 3], b: [u8; 3]) -> Vec<u8> {
     let edge = (w.min(h) / 40).max(4);
-    let img = image::RgbImage::from_fn(w, h, |x, y| {
-        if x < edge || y < edge || x >= w - edge || y >= h - edge {
-            return image::Rgb([245, 245, 245]);
+    let mut rgba = Vec::with_capacity((w as usize).saturating_mul(h as usize).saturating_mul(4));
+    for y in 0..h {
+        for x in 0..w {
+            let [r, g, b] = if x < edge || y < edge || x >= w - edge || y >= h - edge {
+                [245, 245, 245]
+            } else {
+                let t = (x as f32 / w as f32 * 0.7 + y as f32 / h as f32 * 0.3).clamp(0.0, 1.0);
+                let c = |i: usize| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * t) as u8;
+                [c(0), c(1), c(2)]
+            };
+            rgba.extend_from_slice(&[r, g, b, 255]);
         }
-        let t = (x as f32 / w as f32 * 0.7 + y as f32 / h as f32 * 0.3).clamp(0.0, 1.0);
-        let c = |i: usize| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * t) as u8;
-        image::Rgb([c(0), c(1), c(2)])
-    });
-    let mut out = std::io::Cursor::new(Vec::new());
-    img.write_to(&mut out, image::ImageFormat::Png).ok();
-    out.into_inner()
+    }
+    rune::ClipboardImage::from_rgba(w, h, &rgba).map(|img| img.png().to_vec()).unwrap_or_default()
 }
 
 /// The session ends on a finished turn whose one tool call returned the pictures.

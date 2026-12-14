@@ -660,14 +660,15 @@ mod enabled {
         }
 
         fn gradient((w, h): (u32, u32), a: [f32; 3], b: [f32; 3]) -> Vec<u8> {
-            let img = image::RgbaImage::from_fn(w, h, |x, y| {
-                let t = (x as f32 / w as f32 * 0.7 + y as f32 / h as f32 * 0.3).clamp(0.0, 1.0);
-                let c = |i: usize| ((a[i] + (b[i] - a[i]) * t) * 255.0) as u8;
-                image::Rgba([c(0), c(1), c(2), 255])
-            });
-            let mut out = std::io::Cursor::new(Vec::new());
-            img.write_to(&mut out, image::ImageFormat::Png).ok();
-            out.into_inner()
+            let mut rgba = Vec::with_capacity((w as usize).saturating_mul(h as usize).saturating_mul(4));
+            for y in 0..h {
+                for x in 0..w {
+                    let t = (x as f32 / w as f32 * 0.7 + y as f32 / h as f32 * 0.3).clamp(0.0, 1.0);
+                    let c = |i: usize| ((a[i] + (b[i] - a[i]) * t) * 255.0) as u8;
+                    rgba.extend_from_slice(&[c(0), c(1), c(2), 255]);
+                }
+            }
+            rune::ClipboardImage::from_rgba(w, h, &rgba).map(|img| img.png().to_vec()).unwrap_or_default()
         }
 
         fn images_open(s: &mut App, tx: &mut Play<App>) {
