@@ -537,7 +537,7 @@ impl Parts {
         // `HomeSessionIndicators`: a busy session shows its activity ring instead of the dot.
         let marks = s.marks(&ses.id);
         let busy = marks.busy;
-        let open = s.tabs.iter().any(|t| t.id == ses.id);
+        let open = s.tabs.iter().any(|t| !t.is_draft() && t.server == *crate::servers::runtime::active(s) && t.id == ses.id && !crate::tabs::strip_motion::closing(s, t));
         let avatar = avatar(s, p, project, &name, open, marks.unread && !busy);
         // `max-w-[min(70%,480px)] flex-[0_1_auto]` beside the project, else the whole room.
         // Each in its own direction (`view.tsx:908`, `:959`), so a Latin project name runs to the
