@@ -48,6 +48,10 @@ export interface Input {
   readonly model?: Model.Ref
   /** A JSON Schema with an object root. The model must answer by calling {@link OUTPUT_TOOL} with matching arguments. */
   readonly output?: JsonSchema.JsonSchema
+  /** Keeps the tools in the request, so history that calls them stays valid, but forbids calling them. */
+  readonly toolChoice?: "none"
+  /** `false` skips the session hooks, so the request carries only what the caller put in it. */
+  readonly hooks?: boolean
 }
 
 /**
@@ -79,7 +83,8 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
             tools: input.output === undefined ? undefined : outputTools(input.output),
             system: input.system === undefined ? [] : [SystemPart.make(input.system)],
             messages: [Message.user(input.prompt)],
-            ...(input.output === undefined ? {} : { toolChoice: { type: "tool", name: OUTPUT_TOOL } }),
+            ...toolChoice(input),
+            hooks: input.hooks,
           })
           return { session: input.session, model, prepared: req }
         })
@@ -114,7 +119,8 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
               ...(history.instructionUpdate ? [Message.system(history.instructionUpdate)] : []),
               Message.user(input.prompt),
             ],
-            ...(input.output === undefined ? {} : { toolChoice: { type: "tool", name: OUTPUT_TOOL } }),
+            ...toolChoice(input),
+            hooks: input.hooks,
           })
           return { session: selection.session, model, prepared: req }
         })
@@ -154,6 +160,13 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
     return { text: Message.text(response.message), ...(call === undefined ? {} : { output: call.input }), ...usage }
   }).pipe(instances.provide(input.session))
 })
+
+const toolChoice = (input: Input) =>
+  input.output !== undefined
+    ? { toolChoice: { type: "tool" as const, name: OUTPUT_TOOL } }
+    : input.toolChoice === "none"
+      ? { toolChoice: { type: "none" as const } }
+      : {}
 
 const isToolChoiceRejected = (error: unknown): error is AIError => {
   if (!(error instanceof AIError)) return false
