@@ -488,9 +488,7 @@ pub fn has_due_timer<S: TimelineHost>(s: &S, now: f64) -> bool {
 }
 
 #[inline(never)]
-fn idle_tick_snapshot(w: &Working) -> (Option<f64>, Option<f64>, Option<f64>) {
-    (w.fades.leaving_until(), w.settle_deadline(), crate::turns::next_settle_due())
-}
+fn idle_tick_settles(w: &Working) -> (Option<f64>, Option<f64>) { (w.settle_deadline(), crate::turns::next_settle_due()) }
 
 #[inline(never)]
 fn idle_tick_arm(w: &Working, clock: f64, dues: [Option<f64>; 5], tx: &mut rune::Tx) -> bool { arm_due(w, clock, min_due(dues), None, tx); true }
@@ -501,7 +499,8 @@ pub fn idle_tick<S: TimelineHost>(s: &S, tx: &mut rune::Tx) -> bool {
     let (clock, w) = (s.clock(), s.working_state());
     w.poll_clock.set(clock);
     let active_live = s.active_session_id().is_some_and(|id| w.since.contains_key(id));
-    let (steady, (leaving, settle, turns_due), pass) = (steady_due_for(s, w), idle_tick_snapshot(w), pass_end(s, w));
+    let (steady, leaving, pass) = (steady_due_for(s, w), w.fades.leaving_until(), pass_end(s, w));
+    let (settle, turns_due) = idle_tick_settles(w);
     let due = steady.is_some_and(|u| clock >= u) || settle.is_some_and(|d| clock >= d)
         || (!active_live && (s.line_hold().next_wake_due().is_some() || matches!(w.handoff, Handoff::Active { .. })))
         || leaving.is_some_and(|u| clock >= u) || pass.is_some_and(|end| clock >= end)
@@ -557,11 +556,14 @@ fn sync_with<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx, check_tracked: bool)
         Handoff::Settled { session, .. } => !s.ends().at_end(session) && !s.run_state(session).stopped(),
         _ => false,
     };
-    let relabel_period = match update.relabel.unwrap_or(working.relabeled) {
-        Relabel::Finishing { old, .. } => Some(band_of(s, old).period),
-        Relabel::Steady => None,
-    };
     let active_now = s.active_session_id().map(str::to_owned);
+    let has_since = active_now.as_deref().is_some_and(|id| {
+        (working.since.contains_key(id) && !update.ended_sessions.iter().any(|e| e == id)) || update.started_sessions.iter().any(|e| e == id)
+    });
+    let relabel_period = match update.relabel.unwrap_or(working.relabeled) {
+        Relabel::Finishing { old, .. } if has_since => Some(band_of(s, old).period),
+        _ => None,
+    };
     let (changed, may_start_fade) = apply_sync_update(
         &mut working,
         update,
@@ -599,12 +601,12 @@ fn apply_sync_update(working: &mut Working, update: SyncUpdate, ctx: SyncApplyCt
         for id in update.started_sessions { working.bump_session(&id); working.since.entry(id).or_insert(clock); }
         (changed, may_start_fade) = (true, true);
     }
-    let finished_end = match (working.relabeled, ctx.relabel_period) {
-        (Relabel::Finishing { at, .. }, Some(period)) => Some(match ctx.active_now.and_then(|id| working.since.get(id).copied()) {
-            Some(since) => since + (((at - since) / period).floor() + 1.0) * period,
-            None => f64::NEG_INFINITY,
+    let finished_end = match working.relabeled {
+        Relabel::Finishing { at, .. } => Some(match (ctx.active_now.and_then(|id| working.since.get(id).copied()), ctx.relabel_period) {
+            (Some(since), Some(period)) => since + (((at - since) / period).floor() + 1.0) * period,
+            _ => f64::NEG_INFINITY,
         }),
-        _ => None,
+        Relabel::Steady => None,
     };
     if let Some(end) = finished_end.filter(|&end| clock >= end) {
         if let Some(id) = ctx.active_now.filter(|_| end.is_finite()) { working.since.insert(id.to_owned(), clock); }
