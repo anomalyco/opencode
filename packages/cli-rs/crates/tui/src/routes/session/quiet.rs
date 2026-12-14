@@ -26,16 +26,15 @@ use opencode_tui_ui::theme::tint;
 use opencode_tui_ui::tool_info::{SubagentInput, ToolInput, ToolKind, tool_metadata};
 
 use super::grouping::{Group, Kind, has_instruction_paths, nest};
-use super::messages::errors;
 use super::messages::list::{Context, Messages, Spec};
 use crate::prelude::*;
 use crate::subagents::{Busy, cut, width, within};
 
 /// The live line changes or goes once what it says next held this long, and holds what it says at least [`HOLD`]; a
 /// change that keeps changing shows [`DEFER`] after it began.
-const SETTLE: f64 = 400.0;
-const HOLD: f64 = 400.0;
-const DEFER: f64 = 800.0;
+const SETTLE: Duration = Duration::from_millis(400);
+const HOLD: Duration = Duration::from_millis(400);
+const DEFER: Duration = Duration::from_millis(800);
 /// How long the live line and the prompt footer's pill take to fade as the reader scrolls the line out of view and
 /// back.
 pub(crate) const HANDOFF: Duration = Duration::from_millis(200);
@@ -458,9 +457,9 @@ struct Inner {
     slot: View,
     spinner: RefCell<Option<(Spinner, Color)>>,
     text: Text,
-    /// What the row says, and since when.
+    /// What the row says, and since when, on the app's clock.
     said: RefCell<Say>,
-    since: Cell<f64>,
+    since: Cell<Instant>,
     /// What it says once that settled.
     next: RefCell<Option<Next>>,
     /// Shows the next once it settled.
@@ -506,8 +505,8 @@ enum Say {
 struct Next {
     say: Say,
     /// When the row first had something else to say, and when it first had this to say.
-    first: f64,
-    seen: f64,
+    first: Instant,
+    seen: Instant,
 }
 
 impl Tail {
@@ -529,7 +528,7 @@ impl Tail {
             spinner: RefCell::default(),
             text,
             said: RefCell::new(Say::Nothing),
-            since: Cell::new(0.0),
+            since: Cell::new(app.now()),
             next: RefCell::default(),
             timer: Cell::new(None),
             color: Cell::new(cx.theme.text.muted),
@@ -779,7 +778,7 @@ impl Inner {
         if restyled {
             self.draw();
         }
-        let now = errors::now();
+        let now = self.app.now();
         let mut next = self.next.borrow_mut();
         match next.as_mut() {
             Some(next) if next.say == say => {}
@@ -798,8 +797,8 @@ impl Inner {
             let Some(next) = next.as_ref() else { return };
             (next.seen + SETTLE).min(next.first + DEFER).max(self.since.get() + HOLD)
         };
-        let wait = due - errors::now();
-        if wait <= 0.0 {
+        let wait = due.saturating_duration_since(self.app.now());
+        if wait.is_zero() {
             if let Some(next) = self.next.take() {
                 self.show(next.say, false);
             }
@@ -807,7 +806,7 @@ impl Inner {
         }
         if self.timer.get().is_none() {
             let timer = self.app.set_timeout(
-                Duration::from_millis(wait as u64 + 1),
+                wait + Duration::from_millis(1),
                 bind!(self.this, |inner, _| {
                     inner.timer.set(None);
                     inner.settle();
@@ -824,7 +823,7 @@ impl Inner {
         self.next.take();
         let changed = *self.said.borrow() != say;
         if changed {
-            self.since.set(errors::now());
+            self.since.set(self.app.now());
             *self.said.borrow_mut() = say;
         }
         if changed || restyled || self.fade.get().is_some() {
@@ -931,5 +930,189 @@ impl Inner {
 impl Drop for Inner {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::super::messages::list::Part;
+    use super::*;
+
+    fn messages(value: Value) -> Vec<SessionMessageInfo> {
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn user(id: &str) -> Value {
+        json!({ "id": id, "type": "user", "text": id, "time": { "created": 1 } })
+    }
+
+    fn assistant(id: &str, content: Value, extra: Value) -> Value {
+        let mut message = json!({
+            "id": id, "type": "assistant", "agent": "build", "model": { "providerID": "p", "id": "m" },
+            "time": { "created": 1 }, "content": content,
+        });
+        message.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        message
+    }
+
+    fn tool(id: &str, name: &str) -> Value {
+        json!({
+            "type": "tool", "id": id, "name": name,
+            "state": { "status": "completed", "input": {}, "content": [] }, "time": { "created": 1, "completed": 2 },
+        })
+    }
+
+    fn part(message: u32, part: Part) -> Spec {
+        Spec::Part { message: MessageKey(message), part }
+    }
+
+    /// The rows as `user`, `text`, `tool`, `footer`, `group:<entries>` and `reply:<start>:<live>`.
+    fn kinds(specs: &[Spec]) -> Vec<String> {
+        specs
+            .iter()
+            .map(|spec| match spec {
+                Spec::Message(_) => "user".to_owned(),
+                Spec::Part { part: Part::Text(_), .. } => "text".to_owned(),
+                Spec::Part { .. } => "tool".to_owned(),
+                Spec::Footer(_) => "footer".to_owned(),
+                Spec::Group(group) => format!("group:{}", group.size),
+                Spec::Reply(reply) => format!("reply:{}:{}", reply.start.0, reply.live),
+                _ => "other".to_owned(),
+            })
+            .collect()
+    }
+
+    /// Two replies: thoughts, a read and a command between the prose, and a footer under each.
+    fn two_replies(last: Value) -> (Vec<SessionMessageInfo>, Vec<Spec>) {
+        let list = messages(json!([
+            user("u1"),
+            assistant(
+                "a1",
+                json!([
+                    { "type": "reasoning", "text": "plan", "time": { "created": 1, "completed": 2 } },
+                    tool("c1", "read"),
+                    { "type": "text", "text": "One." },
+                ]),
+                json!({}),
+            ),
+            user("u2"),
+            assistant("a2", json!([tool("c2", "shell"), { "type": "text", "text": "Two." }]), last),
+        ]));
+        let rows = vec![
+            Spec::Message(MessageKey(0)),
+            part(1, Part::Reasoning(0)),
+            part(1, Part::Tool(1)),
+            part(1, Part::Text(0)),
+            Spec::Footer(MessageKey(1)),
+            Spec::Message(MessageKey(2)),
+            part(3, Part::Tool(0)),
+            part(3, Part::Text(0)),
+            Spec::Footer(MessageKey(3)),
+        ];
+        (list, rows)
+    }
+
+    #[test]
+    fn quiet_shows_the_prose_and_ends_only_the_newest_reply_in_its_line() {
+        let (list, rows) = two_replies(json!({}));
+        let index = Messages::of(&list);
+        let none = HashSet::new();
+        let quiet = project(rows.clone(), index, &none, false, true, false);
+        assert_eq!(kinds(&quiet), ["user", "text", "user", "text", "reply:2:false"]);
+        // Short of the tail no reply ends.
+        assert_eq!(kinds(&project(rows.clone(), index, &none, false, false, false)), ["user", "text", "user", "text"]);
+        // Revealed, each run of work is one group in its place, without the footers.
+        let revealed = project(rows.clone(), index, &none, true, true, true);
+        assert_eq!(kinds(&revealed), ["user", "group:2", "text", "user", "group:1", "text", "reply:2:true"]);
+        // A call that waits on a permission request shows.
+        let blocked = HashSet::from(["c2"]);
+        let waiting = project(rows, index, &blocked, true, true, false);
+        assert_eq!(kinds(&waiting), ["user", "text", "user", "tool", "text", "reply:2:true"]);
+    }
+
+    #[test]
+    fn an_interruption_that_ends_the_newest_reply_goes_into_its_closing_line() {
+        let interrupted = json!({ "error": { "type": "aborted", "message": "Step interrupted" } });
+        let (list, rows) = two_replies(interrupted);
+        let index = Messages::of(&list);
+        let none = HashSet::new();
+        assert_eq!(
+            kinds(&project(rows.clone(), index, &none, false, true, false)),
+            ["user", "text", "user", "text", "reply:2:false"]
+        );
+        // While the reply still works, and in a past reply, the interruption keeps its row.
+        assert_eq!(
+            kinds(&project(rows.clone(), index, &none, true, true, false)),
+            ["user", "text", "user", "text", "footer", "reply:2:true"]
+        );
+        assert_eq!(
+            kinds(&project(rows, index, &none, false, false, false)),
+            ["user", "text", "user", "text", "footer"]
+        );
+    }
+
+    #[test]
+    fn a_reply_works_for_the_union_of_its_finished_steps() {
+        let step = |id: &str, created: u64, completed: Option<u64>| {
+            let time = match completed {
+                Some(completed) => json!({ "created": created, "completed": completed }),
+                None => json!({ "created": created }),
+            };
+            assistant(id, json!([]), json!({ "time": time }))
+        };
+        let list = messages(json!([
+            step("a", 0, Some(10_000)),
+            // Overlaps the first, and a minute's wait for an agent follows it.
+            step("b", 5_000, Some(15_000)),
+            step("c", 75_000, Some(80_000)),
+            // Unfinished, and ending before it began: neither counts.
+            step("d", 90_000, None),
+            step("e", 99_000, Some(95_000)),
+        ]));
+        let keys: Vec<MessageKey> = (0..5).map(MessageKey).collect();
+        assert_eq!(spent(&keys, Messages::of(&list)), Some(20_000.0));
+        assert_eq!(spent(&keys[3..4], Messages::of(&list)), None);
+        assert_eq!(clock(20_000.0), "20s");
+        assert_eq!([clock(0.0), clock(60_000.0), clock(3_725_000.0)], ["1s", "1m 00s", "1h 02m"]);
+    }
+
+    #[test]
+    fn a_line_drops_its_clauses_from_the_end_and_never_passes_its_room() {
+        let shade = Color::rgb(1, 2, 3);
+        let clauses = || {
+            vec![
+                ("Worked 3m 05s".to_owned(), shade, true),
+                ("2 files edited".to_owned(), shade, false),
+                ("編集 🧑‍🔬 agents".to_owned(), shade, false),
+                ("1 failed".to_owned(), shade, true),
+            ]
+        };
+        for room in 1..60 {
+            let text: String = join(clauses(), shade, room).into_iter().map(|(text, _)| text).collect();
+            assert!(width(&text) <= room, "{room}: {text}");
+            if room >= width("Worked 3m 05s · 1 failed") {
+                assert!(text.starts_with("Worked 3m 05s") && text.ends_with("1 failed"), "{room}: {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_live_line_names_the_most_pressing_background_work() {
+        let said = |action: Option<&'static str>, busy: Busy| match live(action.map(Cow::Borrowed), busy) {
+            Say::Live(clauses, tab) => (clauses.into_iter().map(|(text, _)| text.into_owned()).collect(), tab),
+            _ => (Vec::new(), None),
+        };
+        let busy = |agents, scripts, shells| Busy { agents, scripts, shells };
+        assert_eq!(said(Some("Thinking"), busy(0, 0, 0)), (vec!["Thinking".to_owned()], None));
+        assert_eq!(
+            said(Some("Reading"), busy(3, 1, 1)),
+            (vec!["Reading".to_owned(), "3 agents".to_owned()], Some("subagents"))
+        );
+        assert_eq!(said(None, busy(1, 2, 0)), (vec!["Waiting for 1 agent".to_owned()], Some("subagents")));
+        assert_eq!(said(None, busy(0, 2, 1)), (vec!["2 scripts running".to_owned()], Some("scripts")));
+        assert_eq!(said(None, busy(0, 0, 1)), (vec!["1 shell running".to_owned()], Some("shell")));
+        assert!(matches!(live(None, busy(0, 0, 0)), Say::Nothing));
     }
 }

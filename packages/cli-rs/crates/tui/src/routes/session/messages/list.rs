@@ -700,7 +700,7 @@ impl Transcript {
         };
         if !self.0.groups.compaction_expanded(&id) && tui.data.read(completed) {
             self.0.groups.set_expanded(id, true);
-            tui.tabs.set_expanded_groups(tui, &session.0, self.0.groups.expanded.borrow().clone());
+            tui.tabs.set_expanded_groups(&session.0, self.0.groups.expanded.borrow().clone());
         }
     }
 
@@ -1153,7 +1153,7 @@ impl Transcript {
         let line = line.filter(|_| !following);
         groups.reveal();
         if let Some(session) = self.session() {
-            tui.tabs.set_expanded_groups(tui, &session.0, groups.expanded.borrow().clone());
+            tui.tabs.set_expanded_groups(&session.0, groups.expanded.borrow().clone());
         }
         // In Quiet the rows that stay show what they showed; only the groups that come are new. At the others the
         // groups stay and open or fold.
@@ -1177,7 +1177,7 @@ impl Transcript {
             let end = grouping::rows_after(&plan.weights, index, BACKFILL_CHUNK);
             model.start = if start == 0 { Start::Top } else { Start::Row(plan.specs[start].key()) };
             model.end = (end < plan.specs.len()).then_some(End::Index(end));
-            model.place(plan, layout);
+            model.place(plan, layout, false);
         });
     }
 }
@@ -1321,20 +1321,21 @@ impl Model {
         let weights: Vec<usize> =
             specs.iter().map(|spec| groups.weight(spec, self.settings.hide_thinking, &lookup)).collect();
         let mut plan = Plan { specs, weights, legacy: legacy(lookup), window: 0..0, wanted: HashSet::new(), pin: None };
-        self.place(&mut plan, layout);
+        self.place(&mut plan, layout, groups.quiet());
         plan
     }
 
-    /// Puts `plan`'s window where the start and end say.
-    fn place(&self, plan: &mut Plan, layout: (f32, u64)) {
+    /// Puts `plan`'s window where the start and end say. In Quiet, a window that follows the tail stays at the bottom
+    /// as older rows mount above it, as the pages that fill a short view do.
+    fn place(&self, plan: &mut Plan, layout: (f32, u64), quiet: bool) {
         let specs = &plan.specs;
         let start = window_start(&self.start, specs, &plan.weights);
         let window = start..window_end(self.end.map(|end| end.index(specs)), start, specs.len());
         let wanted: HashSet<RowKey> = specs[window.clone()].iter().map(Spec::key).collect();
         // Rows mounting above the first mounted one would push the reader's rows down; the next layout scrolls by
-        // what they add (`pinAbove`). A window that follows the tail stays at the bottom instead.
+        // what they add (`pinAbove`).
         let first = self.mounted.iter().find(|key| wanted.contains(key));
-        let above = first.is_some_and(|first| specs[start].key() != *first) && self.start != Start::Tail;
+        let above = first.is_some_and(|first| specs[start].key() != *first) && !(quiet && self.start == Start::Tail);
         let dropped = self.dropped.filter(|(frame, _)| *frame == layout.1).map_or(0.0, |(_, height)| height);
         plan.pin = (above && !self.pin.as_ref().is_some_and(|pin| pin.live(layout.1)))
             .then_some(Pin { height: layout.0 - dropped, frame: layout.1 });
@@ -1389,7 +1390,7 @@ impl Inner {
             }
             RowEvent::Toggled { held, closed } => {
                 if let Some(session) = self.model.borrow().session.as_ref() {
-                    tui.tabs.set_expanded_groups(&tui, &session.0, self.groups.expanded.borrow().clone());
+                    tui.tabs.set_expanded_groups(&session.0, self.groups.expanded.borrow().clone());
                 }
                 // The closed body leaves in this render, which may also mount rows above as the group's weight falls.
                 self.dropped(&tui, closed);
@@ -2652,8 +2653,8 @@ impl Inner {
         match result {
             Ok(_) => {
                 self.complete_group_boundary(&tui);
-                // A window that follows the tail has the reader at its last row, with nothing far below.
-                if self.model.borrow().start != Start::Tail {
+                // In Quiet, a window that follows the tail has the reader at its last row, with nothing far below.
+                if !(self.groups.quiet() && self.model.borrow().start == Start::Tail) {
                     self.drop_below_later(&tui);
                 }
                 self.fill_later(&tui);

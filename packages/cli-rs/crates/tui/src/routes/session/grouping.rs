@@ -95,20 +95,11 @@ pub struct GroupId {
 impl GroupId {
     /// The ID the expanded groups are kept under: `<message>␟<part>␟<kind>␟<level>`.
     pub fn name(self, messages: &Messages<'_>) -> String {
-        use std::fmt::Write;
         let message = messages.get(self.message);
-        let id = message.map_or("", SessionMessageInfo::id);
-        let mut name = String::with_capacity(id.len() + 64);
-        name.push_str(id);
-        name.push('\u{1f}');
-        // Writes to a string cannot fail.
+        let mut name = format!("{}\u{1f}", message.map_or("", SessionMessageInfo::id));
         match self.part {
-            Some(Part::Text(ordinal)) => {
-                let _ = write!(name, "text:{ordinal}");
-            }
-            Some(Part::Reasoning(ordinal)) => {
-                let _ = write!(name, "reasoning:{ordinal}");
-            }
+            Some(Part::Text(ordinal)) => name.push_str(&format!("text:{ordinal}")),
+            Some(Part::Reasoning(ordinal)) => name.push_str(&format!("reasoning:{ordinal}")),
             Some(part @ Part::Tool(_)) => {
                 if let Some(SessionMessageInfo::Assistant(assistant)) = message
                     && let Some(SessionMessageAssistantContentItem::Tool(tool)) = part.resolve(assistant)
@@ -118,7 +109,7 @@ impl GroupId {
             }
             None => name.push_str("message"),
         }
-        let _ = write!(name, "\u{1f}{}\u{1f}{}", self.kind.name(), self.level);
+        name.push_str(&format!("\u{1f}{}\u{1f}{}", self.kind.name(), self.level));
         name
     }
 }
@@ -241,9 +232,10 @@ impl Settings {
             let (level, kind) = (fields.next(), fields.next());
             match kind {
                 None => true,
+                Some(kind) if kind == Kind::Reasoning.name() => true,
                 // Quiet's groups alone are activity groups or nest below one; the other verbosities' folds stay.
                 Some(kind) if quiet => level == Some("0") && kind != Kind::Activity.name(),
-                Some(kind) => kind == Kind::Reasoning.name(),
+                Some(_) => false,
             }
         });
     }
@@ -442,15 +434,15 @@ fn path(spec: &Spec, index: Messages<'_>, verbosity: Verbosity) -> (&'static [Ki
             (path, !running)
         }
         Spec::Part { message, part } => {
-            let tool = match part {
-                Part::Tool(_) => tool(index, *message, part),
+            let kind = match part {
+                Part::Tool(_) => tool(index, *message, part).map(|tool| ToolKind::of_ignore_ascii_case(&tool.name)),
                 _ => None,
             };
-            let kind = tool.map(|tool| ToolKind::of_ignore_ascii_case(&tool.name));
             let exploration = matches!(
                 kind,
                 Some(ToolKind::Read | ToolKind::Glob | ToolKind::Grep | ToolKind::WebFetch | ToolKind::WebSearch)
             );
+            let delegates = matches!(part, Part::Tool(_)) && tool(index, *message, part).is_some_and(delegation);
             let path: &[Kind] = match part {
                 Part::Text(_) => &[],
                 Part::Tool(_) if kind == Some(ToolKind::Question) => &[],
@@ -458,7 +450,7 @@ fn path(spec: &Spec, index: Messages<'_>, verbosity: Verbosity) -> (&'static [Ki
                 Part::Reasoning(_) => &[Kind::Reasoning],
                 Part::Tool(_) if exploration && low => &[Kind::Activity, Kind::Exploration],
                 Part::Tool(_) if exploration => &[Kind::Exploration],
-                Part::Tool(_) if low && tool.is_some_and(delegation) => &[Kind::Agents],
+                Part::Tool(_) if low && delegates => &[Kind::Agents],
                 Part::Tool(_) if low => &[Kind::Activity],
                 Part::Tool(_) => &[],
             };
@@ -472,10 +464,7 @@ fn path(spec: &Spec, index: Messages<'_>, verbosity: Verbosity) -> (&'static [Ki
 pub(crate) fn delegation(tool: &SessionMessageAssistantTool) -> bool {
     match ToolKind::of_ignore_ascii_case(&tool.name) {
         ToolKind::Subagent => true,
-        ToolKind::Execute => {
-            let (agents, workers, _) = script_counts(tool);
-            agents + workers > 0
-        }
+        ToolKind::Execute => script_counts(tool).0 + script_counts(tool).1 > 0,
         _ => false,
     }
 }
@@ -803,7 +792,7 @@ impl GroupView {
         let header = inner.painted.borrow().as_ref()?.0.clone();
         let (top, body) = (inner.header.rect(), inner.body.rect());
         let (end, x) = (body.screen_y + f64::from(body.height), top.screen_x + f64::from(INDENT));
-        Some(Open { row: RowKey::Group(group), name, header, top: top.screen_y, end, x, closed: below(top, body) })
+        Some(Open { row: RowKey::Group(group), name, header, top: top.screen_y, end, x, closed: inner.body_rows() })
     }
 
     pub fn restyle(&self, cx: &Context<'_>) {
@@ -1125,7 +1114,8 @@ impl Inner {
         if !self.open.get() {
             return 0.0;
         }
-        below(self.header.rect(), self.body.rect())
+        let (header, body) = (self.header.rect(), self.body.rect());
+        (body.screen_y - header.screen_y) as f32 + body.height - header.height
     }
 
     fn paint(&self, header: Option<Header>) {
@@ -1223,11 +1213,6 @@ impl Inner {
             target.add(child_root(child));
         }
     }
-}
-
-/// The rows below `header` that `body` and its margin take.
-fn below(header: Rect, body: Rect) -> f32 {
-    (body.screen_y - header.screen_y) as f32 + body.height - header.height
 }
 
 /// Paints `header` into `view` for the hover state, unless `painted` holds it already, when only its color changes.
@@ -1540,6 +1525,54 @@ mod tests {
         assert_eq!((activity.kind, activity.size), (Kind::Activity, 5));
         assert!(matches!(&activity.children[0], Node::Group(group) if group.kind == Kind::Reasoning));
         assert!(matches!(&activity.children[2], Node::Entry(_)));
+    }
+
+    #[test]
+    fn the_experiment_shifts_each_level_one_step_and_details_opens_its_folds() {
+        let info = |quiet: bool, verbosity: &str| {
+            let text = json!({ "experimental": { QUIET_TRANSCRIPT: quiet }, "session": { "verbosity": verbosity } });
+            opencode_local::cli_config::decode_text(&text.to_string()).unwrap()
+        };
+        for (verbosity, off, on) in [
+            ("low", Verbosity::Low, Verbosity::Low),
+            ("medium", Verbosity::Medium, Verbosity::Low),
+            ("high", Verbosity::High, Verbosity::Medium),
+        ] {
+            let settings = Settings::new(&info(false, verbosity));
+            assert_eq!((settings.folds(), settings.quiet(), settings.details()), (off, false, false), "{verbosity}");
+            assert!(settings.read(&info(true, verbosity)));
+            assert_eq!((settings.folds(), settings.quiet(), settings.details()), (on, verbosity == "low", true));
+        }
+        // At High the reads open as Medium's do not, and compactions open as the reader's High opens them.
+        let settings = Settings::new(&info(true, "high"));
+        assert!(!settings.expanded("read", Kind::Exploration) && settings.compaction_expanded("msg_c"));
+        // Details opens all but the thoughts, and drops the reader's own folds but those of thoughts and compactions.
+        let thought = "msg_2\u{1f}reasoning:0\u{1f}reasoning\u{1f}0".to_owned();
+        let read = "msg_2\u{1f}tool:call_1\u{1f}exploration\u{1f}0".to_owned();
+        settings.expanded.borrow_mut().extend([
+            (thought.clone(), true),
+            (read.clone(), false),
+            ("msg_c".into(), false),
+        ]);
+        settings.reveal();
+        assert!(settings.expanded("other", Kind::Activity) && !settings.expanded("other", Kind::Reasoning));
+        assert!(settings.expanded(&read, Kind::Exploration) && settings.expanded(&thought, Kind::Reasoning));
+        assert!(!settings.compaction_expanded("msg_c"));
+        settings.reveal();
+        assert!(!settings.expanded("other", Kind::Activity));
+        // Another verbosity folds them again.
+        settings.reveal();
+        assert!(settings.read(&info(true, "medium")) && !settings.revealed.get());
+        // In Quiet the revealed groups' folds go, but a thought's in them and the other levels' folds stay.
+        let settings = Settings::new(&info(true, "low"));
+        let nested = "msg_2\u{1f}reasoning:0\u{1f}reasoning\u{1f}1".to_owned();
+        let activity = "msg_2\u{1f}tool:call_1\u{1f}activity\u{1f}0".to_owned();
+        let entries = [(nested.clone(), true), (activity.clone(), false), (read.clone(), false)];
+        settings.expanded.borrow_mut().extend(entries);
+        settings.reveal();
+        let mut kept: Vec<String> = settings.expanded.borrow().keys().cloned().collect();
+        kept.sort();
+        assert_eq!(kept, [nested, read]);
     }
 
     #[test]

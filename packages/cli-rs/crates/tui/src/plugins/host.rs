@@ -900,7 +900,7 @@ impl abi::Read for Reader<'_> {
                     })
                     .collect(),
                 cost: state.cost(id),
-                shells: state.session_shells(id).count(),
+                shells: state.session_shells(id).len(),
                 scripts: jobs.iter().filter(|job| is_script(job, id)).count(),
             }
         })
@@ -1106,20 +1106,20 @@ impl abi::Read for Reader<'_> {
         // Quiet, whose live line counts the background work the footer then leaves out; a constant for the same scan.
         const QUIET: &str = super::prompt_footer::QUIET;
         if name == QUIET {
-            return Some(Value::Bool(quiet(self.tui)));
+            return Some(Value::Bool(crate::routes::session::grouping::quiet(&self.tui.settings.info())));
         }
         // Whether the reader scrolled a session's transcript up from Quiet's live line, `session.away.<id>`, where the
-        // footer shows its pill again. Only the built-ins get it.
+        // footer shows its pill again. Only the built-in footer gets it.
         if let Some(id) = name.strip_prefix(super::prompt_footer::AWAY) {
-            if self.built_in.is_none() {
+            if self.built_in != Some(super::prompt_footer::ID) {
                 return None;
             }
             return Some(Value::Bool(self.tui.reads.away.borrow().as_ref().is_some_and(|away| away.as_str() == id)));
         }
         // A session's background work, `session.busy.<id>` as `[agents, scripts, shells]`, counted as Quiet's live line
-        // counts it. Only the built-ins get it.
+        // counts it. Only the built-in footer gets it.
         if let Some(id) = name.strip_prefix(super::sidebar_context::BUSY) {
-            if self.built_in.is_none() {
+            if self.built_in != Some(super::prompt_footer::ID) {
                 return None;
             }
             let busy = self.session(id, crate::subagents::Busy::read);
@@ -1275,11 +1275,6 @@ pub fn scrolled_away(tui: &Tui, session: &SessionID, away: bool) {
     } else if current.as_ref() == Some(session) {
         *current = None;
     }
-}
-
-/// Quiet, whose live line counts the background work the prompt footer then leaves out.
-fn quiet(tui: &Tui) -> bool {
-    crate::routes::session::grouping::quiet(&tui.settings.info())
 }
 
 fn status(status: opencode_store::SessionStatus) -> abi::SessionStatus {

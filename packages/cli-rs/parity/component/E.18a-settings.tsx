@@ -44,6 +44,12 @@ await renderComponent({
 // The dialog is recorded with the same registry.
 const graduated = ["new-designs", "compaction_fold"]
 registry.splice(0, registry.length, ...registry.filter((experiment) => !graduated.includes(experiment.id)))
+// It also lists `quiet-transcript`, which only the Rust client has (parity/deviations/X06-quiet-transcript.md).
+registry.splice(registry.findIndex((experiment) => experiment.id === "session-find") + 1, 0, {
+  id: "quiet-transcript",
+  title: "Quiet transcript",
+  description: "Prose-first Low view, shifted Medium/High levels, and <leader>d to expand work",
+})
 const experiments = {
   width: 80,
   height: 24,

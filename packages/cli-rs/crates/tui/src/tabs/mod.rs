@@ -187,12 +187,7 @@ impl Tabs {
         self.groups.borrow().get(session).cloned().unwrap_or_default()
     }
 
-    /// Keeps what the reader opened in `session`'s transcript while its tab is open and they opened or closed something.
-    pub fn set_expanded_groups(&self, tui: &Tui, session: &str, groups: HashMap<String, bool>) {
-        if groups.is_empty() || !self.is_open(tui, session) {
-            self.groups.borrow_mut().remove(session);
-            return;
-        }
+    pub fn set_expanded_groups(&self, session: &str, groups: HashMap<String, bool>) {
         self.groups.borrow_mut().insert(session.to_owned(), groups);
     }
 

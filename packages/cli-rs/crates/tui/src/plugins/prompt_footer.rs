@@ -72,7 +72,7 @@ fn setup(setup: &mut abi::Setup) -> Result<(), String> {
         let mut mounts = mounts.borrow_mut();
         let (footer, pies) = mounts.entry(cx.mount.clone()).or_default();
         let mut pie = |percent, hovered| Pies::sync(pies, cx, glyphs, percent, hovered);
-        let node = footer.render(read, surface, (&shown, &open), (tip.get(), glyphs), &mut pie);
+        let node = footer.render(read, surface, &shown, &open, tip.get(), &mut pie);
         // Renders again on the next frame while the pill fades, and on none once it rests.
         if let (Some(_), Some(waker)) = (footer.fade.start, &animate) {
             waker.wake();
@@ -300,8 +300,9 @@ impl Footer {
         &mut self,
         read: &dyn abi::Read,
         surface: &SurfaceInput,
-        (goals, sidebars): (&Goals, &Sidebars),
-        (hovered, glyphs): (bool, Glyphs),
+        goals: &Goals,
+        sidebars: &Sidebars,
+        hovered: bool,
         pie: &mut dyn FnMut(Option<i64>, bool) -> Shown,
     ) -> Node {
         const NONE: SlotInput = SlotInput { session_id: None, prompt: None, width: 0, height: 0 };
@@ -319,20 +320,23 @@ impl Footer {
             self.hints = read.setting("prompt.hints").and_then(|value| value.as_bool()) != Some(false);
             self.quiet = read.setting(QUIET) == Some(serde_json::Value::Bool(true));
         }
-        if let Some(session) = &input.session_id {
-            let last = self.last.get_or_insert_with(|| Last::counting(session));
-            self.printed = last.update(read, changed, fresh);
-        }
-        let last = self.last.as_ref();
         // A session's parent never changes, so its info is read once it is there.
         if self.child.is_none() {
             let session = input.session_id.as_deref().and_then(|session| read.session(session));
             self.child = session.map(|session| session.info.parent_id.is_some());
         }
         let child = self.child.unwrap_or(false);
-        // Only Quiet's own prompt fades its pill, and only while there is one. It reads where the reader is as it
-        // draws: the transcript wakes the footer alone as they scroll Quiet's line away and back while work runs.
+        // Only Quiet's own prompt counts the work as its live line does and fades its pill, and only while there is one.
+        // It reads where the reader is as it draws: the transcript wakes the footer alone as they scroll Quiet's line
+        // away and back while work runs.
         let quiet = self.quiet && !child;
+        if let Some(session) = &input.session_id {
+            let last = self.last.get_or_insert_with(|| Last::new(session));
+            // Quiet coming or going counts the work again.
+            let recount = std::mem::replace(&mut last.quiet, quiet) != quiet;
+            self.printed = last.update(read, changed, fresh || recount);
+        }
+        let last = self.last.as_ref();
         let busy = last.is_some_and(|last| last.running + last.scripts + last.shells > 0);
         let handing = quiet && busy;
         if handing && let Some(session) = input.session_id.as_deref() {
@@ -377,7 +381,7 @@ impl Footer {
                     .any(|plugin| plugin.id == CONTEXT && plugin.status == abi::PluginStatus::Active),
             cost: read.setting(COST) == Some(serde_json::Value::Bool(true)),
             hovered,
-            glyphs: match glyphs {
+            glyphs: match Glyphs::read(read) {
                 // The host sends the image of this percent in the ring's colour and names its id.
                 Glyphs::Placeholders(..) => self
                     .printed

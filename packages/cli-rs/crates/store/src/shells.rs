@@ -36,11 +36,12 @@ impl State {
     }
 
     /// Running shells a session started, across every location.
-    pub fn session_shells<'a>(&'a self, session: &'a SessionID) -> impl Iterator<Item = &'a Shell> {
+    pub fn session_shells(&self, session: &SessionID) -> Vec<&Shell> {
         self.locations
             .values()
             .flat_map(|data| data.shell.iter().flat_map(|shells| shells.values()))
-            .filter(move |shell| shell.session_id() == Some(session.0.as_str()))
+            .filter(|shell| shell.session_id() == Some(session.0.as_str()))
+            .collect()
     }
 
     pub fn shell(&self, id: &ShellID) -> Option<&Shell> {

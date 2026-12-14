@@ -53,13 +53,13 @@ pub type Model = Option<Snapshot>;
 
 /// What the section last read for its session. It reads the session again only when its info or status changed,
 /// the models when its location changed, and the messages when their list changed or a message changed in place from
-/// the one the last usage came from on (or toggled earlier cache-token history). For the prompt footer its family also
-/// counts the busy subagents, the scripts, and the shells, which it reads again when a location changed.
+/// the one the last usage came from on (or toggled earlier cache-token history). Its family also counts the busy
+/// subagents, the scripts, and the shells, which it reads again when a location changed.
 #[derive(Default)]
 pub struct Last {
     session: String,
-    /// It counts the session's background work, which only the prompt footer shows.
-    counts: bool,
+    /// It counts the work as Quiet's live line does, for Quiet's own prompt, rather than as the footer's `N working`.
+    pub quiet: bool,
     location: Option<abi::LocationRef>,
     boundary: Option<String>,
     child: bool,
@@ -84,11 +84,6 @@ pub struct Last {
 impl Last {
     pub fn new(session: &str) -> Self {
         Self { session: session.to_owned(), ..Self::default() }
-    }
-
-    /// [`Self::new`] that also counts the session's background work.
-    pub fn counting(session: &str) -> Self {
-        Self { counts: true, ..Self::new(session) }
     }
 
     pub fn session(&self) -> &str {
@@ -121,8 +116,35 @@ impl Last {
             })
         {
             let family = read.family(&self.session);
-            // The busy subagents, scripts and shells, counted as Quiet's live line and the session popup count them.
-            if self.counts {
+            // A subagent with background jobs running in its tree still has work running (TS `busyCounts`).
+            let running = |member: &&abi::Member| {
+                member.id != self.session && (member.status == abi::SessionStatus::Running || member.jobs > 0)
+            };
+            // The direct children that are active, themselves or below, so a chain counts once.
+            let parents: std::collections::HashMap<&str, &str> = family
+                .members
+                .iter()
+                .filter_map(|member| Some((member.id.as_str(), member.parent.as_deref()?)))
+                .collect();
+            let mut direct: std::collections::HashSet<&str> = std::collections::HashSet::new();
+            for member in family.members.iter().filter(running) {
+                let mut current = member.id.as_str();
+                for _ in 0..64 {
+                    match parents.get(current) {
+                        Some(parent) if *parent == self.session => {
+                            direct.insert(current);
+                            break;
+                        }
+                        Some(parent) => current = parent,
+                        None => break,
+                    }
+                }
+            }
+            self.running = direct.len();
+            self.shells = family.shells;
+            self.scripts = family.scripts;
+            // Quiet's own prompt counts them as Quiet's live line and the session popup count them.
+            if self.quiet {
                 let busy = read.setting(&format!("{BUSY}{}", self.session));
                 let count =
                     |at: usize| busy.as_ref().and_then(|busy| busy.get(at)?.as_u64()).map_or(0, |count| count as usize);

@@ -91,11 +91,12 @@ pub struct Family<'a> {
 impl<'a> Family<'a> {
     pub fn read(state: &'a State, id: &'a SessionID) -> Self {
         let root = state.root(id);
-        Self::of(state, id, root, &state.jobs(&SessionID(root.to_owned())))
+        Self::of(state, id, root, &state.jobs(&SessionID(root.to_owned())), false)
     }
 
-    /// [`Self::read`] of the family of `id`, whose root is `root`, with `jobs`, the root's.
-    fn of(state: &'a State, id: &'a SessionID, root: &'a str, jobs: &[&'a JobInfo]) -> Self {
+    /// [`Self::read`] of the family of `id`, whose root is `root`, with `jobs`, the root's. With `starters`, a
+    /// subagent job whose child no loaded info places is its starter's work, as `State::owned_jobs` counts it.
+    fn of(state: &'a State, id: &'a SessionID, root: &'a str, jobs: &[&'a JobInfo], starters: bool) -> Self {
         let mut children: HashMap<&str, Vec<&SessionInfo>> = HashMap::new();
         for info in state.family(id).iter().filter_map(|member| state.session(member)) {
             if let Some(parent) = &info.parent_id {
@@ -106,15 +107,15 @@ impl<'a> Family<'a> {
             list.sort_by(|a, b| a.time.created.total_cmp(&b.time.created).then_with(|| a.id.0.cmp(&b.id.0)));
             list.dedup_by(|a, b| a.id == b.id);
         }
-        // The root's job tree, once: a subagent job is its child's work, any other job its owner's. A child no loaded
-        // info places is its starter's work, as `State::owned_jobs` counts it. A background shell is nobody's: a
-        // finished subagent that leaves one running is done, not working forever.
+        // The root's job tree, once: a subagent job is its child's work, any other job its owner's. A background shell
+        // is nobody's: a finished subagent that leaves one running is done, not working forever.
         let owners = jobs
             .iter()
             .copied()
             .filter_map(|job| match job {
                 JobInfo::Subagent(job) => {
-                    let placed = state.session(&job.child_session_id).is_some_and(|info| info.parent_id.is_some());
+                    let placed =
+                        !starters || state.session(&job.child_session_id).is_some_and(|info| info.parent_id.is_some());
                     Some(if placed { job.child_session_id.as_str() } else { job.session_id.as_str() })
                 }
                 JobInfo::Shell(_) => None,
@@ -130,9 +131,6 @@ impl<'a> Family<'a> {
 
     /// Every known session below `id`, breadth first; a `parentID` cycle ends the walk.
     pub fn subtree(&self, id: &str) -> Vec<&'a str> {
-        if self.children(id).is_empty() {
-            return Vec::new();
-        }
         let mut out: Vec<&'a str> = Vec::new();
         let mut seen: HashSet<&str> = HashSet::from([id]);
         let mut queue: std::collections::VecDeque<&'a str> =
@@ -225,13 +223,16 @@ pub struct Busy {
 impl Busy {
     pub fn read(state: &State, id: &SessionID) -> Self {
         let jobs = state.jobs(id);
-        // A session alone in its family has no children to count; a root's jobs are its family's.
+        // A session alone in its family has no children to count; a root's jobs are its family's. An agent its
+        // children started counts while its own session is not loaded, as the footer's `N working` counts it.
         let agents = match state.family(id).len() {
             0 | 1 => 0,
             _ => {
                 let root = state.root(id);
-                let family =
-                    if root == id.as_str() { Family::of(state, id, root, &jobs) } else { Family::read(state, id) };
+                let family = match root == id.as_str() {
+                    true => Family::of(state, id, root, &jobs, true),
+                    false => Family::of(state, id, root, &state.jobs(&SessionID(root.to_owned())), true),
+                };
                 family.active_children(state, id.as_str())
             }
         };
@@ -240,6 +241,7 @@ impl Busy {
             scripts: jobs.iter().filter(|job| crate::plugins::host::is_script(job, id)).count(),
             shells: state
                 .session_shells(id)
+                .into_iter()
                 .filter(|shell| shell.info.status == SessionMessageShellStatus::Running)
                 .count(),
         }

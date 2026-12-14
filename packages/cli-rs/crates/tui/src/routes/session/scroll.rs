@@ -707,10 +707,11 @@ impl Inner {
         if self.line_away.replace(away) == away {
             return;
         }
+        let quiet = self.transcript.quiet();
         if let (Some(tui), Some(session)) = (self.tui.upgrade(), self.transcript.session()) {
             crate::plugins::host::scrolled_away(&tui, &session, away);
             // Only the footer reads it, and only while there is work to count; a fade it began draws itself on.
-            if self.transcript.quiet() && tui.data.read(|state| crate::subagents::Busy::read(state, &session).any()) {
+            if quiet && tui.data.read(|state| crate::subagents::Busy::read(state, &session).any()) {
                 let prompt = self.prompt.borrow().clone();
                 tui.app.defer(bind!(tui, |tui, _| {
                     if let Some(prompt) = prompt.upgrade() {
@@ -719,7 +720,7 @@ impl Inner {
                 }));
             }
         }
-        if !away && self.restored.get() {
+        if quiet && !away && self.restored.get() {
             self.transcript.fade_in_line();
         }
     }
