@@ -35,7 +35,7 @@ const addPlugin = Effect.fn(function* () {
 })
 
 // A catalog whose OpenAI entry carries the given subscription model lists; `lists.current` can be swapped before a refresh.
-const subscriptionCatalog = (lists: { current: Record<string, readonly string[]> }) =>
+const subscriptionCatalog = (lists: { current: ModelsDev.Snapshot["subscriptions"] }) =>
   ModelsDev.Service.of({
     get: () =>
       Effect.sync(() => [
@@ -261,7 +261,15 @@ describe("OpenAIPlugin", () => {
           metadata: { accountID: "acct_123" },
         }),
       })
-      const lists = { current: { "openai-codex": ["gpt-5.5", "gpt-6-sol", "gpt-6-sol-fast", "gpt-image-2"] } }
+      const list = (input: string[]) => ({
+        "openai-codex": [
+          { id: "gpt-5.5" },
+          { id: "gpt-6-sol", modalities: { input, output: ["text"] } },
+          { id: "gpt-6-sol-fast" },
+          { id: "gpt-image-2" },
+        ],
+      })
+      const lists = { current: list(["text", "audio"]) }
       const plugin = yield* Plugin.Service
       const host = yield* PluginHost.make(plugin, "test")
       yield* OpenAIPlugin.effect(host).pipe(Effect.provideService(ModelsDev.Service, subscriptionCatalog(lists)))
@@ -277,7 +285,14 @@ describe("OpenAIPlugin", () => {
       expect(images.map((model) => model.id)).toEqual([Model.ID.make("gpt-image-2")])
       expect(required(yield* models.get(Provider.ID.openai, Model.ID.make("gpt-6-sol"))).cost).toEqual([])
 
-      lists.current = { "openai-codex": ["gpt-7"] }
+      const sol = models.get(Provider.ID.openai, Model.ID.make("gpt-6-sol"))
+      expect((yield* sol)?.capabilities.input).toEqual(["text", "audio"])
+      lists.current = list(["text"])
+      yield* bus.publish(ModelsDev.Event.Refreshed, {})
+      yield* drain
+      expect((yield* sol)?.capabilities.input).toEqual(["text"])
+
+      lists.current = { "openai-codex": [{ id: "gpt-7" }] }
       yield* bus.publish(ModelsDev.Event.Refreshed, {})
       yield* drain
       expect(yield* enabled("gpt-7")).toBe(true)

@@ -312,8 +312,13 @@ export const OpenAIPlugin = define({
           }
           if (!chatgpt) return
           if (plan.current) {
-            if (plan.current.has(draft.id)) draft.cost = []
-            else draft.enabled = false
+            if (!plan.current.has(draft.id)) {
+              draft.enabled = false
+              return
+            }
+            const modalities = plan.current.get(draft.id)
+            if (modalities) draft.capabilities = Model.mergeCapabilities(modalities, draft.capabilities)
+            draft.cost = []
             return
           }
           if (Schema.is(Schema.Struct({ mode: Schema.Literal("pro") }))(draft.body?.reasoning)) {
