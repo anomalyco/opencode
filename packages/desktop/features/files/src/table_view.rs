@@ -15,26 +15,6 @@ use opencode_ui::style::{UI, UI_MED, UI_SMALL};
 use super::delimited::{Table, cell_key, scroll_key};
 
 const ROW_H: f32 = 28.0;
-
-/// Stack-formats `"tr-{n}"` matching `delimited::row_key(n)` with zero heap allocation per row.
-#[inline]
-fn emit_row_key(mut n: usize, emit: &mut dyn FnMut(&str)) {
-    let mut buf = [0u8; 24];
-    let mut pos = buf.len();
-    loop {
-        pos -= 1;
-        buf[pos] = b'0' + (n % 10) as u8;
-        n /= 10;
-        if n == 0 {
-            break;
-        }
-    }
-    pos -= 3;
-    buf[pos..pos + 3].copy_from_slice(b"tr-");
-    if let Ok(s) = std::str::from_utf8(&buf[pos..]) {
-        emit(s);
-    }
-}
 const HEADER_FONT: TextStyle = UI_MED.features("\"tnum\"");
 const CELL_FONT: TextStyle = UI.features("\"tnum\"");
 
@@ -100,7 +80,7 @@ pub(crate) fn view<H: 'static>(
         .virtual_rows_key_with(
             doc.shown() + usize::from(truncated),
             ROW_H,
-            |_: &H, n, emit| emit_row_key(n, emit),
+            |_: &H, n, emit| opencode_ui::virtual_key::emit_index_key("tr-", n, emit),
             move |_: &H, n| {
                 let memo_key = format!("tv-{scope:x}-{n}");
                 rune::memo(memo_key, (row_ver_base, n), || {

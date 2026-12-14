@@ -199,26 +199,6 @@ fn item_key(n: usize) -> String {
     format!("html-item-{n}")
 }
 
-/// Stack-formats `"html-item-{n}"` matching [`item_key`] with zero heap allocation per row.
-#[inline]
-fn emit_item_key(mut n: usize, emit: &mut dyn FnMut(&str)) {
-    let mut buf = [0u8; 32];
-    let mut pos = buf.len();
-    loop {
-        pos -= 1;
-        buf[pos] = b'0' + (n % 10) as u8;
-        n /= 10;
-        if n == 0 {
-            break;
-        }
-    }
-    pos -= 10;
-    buf[pos..pos + 10].copy_from_slice(b"html-item-");
-    if let Ok(s) = std::str::from_utf8(&buf[pos..]) {
-        emit(s);
-    }
-}
-
 impl LabelDoc for Page {
     type Key = usize;
     fn scan(&self, query: &str) -> Vec<SlabMatch> {
@@ -446,7 +426,7 @@ pub(crate) fn view<H: 'static>(
             .virtual_rows_key_with(
                 doc.items.len(),
                 ITEM_EST_H,
-                |_: &H, n, emit| emit_item_key(n, emit),
+                |_: &H, n, emit| opencode_ui::virtual_key::emit_index_key("html-item-", n, emit),
                 move |_: &H, n| {
                     doc_v.items.get(n).map_or_else(el, |item| {
                         col().w_full().child(paint_item(&pal, &doc_v, item, &marks))
