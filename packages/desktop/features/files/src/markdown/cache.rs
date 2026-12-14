@@ -12,7 +12,7 @@ use std::num::NonZeroU64;
 use std::ops::Range;
 use std::rc::{Rc, Weak};
 
-use rune::{El, ScrollAnchor, Tx};
+use rune::{El, ScrollAnchor, Tracked, Tx};
 use rustc_hash::FxHashSet;
 
 use super::index::fences::FenceSyntaxCache;
@@ -153,6 +153,10 @@ pub(super) struct DocRecall {
     /// Settled viewport `[y, w, h]` recorded on layout (width feeds `effective_read_width`;
     /// `(y, h)` feeds scroll-anchor capture).
     view_rect: Cell<[f32; 3]>,
+    /// Tracked invalidation token bumped only when settled reading-column width changes past
+    /// `0.5` pt, so enclosing `region_with` (`side-body-{sid}`) rebuilds for real width changes
+    /// while staying warm across scrolls and slides.
+    read_w_rev: Tracked<()>,
     /// Laid-out content `(y, h)` recorded on layout.
     content_yh: Cell<(f32, f32)>,
     rows: RefCell<HashMap<u32, RowMark>>,
@@ -166,6 +170,7 @@ impl Default for DocRecall {
     fn default() -> Self {
         Self {
             view_rect: Cell::new([0.0; 3]),
+            read_w_rev: Tracked::new(()),
             content_yh: Cell::new((0.0, 0.0)),
             rows: RefCell::default(),
             visible: Cell::new((0, 0)),
@@ -248,7 +253,11 @@ impl DocRecall {
             }
         });
         let new_w = compute_read_width(rect[2], page);
-        (new_w - prev_w).abs() > 0.5
+        let changed = (new_w - prev_w).abs() > 0.5;
+        if changed {
+            Tracked::touch(&self.read_w_rev);
+        }
+        changed
     }
 
     fn note_content_layout(&self, skey: &str, rect: [f32; 4]) {
@@ -264,7 +273,10 @@ impl DocRecall {
         });
     }
 
-    fn view_width(&self) -> f32 {
+    /// Returns the settled viewport width and subscribes any enclosing `region_with` to
+    /// `read_w_rev` so settled reading-width changes invalidate the cached region.
+    fn tracked_view_width(&self) -> f32 {
+        Tracked::token(&self.read_w_rev).record();
         self.view_rect.get()[1]
     }
 
@@ -504,7 +516,7 @@ fn compute_read_width(vw: f32, page: bool) -> f32 {
 pub(super) fn effective_read_width(sid: &str, path: &str, slot: &VirtualSlot, page: bool) -> f32 {
     let skey = super::scroll_key(sid, path);
     slot.recall.seed_from_last_layout(&skey);
-    compute_read_width(slot.recall.view_width(), page)
+    compute_read_width(slot.recall.tracked_view_width(), page)
 }
 
 /// Attaches untracked `El::on_layout_any` scroll-anchor tracking and one-shot `El::on_mount`
