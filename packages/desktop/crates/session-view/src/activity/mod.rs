@@ -44,6 +44,10 @@ pub fn micro_badge(p: &Pal, key: impl Into<String>, fill: Color, forced_ring: Co
     b
 }
 
+pub(crate) fn tag_width(label: &str) -> f32 {
+    rune::text::measure(label, &[], TAG, None).0 + 2.0 * BADGE_PX
+}
+
 /// Desktop's `Badge` after a row's words: "Failed", "Exit 1", "Stopped". `danger` in the
 /// danger state's colours, else neutral whisper tint.
 pub fn tag(p: &Pal, label: &str, danger: bool) -> El {

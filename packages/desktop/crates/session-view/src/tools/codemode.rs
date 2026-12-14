@@ -79,6 +79,14 @@ fn cached_badge_offset(n: u64, label: &str) -> (f32, f32) {
     })
 }
 
+/// The repeat badge and its 6 pt gap, when present.
+pub(super) fn repeat_width(count: Option<u64>) -> f32 {
+    count.filter(|&n| n > 1).map_or(0.0, |n| {
+        let label = opencode_i18n::t!("ui.timeline.codemode.repeatCount", count = n.to_string());
+        rune::text::measure(&label, &[], BADGE_FONT, None).0 + 2.0 * BADGE_PX + 6.0
+    })
+}
+
 /// Compact borderless whisper-tint `×N` count badge for consecutive identical calls collapsed
 /// from a Code Mode loop (`RepeatBadge`, `codemode-tools.tsx:12-22`).
 pub fn repeat_badge(p: &Pal, count: Option<u64>) -> Option<El> {
@@ -197,10 +205,7 @@ fn mcp_min_width(sum: &opencode_kit::model::ToolSummary, tool_name: &str, repeat
     } else {
         0.0
     };
-    let badge_w = repeat.filter(|&n| n > 1).map_or(0.0, |n| {
-        let lbl = opencode_i18n::t!("ui.timeline.codemode.repeatCount", count = n.to_string());
-        rune::text::measure(&lbl, &[], BADGE_FONT, None).0 + pad + 6.0
-    });
+    let badge_w = repeat_width(repeat);
     let mut inline = String::from("(");
     for (idx, (k, preview)) in ci.mcp_args.iter().enumerate() {
         if idx > 0 {

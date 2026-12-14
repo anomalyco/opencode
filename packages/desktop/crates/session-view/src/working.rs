@@ -341,6 +341,7 @@ enum HandoffNext<'a> {
 struct SyncUpdate {
     active_sid: Option<String>,
     active_has_prose: bool,
+    thought_row: bool,
     steady_changed: bool,
     handoff: Option<Handoff>,
     landing: landings::Change,
@@ -364,11 +365,10 @@ fn eval_sync<S: TimelineHost>(
     let turn_info = turn_info.map(|(run, owner, _)| (run, owner));
     let active_has_prose = turn_info.is_some_and(|(_, r)| r.is_some());
     let active_run = active_sid.filter(|_| active_live).map(|id| (id, s.run_state(id)));
-    let raw = active_run.and_then(|(id, run)| {
-        let separate = s.timeline_detail().placement(crate::detail::Category::Thinking) == crate::detail::Placement::Separate;
-        // Where Thinking stands apart, `Block::Thought { live: true }` stands in for the status lane.
-        (!(separate && run.activity() == Some(LiveActivity::Thinking))).then(|| (id, status(s, run)))
+    let thought_row = active_run.is_some_and(|(id, run)| {
+        s.with_transcript(id, |t| crate::timeline::tail::thought_row(s, t, true, run.activity())) == Some(true)
     });
+    let words = active_run.filter(|_| !thought_row).map(|(id, run)| (id, status(s, run)));
     let quiet = s.reduced_motion() || s.software_decorative_reduced();
     let handoff_next = match (&w.handoff, active_sid, turn_info) {
         (cur, Some(sid), Some((rk, _))) if active_live || active_draining => {
@@ -408,11 +408,9 @@ fn eval_sync<S: TimelineHost>(
         _ => w.last_activity.as_ref().map(|(sid, act)| (sid.as_str(), *act)),
     };
     let same_activity = w.last_activity.as_ref().map(|(sid, act)| (sid.as_str(), *act)) == next_activity;
-    let words = raw;
     let same_words = w.shown.as_ref().map(|(a, x)| (a.as_str(), *x)) == words;
     let clear_relabel = (quiet || gated) && w.relabeled != Relabel::Steady;
-    // Collect newly ended and started tracked sessions in a single pass so `sync_with` applies
-    // the exact delta without running a second `for_each_tracked_session` + `subtree_busy` scan.
+    // Collect both deltas in one pass over the tracked sessions.
     let (mut ended_sessions, mut started_sessions) = (Vec::new(), Vec::new());
     if check_tracked {
         for id in w.since.keys() {
@@ -461,7 +459,7 @@ fn eval_sync<S: TimelineHost>(
     };
     Some(SyncUpdate {
         active_sid: active_sid.map(str::to_owned),
-        active_has_prose, steady_changed, handoff,
+        active_has_prose, thought_row, steady_changed, handoff,
         landing,
         shown: (!same_words).then(|| words.map(|(id, words)| (id.to_owned(), words))),
         relabel,
@@ -625,9 +623,9 @@ fn sync_with<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx, check_tracked: bool)
         if let Some(sid) = active_sid.as_deref() { working.bump_session(sid); } else { working.transitions = working.transitions.wrapping_add(1); }
     }
     *s.working_state_mut() = working;
-    // The lane this builds may start a fade out (`Fade::show`): arm the soonest end on the keyed
-    // timer so it replaces/cancels cleanly once the fade settles.
-    arm_with(s, clock, may_start_fade.then(|| clock + f64::from(fade::FADE)), tx);
+    // Arm the wake before the view starts the corresponding fade.
+    let fade_due = may_start_fade.then(|| clock + f64::from(fade::status_exit(update.thought_row && s.smooth_timeline())));
+    arm_with(s, clock, fade_due, tx);
     changed
 }
 

@@ -567,6 +567,7 @@ fn text_field_inner<H: SettingsHost + 'static>(
         .width(if crate::rows_wrap() { None } else { Some(220.0) })
         .text_style(style)
         .height(28.0)
+        .selection_style(p.field_selection)
         .on_edit(move |s: &mut H| field(s.settings_pages_mut()))
         .on_change(move |s: &mut H, tx: &mut Tx| change(s, tx));
     let built = match commit {

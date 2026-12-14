@@ -35,6 +35,7 @@ pub(crate) struct ManagedTab {
     pub(crate) passkeys: Arc<crate::passkeys::TabPasskeyGate>,
     pub(crate) media_gate: Arc<crate::media_gate::TabMediaGate>,
     pub(crate) notification_gate: Arc<crate::notification_gate::TabNotificationGate>,
+    pub(crate) selection: Arc<Mutex<crate::selection::TabSelectionState>>,
     pub(crate) clipboard_gate: Arc<crate::clipboard_gate::TabClipboardGate>,
     pub(crate) input_guard: Arc<Mutex<crate::input_guard::InputGuard>>,
     pub(crate) emulation_scale: Arc<AtomicU32>,

@@ -57,7 +57,7 @@ pub fn read<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
     let mut out = still(trigger(s, p, cx, c, d, t, Press::None, None));
     if *c.status == opencode_kit::model::ToolStatus::Completed && !sum.loaded().is_empty() {
         let loaded: Vec<&str> = sum.loaded().iter().map(|x| super::session_relative(s, cx.session, x)).collect();
-        out = out.child(loaded_item(s, p, opencode_i18n::t!("ui.tool.loaded"), &[(loaded.join(", "), false)], None).w_full());
+        out = out.gap(crate::style::ROW_GAP).child(loaded_item(s, p, opencode_i18n::t!("ui.tool.loaded"), &[(loaded.join(", "), false)], None).w_full());
     }
     out
 }
@@ -65,33 +65,34 @@ pub fn read<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
 /// Plain reads in a row of the group: "Read a.ts offset=11 limit=20, b.ts" on one line, which a
 /// press wraps whole when it doesn't fit (`CurrentReadToolGroup`).
 pub fn read_group<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call]) -> El {
+    read_group_in(s, p, cx, calls, 0.0)
+}
+
+pub(crate) fn read_group_in<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call], inset: f32) -> El {
     let Some(first) = calls.first() else { return col() };
     let mut list = String::new();
     let mut args: Vec<Span> = Vec::new();
-    for (n, c) in calls.iter().enumerate() {
+    for c in calls {
         let sum = c.summary();
         let Some(name) = sum.input.path().map(file_name).filter(|n| !n.is_empty()) else { continue };
         if !list.is_empty() {
-            list.push(' ');
+            list.push_str(", ");
         }
         list.push_str(name);
         for a in read_args_summary(sum) {
-            // Args carry a leading space; their 2 pt margin completes the 6 pt gap.
+            // Two spaces approximate the trigger's 6 pt gap before each argument.
             let at = list.len();
             list.push_str("  ");
             list.push_str(&a);
             args.push(Span::new(at, list.len()).color(p.muted));
-        }
-        if n + 1 < calls.len() {
-            list.push(',');
         }
     }
     let code_act = shared_execute_code_action(s, p, cx.session, calls);
     let action_w = if code_act.is_some() { 26.0 } else { 0.0 };
     let pending = calls.iter().any(|c| busy(c.status, cx.live));
     let title_w = rune::text::measure(opencode_i18n::t!("ui.tool.read"), &[], UI, None).0;
-    // Wider than the row shows it in one line: Desktop measures the clip, this measures the words.
-    let needed = rune::text::measure(&list, &[], UI, None).0 + 24.0 + 24.0 + title_w + 8.0 + action_w;
+    // Only show the disclosure if the words would clip without its arrow.
+    let needed = inset + title_w + 8.0 + rune::text::measure(&list, &[], UI, None).0 + action_w;
     let long = column_below(s, cx.session, needed);
     let k = super::key(first.id);
     let open = long && s.expanded().contains(&k);

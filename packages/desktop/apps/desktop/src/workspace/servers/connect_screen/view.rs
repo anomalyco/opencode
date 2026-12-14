@@ -157,6 +157,7 @@ pub fn view(s: &App, p: &Pal, _cx: &Cx<App>) -> El {
                 .width(None)
                 .placeholder(placeholder.to_owned())
                 .label(placeholder.to_owned())
+                .selection_style(p.field_selection)
                 .invalid(invalid)
                 .disabled(v.disabled)
                 .on_edit(move |s: &mut App| pick(s))

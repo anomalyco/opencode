@@ -194,7 +194,7 @@ impl Product {
             )
             .with_scheme(&self.scheme)
             .with_companion_dll(DLL)
-            .with_app_artifact("opencode", "desktop-rune")
+            .with_app_artifact("opencode", "desktop")
             .with_channels(build_channel, feed_channel)
             .with_publisher(PUBLISHER)
             .with_homepage(HOMEPAGE)

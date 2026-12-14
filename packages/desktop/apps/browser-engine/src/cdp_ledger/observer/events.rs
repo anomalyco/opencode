@@ -221,7 +221,7 @@ impl TabCdpObserver {
             if let Some(text) = ask.text
                 && !text.is_empty()
             {
-                let _ = self.out_tx.send(EngineMsg::CopiedText { tab_id: self.tab_id, text });
+                let _ = self.out_tx.send(EngineMsg::CopiedText { tab_id: self.tab_id, text, cut_token: None });
             }
             ask.allow_msg
         } else {

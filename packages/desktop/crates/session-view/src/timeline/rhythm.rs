@@ -346,7 +346,8 @@ fn edges_of(t: &Transcript, tiles: bool, row: &RowContent) -> Option<Edges> {
                 part.with_flag(FLAG_REPORTS)
             }
         }
-        RowContent::Error { .. } => edges(Who::Agent, Item::Line, 0.0),
+        // Changed files owns its top padding, but the next turn still needs its full gap.
+        RowContent::Error { .. } | RowContent::TurnDiff { .. } => edges(Who::Agent, Item::Line, 0.0),
         RowContent::TurnText { message, part, .. } => match &t.messages[*message] {
             Message::Assistant(a) => match a.parts.get(*part) {
                 Some(Part::Text { text }) => prose_edges(text),

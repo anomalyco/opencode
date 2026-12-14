@@ -36,7 +36,27 @@ if [ "${1:-}" = --sign-engines ]; then
   exit 0
 fi
 
-input="" bundle="" arch="" out="" bundle_id="" version="" entitlements="" cli_entitlements=""
+if [ "${1:-}" = --sign-desktop ]; then
+  arch=${2:?} in=${3:?} out=${4:?}
+  mkdir -p "$out"
+  if [ "${OPENCODE_CHANNEL:-dev}" = latest ]; then
+    app_name="OpenCode" bundle_id="ai.opencode.desktop"
+  else
+    app_name="OpenCode Dev" bundle_id="ai.opencode.desktop.dev"
+  fi
+  command -v zstd > /dev/null || brew install zstd
+  bash "$0" --input "$in/unsigned-desktop-macos-$arch.zip" --bundle "$app_name.app" \
+    --arch "$arch" --bundle-id "$bundle_id" --version "$OPENCODE_VERSION" \
+    --entitlements "$release_dir/entitlements/desktop.plist" \
+    --cli-entitlements "$release_dir/entitlements/desktop-cli.plist" \
+    --macho-allowlist "$(printf '%s\n' 'Contents/MacOS/opencode-desktop' 'Contents/Resources/opencode-cli')" \
+    --out "$out/opencode-desktop-mac-$arch.zip" \
+    --tar-zst-out "$out/opencode-desktop-mac-$arch.tar.zst" \
+    --dmg-out "$out/opencode-desktop-mac-$arch.dmg"
+  exit 0
+fi
+
+input="" bundle="" arch="" out="" tar_zst_out="" dmg_out="" bundle_id="" version="" entitlements="" cli_entitlements=""
 embed_framework="" split_wrapper_out="" macho_allowlist=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -44,6 +64,8 @@ while [ $# -gt 0 ]; do
     --bundle) bundle=$2; shift 2 ;;
     --arch) arch=$2; shift 2 ;;
     --out) out=$2; shift 2 ;;
+    --tar-zst-out) tar_zst_out=$2; shift 2 ;;
+    --dmg-out) dmg_out=$2; shift 2 ;;
     --bundle-id) bundle_id=$2; shift 2 ;;
     --version) version=$2; shift 2 ;;
     --entitlements) entitlements=$2; shift 2 ;;
@@ -130,12 +152,16 @@ check_macho() {
 }
 
 check_plist() {
-  local plist=$1 eid=$2 eexe=$3 ever=$4
+  local plist=$1 eid=$2 eexe=$3 ever=$4 ebuild=${5:-}
   [ -f "$plist" ] && [ ! -L "$plist" ] || die "Missing Info.plist: $plist"
   [ -z "$eid" ] || [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")" = "$eid" ] || die "$plist CFBundleIdentifier != $eid"
   [ -z "$eexe" ] || [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$plist")" = "$eexe" ] || die "$plist CFBundleExecutable != $eexe"
   [ -z "$ever" ] || [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")" = "$ever" ] || die "$plist CFBundleShortVersionString != $ever"
-  [ -z "$ever" ] || [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")" = "$ever" ] || die "$plist CFBundleVersion != $ever"
+  if [ -n "$ebuild" ]; then
+    [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")" = "$ebuild" ] || die "$plist CFBundleVersion != $ebuild"
+  elif [ -n "$ever" ]; then
+    [ -n "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")" ] || die "$plist CFBundleVersion is empty"
+  fi
 }
 
 check_zip_safety "$input" "$bundle"
@@ -148,7 +174,7 @@ target="$work/in/$bundle"
 check_tree_safety "$target"
 
 if [ "$bundle" = "OpenCode Browser Engine.app" ]; then
-  check_plist "$target/Contents/Info.plist" "${bundle_id:-co.anomaly.opencode.browser-engine}" "opencode-browser-engine" "$version"
+  check_plist "$target/Contents/Info.plist" "${bundle_id:-co.anomaly.opencode.browser-engine}" "opencode-browser-engine" "$version" "$version"
   expected_helpers=$(printf '%s\n' \
     'Contents/Frameworks/opencode-browser-engine Helper (Alerts).app' \
     'Contents/Frameworks/opencode-browser-engine Helper (GPU).app' \
@@ -160,13 +186,13 @@ if [ "$bundle" = "OpenCode Browser Engine.app" ]; then
   for pair in "Helper:helper" "Helper (GPU):helper-gpu" "Helper (Renderer):helper-renderer" "Helper (Plugin):helper-plugin" "Helper (Alerts):helper-alerts"; do
     hsuf=${pair%%:*} hid=${pair#*:} hname="opencode-browser-engine $hsuf"
     happ="$target/Contents/Frameworks/$hname.app"
-    check_plist "$happ/Contents/Info.plist" "co.anomaly.opencode.browser-engine.$hid" "$hname" "$version"
+    check_plist "$happ/Contents/Info.plist" "co.anomaly.opencode.browser-engine.$hid" "$hname" "$version" "$version"
     [ -f "$happ/Contents/MacOS/$hname" ] && [ ! -L "$happ/Contents/MacOS/$hname" ] || die "Missing helper binary: $hname"
   done
   [ -z "$embed_framework" ] || [ ! -e "$target/Contents/Frameworks/Chromium Embedded Framework.framework" ] ||
     die "Wrapper bundle must not already contain Chromium Embedded Framework.framework"
 elif [ "$bundle" = "OpenCode Office Engine.app" ]; then
-  check_plist "$target/Contents/Info.plist" "${bundle_id:-co.anomaly.opencode.office-engine}" "opencode-office-engine" "$version"
+  check_plist "$target/Contents/Info.plist" "${bundle_id:-co.anomaly.opencode.office-engine}" "opencode-office-engine" "$version" "$version"
   [ -z "$(find "$target" ! -type d ! -type f)" ] || die "Office engine bundle must not contain symlinks"
   found_files=$(cd "$target" && find . -type f -print | sed 's|^\./||' | LC_ALL=C sort)
   [ "$found_files" = "$(printf 'Contents/Info.plist\nContents/MacOS/opencode-office-engine')" ] || die "Unexpected files in Office Engine: $found_files"
@@ -242,6 +268,17 @@ if [[ "$bundle" == *.framework ]]; then
 fi
 
 # Sign .app deepest-first while leaving an already-signed embedded framework untouched.
+# Defined as a function so macOS /bin/bash 3.2 does not misparse `case ...)` inside `< <(...)`.
+list_sign_items() {
+  local prune_path="${embedded_dest:-/__none__}" f
+  {
+    find "$target/Contents" \( -path "$prune_path" -prune \) -o -type f -print0 | while IFS= read -r -d '' f; do
+      case "$f" in *.app/Contents/MacOS/*) continue ;; esac
+      if file -b "$f" | grep -q 'Mach-O'; then printf '%s\n' "$f"; fi
+    done
+    find "$target/Contents" \( -path "$prune_path" -prune \) -o -type d \( -name '*.app' -o -name '*.framework' \) -print
+  } | awk -F/ '{ print NF "\t" $0 }' | sort -t "$(printf '\t')" -k1,1nr | cut -f2-
+}
 while IFS= read -r item; do
   [ -n "$item" ] || continue
   if [ "$item" = "$target/Contents/Resources/opencode-cli" ] && [ -n "$cli_entitlements" ]; then
@@ -251,16 +288,7 @@ while IFS= read -r item; do
   else
     do_sign "$item"
   fi
-done < <(
-  prune_path="${embedded_dest:-/__none__}"
-  {
-    find "$target/Contents" \( -path "$prune_path" -prune \) -o -type f -print0 | while IFS= read -r -d '' f; do
-      case "$f" in *.app/Contents/MacOS/*) continue ;; esac
-      if file -b "$f" | grep -q 'Mach-O'; then printf '%s\n' "$f"; fi
-    done
-    find "$target/Contents" \( -path "$prune_path" -prune \) -o -type d \( -name '*.app' -o -name '*.framework' \) -print
-  } | awk -F/ '{ print NF "\t" $0 }' | sort -t "$(printf '\t')" -k1,1nr | cut -f2-
-)
+done < <(list_sign_items)
 do_sign "$target" "$entitlements"
 codesign --verify --deep --strict --verbose=2 "$target"
 
@@ -274,6 +302,24 @@ fi
 
 mkdir -p "$(dirname "$out")"; rm -f "$out"
 /usr/bin/ditto -c -k --norsrc --keepParent "$target" "$out"
+
+if [ -n "$tar_zst_out" ]; then
+  mkdir -p "$(dirname "$tar_zst_out")"; rm -f "$tar_zst_out"
+  COPYFILE_DISABLE=1 /usr/bin/tar --format paxr --no-xattrs --no-mac-metadata -C "$work/in" -cf - "$bundle" | zstd -T0 -19 -q -o "$tar_zst_out"
+fi
+
+if [ -n "$dmg_out" ]; then
+  mkdir -p "$(dirname "$dmg_out")" "$work/dmg"; rm -f "$dmg_out"
+  /usr/bin/ditto "$target" "$work/dmg/$bundle"
+  ln -s /Applications "$work/dmg/Applications"
+  hdiutil create -quiet -fs APFS -format ULFO -volname "${bundle%.app}" -srcfolder "$work/dmg" -ov "$dmg_out"
+  if ! dry_run; then
+    codesign --force --timestamp ${keychain_args[@]+"${keychain_args[@]}"} --sign "$identity" "$dmg_out"
+    submit_notary "$dmg_out"
+    xcrun stapler staple "$dmg_out"
+    xcrun stapler validate "$dmg_out"
+  fi
+fi
 
 if [ -n "$split_wrapper_out" ]; then
   [ -n "$embedded_dest" ] || die "--split-wrapper-out requires --embed-framework"

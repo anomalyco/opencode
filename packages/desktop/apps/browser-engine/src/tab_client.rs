@@ -20,6 +20,7 @@ pub struct TabNativeBridge {
     pub snap: Arc<Mutex<crate::wire::TabSnapshot>>,
     pub passkeys: Arc<crate::passkeys::TabPasskeyGate>,
     pub notification_gate: Arc<crate::notification_gate::TabNotificationGate>,
+    pub selection: Arc<Mutex<crate::selection::TabSelectionState>>,
     pub permissions: Arc<crate::permissions::PermissionTracker>,
     pub scope_id: Option<String>,
     pub out_tx: crate::output::Output,
@@ -401,6 +402,9 @@ wrap_client! {
                         kind,
                     });
                 }
+                return 1;
+            }
+            if crate::selection::handle_browser_reply(Some(frame), &msg_name, Some(msg), bridge) {
                 return 1;
             }
             0

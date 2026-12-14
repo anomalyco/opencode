@@ -21,7 +21,7 @@ use opencode_api::generated::{
 use opencode_local::cli_config::{Markdown as MarkdownMode, Resolved, TurnTokens, Visibility};
 use opencode_plugin::claim::ToolClaims;
 use opencode_store::location::{Catalog, Location};
-use opencode_store::{Keep, LoadMore, MessageKey, Parts, State, Window};
+use opencode_store::{Keep, LoadMore, MAX_MESSAGES, MessageKey, PAGE_SIZE, Parts, State, Window};
 use opencode_tui_ui::markdown::CodeBlockRenderers;
 use opencode_tui_ui::theme::ThemeMode;
 use opencode_tui_ui::tool_info::ToolKind;
@@ -40,8 +40,6 @@ pub const TAIL_ROWS: usize = 40;
 pub const BACKFILL_CHUNK: usize = 60;
 /// The rows, by weight, the window keeps past the edge of the view it moves away from.
 pub const MARGIN: usize = BACKFILL_CHUNK;
-/// Older pages a turn cut by the oldest page boundary reads before it gives up on its prompt.
-const BOUNDARY_PAGES: u8 = 3;
 
 #[derive(Clone)]
 pub struct Transcript(Rc<Inner>);
@@ -199,16 +197,16 @@ struct Model {
     moves: u64,
     /// The move the older page loading serves.
     older_move: u64,
+    /// The reader reached the loaded top while an older page loaded: it lands for them, whoever asked for it.
+    older_waiting: bool,
     /// The loaded messages stop short of the newest, at the last render: the window's end is not the tail.
     detached: bool,
     /// Message navigation or its slack holds the view, so the bottom it reaches is not the tail.
     navigating: bool,
     /// The height of that slack, below the rows.
     slack: f32,
-    /// Message count at the last group-boundary page request.
-    boundary: Option<usize>,
-    /// Group-boundary pages read since the oldest row last was not a group.
-    boundary_pages: u8,
+    /// The oldest loaded message at the last group-boundary page request, while a turn is cut.
+    boundary: Option<String>,
     width: Option<u16>,
     /// Counts the renders.
     revision: u64,
@@ -1126,7 +1124,7 @@ impl Model {
         let dropped = self.dropped.filter(|(frame, _)| *frame == layout.1).map_or(0.0, |(_, height)| height);
         let pin = (above && !self.pin.as_ref().is_some_and(|pin| pin.live(layout.1)))
             .then_some(Pin { height: layout.0 - dropped, frame: layout.1 });
-        Plan { specs, weights, legacy: legacy(lookup.visible), window, wanted, pin }
+        Plan { specs, weights, legacy: legacy(lookup), window, wanted, pin }
     }
 
     /// Takes `plan` as the transcript's rows, with `mounted` as the scroll box's children.
@@ -1984,31 +1982,46 @@ impl Inner {
         }
     }
 
-    /// `completeGroupBoundary`: a page boundary can cut the oldest group in half, so while the oldest row is a
-    /// group, older pages load until something precedes it, at most [`BOUNDARY_PAGES`] of them (a deviation: TS reads
-    /// on). The footer's turn duration needs that turn's prompt.
+    /// `completeGroupBoundary`: a page boundary can cut the turn of the oldest mounted rows, whose footers then measure
+    /// from a later prompt, so while the window follows the tail older pages load until that turn's start is loaded
+    /// (see [`turn_cut`]). A deviation: TS reads on while the oldest row is a group; this reads no page past
+    /// [`MAX_MESSAGES`].
     fn complete_group_boundary(&self, tui: &Tui) {
-        let mut model = self.model.borrow_mut();
-        // Short of the tail, the oldest rows are pages the window dropped, not a cut turn the footer needs.
-        if model.loading_older || model.detached {
+        let model = self.model.borrow();
+        if model.loading_older {
             return;
         }
-        if !matches!(model.specs.first(), Some(Spec::Group(_))) {
-            model.boundary_pages = 0;
-            return;
-        }
-        let Some(session) = model.session.clone().filter(|_| model.boundary_pages < BOUNDARY_PAGES) else { return };
+        let (Some(session), legacy) = (model.session.clone(), model.legacy) else { return };
+        // Away from the tail the reader's scroll reads older pages, and short of it the oldest rows are pages the
+        // window dropped, not a cut turn the footer needs.
+        let tail = !model.detached && model.start == Start::Tail;
         drop(model);
-        let count = tui.data.read(|state| state.has_more_messages(&session).then(|| state.messages(&session).len()));
-        // A page that adds nothing would otherwise load again forever.
-        let Some(count) = count.filter(|count| self.model.borrow().boundary != Some(*count)) else { return };
+        let keep = tail.then(|| self.keep(tui)).flatten();
+        let oldest = tui.data.read(|state| {
+            let transcript = state.transcript(&session)?;
+            let items = transcript.items();
+            let room = state.has_more_messages(&session) && items.len() + PAGE_SIZE as usize <= MAX_MESSAGES;
+            let mounted = transcript.position(transcript.key(&keep.as_ref()?.oldest)?)?;
+            (room && turn_cut(items, mounted, legacy)).then(|| items.first().map(|item| item.id().to_owned())).flatten()
+        });
         let mut model = self.model.borrow_mut();
-        (model.boundary, model.loading_older) = (Some(count), true);
-        model.boundary_pages += 1;
+        // A page that adds nothing would otherwise load again forever. Once no page is to load, a window that comes back
+        // to the same oldest message may read from it again.
+        let Some(oldest) = oldest else {
+            model.boundary = None;
+            return;
+        };
+        if model.boundary.as_ref() == Some(&oldest) {
+            return;
+        }
+        (model.boundary, model.loading_older) = (Some(oldest), true);
         drop(model);
         tui.app.spawn(
-            tui.data.message_load_more(&session, LoadMore::default()),
+            tui.data.message_load_more(&session, LoadMore { keep, ..LoadMore::default() }),
             bind!(self.this, |inner, _, result| {
+                if inner.model.borrow().older_waiting {
+                    return inner.older_landed(result);
+                }
                 inner.model.borrow_mut().loading_older = false;
                 if let Err(error) = result {
                     log::error!("Failed to load older messages: {error}");
@@ -2242,9 +2255,9 @@ impl Inner {
         let keep = self.keep(tui);
         let mut model = self.model.borrow_mut();
         if !prefetch {
-            // A page already loading mounts when it lands, also one an earlier window asked for.
+            // A page already loading mounts when it lands, also one an earlier window or a group boundary asked for.
             model.start = Start::Top;
-            model.older_move = model.moves;
+            (model.older_move, model.older_waiting) = (model.moves, true);
             self.hint.visible(true);
         }
         if std::mem::replace(&mut model.loading_older, true) {
@@ -2254,26 +2267,30 @@ impl Inner {
         drop(model);
         tui.app.spawn(
             tui.data.message_load_more(&session, LoadMore { keep, ..LoadMore::default() }),
-            bind!(self.this, |inner, _, result| {
-                let mut model = inner.model.borrow_mut();
-                model.loading_older = false;
-                // `Home` or `End` moved the window meanwhile, and owns the hint and the rows now.
-                if model.moves != model.older_move {
-                    return;
-                }
-                drop(model);
-                inner.hint.visible(false);
-                let Some(tui) = inner.tui.upgrade() else { return };
-                match result {
-                    Ok(_) => {
-                        inner.complete_group_boundary(&tui);
-                        inner.drop_below_later(&tui);
-                    }
-                    Err(error) => tui.toasts.error(error.tui_message()),
-                }
-            }),
+            bind!(self.this, |inner, _, result| inner.older_landed(result)),
         );
         true
+    }
+
+    /// Ends an older-page load the reader asked for, or reached the loaded top during: its page mounts, the history
+    /// hint hides and the rows far below drop.
+    fn older_landed(&self, result: Result<(), opencode_store::Error>) {
+        let mut model = self.model.borrow_mut();
+        (model.loading_older, model.older_waiting) = (false, false);
+        // `Home` or `End` moved the window meanwhile, and owns the hint and the rows now.
+        if model.moves != model.older_move {
+            return;
+        }
+        drop(model);
+        self.hint.visible(false);
+        let Some(tui) = self.tui.upgrade() else { return };
+        match result {
+            Ok(_) => {
+                self.complete_group_boundary(&tui);
+                self.drop_below_later(&tui);
+            }
+            Err(error) => tui.toasts.error(error.tui_message()),
+        }
     }
 
     /// Loads the next newer page while the loaded messages stop short of the tail, or waits for the one loading, then
@@ -2707,7 +2724,7 @@ pub const NO_MESSAGE: MessageKey = MessageKey(u32::MAX);
 
 /// `reduceSessionRows` without grouping and pending inputs.
 pub fn reduce(messages: Messages<'_>, turn_tokens: bool) -> Vec<Spec> {
-    let legacy = legacy(messages.visible);
+    let legacy = legacy(messages);
     let mut rows = Vec::new();
     let mut steps: Vec<(&SessionMessageAssistant, MessageKey)> = Vec::new();
     let mut previous_turn: Option<footer::CacheUsage> = None;
@@ -2802,8 +2819,23 @@ pub fn reduce(messages: Messages<'_>, turn_tokens: bool) -> Vec<Spec> {
     rows
 }
 
-pub fn legacy(messages: &[SessionMessageInfo]) -> bool {
-    !messages.iter().any(|message| matches!(message, SessionMessageInfo::Idle(_)))
+/// Whether the turn of message `at` may have started before `messages`: neither an idle marker nor, in a legacy
+/// session, a prompt comes at or before it. A steer or a reply's text in a long turn does not end it.
+fn turn_cut(messages: &[SessionMessageInfo], at: usize, legacy: bool) -> bool {
+    !messages.iter().take(at + 1).any(|message| match message {
+        SessionMessageInfo::Idle(_) => !legacy,
+        SessionMessageInfo::User(_) | SessionMessageInfo::Synthetic(_) => legacy,
+        _ => false,
+    })
+}
+
+/// The session has no idle markers, so a turn ends at the next prompt. The store remembers one it loaded, so a window
+/// that holds none stays as it was.
+pub fn legacy(messages: Messages<'_>) -> bool {
+    match messages.transcript {
+        Some(transcript) => !transcript.seen_idle(),
+        None => !messages.visible.iter().any(|message| matches!(message, SessionMessageInfo::Idle(_))),
+    }
 }
 
 /// A row's wrapper (`SessionRowView`: one blank line above) and its content. Groups mount their
@@ -3066,6 +3098,30 @@ mod tests {
             usage.last(),
             Some(&Spec::TurnUsage { messages: vec![MessageKey(1), MessageKey(2)], previous: None })
         );
+    }
+
+    #[test]
+    fn a_turn_reads_back_to_the_idle_marker_before_it() {
+        let step = |id: &str, created: u64| {
+            let mut step = assistant(id, json!([{ "type": "text", "text": "Reading on." }]), Some("stop"));
+            step["time"] = json!({ "created": created, "completed": created + 1000 });
+            step
+        };
+        let list = messages(json!([
+            step("msg_1", 2000),
+            { "id": "msg_2", "type": "user", "text": "Check the tests too.", "time": { "created": 5000 } },
+            step("msg_3", 8000),
+            { "id": "msg_4", "type": "idle", "outcome": "succeeded", "time": { "created": 9000 } },
+            step("msg_5", 10_000),
+        ]));
+        // A reply's text or a steer does not start a turn in a session with idle markers; a legacy session's does.
+        assert!(turn_cut(&list, 2, false) && !turn_cut(&list, 2, true) && !turn_cut(&list, 4, false));
+        let duration = |at: usize, front| {
+            let SessionMessageInfo::Assistant(step) = &list[at] else { panic!("{at} is no step") };
+            footer::turn_duration(&list, step, Some(at), false, front)
+        };
+        // The turn a trim cut measures from when it started, not from the steer; the next turn does not.
+        assert_eq!((duration(2, None), duration(2, Some(1000.0)), duration(4, Some(1000.0))), (4000.0, 8000.0, 1000.0));
     }
 
     #[test]

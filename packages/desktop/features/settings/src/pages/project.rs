@@ -227,6 +227,7 @@ fn general<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, x: &Project) -
                 .spellcheck(s.settings().spellcheck)
                 .text_style(super::NAME_REGULAR)
                 .height(28.0)
+                .selection_style(p.field_selection)
                 .invalid(failed(Field::Name))
                 .on_edit(|s: &mut H| &mut s.settings_pages_mut().project.name)
                 .build(&kit(p))

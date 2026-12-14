@@ -487,7 +487,8 @@ pub fn hotkey<S: ToastHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) {
     let on_t = tx.key_base().is_some_and(t)
         || matches!(&ev.key, Key::Command(c) if t(*c))
         || matches!(&ev.key, Key::Text(x) if x.chars().eq(['t']) || x.chars().eq(['T']));
-    if !ev.mods.alt || !on_t || s.toast().stack.entries().is_empty() || s.toast().stack.stack().expanded() {
+    let alt_only = ev.mods.alt && !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.shift && !ev.mods.logo;
+    if !alt_only || !on_t || s.toast().stack.entries().is_empty() || s.toast().stack.stack().expanded() {
         return;
     }
     let now = s.clock();

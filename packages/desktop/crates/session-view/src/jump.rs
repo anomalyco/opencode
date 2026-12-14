@@ -754,6 +754,6 @@ fn older_loading_pill(p: &Pal, sw_quiet: bool) -> El {
         .radius(999.0)
         .fill(bg)
         .child(ring)
-        .child(text("Loading earlier messages").font(UI_SMALL).color(label_ink));
+        .child(text(opencode_i18n::t!("rune.session.loadingEarlier")).font(UI_SMALL).color(label_ink));
     if p.forced { pill.border(1.0, p.border) } else { pill.elevate(p.raised) }
 }

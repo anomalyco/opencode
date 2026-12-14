@@ -227,7 +227,7 @@ impl BrowserHost {
                     .capacity()
                     .saturating_mul(size_of::<Result<String, String>>()),
             )
-            .saturating_add(self.copied_texts.capacity().saturating_mul(size_of::<String>()));
+            .saturating_add(self.copied_texts.capacity().saturating_mul(size_of::<crate::prompts::CopiedText>()));
 
         for (_, res) in self.cdp_responses.values() {
             let v = match res { Ok(v) | Err(v) => v };
@@ -243,8 +243,8 @@ impl BrowserHost {
             let s = match img { Ok(s) | Err(s) => s };
             total = total.saturating_add(s.capacity());
         }
-        for txt in &self.copied_texts {
-            total = total.saturating_add(txt.capacity());
+        for entry in &self.copied_texts {
+            total = total.saturating_add(entry.text.capacity());
         }
         for (_, u) in &self.pending_opens {
             total = total.saturating_add(u.capacity());

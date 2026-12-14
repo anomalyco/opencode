@@ -769,7 +769,7 @@ wrap_render_process_handler! {
                 }
                 return 1;
             }
-            0
+            i32::from(crate::selection::handle_renderer_msg(frame.as_deref(), &msg_name, Some(msg)))
         }
     }
 }

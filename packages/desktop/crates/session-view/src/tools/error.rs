@@ -1,5 +1,5 @@
-//! A failed call: Desktop's `ToolErrorCard`. Shut, a 24 pt trigger of the warning mark, the
-//! tool's name, what it was working on, the error's gist in red and an arrow; open, the whole
+//! A failed call: Desktop's `ToolErrorCard`. Shut, a 24 pt trigger with the tool's name,
+//! what it was working on, a Failed tag and an arrow; open, the whole
 //! error and a Copy error button, with a subtitle the trigger had to cut moved above it.
 
 use rune::{El, col, el, row, text};
@@ -8,7 +8,7 @@ use super::{Call, directory, file_name, files_count};
 use crate::TimelineHost;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
-use crate::style::{INSTANT, TOOL_CODE, UI, UI_MED, arrow, readable};
+use crate::style::{INSTANT, TOOL_CODE, UI, arrow, readable};
 
 /// The card of failed call `c` in session `session`, among a turn's rows: its 24 pt trigger
 /// (`tool-error-card.css`) in a 28 pt line, the rest of the 12 pt between Desktop's tool rows
@@ -20,6 +20,10 @@ pub fn card<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call) -> El {
 /// The card of failed call `c`, open until pressed when `default_open`, its trigger's line
 /// `line_h` tall: 24 under a shell command, as Desktop's card sits right under its console.
 pub fn card_with<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call, default_open: bool, line_h: f32) -> El {
+    card_in(s, p, session, c, default_open, line_h, 0.0)
+}
+
+pub(super) fn card_in<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call, default_open: bool, line_h: f32, inset: f32) -> El {
     let k = super::key(c.id);
     let open = crate::disclosure::is_open(s, &k, default_open);
     // A fold springing shut keeps its body mounted under the row's clip until it lands.
@@ -29,16 +33,14 @@ pub fn card_with<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call, defau
     let id = format!("tool-{}", c.id);
     let title = name(c);
     let shell = matches!(c.name, "shell" | "bash");
-    let sub_font = if shell { TOOL_CODE } else { UI };
+    let sub_font = if shell { TOOL_CODE } else { UI.features("\"tnum\"") };
     let sub = subtitle(s, session, c);
-    // The Failed tag at the line's end.
-    let tag = rune::text::measure(opencode_i18n::t!("ui.toolErrorCard.failed"), &[], UI_MED, None).0 + 12.0;
+    let code = super::source_execute_code_action(s, p, session, c);
     // Measured as the shut row lays it out: a subtitle it can't show whole moves into the body.
     let clipped = sub.as_deref().is_some_and(|t| {
         t.contains('\n') || {
-            let needed = rune::text::measure(t, &[], sub_font, None).0
-                + tag
-                + 14.0 + 16.0 + rune::text::measure(&title, &[], UI, None).0 + 16.0 + 20.0;
+            let action = if code.is_some() { 26.0 } else { 0.0 };
+            let needed = inset + trigger_width(&title, Some(t), sub_font) + super::codemode::repeat_width(c.summary().repeat_count()) + action;
             super::lists::column_below(s, session, needed)
         }
     });
@@ -69,7 +71,7 @@ pub fn card_with<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call, defau
         .on_press(crate::disclosure::set::<S>(k.clone(), default_open, id.clone()))
         .child(words)
         .child(el().key("arrow").size(14.0, 14.0).ml(6.0).center().child(arrow(p, open).color(p.faint)));
-    let actions: Vec<El> = super::source_execute_code_action(s, p, session, c)
+    let actions: Vec<El> = code
         .into_iter()
         .chain(s.tool_row_action(p, session, c))
         .collect();
@@ -108,16 +110,18 @@ pub fn card_with<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call, defau
     card.child(crate::disclosure::body_slot(body, shutting))
 }
 
-/// The width the shut card of `c` takes whole: the warning mark, the name, the subtitle's first
-/// line and the error's gist, the arrow, and the gaps between them. A card that lays out inside a
-/// row as wide as its content needs it, as its texts would otherwise give way to nothing.
+/// The trigger alone: name, optional subtitle, Failed badge and arrow, each 6 pt apart.
+fn trigger_width(title: &str, sub: Option<&str>, font: rune::TextStyle) -> f32 {
+    let name = rune::text::measure(title, &[], UI, None).0;
+    let subject = sub.map_or(0.0, |text| rune::text::measure(text, &[], font, None).0 + 6.0);
+    name + subject + 6.0 + crate::activity::tag_width(opencode_i18n::t!("ui.toolErrorCard.failed")) + 6.0 + 14.0
+}
+
+/// A failed command's card shares its width with the command above it.
 pub fn shut_width<S: TimelineHost>(s: &S, session: &str, c: &Call) -> f32 {
-    let raw = c.summary().error().unwrap_or("");
-    let cleaned = raw.trim_start().strip_prefix("Error:").unwrap_or(raw).trim();
-    let shell = matches!(c.name, "shell" | "bash");
-    let measure = |t: &str, style| rune::text::measure(t, &[], style, None).0;
-    let sub = subtitle(s, session, c).map_or(0.0, |t| measure(t.lines().next().unwrap_or(""), if shell { TOOL_CODE } else { UI }) + 6.0);
-    16.0 + 8.0 + measure(&name(c), UI_MED) + sub + 6.0 + measure(&summary(c.name, cleaned), UI) + 6.0 + 14.0
+    let sub = subtitle(s, session, c);
+    let font = if matches!(c.name, "shell" | "bash") { TOOL_CODE } else { UI.features("\"tnum\"") };
+    trigger_width(&name(c), sub.as_deref().map(|t| t.lines().next().unwrap_or("")), font)
 }
 
 /// The tool's name, as its trigger says it.
