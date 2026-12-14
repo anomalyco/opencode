@@ -569,27 +569,40 @@ fn maybe_downscale(bytes: &[u8], format: &str, quality: Option<u64>, max_w: u32)
     if src_w <= max_w || src_h == 0 {
         return bytes.to_vec();
     }
-    let new_h = ((u64::from(src_h) * u64::from(max_w)) / u64::from(src_w.max(1))).max(1) as u32;
+    let max_h = ((u64::from(src_h) * u64::from(max_w)) / u64::from(src_w.max(1))).max(1) as u32;
+    let (dst_w, dst_h) = fit_dimensions(src_w, src_h, max_w, max_h);
     let resized = if channels == 4 {
-        resize_triangle::<4>(&pixels, src_w, src_h, max_w, new_h)
+        resize_triangle::<4>(&pixels, src_w, src_h, dst_w, dst_h)
     } else {
-        resize_triangle::<3>(&pixels, src_w, src_h, max_w, new_h)
+        resize_triangle::<3>(&pixels, src_w, src_h, dst_w, dst_h)
     };
     if format == "jpeg" {
-        let (Ok(jw), Ok(jh)) = (u16::try_from(max_w), u16::try_from(new_h)) else {
+        let (Ok(jw), Ok(jh)) = (u16::try_from(dst_w), u16::try_from(dst_h)) else {
             return bytes.to_vec();
         };
         let q = quality.unwrap_or(75).clamp(1, 100) as u8;
         let color = if channels == 4 { jpeg_encoder::ColorType::Rgba } else { jpeg_encoder::ColorType::Rgb };
         let mut out = Vec::new();
-        if jpeg_encoder::Encoder::new(&mut out, q).encode(&resized, jw, jh, color).is_ok() {
+        let mut encoder = jpeg_encoder::Encoder::new(&mut out, q);
+        encoder.set_sampling_factor(jpeg_encoder::SamplingFactor::F_1_1);
+        if encoder.encode(&resized, jw, jh, color).is_ok() {
             out
         } else {
             bytes.to_vec()
         }
     } else {
-        encode_screenshot_png(max_w, new_h, &resized, channels == 4).unwrap_or_else(|| bytes.to_vec())
+        encode_screenshot_png(dst_w, dst_h, &resized, channels == 4).unwrap_or_else(|| bytes.to_vec())
     }
+}
+
+/// Aspect-preserving fit inside `(max_w, max_h)`, matching `image::DynamicImage::resize`.
+fn fit_dimensions(width: u32, height: u32, max_w: u32, max_h: u32) -> (u32, u32) {
+    let wratio = f64::from(max_w) / f64::from(width);
+    let hratio = f64::from(max_h) / f64::from(height);
+    let ratio = wratio.min(hratio);
+    let nw = ((f64::from(width) * ratio).round() as u32).max(1);
+    let nh = ((f64::from(height) * ratio).round() as u32).max(1);
+    (nw, nh)
 }
 
 fn decode_screenshot_pixels(bytes: &[u8], max_edge: u32) -> Option<(u32, u32, usize, Vec<u8>)> {

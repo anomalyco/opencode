@@ -144,6 +144,11 @@ pub fn clipboard<S: TimelineHost>(s: &S, d: &Dragged) -> Option<ClipboardContent
     })
 }
 
+/// Transcodes non-PNG images to clipboard PNG through Rune's `ImageCache` (PNG inputs bypass this
+/// path directly in `clipboard`). Opaque and fully transparent pixels round-trip bit-exactly;
+/// semi-transparent non-PNG pixels (`alpha` in `1..=254`, e.g. translucent WebP/AVIF/ICO/SVG)
+/// round-trip through `Image::to_rgba()`'s linear-premultiplied mip 0 (`±1` for `alpha >= 128`)
+/// until Rune exposes a general full-aspect straight-alpha raster decoder.
 #[cfg(not(target_arch = "wasm32"))]
 fn to_clipboard_image(bytes: &[u8]) -> Option<ClipboardImage> {
     let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
