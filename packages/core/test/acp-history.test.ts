@@ -363,4 +363,28 @@ describe("ACP history handoff", () => {
     expect(serialized).toContain("git status")
     expect(serialized).toContain("On branch dev")
   })
+
+  test("splitInput includes step-hook synthetics recorded before promoted user input in current", () => {
+    const priorHistory = Array.from({ length: 12 }, (_, index) => userMessage(`prior-${index}: ${"x".repeat(3_500)}`))
+    const hookSynthetic: SessionMessage.Info = {
+      type: "synthetic",
+      id: SessionMessage.ID.create(),
+      time: { created: DateTime.makeUnsafe(2) },
+      text: `step-hook-context: ${"h".repeat(5_000)}`,
+    }
+    const deliveredUser = userMessage("delivered-user-prompt")
+    const batch = splitInput([...priorHistory, hookSynthetic, deliveredUser], 2)
+    expect(batch?.prior).toHaveLength(priorHistory.length)
+    expect(batch?.current).toEqual([hookSynthetic, deliveredUser])
+
+    const rendered = content(batch!.prior, batch!.current, model, false)
+    const currentBlocks = rendered.blocks.slice(rendered.currentOffset)
+    expect(currentBlocks).toEqual([
+      {
+        type: "text",
+        text: `OpenCode background context (not a user request):\n${JSON.stringify(hookSynthetic.text)}`,
+      },
+      { type: "text", text: "delivered-user-prompt" },
+    ])
+  })
 })

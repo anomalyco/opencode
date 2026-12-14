@@ -37,9 +37,9 @@ export const transcript = (messages: readonly SessionMessage.Info[]) =>
     (message) => message.type !== "idle" && message.type !== "model-switched" && message.type !== "agent-switched",
   )
 
-export function splitInput(messages: readonly SessionMessage.Info[], promoted: number) {
-  // Count backward over the newly delivered inputs, ignoring other transcript events.
-  let remaining = promoted
+export function splitInput(messages: readonly SessionMessage.Info[], count: number) {
+  // Count backward over this step's inputs, ignoring other transcript events.
+  let remaining = count
   const boundary = messages.findLastIndex(
     (message) => (message.type === "user" || message.type === "synthetic") && --remaining === 0,
   )

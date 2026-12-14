@@ -312,14 +312,23 @@ const layer = Layer.effect(
               const ready = yield* restore(
                 Effect.gen(function* () {
                   const selected = yield* prepareContext(sessionID)
-                  // Before the prompt this step delivers, so taking back an interrupted prompt still finds it unanswered.
-                  yield* recordStep(
-                    sessionID,
-                    !hooked && (at._tag === "Fresh" || (at._tag === "BetweenTurns" && !steered)),
-                  )
-                  hooked = true
                   const model = selected.session.model
                   const backend = yield* acpBackend(model)
+                  const promoteScope = entering && at._tag !== "Continue" ? promotable : "steer"
+                  // ACP only dispatches batches that include a user message; do not fire experimental.step
+                  // (or consume `first`) for background-only synthetic notifications or empty recovery boundaries.
+                  const planned =
+                    model && backend ? yield* SessionInbox.boundary(db, sessionID, promoteScope) : undefined
+                  const shouldRecord =
+                    !planned || (planned._tag === "Promote" && planned.items.some((item) => item.type === "user"))
+                  // Before the prompt this step delivers, so taking back an interrupted prompt still finds it unanswered.
+                  const recorded = shouldRecord
+                    ? yield* recordStep(
+                        sessionID,
+                        !hooked && (at._tag === "Fresh" || (at._tag === "BetweenTurns" && !steered)),
+                      )
+                    : 0
+                  if (shouldRecord) hooked = true
                   const autoCompact =
                     model && backend
                       ? yield* Effect.gen(function* () {
@@ -348,10 +357,11 @@ const layer = Layer.effect(
                   // Delivery re-plans after preparation; only a fresh turn's entry may take a queued prompt.
                   const promoted = yield* inbox.promote(
                     sessionID,
-                    entering && at._tag !== "Continue" ? promotable : "steer",
-                    autoCompact
+                    promoteScope,
+                    model && backend && (!shouldRecord || autoCompact)
                       ? (items) => {
                           if (!items.some((item) => item.type === "user")) return false
+                          if (!shouldRecord) return true
                           deferred.compact = true
                           return true
                         }
@@ -388,7 +398,7 @@ const layer = Layer.effect(
                       return undefined
                     }
                     const messages = transcript(yield* store.context(sessionID, "local"))
-                    const batch = splitInput(messages, promoted)
+                    const batch = splitInput(messages, promoted + recorded)
                     if (!batch?.current.some((message) => message.type === "user")) {
                       // A background-only batch cannot dispatch ACP, but queued user input may follow.
                       at = { _tag: "Fresh", forced: false }
@@ -542,7 +552,7 @@ const layer = Layer.effect(
           metadata: item.metadata,
         }),
       )
-      return event.messages.length > 0
+      return event.messages.length
     })
 
     const prepareContext = Effect.fn("SessionRunner.prepareContext")(function* (sessionID: SessionSchema.ID) {
@@ -606,7 +616,7 @@ const layer = Layer.effect(
         }
         // Only once the check has passed, so what the hook records can't start another compaction.
         const loaded =
-          compactedSinceStep && (yield* recordStep(sessionID, false))
+          compactedSinceStep && (yield* recordStep(sessionID, false)) > 0
             ? yield* prepareContext(sessionID).pipe(Effect.flatMap(context.load))
             : checked
         compactedSinceStep = false
