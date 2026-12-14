@@ -16,7 +16,7 @@ use rune::{Color, El, Key, KeyEvent, Mods, TextStyle, Tx, col, el, icon, row, te
 use rune_theme_opencode::icons as ic;
 
 use super::groups;
-use super::row::{render_row, render_section_rows};
+use super::row::{ROW_GAP, render_row, render_section_rows};
 use super::view_model::{ListView, Row, Section, SectionHeading, SectionKind};
 use super::{DeferredFocus, customize};
 use crate::view::{INSTANT, UI, UI_MED, UI_SMALL};
@@ -56,7 +56,7 @@ fn line_vkey(view: &ListView, line: NavLine) -> &str {
 fn space_above(view: &ListView, lines: &[NavLine], i: usize) -> f32 {
     let Some(prev) = i.checked_sub(1).map(|j| lines[j]) else { return 0.0 };
     if prev.sec() == lines[i].sec() {
-        return 2.0;
+        return ROW_GAP;
     }
     // Groups folded down to their headings sit 6 pt apart (half the 12 pt section gap;
     // `navigation.css` `[data-kind="group"][data-collapsed] + [data-kind="group"]`, `opencode#68927`).

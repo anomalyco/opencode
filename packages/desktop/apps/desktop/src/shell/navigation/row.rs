@@ -19,7 +19,9 @@ mod items;
 mod nesting;
 
 use items::{LayoutCtx, SUB_META, branch_run, is_slot_status, item_shows, session_project, status_mark};
-use nesting::{Nesting, guide_for, guide_line, nesting_of, row_start};
+use nesting::{Nesting, guides, nesting_of, row_start, stem};
+
+pub(super) const ROW_GAP: f32 = 2.0;
 
 /// Dual-layer zero-rebuild hover swap (`sidebar.rs` `action_row` / `sections/row.rs` pattern):
 /// `rest` stays in flow at full width to drive row height; `hovered` overlays inset by
@@ -51,11 +53,11 @@ pub(super) fn render_row(
                 return row_el;
             }
             let nesting = nesting_of(layout, under_project);
-            let mut mores = sr.more.clone();
-            mores.sort_unstable_by(|a, b| b.depth.cmp(&a.depth));
-            let mut stack = col().w_full().gap(2.0).child(row_el);
-            for more in mores {
-                stack = stack.child(render_subagent_more(p, nesting, more));
+            let mut stack = col().w_full().gap(ROW_GAP).child(row_el);
+            // push_node appends these as it returns from each subtree, deepest first.
+            for (i, more) in sr.more.iter().enumerate() {
+                let next = sr.more.get(i + 1).map(|m| m.depth).or(next_depth).unwrap_or(0);
+                stack = stack.child(render_subagent_more(p, nesting, more, next));
             }
             stack
         }
@@ -73,7 +75,7 @@ pub(super) fn render_section_rows(
     let under_project = matches!(sec.heading, Some(SectionHeading::Project { .. }));
     let under_server = matches!(sec.heading, Some(SectionHeading::Server { .. }));
     let size = sec.rows.len();
-    let mut list = col().w_full().gap(2.0);
+    let mut list = col().w_full().gap(ROW_GAP);
     for (idx, r) in sec.rows.iter().enumerate() {
         let next_depth = sec.rows.get(idx + 1).and_then(|n| match n {
             Row::Session(sr) => Some(sr.depth),
@@ -159,14 +161,13 @@ fn subagent_toggle(p: &Pal, sr: &SessionRow, view: SubagentView) -> El {
             .mirror_in_rtl())
 }
 
-fn render_subagent_more(p: &Pal, nesting: Nesting, more: SubagentMore) -> El {
+fn render_subagent_more(p: &Pal, nesting: Nesting, more: &SubagentMore, next_depth: usize) -> El {
     let start = row_start(nesting, more.depth);
     let label = if more.expanded { t!("ui.common.showLess").to_owned() } else { t!("navigation.subagents.viewAll", count = more.count) };
     let btn_key = more.element_key();
     let wrap_key = format!("nav-sub-more-wrap-{}-{}", more.parent_uid, more.depth);
-    let parent_key = more.parent_key;
+    let parent_key = more.parent_key.clone();
     el().key(wrap_key).w_full()
-        .child(guide_line(p, "guide", guide_for(nesting, more.depth), 0.0, 6.0))
         .child(
             row().key(btn_key).role("button").label(label.clone()).expanded(more.expanded)
                 .w_full().h(28.0).pl(start).pr(8.0).center_y().radius(6.0).hover(p.hover).focus_inset(p)
@@ -176,6 +177,7 @@ fn render_subagent_more(p: &Pal, nesting: Nesting, more: SubagentMore) -> El {
                 })
                 .child(text(label).font(UI_MED).color(p.faint).truncate()),
         )
+        .children(guides(p, nesting, more.depth, next_depth, 6.0))
 }
 
 /// Pure line-count and avatar-position summary for a detailed row so parent guide stems can be
@@ -363,7 +365,8 @@ fn render_session_row(
             if under_project || sr.depth > 0 {
                 let show_muted = muted && sr.status != Status::Working;
                 let slot = trailing_for(&|| show_muted.then(|| crate::view::sidebar::pins::muted_mark(p)));
-                row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().children(status_mark(p, sr.status)).child(slot)
+                let mark = status_mark(p, sr.status).map(|mark| el().size(16.0, 16.0).center().child(mark));
+                row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().children(mark).child(slot)
             } else {
                 // Match `packages/app/src/shell/navigation/row.tsx` (`NavigationSessionRow` compact
                 // `TabNavItem`): 16 pt project avatar (activity ring while working, unread cutout when
@@ -442,7 +445,6 @@ fn render_session_row(
     });
 
     let has_child_next = next_depth.is_some_and(|d| d > sr.depth);
-    let guide_continues = next_depth.is_some_and(|d| d >= sr.depth) || sr.more.iter().any(|m| m.depth == sr.depth);
     // Start the parent stem 2 pt below the parent's leading icon/avatar and pin to the row's
     // bottom edge so it connects down to the first child without crossing text. In Detailed or
     // Custom layouts, only draw a stem when the project avatar sits on the last rendered line;
@@ -462,13 +464,9 @@ fn render_session_row(
     if sr.depth == 0 && stem_top.is_none() {
         return row_el;
     }
-    let mut wrap = el().w_full().child(row_el);
-    if sr.depth > 0 {
-        let guide_bottom = if guide_continues { 0.0 } else if detailed { 8.0 } else { 6.0 };
-        wrap = wrap.child(guide_line(p, "guide", guide_for(nesting, sr.depth), 0.0, guide_bottom));
-    }
-    if let Some(top) = stem_top {
-        wrap = wrap.child(guide_line(p, "stem", guide_for(nesting, sr.depth + 1), top, 0.0));
-    }
-    wrap
+    let next = sr.more.first().map(|m| m.depth).or(next_depth).unwrap_or(0);
+    el().w_full()
+        .child(row_el)
+        .children(guides(p, nesting, sr.depth, next, if detailed { 8.0 } else { 6.0 }))
+        .children(stem_top.map(|top| stem(p, nesting, sr.depth, top)))
 }
