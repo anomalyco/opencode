@@ -554,13 +554,10 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
             side.focus.blur();
             side.menu.close();
         })
-        // Files dropped anywhere on the page attach, as in Desktop; a timeline image
-        // dragged out of the page attaches only on the composer.
-        .on_drop_files(crate::dropzone::drop)
-        .accepts_files(|path| !session_view::images::drag::is_own(path))
-        .on_drop_hover(crate::dropzone::hover)
         .child(panel_body)
         .child(drop_overlay);
+    #[cfg(not(target_arch = "wasm32"))]
+    let page = crate::dropzone::page(page);
     let panel = if area.inset_l + area.inset_r + area.inset_b > 0.0 || sb.narrow_bleed_x {
         surface(col().key("panel-frame").pl(area.inset_l).pr(area.inset_r).pb(sb.panel_pb)).child(page.grow(1.0).w_full().min_h(0.0))
     } else {
@@ -571,10 +568,6 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     // `window-main` and `plugin-window-right` (keeping native caption buttons on the true top-right
     // edge without reserving dead space mid-window).
     let root = row().key("window").role("window").w_full().h_full();
-    // Catch a single external `.runecap` dropped over sibling chrome or the composer dock (which
-    // rejects external files in favor of `page`/`window`), keeping mixed/multiple drops untouched.
-    #[cfg(not(target_arch = "wasm32"))]
-    let root = root.on_drop_files(crate::dropzone::drop).accepts_drag(crate::diag_viewer::is_single_external_runecap_for);
     let mut root = root
         // The hover peek's zones only listen for the pointer, which reaches them under anything:
         // under the sidebar and the page, a right-click lands on the row under the pointer
@@ -618,7 +611,9 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     // A plugin's cover over a tab whose server isn't ready (`PluginServerCover`): the whole main
     // area from under the titlebar row (`<main>`, not the panels' inset in it), the page and its
     // panels mounted under it.
-    if let Some(cover) = (!s.settings_open()).then(|| crate::plugin_host::server_cover(s, p)).flatten() {
+    let cover = (!s.settings_open()).then(|| crate::plugin_host::server_cover(s, p)).flatten();
+    let covered = cover.is_some();
+    if let Some(cover) = cover {
         let cover = pin_to_main(s, cover, live_main_w, measured_w, w, Some(chrome().main_top()), chrome().foot());
         root = root.child(cover.paint_contained(main));
     }
@@ -665,6 +660,9 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     // One unconditional shape whether `window.right` / `window.bottom` hold anything or not: a
     // plugin filling its slot mustn't move `window-main` under a new path and reset scroll views.
     let window = col().key("window-column").w_full().h_full().child(body).children(bottom.elements).children(touch_bar).pb(foot_clear);
+    // The subagent activity list and its full-window dismiss layer mount on this column,
+    // outside the page. It also owns the side and bottom panes, so drops there reach the prompt.
+    let window = crate::dropzone::screen(window, covered);
     let window = if p.bg_deep.a < 1.0 { window.fill(p.bg_deep) } else { window };
     // The web app's `#root` is `p-px` (`packages/app/index.html`; Desktop's renderer isn't): the
     // whole shell sits 1 pt in from the page's edges, and the panels' shadows end there, as `<main>`'s
