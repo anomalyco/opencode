@@ -355,6 +355,7 @@ pub(super) fn run_tail_hooks(
         }
         SweepMode::Maintenance => {
             run_quiet_tail_body(s);
+            s.later(Box::new(|_: &mut App, tx: &mut rune::Tx| tx.request_cold_trim()));
             let _ = crate::plugin_host::PluginHostFeature::prune_caches_maintenance(
                 s,
                 &|id| kept_ids.contains(id),
@@ -391,14 +392,16 @@ fn run_quiet_tail_body(s: &mut App) {
 }
 
 /// Runs the `QuietTailCleanups` slice of a 5-minute maintenance pass: post-sweep cache trims,
-/// TLS/markdown/syntax trims, inactive surface cleanups, and off-UI storage cold-cache trimming.
-pub(super) fn run_maintenance_quiet_tail(s: &mut App) {
+/// TLS/markdown/syntax trims, inactive surface cleanups, off-UI storage cold-cache trimming, and a
+/// cold `region_with` / `rune::memo` tree trim.
+pub(super) fn run_maintenance_quiet_tail(s: &mut App, tx: &mut rune::Tx) {
     super::trim::trim_caches_post_sweep(s, SweepMode::Maintenance);
     crate::panels::trim_panel_root_cache(s, true);
     Tracked::untracked(&s.appearance_state.icons).trim_unused();
     #[cfg(not(target_arch = "wasm32"))]
     crate::surfaces::browser::rpc::trim_reconcile_scratch(s);
     run_quiet_tail_body(s);
+    tx.request_cold_trim();
 }
 
 /// Runs the `PluginGcAndHeap` slice of a 5-minute maintenance pass: bounded PsychoScript GC and
