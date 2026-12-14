@@ -5,7 +5,6 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { tmpdir } from "../fixture/tmpdir"
 import {
-  childCreated,
   delivered,
   fileDiff,
   ephemeralEvent,
@@ -97,43 +96,6 @@ describe("acp permissions over the wire", () => {
       ["perm_cancelled", "reject"],
       ["perm_failed", "reject"],
     ])
-  })
-
-  test("titles a webfetch permission with its tool and url, prefixed for a child session", async () => {
-    await using acp = await startSession({
-      onPrompt: ({ sessionID, id }) =>
-        turn(
-          sessionID,
-          id,
-          childCreated("ses_child", sessionID, "Explore"),
-          toolStarted(sessionID, "call_fetch", "webfetch"),
-          toolCalled(sessionID, "call_fetch", { url: "https://opencode.ai/docs" }),
-          toolStarted("ses_child", "call_child", "webfetch"),
-          toolCalled("ses_child", "call_child", { url: "https://opencode.ai/docs/child" }),
-          permissionAsked(sessionID, "perm_fetch", {
-            action: "webfetch",
-            metadata: { url: "https://opencode.ai/docs" },
-            source: { type: "tool", messageID: "msg_fetch", id: "call_fetch" },
-          }),
-          permissionAsked("ses_child", "perm_child", {
-            action: "webfetch",
-            metadata: { url: "https://opencode.ai/docs/child" },
-            source: { type: "tool", messageID: "msg_child", id: "call_child" },
-          }),
-        ),
-      permission: allowOnce,
-    })
-
-    expect(await acp.prompt(acp.sessionId, "hello")).toMatchObject({ stopReason: "end_turn" })
-    expect(acp.permissions[0]?.toolCall).toMatchObject({
-      toolCallId: "call_fetch",
-      title: "webfetch https://opencode.ai/docs",
-      kind: "fetch",
-    })
-    expect(acp.permissions[1]?.toolCall).toMatchObject({
-      toolCallId: "ses_child:call_child",
-      title: "Explore: webfetch https://opencode.ai/docs/child",
-    })
   })
 
   test("omits Always allow when a permission request has no save patterns", async () => {

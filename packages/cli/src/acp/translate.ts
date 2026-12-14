@@ -387,7 +387,7 @@ function sessionEvent(state: TurnState, event: OpenCodeEvent, ctx: TurnContext, 
           ...runningToolUpdate({
             toolCallId: event.data.id,
             toolName: current.name,
-            state: { input: current.input, metadata: event.data.metadata },
+            state: { input: current.input },
             cwd: ctx.cwd,
           }),
         }),
