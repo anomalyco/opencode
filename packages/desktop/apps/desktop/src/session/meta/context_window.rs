@@ -192,6 +192,14 @@ impl Windows {
         self.map.get(server).is_some_and(|by_id| by_id.contains_key(id))
     }
 
+    /// Session ids that currently hold a context window on `server` (zero allocations).
+    pub(crate) fn server_ids(&self, server: &str) -> impl Iterator<Item = &str> {
+        self.map
+            .get(server)
+            .into_iter()
+            .flat_map(|by_id| by_id.keys().map(String::as_str))
+    }
+
     pub fn forget(&mut self, server: &str, id: &str) {
         if let Some(by_id) = self.map.get_mut(server) {
             by_id.remove(id);

@@ -44,9 +44,6 @@ mod imp {
     }
 
     #[inline]
-    pub(crate) fn on_plugins_updated(_app: &mut App, _server: &ServerKey) {}
-
-    #[inline]
     pub(crate) fn request_package_reload(
         _app: &mut App,
         _plugin_id: &str,
@@ -72,7 +69,7 @@ mod imp {
     use opencode_plugin_runtime::hot::DirResyncWatcher;
     use opencode_plugin_runtime::sidecar_gui::{
         PackageReloadRequest, SidecarGuiEffect, SidecarGuiEvent, SidecarGuiMachine,
-        UnavailableReason,
+        SidecarGuiState, UnavailableReason,
     };
     use rune::Tx;
     use rune::time::Instant;
@@ -202,7 +199,7 @@ mod imp {
         })
     }
 
-    /// Called on SSE `"plugin.updated"` from `session/events/react.rs`.
+    /// Called on SSE `"plugin.updated"` from `session/events/react.rs` and reconnects.
     pub(crate) fn on_plugins_updated(app: &mut App, server: &ServerKey) {
         if crate::flag("--no-plugins") {
             return;
@@ -211,6 +208,19 @@ mod imp {
             request_resync(app);
         } else {
             log_remote_unsupported_once(server);
+        }
+    }
+
+    /// Retries local-sidecar GUI plugin discovery when switching back to the local sidecar only
+    /// if discovery previously exhausted retries (`SidecarGuiState::Failed`), avoiding routine
+    /// HTTP resyncs on healthy tab switches while keeping failed-discovery recovery intact.
+    pub(crate) fn retry_if_failed(app: &mut App, server: &ServerKey) {
+        if crate::flag("--no-plugins") || !crate::servers::runtime::is_local_sidecar(server) {
+            return;
+        }
+        let failed = COORD.with_borrow(|c| matches!(c.machine.state(), SidecarGuiState::Failed { .. }));
+        if failed {
+            request_resync(app);
         }
     }
 
@@ -659,7 +669,9 @@ mod imp {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use imp::{on_plugins_updated, retry_if_failed};
 pub(crate) use imp::{
     SIDECAR_GUI_SYNC, has_pending_work, note_remote_gui_server, on_package_teardown_completed,
-    on_plugins_updated, poll_window, request_package_reload,
+    poll_window, request_package_reload,
 };

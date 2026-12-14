@@ -251,6 +251,7 @@ pub(crate) fn rest_all(s: &mut App, tx: &mut rune::Tx) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     let mode = SweepMode::FullRest;
     sweep_all(s, mode, tx.clock(), false);
+    crate::view::sidebar::recent::rest_trim();
     opencode_storage::trim_cold();
     #[cfg(target_arch = "wasm32")]
     opencode_platform::web_fetch::clear();
