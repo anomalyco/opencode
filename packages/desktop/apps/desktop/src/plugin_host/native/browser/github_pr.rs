@@ -142,6 +142,7 @@ impl PrCache {
 enum CacheEvent {
     Load { key: String, now: Instant },
     Finished { key: String, now: Instant, info: Option<PullRequestInfo> },
+    #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
     Seed { key: String, now: Instant, info: PullRequestInfo },
     Prune { now: Instant },
 }
@@ -174,6 +175,7 @@ fn step(store: &mut PrCache, event: CacheEvent) -> CacheEffect {
             store.evict_excess(now);
             CacheEffect::Updated
         }
+        #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
         CacheEvent::Seed { key, now, info } => {
             let last_used = store.next_tick();
             store.entries.insert(key, PrEntry::Cached { fetched_at: now, last_used, info: Some(info) });
@@ -386,6 +388,7 @@ pub fn load(url: &str, waker: Option<rune::Waker>) {
 }
 
 /// Seeds deterministic PR metadata for offline fixture scenes.
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) fn seed_fixture(url: &str, info: PullRequestInfo) {
     let Some(pr) = parse_github_pr(url) else { return };
     let mut guard = cache().lock().unwrap_or_else(|e| e.into_inner());

@@ -16,8 +16,8 @@ use rune::Tx;
 mod commands;
 mod history;
 pub use commands::{
-    assign, cancel_tab_tear, close, create, drag_step, handle_tab_tear, header_press, recolor, rename,
-    rename_step, reveal_tab, run_tab_menu, set_mode, tab_menu, tab_press, toggle_collapsed, torn_out, ungroup,
+    cancel_tab_tear, close, create, drag_step, handle_tab_tear, header_press, recolor,
+    rename_step, reveal_tab, run_tab_menu, set_mode, tab_menu, tab_press, torn_out, ungroup,
 };
 pub use history::{closed_membership, on_tab_closed, reopen_tab_index, restore_closed, run_undo, undo_at};
 use history::HISTORY;

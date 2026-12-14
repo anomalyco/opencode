@@ -67,9 +67,6 @@ pub(crate) fn can_sign_out() -> bool {
 pub(crate) fn sign_out() {}
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn store_page_token(_base: &str, _token: &str) {}
-
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn take_initial_pair_error() -> Option<String> {
     None
 }
