@@ -252,8 +252,8 @@ struct CompileJob<'a> {
 /// as `js_builtins.rs`. Every script module is precompiled to portable `.psbc` bytecode and
 /// cached under `OUT_DIR/psbc-cache/` by content hash so reruns only recompile changed scripts
 /// and changed locale catalogs. Raw JS/TS source text is omitted from `.rdata` once compiled
-/// (while `HASHES`, `CONTRIBUTIONS`, `SIGNALS`, `CODE_LANGUAGES`, `plugin.toml`, `icons/*.svg`,
-/// and `catalog-*.bin` are preserved). On `wasm32`, desktop-only plugins and non-English plugin
+/// (while `HASHES`, `CONTRIBUTIONS`, `SIGNALS`, `CODE_LANGUAGES`, `plugin.manifest.json`,
+/// `icons/*.svg`, and `catalog-*.bin` are preserved). On `wasm32`, desktop-only plugins and non-English plugin
 /// catalogs are omitted to keep the Wasm module lean and avoid booting unused plugin VMs.
 fn embed_js_plugins(
     manifest_dir: &std::path::Path,
@@ -296,7 +296,7 @@ fn embed_js_plugins(
     struct PluginBundle {
         id: String,
         files: Vec<(String, std::path::PathBuf)>,
-        manifest_json: Option<std::path::PathBuf>,
+        manifest_json: std::path::PathBuf,
         scripts: Vec<(String, String)>,
         catalog: std::path::PathBuf,
     }
@@ -307,25 +307,27 @@ fn embed_js_plugins(
             continue;
         }
         let id = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let mut manifest_json: Option<std::path::PathBuf> = None;
-        if wasm {
-            if WASM_EXCLUDED_PLUGINS.contains(&id.as_str()) || (id == "microsoft-office" && !office) {
-                continue;
-            }
-            println!("cargo:rerun-if-changed={}", toml.display());
-            let manifest_src = std::fs::read_to_string(&toml)
-                .unwrap_or_else(|e| panic!("read built-in plugin manifest {id}/plugin.toml: {e}"));
-            let manifest: opencode_plugin_spec::Manifest = toml_edit::de::from_str(&manifest_src)
-                .unwrap_or_else(|e| panic!("parse built-in plugin manifest {id}/plugin.toml: {e}"));
-            if !manifest.os.is_empty() && !manifest.os.contains(&opencode_plugin_spec::Platform::Web) {
-                continue;
-            }
-            let json = serde_json::to_string(&manifest)
-                .unwrap_or_else(|e| panic!("serialize built-in plugin manifest {id}: {e}"));
-            let json_path = out.join(format!("manifest-{id}.json"));
-            write_if_changed(&json_path, json.as_bytes());
-            manifest_json = Some(json_path);
+        if wasm
+            && (WASM_EXCLUDED_PLUGINS.contains(&id.as_str())
+                || (id == "microsoft-office" && !office))
+        {
+            continue;
         }
+        println!("cargo:rerun-if-changed={}", toml.display());
+        let manifest_src = std::fs::read_to_string(&toml)
+            .unwrap_or_else(|e| panic!("read built-in plugin manifest {id}/plugin.toml: {e}"));
+        let manifest: opencode_plugin_spec::Manifest = toml_edit::de::from_str(&manifest_src)
+            .unwrap_or_else(|e| panic!("parse built-in plugin manifest {id}/plugin.toml: {e}"));
+        if wasm
+            && !manifest.os.is_empty()
+            && !manifest.os.contains(&opencode_plugin_spec::Platform::Web)
+        {
+            continue;
+        }
+        let json = serde_json::to_string(&manifest)
+            .unwrap_or_else(|e| panic!("serialize built-in plugin manifest {id}: {e}"));
+        let manifest_json = out.join(format!("manifest-{id}.json"));
+        write_if_changed(&manifest_json, json.as_bytes());
         println!("cargo:rerun-if-changed={}", dir.display());
         let mut files = Vec::new();
         walk(&dir, &dir, &mut files);
@@ -446,10 +448,10 @@ fn embed_js_plugins(
             psbc_files.iter().map(|(rel, _)| *rel).collect();
         writeln!(code, "    ({:?}, &[", bundle.id).ok();
         for (rel, path) in &bundle.files {
-            // On wasm32, `plugin.toml` was already watched above and is replaced with its
-            // build-time serialized `plugin.manifest.json` so `opencode-plugin-runtime` omits
-            // `toml_edit` / `winnow`.
-            if wasm && rel == "plugin.toml" {
+            // `plugin.toml` was already watched above and is replaced with its build-time
+            // serialized `plugin.manifest.json` on all targets so startup avoids `toml_edit`
+            // parsing (and `wasm32` omits `toml_edit` / `winnow` entirely).
+            if rel == "plugin.toml" {
                 continue;
             }
             println!("cargo:rerun-if-changed={}", path.display());
@@ -462,11 +464,14 @@ fn embed_js_plugins(
             writeln!(consts, "const {name}: &str = include_str!({:?});", path.display().to_string()).ok();
             writeln!(code, "        ({rel:?}, {name}),").ok();
         }
-        if let Some(manifest_path) = &bundle.manifest_json {
-            let name = format!("FILE_{}", consts.lines().count());
-            writeln!(consts, "const {name}: &str = include_str!({:?});", manifest_path.display().to_string()).ok();
-            writeln!(code, "        (\"plugin.manifest.json\", {name}),").ok();
-        }
+        let name = format!("FILE_{}", consts.lines().count());
+        writeln!(
+            consts,
+            "const {name}: &str = include_str!({:?});",
+            bundle.manifest_json.display().to_string()
+        )
+        .ok();
+        writeln!(code, "        (\"plugin.manifest.json\", {name}),").ok();
         code.push_str("    ], &[\n");
         for (rel, psbc_path) in psbc_files {
             writeln!(code, "        ({rel:?}, include_bytes!({:?})),", psbc_path.display().to_string()).ok();

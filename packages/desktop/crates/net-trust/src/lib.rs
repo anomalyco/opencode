@@ -1,5 +1,5 @@
 //! The certificate check of every HTTPS request and `wss://` socket the app makes: webpki
-//! against the union of the roots compiled into the app (Mozilla's, `webpki-root-certs`) and the
+//! against the union of the roots compiled into the app (Mozilla's, `webpki-roots`) and the
 //! roots in the operating system's store (`rustls-native-certs`: Windows' ROOT store, macOS'
 //! keychain trust settings, the distribution's bundle on Linux).
 //!
@@ -295,28 +295,62 @@ mod native {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn build_rustls_client_config() -> Arc<rustls::ClientConfig> {
-        let mut store = rustls::RootCertStore::empty();
         let started = std::time::Instant::now();
         let system = rustls_native_certs::load_native_certs().certs;
         let count = system.len();
-        let cap = webpki_root_certs::TLS_SERVER_ROOT_CERTS.len() + count;
-        let mut seen: std::collections::HashSet<&[u8]> = std::collections::HashSet::with_capacity(cap);
-        let mut unique: Vec<rustls::pki_types::CertificateDer<'_>> = Vec::with_capacity(cap);
-        for cert in webpki_root_certs::TLS_SERVER_ROOT_CERTS {
-            let der: &[u8] = cert.as_ref();
-            if seen.insert(der) {
-                unique.push(rustls::pki_types::CertificateDer::from(der));
-            }
-        }
+
+        // Deduplicate raw OS DER bytes before X.509 parsing so duplicate system entries are only
+        // parsed once, then drop the raw OS DER buffers immediately.
+        let mut seen_der: std::collections::HashSet<&[u8]> =
+            std::collections::HashSet::with_capacity(count);
+        let mut unique_der: Vec<rustls::pki_types::CertificateDer<'_>> = Vec::with_capacity(count);
         for cert in &system {
             let der: &[u8] = cert.as_ref();
-            if seen.insert(der) {
-                unique.push(rustls::pki_types::CertificateDer::from(der));
+            if seen_der.insert(der) {
+                unique_der.push(rustls::pki_types::CertificateDer::from(der));
             }
         }
-        store.add_parsable_certificates(unique);
-        drop(seen);
+        let mut os_store = rustls::RootCertStore::empty();
+        os_store.add_parsable_certificates(unique_der);
+        drop(seen_der);
         drop(system);
+
+        // Seed directly from `webpki_roots::TLS_SERVER_ROOTS` ('static pre-parsed anchors — zero
+        // heap allocation for Mozilla's roots, keeping externally supplied name constraints), then
+        // append only OS anchors whose `(subject, subject_public_key_info)` is not already trusted.
+        let mut seen_anchors: std::collections::HashSet<(&[u8], &[u8])> =
+            std::collections::HashSet::with_capacity(
+                webpki_roots::TLS_SERVER_ROOTS.len() + os_store.roots.len(),
+            );
+        for anchor in webpki_roots::TLS_SERVER_ROOTS {
+            seen_anchors.insert((
+                anchor.subject.as_ref(),
+                anchor.subject_public_key_info.as_ref(),
+            ));
+        }
+        let mut extra = 0usize;
+        let mut keep = Vec::with_capacity(os_store.roots.len());
+        for anchor in &os_store.roots {
+            let is_new = seen_anchors.insert((
+                anchor.subject.as_ref(),
+                anchor.subject_public_key_info.as_ref(),
+            ));
+            if is_new {
+                extra += 1;
+            }
+            keep.push(is_new);
+        }
+        drop(seen_anchors);
+
+        let mut store = rustls::RootCertStore {
+            roots: Vec::with_capacity(webpki_roots::TLS_SERVER_ROOTS.len() + extra),
+        };
+        store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        for (anchor, keep_anchor) in os_store.roots.into_iter().zip(keep) {
+            if keep_anchor {
+                store.roots.push(anchor);
+            }
+        }
         store.roots.shrink_to_fit();
         let store_bytes = root_store_bytes(&store);
         eprintln!(

@@ -107,7 +107,7 @@ rune-drive = { path = "../../crates/rune-drive" }
 browser-extensions = { path = "../../crates/browser-extensions" }
 browser-pane = { path = "../../crates/browser-pane" }
 crc32fast = "1"
-flate2 = "1"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 # Random ids and passwords for plugins (System:RandomId, the askpass token).
 getrandom = "0.4"
 hex-client = { path = "../../crates/hex-client" }
@@ -175,7 +175,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Network
 [build-dependencies]
 # The exe's icon, version and manifest resources on Windows.
 win-install = { path = "../../crates/win-install", default-features = false, features = ["resources"] }
-# Built-in plugin manifest types + TOML parser for emitting wasm32 JSON manifests at build time.
+# Built-in plugin manifest types + TOML parser for emitting pre-parsed JSON manifests at build time.
 opencode-plugin-spec = { path = "../../crates/opencode-plugin-spec" }
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "serde"] }
 # The built-in plugins' `locales/*.json`, read into one table each at build time.
