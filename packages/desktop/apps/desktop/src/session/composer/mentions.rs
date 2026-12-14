@@ -119,6 +119,16 @@ impl MentionsHost for App {
         }
     }
 
+    fn context_stamp(&self) -> (u64, u64, u64) {
+        let (side_id, side_ver) = crate::panels::structural_version(self);
+        let attach = self.composer_ext.attach.queue_tracked();
+        (
+            side_id ^ side_ver.rotate_left(17),
+            rune::Tracked::id(attach) ^ rune::Tracked::version(attach).rotate_left(17),
+            rune::Tracked::id(&self.composer) ^ rune::Tracked::version(&self.composer).rotate_left(17),
+        )
+    }
+
     fn side_tab_keys(&self) -> Option<(Vec<String>, Option<String>)> {
         let region = self.resolve_side_region()?;
         Some((region.strip.iter().map(|e| e.key.clone()).collect(), region.active.clone()))
@@ -269,6 +279,11 @@ impl App {
     /// The highlighted row.
     pub fn mention_active(&self) -> Option<String> {
         active(self)
+    }
+
+    /// The popover's rows (`contextList`), shared without deep-cloning cached items.
+    pub fn mention_items_shared(&self) -> std::rc::Rc<[Item]> {
+        mention_items_shared(self)
     }
 
     /// The popover's rows (`contextList`).

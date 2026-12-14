@@ -7,6 +7,7 @@ use std::borrow::Borrow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
+use std::rc::Rc;
 
 use opencode_kit::client::Server;
 use opencode_kit::integration::location_query;
@@ -248,7 +249,7 @@ pub struct Slash {
     popover: PopoverState,
     fetch: Latest<(ServerKey, String, Attempt, Option<Vec<Command>>)>,
     fetch_gate: Cell<FetchGate>,
-    projection: RefCell<Option<(Vec<Item>, opencode_search::SearchArena)>>,
+    projection: RefCell<Option<(u64, Rc<[Item]>, opencode_search::SearchArena)>>,
 }
 
 impl Slash {
@@ -341,6 +342,11 @@ pub trait SlashHost {
         None
     }
 
+    /// Monotonic version stamp covering built-in/plugin slash commands, keybinds, locale, and
+    /// active composer session/directory context. Returning `0` disables stamp-gated reuse.
+    fn builtin_slash_stamp(&self) -> u64 {
+        0
+    }
     /// Built-in app and plugin `/` commands currently offered by the host.
     fn builtin_slash_commands(&self) -> Vec<BuiltinSlashCommand> {
         Vec::new()
@@ -416,36 +422,76 @@ pub fn slash_list(host: &dyn SlashHost) -> Vec<Item> {
     server.chain(own).collect()
 }
 
+fn ensure_projection(host: &dyn SlashHost) {
+    let stamp = host.builtin_slash_stamp();
+    if stamp != 0 && host.slash().projection.borrow().as_ref().is_some_and(|(last, _, _)| *last == stamp) {
+        return;
+    }
+    let list = slash_list(host);
+    let mut cache = host.slash().projection.borrow_mut();
+    if stamp == 0 && cache.as_ref().is_some_and(|(_, last, _)| last.as_ref() == list.as_slice()) {
+        return;
+    }
+    // Each key on its own row (`2 * i` the name, `2 * i + 1` the title), so a fuzzy match never
+    // runs from one into the other (`co` isn't in "mcp" then "Toggle MCPs"), and a command
+    // ranks by its better key, as fuzzysort's `keys` do.
+    let mut arena = opencode_search::SearchArena::default();
+    for row in &list {
+        arena.push(&row.name);
+        arena.push(&row.title);
+    }
+    *cache = Some((stamp, Rc::from(list), arena));
+}
+
+fn matched_indices(query: &str, list: &[Item], arena: &opencode_search::SearchArena) -> Vec<usize> {
+    let mut seen = vec![false; list.len()];
+    arena
+        .query(query, list.len() * 2)
+        .into_iter()
+        .map(|r| r / 2)
+        .filter(|&i| !std::mem::replace(&mut seen[i], true))
+        .collect()
+}
+
+/// Cached full `/` command list shared via `Rc<[Item]>`, reusing `Slash::projection` while
+/// `SlashHost::builtin_slash_stamp` and server commands stay unchanged.
+pub fn slash_list_shared(host: &dyn SlashHost) -> Rc<[Item]> {
+    ensure_projection(host);
+    host.slash()
+        .projection
+        .borrow()
+        .as_ref()
+        .map_or_else(|| Rc::<[Item]>::from([]), |(_, list, _)| Rc::clone(list))
+}
+
 /// The commands the query finds by name or title, best first, as Desktop's `commandList`
 /// filters them (`editor/interaction.ts:336-340`: fuzzysort over `trigger` and `title`); all
 /// of them, in order, for no query.
 pub fn slash_items(host: &dyn SlashHost) -> Vec<Item> {
-    let Some(query) = slash_query(host) else { return Vec::new() };
-    let list = slash_list(host);
+    let Some(query) = host.slash_suggest().state.commands().map(|l| l.query.as_str()) else {
+        return Vec::new();
+    };
+    ensure_projection(host);
+    let cache = host.slash().projection.borrow();
+    let Some((_, list, arena)) = cache.as_ref() else { return Vec::new() };
     if query.is_empty() {
-        return list;
+        return list.to_vec();
     }
-    let mut cache = host.slash().projection.borrow_mut();
-    // Each key on its own row (`2 * i` the name, `2 * i + 1` the title), so a fuzzy match never
-    // runs from one into the other (`co` isn't in "mcp" then "Toggle MCPs"), and a command
-    // ranks by its better key, as fuzzysort's `keys` do.
-    if cache.as_ref().is_none_or(|(last, _)| *last != list) {
-        let mut arena = opencode_search::SearchArena::default();
-        for row in &list {
-            arena.push(&row.name);
-            arena.push(&row.title);
-        }
-        *cache = Some((list, arena));
+    matched_indices(query, list, arena).into_iter().map(|i| list[i].clone()).collect()
+}
+
+/// Matching `/` command row IDs for the active query without cloning full `Item` metadata.
+pub fn slash_item_ids(host: &dyn SlashHost) -> Vec<String> {
+    let Some(query) = host.slash_suggest().state.commands().map(|l| l.query.as_str()) else {
+        return Vec::new();
+    };
+    ensure_projection(host);
+    let cache = host.slash().projection.borrow();
+    let Some((_, list, arena)) = cache.as_ref() else { return Vec::new() };
+    if query.is_empty() {
+        return list.iter().map(|c| c.id.clone()).collect();
     }
-    let Some((list, arena)) = cache.as_ref() else { return Vec::new() };
-    let mut seen = vec![false; list.len()];
-    arena
-        .query(&query, list.len() * 2)
-        .into_iter()
-        .map(|r| r / 2)
-        .filter(|&i| !std::mem::replace(&mut seen[i], true))
-        .map(|i| list[i].clone())
-        .collect()
+    matched_indices(query, list, arena).into_iter().map(|i| list[i].id.clone()).collect()
 }
 
 pub fn slash_active(host: &dyn SlashHost) -> Option<String> {
@@ -456,7 +502,7 @@ pub fn slash_active(host: &dyn SlashHost) -> Option<String> {
 /// no words clears the draft, unless it came from the commands menu, and runs; any other
 /// fills in `/name `, before the draft's words when the menu picked it.
 pub fn pick_command(host: &mut dyn SlashHost, id: &str, menu: bool, tx: &mut Tx) {
-    let Some(item) = slash_list(host).into_iter().find(|c| c.id == id) else { return };
+    let Some(item) = slash_list_shared(host).iter().find(|c| c.id == id).cloned() else { return };
     if let Some(command) = item.builtin.filter(|_| !item.args) {
         if !menu {
             let composer = host.slash_composer_mut();
@@ -488,7 +534,7 @@ pub fn run_slash(host: &mut dyn SlashHost, text: &str, tx: &mut Tx) -> bool {
     if host.slash().active_commands(host.slash_is_live(), &server_key, &dir).iter().any(|c| c.name == name) {
         return false;
     }
-    let Some(item) = slash_list(host).into_iter().find(|c| c.builtin.is_some() && c.name == name) else {
+    let Some(item) = slash_list_shared(host).iter().find(|c| c.builtin.is_some() && c.name == name).cloned() else {
         return false;
     };
     if item.args {
@@ -609,20 +655,26 @@ pub fn slash_command(host: &dyn SlashHost, text: &str) -> Option<(String, String
 }
 
 fn prepare_commands_view(host: &dyn SlashHost, width: f32, boundary: Option<f32>) -> Option<(PopoverSpec, Vec<PopoverRow>, Option<String>, bool)> {
-    slash_query(host)?;
-    let items = slash_items(host);
+    let query = host.slash_suggest().state.commands()?.query.as_str();
+    ensure_projection(host);
     let active = slash_active(host);
-    let rows = items
-        .iter()
-        .map(|c| PopoverRow {
-            id: c.id.clone(),
-            key: format!("command-{}", c.id),
-            label: format!("/{}", c.name),
-            lead: None,
-            description: c.description.clone(),
-            keycaps: opencode_ui::keymap::sequence::caps(&c.keys),
-        })
-        .collect();
+    let to_row = |c: &Item| PopoverRow {
+        id: c.id.clone(),
+        key: format!("command-{}", c.id),
+        label: format!("/{}", c.name),
+        lead: None,
+        description: c.description.clone(),
+        keycaps: opencode_ui::keymap::sequence::caps(&c.keys),
+    };
+    let rows = {
+        let cache = host.slash().projection.borrow();
+        let Some((_, list, arena)) = cache.as_ref() else { return None };
+        if query.is_empty() {
+            list.iter().map(to_row).collect()
+        } else {
+            matched_indices(query, list, arena).into_iter().map(|i| to_row(&list[i])).collect()
+        }
+    };
     let label = opencode_i18n::t!("ui.promptInput.commands");
     let has_search = matches!(host.slash_suggest().state, Popover::CommandMenu(_));
     let spec = PopoverSpec {

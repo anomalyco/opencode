@@ -52,6 +52,50 @@ impl SlashHost for App {
         }
     }
 
+    fn builtin_slash_stamp(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        let route = rune::Tracked::untracked(&self.route);
+        let (session_id, scope) = match route {
+            crate::Route::Session { id, .. } => (Some(id.as_str()), id.as_str()),
+            crate::Route::Draft(id) => (None, id.as_str()),
+            _ => (None, session_view::pickers::DRAFT),
+        };
+        let active_dir = match route {
+            crate::Route::Session { id, .. } => self.session_untracked(id).map_or("", |s| s.directory.as_str()),
+            _ => self.draft_dir(),
+        };
+        let active_server = crate::servers::runtime::active(self);
+        let picked_model = self.composer_ext.pickers.selections.get(scope).map(|s| &s.model);
+        let session_meta = session_id.and_then(|id| self.session_untracked(id)).map(|s| {
+            (s.parent.is_some(), s.revert(), s.model.as_deref(), s.agent.as_str())
+        });
+        (
+            crate::keymap::overrides::version(),
+            crate::plugin_host::contrib::epoch(),
+            opencode_i18n::locale().id(),
+            session_id,
+            active_server,
+            active_dir,
+            self.slash_is_live(),
+            self.narrow(),
+        )
+            .hash(&mut h);
+        (
+            rune::Tracked::id(&self.settings),
+            rune::Tracked::version(&self.settings),
+            rune::Tracked::id(&self.composer_ext.pickers.catalog),
+            rune::Tracked::version(&self.composer_ext.pickers.catalog),
+            picked_model,
+            session_meta,
+            session_id.map(|id| self.own_transcript_version(id)),
+            session_id.is_some_and(|id| self.exporting(active_server, id)),
+            self.kernel.slots.version(&crate::session::meta::flags::FLAGS),
+        )
+            .hash(&mut h);
+        h.finish().max(1)
+    }
+
     fn builtin_slash_commands(&self) -> Vec<BuiltinSlashCommand> {
         let mut own: Vec<BuiltinSlashCommand> = self
             .commands()
@@ -117,6 +161,10 @@ impl App {
 
     pub fn slash_items(&self) -> Vec<Item> {
         opencode_feature_composer_input::slash::slash_items(self)
+    }
+
+    pub fn slash_item_ids(&self) -> Vec<String> {
+        opencode_feature_composer_input::slash::slash_item_ids(self)
     }
 
     pub fn slash_active(&self) -> Option<String> {
