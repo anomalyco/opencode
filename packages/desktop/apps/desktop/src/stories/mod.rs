@@ -423,7 +423,7 @@ mod enabled {
         use serde_json::{Value, json};
 
         use super::super::fixture_ids::CHILD;
-        use super::{COMPOSER_STORY, QUEUED_TEXT, STEER_TEXT, Stage, Story, Trigger, frame, replay, sid, stage};
+        use super::{COMPOSER_STORY, QUEUED_TEXT, STEER_TEXT, Story, Trigger, frame, replay, sid, stage};
         use crate::knobs::{ACTIONS_TAIL, CAPSULE_FILL, CAPSULE_RADIUS, CAPSULE_RING, IMAGE_FLIGHT, ROW_GROWTH, WORKING};
         use crate::palette::Pal;
         use crate::turns::{self, Block};
@@ -477,7 +477,7 @@ mod enabled {
         /// [`stage`] for a story that only plays.
         #[cfg(feature = "stories")]
         pub(crate) fn watch(s: &mut App, view: fn(&App, &Pal) -> El) {
-            *s.fixture_run.stage = Some(Stage { view, watch: true });
+            *s.fixture_run.stage = Some(super::Stage { view, watch: true });
         }
 
         pub(crate) fn header_view(s: &App, p: &Pal) -> El {

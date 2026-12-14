@@ -62,7 +62,7 @@ pub(crate) use header::*;
 pub(crate) use home::{home, home_modifiers};
 #[cfg(feature = "stories")]
 pub(crate) use home::session_row;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) use home::list::Hold as HomeHold;
 pub(crate) use home::list::is_automation;
 pub(crate) use session::*;

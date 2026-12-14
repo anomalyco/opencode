@@ -6,21 +6,16 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-default = ["runtime"]
-# Full runtime Windows install/registration support layered over `rune-update::win_install`.
-runtime = ["dep:rune-update", "dep:windows", "dep:windows-registry"]
 # For build scripts: the exe's icon, version and manifest resources (`resources::embed`).
-# Calls `winresource` directly so build scripts do not pull `rune-update` or `windows` onto the host.
-resources = ["dep:winresource"]
+resources = ["rune-update/win-resources"]
 
 [dependencies]
-rune-update = { workspace = true, optional = true }
-winresource = { version = "0.1", default-features = false, optional = true }
+rune-update = { workspace = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-rune-update = { workspace = true, features = ["win-install"], optional = true }
-windows = { version = "0.62", optional = true, features = ["Win32_Foundation", "Win32_Storage_EnhancedStorage", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem"] }
-windows-registry = { version = "0.6", optional = true }
+rune-update = { workspace = true, features = ["win-install"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Storage_EnhancedStorage", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem"] }
+windows-registry = "0.6"
 
 [lints]
 workspace = true
