@@ -52,6 +52,7 @@ param(
     [string] $Cargo = 'cargo',
     [string] $Package = 'opencode-desktop',
     [string] $Features = '',
+    [ValidateSet('release', 'release-thin', 'release-quick')] [string] $Profile = 'release',
     [switch] $StaleProfileOk,
     [switch] $NoPgo,
     [switch] $Instrument,
@@ -99,14 +100,25 @@ if ($profileOverride) {
         $stamp = [IO.Path]::ChangeExtension($profdata, '.txt')
     }
 } else {
-    $profdata = Join-Path $root "apps/desktop/pgo/$triple.profdata"
+    $keyedProfdata = Join-Path $root "apps/desktop/pgo/$triple-$Profile.profdata"
+    $keyedStamp = Join-Path $root "apps/desktop/pgo/$triple-$Profile.txt"
+    if (Test-Path -LiteralPath $keyedProfdata -PathType Leaf) {
+        $profdata = $keyedProfdata
+        $defaultStamp = $keyedStamp
+    } elseif ($Profile -eq 'release') {
+        $profdata = Join-Path $root "apps/desktop/pgo/$triple.profdata"
+        $defaultStamp = Join-Path $root "apps/desktop/pgo/$triple.txt"
+    } else {
+        $profdata = $keyedProfdata
+        $defaultStamp = $keyedStamp
+    }
     $stamp = if ($stampOverride) {
         if (-not (Test-Path -LiteralPath $stampOverride -PathType Leaf)) {
             throw "PGO stamp not found: $stampOverride"
         }
         (Resolve-Path -LiteralPath $stampOverride).Path
     } else {
-        Join-Path $root "apps/desktop/pgo/$triple.txt"
+        $defaultStamp
     }
 }
 
@@ -335,8 +347,9 @@ try {
     $parts = $Cargo -split ' '
     $targetArgs = @('--target', $triple)
     $featureArgs = if ($Features) { @('--features', $Features) } else { @() }
-    & $parts[0] @($parts | Select-Object -Skip 1) build --release -p $Package @targetArgs @featureArgs
-    if ($LASTEXITCODE -ne 0) { throw "cargo build --release failed" }
+    $profileArgs = if ($Profile -eq 'release') { @('--release') } else { @('--profile', $Profile) }
+    & $parts[0] @($parts | Select-Object -Skip 1) build @profileArgs -p $Package @targetArgs @featureArgs
+    if ($LASTEXITCODE -ne 0) { throw "cargo build $($profileArgs -join ' ') failed" }
 } finally {
     [Environment]::SetEnvironmentVariable($name, $before)
 }

@@ -117,30 +117,54 @@ size() {
 
 # Uploads files to opencode.ai/files/bin/<version>/ and prints the update-server file map.
 upload_files() {
-  local credentials=false
+  if [ "$#" -eq 0 ]; then
+    printf '{}\n'
+    return 0
+  fi
+  local file
   for file in "$@"; do
     test -s "$file" || die "Missing release file: $file"
-    local name type
-    name=$(basename "$file")
-    case "$name" in
-      *.tar.gz) type=application/gzip ;;
-      *.tar.zst) type=application/zstd ;;
-      *.zip) type=application/zip ;;
-      *) type=application/octet-stream ;;
-    esac
-    if dry_run; then
-      echo "dry-run upload: bin/$OPENCODE_VERSION/$name" >&2
-    else
-      if [ "$credentials" = false ]; then
-        r2_credentials
-        credentials=true
+  done
+  if ! dry_run; then
+    r2_credentials
+  fi
+  local tmp_dir idx=0 failed=false pid
+  local -a pids=() out_files=()
+  tmp_dir=$(mktemp -d)
+  for file in "$@"; do
+    out_files+=("$tmp_dir/$idx.json")
+    (
+      local name type
+      name=$(basename "$file")
+      case "$name" in
+        *.tar.gz) type=application/gzip ;;
+        *.tar.zst) type=application/zstd ;;
+        *.zip) type=application/zip ;;
+        *) type=application/octet-stream ;;
+      esac
+      if dry_run; then
+        echo "dry-run upload: bin/$OPENCODE_VERSION/$name" >&2
+      else
+        upload_file "$file" "$name" "$type" || die "Upload failed: $name"
       fi
-      upload_file "$file" "$name" "$type" || die "Upload failed: $name"
+      jq -n --arg name "$name" --arg url "https://opencode.ai/files/bin/$OPENCODE_VERSION/$name" \
+        --arg sha256 "$(sha256 "$file" | cut -c1-64)" --argjson size "$(size "$file")" \
+        '{($name): {url: $url, sha256: $sha256, size: $size}}' > "$tmp_dir/$idx.json"
+    ) &
+    pids+=("$!")
+    idx=$((idx + 1))
+    if [ "${#pids[@]}" -ge 6 ]; then
+      for pid in ${pids[@]+"${pids[@]}"}; do wait "$pid" || failed=true; done
+      pids=()
     fi
-    jq -n --arg name "$name" --arg url "https://opencode.ai/files/bin/$OPENCODE_VERSION/$name" \
-      --arg sha256 "$(sha256 "$file" | cut -c1-64)" --argjson size "$(size "$file")" \
-      '{($name): {url: $url, sha256: $sha256, size: $size}}'
-  done | jq -s 'add'
+  done
+  for pid in ${pids[@]+"${pids[@]}"}; do wait "$pid" || failed=true; done
+  if [ "$failed" != false ]; then
+    rm -rf "$tmp_dir"
+    die "One or more R2 uploads failed"
+  fi
+  jq -s 'add' "${out_files[@]}"
+  rm -rf "$tmp_dir"
 }
 
 # Verifies an existing R2 object's ContentLength and Metadata.sha256 against the local file.

@@ -16,9 +16,16 @@ if [ "$OPENCODE_CHANNEL" != latest ]; then
 fi
 
 if ! dry_run; then
+  pids=()
   for file in "$npm_dir"/*.tgz; do
-    gh attestation verify "$file" --repo anomalyco/opencode --signer-workflow anomalyco/opencode/.github/workflows/release.yml > /dev/null
+    gh attestation verify "$file" --repo anomalyco/opencode --signer-workflow anomalyco/opencode/.github/workflows/release.yml > /dev/null &
+    pids+=("$!")
+    if [ "${#pids[@]}" -ge 8 ]; then
+      for pid in "${pids[@]}"; do wait "$pid" || die "Attestation verification failed"; done
+      pids=()
+    fi
   done
+  for pid in "${pids[@]}"; do wait "$pid" || die "Attestation verification failed"; done
 fi
 
 shopt -s nullglob
@@ -49,6 +56,10 @@ packages=$(mktemp)
 wrappers=$(mktemp)
 grep -vP '^@opencode/cli(-node)?\t' "$list" > "$packages" || true
 grep -P '^@opencode/cli(-node)?\t' "$list" > "$wrappers" || true
+while IFS=$'\t' read -r name file; do
+  printf '%s\t%s\t%s\n' "$(size "$file")" "$name" "$file"
+done < "$packages" | LC_ALL=C sort -rn -k1,1 | cut -f2- > "$packages.sorted"
+mv "$packages.sorted" "$packages"
 cat "$packages" "$wrappers"
 
 # A clean directory and config, so nothing from an artifact can redirect the registry.
@@ -58,14 +69,42 @@ cd "$(mktemp -d)"
 flags=(--tag "$OPENCODE_NPM_TAG" --access public --ignore-scripts)
 if dry_run; then flags+=(--dry-run); else flags+=(--provenance); fi
 
-publish() {
-  while IFS=$'\t' read -r name file; do
+publish_one() {
+  local name=$1 file=$2 work
+  work=$(mktemp -d)
+  (
+    trap 'rm -rf "$work"' EXIT
+    cd "$work"
     if ! dry_run && npm view "$name@$OPENCODE_VERSION" version > /dev/null 2>&1; then
       echo "already published $name@$OPENCODE_VERSION"
-      continue
+      exit 0
     fi
-    npm publish "$file" "${flags[@]}"
+    if ! npm publish "$file" --cache "$work/cache" "${flags[@]}"; then
+      if dry_run; then exit 1; fi
+      sleep 3
+      if npm view "$name@$OPENCODE_VERSION" version > /dev/null 2>&1; then
+        echo "published $name@$OPENCODE_VERSION (confirmed after transient error)"
+        exit 0
+      fi
+      npm publish "$file" --cache "$work/cache-retry" "${flags[@]}"
+    fi
+  )
+}
+
+publish() {
+  local -a pids=()
+  local failed=false name file pid
+  while IFS=$'\t' read -r name file; do
+    publish_one "$name" "$file" &
+    pids+=("$!")
+    if [ "${#pids[@]}" -ge 5 ]; then
+      for pid in "${pids[@]}"; do wait "$pid" || failed=true; done
+      pids=()
+      [ "$failed" = false ] || die "npm publish failed"
+    fi
   done < "$1"
+  for pid in "${pids[@]}"; do wait "$pid" || failed=true; done
+  [ "$failed" = false ] || die "npm publish failed"
 }
 
 # npm publish returns while the registry is still processing the version: a large platform tarball can take ten
@@ -74,14 +113,48 @@ publish() {
 # so wait for every other package to resolve at this version before publishing the wrappers.
 wait_for_registry() {
   if dry_run; then return; fi
+  local -a pending=() next_pending=() pids=()
+  local name attempt idx pid ok_dir
   while IFS= read -r name; do
-    for attempt in $(seq 1 180); do
-      if npm view --prefer-online "$name@$OPENCODE_VERSION" version > /dev/null 2>&1; then break; fi
-      if [ "$attempt" = 180 ]; then die "$name@$OPENCODE_VERSION did not appear in the registry"; fi
-      echo "waiting for $name@$OPENCODE_VERSION"
-      sleep 10
-    done
+    [ -n "$name" ] && pending+=("$name")
   done < <(cut -f1 "$1")
+  if [ "${#pending[@]}" -eq 0 ]; then return; fi
+  ok_dir=$(mktemp -d)
+  for attempt in $(seq 1 180); do
+    rm -f "$ok_dir"/*
+    pids=()
+    for idx in "${!pending[@]}"; do
+      name=${pending[$idx]}
+      (
+        if npm view --prefer-online "$name@$OPENCODE_VERSION" version > /dev/null 2>&1; then
+          : > "$ok_dir/$idx"
+        fi
+      ) &
+      pids+=("$!")
+      if [ "${#pids[@]}" -ge 8 ]; then
+        for pid in "${pids[@]}"; do wait "$pid" || true; done
+        pids=()
+      fi
+    done
+    for pid in "${pids[@]}"; do wait "$pid" || true; done
+    next_pending=()
+    for idx in "${!pending[@]}"; do
+      if [ ! -f "$ok_dir/$idx" ]; then
+        next_pending+=("${pending[$idx]}")
+      fi
+    done
+    pending=("${next_pending[@]}")
+    if [ "${#pending[@]}" -eq 0 ]; then
+      rm -rf "$ok_dir"
+      return 0
+    fi
+    if [ "$attempt" = 180 ]; then
+      rm -rf "$ok_dir"
+      die "${pending[0]}@$OPENCODE_VERSION did not appear in the registry (${#pending[@]} remaining)"
+    fi
+    echo "waiting for ${#pending[@]} package(s): ${pending[0]}@$OPENCODE_VERSION"
+    sleep 10
+  done
 }
 
 publish "$packages"

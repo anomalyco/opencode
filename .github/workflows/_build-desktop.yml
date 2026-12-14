@@ -6,6 +6,10 @@ on:
       phase:
         required: true
         type: string
+      os:
+        required: false
+        type: string
+        default: ""
       sha:
         required: true
         type: string
@@ -19,7 +23,11 @@ on:
         required: false
         type: boolean
         default: false
-      cli_digest:
+      cli_x64_digest:
+        required: false
+        type: string
+        default: ""
+      cli_arm64_digest:
         required: false
         type: string
         default: ""
@@ -88,18 +96,10 @@ on:
         type: string
         default: ""
     outputs:
-      digest_linux_x64:
-        value: ${{ jobs.build.outputs.digest_linux_x64 }}
-      digest_linux_arm64:
-        value: ${{ jobs.build.outputs.digest_linux_arm64 }}
-      digest_macos_arm64:
-        value: ${{ jobs.build.outputs.digest_macos_arm64 }}
-      digest_macos_x64:
-        value: ${{ jobs.build.outputs.digest_macos_x64 }}
-      digest_windows_x64:
-        value: ${{ jobs.build.outputs.digest_windows_x64 }}
-      digest_windows_arm64:
-        value: ${{ jobs.build.outputs.digest_windows_arm64 }}
+      digest_x64:
+        value: ${{ jobs.build.outputs.digest_x64 }}
+      digest_arm64:
+        value: ${{ jobs.build.outputs.digest_arm64 }}
       digest_update_delta:
         value: ${{ jobs.build.outputs.digest_update_delta }}
       linux_pins_x64:
@@ -128,22 +128,12 @@ jobs:
     if: inputs.phase == 'build'
     strategy:
       matrix:
-        include:
-          - { target: linux-x64, os: linux, arch: x64, host: blacksmith-8vcpu-ubuntu-2404, cli_dir: cli-linux-x64-baseline }
-          - { target: linux-arm64, os: linux, arch: arm64, host: blacksmith-4vcpu-ubuntu-2404-arm, cli_dir: cli-linux-arm64 }
-          - { target: macos-arm64, os: macos, arch: arm64, host: blacksmith-6vcpu-macos-26, cli_dir: cli-darwin-arm64 }
-          - { target: macos-x64, os: macos, arch: x64, host: blacksmith-6vcpu-macos-26, cli_dir: cli-darwin-x64-baseline }
-          - { target: windows-x64, os: windows, arch: x64, host: blacksmith-8vcpu-windows-2025, cli_dir: cli-windows-x64-baseline }
-          - { target: windows-arm64, os: windows, arch: arm64, host: blacksmith-8vcpu-windows-2025, cli_dir: cli-windows-arm64 }
-    runs-on: ${{ matrix.host }}
+        arch: [x64, arm64]
+    runs-on: ${{ inputs.os == 'linux' && (matrix.arch == 'x64' && 'blacksmith-16vcpu-ubuntu-2404' || 'blacksmith-8vcpu-ubuntu-2404-arm') || (inputs.os == 'macos' && 'blacksmith-6vcpu-macos-26' || 'blacksmith-8vcpu-windows-2025') }}
     timeout-minutes: 120
     outputs:
-      digest_linux_x64: ${{ steps.digest.outputs.digest_linux_x64 }}
-      digest_linux_arm64: ${{ steps.digest.outputs.digest_linux_arm64 }}
-      digest_macos_arm64: ${{ steps.digest.outputs.digest_macos_arm64 }}
-      digest_macos_x64: ${{ steps.digest.outputs.digest_macos_x64 }}
-      digest_windows_x64: ${{ steps.digest.outputs.digest_windows_x64 }}
-      digest_windows_arm64: ${{ steps.digest.outputs.digest_windows_arm64 }}
+      digest_x64: ${{ steps.digest.outputs.digest_x64 }}
+      digest_arm64: ${{ steps.digest.outputs.digest_arm64 }}
       digest_update_delta: ${{ steps.digest.outputs.digest_update_delta }}
       linux_pins_x64: ${{ steps.digest.outputs.linux_pins_x64 }}
       linux_pins_arm64: ${{ steps.digest.outputs.linux_pins_arm64 }}
@@ -154,33 +144,34 @@ jobs:
           persist-credentials: false
 
       - name: Download CLI and same-run Linux engines
-        if: matrix.os == 'linux' && (inputs.browser_engine || inputs.office_engine)
+        if: inputs.os == 'linux' && (inputs.browser_engine || inputs.office_engine)
         uses: ./.github/release/download
         with:
-          pattern: "{build-cli,build-engines-linux-${{ matrix.arch }}}"
-          digests: build-cli=${{ inputs.cli_digest }} build-engines-linux-${{ matrix.arch }}=${{ matrix.arch == 'x64' && inputs.engine_digest_linux_x64 || inputs.engine_digest_linux_arm64 }}
+          pattern: "{build-cli-linux-${{ matrix.arch }},build-engines-linux-${{ matrix.arch }}}"
+          digests: build-cli-linux-${{ matrix.arch }}=${{ matrix.arch == 'x64' && inputs.cli_x64_digest || inputs.cli_arm64_digest }} build-engines-linux-${{ matrix.arch }}=${{ matrix.arch == 'x64' && inputs.engine_digest_linux_x64 || inputs.engine_digest_linux_arm64 }}
           require-digests: "true"
 
       - name: Download CLI
-        if: "!(matrix.os == 'linux' && (inputs.browser_engine || inputs.office_engine))"
+        if: "!(inputs.os == 'linux' && (inputs.browser_engine || inputs.office_engine))"
         uses: ./.github/release/download
         with:
-          pattern: build-cli
-          digests: build-cli=${{ inputs.cli_digest }}
+          pattern: build-cli-${{ inputs.os }}-${{ matrix.arch }}
+          digests: build-cli-${{ inputs.os }}-${{ matrix.arch }}=${{ matrix.arch == 'x64' && inputs.cli_x64_digest || inputs.cli_arm64_digest }}
           require-digests: "true"
 
       - name: Install Rust toolchain
         working-directory: packages/desktop
         shell: bash
         env:
-          TARGET: ${{ matrix.target }}
+          OS: ${{ inputs.os }}
+          ARCH: ${{ matrix.arch }}
         run: |
           rustup toolchain install
-          if [ "$TARGET" = macos-x64 ]; then rustup target add x86_64-apple-darwin; fi
-          if [ "$TARGET" = windows-arm64 ]; then rustup target add aarch64-pc-windows-msvc; fi
+          if [ "$OS-$ARCH" = macos-x64 ]; then rustup target add x86_64-apple-darwin; fi
+          if [ "$OS-$ARCH" = windows-arm64 ]; then rustup target add aarch64-pc-windows-msvc; fi
 
       - name: Install Linux build dependencies
-        if: matrix.os == 'linux'
+        if: inputs.os == 'linux'
         shell: bash
         run: |
           sudo apt-get update
@@ -189,12 +180,11 @@ jobs:
           bash packages/desktop/scripts/setup-linux-zig-cc.sh --glibc 2.31 --mode desktop
 
       - name: Build and package Linux desktop
-        if: matrix.os == 'linux'
+        if: inputs.os == 'linux'
         working-directory: packages/desktop
         shell: bash
         env:
           ARCH: ${{ matrix.arch }}
-          CLI_DIR: ${{ matrix.cli_dir }}
           PROFILE: ${{ inputs.channel == 'latest' && 'release-thin' || 'release-quick' }}
           BUILD_BROWSER: ${{ inputs.browser_engine }}
           BUILD_CEF: ${{ inputs.browser_cef }}
@@ -228,7 +218,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/raw" "$RUNNER_TEMP/out"
           jq -n --arg w "$b_sha" --arg c "$c_sha" --arg o "$o_sha" '{browser_wrapper_sha256: $w, browser_cef_sha256: $c, office_sha256: $o}' > "$RUNNER_TEMP/out/linux-engine-pins.json"
           OPENCODE_RUNE_MAX_GLIBC=2.31 OPENCODE_LINUX_REQUIRE_ZST=1 \
-            OPENCODE_RUNE_CLI_BIN="$RUNNER_TEMP/in/build-cli/$CLI_DIR/bin/opencode" \
+            OPENCODE_RUNE_CLI_BIN="$RUNNER_TEMP/in/build-cli-linux-$ARCH/opencode" \
             bash apps/desktop/scripts/package-linux.sh "target/$PROFILE/opencode-desktop" "$RUNNER_TEMP/raw"
           stem="$RUNNER_TEMP/raw/OpenCode-Rune-$OPENCODE_RUNE_VERSION-linux-$ARCH"
           if [ "$ARCH" = x64 ]; then
@@ -247,19 +237,18 @@ jobs:
           fi
 
       - name: Build unsigned macOS desktop
-        if: matrix.os == 'macos'
+        if: inputs.os == 'macos'
         working-directory: packages/desktop
         shell: bash
         env:
           ARCH: ${{ matrix.arch }}
-          CLI_DIR: ${{ matrix.cli_dir }}
           OPENCODE_RUNE_TARGET: ${{ matrix.arch == 'x64' && 'x86_64-apple-darwin' || 'aarch64-apple-darwin' }}
           OPENCODE_RUNE_PROFILE: ${{ inputs.channel == 'latest' && 'release' || 'release-thin' }}
         run: |
           if [ "$ARCH" = x64 ]; then command -v nasm > /dev/null || brew install nasm; fi
           apps/desktop/scripts/set-crate-version.sh "$PWD" "$OPENCODE_RUNE_VERSION"
           mkdir -p "$RUNNER_TEMP/app" "$RUNNER_TEMP/out"
-          OPENCODE_RUNE_CLI_BIN="$RUNNER_TEMP/in/build-cli/$CLI_DIR/bin/opencode" \
+          OPENCODE_RUNE_CLI_BIN="$RUNNER_TEMP/in/build-cli-macos-$ARCH/opencode" \
             apps/desktop/scripts/build-app.sh "$RUNNER_TEMP/app"
           app_name=$([ "$OPENCODE_RUNE_BUILD_CHANNEL" = stable ] && echo "OpenCode" || echo "OpenCode Dev")
           if [ "$ARCH" = arm64 ]; then
@@ -268,34 +257,34 @@ jobs:
           /usr/bin/ditto -c -k --norsrc --keepParent "$RUNNER_TEMP/app/$app_name.app" "$RUNNER_TEMP/out/unsigned-desktop-macos-$ARCH.zip"
 
       - name: Stamp Windows crate version
-        if: matrix.os == 'windows'
+        if: inputs.os == 'windows'
         working-directory: packages/desktop
         shell: bash
         run: apps/desktop/scripts/set-crate-version.sh "$PWD" "$OPENCODE_RUNE_VERSION"
 
       - name: Build unsigned Windows desktop stage
-        if: matrix.os == 'windows'
+        if: inputs.os == 'windows'
         working-directory: packages/desktop
         shell: pwsh
         env:
           ARCH: ${{ matrix.arch }}
-          CLI_DIR: ${{ matrix.cli_dir }}
+          WIN_PROFILE: ${{ inputs.channel == 'latest' && 'release' || 'release-thin' }}
         run: |
           Add-Type -AssemblyName System.IO.Compression.FileSystem
-          $env:OPENCODE_RUNE_CLI_BIN = "$env:RUNNER_TEMP\in\build-cli\$env:CLI_DIR\bin\opencode.exe"
-          apps/installer/scripts/package.ps1 -Out "$env:RUNNER_TEMP/stage" -Arch $env:ARCH -StageOnly
+          $env:OPENCODE_RUNE_CLI_BIN = "$env:RUNNER_TEMP\in\build-cli-windows-$env:ARCH\opencode.exe"
+          apps/installer/scripts/package.ps1 -Out "$env:RUNNER_TEMP/stage" -Arch $env:ARCH -Profile $env:WIN_PROFILE -StageOnly
           New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP/out" | Out-Null
           [IO.Compression.ZipFile]::CreateFromDirectory("$env:RUNNER_TEMP\stage\stage", "$env:RUNNER_TEMP\out\unsigned-desktop-windows-$env:ARCH.zip", [IO.Compression.CompressionLevel]::Fastest, $false)
 
       - id: upload
         uses: ./.github/release/upload
         with:
-          name: build-desktop-${{ matrix.target }}
+          name: build-desktop-${{ inputs.os }}-${{ matrix.arch }}
           path: ${{ runner.temp }}/out
           retention-days: "7"
 
       - id: upload-delta
-        if: matrix.target == 'linux-x64'
+        if: inputs.os == 'linux' && matrix.arch == 'x64'
         uses: ./.github/release/upload
         with:
           name: build-update-delta
@@ -305,18 +294,17 @@ jobs:
       - id: digest
         shell: bash
         env:
-          OS: ${{ matrix.os }}
+          OS: ${{ inputs.os }}
           ARCH: ${{ matrix.arch }}
-          TARGET: ${{ matrix.target }}
           UPLOAD_DIGEST: ${{ steps.upload.outputs.digest }}
           DELTA_DIGEST: ${{ steps.upload-delta.outputs.digest }}
         run: |
-          echo "digest_${OS}_${ARCH}=${UPLOAD_DIGEST}" >> "$GITHUB_OUTPUT"
+          echo "digest_${ARCH}=${UPLOAD_DIGEST}" >> "$GITHUB_OUTPUT"
           if [ "$OS" = linux ]; then
             pins=$(jq -r '[.browser_wrapper_sha256, .browser_cef_sha256, .office_sha256] | join(":")' "$RUNNER_TEMP/out/linux-engine-pins.json")
             echo "linux_pins_${ARCH}=$pins" >> "$GITHUB_OUTPUT"
           fi
-          if [ "$TARGET" = linux-x64 ]; then
+          if [ "$OS-$ARCH" = linux-x64 ]; then
             echo "digest_update_delta=${DELTA_DIGEST}" >> "$GITHUB_OUTPUT"
           fi
 

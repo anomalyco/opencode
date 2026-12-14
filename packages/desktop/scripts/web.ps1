@@ -32,6 +32,7 @@ param(
   [int]$Port = 8790,
   [switch]$Playground,
   [switch]$Dev,
+  [switch]$FastRelease,
   [switch]$NoBuild,
   [switch]$SkipCargo,
   [switch]$NoServe,
@@ -45,6 +46,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 if ($Playground -and -not $PSBoundParameters.ContainsKey('Port')) { $Port = 8791 }
 if (-not $Out) { $Out = Join-Path $root ($(if ($Playground) { 'target/web-playground' } else { 'target/web' })) }
+$fastRelease = [bool]$FastRelease -or $env:OPENCODE_WEB_FAST -eq '1'
 $buildProfile = if ($Dev) { 'debug' } else { 'release' }
 
 if (-not $NoBuild) {
@@ -153,8 +155,8 @@ if (-not $NoBuild) {
       '--config', 'profile.release.package.rune-paint.opt-level=3'
     )
     if (-not $env:CARGO_PROFILE_RELEASE_OPT_LEVEL) { $cargoArgs += @('--config', 'profile.release.opt-level="z"') }
-    if (-not $env:CARGO_PROFILE_RELEASE_LTO) { $cargoArgs += @('--config', 'profile.release.lto="fat"') }
-    if (-not $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS) { $cargoArgs += @('--config', 'profile.release.codegen-units=1') }
+    if (-not $env:CARGO_PROFILE_RELEASE_LTO) { $cargoArgs += @('--config', $(if ($fastRelease) { 'profile.release.lto="thin"' } else { 'profile.release.lto="fat"' })) }
+    if (-not $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS) { $cargoArgs += @('--config', $(if ($fastRelease) { 'profile.release.codegen-units=16' } else { 'profile.release.codegen-units=1' })) }
     if (-not $env:CARGO_PROFILE_RELEASE_DEBUG) { $cargoArgs += @('--config', 'profile.release.debug=0') }
     if (-not $env:CARGO_PROFILE_RELEASE_STRIP) { $cargoArgs += @('--config', 'profile.release.strip="debuginfo"') }
     if (-not $env:CARGO_PROFILE_RELEASE_INCREMENTAL) { $cargoArgs += @('--config', 'profile.release.incremental=false') }
@@ -185,7 +187,7 @@ if (-not $NoBuild) {
   if ($LASTEXITCODE) { throw "wasm-bindgen failed ($LASTEXITCODE)" }
   $wasmOut = Join-Path $next 'app_bg.wasm'
   $wasmOpt = $null
-  if (-not $Dev) {
+  if (-not $Dev -and -not $fastRelease) {
     # JSPI-safe Binaryen -Oz pass, keeping the `name` section (-g) so `web-warm.mjs` can resolve
     # warming function names and `__stack_pointer` before stripping `name`.
     $wasmOpt = if (-not [string]::IsNullOrWhiteSpace($env:WASM_OPT)) {
@@ -450,7 +452,7 @@ if (-not $NoBuild) {
   # A release ships every compressible emitted asset (Wasm, JS bundles + snippets, HTML, manifest,
   # locales, fonts, and dictionaries) Brotli-11 precompressed beside itself after final page
   # generation, as a static host serves them (`web-serve.ts` sends `.br` with `Vary: Accept-Encoding`).
-  if (-not $Dev) {
+  if (-not $Dev -and -not $fastRelease) {
     $brotliScript = @'
 const z = require('node:zlib'), fs = require('node:fs'), p = require('node:path');
 const exts = new Set(['.wasm', '.js', '.html', '.json', '.webmanifest', '.otf', '.ttf', '.dic', '.aff', '.md', '.body']);
