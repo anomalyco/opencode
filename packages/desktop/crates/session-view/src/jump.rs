@@ -720,7 +720,9 @@ pub fn over_scroll_counted<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fad
         _ => lane(true),
     };
     let controls = pills.max(jump);
-    look.footer.sync(fade(s, 0.0).max(if controls > 0.0 { controls + 8.0 } else { 0.0 }), quiet);
+    // Resolve the first measured position in the same frame as the lift tracks.
+    let landing = room != Fit::Measuring && was_lane == LiftSlot::Unmounted;
+    look.footer.sync(fade(s, 0.0).max(if controls > 0.0 { controls + 8.0 } else { 0.0 }), quiet || landing);
 
     col()
         .key("timeline-area")
