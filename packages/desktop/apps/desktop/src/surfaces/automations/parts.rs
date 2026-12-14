@@ -150,21 +150,24 @@ impl Section<'_> {
         let mut words = selectable_text(body.to_owned(), style, p.text, dir);
         let mut gutter = None;
         // Keep one selectable text run, with numbers outside the copied text. Bound syntax
-        // work on the UI thread; large scripts still have full selection, copy and folding.
+        // work on the UI thread; large scripts still have full selection and copy.
         if let Some(lang) = language && body.len() <= 65_536 {
             let highlights = Highlighter::builtin().highlight(Some(lang), body);
             let theme = p.syntax.syntax(SyntaxTheme::from_kit(&kit(p)), p.diff_add, p.diff_del);
             words = words.spans(theme.spans(&highlights, 0));
             gutter = Some(line_numbers(p, body, width));
         }
-        let long = fold::lines(body, style, width) > fold::OVER;
-        let key = fold_key(id, slot);
-        let open = s.kernel.slots.get(&AUTOMATIONS).folds.get(&key) == Fold::Open;
         let mut clip = row().w_full().dir(Direction::Ltr).items_start().gap(12.0)
             .children(gutter)
             .child(col().key(clip_key).grow(1.0).shrink().min_w(0.0).child(words));
-        if long && !open {
-            clip = clip.max_h(fold::SHOW as f32 * style.line_px()).clip_fade(0.0, 0.0, 0.0, fold::FADE);
+        let mut toggle = None;
+        if matches!(self.kind, Body::Prompt | Body::Output) && fold::lines(body, style, width) > fold::OVER {
+            let key = fold_key(id, slot);
+            let open = s.kernel.slots.get(&AUTOMATIONS).folds.get(&key) == Fold::Open;
+            if !open {
+                clip = clip.max_h(fold::SHOW as f32 * style.line_px()).clip_fade(0.0, 0.0, 0.0, fold::FADE);
+            }
+            toggle = Some(fold_toggle(p, key, open));
         }
 
         col()
@@ -181,7 +184,7 @@ impl Section<'_> {
             )
             .children(self.description)
             .child(clip.mt(12.0))
-            .children(long.then(|| fold_toggle(p, key, open)))
+            .children(toggle)
     }
 }
 
