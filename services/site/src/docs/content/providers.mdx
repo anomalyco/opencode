@@ -437,7 +437,7 @@ kept.
 }
 ```
 
-### Organizations
+### Azure for organizations
 
 To set Azure up for everyone, deliver the resource name in managed config (see [Deploy](/enterprise#deploy)). Each
 person then connects Azure in `/connect` with **Microsoft Entra ID (Azure CLI)** or an API key.
@@ -459,7 +459,7 @@ With read access to the resource too, such as **Reader**, Azure CLI connections 
 management API (see [Deployments](#deployments)). To allow only Azure, see
 [Allow only approved providers](/enterprise#allow-only-approved-providers).
 
-### Sign in with an identity
+### Azure with an identity
 
 Optional. Name an [identity](/enterprise#company-sign-in) on `azure`, and requests send its token instead of a key or
 the Azure CLI connection, for example so people sign in with Entra ID without installing the Azure CLI.
@@ -491,8 +491,8 @@ In the Microsoft Entra admin center:
    grant admin consent.
 3. Use the tenant ID in `issuer`, not `common` or `organizations`: OpenCode checks that tokens come from that issuer.
 
-People still need the [roles above](#organizations). An `az` sign-in works as a `command` identity too. `--query` turns
-its output into the `token` and `expires_at` OpenCode reads; without it, OpenCode finds no token.
+People still need the [roles above](#azure-for-organizations). An `az` sign-in works as a `command` identity too.
+`--query` turns its output into the `token` and `expires_at` OpenCode reads; without it, OpenCode finds no token.
 
 ```jsonc
 {
@@ -618,7 +618,7 @@ opencode --standalone
 Use the single `google-vertex` provider ID for Gemini, Anthropic, and OpenAI-compatible Vertex catalog models. The old
 `google-vertex-anthropic` provider ID is unavailable in V2.
 
-### Organizations
+### Vertex for organizations
 
 To set Vertex up for everyone, deliver the project and location in managed config (see [Deploy](/enterprise#deploy)).
 Each person then creates ADC with `gcloud auth application-default login`.
@@ -642,7 +642,7 @@ gcloud iam workforce-pools create-login-config \
 gcloud auth application-default login --login-config=login.json
 ```
 
-### Sign in with an identity
+### Vertex with an identity
 
 Optional. Name an [identity](/enterprise#company-sign-in) on `google-vertex`, and requests send its token instead of
 ADC, for example so people sign in without installing `gcloud`. Vertex takes Google OAuth access tokens, so a Google
