@@ -700,10 +700,12 @@ export function run(
                   SELECT seq FROM migration_v1_api_message WHERE session_id = ${next.id} ORDER BY seq DESC LIMIT 1
                 `)
                 if (last) {
+                  // importNextDatabase runs first. Keep rows it already supplied for this ID or sequence.
                   yield* tx.run(sql`
                     INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data)
                     SELECT id, session_id, type, seq, time_created, time_updated, data
                     FROM migration_v1_api_message WHERE session_id = ${next.id}
+                    ON CONFLICT DO NOTHING
                   `)
                   yield* tx
                     .insert(EventSequenceTable)

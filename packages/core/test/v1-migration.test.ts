@@ -904,9 +904,9 @@ describe("V1Migration database workflow", () => {
       }),
     )
 
-  test.each([false, true])(
-    "keeps V1 API history alongside legacy sessions through upgrade (resume: %s)",
-    async (resume) => {
+  test.each(["fresh", "resume", "overlap"])(
+    "keeps V1 API history alongside legacy sessions through upgrade (%s)",
+    async (scenario) => {
       await run(
         Effect.gen(function* () {
           const db = yield* makeDb
@@ -947,6 +947,17 @@ describe("V1Migration database workflow", () => {
           VALUES ('msg_stale', 'ses_old', 'user', 0, 1, 1, '{"text":"stale","time":{"created":1}}')
         `)
           yield* DatabaseMigration.apply(db)
+          // opencode-next.db can populate the same session before V1's rows are imported.
+          if (scenario === "overlap") {
+            yield* db.run(sql`
+              INSERT INTO session_v2 (id, project_id, slug, directory, title, version, time_created, time_updated)
+              VALUES ('ses_api', 'repo', 'api', '/repo', 'Existing', '2', 1, 5)
+            `)
+            yield* db.run(sql`
+              INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data)
+              VALUES ('msg_api1', 'ses_api', 'user', 3, 1, 1, '{"text":"existing","time":{"created":1}}')
+            `)
+          }
           const migrate = V1Migration.run().pipe(
             Effect.provide(
               AppNodeBuilder.build(LayerNode.group([Project.node, Database.node, FSUtil.node]), [
@@ -954,7 +965,7 @@ describe("V1Migration database workflow", () => {
               ]),
             ),
           )
-          if (resume) {
+          if (scenario === "resume") {
             yield* db.run(sql`
             CREATE TRIGGER stop_import BEFORE INSERT ON session_message
             WHEN NEW.id = 'msg_api2' BEGIN SELECT RAISE(ABORT, 'interrupted'); END
@@ -968,7 +979,7 @@ describe("V1Migration database workflow", () => {
           expect(rows.map((row) => row.seq)).toEqual([0, 3, 7])
           expect(rows.map(SessionHistory.decodeMessageRowSync)).toMatchObject([
             { type: "user", text: "legacy" },
-            { type: "user", text: "hello" },
+            { type: "user", text: scenario === "overlap" ? "existing" : "hello" },
             { type: "assistant", content: [{ type: "text", text: "world" }] },
           ])
           expect(yield* db.get(sql`SELECT seq FROM event_sequence WHERE aggregate_id = 'ses_api'`)).toEqual({ seq: 9 })
