@@ -171,6 +171,28 @@ describe("Job", () => {
     }),
   )
 
+  it.live("keeps a same-ID replacement blocked when the cancelled job's waiter exits", () =>
+    Effect.gen(function* () {
+      const jobs = yield* Job.Service
+      const id = "job_reused"
+      const sessionID = SessionSchema.ID.make("ses_parent")
+      yield* jobs.start({ id, type: "original", run: Effect.never })
+
+      // Register first so the replacement can block before the original waiter's cleanup.
+      const replacement = yield* jobs.wait({ id }).pipe(
+        Effect.andThen(jobs.start({ id, type: "replacement", run: Effect.never })),
+        Effect.andThen(jobs.block({ id, sessionID })),
+        Effect.forkChild({ startImmediately: true }),
+      )
+      const original = yield* jobs.block({ id, sessionID }).pipe(Effect.forkChild({ startImmediately: true }))
+      yield* jobs.cancel(id)
+      expect(yield* Fiber.join(original)).toMatchObject({ type: "finished", info: { status: "cancelled" } })
+      expect(yield* jobs.backgroundAll({ sessionID })).toMatchObject([{ id, type: "replacement" }])
+      expect(yield* Fiber.join(replacement)).toMatchObject({ type: "backgrounded" })
+      yield* jobs.cancel(id)
+    }),
+  )
+
   it.live("returns finished from a blocking wait when completion wins", () =>
     Effect.gen(function* () {
       const jobs = yield* Job.Service
