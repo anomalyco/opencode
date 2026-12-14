@@ -20,7 +20,7 @@ const httpErrors = new Map([
 
 export const description = `Search the web using the user's selected search integration. Use this for current information beyond knowledge cutoff.
 
-The current year is ${new Date().getFullYear()}. Use this year when searching for recent information or current events.`
+When searching for recent information or current events, use the year from today's date in the session instructions.`
 
 export const Input = Schema.Struct({
   query: Schema.String.annotate({ description: "Websearch query" }),
