@@ -318,11 +318,18 @@ curl https://opencode.ai/inference/go/v1/usage \
 | Iceman Contributor Free    | ZDR не действует |
 | SubQ Savant 1.4 Free       | ZDR не действует |
 | Hy4 flash                  | 0 дней           |
+| Jev 1.14                   | 0 дней           |
+| Gemini Decision 1          | 55 дней          |
+| GPT 6 Luna Decision        | 30 дней          |
+| text-embedding-3-small     | 30 дней          |
+| Qwen3 Embedding 8B         | ZDR не действует |
+| Gemini Embedding 2         | 55 дней          |
 
 - **Grok 4.7:** ZDR отключает важные функции API, которым нужны сохранённые данные, в том числе Responses API с сохранением состояния, Files and Collections и Batch API. [Подробнее](https://docs.x.ai/developers/faq/security#what-is-zero-data-retention-zdr).
-- **GPT 6 Luna / GPT 5.6 Luna:** использование всех функций API регистрируется в журналах для выявления злоупотреблений. Журналы хранятся до 30 дней. [Подробнее](https://developers.openai.com/api/docs/guides/your-data#data-retention-controls-for-abuse-monitoring).
+- **GPT 6 Luna / GPT 5.6 Luna / GPT 6 Luna Decision / text-embedding-3-small:** использование всех функций API регистрируется в журналах для выявления злоупотреблений. Журналы хранятся до 30 дней. [Подробнее](https://developers.openai.com/api/docs/guides/your-data#data-retention-controls-for-abuse-monitoring).
 - **Claude Haiku 5.5:** запросы хранятся 30 дней в соответствии с [Anthropic's Data Policies](https://docs.anthropic.com/en/docs/claude-code/data-usage).
-- **Gemini 4 Argon:** запросы хранятся до 55 дней для мониторинга злоупотреблений в соответствии с [Google's Gemini API Terms](https://ai.google.dev/gemini-api/terms).
+- **Gemini 4 Argon / Gemini Decision 1 / Gemini Embedding 2:** запросы хранятся до 55 дней для мониторинга злоупотреблений в соответствии с [Google's Gemini API Terms](https://ai.google.dev/gemini-api/terms).
+- **Qwen3 Embedding 8B:** данные не используются для обучения: ваши запросы не применяются для обучения моделей, но могут сохраняться провайдером.
 - **Muse Spark 1.3 Contributor:** сильно сниженная цена за токены в обмен на разрешение использовать ваши промпты и ответы для обучения будущих моделей Meta. Доступность ограничена регионами, разрешёнными [Geographic Use Policy](https://ai.developer.meta.com/legal/geographic-use-policy) Meta. [Подробнее](https://dev.meta.ai/docs/pricing-rate-limits#contributor-tier).
 - **Muse Spark 1.2 Contributor:** сильно сниженная цена за токены в обмен на разрешение использовать ваши промпты и ответы для обучения будущих моделей Meta. Доступность ограничена регионами, разрешёнными [Geographic Use Policy](https://ai.developer.meta.com/legal/geographic-use-policy) Meta. [Подробнее](https://dev.meta.ai/docs/pricing-rate-limits#contributor-tier).
 - **Iceman Contributor Free:** бесплатно ограниченное время в обмен на разрешение использовать ваши промпты и ответы для улучшения модели.

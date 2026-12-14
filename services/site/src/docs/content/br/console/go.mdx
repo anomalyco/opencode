@@ -356,11 +356,18 @@ Veja se cada modelo [treina com os seus dados](https://opencode.ai/console/go#pr
 | Iceman Contributor Free    | Não é ZDR         |
 | SubQ Savant 1.4 Free       | Não é ZDR         |
 | Hy4 flash                  | 0 dias            |
+| Jev 1.14                   | 0 dias            |
+| Gemini Decision 1          | 55 dias           |
+| GPT 6 Luna Decision        | 30 dias           |
+| text-embedding-3-small     | 30 dias           |
+| Qwen3 Embedding 8B         | Não é ZDR         |
+| Gemini Embedding 2         | 55 dias           |
 
 - **Grok 4.7:** O ZDR desativa recursos importantes da API que dependem de dados armazenados, incluindo a API Responses com estado, Files e Collections, e a Batch API. [Saiba mais](https://docs.x.ai/developers/faq/security#what-is-zero-data-retention-zdr).
-- **GPT 6 Luna / GPT 5.6 Luna:** Logs de monitoramento de abuso são gerados para todo uso de recurso da API e retidos por até 30 dias. [Saiba mais](https://developers.openai.com/api/docs/guides/your-data#data-retention-controls-for-abuse-monitoring).
+- **GPT 6 Luna / GPT 5.6 Luna / GPT 6 Luna Decision / text-embedding-3-small:** Logs de monitoramento de abuso são gerados para todo uso de recurso da API e retidos por até 30 dias. [Saiba mais](https://developers.openai.com/api/docs/guides/your-data#data-retention-controls-for-abuse-monitoring).
 - **Claude Haiku 5.5:** As requisições são retidas por 30 dias conforme [Anthropic's Data Policies](https://docs.anthropic.com/en/docs/claude-code/data-usage).
-- **Gemini 4 Argon:** As requisições são retidas por até 55 dias para monitoramento de abuso, conforme os [Termos da API Gemini do Google](https://ai.google.dev/gemini-api/terms).
+- **Gemini 4 Argon / Gemini Decision 1 / Gemini Embedding 2:** As requisições são retidas por até 55 dias para monitoramento de abuso, conforme os [Termos da API Gemini do Google](https://ai.google.dev/gemini-api/terms).
+- **Qwen3 Embedding 8B:** Sem treinamento com dados: suas requisições não são usadas para treinar modelos, mas podem ser retidas pelo provedor.
 - **Muse Spark 1.3 Contributor:** Preço por token com grande desconto em troca de permissão para usar seus prompts e as respostas geradas no treinamento de futuros modelos da Meta. A disponibilidade é limitada às regiões permitidas pela [Política de Uso Geográfico](https://ai.developer.meta.com/legal/geographic-use-policy) da Meta. [Saiba mais](https://dev.meta.ai/docs/pricing-rate-limits#contributor-tier).
 - **Muse Spark 1.2 Contributor:** Preço por token com grande desconto em troca de permissão para usar seus prompts e as respostas geradas no treinamento de futuros modelos da Meta. A disponibilidade é limitada às regiões permitidas pela [Política de Uso Geográfico](https://ai.developer.meta.com/legal/geographic-use-policy) da Meta. [Saiba mais](https://dev.meta.ai/docs/pricing-rate-limits#contributor-tier).
 - **Iceman Contributor Free:** Grátis por tempo limitado em troca de permissão para usar seus prompts e as respostas geradas para melhorar o modelo.
