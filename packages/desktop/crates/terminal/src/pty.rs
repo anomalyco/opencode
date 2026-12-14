@@ -8,14 +8,13 @@
 
 #![forbid(unsafe_code)]
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Duration;
 use rune_core::time::Instant;
 
 use opencode_kit::client::Server;
-use parking_lot::Mutex;
 use rune_core::Waker;
 
 use crate::compress::{self, Compress};
@@ -139,16 +138,42 @@ pub(crate) enum WorkerCmd {
     Shutdown,
 }
 
+/// OS-backed mutex recovering from poison (`PoisonError::into_inner`) with `Option`-returning
+/// `try_lock`, preserving call-site ergonomics across `crates/terminal` without `parking_lot`.
+#[repr(transparent)]
+pub(crate) struct Lock<T>(StdMutex<T>);
+
+impl<T> Lock<T> {
+    #[inline]
+    pub(crate) fn new(value: T) -> Self {
+        Self(StdMutex::new(value))
+    }
+
+    #[inline]
+    pub(crate) fn lock(&self) -> MutexGuard<'_, T> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[inline]
+    pub(crate) fn try_lock(&self) -> Option<MutexGuard<'_, T>> {
+        match self.0.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(TryLockError::Poisoned(e)) => Some(e.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        }
+    }
+}
+
 pub(crate) struct SharedState {
-    pub(crate) snapshot: Mutex<Arc<TerminalSnapshot>>,
+    pub(crate) snapshot: Lock<Arc<TerminalSnapshot>>,
     pub(crate) handoff: Handoff,
     /// Bumped by every publish and status change, so a view can tell it changed without reading.
     pub(crate) generation: AtomicU64,
     /// When the UI last read the snapshot (ns on the monotonic clock).
     pub(crate) read_at: AtomicU64,
-    pub(crate) status: Mutex<SessionStatus>,
-    pub(crate) selected_text: Mutex<Option<String>>,
-    pub(crate) events: Mutex<Vec<VtEvent>>,
+    pub(crate) status: Lock<SessionStatus>,
+    pub(crate) selected_text: Lock<Option<String>>,
+    pub(crate) events: Lock<Vec<VtEvent>>,
     pub(crate) cursor: AtomicI64,
     pub(crate) revealed: AtomicBool,
     pub(crate) worker_cache_bytes: AtomicUsize,
@@ -157,9 +182,9 @@ pub(crate) struct SharedState {
 impl SharedState {
     fn new(snapshot: Arc<TerminalSnapshot>, status: SessionStatus, cursor: i64, revealed: bool) -> SharedState {
         SharedState {
-            snapshot: Mutex::new(snapshot), handoff: Handoff::default(), generation: AtomicU64::new(0),
-            read_at: AtomicU64::new(0), status: Mutex::new(status), selected_text: Mutex::new(None),
-            events: Mutex::new(Vec::new()), cursor: AtomicI64::new(cursor),
+            snapshot: Lock::new(snapshot), handoff: Handoff::default(), generation: AtomicU64::new(0),
+            read_at: AtomicU64::new(0), status: Lock::new(status), selected_text: Lock::new(None),
+            events: Lock::new(Vec::new()), cursor: AtomicI64::new(cursor),
             revealed: AtomicBool::new(revealed), worker_cache_bytes: AtomicUsize::new(0),
         }
     }

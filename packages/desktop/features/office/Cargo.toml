@@ -18,7 +18,6 @@ opencode-ui = { path = "../../crates/opencode-ui" }
 rune.workspace = true
 rune-theme-opencode.workspace = true
 rustc-hash.workspace = true
-serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 sha2 = "0.10"
 wgpu = { version = "30", default-features = false }

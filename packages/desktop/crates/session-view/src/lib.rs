@@ -48,6 +48,9 @@ pub mod subagent_card;
 mod table_fmt;
 pub mod timeline;
 pub mod title;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "tools/save.rs"]
+mod tool_save;
 pub mod tools;
 pub mod turn_diff;
 pub mod turn_errors;
@@ -245,16 +248,9 @@ pub trait TimelineHost: Sized + 'static {
                 Ok(Some(path)) => {
                     let report = s.output_save_reporter();
                     if let Err(e) = rune::task::spawn("save-tool-output", move || {
-                        use std::io::Write;
-                        let write = || -> std::io::Result<()> {
-                            let dir = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
-                            let mut temp = tempfile::NamedTempFile::new_in(dir)?;
-                            temp.write_all(raw.as_bytes())?;
-                            temp.as_file().sync_all()?;
-                            temp.persist(path)?;
-                            Ok(())
-                        };
-                        if let Err(e) = write() { report(e.to_string()); }
+                        if let Err(e) = tool_save::write_atomic(&path, raw.as_bytes()) {
+                            report(e.to_string());
+                        }
                     }) { s.output_save_failed(e.to_string()); }
                 }
                 Err(e) => s.output_save_failed(e.to_string()),

@@ -9,7 +9,6 @@ build = "build.rs"
 [dependencies]
 memchr = "2"
 opencode-kit = { path = "../opencode-kit" }
-parking_lot = "0.12"
 rune-core.workspace = true
 serde_json.workspace = true
 
