@@ -52,6 +52,12 @@ let requests: LLMRequest[] = []
 /** Runs before a request's response streams; tests hold it back to keep a background summary in flight. */
 let beforeResponse: Effect.Effect<void> = Effect.void
 let reject: ((request: LLMRequest) => boolean) | undefined
+let summaries: {
+  reason: "length" | "stop" | "content-filter" | "tool-calls"
+  text: string
+  output?: number
+  input?: number | null
+}[] = []
 const model = languageModel({
   id: "summary-model",
   provider: "test",
@@ -70,6 +76,7 @@ const cost = [
 const client = TestAI.layer({
   stream: (request: LLMRequest) => {
     requests.push(request)
+    const summary = summaries.shift()
     if (reject?.(request)) {
       return Stream.fail(
         new AIError({
@@ -81,12 +88,12 @@ const client = TestAI.layer({
       Stream.drain,
       Stream.concat(
         Stream.make(
-          StreamEvent.textDelta({ id: "summary", text: "## Objective\n- manual summary" }),
+          StreamEvent.textDelta({ id: "summary", text: summary?.text ?? "## Objective\n- manual summary" }),
           StreamEvent.finish({
-            reason: "stop",
+            reason: summary?.reason ?? "stop",
             usage: {
-              inputTokens: 15,
-              outputTokens: 6,
+              inputTokens: summary?.input === null ? undefined : (summary?.input ?? 15),
+              outputTokens: summary?.output ?? (summary?.reason === "length" ? request.maxTokens! : 6),
               nonCachedInputTokens: 10,
               cacheReadInputTokens: 3,
               cacheWriteInputTokens: 2,
@@ -773,6 +780,116 @@ it.effect("manual compaction summarizes short context instead of no-op", () =>
       { type: Bus.versionedType(SessionEvent.UsageRecorded.type, 1) },
       { type: Bus.versionedType(SessionEvent.Compaction.Ended.type, 1) },
     ])
+  }),
+)
+
+it.effect("automatic compaction retries an empty length finish with retained exchanges outside the summary", () =>
+  Effect.gen(function* () {
+    const db = (yield* Database.Service).db
+    const store = yield* SessionStore.Service
+    const compaction = yield* SessionCompaction.Service
+    const model = { ...resolved, limit: { ...resolved.limit, output: 4096 } }
+    const empty = { reason: "length", text: "" } as const
+    const complete = { reason: "stop", text: "## Objective\n- Review migration. No production changes." } as const
+    for (const [name, replies, success] of [
+      ["normal", [complete], true],
+      ["recovered", [empty, complete], true],
+      ["reasoning", [empty, complete], true],
+      ["punctuation", [empty, { reason: "stop", text: "## Objective\n-" }], false],
+      ["exhausted", [empty, empty], false],
+      ["bare", [empty, { reason: "stop", text: "## Objective" }], false],
+      ["small", [empty, complete], true],
+      ["invalid", [empty, { reason: "stop", text: "No summary" }], false],
+      ["unfinished", [empty, { ...complete, reason: "tool-calls" }], false],
+      ["partial", [{ ...empty, text: "## Objective\n- partial" }], false],
+      ["filtered", [{ reason: "content-filter", text: "" }], false],
+      ["short", [{ ...empty, output: 100 }], false],
+      ["unknown", [{ ...empty, input: null }], false],
+      ["window", [{ ...empty, input: model.limit.context - model.limit.output }], false],
+      ["single", [empty], false],
+      ["bulk", [empty, complete], true],
+      ["edited", [empty], false],
+      ["disabled", [empty], false],
+    ] as const) {
+      requests = []
+      const id = Session.ID.make("ses_limit_" + name)
+      const session = yield* insertSession(id)
+      if (name === "edited") {
+        const hooks = yield* PluginHooks.Service
+        yield* hooks.register("session", "compaction", (event) =>
+          Effect.sync(() => {
+            if (event.sessionID !== id) return
+            const last = event.messages.at(-1)!
+            event.messages = [...event.messages.slice(0, -1), { ...last, content: [] }]
+          }),
+        )
+      }
+      if (name === "disabled") yield* compaction.transform((editor) => editor.configure({ keep: 0 }))
+      const selected = name === "small" ? { ...model, limit: { context: 16384, output: 4096 } } : model
+      const messages =
+        name === "small"
+          ? [
+              textUser("First question"),
+              measured("First answer", 3000),
+              textUser("Second question"),
+              measured("Second answer", 8000),
+              textUser("Third question"),
+              measured("Third answer", 14000),
+            ]
+          : name === "single"
+            ? [textUser("First question"), measured("Third answer", 182_000)]
+            : name === "bulk"
+              ? [
+                  textUser("First question"),
+                  ...Array.from({ length: 65 }, (_, i) => [
+                    textUser("Pending request " + i + " at path_" + i + ".ts"),
+                    measured("Waiting for access", 182_000),
+                  ]).flat(),
+                ]
+              : precomputeHistory().due
+      if (name === "reasoning") {
+        const last = measured("Third answer", 182_000)
+        messages[messages.length - 1] = {
+          ...last,
+          content: [{ type: "reasoning", text: "internal draft" }, ...last.content],
+        }
+      }
+      yield* storeMessages(id, messages)
+      const outcome = yield* Effect.acquireUseRelease(
+        Effect.sync(() => {
+          summaries = [...replies]
+        }),
+        () => compaction.compact({ reason: "auto", context: { ...loaded(session, messages), model: selected } }),
+        () =>
+          Effect.sync(() => {
+            summaries = []
+          }),
+      )
+      expect(outcome.status).toBe(success ? "completed" : "failed")
+      expect(requests.map((request) => request.maxTokens)).toEqual(replies.map(() => (name === "small" ? 2457 : 4096)))
+      if (replies.length === 2) {
+        expect(requests[1].messages.slice(0, -1)).toEqual(requests[0].messages.slice(0, name === "bulk" ? 1 : 2))
+        expect(requests[1].messages.at(-1)).toEqual(requests[0].messages.at(-1))
+        expect((yield* store.get(id))?.tokens.input).toBe(20)
+      }
+      const history = yield* SessionHistory.load(db, id, selected)
+      const replay = JSON.stringify(toLLMMessages(history, selected.ref))
+      if (success) {
+        expect(replay).toContain("No production changes")
+        expect(replay).not.toContain("First question")
+        if (name === "recovered" || name === "reasoning") {
+          expect(replay).not.toContain("internal draft")
+          expect(replay).toContain("Second question")
+          expect(replay).toContain("Third answer")
+        }
+        if (name === "bulk") {
+          for (let i = 0; i < 65; i++) expect(replay).toContain("Pending request " + i + " at path_" + i + ".ts")
+        }
+      } else {
+        expect(replay).toContain("First question")
+        expect(replay).toContain("Third answer")
+      }
+    }
   }),
 )
 
