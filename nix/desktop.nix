@@ -15,6 +15,7 @@
   copyDesktopItems,
   makeDesktopItem,
   darwin,
+  cctools,
   alsa-lib,
   at-spi2-core,
   cairo,
@@ -378,6 +379,8 @@ rustPlatform.buildRustPackage (finalAttrs: {
   ]
   ++ lib.optionals stdenv.hostPlatform.isDarwin [
     darwin.autoSignDarwinBinariesHook
+    # zig's ghostty-vt step shells out to libtool.
+    cctools
   ];
 
   buildInputs = [ sqlite zstd ] ++ lib.optionals stdenv.hostPlatform.isLinux linuxRuntimeLibs;
