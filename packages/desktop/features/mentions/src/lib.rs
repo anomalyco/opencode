@@ -134,8 +134,9 @@ pub trait MentionsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn is_session_tab_open(&self, _id: &str) -> bool { false }
     /// Cache-invalidation stamp for loaded sessions, projects, and tabs.
     fn sessions_stamp(&self) -> SessionsStamp { SessionsStamp::default() }
-    /// Monotonic version stamp `(side_structural_ver, attach_queue_ver, composer_ver)` guarding
-    /// [`Self::side_tab_keys`] and [`Self::mention_attachments`]. Returning `(0, 0, 0)` disables
+    /// Monotonic version stamp `(side_strip_stamp, attach_queue_ver, composer_ver)` guarding
+    /// [`Self::side_tab_keys`] (including resolved panel root, plugin surfaces, and tracked
+    /// provider reads) and [`Self::mention_attachments`]. Returning `(0, 0, 0)` disables
     /// stamp-gated fast-hit caching and always queries both hooks.
     fn context_stamp(&self) -> (u64, u64, u64) { (0, 0, 0) }
     /// Side-region tab keys `(strip_keys, active_key)` for the routed session, used to surface

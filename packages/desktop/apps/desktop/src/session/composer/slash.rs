@@ -10,6 +10,66 @@ use session_view::palette::Pal;
 use crate::suggestions::Suggest;
 use crate::{App, Source};
 
+fn data_truthy(d: &rune_psychoscript::Data) -> bool {
+    match d {
+        rune_psychoscript::Data::Nil
+        | rune_psychoscript::Data::Bool(false)
+        | rune_psychoscript::Data::Integer(0) => false,
+        rune_psychoscript::Data::Number(n) => *n != 0.0 && !n.is_nan(),
+        rune_psychoscript::Data::String(s) => !s.is_empty(),
+        _ => true,
+    }
+}
+
+/// Hashes dynamic `enabled` predicate outcomes for listed plugin slash commands, reusing
+/// `cx::answer`'s recorded-dependency cache (zero VM entry while deps and surface versions hold).
+/// Returns `false` if a running plugin script is currently re-entered so the caller bypasses caching.
+fn hash_plugin_slash_flags(app: &App, h: &mut std::hash::DefaultHasher) -> bool {
+    use std::hash::Hash;
+    let mut dynamic: Vec<(usize, &'static str, opencode_plugin_runtime::js::JsFn)> = Vec::new();
+    for (i, p) in app.plugins.listed() {
+        let dormant_bundled = p.tier == crate::plugin_host::Tier::Bundled
+            && matches!(p.life, crate::plugin_host::Life::Dormant);
+        let has_script = p.adopted_script().is_some();
+        let contribs = p.half.contribs.borrow();
+        for c in &contribs.commands {
+            if c.spec.slash.is_none() {
+                continue;
+            }
+            if has_script && let Some(f) = c.f("enabled") {
+                dynamic.push((i, c.key, f.clone()));
+            } else if dormant_bundled
+                && crate::plugin_host::dormant::recorded_fn(app, &p.manifest.id, "commands", c.key, "enabled")
+            {
+                (
+                    c.key,
+                    crate::plugin_host::bridge::command_flags::evaluate(app, &p.manifest.id, c.key, "enabled"),
+                )
+                    .hash(h);
+            }
+        }
+    }
+    for (i, key, f) in dynamic {
+        let Some(p) = app.plugins.list.get(i) else { continue };
+        let Some(script) = p.adopted_script() else { continue };
+        if script.is_entered() {
+            return false;
+        }
+        let asked = p.half.surface_version(Some(script));
+        let answer = crate::plugin_host::cx::answer(app, asked, format!("command:{key}:enabled"), || {
+            script
+                .eval_fn(&f, &[])
+                .map_or(rune_psychoscript::Data::Nil, |d| rune_psychoscript::Data::Bool(data_truthy(&d)))
+        });
+        let enabled = match answer {
+            rune_psychoscript::Data::Bool(b) => b,
+            _ => true,
+        };
+        (key, asked, enabled).hash(h);
+    }
+    true
+}
+
 impl SlashHost for App {
     fn slash(&self) -> &Slash {
         &self.kernel.slots.get(&crate::add_menu::ADD_MENU).slash
@@ -77,6 +137,7 @@ impl SlashHost for App {
             session_id,
             active_server,
             active_dir,
+            self.has_composer(),
             self.slash_is_live(),
             self.narrow(),
         )
@@ -93,6 +154,18 @@ impl SlashHost for App {
             self.kernel.slots.version(&crate::session::meta::flags::FLAGS),
         )
             .hash(&mut h);
+        (
+            self.kernel.slots.version(&crate::session_menu::MENUS),
+            self.kernel.slots.version(&crate::rewind::REWIND),
+            rune::Tracked::id(&self.inboxes),
+            rune::Tracked::version(&self.inboxes),
+            rune::Tracked::id(&self.plugins),
+            rune::Tracked::version(&self.plugins),
+        )
+            .hash(&mut h);
+        if !hash_plugin_slash_flags(self, &mut h) {
+            return 0;
+        }
         h.finish().max(1)
     }
 
