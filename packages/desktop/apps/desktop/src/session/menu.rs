@@ -3,7 +3,7 @@
 mod delete_tabs;
 
 pub use opencode_feature_session_menu::*;
-pub(crate) use delete_tabs::{DeletedEntry, DeletedTab};
+pub(crate) use delete_tabs::{DeletedEntry, DeletedTab, tabs_with_pending_deletes};
 use delete_tabs::DELETED_TABS;
 
 use opencode_kernel::{CommandEntry, Feature, KernelBuilder, OverlayRegistration, Slot};

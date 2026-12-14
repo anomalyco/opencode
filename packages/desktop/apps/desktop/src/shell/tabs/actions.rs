@@ -72,7 +72,7 @@ impl App {
         }
         if self.persists() {
             // The mixed list and what `tabs.info` keeps of each, as Desktop's window file has them.
-            let (mut list, info): (Vec<_>, serde_json::Map<String, Value>) = rune::Tracked::untracked(&self.tabs)
+            let (mut list, info): (Vec<_>, serde_json::Map<String, Value>) = crate::session_menu::tabs_with_pending_deletes(self)
                 .iter()
                 .map(Tab::to_doc)
                 .fold((Vec::new(), serde_json::Map::new()), |(mut list, mut info), (tab, i)| {

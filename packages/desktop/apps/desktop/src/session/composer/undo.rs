@@ -327,6 +327,30 @@ pub fn toast_closed(s: &mut App, toast: u64) {
     }
 }
 
+/// Visits every tab currently detached in a pending (uncommitted) delete undo offer.
+pub(crate) fn visit_pending_deleted_tabs<'a>(
+    s: &'a App,
+    mut f: impl FnMut(&'a crate::session_menu::DeletedTab),
+) {
+    for offer in &s.composer_ext.undos.offers {
+        match &offer.what {
+            Undoable::Deleted { tabs, .. } => {
+                for item in tabs {
+                    f(item);
+                }
+            }
+            Undoable::DeletedMany(all) => {
+                for entry in all {
+                    for item in &entry.tabs {
+                        f(item);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// The app quits: everything still waiting on its toast is done now.
 pub fn commit_all(s: &mut App) {
     let toasts: Vec<u64> = s.composer_ext.undos.offers.iter().filter(|o| o.what.deferred()).map(|o| o.toast).collect();
