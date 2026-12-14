@@ -33,12 +33,13 @@ fn extend_unique(order: &mut Vec<String>, items: impl IntoIterator<Item = String
 
 impl App {
     fn has_stale_tab_titles(&self, here: &opencode_kit::servers::ServerKey) -> bool {
-        !rune::Tracked::untracked(&self.sessions).is_empty()
+        let sessions = rune::Tracked::untracked(&self.sessions);
+        !sessions.is_empty()
             && rune::Tracked::untracked(&self.tabs)
                 .iter()
                 .filter(|t| t.kind == TabKind::Session && t.server == *here)
                 .any(|t| {
-                    self.session_untracked(&t.id).is_some_and(|s| {
+                    sessions.iter().rev().find(|s| s.id.as_str() == t.id.as_str()).is_some_and(|s| {
                         &*s.title != t.title.as_str() || s.directory.as_str() != t.directory.as_str()
                     })
                 })
@@ -50,30 +51,15 @@ impl App {
         let here = crate::servers::runtime::active(self);
         if self.has_stale_tab_titles(here) {
             let here = here.clone();
-            let len = rune::Tracked::untracked(&self.tabs).len();
-            for i in 0..len {
-                let idx = {
-                    let tab = &rune::Tracked::untracked(&self.tabs)[i];
-                    if tab.kind != TabKind::Session || tab.server != here {
-                        continue;
-                    }
-                    let Some(idx) = self.session_index(&tab.id) else {
-                        continue;
-                    };
-                    idx
-                };
-                let s = &rune::Tracked::untracked(&self.sessions)[idx];
-                let title: &str = &s.title;
-                let dir = s.directory.as_str();
-                let tab = &rune::Tracked::untracked(&self.tabs)[i];
-                let title_diff = title != tab.title.as_str();
-                let dir_diff = dir != tab.directory.as_str();
-                if title_diff || dir_diff {
-                    let t = &mut self.tabs[i];
-                    if title_diff {
+            let sessions = rune::Tracked::untracked(&self.sessions);
+            for t in self.tabs.iter_mut().filter(|t| t.kind == TabKind::Session && t.server == here) {
+                if let Some(s) = sessions.iter().rev().find(|s| s.id.as_str() == t.id.as_str()) {
+                    let title: &str = &s.title;
+                    let dir = s.directory.as_str();
+                    if t.title.as_str() != title {
                         title.clone_into(&mut t.title);
                     }
-                    if dir_diff {
+                    if t.directory.as_str() != dir {
                         dir.clone_into(&mut t.directory);
                     }
                 }

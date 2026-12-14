@@ -31,7 +31,7 @@ use std::collections::HashMap;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 use rune::task::Queue;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 use rune::time::Instant;
@@ -123,7 +123,7 @@ fn lock_found(found: &Mutex<HashMap<String, Found>>) -> std::sync::MutexGuard<'_
     found.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn trim_map<K, V>(map: &mut HashMap<K, V>, target: usize) {
+fn trim_map<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>, target: usize) {
     if map.len() > target {
         let mut keep = target;
         map.retain(|_, _| { let ok = keep > 0; keep = keep.saturating_sub(1); ok });
@@ -135,10 +135,13 @@ fn trim_found(found: &mut HashMap<String, Found>, incoming: &str) {
     if found.len() >= MAX_FOUND && !found.contains_key(incoming) { trim_found_to(found, MAX_FOUND * 3 / 4); }
 }
 
+static FOUND_TICK: AtomicU64 = AtomicU64::new(1);
+fn next_found_tick() -> u64 { FOUND_TICK.fetch_add(1, Ordering::Relaxed) }
+
 fn trim_found_to(found: &mut HashMap<String, Found>, target: usize) {
     if found.len() > target {
-        let mut settled: Vec<(Instant, String)> = found.iter().filter_map(|(k, v)| match v {
-            Found::Settled { checked, .. } => Some((*checked, k.clone())),
+        let mut settled: Vec<(u64, String)> = found.iter().filter_map(|(k, v)| match v {
+            Found::Settled { last_used, .. } => Some((*last_used, k.clone())),
             Found::Unchecked | Found::Checking { .. } => None,
         }).collect();
         settled.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
@@ -216,8 +219,8 @@ enum Found {
     Unchecked,
     /// Worker lookup is in flight for `server`, keeping any prior `cached` icon visible.
     Checking { server: (usize, u64), cached: Option<CachedIcon> },
-    /// Last lookup completed at `checked` for `server`.
-    Settled { checked: Instant, server: (usize, u64), cached: Option<CachedIcon> },
+    /// Last lookup completed at `checked` for `server`, with monotonic LRU tick `last_used`.
+    Settled { checked: Instant, last_used: u64, server: (usize, u64), cached: Option<CachedIcon> },
 }
 
 enum FoundEvent {
@@ -249,6 +252,10 @@ impl Found {
         }
     }
 
+    fn touch(&mut self) {
+        if let Self::Settled { last_used, .. } = self { *last_used = next_found_tick(); }
+    }
+
     fn step(&mut self, event: FoundEvent) -> FoundEffect {
         match (std::mem::take(self), event) {
             (Self::Unchecked, FoundEvent::Check { stamp, .. }) => {
@@ -259,13 +266,13 @@ impl Found {
                 *self = prev;
                 FoundEffect::None
             }
-            (Self::Settled { checked, server, cached }, FoundEvent::Check { stamp, now }) => {
+            (Self::Settled { checked, server, cached, .. }, FoundEvent::Check { stamp, now }) => {
                 if now.saturating_duration_since(checked) > RECHECK || server != stamp {
                     let previous = cached.as_ref().map(|(k, _)| k.clone());
                     *self = Self::Checking { server: stamp, cached };
                     FoundEffect::Run { previous }
                 } else {
-                    *self = Self::Settled { checked, server, cached };
+                    *self = Self::Settled { checked, last_used: next_found_tick(), server, cached };
                     FoundEffect::None
                 }
             }
@@ -283,7 +290,7 @@ impl Found {
                     }
                     None => (None, cached.is_some_and(|(_, i)| i.is_some())),
                 };
-                *self = Self::Settled { checked: now, server, cached: next_cached };
+                *self = Self::Settled { checked: now, last_used: next_found_tick(), server, cached: next_cached };
                 FoundEffect::Settled { changed }
             }
         }
@@ -411,10 +418,11 @@ impl Icons {
         let now = Instant::now();
         self.with(|inner| {
             if server.is_none() && !p.directory.is_empty() {
-                let found = lock_found(&inner.found);
-                if let Some(entry) = found.get(p.directory)
+                let mut found = lock_found(&inner.found);
+                if let Some(entry) = found.get_mut(p.directory)
                     && entry.is_fresh(stamp, now)
                 {
+                    entry.touch();
                     return ready_icon(entry);
                 }
             }
