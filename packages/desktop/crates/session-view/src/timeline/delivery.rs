@@ -2,7 +2,9 @@
 //! A prompt does not own a report just because it was admitted one slot earlier.
 
 use super::*;
+use crate::compaction::Run;
 use crate::detail::{Detail, Placement, notice_placement};
+use opencode_kit::model::InboxItem;
 
 fn step_has_job(a: &model::Assistant, id: &str) -> bool {
     a.parts.iter().any(|p| matches!(p, Part::Tool(t) if t.payload.summary().job_id_str() == Some(id)))

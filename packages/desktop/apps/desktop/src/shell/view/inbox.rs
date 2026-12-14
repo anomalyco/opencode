@@ -688,7 +688,7 @@ fn working_age_leaf(
             .or_insert_with(|| (rune::RetainedRegion::new(), pass));
         *last_seen = pass;
         el().key(format!("age-{key}")).retained(region, move |s: &App, _cx: &mut rune::Cx<App>| {
-            let cur_ms = *rune::Tracked::untracked(&s.now_ms);
+            let cur_ms = *s.now_ms;
             let now = if cur_ms.saturating_sub(since) >= 60_000 {
                 s.now_minute_ms().max(since.saturating_add(60_000))
             } else {
