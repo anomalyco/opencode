@@ -360,6 +360,10 @@ fn reuse_line_ids(
 
 pub use opencode_ui::drop_off_ui;
 
+/// Cutoff matching the prior `MAX_INTERNED_BANDS` cap: documents exceeding `65,536` bands keep
+/// uniform `"cb{b}"` band keys.
+const MAX_REPLACED_KEY_BANDS: u32 = 65_536;
+
 /// Returns the band index range whose lines were 100% replaced or newly inserted so those bands
 /// emit a fresh `"cbn{lid}"` key and `VirtualList`'s overscan budget mounts only the visible
 /// screen plus half a viewport on the reload frame, even on a same-length whole-file rewrite.
@@ -371,9 +375,10 @@ fn compute_replaced_bands(new_rows: u32, old_rows: u32, prefix: u32, suffix: u32
     if ins_end.saturating_sub(prefix) < BAND_LINES {
         return 0..0;
     }
+    let bands = new_rows.div_ceil(BAND_LINES);
     let first_new = prefix.div_ceil(BAND_LINES);
     let end_new = ins_end / BAND_LINES;
-    if first_new >= end_new {
+    if first_new >= end_new || bands > MAX_REPLACED_KEY_BANDS {
         0..0
     } else {
         first_new..end_new

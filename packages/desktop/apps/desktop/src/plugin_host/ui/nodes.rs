@@ -419,7 +419,9 @@ impl FilterTarget {
             Self::Review => {
                 if let Some(sr) = app.kernel.slots.get_mut(&crate::review::REVIEW).sessions.get_mut(sid) {
                     sr.show(path);
-                    sr.tree.reveal(path, tx);
+                    if sr.tree.reveal(path, tx) {
+                        sr.bump_tree_rev();
+                    }
                 }
                 crate::review::request_missing_file_texts(app, sid);
             }
