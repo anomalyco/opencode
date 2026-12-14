@@ -59,7 +59,11 @@ pub use machines::{Hot, HotEffect, Life, LifeEffect, LifeEvent, Trust, TrustEffe
 pub use plugin::{Half, Plugin};
 pub use runtime::boot::{boot_builtin, doze_owed, ensure_plugin_running, first_frame, setup};
 #[cfg(not(target_arch = "wasm32"))] pub use runtime::lifecycle::dispose_window;
-pub(crate) use runtime::sidecar::on_plugins_updated as on_sidecar_plugins_updated;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use runtime::sidecar::{
+    on_plugins_updated as on_sidecar_plugins_updated,
+    retry_if_failed as retry_sidecar_plugins_if_failed,
+};
 pub use runtime::lifecycle::{drive, fire_named, poll, reload, toggle};
 pub use servers::{
     ServerRec, all as contributed_servers, authenticating as server_authenticating, changed as servers_changed,

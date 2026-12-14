@@ -29,8 +29,27 @@ fn hash(v: impl Hash) -> u64 {
 /// Maximum per-server sweep entries retained in LRU order (matches `Catalog::MAX_SERVERS`).
 const MAX_SWEEP_SERVERS: usize = 8;
 
+/// Maximum retained structural bytes across all cached per-server sweeps before evicting the
+/// least-recently-used server entry (always retaining the active MRU server).
+const MAX_SWEEP_BYTES: usize = 8 * 1024 * 1024;
+
 /// Index of `Stamp::of(&app.context_windows)` inside [`SessionInputs::shared`].
 const SHARED_CONTEXT_WINDOWS: usize = 4;
+
+/// Order-sensitive SplitMix64 row digest so single-row incremental updates maintain `list_hash`
+/// in O(1) via XOR delta with bit-for-bit parity against full rebuilds.
+#[inline]
+fn mix_row_hash(idx: usize, v: u64) -> u64 {
+    let mut x = v ^ (idx as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+#[inline]
+fn list_hash_seed(len: usize) -> u64 {
+    (len as u64).wrapping_mul(0x517c_c1b7_2722_0a95)
+}
 
 fn arc_str_bytes(s: &Arc<str>, seen_bytes: &mut HashSet<usize>) -> usize {
     if !s.is_empty() && seen_bytes.insert(Arc::as_ptr(s).cast::<()>().addr()) {
@@ -50,8 +69,41 @@ struct ServerSweepEntry {
     list_hash: u64,
 }
 
+impl ServerSweepEntry {
+    fn new(inputs: &SessionInputs) -> Self {
+        Self {
+            server: inputs.server.clone(),
+            inputs: inputs.clone(),
+            rows: Vec::new(),
+            open_windows: FxHashSet::default(),
+            unique_ids: false,
+            list_hash: 0,
+        }
+    }
+
+    fn reset(&mut self, inputs: &SessionInputs) {
+        self.server = inputs.server.clone();
+        self.inputs = inputs.clone();
+        self.rows.clear();
+        self.open_windows.clear();
+        self.unique_ids = false;
+        self.list_hash = 0;
+    }
+
+    fn approx_bytes(&self) -> usize {
+        size_of::<Self>()
+            .saturating_add(self.rows.capacity().saturating_mul(size_of::<(Arc<str>, u64)>()))
+            .saturating_add(
+                self.open_windows
+                    .capacity()
+                    .saturating_mul(size_of::<Arc<str>>().saturating_add(1)),
+            )
+    }
+}
+
 /// Cached per-window bulk `Sessions.Changed` / `Dep::Sessions` version sweep (bounded LRU
-/// across up to 8 servers so cross-server tab switches and parked-server polls stay warm).
+/// across up to 8 servers and `MAX_SWEEP_BYTES` so cross-server tab switches and parked-server
+/// polls stay warm without unbounded growth).
 #[derive(Default)]
 pub(crate) struct CachedSessionSweep {
     /// Most recently used server entry at the tail (`back`).
@@ -63,6 +115,16 @@ impl CachedSessionSweep {
         self.entries.clear();
         self.entries.shrink_to_fit();
         ROUTED_PAYLOAD_CACHE.with_borrow_mut(|slot| *slot = None);
+    }
+
+    fn enforce_byte_cap(&mut self) {
+        let mut total: usize = self.entries.iter().map(ServerSweepEntry::approx_bytes).sum();
+        while self.entries.len() > 1 && total > MAX_SWEEP_BYTES {
+            let Some(evicted) = self.entries.pop_front() else {
+                break;
+            };
+            total = total.saturating_sub(evicted.approx_bytes());
+        }
     }
 
     pub(crate) fn estimated_bytes(&self, seen_bytes: &mut HashSet<usize>) -> usize {
@@ -360,9 +422,9 @@ fn with_session_sweep<R>(app: &App, inputs: &SessionInputs, f: impl FnOnce(&[(Ar
     f(&sweep.rows)
 }
 
-fn ensure_sweep<'s, 'a>(
+fn ensure_sweep<'s>(
     cache: &'s mut CachedSessionSweep,
-    app: &'a App,
+    app: &App,
     inputs: &SessionInputs,
 ) -> &'s ServerSweepEntry {
     if let Some(pos) = cache.entries.iter().position(|e| e.server == inputs.server) {
@@ -371,41 +433,64 @@ fn ensure_sweep<'s, 'a>(
         {
             cache.entries.push_back(entry);
         }
-        let entry = cache.entries.back_mut().expect("promoted server sweep entry");
+        let last = cache.entries.len() - 1;
+        let entry = &mut cache.entries[last];
         if entry.inputs.same_effective(inputs) {
             entry.inputs.transcript = inputs.transcript;
         } else if !try_incremental_sweep(entry, app, inputs) {
             rebuild_sweep_entry(entry, app, inputs);
         }
-        return entry;
+        cache.enforce_byte_cap();
+        let last = cache.entries.len() - 1;
+        return &cache.entries[last];
     }
-    let mut entry = if cache.entries.len() >= MAX_SWEEP_SERVERS {
-        let mut evicted = cache.entries.pop_front().expect("non-empty sweep LRU");
-        evicted.server = inputs.server.clone();
-        evicted.inputs = inputs.clone();
-        evicted.rows.clear();
-        evicted.open_windows.clear();
-        evicted.unique_ids = false;
-        evicted.list_hash = 0;
+    let mut entry = if cache.entries.len() >= MAX_SWEEP_SERVERS
+        && let Some(mut evicted) = cache.entries.pop_front()
+    {
+        evicted.reset(inputs);
         evicted
     } else {
-        ServerSweepEntry {
-            server: inputs.server.clone(),
-            inputs: inputs.clone(),
-            rows: Vec::new(),
-            open_windows: FxHashSet::default(),
-            unique_ids: false,
-            list_hash: 0,
-        }
+        ServerSweepEntry::new(inputs)
     };
     rebuild_sweep_entry(&mut entry, app, inputs);
     cache.entries.push_back(entry);
-    cache.entries.back().expect("just pushed server sweep entry")
+    cache.enforce_byte_cap();
+    let last = cache.entries.len() - 1;
+    &cache.entries[last]
 }
 
-/// Incrementally refreshes only edited transcripts and sessions whose `context_windows` state
-/// is active now or was active at the previous sweep, avoiding full 15k-session rescans on
-/// `window_opened(id)` / `poll_context_window` or cross-server returns.
+fn refresh_sweep_row(
+    entry: &mut ServerSweepEntry,
+    app: &App,
+    sessions_untracked: &[opencode_kit::model::SessionInfo],
+    id: &str,
+    mark_open: bool,
+) -> bool {
+    match app.session_index(id) {
+        Some(idx) if entry.rows.get(idx).is_some_and(|(rid, _)| &**rid == id) => {
+            if mark_open && !entry.open_windows.contains(id) {
+                entry.open_windows.insert(Arc::clone(&entry.rows[idx].0));
+            }
+            let next_v = super::session::session_version_for(
+                app,
+                &sessions_untracked[idx],
+                app.subtree_running(id),
+            );
+            let old_v = entry.rows[idx].1;
+            if old_v != next_v {
+                entry.list_hash ^= mix_row_hash(idx, old_v) ^ mix_row_hash(idx, next_v);
+                entry.rows[idx].1 = next_v;
+            }
+            true
+        }
+        Some(_) => false,
+        None => !sessions_untracked.iter().any(|s| s.id == id),
+    }
+}
+
+/// Incrementally refreshes only edited transcripts and the `prev.open_windows ∪ cur_open_windows`
+/// delta in O(|changed| + |open_windows|), updating `list_hash` in O(1) via XOR delta and avoiding
+/// full 15k-session rescans on `window_opened(id)`, `poll_context_window`, or cross-server returns.
 fn try_incremental_sweep(entry: &mut ServerSweepEntry, app: &App, inputs: &SessionInputs) -> bool {
     let sessions_untracked = rune::Tracked::untracked(&app.sessions);
     let prev = &entry.inputs;
@@ -433,64 +518,34 @@ fn try_incremental_sweep(entry: &mut ServerSweepEntry, app: &App, inputs: &Sessi
     } else {
         Vec::new()
     };
-    let mut any_changed = false;
     for id in edited_ids {
-        match app.session_index(id) {
-            Some(idx) if entry.rows.get(idx).is_some_and(|(rid, _)| &**rid == id) => {
-                let next_v = super::session::session_version_for(
-                    app,
-                    &sessions_untracked[idx],
-                    app.subtree_running(id),
-                );
-                if entry.rows[idx].1 != next_v {
-                    entry.rows[idx].1 = next_v;
-                    any_changed = true;
-                }
-            }
-            Some(_) => return false,
-            None if sessions_untracked.iter().any(|s| s.id == id) => return false,
-            None => {}
+        if !refresh_sweep_row(entry, app, sessions_untracked, id, false) {
+            return false;
         }
     }
     if ctx_changed {
         let srv = inputs.server.as_str();
         let cw = rune::Tracked::untracked(&app.context_windows);
+        for id in cw.server_ids(srv) {
+            if !refresh_sweep_row(entry, app, sessions_untracked, id, true) {
+                return false;
+            }
+        }
         let mut removed_open: Vec<Arc<str>> = Vec::new();
-        for (idx, (rid, cur_v)) in entry.rows.iter_mut().enumerate() {
-            let id = &**rid;
-            let now_open = cw.contains(srv, id);
-            let was_open = entry.open_windows.contains(id);
-            if !now_open && !was_open {
-                continue;
-            }
-            if now_open && !was_open {
-                entry.open_windows.insert(Arc::clone(rid));
-            } else if !now_open {
+        for rid in &entry.open_windows {
+            if !cw.contains(srv, rid) {
                 removed_open.push(Arc::clone(rid));
-            }
-            let next_v = super::session::session_version_for(
-                app,
-                &sessions_untracked[idx],
-                app.subtree_running(id),
-            );
-            if *cur_v != next_v {
-                *cur_v = next_v;
-                any_changed = true;
             }
         }
         for rid in &removed_open {
             entry.open_windows.remove(rid);
+            if !refresh_sweep_row(entry, app, sessions_untracked, rid, false) {
+                return false;
+            }
         }
         if entry.open_windows.capacity() > entry.open_windows.len().saturating_mul(2).max(16) {
             entry.open_windows.shrink_to(entry.open_windows.len());
         }
-    }
-    if any_changed {
-        let mut h = std::hash::DefaultHasher::new();
-        for (_, v) in &entry.rows {
-            v.hash(&mut h);
-        }
-        entry.list_hash = h.finish();
     }
     entry.inputs = inputs.clone();
     true
@@ -548,20 +603,21 @@ fn rebuild_sweep_entry<'a>(entry: &mut ServerSweepEntry, app: &'a App, inputs: &
         let proj_id = super::session::resolve_project_id_fast(app, s, &proj_by_id, dir_cache);
         super::session::session_version_with(app, s, t, busy, status, err_status, proj_id)
     };
-    let mut h = std::hash::DefaultHasher::new();
+    let has_windows = cw.server_ids(srv).next().is_some();
+    let mut list_hash = list_hash_seed(app.sessions.len());
     entry.open_windows.clear();
     if entry.rows.len() == app.sessions.len()
         && entry.rows.iter().zip(app.sessions.iter()).all(|((id, _), s)| &**id == s.id.as_str())
     {
-        for ((id, v), s) in entry.rows.iter_mut().zip(app.sessions.iter()) {
+        for (idx, ((id, v), s)) in entry.rows.iter_mut().zip(app.sessions.iter()).enumerate() {
             if !Arc::ptr_eq(id, s.id.as_arc()) {
                 *id = s.id.clone_arc();
             }
-            if cw.contains(srv, s.id.as_str()) {
+            if has_windows && cw.contains(srv, s.id.as_str()) {
                 entry.open_windows.insert(Arc::clone(id));
             }
             let next_v = compute(s, &mut dir_cache);
-            next_v.hash(&mut h);
+            list_hash ^= mix_row_hash(idx, next_v);
             *v = next_v;
         }
     } else {
@@ -572,14 +628,14 @@ fn rebuild_sweep_entry<'a>(entry: &mut ServerSweepEntry, app: &'a App, inputs: &
         entry.rows.reserve(app.sessions.len());
         let mut seen_ids = FxHashSet::with_capacity_and_hasher(app.sessions.len(), Default::default());
         let mut unique = true;
-        for s in app.sessions.iter() {
+        for (idx, s) in app.sessions.iter().enumerate() {
             unique &= seen_ids.insert(s.id.as_str());
             let id = s.id.clone_arc();
-            if cw.contains(srv, s.id.as_str()) {
+            if has_windows && cw.contains(srv, s.id.as_str()) {
                 entry.open_windows.insert(Arc::clone(&id));
             }
             let v = compute(s, &mut dir_cache);
-            v.hash(&mut h);
+            list_hash ^= mix_row_hash(idx, v);
             entry.rows.push((id, v));
         }
         entry.unique_ids = unique;
@@ -588,7 +644,7 @@ fn rebuild_sweep_entry<'a>(entry: &mut ServerSweepEntry, app: &'a App, inputs: &
         entry.open_windows.shrink_to(entry.open_windows.len());
     }
     entry.inputs = inputs.clone();
-    entry.list_hash = h.finish();
+    entry.list_hash = list_hash;
 }
 
 /// A session as `Data`, the record `Sessions:Get` returns.

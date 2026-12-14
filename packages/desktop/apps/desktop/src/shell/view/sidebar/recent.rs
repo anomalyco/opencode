@@ -9,12 +9,17 @@
 //!   Metadata/Empty groups, collapsible group headers with attention/unread dots, and View all ->
 //!   Sessions).
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use rune_kit::shell::{TabItem, TabItemStatus, TabOrientation, TabStrip};
 
+mod cache;
 mod drafts;
+#[cfg(feature = "perf-monitor")]
+pub(crate) use cache::cache_bytes;
+pub(crate) use cache::rest_trim;
+use cache::{ConsolidatedCached, PartitionCached, StampKey, with_consolidated, with_partition};
 use drafts::{draft_tabs, drafts_section};
 use super::recent_view::{self, GroupBy, RecentStatus, ViewGroup, ViewRow};
 use super::rows::{RECENT_ROW_GAP as ROW_GAP, RECENT_ROW_H as ROW_H, RECENT_TWO_LINE_H as TWO_LINE_H, RecentLine, section_title};
@@ -28,26 +33,6 @@ use opencode_i18n::t;
 /// `RECENT_WINDOW_MS` and `RECENT_VISIBLE_LIMIT`.
 const WINDOW_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 pub(crate) const VISIBLE: usize = 30;
-
-const CACHE_CAP: usize = 8;
-type CellVer = (u64, u64);
-type StampKey = (CellVer, CellVer, CellVer, u64, i64);
-struct PartitionCached { server: opencode_kit::servers::ServerKey, key: StampKey, pinned: Vec<usize>, visible: Vec<usize>, more: bool }
-struct ConsolidatedCached { server: opencode_kit::servers::ServerKey, key: StampKey, pins: Option<CellVer>, all: Vec<usize>, limit: usize, more: bool }
-
-thread_local! {
-    static PARTITION_CACHE: std::cell::RefCell<VecDeque<PartitionCached>> = const { std::cell::RefCell::new(VecDeque::new()) };
-    static CONSOLIDATED_CACHE: std::cell::RefCell<VecDeque<ConsolidatedCached>> = const { std::cell::RefCell::new(VecDeque::new()) };
-}
-
-fn lru_get_or<'a, T>(q: &'a mut VecDeque<T>, hit: impl Fn(&T) -> bool, same: impl Fn(&T) -> bool, build: impl FnOnce() -> T) -> &'a T {
-    if let Some(p) = q.iter().position(hit) { if p + 1 != q.len() && let Some(v) = q.remove(p) { q.push_back(v); } } else {
-        if let Some(p) = q.iter().position(same) { q.remove(p); }
-        if q.len() >= CACHE_CAP { q.pop_front(); }
-        q.push_back(build());
-    }
-    q.back().expect("populated above")
-}
 
 /// Touches non-cost `Tracked` dependencies up front so cache hits keep enclosing regions subscribed
 /// while ignoring pure `SessionInfo.cost` and `recent_page` writes (structural session and recency
@@ -76,8 +61,10 @@ fn partition(s: &App) -> (Vec<&SessionInfo>, Vec<&SessionInfo>, bool) {
     }
     let stamp = stamp_key(s);
     let sessions: &[SessionInfo] = rune::Tracked::untracked(&s.sessions);
-    PARTITION_CACHE.with_borrow_mut(|q| {
-        let c = lru_get_or(q, |c| c.server == *here && c.key == stamp, |c| c.server == *here, || {
+    with_partition(
+        here,
+        stamp,
+        || {
             let shown = |i: &SessionInfo| !preferences::hidden(here, &i.id);
             let pinned: Vec<usize> = s.project_state.recent.pins.iter()
                 .filter_map(|k| super::state::split(k))
@@ -93,11 +80,12 @@ fn partition(s: &App) -> (Vec<&SessionInfo>, Vec<&SessionInfo>, bool) {
                 .map(|(idx, _)| idx)
                 .collect();
             let (limit, more) = sort_and_window(s, sessions, &mut visible, stamp.4);
-            visible.truncate(limit); visible.shrink_to_fit();
+            visible.truncate(limit);
+            visible.shrink_to_fit();
             PartitionCached { server: here.clone(), key: stamp, pinned, visible, more }
-        });
-        (c.pinned.iter().map(|&i| &sessions[i]).collect(), c.visible.iter().map(|&i| &sessions[i]).collect(), c.more)
-    })
+        },
+        |c| (c.pinned.iter().map(|&i| &sessions[i]).collect(), c.visible.iter().map(|&i| &sessions[i]).collect(), c.more),
+    )
 }
 
 /// Visible UIDs for `Organize::Recent` in exact top-to-bottom order (Drafts -> Pinned -> Recent),
@@ -265,8 +253,11 @@ fn consolidated_groups(s: &App) -> (Vec<ViewGroup<&SessionInfo>>, bool) {
         (s.kernel.slots.cell_id(&crate::tabs::pins::PINS), s.kernel.slots.version(&crate::tabs::pins::PINS))
     });
     let sessions: &[SessionInfo] = rune::Tracked::untracked(&s.sessions);
-    let (visible, more) = CONSOLIDATED_CACHE.with_borrow_mut(|q| {
-        let c = lru_get_or(q, |c| c.server == *here && c.key == stamp && c.pins == pins, |c| c.server == *here, || {
+    let (visible, more) = with_consolidated(
+        here,
+        stamp,
+        pins,
+        || {
             let mut all: Vec<usize> = sessions.iter().enumerate()
                 .filter(|(_, i)| i.parent.is_none() && !i.is_archived() && !crate::view::is_automation(&i.title)
                     && !preferences::hidden(here, &i.id) && !crate::tabs::pins::holds_session(s, here, &i.id))
@@ -275,21 +266,23 @@ fn consolidated_groups(s: &App) -> (Vec<ViewGroup<&SessionInfo>>, bool) {
             let (limit, more) = sort_and_window(s, sessions, &mut all, stamp.4);
             all.shrink_to_fit();
             ConsolidatedCached { server: here.clone(), key: stamp, pins, all, limit, more }
-        });
-        let end = c.limit.min(c.all.len());
-        let mut visible: Vec<&SessionInfo> = c.all[..end].iter().map(|&i| &sessions[i]).collect();
-        // Status grouping includes older sessions that need attention or are running (the old Inbox).
-        if view.group_by == GroupBy::Status {
-            let shown: HashSet<&str> = visible.iter().map(|i| i.id.as_str()).collect();
-            for &idx in &c.all[end..] {
-                let ses = &sessions[idx];
-                if !shown.contains(ses.id.as_str()) && matches!(recent_status(s, here, &ses.id), RecentStatus::Attention | RecentStatus::Working) {
-                    visible.push(ses);
+        },
+        |c| {
+            let end = c.limit.min(c.all.len());
+            let mut visible: Vec<&SessionInfo> = c.all[..end].iter().map(|&i| &sessions[i]).collect();
+            // Status grouping includes older sessions that need attention or are running (the old Inbox).
+            if view.group_by == GroupBy::Status {
+                let shown: HashSet<&str> = visible.iter().map(|i| i.id.as_str()).collect();
+                for &idx in &c.all[end..] {
+                    let ses = &sessions[idx];
+                    if !shown.contains(ses.id.as_str()) && matches!(recent_status(s, here, &ses.id), RecentStatus::Attention | RecentStatus::Working) {
+                        visible.push(ses);
+                    }
                 }
             }
-        }
-        (visible, c.more)
-    });
+            (visible, c.more)
+        },
+    );
     let servers: Vec<(String, String)> = crate::servers::registry::visible(s)
         .into_iter()
         .map(|e| (e.key().as_str().to_owned(), crate::servers::registry::label(&e.conn)))
