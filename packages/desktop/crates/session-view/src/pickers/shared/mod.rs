@@ -40,6 +40,18 @@ impl Shrinkable for ParsedProviders {
     }
 }
 
+pub(super) enum StreamedMetaTarget {
+    Listed(usize),
+    Extra(Box<str>),
+}
+
+pub(super) struct StreamedModelMeta {
+    pub(super) target: StreamedMetaTarget,
+    pub(super) limit: Option<u64>,
+    pub(super) input_cost: Option<f64>,
+    pub(super) is_paid: bool,
+}
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct ModelMeta {
     pub(super) context_limit: u64,
@@ -117,6 +129,92 @@ impl ParsedModels {
         out.accumulate_limits(raw_models);
         out.accumulate_extras(raw_models);
         out
+    }
+
+    pub(super) fn from_streamed(
+        models: Vec<Model>,
+        meta_updates: Vec<StreamedModelMeta>,
+        mut speeds: HashMap<Box<str>, ModelSpeed>,
+        mut promotions: HashMap<Box<str>, ModelPromotion>,
+        mut families: HashMap<Box<str>, Arc<str>>,
+        providers_cid: u64,
+    ) -> Self {
+        let mut out = Self::from_models(models, providers_cid);
+        out.apply_streamed_meta(meta_updates);
+        speeds.shrink_to_fit();
+        promotions.shrink_to_fit();
+        families.shrink_to_fit();
+        out.speeds = speeds;
+        out.promotions = promotions;
+        out.families = families;
+        out.rebuild_speed_index();
+        out
+    }
+
+    fn apply_streamed_meta(&mut self, updates: Vec<StreamedModelMeta>) {
+        let mut extra_updates: HashMap<Box<str>, ModelMeta> = HashMap::new();
+        for StreamedModelMeta { target, limit, input_cost, is_paid } in updates {
+            let apply = |entry: &mut ModelMeta| {
+                if let Some(n) = limit {
+                    entry.context_limit = n;
+                    entry.flags |= META_HAS_LIMIT;
+                }
+                if let Some(c) = input_cost {
+                    entry.input_cost = c;
+                    entry.flags |= META_HAS_INPUT_COST;
+                }
+                if is_paid {
+                    entry.flags |= META_PAID;
+                }
+            };
+            let range = {
+                let target_key: &str = match &target {
+                    StreamedMetaTarget::Listed(idx) => self.models[*idx].key.as_ref(),
+                    StreamedMetaTarget::Extra(key) => key.as_ref(),
+                };
+                self.by_key
+                    .binary_search_by(|&idx| self.models[idx as usize].key.as_ref().cmp(target_key))
+                    .ok()
+                    .map(|pos| {
+                        let mut start = pos;
+                        while start > 0
+                            && self.models[self.by_key[start - 1] as usize].key.as_ref() == target_key
+                        {
+                            start -= 1;
+                        }
+                        let mut end = pos + 1;
+                        while end < self.by_key.len()
+                            && self.models[self.by_key[end] as usize].key.as_ref() == target_key
+                        {
+                            end += 1;
+                        }
+                        start..end
+                    })
+            };
+            if let Some(range) = range {
+                for &idx in &self.by_key[range] {
+                    let i = idx as usize;
+                    apply(&mut self.meta[i]);
+                    if is_paid {
+                        self.models[i].set_paid(true);
+                    }
+                }
+            } else if let StreamedMetaTarget::Extra(key) = target {
+                if let Ok(ep) = self.extra_meta.binary_search_by(|(k, _)| k.as_ref().cmp(key.as_ref())) {
+                    apply(&mut self.extra_meta[ep].1);
+                } else {
+                    apply(extra_updates.entry(key).or_default());
+                }
+            }
+        }
+        if !extra_updates.is_empty() {
+            let mut merged = Vec::with_capacity(self.extra_meta.len() + extra_updates.len());
+            merged.extend(std::mem::take(&mut self.extra_meta).into_vec());
+            merged.extend(extra_updates);
+            merged.sort_unstable_by(|(a, _), (b, _)| a.as_ref().cmp(b.as_ref()));
+            self.extra_meta = merged.into_boxed_slice();
+        }
+        self.recount_meta();
     }
 
     pub(super) fn mutate_models(&mut self, f: impl FnOnce(&mut Vec<Model>)) {

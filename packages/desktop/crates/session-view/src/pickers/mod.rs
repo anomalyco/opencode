@@ -24,6 +24,7 @@ pub mod manage;
 pub use opencode_ui::provider_mark as mark;
 pub mod menu;
 mod order;
+mod parse_stream;
 pub mod prefs;
 pub mod presets;
 pub mod provider_box;
@@ -340,6 +341,15 @@ impl Pickers {
     /// the headers as they are, and a fixture may give one too.
     pub fn load_providers(&mut self, providers: &Value) {
         let (names, order, integrations) = parse_providers_parts(providers);
+        self.install_uncached_providers(names, order, integrations);
+    }
+
+    pub(super) fn install_uncached_providers(
+        &mut self,
+        names: HashMap<String, String>,
+        order: Box<[String]>,
+        integrations: HashMap<String, String>,
+    ) {
         let empty = names.is_empty();
         let cat = &mut *self.catalog;
         cat.set_providers_arc(Arc::new(shared::ParsedProviders {
@@ -579,29 +589,15 @@ impl Pickers {
     }
 }
 
-fn parse_providers_parts(
-    providers: &Value,
-) -> (HashMap<String, String>, Box<[String]>, HashMap<String, String>) {
-    let items = providers.as_array().map_or(&[][..], Vec::as_slice);
-    let order = items.iter().filter_map(|p| p["id"].as_str()).map(str::to_owned).collect();
-    let names = items.iter().filter_map(|p| {
-        let (id, name) = (p["id"].as_str()?, p["name"].as_str()?);
-        (!name.is_empty() && name != id).then(|| (id.to_owned(), name.to_owned()))
-    }).collect();
-    let integrations = items.iter().filter_map(|p| {
-        let (id, integration) = (p["id"].as_str()?, p["integrationID"].as_str()?);
-        (!integration.is_empty()).then(|| (id.to_owned(), integration.to_owned()))
-    }).collect();
-    (names, order, integrations)
-}
+use parse_stream::{parse_agents_parts, parse_config_value, parse_providers_parts};
 
-fn tight_string(s: &str) -> String {
+pub(super) fn tight_string(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     out.push_str(s);
     out
 }
 
-fn intern_group(
+pub(super) fn intern_group(
     cache: &mut HashMap<String, opencode_kit::model::ModelGroupName>,
     label: &str,
 ) -> opencode_kit::model::ModelGroupName {
@@ -657,36 +653,6 @@ fn parse_model_list(models: &Value, names: &HashMap<String, String>, now: i64) -
             .with_audio_package(v["package"].as_str())
             .with_tools(v["capabilities"]["tools"].as_bool().unwrap_or(false))
     }).collect()
-}
-
-fn parse_agents_parts(agents: &Value) -> (Box<[String]>, HashMap<String, ModelRef>) {
-    let s = |v: &Value, key: &str| v[key].as_str().unwrap_or("").to_owned();
-    let agents: Vec<&Value> = agents.as_array().into_iter().flatten()
-        .filter(|a| a["mode"].as_str() != Some("subagent") && !a["hidden"].as_bool().unwrap_or(false)).collect();
-    fn id_of(a: &Value) -> Option<&str> {
-        a["id"].as_str().or_else(|| a["name"].as_str())
-    }
-    let list = agents.iter().copied().filter_map(id_of).map(str::to_owned).collect();
-    let agent_models = agents.iter().filter_map(|a| {
-        let id = id_of(a)?;
-        let m = &a["model"];
-        let model = ModelRef { id: s(m, "id"), provider: s(m, "providerID"), variant: normalized_variant(m["variant"].as_str().unwrap_or("")).to_owned() };
-        (!model.id.is_empty()).then(|| (id.to_owned(), model))
-    }).collect();
-    (list, agent_models)
-}
-
-fn parse_config_value(config: &Value) -> Option<ModelRef> {
-    let list = config.as_array().or_else(|| config["data"].as_array());
-    let last = list.into_iter().flatten().rfind(|e| e["type"] == "document" && !e["info"]["model"].is_null());
-    last.map(|e| &e["info"]["model"]).and_then(|m| match m.as_str() {
-        Some(s) => s.split_once('/').map(|(provider, id)| ModelRef { id: id.to_owned(), provider: provider.to_owned(), variant: String::new() }),
-        None => Some(ModelRef {
-            id: m["model"].as_str().unwrap_or("").to_owned(),
-            provider: m["providerID"].as_str().unwrap_or("").to_owned(),
-            variant: normalized_variant(m["variant"].as_str().unwrap_or("")).to_owned(),
-        }),
-    })
 }
 
 /// OpenCode's models that cost nothing (Desktop's `isFreeModel`): the untiered cost's input is 0.
