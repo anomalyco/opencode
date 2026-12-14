@@ -255,7 +255,7 @@ pub(crate) const BOTTOM_OVERSCAN: f32 = 0.75;
 /// `line_reveal` / streaming frame allocates one shared capture instead of 4-5 redundant
 /// `Rc<Projection>` / `Rc<Marks>` / `String` clones.
 struct TimelineVirtualEnv {
-    id: Box<str>,
+    id: std::rc::Rc<str>,
     focus_key: std::rc::Rc<str>,
     specs: std::rc::Rc<Projection>,
     marks: std::rc::Rc<crate::recall::Marks>,
@@ -343,9 +343,8 @@ fn timeline_inner<S: TimelineHost>(
         },
     );
     let fade_floor = parts::fade_floor(s, id, &specs, lane);
-    let scroll_key = format!("scroll-{id}");
-    let shared_focus_key: std::rc::Rc<str> = std::rc::Rc::from(scroll_key.as_str());
-    let select_key = std::rc::Rc::clone(&shared_focus_key);
+    let (session_id, scroll_key) = marks.session_and_scroll_keys(id);
+    let select_key = std::rc::Rc::clone(&scroll_key);
     let mut stack = marks.stack(
         chrome::timeline_stack_base(fade_floor)
             .on_selection_change(
@@ -397,8 +396,8 @@ fn timeline_inner<S: TimelineHost>(
             has_version.then(|| row_height::estimates_version(s, id, &specs, layout, settling_est));
         let has_est = est.is_some();
         let env = std::rc::Rc::new(TimelineVirtualEnv {
-            id: Box::from(id),
-            focus_key: shared_focus_key,
+            id: std::rc::Rc::clone(&session_id),
+            focus_key: std::rc::Rc::clone(&scroll_key),
             specs,
             marks: std::rc::Rc::clone(&marks),
             row_ctx,
@@ -511,6 +510,7 @@ fn timeline_inner<S: TimelineHost>(
                 },
             )
             .virtual_rows_version(version)
+            .virtual_rows_append_only()
             .virtual_overscan(BOTTOM_OVERSCAN, 0.25)
             .virtual_row_heights(move |s: &S, i| {
                 if i >= env_h.specs.stable_rows {
@@ -567,7 +567,7 @@ fn timeline_inner<S: TimelineHost>(
                 opencode_i18n::t!("ui.message.copy"),
                 opencode_i18n::t!("plugin.file.view.preview")
             );
-            let session = id.to_owned();
+            let session = std::rc::Rc::clone(&session_id);
             let copy_btn = chrome::copy_preview_button_face(p, &copy_label).on_press(
                 move |s: &mut S, tx: &mut Tx| {
                     if let Some(part) = s.partial_output(&session) {
@@ -582,13 +582,13 @@ fn timeline_inner<S: TimelineHost>(
             ));
         }
         if let Some(why) = s.loading_error(id) {
-            let session = id.to_owned();
+            let session = std::rc::Rc::clone(&session_id);
             let retry_btn = chrome::loading_retry_face(p)
                 .on_press(move |s: &mut S, tx: &mut rune::Tx| s.retry_loading(&session, tx));
             stack = stack.child(chrome::loading_error_row(p, why, retry_btn));
         }
     }
-    let near_id = id.to_owned();
+    let near_id = session_id;
     chrome::timeline_viewport_shell(&marks, scroll_key, top, header, more_above, stack)
         .on_key(S::on_timeline_key)
         .on_near_top_if(pose::NEAR_TOP_PT, move |s: &mut S, near| {

@@ -1,10 +1,8 @@
 //! State, line selection, and in-file search (`⌘F`) for [`CodeViewer`](super::CodeViewer).
 
-use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rune::{Key, KeyEvent, TextEdit, Tx};
@@ -15,7 +13,7 @@ mod content;
 mod find;
 
 pub use crate::prepared::Prepared;
-use crate::prepared::{BAND_LINES, Prior, band_keys, fresh_line_ids};
+use crate::prepared::{BAND_LINES, LineIds, Prior, fresh_line_ids};
 use crate::{CHUNK_LINES, ChunkMap, HighlightChunk, KeyMatch, LINE_H, RowHeights, SourceLines, lang_for_path};
 
 pub use content::{Content, ContentEffect, ContentEvent, FileLineSelection};
@@ -32,8 +30,9 @@ pub struct CodeDocState {
     trailing: bool,
     digits: u32,
     /// Monotonic identity per logical line, preserved across unchanged prefixes and suffixes.
-    pub(super) line_ids: Arc<[u32]>,
-    pub(super) row_keys: Arc<[Box<str>]>,
+    pub(super) line_ids: LineIds,
+    /// Band index range whose lines were 100% replaced on reload, formatted as `"cbn{lid}"`.
+    pub(super) replaced_bands: Range<u32>,
     mounted_cur: Cell<(u32, u32)>,
     mounted_prev: Cell<(u32, u32)>,
     /// The selected lines and the gesture on the line numbers making them (rune-kit's shared machine).
@@ -97,8 +96,8 @@ impl CodeDocState {
             wrap: false,
             trailing: false,
             digits: 3,
-            line_ids: Arc::from([]),
-            row_keys: Arc::from([]),
+            line_ids: LineIds::Empty,
+            replaced_bands: 0..0,
             mounted_cur: Cell::new((u32::MAX, 0)),
             mounted_prev: Cell::new((0, 0)),
             lines: LineSelection::default(),
@@ -146,8 +145,7 @@ impl CodeDocState {
         self.trailing = content.ends_with('\n');
         let count = self.line_count();
         self.line_ids = fresh_line_ids(count);
-        self.row_keys = band_keys(count);
-        crate::prepared::register_band_keys_rest(self.row_keys.len());
+        self.replaced_bands = 0..0;
         self.digits = digits_for(count);
         self.hovered_line = None;
         self.reset_syntax_state(16);
@@ -200,8 +198,7 @@ impl CodeDocState {
         let old_source = std::mem::replace(&mut self.source, prepared.source);
         self.sync_pending_after_refresh(max_pending_c);
         let old_ids = std::mem::replace(&mut self.line_ids, prepared.line_ids);
-        crate::prepared::register_band_keys_rest(prepared.row_keys.len());
-        self.row_keys = prepared.row_keys;
+        self.replaced_bands = prepared.replaced_bands;
         let old_slab = std::mem::replace(&mut self.slab, Slab::Absent);
         let old_matches = (std::mem::take(&mut self.matches), std::mem::take(&mut self.by_line_matches));
         if large {
@@ -253,10 +250,20 @@ impl CodeDocState {
         true
     }
 
-    pub fn line_id(&self, n: u32) -> u32 { self.line_ids.get((n as usize).wrapping_sub(1)).copied().unwrap_or(0) }
+    pub fn line_id(&self, n: u32) -> u32 { self.line_ids.get((n as usize).wrapping_sub(1)).unwrap_or(0) }
 
-    pub(crate) fn band_key(&self, b: usize) -> Cow<'_, str> {
-        self.row_keys.get(b).map_or_else(|| Cow::Owned(format!("cb{b}")), |k| Cow::Borrowed(&**k))
+    /// Formats band `b`'s virtual-row key onto a stack buffer (`"cbn{lid}"` for replaced bands,
+    /// `"cb{b}"` otherwise) and passes it to `emit` with zero heap allocation.
+    #[inline]
+    pub(crate) fn emit_band_key(&self, b: usize, emit: &mut dyn FnMut(&str)) {
+        let (prefix, n) =
+            if u32::try_from(b).is_ok_and(|bu| self.replaced_bands.contains(&bu)) {
+                let lid = self.line_ids.get(b.saturating_mul(BAND_LINES as usize)).unwrap_or(0);
+                ("cbn", lid as usize)
+            } else {
+                ("cb", b)
+            };
+        opencode_ui::virtual_key::emit_index_key(prefix, n, emit);
     }
 
     pub(crate) fn begin_build(&self) {
@@ -285,7 +292,7 @@ impl CodeDocState {
     fn step_content(&mut self, event: ContentEvent) {
         if self.content.step(event) == ContentEffect::ClearText {
             (self.slab, self.source, self.trailing) = (Slab::Absent, SourceLines::default(), false);
-            (self.line_ids, self.row_keys) = (Arc::from([]), Arc::from([]));
+            (self.line_ids, self.replaced_bands) = (LineIds::Empty, 0..0);
             self.reset_syntax_state(0);
             self.heights.clear();
             self.hovered_line = None;
@@ -331,7 +338,9 @@ impl CodeDocState {
         };
         tx.instant();
         self.cursor = to;
-        tx.scroll_into_view(self.band_key(((to - 1) / BAND_LINES) as usize).into_owned());
+        let mut band = String::new();
+        self.emit_band_key(((to - 1) / BAND_LINES) as usize, &mut |k| band.push_str(k));
+        tx.scroll_into_view(band);
         tx.scroll_into_view(format!("cl{to}"));
         tx.focus(format!("cl{to}"), true);
         true

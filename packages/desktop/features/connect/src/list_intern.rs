@@ -9,8 +9,8 @@
 //! contexts when `>= 512 B`) instead of live `serde_json::Value` (`preserve_order` `IndexMap`)
 //! trees avoids keeping tens of thousands of pointer-heavy DOM allocations resident after parsing.
 //! `Providers`, `Models`, and `Agents` are additionally slimmed in fixed key order to the exact
-//! field subset read by `crates/session-view/src/pickers/mod.rs` (`parse_providers_parts`,
-//! `parse_model_list`, `accumulate_limits`, `accumulate_extras`, `parse_agents_parts`). `Config` keeps only `model`
+//! field subset read by `crates/session-view/src/pickers/parse_stream.rs`
+//! (`parse_providers_value`, `parse_models_value`, `parse_agents_value`). `Config` keeps only `model`
 //! (for `parse_config_value`) and `plugin_options`/`pluginOptions`/`plugin`/`plugins` (with
 //! `preserve_order` key order intact for `app_meta::update_from_config`). `Integrations` is never projected onto `Pickers` (it is parsed
 //! directly into `Catalogs`), so it stores only a `content_id` marker with zero retained bytes.
@@ -426,7 +426,7 @@ pub(crate) fn write_slim_provider_item(arr: &mut ArrWriter<'_>, id: &str, name: 
 }
 
 /// Keeps only `id`, `name`, and `integrationID` in fixed key order
-/// (mirrors `parse_providers_parts` in `crates/session-view/src/pickers/mod.rs`; `catalog::parse_providers`
+/// (mirrors `parse_providers_value` in `crates/session-view/src/pickers/parse_stream.rs`; `catalog::parse_providers`
 /// always reads the raw unslimmed `&Value` before storage).
 fn write_slim_providers(raw: &Value, out: &mut Vec<u8>) -> JsonResult {
     let items = raw.as_array().map_or(&[][..], Vec::as_slice);
@@ -463,7 +463,7 @@ pub(crate) fn write_slim_agent_item(arr: &mut ArrWriter<'_>, a: &RawAgent<'_>) -
 
 /// Drops subagents, hidden agents, system prompts, and tool schemas; keeps only `id` (or fallback
 /// `name`), `native`, and `model.{id,providerID,variant}` in fixed key order
-/// (mirrors `parse_agents_parts` in `crates/session-view/src/pickers/mod.rs`).
+/// (mirrors `parse_agents_value` in `crates/session-view/src/pickers/parse_stream.rs`).
 fn write_slim_agents(raw: &Value, out: &mut Vec<u8>) -> JsonResult {
     let items = raw.as_array().map_or(&[][..], Vec::as_slice);
     let mut arr = ArrWriter::start(out);

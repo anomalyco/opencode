@@ -107,7 +107,7 @@ fn shared_tips(chips: &[(String, String)]) -> Rc<[(String, String)]> {
 pub(crate) struct MarkdownExtras<H> {
     pub style: MarkdownStyle,
     pub highlights: Vec<H>,
-    pub copied: Vec<String>,
+    pub copied: Rc<[String]>,
     pub tips: Rc<[(String, String)]>,
     pub has_session_refs: bool,
     pub has_fence: bool,
@@ -396,6 +396,11 @@ pub fn markdown_styled_wrap<S: TimelineHost, H: rune_kit::markdown::HighlightIte
     code_links: Option<CodeLinks>,
     code_wrap: CodeWrap,
 ) -> El {
+    let copied = if copied.is_empty() {
+        crate::copied::empty()
+    } else {
+        Rc::from(copied)
+    };
     markdown_styled_wrap_scanned::<S, H>(
         p,
         src,
@@ -405,7 +410,7 @@ pub fn markdown_styled_wrap<S: TimelineHost, H: rune_kit::markdown::HighlightIte
         style,
         highlights,
         copied,
-        None,
+        || None,
         || media,
         chips,
         tentative,
@@ -443,8 +448,8 @@ pub(crate) fn markdown_styled_wrap_scanned<
     animate: bool,
     style: MarkdownStyle,
     highlights: Vec<H>,
-    copied: Vec<String>,
-    message: Option<Rc<str>>,
+    copied: Rc<[String]>,
+    make_message: impl FnOnce() -> Option<Rc<str>>,
     make_media: impl FnOnce() -> Option<MdMedia>,
     chips: &[(String, String)],
     tentative: Option<rune::Direction>,
@@ -465,7 +470,7 @@ pub(crate) fn markdown_styled_wrap_scanned<
         style,
         highlights,
         copied,
-        message,
+        make_message,
         make_media,
         chips,
         tentative,
@@ -489,8 +494,8 @@ pub(crate) fn markdown_styled_wrap_split<S: TimelineHost, H: rune_kit::markdown:
     animate: bool,
     style: MarkdownStyle,
     highlights: Vec<H>,
-    copied: Vec<String>,
-    message: Option<Rc<str>>,
+    copied: Rc<[String]>,
+    make_message: impl FnOnce() -> Option<Rc<str>>,
     make_media: impl FnOnce() -> Option<MdMedia>,
     chips: &[(String, String)],
     tentative: Option<rune::Direction>,
@@ -537,11 +542,21 @@ pub(crate) fn markdown_styled_wrap_split<S: TimelineHost, H: rune_kit::markdown:
         } else {
             None
         };
+        let may_have_any_link = has_img
+            || has_link
+            || code_links.is_some()
+            || md_src.contains("](")
+            || md_src.contains('<')
+            || md_src.contains("]:");
         let link_opts = MarkdownLinkOpts {
             check_can_open_session: false,
             instant_external: false,
             session: None,
-            message: message.or_else(|| media.as_ref().and_then(|m| m.message.clone())),
+            message: if may_have_any_link {
+                make_message().or_else(|| media.as_ref().and_then(|m| m.message.clone()))
+            } else {
+                None
+            },
         };
         let has_fence = hints.map_or_else(
             || md_src.contains("```") || md_src.contains("~~~"),

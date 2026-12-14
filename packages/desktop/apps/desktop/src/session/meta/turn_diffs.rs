@@ -151,6 +151,7 @@ pub struct TurnDiffs {
 
 impl TurnDiffs {
     /// Sum of cached heap bytes across all `State::Ready` turn-diff entries.
+    #[cfg(feature = "perf-monitor")]
     pub fn estimated_bytes(&self) -> usize {
         self.states.values().fold(0usize, |acc, st| match st {
             State::Ready { bytes, .. } => acc.saturating_add(*bytes),

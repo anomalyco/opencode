@@ -8,7 +8,7 @@ pub(super) mod sync;
 
 pub(super) use self::reap::adopt_card_reload;
 pub use self::signals::fire_named;
-use self::signals::{VmDispatchCtx, dispatch_vm_work, fire_disposing};
+use self::signals::{VmDispatchCtx, dispatch_vm_work, fire_disposing, half_matches_any_event};
 
 use rune::Tx;
 use rune_psychoscript::{ErrorKind, LogLevel, Script};
@@ -301,6 +301,7 @@ fn stop(app: &mut App, i: usize, script: Script, sleeping: bool) {
     reap::clear_transient_ui(app, &half.id, false, None);
     services::ui::clear_plugin_scroll(app, &half.id);
     opencode_ui::themes::unregister_plugin(&half.id);
+    crate::plugin_host::contrib::invalidate_themes();
     if app.settings.theme.starts_with(&format!("{}:", half.id)) {
         opencode_ui::themes::set_active(opencode_ui::themes::DEFAULT);
     }
@@ -605,7 +606,7 @@ pub fn poll(app: &mut App, fresh: bool, transcript_fresh: bool, watched_stamp: u
             let procs_pending = false;
             let has_work = run_watches || procs_pending || half.watchers.has_pending()
                 || half.sockets.has_pending() || has_catch_up
-                || (!events.is_empty() && !half.events.borrow().is_empty())
+                || half_matches_any_event(half, vm, &events, active_srv.as_deref())
                 || video_changes.iter().any(|(id, _)| *id == *half.id)
                 || audio_levels.iter().any(|lv| lv.plugin == *half.id && lv.vm == Some(vm))
                 || embed_messages.iter().any(|(id, mvm, _, _)| *id == half.id && *mvm == Some(vm));

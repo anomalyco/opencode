@@ -245,20 +245,10 @@ impl SubagentsHost for App {
     }
 
     fn subagent_model(&self, id: &str) -> Option<SubagentModel> {
-        let info = self.session_untracked(id)?;
-        let m = if let Some(m) = info.model.as_deref().filter(|m| !m.id.is_empty()) {
-            m.clone()
-        } else {
-            // Fall back to the last assistant message's model (`region.tsx:565-568`).
-            let t = rune::Tracked::untracked(&self.transcripts).get(id)?;
-            t.messages.iter().rev().find_map(|msg| match msg {
-                opencode_kit::model::Message::Assistant(a) => a.model.as_deref().filter(|m| !m.id.is_empty()).cloned(),
-                _ => None,
-            })?
-        };
-        let provider = self.composer_ext.pickers.provider_label(&m);
+        let m = session_view::TimelineHost::subagent_model_ref(self, id)?;
+        let provider = self.composer_ext.pickers.provider_label(m);
         let provider_icon = session_view::pickers::mark::icon_for(&m.provider, None, Some(&m.id));
-        let name = self.composer_ext.pickers.model_name(&m);
+        let name = self.composer_ext.pickers.model_name(m);
         let variant = (!m.variant.is_empty() && m.variant != "default").then(|| m.variant.clone());
         Some(SubagentModel { provider, provider_icon, name, variant })
     }

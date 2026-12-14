@@ -15,7 +15,7 @@ pub(crate) use session_view::timeline::{
     timeline_row_builds,
 };
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) fn markdown_tinted(p: &Pal, src: &str, fade: f32, streaming: bool, color: Color, width: f32) -> El {
     session_view::style::markdown_tinted::<App>(p, src, fade, streaming, color, width)
 }
@@ -99,16 +99,37 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
     let composer_surfaces_ver = crate::plugin_host::composer_surfaces_version(s);
     let pill_tip_ver = crate::plugin_host::ui::tooltip::slot_version_any(s, &["pill:"]);
     let speech_listening = crate::speech::listening(s);
-    let shells = s.kernel.slots.untracked(&crate::subagents::SHELLS);
-    let capsule_seen = shells.capsule_seen(id);
-    let capsule_stamp = shells.capsule_stamp();
     let session_chrome_id = session_chrome_stamp(s, id);
     let sessions_lineage = crate::session_cost::sessions_lineage_version(s);
     let children_stamp = displayed.map(|shown| (subagent_children_stamp(s, shown, sessions_lineage), transcript_refs_stamp(s, shown)));
-    let id_children_stamp = (displayed != Some(id)).then(|| subagent_children_stamp(s, id, sessions_lineage));
     let shown_stamp = displayed.map(|shown| s.shown_transcript_stamp(shown));
     let shown_fx = displayed.map(|shown| timeline_fx_stamp(s, shown));
     let shown_far = displayed.is_some_and(|shown| rune::Tracked::untracked(&s.timeline_fx.ends).is_far_untracked(shown));
+    // Narrow untracked display stamps for `TimelineHost::{model_name, model_speed_switch, session_title}`:
+    // keeps `timeline-fade-{shown}` and per-row memos sealed against global `Tracked<PickerCatalog>`
+    // and `MENTIONS` subscriptions while updating immediately on real catalog or mention-title changes.
+    let catalog_stamp = {
+        let cat = &s.composer_ext.pickers.catalog;
+        (rune::Tracked::id(cat), rune::Tracked::version(cat))
+    };
+    let mention_found_stamp = if children_stamp.is_some_and(|(_, refs)| refs != 0) {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let _paused = rune::tracked::Paused::new();
+        let srv = crate::servers::runtime::active(s);
+        let found = s.kernel.slots.untracked(&crate::mentions::MENTIONS).found_sessions(srv);
+        if found.is_empty() {
+            0
+        } else {
+            let mut h = DefaultHasher::new();
+            found.len().hash(&mut h);
+            for info in found {
+                (info.id.as_str(), &*info.title).hash(&mut h);
+            }
+            h.finish()
+        }
+    } else {
+        0
+    };
     let shown_extras = displayed.map(|shown| {
         (
             {
@@ -122,7 +143,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
             crate::plugin_host::services::timeline::highlighted_row(s, shown),
             if shown == id { session_chrome_id } else { session_chrome_stamp(s, shown) },
             s.session_executing(shown),
-            s.kernel.slots.version(&crate::session::meta::flags::FLAGS),
+            session_view::TimelineHost::full_codemode(s, shown),
         )
     });
     let header_target = displayed.unwrap_or(id);
@@ -169,10 +190,11 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
     if dormant_goal_wake {
         crate::plugin_host::dormant::want_now(s, "goal");
     }
-    // Exclude `plugin_pills_hash` from `timeline_area_base` and evaluate `pills_region` outside
-    // `session-content-{target}`: `plugin:goal` route churn rebuilds only `session-pills-{id}`
-    // (and `session-content-{target}` only when visible pill count/revision changes) while leaving
-    // unchanged tabs' `session-content-{target}` and `timeline-fade-{shown}` regions warm.
+    // Exclude `plugin_pills_hash` and `(capsule_seen, capsule_stamp)` from `timeline_area_base`
+    // and evaluate `pills_region` outside `session-content-{target}`: `plugin:goal` route churn
+    // and `subagents.shells` capsule updates rebuild only `session-pills-{id}` (and
+    // `session-content-{target}` only when visible `(pill_count, pills_rev)` changes) while
+    // leaving unchanged tabs' `session-content-{target}` and `timeline-fade-{shown}` warm.
     let timeline_area_base = (
         (id, displayed, loading, loading_older, with_header, opening_inert, opening_err, jump_knobs, composer_rim, timeline_pose, shown_far),
         palette_key,
@@ -181,7 +203,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
         (content_w.to_bits(), session_view::style::dock_w().to_bits(), device_scale),
         (hover_none, settled_software, speech_listening, session_view::timeline::projection_wanted(), web_gen, location_missing),
         (session_surfaces_ver, session_tip_ver),
-        (s.own_transcript_version(id), shown_stamp, shown_fx, shown_extras, capsule_seen, capsule_stamp, (sessions_lineage, children_stamp, id_children_stamp)),
+        (s.own_transcript_version(id), shown_stamp, shown_fx, shown_extras, (catalog_stamp, mention_found_stamp), children_stamp),
         (session_chrome_id, crate::keymap::overrides::version(), s.narrow(), s.layout.narrow.sm()),
     );
     let (pill_count, pill_list, pills_rev) = if displayed.is_some() && !child && !location_missing {
@@ -190,13 +212,15 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
         // the timeline while `has_pills` stays constant (`ours.md` §3.2) and 1-line
         // `line_reveal` ticks reuse `pills`, `session-header`, and `composer-dock` whole.
         // Nor does a session whose folder is gone (`region.tsx`: `above` hides while `missing()`).
+        let shells = s.kernel.slots.untracked(&crate::subagents::SHELLS);
+        let capsule_seen = shells.capsule_seen(id);
+        let capsule_stamp = shells.capsule_stamp();
         let plugin_pills_hash =
             crate::plugin_host::surfaces::session_composer_pills_semantic_hash(s, id, pill_tip_ver);
         let native_pills_inputs = (
             (id, palette_key, locale_id, hover_none, settled_software, device_scale),
             (s.narrow(), s.layout.narrow.sm()),
             (capsule_seen, capsule_stamp, session_chrome_id, sessions_lineage),
-            id_children_stamp.or_else(|| children_stamp.map(|(c, _)| c)),
             (
                 rune::Tracked::id(&s.transcripts),
                 s.own_transcript_summary_version(id),
@@ -247,6 +271,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
                             (loading, opening_err),
                             session_chrome_id,
                             children_stamp,
+                            (catalog_stamp, mention_found_stamp),
                         ),
                     );
                     let lane = session_view::jump::lane(has_pills);
@@ -265,8 +290,10 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
                     // Scope scrollbar hover to the timeline area above `composer_dock`, matching
                     // `jump::over` (`jump.rs:308`) and official `screen.tsx:446-455` + `session-composer-region.tsx:52-60`
                     // (where the composer dock is a `z-[70]` sibling above `viewRoot`, not inside it).
+                    let (mut scroll_key_buf, mut scroll_key_owned) = ([0u8; 160], String::new());
+                    let scroll_key = stack_region_key(&mut scroll_key_buf, &mut scroll_key_owned, "scroll-", shown);
                     session_view::jump::over_scroll_counted(s, p, shown, scroll_fade, pill_count, pill_list, top)
-                        .scroll_bar_hover(&format!("scroll-{shown}"))
+                        .scroll_bar_hover(scroll_key)
                         .on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
                             let nav = s.kernel.slots.untracked(&crate::message_nav::MESSAGE_NAV);
                             if nav.view.get() != Some(r) {
@@ -339,7 +366,9 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
             .fill(p.bg_base)
             .child(bar);
         if let Some(shown) = displayed {
-            wrap = wrap.scroll_bar_hover(&format!("scroll-{shown}"));
+            let (mut scroll_key_buf, mut scroll_key_owned) = ([0u8; 160], String::new());
+            let scroll_key = stack_region_key(&mut scroll_key_buf, &mut scroll_key_owned, "scroll-", shown);
+            wrap = wrap.scroll_bar_hover(scroll_key);
         }
         if opening_inert {
             wrap = wrap.inert();

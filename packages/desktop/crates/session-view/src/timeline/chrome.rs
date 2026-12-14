@@ -194,7 +194,7 @@ pub(super) fn loading_error_row(p: &Pal, why: &str, retry_btn: El) -> El {
 #[inline(never)]
 pub(super) fn timeline_viewport_shell(
     marks: &crate::recall::Marks,
-    scroll_key: String,
+    scroll_key: std::rc::Rc<str>,
     top: f32,
     header: Option<El>,
     more_above: bool,

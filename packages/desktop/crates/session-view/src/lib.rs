@@ -245,16 +245,9 @@ pub trait TimelineHost: Sized + 'static {
                 Ok(Some(path)) => {
                     let report = s.output_save_reporter();
                     if let Err(e) = rune::task::spawn("save-tool-output", move || {
-                        use std::io::Write;
-                        let write = || -> std::io::Result<()> {
-                            let dir = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
-                            let mut temp = tempfile::NamedTempFile::new_in(dir)?;
-                            temp.write_all(raw.as_bytes())?;
-                            temp.as_file().sync_all()?;
-                            temp.persist(path)?;
-                            Ok(())
-                        };
-                        if let Err(e) = write() { report(e.to_string()); }
+                        if let Err(e) = tools::save::write_atomic(&path, raw.as_bytes()) {
+                            report(e.to_string());
+                        }
                     }) { s.output_save_failed(e.to_string()); }
                 }
                 Err(e) => s.output_save_failed(e.to_string()),
@@ -487,6 +480,10 @@ pub trait TimelineHost: Sized + 'static {
     fn set_subagent_hover(&mut self, _call: Option<String>) {}
     fn resolve_subagent<'a>(&'a self, _parent: &str, target: activity::events::SubagentTarget<'a>) -> Option<&'a str> {
         target.confirmed()
+    }
+    /// The resolved child's model, used for its timeline tile even after the run finishes.
+    fn subagent_model_ref(&self, _child: &str) -> Option<&ModelRef> {
+        None
     }
     fn subagent_run(&self, _parent: &str, _call: &str, _child: Option<&str>, status: &ToolStatus) -> subagent_card::Run {
         subagent_card::Run::from_status(status)

@@ -70,12 +70,6 @@ pub fn fraction_digits(n: f64, min_fraction: u8, max_fraction: u8) -> String {
     signed(n < 0.0, local(&body))
 }
 
-/// `items` as `Intl.ListFormat(locale, { style: "long", type: "conjunction" })` joins them.
-#[inline]
-pub fn list<S: AsRef<str>>(items: &[S]) -> String {
-    list_inner(items.len(), &|i: usize| items[i].as_ref())
-}
-
 fn starts_with_i_sound(last: &str) -> bool {
     let mut chars = last.chars().take(3).flat_map(char::to_lowercase);
     match chars.next() {
@@ -85,7 +79,8 @@ fn starts_with_i_sound(last: &str) -> bool {
     }
 }
 
-fn list_inner<'a>(len: usize, at: &dyn Fn(usize) -> &'a str) -> String {
+/// `items` as `Intl.ListFormat(locale, { style: "long", type: "conjunction" })` joins them.
+pub(crate) fn list_inner<'a>(len: usize, at: &dyn Fn(usize) -> &'a str) -> String {
     match len {
         0 => return String::new(),
         1 => return at(0).to_owned(),

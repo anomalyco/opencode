@@ -66,7 +66,8 @@ fn row_of(i: &Integration, name: String, connections: &[&Connection]) -> Row {
         id: i.id.clone(),
         name,
         account: connections.first().map(|c| c.label.clone()),
-        needs_sign_in: connections.first().is_some_and(|c| c.status.is_some()),
+        // The integration's own status covers a sign-in nobody has made yet, which has no connection.
+        needs_sign_in: connections.first().is_some_and(|c| c.status.is_some()) || i.status.is_some(),
         disabled: i.connect_methods().is_empty() && i.accounts().is_empty(),
     }
 }

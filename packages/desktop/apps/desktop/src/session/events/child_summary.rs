@@ -517,6 +517,7 @@ impl ChildStampCache {
         self.shrink_per_child();
     }
 
+    #[cfg(feature = "perf-monitor")]
     pub(super) fn estimated_bytes(&self) -> usize {
         let family_bytes = self
             .family

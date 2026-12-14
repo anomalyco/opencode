@@ -1,6 +1,6 @@
 //! Export-time heap byte attribution for plugin custom diffs, code-field gutter caches,
 //! annotations (`LINE_COMMENTS`, `QUOTE` + `QUOTE_MORE`), inline PDF previews, file-tree scroll
-//! TLS maps, code-view `BAND_KEYS`, and prompt history.
+//! TLS maps, and prompt history.
 //!
 //! Runs strictly on demand inside [`super::collect`] without touching `Tracked` cells, keeping all
 //! rows disjoint from off-allocator rows (`native.storage.sqlite`, `app.office.shared_surfaces`)
@@ -17,7 +17,7 @@ use super::{data_bytes, sat_sum, string_set_bytes, table_bytes, vec_bytes};
 use crate::App;
 
 /// Appends disjoint, non-zero byte rows for remaining plugin, annotation, Files TLS, and
-/// code-view static caches.
+/// prompt-history static caches.
 pub(super) fn collect(app: &App, push: &mut impl FnMut(&'static str, usize)) {
     let slots = &app.kernel.slots;
     push(
@@ -64,7 +64,6 @@ pub(super) fn collect(app: &App, push: &mut impl FnMut(&'static str, usize)) {
             .try_untracked(&crate::shell::view::inbox::AGE_REGIONS)
             .map_or(0, |r| r.estimated_bytes()),
     );
-    push("app.code_view.band_keys", opencode_code_view::band_keys_bytes());
     push(
         "app.prompts.history",
         slots
@@ -370,4 +369,146 @@ pub(super) fn browser_pane_bytes(browser: &crate::browser::BrowserPane) -> usize
         }
     }
     total
+}
+
+/// Estimates heap bytes owned by live subagent row tracking (`AGENT_ROWS`) and per-server
+/// subagent failure sets (`SUBAGENT_FAILURES`), disjoint from `app.subagents.shells`.
+pub(super) fn agent_rows_bytes(app: &App) -> usize {
+    let slots = &app.kernel.slots;
+    slots
+        .try_untracked(&crate::agent_rows::AGENT_ROWS)
+        .map_or(0, |a| a.estimated_bytes())
+        .saturating_add(
+            slots
+                .try_untracked(&crate::subagents::SUBAGENT_FAILURES)
+                .map_or(0, |f| f.estimated_bytes()),
+        )
+}
+
+fn desktop_toast_action_bytes(
+    action: &crate::status_toast::DesktopToastAction,
+    seen_bytes: &mut HashSet<usize>,
+) -> usize {
+    use crate::status_toast::DesktopToastAction;
+    match action {
+        DesktopToastAction::UndoRewind(u) => u.session.capacity(),
+        #[cfg(not(target_arch = "wasm32"))]
+        DesktopToastAction::CopyFile(path) => path.as_os_str().len(),
+        DesktopToastAction::Plugin(btn) => {
+            let plugin_bytes = if !btn.plugin.is_empty()
+                && seen_bytes.insert(std::rc::Rc::as_ptr(&btn.plugin).cast::<()>().addr())
+            {
+                btn.plugin.len()
+            } else {
+                0
+            };
+            btn.label
+                .capacity()
+                .saturating_add(plugin_bytes)
+                .saturating_add(btn.url.as_ref().map_or(0, String::capacity))
+        }
+        DesktopToastAction::Undo
+        | DesktopToastAction::Tip(_)
+        | DesktopToastAction::Native(_)
+        | DesktopToastAction::Updater(_) => 0,
+        #[cfg(not(target_arch = "wasm32"))]
+        DesktopToastAction::RestartLocalServer => 0,
+    }
+}
+
+fn status_toast_bytes(
+    toast: &crate::status_toast::StatusToast,
+    seen_bytes: &mut HashSet<usize>,
+) -> usize {
+    use opencode_ui::toast::{Entry, Shown, ToastAction};
+    let entries = toast.stack.entries();
+    let mut total = std::mem::size_of_val(entries);
+    for slot in entries {
+        total = total.saturating_add(slot.key.capacity());
+        let Shown::Status(entry) = &slot.options else {
+            continue;
+        };
+        total = total
+            .saturating_add(size_of::<Entry<crate::status_toast::DesktopToastAction>>())
+            .saturating_add(entry.title.capacity())
+            .saturating_add(entry.description.as_ref().map_or(0, String::capacity))
+            .saturating_add(entry.quote.as_ref().map_or(0, String::capacity))
+            .saturating_add(entry.next.as_ref().map_or(0, String::capacity))
+            .saturating_add(vec_bytes(&entry.buttons));
+        if let Some(action) = &entry.action {
+            let act_bytes = match action {
+                ToastAction::CopyDetails(s) => s.capacity(),
+                ToastAction::Reveal(label, path) => {
+                    label.capacity().saturating_add(path.as_os_str().len())
+                }
+                ToastAction::Custom(custom) => desktop_toast_action_bytes(custom, seen_bytes),
+            };
+            total = total.saturating_add(act_bytes);
+        }
+        for btn in &entry.buttons {
+            total = total
+                .saturating_add(btn.label.capacity())
+                .saturating_add(desktop_toast_action_bytes(&btn.action, seen_bytes));
+        }
+    }
+    total
+}
+
+/// Estimates heap bytes owned by session menus/preferences/unread (`MENUS`), status toasts
+/// (`app.toast`), navigation/message history (`app.nav`, `MESSAGE_NAV`, `JUMP`), fork/rewind
+/// draft stashes (`FORK`, `REWIND`), and the question/permission/secret dock (`QUESTION`).
+/// (`turn_errors` retry countdown state lives in `app.timeline_fx.working`, already counted under
+/// `app.timeline.fx`.)
+pub(super) fn menus_and_toasts_bytes(app: &App, seen_bytes: &mut HashSet<usize>) -> usize {
+    let slots = &app.kernel.slots;
+    slots
+        .try_untracked(&crate::session_menu::MENUS)
+        .map_or(0, |m| m.estimated_bytes(seen_bytes, super::session_heap_bytes))
+        .saturating_add(crate::session_menu::unread::estimated_bytes())
+        .saturating_add(crate::session_menu::preferences::estimated_bytes())
+        .saturating_add(status_toast_bytes(rune::Tracked::untracked(&app.toast), seen_bytes))
+        .saturating_add(rune::Tracked::untracked(&app.nav).estimated_bytes(seen_bytes))
+        .saturating_add(
+            slots
+                .try_untracked(&crate::message_nav::MESSAGE_NAV)
+                .map_or(0, |n| n.estimated_bytes()),
+        )
+        .saturating_add(
+            slots
+                .try_untracked(&crate::message_nav::JUMP)
+                .map_or(0, |j| j.estimated_bytes(seen_bytes)),
+        )
+        .saturating_add(
+            slots
+                .try_untracked(&crate::fork::FORK)
+                .map_or(0, |f| f.estimated_bytes(seen_bytes)),
+        )
+        .saturating_add(
+            slots
+                .try_untracked(&crate::rewind::REWIND)
+                .map_or(0, |r| r.estimated_bytes(seen_bytes)),
+        )
+        .saturating_add(
+            slots
+                .try_untracked(&crate::question::QUESTION)
+                .map_or(0, |q| q.estimated_bytes()),
+        )
+}
+
+/// Estimates heap bytes owned by shortcut overrides (`keymap::overrides`), popup menu state
+/// (`app.popup`), native menubar handle registry (`menubar`), onboarding tips cache (`TIPS`),
+/// and deep-link delivery/lookup queues (`app.services.deep_links`, `deep_links::LOOKUPS`).
+pub(super) fn keymap_and_popups_bytes(app: &App) -> usize {
+    let slots = &app.kernel.slots;
+    crate::keymap::overrides::estimated_bytes()
+        .saturating_add(size_of::<crate::popup::Popup>())
+        .saturating_add(rune::Tracked::untracked(&app.popup).estimated_bytes())
+        .saturating_add(crate::menubar::estimated_bytes())
+        .saturating_add(crate::tips::estimated_bytes(app))
+        .saturating_add(rune::Tracked::untracked(&app.services.deep_links).estimated_bytes())
+        .saturating_add(
+            slots
+                .try_untracked(&crate::deep_links::LOOKUPS)
+                .map_or(0, |l| l.estimated_bytes()),
+        )
 }

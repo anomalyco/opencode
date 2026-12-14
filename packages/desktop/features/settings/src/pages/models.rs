@@ -322,12 +322,57 @@ fn models_page_frame(p: &Pal, switcher: Option<El>, filter: El, sections: Vec<El
     page(p, "settings-models-page", head, body)
 }
 
+#[inline(never)]
+fn is_section_open(s: &dyn SettingsHost, key: &str, searching: bool) -> bool {
+    searching || !s.settings_pages().collapsed.get(s).contains(key)
+}
+
+#[inline(never)]
+fn collect_console_nested<'a, 'm>(split: &'a opencode_kit::model::FreeSplit<'m>, cg: &ConsoleGroup) -> Vec<(&'a String, &'a Vec<&'m Model>)> {
+    split.groups.iter().filter(|x| cg.ids.contains(&x.category)).map(|x| (&x.category, &x.items)).collect()
+}
+
+#[inline(never)]
+fn provider_section_keys(category: &str) -> (String, String) {
+    (format!("settings-models-provider-{category}"), format!("settings-models-group-menu-{category}"))
+}
+
+#[inline(never)]
+fn provider_trigger_key(category: &str) -> String {
+    format!("settings-models-trigger-{category}")
+}
+
+#[inline(never)]
+fn console_provider_name(provider: &str, models: &[&Model]) -> String {
+    models.first().map_or_else(|| provider.to_owned(), |m| m.group.to_string())
+}
+
+#[inline(never)]
+fn apply_provider_visibility_pick(s: &mut dyn SettingsHost, pid: &str, free: bool, picked: Option<&str>, tx: &mut Tx) {
+    match picked {
+        Some("enable") => set_provider_visibility(s, pid, true, free, tx),
+        Some("disable") => set_provider_visibility(s, pid, false, free, tx),
+        _ => {}
+    }
+}
+
+#[inline(never)]
+fn model_row_key(key: &str) -> String {
+    format!("settings-model-{key}")
+}
+
+#[inline(never)]
+fn record_model_rect(s: &dyn SettingsHost, key: &str, rect: [f32; 4], tx: &mut Tx) {
+    s.settings_pages().models_paint.record_rect(key, rect);
+    tx.live_only();
+}
+
+#[inline(never)]
 pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     let searching = !s.settings_pages().search.text.trim().is_empty();
     let split = opencode_kit::model::split_free_models(groups(s));
     let managed = console_group(s);
     let console_open = retain_mounted_models(s, &split, managed.as_ref(), searching);
-    let open = |key: &str| searching || !s.settings_pages().collapsed.get(s).contains(key);
     let mut sections = Vec::new();
     if !s.settings().model_roles() {
         sections.push(super::roles::title_model_section(s, p));
@@ -340,16 +385,15 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
             if let Some(cg) = &managed && cg.ids.contains(&g.category) {
                 if !emitted_console {
                     emitted_console = true;
-                    let nested: Vec<(&String, &Vec<&Model>)> = split.groups.iter()
-                        .filter(|x| cg.ids.contains(&x.category)).map(|x| (&x.category, &x.items)).collect();
+                    let nested = collect_console_nested(&split, cg);
                     sections.push(console_section(s, p, cg, &nested, console_open, searching));
                 }
                 continue;
             }
-            sections.push(group(s, p, &g.category, &g.items, false, open(&g.category), searching));
+            sections.push(group(s, p, &g.category, &g.items, false, is_section_open(s, &g.category, searching), searching));
         }
         if let Some(free) = &split.free {
-            sections.push(group(s, p, &free.category, &free.items, true, open(&free.category), searching));
+            sections.push(group(s, p, &free.category, &free.items, true, is_section_open(s, &free.category, searching), searching));
         }
     }
     let filter = filter_field::<H>(p, "settings-models-search", t!("dialog.model.search.placeholder"), &s.settings_pages().search, |st| &mut st.search);
@@ -372,6 +416,7 @@ fn section_header_trigger_face(p: &Pal, key: &str, icon_el: El, title: &str, bad
         .child(label)
 }
 
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn section_header_trigger<H: SettingsHost + 'static>(
     p: &Pal,
@@ -391,6 +436,7 @@ fn section_header_trigger<H: SettingsHost + 'static>(
     }
 }
 
+#[inline(never)]
 fn models_digest(s: &dyn SettingsHost, models: &[&Model]) -> u64 {
     let mut h = DefaultHasher::new();
     models.len().hash(&mut h);
@@ -418,6 +464,7 @@ fn console_section_frame(trigger: El, open: bool, rail_and_cards: Option<(El, Ve
 
 /// OpenCode Console workspace section (`ProviderModelSections` managed branch, `provider-group.tsx:172-218`):
 /// collapsible `OpenCode` + workspace badge over indented provider cards with a clickable collapse rail.
+#[inline(never)]
 fn console_section<H: SettingsHost + PopupHost + 'static>(
     s: &H,
     p: &Pal,
@@ -433,7 +480,7 @@ fn console_section<H: SettingsHost + PopupHost + 'static>(
     let rail_and_cards = open.then(|| {
         let count = nested.len();
         let cards: Vec<El> = nested.iter().enumerate().map(|(idx, (provider, models))| {
-            let expanded = searching || !s.settings_pages().collapsed.get(s).contains(*provider);
+            let expanded = is_section_open(s, provider, searching);
             console_provider_card(s, p, provider, models, expanded, searching, expanded && idx + 1 < count)
         }).collect();
         let mut rail = console_rail_face(p);
@@ -447,6 +494,7 @@ fn console_section<H: SettingsHost + PopupHost + 'static>(
 
 /// Nested card for a Console-managed provider (`ProviderModelGroup`, `provider-group.tsx:225-293`),
 /// with its `⋯` menu offering Enable all / Disable all models.
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn console_provider_card<H: SettingsHost + PopupHost + 'static>(
     s: &H,
@@ -457,8 +505,7 @@ fn console_provider_card<H: SettingsHost + PopupHost + 'static>(
     searching: bool,
     trailing_mb: bool,
 ) -> El {
-    let key = format!("settings-models-provider-{provider}");
-    let anchor = format!("settings-models-group-menu-{provider}");
+    let (key, anchor) = provider_section_keys(provider);
     let menu_open = s.popup().open_at(&anchor);
     let name = models.first().map(|m| m.group.as_str());
     let rows_hash = open.then(|| models_digest(s, models));
@@ -515,11 +562,12 @@ fn build_provider_visibility_menu() -> Menu {
         .item(Item::new("disable", t!("settings.models.disableAll")))
 }
 
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn build_console_provider_card<H: SettingsHost + PopupHost + 'static>(
     s: &H, p: &Pal, provider: &str, models: &[&Model], open: bool, searching: bool, trailing_mb: bool, anchor: String, menu_open: bool,
 ) -> El {
-    let name = models.first().map_or_else(|| provider.to_owned(), |m| m.group.to_string());
+    let name = console_provider_name(provider, models);
     let fold = provider.to_owned();
     let trigger = console_provider_trigger_face(p, provider, &name, open);
     let trigger = if searching { trigger.disabled(true) } else { trigger.on_press(move |s: &mut H, tx: &mut Tx| toggle_provider_fold(s, &fold, tx)) };
@@ -530,20 +578,20 @@ fn build_console_provider_card<H: SettingsHost + PopupHost + 'static>(
 
 /// Provider header `⋯` menu offering bulk Enable all / Disable all models
 /// (`ProviderVisibilityMenu`, `provider-group.tsx:250-271`, `opencode#67756`).
+#[inline(never)]
 fn provider_visibility_menu<H: SettingsHost + PopupHost + 'static>(p: &Pal, anchor: String, provider: &str, free: bool, menu_open: bool) -> El {
     let (provider_for_menu, anchor_click) = (provider.to_owned(), anchor.clone());
     crate::dots_menu_button::<H>(p, anchor, 24.0, menu_open, move |s: &mut H, tx: &mut Tx| {
         let pid = provider_for_menu.clone();
-        popup::open(s, build_provider_visibility_menu(), anchor_click.clone(), tx, move |s: &mut H, picked, tx| match picked {
-            Some("enable") => set_provider_visibility(s, &pid, true, free, tx),
-            Some("disable") => set_provider_visibility(s, &pid, false, free, tx),
-            _ => {}
+        popup::open(s, build_provider_visibility_menu(), anchor_click.clone(), tx, move |s: &mut H, picked, tx| {
+            apply_provider_visibility_pick(s, &pid, free, picked, tx);
         });
     })
 }
 
 /// A direct provider's section: its header folds it and offers the bulk visibility menu; its models
 /// sit in a catalog list with their switches (`provider-group.tsx`, `opencode#67756`).
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn group<H: SettingsHost + PopupHost + 'static>(
     s: &H,
@@ -554,8 +602,7 @@ fn group<H: SettingsHost + PopupHost + 'static>(
     open: bool,
     searching: bool,
 ) -> El {
-    let key = format!("settings-models-provider-{category}");
-    let anchor = format!("settings-models-group-menu-{category}");
+    let (key, anchor) = provider_section_keys(category);
     let menu_open = s.popup().open_at(&anchor);
     let provider_id = models.first().map_or(category, |m| m.provider());
     let group_name = (!free).then(|| models.first().map(|m| m.group.as_str()));
@@ -598,23 +645,24 @@ fn group_frame(p: &Pal, trigger: El, dots: El, rows: Option<Vec<El>>) -> El {
     section
 }
 
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn build_group<H: SettingsHost + PopupHost + 'static>(
     s: &H, p: &Pal, category: &str, models: &[&Model], free: bool, open: bool, searching: bool, anchor: String, menu_open: bool,
 ) -> El {
     let provider_id = models.first().map_or(category, |m| m.provider());
     let name = group_display_name(category, models, free);
-    let trigger = section_header_trigger::<H>(p, &format!("settings-models-trigger-{category}"), category.to_owned(), widgets::provider_mark(provider_id, p.icon), name, None, open, searching);
+    let trigger = section_header_trigger::<H>(p, &provider_trigger_key(category), category.to_owned(), widgets::provider_mark(provider_id, p.icon), name, None, open, searching);
     let dots = provider_visibility_menu::<H>(p, anchor, provider_id, free, menu_open);
     let rows = open.then(|| models.iter().map(|m| model_row(s, p, m)).collect());
     group_frame(p, trigger, dots, rows)
 }
 
+#[inline(never)]
 fn model_row<H: SettingsHost + 'static>(s: &H, p: &Pal, m: &Model) -> El {
     let shown = s.model_visible(m);
-    let row_key = format!("settings-model-{}", m.key);
     let version = (&*m.key, &*m.name, shown, super::pal_key(p), opencode_i18n::locale().id());
-    rune::memo(row_key, version, || build_model_row::<H>(p, m, shown))
+    rune::memo(model_row_key(&m.key), version, || build_model_row::<H>(p, m, shown))
 }
 
 #[inline(never)]
@@ -624,6 +672,7 @@ fn model_row_frame(p: &Pal, name: &str, switch: El) -> El {
         .child(switch)
 }
 
+#[inline(never)]
 fn build_model_row<H: SettingsHost + 'static>(p: &Pal, m: &Model, shown: bool) -> El {
     let key: Rc<str> = Rc::from(m.key.as_ref());
     let (press_key, layout_key, drag_key) = (key.clone(), key.clone(), key.clone());
@@ -635,10 +684,7 @@ fn build_model_row<H: SettingsHost + 'static>(p: &Pal, m: &Model, shown: bool) -
         .build(&kit(p))
         .on_drag_handler(drag.clone());
     model_row_frame(p, &m.name, switch)
-        .on_layout_tx(move |s: &mut H, rect, tx: &mut Tx| {
-            s.settings_pages().models_paint.record_rect(&layout_key, rect);
-            tx.live_only();
-        })
+        .on_layout_tx(move |s: &mut H, rect, tx: &mut Tx| record_model_rect(s, &layout_key, rect, tx))
         .on_drag_handler(drag)
         .on_press(move |s: &mut H, tx: &mut Tx| toggle_model_visibility(s, &press_key, !shown, tx))
 }

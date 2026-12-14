@@ -165,6 +165,7 @@ impl Default for Branches {
     }
 }
 
+#[cfg(feature = "perf-monitor")]
 fn branch_server_key_bytes(k: &ServerKey, seen: &mut std::collections::HashSet<usize>) -> usize {
     if seen.insert(Arc::as_ptr(&k.0).cast::<()>().addr()) { k.0.len() } else { 0 }
 }
@@ -176,6 +177,7 @@ impl Branches {
     }
 
     /// Approximate heap bytes retained by branch lookup tables, pending queues, and landed results.
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn estimated_bytes(&self, seen_bytes: &mut std::collections::HashSet<usize>) -> usize {
         let mut total = self
             .by_dir

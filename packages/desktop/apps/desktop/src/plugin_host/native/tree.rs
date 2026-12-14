@@ -4,7 +4,6 @@
 //! (`FileTree.List`). Rows are 28 tall, a level 22 in; a file's row runs the plugin's `onSelect`,
 //! a folder's opens or shuts, and a secondary click offers the apps that open the path.
 
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -109,7 +108,7 @@ pub(super) fn make_model(ctx: &mut HostCtx<'_>, kind: TreeKind, root: Option<&st
                         w.tree.select(&path);
                     }
                 } else if let Some(sr) = s.kernel.slots.get_mut(&crate::review::REVIEW).sessions.get_mut(&sid) {
-                    sr.tree.reveal(&path, tx);
+                    sr.reveal_in_tree(&path, tx);
                     sr.stamp += 1;
                 }
             }));
@@ -161,15 +160,14 @@ pub(super) fn make_model(ctx: &mut HostCtx<'_>, kind: TreeKind, root: Option<&st
             })?,
             TreeKind::Diff { sid } => with_app("FileTreeModel.Find", |app| {
                 cx::read(Dep::DiffTree(sid.clone()));
-                let all: Vec<String> = app
+                Ok(app
                     .kernel
                     .slots
                     .get(&crate::review::REVIEW)
                     .sessions
                     .get(sid)
-                    .map(|r| r.meta.iter().map(|m| m.path.clone()).collect())
-                    .unwrap_or_default();
-                Ok(filter_review_files(&all, &query))
+                    .map(|r| r.filtered_paths_cached(&query).0.to_vec())
+                    .unwrap_or_default())
             })?,
         };
         let items: Vec<Val> = found.iter().map(|path| ctx.new_str(path)).collect();
@@ -284,7 +282,7 @@ fn workspace(app: &App, p: &Pal, a: &NodeArgs, sid: &str, kinds: Rc<HashMap<Stri
         }
         // The visible ids in order, not their count alone: a rename in place, or a file added
         // as another goes, gives the tree's virtual rows a new version too.
-        let ids_ver = crate::files::view::visible_ids_version(&ws.tree, None);
+        let (_, ids_ver) = ws.visible_tree_rows();
         let tree_hash = {
             use std::hash::{DefaultHasher, Hash, Hasher};
             let mut expanded_xor = 0u64;
@@ -349,7 +347,7 @@ fn change_tree(app: &App, p: &Pal, sid: &str, kinds: Rc<HashMap<String, String>>
     }
     let review = app.kernel.slots.get(&crate::review::REVIEW).sessions.get(sid);
     let count = review.map_or(0, |r| r.tree.visible_len());
-    let version = review.map_or(0, |r| crate::files::view::visible_ids_version(&r.tree, None));
+    let version = review.map_or(0, crate::review::SessionReview::tree_visible_ids_version);
     let (sid_keys, sid_rows) = (sid.to_owned(), sid.to_owned());
     let pal = *p;
     let selected = Rc::new(selected);
@@ -367,10 +365,15 @@ fn change_tree(app: &App, p: &Pal, sid: &str, kinds: Rc<HashMap<String, String>>
             let sid = sid.to_owned();
             move |s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx| change_tree_key(s, &sid, ev, tx)
         })
-        .virtual_rows(
+        .virtual_rows_key_with(
             count,
             ROW_H,
-            move |s: &App, i| s.kernel.slots.get(&crate::review::REVIEW).sessions.get(&sid_keys).and_then(|r| r.tree.row(i).map(|(_, tr)| Cow::Owned(format!("rt:{}", tr.id)))).unwrap_or(Cow::Borrowed("rt:empty")),
+            move |s: &App, i, emit| {
+                match s.kernel.slots.get(&crate::review::REVIEW).sessions.get(&sid_keys).and_then(|r| r.tree.row(i)) {
+                    Some((_, tr)) => opencode_ui::virtual_key::emit_prefixed_key("rt:", tr.id, emit),
+                    None => emit("rt:empty"),
+                }
+            },
             move |s: &App, i| {
                 let Some((node, tr)) = s.kernel.slots.get(&crate::review::REVIEW).sessions.get(&sid_rows).and_then(|r| r.tree.row(i)) else { return el().h(ROW_H) };
                 let (id, dir) = (tr.id.to_owned(), node.dir);
@@ -438,11 +441,17 @@ fn change_tree_key(s: &mut App, sid: &str, ev: &rune::KeyEvent, tx: &mut Tx) -> 
 
 #[allow(clippy::too_many_arguments)]
 fn filtered(app: &App, p: &Pal, sid: &str, query: &str, _kinds: Rc<HashMap<String, String>>, selected: Option<String>, highlighted: Option<String>, pick: Option<Press>) -> El {
-    let all: Vec<String> = app.kernel.slots.get(&crate::review::REVIEW).sessions.get(sid).map(|r| r.meta.iter().map(|m| m.path.clone()).collect()).unwrap_or_default();
-    let found = filter_review_files(&all, query);
-    if found.is_empty() {
+    let Some((found, version)) = app
+        .kernel
+        .slots
+        .get(&crate::review::REVIEW)
+        .sessions
+        .get(sid)
+        .map(|r| r.filtered_paths_cached(query))
+        .filter(|(list, _)| !list.is_empty())
+    else {
         return col().key("review-filter-empty").w_full().grow(1.0).px(10.0).pt(8.0).child(text(opencode_i18n::t!("rune.files.noMatches")).font(UI_SMALL).color(p.muted));
-    }
+    };
     let effective_highlight = highlighted
         .or_else(|| {
             app.kernel
@@ -453,15 +462,13 @@ fn filtered(app: &App, p: &Pal, sid: &str, query: &str, _kinds: Rc<HashMap<Strin
                 .and_then(|sr| sr.highlighted_filter_path.clone())
         })
         .filter(|h| found.iter().any(|p| p == h));
-    // The keys are the paths found, so they're the version too.
-    let found = Rc::new(found);
-    let (keys, version) = (found.clone(), found.clone());
+    let keys = Rc::clone(&found);
     let sid_rows = sid.to_owned();
     let pal = *p;
-    let list = col().key("review-filter-rows").w_full().px(4.0).pb(8.0).growth(GrowthSpec::default()).role("listbox").virtual_rows(
+    let list = col().key("review-filter-rows").w_full().px(4.0).pb(8.0).growth(GrowthSpec::default()).role("listbox").virtual_rows_key_with(
         found.len(),
         LIST_ROW_H,
-        move |_s: &App, i| Cow::Owned(format!("rf:{}", keys[i])),
+        move |_s: &App, i, emit| opencode_ui::virtual_key::emit_prefixed_key("rf:", &keys[i], emit),
         move |s: &App, i| {
             let path = &found[i];
             let meta = s.kernel.slots.get(&crate::review::REVIEW).sessions.get(&sid_rows).and_then(|sr| sr.meta.iter().find(|m| &m.path == path));

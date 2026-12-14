@@ -3,7 +3,9 @@
 //! bytes, and TTL) and `usage` (asleep while the Model Picker is closed), waking on matching SSE
 //! events so live `/goal` pills and `opencode#66845` low-credit / Go usage indicators stay current.
 
-use std::collections::{BTreeMap, VecDeque};
+#[cfg(feature = "perf-monitor")]
+use std::collections::BTreeMap;
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -86,6 +88,7 @@ impl GoalSettlementQueue {
         }
     }
 
+    #[cfg(feature = "perf-monitor")]
     fn estimated_bytes(&self) -> usize {
         if !self.has_pending.load(Ordering::Relaxed) {
             return 0;
@@ -214,6 +217,7 @@ impl GoalDormancyState {
         GoalEffect::Changed
     }
 
+    #[cfg(feature = "perf-monitor")]
     fn estimated_bytes(&self) -> usize {
         match self {
             Self::Empty => 0,
@@ -237,6 +241,7 @@ impl GoalDormancy {
         self.state.step(event)
     }
 
+    #[cfg(feature = "perf-monitor")]
     pub(super) fn estimated_bytes(&self) -> usize {
         self.state
             .estimated_bytes()
@@ -535,6 +540,7 @@ pub(crate) fn invalidate_goal_server(app: &App, server: &opencode_kit::servers::
 }
 
 /// Approximate heap bytes retained by `badge_scopes`.
+#[cfg(feature = "perf-monitor")]
 pub(super) fn badge_scopes_bytes(scopes: &BTreeMap<String, (String, String)>) -> usize {
     let base = scopes.len().saturating_mul(std::mem::size_of::<(String, (String, String))>());
     scopes.iter().fold(base, |total, (id, (srv, dir))| {

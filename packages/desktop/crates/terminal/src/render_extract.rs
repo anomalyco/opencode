@@ -18,8 +18,10 @@ use crate::types::{
     TerminalSnapshot, UnderlineKind,
 };
 
-/// Off-screen extracted rows cached while actively scrolling (4-10 viewports; trimmed on idle).
+/// Off-screen extracted rows cached while actively scrolled into history (4-10 viewports; trimmed on idle).
 const ROW_CACHE_CAP: usize = 256;
+/// Off-screen displaced rows kept warm while pinned to the bottom (keeps immediate 1-notch scroll-up warm).
+const ACTIVE_ROW_CACHE_CAP: usize = 64;
 /// Maximum retained capacity of `VtCore::grapheme_overflow` between snapshots.
 const MAX_GRAPHEME_SCRATCH_CAP: usize = 4096;
 
@@ -54,6 +56,21 @@ fn find_prev_viewport_row<'a>(
     None
 }
 
+#[inline]
+fn row_still_visible(
+    screen_rows: &[Arc<TerminalRow>],
+    prev_idx: usize,
+    id: u128,
+    scroll_delta: Option<isize>,
+) -> bool {
+    screen_rows.get(prev_idx).is_some_and(|r| r.id == id)
+        || scroll_delta
+            .and_then(|d| prev_idx.checked_add_signed(-d))
+            .and_then(|j| screen_rows.get(j))
+            .is_some_and(|r| r.id == id)
+        || screen_rows.iter().any(|r| r.id == id)
+}
+
 impl VtCore {
     /// Updates `GhosttyRenderState` and produces an immutable [`TerminalSnapshot`].
     /// Clean rows (`dirty == false`), scroll-shifted viewport rows, and re-emitted identical rows
@@ -69,13 +86,16 @@ impl VtCore {
 
         let mut rows = frame.rows_iter();
         let mut row_idx = 0usize;
+        let mut lru_dirty = false;
         while let Some(mut row) = rows.next_row() {
             let (id, row_dirty) = row.id_and_dirty();
             let prev_hit = find_prev_viewport_row(&self.last_viewport_rows, row_idx, id, &mut scroll_delta);
             let reused = if !row_dirty || scroll_only {
-                prev_hit
-                    .cloned()
-                    .or_else(|| self.row_cache.get(&id).cloned())
+                prev_hit.cloned().or_else(|| {
+                    (!self.has_selection)
+                        .then(|| self.row_cache.get(&id).cloned())
+                        .flatten()
+                })
             } else {
                 None
             };
@@ -91,7 +111,11 @@ impl VtCore {
                         default_fg,
                         &mut self.grapheme_overflow,
                     );
-                    let existing = prev_hit.or_else(|| self.row_cache.get(&id));
+                    let existing = prev_hit.or_else(|| {
+                        (!self.has_selection)
+                            .then(|| self.row_cache.get(&id))
+                            .flatten()
+                    });
                     if let Some(same) = existing
                         .filter(|e| e.content_hash == built.content_hash && e.as_ref() == &built)
                     {
@@ -99,8 +123,21 @@ impl VtCore {
                     } else {
                         let arc = Arc::new(built);
                         if !self.has_selection {
-                            cache_row(&mut self.row_cache, &mut self.row_lru, id, Arc::clone(&arc));
-                            self.cache_bytes_dirty = true;
+                            if !term_meta.viewport_active {
+                                cache_row(
+                                    &mut self.row_cache,
+                                    &mut self.row_lru,
+                                    id,
+                                    Arc::clone(&arc),
+                                    ROW_CACHE_CAP,
+                                );
+                                self.cache_bytes_dirty = true;
+                            } else if let Some(slot) = self.row_cache.get_mut(&id) {
+                                *slot = Arc::clone(&arc);
+                                self.cache_bytes_dirty = true;
+                            }
+                        } else if self.row_cache.remove(&id).is_some() {
+                            lru_dirty = true;
                         }
                         arc
                     }
@@ -114,6 +151,45 @@ impl VtCore {
         self.grapheme_overflow.clear();
         if self.grapheme_overflow.capacity() > MAX_GRAPHEME_SCRATCH_CAP {
             self.grapheme_overflow.shrink_to(0);
+            self.cache_bytes_dirty = true;
+        }
+
+        let cache_cap = if term_meta.viewport_active {
+            ACTIVE_ROW_CACHE_CAP
+        } else {
+            ROW_CACHE_CAP
+        };
+        // Only promote displaced `last_viewport_rows` on pure scroll frames (`scroll_only`): when VT
+        // output mutated the screen in the same batch (`!scroll_only`), a displaced row may have been
+        // modified before scrolling off-screen, so skip promotion and drop any older cached copy.
+        if scroll_only && !self.has_selection {
+            for (prev_idx, prev) in self.last_viewport_rows.drain(..).enumerate() {
+                if !row_still_visible(&screen_rows, prev_idx, prev.id, scroll_delta)
+                    && !prev.bg_spans.iter().any(|s| s.selected)
+                {
+                    let id = prev.id;
+                    cache_row(&mut self.row_cache, &mut self.row_lru, id, prev, cache_cap);
+                    self.cache_bytes_dirty = true;
+                }
+            }
+        } else if !scroll_only && !self.row_cache.is_empty() {
+            for (prev_idx, prev) in self.last_viewport_rows.drain(..).enumerate() {
+                if !row_still_visible(&screen_rows, prev_idx, prev.id, scroll_delta)
+                    && self.row_cache.remove(&prev.id).is_some()
+                {
+                    lru_dirty = true;
+                }
+            }
+        }
+        if lru_dirty {
+            self.row_lru.retain(|id| self.row_cache.contains_key(id));
+            self.cache_bytes_dirty = true;
+        }
+        if evict_row_cache(&mut self.row_cache, &mut self.row_lru, cache_cap) {
+            if term_meta.viewport_active && self.row_cache.capacity() > ACTIVE_ROW_CACHE_CAP * 2 {
+                self.row_cache.shrink_to(ACTIVE_ROW_CACHE_CAP);
+                self.row_lru.shrink_to(ACTIVE_ROW_CACHE_CAP);
+            }
             self.cache_bytes_dirty = true;
         }
 
@@ -179,11 +255,28 @@ impl VtCore {
     }
 }
 
+fn evict_row_cache(
+    row_cache: &mut rune_core::HashMap<u128, Arc<TerminalRow>>,
+    row_lru: &mut VecDeque<u128>,
+    cap: usize,
+) -> bool {
+    let mut evicted_any = false;
+    while row_lru.len() > cap {
+        let Some(evicted) = row_lru.pop_front() else {
+            break;
+        };
+        row_cache.remove(&evicted);
+        evicted_any = true;
+    }
+    evicted_any
+}
+
 fn cache_row(
     row_cache: &mut rune_core::HashMap<u128, Arc<TerminalRow>>,
     row_lru: &mut VecDeque<u128>,
     id: u128,
     row: Arc<TerminalRow>,
+    cap: usize,
 ) {
     match row_cache.entry(id) {
         Entry::Occupied(mut e) => {
@@ -192,11 +285,7 @@ fn cache_row(
         Entry::Vacant(e) => {
             e.insert(row);
             row_lru.push_back(id);
-            if row_lru.len() > ROW_CACHE_CAP
-                && let Some(evicted) = row_lru.pop_front()
-            {
-                row_cache.remove(&evicted);
-            }
+            evict_row_cache(row_cache, row_lru, cap);
         }
     }
 }
@@ -213,6 +302,8 @@ fn extract_row(
     let mut cells = Vec::with_capacity(usize::from(cols));
     let mut bg_spans: Vec<BgSpan> = Vec::new();
     let mut text = String::with_capacity(usize::from(cols));
+    let mut used_cells = 0usize;
+    let mut used_text_len = 0usize;
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     let mix = |h: &mut u64, v: u64| {
         *h = (*h ^ v).wrapping_mul(0x0100_0000_01b3);
@@ -351,8 +442,22 @@ fn extract_row(
             underline,
             selected,
         });
+        let is_default_blank = (grapheme.is_empty() || grapheme.single_char() == Some(' '))
+            && fg == default_fg
+            && bg.is_none()
+            && !selected
+            && flags.0 == 0
+            && underline == UnderlineKind::None
+            && underline_color.is_none();
+        if !is_default_blank {
+            used_cells = cells.len();
+            used_text_len = text.len();
+        }
         col = next_col;
     }
+
+    cells.truncate(used_cells);
+    text.truncate(used_text_len);
 
     mix(&mut hash, u64::from(header.wrapped));
 
@@ -360,9 +465,9 @@ fn extract_row(
         id,
         content_hash: hash,
         wrapped: header.wrapped,
-        cells,
-        bg_spans,
-        text,
+        cells: cells.into_boxed_slice(),
+        bg_spans: bg_spans.into_boxed_slice(),
+        text: text.into_boxed_str(),
     }
 }
 

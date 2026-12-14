@@ -138,9 +138,9 @@ pub struct TerminalRow {
     pub id: u128,
     pub content_hash: u64,
     pub wrapped: bool,
-    pub cells: Vec<RenderedCell>,
-    pub bg_spans: Vec<BgSpan>,
-    pub text: String,
+    pub cells: Box<[RenderedCell]>,
+    pub bg_spans: Box<[BgSpan]>,
+    pub text: Box<str>,
 }
 
 impl TerminalRow {
@@ -175,9 +175,9 @@ impl TerminalRow {
     /// Approximate heap + struct bytes retained by this extracted row.
     pub fn estimated_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
-            .saturating_add(self.cells.capacity().saturating_mul(std::mem::size_of::<RenderedCell>()))
-            .saturating_add(self.bg_spans.capacity().saturating_mul(std::mem::size_of::<BgSpan>()))
-            .saturating_add(self.text.capacity())
+            .saturating_add(self.cells.len().saturating_mul(std::mem::size_of::<RenderedCell>()))
+            .saturating_add(self.bg_spans.len().saturating_mul(std::mem::size_of::<BgSpan>()))
+            .saturating_add(self.text.len())
     }
 }
 

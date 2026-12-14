@@ -64,6 +64,7 @@ pub fn expand_folder(host: &mut dyn ReviewHost, sid: &str, path: &str, open: boo
     let request = {
         let Some(sr) = host.review_mut().sessions.get_mut(sid) else { return };
         sr.tree.set_expanded(path, open);
+        sr.bump_tree_rev();
         sr.stamp += 1;
         sr.folders
             .get_mut(path)
@@ -146,6 +147,7 @@ pub(crate) fn apply_loaded(
                 for (folder, open) in opened {
                     sr.tree.set_expanded(&folder, open);
                 }
+                sr.bump_tree_rev();
             }
         }
         sr.stamp += 1;

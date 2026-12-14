@@ -12,6 +12,11 @@
 //! Each unpaired escape inside a quoted RFC 8259 string is replaced in place with `\ufffd`
 //! (U+FFFD, same 6-byte length so byte offsets and line/column numbers stay intact).
 
+pub mod lenient;
+
+#[doc(hidden)]
+pub use serde as __serde;
+
 use std::borrow::Cow;
 
 use serde::de::DeserializeOwned;

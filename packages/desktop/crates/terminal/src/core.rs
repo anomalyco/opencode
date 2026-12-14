@@ -148,6 +148,7 @@ impl VtCore {
         self.snapshot_dirty = SnapshotDirty::Dirty;
         self.row_cache.clear();
         self.row_lru.clear();
+        self.last_viewport_rows.clear();
         self.cache_bytes_dirty = true;
         if scheme_changed
             && self.mode_enabled(GHOSTTY_MODE_COLOR_SCHEME_REPORT)
@@ -269,6 +270,7 @@ impl VtCore {
         self.snapshot_dirty = SnapshotDirty::Dirty;
         self.row_cache.clear();
         self.row_lru.clear();
+        self.last_viewport_rows.clear();
         self.cache_bytes_dirty = true;
     }
 

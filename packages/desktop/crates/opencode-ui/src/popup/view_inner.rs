@@ -564,3 +564,29 @@ pub(super) fn scrim_base(hover_passes: bool) -> El {
         base
     }
 }
+
+#[inline(never)]
+pub(super) fn resolve_search_active(
+    menu: &Menu,
+    prev_entries: &[Entry],
+    prev_active: Option<usize>,
+) -> Option<usize> {
+    // Rows that changed since the menu last lit one light their first (`refresh`).
+    if menu.entries == prev_entries {
+        prev_active
+    } else {
+        menu.offered().first().copied()
+    }
+}
+
+#[inline(never)]
+pub(super) fn first_standard_sub<'a>(
+    menu: &'a Menu,
+    subs: &[SubOpen],
+) -> Option<(SubOpen, &'a Sub)> {
+    let o = *subs.first()?;
+    let Entry::Sub(sub) = menu.entries.get(o.at)? else {
+        return None;
+    };
+    Some((o, sub))
+}

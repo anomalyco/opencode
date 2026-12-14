@@ -24,7 +24,9 @@ pub mod stream;
 mod tool_progress;
 
 pub(crate) use edits::TranscriptEdits;
-pub(crate) use tool_progress::{RawPreparedTool, RawToolProgress, rc_heard_bytes};
+pub(crate) use tool_progress::{RawPreparedTool, RawToolProgress};
+#[cfg(feature = "perf-monitor")]
+pub(crate) use tool_progress::rc_heard_bytes;
 
 /// A stream message after `apply_shared`, for each window's `react`.
 pub enum Heard {

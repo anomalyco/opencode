@@ -584,14 +584,11 @@ pub(super) fn sweep_current_server(
         HashSet::new()
     };
     let same_srv = |srv: &ServerKey| crate::servers::runtime::same_peer_key(srv, &active_server);
-    let (any_tab_here, route_here, draft_route_here, opening_here, gone, kept_inboxes) = {
+    let (any_tab_here, route_here, draft_route_here, gone, kept_inboxes) = {
         let (tabs, route) = (Tracked::untracked(&s.tabs), Tracked::untracked(&s.route));
         let any_tab_here = tabs.iter().any(|t| same_srv(&t.server));
         let route_here = matches!(route, Route::Session { server, .. } if same_srv(server));
         let draft_route_here = is_initial && matches!(route, Route::Draft(_));
-        let opening_here = Tracked::untracked(&s.opening).as_ref().is_some_and(|o| {
-            matches!(&o.from, Route::Session { server, .. } if same_srv(server))
-        });
         let transcripts = Tracked::untracked(&s.transcripts);
         let keep = ServerKeep::new(
             &active_server, tabs, route, Tracked::untracked(&s.opening).as_ref(),
@@ -660,7 +657,7 @@ pub(super) fn sweep_current_server(
             .filter(|id| keep.is_kept(id) || extra_kept.contains(*id))
             .cloned()
             .collect();
-        (any_tab_here, route_here, draft_route_here, opening_here, gone, kept_inboxes)
+        (any_tab_here, route_here, draft_route_here, gone, kept_inboxes)
     };
     if !is_initial && Tracked::untracked(&s.composer_ext.pickers.catalog).has_inactive_lru() {
         s.composer_ext.pickers.catalog.clear_inactive_lru();
@@ -675,11 +672,11 @@ pub(super) fn sweep_current_server(
         kept_inboxes.iter().any(|k| k == id)
     });
     if !other_unreported {
+        let parked_zero_tab = s.is_parked_zero_tab_server(&active_server, is_initial);
         if mode.is_rest_or_maintenance() {
-            let parked_zero_tab = !is_initial && !any_tab_here && !route_here && !opening_here && other_shown.is_empty();
             let _ = s.prune_sessions_on_reclaim(parked_zero_tab);
         } else {
-            let _ = s.trim_sessions_on_active_sweep();
+            let _ = s.trim_sessions_on_active_sweep(parked_zero_tab);
         }
     }
     if acc.rest_search { s.rest_session_search(); }

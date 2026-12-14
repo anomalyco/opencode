@@ -31,7 +31,7 @@ use std::collections::HashMap;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 use rune::task::Queue;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 use rune::time::Instant;
@@ -123,28 +123,34 @@ fn lock_found(found: &Mutex<HashMap<String, Found>>) -> std::sync::MutexGuard<'_
     found.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+fn trim_map<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>, target: usize) {
+    if map.len() > target {
+        let mut keep = target;
+        map.retain(|_, _| { let ok = keep > 0; keep = keep.saturating_sub(1); ok });
+    }
+    if map.is_empty() { map.shrink_to_fit(); } else if map.capacity() > map.len().saturating_mul(2).saturating_add(target.min(16)) { map.shrink_to(map.len()); }
+}
+
 fn trim_found(found: &mut HashMap<String, Found>, incoming: &str) {
-    if found.len() < MAX_FOUND || found.contains_key(incoming) {
-        return;
-    }
-    let target = MAX_FOUND * 3 / 4;
-    let mut settled: Vec<(Instant, String)> = found
-        .iter()
-        .filter_map(|(k, v)| match v {
-            Found::Settled { checked, .. } => Some((*checked, k.clone())),
+    if found.len() >= MAX_FOUND && !found.contains_key(incoming) { trim_found_to(found, MAX_FOUND * 3 / 4); }
+}
+
+static FOUND_TICK: AtomicU64 = AtomicU64::new(1);
+fn next_found_tick() -> u64 { FOUND_TICK.fetch_add(1, Ordering::Relaxed) }
+
+fn trim_found_to(found: &mut HashMap<String, Found>, target: usize) {
+    if found.len() > target {
+        let mut settled: Vec<(u64, String)> = found.iter().filter_map(|(k, v)| match v {
+            Found::Settled { last_used, .. } => Some((*last_used, k.clone())),
             Found::Unchecked | Found::Checking { .. } => None,
-        })
-        .collect();
-    settled.sort_unstable_by_key(|(t, _)| *t);
-    for (_, k) in settled {
-        if found.len() < target {
-            break;
+        }).collect();
+        settled.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        for (_, k) in settled {
+            if found.len() <= target { break; }
+            found.remove(&k);
         }
-        found.remove(&k);
     }
-    if found.capacity() > found.len().saturating_mul(2).saturating_add(32) {
-        found.shrink_to(found.len().max(32));
-    }
+    if found.is_empty() { found.shrink_to_fit(); } else if found.capacity() > found.len().saturating_mul(2).saturating_add(16) { found.shrink_to(found.len().max(16)); }
 }
 
 use styles::{MarkKey, MarkSeed, Marks, desktop_palette_hash, procedural_palette_hash};
@@ -213,8 +219,8 @@ enum Found {
     Unchecked,
     /// Worker lookup is in flight for `server`, keeping any prior `cached` icon visible.
     Checking { server: (usize, u64), cached: Option<CachedIcon> },
-    /// Last lookup completed at `checked` for `server`.
-    Settled { checked: Instant, server: (usize, u64), cached: Option<CachedIcon> },
+    /// Last lookup completed at `checked` for `server`, with monotonic LRU tick `last_used`.
+    Settled { checked: Instant, last_used: u64, server: (usize, u64), cached: Option<CachedIcon> },
 }
 
 enum FoundEvent {
@@ -238,6 +244,18 @@ impl Found {
         }
     }
 
+    fn is_fresh(&self, stamp: (usize, u64), now: Instant) -> bool {
+        match self {
+            Self::Checking { .. } => true,
+            Self::Settled { checked, server, .. } => *server == stamp && now.saturating_duration_since(*checked) <= RECHECK,
+            Self::Unchecked => false,
+        }
+    }
+
+    fn touch(&mut self) {
+        if let Self::Settled { last_used, .. } = self { *last_used = next_found_tick(); }
+    }
+
     fn step(&mut self, event: FoundEvent) -> FoundEffect {
         match (std::mem::take(self), event) {
             (Self::Unchecked, FoundEvent::Check { stamp, .. }) => {
@@ -248,13 +266,13 @@ impl Found {
                 *self = prev;
                 FoundEffect::None
             }
-            (Self::Settled { checked, server, cached }, FoundEvent::Check { stamp, now }) => {
+            (Self::Settled { checked, server, cached, .. }, FoundEvent::Check { stamp, now }) => {
                 if now.saturating_duration_since(checked) > RECHECK || server != stamp {
                     let previous = cached.as_ref().map(|(k, _)| k.clone());
                     *self = Self::Checking { server: stamp, cached };
                     FoundEffect::Run { previous }
                 } else {
-                    *self = Self::Settled { checked, server, cached };
+                    *self = Self::Settled { checked, last_used: next_found_tick(), server, cached };
                     FoundEffect::None
                 }
             }
@@ -272,7 +290,7 @@ impl Found {
                     }
                     None => (None, cached.is_some_and(|(_, i)| i.is_some())),
                 };
-                *self = Self::Settled { checked: now, server, cached: next_cached };
+                *self = Self::Settled { checked: now, last_used: next_found_tick(), server, cached: next_cached };
                 FoundEffect::Settled { changed }
             }
         }
@@ -332,11 +350,17 @@ impl Icons {
     pub fn set_finish(&self, finish: Finish) { self.finish.set(finish); }
     pub fn finish(&self) -> Finish { self.finish.get() }
 
-    /// Trims cold rasterized mark tiles down to a compact warm working set and shrinks excess
-    /// table capacity at rest.
+    /// Trims cold rasterized mark tiles, adapted/vector caches, and oldest settled icon lookups
+    /// down to a compact warm working set and shrinks excess table capacity at rest.
     pub fn trim_unused(&self) {
-        if let Ok(mut marks) = self.marks.try_borrow_mut() {
-            marks.trim(MAX_MARKS / 4, MAX_MARKS_BYTES / 4);
+        if let Ok(mut marks) = self.marks.try_borrow_mut() { marks.trim(MAX_MARKS / 4, MAX_MARKS_BYTES / 4); }
+        if let Ok(mut adapted) = self.adapted.try_borrow_mut() { trim_map(&mut adapted, MAX_ADAPTED / 4); }
+        if let Ok(mut vectors) = self.vectors.try_borrow_mut() { trim_map(&mut vectors, MAX_VECTORS / 4); }
+        if let Ok(inner_opt) = self.inner.try_borrow()
+            && let Some(inner) = inner_opt.as_ref()
+        {
+            let lock = inner.found.try_lock();
+            if let Ok(mut found) = lock { trim_found_to(&mut found, MAX_FOUND / 4); }
         }
     }
 
@@ -391,15 +415,26 @@ impl Icons {
             return None;
         }
         let stamp = server.map_or((0, 0), stamp);
-        let dir = if p.directory.is_empty() { format!("id:{}", p.id) } else { p.directory.to_owned() };
-        // Two servers can hold the same folder with different images: each image is its own entry.
-        let entry = if server.is_some() { format!("{dir}\n{stamp:?}") } else { dir.clone() };
+        let now = Instant::now();
         self.with(|inner| {
+            if server.is_none() && !p.directory.is_empty() {
+                let mut found = lock_found(&inner.found);
+                if let Some(entry) = found.get_mut(p.directory)
+                    && entry.is_fresh(stamp, now)
+                {
+                    entry.touch();
+                    return ready_icon(entry);
+                }
+            }
+            let dir = if p.directory.is_empty() { format!("id:{}", p.id) } else { p.directory.to_owned() };
+            // Two servers can hold the same folder with different images: each image is its own entry.
+            let entry = if server.is_some() { format!("{dir}\n{stamp:?}") } else { dir.clone() };
+            let mut result = None;
             let job = {
                 let mut found = lock_found(&inner.found);
                 trim_found(&mut found, &entry);
                 let f = found.entry(entry.clone()).or_default();
-                match f.step(FoundEvent::Check { stamp, now: Instant::now() }) {
+                match f.step(FoundEvent::Check { stamp, now }) {
                     FoundEffect::Run { previous } => Some(Job {
                         entry: entry.clone(),
                         #[cfg(not(target_arch = "wasm32"))]
@@ -411,7 +446,10 @@ impl Icons {
                         repo: !self.no_repo,
                         previous,
                     }),
-                    FoundEffect::None | FoundEffect::Settled { .. } => None,
+                    FoundEffect::None | FoundEffect::Settled { .. } => {
+                        result = ready_icon(f);
+                        None
+                    }
                 }
             };
             if let Some(job) = job {
@@ -422,11 +460,10 @@ impl Icons {
                 } else {
                     inner.jobs().send(job).ok();
                 }
+                let found = lock_found(&inner.found);
+                return found.get(&entry).and_then(ready_icon);
             }
-            lock_found(&inner.found).get(&entry)?.icon().cloned().filter(|s| match s {
-                Shown::Tile(i, _) | Shown::Mark(i, _) => i.is_ready() && i.error().is_none(),
-                Shown::Vector(..) => true,
-            })
+            result
         })
     }
 
@@ -656,10 +693,18 @@ fn chosen_color(name: &str) -> Option<usize> {
     ["orange", "yellow", "cyan", "green", "red", "pink", "blue", "purple", "gray"].iter().position(|n| *n == name)
 }
 
+fn ready_icon(found: &Found) -> Option<Shown> {
+    found.icon().cloned().filter(|s| match s {
+        Shown::Tile(i, _) | Shown::Mark(i, _) => i.is_ready() && i.error().is_none(),
+        Shown::Vector(..) => true,
+    })
+}
+
 fn stamp(url: &str) -> (usize, u64) {
     let b = url.as_bytes();
-    let ends = [&b[..b.len().min(256)], &b[b.len().saturating_sub(256)..]].concat();
-    (b.len(), styles::fnv(&ends))
+    let head = &b[..b.len().min(256)];
+    let tail = &b[b.len().saturating_sub(256)..];
+    (b.len(), styles::fnv_pair(head, tail))
 }
 
 /// Resolves a job: its source and, when that changed, the decoded icon. None when there is no

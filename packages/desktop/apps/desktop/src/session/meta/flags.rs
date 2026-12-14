@@ -708,6 +708,7 @@ impl LocationFlags {
     }
 
     /// Approximate heap bytes retained by `LocationFlags` tables, directory keys, and flag maps.
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn estimated_bytes(&self) -> usize {
         let btree_bytes = |map: &Flags| -> usize {
             let mut n = map.len().saturating_mul(size_of::<String>() + size_of::<bool>() + 16);

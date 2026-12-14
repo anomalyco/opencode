@@ -2,10 +2,9 @@
 //! from before that shape was migrated once, as the database took the files in
 //! (`opencode_storage::native::import`, MS-1's `migration::window`).
 
-use std::borrow::Cow;
-use std::fmt;
 use std::sync::Arc;
 
+use opencode_kit::json::lenient::{KeyStr, LenientBool, LenientString, drain_map, drain_seq, lenient_arms};
 use opencode_kit::servers::TabKey;
 use opencode_servers::tabs::{ClosedTab, Tab, TabInfo, WindowDoc};
 use opencode_storage::Lookup;
@@ -182,117 +181,6 @@ pub fn save_window_draft(host: &mut dyn RestoreHost, key: &TabKey, draft: Option
     if !window_id.is_empty() {
         let doc = opencode_storage::draft_document(window_id, &key.encode());
         host.storage_set_doc(&doc, draft);
-    }
-}
-
-fn drain_seq<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<(), A::Error> {
-    while seq.next_element::<IgnoredAny>()?.is_some() {}
-    Ok(())
-}
-
-fn drain_map<'de, A: MapAccess<'de>>(mut map: A) -> Result<(), A::Error> {
-    while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
-    Ok(())
-}
-
-macro_rules! lenient_arms {
-    ($ty:ty, $default:expr) => {
-        type Value = $ty;
-        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("any JSON value")
-        }
-        fn visit_bool<E: de::Error>(self, _: bool) -> Result<$ty, E> { Ok($default) }
-        fn visit_i64<E: de::Error>(self, _: i64) -> Result<$ty, E> { Ok($default) }
-        fn visit_u64<E: de::Error>(self, _: u64) -> Result<$ty, E> { Ok($default) }
-        fn visit_f64<E: de::Error>(self, _: f64) -> Result<$ty, E> { Ok($default) }
-        fn visit_str<E: de::Error>(self, _: &str) -> Result<$ty, E> { Ok($default) }
-        fn visit_none<E: de::Error>(self) -> Result<$ty, E> { Ok($default) }
-        fn visit_unit<E: de::Error>(self) -> Result<$ty, E> { Ok($default) }
-    };
-}
-
-struct KeyStr<'de>(Cow<'de, str>);
-
-impl<'de> de::Deserialize<'de> for KeyStr<'de> {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct V;
-        impl<'de> Visitor<'de> for V {
-            type Value = KeyStr<'de>;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a JSON object key")
-            }
-            fn visit_borrowed_str<E: de::Error>(self, v: &'de str) -> Result<Self::Value, E> {
-                Ok(KeyStr(Cow::Borrowed(v)))
-            }
-            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
-                Ok(KeyStr(Cow::Owned(v.to_owned())))
-            }
-            fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
-                Ok(KeyStr(Cow::Owned(v)))
-            }
-        }
-        d.deserialize_str(V)
-    }
-}
-
-struct LenientString(Option<String>);
-
-impl<'de> de::Deserialize<'de> for LenientString {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct V;
-        impl<'de> Visitor<'de> for V {
-            type Value = LenientString;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("any JSON value")
-            }
-            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> { Ok(LenientString(Some(v.to_owned()))) }
-            fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> { Ok(LenientString(Some(v))) }
-            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(LenientString(None)) }
-            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(LenientString(None)) }
-            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(LenientString(None)) }
-            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(LenientString(None)) }
-            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> { Ok(LenientString(None)) }
-            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> { Ok(LenientString(None)) }
-            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
-                drain_seq(seq)?;
-                Ok(LenientString(None))
-            }
-            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
-                drain_map(map)?;
-                Ok(LenientString(None))
-            }
-        }
-        d.deserialize_any(V)
-    }
-}
-
-struct LenientBool(Option<bool>);
-
-impl<'de> de::Deserialize<'de> for LenientBool {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct V;
-        impl<'de> Visitor<'de> for V {
-            type Value = LenientBool;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("any JSON value")
-            }
-            fn visit_bool<E: de::Error>(self, v: bool) -> Result<Self::Value, E> { Ok(LenientBool(Some(v))) }
-            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(LenientBool(None)) }
-            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(LenientBool(None)) }
-            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(LenientBool(None)) }
-            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> { Ok(LenientBool(None)) }
-            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> { Ok(LenientBool(None)) }
-            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> { Ok(LenientBool(None)) }
-            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
-                drain_seq(seq)?;
-                Ok(LenientBool(None))
-            }
-            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
-                drain_map(map)?;
-                Ok(LenientBool(None))
-            }
-        }
-        d.deserialize_any(V)
     }
 }
 

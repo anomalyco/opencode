@@ -1,7 +1,6 @@
 //! Non-generic narrow-review flat plan, selection decoding, key encoding, unwrapped row-limit
 //! bookkeeping, and element shells compiled once inside `review`.
 
-use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -317,28 +316,50 @@ pub(super) fn estimate_flat_row(
     }
 }
 
+#[inline]
+fn emit_row_key(prefix: &[u8; 5], encoded: &str, suffix: Option<&str>, emit: &mut dyn FnMut(&str)) {
+    let extra = suffix.map_or(0, |s| 1 + s.len());
+    let total = 5 + encoded.len() + extra;
+    if total <= 256 {
+        let mut buf = [0u8; 256];
+        buf[..5].copy_from_slice(prefix);
+        let mut pos = 5;
+        buf[pos..pos + encoded.len()].copy_from_slice(encoded.as_bytes());
+        pos += encoded.len();
+        if let Some(s) = suffix {
+            buf[pos] = b':';
+            pos += 1;
+            buf[pos..pos + s.len()].copy_from_slice(s.as_bytes());
+            pos += s.len();
+        }
+        if let Ok(key) = std::str::from_utf8(&buf[..pos]) {
+            emit(key);
+        }
+        return;
+    }
+    emit(&format_row_key(prefix[3] as char, encoded, suffix));
+}
+
 #[inline(never)]
-pub(super) fn resolve_flat_row_key(
+pub(super) fn emit_flat_row_key(
     host: &dyn ReviewHost,
     plan: &NarrowPlan,
     sid: &str,
     density: &str,
     flat_idx: usize,
-) -> Cow<'static, str> {
+    emit: &mut dyn FnMut(&str),
+) {
     let Some(entry) = plan.resolve(flat_idx) else {
-        return Cow::Owned(format!("nr-stale-{flat_idx}"));
+        opencode_ui::virtual_key::emit_index_key("nr-stale-", flat_idx, emit);
+        return;
     };
     match entry {
-        FlatEntry::Trigger { file_pos, .. } => Cow::Owned(format_row_key(
-            'h',
-            &plan.slots[file_pos].encoded,
-            Some(density),
-        )),
-        FlatEntry::Summary { file_pos, .. } => Cow::Owned(format_row_key(
-            's',
-            &plan.slots[file_pos].encoded,
-            Some(density),
-        )),
+        FlatEntry::Trigger { file_pos, .. } => {
+            emit_row_key(b"nr:h:", &plan.slots[file_pos].encoded, Some(density), emit);
+        }
+        FlatEntry::Summary { file_pos, .. } => {
+            emit_row_key(b"nr:s:", &plan.slots[file_pos].encoded, Some(density), emit);
+        }
         FlatEntry::DiffRow {
             file_pos,
             meta_idx,
@@ -353,8 +374,13 @@ pub(super) fn resolve_flat_row_key(
                 row_key_into(doc, row_idx, &mut buf)
             });
             match suffix {
-                Some(k) => Cow::Owned(format_row_key('d', enc, Some(k))),
-                None => Cow::Owned(format!("nr:d:{enc}:stale-{row_idx}")),
+                Some(k) => emit_row_key(b"nr:d:", enc, Some(k), emit),
+                None => {
+                    let mut stale_buf = [0u8; 32];
+                    let stale =
+                        opencode_ui::virtual_key::format_index_key(b"stale-", row_idx, &mut stale_buf);
+                    emit_row_key(b"nr:d:", enc, Some(stale.as_ref()), emit);
+                }
             }
         }
     }

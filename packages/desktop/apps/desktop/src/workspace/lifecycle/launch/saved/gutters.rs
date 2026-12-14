@@ -6,7 +6,9 @@
 //!
 //! Kept in the app's saved state (the boot record) with the saved session list (`saved_list`).
 
-use serde_json::{Value, json};
+use opencode_kit::json::lenient::{LenientString, lenient_arms, seq_visitor};
+use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde_json::json;
 
 use crate::App;
 
@@ -17,14 +19,56 @@ const KEY: &str = "rune.launch.gutters";
 /// left out, so the list doesn't grow with the sessions opened.
 const MOST: usize = 32;
 
+/// Zero-allocation strict JSON drain: uses `deserialize_any` so trailing elements reject lone
+/// surrogates and out-of-range numbers (`1e999`) identically to `serde_json::Value`.
+struct StrictIgnored;
+
+impl<'de> Deserialize<'de> for StrictIgnored {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            lenient_arms!(StrictIgnored, StrictIgnored);
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<StrictIgnored>()?.is_some() {}
+                Ok(StrictIgnored)
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<StrictIgnored, StrictIgnored>()?.is_some() {}
+                Ok(StrictIgnored)
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+/// Streams up to [`MOST`] string keys from the persisted `rune.launch.gutters` JSON array
+/// without building an intermediate `serde_json::Value` DOM, draining any remaining entries.
+struct SavedGutters(Vec<String>);
+
+seq_visitor!('de, SavedGutters, SavedGutters(Vec::new()), |seq| {
+    let mut keys = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(MOST));
+    while keys.len() < MOST {
+        let Some(LenientString(key)) = seq.next_element::<LenientString>()? else {
+            return Ok(SavedGutters(keys));
+        };
+        if let Some(key) = key {
+            keys.push(key);
+        }
+    }
+    while seq.next_element::<StrictIgnored>()?.is_some() {}
+    Ok(SavedGutters(keys))
+});
+
 /// Before the first frame: the containers that overflowed start with their gutter.
 pub(crate) fn restore(s: &App) {
     if !s.persists() {
         return;
     }
-    let Some(saved) = crate::storage::json(GLOBAL, KEY) else { return };
-    let keys = saved.as_array().into_iter().flatten().filter_map(Value::as_str).take(MOST).map(str::to_owned);
-    session_view::scroller::expect_overflow(keys);
+    let Some(raw) = crate::storage::text(GLOBAL, KEY) else { return };
+    let Ok(SavedGutters(keys)) = serde_json::from_str(&raw) else { return };
+    if !keys.is_empty() {
+        session_view::scroller::expect_overflow(keys);
+    }
 }
 
 /// Keeps which containers overflow now, for the next launch.

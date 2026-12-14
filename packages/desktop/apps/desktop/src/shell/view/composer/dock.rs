@@ -203,7 +203,8 @@ pub(super) fn composer_chrome_stamp_hash(s: &App) -> u64 {
 /// O(1)-when-empty stamp for composer attachments, uploads, quotes, context selections, and
 /// per-scope secret bars/chips. Returns `0` when all are empty so clean tabs hash identically.
 fn composer_attachments_stamp(s: &App, session_id: Option<&str>) -> u64 {
-    let attach = &*s.composer_ext.attach;
+    let queue_cell = s.composer_ext.attach.queue_tracked();
+    let attach = rune::Tracked::untracked(queue_cell);
     let uploads = attach.uploads.list();
     let quote_any = s.kernel.slots.untracked(&crate::quote::QUOTE).any();
     let secrets_ver = s.kernel.slots.version(&crate::session::composer::secrets::COMPOSER_SECRETS);
@@ -219,6 +220,8 @@ fn composer_attachments_stamp(s: &App, session_id: Option<&str>) -> u64 {
     let mut h = DefaultHasher::new();
     (
         1u8,
+        rune::Tracked::id(queue_cell),
+        rune::Tracked::version(queue_cell),
         rune::Tracked::id(&s.composer_ext.attach.store),
         rune::Tracked::version(&s.composer_ext.attach.store),
     )
@@ -228,35 +231,9 @@ fn composer_attachments_stamp(s: &App, session_id: Option<&str>) -> u64 {
     if !attach.files.is_empty() || !attach.paths.is_empty() {
         s.kernel.slots.untracked(&crate::queue::QUEUE_OPS).card.generation().hash(&mut h);
     }
-    attach.files.len().hash(&mut h);
-    for f in &attach.files {
-        (
-            crate::attachments::identity(f),
-            opencode_kit::prompt::inline_attachment_key(f),
-            f.name.as_str(),
-            f.mime.as_str(),
-            f.bytes.len(),
-            f.media.as_deref(),
-        )
-            .hash(&mut h);
-    }
-    attach.paths.len().hash(&mut h);
-    for p in &attach.paths {
-        (
-            opencode_kit::prompt::path_attachment_key(&p.path),
-            p.name.as_str(),
-            p.path.as_str(),
-            p.mime.as_str(),
-        )
-            .hash(&mut h);
-    }
-    attach.context.len().hash(&mut h);
-    for c in &attach.context {
-        (c.path.as_str(), c.start, c.end).hash(&mut h);
-    }
     uploads.len().hash(&mut h);
     for u in uploads {
-        (u.id.as_str(), u.name.as_str(), u.percent()).hash(&mut h);
+        (u.id.as_str(), u.percent()).hash(&mut h);
     }
     if quote_any {
         (true, s.kernel.slots.version(&crate::quote::QUOTE)).hash(&mut h);
@@ -344,7 +321,7 @@ fn composer_body_hash(s: &App, p: &Pal, pending_stamp: u64, chrome_stamp: u64) -
         (
             *s.kernel.slots.untracked(&crate::attachments::SHIFT_HELD),
             *s.kernel.slots.untracked(&crate::attachments::ALT_HELD),
-            crate::mentions::active(s),
+            crate::mentions::MentionsHost::mention_active(s),
             active_option,
         ),
         (

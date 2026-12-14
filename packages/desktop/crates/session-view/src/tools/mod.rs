@@ -21,6 +21,8 @@ mod lists;
 mod log;
 pub mod media;
 pub(crate) mod plain;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod save;
 pub mod script;
 pub mod secret;
 

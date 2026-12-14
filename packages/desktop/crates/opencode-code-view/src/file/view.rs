@@ -151,14 +151,14 @@ impl<S: 'static> CodeViewer<S> {
         let bands = count.div_ceil(crate::prepared::BAND_LINES as usize);
         let build_inner = inner.clone();
         let list = list
-            .virtual_rows(
+            .virtual_rows_key_with(
                 bands,
                 LINE_H * crate::prepared::BAND_LINES as f32,
-                move |s: &S, b| key_get(s).band_key(b),
+                move |s: &S, b, emit| key_get(s).emit_band_key(b, emit),
                 move |s: &S, b| build_inner.band(s, b),
             )
             .virtual_overscan(0.5, 0.25)
-            .virtual_rows_version((sticky_x, a11y_active, st.web_syntax_version()));
+            .virtual_rows_version((st.keys_rev, sticky_x, a11y_active, st.web_syntax_version()));
 
         let gutter_w = if wrap { 0.0 } else { inner.look.number_w(st.digits()) };
         let view_get = inner.v.get.clone();

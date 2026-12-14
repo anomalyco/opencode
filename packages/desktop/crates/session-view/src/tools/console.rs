@@ -414,7 +414,7 @@ fn syntax_theme_key(p: &Pal) -> u64 {
     h.finish()
 }
 
-fn cached_highlight_spans(p: &Pal, prefix: &str, lang: &'static str) -> (Rc<[Span]>, u64, u64) {
+fn cached_highlight_spans(p: &Pal, prefix: &str, lang: &'static str) -> Rc<[Span]> {
     ensure_highlight_rest_hook();
     let key = HighlightKey {
         lang,
@@ -442,7 +442,7 @@ fn cached_highlight_spans(p: &Pal, prefix: &str, lang: &'static str) -> (Rc<[Spa
         Some(Rc::clone(&cache[last].spans))
     });
     if let Some(spans) = hit {
-        return (spans, key.hash_fx, key.theme_key);
+        return spans;
     }
     let theme = super::diff::syntax(p);
     let hl = rune_kit::syntax::Highlighter::builtin().highlight(Some(lang), prefix);
@@ -462,12 +462,7 @@ fn cached_highlight_spans(p: &Pal, prefix: &str, lang: &'static str) -> (Rc<[Spa
             }
         });
     }
-    (spans, key.hash_fx, key.theme_key)
-}
-
-#[inline]
-fn chunk_key(i: usize) -> Cow<'static, str> {
-    Cow::Owned(i.to_string())
+    spans
 }
 
 fn exceeds_inline_console(raw: &str) -> bool {
@@ -540,7 +535,7 @@ fn highlighted_code<S: TimelineHost>(p: &Pal, raw: &str, lang: &'static str, lim
     }
     let trimmed = raw.strip_suffix('\n').unwrap_or(raw);
     let prefix = &trimmed[..trimmed.floor_char_boundary(limit.min(trimmed.len()))];
-    let (spans, hash_fx, theme_key) = cached_highlight_spans(p, prefix, lang);
+    let spans = cached_highlight_spans(p, prefix, lang);
     if !exceeds_inline_console(trimmed) {
         return text(trimmed.to_owned()).font(TOOL_CODE).color(p.text).spans_shared(spans).wrap_anywhere();
     }
@@ -552,13 +547,14 @@ fn highlighted_code<S: TimelineHost>(p: &Pal, raw: &str, lang: &'static str, lim
         .w_full()
         .key("code-rows")
         .growth(GrowthSpec::default())
-        .virtual_rows(
+        .virtual_rows_key_with(
             row_count,
             20.0 * VIRTUAL_CHUNK_LINES as f32,
-            |_: &S, i| chunk_key(i),
+            |_: &S, i, emit| opencode_ui::virtual_key::emit_index_key("", i, emit),
             move |_: &S, i| highlighted_chunk_row(&pal, &text_rc, &ends, &spans, i),
         )
-        .virtual_rows_version((trimmed.len(), row_count, hash_fx, theme_key))
+        .virtual_rows_version(())
+        .virtual_rows_append_only()
         .virtual_overscan(0.5, 0.25)
 }
 

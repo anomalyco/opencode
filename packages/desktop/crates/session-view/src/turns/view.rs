@@ -240,10 +240,10 @@ fn draw_group<S: TimelineHost>(
         let (row_keys, span, items) = (plan.clone(), turn, plan.clone());
         let group_marks = s.ends().recall.marks(&session);
         let list = chrome::group_rows_list_base(s.knobs(), win.settling_tail)
-            .virtual_rows(
+            .virtual_rows_key_with(
                 count,
                 36.0,
-                move |_: &S, j| row_keys.keys[skip + j].clone().into(),
+                move |_: &S, j, emit| emit(row_keys.keys[skip + j].as_str()),
                 move |s: &S, j| {
                     crate::style::set_sticky_top(top);
                     let _marks = crate::recall::enter(std::rc::Rc::clone(&group_marks));

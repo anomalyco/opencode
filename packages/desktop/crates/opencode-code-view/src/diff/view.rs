@@ -103,7 +103,19 @@ impl<S: 'static> DiffViewer<S> {
                 });
         }
         if let Some(notes) = self.notes.clone() {
-            let gutters: Vec<f32> = (0..st.files().len()).map(|f| dv.annotation_gutter_w(&st.state, f)).collect();
+            let gutters = match st.only() {
+                Some(active_f) => NoteGutters::Single {
+                    file: active_f,
+                    width: if active_f < st.files().len() {
+                        dv.annotation_gutter_w(&st.state, active_f)
+                    } else {
+                        0.0
+                    },
+                },
+                None => NoteGutters::All(
+                    (0..st.files().len()).map(|f| dv.annotation_gutter_w(&st.state, f)).collect(),
+                ),
+            };
             dv = bind_notes_hooks(dv, s, *p, get.clone(), notes, gutters);
         }
         let root = dv.build(s, &k);
@@ -167,7 +179,21 @@ fn bind_file_header<S: 'static>(dv: DiffView<S>, pal: Pal, get: Get<S>, get_mut:
     })
 }
 
-fn bind_notes_hooks<S: 'static>(dv: DiffView<S>, s: &S, pal: Pal, get: Get<S>, notes: Rc<dyn LineNotes<S>>, gutters: Vec<f32>) -> DiffView<S> {
+enum NoteGutters {
+    Single { file: usize, width: f32 },
+    All(Vec<f32>),
+}
+
+impl NoteGutters {
+    fn width(&self, file: usize) -> f32 {
+        match self {
+            Self::Single { file: active, width } => if *active == file { *width } else { 0.0 },
+            Self::All(gutters) => gutters.get(file).copied().unwrap_or(0.0),
+        }
+    }
+}
+
+fn bind_notes_hooks<S: 'static>(dv: DiffView<S>, s: &S, pal: Pal, get: Get<S>, notes: Rc<dyn LineNotes<S>>, gutters: NoteGutters) -> DiffView<S> {
     let quiet = notes.plus_quiet(s);
     let (sg, sn, cg, cn, mg, mn) = (get.clone(), notes.clone(), get.clone(), notes.clone(), get.clone(), notes.clone());
     dv.touch_select_code(true)
@@ -186,7 +212,7 @@ fn bind_notes_hooks<S: 'static>(dv: DiffView<S>, s: &S, pal: Pal, get: Get<S>, n
         })
         .marked_line(move |s: &S, f, side, line| (mg)(s).files().get(f).is_some_and(|file| mn.commented(s, file.path(), side, line)))
         .decorate_row(move |s: &S, meta: DiffRowMeta, row_el: El| {
-            decorate_notes_row::<S>(s, &pal, (get)(s), notes.as_ref(), meta, gutters.get(meta.file).copied().unwrap_or(0.0), row_el)
+            decorate_notes_row::<S>(s, &pal, (get)(s), notes.as_ref(), meta, gutters.width(meta.file), row_el)
         })
 }
 

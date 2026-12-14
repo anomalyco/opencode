@@ -79,12 +79,12 @@ pub struct RewindState {
     /// The message whose menu is open: `(session_id, message_id)`.
     pub menu: Option<(String, String)>,
     /// Each session's rewinds, undos and redos (`machine.rs`).
-    sessions: HashMap<String, SessionRevert>,
+    pub(crate) sessions: HashMap<String, SessionRevert>,
     /// Each session's prompt on its way back after a Stop (`take_back.rs`).
-    taking: Vec<take_back::TakeBack>,
+    pub(crate) taking: Vec<take_back::TakeBack>,
     /// Failed step keys (`{session_id}:{assistant_id}:{created_ms}`) whose prompt was already
     /// recalled on a limit/Go refusal.
-    recalled: HashSet<String>,
+    pub(crate) recalled: HashSet<String>,
 }
 
 impl RewindState {

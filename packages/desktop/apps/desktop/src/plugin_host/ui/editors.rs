@@ -191,11 +191,11 @@ pub fn take_pasted(plugin: &str, index: usize) -> bool {
 }
 
 pub fn is_composing(app: &App, plugin: &str, index: usize) -> bool {
-    app.plugins.editors.borrow().get(plugin, index).is_some_and(|t| t.preedit().is_some())
+    rune::Tracked::untracked(&app.plugins).editors.borrow().get(plugin, index).is_some_and(|t| t.preedit().is_some())
 }
 
 fn with<R>(f: impl FnOnce(&Editors) -> R) -> Option<R> {
-    cx::with_app(|app| f(&app.plugins.editors))
+    cx::with_app(|app| f(&rune::Tracked::untracked(&app.plugins).editors))
 }
 
 /// Makes field `index` of `plugin` if this window has none yet.
@@ -216,7 +216,7 @@ pub fn version(plugin: &str, index: usize) -> f64 {
 }
 
 pub fn version_in(app: &App, plugin: &str, index: usize) -> u64 {
-    app.plugins.editors.borrow().version(plugin, index)
+    rune::Tracked::untracked(&app.plugins).editors.borrow().version(plugin, index)
 }
 
 fn version_of(edit: Option<&TextEdit>) -> u64 {
@@ -349,7 +349,7 @@ pub fn redo(plugin: &str, index: usize) -> bool {
 /// Returns `(start, end, len, composing, focused)` in UTF-8 bytes for `plugin`'s editor `index`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn selection_in(app: &App, plugin: &str, index: usize) -> (usize, usize, usize, bool, bool) {
-    let editors = app.plugins.editors.borrow();
+    let editors = rune::Tracked::untracked(&app.plugins).editors.borrow();
     editors.get(plugin, index).map_or((0, 0, 0, false, false), |t| {
         (t.anchor.min(t.focus), t.anchor.max(t.focus), t.text.len(), t.preedit().is_some(), t.focused)
     })
@@ -361,12 +361,12 @@ pub fn focused(plugin: &str, index: usize) -> bool {
 
 /// Whether field `index` of `plugin` has the keyboard.
 pub fn focused_in(app: &App, plugin: &str, index: usize) -> bool {
-    app.plugins.editors.borrow().get(plugin, index).is_some_and(|t| t.focused)
+    rune::Tracked::untracked(&app.plugins).editors.borrow().get(plugin, index).is_some_and(|t| t.focused)
 }
 
 /// Whether any plugin field in this window has the keyboard.
 pub fn any_focused(app: &App) -> bool {
-    app.plugins.editors.borrow().any_focused()
+    rune::Tracked::untracked(&app.plugins).editors.borrow().any_focused()
 }
 
 /// Whether one of `plugin`'s fields has the keyboard.
@@ -380,12 +380,12 @@ pub fn get_mut<'a>(app: &'a mut App, plugin: &str, index: usize) -> &'a mut Text
 }
 
 pub fn text_in(app: &App, plugin: &str, index: usize) -> String {
-    app.plugins.editors.borrow().get(plugin, index).map(|t| t.text.clone()).unwrap_or_default()
+    rune::Tracked::untracked(&app.plugins).editors.borrow().get(plugin, index).map(|t| t.text.clone()).unwrap_or_default()
 }
 
 /// Hash of field `index` of `plugin`'s text without allocating a key or cloning the text buffer.
 pub fn text_hash_in(app: &App, plugin: &str, index: usize) -> u64 {
-    app.plugins.editors.borrow().text_hash(plugin, index)
+    rune::Tracked::untracked(&app.plugins).editors.borrow().text_hash(plugin, index)
 }
 
 /// A plugin's field took an edit (a press focuses it, keys type in it): when its plugin's tab is the one a

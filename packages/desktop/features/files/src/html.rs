@@ -11,7 +11,6 @@ mod entities;
 mod parse;
 mod style;
 
-use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -424,10 +423,10 @@ pub(crate) fn view<H: 'static>(
             .max_w(READ_MAX_W)
             .selection_group(true)
             .growth(GrowthSpec::default())
-            .virtual_rows(
+            .virtual_rows_key_with(
                 doc.items.len(),
                 ITEM_EST_H,
-                |_: &H, n| Cow::Owned(item_key(n)),
+                |_: &H, n, emit| opencode_ui::virtual_key::emit_index_key("html-item-", n, emit),
                 move |_: &H, n| {
                     doc_v.items.get(n).map_or_else(el, |item| {
                         col().w_full().child(paint_item(&pal, &doc_v, item, &marks))
