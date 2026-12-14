@@ -467,30 +467,24 @@ pub(crate) struct Footer {
 }
 
 impl Footer {
-    // Two stacked touch targets, the lane gap, the space between them and shadow.
-    fn cover() -> f32 { crate::jump::lane(true) + 8.0 + crate::jump::chip_height() + 8.0 }
-
     pub(crate) fn new() -> Self {
         Self { down: rune::Live::new([0.0; 2]), up: rune::Live::new([0.0; 2]) }
     }
 
-    pub(crate) fn sync(&self, edge: f32, top: f32, quiet: bool) {
-        let extra = if top > 0.0 { (top + 8.0 - edge).max(0.0) } else { 0.0 };
-        for (live, dy) in [(&self.down, extra), (&self.up, -extra)] {
-            if quiet { live.snap([0.0, dy]); } else { live.set([0.0, dy]); }
+    pub(crate) fn sync(&self, clearance: f32, snap: bool, hold: f32) {
+        let old = self.down.get()[1];
+        if !snap && old == clearance { return; }
+        for (live, sign) in [(&self.down, 1.0), (&self.up, -1.0)] {
+            let to = [0.0, sign * clearance];
+            if snap {
+                live.snap(to);
+            } else if clearance < old {
+                // Let a departing button fade before reclaiming its space.
+                live.pulse(live.get(), to, std::time::Duration::from_secs_f32(hold));
+            } else {
+                live.set(to);
+            }
         }
-    }
-
-    pub(crate) fn controls(&self, lane: El, overlay: Option<El>, edge: f32) -> El {
-        // A newly mounted pill may already be at its final position. Reveal its
-        // paint and hits only as the footer clears it, without moving the pill.
-        let slide = opencode_ui::roll::SLIDE;
-        let cover = Self::cover();
-        col().pin(Some(0.0), None, Some(0.0), Some(-cover))
-            .h(cover + edge).clip_y().wheel_passes_below().live_offset(self.up.smooth(slide))
-            .child(col().pin(Some(0.0), None, Some(0.0), Some(cover))
-                .h(cover).wheel_passes_below().live_offset(self.down.smooth(slide))
-                .child(lane).children(overlay))
     }
 }
 
@@ -556,14 +550,15 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, shown: &st
     let mut body = col();
     if open || shutting {
         let footer = crate::jump::footer(s, session);
-        let inset = (crate::jump::fade(s, 0.0) - bottom_pad).max(0.0);
-        let slide = opencode_ui::roll::SLIDE;
-        body = body.live_offset(footer.down.smooth(slide));
-        clip = clip.live_offset(footer.up.smooth(slide));
-        band = band.live_offset(footer.up.smooth(slide));
+        let motion = |live: &rune::Live<[f32; 2]>| {
+            live.smooth(rune::Spring::new(0.12, 0.0)).rest(opencode_ui::roll::SLIDE)
+        };
+        body = body.live_offset(motion(&footer.down));
+        clip = clip.live_offset(motion(&footer.up));
+        band = band.live_offset(motion(&footer.up));
         // One sticky transform: the skirt starts at the band's bottom even on the very
         // first point of travel. Only the veil fades; the mask must stay opaque.
-        let cover = Footer::cover();
+        let cover = crate::jump::prompt_clearance() + 8.0;
         let skirt = backing(surface)
             .key("fold-skirt")
             .pin(Some(0.0), None, Some(0.0), Some(-cover))
@@ -571,7 +566,8 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, shown: &st
             .stuck_reveal(0.001);
         // The shrinking fold fade travels past the backing as soon as the band pins.
         // Cover just the cut on that first point; let the wider veil ease in as before.
-        band = band.sticky_bottom(inset)
+        // Measure from the hit target; its bottom padding can sit in the fade.
+        band = band.sticky_bottom(-bottom_pad)
             .child(veil(surface, VEIL, 0.0).key("fold-veil").stuck_reveal(SETTLE))
             .child(veil(surface, 6.0, OVERLAP).key("fold-edge").stuck_reveal(1.0))
             .child(skirt);

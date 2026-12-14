@@ -496,7 +496,7 @@ fn floating_fit<S: TimelineHost>(s: &S, pills_key: Option<&str>, style: styles::
     (offset, room)
 }
 
-/// Also used by eager timelines, which build the prompt before the overlay.
+/// Eager timelines build the prompt before the overlay; virtual rows can build it after.
 pub(crate) fn footer<S: TimelineHost>(s: &S, id: &str) -> crate::fold::Footer {
     let ends = s.ends();
     let mut looks = ends.looks.borrow_mut();
@@ -504,18 +504,9 @@ pub(crate) fn footer<S: TimelineHost>(s: &S, id: &str) -> crate::fold::Footer {
     looks.entry(id.to_owned()).or_insert_with(|| Look::new(ends.is_far_untracked(id), rise(s))).footer.clone()
 }
 
-/// Maximum resting clearance for the scroll tail, independent of the jump threshold.
-pub(crate) fn prompt_clearance<S: TimelineHost>(s: &S, session: &str) -> f32 {
-    let style = styles::JumpStyle::from_knob(s.knobs().get(&JUMP_STYLE));
-    let lift = match styles::placement(style) {
-        styles::Placement::Floating { lift } => {
-            let pills = s.ends().recall.marks(session).has_activity_lane().then(|| format!("activity-pills-{session}"));
-            floating_fit(s, pills.as_deref(), style, lift).0.unwrap_or(GAP)
-        }
-        styles::Placement::ComposerRim { .. } => styles::TAB_DETACHED_LIFT + styles::TAB_H + 6.0,
-    };
-    (lift + chip_height()).max(fade(s, 0.0))
-}
+/// Scroll range must let the last prompt clear even stacked controls without
+/// changing the height of the timeline as pills arrive or the button fades.
+pub(crate) fn prompt_clearance() -> f32 { styles::crowded_lift() + chip_height() }
 
 /// Reserve `top` points above the scroll for the stationary session header,
 /// its 16 pt gradient (`session-identity-header.tsx:61-64`) and the scrollbar.
@@ -626,10 +617,6 @@ pub fn over_scroll_counted<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fad
     let quiet = quiet(s);
     show_look(s, id, shown);
     let (target, session) = (format!("scroll-{id}"), id.to_owned());
-    // Only mounting or unmounting an open or closing prompt changes this
-    // read. Its height, scroll position and sticky displacement never do.
-    let folding = s.expanded().session_stamp(id) != (0, 0)
-        && rune::memo::layout_in_with(&target, "fold-veil", |_| ()).is_some();
     let style = styles::JumpStyle::from_knob(s.knobs().get(&JUMP_STYLE));
     let executing = s.is_session_executing(id);
     let rim_attached = matches!(styles::placement(style), styles::Placement::ComposerRim { .. }) && s.composer_rim_card();
@@ -723,39 +710,43 @@ pub fn over_scroll_counted<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fad
     let next_centre = was_centre.sync(&look.centre_lift, centre_dy.filter(|_| shown), quiet, room);
     look.lifts.set((next_lane, next_centre));
 
-    let activity_lane = row().key("jump-lane")
-        .pin(Some(0.0), None, Some(0.0), Some(GAP))
-        .px(DOCK_SIDE).center()
-        .live_offset(look.lane_lift.smooth_with(opencode_ui::roll::SLIDE))
-        .child(activity);
-    let edge = fade(s, 0.0);
-    if room != Fit::Measuring || !shown {
-        // Use the same lifts as the actual controls. A provisional fit holds
-        // their previous positions, never the estimate for a crowded lane.
-        let pills = if has_pills { GAP - look.lane_lift.get()[1] + chip_height() } else { 0.0 };
+    // Reuse the resolved overlay geometry. A provisional crowded fit doesn't
+    // move the footer, and crossing the jump threshold doesn't rebuild rows.
+    if room != Fit::Measuring {
+        let pills = if has_pills { pills_bottom + chip_height() } else { 0.0 };
         let jump = match styles::placement(style) {
             _ if !shown => 0.0,
             styles::Placement::ComposerRim { .. } =>
                 styles::TAB_H + if rim_attached { 0.0 } else { styles::TAB_DETACHED_LIFT },
-            _ if centre_dy.is_some() => styles::LIFT_DEFAULT - look.centre_lift.get()[1] + chip_height(),
-            _ => lane(true),
+            _ => centre_dy.map_or(GAP, |dy| styles::LIFT_DEFAULT - dy) + chip_height(),
         };
-        look.footer.sync(edge, pills.max(jump), quiet);
+        let controls = pills.max(jump);
+        let clearance = fade(s, 0.0).max(if controls > 0.0 { controls + 8.0 } else { 0.0 });
+        let hold = if shown { 0.0 } else { s.knobs().get(&crate::knobs::JUMP_OUT) };
+        look.footer.sync(clearance, quiet || was_lane == LiftSlot::Unmounted, hold);
     }
-    let area = col()
+
+    col()
         .key("timeline-area")
         .grow(1.0)
         .shrink()
         .min_h(0.0)
         .w_full()
-        .child(scroll_fade);
-    let area = if folding {
-        area.child(look.footer.controls(activity_lane, overlay, edge))
-    } else {
-        area.child(activity_lane).children(overlay)
-    };
-
-    area
+        // Its own bottom fade, a fixed one around the scroll's (which a wider one outranks):
+        // under the timeline's last row at its end there's only padding.
+        // Rune's scroll bar, under the jump button and pills, which keep their presses where
+        // they overlap it.
+        .child(scroll_fade)
+        .child(
+            row()
+                .key("jump-lane")
+                .pin(Some(0.0), None, Some(0.0), Some(GAP))
+                .px(DOCK_SIDE)
+                .center()
+                .live_offset(look.lane_lift.smooth_with(opencode_ui::roll::SLIDE))
+                .child(activity),
+        )
+        .children(overlay)
         // Over the timeline's top edge, not in it: a row there would move what's on screen.
         .children((s.loading_older(id) && !s.ends().at_end(id) && !s.ends().due(id)).then(|| {
             row()

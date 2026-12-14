@@ -287,7 +287,7 @@ pub fn user_bubble<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, bod
 /// Keep the fade clear even without a Working lane. An expanded final prompt needs
 /// enough room to scroll its last line clear of Show less; a pending caption
 /// already supplies some of that space.
-pub(super) fn fade_floor<S: TimelineHost>(s: &S, session: &str, specs: &super::Projection, lane: f32) -> f32 {
+pub(super) fn fade_floor<S: TimelineHost>(s: &S, specs: &super::Projection, lane: f32) -> f32 {
     let floor = crate::jump::fade(s, crate::jump::lane(true).max(lane));
     let mut tail = (0..specs.len()).rev().filter_map(|i| specs.get(i));
     let Some(last) = tail.next() else { return floor };
@@ -298,7 +298,7 @@ pub(super) fn fade_floor<S: TimelineHost>(s: &S, session: &str, specs: &super::P
     };
     let Some(id) = row.and_then(|r| r.key.strip_prefix("u-")) else { return floor };
     if s.fold_user_messages() && s.expanded().get_prefixed(crate::fold::KEY_PREFIX, id).is_some() {
-        floor.max(crate::jump::prompt_clearance(s, session) - extra)
+        floor.max(crate::jump::prompt_clearance() - extra)
     } else {
         floor
     }
