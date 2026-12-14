@@ -114,24 +114,19 @@ fn anchored_uid_index(members: &[String], after_uids: &[String], orig_member_ind
     orig_member_index.min(members.len())
 }
 
-/// Returns `s.tabs` merged with any open session tabs detached for pending (uncommitted) deletes,
+/// Returns `s.tabs` merged with any open session tabs detached for unsent (undo-window) deletes,
 /// in their original order, so an unrelated `save_tabs()` during the 8 s undo window preserves
-/// pending-delete tabs across crashes/restarts until `on_sessions_removed` commits the deletion.
+/// surviving tabs across crashes/restarts. Already-committed `in_flight` deletes are excluded so
+/// clean close/quit (which commits pending undos before flushing tabs) never writes deleted tabs
+/// back to disk.
 pub(crate) fn tabs_with_pending_deletes<'a>(s: &'a App) -> Cow<'a, [Tab]> {
     let mut pending: Vec<(&'a ClosedTab, &'a [String])> = Vec::new();
-    let slot = s.kernel.slots.untracked(&DELETED_TABS);
-    for (_, _, tabs) in &slot.in_flight {
-        for item in tabs {
-            if let DeletedTab::Tab { entry, after_uids, .. } = item {
-                pending.push((entry, after_uids.as_slice()));
-            }
-        }
-    }
     crate::undo::visit_pending_deleted_tabs(s, |item| {
         if let DeletedTab::Tab { entry, after_uids, .. } = item {
             pending.push((entry, after_uids.as_slice()));
         }
     });
+    let slot = s.kernel.slots.untracked(&DELETED_TABS);
     for item in &slot.staged {
         if let DeletedTab::Tab { entry, after_uids, .. } = item {
             pending.push((entry, after_uids.as_slice()));
