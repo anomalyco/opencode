@@ -549,6 +549,26 @@ export interface UI {
 /** Inline math's TeX, without delimiters, as one row of text; undefined shows the TeX as typed. */
 export type InlineMathRenderer = (tex: string) => string | undefined
 
+/** What the TUI tells a preprocessor about the text it hands it. */
+export interface MarkdownPreprocessorInput {
+  /** Whether the text is still streaming, so a transform that changes its length can wait for the final text. */
+  readonly streaming: boolean
+  /** The session the text belongs to. */
+  readonly sessionID?: string
+  readonly messageID?: string
+  /** The part the text comes from, when it is one part of a message. */
+  readonly partID?: string
+}
+
+/**
+ * Rewrites Markdown just before the TUI draws it, leaving the stored text untouched.
+ * Returns the transformed text, or nothing to keep the text it was given.
+ */
+export type MarkdownPreprocessor = (
+  text: string,
+  input: MarkdownPreprocessorInput,
+) => string | undefined | void
+
 export interface Context {
   readonly options: Readonly<Record<string, any>>
   readonly location: LocationRef | undefined
@@ -566,6 +586,12 @@ export interface Context {
      * code-block renderer. The last plugin to register wins. The returned function unregisters it.
      */
     registerInlineMathRenderer(render: InlineMathRenderer): () => void
+    /**
+     * Transforms Markdown at render time, in registration order. It reaches assistant text parts, compaction
+     * summaries, and the `/btw` answer; reasoning parts and the mini-mode scrollback still render raw text.
+     * A preprocessor that throws is logged once and skipped. Returns a function that unregisters it.
+     */
+    registerPreprocessor(preprocess: MarkdownPreprocessor): () => void
   }
   readonly keymap: Keymap
   readonly storage: Storage

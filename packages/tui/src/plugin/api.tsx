@@ -18,6 +18,7 @@ import type {
   Dialog,
   DialogSelectOptions,
   InlineMathRenderer,
+  MarkdownPreprocessor,
   Page,
   SlotClaim,
   SlotMap,
@@ -62,7 +63,7 @@ export type RegisteredSlot = {
 
 const placements = ["prepend", "append", "before", "after", "replace"] as const satisfies readonly PlacementKind[]
 
-export type RegistryKind = "routes" | "slots" | "markdown" | "inlineMath"
+export type RegistryKind = "routes" | "slots" | "markdown" | "inlineMath" | "preprocessors"
 
 /** The one name a plugin's inline math renderer registers under. */
 export const INLINE_MATH = "math"
@@ -76,6 +77,7 @@ export type Registry = {
   set(kind: "slots", name: string, claim: RegisteredSlot): void
   set(kind: "markdown", name: string, render: MarkdownCodeBlockRenderer): void
   set(kind: "inlineMath", name: typeof INLINE_MATH, render: InlineMathRenderer): void
+  set(kind: "preprocessors", name: string, preprocess: MarkdownPreprocessor): void
   remove(kind: RegistryKind, name: string): void
   active(): boolean
 }
@@ -120,6 +122,7 @@ export function createPluginContext(input: {
   input.owned.push(async () => host.panel?.release(input.id))
   let context: Context
   let claims = 0
+  let preprocessors = 0
   // Every dialog and registered render is wrapped so plugin components can
   // reach their own context through usePlugin().
   const provide = (render: () => JSX.Element) => (
@@ -204,6 +207,11 @@ export function createPluginContext(input: {
         if (input.registry.has("inlineMath", INLINE_MATH)) throw new Error("Inline math renderer already registered")
         input.registry.set("inlineMath", INLINE_MATH, render)
         return registration("inlineMath", INLINE_MATH)
+      },
+      registerPreprocessor(preprocess) {
+        const name = `p${++preprocessors}`
+        input.registry.set("preprocessors", name, preprocess)
+        return registration("preprocessors", name)
       },
     },
     keymap: {

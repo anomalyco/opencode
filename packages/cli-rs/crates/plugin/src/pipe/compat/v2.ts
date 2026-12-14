@@ -1459,6 +1459,11 @@ export function context(base: Base, carrier: Carrier) {
           if (codeBlocks.delete(name)) end()
         }
       },
+      // Native renders Markdown in Rust, so it has no place to run a plugin's text transform.
+      registerPreprocessor() {
+        unsupported("markdown.registerPreprocessor")
+        return () => {}
+      },
     },
     keymap: {
       // Track the layer factory so its commands and enabled state can change after registration.
