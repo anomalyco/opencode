@@ -113,14 +113,14 @@ impl App {
             let tab = self.tabs.remove(i);
             self.notify_tab_closed_groups(&tab);
             match tab.kind {
-                crate::tabs::TabKind::Session => closed_sessions.push((tab.server, tab.id)),
+                crate::tabs::TabKind::Session => closed_sessions.push(tab.into_server_id()),
                 crate::tabs::TabKind::Draft => {
                     self.kernel.slots.get_mut(&crate::restore::RESTORE).clear_draft_memory(&tab.id);
                     self.kernel
                         .slots
                         .get_mut(&crate::add_menu::ADD_MENU)
                         .park(tab.id.clone(), session_view::composer::mode::Mode::Normal);
-                    removed_drafts.push(tab.id);
+                    removed_drafts.push(tab.into_id());
                 }
             }
         }

@@ -211,6 +211,7 @@ pub(super) struct TabMeta<'a> {
     pub mark: Option<TabItemStatus>,
     pub muted: bool,
     pub marked: bool,
+    pub menu_open: bool,
     pub routed: bool,
     pub on_shelf: bool,
 }
@@ -225,7 +226,8 @@ fn compute_tab_meta<'a>(
     let face = tab_face(s, t);
     let tgt = target(s, t);
     let multi = ctx.sel_on && super::sidebar::selection::is_selected(s, &format!("tab:{uid}"));
-    let marked = ctx.menu_on == Some(&tgt) || multi;
+    let menu_open = ctx.menu_on == Some(&tgt);
+    let marked = menu_open || multi;
     let mark = status(s, t);
     let muted = !draft
         && crate::session_menu::preferences::muted(&t.server, &t.id)
@@ -233,7 +235,7 @@ fn compute_tab_meta<'a>(
     let routed =
         !draft && ctx.routed_session.is_some_and(|(server, root)| *server == t.server && root == t.id);
     let on_shelf = routed && ctx.routed_on_shelf;
-    TabMeta { face, target: tgt, mark, muted, marked, routed, on_shelf }
+    TabMeta { face, target: tgt, mark, muted, marked, menu_open, routed, on_shelf }
 }
 
 /// Checks whether a cross-window drag is hovering over `tab_drag` without cloning an idle
@@ -310,13 +312,14 @@ fn strip_memo_ver(
             tab_i,
             t.uid_str(),
             t.is_draft(),
+            t.server.as_str(),
             shortcut,
             hide_av,
             lbl,
             m.face.title.as_ref(),
             m.face.dir,
             project_key,
-            (m.mark, m.muted, m.marked, m.routed, m.routed.then_some(m.on_shelf)),
+            (m.mark, m.muted, m.marked, m.menu_open, m.routed, m.routed.then_some(m.on_shelf)),
         )
             .hash(&mut h);
     }
@@ -338,7 +341,7 @@ fn strip(
 ) -> El {
     // Every server's tabs mix in one strip, each named by its `Tab::uid`.
     let settings_open = s.settings_open();
-    let current = if settings_open { None } else { s.current_tab() };
+    let current = if settings_open { None } else { s.current_tab_str() };
     let vertical = orientation == TabOrientation::Vertical;
     let tabs_ref: &[crate::tabs::Tab] = &*s.tabs;
     let tabs_cell = rune::Tracked::id(&s.tabs);
@@ -356,7 +359,7 @@ fn strip(
     let banded = tabs_len > rune_kit::shell::BAND_PAST;
     let menus = s.kernel.slots.get(&crate::session_menu::MENUS);
     let previewed = banded.then(|| s.previewed_tab()).flatten();
-    let active_index = current.as_deref().and_then(|cur| {
+    let active_index = current.and_then(|cur| {
         indices.iter().filter_map(|&i| tabs_ref.get(i)).position(|t| t.uid_str() == cur)
     });
     let show_hints = crate::tab_hints::shown(s);
@@ -426,12 +429,15 @@ fn strip(
         }
         .to_bits()
     });
+    let menu_owner_idx = menus.on.as_ref().filter(|m| m.spot == Spot::Tab).and_then(|on| {
+        indices.iter().filter_map(|&i| tabs_ref.get(i)).position(|t| t.id == on.id && t.server == on.server)
+    });
     let gate = can_memo_strip.then(|| {
         cache::gate_key(
-            s, tabs_ver, routed_on_shelf, settings_open, vertical, track_layout, viewport_bits,
-            has_trailing, keymap_ver, width_lock_bits, sidebar_w_bits, pal_key, icons_ver,
-            scale_bits, locale_id, active_index, switching, spring, show_hints, sel_on, sel_mod,
-            sel_active, hide_avatars, can_tear, touch_controls, hover_none,
+            s, tabs_ver, menu_owner_idx, routed_on_shelf, settings_open, vertical, track_layout,
+            viewport_bits, has_trailing, keymap_ver, width_lock_bits, sidebar_w_bits, pal_key,
+            icons_ver, scale_bits, locale_id, active_index, switching, spring, show_hints, sel_on,
+            sel_mod, sel_active, hide_avatars, can_tear, touch_controls, hover_none,
         )
     });
     let cached = cache::lookup(
@@ -496,7 +502,7 @@ fn strip(
             .map(|(idx, t)| {
                 let uid = t.uid_str();
                 let keep = banded && match metas.as_deref() {
-                    Some(all) => menus.on.as_ref() == Some(&all[idx].target) || previewed == Some(uid),
+                    Some(all) => all[idx].menu_open || previewed == Some(uid),
                     None => {
                         let on = menus.on.as_ref().is_some_and(|m| m.spot == Spot::Tab && m.id == t.id && m.server == t.server);
                         on || (renaming_any && menus.renames(&target(s, t))) || previewed == Some(uid)
@@ -540,7 +546,7 @@ fn strip(
                     ctx,
                 )
             })
-            .active(current.as_deref())
+            .active(current)
             .viewport_width(viewport)
             .fill(p.bg_deep)
             .close_icon(&ic::XMARK_SMALL)

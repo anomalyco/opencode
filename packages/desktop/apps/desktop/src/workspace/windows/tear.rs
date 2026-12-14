@@ -355,7 +355,7 @@ mod native {
             for sid in moved_sids {
                 self.close_browser_tabs_for_session(&sid);
             }
-            let id = self.tabs.remove(i).id;
+            let id = self.tabs.remove(i).into_id();
             self.leave_session_queue_edit(&id);
             self.kernel.slots.get_mut(&crate::restore::RESTORE).clear_draft_memory(&id);
             self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).park(id, session_view::composer::mode::Mode::Normal);

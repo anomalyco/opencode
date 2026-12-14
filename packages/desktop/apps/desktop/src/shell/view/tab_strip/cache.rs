@@ -52,6 +52,7 @@ pub(super) struct StripGateKey {
     pending_ver: CellVer,
     requests_extra: Option<RequestsExtraVer>,
     menus_ver: CellVer,
+    menu_owner_idx: Option<usize>,
     prefs_gen: u64,
     unread_gen: u64,
     sel_ver: Option<CellVer>,
@@ -117,6 +118,7 @@ pub(super) struct LookupHit {
 pub(super) fn gate_key(
     s: &App,
     tabs_ver: u64,
+    menu_owner_idx: Option<usize>,
     routed_on_shelf: bool,
     settings_open: bool,
     vertical: bool,
@@ -161,6 +163,7 @@ pub(super) fn gate_key(
             sidebar_inbox: cell_ver(s.sidebar_inbox.state_tracked()),
         }),
         menus_ver: slot_ver(s, &crate::session_menu::MENUS),
+        menu_owner_idx,
         prefs_gen: crate::session_menu::preferences::current_generation(),
         unread_gen: crate::session_menu::unread::current_generation(),
         sel_ver: sel_on.then(|| slot_ver(s, &sidebar::selection::SIDEBAR_SELECTION)),
