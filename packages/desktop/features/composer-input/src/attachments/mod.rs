@@ -259,17 +259,8 @@ impl<C> Attach<C> {
     }
 }
 
-/// Source for a server upload fallback when an inline candidate turns out to be oversized or
-/// mislabeled audio.
-pub enum FallbackUploadSource {
-    /// Entire file was already read into memory (for example, mislabeled audio `<= MAX_BYTES`).
-    Bytes(Vec<u8>),
-    /// File exceeded `MAX_BYTES`; stream from the original handle in the upload worker.
-    Handle(rune::FileHandle),
-}
-
-/// What an upload's copy or async file-handle read reports to the window: upload progress/answer
-/// (`Err(None)` when stopped), inline read completion, upload fallback, or read failure.
+/// What an upload's copy or async file-handle batch reports to the window: upload progress/answer
+/// (`Err(None)` when stopped), inline read completion, dynamic upload registration, or read error.
 pub enum Copied {
     Progress(Attempt, u64, u64),
     Done(Attempt, Result<PathAttachment, Option<Failed>>),
@@ -279,22 +270,27 @@ pub enum Copied {
         draft: Option<String>,
         attachment: Attachment,
     },
-    /// An async pathless handle must be uploaded to the remote server in selection order.
-    FallbackUpload {
-        server: ServerKey,
-        draft: Option<String>,
+    /// Registers an upload entry started mid-batch (oversized unknown-size or mislabeled audio).
+    BeginUpload {
+        attempt: Attempt,
+        id: String,
         name: String,
         mime: String,
-        known_mime: Option<String>,
-        source: FallbackUploadSource,
+        size: u64,
+        stop: Arc<AtomicBool>,
+        tag: String,
+        server: ServerKey,
+        draft: Option<String>,
     },
+    /// An async pathless handle required server upload while no live server was connected.
+    UploadUnavailable,
     /// An async pathless handle read failed before attaching.
     ReadFailed {
         name: String,
         error: String,
     },
-    /// Worker exited unexpectedly (for example, unwind) before settling `usize` queued reads.
-    ReadAborted(usize),
+    /// Settles `usize` queued pathless batch items (normal upload completion or worker unwind).
+    BatchSettled(usize),
 }
 
 /// Structured classification for an upload failure so auth/SSO refusals trigger server recovery.

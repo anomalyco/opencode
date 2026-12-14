@@ -47,13 +47,23 @@ impl App {
             crate::status_toast::say(self, opencode_i18n::t!("rune.send.uploading.title"), opencode_i18n::t!("rune.send.uploading.description"));
             return;
         }
-        if !self.kernel.slots.get(&crate::add_menu::ADD_MENU).shell() && self.composer_ext.attach.has_pending_reads() {
-            crate::status_toast::say(
-                self,
-                opencode_i18n::t!("rune.send.loadingAttachments.title"),
-                opencode_i18n::t!("rune.send.loadingAttachments.description"),
-            );
-            return;
+        if !self.kernel.slots.get(&crate::add_menu::ADD_MENU).shell() {
+            if self.composer_ext.attach.has_pending_reads() || self.has_pending_draft_blobs() {
+                crate::status_toast::say(
+                    self,
+                    opencode_i18n::t!("rune.send.loadingAttachments.title"),
+                    opencode_i18n::t!("rune.send.loadingAttachments.description"),
+                );
+                return;
+            }
+            if !self.composer_ext.attach.uploads.is_empty() {
+                crate::status_toast::say(
+                    self,
+                    opencode_i18n::t!("rune.send.uploading.title"),
+                    opencode_i18n::t!("rune.send.uploading.description"),
+                );
+                return;
+            }
         }
         // An undo of a queued prompt holds the submit; a queued prompt open in the composer goes
         // back to the queue (Return / Alt+Return) or steers (Mod+Return) instead of a new send
@@ -149,6 +159,14 @@ impl App {
                 self,
                 opencode_i18n::t!("rune.send.loadingAttachments.title"),
                 opencode_i18n::t!("rune.send.loadingAttachments.description"),
+            );
+            return;
+        }
+        if clear_draft && !self.composer_ext.attach.uploads.is_empty() {
+            crate::status_toast::say(
+                self,
+                opencode_i18n::t!("rune.send.uploading.title"),
+                opencode_i18n::t!("rune.send.uploading.description"),
             );
             return;
         }

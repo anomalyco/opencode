@@ -51,6 +51,8 @@ pub enum Uploads {
 
 pub enum Event<'a> {
     Started { id: &'a str, name: &'a str, mime: &'a str, size: u64 },
+    /// Like [`Self::Started`], using a caller-reserved [`Attempt`] for sequential batch fallbacks.
+    StartedWithAttempt { attempt: Attempt, id: &'a str, name: &'a str, mime: &'a str, size: u64 },
     /// The body has gone this far out of `total` bytes by `now` (`upload.progress`).
     Progress { attempt: Attempt, loaded: u64, total: u64, now: f64 },
     Succeeded { attempt: Attempt },
@@ -119,6 +121,13 @@ pub fn step(seq: &mut Seq, state: &mut Uploads, event: Event<'_>) -> Effects<Eff
             Effects::one(Effect::Run(attempt))
         }
         Event::Started { .. } => Effects::none(),
+        Event::StartedWithAttempt { attempt, id, name, mime, size }
+            if !list.iter().any(|u| u.id == id || u.attempt == attempt) =>
+        {
+            list.push(Upload { id: id.to_owned(), attempt, name: name.to_owned(), mime: mime.to_owned(), size, loaded: 0, transfer: Transfer::Queued });
+            Effects::one(Effect::Run(attempt))
+        }
+        Event::StartedWithAttempt { .. } => Effects::none(),
         Event::Progress { attempt, loaded, total, now } => progress(&mut list, attempt, loaded, total, now),
         Event::Succeeded { attempt } => finish(&mut list, |u| u.attempt == attempt, |a| vec![Effect::Resolve(a)]),
         Event::Failed { attempt } => finish(&mut list, |u| u.attempt == attempt, |a| vec![Effect::Reject(a, Reject::Failed)]),
