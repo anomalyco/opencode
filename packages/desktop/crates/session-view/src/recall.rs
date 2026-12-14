@@ -368,7 +368,8 @@ impl Marks {
     }
 
     /// How far the rows moved inside the viewport since the last probe (at least a quarter
-    /// point), updating the baseline. `None` before both rects draw and on the first probe.
+    /// point), advancing the baseline only on the first probe or once movement reaches 0.25 pt
+    /// so sub-0.25 pt ease-tail steps accumulate instead of being discarded.
     fn probe_scroll(&self) -> Option<ScrollProbe> {
         let [_, vy, _, vh] = self.view.get();
         let [_, sy, _, sh] = self.stack.get();
@@ -377,11 +378,16 @@ impl Marks {
             return None;
         }
         let top = sy - vy;
-        let prev = self.probe_top.replace(top);
+        let prev = self.probe_top.get();
+        if prev.is_nan() {
+            self.probe_top.set(top);
+            return None;
+        }
         let moved = top - prev;
         if moved.is_nan() || moved.abs() < 0.25 {
             return None;
         }
+        self.probe_top.set(top);
         Some(ScrollProbe {
             facts: self.facts.get(),
             moved,

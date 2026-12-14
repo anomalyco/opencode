@@ -392,6 +392,7 @@ pub fn head_start() {
     let (reached, reach) = std::sync::mpsc::channel();
     let (read, first) = std::sync::mpsc::channel();
     let work = move || {
+        procwatch::alloc::tag_thread("desktop.server_sse");
         let default = Server::new(&opencode_kit::client::default_server());
         let candidate = opencode_kit::local_service::registered(&default)
             .filter(|c| !crate::servers::sidecar::managed() || crate::servers::sidecar::head_start_matches(c))

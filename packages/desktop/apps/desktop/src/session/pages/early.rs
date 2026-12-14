@@ -67,6 +67,7 @@ impl Early {
         std::thread::Builder::new()
             .name("opencode-first-page".into())
             .spawn(move || {
+                procwatch::alloc::tag_thread("desktop.pages");
                 let _worker_guard = EarlyWorkerGuard(worker_ref);
                 let answer = server.read_early_message_page(&asked_path).ok();
                 let ended = Instant::now();

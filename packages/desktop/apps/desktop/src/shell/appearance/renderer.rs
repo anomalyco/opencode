@@ -117,18 +117,29 @@ pub fn effective_launch_renderer() -> Renderer {
 
 /// Speculative effect-pipeline prewarm for a new window (`App::prewarm_effects`).
 ///
-/// Requests `BACKDROP_BLUR | ISOLATION | LAYER_BLUR` unless this launch is explicitly CPU-only
-/// (`Renderer::Cpu` / `CpuFirst::Only`). Under `Auto`, Rune only compiles prewarmed effects once a
-/// window actually commits a GPU renderer, so `SoftwareDeferred` windows do zero speculative
-/// effect prewarming while the first hardware window still prewarms the full pipeline mask with
-/// no cross-window state.
+/// On macOS, returns `PrewarmEffects::NONE` so unused blur/isolation Metal PSOs are not compiled
+/// eagerly at launch (avoiding ~25-35 MiB of in-process `AGXMetal` shader-compiler heap); each
+/// effect compiles lazily on first use and caches in `MTLBinaryArchive`.
+///
+/// On other platforms, requests `BACKDROP_BLUR | ISOLATION | LAYER_BLUR` unless this launch is
+/// explicitly CPU-only (`Renderer::Cpu` / `CpuFirst::Only`). Under `Auto`, Rune only compiles
+/// prewarmed effects once a window actually commits a GPU renderer, so `SoftwareDeferred` windows
+/// do zero speculative effect prewarming while the first hardware window still prewarms the full
+/// pipeline mask with no cross-window state.
 pub fn launch_prewarm_effects() -> rune::PrewarmEffects {
-    if effective_launch_renderer() == Renderer::Cpu {
+    #[cfg(target_os = "macos")]
+    {
         rune::PrewarmEffects::NONE
-    } else {
-        rune::PrewarmEffects::BACKDROP_BLUR
-            | rune::PrewarmEffects::ISOLATION
-            | rune::PrewarmEffects::LAYER_BLUR
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        if effective_launch_renderer() == Renderer::Cpu {
+            rune::PrewarmEffects::NONE
+        } else {
+            rune::PrewarmEffects::BACKDROP_BLUR
+                | rune::PrewarmEffects::ISOLATION
+                | rune::PrewarmEffects::LAYER_BLUR
+        }
     }
 }
 
