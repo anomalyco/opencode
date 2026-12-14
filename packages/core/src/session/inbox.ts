@@ -301,8 +301,12 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
    * Only the "input" scope may fall through to one queued input.
    */
   const promote = Effect.fn("SessionInbox.promote")(
-    (sessionID: SessionSchema.ID, scope: Promotable, defer?: (items: ReadonlyArray<Prompt>) => boolean) =>
-      serialized(sessionID, promoteUnlocked(db, bus, sessionID, scope, defer)),
+    (
+      sessionID: SessionSchema.ID,
+      scope: Promotable,
+      defer?: (items: ReadonlyArray<Prompt>) => boolean,
+      beforePublish?: (items: ReadonlyArray<Prompt>) => Effect.Effect<void>,
+    ) => serialized(sessionID, promoteUnlocked(db, bus, sessionID, scope, defer, beforePublish)),
   )
 
   return {
@@ -621,12 +625,14 @@ const promoteUnlocked = (
   sessionID: SessionSchema.ID,
   scope: Promotable,
   defer?: (items: ReadonlyArray<Prompt>) => boolean,
+  beforePublish?: (items: ReadonlyArray<Prompt>) => Effect.Effect<void>,
 ) =>
   Effect.gen(function* () {
     const next = plan(yield* pending(db, sessionID), scope)
     if (next._tag === "Control") return undefined
     if (next._tag !== "Promote") return 0
     if (defer?.(next.items)) return undefined
+    if (beforePublish) yield* beforePublish(next.items)
     const promoted = yield* publish(db, bus, sessionID, next.items)
     if (next.items[0].delivery === "steer") return promoted
     // Admission does not take the inbox lock: steers admitted while the queued prompt was
@@ -643,9 +649,10 @@ export const promote = Effect.fn("SessionInbox.promote")(function* (
   sessionID: SessionSchema.ID,
   scope: Promotable,
   defer?: (items: ReadonlyArray<Prompt>) => boolean,
+  beforePublish?: (items: ReadonlyArray<Prompt>) => Effect.Effect<void>,
 ) {
   const inbox = yield* Service
-  return yield* inbox.serialized(sessionID, promoteUnlocked(db, bus, sessionID, scope, defer))
+  return yield* inbox.serialized(sessionID, promoteUnlocked(db, bus, sessionID, scope, defer, beforePublish))
 })
 
 const pending = (db: DatabaseService, sessionID: SessionSchema.ID) =>

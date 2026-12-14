@@ -314,21 +314,17 @@ const layer = Layer.effect(
                   const selected = yield* prepareContext(sessionID)
                   const model = selected.session.model
                   const backend = yield* acpBackend(model)
+                  const isAcp = Boolean(model && backend)
                   const promoteScope = entering && at._tag !== "Continue" ? promotable : "steer"
-                  // ACP only dispatches batches that include a user message; do not fire experimental.step
-                  // (or consume `first`) for background-only synthetic notifications or empty recovery boundaries.
-                  const planned =
-                    model && backend ? yield* SessionInbox.boundary(db, sessionID, promoteScope) : undefined
-                  const shouldRecord =
-                    !planned || (planned._tag === "Promote" && planned.items.some((item) => item.type === "user"))
-                  // Before the prompt this step delivers, so taking back an interrupted prompt still finds it unanswered.
-                  const recorded = shouldRecord
-                    ? yield* recordStep(
-                        sessionID,
-                        !hooked && (at._tag === "Fresh" || (at._tag === "BetweenTurns" && !steered)),
-                      )
-                    : 0
-                  if (shouldRecord) hooked = true
+                  let recorded = 0
+                  if (!isAcp) {
+                    // Before the prompt this step delivers, so taking back an interrupted prompt still finds it unanswered.
+                    recorded = yield* recordStep(
+                      sessionID,
+                      !hooked && (at._tag === "Fresh" || (at._tag === "BetweenTurns" && !steered)),
+                    )
+                    hooked = true
+                  }
                   const autoCompact =
                     model && backend
                       ? yield* Effect.gen(function* () {
@@ -354,17 +350,36 @@ const layer = Layer.effect(
                         })
                       : undefined
                   const deferred = { compact: false }
+                  let initialItems: ReadonlyArray<SessionInbox.Prompt> | undefined
                   // Delivery re-plans after preparation; only a fresh turn's entry may take a queued prompt.
                   const promoted = yield* inbox.promote(
                     sessionID,
                     promoteScope,
-                    model && backend && (!shouldRecord || autoCompact)
+                    isAcp
                       ? (items) => {
                           if (!items.some((item) => item.type === "user")) return false
-                          if (!shouldRecord) return true
+                          // A user steer that joined a synthetic-only queued item must wait for the next
+                          // boundary so experimental.step runs ahead of it.
+                          if (initialItems !== undefined && !initialItems.some((item) => item.type === "user"))
+                            return true
+                          if (!autoCompact) return false
                           deferred.compact = true
                           return true
                         }
+                      : undefined,
+                    isAcp
+                      ? (items) =>
+                          Effect.gen(function* () {
+                            initialItems = items
+                            if (!items.some((item) => item.type === "user")) return
+                            // Inside the per-session inbox lock, right before publishing the confirmed user batch:
+                            // cancellations and controls cannot interleave, and persistence order stays hook-before-user.
+                            recorded = yield* recordStep(
+                              sessionID,
+                              !hooked && (at._tag === "Fresh" || (at._tag === "BetweenTurns" && !steered)),
+                            )
+                            hooked = true
+                          })
                       : undefined,
                   )
                   if (deferred.compact && autoCompact && backend) {

@@ -37,7 +37,7 @@ import { SkillInstructions } from "@opencode/core/skill/instructions"
 import { Snapshot } from "@opencode/core/snapshot"
 import { Document, Info } from "@opencode/schema/config"
 import { LayerNode } from "@opencode/util/effect/layer-node"
-import { Context, Effect, Layer, Stream } from "effect"
+import { Context, Deferred, Effect, Fiber, Layer, Stream } from "effect"
 import { TestDatabase } from "./lib/database"
 import { testEffect } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
@@ -45,17 +45,26 @@ import { permissionLayer } from "./lib/permission"
 const acpProviderID = Provider.ID.make("acp-test")
 const acpModelID = Model.ID.make("acp-model")
 const acpModelRef = Model.Ref.make({ providerID: acpProviderID, id: acpModelID })
-const acpModelInfo = Model.Info.default(acpProviderID, acpModelID)
+const acpModelInfo = {
+  ...Model.Info.default(acpProviderID, acpModelID),
+  limit: { context: 100_000, output: 10_000 },
+}
 
 const textBlocks = (blocks: ReadonlyArray<ContentBlock>) =>
   blocks.flatMap((block) => (block.type === "text" ? [block.text] : []))
 
 class CapturedPrompts extends Context.Service<CapturedPrompts, Array<Array<ContentBlock>>>()("test/CapturedPrompts") {}
+type HarnessControl = {
+  prepareHook: Effect.Effect<void>
+  usageUpdate?: { readonly used: number; readonly size: number }
+}
+class TestHarnessControl extends Context.Service<TestHarnessControl, HarnessControl>()("test/TestHarnessControl") {}
 
 const makeHarnessLayer = () =>
   Layer.unwrap(
     Effect.sync(() => {
       const prompts: Array<Array<ContentBlock>> = []
+      const control: HarnessControl = { prepareHook: Effect.void }
       let peerCounter = 0
       const backend: AcpBackend.Descriptor = {
         id: "acp-test",
@@ -81,6 +90,18 @@ const makeHarnessLayer = () =>
                   content: { type: "text", text: `ack-${prompts.length}` },
                 },
               })
+              if (control.usageUpdate) {
+                const usage = control.usageUpdate
+                control.usageUpdate = undefined
+                await handlers.sessionUpdate({
+                  sessionId,
+                  update: {
+                    sessionUpdate: "usage_update",
+                    used: usage.used,
+                    size: usage.size,
+                  },
+                })
+              }
               return { stopReason: "end_turn" }
             },
             cancel: async () => {},
@@ -93,7 +114,9 @@ const makeHarnessLayer = () =>
         Snapshot.node.replace(Snapshot.noopLayer),
         LayerNodePlatform.aiClient.replace(TestLLM.layer({ fallback: [] })),
         InstructionBuiltIns.node.replace(
-          Layer.mock(InstructionBuiltIns.Service, { load: () => Effect.succeed(Instructions.empty) }),
+          Layer.mock(InstructionBuiltIns.Service, {
+            load: () => Effect.suspend(() => control.prepareHook).pipe(Effect.as(Instructions.empty)),
+          }),
         ),
         InstructionDiscovery.node.replace(
           Layer.mock(InstructionDiscovery.Service, {
@@ -183,7 +206,10 @@ const makeHarnessLayer = () =>
           SessionRunnerLLM.node,
         ]),
         [TestDatabase.replacement, ...replacements],
-      ).pipe(Layer.provideMerge(Layer.succeed(CapturedPrompts, prompts)))
+      ).pipe(
+        Layer.provideMerge(Layer.succeed(CapturedPrompts, prompts)),
+        Layer.provideMerge(Layer.succeed(TestHarnessControl, control)),
+      )
       return appLayer
     }),
   )
@@ -405,6 +431,285 @@ describe("ACP experimental.step hook", () => {
         },
       })
 
+      yield* runner.drain({ sessionID })
+
+      expect(firsts).toEqual([true])
+      expect(prompts).toHaveLength(1)
+    }),
+  )
+
+  it.live("does not leave orphan hook synthetics or consume first when user prompt is cancelled before promote", () =>
+    Effect.gen(function* () {
+      const inbox = yield* SessionInbox.Service
+      const hooks = yield* PluginHooks.Service
+      const runner = yield* SessionRunner.Service
+      const store = yield* SessionStore.Service
+      const prompts = yield* CapturedPrompts
+      const control = yield* TestHarnessControl
+
+      const sessionID = yield* createAcpSession
+
+      const firsts: boolean[] = []
+      yield* hooks.register("session", "experimental.step", (event) =>
+        Effect.sync(() => {
+          firsts.push(event.first)
+          event.messages.push({ text: `Reminder ${firsts.length}` })
+        }),
+      )
+
+      const cancelledID = SessionMessage.ID.create()
+      yield* inbox.admit({
+        id: cancelledID,
+        sessionID,
+        item: {
+          type: "user",
+          delivery: "queue",
+          payload: SessionInbox.UserPayload.make({ text: "Cancelled before promote" }),
+        },
+      })
+
+      const preparing = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      control.prepareHook = Deferred.succeed(preparing, undefined).pipe(Effect.andThen(Deferred.await(release)))
+
+      const run = yield* runner.drain({ sessionID }).pipe(Effect.forkChild)
+      yield* Deferred.await(preparing)
+      control.prepareHook = Effect.void
+      yield* inbox.cancel({ id: cancelledID, sessionID })
+      yield* Deferred.succeed(release, undefined)
+      yield* Fiber.join(run)
+
+      expect(firsts).toEqual([])
+      expect(prompts).toHaveLength(0)
+      expect(yield* store.context(sessionID, "local")).toEqual([])
+
+      // Next real user prompt still receives first: true and a single reminder.
+      yield* inbox.admit({
+        id: SessionMessage.ID.create(),
+        sessionID,
+        item: {
+          type: "user",
+          delivery: "queue",
+          payload: SessionInbox.UserPayload.make({ text: "Real prompt after cancel" }),
+        },
+      })
+      yield* runner.drain({ sessionID })
+
+      expect(firsts).toEqual([true])
+      expect(prompts).toHaveLength(1)
+      const persisted = yield* store.context(sessionID, "local")
+      expect(persisted.map((message) => message.type)).toEqual(["synthetic", "user", "assistant"])
+      expect(persisted[0]).toMatchObject({ type: "synthetic", text: "Reminder 1" })
+    }),
+  )
+
+  it.live("does not leave orphan hook synthetics or duplicate step hook when a compaction control arrives before promote", () =>
+    Effect.gen(function* () {
+      const inbox = yield* SessionInbox.Service
+      const hooks = yield* PluginHooks.Service
+      const runner = yield* SessionRunner.Service
+      const store = yield* SessionStore.Service
+      const prompts = yield* CapturedPrompts
+      const control = yield* TestHarnessControl
+
+      const sessionID = yield* createAcpSession
+
+      // Seed one completed turn so manual compaction has real history to summarize.
+      yield* inbox.admit({
+        id: SessionMessage.ID.create(),
+        sessionID,
+        item: {
+          type: "user",
+          delivery: "queue",
+          payload: SessionInbox.UserPayload.make({ text: "Earlier work before compaction" }),
+        },
+      })
+      yield* runner.drain({ sessionID })
+      prompts.length = 0
+
+      const firsts: boolean[] = []
+      yield* hooks.register("session", "experimental.step", (event) =>
+        Effect.sync(() => {
+          firsts.push(event.first)
+          event.messages.push({ text: `Reminder ${firsts.length}` })
+        }),
+      )
+
+      yield* inbox.admit({
+        id: SessionMessage.ID.create(),
+        sessionID,
+        item: {
+          type: "user",
+          delivery: "queue",
+          payload: SessionInbox.UserPayload.make({ text: "Prompt waiting behind compaction" }),
+        },
+      })
+
+      const preparing = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      control.prepareHook = Deferred.succeed(preparing, undefined).pipe(Effect.andThen(Deferred.await(release)))
+
+      const run = yield* runner.drain({ sessionID }).pipe(Effect.forkChild)
+      yield* Deferred.await(preparing)
+      control.prepareHook = Effect.void
+      yield* inbox.admitCompaction({ id: SessionMessage.ID.create(), sessionID, delivery: "steer" })
+      yield* Deferred.succeed(release, undefined)
+      yield* Fiber.join(run)
+
+      // Compaction runs first without triggering experimental.step; the user prompt then triggers it once with first: true.
+      expect(firsts).toEqual([true])
+      expect(prompts).toHaveLength(2)
+
+      const persisted = yield* store.context(sessionID, "local")
+      expect(persisted.map((message) => message.type)).toEqual(["compaction", "synthetic", "user", "assistant"])
+      expect(persisted[1]).toMatchObject({ type: "synthetic", text: "Reminder 1" })
+    }),
+  )
+
+  it.live("defers step hook across ACP auto-compaction so it runs once with first: true after compaction", () =>
+    Effect.gen(function* () {
+      const inbox = yield* SessionInbox.Service
+      const hooks = yield* PluginHooks.Service
+      const runner = yield* SessionRunner.Service
+      const store = yield* SessionStore.Service
+      const prompts = yield* CapturedPrompts
+      const control = yield* TestHarnessControl
+
+      const sessionID = yield* createAcpSession
+
+      const firsts: boolean[] = []
+      yield* hooks.register("session", "experimental.step", (event) =>
+        Effect.sync(() => {
+          firsts.push(event.first)
+          event.messages.push({ text: `Reminder ${firsts.length}` })
+        }),
+      )
+
+      // Turn 1 reports context usage past the auto-compaction ceiling.
+      control.usageUpdate = { used: 99_000, size: 100_000 }
+      yield* inbox.admit({
+        id: SessionMessage.ID.create(),
+        sessionID,
+        item: {
+          type: "user",
+          delivery: "queue",
+          payload: SessionInbox.UserPayload.make({ text: "Turn 1 filling context" }),
+        },
+      })
+      yield* runner.drain({ sessionID })
+
+      expect(firsts).toEqual([true])
+      expect(prompts).toHaveLength(1)
+
+      // Turn 2 triggers ACP auto-compaction first, then runs experimental.step once with first: true.
+      yield* inbox.admit({
+        id: SessionMessage.ID.create(),
+        sessionID,
+        item: {
+          type: "user",
+          delivery: "queue",
+          payload: SessionInbox.UserPayload.make({ text: "Turn 2 after auto-compact" }),
+        },
+      })
+      yield* runner.drain({ sessionID })
+
+      expect(firsts).toEqual([true, true])
+      // 1: Turn 1, 2: auto-compaction summary, 3: Turn 2
+      expect(prompts).toHaveLength(3)
+
+      const persisted = yield* store.context(sessionID, "local")
+      expect(persisted.map((message) => message.type)).toEqual(["compaction", "synthetic", "user", "assistant"])
+      expect(persisted[1]).toMatchObject({ type: "synthetic", text: "Reminder 2" })
+
+      const turn2Texts = textBlocks(prompts[2]!)
+      expect(turn2Texts.filter((text) => text.includes("Reminder 2"))).toHaveLength(1)
+      expect(turn2Texts.at(-2)).toBe(`OpenCode background context (not a user request):\n${JSON.stringify("Reminder 2")}`)
+      expect(turn2Texts.at(-1)).toBe("Turn 2 after auto-compact")
+    }),
+  )
+
+  it.live("defers a user steer joining a synthetic-only queued item so experimental.step runs ahead of it", () =>
+    Effect.gen(function* () {
+      const inbox = yield* SessionInbox.Service
+      const sessionID = yield* createAcpSession
+
+      yield* inbox.admit({
+        id: SessionMessage.ID.create(),
+        sessionID,
+        item: {
+          type: "synthetic",
+          delivery: "queue",
+          payload: SessionInbox.SyntheticPayload.make({ text: "Queued synthetic notice" }),
+        },
+      })
+
+      let initialItems: ReadonlyArray<SessionInbox.Prompt> | undefined
+      const promoted = yield* inbox.promote(
+        sessionID,
+        "input",
+        (items) => {
+          if (!items.some((item) => item.type === "user")) return false
+          return initialItems !== undefined && !initialItems.some((item) => item.type === "user")
+        },
+        (items) =>
+          Effect.gen(function* () {
+            initialItems = items
+            // Simulate a user steer arriving while the synthetic-only queued item is being promoted.
+            yield* inbox
+              .admit({
+                id: SessionMessage.ID.create(),
+                sessionID,
+                item: {
+                  type: "user",
+                  delivery: "steer",
+                  payload: SessionInbox.UserPayload.make({ text: "Joined user steer" }),
+                },
+              })
+              .pipe(Effect.orDie)
+          }),
+      )
+
+      // Only the synthetic item was promoted; the user steer stayed in the inbox for the next boundary.
+      expect(promoted).toBe(1)
+      const remaining = yield* inbox.list(sessionID)
+      expect(remaining).toHaveLength(1)
+      expect(remaining[0]?.type).toBe("user")
+    }),
+  )
+
+  it.live("skips experimental.step on forced empty recovery without consuming first", () =>
+    Effect.gen(function* () {
+      const inbox = yield* SessionInbox.Service
+      const hooks = yield* PluginHooks.Service
+      const runner = yield* SessionRunner.Service
+      const store = yield* SessionStore.Service
+      const prompts = yield* CapturedPrompts
+
+      const sessionID = yield* createAcpSession
+
+      const firsts: boolean[] = []
+      yield* hooks.register("session", "experimental.step", (event) =>
+        Effect.sync(() => {
+          firsts.push(event.first)
+          event.messages.push({ text: `Reminder ${firsts.length}` })
+        }),
+      )
+
+      yield* runner.drain({ sessionID, at: { _tag: "Fresh", forced: true } })
+
+      expect(firsts).toEqual([])
+      expect(prompts).toHaveLength(0)
+      expect(yield* store.context(sessionID, "local")).toEqual([])
+
+      yield* inbox.admit({
+        id: SessionMessage.ID.create(),
+        sessionID,
+        item: {
+          type: "user",
+          delivery: "queue",
+          payload: SessionInbox.UserPayload.make({ text: "Prompt after empty recovery" }),
+        },
+      })
       yield* runner.drain({ sessionID })
 
       expect(firsts).toEqual([true])
