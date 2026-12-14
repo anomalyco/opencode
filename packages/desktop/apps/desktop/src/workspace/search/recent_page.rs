@@ -6,7 +6,6 @@ mod page;
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
 use std::time::Duration;
 use rune::time::Instant;
 use opencode_kit::client::Request;
@@ -62,11 +61,11 @@ impl Reload {
 /// newest-500 page. Protected rows and the separate [`MAX_RETAINED_ROOTS`] active-root budget are
 /// always kept even when their combined count exceeds this ceiling.
 #[cfg(not(target_arch = "wasm32"))]
-const MAX_RETAINED_SESSIONS: usize = 1_000;
+pub(crate) const MAX_RETAINED_SESSIONS: usize = 1_000;
 /// Matches the newest-500 page fetch size so fresh refreshes avoid fruitless pruning passes while
 /// still capping historical accumulation at half the desktop ceiling on `wasm32`.
 #[cfg(target_arch = "wasm32")]
-const MAX_RETAINED_SESSIONS: usize = 500;
+pub(crate) const MAX_RETAINED_SESSIONS: usize = 500;
 
 /// Independent retention budget for unarchived root sessions (`parent.is_none() && archived.is_none()`)
 /// so large protected subagent trees on open tabs cannot starve older active roots out of memory.
@@ -164,7 +163,34 @@ const MIN_SHRINK_CAPACITY: usize = 128;
 const SHRINK_TRIGGER_SLACK: usize = 64;
 
 /// Extra slots left by `shrink_to` so subsequent live pushes do not immediately reallocate.
-const SHRINK_HEADROOM: usize = 16;
+pub(crate) const SHRINK_HEADROOM: usize = 16;
+
+#[inline]
+fn sessions_shrink_floor(len: usize, parked_zero_tab: bool) -> usize {
+    let min_cap = if parked_zero_tab {
+        MIN_SHRINK_CAPACITY.min(PARKED_NO_TAB_MAX_SESSIONS)
+    } else {
+        MIN_SHRINK_CAPACITY
+    };
+    len.max(min_cap)
+}
+
+#[inline]
+fn needs_sessions_shrink(len: usize, capacity: usize, parked_zero_tab: bool) -> bool {
+    capacity > sessions_shrink_floor(len, parked_zero_tab).saturating_add(SHRINK_TRIGGER_SLACK)
+}
+
+/// Reclaims excess `Vec<SessionInfo>` doubling slack above `floor + SHRINK_TRIGGER_SLACK`,
+/// leaving `SHRINK_HEADROOM` spare slots. Returns `true` when capacity was shrunk.
+pub(crate) fn shrink_sessions_vec(sessions: &mut Vec<SessionInfo>, parked_zero_tab: bool) -> bool {
+    let floor = sessions_shrink_floor(sessions.len(), parked_zero_tab);
+    if sessions.capacity() > floor.saturating_add(SHRINK_TRIGGER_SLACK) {
+        sessions.shrink_to(floor.saturating_add(SHRINK_HEADROOM));
+        true
+    } else {
+        false
+    }
+}
 
 /// Marks the full transitive ancestor chain of every protected index in `protected`.
 /// Stopping at an already-marked parent is cycle-safe and strictly `O(N)` because the outer loop
@@ -186,13 +212,13 @@ impl App {
     /// disconnected) unless open in a tab or active route, which are re-verified via `Lookup`,
     /// then pruning excess stale unreferenced rows above [`MAX_RETAINED_SESSIONS`].
     pub(crate) fn sessions_listed(&mut self, mut list: Vec<SessionInfo>) {
-        let prev_listed: HashSet<Arc<str>> = self.recent_page.entries.keys().cloned().collect();
+        let prev_listed: HashSet<SharedStr> = self.recent_page.entries.keys().cloned().collect();
         let incoming_len = list.len();
         let complete = incoming_len < opencode_kit::client::SESSION_INDEX_LIMIT;
-        let viewed: HashMap<Arc<str>, OptTimestamp> = self.sessions.iter().map(|s| (s.id.clone_arc(), s.viewed)).collect();
+        let viewed: HashMap<SharedStr, OptTimestamp> = self.sessions.iter().map(|s| (s.id.clone(), s.viewed)).collect();
         for info in &mut list {
             if let Some((existing_id, &old)) = viewed.get_key_value(info.id.as_str()) {
-                info.id = SharedStr::from(Arc::clone(existing_id));
+                info.id = existing_id.clone();
                 info.viewed = info.viewed.max(old);
             }
         }
@@ -201,7 +227,7 @@ impl App {
         self.recent_reload.step(Event::Listed, Instant::now());
         let here = crate::servers::runtime::active(self).clone();
         let track_evicted = rune::Tracked::untracked(&self.recent_page).has_sends_or_receipts();
-        let mut evicted: HashSet<Arc<str>> = HashSet::new();
+        let mut evicted: HashSet<SharedStr> = HashSet::new();
         let mut verify = Vec::new();
         for old in self.sessions.drain(..) {
             if self.recent_page.entries.contains_key(old.id.as_str()) { continue; }
@@ -214,7 +240,7 @@ impl App {
                     || matches!(&*self.route, crate::Route::Session { id, server } if server == &here && *id == old.id);
                 if !open {
                     if track_evicted {
-                        evicted.insert(old.id.clone_arc());
+                        evicted.insert(old.id.clone());
                     }
                     continue;
                 }
@@ -223,10 +249,7 @@ impl App {
             list.push(old);
         }
         self.prune_stale_sessions(&here, incoming_len, &verify, &mut list, &mut evicted, track_evicted);
-        let floor = list.len().max(MIN_SHRINK_CAPACITY);
-        if list.capacity() > floor.saturating_add(SHRINK_TRIGGER_SLACK) {
-            list.shrink_to(floor.saturating_add(SHRINK_HEADROOM));
-        }
+        shrink_sessions_vec(&mut list, false);
         *self.sessions = list;
         let (prune_sends, prune_receipts) =
             rune::Tracked::untracked(&self.recent_page).has_evicted_sends(&evicted);
@@ -290,42 +313,69 @@ impl App {
         }
     }
 
+    fn shrink_sessions_preserving_lineage(&mut self, parked_zero_tab: bool) -> bool {
+        let list = rune::Tracked::untracked(&self.sessions);
+        if !needs_sessions_shrink(list.len(), list.capacity(), parked_zero_tab) {
+            return false;
+        }
+        let id = rune::Tracked::id(&self.sessions);
+        let before = rune::Tracked::version(&self.sessions);
+        let shrunk = shrink_sessions_vec(&mut self.sessions, parked_zero_tab);
+        if shrunk {
+            let after = rune::Tracked::version(&self.sessions);
+            crate::session_cost::record_non_cost_lineage_bump(self, id, before, after);
+        }
+        shrunk
+    }
+
     pub(crate) fn prune_sessions_on_reclaim(&mut self, parked_zero_tab: bool) -> bool {
         let here = crate::servers::runtime::active(self).clone();
         let win_id = rune::Tracked::untracked(&self.window).id.clone();
         if crate::windows::any_other_window_unreported(&win_id) { return false; }
         let stamp = self.clean_reclaim_stamp(&here, &win_id, parked_zero_tab);
-        if rune::Tracked::untracked(&self.recent_page).clean_reclaim.get() == Some(stamp) { return false; }
-        let policy = PrunePolicy::reclaim(parked_zero_tab);
-        let (keep, evicted_root) = {
+        let needs_shrink = {
             let list = rune::Tracked::untracked(&self.sessions);
-            let Some(keep) = self.compute_session_keep_mask(&here, 0, &[], list, policy) else {
-                rune::Tracked::untracked(&self.recent_page).clean_reclaim.set(Some(stamp));
-                return false;
+            needs_sessions_shrink(list.len(), list.capacity(), parked_zero_tab)
+        };
+        if !needs_shrink && rune::Tracked::untracked(&self.recent_page).clean_reclaim.get() == Some(stamp) {
+            return false;
+        }
+        let policy = PrunePolicy::reclaim(parked_zero_tab);
+        let plan = {
+            let list = rune::Tracked::untracked(&self.sessions);
+            self.compute_session_keep_mask(&here, 0, &[], list, policy).and_then(|keep| {
+                if keep.iter().all(|&k| k) {
+                    return None;
+                }
+                let evicted_root = list
+                    .iter()
+                    .enumerate()
+                    .any(|(i, s)| !keep[i] && s.parent.is_none() && !s.is_archived());
+                Some((keep, evicted_root))
+            })
+        };
+        let Some((keep, evicted_root)) = plan else {
+            let shrunk = self.shrink_sessions_preserving_lineage(parked_zero_tab);
+            let after = if shrunk {
+                self.clean_reclaim_stamp(&here, &win_id, parked_zero_tab)
+            } else {
+                stamp
             };
-            if keep.iter().all(|&k| k) {
-                rune::Tracked::untracked(&self.recent_page).clean_reclaim.set(Some(stamp));
-                return false;
-            }
-            let evicted_root = list.iter().enumerate().any(|(i, s)| !keep[i] && s.parent.is_none() && !s.is_archived());
-            (keep, evicted_root)
+            rune::Tracked::untracked(&self.recent_page).clean_reclaim.set(Some(after));
+            return shrunk;
         };
         let track_evicted = rune::Tracked::untracked(&self.recent_page).has_sends_or_receipts();
-        let mut evicted: HashSet<Arc<str>> = HashSet::new();
+        let mut evicted: HashSet<SharedStr> = HashSet::new();
         let mut i = 0usize;
         self.sessions.retain(|s| {
             let k = keep[i];
             i += 1;
             if !k && track_evicted {
-                evicted.insert(s.id.clone_arc());
+                evicted.insert(s.id.clone());
             }
             k
         });
-        let min_cap = if parked_zero_tab { MIN_SHRINK_CAPACITY.min(PARKED_NO_TAB_MAX_SESSIONS) } else { MIN_SHRINK_CAPACITY };
-        let floor = self.sessions.len().max(min_cap);
-        if self.sessions.capacity() > floor.saturating_add(SHRINK_TRIGGER_SLACK) {
-            self.sessions.shrink_to(floor.saturating_add(SHRINK_HEADROOM));
-        }
+        shrink_sessions_vec(&mut self.sessions, parked_zero_tab);
         let dropped_recent = self.prune_recent_page_entries(&evicted);
         if parked_zero_tab && (evicted_root || dropped_recent) {
             self.recent_reload.step(Event::Truncate, Instant::now());
@@ -339,7 +389,7 @@ impl App {
     /// Drops dead session IDs from `recent_page.entries` and explicitly evicted session IDs from
     /// `recent_page.{sends, receipts}` while keeping `range` intact, skipping any mutation to
     /// `Tracked<Page>` when nothing needs pruning.
-    fn prune_recent_page_entries(&mut self, evicted: &HashSet<Arc<str>>) -> bool {
+    fn prune_recent_page_entries(&mut self, evicted: &HashSet<SharedStr>) -> bool {
         let (prune_entries, prune_sends, prune_receipts) = {
             let page = rune::Tracked::untracked(&self.recent_page);
             let prune_entries = !page.entries.is_empty() && {
@@ -347,7 +397,7 @@ impl App {
                     .iter()
                     .map(|s| s.id.as_str())
                     .collect();
-                page.entries.keys().any(|id| !live.contains(&**id))
+                page.entries.keys().any(|id| !live.contains(id.as_str()))
             };
             let (prune_sends, prune_receipts) = page.has_evicted_sends(evicted);
             (prune_entries, prune_sends, prune_receipts)
@@ -355,10 +405,10 @@ impl App {
         if !prune_entries && !prune_sends && !prune_receipts {
             return false;
         }
-        let live: HashSet<Arc<str>> = if prune_entries {
+        let live: HashSet<SharedStr> = if prune_entries {
             rune::Tracked::untracked(&self.sessions)
                 .iter()
-                .map(|s| s.id.clone_arc())
+                .map(|s| s.id.clone())
                 .collect()
         } else {
             HashSet::new()
@@ -382,7 +432,7 @@ impl App {
         incoming_len: usize,
         verify: &[String],
         list: &mut Vec<SessionInfo>,
-        evicted: &mut HashSet<Arc<str>>,
+        evicted: &mut HashSet<SharedStr>,
         track_evicted: bool,
     ) {
         let Some(keep) = self.compute_session_keep_mask(here, incoming_len, verify, list, PrunePolicy::listed()) else { return };
@@ -391,7 +441,7 @@ impl App {
             let k = keep[i];
             i += 1;
             if !k && track_evicted {
-                evicted.insert(s.id.clone_arc());
+                evicted.insert(s.id.clone());
             }
             k
         });

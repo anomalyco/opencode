@@ -674,9 +674,13 @@ pub(super) fn sweep_current_server(
     soak::prune_server_inboxes(s, &active_server, other_unreported, &other_shown, |id| {
         kept_inboxes.iter().any(|k| k == id)
     });
-    if mode.is_rest_or_maintenance() && !other_unreported {
-        let parked_zero_tab = !is_initial && !any_tab_here && !route_here && !opening_here && other_shown.is_empty();
-        let _ = s.prune_sessions_on_reclaim(parked_zero_tab);
+    if !other_unreported {
+        if mode.is_rest_or_maintenance() {
+            let parked_zero_tab = !is_initial && !any_tab_here && !route_here && !opening_here && other_shown.is_empty();
+            let _ = s.prune_sessions_on_reclaim(parked_zero_tab);
+        } else if Tracked::untracked(&s.sessions).len() > crate::recent_page::MAX_RETAINED_SESSIONS {
+            let _ = s.prune_sessions_on_reclaim(false);
+        }
     }
     if acc.rest_search { s.rest_session_search(); }
     sweep_media_store(s, mode, is_initial, any_tab_here || route_here || draft_route_here, &other_shown);
