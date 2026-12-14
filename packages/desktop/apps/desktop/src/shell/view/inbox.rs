@@ -53,6 +53,7 @@ pub(crate) fn inbox(s: &App, p: &Pal, inset: (f32, f32)) -> El {
             row().key("inbox-loading").w_full().padding(8.0).justify_center().child(rune_kit::Loader::new().build(&crate::palette::kit(p))),
         );
     }
+    begin_age_region_pass();
     let InboxSnapshot { order, ui, drafts, items, epoch } = InboxSnapshot::of(s);
     // Only the rows in sight are built (a virtual list), whatever Show more shows: each row is
     // its session, and its card reads the session as it stands. The rows' places stand as the
@@ -638,14 +639,34 @@ fn card(
     })
 }
 
+#[derive(Default)]
+struct AgeRegions {
+    pass: u64,
+    entries: std::collections::HashMap<(u64, bool, String), (rune::RetainedRegion, u64)>,
+}
+
 thread_local! {
-    static WORKING_AGE_REGIONS: std::cell::RefCell<
-        std::collections::HashMap<(u64, bool, String), rune::RetainedRegion>,
-    > = std::cell::RefCell::new(std::collections::HashMap::new());
+    static WORKING_AGE_REGIONS: std::cell::RefCell<AgeRegions> =
+        std::cell::RefCell::new(AgeRegions::default());
+}
+
+/// Advances the per-pass generation and sweeps unmounted `RetainedRegion` handles (including dead
+/// windows) once they have gone unseen for at least one full inbox pass.
+fn begin_age_region_pass() {
+    WORKING_AGE_REGIONS.with_borrow_mut(|state| {
+        state.pass = state.pass.wrapping_add(1);
+        let pass = state.pass;
+        if state.entries.len() > 32 {
+            state.entries.retain(|_, (region, last_seen)| {
+                region.is_mounted() || pass.wrapping_sub(*last_seen) <= 1
+            });
+        }
+    });
 }
 
 /// Isolated 1 Hz working-age leaf (`< 60 s`) backed by a per-window `RetainedRegion` so reading
-/// `NOW_SECOND` never propagates into `card`, `"sidebar-list"`, or `"sidebar-contents"`.
+/// `NOW_SECOND` never propagates into `card`, `"sidebar-list"`, or `"sidebar-contents"`. Disarms
+/// its 1 Hz subscription right at the exact 60-second boundary without jumping backwards.
 fn working_age_leaf(
     window_id: u64,
     in_shelf: bool,
@@ -654,16 +675,29 @@ fn working_age_leaf(
     faint: Color,
     locale: &'static str,
 ) -> El {
-    WORKING_AGE_REGIONS.with_borrow_mut(|regions| {
-        if regions.len() > 64 {
-            regions.retain(|_, r| r.is_mounted());
+    WORKING_AGE_REGIONS.with_borrow_mut(|state| {
+        let pass = state.pass;
+        if state.entries.len() > 64 {
+            state.entries.retain(|_, (region, last_seen)| {
+                region.is_mounted() || pass.wrapping_sub(*last_seen) <= 1
+            });
         }
-        let region = regions.entry((window_id, in_shelf, key.to_owned())).or_default();
+        let (region, last_seen) = state
+            .entries
+            .entry((window_id, in_shelf, key.to_owned()))
+            .or_insert_with(|| (rune::RetainedRegion::new(), pass));
+        *last_seen = pass;
         el().key(format!("age-{key}")).retained(region, move |s: &App, _cx: &mut rune::Cx<App>| {
-            let min_ms = s.now_minute_ms();
-            let now = if min_ms.saturating_sub(since) >= 60_000 { min_ms } else { s.now_second_ms() };
+            let cur_ms = *rune::Tracked::untracked(&s.now_ms);
+            let now = if cur_ms.saturating_sub(since) >= 60_000 {
+                s.now_minute_ms().max(since.saturating_add(60_000))
+            } else {
+                s.now_second_ms()
+            };
             rune::memo("age-text", (since, now, faint, locale), || {
-                text(age(InboxStatus::Working, Some(since), now).unwrap_or_default()).font(AGE).color(faint)
+                text(age(InboxStatus::Working, Some(since), now).unwrap_or_default())
+                    .font(AGE)
+                    .color(faint)
             })
         })
     })

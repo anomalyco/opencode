@@ -2,12 +2,13 @@
 //! and how it ended (`session_view::subagent_card` draws it).
 
 pub mod calls;
+pub use calls::has_shown_running_subagent_row;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 
-use opencode_kit::model::{Assistant, Message, NoticeKind, Part, SessionInfo, ToolStatus, Transcript};
+use opencode_kit::model::{Assistant, Message, Part, SessionInfo, Transcript};
 use rune::{Tx, WakeKey};
 use serde_json::Value;
 
@@ -635,7 +636,7 @@ pub fn poll(host: &mut dyn AgentRowsHost, tx: &mut Tx) -> bool {
         *host.agent_rows().poll_cache.borrow_mut() = quiet_cache(poll_stamp, fallback);
         return false;
     }
-    let (witness, all_loaded) = find_shown_running_subagent(host, active_sid, true);
+    let (witness, all_loaded) = calls::find_shown_running_subagent(host, active_sid, true);
     let Some(witness) = witness else {
         let fallback = (poll_stamp.is_none() && all_loaded)
             .then(|| (active_sid.to_owned(), running_fingerprint(host.running_sessions())));
@@ -755,7 +756,7 @@ fn ancestors<'a>(host: &'a dyn AgentRowsHost, id: &'a str) -> impl Iterator<Item
 }
 
 /// Whether `id` is `ancestor` or a session below it (up to 32 steps).
-fn descends(host: &dyn AgentRowsHost, id: &str, ancestor: &str) -> bool {
+pub(super) fn descends(host: &dyn AgentRowsHost, id: &str, ancestor: &str) -> bool {
     ancestors(host, id).take(32).any(|cur| cur == ancestor)
 }
 
@@ -770,30 +771,3 @@ fn active_is_running_subagent(host: &dyn AgentRowsHost) -> bool {
     host.running_sessions().contains(id)
         && host.session_info(id).is_some_and(|i| i.parent.is_some())
 }
-
-/// Trailing live foreground `task`/`subagent` call whose child ID landed before `execution.started`.
-fn active_foreground_subagent<'a>(host: &'a dyn AgentRowsHost, active_id: &str) -> Option<&'a str> {
-    if !host.running_sessions().contains(active_id) { return None; }
-    let last = host.transcript(active_id)?.messages.iter().rev().find(|m| !matches!(m, Message::Notice(n) if !matches!(n.kind, NoticeKind::Idle)));
-    let Some(Message::Assistant(step)) = last else { return None };
-    if step.completed.is_some() || step.has_error() { return None; }
-    step.parts.iter().rev().find_map(|p| match p {
-        Part::Tool(t) if t.status == ToolStatus::Running && matches!(t.name.as_str(), "task" | "subagent") => t.payload.summary().subagent_session(),
-        _ => None,
-    })
-}
-
-/// Returns `(witness_subagent_id, all_running_loaded)` for `active_id` (`include_self` includes a
-/// running subagent page's own `subagent-bar`, never a root parent session).
-fn find_shown_running_subagent<'a>(host: &'a dyn AgentRowsHost, active_id: &str, include_self: bool) -> (Option<&'a str>, bool) {
-    let mut all_loaded = true;
-    for r in host.running_sessions() {
-        if !include_self && r == active_id { continue; }
-        let Some(info) = host.session_info(r) else { all_loaded = false; continue; };
-        if info.parent.is_some() && descends(host, r, active_id) { return (Some(r.as_str()), all_loaded); }
-    }
-    (host.child_job_of(active_id).or_else(|| active_foreground_subagent(host, active_id)), all_loaded)
-}
-
-/// Whether `active_id` displays a running subagent row needing 1 Hz elapsed refreshes.
-pub fn has_shown_running_subagent_row(host: &dyn AgentRowsHost, active_id: &str) -> bool { find_shown_running_subagent(host, active_id, false).0.is_some() }
