@@ -45,14 +45,20 @@ pub(crate) fn rest_trim(keep_sessions: Option<&[&str]>, full_rest: bool) {
 }
 
 /// Active 30-second retention: drops closed/stale sessions from per-session timeline TLS caches
-/// while preserving all `keep_sessions` (all open tabs + sibling windows) untouched for 0 ms switch.
+/// and applies bounded non-disruptive maintenance trims to shared row-height, timestamp, table,
+/// and tool byte-LRU caches while preserving all `keep_sessions` (all open tabs + sibling
+/// windows) untouched for 0 ms switch.
 pub(crate) fn retain_sessions(keep_sessions: &[&str]) {
     let Some(kept) = super::projection::rest_trim_for(Some(keep_sessions)) else { return };
     super::group_hash::rest_trim(&kept, false);
     super::stamp_cache::rest_trim(&kept, false);
     super::turn_cache::retain_kept(&kept);
+    super::row_height::rest_trim(!kept.is_empty(), false);
     super::rest_turn_of(&kept);
     super::pose::rest_trim(&kept);
+    super::parts::rest_trim();
+    crate::table_fmt::rest_trim();
+    crate::tools::rest_trim(Some(keep_sessions), false);
 }
 
 /// Immediately evicts closed or hibernated `session_ids` from all per-session timeline TLS caches.

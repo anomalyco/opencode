@@ -59,12 +59,13 @@ pub fn tls_cache_bytes() -> usize {
 
 pub(crate) fn rest_trim(keep_sessions: Option<&[&str]>, full_rest: bool) {
     execute::viewable_rest_trim(keep_sessions);
-    execute::rest_trim(full_rest);
-    files::rest_trim(full_rest);
-    diff_cache::rest_trim(full_rest);
-    log::rest_trim(full_rest);
-    console::rest_trim(full_rest);
-    crate::turns::codemode::rest_trim(full_rest);
+    let drop_all = full_rest || matches!(keep_sessions, Some([]));
+    execute::rest_trim(drop_all);
+    files::rest_trim(drop_all);
+    diff_cache::rest_trim(drop_all);
+    log::rest_trim(drop_all);
+    console::rest_trim(drop_all);
+    crate::turns::codemode::rest_trim(drop_all);
 }
 
 pub(crate) fn trim_diff_caches() {
