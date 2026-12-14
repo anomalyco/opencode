@@ -158,13 +158,55 @@ fn fnv1a_128_field(h: &mut u128, bytes: &[u8]) {
     }
 }
 
-fn psbc_cache_key(compiler_tag: &str, strip_source: bool, id: &str, rel: &str, src: &str) -> u128 {
+/// Computes a compiler identity combining the pinned `anomalyco/rune` revision with a probe `.psbc`
+/// module (whose header encodes `PSBC` magic, format version, and `bytecode_format_id()`, and whose
+/// body reflects `rune-psychoscript`'s transform/codegen). Returns `None` when the Rune pin is
+/// unavailable (for example under a local `path` override) so `.psbc` cache reuse is disabled.
+fn psbc_compiler_fingerprint(rune_pin: Option<&str>, strip_source: bool) -> Option<Vec<u8>> {
+    let pin = rune_pin?;
+    let probe = std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("psbc-probe".to_owned())
+            .stack_size(8 * 1024 * 1024)
+            .spawn_scoped(scope, || {
+                if strip_source {
+                    rune_psychoscript::precompile_module_stripped("__cache_probe__.js", "module.exports = 0;")
+                } else {
+                    rune_psychoscript::precompile_module("__cache_probe__.js", "module.exports = 0;")
+                }
+            })
+            .ok()?
+            .join()
+            .ok()?
+            .ok()
+    })?;
+    let mut fp = Vec::with_capacity(pin.len() + 1 + probe.len());
+    fp.extend_from_slice(pin.as_bytes());
+    fp.push(0);
+    fp.extend_from_slice(&probe);
+    Some(fp)
+}
+
+fn psbc_cache_key(compiler_fp: &[u8], strip_source: bool, id: &str, rel: &str, src: &str) -> u128 {
     let mut h = FNV1A_128_OFFSET;
     let mode = if strip_source { "stripped" } else { "full" };
-    for part in [b"psbc-v1".as_slice(), compiler_tag.as_bytes(), mode.as_bytes(), id.as_bytes(), rel.as_bytes(), src.as_bytes()] {
+    for part in [b"psbc-v1".as_slice(), compiler_fp, mode.as_bytes(), id.as_bytes(), rel.as_bytes(), src.as_bytes()] {
         fnv1a_128_field(&mut h, part);
     }
     h
+}
+
+fn uncached_psbc_path(psbc_root: &std::path::Path, id: &str, rel: &str) -> std::path::PathBuf {
+    let mut path = psbc_root.join(id);
+    let mut parts = rel.split('/').peekable();
+    while let Some(part) = parts.next() {
+        if parts.peek().is_none() {
+            path.push(format!("{part}.psbc"));
+        } else {
+            path.push(part);
+        }
+    }
+    path
 }
 
 fn catalog_cache_key(id: &str, locales: &[(String, Vec<u8>)]) -> u128 {
@@ -202,7 +244,8 @@ struct CompileJob<'a> {
     id: &'a str,
     rel: &'a str,
     src: &'a str,
-    cache_path: std::path::PathBuf,
+    out_path: std::path::PathBuf,
+    atomic_cache: bool,
 }
 
 /// The built-in Psychoscript JS plugins (every `plugins/<id>/` with a `plugin.toml`), embedded
@@ -225,9 +268,10 @@ fn embed_js_plugins(
     // unchanged scripts and catalogs hit `OUT_DIR/psbc-cache/` without recompiling.
     println!("cargo:rerun-if-changed={}", root.display());
     let cache_dir = out.join("psbc-cache");
+    let psbc_root = out.join("plugins_psbc");
     std::fs::create_dir_all(&cache_dir)
         .unwrap_or_else(|e| panic!("create {}: {e}", cache_dir.display()));
-    let compiler_tag = format!("{}:{}", rune_pin.unwrap_or("unpinned"), env!("CARGO_PKG_VERSION"));
+    let compiler_fp = psbc_compiler_fingerprint(rune_pin, wasm);
     let mut consts = String::new();
     let mut code = String::from(
         "pub type BuiltinFile = (&'static str, &'static str);\npub type BuiltinPsbc = (&'static str, &'static [u8]);\npub type BuiltinRecord = (&'static str, &'static [BuiltinFile], &'static [BuiltinPsbc], &'static [u8]);\npub static BUILTINS: &[BuiltinRecord] = &[\n",
@@ -352,23 +396,31 @@ fn embed_js_plugins(
         bundles.push(PluginBundle { id, files: non_locale_files, manifest_json, scripts, catalog });
     }
 
-    // Precompile only uncached built-in script modules in parallel across host cores into `.psbc`.
+    // Precompile only uncached built-in script modules in parallel across host cores into `.psbc`
+    // (or all scripts when the Rune pin is unavailable and `.psbc` cache reuse is disabled).
     // On wasm32, strip embedded JS source text from `.psbc` bytecode to save ~504 KB raw.
     let mut psbc_by_plugin: Vec<Vec<(&str, std::path::PathBuf)>> = vec![Vec::new(); bundles.len()];
     let mut misses: Vec<CompileJob<'_>> = Vec::new();
     for (idx, bundle) in bundles.iter().enumerate() {
         for (rel, src) in &bundle.scripts {
-            let key = psbc_cache_key(&compiler_tag, wasm, &bundle.id, rel, src);
-            let cache_path = cache_dir.join(format!("mod-{key:032x}.psbc"));
-            if !cache_hit(&cache_path) {
+            let (out_path, cached) = if let Some(fp) = compiler_fp.as_deref() {
+                let key = psbc_cache_key(fp, wasm, &bundle.id, rel, src);
+                let path = cache_dir.join(format!("mod-{key:032x}.psbc"));
+                let hit = cache_hit(&path);
+                (path, hit)
+            } else {
+                (uncached_psbc_path(&psbc_root, &bundle.id, rel), false)
+            };
+            if !cached {
                 misses.push(CompileJob {
                     id: &bundle.id,
                     rel,
                     src,
-                    cache_path: cache_path.clone(),
+                    out_path: out_path.clone(),
+                    atomic_cache: compiler_fp.is_some(),
                 });
             }
-            psbc_by_plugin[idx].push((rel.as_str(), cache_path));
+            psbc_by_plugin[idx].push((rel.as_str(), out_path));
         }
     }
     if !misses.is_empty() {
@@ -377,7 +429,15 @@ fn embed_js_plugins(
             let bytes = result.unwrap_or_else(|msg| {
                 panic!("failed to precompile built-in plugin {}/{}: {msg}", job.id, job.rel)
             });
-            write_cache_atomic(&job.cache_path, &bytes, job_idx);
+            if job.atomic_cache {
+                write_cache_atomic(&job.out_path, &bytes, job_idx);
+            } else {
+                if let Some(parent) = job.out_path.parent() {
+                    std::fs::create_dir_all(parent)
+                        .unwrap_or_else(|e| panic!("create {}: {e}", parent.display()));
+                }
+                write_if_changed(&job.out_path, &bytes);
+            }
         }
     }
 
@@ -611,18 +671,18 @@ fn catalog_table(locales: &[(String, Vec<u8>)]) -> Vec<u8> {
 }
 
 /// The build's commit (`OPENCODE_RUNE_COMMIT`) and `.rdata` provenance stamp
-/// (`OPENCODE_RUNE_BUILD_STAMP`). Always honors an explicit `OPENCODE_RUNE_COMMIT` override and
-/// reads `git rev-parse HEAD` when `build.rs` runs, while watching `.git/HEAD` and `.git/logs/HEAD`
-/// only when `track_git_head` is set (packaged builds, CI, or `OPENCODE_RUNE_TRACK_GIT_HEAD=1`) so
-/// local dev, `perf`, `release-quick`, and `release-thin` builds do not recompile `opencode-desktop`
-/// on every commit, rebase, or checkout.
+/// (`OPENCODE_RUNE_BUILD_STAMP`). Always honors an explicit `OPENCODE_RUNE_COMMIT` override.
+/// Resolves `git rev-parse HEAD` and watches `.git/HEAD` + `.git/logs/HEAD` only when
+/// `track_git_head` is set (packaged builds, CI, or `OPENCODE_RUNE_TRACK_GIT_HEAD=1`); untracked
+/// local builds emit no commit SHA so they neither recompile `opencode-desktop` on every commit,
+/// rebase, or checkout nor embed a stale SHA across commits.
 fn embed_build_commit(manifest_dir: &std::path::Path, track_git_head: bool) {
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_COMMIT");
     #[allow(clippy::disallowed_methods)]
     let env_sha = std::env::var("OPENCODE_RUNE_COMMIT").ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
     let sha = if let Some(sha) = env_sha {
         Some(sha)
-    } else {
+    } else if track_git_head {
         let git = |args: &[&str]| {
             std::process::Command::new("git")
                 .args(args)
@@ -632,12 +692,14 @@ fn embed_build_commit(manifest_dir: &std::path::Path, track_git_head: bool) {
                 .filter(|o| o.status.success())
                 .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
         };
-        if track_git_head && let Some(dir) = git(&["rev-parse", "--absolute-git-dir"]) {
+        if let Some(dir) = git(&["rev-parse", "--absolute-git-dir"]) {
             let dir = std::path::Path::new(dir.trim());
             println!("cargo:rerun-if-changed={}", dir.join("HEAD").display());
             println!("cargo:rerun-if-changed={}", dir.join("logs").join("HEAD").display());
         }
         git(&["rev-parse", "HEAD"]).map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
+    } else {
+        None
     };
     if let Some(sha) = sha {
         println!("cargo:rustc-env=OPENCODE_RUNE_COMMIT={sha}");
@@ -645,14 +707,23 @@ fn embed_build_commit(manifest_dir: &std::path::Path, track_git_head: bool) {
     }
 }
 
-/// The pinned `anomalyco/rune` short revision (`OPENCODE_RUNE_PIN_COMMIT`), scanned directly from
-/// the workspace `Cargo.toml` without full-document serde conversion so exported `rune.perf.v1`
-/// traces stay in sync with the pinned Rune commit and `.psbc` cache keys invalidate on pin bumps.
+/// The pinned `anomalyco/rune` short revision (`OPENCODE_RUNE_PIN_COMMIT`), parsed from the
+/// workspace `Cargo.toml` via `toml_edit::Document::parse` (zero `serde_json` conversion) so
+/// exported `rune.perf.v1` traces stay in sync with the pinned Rune commit and `.psbc` cache keys
+/// invalidate on pin bumps.
 fn embed_rune_pin_commit(manifest_dir: &std::path::Path) -> Option<String> {
     let manifest = manifest_dir.join("../../Cargo.toml");
     println!("cargo:rerun-if-changed={}", manifest.display());
     let src = std::fs::read_to_string(&manifest).ok()?;
-    let rev = parse_workspace_rune_rev(&src)?.trim();
+    let doc = toml_edit::Document::parse(&src).ok()?;
+    let rev = doc
+        .as_item()
+        .get("workspace")
+        .and_then(|w| w.get("dependencies"))
+        .and_then(|d| d.get("rune"))
+        .and_then(|r| r.get("rev"))
+        .and_then(toml_edit::Item::as_str)?
+        .trim();
     if rev.len() >= 7 && rev.bytes().all(|b| b.is_ascii_hexdigit()) {
         let short = &rev[..rev.len().min(10)];
         println!("cargo:rustc-env=OPENCODE_RUNE_PIN_COMMIT={short}");
@@ -660,125 +731,4 @@ fn embed_rune_pin_commit(manifest_dir: &std::path::Path) -> Option<String> {
     } else {
         None
     }
-}
-
-/// Extracts `[workspace.dependencies].rune.rev` from a workspace `Cargo.toml` without deserializing
-/// the document through `toml_edit` and `serde_json`.
-fn parse_workspace_rune_rev(src: &str) -> Option<&str> {
-    enum Section {
-        Other,
-        WorkspaceDeps,
-        WorkspaceDepRune,
-    }
-
-    let mut section = Section::Other;
-    for raw_line in src.lines() {
-        let line = strip_toml_comment(raw_line).trim();
-        if line.is_empty() {
-            continue;
-        }
-        if let Some(header) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-            section = match header.trim() {
-                "workspace.dependencies" => Section::WorkspaceDeps,
-                "workspace.dependencies.rune" => Section::WorkspaceDepRune,
-                _ => Section::Other,
-            };
-            continue;
-        }
-        match section {
-            Section::WorkspaceDepRune => {
-                if let Some((key, val)) = line.split_once('=')
-                    && key.trim() == "rev"
-                {
-                    return parse_toml_string_prefix(val.trim_start());
-                }
-            }
-            Section::WorkspaceDeps => {
-                let Some((key, val)) = line.split_once('=') else {
-                    continue;
-                };
-                match key.trim() {
-                    "rune.rev" => return parse_toml_string_prefix(val.trim_start()),
-                    "rune" => {
-                        if let Some(body) = val.trim_start().strip_prefix('{') {
-                            return find_inline_table_rev(body);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            Section::Other => {}
-        }
-    }
-    None
-}
-
-/// Returns the byte index immediately after a TOML `"..."` or `'...'` literal starting at `start`.
-fn skip_toml_quoted(bytes: &[u8], start: usize) -> Option<usize> {
-    let quote = bytes[start];
-    let mut i = start + 1;
-    while i < bytes.len() {
-        if quote == b'"' && bytes[i] == b'\\' {
-            i += 2;
-            continue;
-        }
-        if bytes[i] == quote {
-            return Some(i + 1);
-        }
-        i += 1;
-    }
-    None
-}
-
-fn strip_toml_comment(line: &str) -> &str {
-    let bytes = line.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'"' | b'\'' => i = skip_toml_quoted(bytes, i).unwrap_or(bytes.len()),
-            b'#' => return &line[..i],
-            _ => i += 1,
-        }
-    }
-    line
-}
-
-fn parse_toml_string_prefix(s: &str) -> Option<&str> {
-    let bytes = s.as_bytes();
-    if !matches!(bytes.first(), Some(b'"' | b'\'')) {
-        return None;
-    }
-    let end = skip_toml_quoted(bytes, 0)?;
-    Some(&s[1..end - 1])
-}
-
-fn find_inline_table_rev(body: &str) -> Option<&str> {
-    let bytes = body.as_bytes();
-    let (mut i, mut depth, mut entry_start) = (0, 0usize, 0);
-    while i <= bytes.len() {
-        let b = bytes.get(i).copied().unwrap_or(b'}');
-        match b {
-            b'"' | b'\'' => {
-                i = skip_toml_quoted(bytes, i)?;
-                continue;
-            }
-            b'{' | b'[' => depth += 1,
-            b']' => depth = depth.saturating_sub(1),
-            b'}' if depth > 0 => depth -= 1,
-            b',' | b'}' if depth == 0 => {
-                if let Some((k, v)) = body[entry_start..i].trim().split_once('=')
-                    && k.trim() == "rev"
-                {
-                    return parse_toml_string_prefix(v.trim_start());
-                }
-                if b == b'}' {
-                    break;
-                }
-                entry_start = i + 1;
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    None
 }
