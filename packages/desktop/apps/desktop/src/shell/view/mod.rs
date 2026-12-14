@@ -428,10 +428,11 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     // last as the far end of a close's travel); shut, nothing reads it, so a resize runs no view.
     // Opening reads it fresh, in the frame it opens.
     let bottom_candidate = !s.settings_open() && s.bottom_has_candidate();
+    let cover = (!s.settings_open()).then(|| crate::plugin_host::server_cover(s, p)).flatten();
     // Measure against `window-main` (fallback `zoom`) so side_region, bottom_dock, side_toggle,
     // and resize_handle automatically subtract any open `window.right` slot width. Keep `narrow`
     // in `app()` on `zoom` so opening `window.right` near the breakpoint never oscillates.
-    let measured_w = if s.side_mounted() || bottom_candidate || sidebar_dragging || window_slots::has_right_edge(s) {
+    let measured_w = if s.side_mounted() || bottom_candidate || cover.is_some() || sidebar_dragging || window_slots::has_right_edge(s) {
         cx.layout_size("window-main")
             .or_else(|| cx.layout_size("zoom"))
             .map_or(0.0, |[w, _]| w)
@@ -616,7 +617,7 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     // A plugin's cover over a tab whose server isn't ready (`PluginServerCover`): the whole main
     // area from under the titlebar row (`<main>`, not the panels' inset in it), the page and its
     // panels mounted under it.
-    if let Some(cover) = (!s.settings_open()).then(|| crate::plugin_host::server_cover(s, p)).flatten() {
+    if let Some(cover) = cover {
         let cover = pin_to_main(s, cover, live_main_w, measured_w, w, Some(chrome().main_top()), chrome().foot());
         root = root.child(cover.paint_contained(main));
     }

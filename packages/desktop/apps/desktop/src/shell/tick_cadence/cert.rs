@@ -534,11 +534,6 @@ pub(super) fn try_certify(
             return;
         }
     }
-    if let Some(side) = sl.try_untracked(&crate::panels::SIDE)
-        && let crate::panels::EdgeFlight::Flying { until } = side.edge_flight
-    {
-        next_due = next_due.min(until);
-    }
     if let Some(due) = sl.try_untracked(&crate::layout_state::SIDEBAR_A11Y_DEFER).and_then(|d| d.due()) {
         next_due = next_due.min(due);
     }

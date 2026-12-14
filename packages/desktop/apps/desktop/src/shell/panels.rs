@@ -138,6 +138,10 @@ impl PanelsHost for App {
         dragging
     }
 
+    fn sidebar_flying(&self) -> bool {
+        crate::view::sidebar::docked_flight(self)
+    }
+
     fn needs_drag_bucket_commits(&self, pane: SessionPane) -> bool {
         crate::plugin_host::ui::panels::needs_drag_bucket_commits(self, pane)
     }
@@ -485,8 +489,7 @@ impl App {
     pub fn poll_panels(&mut self, tx: &mut Tx) -> bool {
         let side_quiet = |s: &App| {
             let side = s.kernel.slots.untracked(&SIDE);
-            !side.edge_flight.due(*s.clock)
-                && side.closing.session().is_none()
+            side.closing.session().is_none()
                 && (matches!(side.empty_span, EmptySpan::Outside)
                     || s.panel_session_id().is_some_and(|sid| side.empty_span.within(sid)))
         };

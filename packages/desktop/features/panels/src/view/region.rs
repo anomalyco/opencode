@@ -81,8 +81,8 @@ enum SlotEffect {
 fn step_slot_phase(state: &mut SlotPhase, event: SlotEvent) -> SlotEffect {
     match event {
         SlotEvent::Armed => {
-            if let SlotPhase::Arming { target, .. } = *state {
-                *state = SlotPhase::Flying { target };
+            if let SlotPhase::Arming { from, target } = *state {
+                *state = SlotPhase::Flying { from, target };
                 SlotEffect::Fly { publish: Some(target) }
             } else {
                 SlotEffect::Fly { publish: None }
@@ -121,7 +121,7 @@ fn step_slot_phase(state: &mut SlotPhase, event: SlotEvent) -> SlotEffect {
                         SlotEffect::Static(target)
                     }
                 }
-                SlotPhase::Flying { target: prev } => {
+                SlotPhase::Flying { from, target: prev } => {
                     // Check `at_target` before retargeting so a rapid reversal back to the
                     // laid-out width before the first spring tick settles cleanly to `Resting`.
                     if at_target {
@@ -130,7 +130,7 @@ fn step_slot_phase(state: &mut SlotPhase, event: SlotEvent) -> SlotEffect {
                     } else if (flight == PaneFlight::Owed || retarget_idle)
                         && (target - prev).abs() > SLOT_EPS
                     {
-                        *state = SlotPhase::Flying { target };
+                        *state = SlotPhase::Flying { from, target };
                         SlotEffect::Fly { publish: Some(target) }
                     } else if (target - prev).abs() <= SLOT_EPS {
                         SlotEffect::Fly { publish: None }
@@ -269,6 +269,18 @@ pub fn side_region<H: PanelsHost + 'static>(
     // dragging so the header, timeline, pills and composer stay on the same frame, and detach
     // `live_width` once settled so resting shell nodes never block timeline boundary remounts.
     let side_phase = side.live_size.side_slot_phase.get();
+    // An already open pane takes the space the sidebar gives back. Let its slot
+    // start on the same frame as the sidebar instead of resizing chat up front.
+    let sidebar_flying = host.sidebar_flying();
+    let follow_sidebar = col_open && sidebar_flying && match side_phase {
+        SlotPhase::Resting(from) | SlotPhase::Arming { from, .. } | SlotPhase::Flying { from, .. } => from > SLOT_EPS,
+        SlotPhase::Dragging => false,
+    };
+    let flight = if follow_sidebar && matches!(side_phase, SlotPhase::Resting(_)) {
+        PaneFlight::Owed
+    } else {
+        flight
+    };
     let side_active = flight == PaneFlight::Owed
         || matches!(side_phase, SlotPhase::Arming { .. } | SlotPhase::Flying { .. });
     // Project layout reads to discrete booleans so `view()` only rebuilds on threshold
@@ -289,8 +301,8 @@ pub fn side_region<H: PanelsHost + 'static>(
         true
     };
     let retarget_idle = match side_phase {
-        SlotPhase::Arming { target: prev, .. } | SlotPhase::Flying { target: prev } => {
-            (window_resized || side.edge_flight.is_flying())
+        SlotPhase::Arming { target: prev, .. } | SlotPhase::Flying { target: prev, .. } => {
+            (window_resized || sidebar_flying)
                 && prev > SLOT_EPS
                 && slot_w > SLOT_EPS
         }
@@ -330,11 +342,11 @@ pub fn side_region<H: PanelsHost + 'static>(
     } else {
         top
     };
-    let mut column = col()
+    let column = col()
         .key("side-column")
-        .pin(Some(SIDE_BLEED), Some(layer_top), None, Some(col_bottom - (layer_top - top)))
-        .w(w)
+        .pin(Some(SIDE_BLEED), Some(layer_top), follow_sidebar.then_some(slot_w - w), Some(col_bottom - (layer_top - top)))
         .paint_contained_self();
+    let mut column = if follow_sidebar { column } else { column.w(w) };
     if col_open && resizing_w {
         side.live_size.side_w.snap(w);
         column = column.live_width(&side.live_size.side_w);
@@ -456,7 +468,7 @@ pub fn side_region<H: PanelsHost + 'static>(
                 };
                 let pose_scroll = crate::menus::launcher_pose_scroll(host.knobs());
                 let pose_chrome = host.pose_chrome_stamp();
-                let flying_pose = (pose_scroll || pose_chrome != 0) && side.edge_flight.is_flying();
+                let flying_pose = (pose_scroll || pose_chrome != 0) && sidebar_flying;
                 let clip_rounded = !sliding;
                 let geom_known = !resizing_w
                     && !resizing_split

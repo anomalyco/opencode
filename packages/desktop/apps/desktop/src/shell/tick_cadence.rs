@@ -627,8 +627,7 @@ pub(crate) fn quiet_extra_skip_mask(s: &crate::App, now: f64, timeline_quiet: bo
     if !files_has_pending_work(s) { mask |= SKIP_FILES_QUIET; }
     if timeline_quiet { mask |= SKIP_TIMELINE_QUIET; }
     let side_quiet = sl.try_untracked(&crate::panels::SIDE).is_none_or(|side| {
-        !side.edge_flight.due(now)
-            && side.closing.session().is_none()
+        side.closing.session().is_none()
             && matches!(side.empty_span, crate::panels::EmptySpan::Outside)
     });
     if side_quiet { mask |= SKIP_PANELS_QUIET; }

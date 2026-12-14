@@ -195,7 +195,7 @@ impl App {
     /// Whether a horizontal layout flight or divider drag is moving the Review pane edge.
     pub(crate) fn review_width_flight_active(&self) -> bool {
         let side = self.kernel.slots.untracked(&crate::panels::SIDE);
-        side.edge_flight.is_flying()
+        crate::view::sidebar::docked_flight(self)
             || side.chat_resize.dragging()
             || matches!(
                 rune::Tracked::untracked(&self.gestures.sidebar_drag),
