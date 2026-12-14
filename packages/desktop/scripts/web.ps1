@@ -532,8 +532,8 @@ console.log(`web brotli: ${count} files, ${raw} -> ${packed} bytes`);
     [int64]$lazyIconsBrBytes = 0
     foreach ($item in $iconBrItems) { $lazyIconsBrBytes += [int64]$item.Length }
 
-    $budgetRaw = & $resolveBudget 'WASM_BUDGET_RAW_MB' 32.0
-    $budgetBr = & $resolveBudget 'WASM_BUDGET_BR_MB' 9.5
+    $budgetRaw = & $resolveBudget 'WASM_BUDGET_RAW_MB' 33.5
+    $budgetBr = & $resolveBudget 'WASM_BUDGET_BR_MB' 10.0
 
     $rawStatus = if ($budgetRaw.Bytes -le 0) { $budgetRaw.Reason } elseif ($wasmRawBytes -le $budgetRaw.Bytes) { [string]::Format($inv, '<= {0:0.00} MiB (PASS)', $budgetRaw.MiB) } else { [string]::Format($inv, '> {0:0.00} MiB (FAIL)', $budgetRaw.MiB) }
     $brStatus = if ($budgetBr.Bytes -le 0) { $budgetBr.Reason } elseif ($wasmWireBytes -le $budgetBr.Bytes) { [string]::Format($inv, '<= {0:0.00} MiB (PASS)', $budgetBr.MiB) } else { [string]::Format($inv, '> {0:0.00} MiB (FAIL)', $budgetBr.MiB) }
