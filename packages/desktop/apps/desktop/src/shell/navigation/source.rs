@@ -689,7 +689,7 @@ pub fn collect_input(s: &App) -> ViewInput {
         projects,
         collapsed: nav_state.collapsed.clone(),
         expanded: nav_state.expanded.clone(),
-        subagents: nav_state.subagents.clone(),
+        subagents: if show_subagents { nav_state.subagents.iter().cloned().collect() } else { HashMap::new() },
     }
 }
 

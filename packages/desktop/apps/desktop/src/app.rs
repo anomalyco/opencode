@@ -472,6 +472,7 @@ impl App {
         tabs::pins::restore(self);
         tabs::snooze::restore(self);
         crate::shell::navigation::groups::restore(self);
+        crate::shell::navigation::subagents::restore(self);
         tabs::navigation_switch::restore(self);
         view::sidebar::recent_view::restore(self);
         self.load_open_in();

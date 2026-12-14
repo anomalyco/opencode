@@ -154,7 +154,7 @@ fn subagent_toggle(p: &Pal, sr: &SessionRow, view: SubagentView) -> El {
         .hover(p.layer2)
         .on_press(move |s: &mut App, tx: &mut Tx| {
             tx.instant();
-            super::state_mut(s).change_subagents(&key, SubagentAction::ToggleBranch);
+            super::subagents::set(s, &key, view.step(SubagentAction::ToggleBranch));
         })
         .child(icon(&ic::CHEVRON_DOWN, 14.0).color(p.icon_muted)
             .icon_rotation(if view.folded() { -std::f32::consts::FRAC_PI_2 } else { 0.0 })
@@ -167,13 +167,14 @@ fn render_subagent_more(p: &Pal, nesting: Nesting, more: &SubagentMore, next_dep
     let btn_key = more.element_key();
     let wrap_key = format!("nav-sub-more-wrap-{}-{}", more.parent_uid, more.depth);
     let parent_key = more.parent_key.clone();
+    let view = if more.expanded { SubagentView::All } else { SubagentView::Preview };
     el().key(wrap_key).w_full()
         .child(
             row().key(btn_key).role("button").label(label.clone()).expanded(more.expanded)
                 .w_full().h(28.0).pl(start).pr(8.0).center_y().radius(6.0).hover(p.hover).focus_inset(p)
                 .on_press(move |s: &mut App, tx: &mut Tx| {
                     tx.instant();
-                    super::state_mut(s).change_subagents(&parent_key, SubagentAction::ToggleLimit);
+                    super::subagents::set(s, &parent_key, view.step(SubagentAction::ToggleLimit));
                 })
                 .child(text(label).font(UI_MED).color(p.faint).truncate()),
         )

@@ -66,14 +66,20 @@ impl FlattenCtx<'_> {
     fn push_node(&self, cur: usize, depth: usize, parent_pos: Option<usize>, under_fold: bool, out: &mut Vec<SessionEntry>) {
         let pos = out.len();
         out.push(SessionEntry { idx: cur, depth, parent_pos, subagents: None, more: Vec::new() });
-        let Some(kids) = self.children.get(&cur) else { return };
         let parent = &self.input.sessions[cur];
-        let view = self.input.subagents.get(&*parent.key).copied().unwrap_or_default();
+        let saved = self.input.subagents.get(&*parent.key);
+        let Some(kids) = self.children.get(&cur) else {
+            if !under_fold && saved.is_some() {
+                out[pos].subagents = Some(SubagentView::FoldedAll);
+            }
+            return;
+        };
+        let view = saved.copied().unwrap_or_default();
         // A folded branch only lists paths to the selection and requests needing input.
         // Sort only those paths, even for a parent with hundreds of children.
         if under_fold || view.folded() {
-            if !under_fold && (view == SubagentView::FoldedAll || kids.iter().copied().any(self.listed_below)) {
-                out[pos].subagents = Some(view);
+            if !under_fold {
+                out[pos].subagents = Some(if kids.iter().copied().any(self.listed_below) { view } else { SubagentView::FoldedAll });
             }
             let mut forced: Vec<_> = kids.iter().copied().filter(|&c| self.must_show[c]).collect();
             forced.sort_unstable_by(self.cmp_recent);
@@ -89,13 +95,15 @@ impl FlattenCtx<'_> {
         let preview = cap_children(&filtered, |c| self.must_show[c]);
         let kept = if expanded { &all } else { &preview };
         if kept.is_empty() {
+            // Finished children leave the preview, but remain reachable from their parent.
+            out[pos].subagents = Some(SubagentView::FoldedAll);
             return;
         }
         out[pos].subagents = Some(view);
         for &child in kept {
             self.push_node(child, depth + 1, Some(pos), false, out);
         }
-        if preview.len() < all.len() && let Some(last) = out.last_mut() {
+        if !preview.is_empty() && preview.len() < all.len() && let Some(last) = out.last_mut() {
             last.more.push(SubagentMore {
                 parent_key: parent.key.to_string(),
                 parent_uid: parent.uid.to_string(),
@@ -107,7 +115,7 @@ impl FlattenCtx<'_> {
     }
 
     fn flatten_roots(&self, roots: Vec<usize>) -> Vec<SessionEntry> {
-        if self.children.is_empty() {
+        if self.children.is_empty() && self.input.subagents.is_empty() {
             return roots.into_iter().map(|idx| SessionEntry { idx, depth: 0, parent_pos: None, subagents: None, more: Vec::new() }).collect();
         }
         let mut out = Vec::with_capacity(roots.len());

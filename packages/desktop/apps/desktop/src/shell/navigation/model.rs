@@ -158,7 +158,7 @@ pub enum HiddenMark {
 }
 
 /// Folding a branch remembers whether it was showing the preview or the full list.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum SubagentView {
     #[default]
     Preview,
