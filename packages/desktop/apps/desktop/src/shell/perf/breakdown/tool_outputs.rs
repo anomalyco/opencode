@@ -29,7 +29,7 @@ use crate::session_pages::cold_pack::{
 
 mod diagnostics;
 
-pub(in crate::shell::perf) use self::diagnostics::ExportDiagnostics;
+pub(in crate::shell::perf) use self::diagnostics::{AllocatorDiagnostics, ExportDiagnostics};
 use self::diagnostics::{
     ColdChunkDiagnostics, EligibilityDiagnostics, IneligibleReasonBytes, ToolOutputDiagnostics,
     ToolOutputPartition, ToolPayloadDiagnostics,
@@ -169,7 +169,9 @@ impl TranscriptAccumulator {
                 k.capacity()
                     .saturating_add(t.session.capacity())
                     .saturating_add(t.messages.capacity().saturating_mul(size_of::<Message>()))
-                    .saturating_add(t.append_proof_bytes()),
+                    .saturating_add(t.append_proof_bytes())
+                    .saturating_add(t.index_bytes())
+                    .saturating_add(t.cold_index_bytes()),
             );
             let class = inspector.classify_active(k.as_str(), t, now);
             self.record_active_class(t, class);
@@ -213,7 +215,7 @@ impl TranscriptAccumulator {
         }
         // Pass 5: stored cold chunks.
         for &(_, t, _) in &planned {
-            self.walk_cold_chunks(t.cold_chunks(), seen_bytes);
+            self.walk_cold_chunks(t, seen_bytes);
         }
     }
 
@@ -235,7 +237,9 @@ impl TranscriptAccumulator {
                 k.capacity()
                     .saturating_add(t.session.capacity())
                     .saturating_add(t.messages.capacity().saturating_mul(size_of::<Message>()))
-                    .saturating_add(t.append_proof_bytes()),
+                    .saturating_add(t.append_proof_bytes())
+                    .saturating_add(t.index_bytes())
+                    .saturating_add(t.cold_index_bytes()),
             );
             items.push((k.as_str(), t));
         }
@@ -251,7 +255,7 @@ impl TranscriptAccumulator {
                 OutputBucket::BgIneligible(IneligibleReason::ParkedServer),
                 seen_bytes,
             );
-            self.walk_cold_chunks(t.cold_chunks(), seen_bytes);
+            self.walk_cold_chunks(t, seen_bytes);
         }
     }
 
@@ -294,6 +298,7 @@ impl TranscriptAccumulator {
         let diag = ExportDiagnostics {
             pose_scroll: rune::present::PoseTelemetry::default(),
             timeline_veto: None,
+            allocator: None,
             tool_outputs: ToolOutputDiagnostics {
                 partition: self.partition,
                 cold: self.cold,
@@ -407,16 +412,32 @@ impl TranscriptAccumulator {
         total
     }
 
-    fn walk_cold_chunks(&mut self, cold: &[ColdChunk], seen_bytes: &mut HashSet<usize>) {
+    fn walk_cold_chunks(&mut self, t: &Transcript, seen_bytes: &mut HashSet<usize>) {
+        let cold = t.cold_chunks();
         if cold.is_empty() {
             return;
         }
-        self.add_overhead(cold.len().saturating_mul(size_of::<ColdChunk>()));
+        let vec_len_bytes = cold.len().saturating_mul(size_of::<ColdChunk>());
+        self.add_overhead(vec_len_bytes);
+        let mut all_known_chunks = 0usize;
+        let mut unique_chunks = 0usize;
         for chunk in cold {
+            let meta_overhead = chunk
+                .first_id()
+                .len()
+                .saturating_add(chunk.last_id().len())
+                .saturating_add(chunk.min_id().len())
+                .saturating_add(chunk.max_id().len())
+                .saturating_add(chunk.user_ids().len().saturating_mul(size_of::<Box<str>>()))
+                .saturating_add(chunk.user_ids().iter().fold(0usize, |a, u| a.saturating_add(u.len())));
+            all_known_chunks = all_known_chunks
+                .saturating_add(chunk.stored_bytes())
+                .saturating_add(meta_overhead);
             self.cold.total_chunk_refs = self.cold.total_chunk_refs.saturating_add(1);
             if !seen_bytes.insert(chunk.ptr_id()) {
                 continue;
             }
+            unique_chunks += 1;
             self.cold.unique_chunks = self.cold.unique_chunks.saturating_add(1);
             if chunk.is_compressed() {
                 self.cold.compressed_chunks = self.cold.compressed_chunks.saturating_add(1);
@@ -432,17 +453,60 @@ impl TranscriptAccumulator {
             self.cold.stored_bytes = self.cold.stored_bytes.saturating_add(stored);
             self.partition.cold_stored_bytes =
                 self.partition.cold_stored_bytes.saturating_add(stored);
-            let meta_overhead = chunk
-                .first_id()
-                .len()
-                .saturating_add(chunk.last_id().len())
-                .saturating_add(chunk.min_id().len())
-                .saturating_add(chunk.max_id().len())
-                .saturating_add(chunk.user_ids().len().saturating_mul(size_of::<Box<str>>()))
-                .saturating_add(chunk.user_ids().iter().fold(0usize, |a, u| a.saturating_add(u.len())));
             self.add_overhead(meta_overhead);
         }
+        // `Packing::heap_bytes` includes `Vec<ColdChunk>` capacity slack, `size_of::<ColdChunkInner>()`,
+        // and `ColdChunkInner::ids_packed.len()`; subtracting `cold_index_bytes`, `vec_len_bytes`,
+        // and every chunk's `stored_bytes + meta_overhead` yields those exact extra overhead bytes.
+        let extra = t
+            .cold
+            .heap_bytes()
+            .saturating_sub(t.cold_index_bytes())
+            .saturating_sub(vec_len_bytes)
+            .saturating_sub(all_known_chunks);
+        if unique_chunks == cold.len() {
+            self.add_overhead(extra);
+        } else if unique_chunks > 0 {
+            let scaled = (extra as u128)
+                .saturating_mul(unique_chunks as u128)
+                / (cold.len() as u128);
+            self.add_overhead(usize::try_from(scaled).unwrap_or(usize::MAX));
+        }
     }
+}
+
+/// Deduplicated heap bytes for one detached `Message` (e.g. inside `Pages::ready` or `peeked`),
+/// without mutating `ToolOutputDiagnostics` counters.
+pub(super) fn message_heap_bytes(msg: &Message, seen_bytes: &mut HashSet<usize>) -> usize {
+    match msg {
+        Message::User { id, text } => id.capacity().saturating_add(text.resident_bytes_dedup(seen_bytes)),
+        Message::Assistant(a) => detached_assistant_bytes(a, seen_bytes),
+        Message::Note { id, text, step, .. } => id
+            .capacity()
+            .saturating_add(text.capacity())
+            .saturating_add(size_of::<Assistant>())
+            .saturating_add(detached_assistant_bytes(step, seen_bytes)),
+        Message::Compaction(c) => compaction_heap_bytes(c),
+        Message::Notice(n) => notice_heap_bytes(n, seen_bytes),
+    }
+}
+
+fn detached_assistant_bytes(a: &Assistant, seen_bytes: &mut HashSet<usize>) -> usize {
+    let mut total = assistant_base_bytes(a, seen_bytes);
+    for part in &a.parts {
+        total = total.saturating_add(match part {
+            Part::Text { text } => text.resident_bytes_dedup(seen_bytes),
+            Part::Reasoning { text, .. } => text.resident_bytes_dedup(seen_bytes),
+            Part::Tool(tool) => {
+                let overhead = tool_part_overhead_bytes(tool, seen_bytes);
+                let pb = tool.payload.attributed_bytes(seen_bytes);
+                overhead
+                    .saturating_add(pb.other_bytes)
+                    .saturating_add(pb.output_bytes)
+            }
+        });
+    }
+    total
 }
 
 fn assistant_base_bytes(a: &Assistant, seen_bytes: &mut HashSet<usize>) -> usize {

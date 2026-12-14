@@ -43,6 +43,38 @@ static REGISTERED: Mutex<Vec<&'static [PrecompiledChunk]>> = Mutex::new(Vec::new
 #[derive(Default)]
 struct EvalCache(HashMap<ChunkKey, JsVal>);
 
+/// Approximate heap bytes retained by the process-wide `COMPILED` host-chunk cache and
+/// `REGISTERED` table registry, deduplicating shared `CompiledModule` / `Arc<ModuleSource>` /
+/// `Arc<ProtoMeta>` allocations against `seen_shared`.
+pub fn estimated_bytes_dedup(seen_shared: &mut std::collections::HashSet<usize>) -> usize {
+    let mut total = 0usize;
+    if let Ok(cache) = COMPILED.try_lock() {
+        total = total.saturating_add(
+            cache
+                .len()
+                .saturating_mul(std::mem::size_of::<(ChunkKey, Arc<CompiledModule>)>().saturating_mul(2)),
+        );
+        for module in cache.values() {
+            if seen_shared.insert(Arc::as_ptr(module).addr()) {
+                total = total
+                    .saturating_add(std::mem::size_of::<CompiledModule>())
+                    .saturating_add(module.retained_bytes_dedup(seen_shared));
+            }
+        }
+    }
+    if let Ok(list) = REGISTERED.try_lock() {
+        total = total.saturating_add(
+            list.capacity().saturating_mul(std::mem::size_of::<&'static [PrecompiledChunk]>()),
+        );
+    }
+    total
+}
+
+/// Approximate heap bytes retained by the process-wide `COMPILED` host-chunk cache.
+pub fn estimated_bytes() -> usize {
+    estimated_bytes_dedup(&mut std::collections::HashSet::new())
+}
+
 /// Registers a static table of build-time precompiled host JS chunks (produced by a host crate's
 /// `build.rs` via `CompiledModule::to_bytes_stripped`) so [`compile`] decodes them directly via
 /// [`CompiledModule::from_bytes`] without runtime JS compilation.

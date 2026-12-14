@@ -3,6 +3,7 @@
 //! The same store holds a reply's media checks (`media.rs`), asked with their own resolver.
 
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use rune::Waker;
@@ -64,17 +65,43 @@ struct Answer {
     entries: Vec<(String, Option<ReplyMatch>)>,
 }
 
+fn reply_match_bytes(m: &Option<ReplyMatch>) -> usize {
+    match m {
+        Some(ReplyMatch::Substituted(s)) => s.capacity(),
+        Some(ReplyMatch::Exact { .. } | ReplyMatch::Picker) | None => 0,
+    }
+}
+
+fn answer_bytes(a: &Answer) -> usize {
+    let base = a
+        .sid
+        .capacity()
+        .saturating_add(a.entries.capacity().saturating_mul(std::mem::size_of::<(String, Option<ReplyMatch>)>()));
+    a.entries.iter().fold(base, |acc, (code, res)| {
+        acc.saturating_add(code.capacity()).saturating_add(reply_match_bytes(res))
+    })
+}
+
 pub(crate) struct Replies {
     sessions: RefCell<FxHashMap<String, Paths>>,
     attempt: Cell<u64>,
     out: Sender<Answer>,
     answers: Receiver<Answer>,
+    /// Buffered channel answers observed during read-only inspection so `estimated_bytes` counts
+    /// queued worker replies without dropping them before `land`.
+    queued: RefCell<VecDeque<Answer>>,
 }
 
 impl Default for Replies {
     fn default() -> Self {
         let (out, answers) = channel();
-        Self { sessions: Default::default(), attempt: Cell::new(0), out, answers }
+        Self {
+            sessions: Default::default(),
+            attempt: Cell::new(0),
+            out,
+            answers,
+            queued: RefCell::new(VecDeque::new()),
+        }
     }
 }
 
@@ -196,9 +223,56 @@ impl Replies {
         (!found.is_empty()).then_some(found)
     }
 
+    /// Approximate heap bytes retained by cached reply/media path checks and any queued worker
+    /// answers awaiting `land()`.
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        let mut total = 0usize;
+        if let Ok(sessions) = self.sessions.try_borrow() {
+            total = total.saturating_add(
+                sessions
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<(String, Paths)>() + 1),
+            );
+            for (sid, paths) in sessions.iter() {
+                total = total
+                    .saturating_add(sid.capacity())
+                    .saturating_add(paths.base.capacity())
+                    .saturating_add(paths.directory.capacity())
+                    .saturating_add(paths.home.capacity())
+                    .saturating_add(
+                        paths
+                            .entries
+                            .capacity()
+                            .saturating_mul(std::mem::size_of::<(String, Check)>() + 1),
+                    );
+                for (code, check) in &paths.entries {
+                    let match_bytes = match check {
+                        Check::Checking { prev, .. } => reply_match_bytes(prev),
+                        Check::Answer { result, .. } => reply_match_bytes(result),
+                    };
+                    total = total.saturating_add(code.capacity()).saturating_add(match_bytes);
+                }
+            }
+        }
+        if let Ok(mut queued) = self.queued.try_borrow_mut() {
+            queued.extend(self.answers.try_iter());
+            total = total.saturating_add(queued.capacity().saturating_mul(std::mem::size_of::<Answer>()));
+            for ans in queued.iter() {
+                total = total.saturating_add(answer_bytes(ans));
+            }
+        }
+        total
+    }
+
     pub(crate) fn land(&self, shown: Option<&str>) -> bool {
         let mut changed = false;
-        for answer in self.answers.try_iter() {
+        loop {
+            let next = self
+                .queued
+                .borrow_mut()
+                .pop_front()
+                .or_else(|| self.answers.try_recv().ok());
+            let Some(answer) = next else { break };
             let mut sessions = self.sessions.borrow_mut();
             let Some(paths) = sessions.get_mut(&answer.sid) else { continue };
             let mut links = false;
