@@ -58,15 +58,12 @@ export const ask = Effect.fnUntraced(function* (input: Input) {
       : []),
     ...previews,
   ]
-  const call = pendingToolCall({
+  const toolCall = pendingToolCall({
     toolCallId: ACPChild.toolCallID(input.child, input.tool?.id ?? input.event.data.id),
     toolName,
-    state: { input: toolInput, title },
+    state: { input: toolInput, title: title ? ACPChild.prefixTitle(input.child, title) : input.child?.title },
     cwd: input.cwd,
   })
-  // A child's ask is titled with the child first; the constructed title may ignore the fallback the prefix used to
-  // sit in, so the prefix wraps the finished title instead.
-  const toolCall = input.child ? { ...call, title: ACPChild.prefixTitle(input.child, call.title) } : call
   const result = yield* input.connection.requestPermission({
     sessionId: input.clientSessionID,
     toolCall: {
