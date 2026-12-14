@@ -457,6 +457,43 @@ fn fade_scrim<S: TimelineHost>(
     }
 }
 
+/// Shared with the floating controls. Opposite translations cancel in normal
+/// flow. Rune clamps a sticky box *before* its own offset, so only the pinned
+/// edge moves, by exactly the room the controls are taking.
+#[derive(Clone)]
+pub(crate) struct Footer {
+    down: rune::Live<[f32; 2]>,
+    up: rune::Live<[f32; 2]>,
+}
+
+impl Footer {
+    // Two stacked touch targets, the lane gap, the space between them and shadow.
+    fn cover() -> f32 { crate::jump::lane(true) + 8.0 + crate::jump::chip_height() + 8.0 }
+
+    pub(crate) fn new() -> Self {
+        Self { down: rune::Live::new([0.0; 2]), up: rune::Live::new([0.0; 2]) }
+    }
+
+    pub(crate) fn sync(&self, edge: f32, top: f32, quiet: bool) {
+        let extra = if top > 0.0 { (top + 8.0 - edge).max(0.0) } else { 0.0 };
+        for (live, dy) in [(&self.down, extra), (&self.up, -extra)] {
+            if quiet { live.snap([0.0, dy]); } else { live.set([0.0, dy]); }
+        }
+    }
+
+    pub(crate) fn controls(&self, lane: El, overlay: Option<El>, edge: f32) -> El {
+        // A newly mounted pill may already be at its final position. Reveal its
+        // paint and hits only as the footer clears it, without moving the pill.
+        let slide = opencode_ui::roll::SLIDE;
+        let cover = Self::cover();
+        col().pin(Some(0.0), None, Some(0.0), Some(-cover))
+            .h(cover + edge).clip_y().wheel_passes_below().live_offset(self.up.smooth(slide))
+            .child(col().pin(Some(0.0), None, Some(0.0), Some(cover))
+                .h(cover).wheel_passes_below().live_offset(self.down.smooth(slide))
+                .child(lane).children(overlay))
+    }
+}
+
 /// A prompt's words and whether they have a toggle (past [`OVER`] lines).
 /// `quotes`: the bubble holds quote cards. `surface`: the bubble's composited opaque background.
 #[allow(clippy::too_many_arguments)]
@@ -516,16 +553,21 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, shown: &st
         .wheel_passes_below()
         .child(backing(surface).key("fold-backing").pin(Some(0.0), Some(-OVERLAP), Some(0.0), Some(0.0)))
         .child(toggle::<S>(p, id, open, fold.past));
+    let mut body = col();
     if open || shutting {
-        // The bubble's own bottom padding can sit in the composer fade. Stop the
-        // hit target at the clear edge, including on prompts with cards below.
-        let inset = (crate::jump::prompt_clearance(s, session) - bottom_pad).max(0.0);
+        let footer = crate::jump::footer(s, session);
+        let inset = (crate::jump::fade(s, 0.0) - bottom_pad).max(0.0);
+        let slide = opencode_ui::roll::SLIDE;
+        body = body.live_offset(footer.down.smooth(slide));
+        clip = clip.live_offset(footer.up.smooth(slide));
+        band = band.live_offset(footer.up.smooth(slide));
         // One sticky transform: the skirt starts at the band's bottom even on the very
         // first point of travel. Only the veil fades; the mask must stay opaque.
+        let cover = Footer::cover();
         let skirt = backing(surface)
             .key("fold-skirt")
-            .pin(Some(0.0), None, Some(0.0), Some(-inset))
-            .h(inset)
+            .pin(Some(0.0), None, Some(0.0), Some(-cover))
+            .h(cover)
             .stuck_reveal(0.001);
         // The shrinking fold fade travels past the backing as soon as the band pins.
         // Cover just the cut on that first point; let the wider veil ease in as before.
@@ -537,7 +579,7 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, shown: &st
     // Clip exactly at the toggle's natural bottom, before any separate quote cards.
     // While shutting, the growth row clips at its presented height (the layout box
     // is already eight lines tall and would cut off the riding band).
-    let body = col().child(clip).child(band);
+    let body = col().child(body.child(clip).child(band));
     (if shutting { body } else { body.clip_y() }, true)
 }
 
