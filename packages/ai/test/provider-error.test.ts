@@ -378,6 +378,236 @@ describe("provider error classification", () => {
     expect(new AIError({ reason: failure }).isRetryable).toBe(false)
   })
 
+  test("classifies deterministic Jinja and chat-template errors as non-retryable invalid requests", () => {
+    const multilineTrace = [
+      "",
+      "------------",
+      "While executing CallExpression at line 106, column 28 in source:",
+      "...== 'off' -%}↵        {{- raise_exception('Conflicting thinking settings: enable_...",
+      "                                           ^",
+      "Error: Jinja Exception: Conflicting thinking settings: enable_thinking=true with reasoning_effort=off.",
+    ].join("\n")
+
+    const deterministicCases = [
+      {
+        status: 500,
+        body: {
+          error: {
+            code: 500,
+            message:
+              "Error: Jinja Exception: Unexpected reasoning effort high. Supported types are xhigh (default), medium, and low.",
+            type: "server_error",
+          },
+        },
+      },
+      {
+        status: 500,
+        body: { error: { code: 500, message: multilineTrace, type: "server_error" } },
+      },
+      {
+        status: 400,
+        body: {
+          error: {
+            code: 400,
+            message:
+              'reasoning_effort "medium" is not supported by the chat template, supported levels: low, high, xhigh',
+            type: "invalid_request_error",
+          },
+        },
+      },
+      {
+        status: 500,
+        body: {
+          error: {
+            message:
+              'reasoning_effort "medium" is not supported by the chat template, supported levels: low, high, xhigh',
+            type: "server_error",
+          },
+        },
+      },
+      {
+        status: 500,
+        body: {
+          error: {
+            message: "jinja2.exceptions.TemplateError: Conversation roles must alternate user/assistant/user/assistant",
+            type: "server_error",
+          },
+        },
+      },
+      {
+        status: 500,
+        body: {
+          error: {
+            message: "Error rendering prompt with jinja template: unexpected token",
+            type: "server_error",
+          },
+        },
+      },
+      {
+        status: 500,
+        body: {
+          error: {
+            message: "Failed to apply chat template: invalid message role",
+            type: "server_error",
+          },
+        },
+      },
+      {
+        status: 500,
+        body: {
+          error: {
+            message: "This model's chat template does not support tool calls",
+            type: "server_error",
+          },
+        },
+      },
+      {
+        status: 500,
+        body: {
+          error: {
+            message: "Unexpected reasoning effort high. Supported types are xhigh (default), medium, and low.",
+            type: "server_error",
+          },
+        },
+      },
+      {
+        status: 500,
+        body: {
+          error: {
+            message: "Conflicting thinking settings: enable_thinking=true with reasoning_effort=off.",
+            type: "server_error",
+          },
+        },
+      },
+      {
+        status: undefined,
+        body: {
+          error: {
+            message: "Error: Jinja Exception: System message must be at the beginning.",
+            type: "server_error",
+          },
+        },
+      },
+      {
+        status: 422,
+        body: {
+          error: {
+            message: "Failed to parse chat template: unclosed block tag",
+            type: "unprocessable_entity_error",
+          },
+        },
+      },
+      {
+        // ASCII word boundary parity with Rust `(?i-u)`: non-ASCII letters adjacent to `Jinja` still match.
+        status: 500,
+        body: {
+          error: {
+            message: "模板Jinja Exception: invalid role",
+            type: "server_error",
+          },
+        },
+      },
+    ]
+
+    for (const item of deterministicCases) {
+      const rawBody = JSON.stringify(item.body)
+      const message = providerErrorMessage(rawBody) ?? item.body.error.message
+      const error = new AIError({
+        reason: classifyProviderFailure({
+          message,
+          status: item.status,
+          rawBody,
+          http:
+            item.status === undefined
+              ? undefined
+              : new HttpContext({
+                  url: "https://api.test/v1/chat/completions",
+                  status: item.status,
+                  headers: {},
+                }),
+        }),
+      })
+      expect(error.reason._tag).toBe("InvalidRequest")
+      expect(error.isRetryable).toBe(false)
+      expect(error.status).toBe(item.status)
+    }
+
+    const issue53202Body = JSON.stringify(deterministicCases[0].body)
+    const issue53202 = new AIError({
+      reason: classifyProviderFailure({
+        message: providerErrorMessage(issue53202Body) ?? "",
+        status: 500,
+        rawBody: issue53202Body,
+        http: new HttpContext({ url: "https://api.test/v1/chat/completions", status: 500, headers: {} }),
+      }),
+    })
+    expect(issue53202.code).toBe("server_error")
+
+    // More-specific statuses still take precedence over chat-template text.
+    expect(
+      classifyProviderFailure({
+        message: "Error: Jinja Exception: throttled",
+        status: 429,
+      })._tag,
+    ).toBe("RateLimit")
+    expect(
+      classifyProviderFailure({
+        message: "Error: Jinja Exception: unauthorized",
+        status: 401,
+      })._tag,
+    ).toBe("Authentication")
+  })
+
+  test("keeps generic HTTP 5xx server failures retryable", () => {
+    const transientCases = [
+      { status: 500, message: "Internal server error", type: "server_error" },
+      { status: 500, message: "CUDA out of memory", type: "server_error" },
+      { status: 503, message: "Loading model", type: "unavailable_error" },
+      { status: 500, message: "Template service temporarily unavailable", type: "server_error" },
+      { status: 500, message: "Jinja service unavailable", type: "server_error" },
+      { status: 500, message: "myJinja Exception: internal failure", type: "server_error" },
+      { status: 502, message: "Bad Gateway", type: "server_error" },
+      // Gateway / unavailable 5xx statuses never classify as InvalidRequest even if template text appears.
+      { status: 502, message: "Error: Jinja Exception: upstream bad gateway", type: "server_error" },
+      { status: 503, message: "Error: Jinja Exception: service unavailable", type: "unavailable_error" },
+      { status: 504, message: "Failed to render chat template: gateway timeout", type: "server_error" },
+    ]
+
+    for (const item of transientCases) {
+      const rawBody = JSON.stringify({ error: { code: item.status, message: item.message, type: item.type } })
+      const error = new AIError({
+        reason: classifyProviderFailure({
+          message: item.message,
+          status: item.status,
+          rawBody,
+          http: new HttpContext({
+            url: "https://api.test/v1/chat/completions",
+            status: item.status,
+            headers: {},
+          }),
+        }),
+      })
+      expect(error.reason).toMatchObject({ _tag: "Provider", problem: "internal" })
+      expect(error.isRetryable).toBe(true)
+    }
+
+    // Echoed prompt or extra rawBody fields must not turn a generic 500 into InvalidRequest.
+    const echoedBody = JSON.stringify({
+      error: { code: 500, message: "Internal server error", type: "server_error" },
+      request: { prompt: "Why did llama.cpp print Error: Jinja Exception: Unexpected reasoning effort high?" },
+    })
+    const echoedError = new AIError({
+      reason: classifyProviderFailure({
+        message: providerErrorMessage(echoedBody) ?? "Internal server error",
+        status: 500,
+        rawBody: echoedBody,
+        http: new HttpContext({ url: "https://api.test/v1/chat/completions", status: 500, headers: {} }),
+      }),
+    })
+    expect(echoedError.reason).toMatchObject({ _tag: "Provider", problem: "internal" })
+    expect(echoedError.isRetryable).toBe(true)
+  })
+
   test("classifies OpenAI image moderation blocks directly and through the Vercel AI Gateway", () => {
     const message =
       "Your request was rejected by the safety system. If you believe this is an error, contact us at help.openai.com and include the request ID req_123."

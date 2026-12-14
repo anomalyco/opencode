@@ -77,6 +77,21 @@ const mediaLimitPatterns = [
   /\ba request may include (?:one|\d+) (?:images?|pdfs?|videos?|audios?)\b/i,
 ]
 
+// Local inference servers such as llama.cpp (`llama-server --jinja`) and vLLM report
+// deterministic chat-template rejections as HTTP 500 `server_error` responses.
+const chatTemplatePatterns = [
+  /\bjinja2?\s+exception\b/i,
+  /\bjinja2?(?:\.exceptions)?\.(?:template(?:syntax|runtime|assertion)?error|undefinederror)\b/i,
+  /\bjinja2?\s+(?:template|runtime|syntax)\s+error\b/i,
+  /\berror rendering prompt with jinja template\b/i,
+  /\b(?:failed to (?:render|apply|parse)|error (?:rendering|applying|parsing)) (?:the )?chat template\b/i,
+  /\bchat template (?:error|exception)\b/i,
+  /\bnot supported by (?:the )?chat template\b/i,
+  /\bchat template does not support\b/i,
+  /\bunexpected reasoning[-_ ]effort\b/i,
+  /\bconflicting thinking settings\b/i,
+]
+
 const exclusions = [
   /^(throttling error|service unavailable):/i,
   /rate limit/i,
@@ -97,6 +112,8 @@ export const isContextOverflowMessage = (message: string) =>
 const isPayloadTooLarge = (message: string) => payloadPatterns.some((pattern) => pattern.test(message))
 
 const isMediaLimit = (message: string) => mediaLimitPatterns.some((pattern) => pattern.test(message))
+
+const isChatTemplateError = (message: string) => chatTemplatePatterns.some((pattern) => pattern.test(message))
 
 // OpenCode Zen reports account caps as typed 429/402 errors that are not throttles.
 const QUOTA_CODES = new Set([
@@ -316,6 +333,11 @@ export function classifyProviderFailure(input: ProviderFailure): AIError["reason
       retryAfterMs: input.retryAfterMs,
       rateLimit: input.rateLimit,
     })
+  if (
+    (input.status === undefined || input.status === 400 || input.status === 422 || input.status === 500) &&
+    isChatTemplateError(input.message)
+  )
+    return new AIError.InvalidRequest(details)
   if (
     input.status === 408 ||
     input.status === 409 ||
