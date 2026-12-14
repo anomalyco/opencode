@@ -13,7 +13,7 @@ import JUDGE from "./goal/judge.txt"
 import KICKOFF from "./goal/kickoff.txt"
 import REMINDER from "./goal/reminder.txt"
 
-export const MAX_OBJECTIVE = 4_000
+export const MAX_OBJECTIVE = 100_000
 export const MAX_ROUNDS = 50
 export const MAX_STALLS = 3
 /** How long an active goal may sit idle, waiting on background work that never reports, before it pauses. */
