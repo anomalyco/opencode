@@ -237,7 +237,11 @@ impl Prepared {
             let slab = Slab::build(&source);
             let mut matches = Vec::new();
             collect_file_matches(&slab, &query, &mut matches);
-            PreparedFind { query, slab, matches }
+            PreparedFind {
+                query,
+                slab,
+                matches,
+            }
         });
         crate::shrink_vec_slack(&mut chunks, 4);
 

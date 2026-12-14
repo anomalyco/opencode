@@ -397,7 +397,9 @@ fn code_col_base(l: &CodeLook, st: &CodeDocState, n: u32) -> El {
     let cap = shaped.len();
     let src_key = StackKey::source_file(n);
     let has_visible_matches = if truncated {
-        line_matches.iter().any(|m| (m.start as usize).max(win_start) < (m.end as usize).min(win_end))
+        line_matches
+            .iter()
+            .any(|m| (m.start as usize).max(win_start) < (m.end as usize).min(win_end))
     } else {
         !line_matches.is_empty()
     };
@@ -426,13 +428,21 @@ fn code_col_base(l: &CodeLook, st: &CodeDocState, n: u32) -> El {
                 text(buf).color_spans_shared(Rc::from(cspans))
             } else if cspans.is_empty() { text(shown) } else { text(shown).color_spans_shared(Rc::from(cspans)) }
         } else {
-            let match_bgs: Vec<(Range<usize>, Color)> = line_matches.iter().enumerate().filter_map(|(idx, m)| {
-                let (ms, me) = (m.start as usize, m.end as usize);
-                let a = if truncated { ms.max(win_start) } else { ms };
-                let b = if truncated { me.min(win_end) } else { me };
-                let bg = if active_match == Some(idx) { l.active_match_bg } else { l.match_bg };
-                (a < b).then(|| ((a - win_start)..(b - win_start), bg))
-            }).collect();
+            let match_bgs: Vec<(Range<usize>, Color)> = line_matches
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, m)| {
+                    let (ms, me) = (m.start as usize, m.end as usize);
+                    let a = if truncated { ms.max(win_start) } else { ms };
+                    let b = if truncated { me.min(win_end) } else { me };
+                    let bg = if active_match == Some(idx) {
+                        l.active_match_bg
+                    } else {
+                        l.match_bg
+                    };
+                    (a < b).then(|| ((a - win_start)..(b - win_start), bg))
+                })
+                .collect();
             let (shown, mut spans) = expand_tabs(shaped, l.spans(cap, &hl, &match_bgs, None));
             let buf = if truncated {
                 wrap_ellipses(&shown, lead_ell, trail_ell, &mut spans, |out, shift| {
@@ -623,7 +633,10 @@ impl<S: 'static> Inner<S> {
                 let needs_height = !omit_gutter_text
                     && (st.wrap()
                         || !items.is_empty()
-                        || line_may_break_vertically(st.line(n).unwrap_or(""), MAX_SHAPED_LINE_BYTES));
+                        || line_may_break_vertically(
+                            st.line(n).unwrap_or(""),
+                            MAX_SHAPED_LINE_BYTES,
+                        ));
                 let wrap_row = if items.is_empty() {
                     wrap_row
                 } else {

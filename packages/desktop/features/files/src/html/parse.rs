@@ -174,7 +174,9 @@ struct Flow {
     tables: usize,
 }
 
-pub(super) fn parse_document(source: &str) -> Option<(Box<[Run]>, Box<[SpanMark]>, Box<[Item]>)> {
+pub(super) type ParsedDocument = (Box<[Run]>, Box<[SpanMark]>, Box<[Item]>);
+
+pub(super) fn parse_document(source: &str) -> Option<ParsedDocument> {
     let dom = Html::parse_document(source);
     let body = find_body(dom.root_element());
     let mut flow = Flow {
@@ -497,8 +499,10 @@ impl Flow {
         if col_chars.is_empty() || !rows.iter().any(|r| r.cells.iter().any(|c| c.run.is_some())) {
             return Some(());
         }
-        let col_weights: Box<[f32]> =
-            col_chars.into_iter().map(|c| c.clamp(6, 36) as f32).collect();
+        let col_weights: Box<[f32]> = col_chars
+            .into_iter()
+            .map(|c| c.clamp(6, 36) as f32)
+            .collect();
         let top = if self.items.is_empty() { 0.0 } else { self.gap };
         let id = self.tables;
         self.tables += 1;
@@ -606,7 +610,10 @@ impl Flow {
             col_idx += span;
         }
         if !cells.is_empty() {
-            rows.push(TableRow { header: in_thead || all_th, cells: cells.into_boxed_slice() });
+            rows.push(TableRow {
+                header: in_thead || all_th,
+                cells: cells.into_boxed_slice(),
+            });
         }
         Some(())
     }

@@ -166,13 +166,17 @@ impl Table {
     #[inline]
     fn row_range(&self, row: usize) -> Option<Range<usize>> {
         let end = *self.row_ends.get(row)? as usize;
-        let start = row.checked_sub(1).map_or(0, |prev| self.row_ends[prev] as usize);
+        let start = row
+            .checked_sub(1)
+            .map_or(0, |prev| self.row_ends[prev] as usize);
         Some(start..end)
     }
 
     #[inline]
     fn cell_text(&self, at: usize) -> &str {
-        let start = at.checked_sub(1).map_or(0, |prev| self.cell_ends[prev] as usize);
+        let start = at
+            .checked_sub(1)
+            .map_or(0, |prev| self.cell_ends[prev] as usize);
         let end = self.cell_ends[at] as usize;
         &self.text[start..end]
     }
@@ -185,8 +189,16 @@ impl Table {
     pub fn estimated_bytes(&self) -> usize {
         self.text
             .len()
-            .saturating_add(self.cell_ends.len().saturating_mul(std::mem::size_of::<u32>()))
-            .saturating_add(self.row_ends.len().saturating_mul(std::mem::size_of::<u32>()))
+            .saturating_add(
+                self.cell_ends
+                    .len()
+                    .saturating_mul(std::mem::size_of::<u32>()),
+            )
+            .saturating_add(
+                self.row_ends
+                    .len()
+                    .saturating_mul(std::mem::size_of::<u32>()),
+            )
             .saturating_add(self.widths.len())
             .saturating_add(self.slab.estimated_bytes())
     }
@@ -224,9 +236,13 @@ impl Table {
     /// though the backing text happens to be contiguous. Coordinates survive scrolling.
     pub fn labels(&self) -> impl Iterator<Item = ((usize, usize), &str)> {
         (0..self.row_ends.len()).flat_map(move |row| {
-            let start = row.checked_sub(1).map_or(0, |prev| self.row_ends[prev] as usize);
+            let start = row
+                .checked_sub(1)
+                .map_or(0, |prev| self.row_ends[prev] as usize);
             let end = self.row_ends[row] as usize;
-            (start..end).enumerate().map(move |(column, at)| ((row, column), self.cell_text(at)))
+            (start..end)
+                .enumerate()
+                .map(move |(column, at)| ((row, column), self.cell_text(at)))
         })
     }
 }

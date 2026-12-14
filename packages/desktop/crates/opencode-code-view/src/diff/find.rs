@@ -175,7 +175,11 @@ impl DiffDocState {
         self.find.line_hits[start..end]
             .iter()
             .map(|h| {
-                let mark = if h.hit_idx as usize == active { Mark::Active } else { Mark::Match };
+                let mark = if h.hit_idx as usize == active {
+                    Mark::Active
+                } else {
+                    Mark::Match
+                };
                 (h.start as usize..h.end as usize, mark)
             })
             .collect()
@@ -240,7 +244,11 @@ impl DiffDocState {
             ) else {
                 continue;
             };
-            let hit = DiffHit { start, end, hit_idx };
+            let hit = DiffHit {
+                start,
+                end,
+                hit_idx,
+            };
             entries.push((DiffLineKey::from_line_id(*line), hit));
             if let Some(old) = split_old {
                 entries.push((DiffLineKey::new(line.0, Side::Old, *old), hit));

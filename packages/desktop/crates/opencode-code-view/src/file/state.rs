@@ -14,7 +14,10 @@ mod find;
 
 pub use crate::prepared::Prepared;
 use crate::prepared::{BAND_LINES, LineIds, Prior, fresh_line_ids};
-use crate::{CHUNK_LINES, ChunkMap, HighlightChunk, KeyMatch, LINE_H, LineHeights, SourceLines, lang_for_path};
+use crate::{
+    CHUNK_LINES, ChunkMap, HighlightChunk, KeyMatch, LINE_H, LineHeights, SourceLines,
+    lang_for_path,
+};
 
 pub use content::{Content, ContentEffect, ContentEvent, FileLineSelection};
 pub use find::{DocFind, DocFindEvent};

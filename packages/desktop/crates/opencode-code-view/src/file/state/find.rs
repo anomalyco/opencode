@@ -123,7 +123,7 @@ impl CodeDocState {
         }
         let end = start + self.matches[start..].partition_point(|m| m.line == line);
         let active = self.find.active();
-        let rel_active = (start..end).contains(&active).then_some(active - start);
+        let rel_active = (start..end).contains(&active).then(|| active - start);
         (&self.matches[start..end], rel_active)
     }
 }

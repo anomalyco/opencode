@@ -212,7 +212,9 @@ impl Page {
                 Item::Table { col_weights, rows, .. } => {
                     let cell_bytes = rows.iter().fold(0usize, |c_acc, r| {
                         c_acc.saturating_add(
-                            r.cells.len().saturating_mul(std::mem::size_of::<TableCell>()),
+                            r.cells
+                                .len()
+                                .saturating_mul(std::mem::size_of::<TableCell>()),
                         )
                     });
                     col_weights
@@ -228,9 +230,17 @@ impl Page {
         self.runs
             .len()
             .saturating_mul(std::mem::size_of::<Run>())
-            .saturating_add(self.marks.len().saturating_mul(std::mem::size_of::<SpanMark>()))
+            .saturating_add(
+                self.marks
+                    .len()
+                    .saturating_mul(std::mem::size_of::<SpanMark>()),
+            )
             .saturating_add(self.items.len().saturating_mul(std::mem::size_of::<Item>()))
-            .saturating_add(self.run_item.len().saturating_mul(std::mem::size_of::<u32>()))
+            .saturating_add(
+                self.run_item
+                    .len()
+                    .saturating_mul(std::mem::size_of::<u32>()),
+            )
             .saturating_add(runs_bytes)
             .saturating_add(items_bytes)
             .saturating_add(self.slab.estimated_bytes())
@@ -264,7 +274,12 @@ impl LabelDoc for Page {
         if self.items.len() >= MIN_VIRTUAL_ITEMS
             && let Some(&item_idx) = self.run_item.get(hit.row)
         {
-            let target = [item_key(item_idx as usize).as_str(), "/", key(hit.row).as_str()].concat();
+            let target = [
+                item_key(item_idx as usize).as_str(),
+                "/",
+                key(hit.row).as_str(),
+            ]
+            .concat();
             tx.scroll_center_in_instant(sc, target);
             return;
         }
