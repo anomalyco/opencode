@@ -580,7 +580,11 @@ impl<'de> Deserialize<'de> for WireTab {
                         "directory" => directory = map.next_value::<StrictLenientString>()?.0,
                         "worktree" => worktree = map.next_value::<StrictLenientString>()?.0,
                         "branch" => branch = map.next_value::<StrictLenientString>()?.0,
-                        "mcp" => mcp_raw = Some(map.next_value::<&'de RawValue>()?),
+                        "mcp" => {
+                            if let Some(prev) = mcp_raw.replace(map.next_value::<&'de RawValue>()?) {
+                                serde_json::from_str::<StrictIgnored>(prev.get()).map_err(de::Error::custom)?;
+                            }
+                        }
                         _ => {
                             map.next_value::<StrictIgnored>()?;
                         }

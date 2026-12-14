@@ -57,33 +57,38 @@ impl SavedList {
     }
 }
 
+/// Pure-`Send` decoded project entry from `rune.launch.list` held without mutating shared
+/// `opencode-kit` VCS/git/meta/sandbox stores until `restore` eligibility checks succeed.
+struct DecodedProject {
+    id: String,
+    dir: String,
+    vcs: Option<String>,
+    name: Option<String>,
+    start: Option<String>,
+    sandboxes: Vec<String>,
+    active: i64,
+    icon: ProjectIcon,
+}
+
 /// Pure-`Send` pre-decoded `rune.launch.list` payload staged by `PrewarmedWindowBoot`.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct PrewarmedSavedList {
     server_base: String,
-    projects: Vec<Project>,
+    projects: Vec<DecodedProject>,
     sessions: Vec<SessionInfo>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 static PREWARMED_LIST: Mutex<Option<PrewarmedSavedList>> = Mutex::new(None);
 
-/// Returns the scoped storage key for `rune.launch.catalog` on `server_base`.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn catalog_storage_key(server_base: &str) -> String {
-    super::scope(server_base, "rune.launch.catalog").0
-}
-
-/// Pure-`Send` decode of `rune.launch.list` ahead of `App::new_window`.
+/// Pure-`Send` decode of `rune.launch.list` ahead of `App::new_window` with zero global/shared
+/// side effects until [`restore`] confirms eligibility.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn prewarm(server_base: &str) -> Option<PrewarmedSavedList> {
     if !super::super::boot::reached() {
         return None;
     }
-    let (projects, sessions) = opencode_kit::project::with_project_scope(
-        opencode_kit::servers::ServerKey::SIDECAR,
-        || decode_saved_list(server_base),
-    )?;
+    let (projects, sessions) = decode_saved_list(server_base)?;
     Some(PrewarmedSavedList { server_base: server_base.to_owned(), projects, sessions })
 }
 
@@ -100,7 +105,7 @@ pub(crate) fn clear_prewarmed() {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn take_prewarmed(server_base: &str) -> Option<(Vec<Project>, Vec<SessionInfo>)> {
+fn take_prewarmed(server_base: &str) -> Option<(Vec<DecodedProject>, Vec<SessionInfo>)> {
     let mut guard = PREWARMED_LIST.lock().unwrap_or_else(PoisonError::into_inner);
     if guard.as_ref().is_some_and(|p| p.server_base == server_base) {
         guard.take().map(|p| (p.projects, p.sessions))
@@ -109,7 +114,7 @@ fn take_prewarmed(server_base: &str) -> Option<(Vec<Project>, Vec<SessionInfo>)>
     }
 }
 
-fn decode_saved_list(server_base: &str) -> Option<(Vec<Project>, Vec<SessionInfo>)> {
+fn decode_saved_list(server_base: &str) -> Option<(Vec<DecodedProject>, Vec<SessionInfo>)> {
     let (storage_key, server_id) = super::scope(server_base, KEY);
     let raw = crate::storage::text(GLOBAL, &storage_key)?;
     let saved = parse_saved_list(&raw)
@@ -127,6 +132,72 @@ fn decode_saved_list(server_base: &str) -> Option<(Vec<Project>, Vec<SessionInfo
     Some((projects, sessions))
 }
 
+/// Applies decoded project entries into `opencode-kit`'s scoped VCS/git/meta/sandbox stores and
+/// builds [`Project`] values. Called only after [`restore`] passes every eligibility guard.
+fn materialize_projects(decoded: Vec<DecodedProject>) -> Vec<Project> {
+    let mut out = Vec::with_capacity(decoded.len());
+    for item in decoded {
+        let DecodedProject { id, dir, vcs, name, start, sandboxes, active, icon } = item;
+        let project = if id.is_empty() {
+            let has_vcs = vcs.as_deref().is_some_and(|v| !v.is_empty());
+            opencode_kit::project::record_directory_vcs(&dir, has_vcs);
+            let fallback = Some(opencode_kit::path::basename(&dir))
+                .filter(|n| !n.is_empty())
+                .unwrap_or(&dir);
+            let name = name
+                .as_deref()
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .unwrap_or(fallback)
+                .to_owned();
+            Project { id, name, directory: dir, active, icon }
+        } else {
+            // Sync `opencode-kit`'s private per-project VCS/git/meta stores through
+            // `parse_project` using only the minimal identity fields (skipping `icon`,
+            // `time`, and `sandboxes` DOM trees).
+            let mut minimal = Map::with_capacity(5);
+            minimal.insert("worktree".into(), Value::String(dir));
+            minimal.insert("id".into(), Value::String(id));
+            if let Some(vcs) = vcs.filter(|v| !v.is_empty()) {
+                minimal.insert("vcs".into(), Value::String(vcs));
+            }
+            if let Some(name) = name.filter(|n| !n.trim().is_empty()) {
+                minimal.insert("name".into(), Value::String(name));
+            }
+            if let Some(start) = start.filter(|s| !s.is_empty()) {
+                let mut commands = Map::with_capacity(1);
+                commands.insert("start".into(), Value::String(start));
+                minimal.insert("commands".into(), Value::Object(commands));
+            }
+            let Some(mut project) = opencode_kit::model::parse_project(&Value::Object(minimal)) else {
+                continue;
+            };
+            project.active = active;
+            project.icon = icon;
+            project
+        };
+        if !sandboxes.is_empty() {
+            let dir_trimmed = opencode_kit::path::trim(&project.directory);
+            let mut deduped: Vec<String> = Vec::with_capacity(sandboxes.len());
+            for s in sandboxes {
+                let st = opencode_kit::path::trim(&s);
+                if !opencode_kit::path::same(st, dir_trimmed)
+                    && !deduped
+                        .iter()
+                        .any(|x| opencode_kit::path::same(opencode_kit::path::trim(x), st))
+                {
+                    deduped.push(s);
+                }
+            }
+            if !deduped.is_empty() {
+                opencode_kit::model::set_project_sandboxes(&project.id, deduped);
+            }
+        }
+        out.push(project);
+    }
+    out
+}
+
 /// Before the first frame of a window whose server answers after it, or as soon after as the
 /// server has taken the launch's connection: the saved list. True when it was put back.
 pub(crate) fn restore(s: &mut App) -> bool {
@@ -139,9 +210,10 @@ pub(crate) fn restore(s: &mut App) -> bool {
     let decoded = take_prewarmed(&server_base).or_else(|| decode_saved_list(&server_base));
     #[cfg(target_arch = "wasm32")]
     let decoded = decode_saved_list(&server_base);
-    let Some((projects, sessions)) = decoded else {
+    let Some((raw_projects, sessions)) = decoded else {
         return false;
     };
+    let projects = materialize_projects(raw_projects);
     rune::marks::mark("state.list");
     let ids = sessions.iter().map(|x| x.id.to_string()).collect();
     *s.projects = projects;
@@ -152,7 +224,6 @@ pub(crate) fn restore(s: &mut App) -> bool {
     s.launch.saved_list = Some(SavedList { sessions: ids });
     true
 }
-
 /// Zero-allocation strict JSON drain rejecting lone surrogates and out-of-range numbers.
 struct StrictIgnored;
 
@@ -308,9 +379,9 @@ fn parse_saved_list(raw: &str) -> Option<SavedListPayload<'_>> {
     Some(payload)
 }
 
-/// Streams a saved `"projects"` array (or `{"data":[...]}`) directly into [`Project`] entries
-/// without building `Value` DOM trees for `time`, `icon`, `sandboxes`, or unknown fields.
-fn parse_projects_stream(raw: &str) -> Vec<Project> {
+/// Streams a saved `"projects"` array (or `{"data":[...]}`) directly into pure [`DecodedProject`]
+/// entries without building `Value` DOM trees or mutating global stores.
+fn parse_projects_stream(raw: &str) -> Vec<DecodedProject> {
     #[derive(Default)]
     struct WireTime {
         active: i64,
@@ -442,7 +513,7 @@ fn parse_projects_stream(raw: &str) -> Vec<Project> {
         }
     }
 
-    struct WireProject(Option<Project>);
+    struct WireProject(Option<DecodedProject>);
     impl<'de> Deserialize<'de> for WireProject {
         fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
             struct V;
@@ -484,69 +555,23 @@ fn parse_projects_stream(raw: &str) -> Vec<Project> {
                     }
                     let id = id.unwrap_or_default();
                     let active = if time.active > 0 { time.active } else { time.updated };
-                    let project = if id.is_empty() {
-                        let has_vcs = vcs.as_deref().is_some_and(|v| !v.is_empty());
-                        opencode_kit::project::record_directory_vcs(&dir, has_vcs);
-                        let fallback = Some(opencode_kit::path::basename(&dir))
-                            .filter(|n| !n.is_empty())
-                            .unwrap_or(&dir);
-                        let name = name
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|n| !n.is_empty())
-                            .unwrap_or(fallback)
-                            .to_owned();
-                        Project { id, name, directory: dir, active, icon }
-                    } else {
-                        // Sync `opencode-kit`'s private per-project VCS/git/meta stores through
-                        // `parse_project` using only the minimal identity fields (skipping `icon`,
-                        // `time`, and `sandboxes` DOM trees).
-                        let mut minimal = Map::with_capacity(5);
-                        minimal.insert("worktree".into(), Value::String(dir));
-                        minimal.insert("id".into(), Value::String(id));
-                        if let Some(vcs) = vcs.filter(|v| !v.is_empty()) {
-                            minimal.insert("vcs".into(), Value::String(vcs));
-                        }
-                        if let Some(name) = name.filter(|n| !n.trim().is_empty()) {
-                            minimal.insert("name".into(), Value::String(name));
-                        }
-                        if let Some(start) = start.filter(|s| !s.is_empty()) {
-                            let mut commands = Map::with_capacity(1);
-                            commands.insert("start".into(), Value::String(start));
-                            minimal.insert("commands".into(), Value::Object(commands));
-                        }
-                        let Some(mut project) = opencode_kit::model::parse_project(&Value::Object(minimal)) else {
-                            return Ok(WireProject(None));
-                        };
-                        project.active = active;
-                        project.icon = icon;
-                        project
-                    };
-                    if !sandboxes.is_empty() {
-                        let dir_trimmed = opencode_kit::path::trim(&project.directory);
-                        let mut deduped: Vec<String> = Vec::with_capacity(sandboxes.len());
-                        for s in sandboxes {
-                            let st = opencode_kit::path::trim(&s);
-                            if !opencode_kit::path::same(st, dir_trimmed)
-                                && !deduped
-                                    .iter()
-                                    .any(|x| opencode_kit::path::same(opencode_kit::path::trim(x), st))
-                            {
-                                deduped.push(s);
-                            }
-                        }
-                        if !deduped.is_empty() {
-                            opencode_kit::model::set_project_sandboxes(&project.id, deduped);
-                        }
-                    }
-                    Ok(WireProject(Some(project)))
+                    Ok(WireProject(Some(DecodedProject {
+                        id,
+                        dir,
+                        vcs,
+                        name,
+                        start,
+                        sandboxes,
+                        active,
+                        icon,
+                    })))
                 }
             }
             d.deserialize_any(V)
         }
     }
 
-    fn decode_seq<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<Vec<Project>, A::Error> {
+    fn decode_seq<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<Vec<DecodedProject>, A::Error> {
         let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0));
         while let Some(WireProject(item)) = seq.next_element::<WireProject>()? {
             if let Some(project) = item {
@@ -556,7 +581,7 @@ fn parse_projects_stream(raw: &str) -> Vec<Project> {
         Ok(out)
     }
 
-    struct ProjectSeq(Vec<Project>);
+    struct ProjectSeq(Vec<DecodedProject>);
     impl<'de> Deserialize<'de> for ProjectSeq {
         fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
             struct SeqV;
@@ -576,7 +601,7 @@ fn parse_projects_stream(raw: &str) -> Vec<Project> {
 
     struct RootV;
     impl<'de> Visitor<'de> for RootV {
-        lenient_arms!(Vec<Project>, Vec::new());
+        lenient_arms!(Vec<DecodedProject>, Vec::new());
         fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
             decode_seq(seq)
         }

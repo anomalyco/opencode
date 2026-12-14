@@ -511,19 +511,21 @@ fn parse_layout_seed(raw: &str) -> Option<rune::LayoutSeed> {
                     Ok(StrictRectsMap(None))
                 }
                 fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                    let mut out = Vec::with_capacity(map.size_hint().unwrap_or(0));
-                    let mut valid = true;
+                    let mut entries: Vec<(String, Option<Option<[f32; 4]>>)> =
+                        Vec::with_capacity(map.size_hint().unwrap_or(0));
                     while let Some(key) = map.next_key::<String>()? {
-                        if valid {
-                            match map.next_value::<StrictOptRect4>()?.0 {
-                                Some(rect) => out.push((key, rect)),
-                                None => valid = false,
-                            }
+                        let rect = map.next_value::<StrictOptRect4>()?.0;
+                        if let Some((_, slot)) = entries.iter_mut().find(|(k, _)| *k == key) {
+                            *slot = rect;
                         } else {
-                            map.next_value::<StrictIgnored>()?;
+                            entries.push((key, rect));
                         }
                     }
-                    Ok(StrictRectsMap(valid.then_some(out)))
+                    let out = entries
+                        .into_iter()
+                        .map(|(k, v)| Some((k, v?)))
+                        .collect::<Option<Vec<_>>>();
+                    Ok(StrictRectsMap(out))
                 }
             }
             d.deserialize_any(V)

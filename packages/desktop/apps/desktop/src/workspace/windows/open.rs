@@ -57,9 +57,9 @@ impl Seed {
 
 /// Pure-`Send` pre-Frame-0 boot-packet decode bundle staged ahead of `App::new_window`.
 ///
-/// Decodes `Settings`, `WindowDoc`, and `SavedList` (plus fetches raw `SavedCatalog` and
-/// `SavedGutters` boot-packet handles) using only `Send` state so `window()` and `lib.rs` can
-/// switch `.init(...)` to `.init_send(...)` in ~6 lines once Rune's `App::init_send` lands,
+/// Decodes `Settings`, `WindowDoc`, and `SavedList` using only pure `Send` state (with zero
+/// global/shared mutations until `App::load_live` confirms eligibility) so `window()` and `lib.rs`
+/// can switch `.init(...)` to `.init_send(...)` in ~6 lines once Rune's `App::init_send` lands,
 /// without adding any fields to `struct App`.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct PrewarmedWindowBoot {
@@ -67,8 +67,6 @@ pub(crate) struct PrewarmedWindowBoot {
     window_doc: Option<opencode_servers::tabs::WindowDoc>,
     settings: crate::settings::Settings,
     saved_list: Option<crate::launch::saved_list::PrewarmedSavedList>,
-    saved_catalog_raw: Option<std::sync::Arc<str>>,
-    saved_gutters_raw: Option<std::sync::Arc<str>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -97,35 +95,26 @@ impl PrewarmedWindowBoot {
         });
         let local_disabled =
             settings.disable_local_server || crate::servers::local_server_disabled();
-        let want_boot_caches = deferred
+        let want_saved_list = deferred
             && !local_disabled
             && crate::attended()
             && crate::storage::boot_packet().is_some();
-        let (saved_list, saved_catalog_raw, saved_gutters_raw) = if want_boot_caches {
+        let saved_list = want_saved_list.then(|| {
             let server_base = crate::launch::initial_server().base;
-            let list = crate::launch::saved_list::prewarm(&server_base);
-            let catalog_key = crate::launch::saved_list::catalog_storage_key(&server_base);
-            let catalog_raw = crate::storage::text("opencode.global.dat", &catalog_key);
-            let gutters_raw = crate::storage::text("opencode.global.dat", "rune.launch.gutters");
-            (list, catalog_raw, gutters_raw)
-        } else {
-            (None, None, None)
-        };
+            crate::launch::saved_list::prewarm(&server_base)
+        }).flatten();
         Some(Self {
             window_id: window_id.to_owned(),
             window_doc,
             settings,
             saved_list,
-            saved_catalog_raw,
-            saved_gutters_raw,
         })
     }
 
     /// Installs the pre-decoded bundle into one-shot staging slots consumed by `App::new_window`.
     fn install(self) {
-        // `settings` already populated `SETTINGS_CACHE` during `load`; raw catalog/gutters handles
-        // ensured the boot packet was materialized ahead of UI-thread hydration.
-        let _ = (self.settings, self.saved_catalog_raw, self.saved_gutters_raw);
+        // `settings` already populated `SETTINGS_CACHE` during `load`.
+        let _ = self.settings;
         if let Some(doc) = self.window_doc {
             opencode_feature_restore::doc::stage_prewarmed_window_doc(self.window_id, doc);
         }
@@ -140,7 +129,6 @@ impl PrewarmedWindowBoot {
         crate::launch::saved_list::clear_prewarmed();
     }
 }
-
 impl App {
     /// Builds a window `App` after staging an optional pure-`Send` [`PrewarmedWindowBoot`] bundle.
     #[cfg(not(target_arch = "wasm32"))]

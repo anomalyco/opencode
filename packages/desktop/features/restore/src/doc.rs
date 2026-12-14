@@ -73,10 +73,11 @@ pub fn load_window_raw(host: &dyn RestoreHost) -> Value {
     Value::Object(doc)
 }
 
-/// Pure-`Send` decode of a window's active boot rows (`tabs`, `tabs.info`, `tabs.recent`,
-/// `lastActiveUrl`, `side`, and the shown draft). Leaves `closed` / `unread_closed` empty because
-/// `tabs.closed` is excluded from the boot packet (`LAZY_KEYS`) and always hydrated via
-/// [`crate::hydrate_restore`].
+/// Pure-`Send` decode of a window's active boot rows (`tabs`, `tabs.info`, `tabs.closed`,
+/// `tabs.recent`, `lastActiveUrl`, `side`, and the shown draft). When `"tabs.closed"` is absent
+/// (native stage-A boot packets omit it via `LAZY_KEYS`), `closed` and `unread_closed` stay empty
+/// until [`crate::hydrate_restore`]; when present (for example `wasm32` or hydrated storage), it
+/// streams directly with zero `Value` DOM for known closed tabs.
 pub fn read_window_from_rows(
     window_id: &str,
     mut rows: BTreeMap<String, Arc<str>>,
@@ -91,6 +92,9 @@ pub fn read_window_from_rows(
     let info = rows
         .remove("tabs.info")
         .map_or_else(Vec::new, |raw| parse_tab_info_map(&raw));
+    let (closed, unread_closed) = rows
+        .remove("tabs.closed")
+        .map_or_else(|| (Vec::new(), Vec::new()), |raw| opencode_servers::tabs::parse_closed_tabs_str(&raw));
     let recent = rows
         .remove("tabs.recent")
         .and_then(|raw| parse_recent_key(&raw));
@@ -111,7 +115,7 @@ pub fn read_window_from_rows(
     WindowDoc {
         tabs,
         info,
-        closed: Vec::new(),
+        closed,
         recent,
         last_active_url,
         drafts,
@@ -119,15 +123,14 @@ pub fn read_window_from_rows(
         legacy: Map::new(),
         rest: Map::new(),
         unread_tabs,
-        unread_closed: Vec::new(),
+        unread_closed,
     }
 }
-
 /// Window `host`'s saved tabs, page, shown draft and panes (its closed tabs and other drafts come
 /// in once the storage is ready, [`crate::hydrate_restore`]).
 ///
 /// Decodes only the active boot keys directly from `storage_window_rows`, skipping unreferenced
-/// rows (`tabs.closed`, `browser.tabs`, `places`, `tabs.groups`, lazy `*.rest` rows) and moving
+/// rows (`browser.tabs`, `places`, `tabs.groups`, lazy `*.rest` rows) and moving
 /// `side` / shown draft values in place without `WindowDoc::from_json` deep clones.
 pub fn read_window(host: &dyn RestoreHost) -> WindowDoc {
     let window_id = host.window_id();
