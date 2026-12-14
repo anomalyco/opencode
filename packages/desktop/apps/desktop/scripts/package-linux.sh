@@ -334,8 +334,15 @@ ln -s "usr/$desktop" "$work/AppDir/$wm_class.desktop"
     printf 'usr/share/%s/opencode-cli -32000\n' "$slug"
   fi
 } > "$work/squashfs.sort"
+if [[ $OPENCODE_RUNE_BUILD_CHANNEL == stable ]]; then
+  zstd_level=19
+  deb_xz_flags=(-Zxz)
+else
+  zstd_level=3
+  deb_xz_flags=(-Zxz -z1)
+fi
 # Pinned type2-runtime 20251108 links libzstd statically into squashfuse 0.5.2.
-mksquashfs "$work/AppDir" "$work/app.squashfs" -root-owned -noappend -sort "$work/squashfs.sort" -comp zstd -Xcompression-level 19 -no-progress
+mksquashfs "$work/AppDir" "$work/app.squashfs" -root-owned -noappend -sort "$work/squashfs.sort" -comp zstd -Xcompression-level "$zstd_level" -no-progress
 cat "$work/runtime" "$work/app.squashfs" > "$stem.AppImage"
 chmod +x "$stem.AppImage"
 [[ $(cd "$work" && "$stem.AppImage" --appimage-extract-and-run --version) == "$expected" ]]
@@ -357,7 +364,7 @@ fi
 # deltas. Uses strict POSIX ustar + zstd -19 (8 MiB window) matching crates/tar-zst.
 if command -v zstd >/dev/null 2>&1; then
   LC_ALL=C tar --format=ustar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@${SOURCE_DATE_EPOCH:-0}" \
-    -C "$root/usr" -cf - bin share | zstd -f -T0 -19 -q -o "$stem.tar.zst"
+    -C "$root/usr" -cf - bin share | zstd -f -T0 -"$zstd_level" -q -o "$stem.tar.zst"
   tar_listing=$(zstd -dc "$stem.tar.zst" | tar --numeric-owner -tvf -)
   grep -Eq "^-rwxr-xr-x 0/0 .* bin/$slug\$" <<< "$tar_listing"
   grep -Eq "^-rw-r--r-- 0/0 .* $desktop\$" <<< "$tar_listing"
@@ -465,7 +472,7 @@ EOF
 fi
 # Keep __strip a no-op: opencode-cli is a Bun single-file executable whose payload sits at EOF.
 # Use multi-threaded zstd level 19 payload (RPM 4.14+: Fedora 31+, RHEL 8+, openSUSE, Ubuntu 20.04+).
-rpmbuild -bb --define "_topdir $work/rpm" --define 'debug_package %{nil}' --define '__strip /bin/true' --define '_binary_payload w19T0.zstdio' "$work/app.spec"
+rpmbuild -bb --define "_topdir $work/rpm" --define 'debug_package %{nil}' --define '__strip /bin/true' --define "_binary_payload w${zstd_level}T0.zstdio" "$work/app.spec"
 cp "$work/rpm/RPMS/$machine/"*.rpm "$stem.rpm"
 [[ $(rpm -qp --qf '%{PAYLOADCOMPRESSOR}' "$stem.rpm") == zstd ]]
 rpm -qp --list "$stem.rpm" | grep -Fx "/usr/bin/$slug"
@@ -549,7 +556,7 @@ EOF
 sed -i "s|@SLUG@|$slug|g" "$root/DEBIAN/postinst"
 chmod 0755 "$root/DEBIAN/postinst" "$root/DEBIAN/postrm"
 # Use xz (not zstd): Debian 12 ships dpkg 1.21.22 which rejects zstd-compressed .deb archives.
-dpkg-deb -Zxz --root-owner-group --build "$root" "$stem.deb"
+dpkg-deb "${deb_xz_flags[@]}" --root-owner-group --build "$root" "$stem.deb"
 deb_members=$(ar t "$stem.deb")
 [ -n "$deb_members" ] || {
   echo "package-linux: ar t $stem.deb returned no archive members" >&2
