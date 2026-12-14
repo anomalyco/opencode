@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use opencode_kit::client::Server;
-use opencode_kit::model::{self, OptTimestamp, Project, SessionInfo};
+use opencode_kit::model::{self, OptTimestamp, Project, SessionInfo, SharedStr};
 use opencode_kit::servers::ServerKey;
 use opencode_search::query::upsert_latest;
 use rune::{Latest, Tx};
@@ -38,7 +38,7 @@ pub struct RemoteSeed {
     /// Its root sessions loaded when the search opened.
     pub known: Vec<SessionInfo>,
     /// Clamped recency `(active_ms, idle)` indexed per session id from that server's `recent_page`.
-    pub indexed: HashMap<Arc<str>, (i64, i64)>,
+    pub indexed: HashMap<SharedStr, (i64, i64)>,
     /// Its projects, for each row's name and avatar.
     pub projects: Vec<Project>,
     /// What Quick Open lists of them: this client's used projects, most recently active first,
@@ -57,7 +57,7 @@ pub struct SharedRemoteSeed {
     /// Shared root sessions snapshot loaded when the search opened.
     pub known: Arc<[SessionInfo]>,
     /// Shared clamped recency `(active_ms, idle)` indexed per session id.
-    pub indexed: Arc<HashMap<Arc<str>, (i64, i64)>>,
+    pub indexed: Arc<HashMap<SharedStr, (i64, i64)>>,
     /// Shared projects slice, for each row's name and avatar.
     pub projects: Arc<[Project]>,
     /// Shared used projects for Quick Open (empty outside Quick Open).
@@ -92,9 +92,9 @@ pub(crate) struct Remote {
     /// Delta sessions received from live remote search replies or local `set_archived` edits.
     extra_known: Vec<SessionInfo>,
     /// Shared clamped recency `(active_ms, idle)` indexed per session id (`mergeRootSessionIndex`).
-    base_indexed: Arc<HashMap<Arc<str>, (i64, i64)>>,
+    base_indexed: Arc<HashMap<SharedStr, (i64, i64)>>,
     /// Delta recency entries merged from live remote search replies.
-    extra_indexed: HashMap<Arc<str>, (i64, i64)>,
+    extra_indexed: HashMap<SharedStr, (i64, i64)>,
     /// Its projects, for each row's name and avatar.
     pub projects: Arc<[Project]>,
     /// Its used projects and the others, for Quick Open.
@@ -126,14 +126,12 @@ fn shared_projects_bytes(projects: &Arc<[Project]>, seen_bytes: &mut HashSet<usi
     projects.iter().fold(base, |acc, p| acc.saturating_add(project_heap_bytes(p, seen_bytes)))
 }
 
-fn indexed_map_bytes(map: &HashMap<Arc<str>, (i64, i64)>, seen_bytes: &mut HashSet<usize>) -> usize {
+fn indexed_map_bytes(map: &HashMap<SharedStr, (i64, i64)>, seen_bytes: &mut HashSet<usize>) -> usize {
     let mut total = map
         .capacity()
-        .saturating_mul(size_of::<Arc<str>>() + size_of::<(i64, i64)>() + 1);
+        .saturating_mul(size_of::<SharedStr>() + size_of::<(i64, i64)>() + 1);
     for id in map.keys() {
-        if !id.is_empty() && seen_bytes.insert(Arc::as_ptr(id).cast::<()>().addr()) {
-            total = total.saturating_add(id.len());
-        }
+        total = total.saturating_add(id.heap_bytes(seen_bytes));
     }
     total
 }
@@ -367,7 +365,7 @@ pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -
                         let next_idle = s.idle.unwrap_or(0);
                         let base = r.base_indexed.get(s.id.as_str()).copied();
                         r.extra_indexed
-                            .entry(s.id.clone_arc())
+                            .entry(s.id.clone())
                             .and_modify(|(t, idle)| {
                                 if next_idle > *idle {
                                     *t = s.active_ms();
