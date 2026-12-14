@@ -191,8 +191,11 @@ pub(super) struct CodeAreaHooks<'a> {
     pub(super) artifact_toolbar:
         &'a dyn Fn(&str, bool, bool, bool, bool, Option<Vec<String>>) -> El,
     pub(super) find_bar: &'a dyn Fn(&TextEdit, usize, usize, bool) -> El,
-    pub(super) html:
-        &'a dyn Fn(&Arc<html::Page>, Option<RetainedLayerId>, &label_find::LabelFind) -> El,
+    pub(super) html: &'a dyn Fn(
+        &Arc<html::Page>,
+        Option<RetainedLayerId>,
+        &label_find::LabelFind<Arc<html::Page>>,
+    ) -> El,
     pub(super) table: &'a dyn Fn(&Arc<delimited::Table>, u64, u64, &label_find::TableFind) -> El,
     pub(super) diagram: &'a dyn Fn(&Rc<mermaid::Diagram>, &label_find::DiagramFind) -> El,
     pub(super) image_stage: &'a dyn Fn(&image::FileImage) -> El,

@@ -170,12 +170,9 @@ fn clear_search(pk: &mut Pickers, tx: &mut Tx) {
 }
 
 #[inline(never)]
-fn step_speed_menu(pk: &mut Pickers, ev: &KeyEvent, offered: &[super::Speed], tx: &mut Tx) -> bool {
-    if !matches!(ev.key, Key::Down | Key::Up) {
-        return false;
-    }
+fn step_speed_menu(pk: &mut Pickers, down: bool, offered: &[super::Speed], tx: &mut Tx) {
     let speeds = ordered_speeds(offered);
-    let delta = if ev.key == Key::Down { 1 } else { -1 };
+    let delta = if down { 1 } else { -1 };
     let last = speeds.len().saturating_sub(1);
     let menu = &mut pk.preset_menu.speed_menu;
     menu.step(SpeedEvent::Move { delta, last });
@@ -185,7 +182,6 @@ fn step_speed_menu(pk: &mut Pickers, ev: &KeyEvent, offered: &[super::Speed], tx
             super::tune::option_key(speeds[index].as_deref()),
         );
     }
-    true
 }
 
 /// Handles a key press while the experimental model preset menu is open.
@@ -231,7 +227,8 @@ pub fn handle<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 open_speeds(s, false);
             }
             return true;
-        } else if step_speed_menu(s.pickers_mut(), ev, &offered, tx) {
+        } else if matches!(ev.key, Key::Down | Key::Up) {
+            step_speed_menu(s.pickers_mut(), ev.key == Key::Down, &offered, tx);
             return true;
         }
     }

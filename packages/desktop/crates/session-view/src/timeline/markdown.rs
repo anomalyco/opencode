@@ -210,6 +210,7 @@ struct MarkdownViewHooks<'a> {
     md_width: &'a dyn Fn(&str) -> (f32, bool),
     styled_wrap: &'a StyledWrapFn<'a>,
     video_reply: &'a dyn Fn(&dyn Fn(Range<usize>, &str) -> El) -> Option<El>,
+    transcript_media: &'a dyn Fn() -> bool,
     media_reply: &'a dyn Fn(&dyn Fn(Range<usize>, &str) -> El) -> Option<El>,
     find_highlights: &'a dyn Fn() -> Vec<(&'a [Range<usize>], rune_kit::Highlight)>,
     wrap_message: &'a dyn Fn(El) -> El,
@@ -254,7 +255,11 @@ fn markdown_view_outlined(
     } else {
         None
     };
-    let media_el = if video_el.is_none() && !streaming && scan.is_none_or(|sc| sc.has(FLAG_TICK)) {
+    let media_el = if video_el.is_none()
+        && !streaming
+        && (hooks.transcript_media)()
+        && scan.is_none_or(|sc| sc.has(FLAG_TICK))
+    {
         (hooks.media_reply)(&|range, suffix| render_seg('m', range, suffix))
     } else {
         None
@@ -438,10 +443,8 @@ fn markdown_view_inner<S: TimelineHost>(
                     render_seg(range, suffix)
                 })
             },
+            transcript_media: &|| s.transcript_media(),
             media_reply: &|render_seg| {
-                if !s.transcript_media() {
-                    return None;
-                }
                 let cfg = crate::media::Config::read(true, s.knobs());
                 crate::media::gallery::reply_markdown(
                     s,

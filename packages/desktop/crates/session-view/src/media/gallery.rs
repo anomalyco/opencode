@@ -343,7 +343,8 @@ struct ImageTileWire {
 
 struct GalleryHooks<'a> {
     wire_toggle: &'a dyn Fn(El, String, String, Option<String>) -> El,
-    wire_image: &'a dyn Fn(El, ImageTileWire) -> El,
+    flight: &'a dyn Fn() -> rune::Spring,
+    wire_image: &'a dyn Fn(El, ImageTileWire, rune::Spring) -> El,
     build_video: &'a dyn Fn(usize, &str, &str, Option<&str>, (f32, f32)) -> El,
     wire_more: &'a dyn Fn(El, String) -> El,
     build_audio: &'a dyn Fn(usize, &str, &str, Option<&str>) -> El,
@@ -394,6 +395,7 @@ fn render_gallery_inner(
         let mut block = el().key("bento").w(width).h(bento.height);
         let dir_owned = dir.map(str::to_owned);
         let viewing_id = store.viewing.as_ref().map(|v| v.id.as_str());
+        let flight = (hooks.flight)();
 
         for (i, (item, frame)) in visuals[..shown_count]
             .iter()
@@ -431,6 +433,7 @@ fn render_gallery_inner(
                             size: *size,
                             retain,
                         },
+                        flight,
                     ));
                 }
                 VisualItem::Video {
@@ -500,7 +503,6 @@ pub(crate) fn render_gallery<S: TimelineHost>(
     let dir = sid.and_then(|id| s.session_directory(id));
     let clips = clip_requests(paths, folders);
     let clip_sources = s.reply_media_sources(session, &clips, cfg.lookup);
-    let flight = viewer::flight(s);
     let wire_toggle = |btn: El, fk: String, gk: String, pause_sid: Option<String>| {
         btn.on_press(move |s: &mut S, tx: &mut Tx| {
             let active = pause_sid
@@ -519,7 +521,7 @@ pub(crate) fn render_gallery<S: TimelineHost>(
             }
         })
     };
-    let wire_image = |tile: El, w: ImageTileWire| {
+    let wire_image = |tile: El, w: ImageTileWire, flight: rune::Spring| {
         let ImageTileWire {
             id,
             name,
@@ -608,6 +610,7 @@ pub(crate) fn render_gallery<S: TimelineHost>(
         clip_sources,
         &GalleryHooks {
             wire_toggle: &wire_toggle,
+            flight: &|| viewer::flight(s),
             wire_image: &wire_image,
             build_video: &build_video,
             wire_more: &wire_more,
