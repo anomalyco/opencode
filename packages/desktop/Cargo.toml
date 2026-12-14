@@ -76,8 +76,8 @@ license = "MIT"
 # Explicit cross-target Rune features (omitting `embedded-fonts` since the app registers its own faces;
 # `devtools` keeps `rune::playground`, `rune::rewind`, and `rune::motion_gate` compiled across targets
 # including `opencode-web` release builds that omit `tooling`; desktop-only features `accessibility`,
-# `dbus`, `metal-backend`, `svg`, `x11`, macOS `ogg-audio`, and Windows `windows-media` are enabled
-# in `apps/desktop/Cargo.toml` so `opencode-web` uses browser-native SVG/Canvas 2D icons without
+# `dbus`, `metal-backend`, `svg`, `x11`, Linux `gles`, macOS `ogg-audio`/`wgpu-metal-fallback`,
+# and Windows `windows-media` are enabled in `apps/desktop/Cargo.toml` so `opencode-web` uses browser-native SVG/Canvas 2D icons without
 # linking `resvg`/`usvg`).
 rune = { git = "https://github.com/anomalyco/rune", rev = "7a47e93a616679d9f405d224c0622586569d9407", default-features = false, features = ["devtools", "hunspell", "media"] }
 rune-core = { git = "https://github.com/anomalyco/rune", rev = "7a47e93a616679d9f405d224c0622586569d9407", default-features = false }
