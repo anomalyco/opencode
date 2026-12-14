@@ -16,6 +16,7 @@ mod dmabuf_frames;
 mod engine;
 mod extensions;
 pub mod helper;
+mod host_clipboard;
 mod output;
 mod permissions;
 mod handlers;
