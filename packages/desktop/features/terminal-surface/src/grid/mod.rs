@@ -171,10 +171,11 @@ fn populate_screen_layer(
 ) -> El {
     let slot_rows = (((cfg.avail_h / cfg.cell_h).ceil() as usize) + 1).max(snap.screen_rows.len());
     let grid_h = (slot_rows as f32) * cfg.cell_h;
-    let cols = snap
-        .screen_rows
-        .first()
-        .map_or(cfg.fit_cols, |r| r.cells.len() as u16);
+    let cols = if snap.screen_rows.is_empty() {
+        cfg.fit_cols
+    } else {
+        snap.cols
+    };
     let rows = build_rows(
         &tab.id,
         snap_gen,

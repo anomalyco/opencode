@@ -38,7 +38,11 @@ fn line_at(snap: &TerminalSnapshot, col: u16, row: u16) -> Option<Line> {
     while rows[last].wrapped && last + 1 < rows.len() {
         last += 1;
     }
-    let cap: usize = rows[first..=last].iter().map(|row_data| row_data.cells.len()).sum();
+    let cols = usize::from(snap.cols);
+    let cap: usize = rows[first..=last]
+        .iter()
+        .map(|row_data| if row_data.wrapped { row_data.cells.len().max(cols) } else { row_data.cells.len() })
+        .sum();
     let (mut text, mut cells, mut at, mut last_char_byte) = (String::with_capacity(cap), Vec::with_capacity(cap), None, 0usize);
     for (ri, row_data) in rows.iter().enumerate().take(last + 1).skip(first) {
         for (ci, cell) in row_data.cells.iter().enumerate() {
@@ -74,6 +78,17 @@ fn line_at(snap: &TerminalSnapshot, col: u16, row: u16) -> Option<Line> {
                         cells.push(here);
                     }
                 }
+            }
+        }
+        if row_data.wrapped && row_data.cells.len() < cols {
+            for ci in row_data.cells.len()..cols {
+                let here = (ci as u16, ri as u16);
+                if here == (col, row) {
+                    at = Some(text.len());
+                }
+                last_char_byte = text.len();
+                text.push(' ');
+                cells.push(here);
             }
         }
     }
@@ -126,7 +141,7 @@ fn single_row_ascii_text(snap: &TerminalSnapshot, col: u16, row: u16) -> Option<
             && cell.width <= 1
             && cell.grapheme.slice_range().is_none()
     });
-    simple.then_some(row_data.text.as_str())
+    simple.then_some(&*row_data.text)
 }
 
 /// The byte range inside `text` covered by a URL or file reference within `text[start..end]`.
@@ -510,7 +525,7 @@ pub fn follow(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str, col: u16,
             let Some(row_data) = snap.screen_rows.get(usize::from(row)) else {
                 return String::new();
             };
-            let cells = row_data.cells.as_slice();
+            let cells = &*row_data.cells;
             let mut a = usize::from(col);
             while a > 0 && cells.get(a - 1).is_some_and(|c| c.flags.contains(CellFlags::HYPERLINK)) {
                 a -= 1;
