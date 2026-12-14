@@ -370,7 +370,9 @@ fn account_trailing<H: SettingsHost + PopupHost + 'static>(
 ) -> El {
     let accounts = integration.map(Integration::accounts).unwrap_or_default();
     let mut e = row().gap(0.0).center_y();
-    if let Some(status) = accounts.first().and_then(|a| a.status.as_ref()) {
+    // An account made with the provider's own method doesn't stand in for its identity's sign-in.
+    let status = accounts.first().and_then(|a| a.status.as_ref()).or_else(|| integration.and_then(|i| i.status.as_deref()));
+    if let Some(status) = status {
         e = e.child(sign_in_button::<H>(p, id, status));
     }
     e.child(account_menu(s, p, provider, id, name, integration))
