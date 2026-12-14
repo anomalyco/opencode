@@ -21,6 +21,8 @@ const KEEP: usize = 3;
 const LOG: usize = 64;
 /// Ends a subagent's log keeps.
 const ENDS: usize = 16;
+/// Max tracked `called` entries retained across long soaks.
+const CALLED_CAP: usize = 2_048;
 
 /// Object-safe host boundary for live subagent row tracking, steered-call windowing, and
 /// shared whole-second run-clock ticking.
@@ -56,16 +58,8 @@ enum RunOutcome {
 }
 
 impl RunOutcome {
-    fn is_failed(&self) -> bool {
-        matches!(self, Self::Failed { .. })
-    }
-
-    fn error(&self) -> Option<&str> {
-        match self {
-            Self::Succeeded | Self::Interrupted => None,
-            Self::Failed { error } => error.as_deref(),
-        }
-    }
+    fn is_failed(&self) -> bool { matches!(self, Self::Failed { .. }) }
+    fn error(&self) -> Option<&str> { match self { Self::Failed { error } => error.as_deref(), _ => None } }
 }
 
 /// Live-observed execution state of a subagent session (absence means no live run observed or
@@ -91,28 +85,15 @@ enum ClockWake {
     /// A rendered view read [`run_clock`] while idle and woke the host once so [`poll`] can arm
     /// the next whole-second deadline.
     Requested,
-    Armed {
-        armed_at: f64,
-        armed_sec: i64,
-        due_ms: i64,
-        due_clock: f64,
-    },
+    Armed { armed_at: f64, armed_sec: i64, due_ms: i64, due_clock: f64 },
 }
 
 /// Interior-mutable steady-state poll cache avoiding `SystemTime::now()`, string allocations,
 /// and 32-deep ancestor walks when a subagent clock is armed within the same second OR when
 /// no running subagent clock is currently visible (including scrolled-offscreen subagent tiles).
 enum PollFastState {
-    Armed {
-        active_sid: String,
-        witness: String,
-        bar_running: bool,
-    },
-    Quiet {
-        stamp: Option<[(u64, u64); 3]>,
-        active_sid: String,
-        running_fp: (u64, usize),
-    },
+    Armed { active_sid: String, witness: String, bar_running: bool },
+    Quiet { stamp: Option<[(u64, u64); 3]>, active_sid: String, running_fp: (u64, usize) },
 }
 
 /// What the event stream says about subagents beyond running or not.
@@ -134,6 +115,8 @@ pub struct Live {
     pub(crate) ends: HashMap<String, VecDeque<(i64, bool)>>,
     /// When each subagent call began, by its tool part, for calls made while we watched.
     pub called: HashMap<String, i64>,
+    /// Insertion-ordered `(call_id, parent_sid)` ledger bounding `called` and enabling session prune.
+    called_order: VecDeque<(String, String)>,
     /// The last poll's clock while a running time is shown (`None` while hidden so idle sessions
     /// incur zero 1 Hz writes and fallback reads never see a stale timestamp).
     polled: Option<i64>,
@@ -270,15 +253,80 @@ impl Live {
                 true
             }
             LiveEvent::PruneExpired { now_ms } => {
-                let before = self.runs.len();
-                self.runs.retain(|_, r| {
-                    !matches!(r, LiveRun::Ended { ended_at, .. } if now_ms - *ended_at >= 3_600_000)
+                let mut expired = Vec::new();
+                self.runs.retain(|sid, r| {
+                    let drop_it = matches!(r, LiveRun::Ended { ended_at, .. } if now_ms - *ended_at >= 3_600_000);
+                    if drop_it { expired.push(sid.clone()); }
+                    !drop_it
                 });
+                if expired.is_empty() { return false; }
+                for sid in &expired { self.steps.remove(sid); self.began.remove(sid); self.ends.remove(sid); }
+                self.shrink_tables();
                 self.recompute_earliest_ended();
-                self.runs.len() != before
+                true
             }
         }
     }
+
+    fn record_called(&mut self, parent_sid: &str, call_id: String, now_ms: i64) {
+        self.called.insert(call_id.clone(), now_ms);
+        self.called_order.push_back((call_id, parent_sid.to_owned()));
+        self.cap_called();
+    }
+
+    fn cap_called(&mut self) {
+        while self.called.len() > CALLED_CAP {
+            if let Some((old_id, _)) = self.called_order.pop_front() { self.called.remove(&old_id); }
+            else if let Some(oldest) = self.called.iter().min_by_key(|(_, at)| **at).map(|(k, _)| k.clone()) { self.called.remove(&oldest); }
+            else { break; }
+        }
+    }
+
+    fn shrink_tables(&mut self) {
+        shrink_map(&mut self.steps); shrink_map(&mut self.began); shrink_map(&mut self.runs);
+        shrink_map(&mut self.ends); shrink_map(&mut self.called);
+        if self.called_order.is_empty() && self.called_order.capacity() > 0 { self.called_order = VecDeque::new(); }
+        else if self.called_order.capacity() > self.called_order.len().saturating_mul(2).saturating_add(16) { self.called_order.shrink_to(self.called_order.len()); }
+    }
+
+    /// True when any per-session subagent table holds entries outside `keep` or `called` exceeds cap.
+    pub fn has_prunable_sessions(&self, keep: &dyn Fn(&str) -> bool) -> bool {
+        self.steps.keys().any(|s| !keep(s)) || self.began.keys().any(|s| !keep(s))
+            || self.runs.keys().any(|s| !keep(s)) || self.ends.keys().any(|s| !keep(s))
+            || self.called_order.iter().any(|(_, p)| !p.is_empty() && !keep(p))
+            || self.called.len() > CALLED_CAP
+    }
+
+    /// Prunes subagent step/start/run/end/call records for sessions outside `keep` and caps `called`.
+    pub fn retain_sessions(&mut self, keep: &dyn Fn(&str) -> bool) {
+        let runs_before = self.runs.len();
+        self.runs.retain(|sid, _| keep(sid)); self.steps.retain(|sid, _| keep(sid));
+        self.began.retain(|sid, _| keep(sid)); self.ends.retain(|sid, _| keep(sid));
+        self.called_order.retain(|(cid, p)| if !p.is_empty() && !keep(p) { self.called.remove(cid); false } else { true });
+        self.cap_called();
+        if self.runs.len() != runs_before { self.recompute_earliest_ended(); }
+        self.shrink_tables();
+    }
+
+    /// True when any live subagent table holds state for `sid`.
+    pub fn has_session_data(&self, sid: &str) -> bool {
+        self.steps.contains_key(sid) || self.began.contains_key(sid) || self.runs.contains_key(sid)
+            || self.ends.contains_key(sid) || self.called_order.iter().any(|(_, p)| p == sid)
+    }
+
+    /// Immediately drops all live subagent records belonging to closed session `sid`.
+    pub fn forget_session(&mut self, sid: &str) {
+        self.steps.remove(sid); self.began.remove(sid); self.ends.remove(sid);
+        let removed_ended = matches!(self.runs.remove(sid), Some(LiveRun::Ended { .. }));
+        self.called_order.retain(|(cid, p)| if p == sid { self.called.remove(cid); false } else { true });
+        if removed_ended { self.recompute_earliest_ended(); }
+        self.shrink_tables();
+    }
+}
+
+fn shrink_map<K, V>(m: &mut HashMap<K, V>) {
+    if m.is_empty() && m.capacity() > 0 { *m = HashMap::new(); }
+    else if m.capacity() > m.len().saturating_mul(2).saturating_add(16) { m.shrink_to(m.len()); }
 }
 
 /// One session's latest steps and when each came, newest last, and the steps it let go of.
@@ -345,7 +393,7 @@ pub fn note_agent(host: &mut dyn AgentRowsHost, ty: &str, data: &Value, sid: &st
         && let Some(id) = data["id"].as_str()
         && !host.agent_rows().called.contains_key(id)
     {
-        host.agent_rows_mut().called.insert(id.to_owned(), now_ms);
+        host.agent_rows_mut().record_called(sid, id.to_owned(), now_ms);
     }
     // A session we don't know yet may be a subagent that started while the link was down.
     if sid.is_empty() || host.session_info(sid).is_some_and(|i| i.parent.is_none()) {
@@ -431,6 +479,14 @@ fn running_fingerprint(running: &HashSet<String>) -> (u64, usize) {
         xor ^= h.finish();
     }
     (xor, running.len())
+}
+
+fn quiet_cache(poll_stamp: Option<[(u64, u64); 3]>, fallback: Option<(String, (u64, usize))>) -> Option<PollFastState> {
+    match (poll_stamp, fallback) {
+        (Some(s), _) => Some(PollFastState::Quiet { stamp: Some(s), active_sid: String::new(), running_fp: (0, 0) }),
+        (None, Some((active_sid, running_fp))) => Some(PollFastState::Quiet { stamp: None, active_sid, running_fp }),
+        (None, None) => None,
+    }
 }
 
 fn disarm_clock(host: &mut dyn AgentRowsHost, tx: &mut Tx) {
@@ -551,20 +607,7 @@ pub fn poll(host: &mut dyn AgentRowsHost, tx: &mut Tx) -> bool {
         let fallback = (poll_stamp.is_none() && host.session_info(active_sid).is_some())
             .then(|| (active_sid.to_owned(), running_fingerprint(host.running_sessions())));
         disarm_clock(host, tx);
-        let next_cache = match (poll_stamp, fallback) {
-            (Some(s), _) => Some(PollFastState::Quiet {
-                stamp: Some(s),
-                active_sid: String::new(),
-                running_fp: (0, 0),
-            }),
-            (None, Some((sid, fp))) => Some(PollFastState::Quiet {
-                stamp: None,
-                active_sid: sid,
-                running_fp: fp,
-            }),
-            (None, None) => None,
-        };
-        *host.agent_rows().poll_cache.borrow_mut() = next_cache;
+        *host.agent_rows().poll_cache.borrow_mut() = quiet_cache(poll_stamp, fallback);
         return false;
     }
     let (witness, all_loaded) = find_shown_running_subagent(host, active_sid);
@@ -572,23 +615,7 @@ pub fn poll(host: &mut dyn AgentRowsHost, tx: &mut Tx) -> bool {
         let fallback = (poll_stamp.is_none() && all_loaded)
             .then(|| (active_sid.to_owned(), running_fingerprint(host.running_sessions())));
         disarm_clock(host, tx);
-        *host.agent_rows().poll_cache.borrow_mut() = if all_loaded {
-            match (poll_stamp, fallback) {
-                (Some(s), _) => Some(PollFastState::Quiet {
-                    stamp: Some(s),
-                    active_sid: String::new(),
-                    running_fp: (0, 0),
-                }),
-                (None, Some((sid, fp))) => Some(PollFastState::Quiet {
-                    stamp: None,
-                    active_sid: sid,
-                    running_fp: fp,
-                }),
-                (None, None) => None,
-            }
-        } else {
-            None
-        };
+        *host.agent_rows().poll_cache.borrow_mut() = all_loaded.then(|| quiet_cache(poll_stamp, fallback)).flatten();
         return false;
     };
     let witness_owned = witness.to_owned();
@@ -625,19 +652,7 @@ pub fn poll(host: &mut dyn AgentRowsHost, tx: &mut Tx) -> bool {
             .is_none()
             .then(|| (active_owned, running_fingerprint(host.running_sessions())));
         disarm_clock(host, tx);
-        *host.agent_rows().poll_cache.borrow_mut() = match (poll_stamp, fallback) {
-            (Some(s), _) => Some(PollFastState::Quiet {
-                stamp: Some(s),
-                active_sid: String::new(),
-                running_fp: (0, 0),
-            }),
-            (None, Some((sid, fp))) => Some(PollFastState::Quiet {
-                stamp: None,
-                active_sid: sid,
-                running_fp: fp,
-            }),
-            (None, None) => None,
-        };
+        *host.agent_rows().poll_cache.borrow_mut() = quiet_cache(poll_stamp, fallback);
         return false;
     }
     let next_due_ms = (second + 1) * 1000;

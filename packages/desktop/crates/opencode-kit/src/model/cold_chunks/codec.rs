@@ -6,10 +6,10 @@
 
 #![forbid(unsafe_code)]
 
-use super::{COLD_CHUNK_MAX_MULTI_BYTES, COLD_CHUNK_TARGET_BYTES, COLD_VERSION};
+use super::{COLD_CHUNK_MAX_MULTI_BYTES, COLD_CHUNK_TARGET_BYTES, COLD_VERSION, ChunkPayload, ColdChunk};
 use crate::model::preview::{
-    INLINE_MAX, R, W, outcome_byte, read_files, read_legacy_tool_payload, read_model, read_outcome,
-    read_tokens, write_files, write_model, write_tokens,
+    INLINE_MAX, R, W, compress_smaller, outcome_byte, read_files, read_legacy_tool_payload,
+    read_model, read_outcome, read_tokens, write_files, write_model, write_tokens,
 };
 use crate::model::{
     Assistant, AssistantCold, Compaction, CompactionStatus, Finished, Message, Notice, NoticeKind,
@@ -17,9 +17,15 @@ use crate::model::{
     ToolPart, ToolPayload, ToolStatus, intern_agent, intern_tool_name,
 };
 
-/// Encodes one or more **complete turns** from `messages` directly into a single buffer with a
-/// 3-byte fixed header (`[COLD_VERSION, count_lo, count_hi]`, zero double copy).
-/// Caller guarantees `messages.len() <= u16::MAX` and `messages` ends on a turn boundary.
+/// Hard per-chunk message cap so an oversized autonomous tool turn splits into bounded
+/// sub-millisecond chunks instead of stalling `unpack_one_cold` with >1,000 messages in one chunk.
+const COLD_CHUNK_MAX_MESSAGES: usize = 128;
+
+/// Encodes one or more complete turns from `messages` directly into a single buffer with a
+/// 3-byte fixed header (`[COLD_VERSION, count_lo, count_hi]`, zero double copy). Normal turns
+/// stay aligned on `Message::User` boundaries; an oversized single turn splits once the chunk
+/// reaches [`COLD_CHUNK_MAX_MESSAGES`] or [`COLD_CHUNK_MAX_MULTI_BYTES`].
+/// Caller guarantees `messages.len() <= u16::MAX`.
 pub(super) fn encode_turns_prefix(messages: &[Message]) -> (usize, Vec<u8>) {
     if messages.is_empty() { return (0, Vec::new()); }
     let mut out = W::with_capacity(COLD_CHUNK_TARGET_BYTES.min(8192));
@@ -28,17 +34,40 @@ pub(super) fn encode_turns_prefix(messages: &[Message]) -> (usize, Vec<u8>) {
     out.push(0);
     let mut count = 0usize;
     while count < messages.len() {
-        if count > 0 && out.len() >= COLD_CHUNK_TARGET_BYTES { break; }
+        if count > 0 && (out.len() >= COLD_CHUNK_TARGET_BYTES || count >= COLD_CHUNK_MAX_MESSAGES) {
+            break;
+        }
         let turn_end = (count + 1..messages.len())
             .find(|&i| matches!(messages[i], Message::User { .. }))
             .unwrap_or(messages.len());
         let mark = out.len();
-        for m in &messages[count..turn_end] { write_message(&mut out, m); }
-        if count > 0 && out.len() > COLD_CHUNK_MAX_MULTI_BYTES {
-            out.truncate(mark);
+        let mut added = 0usize;
+        let mut hit_cap = false;
+        for m in &messages[count..turn_end] {
+            let msg_mark = out.len();
+            write_message(&mut out, m);
+            added += 1;
+            let total = count + added;
+            if count == 0 {
+                if total >= COLD_CHUNK_MAX_MESSAGES || out.len() >= COLD_CHUNK_MAX_MULTI_BYTES {
+                    if added > 1 && out.len() > COLD_CHUNK_MAX_MULTI_BYTES {
+                        out.truncate(msg_mark);
+                        added -= 1;
+                    }
+                    hit_cap = true;
+                    break;
+                }
+            } else if total > COLD_CHUNK_MAX_MESSAGES || out.len() > COLD_CHUNK_MAX_MULTI_BYTES {
+                out.truncate(mark);
+                added = 0;
+                hit_cap = true;
+                break;
+            }
+        }
+        count += added;
+        if hit_cap {
             break;
         }
-        count = turn_end;
     }
     let mut buf = out.into_inner();
     let [lo, hi] = (count as u16).to_le_bytes();
@@ -79,15 +108,51 @@ fn write_message(w: &mut W, m: &Message) {
     }
 }
 
+/// Decodes a cold-chunk message without re-running per-field `zstd` compression on the UI thread;
+/// hot unpacked messages stay plain until `cold_pack` re-compresses the chunk off-thread.
 fn read_message(r: &mut R<'_>) -> Option<Message> {
     Some(match r.u8()? {
-        0 => Message::User { id: r.s()?, text: ProseText::settled(r.str_slice()?) },
-        1 => Message::Assistant(read_assistant_core(r, None, true)?),
-        2 => Message::Note { id: r.s()?, text: r.s()?, failed: r.b()?, step: Box::new(read_assistant_core(r, None, true)?) },
+        0 => Message::User { id: r.s()?, text: ProseText::live(r.s()?) },
+        1 => Message::Assistant(read_assistant_core(r, None, false)?),
+        2 => Message::Note { id: r.s()?, text: r.s()?, failed: r.b()?, step: Box::new(read_assistant_core(r, None, false)?) },
         3 => Message::Compaction(read_compaction(r, true)?),
         4 => Message::Notice(read_notice_core(r, true)?),
         _ => return None,
     })
+}
+
+pub(super) fn strictly_after_cold_tail(m: &Message, m_ts: Option<i64>, last_cold: &ColdChunk) -> bool {
+    let (id, last_id) = (m.id(), last_cold.last_id());
+    let id_after = crate::model::transcript::order::synthetic_family(id)
+        == crate::model::transcript::order::synthetic_family(last_id)
+        && id > last_id;
+    match m_ts {
+        Some(mt) if !last_cold.has_untimestamped() && last_cold.max_created() > 0 => {
+            mt > last_cold.max_created() || (mt == last_cold.max_created() && id_after)
+        }
+        Some(_) => false,
+        None => id_after,
+    }
+}
+
+pub(super) fn compress_or_raw(raw: Vec<u8>) -> ChunkPayload {
+    match compress_smaller(&raw) {
+        Some((_, c)) => ChunkPayload::Compressed(c.into_boxed_slice()),
+        None => ChunkPayload::Raw(raw.into_boxed_slice()),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn decompress(bytes: &[u8], raw_len: usize) -> Option<Vec<u8>> {
+    zstd::bulk::decompress(bytes, raw_len).ok().filter(|out| out.len() == raw_len)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn decompress(bytes: &[u8], raw_len: usize) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+    let mut out = Vec::with_capacity(raw_len);
+    flate2::read::DeflateDecoder::new(bytes).take(raw_len as u64 + 1).read_to_end(&mut out).ok()?;
+    (out.len() == raw_len).then_some(out)
 }
 
 pub(in crate::model) fn write_compaction(w: &mut W, Compaction { id, status, manual, summary, tokens, native, error, created }: &Compaction) {
