@@ -60,7 +60,7 @@ pub use state::{
 pub use undo::{Kept as KeptUndo, flush_undo, poll_undo, undo_document};
 
 use persist::{closed_json, hot_side_hash, note_written, restore_stamp};
-use state::{Digest, Written, digest_str, digest_value, shrink_map_2x};
+use state::{Written, digest_value, shrink_map_2x};
 
 /// The app-wide keys Desktop keeps the sidebar's and the inbox's state in.
 pub const GLOBAL: &str = "opencode.global.dat";
@@ -115,7 +115,9 @@ pub fn restore_ui(host: &mut dyn RestoreHost, doc: &WindowDoc, server: &str) {
     host.set_last_project(last_project);
 
     host.restore_mut().drafts = HashMap::new();
-    take_boot_drafts(host, &doc.drafts);
+    // `restore_ui` resets `Written::default()` and calls `note_written` below, so skip
+    // computing immediately-discarded draft digests on the pre-Frame-0 boot path.
+    take_drafts(host, &doc.drafts, false);
     host.restore_closed_tabs(&doc.closed);
     host.restore_mut().unread_closed = doc.unread_closed.clone();
 
@@ -308,69 +310,47 @@ pub fn tell_storage_notice(host: &mut dyn RestoreHost) -> bool {
     true
 }
 
-/// Takes saved boot drafts into the window during `restore_ui`, skipping `written.drafts`
-/// hashing because `restore_ui` immediately resets `Written::default()` and calls `note_written`.
-fn take_boot_drafts(host: &mut dyn RestoreHost, drafts: &[(TabKey, Value)]) {
+/// Takes saved drafts into the window: a draft is its text, or `{ text, mode }` for one in
+/// shell mode, as Desktop keeps the mode in the draft it persists (`ComposerPersistedState.mode`).
+/// A draft the window already holds keeps its own. When `record_written` is true (post-Frame-0
+/// hydration), records canonical serialized `digest_value(d)` digests matching `persist/drafts.rs`
+/// so non-canonical JSON escapes never trigger unnecessary writes.
+fn take_drafts(host: &mut dyn RestoreHost, drafts: &[(TabKey, Value)], record_written: bool) {
     let mut ran_codec = false;
     for (key, d) in drafts {
-        take_one_draft(host, key, d, None, &mut ran_codec);
-    }
-    if ran_codec {
-        opencode_kit::model::release_tls_zstd_contexts();
-    }
-}
-
-/// Takes hydrated saved drafts into the window using O(bytes) raw-text `digest_str` digests
-/// (matching `persist/drafts.rs`'s `digest_str(&draft)` without re-serializing each `Value` DOM).
-fn take_hydrated_drafts(host: &mut dyn RestoreHost, drafts: &[(TabKey, Arc<str>, Value)]) {
-    let mut ran_codec = false;
-    for (key, raw, d) in drafts {
-        take_one_draft(host, key, d, Some(digest_str(raw)), &mut ran_codec);
-    }
-    if ran_codec {
-        opencode_kit::model::release_tls_zstd_contexts();
-    }
-}
-
-/// Takes one saved draft into the window: a draft is its text, or `{ text, mode }` for one in
-/// shell mode, as Desktop keeps the mode in the draft it persists (`ComposerPersistedState.mode`).
-/// A draft the window already holds keeps its own.
-fn take_one_draft(
-    host: &mut dyn RestoreHost,
-    key: &TabKey,
-    d: &Value,
-    written_digest: Option<Digest>,
-    ran_codec: &mut bool,
-) {
-    let k = match key {
-        TabKey::Draft(id) => id.clone(),
-        TabKey::Session { session_id, .. } => session_id.clone(),
-    };
-    let skip = {
-        let r = host.restore();
-        if let Some(digest) = written_digest {
-            r.written.borrow_mut().drafts.insert(key.encode(), digest);
-        }
-        r.drafts.contains_key(&k) || r.parked.contains_key(&k) || r.shown.as_deref() == Some(k.as_str())
-    };
-    if skip {
-        return;
-    }
-    let draft = draft_doc::decode(d);
-    {
-        let r = host.restore_mut();
-        if !draft.text.is_empty() {
-            if draft.text.len() >= DraftText::COMPRESS_MIN_BYTES {
-                *ran_codec = true;
+        let k = match key {
+            TabKey::Draft(id) => id.clone(),
+            TabKey::Session { session_id, .. } => session_id.clone(),
+        };
+        let skip = {
+            let r = host.restore();
+            if record_written {
+                r.written.borrow_mut().drafts.insert(key.encode(), digest_value(d));
             }
-            r.drafts.insert(k.clone(), DraftText::settled(&draft.text));
+            r.drafts.contains_key(&k) || r.parked.contains_key(&k) || r.shown.as_deref() == Some(k.as_str())
+        };
+        if skip {
+            continue;
         }
-        if draft.parked.worth_keeping(&draft.text) {
-            r.parked.insert(k.clone(), draft.parked);
+        let draft = draft_doc::decode(d);
+        {
+            let r = host.restore_mut();
+            if !draft.text.is_empty() {
+                if draft.text.len() >= DraftText::COMPRESS_MIN_BYTES {
+                    ran_codec = true;
+                }
+                r.drafts.insert(k.clone(), DraftText::settled(&draft.text));
+            }
+            if draft.parked.worth_keeping(&draft.text) {
+                r.parked.insert(k.clone(), draft.parked);
+            }
+        }
+        if draft.shell {
+            host.park_composer_mode(k, Mode::Shell);
         }
     }
-    if draft.shell {
-        host.park_composer_mode(k, Mode::Shell);
+    if ran_codec {
+        opencode_kit::model::release_tls_zstd_contexts();
     }
 }
 
@@ -414,8 +394,8 @@ pub fn hydrate_restore(host: &mut dyn RestoreHost) -> bool {
         // The next poll compares every row with what's stored (writes only what differs).
         r.invalidate_stamp();
     }
-    let (ready, pending) = doc::window_drafts_raw(host);
-    take_hydrated_drafts(host, &ready);
+    let (ready, pending) = doc::window_drafts(host);
+    take_drafts(host, &ready, true);
     // A draft closed more than a week ago goes with its words.
     if !expired.is_empty() {
         let r = host.restore_mut();

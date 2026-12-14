@@ -35,7 +35,56 @@ const VERSION: u64 = 1;
 /// More models than a window's tabs run with.
 const MODELS: usize = 16;
 
-#[derive(Default)]
+fn drain_seq<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<(), A::Error> {
+    while seq.next_element::<IgnoredAny>()?.is_some() {}
+    Ok(())
+}
+
+fn drain_map<'de, A: MapAccess<'de>>(mut map: A) -> Result<(), A::Error> {
+    while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+    Ok(())
+}
+
+macro_rules! lenient_arms {
+    ($ty:ty, $default:expr) => {
+        type Value = $ty;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("any JSON value")
+        }
+        fn visit_bool<E: de::Error>(self, _: bool) -> Result<$ty, E> { Ok($default) }
+        fn visit_i64<E: de::Error>(self, _: i64) -> Result<$ty, E> { Ok($default) }
+        fn visit_u64<E: de::Error>(self, _: u64) -> Result<$ty, E> { Ok($default) }
+        fn visit_f64<E: de::Error>(self, _: f64) -> Result<$ty, E> { Ok($default) }
+        fn visit_str<E: de::Error>(self, _: &str) -> Result<$ty, E> { Ok($default) }
+        fn visit_none<E: de::Error>(self) -> Result<$ty, E> { Ok($default) }
+        fn visit_unit<E: de::Error>(self) -> Result<$ty, E> { Ok($default) }
+    };
+}
+
+struct KeyStr<'de>(Cow<'de, str>);
+
+impl<'de> de::Deserialize<'de> for KeyStr<'de> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = KeyStr<'de>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a JSON object key")
+            }
+            fn visit_borrowed_str<E: de::Error>(self, v: &'de str) -> Result<Self::Value, E> {
+                Ok(KeyStr(Cow::Borrowed(v)))
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(KeyStr(Cow::Owned(v.to_owned())))
+            }
+            fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(KeyStr(Cow::Owned(v)))
+            }
+        }
+        d.deserialize_str(V)
+    }
+}
+
 struct LenientU64(Option<u64>);
 
 impl<'de> de::Deserialize<'de> for LenientU64 {
@@ -46,33 +95,19 @@ impl<'de> de::Deserialize<'de> for LenientU64 {
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str("any JSON value")
             }
-            fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
-                Ok(LenientU64(Some(v)))
-            }
-            fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
-                Ok(LenientU64(u64::try_from(v).ok()))
-            }
-            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+            fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> { Ok(LenientU64(Some(v))) }
+            fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> { Ok(LenientU64(u64::try_from(v).ok())) }
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(LenientU64(None)) }
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(LenientU64(None)) }
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> { Ok(LenientU64(None)) }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> { Ok(LenientU64(None)) }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> { Ok(LenientU64(None)) }
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                drain_seq(seq)?;
                 Ok(LenientU64(None))
             }
-            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
-                Ok(LenientU64(None))
-            }
-            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
-                Ok(LenientU64(None))
-            }
-            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(LenientU64(None))
-            }
-            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(LenientU64(None))
-            }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                while seq.next_element::<IgnoredAny>()?.is_some() {}
-                Ok(LenientU64(None))
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                drain_map(map)?;
                 Ok(LenientU64(None))
             }
         }
@@ -80,10 +115,9 @@ impl<'de> de::Deserialize<'de> for LenientU64 {
     }
 }
 
-#[derive(Default)]
-struct LenientStr<'a>(Option<Cow<'a, str>>);
+struct LenientStr<'de>(Option<Cow<'de, str>>);
 
-impl<'de: 'a, 'a> de::Deserialize<'de> for LenientStr<'a> {
+impl<'de> de::Deserialize<'de> for LenientStr<'de> {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         struct V;
         impl<'de> Visitor<'de> for V {
@@ -100,52 +134,73 @@ impl<'de: 'a, 'a> de::Deserialize<'de> for LenientStr<'a> {
             fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
                 Ok(LenientStr(Some(Cow::Owned(v))))
             }
-            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(LenientStr(None)) }
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(LenientStr(None)) }
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(LenientStr(None)) }
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(LenientStr(None)) }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> { Ok(LenientStr(None)) }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> { Ok(LenientStr(None)) }
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                drain_seq(seq)?;
                 Ok(LenientStr(None))
             }
-            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
-                Ok(LenientStr(None))
-            }
-            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
-                Ok(LenientStr(None))
-            }
-            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
-                Ok(LenientStr(None))
-            }
-            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(LenientStr(None))
-            }
-            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(LenientStr(None))
-            }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                while seq.next_element::<IgnoredAny>()?.is_some() {}
-                Ok(LenientStr(None))
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                drain_map(map)?;
                 Ok(LenientStr(None))
             }
         }
-        let LenientStr(s) = d.deserialize_any(V)?;
-        Ok(LenientStr(s))
+        d.deserialize_any(V)
     }
 }
 
-#[derive(serde::Deserialize)]
-struct SavedCatalog<'a> {
-    #[serde(default)]
-    v: LenientU64,
-    #[serde(borrow, default)]
-    server: LenientStr<'a>,
-    #[serde(borrow, default)]
-    providers: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    config: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    models: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    agents: Option<&'a RawValue>,
+struct SavedCatalog<'de> {
+    v: Option<u64>,
+    server: Option<Cow<'de, str>>,
+    providers: Option<&'de RawValue>,
+    config: Option<&'de RawValue>,
+    models: Option<&'de RawValue>,
+    agents: Option<&'de RawValue>,
+}
+
+/// Streams the top-level `rune.launch.catalog` JSON object without building an outer
+/// `serde_json::Value` DOM, rejecting non-object envelopes (such as positional arrays) and
+/// borrowing section slices directly from the boot-packet `Arc<str>`.
+fn parse_saved_catalog(raw: &str) -> Option<SavedCatalog<'_>> {
+    struct V;
+    impl<'de> Visitor<'de> for V {
+        lenient_arms!(Option<SavedCatalog<'de>>, None);
+        fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+            drain_seq(seq)?;
+            Ok(None)
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut v = None;
+            let mut server = None;
+            let mut providers = None;
+            let mut config = None;
+            let mut models = None;
+            let mut agents = None;
+            while let Some(KeyStr(key)) = map.next_key::<KeyStr<'de>>()? {
+                match &*key {
+                    "v" => v = map.next_value::<LenientU64>()?.0,
+                    "server" => server = map.next_value::<LenientStr<'de>>()?.0,
+                    "providers" => providers = Some(map.next_value::<&'de RawValue>()?),
+                    "config" => config = Some(map.next_value::<&'de RawValue>()?),
+                    "models" => models = Some(map.next_value::<&'de RawValue>()?),
+                    "agents" => agents = Some(map.next_value::<&'de RawValue>()?),
+                    _ => {
+                        map.next_value::<IgnoredAny>()?;
+                    }
+                }
+            }
+            Ok(Some(SavedCatalog { v, server, providers, config, models, agents }))
+        }
+    }
+
+    let mut de = serde_json::Deserializer::from_str(raw);
+    let payload = de.deserialize_any(V).ok()??;
+    de.end().ok()?;
+    Some(payload)
 }
 
 fn parse_section(raw: Option<&RawValue>) -> Value {
@@ -165,12 +220,11 @@ pub(crate) fn restore(s: &mut App) {
     let Some(raw) = crate::storage::text(GLOBAL, &storage_key) else {
         return;
     };
-    let Ok(saved) = serde_json::from_str::<SavedCatalog<'_>>(&raw) else {
+    let Some(saved) = parse_saved_catalog(&raw)
+        .filter(|p| p.v == Some(VERSION) && p.server.as_deref() == Some(server_id.as_str()))
+    else {
         return;
     };
-    if saved.v.0 != Some(VERSION) || saved.server.0.as_deref() != Some(server_id.as_str()) {
-        return;
-    }
     rune::marks::mark("state.catalog");
     let pickers = &mut s.composer_ext.pickers;
     {

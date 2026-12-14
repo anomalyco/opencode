@@ -133,31 +133,20 @@ pub(crate) fn load_hydration_rows(host: &dyn RestoreHost) -> HydrationRows {
     }
 }
 
-/// Window `host`'s drafts in memory together with their raw JSON text for O(bytes) `Written`
-/// digesting, plus pending document keys still on disk.
-pub(crate) fn window_drafts_raw(host: &dyn RestoreHost) -> (Vec<(TabKey, Arc<str>, Value)>, Vec<String>) {
+/// Window `host`'s drafts the storage holds: `(tab key, draft)` for each in memory, and the
+/// document keys still on disk to load via [`RestoreHost::storage_load_docs`].
+pub fn window_drafts(host: &dyn RestoreHost) -> (Vec<(TabKey, Value)>, Vec<String>) {
     let prefix = format!("{}:draft:", opencode_storage::window_namespace(host.window_id()));
     let (mut ready, mut pending) = (Vec::new(), Vec::new());
     for doc in host.storage_doc_keys(&prefix) {
         let Some(key) = doc.strip_prefix(&prefix).and_then(TabKey::parse) else { continue };
         match host.storage_doc(&doc) {
-            Lookup::Ready(Some(text)) => {
-                if let Ok(v) = serde_json::from_str(&text) {
-                    ready.push((key, text, v));
-                }
-            }
+            Lookup::Ready(Some(text)) => ready.extend(serde_json::from_str(&text).ok().map(|v| (key, v))),
             Lookup::Ready(None) => {}
             Lookup::Pending => pending.push(doc),
         }
     }
     (ready, pending)
-}
-
-/// Window `host`'s drafts the storage holds: `(tab key, draft)` for each in memory, and the
-/// document keys still on disk to load via [`RestoreHost::storage_load_docs`].
-pub fn window_drafts(host: &dyn RestoreHost) -> (Vec<(TabKey, Value)>, Vec<String>) {
-    let (ready, pending) = window_drafts_raw(host);
-    (ready.into_iter().map(|(k, _, v)| (k, v)).collect(), pending)
 }
 
 /// Sets `key` of window `host`'s namespace (`Null` removes it). An unchanged value writes nothing.
