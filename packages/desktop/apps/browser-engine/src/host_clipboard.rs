@@ -12,7 +12,7 @@
 //! `EngineMsg::CopiedText`, and settles the originating page `Promise`.
 
 use std::sync::Mutex;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use cef::{
     Browser, CefString, CefStringUserfree, Frame, ImplBinaryValue, ImplBrowser, ImplBrowserHost,
@@ -29,6 +29,17 @@ const MSG_CLIPBOARD_WRITE_TEXT_RESULT: &str = "opencode.clipboard_write_text_res
 const MAX_FRAME_ANCESTOR_DEPTH: usize = 64;
 const MAX_PENDING_WRITES: usize = 64;
 
+static NEXT_WRITE_TOKEN: AtomicU64 = AtomicU64::new(1);
+
+fn next_write_token() -> u64 {
+    loop {
+        let token = NEXT_WRITE_TOKEN.fetch_add(1, Ordering::Relaxed);
+        if token != 0 {
+            return token;
+        }
+    }
+}
+
 enum PendingClipboardReply {
     Native { frame_id: String, ctx_gen: i32, req_id: i32 },
     Cdp { allow_msg: String, deny_msg: String },
@@ -41,7 +52,6 @@ struct PendingClipboardWrite {
 
 #[derive(Default)]
 pub(crate) struct TabHostClipboardState {
-    next_token: u64,
     pending: Vec<PendingClipboardWrite>,
 }
 
@@ -217,10 +227,8 @@ fn enqueue_pending(
     state: &Mutex<TabHostClipboardState>,
     reply: PendingClipboardReply,
 ) -> (u64, Option<PendingClipboardWrite>) {
+    let token = next_write_token();
     let mut st = state.lock().unwrap();
-    let next = st.next_token.wrapping_add(1);
-    let token = if next == 0 { 1 } else { next };
-    st.next_token = token;
     let evicted = (st.pending.len() >= MAX_PENDING_WRITES).then(|| st.pending.remove(0));
     st.pending.push(PendingClipboardWrite { token, reply });
     (token, evicted)

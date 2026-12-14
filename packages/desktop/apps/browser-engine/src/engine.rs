@@ -90,6 +90,7 @@ impl ManagedTab {
     /// onto `ThreadId::UI` via `cef::post_task` so nested modal loops / callbacks never re-enter
     /// Chromium's non-reentrant `base::ObserverList`.
     pub(super) fn close_cef(&mut self, defer_on_windows: bool, events: &std::sync::mpsc::Sender<crate::Event>) {
+        crate::host_clipboard::fail_all_pending(&self.browser, &self.host_clipboard_writes);
         let reg = self._cdp_reg.take();
         let host = self.host.clone();
         #[cfg(windows)]
@@ -289,7 +290,6 @@ impl EngineManager {
         t.menu.cancel_all();
         t.prompts.dismiss_all();
         t.download_alive.store(false, Ordering::Release);
-        crate::host_clipboard::fail_all_pending(&t.browser, &t.host_clipboard_writes);
         t.close_cef(defer_on_windows, &self.events);
     }
 
