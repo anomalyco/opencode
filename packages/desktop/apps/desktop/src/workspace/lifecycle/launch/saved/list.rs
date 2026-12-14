@@ -20,9 +20,13 @@
 //!
 //! Written when the first reads land and as a window hides, closes or quits: never per event.
 
+use std::borrow::Cow;
+use std::fmt;
+
 use opencode_kit::model::{BrowserGrant, Project, SessionInfo};
 use rustc_hash::FxHashSet;
-use serde_json::{Value, json};
+use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde_json::{Value, json, value::RawValue};
 
 use crate::App;
 
@@ -60,16 +64,26 @@ pub(crate) fn restore(s: &mut App) -> bool {
     let crate::Source::Live { server, .. } = &*s.source else { return false };
     let server_base = server.base.clone();
     let (storage_key, server_id) = super::scope(&server_base, KEY);
-    let Some(saved) = crate::storage::json(GLOBAL, &storage_key)
-        .filter(|v| v["v"].as_u64() == Some(VERSION) && v["server"].as_str() == Some(server_id.as_str()))
+    let Some(raw) = crate::storage::text(GLOBAL, &storage_key) else {
+        return false;
+    };
+    let Some(saved) = parse_saved_list(&raw)
+        .filter(|p| p.v == Some(VERSION) && p.server.as_deref() == Some(server_id.as_str()))
     else {
         return false;
     };
-    let projects = opencode_kit::model::parse_projects(&saved["projects"]);
-    let mut sessions = opencode_kit::model::parse_sessions(&saved["sessions"]);
+    let Some(sessions_raw) = saved.sessions else {
+        return false;
+    };
+    let Ok(mut sessions) = SessionInfo::parse_sessions_bytes(sessions_raw.get().as_bytes()) else {
+        return false;
+    };
     if sessions.is_empty() {
         return false;
     }
+    let projects = saved
+        .projects
+        .map_or_else(Vec::new, |raw_projects| parse_projects_stream(raw_projects.get()));
     // A saved row says nothing about who holds the session's browser now.
     sessions.iter_mut().for_each(|x| x.browser = BrowserGrant::Unread);
     rune::marks::mark("state.list");
@@ -81,6 +95,225 @@ pub(crate) fn restore(s: &mut App) -> bool {
     s.sort_projects();
     s.launch.saved_list = Some(SavedList { sessions: ids });
     true
+}
+
+fn drain_seq<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<(), A::Error> {
+    while seq.next_element::<IgnoredAny>()?.is_some() {}
+    Ok(())
+}
+
+fn drain_map<'de, A: MapAccess<'de>>(mut map: A) -> Result<(), A::Error> {
+    while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+    Ok(())
+}
+
+macro_rules! lenient_arms {
+    ($ty:ty, $default:expr) => {
+        type Value = $ty;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("any JSON value")
+        }
+        fn visit_bool<E: de::Error>(self, _: bool) -> Result<$ty, E> { Ok($default) }
+        fn visit_i64<E: de::Error>(self, _: i64) -> Result<$ty, E> { Ok($default) }
+        fn visit_u64<E: de::Error>(self, _: u64) -> Result<$ty, E> { Ok($default) }
+        fn visit_f64<E: de::Error>(self, _: f64) -> Result<$ty, E> { Ok($default) }
+        fn visit_str<E: de::Error>(self, _: &str) -> Result<$ty, E> { Ok($default) }
+        fn visit_none<E: de::Error>(self) -> Result<$ty, E> { Ok($default) }
+        fn visit_unit<E: de::Error>(self) -> Result<$ty, E> { Ok($default) }
+    };
+}
+
+struct KeyStr<'de>(Cow<'de, str>);
+
+impl<'de> de::Deserialize<'de> for KeyStr<'de> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = KeyStr<'de>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a JSON object key")
+            }
+            fn visit_borrowed_str<E: de::Error>(self, v: &'de str) -> Result<Self::Value, E> {
+                Ok(KeyStr(Cow::Borrowed(v)))
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(KeyStr(Cow::Owned(v.to_owned())))
+            }
+            fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(KeyStr(Cow::Owned(v)))
+            }
+        }
+        d.deserialize_str(V)
+    }
+}
+
+struct LenientU64(Option<u64>);
+
+impl<'de> de::Deserialize<'de> for LenientU64 {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = LenientU64;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("any JSON value")
+            }
+            fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> { Ok(LenientU64(Some(v))) }
+            fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> { Ok(LenientU64(u64::try_from(v).ok())) }
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(LenientU64(None)) }
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(LenientU64(None)) }
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> { Ok(LenientU64(None)) }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> { Ok(LenientU64(None)) }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> { Ok(LenientU64(None)) }
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                drain_seq(seq)?;
+                Ok(LenientU64(None))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                drain_map(map)?;
+                Ok(LenientU64(None))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+struct LenientStr<'de>(Option<Cow<'de, str>>);
+
+impl<'de> de::Deserialize<'de> for LenientStr<'de> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = LenientStr<'de>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("any JSON value")
+            }
+            fn visit_borrowed_str<E: de::Error>(self, v: &'de str) -> Result<Self::Value, E> {
+                Ok(LenientStr(Some(Cow::Borrowed(v))))
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(LenientStr(Some(Cow::Owned(v.to_owned()))))
+            }
+            fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(LenientStr(Some(Cow::Owned(v))))
+            }
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(LenientStr(None)) }
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(LenientStr(None)) }
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(LenientStr(None)) }
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(LenientStr(None)) }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> { Ok(LenientStr(None)) }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> { Ok(LenientStr(None)) }
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                drain_seq(seq)?;
+                Ok(LenientStr(None))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                drain_map(map)?;
+                Ok(LenientStr(None))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+struct SavedListPayload<'de> {
+    v: Option<u64>,
+    server: Option<Cow<'de, str>>,
+    projects: Option<&'de RawValue>,
+    sessions: Option<&'de RawValue>,
+}
+
+/// Streams the top-level `rune.launch.list` object without building an outer `serde_json::Value`
+/// DOM, borrowing `"projects"` and `"sessions"` raw slices directly from the boot-packet `Arc<str>`.
+fn parse_saved_list(raw: &str) -> Option<SavedListPayload<'_>> {
+    struct V;
+    impl<'de> Visitor<'de> for V {
+        lenient_arms!(Option<SavedListPayload<'de>>, None);
+        fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+            drain_seq(seq)?;
+            Ok(None)
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut v = None;
+            let mut server = None;
+            let mut projects = None;
+            let mut sessions = None;
+            while let Some(KeyStr(key)) = map.next_key::<KeyStr<'de>>()? {
+                match &*key {
+                    "v" => v = map.next_value::<LenientU64>()?.0,
+                    "server" => server = map.next_value::<LenientStr<'de>>()?.0,
+                    "projects" => projects = Some(map.next_value::<&'de RawValue>()?),
+                    "sessions" => sessions = Some(map.next_value::<&'de RawValue>()?),
+                    _ => {
+                        map.next_value::<IgnoredAny>()?;
+                    }
+                }
+            }
+            Ok(Some(SavedListPayload { v, server, projects, sessions }))
+        }
+    }
+
+    let mut de = serde_json::Deserializer::from_str(raw);
+    let payload = de.deserialize_any(V).ok()??;
+    de.end().ok()?;
+    Some(payload)
+}
+
+/// Streams a saved `"projects"` array (or `{"data":[...]}`) one element at a time through
+/// `opencode_kit::model::parse_project` so per-project metadata, VCS, and sandbox stores populate
+/// identically while keeping peak DOM allocation to a single project entry.
+fn parse_projects_stream(raw: &str) -> Vec<Project> {
+    fn decode_seq<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<Vec<Project>, A::Error> {
+        let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+        while let Some(item) = seq.next_element::<Value>()? {
+            if let Some(project) = opencode_kit::model::parse_project(&item) {
+                out.push(project);
+            }
+        }
+        Ok(out)
+    }
+
+    struct ProjectSeq(Vec<Project>);
+    impl<'de> de::Deserialize<'de> for ProjectSeq {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct SeqV;
+            impl<'de> Visitor<'de> for SeqV {
+                lenient_arms!(ProjectSeq, ProjectSeq(Vec::new()));
+                fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                    Ok(ProjectSeq(decode_seq(seq)?))
+                }
+                fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                    drain_map(map)?;
+                    Ok(ProjectSeq(Vec::new()))
+                }
+            }
+            d.deserialize_any(SeqV)
+        }
+    }
+
+    struct RootV;
+    impl<'de> Visitor<'de> for RootV {
+        lenient_arms!(Vec<Project>, Vec::new());
+        fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+            decode_seq(seq)
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut out = Vec::new();
+            while let Some(KeyStr(key)) = map.next_key::<KeyStr<'de>>()? {
+                if &*key == "data" {
+                    out = map.next_value::<ProjectSeq>()?.0;
+                } else {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+            Ok(out)
+        }
+    }
+
+    let mut de = serde_json::Deserializer::from_str(raw);
+    match de.deserialize_any(RootV) {
+        Ok(projects) if de.end().is_ok() => projects,
+        _ => Vec::new(),
+    }
 }
 
 /// Keeps what the app's own server lists now, for the next launch. Only a list the server gave:

@@ -15,7 +15,7 @@
 //!   version, its props, the theme and a stamp of what it read last time ([`cx::Dep`]); an
 //!   unchanged frame enters no VM.
 //! - **Host-kept state** ([`bridge::shared`]): each plugin's stores, what the app knows that
-//!   plugins ask about, and their images; processes ([`process`]) and background work ([`tasks`])
+//!   plugins ask about, and their images; processes (`opencode_plugin_runtime::process`) and background work ([`tasks`])
 //!   off the app's thread; icons and strings interned for Rune's `&'static` data ([`icons`]).
 
 pub mod aux_windows;
@@ -27,7 +27,6 @@ mod scopes;
 pub mod services;
 pub(crate) mod ui;
 
-#[cfg(not(target_arch = "wasm32"))] pub use opencode_plugin_runtime::process;
 pub use opencode_plugin_runtime::{catalogs, flyout, icons, images, machines, tasks};
 
 pub use bridge::{commands, console, cx, project_request, requests, server_sources, servers, stores};

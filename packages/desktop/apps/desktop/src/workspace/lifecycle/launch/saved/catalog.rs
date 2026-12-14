@@ -19,8 +19,12 @@
 //! Written with the saved session list (`saved_list`): when the first reads land and as a
 //! window hides, closes or quits.
 
+use std::borrow::Cow;
+use std::fmt;
+
 use opencode_kit::model::ModelRef;
-use serde_json::{Value, json};
+use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde_json::{Value, json, value::RawValue};
 
 use crate::App;
 
@@ -31,6 +35,181 @@ const VERSION: u64 = 1;
 /// More models than a window's tabs run with.
 const MODELS: usize = 16;
 
+fn drain_seq<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<(), A::Error> {
+    while seq.next_element::<IgnoredAny>()?.is_some() {}
+    Ok(())
+}
+
+fn drain_map<'de, A: MapAccess<'de>>(mut map: A) -> Result<(), A::Error> {
+    while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+    Ok(())
+}
+
+macro_rules! lenient_arms {
+    ($ty:ty, $default:expr) => {
+        type Value = $ty;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("any JSON value")
+        }
+        fn visit_bool<E: de::Error>(self, _: bool) -> Result<$ty, E> { Ok($default) }
+        fn visit_i64<E: de::Error>(self, _: i64) -> Result<$ty, E> { Ok($default) }
+        fn visit_u64<E: de::Error>(self, _: u64) -> Result<$ty, E> { Ok($default) }
+        fn visit_f64<E: de::Error>(self, _: f64) -> Result<$ty, E> { Ok($default) }
+        fn visit_str<E: de::Error>(self, _: &str) -> Result<$ty, E> { Ok($default) }
+        fn visit_none<E: de::Error>(self) -> Result<$ty, E> { Ok($default) }
+        fn visit_unit<E: de::Error>(self) -> Result<$ty, E> { Ok($default) }
+    };
+}
+
+struct KeyStr<'de>(Cow<'de, str>);
+
+impl<'de> de::Deserialize<'de> for KeyStr<'de> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = KeyStr<'de>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a JSON object key")
+            }
+            fn visit_borrowed_str<E: de::Error>(self, v: &'de str) -> Result<Self::Value, E> {
+                Ok(KeyStr(Cow::Borrowed(v)))
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(KeyStr(Cow::Owned(v.to_owned())))
+            }
+            fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(KeyStr(Cow::Owned(v)))
+            }
+        }
+        d.deserialize_str(V)
+    }
+}
+
+struct LenientU64(Option<u64>);
+
+impl<'de> de::Deserialize<'de> for LenientU64 {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = LenientU64;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("any JSON value")
+            }
+            fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> { Ok(LenientU64(Some(v))) }
+            fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> { Ok(LenientU64(u64::try_from(v).ok())) }
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(LenientU64(None)) }
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(LenientU64(None)) }
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> { Ok(LenientU64(None)) }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> { Ok(LenientU64(None)) }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> { Ok(LenientU64(None)) }
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                drain_seq(seq)?;
+                Ok(LenientU64(None))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                drain_map(map)?;
+                Ok(LenientU64(None))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+struct LenientStr<'de>(Option<Cow<'de, str>>);
+
+impl<'de> de::Deserialize<'de> for LenientStr<'de> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = LenientStr<'de>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("any JSON value")
+            }
+            fn visit_borrowed_str<E: de::Error>(self, v: &'de str) -> Result<Self::Value, E> {
+                Ok(LenientStr(Some(Cow::Borrowed(v))))
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(LenientStr(Some(Cow::Owned(v.to_owned()))))
+            }
+            fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(LenientStr(Some(Cow::Owned(v))))
+            }
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(LenientStr(None)) }
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(LenientStr(None)) }
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(LenientStr(None)) }
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(LenientStr(None)) }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> { Ok(LenientStr(None)) }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> { Ok(LenientStr(None)) }
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                drain_seq(seq)?;
+                Ok(LenientStr(None))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                drain_map(map)?;
+                Ok(LenientStr(None))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+struct SavedCatalog<'de> {
+    v: Option<u64>,
+    server: Option<Cow<'de, str>>,
+    providers: Option<&'de RawValue>,
+    config: Option<&'de RawValue>,
+    models: Option<&'de RawValue>,
+    agents: Option<&'de RawValue>,
+}
+
+/// Streams the top-level `rune.launch.catalog` JSON object without building an outer
+/// `serde_json::Value` DOM, rejecting non-object envelopes (such as positional arrays) and
+/// borrowing section slices directly from the boot-packet `Arc<str>`.
+fn parse_saved_catalog(raw: &str) -> Option<SavedCatalog<'_>> {
+    struct V;
+    impl<'de> Visitor<'de> for V {
+        lenient_arms!(Option<SavedCatalog<'de>>, None);
+        fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+            drain_seq(seq)?;
+            Ok(None)
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut v = None;
+            let mut server = None;
+            let mut providers = None;
+            let mut config = None;
+            let mut models = None;
+            let mut agents = None;
+            while let Some(KeyStr(key)) = map.next_key::<KeyStr<'de>>()? {
+                match &*key {
+                    "v" => v = map.next_value::<LenientU64>()?.0,
+                    "server" => server = map.next_value::<LenientStr<'de>>()?.0,
+                    "providers" => providers = Some(map.next_value::<&'de RawValue>()?),
+                    "config" => config = Some(map.next_value::<&'de RawValue>()?),
+                    "models" => models = Some(map.next_value::<&'de RawValue>()?),
+                    "agents" => agents = Some(map.next_value::<&'de RawValue>()?),
+                    _ => {
+                        map.next_value::<IgnoredAny>()?;
+                    }
+                }
+            }
+            Ok(Some(SavedCatalog { v, server, providers, config, models, agents }))
+        }
+    }
+
+    let mut de = serde_json::Deserializer::from_str(raw);
+    let payload = de.deserialize_any(V).ok()??;
+    de.end().ok()?;
+    Some(payload)
+}
+
+fn parse_section(raw: Option<&RawValue>) -> Value {
+    match raw.map(|rv| rv.get().trim()) {
+        None | Some("[]" | "null") => Value::Null,
+        Some(text) => serde_json::from_str(text).unwrap_or(Value::Null),
+    }
+}
+
 /// Before the first frame of a window whose server answers after it: the saved catalog.
 pub(crate) fn restore(s: &mut App) {
     if !s.persists() || !crate::servers::runtime::active(s).is_sidecar() || !s.composer_ext.pickers.catalog.models.is_empty() {
@@ -38,18 +217,33 @@ pub(crate) fn restore(s: &mut App) {
     }
     let crate::Source::Live { server, .. } = &*s.source else { return };
     let (storage_key, server_id) = super::scope(&server.base, KEY);
-    let Some(saved) = crate::storage::json(GLOBAL, &storage_key)
-        .filter(|v| v["v"].as_u64() == Some(VERSION) && v["server"].as_str() == Some(server_id.as_str()))
+    let Some(raw) = crate::storage::text(GLOBAL, &storage_key) else {
+        return;
+    };
+    let Some(saved) = parse_saved_catalog(&raw)
+        .filter(|p| p.v == Some(VERSION) && p.server.as_deref() == Some(server_id.as_str()))
     else {
         return;
     };
     rune::marks::mark("state.catalog");
     let pickers = &mut s.composer_ext.pickers;
-    pickers.load_providers(&saved["providers"]);
-    pickers.load_config(&saved["config"]);
-    crate::plugin_host::services::app_meta::update_from_config(&saved["config"]);
-    pickers.load_models(&saved["models"]);
-    pickers.load_agents(&saved["agents"]);
+    {
+        let providers = parse_section(saved.providers);
+        pickers.load_providers(&providers);
+    }
+    {
+        let config = parse_section(saved.config);
+        pickers.load_config(&config);
+        crate::plugin_host::services::app_meta::update_from_config(&config);
+    }
+    {
+        let models = parse_section(saved.models);
+        pickers.load_models(&models);
+    }
+    {
+        let agents = parse_section(saved.agents);
+        pickers.load_agents(&agents);
+    }
 }
 
 /// Keeps what the window's sessions run with, for the next launch. Only from a catalog the

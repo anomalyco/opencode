@@ -23,8 +23,6 @@ use rune::{Tx, Waker};
 
 use super::{app_half, dormant, first_screen, hot, plugin, sources};
 use crate::App;
-#[cfg(not(target_arch = "wasm32"))]
-use crate::plugin_host::process;
 use crate::plugin_host::{
     Half, Hot, Life, LifeEvent, Plugin, Tier, Trust, contrib, drive, servers, services, stores, tasks,
 };
@@ -72,12 +70,10 @@ pub fn setup(app: &mut App, waker: Waker) {
     // What the user turned off and trusted: in memory, or in the boot record. A launch whose
     // plugin files weren't imported yet knows them only from stage B, so nothing starts before it.
     let known = ensure_records_known(app);
-    // Plugins start processes and compare against the app's own server's version.
+    // Plugins resolve commands via the host resolver (`OnceLock` fn pointer, zero threads or
+    // syscalls); the process supervisor queue initializes lazily on the first `Process:Spawn`.
     #[cfg(not(target_arch = "wasm32"))]
-    {
-        services::process::init_resolver();
-        process::warm();
-    }
+    services::process::init_resolver();
     servers::read_own_version(app);
     // The built-ins this launch's first screen shows start now, the rest after its first frame
     // (`first_screen`); a headless run (no first-frame hook) starts them all.
