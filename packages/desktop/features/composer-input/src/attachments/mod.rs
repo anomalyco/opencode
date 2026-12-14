@@ -29,6 +29,7 @@ pub use session_view::composer::attachments::{
 pub use session_view::images::{
     MediaStore, PreparedImage, identity, inline_images, prepare_images, view_image, viewer,
 };
+pub use handles::{PendingHandleEntry, PendingHandlePhase, PendingHandles};
 pub use transfer::{attach_path, cancel_upload, poll_uploads, stage_incompatible_audio, upload_clipboard};
 
 /// Active metadata for one in-flight remote upload, scoped to the [`ServerKey`] it started on so
@@ -50,8 +51,8 @@ pub(crate) struct UploadRunner {
     /// Each running upload's stop flag (Desktop's `runs`, its `AbortController`), owning server,
     /// and target draft key.
     pub(crate) runs: HashMap<Attempt, UploadRun>,
-    /// Pathless file handles currently being read off the UI thread before attaching or uploading.
-    pub(crate) pending_reads: usize,
+    /// Explicit per-`(server, draft)` state machine for picked pathless file handles in flight.
+    pub(crate) pending_handles: PendingHandles,
 }
 
 impl Default for UploadRunner {
@@ -62,7 +63,7 @@ impl Default for UploadRunner {
             uploads_tx,
             uploads_rx,
             runs: HashMap::new(),
-            pending_reads: 0,
+            pending_handles: PendingHandles::default(),
         }
     }
 }
@@ -178,9 +179,24 @@ impl<C> Attach<C> {
         !self.files.is_empty() || !self.paths.is_empty()
     }
 
-    /// Whether any picked pathless file handles are still being read in the background.
+    /// Whether any picked pathless file handles across all drafts are still in flight.
     pub fn has_pending_reads(&self) -> bool {
-        self.runner.pending_reads > 0
+        self.runner.pending_handles.has_any()
+    }
+
+    /// Whether any picked pathless file handles are still in flight for `(server, draft)`.
+    pub fn has_pending_reads_for(&self, server: &ServerKey, draft: Option<&str>) -> bool {
+        self.runner.pending_handles.has_for(server, draft)
+    }
+
+    /// Whether any remote uploads are still in flight for `(server, draft)`.
+    pub fn has_pending_uploads_for(&self, server: &ServerKey, draft: Option<&str>) -> bool {
+        self.uploads.list().iter().any(|u| {
+            self.runner
+                .runs
+                .get(&u.attempt)
+                .is_none_or(|run| run.server == *server && run.draft.as_deref() == draft)
+        })
     }
 
     pub fn add_path(&mut self, r: PathAttachment) -> bool {
@@ -264,8 +280,11 @@ impl<C> Attach<C> {
 pub enum Copied {
     Progress(Attempt, u64, u64),
     Done(Attempt, Result<PathAttachment, Option<Failed>>),
-    /// An async pathless handle read finished with an inline attachment ready for the draft.
+    /// Updates one pending handle's explicit lifecycle phase (`Queued` -> `Reading` / `Uploading`).
+    HandlePhase(Attempt, PendingHandlePhase),
+    /// An async pathless handle read finished with an inline attachment ready for `(server, draft)`.
     InlineReady {
+        read_id: Attempt,
         server: ServerKey,
         draft: Option<String>,
         attachment: Attachment,
@@ -283,14 +302,17 @@ pub enum Copied {
         draft: Option<String>,
     },
     /// An async pathless handle required server upload while no live server was connected.
-    UploadUnavailable,
+    UploadUnavailable {
+        read_id: Attempt,
+    },
     /// An async pathless handle read failed before attaching.
     ReadFailed {
+        read_id: Attempt,
         name: String,
         error: String,
     },
-    /// Settles `usize` queued pathless batch items (normal upload completion or worker unwind).
-    BatchSettled(usize),
+    /// Settles one or more queued pathless batch entries by ID (upload completion or worker unwind).
+    BatchSettled(Vec<Attempt>),
 }
 
 /// Structured classification for an upload failure so auth/SSO refusals trigger server recovery.
@@ -358,6 +380,21 @@ pub trait AttachmentsHost: opencode_kernel::AppFeedback {
         if !self.attach_mut().add_path(attachment) {
             self.toast_say(opencode_i18n::t!("prompt.toast.attachmentDuplicate.title").into(), String::new());
         }
+    }
+    /// Lands a completed async inline attachment from `server` in `draft` (parking it for
+    /// restoration when another draft is currently shown). Returns `true` when landed directly
+    /// into the currently shown composer.
+    fn land_inline(&mut self, server: &ServerKey, draft: Option<&str>, attachment: Attachment) -> bool {
+        if self.active_server() != *server || self.draft_key().as_deref() != draft {
+            return false;
+        }
+        self.on_draft_edited();
+        if self.attach_mut().add(attachment) {
+            self.on_attachment_added();
+        } else {
+            self.toast_say(opencode_i18n::t!("prompt.toast.attachmentDuplicate.title").into(), String::new());
+        }
+        true
     }
 
     /// Whether picking a file from the dialog should focus the composer.

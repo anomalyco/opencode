@@ -338,6 +338,7 @@ impl RestoreHost for App {
         let idx = index.min(self.composer_ext.attach.files.len());
         self.composer_ext.attach.files.insert(idx, file);
     }
+    fn add_attach_file(&mut self, file: Attachment) -> bool { self.composer_ext.attach.add(file) }
     fn add_attach_path(&mut self, path: PathAttachment) { self.composer_ext.attach.add_path(path); }
     fn take_attach_files(&mut self) -> Vec<Attachment> { std::mem::take(&mut self.composer_ext.attach.files) }
     fn take_attach_paths(&mut self) -> Vec<PathAttachment> { std::mem::take(&mut self.composer_ext.attach.paths) }
@@ -733,6 +734,7 @@ impl App {
         self.kernel.slots.untracked(&RESTORE).note_parked_drafts_changed();
     }
     pub(crate) fn drop_shown_draft(&mut self) { self.kernel.slots.untracked(&RESTORE).reset_draft_debounce(); drop_shown_draft(self); self.kernel.slots.untracked(&RESTORE).note_parked_drafts_changed(); }
+    pub(crate) fn land_inline(&mut self, server: &ServerKey, key: Option<&str>, file: Attachment) -> bool { land_inline(self, server, key, file) }
     pub(crate) fn land_upload(&mut self, server: &ServerKey, key: Option<&str>, r: PathAttachment) { land_upload(self, server, key, r); }
     pub(crate) fn land_place(&mut self, id: &str, tx: &mut Tx) -> bool { land_place(self, id, tx) }
     pub(crate) fn poll_places(&mut self, now: f64, tx: &mut Tx) -> bool { poll_places(self, now, tx) }

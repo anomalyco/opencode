@@ -364,81 +364,75 @@ pub fn poll_uploads(host: &mut dyn AttachmentsHost, tx: &mut Tx) -> bool {
     let mut changed = false;
     for copied in events {
         match copied {
-            Copied::InlineReady { server, draft, attachment } => {
-                finish_pending_reads(host, 1);
-                if host.active_server() == server && host.draft_key() == draft {
-                    host.on_draft_edited();
-                    if host.attach_mut().add(attachment) {
-                        host.on_attachment_added();
-                    } else {
-                        host.toast_say(
-                            opencode_i18n::t!("prompt.toast.attachmentDuplicate.title").into(),
-                            String::new(),
-                        );
-                    }
+            Copied::HandlePhase(read_id, phase) => {
+                host.attach_mut().runner.pending_handles.set_phase(read_id, phase);
+            }
+            Copied::InlineReady { read_id, server, draft, attachment } => {
+                host.attach_mut().runner.pending_handles.settle(read_id);
+                if host.land_inline(&server, draft.as_deref(), attachment) {
                     tx.animated();
                     tx.follow_edge();
                 }
                 changed = true;
             }
             Copied::BeginUpload { attempt, id, name, mime, size, stop, tag, server, draft } => {
-                if host.active_server() == server && host.draft_key() == draft {
+                let same_draft = host.active_server() == server && host.draft_key() == draft;
+                if same_draft {
                     host.on_draft_edited();
-                    let registered = {
-                        let a = host.attach_mut();
-                        uploads::step(
-                            &mut a.runner.seq,
-                            a.uploads,
-                            uploads::Event::StartedWithAttempt {
-                                attempt,
-                                id: &id,
-                                name: &name,
-                                mime: &mime,
-                                size,
-                            },
-                        )
-                        .into_iter()
-                        .any(|e| matches!(e, uploads::Effect::Run(_)))
-                    };
-                    if registered {
-                        host.on_uploads_shown();
-                        host.attach_mut().runner.runs.insert(
+                }
+                let registered = {
+                    let a = host.attach_mut();
+                    uploads::step(
+                        &mut a.runner.seq,
+                        a.uploads,
+                        uploads::Event::StartedWithAttempt {
                             attempt,
-                            UploadRun {
-                                source: Arc::new(UploadSource::Clipboard(Vec::new())),
-                                stop,
-                                tag,
-                                server,
-                                draft,
-                            },
-                        );
+                            id: &id,
+                            name: &name,
+                            mime: &mime,
+                            size,
+                        },
+                    )
+                    .into_iter()
+                    .any(|e| matches!(e, uploads::Effect::Run(_)))
+                };
+                if registered {
+                    host.on_uploads_shown();
+                    host.attach_mut().runner.runs.insert(
+                        attempt,
+                        UploadRun {
+                            source: Arc::new(UploadSource::Clipboard(Vec::new())),
+                            stop,
+                            tag,
+                            server,
+                            draft,
+                        },
+                    );
+                    if same_draft {
                         tx.animated();
                         tx.follow_edge();
                     }
-                    changed = true;
-                } else {
-                    stop.store(true, Ordering::Relaxed);
-                    opencode_kit::client::Server::abort_upload(&tag);
                 }
+                changed = true;
             }
-            Copied::UploadUnavailable => {
-                finish_pending_reads(host, 1);
+            Copied::UploadUnavailable { read_id } => {
+                host.attach_mut().runner.pending_handles.settle(read_id);
                 host.toast_fail(
                     opencode_i18n::t!("rune.attach.failed").into(),
                     opencode_i18n::t!("common.requestFailed").into(),
                 );
                 changed = true;
             }
-            Copied::ReadFailed { name, error } => {
-                finish_pending_reads(host, 1);
+            Copied::ReadFailed { read_id, name, error } => {
+                host.attach_mut().runner.pending_handles.settle(read_id);
                 host.toast_fail(
                     opencode_i18n::t!("rune.attach.failed").into(),
                     format!("{name}: {}", opencode_ui::toast::plain(&error)),
                 );
                 changed = true;
             }
-            Copied::BatchSettled(count) => {
-                finish_pending_reads(host, count);
+            Copied::BatchSettled(ids) => {
+                host.attach_mut().runner.pending_handles.settle_all(&ids);
                 changed = true;
             }
             Copied::Progress(attempt, loaded, total) => {
@@ -539,11 +533,6 @@ fn upload_effects(
             }
         }
     }
-}
-
-fn finish_pending_reads(host: &mut dyn AttachmentsHost, count: usize) {
-    let pending = &mut host.attach_mut().runner.pending_reads;
-    *pending = pending.saturating_sub(count);
 }
 
 /// The upload card's cancel (`upload.cancelled`): it leaves the composer, its copy stops,

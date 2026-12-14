@@ -2,8 +2,9 @@
 //!
 //! Path-backed handles (desktop native pickers and headless path fixtures) delegate synchronously to
 //! [`attach_path`]. Pathless handles (browser `<input type="file">` and Android SAF `content://`
-//! documents) execute sequentially inside one [`rune::task::spawn`] worker so mixed inline and
-//! uploaded selections complete in strict selection order without blocking the UI thread.
+//! documents) are tracked per `(server, draft)` in [`PendingHandles`] and execute sequentially
+//! inside one [`rune::task::spawn`] worker so mixed inline and uploaded selections complete in
+//! strict selection order without blocking the UI thread or unrelated drafts.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -12,6 +13,7 @@ use std::sync::mpsc::Sender;
 
 use opencode_kit::client::Server;
 use opencode_kit::model::Attachment;
+use opencode_kit::servers::ServerKey;
 use rune::Waker;
 use rune::machine::Attempt;
 use session_view::composer::attachments::audio;
@@ -22,6 +24,88 @@ use super::transfer::{
 use super::{
     AttachmentsHost, Copied, FailKind, Failed, MAX_BYTES, mime_for, native_mime, native_mime_for,
 };
+
+/// Explicit lifecycle phase of one picked pathless file handle in an in-flight batch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PendingHandlePhase {
+    /// Queued in the sequential batch worker awaiting its turn.
+    Queued,
+    /// Reading bounded bytes off the UI thread.
+    Reading,
+    /// Uploading to the remote server.
+    Uploading,
+}
+
+/// One in-flight picked pathless handle, scoped to the `(server, draft)` where it was picked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingHandleEntry {
+    pub id: Attempt,
+    pub server: ServerKey,
+    pub draft: Option<String>,
+    pub name: String,
+    pub phase: PendingHandlePhase,
+}
+
+/// Explicit state machine tracking all in-flight picked pathless file handles per `(server, draft)`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PendingHandles {
+    entries: Vec<PendingHandleEntry>,
+}
+
+impl PendingHandles {
+    /// Registers a newly queued handle for `(server, draft)`.
+    pub fn queue(
+        &mut self,
+        id: Attempt,
+        server: ServerKey,
+        draft: Option<String>,
+        name: String,
+        phase: PendingHandlePhase,
+    ) {
+        self.entries.push(PendingHandleEntry { id, server, draft, name, phase });
+    }
+
+    /// Transitions an existing entry's lifecycle phase (no-op if already settled).
+    pub fn set_phase(&mut self, id: Attempt, phase: PendingHandlePhase) {
+        if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id) {
+            entry.phase = phase;
+        }
+    }
+
+    /// Settles and removes one entry by its unique handle [`Attempt`] ID.
+    pub fn settle(&mut self, id: Attempt) -> bool {
+        if let Some(pos) = self.entries.iter().position(|e| e.id == id) {
+            self.entries.remove(pos);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Settles and removes every listed handle ID (used on spawn failure or worker unwind).
+    pub fn settle_all(&mut self, ids: &[Attempt]) -> bool {
+        let before = self.entries.len();
+        self.entries.retain(|e| !ids.contains(&e.id));
+        self.entries.len() != before
+    }
+
+    /// Whether any handle across all drafts is still in flight.
+    pub fn has_any(&self) -> bool {
+        !self.entries.is_empty()
+    }
+
+    /// Whether any handle picked for `(server, draft)` is still in flight.
+    pub fn has_for(&self, server: &ServerKey, draft: Option<&str>) -> bool {
+        self.entries
+            .iter()
+            .any(|e| e.server == *server && e.draft.as_deref() == draft)
+    }
+
+    /// Read-only view of currently pending handle entries.
+    pub fn entries(&self) -> &[PendingHandleEntry] {
+        &self.entries
+    }
+}
 
 /// Normalizes a picked handle's display name to a safe basename, falling back to `"file"`.
 pub(crate) fn normalized_handle_name(raw: &str) -> String {
@@ -112,19 +196,43 @@ pub(crate) fn known_upload_mime(name: &str, handle: &rune::FileHandle) -> Option
 
 enum PickedJob {
     InlineCandidate {
+        read_id: Attempt,
         handle: rune::FileHandle,
         name: String,
         mime: &'static str,
         fallback_attempt: Attempt,
     },
-    Upload(PreparedUpload),
-    UploadUnavailable,
+    Upload {
+        read_id: Attempt,
+        prepared: PreparedUpload,
+    },
+    UploadUnavailable {
+        read_id: Attempt,
+        name: String,
+    },
 }
 
-/// Drop guard ensuring `UploadRunner::pending_reads` and pre-registered upload attempts never leak
+impl PickedJob {
+    fn read_id(&self) -> Attempt {
+        match self {
+            Self::InlineCandidate { read_id, .. }
+            | Self::Upload { read_id, .. }
+            | Self::UploadUnavailable { read_id, .. } => *read_id,
+        }
+    }
+
+    fn name(&self) -> &str {
+        match self {
+            Self::InlineCandidate { name, .. } | Self::UploadUnavailable { name, .. } => name,
+            Self::Upload { prepared, .. } => &prepared.name,
+        }
+    }
+}
+
+/// Drop guard ensuring [`PendingHandles`] entries and pre-registered upload attempts never leak
 /// if the worker unwinds before settling every queued item.
 struct PendingReadGuard {
-    remaining: usize,
+    remaining_ids: Vec<Attempt>,
     pending_attempts: Vec<Attempt>,
     out: Sender<Copied>,
     wake: Option<Waker>,
@@ -132,12 +240,12 @@ struct PendingReadGuard {
 
 impl PendingReadGuard {
     fn new(
-        remaining: usize,
+        remaining_ids: Vec<Attempt>,
         pending_attempts: Vec<Attempt>,
         out: Sender<Copied>,
         wake: Option<Waker>,
     ) -> Self {
-        Self { remaining, pending_attempts, out, wake }
+        Self { remaining_ids, pending_attempts, out, wake }
     }
 
     fn send(&self, event: Copied) {
@@ -157,15 +265,17 @@ impl PendingReadGuard {
         }
     }
 
-    fn settle_one(&mut self, event: Copied) {
-        self.remaining = self.remaining.saturating_sub(1);
+    fn settle_one(&mut self, read_id: Attempt, event: Copied) {
+        if let Some(pos) = self.remaining_ids.iter().position(|&id| id == read_id) {
+            self.remaining_ids.swap_remove(pos);
+        }
         self.send(event);
     }
 }
 
 impl Drop for PendingReadGuard {
     fn drop(&mut self) {
-        let had_work = !self.pending_attempts.is_empty() || self.remaining > 0;
+        let had_work = !self.pending_attempts.is_empty() || !self.remaining_ids.is_empty();
         for attempt in self.pending_attempts.drain(..) {
             let done = Err(Some(Failed {
                 error: "Attachment upload interrupted".to_owned(),
@@ -173,9 +283,9 @@ impl Drop for PendingReadGuard {
             }));
             self.out.send(Copied::Done(attempt, done)).ok();
         }
-        if self.remaining > 0 {
-            self.out.send(Copied::BatchSettled(self.remaining)).ok();
-            self.remaining = 0;
+        if !self.remaining_ids.is_empty() {
+            let ids = std::mem::take(&mut self.remaining_ids);
+            self.out.send(Copied::BatchSettled(ids)).ok();
         }
         if had_work && let Some(w) = &self.wake {
             w();
@@ -199,8 +309,11 @@ pub(crate) fn attach_handles(host: &mut dyn AttachmentsHost, handles: Vec<rune::
         if let Some(mime) = native_mime_for_handle(&name, &handle, input)
             && handle.size().is_none_or(|n| n <= MAX_BYTES as u64)
         {
-            let fallback_attempt = host.attach_mut().runner.seq.next();
-            jobs.push(PickedJob::InlineCandidate { handle, name, mime, fallback_attempt });
+            let (read_id, fallback_attempt) = {
+                let seq = &mut host.attach_mut().runner.seq;
+                (seq.next(), seq.next())
+            };
+            jobs.push(PickedJob::InlineCandidate { read_id, handle, name, mime, fallback_attempt });
         } else if live_server.is_some() {
             host.on_draft_edited();
             let known_mime = known_upload_mime(&name, &handle);
@@ -215,10 +328,12 @@ pub(crate) fn attach_handles(host: &mut dyn AttachmentsHost, handles: Vec<rune::
                 size,
                 UploadSource::Handle { handle, known_mime },
             ) {
-                jobs.push(PickedJob::Upload(prepared));
+                let read_id = host.attach_mut().runner.seq.next();
+                jobs.push(PickedJob::Upload { read_id, prepared });
             }
         } else {
-            jobs.push(PickedJob::UploadUnavailable);
+            let read_id = host.attach_mut().runner.seq.next();
+            jobs.push(PickedJob::UploadUnavailable { read_id, name });
         }
     }
     if !jobs.is_empty() {
@@ -232,11 +347,12 @@ fn spawn_handle_batch(
     jobs: Vec<PickedJob>,
 ) {
     let count = jobs.len();
+    let all_read_ids: Vec<Attempt> = jobs.iter().map(PickedJob::read_id).collect();
     let pre_registered: Vec<(Attempt, String)> = jobs
         .iter()
         .filter_map(|job| match job {
-            PickedJob::Upload(p) => Some((p.attempt, p.name.clone())),
-            PickedJob::InlineCandidate { .. } | PickedJob::UploadUnavailable => None,
+            PickedJob::Upload { prepared, .. } => Some((prepared.attempt, prepared.name.clone())),
+            PickedJob::InlineCandidate { .. } | PickedJob::UploadUnavailable { .. } => None,
         })
         .collect();
     let pending_attempts: Vec<Attempt> = pre_registered.iter().map(|&(a, _)| a).collect();
@@ -245,29 +361,43 @@ fn spawn_handle_batch(
     let directory = host.composer_directory();
     let (out, wake) = {
         let a = host.attach_mut();
-        a.runner.pending_reads = a.runner.pending_reads.saturating_add(count);
+        for job in &jobs {
+            a.runner.pending_handles.queue(
+                job.read_id(),
+                server_key.clone(),
+                draft.clone(),
+                job.name().to_owned(),
+                PendingHandlePhase::Queued,
+            );
+        }
         (a.runner.uploads_tx.clone(), a.store.waker.clone())
     };
+    let remaining_ids = all_read_ids.clone();
     let spawned = rune::task::spawn("attachment-read", move || {
-        let mut guard = PendingReadGuard::new(count, pending_attempts, out, wake);
+        let mut guard = PendingReadGuard::new(remaining_ids, pending_attempts, out, wake);
         for job in jobs {
             match job {
-                PickedJob::InlineCandidate { handle, name, mime, fallback_attempt } => {
+                PickedJob::InlineCandidate { read_id, handle, name, mime, fallback_attempt } => {
+                    guard.send(Copied::HandlePhase(read_id, PendingHandlePhase::Reading));
                     match handle.read_range_bytes(0, MAX_BYTES + 1) {
                         Ok(bytes) => {
                             let inline_ok = bytes.len() <= MAX_BYTES
                                 && (!mime.starts_with("audio/") || audio::has_magic(mime, &bytes));
                             if inline_ok {
-                                guard.settle_one(Copied::InlineReady {
-                                    server: server_key.clone(),
-                                    draft: draft.clone(),
-                                    attachment: Attachment {
-                                        mime: mime.to_owned(),
-                                        name,
-                                        bytes: bytes.into(),
-                                        media: None,
+                                guard.settle_one(
+                                    read_id,
+                                    Copied::InlineReady {
+                                        read_id,
+                                        server: server_key.clone(),
+                                        draft: draft.clone(),
+                                        attachment: Attachment {
+                                            mime: mime.to_owned(),
+                                            name,
+                                            bytes: bytes.into(),
+                                            media: None,
+                                        },
                                     },
-                                });
+                                );
                             } else if let Some(ref server) = live_server {
                                 let (fallback_mime, size, source) = if bytes.len() <= MAX_BYTES {
                                     let fallback_mime = known_upload_mime(&name, &handle)
@@ -291,6 +421,7 @@ fn spawn_handle_batch(
                                 let tag = format!("upload:{id}");
                                 let stop = Arc::new(AtomicBool::new(false));
                                 guard.track_attempt(fallback_attempt);
+                                guard.send(Copied::HandlePhase(read_id, PendingHandlePhase::Uploading));
                                 guard.send(Copied::BeginUpload {
                                     attempt: fallback_attempt,
                                     id,
@@ -313,39 +444,43 @@ fn spawn_handle_batch(
                                 };
                                 execute_upload(server, &directory, prepared, &guard.out, &guard.wake);
                                 guard.mark_attempt_done(fallback_attempt);
-                                guard.settle_one(Copied::BatchSettled(1));
+                                guard.settle_one(read_id, Copied::BatchSettled(vec![read_id]));
                             } else {
-                                guard.settle_one(Copied::UploadUnavailable);
+                                guard.settle_one(read_id, Copied::UploadUnavailable { read_id });
                             }
                         }
                         Err(err) => {
-                            guard.settle_one(Copied::ReadFailed {
-                                name,
-                                error: err.to_string(),
-                            });
+                            guard.settle_one(
+                                read_id,
+                                Copied::ReadFailed {
+                                    read_id,
+                                    name,
+                                    error: err.to_string(),
+                                },
+                            );
                         }
                     }
                 }
-                PickedJob::Upload(prepared) => {
+                PickedJob::Upload { read_id, prepared } => {
                     let attempt = prepared.attempt;
                     if let Some(ref server) = live_server {
+                        guard.send(Copied::HandlePhase(read_id, PendingHandlePhase::Uploading));
                         execute_upload(server, &directory, prepared, &guard.out, &guard.wake);
                         guard.mark_attempt_done(attempt);
-                        guard.settle_one(Copied::BatchSettled(1));
+                        guard.settle_one(read_id, Copied::BatchSettled(vec![read_id]));
                     } else {
                         guard.mark_attempt_done(attempt);
-                        guard.settle_one(Copied::UploadUnavailable);
+                        guard.settle_one(read_id, Copied::UploadUnavailable { read_id });
                     }
                 }
-                PickedJob::UploadUnavailable => {
-                    guard.settle_one(Copied::UploadUnavailable);
+                PickedJob::UploadUnavailable { read_id, .. } => {
+                    guard.settle_one(read_id, Copied::UploadUnavailable { read_id });
                 }
             }
         }
     });
     if let Err(err) = spawned {
-        let pending = &mut host.attach_mut().runner.pending_reads;
-        *pending = pending.saturating_sub(count);
+        host.attach_mut().runner.pending_handles.settle_all(&all_read_ids);
         let had_non_upload = pre_registered.len() < count;
         for (attempt, name) in pre_registered {
             fail_prepared_upload(host, attempt, format!("{name}: {err}"));

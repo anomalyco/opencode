@@ -97,6 +97,23 @@ impl AttachmentsHost for App {
         App::land_upload(self, server, draft, attachment);
     }
 
+    fn land_inline(&mut self, server: &opencode_kit::servers::ServerKey, draft: Option<&str>, attachment: opencode_kit::model::Attachment) -> bool {
+        let shown = crate::servers::runtime::active(self) == server
+            && crate::restore::draft_key(&self.route).as_deref() == draft;
+        if shown {
+            self.on_draft_edited();
+        }
+        let added = App::land_inline(self, server, draft, attachment);
+        if shown {
+            if added {
+                self.on_attachment_added();
+            } else {
+                crate::status_toast::say(self, opencode_i18n::t!("prompt.toast.attachmentDuplicate.title"), "");
+            }
+        }
+        shown
+    }
+
     fn auto_focus_composer(&self, tx: &Tx) -> bool {
         crate::auto_focus_composer(tx)
     }
