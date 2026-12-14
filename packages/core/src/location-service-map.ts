@@ -2,6 +2,7 @@ import { Context, Effect, Exit, Layer, Option, Scope } from "effect"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Node } from "@opencode/util/effect/app-node"
 import { AbsolutePath } from "@opencode/schema/schema"
+import fs from "fs"
 import path from "path"
 import { Location } from "./location.js"
 import type { Instance } from "./instance.js"
@@ -63,14 +64,30 @@ export const settle = Effect.fnUntraced(function* <E>(builds: readonly Effect.Ef
   yield* Effect.logInfo("location services reloaded", { count: builds.length })
 })
 
+function stripTrailing(value: string, flavor: typeof path.posix) {
+  const normalized = flavor.normalize(value)
+  const trailing = normalized.endsWith(flavor.sep) && normalized.length > flavor.parse(normalized).root.length
+  return trailing ? normalized.slice(0, -1) : normalized
+}
+
 /** Normalize equivalent placements before they become resource-cache keys. */
 export function canonical(ref: Location.Ref) {
   // Workspace refs can hold remote POSIX paths even on a Windows host.
+  const hostFlavor = process.platform === "win32" ? path.win32 : path.posix
   const flavor = process.platform === "win32" && !ref.directory.startsWith("/") ? path.win32 : path.posix
-  const normalized = flavor.normalize(ref.directory)
-  const trailing = normalized.endsWith(flavor.sep) && normalized.length > flavor.parse(normalized).root.length
+  const cleaned = stripTrailing(ref.directory, flavor)
+  let directory = cleaned
+  // Resolve local symlinks so windows opened at a symlink and its real path share one Location instance.
+  if (ref.workspaceID === undefined && flavor === hostFlavor) {
+    try {
+      const resolved = process.platform === "win32" ? fs.realpathSync.native(cleaned) : fs.realpathSync(cleaned)
+      directory = stripTrailing(resolved, flavor)
+    } catch {
+      directory = cleaned
+    }
+  }
   return Location.Ref.make({
-    directory: AbsolutePath.make(trailing ? normalized.slice(0, -1) : normalized),
+    directory: AbsolutePath.make(directory),
     workspaceID: ref.workspaceID,
   })
 }
