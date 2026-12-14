@@ -28,9 +28,10 @@ const MIN_VIRTUAL_ITEMS: usize = 24;
 const ITEM_EST_H: f32 = 36.0;
 
 pub struct Page {
-    runs: Vec<Run>,
-    items: Vec<Item>,
-    run_item: Vec<usize>,
+    runs: Box<[Run]>,
+    marks: Box<[SpanMark]>,
+    items: Box<[Item]>,
+    run_item: Box<[u32]>,
     slab: SlabFind,
 }
 
@@ -52,21 +53,56 @@ enum RunKind {
     TableCell,
 }
 
+const MARK_BOLD: u8 = 1 << 0;
+const MARK_ITALIC: u8 = 1 << 1;
+const MARK_MONO: u8 = 1 << 2;
+const MARK_LINK: u8 = 1 << 3;
+const MARK_UNDERLINE: u8 = 1 << 4;
+const MARK_HIGHLIGHT: u8 = 1 << 5;
+
+/// Compact `12 B` inline formatting span (`start..end` byte offsets in a [`Run`]'s `words`,
+/// with all six visual style flags packed into one `u8`).
 #[derive(Clone, Copy, Debug)]
 struct SpanMark {
-    start: usize,
-    end: usize,
-    bold: bool,
-    italic: bool,
-    mono: bool,
-    link: bool,
-    underline: bool,
-    mark: bool,
+    start: u32,
+    end: u32,
+    flags: u8,
+}
+
+impl SpanMark {
+    pub(super) fn from_inline(start: u32, end: u32, i: style::Inline) -> Self {
+        let mut flags = 0u8;
+        if i.bold() {
+            flags |= MARK_BOLD;
+        }
+        if i.italic() {
+            flags |= MARK_ITALIC;
+        }
+        if i.mono() {
+            flags |= MARK_MONO;
+        }
+        if i.is_link() {
+            flags |= MARK_LINK;
+        }
+        if i.underline() {
+            flags |= MARK_UNDERLINE;
+        }
+        if i.mark() {
+            flags |= MARK_HIGHLIGHT;
+        }
+        Self { start, end, flags }
+    }
+
+    #[inline]
+    const fn has(self, bit: u8) -> bool {
+        (self.flags & bit) != 0
+    }
 }
 
 struct Run {
-    words: String,
-    marks: Vec<SpanMark>,
+    words: Box<str>,
+    mark_start: u32,
+    mark_len: u32,
     top: f32,
     font: TextStyle,
     indent: f32,
@@ -81,7 +117,7 @@ struct TableCell {
 
 struct TableRow {
     header: bool,
-    cells: Vec<TableCell>,
+    cells: Box<[TableCell]>,
 }
 
 enum Item {
@@ -94,8 +130,8 @@ enum Item {
         id: usize,
         top: f32,
         indent: f32,
-        col_weights: Vec<f32>,
-        rows: Vec<TableRow>,
+        col_weights: Box<[f32]>,
+        rows: Box<[TableRow]>,
     },
 }
 
@@ -107,25 +143,26 @@ impl Page {
         {
             return None;
         }
-        let (runs, items) = parse::parse_document(source)?;
+        let (runs, marks, items) = parse::parse_document(source)?;
         if runs.is_empty() {
             return None;
         }
-        let mut run_item = vec![0usize; runs.len()];
+        let mut run_item = vec![0u32; runs.len()];
         for (item_idx, item) in items.iter().enumerate() {
+            let item_idx_u32 = u32::try_from(item_idx).ok()?;
             match item {
                 Item::Run(n) => {
                     if let Some(slot) = run_item.get_mut(*n) {
-                        *slot = item_idx;
+                        *slot = item_idx_u32;
                     }
                 }
                 Item::Table { rows, .. } => {
-                    for r in rows {
-                        for cell in &r.cells {
+                    for r in rows.iter() {
+                        for cell in r.cells.iter() {
                             if let Some(n) = cell.run
                                 && let Some(slot) = run_item.get_mut(n)
                             {
-                                *slot = item_idx;
+                                *slot = item_idx_u32;
                             }
                         }
                     }
@@ -134,10 +171,23 @@ impl Page {
             }
         }
         let mut slab = SlabFind::default();
-        for run in &runs {
+        for run in runs.iter() {
             slab.push(&run.words);
         }
-        Some(Arc::new(Page { runs, items, run_item, slab }))
+        Some(Arc::new(Page {
+            runs,
+            marks,
+            items,
+            run_item: run_item.into_boxed_slice(),
+            slab,
+        }))
+    }
+
+    #[inline]
+    fn run_marks(&self, run: &Run) -> &[SpanMark] {
+        let start = run.mark_start as usize;
+        let end = start.saturating_add(run.mark_len as usize);
+        self.marks.get(start..end).unwrap_or(&[])
     }
 
     /// Returns `true` when this parsed static HTML preview belongs to the certified Phase 1
@@ -153,24 +203,22 @@ impl Page {
 
     /// Approximate heap bytes owned by this parsed HTML preview and its Find slab.
     pub(crate) fn estimated_bytes(&self) -> usize {
-        let runs_bytes = self.runs.iter().fold(0usize, |acc, r| {
-            acc.saturating_add(r.words.capacity())
-                .saturating_add(r.marks.capacity().saturating_mul(std::mem::size_of::<SpanMark>()))
-                .saturating_add(r.words.len())
-                .saturating_add(std::mem::size_of::<u32>())
-        });
+        let runs_bytes = self
+            .runs
+            .iter()
+            .fold(0usize, |acc, r| acc.saturating_add(r.words.len()));
         let items_bytes = self.items.iter().fold(0usize, |acc, it| {
             let entry = match it {
                 Item::Table { col_weights, rows, .. } => {
                     let cell_bytes = rows.iter().fold(0usize, |c_acc, r| {
                         c_acc.saturating_add(
-                            r.cells.capacity().saturating_mul(std::mem::size_of::<TableCell>()),
+                            r.cells.len().saturating_mul(std::mem::size_of::<TableCell>()),
                         )
                     });
                     col_weights
-                        .capacity()
+                        .len()
                         .saturating_mul(std::mem::size_of::<f32>())
-                        .saturating_add(rows.capacity().saturating_mul(std::mem::size_of::<TableRow>()))
+                        .saturating_add(rows.len().saturating_mul(std::mem::size_of::<TableRow>()))
                         .saturating_add(cell_bytes)
                 }
                 Item::Run(_) | Item::Rule { .. } => 0,
@@ -178,12 +226,14 @@ impl Page {
             acc.saturating_add(entry)
         });
         self.runs
-            .capacity()
+            .len()
             .saturating_mul(std::mem::size_of::<Run>())
-            .saturating_add(self.items.capacity().saturating_mul(std::mem::size_of::<Item>()))
-            .saturating_add(self.run_item.capacity().saturating_mul(std::mem::size_of::<usize>()))
+            .saturating_add(self.marks.len().saturating_mul(std::mem::size_of::<SpanMark>()))
+            .saturating_add(self.items.len().saturating_mul(std::mem::size_of::<Item>()))
+            .saturating_add(self.run_item.len().saturating_mul(std::mem::size_of::<u32>()))
             .saturating_add(runs_bytes)
             .saturating_add(items_bytes)
+            .saturating_add(self.slab.estimated_bytes())
     }
 }
 
@@ -214,7 +264,7 @@ impl LabelDoc for Page {
         if self.items.len() >= MIN_VIRTUAL_ITEMS
             && let Some(&item_idx) = self.run_item.get(hit.row)
         {
-            let target = [item_key(item_idx).as_str(), "/", key(hit.row).as_str()].concat();
+            let target = [item_key(item_idx as usize).as_str(), "/", key(hit.row).as_str()].concat();
             tx.scroll_center_in_instant(sc, target);
             return;
         }
@@ -226,22 +276,22 @@ fn resolve_spans(marks: &[SpanMark], p: &Pal, code_block: bool) -> Vec<Span> {
     marks
         .iter()
         .map(|m| {
-            let mut span = Span::new(m.start, m.end);
-            if m.bold {
+            let mut span = Span::new(m.start as usize, m.end as usize);
+            if m.has(MARK_BOLD) {
                 span = span.bold();
             }
-            if m.italic {
+            if m.has(MARK_ITALIC) {
                 span = span.italic();
             }
-            if m.mono && !code_block {
+            if m.has(MARK_MONO) && !code_block {
                 span = span.mono().bg(p.inline_code_bg, 3.0);
             }
-            if m.link {
+            if m.has(MARK_LINK) {
                 span = span.color(p.accent).underline(p.accent);
-            } else if m.underline {
+            } else if m.has(MARK_UNDERLINE) {
                 span = span.underline(p.text);
             }
-            if m.mark {
+            if m.has(MARK_HIGHLIGHT) {
                 span = span.bg(p.search_bg, 2.0);
             }
             span
@@ -261,12 +311,13 @@ fn paint_run(
         RunKind::Muted | RunKind::Quote { .. } => p.muted,
         RunKind::Normal | RunKind::CodeBlock | RunKind::TableCell => p.text,
     };
-    text(run.words.clone())
+    let words: &str = &run.words;
+    text(words)
         .key(key(n))
         .w_full()
         .font(run.font)
         .color(ink)
-        .spans(resolve_spans(&run.marks, p, code_block))
+        .spans(resolve_spans(doc.run_marks(run), p, code_block))
         .wrap()
         .wrap_anywhere()
         .selectable(true)
@@ -338,7 +389,7 @@ fn paint_item(
                     .w_full()
                     .fill(if r.header { p.layer1 } else { Color::TRANSPARENT });
                 let mut c_idx = 0usize;
-                for cell in &r.cells {
+                for cell in r.cells.iter() {
                     let end = (c_idx + cell.span).min(col_count);
                     let weight: f32 = col_weights[c_idx..end].iter().sum::<f32>().max(1.0);
                     let mut box_el = col()
