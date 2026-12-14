@@ -114,6 +114,7 @@ import { usePathFormatter } from "../../context/path-format"
 import { useLocation } from "../../context/location"
 import { Slot } from "../../plugin/render"
 import { usePlugin } from "../../plugin/context"
+import { preprocessMarkdownForMode } from "../../plugin/markdown"
 import {
   cacheReuseDrop,
   completeGroupBoundary,
@@ -2592,7 +2593,12 @@ function CompactionMessage(props: { message: Extract<SessionMessageInfo, { type:
       <Show when={content() && (expanded() || ctx.find.pattern())}>
         <CompactionBody
           messageID={props.message.id}
-          content={plugins.preprocessMarkdown(content(), { streaming: status() === "running", sessionID: ctx.sessionID })}
+          content={preprocessMarkdownForMode(
+            ctx.markdownMode(),
+            content(),
+            { streaming: status() === "running", sessionID: ctx.sessionID },
+            plugins.preprocessMarkdown,
+          )}
           streaming={status() === "running"}
           visible={expanded()}
         />

@@ -14,6 +14,7 @@ import { useMedia } from "../../context/media"
 import { createSyntaxStyleMemo, useTheme, useThemes } from "../../context/theme"
 import { reasoningSummary } from "../../context/thinking"
 import { usePlugin } from "../../plugin/context"
+import { preprocessMarkdownForMode } from "../../plugin/markdown"
 import { SplitBorder } from "../../ui/border"
 import { Locale } from "../../util/locale"
 import { inPart } from "./gallery"
@@ -233,12 +234,17 @@ export function TextPart(props: {
           }}
           syntaxStyle={syntax()}
           renderBlock={plugins.markdown()}
-          content={plugins.preprocessMarkdown(props.part.text.trim(), {
-            streaming: props.message.time.completed === undefined,
-            sessionID: ctx.sessionID,
-            messageID: props.message.id,
-            partID: props.partID,
-          })}
+          content={preprocessMarkdownForMode(
+            ctx.markdownMode(),
+            props.part.text.trim(),
+            {
+              streaming: props.message.time.completed === undefined,
+              sessionID: ctx.sessionID,
+              messageID: props.message.id,
+              partID: props.partID,
+            },
+            plugins.preprocessMarkdown,
+          )}
           streaming={props.message.time.completed === undefined}
           tableOptions={{ style: "grid", cellPaddingX: 1, borderColor: theme.border.base }}
           conceal={ctx.markdownMode() === "rendered"}
