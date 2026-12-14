@@ -31,8 +31,9 @@ pub(super) fn drafts_now(host: &dyn RestoreHost) -> HashMap<String, String> {
     for k in r.drafts.keys().chain(r.parked.keys()).chain(r.blobs_pending()) {
         modes.entry(k.clone()).or_insert(Mode::Normal);
     }
-    for k in parked::parked_attachment_keys(host.window_id(), &host.active_server()) {
-        modes.entry(k).or_insert(Mode::Normal);
+    let parked_atts = parked::parked_attachment_keys(host.window_id());
+    for (_, k) in &parked_atts {
+        modes.entry(k.clone()).or_insert(Mode::Normal);
     }
     for (k, mode) in host.parked_composer_modes() {
         modes.insert(k, mode);
@@ -43,7 +44,8 @@ pub(super) fn drafts_now(host: &dyn RestoreHost) -> HashMap<String, String> {
         .filter(|(k, _)| shown != Some(k.as_str()))
         .filter_map(|(k, mode)| {
             let text = r.drafts.get(&k).map_or(std::borrow::Cow::Borrowed(""), crate::DraftText::as_cow);
-            let merged = parked::merged_inactive_parked(host, &k);
+            let owner = parked::owner_server_for_draft(host, &k);
+            let merged = parked::merged_inactive_parked(host, &owner, &k);
             let parts = merged.as_ref().or_else(|| r.parked.get(&k)).map(draft_doc::Parts::of);
             let v = draft_doc::encode(
                 &text,
@@ -53,7 +55,7 @@ pub(super) fn drafts_now(host: &dyn RestoreHost) -> HashMap<String, String> {
                 r.blobs.pending_for(&k),
                 r.blobs.unhydrated_for(&k),
             )?;
-            Some((draft_tab_key(host, &k).encode(), v))
+            Some((draft_tab_key_for(host, &owner, &k).encode(), v))
         })
         .collect();
     if let Some(k) = shown && let Some(v) = encode_shown_draft(host, k) {
@@ -74,11 +76,15 @@ pub fn draft_document_of(host: &dyn RestoreHost, key: &str) -> Option<String> {
 
 /// The tab key draft `key` is kept under: a draft tab's, or its session's on its server.
 pub fn draft_tab_key(host: &dyn RestoreHost, key: &str) -> TabKey {
+    draft_tab_key_for(host, &host.current_server(), key)
+}
+
+fn draft_tab_key_for(host: &dyn RestoreHost, fallback_server: &opencode_kit::servers::ServerKey, key: &str) -> TabKey {
     if let Some(tab_key) = host.tab_key_by_id(key) { return tab_key; }
     if key.starts_with("draft_") { return TabKey::draft(key); }
     let server = match host.route() {
         RestoreRoute::Session { server, id } if id == key => server,
-        _ => host.current_server(),
+        _ => fallback_server.clone(),
     };
     TabKey::session(server, key)
 }

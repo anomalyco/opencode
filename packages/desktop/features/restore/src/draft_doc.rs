@@ -646,7 +646,7 @@ fn park_dehydrated_at(host: &mut dyn RestoreHost, draft: String, slot: usize, me
 /// Every poll: drafts' new files go to be stored (and hashed) off the UI thread, and what the
 /// storage thread answered lands. True when a draft on screen changed.
 pub fn poll_draft_files(host: &mut dyn RestoreHost) -> bool {
-    let parked_inlines = crate::parked::all_parked_inlines(host.window_id(), &host.active_server());
+    let parked_inlines = crate::parked::all_parked_inlines(host.window_id());
     let fresh: Vec<Arc<[u8]>> = {
         let r = host.restore();
         host.attach_files()

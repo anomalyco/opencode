@@ -105,44 +105,47 @@ fn has_parked_inlines(window_id: &str, server: &opencode_kit::servers::ServerKey
     })
 }
 
-pub(crate) fn parked_attachment_keys(window_id: &str, server: &opencode_kit::servers::ServerKey) -> Vec<String> {
+pub(crate) fn parked_attachment_keys(window_id: &str) -> Vec<(opencode_kit::servers::ServerKey, String)> {
     let mut keys = Vec::new();
-    PARKED_UPLOADS.with(|map| {
-        for ((w, s, k), v) in map.borrow().iter() {
-            if w == window_id && s == server && !v.is_empty() {
-                keys.push(k.clone());
-            }
+    PARKED_UPLOADS.with(|m| {
+        for ((w, s, k), v) in m.borrow().iter() {
+            if w == window_id && !v.is_empty() { keys.push((s.clone(), k.clone())); }
         }
     });
-    PARKED_INLINE_FILES.with(|map| {
-        for ((w, s, k), v) in map.borrow().iter() {
-            if w == window_id && s == server && !v.is_empty() && !keys.iter().any(|x| x == k) {
-                keys.push(k.clone());
+    PARKED_INLINE_FILES.with(|m| {
+        for ((w, s, k), v) in m.borrow().iter() {
+            if w == window_id && !v.is_empty() && !keys.iter().any(|(ps, pk)| ps == s && pk == k) {
+                keys.push((s.clone(), k.clone()));
             }
         }
     });
     keys
 }
 
-pub(crate) fn all_parked_inlines(window_id: &str, server: &opencode_kit::servers::ServerKey) -> Vec<Attachment> {
-    let mut out = Vec::new();
-    PARKED_INLINE_FILES.with(|map| {
-        for ((w, s, _), files) in map.borrow().iter() {
-            if w == window_id && s == server {
-                out.extend(files.iter().cloned());
-            }
-        }
-    });
-    out
+pub(crate) fn all_parked_inlines(window_id: &str) -> Vec<Attachment> {
+    PARKED_INLINE_FILES.with(|m| {
+        m.borrow().iter().filter(|((w, _, _), _)| w == window_id).flat_map(|(_, f)| f.iter().cloned()).collect()
+    })
 }
 
-/// Returns a merged [`Parked`] view for inactive draft `key` when background uploads or async
-/// inline files landed for `(window_id, server, key)`, or `None` on the fast path with none.
-pub(crate) fn merged_inactive_parked(host: &dyn RestoreHost, key: &str) -> Option<Parked> {
+pub(crate) fn owner_server_for_draft(host: &dyn RestoreHost, key: &str) -> opencode_kit::servers::ServerKey {
+    if let Some(opencode_kit::servers::TabKey::Session { server, .. }) = host.tab_key_by_id(key) { return server; }
+    if let Some(tab) = host.tabs().into_iter().find(|t| t.id == key) { return tab.server; }
+    let (w, active) = (host.window_id(), host.active_server());
+    if has_parked_uploads(w, &active, key) || has_parked_inlines(w, &active, key) { return active; }
+    parked_attachment_keys(w).into_iter().find(|(_, k)| k == key).map_or(active, |(s, _)| s)
+}
+
+/// Returns a merged [`Parked`] view for inactive draft `key` on `server` when background uploads
+/// or async inline files landed for `(window_id, server, key)`, or `None` on the fast path.
+pub(crate) fn merged_inactive_parked(
+    host: &dyn RestoreHost,
+    server: &opencode_kit::servers::ServerKey,
+    key: &str,
+) -> Option<Parked> {
     let window_id = host.window_id();
-    let server = host.active_server();
-    let uploads = clone_parked_uploads(window_id, &server, key);
-    let inlines = clone_parked_inlines(window_id, &server, key);
+    let uploads = clone_parked_uploads(window_id, server, key);
+    let inlines = clone_parked_inlines(window_id, server, key);
     if uploads.is_empty() && inlines.is_empty() {
         return None;
     }
@@ -654,7 +657,7 @@ pub(crate) fn take_composer_draft(host: &mut dyn RestoreHost, key: Option<&str>)
 /// hydration for any [`ParkedFile::Dehydrated`] attachments.
 pub(crate) fn put_composer_draft(host: &mut dyn RestoreHost, key: Option<&str>) {
     let text = key.and_then(|k| host.restore().draft_text_owned(k)).unwrap_or_default();
-    let (mut parked, kept) = match key {
+    let (parked, kept) = match key {
         Some(k) if host.restore().parked.contains_key(k) || host.restore().edits.contains_key(k) => {
             let r = host.restore_mut();
             let parked = r.parked.remove(k).unwrap_or_default();

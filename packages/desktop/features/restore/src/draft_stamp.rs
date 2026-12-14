@@ -277,7 +277,8 @@ pub(crate) fn drafts_stamp(host: &dyn RestoreHost) -> Option<(u64, u64)> {
     let mut push_parked = |k: &str, draft: Option<&DraftText>| -> Option<()> {
         let (text_len, text_blank, text_hash) =
             draft.map_or((0, true, empty_hash), |d| (d.len(), d.is_blank(), d.content_hash()));
-        let merged = crate::parked::merged_inactive_parked(host, k);
+        let owner = crate::parked::owner_server_for_draft(host, k);
+        let merged = crate::parked::merged_inactive_parked(host, &owner, k);
         let (has_rich, caret, pills, files, paths, context, quotes) = match merged.as_ref().or_else(|| r.parked.get(k)) {
             Some(Parked { pills, caret, files, paths, context, quotes }) => {
                 let rich = !files.is_empty()
@@ -339,12 +340,13 @@ pub(crate) fn drafts_stamp(host: &dyn RestoreHost) -> Option<(u64, u64)> {
             push_parked(k, None)?;
         }
     }
-    let parked_att_keys = crate::parked::parked_attachment_keys(host.window_id(), &host.active_server());
-    for k in &parked_att_keys {
+    let parked_att_keys = crate::parked::parked_attachment_keys(host.window_id());
+    for (i, (_, k)) in parked_att_keys.iter().enumerate() {
         if shown != Some(k.as_str())
             && !r.drafts.contains_key(k)
             && !r.parked.contains_key(k)
             && !r.blobs.has_any_for(k)
+            && !parked_att_keys[..i].iter().any(|(_, pk)| pk == k)
         {
             push_parked(k, None)?;
         }
@@ -354,7 +356,7 @@ pub(crate) fn drafts_stamp(host: &dyn RestoreHost) -> Option<(u64, u64)> {
             && !r.drafts.contains_key(k)
             && !r.parked.contains_key(k)
             && !r.blobs.has_any_for(k)
-            && !parked_att_keys.iter().any(|pk| pk == k)
+            && !parked_att_keys.iter().any(|(_, pk)| pk == k)
             && !parked_modes[..i].iter().any(|(pk, _)| pk == k)
         {
             push_parked(k, None)?;
