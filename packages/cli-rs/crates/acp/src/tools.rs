@@ -6,7 +6,7 @@ use std::sync::{Arc, LazyLock};
 use indexmap::IndexSet;
 use opencode_api::generated::ToolContent;
 use opencode_api::tool::{
-    ExternalDirectoryInput, Field, PatchInput, ShellInput, ToolInput, ToolKind, read_display_text,
+    ExternalDirectoryInput, Field, PatchInput, ShellInput, ToolInput, ToolKind, WebFetchInput, read_display_text,
 };
 use regex::Regex;
 use serde_json::{Value, json};
@@ -53,13 +53,14 @@ pub fn pending_tool_call<'a>(
     id: Cow<'a, str>,
     tool_name: &'a str,
     input: &Arc<Input>,
+    metadata: Option<&Input>,
     title: Option<&str>,
     cwd: &str,
 ) -> ToolCall<'a> {
     ToolCall {
         tool_call_id: id,
         name: Some(tool_name),
-        title: tool_title(tool_name, input, title),
+        title: tool_title(tool_name, input, metadata, title),
         kind: kind(tool_name),
         status: "pending",
         locations: locations(tool_name, ToolInput::map(input), cwd),
@@ -68,12 +69,18 @@ pub fn pending_tool_call<'a>(
     }
 }
 
-pub fn running_tool_update<'a>(id: Cow<'a, str>, tool_name: &str, input: &Arc<Input>, cwd: &str) -> ToolCallUpdate<'a> {
+pub fn running_tool_update<'a>(
+    id: Cow<'a, str>,
+    tool_name: &str,
+    input: &Arc<Input>,
+    metadata: Option<&Input>,
+    cwd: &str,
+) -> ToolCallUpdate<'a> {
     ToolCallUpdate {
         tool_call_id: id,
         status: "in_progress",
         kind: Some(kind(tool_name)),
-        title: Some(tool_title(tool_name, input, None)),
+        title: Some(tool_title(tool_name, input, metadata, None)),
         locations: locations(tool_name, ToolInput::map(input), cwd),
         raw_input: Some(raw_input(tool_name, input, cwd)),
         content: None,
@@ -106,7 +113,7 @@ pub fn completed_tool_update<'a>(
         tool_call_id: id,
         status: "completed",
         kind: None,
-        title: None,
+        title: detailed_title(tool_name, input, metadata.as_deref()),
         locations: locations(tool_name, ToolInput::map(input), cwd),
         raw_input: None,
         content: Some(content),
@@ -123,14 +130,14 @@ pub fn error_tool_update<'a>(
     error: &'a str,
     cwd: &str,
 ) -> ToolCallUpdate<'a> {
+    let running = running_tool_update(id, tool_name, input, metadata.as_deref(), cwd);
     let mut content = tool_content(parts);
     content.push(ToolCallContent::text(Cow::Borrowed(error)));
-    let raw_output = Some(RawOutput { metadata, error: Some(error) });
     ToolCallUpdate {
         status: "failed",
         content: Some(content),
-        raw_output,
-        ..running_tool_update(id, tool_name, input, cwd)
+        raw_output: Some(RawOutput { metadata, error: Some(error) }),
+        ..running
     }
 }
 
@@ -203,12 +210,61 @@ pub fn absolute_path(path: &str, cwd: &str) -> String {
     paths::resolve_from(cwd, path)
 }
 
-fn tool_title(tool_name: &str, input: &Input, fallback: Option<&str>) -> String {
+// The title keeps the tool's own name: a client shows the title where the name would be, so the detail must not
+// replace it.
+fn tool_title(tool_name: &str, input: &Input, metadata: Option<&Input>, fallback: Option<&str>) -> String {
     if tool_kind(tool_name) == ToolKind::Shell {
         let shell = ShellInput(ToolInput::map(input));
         return shell.command().str().or(shell.cmd().str()).or(fallback).unwrap_or(tool_name).to_owned();
     }
-    fallback.filter(|title| !title.is_empty()).unwrap_or(tool_name).to_owned()
+    detailed_title(tool_name, input, metadata)
+        .unwrap_or_else(|| fallback.filter(|title| !title.is_empty()).unwrap_or(tool_name).to_owned())
+}
+
+/// The title of a webfetch or execute call, with the URL or the script's current call (C11-acp-tool-titles).
+pub fn detailed_title(tool_name: &str, input: &Input, metadata: Option<&Input>) -> Option<String> {
+    let detail = match tool_kind(tool_name) {
+        ToolKind::WebFetch => WebFetchInput(ToolInput::map(input)).url().non_empty().map(str::to_owned),
+        ToolKind::Execute => metadata.and_then(execute_title),
+        _ => None,
+    }?;
+    Some(format!("{tool_name} {detail}"))
+}
+
+static WHITESPACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").expect("whitespace pattern"));
+
+// A script's calls stream through its metadata; its title names the failed call, or else the latest one. Only scalar
+// arguments name a call; long or structured values stay in the raw input.
+fn execute_title(metadata: &Input) -> Option<String> {
+    let calls = metadata.get("toolCalls")?.as_array()?;
+    // Only rows with a tool and a status show; a failure is never named on a call that shows nowhere.
+    let shown = |call: &&Value| text_field(call, "tool").is_some() && text_field(call, "status").is_some();
+    let failed = calls.iter().filter(shown).find(|call| text_field(call, "status") == Some("error"));
+    let call = failed.or(calls.last().filter(shown))?;
+    let tool = text_field(call, "tool")?;
+    let args: Vec<String> = call
+        .get("input")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter_map(|(key, value)| {
+            let text = match value {
+                Value::String(text) => text.clone(),
+                Value::Number(number) => number.to_string(),
+                Value::Bool(flag) => flag.to_string(),
+                _ => return None,
+            };
+            Some(format!("{key}={}", WHITESPACE.replace_all(&text, " ")))
+        })
+        .collect();
+    if args.is_empty() {
+        return Some(tool.to_owned());
+    }
+    Some(format!("{tool} [{}]", args.join(", ")))
+}
+
+fn text_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value.get(key).and_then(Value::as_str)
 }
 
 fn raw_input(tool_name: &str, input: &Arc<Input>, cwd: &str) -> Arc<Input> {
@@ -283,5 +339,49 @@ mod tests {
         assert_eq!(locate("bash", json!({ "cwd": "sub" })), vec![at("sub")]);
         assert_eq!(locate("glob", json!({ "path": "/abs/../x" })), vec![Location { path: "/abs/../x".to_owned() }]);
         assert!(locate("webfetch", json!({ "url": "x" })).is_empty());
+    }
+
+    fn title(name: &str, input: Value, metadata: Option<Value>) -> String {
+        let input: Input = serde_json::from_value(input).unwrap();
+        let metadata: Option<Input> = metadata.map(|value| serde_json::from_value(value).unwrap());
+        tool_title(name, &input, metadata.as_ref(), None)
+    }
+
+    #[test]
+    fn titles_webfetch_with_its_url() {
+        assert_eq!(
+            title("webfetch", json!({ "url": "https://example.com/a" }), None),
+            "webfetch https://example.com/a"
+        );
+        assert_eq!(title("webfetch", json!({}), None), "webfetch");
+        assert_eq!(tool_title("webfetch", &Input::new(), None, Some("fetch it")), "fetch it");
+    }
+
+    #[test]
+    fn titles_execute_with_the_failed_or_latest_call() {
+        let calls = |calls: Value| Some(json!({ "toolCalls": calls }));
+        let latest = calls(json!([
+            { "tool": "read", "status": "completed", "input": { "filePath": "a.ts" } },
+            { "tool": "grep", "status": "running", "input": { "pattern": "foo\n  bar", "limit": 5, "deep": { "x": 1 } } },
+        ]));
+        assert_eq!(title("execute", json!({}), latest), "execute grep [pattern=foo bar, limit=5]");
+        let failed = calls(json!([
+            { "tool": "read", "status": "error", "input": { "filePath": "a.ts" } },
+            { "tool": "glob", "status": "running", "input": {} },
+        ]));
+        assert_eq!(title("execute", json!({}), failed), "execute read [filePath=a.ts]");
+        assert_eq!(
+            title("execute", json!({}), calls(json!([{ "tool": "glob", "status": "running" }]))),
+            "execute glob"
+        );
+        assert_eq!(title("execute", json!({}), calls(json!([{ "status": "error" }]))), "execute");
+        assert_eq!(title("execute", json!({}), None), "execute");
+    }
+
+    #[test]
+    fn completed_calls_carry_the_detailed_title() {
+        let input = serde_json::from_value(json!({ "url": "https://example.com" })).unwrap();
+        let update = completed_tool_update("c".into(), "webfetch", &input, &[], None, "/w");
+        assert_eq!(serde_json::to_value(update).unwrap()["title"], json!("webfetch https://example.com"));
     }
 }
