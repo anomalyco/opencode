@@ -7,8 +7,9 @@
 
 mod chrome;
 pub use chrome::files_count;
-pub(crate) use chrome::{ByteLruSlot, byte_lru_cache, fifo_cache};
-pub(super) use chrome::{byte_lru_cache_bytes, byte_lru_rest_trim};
+pub(crate) use chrome::{
+    ByteLruSlot, byte_lru_cache, byte_lru_cache_bytes, byte_lru_rest_trim, fifo_cache,
+};
 pub mod codemode;
 mod console;
 mod details;

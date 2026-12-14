@@ -148,7 +148,7 @@ fn thought_is_open_in(expanded: &Disclosures, default_open: bool, steps: &[Step]
     // 400 ms before it moves.
     with_key(format_args!("r-{msg}-{index}"), |key| {
         expanded.get(key).map_or(default_open, |d| {
-            d.is_open() || matches!(d, Disclosure::Shutting { .. })
+            d.open() || matches!(d, Disclosure::Shutting { .. })
         })
     })
 }

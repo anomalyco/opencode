@@ -188,7 +188,6 @@ pub(crate) fn reasoning_in_row<S: TimelineHost>(
         outline::reasoning_heading_drum(p, key, secondary, sec_label, meta.has_details, quiet)
     });
     let trigger = outline::reasoning_trigger_base(
-        p,
         meta.label,
         streaming,
         quiet,

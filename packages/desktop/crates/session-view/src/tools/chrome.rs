@@ -429,7 +429,7 @@ pub(crate) fn byte_lru_cache<K, V: Clone>(
     })
 }
 
-pub(super) fn byte_lru_rest_trim<K, V>(
+pub(crate) fn byte_lru_rest_trim<K, V>(
     slot: &'static ByteLruSlot<K, V>,
     full_rest: bool,
     maint_cap: usize,
@@ -463,7 +463,7 @@ pub(super) fn byte_lru_rest_trim<K, V>(
     });
 }
 
-pub(super) fn byte_lru_cache_bytes<K, V>(slot: &'static ByteLruSlot<K, V>) -> usize {
+pub(crate) fn byte_lru_cache_bytes<K, V>(slot: &'static ByteLruSlot<K, V>) -> usize {
     slot.with(|cell| {
         cell.try_borrow().map_or(0, |v| {
             v.capacity()

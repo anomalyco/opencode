@@ -420,7 +420,7 @@ pub(super) fn hash_reply_meta(
     let mut h = DefaultHasher::new();
     facts.narrow.hash(&mut h);
     if let Some(m) = facts.model {
-        (true, model_name, &m.variant).hash(&mut h);
+        (true, model_name.unwrap_or_default(), &m.variant).hash(&mut h);
     } else {
         false.hash(&mut h);
     }

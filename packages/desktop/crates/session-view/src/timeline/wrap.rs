@@ -428,13 +428,6 @@ impl RowSpec {
             .then_some(prompt_shutting || quote_shutting)
     }
 
-    /// The disclosure key of the fold a prompt row holds open: its long prompt (`fold.rs`), or
-    /// one of its clamped quotes (`user_quotes`), for a row that glides on the fold's spring
-    /// rather than the stack's. `Some(closing)` while one of them is folding shut, to clip it.
-    pub(super) fn prompt_fold<S: TimelineHost>(&self, s: &S) -> Option<bool> {
-        self.prompt_fold_in(s.expanded())
-    }
-
     pub(super) fn wrap<S: TimelineHost>(&self, s: &S, el: El) -> El {
         self.wrap_row(
             s,

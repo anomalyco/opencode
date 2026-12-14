@@ -1,11 +1,13 @@
 //! Chunked turn row projection helpers for [`super::turn_cache`].
 
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use opencode_kit::model::{self, NoticeKind, Part, Transcript};
+use opencode_kit::model::{self, Message, NoticeKind, Part, Transcript};
 
 use super::super::{
-    RowContent, RowSpec, TurnRow, TurnRowKind, attachments, interrupted, part_gap, parts, rhythm,
+    GroupLocs, RowContent, RowSpec, TurnRow, TurnRowKind, attachments, interrupted, part_gap,
+    parts, rhythm,
 };
 use super::Chunk;
 use crate::detail::Detail;
@@ -66,19 +68,20 @@ fn relocate_rows(
                     }
                 };
                 match &mut detail.kind {
-                    super::TurnRowKind::Group { group, .. } => {
+                    TurnRowKind::Group { group, .. } => {
                         if by != 0 {
                             Rc::make_mut(group).shift(by);
                         }
                     }
-                    super::TurnRowKind::Events { group }
-                    | super::TurnRowKind::Thought { group, .. } => shift_group(group),
-                    super::TurnRowKind::Subagent { loc }
-                    | super::TurnRowKind::Question { loc }
-                    | super::TurnRowKind::Secret { loc } => {
+                    TurnRowKind::Events { group } | TurnRowKind::Thought { group, .. } => {
+                        shift_group(group)
+                    }
+                    TurnRowKind::Subagent { loc }
+                    | TurnRowKind::Question { loc }
+                    | TurnRowKind::Secret { loc } => {
                         loc.entry += by;
                     }
-                    super::TurnRowKind::Calls {
+                    TurnRowKind::Calls {
                         script_loc, group, ..
                     } => {
                         if let Some(sl) = script_loc {
@@ -86,10 +89,10 @@ fn relocate_rows(
                         }
                         shift_group(group);
                     }
-                    super::TurnRowKind::Fallback { .. } => {}
+                    TurnRowKind::Fallback { .. } => {}
                 }
                 if i == 0 && from > start {
-                    *pt = super::part_gap(Some(false), true);
+                    *pt = part_gap(Some(false), true);
                 }
             }
             RowContent::TurnText { live, pt, .. } => {
@@ -98,7 +101,7 @@ fn relocate_rows(
                     row.streaming = false;
                 }
                 if i == 0 && from > start {
-                    *pt = super::part_gap(Some(false), false);
+                    *pt = part_gap(Some(false), false);
                 }
             }
             RowContent::ToolImages { start: at, .. } => *at = start as u32,
@@ -398,7 +401,7 @@ pub(super) fn phase_rows(
             match &mut b {
                 Block::Group { key, steps, at } => TurnRowKind::Group {
                     after_changes,
-                    group: Rc::new(super::GroupLocs::new(std::mem::take(at))),
+                    group: Rc::new(GroupLocs::new(std::mem::take(at))),
                     fold: group_fold(key, steps),
                 },
                 Block::Events { at, .. } => TurnRowKind::Events {

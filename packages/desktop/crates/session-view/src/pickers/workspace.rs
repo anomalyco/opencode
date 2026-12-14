@@ -513,7 +513,7 @@ fn account_menu_surface<S: PickerHost>(
 }
 
 #[inline(never)]
-fn step_header_menu_arrow(menu: &mut HeaderMenu, accounts_len: usize, step: i32) {
+fn step_header_menu_arrow(menu: &mut HeaderMenu, accounts_len: usize, step: i64) {
     match *menu {
         HeaderMenu::Accounts { active } => {
             let count = accounts_len + 2;

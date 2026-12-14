@@ -8,7 +8,9 @@ use rune_kit::Markdown;
 
 use super::{
     CODE_LINK, CodeLinks, HOVER_FADE, TRIGGER_INSET, ThoughtPart, UI, arrow, content_w, hover_none,
-    markdown_style, mix_table_fmt_epoch, thought_height_hint,
+    markdown_style, mix_table_fmt_epoch,
+    reasoning::{THOUGHT, thought_font},
+    thought_height_hint,
 };
 use crate::focus::FocusExt;
 use crate::palette::Pal;
@@ -150,7 +152,6 @@ pub(super) fn reasoning_heading_drum(
 
 #[inline(never)]
 pub(super) fn reasoning_trigger_base(
-    p: &Pal,
     label: String,
     streaming: bool,
     quiet: bool,

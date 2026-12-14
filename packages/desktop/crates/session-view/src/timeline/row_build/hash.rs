@@ -6,7 +6,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use opencode_kit::model::{Message, Transcript};
 
 use super::super::super::entries_in;
-use super::super::super::group_hash::{TurnStamp, steps_from_locs};
+use super::super::super::group_hash::{ToolsAuxStamp, TurnStamp, steps_from_locs};
 use super::super::super::stamp_cache;
 use crate::detail::Detail;
 use crate::turns::{self, Block, Step};
@@ -58,7 +58,7 @@ pub(super) struct GroupVerInputs<'a> {
     pub(super) span_if_mounted: Option<(usize, usize)>,
     pub(super) empty_block: Option<usize>,
     pub(super) digest: u64,
-    pub(super) hdr_stamp: u64,
+    pub(super) hdr_stamp: (u64, u64),
     pub(super) flags: [bool; 7],
     pub(super) tail_skip: Option<usize>,
     pub(super) tail_until_bits: Option<u64>,
@@ -199,7 +199,7 @@ pub(super) struct CallsVerInputs<'a> {
     pub(super) eff_script: Option<turns::Loc>,
     pub(super) live: bool,
     pub(super) pt: f32,
-    pub(super) aux: u64,
+    pub(super) aux: ToolsAuxStamp<'a>,
     pub(super) tool_media_ver: Option<u64>,
     pub(super) script_file_ver: Option<u64>,
 }

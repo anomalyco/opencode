@@ -71,11 +71,11 @@ struct EstItem<'a> {
 }
 
 #[inline(never)]
-fn estimate_entries_height_in(
+fn estimate_entries_height_in<'f>(
     expanded: &Disclosures,
     default_open: bool,
     session_dir: Option<&str>,
-    fallback: &dyn Fn(&str, &str) -> crate::ScriptFileFallback<'_>,
+    fallback: &dyn Fn(&str, &str) -> crate::ScriptFileFallback<'f>,
     entries: &[EstEntry<'_>],
 ) -> Option<f32> {
     let mut items: Vec<EstItem<'_>> = Vec::new();
@@ -381,11 +381,11 @@ pub(crate) fn estimate_file_calls_height<S: TimelineHost>(
 }
 
 #[inline(never)]
-fn estimate_changes_height_in(
+fn estimate_changes_height_in<'f>(
     expanded: &Disclosures,
     default_open: bool,
     session_dir: Option<&str>,
-    fallback: &dyn Fn(&str, &str) -> crate::ScriptFileFallback<'_>,
+    fallback: &dyn Fn(&str, &str) -> crate::ScriptFileFallback<'f>,
     list: &[(&str, &str, usize, &ToolFileSummary, &ToolPayload)],
     output_after: &std::collections::HashMap<String, (String, String)>,
 ) -> f32 {
