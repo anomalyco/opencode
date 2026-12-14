@@ -499,6 +499,13 @@ export class App {
         const agentService = yield* Agent.Service
         const models = yield* Model.Service
         const hooks = yield* PluginHooks.Service
+        // Exercise a changing step contribution through the same cache, fork, revert and restart invariants.
+        let index = 0
+        yield* hooks.register("session", "experimental.step", (event) =>
+          Effect.sync(() => {
+            event.system.push({ text: `Step context: ${index++}` })
+          }),
+        )
         const pluginHost = host({
           agent: agentHost(agentService),
           model: modelHost(models),

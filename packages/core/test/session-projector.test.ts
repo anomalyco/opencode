@@ -523,6 +523,11 @@ describe("SessionProjector", () => {
         sessionID,
         model,
       })
+      yield* bus.publish(SessionEvent.System, {
+        sessionID,
+        text: "system context",
+        metadata: { source: "projector-system" },
+      })
       yield* bus.publish(SessionEvent.Synthetic, {
         sessionID,
         text: "synthetic context",
@@ -533,7 +538,7 @@ describe("SessionProjector", () => {
         id: Event.ID.create(),
         created: 0,
         aggregateID: sessionID,
-        seq: 3,
+        seq: 4,
         type: Bus.versionedType(SessionEvent.Shell.Started.type, 1),
         data: {
           sessionID,
@@ -608,10 +613,15 @@ describe("SessionProjector", () => {
       expect(messages.map((message) => message.type)).toEqual([
         "agent-switched",
         "model-switched",
+        "system",
         "synthetic",
         "shell",
         "compaction",
       ])
+      expect(messages.find((message) => message.type === "system")).toMatchObject({
+        text: "system context",
+        metadata: { source: "projector-system" },
+      })
       expect(messages.find((message) => message.type === "synthetic")).toMatchObject({
         text: "synthetic context",
         metadata: { source: "projector-test" },

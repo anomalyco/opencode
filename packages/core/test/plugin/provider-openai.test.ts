@@ -1,9 +1,13 @@
 import { Money } from "@opencode/schema/money"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/core/session"
+import { SessionEvent } from "@opencode/core/session/event"
+import { SessionMessage } from "@opencode/core/session/message"
 import { openai } from "@opencode/ai/providers/openai"
 import { describe, expect } from "bun:test"
 import { Context, DateTime, Effect } from "effect"
+import { TestClock } from "effect/testing"
+import type { SessionStep } from "@opencode/plugin/effect/session"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
 import { Location } from "@opencode/core/location"
@@ -64,6 +68,33 @@ function required<T>(value: T | undefined): T {
   if (value === undefined) throw new Error("Expected value")
   return value
 }
+
+const toSystemMessages = (items: SessionStep["system"]): SessionMessage.System[] =>
+  items.map((item) =>
+    SessionMessage.System.make({
+      id: SessionMessage.ID.create(),
+      type: "system",
+      text: item.text,
+      description: item.description,
+      metadata: item.metadata,
+      time: { created: DateTime.makeUnsafe(0) },
+    }),
+  )
+
+const persistentSteps = Effect.fn(function* (sessionID = Session.ID.make("ses_clock")) {
+  yield* addPlugin()
+  const hooks = yield* PluginHooks.Service
+  const model = Model.Ref.make({
+    providerID: Provider.ID.openai,
+    id: Model.ID.make("gpt-6.3-astra"),
+    variant: Model.VariantID.make("persistent"),
+  })
+  const step = (input: Partial<SessionStep> = {}) =>
+    hooks
+      .trigger("session", "experimental.step", { sessionID, model, wake: false, messages: [], system: [], ...input })
+      .pipe(Effect.map((event) => toSystemMessages(event.system)))
+  return { model, step, sessionID }
+})
 
 const request = Effect.fn(function* (
   providerID: Provider.ID,
@@ -452,6 +483,108 @@ describe("OpenAIPlugin", () => {
       expect(prepared.options.http).toBeUndefined()
       expect(defaulted.options.webSocket).toBeUndefined()
       expect(disabled.options.webSocket).toBeUndefined()
+    }),
+  )
+
+  it.effect("activates and deactivates Persistent instructions only for root Astra sessions", () =>
+    Effect.gen(function* () {
+      const { model, step, sessionID } = yield* persistentSteps()
+      expect(yield* step({ parentID: sessionID })).toEqual([])
+      expect(yield* step({ model: { ...model, variant: Model.VariantID.make("high") } })).toEqual([])
+      expect(yield* step({ model: { ...model, id: Model.ID.make("gpt-6.2-astra") } })).toEqual([])
+      const messages = yield* step({ wake: true })
+      const first = required(messages[0])
+      expect(first.text).toContain("1970-01-02T00:00:00.000Z")
+      expect(first.text).toContain("<persistent_mode>")
+      const high = { ...model, variant: Model.VariantID.make("high") }
+      const off = required((yield* step({ model: high, messages }))[0])
+      expect(off.text).toContain("disabled")
+      const disabled = [...messages, off]
+      expect(yield* step({ model: high, messages: disabled })).toEqual([])
+      const reactivated = yield* step({ messages: disabled })
+      expect(reactivated[0]?.text).toContain("<persistent_mode>")
+      // Switching to another provider also deactivates Persistent mode.
+      const otherProvider = Model.Ref.make({
+        providerID: Provider.ID.make("anthropic"),
+        id: Model.ID.make("claude-opus-4-6"),
+      })
+      expect((yield* step({ model: otherProvider, messages: [...disabled, ...reactivated] }))[0]?.text).toContain(
+        "disabled",
+      )
+    }),
+  )
+
+  it.effect("emits only a clock reminder at the one-second boundary", () =>
+    Effect.gen(function* () {
+      const { step } = yield* persistentSteps()
+      const messages = yield* step()
+      yield* TestClock.adjust("999 millis")
+      expect(yield* step({ messages })).toEqual([])
+      yield* TestClock.adjust("1 millis")
+      expect(yield* step({ messages })).toMatchObject([{ text: "Current UTC time: 1970-01-01T00:00:01.000Z" }])
+    }),
+  )
+
+  it.effect("grants a new task a fresh day even before the renewal threshold", () =>
+    Effect.gen(function* () {
+      const { step } = yield* persistentSteps()
+      const messages = yield* step()
+      yield* TestClock.adjust("1 hour")
+      expect((yield* step({ messages, wake: true }))[0]?.text).toContain("1970-01-02T01:00:00.000Z")
+    }),
+  )
+
+  it.effect("renews an ongoing task at twelve hours", () =>
+    Effect.gen(function* () {
+      const { step } = yield* persistentSteps()
+      const messages = yield* step()
+      yield* TestClock.adjust("43199 seconds")
+      const before = yield* step({ messages })
+      expect(before).toHaveLength(1)
+      expect(before[0]?.text).toContain("Current UTC time:")
+      yield* TestClock.adjust("1 second")
+      expect((yield* step({ messages: [...messages, ...before] }))[0]?.text).toContain("1970-01-02T12:00:00.000Z")
+    }),
+  )
+
+  it.effect("renews from the actual late step and restores that deadline after compaction", () =>
+    Effect.gen(function* () {
+      const { step } = yield* persistentSteps()
+      const messages = yield* step()
+      yield* TestClock.adjust("15 hours")
+      const late = yield* step({ messages })
+      expect(late[0]?.text).toContain("1970-01-02T15:00:00.000Z")
+      yield* TestClock.adjust("1 hour")
+      const restored = yield* step()
+      expect(restored[0]?.text).toContain("<persistent_mode>")
+      expect(restored[0]?.text).toContain("1970-01-02T15:00:00.000Z")
+    }),
+  )
+
+  it.effect("carries the active deadline through compaction and forgets it when the execution ends", () =>
+    Effect.gen(function* () {
+      const bus = yield* Bus.Service
+      const sessions = yield* Session.Service
+      const location = yield* Location.Service
+      const session = yield* sessions.create({ location: { directory: location.directory } })
+      const { model, step, sessionID } = yield* persistentSteps(session.id)
+      const grant = yield* step()
+      const deadline = (items: SessionMessage.System[]) => required(items[0]).metadata?.["openai.deadline"]
+      yield* TestClock.adjust("3 hours")
+      expect(deadline(yield* step())).toBe(deadline(grant))
+      yield* bus.publish(SessionEvent.Execution.Succeeded, { sessionID })
+      yield* drain
+      const next = yield* step()
+      expect(deadline(next)).not.toBe(deadline(grant))
+      yield* TestClock.adjust("1 hour")
+      yield* bus.publish(SessionEvent.Execution.Interrupted, { sessionID, reason: "user" })
+      yield* drain
+      expect(deadline(yield* step())).not.toBe(deadline(next))
+      // Recovered history takes precedence and repopulates the fallback before the next cut.
+      yield* step({ messages: grant })
+      expect(deadline(yield* step())).toBe(deadline(grant))
+      yield* step({ messages: grant, model: { ...model, variant: Model.VariantID.make("high") } })
+      expect(deadline(yield* step())).not.toBe(deadline(grant))
     }),
   )
 

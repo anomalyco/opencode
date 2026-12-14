@@ -346,7 +346,13 @@ function commonPrefix(left: string, right: string) {
 
 /** The index of the request message that carries a user prompt. */
 function indexOfPrompt(request: Recorded, prompt: string) {
-  const index = request.body.messages.findIndex((message) => JSON.stringify(message).includes(JSON.stringify(prompt)))
+  // A step reminder can be folded into the user block; the cut is still before that entire prompt.
+  const index = request.body.messages.findIndex((message) => {
+    const text = JSON.stringify(message)
+    return (
+      text.includes(JSON.stringify(prompt)) || text.includes(JSON.stringify(prompt + "\n<system-update>").slice(0, -1))
+    )
+  })
   return index < 0 ? request.body.messages.length : index
 }
 

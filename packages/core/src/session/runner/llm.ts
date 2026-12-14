@@ -1,6 +1,7 @@
 export * as SessionRunnerLLM from "./llm.js"
 
 import { Message } from "@opencode/ai/effect"
+import type { Model } from "@opencode/schema/model"
 import { and, desc, eq, inArray, sql } from "drizzle-orm"
 import { Cause, Effect, Exit, FiberMap, Layer } from "effect"
 import { Database } from "../../database/database.js"
@@ -229,7 +230,11 @@ const layer = Layer.effect(
                       onlyIfMissing: true,
                     })
                   if (promoted > 0) step = 1
-                  return { _tag: "Ready" as const, context: yield* loadContext(selected) }
+                  return {
+                    _tag: "Ready" as const,
+                    context: yield* loadContext(selected),
+                    wake: promoted > 0 && (at._tag === "Fresh" || (at._tag === "BetweenTurns" && !steered)),
+                  }
                 }),
               )
               if (ready) return ready
@@ -241,7 +246,7 @@ const layer = Layer.effect(
       while (true) {
         const next = yield* advanceToStep()
         if (next._tag !== "Ready") return next
-        const continuing = yield* runStep(next.context, step, input.interruption, input.stopReason)
+        const continuing = yield* runStep(next.context, step, next.wake, input.interruption, input.stopReason)
         step++
         at = continuing ? { _tag: "Continue", step } : { _tag: "BetweenTurns" }
         entering = false
@@ -277,12 +282,14 @@ const layer = Layer.effect(
     const runStep = Effect.fn("SessionRunner.runStep")(function* (
       first: SessionContext.Loaded,
       step: number,
+      wake: boolean,
       interruption: DrainInput["interruption"],
       stopReason: DrainInput["stopReason"],
     ) {
       const sessionID = first.session.id
       let assistantMessageID = SessionMessage.ID.create()
       const retry = yield* SessionRunnerRetry.make(bus, sessionID)
+      let stepModel: Model.Ref | undefined
       let initial: SessionContext.Loaded | undefined = first
       let recoverOverflow = true
       let mediaRecoveries = MAX_MEDIA_RECOVERIES
@@ -303,6 +310,7 @@ const layer = Layer.effect(
         if (compacted.status === "completed") {
           mediaLimits.clearSession(sessionID)
           assistantMessageID = SessionMessage.ID.create()
+          stepModel = undefined
           continue
         }
         yield* compaction.precompute(Effect.succeed(loaded), estimate)
@@ -320,6 +328,33 @@ const layer = Layer.effect(
           messages: loaded.messages,
           attachmentPaths: loaded.attachmentPaths,
         })
+        const model = loaded.model.ref
+        if (
+          stepModel?.providerID !== model.providerID ||
+          stepModel.id !== model.id ||
+          stepModel.variant !== model.variant
+        ) {
+          stepModel = model
+          if (yield* hooks.has("session", "experimental.step", model.providerID)) {
+            const event = yield* hooks.trigger("session", "experimental.step", {
+              sessionID,
+              parentID: loaded.session.parentID,
+              model,
+              wake,
+              messages: loaded.messages,
+              system: [],
+            })
+            for (const item of event.system) {
+              yield* bus.publish(SessionEvent.System, {
+                sessionID,
+                text: item.text,
+                description: item.description,
+                metadata: item.metadata,
+              })
+              transcript.messages.push(Message.system(item.text))
+            }
+          }
+        }
         const prepared = yield* context.request
           .primary({
             session: loaded.session,
@@ -465,11 +500,14 @@ const layer = Layer.effect(
             if (outcome.needsContinuation) return true
             yield* bus.publish(SessionEvent.Synthetic, { sessionID, text: CONTINUE_AFTER_OUTPUT_LIMIT })
             assistantMessageID = SessionMessage.ID.create()
+            stepModel = undefined
+            wake = false
           }),
           Compacted: Effect.fnUntraced(function* () {
             recoverOverflow = false
             mediaLimits.clearSession(sessionID)
             assistantMessageID = SessionMessage.ID.create()
+            stepModel = undefined
           }),
           TrimMedia: Effect.fnUntraced(function* () {
             mediaRecoveries--

@@ -271,6 +271,10 @@ export function createSessionRows(
       if (event.data.sessionID === sessionID()) appendMessage(event.data.inputID ?? event.id.replace(/^evt_/, "msg_"))
     }),
     data.on("session.instructions.updated", message),
+    data.on("session.system", (event) => {
+      if (event.data.sessionID === sessionID() && event.data.description?.trim())
+        appendMessage(event.id.replace(/^evt_/, "msg_"))
+    }),
     data.on("session.synthetic", (event) => {
       if (event.data.sessionID === sessionID() && event.data.description?.trim())
         appendMessage(event.id.replace(/^evt_/, "msg_"))
@@ -392,7 +396,7 @@ export function reduceSessionRows(
         flushTurn(rows)
         return rows
       }
-      if (message.type === "synthetic" && !message.description?.trim()) return rows
+      if ((message.type === "synthetic" || message.type === "system") && !message.description?.trim()) return rows
       if (message.type === "compaction" && message.status !== "running")
         shownError = message.status === "failed" ? message.error : undefined
       if (message.type === "compaction" && message.status === "completed" && usage) usage.previousTurnCache = undefined

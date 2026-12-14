@@ -282,7 +282,8 @@ fn shell_skill_notice_and_switch_messages_render_as_one_line_each() {
         json!({ "id": "msg_4", "type": "agent-switched", "agent": "plan", "previous": "build", "time": { "created": 1500 } }),
         json!({ "id": "msg_5", "type": "model-switched", "model": { "providerID": "openai", "id": "gpt-5" }, "time": { "created": 1600 } }),
         json!({ "id": "msg_6", "type": "location-switched", "location": { "directory": "/elsewhere" }, "time": { "created": 1700 } }),
-        json!({ "id": "msg_7", "type": "system", "text": "", "time": { "created": 1800 } }),
+        json!({ "id": "msg_7", "type": "system", "text": "", "description": "Instructions updated", "time": { "created": 1800 } }),
+        json!({ "id": "msg_7b", "type": "system", "text": "Current UTC time: 2026-01-01T00:00:00.000Z", "time": { "created": 1850 } }),
         json!({
             "id": "msg_8", "type": "synthetic", "text": "", "time": { "created": 1900 },
             "description": "Review   the\ndiff",
@@ -309,6 +310,7 @@ fn shell_skill_notice_and_switch_messages_render_as_one_line_each() {
     assert!(screen.contains("   Switched model to openai/gpt-5"), "{screen}");
     assert!(screen.contains("   ↳ Moved to /elsewhere"), "{screen}");
     assert!(screen.contains("   ◈ Instructions updated"), "{screen}");
+    assert!(!screen.contains("Current UTC time"), "{screen}");
     assert!(screen.contains("   ✓ Explore: Review   the"), "{screen}");
 
     h.app.click(10, h.row("$ seq 15"));

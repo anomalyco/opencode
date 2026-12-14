@@ -125,6 +125,19 @@ yield *
   )
 ```
 
+`experimental.step` runs once before each primary model step, after input delivery and compaction. It is experimental:
+its name and shape may still change. Use it to observe steps, inspect the active `messages` and `model`, or append
+durable system messages via `event.system` (omit `description` to hide them from transcripts):
+
+```ts
+yield *
+  ctx.session.hook("experimental.step", (event) =>
+    Effect.sync(() => {
+      if (event.wake) event.system.push({ text: "New task started." })
+    }),
+  )
+```
+
 When a Session finishes model work with no pending input, the `experimental.idle` hook runs just before it goes idle.
 It is experimental: its name and shape may still change. It does not run after interruption, failure, or control-only
 work such as a manual compaction. Input the hook admits runs in the same execution instead of the Session going idle,

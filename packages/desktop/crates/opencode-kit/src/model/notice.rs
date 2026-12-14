@@ -231,7 +231,7 @@ fn kind(ty: &str, m: &Value) -> Option<NoticeKind> {
             }
             match description.and_then(|d| d.strip_prefix("Instructions updated: ")) {
                 Some(keys) => instructions(keys.split(',').map(str::trim).filter(|k| !k.is_empty()).map(str::to_owned).collect()),
-                None => NoticeKind::Text(description.map_or_else(|| s(&m["text"]), str::to_owned)),
+                None => NoticeKind::Text(description?.to_owned()),
             }
         }
         "synthetic" => {
@@ -302,6 +302,7 @@ fn from_event(ty: &str, d: &Value) -> Option<Notice> {
             let sources = d["delta"].as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default();
             instructions(sources)
         }
+        "session.system" => kind("system", d)?,
         "session.synthetic" => kind("synthetic", d)?,
         _ => return None,
     };
@@ -310,7 +311,7 @@ fn from_event(ty: &str, d: &Value) -> Option<Notice> {
 
 /// Whether `ty` is an event that appends a notice.
 pub fn is_notice_event(ty: &str) -> bool {
-    matches!(ty, "session.agent.selected" | "session.model.selected" | "session.moved" | "session.instructions.updated" | "session.synthetic")
+    matches!(ty, "session.agent.selected" | "session.model.selected" | "session.moved" | "session.instructions.updated" | "session.system" | "session.synthetic")
 }
 
 impl Transcript {

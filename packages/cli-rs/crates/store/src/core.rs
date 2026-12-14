@@ -450,6 +450,17 @@ impl State {
                     self.insert_message(&event.data.session_id, SessionMessageInfo::System(row));
                 }
             }
+            V2Event::SessionSystem(event) => {
+                let row = SessionMessageSystem {
+                    id: crate::messages::from_event(&event.id),
+                    r#type: tag::System,
+                    text: event.data.text.clone(),
+                    description: event.data.description.clone(),
+                    metadata: event.data.metadata.clone(),
+                    time: SessionInboxUserTime { created: event.created },
+                };
+                self.insert_message(&event.data.session_id, SessionMessageInfo::System(row));
+            }
             V2Event::SessionSynthetic(event) => {
                 let row = SessionMessageSynthetic {
                     id: crate::messages::from_event(&event.id),

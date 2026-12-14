@@ -168,6 +168,17 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent): Effe
         }),
       )
     }
+    case "session.system":
+      return adapter.appendMessage(
+        SessionMessage.System.make({
+          id: SessionMessage.ID.fromEvent(event.id),
+          type: "system",
+          text: event.data.text,
+          description: event.data.description,
+          metadata: event.data.metadata,
+          time: { created },
+        }),
+      )
     case "session.synthetic":
       return adapter.appendMessage(
         SessionMessage.Synthetic.make({
