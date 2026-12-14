@@ -15,7 +15,7 @@ import { PluginTestLayer } from "./fixture"
 const it = testEffect(PluginTestLayer)
 
 const full = { context: 1_050_000, input: 922_000, output: 128_000 }
-const capped = { ...full, input: 272_000 }
+const capped = { context: 400_000, input: 272_000, output: 128_000 }
 
 const setup = Effect.fn(function* (value: Credential.Value) {
   const catalog = yield* Provider.Service
