@@ -413,7 +413,7 @@ pub(crate) fn drafts_stamp(host: &dyn RestoreHost) -> Option<(u64, u64)> {
                 host,
                 DraftEntry {
                     key: k,
-                    explicit_server: None,
+                    explicit_server: Some(&active_server),
                     text_len: text.len(),
                     text_blank,
                     text_hash: fnv1a64(text.as_bytes()),
@@ -450,7 +450,7 @@ pub(crate) fn drafts_stamp(host: &dyn RestoreHost) -> Option<(u64, u64)> {
                 host,
                 DraftEntry {
                     key: k,
-                    explicit_server: None,
+                    explicit_server: Some(&active_server),
                     text_len: text.len(),
                     text_blank,
                     text_hash: fnv1a64(text.as_bytes()),

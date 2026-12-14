@@ -67,16 +67,11 @@ pub(super) fn drafts_now(host: &dyn RestoreHost) -> HashMap<String, String> {
             continue;
         };
         if let Some(v) = draft_doc::encode("", false, Some(draft_doc::Parts::of(&p)), &r.blobs, None, None) {
-            let tab_key = if k.starts_with("draft_") {
-                TabKey::draft(&k)
-            } else {
-                TabKey::session(server, &k)
-            };
-            out.insert(tab_key.encode(), v);
+            out.insert(tab_key_for_server(server, &k).encode(), v);
         }
     }
     if let Some(k) = shown && let Some(v) = encode_shown_draft(host, k) {
-        out.insert(draft_tab_key(host, k).encode(), v);
+        out.insert(tab_key_for_server(active_server, k).encode(), v);
     }
     out
 }
@@ -94,6 +89,10 @@ pub fn draft_document_of(host: &dyn RestoreHost, key: &str) -> Option<String> {
 /// The tab key draft `key` is kept under: a draft tab's, or its session's on its server.
 pub fn draft_tab_key(host: &dyn RestoreHost, key: &str) -> TabKey {
     draft_tab_key_for(host, &host.current_server(), key)
+}
+
+fn tab_key_for_server(server: opencode_kit::servers::ServerKey, key: &str) -> TabKey {
+    if key.starts_with("draft_") { TabKey::draft(key) } else { TabKey::session(server, key) }
 }
 
 fn draft_tab_key_for(host: &dyn RestoreHost, fallback_server: &opencode_kit::servers::ServerKey, key: &str) -> TabKey {
