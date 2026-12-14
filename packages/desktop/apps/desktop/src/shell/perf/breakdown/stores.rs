@@ -3,7 +3,8 @@
 //! `app.search`, `app.add_menu`, `app.subagents.shells`, `app.todos.plan_cache`, `app.panels.side`,
 //! `app.panels.root_cache`, `app.browser.rpc_reconcile_scratch`, `app.net_trust.pools`,
 //! `app.servers.http_agents`, `app.servers.snaps`, `app.session.flags`, `app.session.meta`,
-//! `app.timeline.fx`, and `app.composer.attachments`).
+//! `app.timeline.fx`, `app.timeline.agent_rows`, `app.session.menus_and_toasts`,
+//! `app.ui.keymap_and_popups`, and `app.composer.attachments`).
 //!
 //! - Runs strictly on demand inside [`super::collect`] without touching `Tracked` cells.
 //! - Reuses the parent `seen_bytes` pointer set so shared `Arc<str>` / `Arc<ModelRef>` /
@@ -85,6 +86,9 @@ pub(super) fn collect(
     push("app.workspace.projects_state", projects_state);
     push("app.mcp.hub", mcp_hub_bytes(app, seen_bytes));
     push("app.shell.kernel_and_tabs", kernel_and_tabs_bytes(app, seen_bytes));
+    push("app.timeline.agent_rows", super::caches::agent_rows_bytes(app));
+    push("app.session.menus_and_toasts", super::caches::menus_and_toasts_bytes(app, seen_bytes));
+    push("app.ui.keymap_and_popups", super::caches::keymap_and_popups_bytes(app));
 }
 
 fn string_slice_bytes(items: &[String], cap: usize) -> usize {
