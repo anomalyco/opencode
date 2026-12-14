@@ -83,17 +83,24 @@ pub fn draft_documents(host: &dyn RestoreHost) -> HashMap<String, String> { draf
 /// no drafts): the outbox clears it in the same transaction as the prompt's first row.
 pub fn draft_document_of(host: &dyn RestoreHost, key: &str) -> Option<String> {
     let id = host.window_id();
-    (!id.is_empty()).then(|| opencode_storage::draft_document(id, &draft_tab_key(host, key).encode()))
+    if id.is_empty() {
+        return None;
+    }
+    let tab = if host.restore().shown.as_deref() == Some(key) {
+        tab_key_for_server(host.active_server(), key)
+    } else {
+        draft_tab_key(host, key)
+    };
+    Some(opencode_storage::draft_document(id, &tab.encode()))
 }
 
-/// The tab key draft `key` is kept under: a draft tab's, or its session's on the active server.
+/// The tab key draft `key` is kept under: a draft tab's, or its session's on its server.
 pub fn draft_tab_key(host: &dyn RestoreHost, key: &str) -> TabKey {
-    if key.starts_with("draft_") {
-        return TabKey::draft(key);
-    }
+    if let Some(tab_key) = host.tab_key_by_id(key) { return tab_key; }
+    if key.starts_with("draft_") { return TabKey::draft(key); }
     let server = match host.route() {
         RestoreRoute::Session { server, id } if id == key => server,
-        _ => host.active_server(),
+        _ => host.current_server(),
     };
     TabKey::session(server, key)
 }
@@ -148,7 +155,7 @@ fn sync_active_draft_for(
         };
         if !hit {
             let Some(k) = host.restore().shown.clone() else { return };
-            let tab = draft_tab_key(host, &k);
+            let tab = tab_key_for_server(host.active_server(), &k);
             let encoded = tab.encode();
             *host.restore().active_draft_key.borrow_mut() = Some(ActiveDraftKey { ver: key_ver, shown: k, tab, encoded });
         }
@@ -228,7 +235,7 @@ pub fn prepare_shown_draft_for_handoff(host: &dyn RestoreHost) -> Option<(String
         return None;
     }
     let k = r.shown.as_deref()?;
-    let tab = draft_tab_key(host, k);
+    let tab = tab_key_for_server(host.active_server(), k);
     let encoded = tab.encode();
     let to_journal = if was_pending {
         encode_shown_draft(host, k).and_then(|draft| {
