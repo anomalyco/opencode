@@ -194,9 +194,15 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
         }
     }
     fn hash_ref(s: &App, sid: &str, clock_visible: bool, h: &mut std::hash::DefaultHasher) {
-        (sid, crate::session_state::is_missing(s, sid), child_activity(s, sid, clock_visible)).hash(h);
+        let act = child_activity(s, sid, clock_visible);
+        (sid, crate::session_state::is_missing(s, sid), act).hash(h);
         if let Some(i) = s.session_untracked(sid) {
-            (true, &*i.title, i.agent.as_str(), i.revert(), i.archived(), i.outcome_str(), (i.busy, i.idle, i.created, i.directory.as_str(), i.project.as_str())).hash(h);
+            let live = act.running || {
+                let _paused = rune::tracked::Paused::new();
+                session_view::TimelineHost::is_session_live(s, sid)
+            };
+            let settled_updated = (!live).then_some(i.updated);
+            (true, &*i.title, i.agent.as_str(), i.revert(), i.archived(), i.outcome_str(), (i.busy, i.idle, i.created, settled_updated, i.directory.as_str(), i.project.as_str())).hash(h);
         } else { false.hash(h); }
     }
     let t_cell_id = rune::Tracked::id(&s.transcripts);

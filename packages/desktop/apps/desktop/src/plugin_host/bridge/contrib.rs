@@ -4,14 +4,16 @@
 //! the app) are mirrored by [`sync`] whenever contributions change.
 
 use std::cell::{Cell, RefCell};
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::{Hash, Hasher};
+use std::io::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use opencode_kit::client_mcp::{McpCall, McpTool};
 use opencode_plugin_runtime::contribs::Contrib;
-use opencode_plugin_spec::{McpToolSpec, ThemePalette, ThemeSeeds, ThemeVariant};
+use opencode_plugin_spec::McpToolSpec;
 use rune::{El, Tx, icon, row};
+use rustc_hash::FxHasher;
 
 use crate::App;
 use crate::palette::Pal;
@@ -33,8 +35,8 @@ thread_local! {
     /// Starts at 1 so a new window's `synced` (0) runs an initial sync once booted.
     static CONTRIB_EPOCH: Cell<u64> = const { Cell::new(1) };
     /// Per-slice contribution fingerprints mirrored on the last `sync` so waking/sleeping a
-    /// plugin that leaves code actions, themes, or MCP tools untouched skips cloning, theme
-    /// resolution, and write locks.
+    /// plugin that leaves code actions, themes, or MCP tools untouched skips cloning specs,
+    /// resolving themes, and taking write locks.
     static LAST_CODE_ACTIONS_FP: Cell<Option<u64>> = const { Cell::new(None) };
     static LAST_THEMES_FP: Cell<Option<u64>> = const { Cell::new(None) };
     static LAST_MCP_TOOLS_FP: Cell<Option<u64>> = const { Cell::new(None) };
@@ -43,6 +45,13 @@ thread_local! {
 /// Marks plugin contributions dirty so the next poll mirrors code actions, themes, and MCP tools.
 pub fn bump() {
     CONTRIB_EPOCH.set(CONTRIB_EPOCH.get().wrapping_add(1));
+}
+
+/// Clears the cached theme fingerprint when plugin themes are unregistered outside [`sync`]
+/// (e.g. while stopping or sleeping a plugin) so the next `sync` re-registers any surviving
+/// dormant/listed themes even when their specs are unchanged.
+pub(crate) fn invalidate_themes() {
+    LAST_THEMES_FP.set(None);
 }
 
 /// Current contribution epoch.
@@ -61,104 +70,35 @@ fn empty_mcp_tools() -> Arc<[McpTool]> {
 /// Bumped each time the plugins' MCP tools change.
 static MCP_TOOLS_GENERATION: AtomicU64 = AtomicU64::new(0);
 
-fn hash_json_value(v: &serde_json::Value, h: &mut impl Hasher) {
-    match v {
-        serde_json::Value::Null => 0u8.hash(h),
-        serde_json::Value::Bool(b) => {
-            1u8.hash(h);
-            b.hash(h);
-        }
-        serde_json::Value::Number(n) => {
-            2u8.hash(h);
-            if let Some(i) = n.as_i64() {
-                (0u8, i).hash(h);
-            } else if let Some(u) = n.as_u64() {
-                (1u8, u).hash(h);
-            } else if let Some(f) = n.as_f64() {
-                (2u8, f.to_bits()).hash(h);
-            }
-        }
-        serde_json::Value::String(s) => {
-            3u8.hash(h);
-            s.hash(h);
-        }
-        serde_json::Value::Array(arr) => {
-            4u8.hash(h);
-            arr.len().hash(h);
-            for item in arr {
-                hash_json_value(item, h);
-            }
-        }
-        serde_json::Value::Object(map) => {
-            5u8.hash(h);
-            map.len().hash(h);
-            for (k, val) in map {
-                k.hash(h);
-                hash_json_value(val, h);
-            }
-        }
+/// Streaming `std::io::Write` sink over [`FxHasher`] so `serde_json::to_writer` fingerprints
+/// `#[non_exhaustive]` contract specs with zero intermediate buffer allocation while staying
+/// automatically complete as `contract.json` adds fields.
+struct HashWriter<'a>(&'a mut FxHasher);
+
+impl Write for HashWriter<'_> {
+    #[inline]
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        Hasher::write(self.0, buf);
+        Ok(buf.len())
+    }
+
+    #[inline]
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
     }
 }
 
-fn hash_theme_seeds(s: &ThemeSeeds, h: &mut impl Hasher) {
-    (
-        s.neutral.as_str(),
-        s.primary.as_str(),
-        s.success.as_str(),
-        s.warning.as_str(),
-        s.error.as_str(),
-        s.info.as_str(),
-        s.interactive.as_str(),
-        s.diff_add.as_str(),
-        s.diff_delete.as_str(),
-    )
-        .hash(h);
+fn hash_serialized<T: serde::Serialize>(val: &T, h: &mut FxHasher) {
+    let ok = serde_json::to_writer(HashWriter(h), val).is_ok();
+    ok.hash(h);
+    0xffu8.hash(h);
 }
 
-fn hash_theme_palette(p: &ThemePalette, h: &mut impl Hasher) {
-    (
-        p.neutral.as_str(),
-        p.ink.as_str(),
-        p.primary.as_str(),
-        p.success.as_str(),
-        p.warning.as_str(),
-        p.error.as_str(),
-        p.info.as_str(),
-        p.accent.as_deref(),
-        p.interactive.as_deref(),
-        p.diff_add.as_deref(),
-        p.diff_delete.as_deref(),
-    )
-        .hash(h);
-}
-
-fn hash_theme_variant(v: &ThemeVariant, h: &mut impl Hasher) {
-    match &v.seeds {
-        Some(s) => {
-            1u8.hash(h);
-            hash_theme_seeds(s, h);
-        }
-        None => 0u8.hash(h),
-    }
-    match &v.palette {
-        Some(p) => {
-            1u8.hash(h);
-            hash_theme_palette(p, h);
-        }
-        None => 0u8.hash(h),
-    }
-    v.overrides.hash(h);
-    v.v2_overrides.hash(h);
-}
-
-fn hash_mcp_tools(tools: &[Contrib<McpToolSpec>], h: &mut impl Hasher, count: &mut usize) {
+fn hash_mcp_tools(pid: &str, tools: &[Contrib<McpToolSpec>], h: &mut FxHasher, count: &mut usize) {
     for c in tools {
         *count += 1;
-        (c.spec.name.as_str(), c.spec.description.as_str(), c.spec.input_schema.len()).hash(h);
-        for (k, v) in &c.spec.input_schema {
-            k.hash(h);
-            hash_json_value(v, h);
-        }
+        (pid, c.key).hash(h);
+        hash_serialized(&c.spec, h);
     }
 }
 
@@ -170,24 +110,23 @@ pub fn sync(app: &App) {
     if !plugins.boot.is_started() {
         return;
     }
-    let (mut code_h, mut code_n) = (DefaultHasher::new(), 0usize);
-    let (mut theme_h, mut theme_n) = (DefaultHasher::new(), 0usize);
-    let (mut mcp_h, mut mcp_n) = (DefaultHasher::new(), 0usize);
+    let (mut code_h, mut code_n) = (FxHasher::default(), 0usize);
+    let (mut theme_h, mut theme_n) = (FxHasher::default(), 0usize);
+    let (mut mcp_h, mut mcp_n) = (FxHasher::default(), 0usize);
     for (_, p) in plugins.listed() {
         let contribs = p.half.contribs.borrow();
         let pid = p.manifest.id.as_str();
         for c in &contribs.code_block_actions {
             code_n += 1;
-            (c.key, pid, c.spec.title.as_str(), c.spec.icon.as_str(), c.spec.languages.as_slice())
-                .hash(&mut code_h);
+            (pid, c.key).hash(&mut code_h);
+            hash_serialized(&c.spec, &mut code_h);
         }
         for c in &contribs.themes {
             theme_n += 1;
-            (pid, c.spec.id.as_str(), c.spec.name.as_str()).hash(&mut theme_h);
-            hash_theme_variant(&c.spec.light, &mut theme_h);
-            hash_theme_variant(&c.spec.dark, &mut theme_h);
+            (pid, c.key).hash(&mut theme_h);
+            hash_serialized(&c.spec, &mut theme_h);
         }
-        hash_mcp_tools(&contribs.mcp_tools, &mut mcp_h, &mut mcp_n);
+        hash_mcp_tools(pid, &contribs.mcp_tools, &mut mcp_h, &mut mcp_n);
     }
     code_n.hash(&mut code_h);
     theme_n.hash(&mut theme_h);
@@ -195,11 +134,11 @@ pub fn sync(app: &App) {
     let theme_fp = theme_h.finish();
 
     let _ = crate::plugin_host::app_half::each(|a| {
-        hash_mcp_tools(&a.half.contribs.borrow().mcp_tools, &mut mcp_h, &mut mcp_n);
+        hash_mcp_tools(&a.half.id, &a.half.contribs.borrow().mcp_tools, &mut mcp_h, &mut mcp_n);
         None::<()>
     });
-    let _ = crate::plugin_host::dormant::each_app_half(|_, c| {
-        hash_mcp_tools(&c.mcp_tools, &mut mcp_h, &mut mcp_n);
+    let _ = crate::plugin_host::dormant::each_app_half(|pid, c| {
+        hash_mcp_tools(pid, &c.mcp_tools, &mut mcp_h, &mut mcp_n);
         None::<()>
     });
     mcp_n.hash(&mut mcp_h);

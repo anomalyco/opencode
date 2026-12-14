@@ -49,7 +49,9 @@ pub(in super::super) fn is_subagent_running<S: TimelineHost>(
                 .3
                 .is_some_and(|(tag, _, waiting)| (tag & 0x0f) == 1 || waiting);
         }
-        let resolved = crate::activity::label::step_event(step)
+        let event = crate::activity::label::step_event(step);
+        let resolved = event
+            .as_ref()
             .and_then(|e| s.resolve_subagent(session, e.subagent_target()));
         return s
             .subagent_run(session, tool.id, resolved, tool.status)
@@ -79,8 +81,7 @@ pub(in super::super) fn user_mentions_hash<S: TimelineHost>(
     if has_ses {
         s.can_open_session().hash(&mut h);
         text.with_str(|body| {
-            let mut has_plain_ses = false;
-            for (r, sid) in opencode_kit::mention::session_tokens(body) {
+            let resolve = |sid: &str| {
                 let info = s.session_ref(sid);
                 let title = info
                     .as_ref()
@@ -88,17 +89,16 @@ pub(in super::super) fn user_mentions_hash<S: TimelineHost>(
                     .filter(|t| !t.trim().is_empty())
                     .map(str::to_owned)
                     .or_else(|| s.session_title(sid));
+                (info, title)
+            };
+            let mut has_md_ses = false;
+            for (r, sid) in opencode_kit::mention::session_tokens(body) {
+                let (_, title) = resolve(sid);
                 (0u8, r.start, r.end, sid, title).hash(&mut h);
             }
             for (r, sid) in opencode_kit::mention::find_session_ids(body) {
-                has_plain_ses = true;
-                let info = s.session_ref(sid);
-                let title = info
-                    .as_ref()
-                    .map(|i| i.title.as_str())
-                    .filter(|t| !t.trim().is_empty())
-                    .map(str::to_owned)
-                    .or_else(|| s.session_title(sid));
+                has_md_ses = true;
+                let (info, title) = resolve(sid);
                 (
                     1u8,
                     r.start,
@@ -110,7 +110,11 @@ pub(in super::super) fn user_mentions_hash<S: TimelineHost>(
                 )
                     .hash(&mut h);
             }
-            if has_plain_ses && crate::user_markdown::active_on(body) {
+            for (r, sid) in opencode_kit::mention::plain_session_ids(body) {
+                let (_, title) = resolve(sid);
+                (2u8, r.start, r.end, sid, title).hash(&mut h);
+            }
+            if has_md_ses && crate::user_markdown::active_on(body) {
                 s.now_minute_ms().hash(&mut h);
             }
         });
@@ -279,6 +283,9 @@ fn spec_sig_inner(
                 .get_prefixed(crate::fold::KEY_PREFIX, id)
                 .map(|d| std::mem::discriminant(&d));
             let quotes = expanded.stamp_parts("quote-open:", id, ":");
+            let may_fold = ctx.fold_user
+                && (text.may_have_session_id()
+                    || text.with_str(|body| body.len() > 80 || body.contains('\n')));
             (
                 TAG_USER,
                 *message,
@@ -288,7 +295,7 @@ fn spec_sig_inner(
                 (host.user_status_version)(id),
                 p_state,
                 quotes,
-                (p_state.is_some() || quotes != 0).then_some(ctx.springing),
+                (p_state.is_some() || quotes != 0 || may_fold).then_some(ctx.springing),
                 (host.user_mentions_hash)(id, text),
             )
                 .hash(&mut h);
@@ -382,7 +389,7 @@ fn spec_sig_inner(
                         *script_loc,
                         group.as_ref(),
                         files_geom,
-                        (!(host.expanded)().none_touched()).then_some(ctx.springing),
+                        ctx.springing,
                     )
                         .hash(&mut h);
                 }

@@ -5,9 +5,18 @@ use std::hash::{Hash, Hasher};
 use super::tls::{SubagentChildrenEntry, with_subagent_children_cache_mut};
 use crate::App;
 
-/// Per-child activity stamp for subagent rows (`child_stamp`, background job running, and 1 Hz
-/// `polled_ms` gated strictly to visible running subagent rows on `shown`).
-pub(super) fn child_activity(s: &App, id: &str, clock_visible: bool) -> (u64, bool, Option<i64>) {
+/// Per-child activity stamp for subagent rows (`child_stamp`, background job running, running
+/// flag, and 1 Hz `polled_ms` gated on `clock_visible`).
+#[derive(Clone, Copy, Hash)]
+pub(super) struct ChildActivity {
+    pub(super) stamp: u64,
+    pub(super) job: bool,
+    pub(super) clock: Option<i64>,
+    pub(super) running: bool,
+}
+
+/// Computes per-child activity for subagent rows, gating `rows.polled_ms()` on `clock_visible`.
+pub(super) fn child_activity(s: &App, id: &str, clock_visible: bool) -> ChildActivity {
     use crate::agent_rows::AgentRowsHost;
     let rows = s.kernel.slots.untracked(&crate::agent_rows::AGENT_ROWS);
     let job = s.child_job_running(id);
@@ -18,14 +27,20 @@ pub(super) fn child_activity(s: &App, id: &str, clock_visible: bool) -> (u64, bo
     } else {
         None
     };
-    (rows.child_stamp(id), job, clock)
+    ChildActivity {
+        stamp: rows.child_stamp(id),
+        job,
+        clock,
+        running,
+    }
 }
 
 /// Narrow stamp of descendant subagent `SessionInfo` fields read by `AgentRowsHost::session_info`
 /// and subagent rows (`title`, `agent`, `revert`, `archived`, `outcome_str`, `busy`, `idle`,
-/// `created`) for `shown`, excluding raw `info.updated` ticks. Caches descendant indices per
+/// `created`, plus `updated` only when `!running && idle.is_none()` so finished subagent fallback
+/// durations stay fresh without live `updated` churn). Caches descendant indices per
 /// `(sessions_cell_id, lineage, shown)` so sessions without subagents return `0` in O(1) and
-/// offscreen or collapsed running subagent rows never hash 1 Hz `polled_ms()`.
+/// gates `polled_ms()` on `has_shown_running_subagent_row(s, shown)`.
 pub(in crate::shell::view::session) fn subagent_children_stamp(
     s: &App,
     shown: &str,
@@ -79,6 +94,9 @@ pub(in crate::shell::view::session) fn subagent_children_stamp(
         kids.len().hash(&mut h);
         for &i in kids {
             if let Some(info) = sessions.get(i) {
+                let act = child_activity(s, &info.id, clock_visible);
+                let settled_updated =
+                    (!act.running && info.idle.get().is_none()).then_some(info.updated);
                 (
                     info.id.as_str(),
                     &*info.title,
@@ -89,7 +107,8 @@ pub(in crate::shell::view::session) fn subagent_children_stamp(
                     info.busy,
                     info.idle,
                     info.created,
-                    child_activity(s, &info.id, clock_visible),
+                    settled_updated,
+                    act,
                 )
                     .hash(&mut h);
             }
