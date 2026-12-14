@@ -524,7 +524,7 @@ fn filter_field(a: &NodeArgs, edit: &rune::TextEdit, plugin: String, index: usiz
             if [Bind::TabPrev, Bind::TabNext, Bind::PaneTabPrev, Bind::PaneTabNext].iter().any(|b| b.matches_tx(ev, tx)) {
                 return app.panels_key(ev, tx);
             }
-            if matches!(ev.key, rune::Key::Down | rune::Key::Up) && ev.mods == rune::Mods::default() {
+            if let Some(step) = opencode_ui::popover::nav_step_tx(ev, false, tx) {
                 if super::editors::is_composing(app, &on_key, index) {
                     return false;
                 }
@@ -536,7 +536,7 @@ fn filter_field(a: &NodeArgs, edit: &rune::TextEdit, plugin: String, index: usiz
                     return false;
                 };
                 let (list, cur) = target.candidates(app, &sid, &query);
-                if let Some(next) = step_filter_highlight(&list, cur.as_deref(), ev.key == rune::Key::Down) {
+                if let Some(next) = step_filter_highlight(&list, cur.as_deref(), step > 0) {
                     tx.instant();
                     target.set_highlight(app, &sid, Some(next), Some(tx));
                     bump_scope(SurfaceScope::Panels);

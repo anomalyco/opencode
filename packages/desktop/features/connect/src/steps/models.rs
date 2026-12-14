@@ -93,35 +93,36 @@ pub fn models_key(host: &mut dyn ConnectHost, ev: &KeyEvent, tx: &mut Tx) -> boo
     let (_, rows) = filtered_rows(host, &id);
     let keys: Vec<String> = rows.into_iter().map(|r| r.model.key.into_string()).collect();
     let Some(open) = host.connect_mut().dialog_mut() else { return false };
-    match ev.key {
-        Key::Down | Key::Up if !keys.is_empty() => {
-            let at = open.active.as_ref().and_then(|a| keys.iter().position(|k| k == a));
-            let n = keys.len();
-            let next = match (at, ev.key == Key::Down) {
-                (None, true) => 0,
-                (None, false) => n - 1,
-                (Some(i), true) => (i + 1) % n,
-                (Some(i), false) => (i + n - 1) % n,
-            };
-            let picked = keys[next].clone();
-            open.active = Some(picked.clone());
-            tx.instant();
-            tx.scroll_into_view_in("connect-models-list", format!("connected-model-{picked}"));
-            true
+    if let Some(step) = opencode_ui::popover::nav_step_tx(ev, false, tx) {
+        if keys.is_empty() {
+            return false;
         }
-        Key::Enter => {
-            let key = open
-                .active
-                .as_ref()
-                .filter(|a| keys.iter().any(|k| k == *a))
-                .cloned()
-                .or_else(|| keys.first().cloned());
-            let Some(key) = key else { return false };
-            confirm_model(host, &key, tx);
-            true
-        }
-        _ => false,
+        let at = open.active.as_ref().and_then(|a| keys.iter().position(|k| k == a));
+        let n = keys.len();
+        let next = match (at, step > 0) {
+            (None, true) => 0,
+            (None, false) => n - 1,
+            (Some(i), true) => (i + 1) % n,
+            (Some(i), false) => (i + n - 1) % n,
+        };
+        let picked = keys[next].clone();
+        open.active = Some(picked.clone());
+        tx.instant();
+        tx.scroll_into_view_in("connect-models-list", format!("connected-model-{picked}"));
+        return true;
     }
+    if ev.key == Key::Enter {
+        let key = open
+            .active
+            .as_ref()
+            .filter(|a| keys.iter().any(|k| k == *a))
+            .cloned()
+            .or_else(|| keys.first().cloned());
+        let Some(key) = key else { return false };
+        confirm_model(host, &key, tx);
+        return true;
+    }
+    false
 }
 
 /// Renders the searchable ConnectedModelPicker inside connect-dialog (no DialogHeader, matching

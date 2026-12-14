@@ -56,21 +56,22 @@ pub fn list_key(host: &mut dyn McpHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !matches!(open.detail, Detail::Closed) {
         return false;
     }
-    match ev.key {
-        Key::Down | Key::Up if !names.is_empty() => {
-            let at = open.active.as_ref().and_then(|a| names.iter().position(|n| n == a)).unwrap_or(0);
-            let n = names.len();
-            open.active = Some(names[if ev.key == Key::Down { (at + 1) % n } else { (at + n - 1) % n }].clone());
-            tx.instant();
-            true
+    if let Some(step) = opencode_ui::popover::nav_step_tx(ev, false, tx) {
+        if names.is_empty() {
+            return false;
         }
-        Key::Enter => {
-            let Some(name) = open.active.clone().or_else(|| names.first().cloned()) else { return false };
-            select(host, &name, tx);
-            true
-        }
-        _ => false,
+        let at = open.active.as_ref().and_then(|a| names.iter().position(|n| n == a));
+        let next = opencode_ui::popover::cycle(names.len(), at, step);
+        open.active = Some(names[next].clone());
+        tx.instant();
+        return true;
     }
+    if ev.key == Key::Enter {
+        let Some(name) = open.active.clone().or_else(|| names.first().cloned()) else { return false };
+        select(host, &name, tx);
+        return true;
+    }
+    false
 }
 
 /// Activates server `name` in the open dialog: opens its error view when failed, else toggles it.

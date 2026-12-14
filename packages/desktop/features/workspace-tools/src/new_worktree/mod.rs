@@ -504,21 +504,23 @@ fn branch_picker_key(host: &mut dyn NewWorktreeHost, ev: &KeyEvent, tx: &mut Tx)
     let rows = branch_rows(host);
     let at = active_branch(host, &rows).and_then(|a| rows.iter().position(|r| *r == a));
     let step = |d: isize| at.map_or(0, |i| (i as isize + d).rem_euclid(rows.len().max(1) as isize) as usize);
-    match ev.key {
-        Key::Escape => close_branch_picker(host, tx),
-        Key::Down | Key::Up if !rows.is_empty() => {
-            tx.instant();
-            let i = step(if ev.key == Key::Down { 1 } else { -1 });
-            tx.scroll_into_view_in("branch-picker-scroll", format!("branch-{}", rows[i]));
-            host.new_worktree_mut().picker.active.set(rows[i].clone());
+    if ev.key == Key::Escape {
+        close_branch_picker(host, tx);
+    } else if let Some(delta) = opencode_ui::popover::nav_step_tx(ev, false, tx) {
+        if rows.is_empty() {
+            return false;
         }
-        Key::Enter => {
-            // The user's choice never rests on a row the pending query hasn't confirmed.
-            if let Some(i) = at.filter(|&i| rows[i] == CHECKOUT || !host.new_worktree().picker.typeahead.stale) {
-                choose_branch(host, rows[i].clone(), tx);
-            }
+        tx.instant();
+        let i = step(delta as isize);
+        tx.scroll_into_view_in("branch-picker-scroll", format!("branch-{}", rows[i]));
+        host.new_worktree_mut().picker.active.set(rows[i].clone());
+    } else if ev.key == Key::Enter {
+        // The user's choice never rests on a row the pending query hasn't confirmed.
+        if let Some(i) = at.filter(|&i| rows[i] == CHECKOUT || !host.new_worktree().picker.typeahead.stale) {
+            choose_branch(host, rows[i].clone(), tx);
         }
-        _ => return false,
+    } else {
+        return false;
     }
     true
 }

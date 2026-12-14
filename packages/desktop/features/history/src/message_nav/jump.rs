@@ -375,45 +375,46 @@ pub fn key(host: &mut dyn MessageNavHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !host.jump().open() || host.jump().search.is_composing() {
         return false;
     }
-    match ev.key {
-        Key::Escape => {
-            tx.instant();
-            close(host, true);
-            true
-        }
-        // While a prompt opens the list holds still (`disabled={props.opening}`).
-        Key::Down | Key::Up | Key::Enter if host.jump().machine.opening() => true,
-        Key::Down | Key::Up if !ev.mods.shift && !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt => {
-            tx.instant();
-            let list = rows(host);
-            if !list.is_empty() {
-                let cur = host.jump().active().and_then(|id| list.iter().position(|r| r.prompt.id == id));
-                let next = cycle(list.len(), cur, if ev.key == Key::Down { 1 } else { -1 });
-                let id = list[next].prompt.id.clone();
-                if next == 0 {
-                    tx.scroll_to_y("jump-scroll", 0.0);
-                } else {
-                    tx.scroll_into_view_in("jump-scroll", format!("jump-row-{id}"));
-                }
-                host.jump_mut().set_active(Some(id));
-            }
-            true
-        }
-        Key::Enter if !ev.mods.shift => {
-            let list = rows(host);
-            let chosen = host
-                .jump()
-                .active()
-                .and_then(|id| list.iter().find(|r| r.prompt.id == id))
-                .or_else(|| list.first())
-                .map(|r| r.prompt.id.clone());
-            if let Some(id) = chosen {
-                choose(host, &id, tx);
-            }
-            true
-        }
-        _ => false,
+    if ev.key == Key::Escape {
+        tx.instant();
+        close(host, true);
+        return true;
     }
+    let step = opencode_ui::popover::nav_step_tx(ev, false, tx);
+    // While a prompt opens the list holds still (`disabled={props.opening}`).
+    if host.jump().machine.opening() && (step.is_some() || ev.key == Key::Enter) {
+        return true;
+    }
+    if let Some(step) = step {
+        tx.instant();
+        let list = rows(host);
+        if !list.is_empty() {
+            let cur = host.jump().active().and_then(|id| list.iter().position(|r| r.prompt.id == id));
+            let next = cycle(list.len(), cur, step);
+            let id = list[next].prompt.id.clone();
+            if next == 0 {
+                tx.scroll_to_y("jump-scroll", 0.0);
+            } else {
+                tx.scroll_into_view_in("jump-scroll", format!("jump-row-{id}"));
+            }
+            host.jump_mut().set_active(Some(id));
+        }
+        return true;
+    }
+    if ev.key == Key::Enter && !ev.mods.shift {
+        let list = rows(host);
+        let chosen = host
+            .jump()
+            .active()
+            .and_then(|id| list.iter().find(|r| r.prompt.id == id))
+            .or_else(|| list.first())
+            .map(|r| r.prompt.id.clone());
+        if let Some(id) = chosen {
+            choose(host, &id, tx);
+        }
+        return true;
+    }
+    false
 }
 
 /// When prompt `id` was sent: as read with it, else from its id's time.

@@ -90,7 +90,10 @@ pub fn field<H: SettingsHost + 'static>(s: &H, p: &Pal, narrow: bool) -> El {
                 .selection_style(p.field_selection)
                 .label_static(t!("settings.search.placeholder"))
                 .on_edit(|s: &mut H| &mut s.settings_pages_mut().find.query)
-                .on_input_key(|s: &mut H, ev, tx| ev.key == Key::Escape && crate::settings_key(s, ev, tx))
+                .on_input_key(|s: &mut H, ev, tx| {
+                    (ev.key == Key::Escape || opencode_ui::popover::nav_step_tx(ev, false, tx).is_some())
+                        && crate::settings_key(s, ev, tx)
+                })
                 .on_submit(|s: &mut H, tx: &mut Tx| submit_search(s, tx))
                 .on_input_change(|s: &mut H, tx: &mut Tx| input_changed(s, tx)),
         )

@@ -66,41 +66,41 @@ pub fn handle<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
 
-    // While the speed submenu is open, arrows, Enter, and Escape stay in it.
-    if let SpeedMenu::Open(speed_idx) = s.pickers().preset_menu.speed_menu
-        && !any_mod
-    {
-        // A catalog refresh can remove the submenu while search still has focus.
-        let offered = active_row(s).map(|row| s.pickers().speeds_for(&row.model.key)).unwrap_or_default();
-        if offered.len() < 2 {
-            open_speeds(s, false);
-        } else {
-            let speeds = ordered_speeds(&offered);
-            match ev.key {
-                Key::Down | Key::Up => {
-                    let delta = if ev.key == Key::Down { 1 } else { -1 };
+    // While the speed submenu is open, arrows (and ⌃N/⌃P on macOS), Enter, and Escape stay in it.
+    if let SpeedMenu::Open(speed_idx) = s.pickers().preset_menu.speed_menu {
+        let step = crate::popover::nav_step_tx(ev, false, tx);
+        if step.is_some() || !any_mod {
+            // A catalog refresh can remove the submenu while search still has focus.
+            let offered = active_row(s).map(|row| s.pickers().speeds_for(&row.model.key)).unwrap_or_default();
+            if offered.len() < 2 {
+                open_speeds(s, false);
+            } else {
+                let speeds = ordered_speeds(&offered);
+                if let Some(delta) = step {
                     let last = speeds.len().saturating_sub(1);
                     let menu = &mut s.pickers_mut().preset_menu.speed_menu;
-                    menu.step(SpeedEvent::Move { delta, last });
+                    menu.step(SpeedEvent::Move { delta: delta as isize, last });
                     if let SpeedMenu::Open(index) = *menu {
                         tx.scroll_into_view_in("speed-options", super::tune::option_key(speeds[index].as_deref()));
                     }
                     return true;
                 }
-                Key::Enter => {
-                    if let Some(chosen) = speeds.get(speed_idx) {
-                        set_speed(s, chosen.clone(), false);
-                    } else {
-                        // A vanished tier isn't a selection of Standard.
-                        open_speeds(s, false);
+                match ev.key {
+                    Key::Enter => {
+                        if let Some(chosen) = speeds.get(speed_idx) {
+                            set_speed(s, chosen.clone(), false);
+                        } else {
+                            // A vanished tier isn't a selection of Standard.
+                            open_speeds(s, false);
+                        }
+                        return true;
                     }
-                    return true;
+                    Key::Escape => {
+                        open_speeds(s, false);
+                        return true;
+                    }
+                    _ => {}
                 }
-                Key::Escape => {
-                    open_speeds(s, false);
-                    return true;
-                }
-                _ => {}
             }
         }
     }
@@ -165,6 +165,11 @@ pub fn handle<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
 
+    if let Some(delta) = crate::popover::nav_step_tx(ev, false, tx) {
+        move_highlight(s, delta as i32, tx);
+        return true;
+    }
+
     if any_mod {
         return false;
     }
@@ -181,12 +186,6 @@ pub fn handle<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
         } else {
             s.close_picker_with(menu::CloseReason::Escape, tx);
         }
-        return true;
-    }
-
-    if matches!(ev.key, Key::Down | Key::Up) {
-        let delta = if ev.key == Key::Down { 1 } else { -1 };
-        move_highlight(s, delta, tx);
         return true;
     }
 

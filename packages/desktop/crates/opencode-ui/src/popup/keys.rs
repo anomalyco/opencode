@@ -10,13 +10,16 @@ use super::{PopupHost, focus};
 /// Right or Enter opens a submenu and Left closes it, Enter or Space picks, Esc and Tab dismiss.
 /// It takes every key while it's open.
 pub fn key<S: PopupHost + 'static>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let nav_step = crate::popover::nav_step_tx(ev, false, tx);
     // A search field takes the keys while the menu is open; an editing field only while it has focus.
     if s.popup().shown.as_ref().is_some_and(|m| m.search.as_ref().is_some_and(|x| x.field.is_none() || s.popup().query.focused)) {
         refresh(s);
         // Typing and moving in the search field are the field's; the rest move in the menu.
         // An editing field keeps Return, which a search field gives to the lit row.
         let editing = s.popup().shown.as_ref().is_some_and(|m| m.search.as_ref().is_some_and(|x| x.field.is_some()));
-        let field = !matches!(ev.key, Key::Escape | Key::Tab | Key::Up | Key::Down | Key::PageUp | Key::PageDown | Key::Enter) || (editing && ev.key == Key::Enter);
+        let field = (nav_step.is_none()
+            && !matches!(ev.key, Key::Escape | Key::Tab | Key::Up | Key::Down | Key::PageUp | Key::PageDown | Key::Enter))
+            || (editing && ev.key == Key::Enter);
         if field {
             return false;
         }
@@ -71,7 +74,7 @@ pub fn key<S: PopupHost + 'static>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> boo
     }
     let next_move = s.popup().shown.as_ref().and_then(|shown| {
         let menu = shown.menu_at(level)?;
-        let next = step(menu, lit, &ev.key)?;
+        let next = step(menu, lit, &ev.key, nav_step)?;
         let id = menu.item_at(next).map(|i| i.id.clone());
         let key = key_at(menu, next);
         Some((next, id, key))
@@ -99,25 +102,33 @@ pub fn key<S: PopupHost + 'static>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> boo
     true
 }
 
-/// The row `key` lights in `menu`, from row `active`: arrows step and wrap, Home and End go to
-/// the ends, a letter goes to the next row it starts. None for any other key.
-fn step(menu: &Menu, active: Option<usize>, key: &Key) -> Option<usize> {
+/// The row `key` lights in `menu`, from row `active`: arrows (and ⌃N / ⌃P on macOS) step and wrap,
+/// Home and End go to the ends, a letter goes to the next row it starts. None for any other key.
+fn step(menu: &Menu, active: Option<usize>, key: &Key, nav_step: Option<i64>) -> Option<usize> {
     let offered = menu.offered();
     let at = active.and_then(|a| offered.iter().position(|&n| n == a));
     let last = offered.len().saturating_sub(1);
-    let i = match key {
-        Key::Down => at.map_or(0, |i| if i >= last { 0 } else { i + 1 }),
-        Key::Up => at.map_or(last, |i| if i == 0 { last } else { i - 1 }),
-        Key::Home | Key::PageUp => 0,
-        Key::End | Key::PageDown => last,
-        Key::Text(t) => {
-            let c = t.chars().next()?.to_lowercase().to_string();
-            let starts = |&&n: &&usize| menu.title_at(n).is_some_and(|title| title.to_lowercase().starts_with(&c));
-            let after = at.map_or(0, |i| i + 1);
-            let n = offered.iter().skip(after).find(starts).or_else(|| offered.iter().find(starts))?;
-            offered.iter().position(|o| o == n)?
+    let i = if let Some(delta) = nav_step {
+        if delta > 0 {
+            at.map_or(0, |i| if i >= last { 0 } else { i + 1 })
+        } else {
+            at.map_or(last, |i| if i == 0 { last } else { i - 1 })
         }
-        _ => return None,
+    } else {
+        match key {
+            Key::Down => at.map_or(0, |i| if i >= last { 0 } else { i + 1 }),
+            Key::Up => at.map_or(last, |i| if i == 0 { last } else { i - 1 }),
+            Key::Home | Key::PageUp => 0,
+            Key::End | Key::PageDown => last,
+            Key::Text(t) => {
+                let c = t.chars().next()?.to_lowercase().to_string();
+                let starts = |&&n: &&usize| menu.title_at(n).is_some_and(|title| title.to_lowercase().starts_with(&c));
+                let after = at.map_or(0, |i| i + 1);
+                let n = offered.iter().skip(after).find(starts).or_else(|| offered.iter().find(starts))?;
+                offered.iter().position(|o| o == n)?
+            }
+            _ => return None,
+        }
     };
     offered.get(i).copied()
 }

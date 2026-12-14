@@ -358,26 +358,25 @@ pub(super) fn header_menu_key<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut 
     if !s.pickers().header_menu.is_open() {
         return false;
     }
+    if let Some(step) = crate::popover::nav_step_tx(ev, false, tx) {
+        match s.pickers().header_menu {
+            HeaderMenu::Accounts { active } => {
+                let count = s.picker_workspace_header().map_or(0, |i| i.accounts.len()) + 2;
+                if count > 0 {
+                    s.pickers_mut().header_menu = HeaderMenu::Accounts { active: Some(cycle(count, active, step)) };
+                }
+            }
+            HeaderMenu::GoUsage { .. } => {
+                s.pickers_mut().header_menu = HeaderMenu::GoUsage { active: Some(0) };
+            }
+            HeaderMenu::Closed => {}
+        }
+        return true;
+    }
     let is_space = matches!(&ev.key, Key::Text(t) if t == " ") && ev.mods == Default::default();
     match &ev.key {
         Key::Escape => {
             dispatch_header_menu(s, HeaderMenuEvent::Close, tx);
-            true
-        }
-        Key::Down | Key::Up if ev.mods == Default::default() => {
-            let step = if ev.key == Key::Down { 1 } else { -1 };
-            match s.pickers().header_menu {
-                HeaderMenu::Accounts { active } => {
-                    let count = s.picker_workspace_header().map_or(0, |i| i.accounts.len()) + 2;
-                    if count > 0 {
-                        s.pickers_mut().header_menu = HeaderMenu::Accounts { active: Some(cycle(count, active, step)) };
-                    }
-                }
-                HeaderMenu::GoUsage { .. } => {
-                    s.pickers_mut().header_menu = HeaderMenu::GoUsage { active: Some(0) };
-                }
-                HeaderMenu::Closed => {}
-            }
             true
         }
         Key::Enter if ev.mods == Default::default() => activate_lit_menu_item(s, tx),

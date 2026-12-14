@@ -34,7 +34,9 @@ pub(super) fn search_field<S: PopupHost + 'static>(s: &S, p: &Pal, placeholder: 
         .on_edit(|s: &mut S| &mut s.popup_mut().query)
         .on_input_change(|s: &mut S, _: &mut Tx| query_changed(s))
         .on_input_key(|s: &mut S, ev, tx: &mut Tx| {
-            matches!(ev.key, Key::Up | Key::Down | Key::Escape | Key::Tab | Key::PageUp | Key::PageDown) && key(s, ev, tx)
+            (matches!(ev.key, Key::Up | Key::Down | Key::Escape | Key::Tab | Key::PageUp | Key::PageDown)
+                || crate::popover::nav_step_tx(ev, false, tx).is_some())
+                && key(s, ev, tx)
         })
         .on_submit(|s: &mut S, tx: &mut Tx| {
             refresh(s);
@@ -111,7 +113,9 @@ fn edit_field<S: PopupHost + 'static>(s: &S, p: &Pal, label: &str, field: super:
             refresh(s);
         })
         .on_input_key(|s: &mut S, ev, tx: &mut Tx| {
-            matches!(ev.key, Key::Up | Key::Down | Key::Escape | Key::Tab | Key::PageUp | Key::PageDown) && key(s, ev, tx)
+            (matches!(ev.key, Key::Up | Key::Down | Key::Escape | Key::Tab | Key::PageUp | Key::PageDown)
+                || crate::popover::nav_step_tx(ev, false, tx).is_some())
+                && key(s, ev, tx)
         });
     let line = row()
         .key("popup-field")
