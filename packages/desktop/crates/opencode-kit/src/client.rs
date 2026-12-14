@@ -640,3 +640,16 @@ impl Server {
         out
     }
 }
+
+/// Non-blocking approximate heap bytes retained by the native shared SSE reactor's active stream
+/// framing buffers and pending attach queue (`0` on `wasm32`).
+pub fn sse_reactor_estimated_bytes() -> usize {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        sse_reactor::estimated_bytes()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        0
+    }
+}

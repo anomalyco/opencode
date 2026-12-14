@@ -473,6 +473,7 @@ fn run_quiet_cleanups(s: &mut App) {
     }
     crate::view::tab_preview::trim_idle(s);
     crate::view::sidebar::recent::rest_trim();
+    super::trim_view_tls_and_web_fetch(s);
     opencode_code_view::prepared::rest_band_keys();
     if !crate::windows::any_window_settings_open(s) {
         opencode_ui::themes::prune_inactive_on_rest();

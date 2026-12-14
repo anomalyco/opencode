@@ -27,6 +27,40 @@ pub struct Location {
     pub(super) recovery: Option<super::move_recovery::Recovery>,
 }
 
+#[cfg(feature = "perf-monitor")]
+impl Location {
+    /// Approximate heap bytes retained by cached folder branches, active working-tree diff
+    /// reads, and move-recovery state, deduplicating shared `ServerKey` `Arc<str>`s.
+    pub(crate) fn estimated_bytes(&self, seen_bytes: &mut std::collections::HashSet<usize>) -> usize {
+        let cap = self.branches.capacity();
+        let table = if cap == 0 {
+            0
+        } else {
+            let raw = cap.saturating_mul(8).saturating_add(6).saturating_div(7).max(4);
+            raw.checked_next_power_of_two()
+                .unwrap_or(raw)
+                .saturating_mul(size_of::<((ServerKey, String), Option<String>)>().saturating_add(1))
+                .saturating_add(16)
+        };
+        let mut total = table;
+        for ((srv, dir), branch) in &self.branches {
+            if !srv.0.is_empty() && seen_bytes.insert(std::sync::Arc::as_ptr(&srv.0).cast::<()>().addr()) {
+                total = total.saturating_add(srv.0.len());
+            }
+            total = total
+                .saturating_add(dir.capacity())
+                .saturating_add(branch.as_ref().map_or(0, String::capacity));
+        }
+        if let Changes::Reading(dir) = &self.changes {
+            total = total.saturating_add(dir.capacity());
+        }
+        if let Some(rec) = &self.recovery {
+            total = total.saturating_add(rec.estimated_bytes());
+        }
+        total
+    }
+}
+
 /// Keeps cached location-card branches current when `vcs.branch.updated` arrives.
 pub(crate) fn branch_updated(s: &mut App, server: &ServerKey, dir: &str, branch: Option<String>) {
     if let Some(slot) = s.location.branches.get_mut(&branch_key(server, dir)) {

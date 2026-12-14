@@ -3,7 +3,7 @@
 //! over one tab store, so a tab is the same element in either place and flies between them
 //! when the layout changes (`El::matched`, `shell-tab-{id}`).
 
-mod cache;
+pub(crate) mod cache;
 mod slot;
 
 use std::borrow::Cow;

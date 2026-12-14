@@ -252,9 +252,8 @@ pub(crate) fn rest_all(s: &mut App, tx: &mut rune::Tx) -> bool {
     let mode = SweepMode::FullRest;
     sweep_all(s, mode, tx.clock(), false);
     crate::view::sidebar::recent::rest_trim();
+    trim_view_tls_and_web_fetch(s);
     opencode_storage::trim_cold();
-    #[cfg(target_arch = "wasm32")]
-    opencode_platform::web_fetch::clear();
     #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
     {
         crate::purge_free_pages();
@@ -596,6 +595,33 @@ pub(crate) fn on_tab_closed(
         // auto-scavenging. On Linux this runs `mi_collect(true)` on explicit tab close.
         reclaim_heap_on_close();
     }
+}
+
+/// Trims `web_fetch::CACHE` (warm-bounded on native, cleared on `wasm32`) and, when no sibling
+/// window is unreported or live, evicts closed-session / stale-surface / stale-window entries
+/// from shared UI-thread shell view TLS caches while keeping active tabs and the current sidebar
+/// surface warm.
+pub(super) fn trim_view_tls_and_web_fetch(s: &App) {
+    opencode_platform::web_fetch::trim_expired_or_rest();
+    let win_id = &Tracked::untracked(&s.window).id;
+    if windows::any_other_window_unreported(win_id) || windows::any_other_live_window(win_id) {
+        return;
+    }
+    let mut keep_ids: Vec<&str> = Vec::new();
+    let route = Tracked::untracked(&s.route);
+    if let Route::Session { id, .. } = route {
+        keep_ids.push(id.as_str());
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    for tab in Tracked::untracked(&s.tabs) {
+        if !tab.is_draft() && !keep_ids.contains(&tab.id.as_str()) {
+            keep_ids.push(tab.id.as_str());
+        }
+    }
+    crate::view::stamps::rest_trim(&keep_ids);
+    let active_lineage_cell = crate::session_cost::sessions_lineage_version(s).0;
+    crate::view::sidebar::list_stamp::rest_trim(active_lineage_cell);
+    crate::view::tab_strip::cache::rest_trim(Tracked::id(&s.tabs));
 }
 
 pub(super) fn forget_files_session_all(s: &mut App, sid: &str) {

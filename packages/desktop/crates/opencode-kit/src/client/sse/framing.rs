@@ -249,6 +249,10 @@ impl SseLineBuffer {
         }
     }
 
+    pub(in crate::client) fn estimated_bytes(&self) -> usize {
+        self.buf.capacity()
+    }
+
     /// Splits `bytes` on `\n`, calling `on_line` for each complete line (with trailing `\r`
     /// stripped) and enforcing [`FRAME_LIMIT`] (`32 MiB`) per line.
     pub(in crate::client) fn feed(
