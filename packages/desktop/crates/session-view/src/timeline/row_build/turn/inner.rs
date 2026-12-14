@@ -409,7 +409,7 @@ pub(super) fn memo_thought_row(
     let ver_hash = hash::hash_thought_ver(hash::ThoughtVerInputs {
         turn_cx,
         content_hash,
-        group: group,
+        group,
         flags: [live, thinking, open, shutting],
         pt,
         fade: ctx.fade,
@@ -481,7 +481,7 @@ pub(super) fn memo_calls_row(
     let ver_hash = hash::hash_calls_ver(hash::CallsVerInputs {
         turn_cx,
         detail_hash: (hooks.detail_of)(range.clone()),
-        group: group,
+        group,
         ckind,
         after,
         eff_script,
