@@ -11,7 +11,7 @@ export const LocationHandler = HttpApiBuilder.group(Api, "server.location", (han
     return handlers
       .handle(
         "location.get",
-        Effect.fn(function* () {
+        Effect.fnUntraced(function* () {
           const location = yield* Location.Service
           return new Location.Info({
             directory: location.directory,

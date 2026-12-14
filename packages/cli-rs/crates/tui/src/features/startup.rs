@@ -18,12 +18,18 @@ pub struct Args {
     pub agent: Option<String>,
     pub model: Option<String>,
     pub local: bool,
+    /// `--standalone`.
+    pub standalone: bool,
+    /// The directory the client started in; none when it is not UTF-8.
+    pub cwd: Option<String>,
     pub managed: bool,
     pub server_executable: Option<std::path::PathBuf>,
     pub auto: bool,
     pub environment: Option<IndexMap<String, String>>,
     /// `--no-plugins`: no external plugin loads, of any carrier; the built-ins do.
     pub no_plugins: bool,
+    /// `OPENCODE_FLAGS` when the client started, which decides feature flags above any setting.
+    pub flags: Option<String>,
 }
 
 impl Default for Args {
@@ -37,11 +43,14 @@ impl Default for Args {
             agent: None,
             model: None,
             local: false,
+            standalone: false,
+            cwd: None,
             managed: false,
             server_executable: None,
             auto: false,
             environment: None,
             no_plugins: false,
+            flags: None,
         }
     }
 }

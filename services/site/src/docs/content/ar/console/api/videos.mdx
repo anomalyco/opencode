@@ -1,0 +1,526 @@
+---
+title: "API الفيديو"
+description: "أنشئ مهام فيديو غير متزامنة واستطلعها ونزّلها عبر استدلال Console بنماذج xAI وOpenRouter وGoogle."
+---
+
+توليد الفيديو مهمة. ويعيد طلب الإنشاء معرّف مهمة فورًا، ويصل الفيديو من استطلاع لاحق بعد أن ينتهي المزوّد. ولا تعيد
+طلبات الإنشاء بايتات فيديو أبدًا. أما [API الصور](/console/api/images) فيجيب في طلب واحد بدلًا من ذلك.
+
+تستخدم الأمثلة نماذج مدفوعة من OpenCode Models. وتُحتسب مهام الفيديو على رصيد مساحة العمل. وقيم JSON للنماذج في
+الأمثلة توضيحية. ويسرد [كتالوج النماذج](/console/models#video-models) نماذج فيديو xAI وأسعارها. وتعيد
+[قائمة النماذج الحالية](/console/api/models#inference-model-lists) كل نموذج فيديو وإدخال `api` الخاص به.
+
+## المصادقة
+
+أرسل [مفتاح API شخصي](/console/api#personal-api-keys) أو [مفتاح حساب خدمة](/console/api#service-accounts) كرمز bearer.
+
+```text
+Authorization: Bearer oc_sk_...
+```
+
+ويقبل Google أيضًا `x-goog-api-key`. وتستخدم الأمثلة ترويسة bearer مع كل مزوّد.
+
+## نقاط النهاية
+
+يبدأ كل مسار بـ`https://opencode.ai/inference`. وتسمّي أقسام المزوّدين أدناه نماذجها وتعرض كل طلب.
+
+| العائلة    | الإنشاء                            | الاستطلاع                              |
+| ---------- | ---------------------------------- | -------------------------------------- |
+| xAI        | `POST /xai/v1/videos/generations`  | `GET /xai/v1/videos/{request_id}`      |
+| OpenRouter | `POST /openrouter/api/v1/videos`   | `GET /openrouter/api/v1/videos/{id}`   |
+| Google     | `POST /google/v1beta/interactions` | `GET /google/v1beta/interactions/{id}` |
+
+وتلغي Google التفاعل الجاري عبر `POST /google/v1beta/interactions/{id}/cancel`. ولا تملك Console نقطة نهاية للإلغاء أو
+الحذف لمهام xAI أو OpenRouter.
+
+النماذج هي `grok-imagine-video-1.5` و`grok-imagine-video-1.5-lite` على xAI، و`seedance-2.5` و`seedance-2.5-flash`
+و`veo-3.1` و`veo-3.1-fast` على OpenRouter، و`gemini-omni-1.2-flash` على Google. وتعرض
+[قائمة النماذج الحالية](/console/api/models#inference-model-lists) المجموعة الحالية مع إدخال `api` لكل نموذج.
+
+## دورة حياة المهمة
+
+1. أرسل طلب إنشاء يتضمن النموذج والمطالبة وأي إطارات أو مراجع.
+2. احتفظ بمعرّف المهمة المعاد واستطلعه حتى تصبح الحالة نهائية.
+3. اقرأ الفيديو من الاستجابة النهائية. فتعيد xAI وOpenRouter عنوان URL للتنزيل، وتعيد Google بيانات base64 مضمّنة.
+
+استطلع كل بضع ثوانٍ. تتوقف البوابة عن تتبّع المهمة التي لا تزال نشطة بعد 24 ساعة، وتبلّغ بفشلها، ولا تحتسبها. ثم
+يعيد الاستطلاع `200` بحالة فاشلة وسبب `task_stale`. وقد تستمر مهام xAI وOpenRouter في العمل لدى المزوّد لأنها لا
+تملك نقطة نهاية للإلغاء. ولا تُحتسب أيضًا أي مهمة فاشلة أو ملغاة أو منتهية الصلاحية.
+
+تحتفظ البوابة بسجل المهمة 7 أيام بعد الإنشاء، و55 يومًا لتفاعل Google Omni. وبعد ذلك يعيد الاستطلاع `404`.
+
+| العائلة    | الحالات النشطة           | الحالات النهائية                                                    |
+| ---------- | ------------------------ | ------------------------------------------------------------------- |
+| xAI        | `pending`, `running`     | `done`, `failed`, `expired`                                         |
+| OpenRouter | `pending`, `in_progress` | `completed`, `failed`, `cancelled`, `expired`                       |
+| Google     | `queued`, `in_progress`  | `completed`, `incomplete`, `requires_action`, `failed`, `cancelled` |
+
+و`requires_action` مهمَلة وتتعامل معها البوابة كمكتملة. والتوقف عند 24 ساعة من البوابة لا يمثّل الحالة `expired`. وتحتفظ xAI
+بـ`error.code: "task_stale"`، وتعيد OpenRouter الرسالة في `error`، وتعيد Google إدخالًا في `errors[]` يُعرض رمزه
+كـ`api_error` ورسالته
+`Upstream request failed: [task_stale] Video task did not finish within 24 hours`.
+
+## xAI
+
+يشغّل API Grok Imagine من xAI مهمة ويبلّغ عن تقدّمها حتى تصل المهمة إلى `done`. ولا تملك Console نقطة نهاية للإلغاء أو
+الحذف لمهام xAI، لذا تنتهي المهمة الجارية من تلقاء نفسها؛ وتتوقف البوابة عن تتبّعها عند مهلة 24 ساعة.
+
+### إنشاء مهمة xAI
+
+```bash
+curl -X POST "https://opencode.ai/inference/xai/v1/videos/generations" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "grok-imagine-video-1.5",
+    "prompt": "A red balloon drifts over a calm lake at sunrise",
+    "duration": 6,
+    "resolution": "720p",
+    "aspect_ratio": "16:9"
+  }'
+```
+
+| الحقل              | مطلوب | ملاحظات                                                                 |
+| ------------------ | ----- | ----------------------------------------------------------------------- |
+| `model`            | نعم   | `grok-imagine-video-1.5` أو `grok-imagine-video-1.5-lite`.              |
+| `prompt`           | نعم   | وصف غير فارغ للفيديو.                                                   |
+| `image`            | لا    | كائن فيه `url`؛ راجع مثال البنية أدناه.                                 |
+| `last_frame`       | لا    | كائن فيه `url`؛ راجع مثال البنية أدناه.                                 |
+| `reference_images` | لا    | مصفوفة من كائنات `{ "url": "..." }`.                                    |
+| `reference_audios` | لا    | مصفوفة من كائنات `{ "voice_id": "..." }`؛ لـGrok Imagine Video 1.5 فقط. |
+| `duration`         | لا    | عدد صحيح من الثواني حتى 15؛ ويرفض النموذج أي قيمة لا يدعمها.            |
+| `aspect_ratio`     | لا    | نسبة مثل `"16:9"` أو `"9:16"` أو `"1:1"`.                               |
+| `resolution`       | لا    | `480p` أو `720p` أو `1080p`؛ وترفض xAI أي قيمة لا يدعمها النموذج.       |
+| `generate_audio`   | لا    | `true` أو `false`.                                                      |
+
+لا تُقبل في طلب الإنشاء إلا هذه الحقول. فحقول `image` و`last_frame` وكل إدخال في `reference_images` كائنات فيها
+`url`، لا سلاسل نصية مجردة. ويأخذ `reference_audios` كائنات `voice_id` معدة مسبقًا، ويُرفض أي مرجع `file_id`. ويُرفض
+أي حقل غير معروف في المستوى الأعلى، وتعيد مدة أو دقة لا يدعمها النموذج خطأً قبل بدء المهمة.
+
+الصورة أو الإطار كائن فيه `url`. و`reference_images` مصفوفة من تلك الكائنات، و`reference_audios` مصفوفة من كائنات
+الأصوات المعدة مسبقًا.
+
+```json
+{
+  "image": { "url": "https://..." },
+  "last_frame": { "url": "https://..." },
+  "reference_images": [{ "url": "https://..." }],
+  "reference_audios": [{ "voice_id": "..." }]
+}
+```
+
+توثّق Grok Imagine Video 1.5 التحويل من مرجع إلى فيديو والمراجع الصوتية. ويسرد إدخال Lite في الكتالوج مدخلات نصية
+وصورية، ولا صوت.
+
+```json
+{ "request_id": "req-9f2c1a8b" }
+```
+
+### استطلاع مهمة xAI
+
+```bash
+curl "https://opencode.ai/inference/xai/v1/videos/req-9f2c1a8b" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY"
+```
+
+الاستطلاع هو المهمة نفسها، مسطّحة، بلا غلاف. وأثناء تشغيل المهمة يبلّغ عن الحالة والتقدّم.
+
+```json
+{ "status": "running", "progress": 37, "model": "grok-imagine-video-1.5" }
+```
+
+تحمل المهمة المكتملة عنوان URL للفيديو وعدد الثواني المسلّمة. وعنوان URL محدود الصلاحية زمنيًا، فنزّله فورًا أو
+استطلع مجددًا للحصول على عنوان جديد.
+
+```json
+{
+  "status": "done",
+  "progress": 100,
+  "model": "grok-imagine-video-1.5",
+  "video": {
+    "url": "https://vidgen.x.ai/xai-vidgen-bucket/clip.mp4",
+    "duration": 6,
+    "respect_moderation": true
+  },
+  "usage": {
+    "cost": 0.84,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 0.84,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "reasoning": 0,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    }
+  }
+}
+```
+
+ويحمل `usage` أيضًا عدّادات المزوّد وحقول التكلفة الخاصة به عندما تبلّغ بها xAI. اضبط `VIDEO_URL` على قيمة `video.url`
+ونزّل الملف.
+
+```bash
+curl -L "$VIDEO_URL" -o clip.mp4
+```
+
+تحتفظ المهمة الفاشلة بـ`status: "failed"` وكائن خطأ فيه رمز المزوّد ورسالته.
+
+```json
+{
+  "status": "failed",
+  "error": {
+    "code": "internal_error",
+    "message": "The video could not be generated"
+  }
+}
+```
+
+لا توجد نقطة نهاية للإلغاء أو الحذف. وتستمر المهمة إلى حالتها النهائية أو إلى أن تتوقف البوابة عن تتبّعها عند مهلة
+24 ساعة.
+
+## OpenRouter
+
+يشغّل OpenRouter مهام Seedance وVeo. ويعيد طلب الإنشاء معرّفًا وحالة، ويعيد الاستطلاع حالة المهمة حتى تكتمل. وتقدّم
+البوابة الناتج عبر مسار المحتوى الخاص بها، فينزّله مفتاح Console نفسه. ولا تملك Console نقطة نهاية للإلغاء أو الحذف
+لمهام OpenRouter، لذا يمكن أن تنتهي المهمة بحالة `cancelled` لدى المزوّد.
+
+### إنشاء مهمة OpenRouter
+
+```bash
+curl -X POST "https://opencode.ai/inference/openrouter/api/v1/videos" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "veo-3.1",
+    "prompt": "A slow pan across a misty mountain lake",
+    "duration": 8,
+    "resolution": "720p",
+    "aspect_ratio": "16:9"
+  }'
+```
+
+| الحقل              | مطلوب | ملاحظات                                                                                                                         |
+| ------------------ | ----- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `model`            | نعم   | أحد نماذج OpenRouter أعلاه.                                                                                                     |
+| `prompt`           | نعم   | وصف غير فارغ للفيديو.                                                                                                           |
+| `frame_images`     | لا    | مصفوفة من كائنات الإطارات؛ راجع مثال البنية أدناه.                                                                              |
+| `input_references` | لا    | مصفوفة من كائنات مراجع الصور أو الفيديو أو الصوت؛ راجع أدناه.                                                                   |
+| `duration`         | لا    | عدد صحيح من الثواني يدعمه النموذج. تقبل نماذج Veo 3.1 القيم 4 أو 6 أو 8؛ ويرفض المزوّد أي قيمة لا يدعمها النموذج. والافتراضي 8. |
+| `aspect_ratio`     | لا    | نسبة مثل `"16:9"` أو `"9:16"`.                                                                                                  |
+| `resolution`       | لا    | `480p` أو `720p` أو `1080p` أو `4K`. والافتراضي 720p؛ ويرفض المزوّد أي قيمة لا يدعمها النموذج.                                  |
+| `generate_audio`   | لا    | يُقبل ويُتجاهل؛ وترسل البوابة `true` دائمًا.                                                                                    |
+| `seed`             | لا    | بذرة يقبلها النموذج.                                                                                                            |
+| `provider`         | لا    | خيارات النموذج الخاصة تحت `provider.options`.                                                                                   |
+
+`frame_images` مصفوفة. وكل إطار كائن صورة فيه `frame_type` بقيمة `first_frame` أو `last_frame`. و`input_references`
+مصفوفة من كائنات الصور أو الفيديو أو الصوت.
+
+```json
+{
+  "frame_images": [
+    {
+      "type": "image_url",
+      "image_url": { "url": "https://..." },
+      "frame_type": "first_frame"
+    },
+    {
+      "type": "image_url",
+      "image_url": { "url": "https://..." },
+      "frame_type": "last_frame"
+    }
+  ],
+  "input_references": [
+    { "type": "image_url", "image_url": { "url": "https://..." } },
+    { "type": "video_url", "video_url": { "url": "https://..." } },
+    { "type": "audio_url", "audio_url": { "url": "https://..." } }
+  ]
+}
+```
+
+يمكن أن تكون الإطارات ومراجع الصور بيانات مضمّنة أو عنوان URL عامًا بـHTTPS. ويجب أن تكون مراجع الفيديو والصوت عناوين
+URL عامة بـHTTPS. ويسرد إدخال Veo في الكتالوج مدخلات نصية وصورية، ويسرد إدخال Seedance أيضًا مدخلات فيديو وصوت.
+ويُرفض أي حقل `callback_url` أو `previous_job_id` أو `size`.
+
+```json
+{ "id": "gen-vid-01HZX9Q2R7", "status": "pending" }
+```
+
+### استطلاع مهمة OpenRouter
+
+```bash
+curl "https://opencode.ai/inference/openrouter/api/v1/videos/gen-vid-01HZX9Q2R7" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY"
+```
+
+تبلّغ المهمة الجارية عن حالتها، وقد تبلّغ عن التقدّم وتفصيل الحالة.
+
+```json
+{
+  "id": "gen-vid-01HZX9Q2R7",
+  "status": "in_progress",
+  "progress": 42,
+  "status_detail": "rendering"
+}
+```
+
+تبلّغ المهمة المكتملة عن عناوين URL لمحتوى البوابة في `unsigned_urls` وعن وقت انتهاء بالثواني Unix. وعدد عناوين URL هو
+عدد المخرجات، ولكل عنوان `index` خاص به.
+
+```json
+{
+  "id": "gen-vid-01HZX9Q2R7",
+  "status": "completed",
+  "generation_id": "gen-1787000000-abc",
+  "unsigned_urls": ["https://opencode.ai/inference/openrouter/api/v1/videos/gen-vid-01HZX9Q2R7/content?index=0"],
+  "expires_at": 1787086400,
+  "usage": {
+    "cost": 3.2,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 3.2,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "reasoning": 0,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    },
+    "is_byok": false
+  }
+}
+```
+
+يبلّغ `usage` عن التكلفة المحتسبة وكتلة `opencode` نفسها الواردة في مثال xAI. نزّل أحد المخرجات بالمفتاح نفسه. ويعيد
+مسار المحتوى `404` حتى تُسوّى تكلفة المهمة، فأعد المحاولة بعد أن يبلّغ الاستطلاع عن `usage`.
+
+```bash
+curl -L "$CONTENT_URL" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -o clip.mp4
+```
+
+اضبط `CONTENT_URL` على أحد قيم `unsigned_urls`.
+
+تحتفظ المهمة الفاشلة بحالتها وبسلسلة `error`. وتبدأ رسالة مرشّح الأمان بـ`content policy`.
+
+```json
+{
+  "id": "gen-vid-01HZX9Q2R7",
+  "status": "failed",
+  "error": "content policy: Video generation was blocked by safety filters"
+}
+```
+
+لا توجد نقطة نهاية للإلغاء أو الحذف. وتستمر المهمة إلى حالتها النهائية أو إلى أن تتوقف البوابة عن تتبّعها عند مهلة
+24 ساعة. وقد تأتي حالة `cancelled` من OpenRouter رغم أن Console لا تملك نقطة نهاية للإلغاء.
+
+## Google Omni
+
+يستخدم Gemini Omni واجهة API مهام Interactions. فطلب الإنشاء يشغّل تفاعلًا في الخلفية، ويقرأه الاستطلاع، ويحمل
+التفاعل المكتمل الفيديو مضمّنًا بترميز base64. ويولّد Omni الصوت مع الفيديو، والصوت جزء من مخرجات الفيديو لا حقل
+منفصل. وتسلّم البوابة الفيديو بترميز base64 المضمّن فقط، وتُرفض قيمة `"uri"` في `response_format.delivery`. والاكتمال
+الذي يحمل URI المزوّد فقط يفشل بدلًا من أن يُعاد.
+
+### إنشاء تفاعل Google
+
+```bash
+curl -X POST "https://opencode.ai/inference/google/v1beta/interactions" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gemini-omni-1.2-flash",
+    "input": [{ "type": "text", "text": "A paper boat drifts down a rainy street" }],
+    "response_format": { "type": "video", "duration": "3s", "resolution": "720p", "aspect_ratio": "16:9" }
+  }'
+```
+
+| الحقل                        | مطلوب | ملاحظات                                                                                |
+| ---------------------------- | ----- | -------------------------------------------------------------------------------------- |
+| `model`                      | نعم   | `gemini-omni-1.2-flash`.                                                               |
+| `input`                      | نعم   | مصفوفة من عناصر نصية وصورية وفيديو.                                                    |
+| `response_format`            | لا    | صيغة فيديو مع `duration` و`resolution` و`aspect_ratio` الاختيارية.                     |
+| `response_format.duration`   | لا    | سلسلة مدة مثل `"6s"`.                                                                  |
+| `response_format.resolution` | لا    | دقة مثل `"720p"`.                                                                      |
+| `generation_config`          | لا    | `{ "video_config": { "task": "..." } }` للإطارات أو المراجع أو التعديلات أو التمديدات. |
+| `previous_interaction_id`    | لا    | تفاعل Omni مكتمل في مساحة العمل نفسها، لمتابعته.                                       |
+
+عنصر الصورة هو `{ "type": "image", "mime_type": "image/png", "data": "<base64>" }` أو العنصر نفسه مع `uri` عام
+بدلًا من `data`. وعنصر الفيديو يستخدم `"type": "video"` ونوع MIME للفيديو. أرسل واحدًا فقط من `data` أو `uri`.
+
+```json
+{
+  "model": "gemini-omni-1.2-flash",
+  "input": [
+    { "type": "text", "text": "Make the camera slowly push in" },
+    { "type": "image", "mime_type": "image/png", "data": "iVBORw0KGgo..." }
+  ],
+  "response_format": { "type": "video" },
+  "generation_config": { "video_config": { "task": "image_to_video" } }
+}
+```
+
+استبدل سلسلة base64 ببيانات الصورة. وقيم المهمة الخمس هي `text_to_video` و`image_to_video` و`reference_to_video`
+و`edit` و`extend`. ويمكن لطلب الإنشاء النصي فقط أن يغفل المهمة. فاضبطها عندما يحمل الإدخال إطارات أو مراجع، أو عند
+متابعة فيديو.
+
+```json
+{
+  "id": "v1_ChdhcDcyYXFYWkRKLXN6N0lQdktTNTRRYx",
+  "status": "in_progress",
+  "object": "interaction"
+}
+```
+
+تفرض البوابة `background: true` و`store: true` ولا تبثّ مهمة فيديو أبدًا. فلا ترسل أيًا من الحقلين بنفسك.
+
+### استطلاع تفاعل Google
+
+```bash
+curl "https://opencode.ai/inference/google/v1beta/interactions/v1_ChdhcDcyYXFYWkRKLXN6N0lQdktTNTRRYx" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY"
+```
+
+يعيد الاستطلاع التفاعل الأصلي. ويحمل التفاعل المكتمل فيديوه في خطوة `model_output`.
+
+```json
+{
+  "id": "v1_ChdhcDcyYXFYWkRKLXN6N0lQdktTNTRRYx",
+  "status": "completed",
+  "model": "gemini-omni-1.2-flash",
+  "created": "2026-11-20T00:00:00Z",
+  "updated": "2026-11-20T00:00:04Z",
+  "steps": [
+    {
+      "type": "model_output",
+      "content": [
+        {
+          "type": "video",
+          "data": "AAAAFGZ0eXBpc29t...",
+          "mime_type": "video/mp4"
+        }
+      ]
+    }
+  ],
+  "usage": {
+    "total_tokens": 24435,
+    "total_input_tokens": 44,
+    "total_output_tokens": 23168,
+    "total_thought_tokens": 1223,
+    "output_tokens_by_modality": [{ "modality": "video", "tokens": 23168 }],
+    "cost": 0.29,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 0.29,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "reasoning": 0,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    }
+  }
+}
+```
+
+ويضيف الاستطلاع بعد التسوية `cost` و`opencode` إلى `usage`. و`opencode.tokens` صفر لمهمة فيديو، وأعداد الرموز الخاصة
+بالنموذج مذكورة أعلاه. وفكّ ترميز `steps[].content[].data` من base64 واحتفظ بـ`mime_type`.
+
+```ts
+import { writeFile } from "node:fs/promises"
+
+// interaction is the JSON poll response above.
+const video = interaction.steps
+  .filter((step) => step.type === "model_output")
+  .flatMap((step) => (Array.isArray(step.content) ? step.content : []))
+  .find((content) => content.type === "video")
+
+if (video?.data == null) throw new Error("No video output")
+
+const bytes = Uint8Array.from(atob(video.data), (char) => char.charCodeAt(0))
+const extension = video.mime_type === "video/webm" ? "webm" : video.mime_type === "video/quicktime" ? "mov" : "mp4"
+await writeFile(`clip.${extension}`, bytes)
+```
+
+ويبلّغ التفاعل الفاشل أو غير المكتمل عن سببه في `errors` عندما يوفّره المزوّد. وقد ينتهي التفاعل ذو الحالة `incomplete`
+بلا فيديو وبلا `errors`، فاقرأ الخطوات قبل اعتباره ناجحًا.
+
+```json
+{
+  "id": "v1_ChdhcDcyYXFYWkRKLXN6N0lQdktTNTRRYx",
+  "status": "failed",
+  "errors": [{ "code": "content_blocked", "message": "The prompt was blocked" }]
+}
+```
+
+### إلغاء تفاعل Google
+
+ألغِ التفاعل الجاري بطلب POST. والاستجابة كائن فارغ. ويعيد الاستطلاع اللاحق `cancelled` ما لم يكن التفاعل قد اكتمل
+أولًا. والاكتمال الذي يسبق الإلغاء يفوز ويُحتسب.
+
+```bash
+curl -X POST "https://opencode.ai/inference/google/v1beta/interactions/v1_ChdhcDcyYXFYWkRKLXN6N0lQdktTNTRRYx/cancel" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY"
+```
+
+```json
+{}
+```
+
+والإلغاء بعد انتهاء التفاعل لا يغيّر شيئًا. ويحتفظ التفاعل بشكله النهائي.
+
+## الأخطاء
+
+يعيد طلب الإنشاء الذي يفتقد المفتاح `401` بغلاف API الفيديو. ويُعامل الاستطلاع أو الإلغاء أو طلب المحتوى بلا مفتاح
+كمهمة غير معروفة ويعيد `404`، لأن المهمة تتبع مساحة العمل التي أنشأتها.
+
+```json
+{
+  "type": "error",
+  "error": { "type": "AuthError", "message": "Missing API key." }
+}
+```
+
+تعيد المهمة غير المعروفة، أو المهمة التي تتبع مساحة عمل أخرى، أو السجل الذي تجاوز مدة الاحتفاظ، أو طلب المحتوى قبل
+التسوية، الرمز `404`.
+
+```json
+{
+  "type": "error",
+  "error": { "type": "not_found_error", "message": "Video task not found" }
+}
+```
+
+ويستخدم نص رسائل API كلمة `task`.
+
+| الحالة | المعنى                                                                              |
+| ------ | ----------------------------------------------------------------------------------- |
+| `400`  | جسم الطلب أو أحد خياراته أو المدة أو الدقة المطلوبة غير صالح.                       |
+| `401`  | طلب الإنشاء بلا مفتاح، أو مفتاح API غير صالح أو منتهي الصلاحية.                     |
+| `402`  | رصيد مساحة العمل لا يغطي الإنشاء.                                                   |
+| `403`  | رفض الطلب قاعدة محتوى أو متطلب امتثال أو سياسة وصول.                                |
+| `404`  | المهمة غير معروفة، أو تتبع مساحة عمل أخرى، أو سجلها منتهي، أو محتواها لم يُسوَ بعد. |
+| `410`  | النموذج مهمَل.                                                                      |
+| `413`  | جسم الطلب أكبر من المسموح.                                                          |
+| `426`  | يتطلب الطلب ترقية الخطة.                                                            |
+| `429`  | تجاوز الطلب حد المعدل أو حد الاستخدام.                                              |
+| `502`  | فشل المزوّد أو أعاد مهمة غير قابلة للاستخدام.                                       |
+| `503`  | توليد الفيديو أو تتبّع المهام غير متاح مؤقتًا.                                      |
+| `504`  | انتهت مهلة المزوّد.                                                                 |
+
+المهمة التي تفشل بعد الإنشاء لا تمثّل خطأ HTTP. فاستطلاعها اللاحق يعيد `200` بحالة نهائية وبشكل الخطأ الخاص بالعائلة، ولا تُحتسب
+المهمة. ولا تزال إخفاقات الإنشاء والتحقق والمصادقة والبحث تستخدم حالات HTTP أعلاه.
+
+## مواضيع ذات صلة
+
+- [كتالوج النماذج](/console/models#video-models) يسرد نماذج فيديو xAI وأسعارها.
+- [قائمة النماذج الحالية](/console/api/models#inference-model-lists) تعيد كل نموذج فيديو وإدخال `api` الخاص به.
+- [API الاستدلال](/console/api/inference) يغطي المصادقة والحقلين المشتركين `cost` و`opencode`.
+- [API الصور](/console/api/images) يغطي طلبات الصور المتزامنة.

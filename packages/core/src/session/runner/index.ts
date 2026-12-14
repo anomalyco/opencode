@@ -55,6 +55,8 @@ export interface Interface {
     readonly promotable?: Promotable
     /** Why the execution is being interrupted, once it is: `"user"` when someone stopped it. */
     readonly interruption?: () => "user" | "shutdown" | undefined
+    /** Records that the drain is about to stop itself deliberately, e.g. because the user declined a tool call. */
+    readonly stopReason?: (reason: "user") => Effect.Effect<void>
   }) => Effect.Effect<DrainResult, RunError>
 }
 

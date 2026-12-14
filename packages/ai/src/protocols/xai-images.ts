@@ -1,9 +1,9 @@
 import { Effect, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
-import { ImageModel, ImageResponse, type ImageRequest } from "../image.js"
+import { Api } from "../api.js"
+import { type ImageModel, ImageResponse, type ImageRequest } from "../image.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { MediaRoute } from "../route/media.js"
 import { mergeJsonRecords, type OpenString } from "../schema/index.js"
 import { JsonObject, ProviderShared, lenient, optionalNull } from "./shared.js"
 import { ImageSizing } from "./utils/image-sizing.js"
@@ -38,6 +38,7 @@ const XAIImageResponse = Schema.Struct({
       url: optionalNull(Schema.String),
       revised_prompt: optionalNull(Schema.String),
       mime_type: optionalNull(Schema.String),
+      respect_moderation: optionalNull(Schema.Boolean),
     }),
   ),
   usage: lenient(JsonObject),
@@ -81,7 +82,7 @@ const fromRequest = Effect.fn("XAIImages.fromRequest")(function* (request: Reque
         aspect_ratio: request.aspect,
         resolution: resolution(request),
       },
-      nativeOptions(request.providerOptions),
+      nativeOptions(request.native),
       request.http?.body,
     ) ?? {},
   )
@@ -93,25 +94,41 @@ const fromRequest = Effect.fn("XAIImages.fromRequest")(function* (request: Reque
 
 const decodeDocument = route.decodeJson(XAIImageResponse)
 
+const list = (items: ReadonlyArray<number>) =>
+  items.length === 1 ? String(items[0]) : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`
+
 const decodeResponse = Effect.fn("XAIImages.decodeResponse")(function* (
   response: HttpClientResponse.HttpClientResponse,
 ) {
   const output = yield* decodeDocument(response)
   const decoded = output.value
-  const images = yield* Effect.forEach(decoded.data, (item, index) =>
+  // xAI marks an image it withheld for moderation with `respect_moderation: false`. The rest of the batch is returned,
+  // with a warning naming the withheld ones.
+  const withheld = decoded.data.flatMap((item, index) => (item.respect_moderation === false ? [index + 1] : []))
+  if (decoded.data.length > 0 && withheld.length === decoded.data.length)
+    return yield* output.contentPolicy(`${route.name} withheld every image for content moderation`)
+  const delivered = decoded.data.flatMap((item, index) => (item.respect_moderation === false ? [] : [{ item, index }]))
+  const images = yield* Effect.forEach(delivered, ({ item, index }) =>
     MediaInput.imageOutput(output.invalid, `${route.name} result ${index}`, item, item.mime_type ?? undefined, {
-      providerMetadata:
+      native:
         item.revised_prompt === undefined || item.revised_prompt === null
           ? undefined
           : { xai: { revisedPrompt: item.revised_prompt } },
     }),
   )
   if (images.length === 0) return yield* output.invalid(`${route.name} returned no images`)
-  // xAI reports a USD cost (`cost_in_usd_ticks`) rather than tokens, seconds, or credits; the raw record stays in
-  // provider metadata.
+  // xAI reports a USD cost (`cost_in_usd_ticks`) rather than tokens or seconds; the raw record stays in provider
+  // metadata.
   return new ImageResponse({
     images,
-    providerMetadata: decoded.usage === undefined ? undefined : { xai: { usage: decoded.usage } },
+    usage: ProviderShared.xaiUsage(decoded.usage),
+    native: decoded.usage === undefined ? undefined : { xai: { usage: decoded.usage } },
+    warnings:
+      withheld.length === 0
+        ? undefined
+        : [
+            `${withheld.length === 1 ? "Image" : "Images"} ${list(withheld)} of ${decoded.data.length} ${withheld.length === 1 ? "was" : "were"} withheld by xAI moderation`,
+          ],
   })
 })
 
@@ -124,14 +141,16 @@ export const protocol = MediaProtocol.inline<Request, ImageResponse>(route, {
   response: { decode: decodeResponse },
 })
 
-export const model = (input: MediaRoute.ModelInput) =>
-  ImageModel.fromRoute<XAIImageOptions>(
-    { protocol, baseURL: DEFAULT_BASE_URL, path: ({ request }) => (isEdit(request) ? EDIT_PATH : PATH) },
-    input,
-  )
+/** The API any host of this format binds with its own base URL and auth. */
+export const api = Api.http({
+  name: "xai-images",
+  kind: "image",
+  protocol,
+  path: ({ request }) => (isEdit(request) ? EDIT_PATH : PATH),
+})
 
 export const XAIImages = {
   protocol,
-  model,
   resolution,
+  api,
 } as const

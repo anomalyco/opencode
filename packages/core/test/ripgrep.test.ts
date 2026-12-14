@@ -19,6 +19,25 @@ const it = testEffect(
 )
 
 describe("Ripgrep", () => {
+  describe.skipIf(process.platform === "win32")("POSIX filenames", () => {
+    it.live("preserves leading and embedded backslashes in search results", () =>
+      Effect.gen(function* () {
+        const tmp = yield* tmpdirScoped()
+        const file = RelativePath.make("\\actual\\name.txt")
+        yield* Effect.promise(() => Bun.write(path.join(tmp.path, file), "needle\n"))
+        const environment = yield* Environment.Service
+        const ripgrep = yield* Ripgrep.Service
+        const input = { environment, cwd: tmp.path, pattern: "*.txt", limit: 10 }
+        const files = yield* ripgrep.glob(input)
+        const entries = yield* ripgrep.find(input)
+        const matches = yield* ripgrep.grep({ ...input, pattern: "needle" })
+        expect(files.map((item) => item.path)).toEqual([file])
+        expect(entries.map((item) => item.path)).toEqual([file])
+        expect(matches.map((item) => item.entry.path)).toEqual([file])
+      }),
+    )
+  })
+
   // Creating a file symlink can require elevated privileges on Windows.
   describe.skipIf(process.platform === "win32")("partial results", () => {
     it.live("keeps matching files when an ignore glob is malformed and a symlink is broken", () =>

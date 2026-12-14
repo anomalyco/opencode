@@ -227,6 +227,30 @@ Use the `skill` action and the skill ID as the resource. Rules run in order, and
 
 Place the same rules under `agents.<id>.permissions` to apply them only to one agent.
 
+## MCP skills
+
+Connected [MCP servers](/mcp-servers) that offer skills through the `io.modelcontextprotocol/skills` extension add them as `<server>:<skill>`, such as `team:deploy`. They are advertised and loaded like any other skill, with no prompt. Nothing is read from the server until a skill or one of its files is used, and every file is checked against the size and digest the server listed.
+
+To ask before each new version of an MCP skill loads, add this rule after any broader `skill` allow:
+
+```jsonc title="opencode.jsonc"
+{
+  "permissions": [{ "action": "skill", "resource": "*@sha256:*", "effect": "ask" }],
+}
+```
+
+An MCP skill is checked as both its ID and `<id>@sha256:<hash>`, where the hash covers its files. Choosing **Allow always** saves that exact version for the project, so OpenCode asks again when the server changes the skill. Skills from local directories and catalogs have no version, so the rule doesn't match them.
+
+Permissions are a user preference. Rules under `agents.<id>.permissions` run after every top-level rule, including managed ones, so a user's config can allow what a managed `ask` rule asks about. To block MCP skills, use a managed [policy](/policies) with `skill.use`:
+
+```jsonc
+{
+  "policies": [{ "action": "skill.use", "resource": "*:*", "effect": "deny" }],
+}
+```
+
+`*:*` matches every `<server>:<skill>` ID; use `team:*` to block one server's skills. A denied skill is removed for every agent, and user or project config can't allow it back.
+
 ## Troubleshooting
 
 For example, this skill's ID is `release`, not its frontmatter name `Git Release`:

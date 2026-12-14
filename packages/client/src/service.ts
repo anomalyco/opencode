@@ -34,6 +34,12 @@ export type EnsureOptions = DiscoverOptions & {
   readonly onStart?: (reason: EnsureReason, previousVersion?: string) => void
 }
 
+/** After SIGTERM, a service has this many milliseconds to tear down before it reports what is stuck and exits. */
+export const shutdownDeadline = 10_000
+
+/** Milliseconds a service then takes to flush its logs before it exits. */
+export const shutdownLogFlush = 1_500
+
 /** Options used to stop the local OpenCode service. */
 export type StopOptions = {
   /** Absolute registration file path. Defaults to the XDG state directory. */

@@ -1,9 +1,11 @@
-import { Effect, Stream } from "effect"
+import { collectStream } from "@opencode/util/process"
+import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
+import { Effect, PlatformError, Result, Stream } from "effect"
+import path from "node:path"
 import { ChildProcess } from "effect/process"
 import type { ChildProcessSpawner } from "effect/process/ChildProcessSpawner"
-import { collectStream } from "@opencode/util/process"
 import type { Driver } from "./driver.js"
-import { Failed, NotFound, WrongKind, type FileInfo, type Files, type FileType, type FilesImpl } from "./files.js"
+import { Failed, type FileInfo, type Files, type FilesImpl, type FileType, NotFound, WrongKind } from "./files.js"
 
 /**
  * Files derived from spawning processes: one process per intent, "$1" is
@@ -20,6 +22,7 @@ const NOT_FOUND = 44
 const WRONG_KIND = 45
 const FAILED = 46
 const TAB = "\t"
+const utf8 = new TextDecoder()
 
 const loadMetadata = (flags = "") => `
 metadata=$(stat ${flags} -c '%F${TAB}%s${TAB}%Y' -- "$1" 2>&1) || {
@@ -101,22 +104,6 @@ export const execDefaults = (spawner: ChildProcessSpawner["Service"]): FilesImpl
       }),
     )
 
-  const classify = <A>(
-    path: string,
-    result: Result,
-    success: (stdout: Uint8Array) => A,
-  ): Effect.Effect<A, NotFound | WrongKind | Failed> => {
-    if (result.exitCode === 0) return Effect.sync(() => success(result.stdout))
-    if (result.exitCode === NOT_FOUND) return Effect.fail(new NotFound({ path }))
-    if (result.exitCode === WRONG_KIND) {
-      return Effect.fail(new WrongKind({ path, actual: parseType(new TextDecoder().decode(result.stderr)) }))
-    }
-    return Effect.fail(processFailure(path, result))
-  }
-
-  const complete = (path: string, result: Result) =>
-    result.exitCode === 0 ? Effect.void : Effect.fail(processFailure(path, result))
-
   return {
     stat: (path) => run(path, statScript).pipe(Effect.flatMap((result) => classifyPlain(path, result, parseInfo))),
     read: (path, range) =>
@@ -137,7 +124,7 @@ export const execDefaults = (spawner: ChildProcessSpawner["Service"]): FilesImpl
         ),
       ),
     write: (path, bytes) =>
-      run(path, `mkdir -p "$(dirname "$1")" && cat > "$1"`, [], bytes).pipe(
+      run(path, `mkdir -p -- "$(dirname -- "$1")" && cat > "$1"`, [], bytes).pipe(
         Effect.flatMap((result) => complete(path, result)),
       ),
     list: (path) => run(path, listScript).pipe(Effect.flatMap((result) => classify(path, result, parseList))),
@@ -150,6 +137,71 @@ export const execDefaults = (spawner: ChildProcessSpawner["Service"]): FilesImpl
   }
 }
 
+// Runs the command with fd 1 and fd 2 both on the output file, so the file grows without any output frames crossing
+// the link. Only a failed mkdir or redirection reaches the dedicated stderr pipe.
+const spawnToFileScript = `
+out=$1
+shift
+(umask 077 && command -p mkdir -p -- "$(command -p dirname -- "$out")") || exit 1
+mask=$(umask); umask 077; set -C
+exec >"$out" 2>&1
+set +C; umask "$mask"
+exec "$@"
+`
+
+/**
+ * The `spawnToFile` every driver falls back to: the target's own `sh` writes the merged output straight to the file.
+ * `paths` is the target's path rules, which say whether its process starts detached.
+ */
+export const execSpawnToFile =
+  (spawner: ChildProcessSpawner["Service"], paths: path.PlatformPath): NonNullable<Driver["spawnToFile"]> =>
+  (input) =>
+    Effect.gen(function* () {
+      // The wrapper hands the command to `exec`, which reads a name starting with "-" as an option, so it never runs.
+      if (input.command.startsWith("-"))
+        return yield* PlatformError.badArgument({
+          module: "Environment",
+          method: "spawnToFile",
+          description: `${JSON.stringify(input.command)} is not a command: it starts with "-"`,
+        })
+      const handle = yield* spawner.spawn(
+        ChildProcess.make("sh", ["-c", spawnToFileScript, "sh", input.outputFile, input.command, ...input.args], {
+          cwd: input.cwd,
+          env: input.env,
+          extendEnv: true,
+          stdin: "ignore",
+          stdout: "ignore",
+          detached: paths.sep !== "\\",
+          forceKillAfter: input.forceKillAfter,
+        }),
+      )
+      return {
+        pid: handle.pid,
+        exit: Effect.gen(function* () {
+          const [exitResult, stderr] = yield* Effect.all(
+            [
+              Effect.result(handle.exitCode),
+              collectStream(handle.stderr, MAX_ERROR_BYTES).pipe(
+                Effect.orElseSucceed(() => ({ buffer: new Uint8Array(0), truncated: false })),
+              ),
+            ],
+            { concurrency: "unbounded" },
+          )
+          if (Result.isFailure(exitResult)) {
+            if (exitResult.failure.cause instanceof CrossSpawnSpawner.KilledBySignal)
+              return { code: null, signal: exitResult.failure.cause.signal }
+            return yield* exitResult.failure
+          }
+          const outputError = utf8.decode(stderr.buffer).trim()
+          return {
+            code: exitResult.success,
+            ...(exitResult.success !== 0 && outputError ? { outputError } : {}),
+          }
+        }),
+        kill: handle.kill,
+      }
+    })
+
 /** `classify` for scripts whose protocol never reports WrongKind. */
 const classifyPlain = <A>(
   path: string,
@@ -161,14 +213,26 @@ const classifyPlain = <A>(
   return Effect.fail(processFailure(path, result))
 }
 
+const classify = <A>(
+  path: string,
+  result: Result,
+  success: (stdout: Uint8Array) => A,
+): Effect.Effect<A, NotFound | WrongKind | Failed> =>
+  result.exitCode === WRONG_KIND
+    ? Effect.fail(new WrongKind({ path, actual: parseType(utf8.decode(result.stderr)) }))
+    : classifyPlain(path, result, success)
+
+const complete = (path: string, result: Result) =>
+  result.exitCode === 0 ? Effect.void : Effect.fail(processFailure(path, result))
+
 const processFailure = (path: string, result: Result) =>
   new Failed({
     path,
-    cause: new Error(new TextDecoder().decode(result.stderr).trim() || `Process exited with code ${result.exitCode}`),
+    cause: new Error(utf8.decode(result.stderr).trim() || `Process exited with code ${result.exitCode}`),
   })
 
 const parseInfo = (bytes: Uint8Array): FileInfo => {
-  const [rawType, rawSize, rawMtime] = new TextDecoder().decode(bytes).trim().split(TAB)
+  const [rawType, rawSize, rawMtime] = utf8.decode(bytes).trim().split(TAB)
   const size = Number(rawSize)
   const mtimeMs = Number(rawMtime) * 1_000
   if (!rawType || !Number.isFinite(size) || !Number.isFinite(mtimeMs)) throw new Error("Invalid stat output")
@@ -183,7 +247,7 @@ const parseType = (value: string): FileType => {
 }
 
 const parseList = (bytes: Uint8Array) => {
-  const fields = new TextDecoder().decode(bytes).split("\0")
+  const fields = utf8.decode(bytes).split("\0")
   fields.pop()
   if (fields.length % 2 !== 0) throw new Error("Invalid find output")
   return Array.from({ length: fields.length / 2 }, (_, index) => ({
@@ -209,5 +273,3 @@ const methods = Object.values({
 
 const isComplete = (overrides: Partial<Files> | undefined): overrides is Files =>
   overrides !== undefined && methods.every((method) => overrides[method] !== undefined)
-
-export * as EnvironmentExecDefaults from "./exec-defaults.js"

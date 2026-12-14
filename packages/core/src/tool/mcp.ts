@@ -4,18 +4,23 @@ import { ToolFailure } from "@opencode/ai/effect"
 import { McpEvent } from "@opencode/schema/mcp-event"
 import { Context, Effect, Fiber, type JsonSchema, Layer, Option, PubSub, Schema, Semaphore, Stream } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
+import { isRecord } from "@opencode/util/record"
+import type { Session } from "@opencode/schema/session"
 import { extension } from "mime-types"
 import { Bus } from "../bus.js"
+import { Flag } from "../flag.js"
 
 import { Mcp } from "../mcp/index.js"
 import { Mime } from "../mime.js"
 import { Permission } from "../permission.js"
+import { SessionErrors } from "../session/error.js"
 import { Tool } from "../tool.js"
 import { ToolOutput } from "../tool-output.js"
 import { ReadToolFileSystem } from "./read-filesystem.js"
 import { effectiveName, normalizedName } from "./runtime.js"
 
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
+const decodeAppResult = Schema.decodeUnknownEffect(Mcp.AppCallResult)
 
 /**
  * Registry namespace and permission action names for MCP tools.
@@ -24,12 +29,36 @@ export const namespace = (server: string) => normalizedName({ name: server })
 export const name = (server: string, tool: string) =>
   effectiveName({ name: tool, options: { namespace: namespace(server) } })
 
+/** Why an MCP App's view could not read a resource or call a tool, which goes back to the view. */
+export class AppRefusedError extends Schema.TaggedError<AppRefusedError>()("McpTool.AppRefusedError", {
+  message: Schema.String,
+}) {}
+
 export interface Interface {
   /**
    * Wait for the initial MCP tool registration, give servers still connecting a bounded chance to
    * finish, then bring the registry up to date without waiting for the debounced reload.
    */
   readonly flush: Effect.Effect<void>
+  /**
+   * Experimental: reads a resource for an MCP App's view in a Session. A view reads its server's `ui://` resources
+   * freely; any other resource asks as `opencode_read_mcp_resource` does.
+   */
+  readonly appResource: (input: {
+    readonly sessionID: Session.ID
+    readonly server: string
+    readonly uri: string
+  }) => Effect.Effect<Mcp.ResourceContent, AppRefusedError | SessionErrors.NotFoundError | Mcp.NotFoundError>
+  /**
+   * Experimental: calls a tool for an MCP App's view in a Session, asking as the model's call of it would. Only tools
+   * the server lets its app call run; a failed call is a result with `isError`, as the view expects.
+   */
+  readonly appCall: (input: {
+    readonly sessionID: Session.ID
+    readonly server: string
+    readonly name: string
+    readonly args: Record<string, unknown>
+  }) => Effect.Effect<Mcp.AppCallResult, AppRefusedError | SessionErrors.NotFoundError>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/McpTool") {}
@@ -42,6 +71,7 @@ export const layer = Layer.effect(
     const bus = yield* Bus.Service
     const permission = yield* Permission.Service
     const toolOutput = yield* ToolOutput.Service
+    const apps = yield* Flag.enabled("mcp_apps")
     const lock = Semaphore.makeUnsafe(1)
     let discovered: Mcp.Tool[] = []
 
@@ -52,9 +82,21 @@ export const layer = Layer.effect(
           discovered = yield* mcp.tools()
           yield* tools.transform((editor) => {
             for (const tool of discovered) {
+              // MCP Apps: a tool the server shows only to its app is never offered to the model.
+              if (apps && !appView(tool).visibility.includes("model")) continue
+              const view = apps ? appView(tool).resourceUri : undefined
               editor.add({
                 name: tool.name,
-                options: { namespace: namespace(tool.server), codemode: tool.codemode !== false },
+                options: {
+                  namespace: namespace(tool.server),
+                  // MCP only defines idempotentHint for tools that write; a read-only tool is safe to repeat too.
+                  codemode:
+                    tool.codemode === false
+                      ? false
+                      : tool.annotations?.readOnlyHint === true || tool.annotations?.idempotentHint === true
+                        ? { idempotent: true }
+                        : true,
+                },
                 description: tool.description ?? "",
                 input: tool.inputSchema as JsonSchema.JsonSchema,
                 output: (tool.outputSchema ?? {}) as JsonSchema.JsonSchema,
@@ -102,6 +144,27 @@ export const layer = Layer.effect(
                     return {
                       output: output(),
                       ...(content.length === 0 ? {} : { content }),
+                      // The app reads its view and calls the server back by these; the model never sees metadata.
+                      ...(view
+                        ? {
+                            metadata: {
+                              mcpApp: {
+                                server: tool.server,
+                                resourceUri: view,
+                                // Text, links and text resources only: binary data is already kept once for the model, and the
+                                // view can fetch it through the server.
+                                content: result.blocks.filter(
+                                  (block) =>
+                                    block.type === "text" ||
+                                    block.type === "resource_link" ||
+                                    (block.type === "resource" && isRecord(block.resource) && "text" in block.resource),
+                                ),
+                                ...(result.structured === undefined ? {} : { structuredContent: result.structured }),
+                                ...(result.meta ? { meta: result.meta } : {}),
+                              },
+                            },
+                          }
+                        : {}),
                     }
                   }).pipe(
                     Effect.mapError((error) => {
@@ -139,7 +202,69 @@ export const layer = Layer.effect(
       Stream.runForEach(() => reconcile),
       Effect.forkScoped({ startImmediately: true }),
     )
+    const refuse = (message: string) => new AppRefusedError({ message })
+    // A view acts for the user, so a denial or decline goes back to it rather than ending a step as a tool call's does.
+    const ask = (input: Permission.AssertInput) =>
+      permission.assert(input).pipe(
+        Effect.catchDefect((defect) =>
+          defect instanceof Permission.DeclinedError
+            ? Effect.fail(refuse("The user declined the request"))
+            : Effect.die(defect),
+        ),
+        Effect.catchTags({
+          "Permission.BlockedError": (error) => Effect.fail(refuse(error.message)),
+          "Permission.CorrectedError": (error) => Effect.fail(refuse(error.feedback)),
+        }),
+      )
+    const enabled = apps ? Effect.void : Effect.fail(refuse("MCP Apps are not enabled"))
+
     return Service.of({
+      appResource: Effect.fn("McpTool.appResource")(function* (input) {
+        yield* enabled
+        if (!input.uri.startsWith("ui://"))
+          yield* ask({
+            action: "opencode_read_mcp_resource",
+            resources: [`${input.server}:${input.uri}`],
+            save: [`${input.server}:*`],
+            metadata: { server: input.server, uri: input.uri },
+            sessionID: input.sessionID,
+          })
+        const content = yield* mcp
+          .readResource({ server: input.server, uri: input.uri })
+          .pipe(Effect.mapError((error) => (error instanceof Mcp.NotFoundError ? error : refuse(error.message))))
+        if (!content) return yield* refuse(`MCP server "${input.server}" offers no resources`)
+        return content
+      }),
+      appCall: Effect.fn("McpTool.appCall")(function* (input) {
+        yield* enabled
+        const tool = (yield* mcp.tools()).find((tool) => tool.server === input.server && tool.name === input.name)
+        // An app reaches only its own server's tools that the server lets it call; the route takes the server the view came from.
+        if (!tool || !appView(tool).visibility.includes("app"))
+          return yield* refuse(`MCP server "${input.server}" has no tool "${input.name}" its app can call`)
+        yield* ask({
+          action: name(tool.server, tool.name),
+          resources: ["*"],
+          save: ["*"],
+          metadata: { input: input.args, app: true },
+          sessionID: input.sessionID,
+        })
+        return yield* mcp
+          .callTool({ server: tool.server, name: tool.name, args: input.args, sessionID: input.sessionID })
+          .pipe(
+            Effect.flatMap((result) =>
+              // Absent fields stay absent: the schema's optional keys refuse an explicit undefined.
+              decodeAppResult({
+                isError: result.isError,
+                content: result.blocks,
+                ...(result.structured === undefined ? {} : { structuredContent: result.structured }),
+                ...(result.meta === undefined ? {} : { _meta: result.meta }),
+              }),
+            ),
+            Effect.catch((error) =>
+              Effect.succeed({ isError: true, content: [{ type: "text", text: error.message }] }),
+            ),
+          )
+      }),
       flush: Effect.gen(function* () {
         yield* Fiber.await(initial)
         yield* mcp.awaitStartup()
@@ -152,12 +277,24 @@ export const layer = Layer.effect(
   }),
 )
 
+/** The view an MCP Apps tool names in `_meta.ui` and who may call it, which is everyone for other tools. */
+const appView = (tool: Mcp.Tool) => {
+  const ui = isRecord(tool._meta?.ui) ? tool._meta.ui : {}
+  // `_meta["ui/resourceUri"]` is the extension's deprecated spelling, which servers still send.
+  const uri = typeof ui.resourceUri === "string" ? ui.resourceUri : tool._meta?.["ui/resourceUri"]
+  return {
+    resourceUri: typeof uri === "string" && uri.startsWith("ui://") ? uri : undefined,
+    visibility: Array.isArray(ui.visibility) ? ui.visibility : ["model", "app"],
+  }
+}
+
 // Only media the read tool also accepts is sent inline; other types would fail request lowering on every later turn.
 const toContent = Effect.fnUntraced(function* (part: Mcp.ToolResultContent, toolOutput: ToolOutput.Interface) {
   if (part.type === "text") return { type: "text" as const, text: part.text }
-  const mime = part.mimeType.split(";", 1)[0].trim().toLowerCase()
+  const mime = Mime.essence(part.mimeType)
   if (ReadToolFileSystem.MEDIA_MIMES.has(mime))
-    return { type: "file" as const, uri: `data:${part.mimeType};base64,${part.data}`, mime: part.mimeType }
+    // Send the bare type: request lowering and capability checks match it exactly, so parameters would fail every turn.
+    return { type: "file" as const, uri: `data:${mime};base64,${part.data}`, mime }
   const bytes = Buffer.from(part.data, "base64")
   const label = part.uri ?? "content"
   if (Mime.isTextual(mime))
@@ -173,5 +310,5 @@ const toContent = Effect.fnUntraced(function* (part: Mcp.ToolResultContent, tool
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Tool.node, Mcp.node, Bus.node, Permission.node, ToolOutput.node],
+  deps: [Tool.node, Mcp.node, Bus.node, Permission.node, ToolOutput.node, Flag.node],
 })

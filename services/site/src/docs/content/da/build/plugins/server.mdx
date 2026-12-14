@@ -216,7 +216,7 @@ await ctx.agent.reload()
 
 #### Reference
 
-Skema: [`Agent.Info`](/api#schema-Agent.Info)
+Skema: [`Agent.Info`](/build/api#schema-Agent.Info)
 
 ```ts
 interface AgentContext {
@@ -290,7 +290,7 @@ await ctx.provider.transform((editor) => {
 
 #### Reference
 
-Skemaer: [`Provider.Info`](/api#schema-Provider.Info), [`Model.Info`](/api#schema-Model.Info)
+Skemaer: [`Provider.Info`](/build/api#schema-Provider.Info), [`Model.Info`](/build/api#schema-Model.Info)
 
 ```ts
 interface ProviderDomain extends ProviderApi {
@@ -360,7 +360,7 @@ await ctx.model.reload()
 
 #### Reference
 
-Skema: [`Model.Info`](/api#schema-Model.Info)
+Skema: [`Model.Info`](/build/api#schema-Model.Info)
 
 ```ts
 interface ModelDomain extends ModelApi {
@@ -419,8 +419,8 @@ await ctx.command.reload()
 
 #### Reference
 
-Skemaer: [`Command.Info`](/api#schema-Command.Info),
-[`Session.Inbox.Delivery`](/api#schema-Session.Inbox.Delivery)
+Skemaer: [`Command.Info`](/build/api#schema-Command.Info),
+[`Session.Inbox.Delivery`](/build/api#schema-Session.Inbox.Delivery)
 
 ```ts
 interface CommandContext {
@@ -513,8 +513,8 @@ await ctx.integration.reload()
 
 #### Reference
 
-Skemaer: [`Integration.Info`](/api#schema-Integration.Info), [`Integration.Method`](/api#schema-Integration.Method),
-[`Connection.Info`](/api#schema-Connection.Info), [`Form.Answer`](/api#schema-Form.Answer)
+Skemaer: [`Integration.Info`](/build/api#schema-Integration.Info), [`Integration.Method`](/build/api#schema-Integration.Method),
+[`Connection.Info`](/build/api#schema-Connection.Info), [`Form.Answer`](/build/api#schema-Form.Answer)
 
 ```ts
 interface IntegrationContext {
@@ -614,8 +614,8 @@ await ctx.mcp.reload()
 
 #### Reference
 
-Skemaer: [`Mcp.Server`](/api#schema-Mcp.Server), [`Mcp.LocalConfigEncoded`](/api#schema-Mcp.LocalConfigEncoded),
-[`Mcp.RemoteConfigEncoded`](/api#schema-Mcp.RemoteConfigEncoded)
+Skemaer: [`Mcp.Server`](/build/api#schema-Mcp.Server), [`Mcp.LocalConfigEncoded`](/build/api#schema-Mcp.LocalConfigEncoded),
+[`Mcp.RemoteConfigEncoded`](/build/api#schema-Mcp.RemoteConfigEncoded)
 
 ```ts
 interface MCPContext {
@@ -643,7 +643,7 @@ const plugins = await ctx.plugin.list()
 
 #### Reference
 
-Skemaer: [`Plugin.Info`](/api#schema-Plugin.Info), [`Plugin.Source`](/api#schema-Plugin.Source)
+Skemaer: [`Plugin.Info`](/build/api#schema-Plugin.Info), [`Plugin.Source`](/build/api#schema-Plugin.Source)
 
 ```ts
 interface PluginContext {
@@ -680,8 +680,8 @@ await ctx.reference.reload()
 
 #### Reference
 
-Skemaer: [`Reference.Info`](/api#schema-Reference.Info), [`Reference.LocalSource`](/api#schema-Reference.LocalSource),
-[`Reference.GitSource`](/api#schema-Reference.GitSource)
+Skemaer: [`Reference.Info`](/build/api#schema-Reference.Info), [`Reference.LocalSource`](/build/api#schema-Reference.LocalSource),
+[`Reference.GitSource`](/build/api#schema-Reference.GitSource)
 
 ```ts
 interface ReferenceContext {
@@ -832,9 +832,9 @@ await ctx.session.instructions.entry.remove({ sessionID, key: "deploy-target" })
 
 #### Reference
 
-Skemaer: [`Session.Info`](/api#schema-Session.Info), [`Model.Ref`](/api#schema-Model.Ref),
-[`Session.Inbox.User`](/api#schema-Session.Inbox.User), [`Session.Inbox.Synthetic`](/api#schema-Session.Inbox.Synthetic),
-[`InstructionEntry.Info`](/api#schema-InstructionEntry.Info)
+Skemaer: [`Session.Info`](/build/api#schema-Session.Info), [`Model.Ref`](/build/api#schema-Model.Ref),
+[`Session.Inbox.User`](/build/api#schema-Session.Inbox.User), [`Session.Inbox.Synthetic`](/build/api#schema-Session.Inbox.Synthetic),
+[`InstructionEntry.Info`](/build/api#schema-InstructionEntry.Info)
 
 ```ts
 interface SessionContext {
@@ -905,7 +905,7 @@ await ctx.skill.reload()
 
 #### Reference
 
-Skema: [`Skill.Info`](/api#schema-Skill.Info)
+Skema: [`Skill.Info`](/build/api#schema-Skill.Info)
 
 ```ts
 interface SkillContext {
@@ -1064,8 +1064,8 @@ Hver modelanmodning fastholder et stabilt, eksekverbart snapshot af værktøjern
 
 #### Reference
 
-Skemaer: [`Tool.Content`](/api#schema-Tool.Content), [`Tool.TextContent`](/api#schema-Tool.TextContent),
-[`Tool.FileContent`](/api#schema-Tool.FileContent)
+Skemaer: [`Tool.Content`](/build/api#schema-Tool.Content), [`Tool.TextContent`](/build/api#schema-Tool.TextContent),
+[`Tool.FileContent`](/build/api#schema-Tool.FileContent)
 
 ```ts
 interface ToolContext {
@@ -1123,8 +1123,8 @@ den, og genopdager derefter projektet. Nye repositoryformater kræver stadig sø
 
 #### Reference
 
-Skemaer: [`Vcs.Info`](/api#schema-Vcs.Info), [`Vcs.FileStatus`](/api#schema-Vcs.FileStatus),
-[`FileDiff.Info`](/api#schema-FileDiff.Info)
+Skemaer: [`Vcs.Info`](/build/api#schema-Vcs.Info), [`Vcs.FileStatus`](/build/api#schema-Vcs.FileStatus),
+[`FileDiff.Info`](/build/api#schema-FileDiff.Info)
 
 ```ts
 interface VcsContext {
@@ -1307,7 +1307,7 @@ await ctx.websearch.reload()
 
 #### Reference
 
-Skemaer: [`WebSearch.Provider`](/api#schema-WebSearch.Provider), [`WebSearch.Result`](/api#schema-WebSearch.Result)
+Skemaer: [`WebSearch.Provider`](/build/api#schema-WebSearch.Provider), [`WebSearch.Result`](/build/api#schema-WebSearch.Result)
 
 ```ts
 interface WebSearchContext {
@@ -1342,7 +1342,7 @@ return () => controller.abort()
 
 #### Reference
 
-Skema: [`V2EventEncoded`](/api#schema-V2EventEncoded)
+Skema: [`V2EventEncoded`](/build/api#schema-V2EventEncoded)
 
 ```ts
 type EventType = Exclude<OpenCodeEvent["type"], "server.connected">

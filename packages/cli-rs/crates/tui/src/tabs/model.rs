@@ -81,11 +81,11 @@ pub struct Closed {
     pub index: usize,
 }
 
-pub fn record_closed(stack: &mut Vec<Closed>, tab: Tab, index: usize) {
+pub fn record_closed(stack: &mut Vec<Closed>, tab: Tab, index: usize) -> Vec<Closed> {
     stack.retain(|entry| entry.tab.session_id != tab.session_id);
     stack.push(Closed { tab, index });
     let excess = stack.len().saturating_sub(CLOSED_SESSION_TAB_LIMIT);
-    stack.drain(..excess);
+    stack.drain(..excess).collect()
 }
 
 /// `reopenSessionTab`: pops entries (the newest, or `session`'s) until one is not open, and puts it back at its

@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use opencode_api::memory::{Memory, Route as MemoryRoute};
 use opencode_api::transport::{BoxFuture, Request, Response, Transport};
 use opencode_tui::Deps;
+use opentui::prelude::MousePointer;
 use serde_json::{Value, json};
 
 const GET: &str = "/api/rpc/opencode.goal/get";
@@ -131,5 +132,22 @@ fn the_busy_footer_shrinks_on_a_narrow_terminal() {
     let h = mount(&server, 40, true);
     let screen = h.wait_for("◎ goal");
     let row = screen.lines().find(|line| line.contains("◎ goal")).unwrap();
-    assert!(row.contains("/project") && row.trim_end().chars().count() <= 40, "{screen}");
+    assert!(row.trim_end().chars().count() <= 40, "{screen}");
+}
+
+// An empty text still takes a cell, which must not answer the pointer.
+#[test]
+fn a_session_footer_has_no_directory_to_click() {
+    let h = mount(&Gated::new(false), 80, false);
+    let started = support::event("ses_a", "session.execution.started", 1, json!({ "sessionID": "ses_a" }));
+    for running in [false, true] {
+        h.tui.data.apply(running.then(|| started.clone()));
+        let (_, (_, y)) = (h.wait_for("commands"), h.find("commands"));
+        for x in 2..78 {
+            h.app.click(0, 10); // Parts the clicks on neighbours, or they are a double click.
+            h.app.click(x, y);
+            assert!(!h.tui.dialogs.is_open(), "column {x}");
+            assert_eq!(h.app.mouse_pointer(), MousePointer::DEFAULT, "column {x}");
+        }
+    }
 }

@@ -90,6 +90,31 @@ fn a_keybinds_write_rebinds_and_disables_commands_at_once() {
     assert!(!tui.dialogs.is_open(), "f7 still opened the sessions");
 }
 
+/// `keymap.test.tsx`'s "applies input binding edits to the focused textarea", and a key a live layer shares with it.
+#[test]
+fn a_keybinds_write_rebinds_the_focused_prompt() {
+    let app = TestApp::new(100, 30);
+    let tui = support::mount_empty(&app, Info::default(), None);
+    let prompt = tui.textarea.borrow().clone().unwrap();
+    prompt.set_text("aaa\nbbbccc");
+    let press = |key: &str| {
+        prompt.set_cursor_offset(7);
+        app.press(key);
+        prompt.cursor_offset()
+    };
+    assert_eq!(press("home"), 0);
+    settings::update(&tui, set(&["keybinds"], json!({ "input.line.home": "home", "input.buffer.end": "ctrl+end" })));
+    assert_eq!(press("home"), 4);
+    assert_eq!(press("ctrl+end"), 10);
+    settings::update(&tui, set(&["keybinds"], json!({ "input.buffer.end": "f7", "session.list": "f7" })));
+    assert_eq!(press("f7"), 7);
+    assert!(tui.dialogs.is_open(), "the prompt took f7 from the sessions");
+    tui.dialogs.clear();
+    settings::update(&tui, set(&["keybinds"], json!({})));
+    assert_eq!(press("home"), 0);
+    assert_eq!(prompt.text(), "aaa\nbbbccc");
+}
+
 #[test]
 fn closed_settings_dialogs_drop_their_config_listeners() {
     let app = TestApp::new(100, 30);
@@ -119,6 +144,11 @@ fn an_outside_cli_json_edit_reloads() {
     std::fs::rename(&temp, &file).unwrap();
     assert!(app.wait_until(WAIT, || !Tabs::enabled(&tui)), "the edit never reloaded");
     assert_eq!(tui.settings.info().to_value()["tabs"], json!({ "mode": "off" }));
+    // A partial save keeps the last good config, and the next valid edit applies. A reload takes about 50 ms.
+    std::fs::write(&file, "{ \"tabs\":").unwrap();
+    assert!(!app.wait_until(Duration::from_millis(500), || Tabs::enabled(&tui)), "a partial save reset the config");
+    std::fs::write(&file, "{}").unwrap();
+    assert!(app.wait_until(WAIT, || Tabs::enabled(&tui)), "the next edit never reloaded");
 }
 
 #[test]
@@ -165,11 +195,11 @@ fn removing_theme_from_cli_json_reverts_to_opencode() {
     // Removing only theme.name reverts the theme while keeping the pinned mode.
     replace("{\n  \"theme\": { \"name\": \"gruvbox\", \"mode\": \"light\" }\n}\n");
     assert!(app.wait_until(WAIT, || tui.theme.borrow().selected() == "gruvbox"), "gruvbox light never loaded");
-    assert_eq!(tui.theme.borrow().mode(), opencode_ui::theme::ThemeMode::Light);
+    assert_eq!(tui.theme.borrow().mode(), opencode_tui_ui::theme::ThemeMode::Light);
     let gruvbox_light_bg = tui.theme.borrow().theme().background.base;
 
     replace("{\n  \"theme\": { \"mode\": \"light\" }\n}\n");
     assert!(app.wait_until(WAIT, || tui.theme.borrow().selected() == "opencode"), "theme.name removal did not revert");
-    assert_eq!(tui.theme.borrow().mode(), opencode_ui::theme::ThemeMode::Light);
+    assert_eq!(tui.theme.borrow().mode(), opencode_tui_ui::theme::ThemeMode::Light);
     assert_ne!(tui.theme.borrow().theme().background.base, gruvbox_light_bg);
 }

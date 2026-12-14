@@ -43,8 +43,8 @@ whether the message streams and the fence closed. The host's own row is the fall
 Where the two differ beyond that:
 
 - TS throws when a plugin registers a renderer for a language that resolves to no filetype, or registers one language
-  twice (`plugin/api.tsx`). A Rust or Luau claim takes both: a claim of an empty name matches nothing, and within one
-  plugin, as across plugins, the claim made last wins. A TS plugin's on the JS host throws as in TS.
+  twice (`plugin/api.tsx`). A Rust or script claim takes both: a claim of an empty name matches nothing, and
+  within one plugin, as across plugins, the claim made last wins. A TS plugin's on the JS host throws as in TS.
 - TS shows a thought as Markdown source (`<code filetype="markdown">`), so no renderer runs in it. Rust draws thoughts
   as Markdown with the plugins' fences, so a fence claim draws in an open thought too.
 - A claimed call sits in the transcript's groups as the host's row does (E.8): in a folded group it is not mounted and
@@ -52,9 +52,9 @@ Where the two differ beyond that:
 
 A TS plugin's code-block renderer runs on the JS host as a fence claim (contract 2.x, step D), whose view answers
 after the frame: the host's code view shows until its tree comes, and a renderer that throws falls back that part
-alone, with a toast, where a Rust or Luau view's panic fails the plugin (`F16-v2-compat-layer`, "Code-block
-renderers"). A Rust or Luau claim, and a JS one, take the
-rules above otherwise; `parity/scenarios/Pr/fence.app.ts` compares a TS renderer with its Rust twin, a linked claim.
+alone, with a toast, where a Rust or script view's panic fails the plugin (`F16-v2-compat-layer`, "Code-block
+renderers"). A Rust or script claim, and a JS one, take the rules above otherwise;
+`parity/scenarios/Pr/fence.app.ts` compares a TS renderer with its Rust twin, a linked claim.
 
 ## Reason
 

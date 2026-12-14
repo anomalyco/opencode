@@ -3,66 +3,81 @@ title: "API'ye genel bakış"
 description: "Kişisel API anahtarları veya hizmet hesabı anahtarlarıyla OpenCode Console API'sinde kimlik doğrulayın ve her anahtarın neler yapabileceğini belirleyin."
 ---
 
-Console API, betiklerinizin ve entegrasyonlarınızın modelleri çağırmasına ve kullanımı dışa aktarmasına olanak tanır. Her
-istek bir API anahtarıyla kimlik doğrular.
+Console API, betiklerinizin ve entegrasyonlarınızın modelleri çağırmasına, kullanımı dışa aktarmasına ve çalışma alanı üyelerini, etiketleri, rolleri ve davetleri yönetmesine olanak tanır. Her istek bir API anahtarıyla kimlik doğrular.
 
 ```bash
 curl --fail-with-body "https://opencode.ai/inference/v1/models" \
   --header "Authorization: Bearer oc_sk_..."
 ```
 
-| API                                       | Endpoint'ler                                      |
-| ----------------------------------------- | ------------------------------------------------- |
-| [Modeller](/console/api/models)           | `https://opencode.ai/console/api/v1/models`       |
-| [Inference](/console/api/inference)       | `https://opencode.ai/inference/...`               |
-| [Sağlayıcılar](/console/api/providers)    | `https://opencode.ai/inference/custom/...`        |
+| API | Endpoint'ler |
+| --- | --- |
+| [Modeller](/console/api/models) | `https://opencode.ai/console/api/v1/models` |
+| [Inference](/console/api/inference) | `https://opencode.ai/inference/...` |
+| [Responses WebSocket](/console/api/responses-websocket) | OpenCode Models `wss://opencode.ai/inference/openai/v1/responses`<br />Go `wss://opencode.ai/inference/go/openai/v1/responses` |
+| [Görseller](/console/api/images) | Sağlayıcıya özgü yerel API'ler |
+| [Videolar](/console/api/videos) | Sağlayıcıya özgü yerel API'ler |
+| [Batch API](/console/api/batches) | `https://opencode.ai/inference/v1/batches` |
+| [AI SDK](/console/api/ai-sdk) | `@opencode/ai-sdk-provider` |
+| [Sağlayıcılar](/console/api/providers) | `https://opencode.ai/inference/custom/...` |
 | [Kullanım dışa aktarma](/console/api/usage-export) | `https://opencode.ai/console/api/v2/usage/export` |
+| [Bütçe politikaları](/console/api/budget-policies) | `https://opencode.ai/console/api/v2/budget-policies` |
+| [Yönetim](/console/api/management) | `https://opencode.ai/console/api/v2/...` |
+
+## Keşif
+
+API'yi üç genel URL tanımlar ve hiçbiri anahtar gerektirmez.
+
+| URL | Döndürdüğü |
+| --- | --- |
+| `https://opencode.ai/console/api/v2` | Bir anahtarın erişebildiği her endpoint'in `access` ve `conditional_access` değerleriyle ve dağıtımın `links` değeriyle birlikte JSON dizini. |
+| `https://opencode.ai/console/api/v2/llms.txt` | Markdown biçimindeki agent başvurusu; `https://opencode.ai/console/llms.txt` adresinde de sunulur. |
+| `https://opencode.ai/console/api/v2/openapi.json` | OpenAPI 3.1 belgesi. |
+
+Dizin ve OpenAPI belgesi, her işlem için bir anahtarın ne taşıması gerektiğini belirtir; dizinde `access`, belgede `x-required-access` olarak. Bir işlemin yalnızca bazı isteklerde gerektirdiği kapsam, dizinde `conditional_access` ve belgede `x-conditional-access` taşır; ikisi de `{ when, requires }` kurallarından oluşan bir listedir. Kümesi büyüyebilen bir yanıt değeri, örneğin bir hatanın `code` değeri, bu sürümün değerlerini `x-known-values` içinde taşıyan açık bir dizedir.
+
+`/console/api/v2` altındaki her yanıt, OpenAPI belgesini ve agent başvurusunu adlandıran bir `Link` başlığı taşır; hiçbir endpoint ile eşleşmeyen bir yol, bu URL'lerle birlikte `404 not_found` döndürür ve URL'ler `hint` içinde yer alır. Üç belge de Console API'yi `/console/api/v1` ve `/console/api/v2` altında kapsar; [Inference](/console/api/inference) veya [Batch API](/console/api/batches) API'lerini kapsamaz.
 
 ## API anahtarları
 
-Hem çalışma alanı üyelerinin hem de hizmet hesaplarının API anahtarları olabilir. Anahtarı bearer token olarak gönderin.
+Hem çalışma alanı üyelerinin hem de hizmet hesaplarının API anahtarları olabilir. Bir anahtarı bearer token olarak gönderin.
 
 ```text
 Authorization: Bearer oc_sk_...
 ```
 
-|                  | Kişisel API anahtarı                                   | Hizmet hesabı anahtarı                                                   |
-| ---------------- | ------------------------------------------------------ | ------------------------------------------------------------------------ |
-| Oluşturan        | Kendisi için herhangi bir üye                          | Sahipler ve yöneticiler                                                  |
-| Oluşturulduğu yer | **Account › Personal API keys**                       | **Settings › Service accounts**                                          |
-| Kimlik olarak    | Onu oluşturan üye                                      | Hizmet hesabı                                                            |
-| Kullanımın sayıldığı | Üyenin [bütçesi](/console/budgets#member-budgets)   | Hizmet hesabının [bütçesi](/console/budgets#service-account-budgets)     |
-| En uygun olduğu  | Kendi betikleriniz ve [harness'leriniz](/console/harnesses) | CI, paylaşılan makineler ve entegrasyonlar                       |
+|  | Kişisel API anahtarı | Hizmet hesabı anahtarı |
+| --- | --- | --- |
+| Oluşturan | Herhangi bir üye, kendisi için | Sahipler ve yöneticiler |
+| Oluşturulduğu yer | **Account › Personal API keys** | **Settings › Service accounts** |
+| Kimin adına çalışır | Onu oluşturan üye | Hizmet hesabı |
+| Kullanım kime sayılır | Üyenin [bütçesine](/console/budgets#member-budgets) | Hizmet hesabının [bütçesine](/console/budgets#service-account-budgets) |
+| En uygun olduğu yer | Kendi betikleriniz ve [harness](/console/harnesses)'larınız | CI, paylaşılan makineler ve entegrasyonlar |
 
-- Her anahtar, oluşturulduğunda seçilen tek bir çalışma alanında çalışır. Çalışma alanı başlığı gerekmez.
-- Tam anahtar yalnızca oluşturduktan hemen sonra bir kez gösterilir. Sonrasında Console yalnızca önekini gösterir.
-- **Expiration** isteğe bağlıdır: **Never**, **1 day**, **7 days**, **30 days** veya **Custom** (1 ile 365 gün arası).
-  Süresi dolmuş bir anahtar yenilenemez; bu nedenle yeni bir tane oluşturun.
+- Her anahtar, oluşturulurken seçilen tek bir çalışma alanında çalışır. Çalışma alanı başlığı gerekmez.
+- Anahtarın tamamı yalnızca oluşturduktan hemen sonra bir kez gösterilir. Sonrasında Console yalnızca önekini gösterir.
+- **Expiration** isteğe bağlıdır: **Never**, **1 day**, **7 days**, **30 days** veya **Custom** (1 ile 365 gün). Süresi dolmuş bir anahtar yenilenemez; yeni bir anahtar oluşturun.
 
 ## Kişisel API anahtarları
 
-Kişisel anahtarla yapılan istekler sizin adınıza yürütülür. Rolünüz, [bütçeleriniz](/console/budgets#member-budgets) ve model kurallarınız bu istekler için de geçerlidir.
+Kişisel anahtar sizin adınıza çalışır. Rolünüz, [bütçeleriniz](/console/budgets#member-budgets) ve model kurallarınız bu anahtar için geçerlidir.
 
 1. Hesap menüsünden **Account** bölümünü açın ve **Personal API keys** bölümünü bulun.
 2. **Add API key** düğmesine tıklayın.
-3. **Workspace**, bir **Key name** ve isteğe bağlı bir **Expiration** seçin. Sahipler ve yöneticiler ayrıca
-   **Permissions** seçer.
+3. **Workspace**, bir **Key name** ve isteğe bağlı bir **Expiration** seçin. Sahipler ve yöneticiler ayrıca **Permissions** seçer.
 4. **Create** düğmesine tıklayın ve anahtarı kopyalayın.
 
 ```text
 oc_sk_1a2b3c4d5e6f_...
 ```
 
-Anahtar, çalışma alanındaki güncel erişim izinlerinize tabidir. Rolünüz değişirse anahtarın yetkileri de değişir. Çalışma alanında [SSO](/console/sso#sso-enforcement) zorunluysa anahtarınız yalnızca etkin bir SSO oturumunuz varken çalışır. Çalışma alanı sahipleri bu koşuldan muaftır.
+Anahtar, çalışma alanına yönelik mevcut erişiminizi izler. Rolünüz değişirse anahtarın yapabildikleri de değişir. Çalışma alanı [SSO](/console/sso#sso-enforcement) zorunluluğu uyguluyorsa, siz sahip olmadığınız sürece anahtar yalnızca etkin bir SSO oturumunuz varken çalışır.
 
 ## Hizmet hesapları
 
-Hizmet hesabı, çalışma alanının kendi API anahtarları, kullanımı ve [bütçesi](/console/budgets#service-account-budgets)
-olan insan olmayan bir üyesidir. Kullanımın bir kişiye bağlı kalmaması için otomasyon için bir tane kullanın. Sahipler ve
-yöneticiler bunları yönetir.
+Hizmet hesabı, çalışma alanının kendi API anahtarlarına, kullanımına ve [bütçesine](/console/budgets#service-account-budgets) sahip, insan olmayan bir üyesidir. Kullanım bir kişiye bağlı kalmasın diye otomasyon için bir tane kullanın. Sahipler ve yöneticiler bunları yönetir.
 
-1. **Settings › Service accounts** bölümünü açın ve **Add Service Account** düğmesine tıklayın, ardından ona bir ad verin,
-   örneğin `CI Pipeline`.
+1. **Settings › Service accounts** bölümünü açın ve **Add Service Account** düğmesine tıklayın, ardından ad verin; örneğin `CI Pipeline`.
 2. Hizmet hesabını açın ve **Add API Key** düğmesine tıklayın.
 3. Bir **Key name**, isteğe bağlı bir **Expiration** ve **Permissions** seçin, ardından **Create** düğmesine tıklayın.
 4. Anahtarı kopyalayın.
@@ -71,85 +86,92 @@ yöneticiler bunları yönetir.
 export SERVICE_API_KEY="oc_sk_..."
 ```
 
-Sahipler ve yöneticiler daha sonra anahtarın eylem menüsündeki **Edit…** ile bir hizmet hesabı anahtarını yeniden
-adlandırabilir veya izinlerini değiştirebilir.
+Sahipler ve yöneticiler bir hizmet hesabı anahtarını sonradan yeniden adlandırabilir veya anahtarın işlem menüsündeki **Edit…** ile izinlerini değiştirebilir.
 
 ## İzinler
 
-Her anahtarın, oluştururken **Permissions** altında seçilen bir izin düzeyi vardır.
+Her anahtarın, oluştururken **Permissions** altında seçilen bir izin ön ayarı vardır.
 
-| İzinler        | İzin verdikleri                                                                       |
-| -------------- | ------------------------------------------------------------------------------------ |
-| **All**        | Üye veya hizmet hesabının yapabildiği her şey, **This account's API keys** hariç.     |
-| **Restricted** | Yalnızca seçtiğiniz kaynaklar.                                                        |
-| **Read only**  | Her kaynağa okuma erişimi. Anahtar modelleri listeleyebilir ama çağıramaz.            |
+| İzinler | İzin verdiği |
+| --- | --- |
+| **Models only** | Modelleri listelemek ve çağırmak, başka hiçbir şey. Her yeni anahtar burada başlar; kişisel ya da hizmet hesabı. |
+| **Read only** | Her kaynağa okuma erişimi. Anahtar modelleri listeleyebilir ama çağıramaz. |
+| **Full access** | Üyenin veya hizmet hesabının yapabildiği her şey; [Sınırlamalar](#limitations) altında listelenen yazmalar hariç. |
+| **Custom** | Yalnızca seçtiğiniz kaynaklar. |
 
-Bir anahtar asla adına hareket ettiği kişiden fazlasını yapmaz. Kişisel anahtar üyenin mevcut rolüyle,
-hizmet hesabı anahtarı ise [hizmet hesaplarının yapabildikleriyle](#limitations) sınırlıdır.
+[Management API](/console/api/management) için **Custom** seçin, çünkü yönetim yazmaları yalnızca onunla gelir. **Read only** ve **Full access** okumaları kapsar.
 
-### Kısıtlı anahtarlar
+Bir anahtar, temsil ettiği kişinin yapabildiğinden fazlasını asla yapmaz. Kişisel anahtar üyenin mevcut rolüyle, hizmet hesabı anahtarı ise hizmet hesabının yönetici rolüyle sınırlıdır.
 
-Her kaynağı **None**, **Read** veya **Write** yapın. **Write**, **Read** içerir.
+### Özel anahtarlar
 
-| Kaynak                      | Düzeyler              |
-| --------------------------- | --------------------- |
-| **Models**                  | **Read**, **Request** |
-| **Usage**                   | **Read**              |
-| **Budgets**                 | **Read**, **Write**   |
-| **Members**                 | **Read**, **Write**   |
-| **Providers**               | **Read**, **Write**   |
-| **Billing**                 | **Read**, **Write**   |
-| **Workspace settings**      | **Read**, **Write**   |
-| **SSO**                     | **Read**              |
-| **Service accounts**        | **Read**              |
-| **This account's API keys** | **Write**             |
+Her kaynak için bir düzey seçin: **None**, **Read** veya **Write**; burada **Models** **Read** ve **Request** sunar ve **Write** düzeyi **Read** içerir.
 
-**Models › Read** modelleri listeler ve **Models › Request** ayrıca onları [Inference](/console/api/inference) ve
-[Providers](/console/api/providers) API'leri üzerinden çağırır. Örneğin yalnızca modelleri çağıran bir anahtar şunlara
-ihtiyaç duyar:
+**Modeller ve çalışma zamanı**
+
+| Kaynak | Düzeyler |
+| --- | --- |
+| **Models** | **Read**, **Request** |
+
+**Çalışma alanı yönetimi**
+
+| Kaynak | Düzeyler |
+| --- | --- |
+| **Usage** | **Read** |
+| **Budgets** | **Read**, **Write** |
+| **Email threads** | **Write** |
+| **Members and invitations** | **Read**, **Write** |
+| **Member tags** | **Write** |
+| **Member roles** | **Write** |
+| **Providers** | **Read**, **Write** |
+| **Billing** | **Read**, **Write** |
+| **Workspace settings** | **Read**, **Write** |
+| **SSO** | **Read** |
+| **Service accounts** | **Read** |
+| **This account's API keys** | **Write** |
+
+Çalışma zamanı satırları (**MCP servers**, **Skills and Instructions**, **Artifacts** ve **Agents**) ile **Email threads** (yalnızca hizmet hesabı anahtarları) yalnızca çalışma alanı bu özellikleri açtığında görünür.
+
+**Members and invitations**, **Member tags** ve **Member roles** yönetim yazmalarıdır. Yazma düzeylerini yalnızca **Custom** bir anahtar taşıyabilir: **Full access** bunları dışarıda bırakır ve başka hiçbir kapsam bunları kapsamaz. **Member tags** ve **Member roles**, **Members and invitations** alanından ayrıdır; bu nedenle kişileri etiketleyebilen bir anahtar, o satır olmadan onları davet edemez veya kaldıramaz. **Member roles** **Member** veya **Admin** verebilir, asla **Owner** veremez. People arayüzünde üye etiketleri **groups** olarak görünür.
+
+**Models › Read** modelleri listeler ve **Models › Request** bunları [Inference](/console/api/inference) ve [Providers](/console/api/providers) API'leri üzerinden de çağırır. Örneğin yalnızca modelleri çağıran bir anahtar şunu gerektirir:
 
 ```text
-Permissions: Restricted
-Models:      Request
+Permissions: Models only
 ```
 
-Kapsamlı izinlerden önce **Inference only** olarak oluşturulmuş anahtarlar, **Models** değeri **Request** olarak
-ayarlanmış **Restricted** görünür.
+Kapsamlı izinlerden önce **Inference only** olarak oluşturulmuş anahtarlar **Models only** olarak görünür.
 
 ### Kim neyi verebilir
 
-- **Members** yalnızca modelleri listeleyen ve çağıran kişisel anahtarlar oluşturabilir. Console izin seçenekleri yerine
-  "This key can list and call models as you." gösterir.
-- **Sahipler ve yöneticiler**, kendi rollerinin izin verdiği ölçüde kişisel anahtarlarına **All**, **Restricted** veya **Read only** yetkisi verebilir. Varsayılan ayar **Restricted** seçeneğidir ve **Models** izni **Request** olarak ayarlanır. Daha sonra daha az yetkili bir role geçerlerse anahtarlarının izinleri de buna göre kısıtlanır.
-- **Hizmet hesabı anahtarları** varsayılan olarak **All** olur. Sahipler ve yöneticiler izinlerini seçer.
+- **Members** yalnızca kendi kullanımları için kişisel anahtar oluşturabilir: modeller ve çalışma alanlarının kullanıma sunduğu çalışma zamanı kaynakları. Console, izin ön ayarları yerine onay kutuları gösterir.
+- **Sahipler ve yöneticiler** kişisel anahtarlarına **Models only**, **Read only**, **Full access** veya **Custom** verebilir; kendi rollerine kadar. Sonradan rolleri düşürülürse anahtarları da küçülür.
+- **Hizmet hesabı anahtarları** da **Models only** ile başlar. İzinlerini sahipler ve yöneticiler seçer.
 
 ### Sınırlamalar
 
-Bazı eylemler her zaman Console'da oturum açmış bir kişi gerektirir ve anahtarla anahtar oluşturmak sıkı biçimde
-sınırlıdır.
+Bazı işlemler her zaman Console'a oturum açmış bir kişi gerektirir ve hassas yazmalar **Custom** bir anahtar gerektirir.
 
-- Hiçbir API anahtarı SSO ayarlarını değiştiremez veya çalışma alanını silemez.
-- Hizmet hesabı anahtarları **All** olsa bile üye davet edemez, rol değiştiremez, üye kaldıramaz, faturalandırmayı
-  yönetemez, çalışma alanı ayarlarını değiştiremez, modelleri yönetemez ya da hizmet hesabı oluşturamaz veya kaldıramaz.
-- **This account's API keys** yalnızca hizmet hesabı anahtarlarında kullanılabilir ve **All** bunu içermez. Buna sahip bir
-  anahtar yalnızca kendi hizmet hesabı için anahtar oluşturabilir ve iptal edebilir. Yeni anahtarlar **Restricted**
-  olmalı, oluşturan anahtarın izinleri içinde kalmalı ve **This account's API keys** içeremez.
-- Kişisel anahtarlar asla **This account's API keys** alamaz ve hiçbir API anahtarı kişisel API anahtarı oluşturamaz
-  veya iptal edemez.
+- Hiçbir API anahtarı SSO ayarlarını değiştiremez, çalışma alanını silemez, ödeme yapamaz, kredi satın alamaz veya faturalandırma ayrıntılarını ya da ödeme yöntemlerini değiştiremez. Buna bir sahibin kişisel anahtarı ve **Full access** bir anahtar da dahildir.
+- Bir hizmet hesabı anahtarı hizmet hesapları oluşturamaz veya kaldıramaz, kişisel API anahtarları oluşturamaz veya iptal edemez.
+- **Full access** beş hassas yazmayı dışarıda bırakır: `members:write`, `members:tags:write`, `members:roles:write`, `keys:write` ve `email:write`. Bunları **Custom** bir anahtarda **Workspace management** altında verin. Kişileri davet etmek veya kaldırmak, etiketlerini ya da rollerini değiştirmek, anahtar oluşturmak ve email threads yazmak her zaman bunlardan birini gerektirir.
+- **This account's API keys** yalnızca hizmet hesabı anahtarlarında bulunur ve **Full access** bunu içermez. Bu izne sahip bir anahtar yalnızca kendi hizmet hesabı için anahtar oluşturabilir ve iptal edebilir. Yeni anahtarlar **Custom** olmalı, onu oluşturan anahtarın izinleri içinde kalmalı ve **This account's API keys** içeremez.
+- Kişisel anahtarlar **This account's API keys** iznini asla alamaz ve hiçbir API anahtarı kişisel API anahtarları oluşturamaz veya iptal edemez.
 
 Bir anahtarın izinleri dışındaki istekler HTTP `403` döndürür.
 
 ## İptal
 
-| Anahtar             | Kim iptal edebilir     | Nerede                                                                            |
-| ------------------- | ---------------------- | --------------------------------------------------------------------------------- |
-| Kişisel API anahtarı | Ona sahip üye         | **Account › Personal API keys**, ardından **Revoke**                              |
-| Kişisel API anahtarı | Sahipler ve yöneticiler | **Settings › Members** bölümündeki üye sayfasında, **API Keys** altında           |
-| Hizmet hesabı anahtarı | Sahipler ve yöneticiler | **Settings › Service accounts** bölümündeki hizmet hesabı sayfasında, **API Keys** altında |
+| Anahtar | Kim iptal edebilir | Nerede |
+| --- | --- | --- |
+| Kişisel API anahtarı | Ona sahip üye | **Account › Personal API keys**, ardından **Revoke** |
+| Kişisel API anahtarı | Sahipler ve yöneticiler | **Settings › Members** içindeki üye sayfası, **API Keys** altında |
+| Hizmet hesabı anahtarı | Sahipler ve yöneticiler | **Settings › Service accounts** içindeki hizmet hesabı sayfası, **API Keys** altında |
 
-Anahtarlar otomatik olarak da iptal edilir:
+Anahtarlar ayrıca otomatik olarak iptal edilir:
 
-- Bir üye çalışma alanından ayrıldığında, çıkarıldığında veya [SCIM](/console/scim) üzerinden erişimi kaldırıldığında, orada oluşturduğu tüm anahtarlar iptal edilir. Hizmet hesabı için oluşturduğu anahtarlar da buna dahildir. Aynı hizmet hesabındaki diğer anahtarlar çalışmaya devam eder.
+- Bir çalışma alanından ayrılmak, çıkarılmak veya [SCIM](/console/scim) ile sağlamadan kaldırılmak, o kişinin çalışma alanındaki kişisel anahtarlarını iptal eder.
+- Kişi ayrıldığında oluşturduğu hizmet hesabı anahtarları kalır; üyeyi kaldırırken bunları iptal etmeyi seçmediğiniz sürece (veya [Management API](/console/api/management#remove-a-member) içinde `revoke_team_keys: true` göndermediğiniz sürece). Başkalarının oluşturduğu anahtarlar çalışmaya devam eder.
 - Bir hizmet hesabını kaldırmak tüm anahtarlarını iptal eder.
 
 İptal edilmiş ve süresi dolmuş anahtarlar hemen çalışmayı durdurur ve HTTP `401` döndürür.

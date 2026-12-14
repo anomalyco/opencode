@@ -20,7 +20,7 @@ use opencode_api::generated::{
     IntegrationOauthStatusInput, LocationQueryInput, SessionMessageShellExit,
 };
 use opencode_api::js::{UrlError, number_to_string, parse_number, parse_url};
-use opencode_ui::form;
+use opencode_tui_ui::form;
 use opencode_util::{bail, err, error};
 use serde_json::{Value, json};
 
@@ -50,7 +50,7 @@ fn caught(result: error::Result<()>) -> error::Result<()> {
     if error.is::<Exit>() {
         return Err(error);
     }
-    eprintln!("{}", opencode_ui::terminal_text(&error_message(&error)));
+    eprintln!("{}", opencode_tui_ui::terminal_text(&error_message(&error)));
     Err(Exit(1).into())
 }
 
@@ -161,7 +161,7 @@ fn list(context: &Context, args: &AuthListArgs) -> error::Result<()> {
         .iter()
         .map(|(integration, source, kind)| format!("{}{}{kind}", pad_end(integration, width), pad_end(source, 28)))
         .collect();
-    print(&opencode_ui::terminal_text(&(lines.join("\n") + "\n")))
+    print(&opencode_tui_ui::terminal_text(&(lines.join("\n") + "\n")))
 }
 
 fn export(context: &Context, args: &AuthExportArgs) -> error::Result<()> {
@@ -566,8 +566,8 @@ pub(super) fn resolve_integration<'a>(
 // ---------------------------------------------------------------------------------------------------------------
 
 // Picker order under “Popular”.
-const PRIORITY: [&str; 7] =
-    ["opencode-go", "opencode", "openai", "anthropic", "claude-agent", "github-copilot", "google"];
+const PRIORITY: [&str; 8] =
+    ["opencode-go", "opencode", "google-ai-plan", "openai", "anthropic", "claude-agent", "github-copilot", "google"];
 
 fn login(context: &Context, args: &AuthLoginArgs) -> error::Result<()> {
     if args.target.is_none() {
@@ -884,6 +884,9 @@ pub(super) fn oauth_login(
     };
     progress.stop("Authorization started");
     prompt::log::info(&attempt.instructions);
+    if let Some(notice) = &attempt.notice {
+        prompt::log::info(notice);
+    }
     prompt::log::info(&attempt.url);
     if prompt::is_interactive() {
         // Best effort: without a browser opener, the URL is printed above.
@@ -1463,7 +1466,7 @@ impl std::fmt::Display for IntegrationChoice {
 /// label, ID, or category. Enter on an empty match asks again.
 pub(super) fn select_integration(choices: Vec<IntegrationChoice>, kind: &str) -> error::Result<String> {
     // `render_picker` draws the labels and hints itself, so they lose their control characters here.
-    let clean = |text: &str| opencode_ui::terminal_text(text).into_owned();
+    let clean = |text: &str| opencode_tui_ui::terminal_text(text).into_owned();
     let options = choices
         .into_iter()
         .map(|choice| IntegrationChoice {
@@ -1691,6 +1694,7 @@ mod tests {
             integration("anthropic", "Anthropic", None, ""),
             integration("google", "Google", None, ""),
             integration("openai", "OpenAI", None, ""),
+            integration("google-ai-plan", "Google AI Ultra plan", None, ""),
             integration("linear", "Linear", Some(r#"{"source":"mcp"}"#), ""),
             integration("github", "GitHub", Some(r#"{"source":"mcp"}"#), ""),
             integration("opencode", "OpenCode Console", None, ""),
@@ -1705,6 +1709,7 @@ mod tests {
                 ("linear", "MCP", false),
                 ("opencode-go", "Popular", true),
                 ("opencode", "Popular", false),
+                ("google-ai-plan", "Popular", false),
                 ("openai", "Popular", false),
                 ("anthropic", "Popular", false),
                 ("claude-agent", "Popular", false),

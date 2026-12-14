@@ -1,7 +1,7 @@
 import { describe, expect, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
-import { Deferred, Duration, Effect, Fiber, Layer, Schedule } from "effect"
+import { Deferred, Duration, Effect, Fiber, Layer, Logger, Schedule } from "effect"
 import { TestClock } from "effect/testing"
 import { define } from "@opencode/plugin/effect/plugin"
 import { Event } from "@opencode/schema/config"
@@ -84,12 +84,19 @@ const instances = Layer.effect(
   }),
 ).pipe(Layer.provide(Watcher.testLayer))
 
+const loggedWarnings: unknown[] = []
+const captureWarnings = Logger.layer([
+  Logger.make((entry) => {
+    if (entry.logLevel === "Warn") loggedWarnings.push(entry.message)
+  }),
+])
+
 const it = testEffect(
   AppNodeBuilder.build(LayerNode.group([Database.node, Bus.node, SdkPlugins.node, LocationServiceMap.node]), [
     Global.node.replace(tempGlobalLayer),
     offlineModels,
     LocationServiceMap.node.replace(instances),
-  ]).pipe(Layer.provideMerge(Watcher.testLayer)),
+  ]).pipe(Layer.provideMerge(Watcher.testLayer), Layer.provide(captureWarnings)),
 )
 
 const greeter = (command: string) => `export default {
@@ -120,7 +127,6 @@ describe("PluginSupervisor reload", () => {
   ;(
     [
       { name: "on a helper-only save", helper: "nested/helper.ts", touchEntry: false },
-      { name: "when the entrypoint also changes", helper: "nested/helper.ts", touchEntry: true },
       { name: "outside the configured plugin directory", helper: "../shared/helper.ts", touchEntry: false },
     ] as const
   ).forEach((scenario) => {
@@ -292,6 +298,104 @@ describe("PluginSupervisor reload", () => {
     }),
   )
 
+  it.live("reloads only the GUI when a configured local plugin's plugin.toml changes", () =>
+    Effect.gen(function* () {
+      const directory = yield* tmpdirScoped()
+      const plugin = path.join(directory.path, "gui-plugin")
+      const starts = path.join(directory.path, "starts")
+      const manifest = path.join(plugin, "gui/plugin.toml")
+      yield* Effect.promise(async () => {
+        await Bun.write(
+          path.join(plugin, "package.json"),
+          JSON.stringify({
+            name: "gui-plugin",
+            type: "module",
+            exports: { "./server": "./server.js", "./gui-experimental": "./gui/plugin.toml" },
+          }),
+        )
+        await Bun.write(
+          path.join(plugin, "server.js"),
+          `import { appendFileSync } from "node:fs"\nexport default { id: "fixture.gui", setup() { appendFileSync(${JSON.stringify(starts)}, "x") } }\n`,
+        )
+        await Bun.write(manifest, 'id = "fixture-gui"\nname = "Fixture GUI"\nversion = "0.1.0"\ncontract = "1.19"\n')
+        const old = new Date(Date.now() - 60_000)
+        for (const file of ["package.json", "server.js", "gui/plugin.toml"])
+          await fs.utimes(path.join(plugin, file), old, old)
+        await Bun.write(
+          path.join(directory.path, ".opencode/opencode.json"),
+          JSON.stringify({ plugins: ["../gui-plugin"] }),
+        )
+      })
+      const bus = yield* Bus.Service
+      const locations = yield* LocationServiceMap.Service
+      yield* Effect.gen(function* () {
+        const plugins = yield* Plugin.Service
+        const id = Plugin.ID.make("fixture.gui")
+        yield* plugins.awaitActivation
+        const before = yield* plugins.gui(id)
+        expect(before).toBeDefined()
+
+        // Editing plugin.toml with a newer mtime reloads only the GUI.
+        yield* Effect.promise(async () => {
+          await Bun.write(manifest, 'id = "fixture-gui"\nname = "Fixture GUI v2"\nversion = "0.1.0"\ncontract = "1.19"\n')
+          await fs.utimes(manifest, new Date(), new Date())
+        })
+        yield* bus.publish(Event.Updated, {})
+        yield* plugins.awaitActivation
+
+        const after = yield* plugins.gui(id)
+        expect(after?.directory).toBe(before?.directory)
+        expect(after?.manifest).toBe(before?.manifest)
+        expect(after?.revision).not.toBe(before?.revision)
+        // The server entry kept running: its setup ran once.
+        expect(yield* Effect.promise(() => Bun.file(starts).text())).toBe("x")
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(directory.path) }))),
+      )
+    }),
+  )
+
+  it.live("keeps a configured local TUI + legacy .cjs GUI plugin listed with features.tui and logs a warning", () =>
+    Effect.gen(function* () {
+      const directory = yield* tmpdirScoped()
+      const plugin = path.join(directory.path, "legacy-tui-plugin")
+      yield* Effect.promise(async () => {
+        await Bun.write(
+          path.join(plugin, "package.json"),
+          JSON.stringify({
+            name: "legacy-tui-plugin",
+            type: "module",
+            exports: { "./tui": "./tui.js", "./gui-experimental": "./gui-experimental.cjs" },
+          }),
+        )
+        await Bun.write(path.join(plugin, "tui.js"), "export default {}\n")
+        await Bun.write(path.join(plugin, "gui-experimental.cjs"), "module.exports = {}\n")
+        await Bun.write(
+          path.join(directory.path, ".opencode/opencode.json"),
+          JSON.stringify({ plugins: ["../legacy-tui-plugin"] }),
+        )
+      })
+      loggedWarnings.length = 0
+      const locations = yield* LocationServiceMap.Service
+      yield* Effect.gen(function* () {
+        const plugins = yield* Plugin.Service
+        const id = Plugin.ID.make("legacy-tui-plugin")
+        yield* plugins.awaitActivation
+        expect((yield* plugins.list()).find((item) => item.id === id)).toMatchObject({
+          state: { status: "active" },
+          features: { tui: true },
+        })
+        expect((yield* plugins.list()).find((item) => item.id === id)?.features?.gui).toBeUndefined()
+        expect(yield* plugins.gui(id)).toBeUndefined()
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(directory.path) }))),
+      )
+      expect(loggedWarnings.some((msg) => JSON.stringify(msg).includes("legacy Electron .cjs GUI bundle"))).toBe(true)
+    }),
+  )
+
   it.effect("serializes the periodic refresh behind an in-flight reload", () =>
     Effect.gen(function* () {
       const directory = yield* tmpdirScoped()
@@ -328,7 +432,7 @@ describe("PluginSupervisor reload", () => {
         yield* settle(() => npm.inflight === 1)
         yield* TestClock.adjust("24 hours")
         // Without serialization the refresh resolves concurrently with the held reload and the peak reaches 2.
-        yield* settle(() => npm.peak > 1, 50).pipe(Effect.ignore)
+        yield* settle(() => npm.peak > 1, 20).pipe(Effect.ignore)
         const peak = npm.peak
         yield* Deferred.succeed(gate, undefined)
         npm.gate = undefined

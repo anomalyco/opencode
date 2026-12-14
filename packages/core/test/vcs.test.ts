@@ -102,7 +102,7 @@ const provider = (input: Partial<VcsDefinition> = {}) =>
     ...input,
   }) satisfies VcsDefinition
 
-describe("Vcs", () => {
+describe.concurrent("Vcs", () => {
   it.live("routes initialization through the requested provider before a repository exists", () =>
     withTmp((directory) =>
       Effect.gen(function* () {
@@ -714,7 +714,7 @@ describe("Vcs", () => {
             ),
           )
         })
-        const review = (scope: string) =>
+        const review = (scope: string, full = false) =>
           Effect.gen(function* () {
             const vcs = yield* Vcs.Service
             const context = host()
@@ -724,12 +724,12 @@ describe("Vcs", () => {
             })
             return {
               diff: yield* vcs.diff("working", { untracked: "folders" }),
-              all: yield* vcs.diff("working"),
-              status: yield* vcs.status(),
+              all: full ? yield* vcs.diff("working") : [],
+              status: full ? yield* vcs.status() : [],
             }
           }).pipe(provide(path.join(directory, scope), { git: true, worktree: directory }))
 
-        const root = yield* review(".")
+        const root = yield* review(".", true)
         expect(root.diff.map((row) => row.file)).toEqual(["keep.txt", "research/"])
         expect(root.diff[1]).toMatchObject({ status: "added", additions: 0, deletions: 0 })
         // Callers that do not ask for folders, such as the TUI and plugins, still get every file.

@@ -1,5 +1,4 @@
-import { Message } from "@opencode/ai/effect"
-import { LLMClient, RequestExecutor } from "@opencode/ai/route"
+import { ai, AI, Message } from "@opencode/ai/effect"
 import { Agent } from "@opencode/core/agent"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
@@ -35,7 +34,8 @@ const polling = { times: 100, schedule: Schedule.spaced("1 millis") }
 const expiredOAuth = (account: string, refresh = "refresh") =>
   Credential.OAuth.make({ type: "oauth", methodID, access: "expired", refresh, expires: 1, metadata: { account } })
 
-const fixture = Effect.fn(function* () {
+// `settings` stands in for the provider's config, which also enables it.
+const fixture = Effect.fn(function* (settings?: Provider.Settings) {
   const requests: Request[] = []
   const replies: Response[] = []
   const http = HttpClient.make((request) =>
@@ -57,7 +57,11 @@ const fixture = Effect.fn(function* () {
   yield* providers.transform((editor) => {
     editor.update(providerID, (provider) => {
       provider.package = "@opencode/ai/providers/openai-compatible"
-      provider.settings = { baseURL: "https://${SNOWFLAKE_ACCOUNT}.snowflakecomputing.com/api/v2/cortex/v1" }
+      provider.settings = {
+        baseURL: "https://${SNOWFLAKE_ACCOUNT}.snowflakecomputing.com/api/v2/cortex/v1",
+        ...settings,
+      }
+      if (settings) provider.activation = "enabled"
     })
     editor.models.update(providerID, modelID, () => {})
   })
@@ -84,15 +88,17 @@ const fixture = Effect.fn(function* () {
       system: [],
       messages: [Message.user("Hello")],
     })
-    return yield* LLMClient.stream(prepared.request, prepared.options).pipe(
-      Stream.runCollect,
-      Effect.provide(LLMClient.layer.pipe(Layer.provide(RequestExecutor.layer), Layer.fresh)),
-      Effect.provideService(HttpClient.HttpClient, http),
-    )
+    return yield* ai
+      .stream(prepared.request, prepared.options)
+      .pipe(
+        Stream.runCollect,
+        Effect.provide(AI.layer.pipe(Layer.fresh)),
+        Effect.provideService(HttpClient.HttpClient, http),
+      )
   }).pipe(Effect.provide(SessionModelRequest.layer), Effect.provide(ModelResolver.layer))
   const stop = Effect.gen(function* () {
     replies.push(Response.json({ message: "Conversation complete", error: {} }, { status: 400 }))
-    expect((yield* send).find((event) => event.type === "finish")?.reason.normalized).toBe("stop")
+    expect((yield* send).find((event) => event.type === "finish")?.reason).toBe("stop")
   })
   const status = (attemptID: Integration.AttemptID) =>
     integrations.oauth
@@ -227,9 +233,7 @@ it.live("uses environment tokens rather than the account identifier and bypasses
           type: "env",
           name: "SNOWFLAKE_CORTEX_TOKEN",
         })
-        expect((yield* test.providers.get(providerID))?.package).toBe(
-          "@opencode/ai/providers/openai-compatible",
-        )
+        expect((yield* test.providers.get(providerID))?.package).toBe("@opencode/ai/providers/openai-compatible")
         expect(yield* test.hooks.has("aisdk", "sdk", providerID)).toBe(false)
 
         yield* test.stop
@@ -246,6 +250,21 @@ it.live("uses environment tokens rather than the account identifier and bypasses
         expect(test.requests[1].url).toBe(`${endpoint}/api/v2/cortex/v1/chat/completions`)
         expect(test.requests[1].headers.get("authorization")).toBe("Bearer env-token")
       }),
+  ),
+)
+
+it.live("sends a configured account and token as the endpoint and key, never in the body", () =>
+  withEnv(env, () =>
+    Effect.gen(function* () {
+      const test = yield* fixture({ account: "myorg-myaccount", token: "configured-pat" })
+      yield* test.stop
+      const request = test.requests[0]
+      expect(request.url).toBe(`${endpoint}/api/v2/cortex/v1/chat/completions`)
+      expect(request.headers.get("authorization")).toBe("Bearer configured-pat")
+      const body = yield* Effect.promise(() => request.json())
+      expect(body).not.toHaveProperty("account")
+      expect(body).not.toHaveProperty("token")
+    }),
   ),
 )
 

@@ -2,8 +2,8 @@
 
 ## TypeScript
 
-Typing `/` lists every reachable keymap command with a slash name, its aliases, and the server's commands,
-sorted, each padded to the longest name plus two (`packages/tui/src/component/prompt/autocomplete.tsx:491-521`).
+Typing `/` lists every reachable keymap command with a slash name, once, and the server's commands, sorted, each
+padded to the longest name or alias plus two (`commands` in `packages/tui/src/component/prompt/autocomplete.tsx`).
 With a managed background service, `service.restart` adds `/restart` (`packages/tui/src/app.tsx:1083-1098`).
 
 ## Rust

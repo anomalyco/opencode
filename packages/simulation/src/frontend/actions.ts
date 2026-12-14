@@ -9,7 +9,7 @@ import {
 } from "@opentui/core/testing"
 import { Effect, Schema } from "effect"
 import { Base64 } from "effect/encoding"
-import { SimulationProtocol } from "../protocol"
+import { SimulationProtocol, Terminal } from "../protocol"
 import { SimulationRenderer } from "./renderer"
 import { SimulationSemantics } from "./semantics"
 
@@ -167,10 +167,10 @@ export const capture = Effect.fn("SimulationActions.capture")(function* (harness
       })),
     })),
     images: captureImages(harness.renderer),
-  } satisfies SimulationProtocol.Frontend.CapturedFrame
+  } satisfies Terminal.CapturedFrame
 })
 
-function captureImages(renderer: CliRenderer): SimulationProtocol.Frontend.CapturedImage[] {
+function captureImages(renderer: CliRenderer): Terminal.CapturedImage[] {
   return all(renderer.root).flatMap((renderable) => {
     if (!(renderable instanceof ImageRenderable) || !renderable.visible || renderable.isDestroyed || !renderable.image)
       return []

@@ -1,7 +1,8 @@
 import { RGBA, TextAttributes, type Renderable } from "@opentui/core"
-import { useTerminalDimensions } from "@opentui/solid"
+import { useTerminalDimensions } from "../util/terminal-dimensions"
 import type { FormAnswer, IntegrationOauthConnectOutput, IntegrationOAuthMethod } from "@opencode/client"
 import * as Open from "@opencode/util/open"
+import { firstAllowedGoModel } from "@opencode/util/go-models"
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js"
 import { useConfig, useNewDesigns } from "../config"
 import { useClient } from "../context/client"
@@ -228,9 +229,11 @@ function DialogGoUpsellConnect(props: { canContinue?: () => boolean; onSubscribe
       dialog.clear()
       return
     }
-    const goModel = (data.location.model.list(location) ?? []).find(
-      (item) => item.providerID === "opencode-go" && item.status !== "deprecated",
-    )
+    const goModel = firstAllowedGoModel(data.location.model.list(location) ?? [], (item) => ({
+      providerID: item.providerID,
+      modelID: item.id,
+      status: item.status,
+    }))
     if (goModel) {
       local.model.set({ providerID: goModel.providerID, modelID: goModel.id }, { recent: true })
       dialog.clear()
