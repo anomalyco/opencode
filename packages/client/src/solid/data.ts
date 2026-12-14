@@ -21,6 +21,7 @@ import type {
   PermissionSavedInfo,
   PermissionRequest,
   PermissionReplyInput,
+  PluginInfo,
   Project,
   ProviderInfo,
   ReferenceInfo,
@@ -115,7 +116,9 @@ type LocationData = {
   mcpServer?: McpServer[]
   mcpResource?: McpResource[]
   model?: ModelInfo[]
+  plugin?: PluginInfo[]
   provider?: ProviderInfo[]
+  catalogReady?: boolean
   reference?: ReferenceInfo[]
   websearch?: WebSearchProvider[]
   // The Go allowance and Console budgets of the OpenCode Console workspace the location is signed in to; null when it
@@ -1571,6 +1574,11 @@ export function createData(config: CreateDataInput) {
       // A catalog change published outside a Location's context (a plugin's deferred registration) carries no
       // location, and the catalog publishes no further event once it settles. It may belong to any Location here.
       const type = event.type
+      if (type === "plugin.updated")
+        Object.keys(store.location).forEach((key) => {
+          const ref = JSON.parse(key) as [string, string | null]
+          refreshPlugins({ directory: ref[0], workspaceID: ref[1] ?? undefined })
+        })
       if (isCatalogEvent(type))
         Object.keys(store.location).forEach((key) => {
           const ref = JSON.parse(key) as [string, string | null]
@@ -1586,6 +1594,9 @@ export function createData(config: CreateDataInput) {
       case "command.updated":
       case "skill.updated":
         refreshCatalog(event.type, location)
+        break
+      case "plugin.updated":
+        refreshPlugins(location)
         break
       case "vcs.branch.updated":
         // The event names only the current branch. Reload the rest: the default branch and provider can change with
@@ -1661,6 +1672,12 @@ export function createData(config: CreateDataInput) {
       case "location.shutdown":
         dormantFlags.add(locationKey(location))
         flags.invalidate(location)
+        bumpCatalog(location)
+        result.location.plugin.invalidate(location)
+        result.location.model.invalidate(location)
+        result.location.provider.invalidate(location)
+        result.location.agent.invalidate(location)
+        result.location.config.invalidate(location)
         break
     }
   }
@@ -1676,6 +1693,80 @@ export function createData(config: CreateDataInput) {
     if (type === "agent.updated") return refreshLocation("agent", result.location.agent, location)
     if (type === "command.updated") return refreshLocation("command", result.location.command, location)
     refreshLocation("skill", result.location.skill, location)
+  }
+
+  const catalogGeneration = new Map<string, number>()
+  function catalogKeys(ref?: LocationRef) {
+    const location = ref ?? defaultLocation()
+    const id = locationKey(location)
+    const canonical = locationKey(canonicalRef(location))
+    return canonical === id ? [id] : [id, canonical]
+  }
+  function currentCatalogGeneration(ref?: LocationRef) {
+    const location = ref ?? defaultLocation()
+    return catalogGeneration.get(locationKey(location)) ?? 0
+  }
+  function bumpCatalog(ref?: LocationRef, options?: { clear?: boolean }) {
+    const clear = options?.clear ?? true
+    for (const key of catalogKeys(ref)) {
+      catalogGeneration.set(key, (catalogGeneration.get(key) ?? 0) + 1)
+      if (clear && store.location[key]?.catalogReady) setStore("location", key, { catalogReady: false })
+    }
+  }
+  function settleCatalog(ref?: LocationRef, expectedGeneration?: number) {
+    const location = ref ?? defaultLocation()
+    const id = locationKey(location)
+    if (expectedGeneration !== undefined && currentCatalogGeneration(location) !== expectedGeneration) return false
+    const entry = store.location[id]
+    const ready =
+      entry?.model !== undefined &&
+      entry.agent !== undefined &&
+      entry.config !== undefined &&
+      entry.plugin !== undefined &&
+      entry.plugin.length > 0
+    if (!ready) return false
+    for (const key of catalogKeys(location)) {
+      setStore("location", key, { catalogReady: true })
+    }
+    return true
+  }
+
+  function refreshPlugins(location: LocationRef) {
+    if (!hasLocation("plugin", location)) return
+    const unsettled = store.location[locationKey(location)]?.catalogReady !== true
+    const loadModel = unsettled || hasLocation("model", location)
+    const loadProvider = hasLocation("provider", location)
+    const loadAgent = unsettled || hasLocation("agent", location)
+    const loadConfig = unsettled || hasLocation("config", location)
+    bumpCatalog(location, { clear: false })
+    const gen = currentCatalogGeneration(location)
+    result.location.plugin.invalidate(location)
+    refresh(async () => {
+      // Read the updated plugin inventory first; once plugins are active, refresh the catalog
+      // lists against that post-activation state before marking the location catalog ready.
+      await result.location.plugin.sync(location)
+      const plugins = result.location.plugin.list(location)
+      if (!plugins || plugins.length === 0) return
+      const catalog: Promise<void>[] = []
+      if (loadModel) {
+        result.location.model.invalidate(location)
+        catalog.push(result.location.model.sync(location))
+      }
+      if (loadProvider) {
+        result.location.provider.invalidate(location)
+        catalog.push(result.location.provider.sync(location))
+      }
+      if (loadAgent) {
+        result.location.agent.invalidate(location)
+        catalog.push(result.location.agent.sync(location))
+      }
+      if (loadConfig) {
+        result.location.config.invalidate(location)
+        catalog.push(result.location.config.sync(location))
+      }
+      if (catalog.length) await Promise.all(catalog)
+      settleCatalog(location, gen)
+    })
   }
 
   function refreshLocation<Field extends keyof LocationData>(
@@ -2534,6 +2625,7 @@ export function createData(config: CreateDataInput) {
       },
       invalidate(ref?: LocationRef) {
         const location = ref ?? defaultLocation()
+        bumpCatalog(location)
         sync.invalidate(`location:${locationKey(location)}`)
         result.location.vcs.invalidate(location)
         result.location.agent.invalidate(location)
@@ -2543,12 +2635,22 @@ export function createData(config: CreateDataInput) {
         result.location.mcp.server.invalidate(location)
         result.location.mcp.resource.invalidate(location)
         result.location.model.invalidate(location)
+        result.location.plugin.invalidate(location)
         result.location.provider.invalidate(location)
         result.location.reference.invalidate(location)
         result.location.skill.invalidate(location)
         flags.invalidate(location)
         result.shell.invalidate(location)
         result.session.form.invalidate("global", location)
+      },
+      catalogReady(ref?: LocationRef) {
+        return store.location[locationKey(ref ?? defaultLocation())]?.catalogReady === true
+      },
+      catalogGeneration(ref?: LocationRef) {
+        return currentCatalogGeneration(ref)
+      },
+      settleCatalog(ref?: LocationRef, expectedGeneration?: number) {
+        return settleCatalog(ref, expectedGeneration)
       },
       vcs: { info: vcs.list, sync: vcs.sync, invalidate: vcs.invalidate },
       flag(key: string, ref?: LocationRef) {
@@ -2558,10 +2660,14 @@ export function createData(config: CreateDataInput) {
       usage: { limits: usageLimits.list, sync: usageLimits.sync, invalidate: usageLimits.invalidate },
       agent: locationResource("agent", (location) => api().agent.list({ location })),
       command: locationResource("command", (location) => api().command.list({ location })),
-      config: locationResource("config", async (location) => ({
-        location: { directory: location.directory },
-        data: await api().config.get({ location }),
-      })),
+      config: locationResource(
+        "config",
+        async (location) => ({
+          location: { directory: location.directory },
+          data: await api().config.get({ location }),
+        }),
+        { alias: true },
+      ),
       integration: locationResource("integration", (location) => api().integration.list({ location })),
       mcp: {
         server: locationResource("mcpServer", (location) => api().mcp.list({ location })),
@@ -2571,6 +2677,7 @@ export function createData(config: CreateDataInput) {
         }),
       },
       model: locationResource("model", (location) => api().model.list({ location }), { alias: true }),
+      plugin: locationResource("plugin", (location) => api().plugin.list({ location }), { alias: true }),
       provider: locationResource("provider", (location) => api().provider.list({ location }), { alias: true }),
       reference: locationResource("reference", (location) => api().reference.list({ location })),
       websearch: {
@@ -2591,6 +2698,10 @@ export function createData(config: CreateDataInput) {
   createEffect(() => {
     if (config.connection?.status() === "connected") return
     sync.invalidate()
+    for (const key of Object.keys(store.location)) {
+      catalogGeneration.set(key, (catalogGeneration.get(key) ?? 0) + 1)
+      if (store.location[key]?.catalogReady) setStore("location", key, { catalogReady: false })
+    }
   })
 
   onCleanup(
