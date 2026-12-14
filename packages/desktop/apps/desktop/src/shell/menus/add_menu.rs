@@ -196,6 +196,7 @@ impl AddMenu {
 
     /// Approximate heap bytes retained by parked draft shell modes (`Slash`'s internal command
     /// slots and projection buffers live inside `features/composer-input`).
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn estimated_bytes(&self) -> usize {
         let mut total = self
             .parked

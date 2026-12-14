@@ -3,16 +3,22 @@
 //! stripping, and deduplicated `Heard` heap accounting for `memory.breakdown`.
 
 use std::cell::Cell;
+#[cfg(feature = "perf-monitor")]
 use std::collections::HashSet;
+#[cfg(feature = "perf-monitor")]
 use std::rc::Rc;
 use std::sync::Arc;
 
-use opencode_kit::client::{EventLocation, Incoming, PreparedToolEvent};
+#[cfg(feature = "perf-monitor")]
+use opencode_kit::client::Incoming;
+use opencode_kit::client::{EventLocation, PreparedToolEvent};
 use opencode_kit::model::PreparedToolProgress;
 use serde_json::{Map, Value};
 
 use super::{Done, Heard, StreamEvent};
-use crate::{App, Source, pickers};
+#[cfg(feature = "perf-monitor")]
+use crate::pickers;
+use crate::{App, Source};
 
 const LARGE_RAW_META_DROP_BYTES: usize = 64 * 1024;
 
@@ -56,6 +62,7 @@ impl RawToolProgress {
         Some(Value::Object(map))
     }
 
+    #[cfg(feature = "perf-monitor")]
     fn heap_bytes_dedup(&self, seen: &mut HashSet<usize>) -> usize {
         let meta = self.raw_metadata.as_ref().map_or(0, |arc| {
             if seen.insert(Arc::as_ptr(arc).cast::<()>() as usize) {
@@ -96,6 +103,7 @@ impl RawPreparedTool {
         self.0.as_ref()?.materialize_full_data()
     }
 
+    #[cfg(feature = "perf-monitor")]
     fn heap_bytes_dedup(&self, seen: &mut HashSet<usize>) -> usize {
         std::mem::size_of::<Self>().saturating_add(
             self.0
@@ -416,6 +424,7 @@ pub(super) fn strip_tool_progress_metadata(data: &mut Value, keep_meta: bool) {
     }
 }
 
+#[cfg(feature = "perf-monitor")]
 impl Heard {
     /// Approximate heap bytes owned by this applied stream item (excluding `Rc` header).
     fn heap_bytes_dedup(&self, seen: &mut HashSet<usize>) -> usize {
@@ -472,6 +481,7 @@ impl Heard {
 }
 
 /// Deduplicated heap bytes for one `Rc<Heard>` across `Member::heard` and `STREAM_BACKLOG`.
+#[cfg(feature = "perf-monitor")]
 pub(crate) fn rc_heard_bytes(h: &Rc<Heard>, seen: &mut HashSet<usize>) -> usize {
     if seen.insert(Rc::as_ptr(h) as usize) {
         std::mem::size_of::<Heard>().saturating_add(h.heap_bytes_dedup(seen))

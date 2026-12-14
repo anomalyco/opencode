@@ -323,6 +323,7 @@ pub(crate) fn prune_expired() {
 }
 
 /// Approximate heap bytes retained by the process-wide GitHub PR metadata cache.
+#[cfg(feature = "perf-monitor")]
 pub(crate) fn estimated_bytes() -> usize {
     let Ok(guard) = cache().try_lock() else {
         return 0;

@@ -122,6 +122,7 @@ pub struct PdfPreviews;
 impl PdfPreviews {
     /// Approximate heap bytes retained by active PDF preview registrations and the loopback PDF
     /// server (excluding PDF payloads already accounted under `app.files.docs`).
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn estimated_bytes(&self) -> usize {
         #[cfg(target_arch = "wasm32")]
         {
