@@ -61,7 +61,9 @@ fn output_paths(text: &str) -> Vec<String> {
     }
     if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed) {
         let mut out = Vec::new();
-        for key in ["path", "file", "output", "url", "paths", "files", "outputs", "urls"] {
+        for key in [
+            "path", "file", "output", "url", "paths", "files", "outputs", "urls",
+        ] {
             match map.get(key) {
                 Some(Value::String(s)) if is_local_media(s) => out.push(s.clone()),
                 Some(Value::Array(items)) => {
@@ -106,10 +108,11 @@ pub fn saved_paths(kind: MediaTag, metadata_raw: &str, output_text: &str) -> Vec
                 .and_then(Value::as_array)
                 .map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>())
         {
-            let mimes = map
-                .get("mimeTypes")
-                .and_then(Value::as_array)
-                .map(|a| a.iter().map(|m| m.as_str().unwrap_or("")).collect::<Vec<_>>());
+            let mimes = map.get("mimeTypes").and_then(Value::as_array).map(|a| {
+                a.iter()
+                    .map(|m| m.as_str().unwrap_or(""))
+                    .collect::<Vec<_>>()
+            });
             let mime_kind = |m: &str| match m.split(';').next().unwrap_or("") {
                 m if m.starts_with("image/") => Some(MediaTag::Image),
                 m if m.starts_with("video/") => Some(MediaTag::Video),
@@ -122,15 +125,18 @@ pub fn saved_paths(kind: MediaTag, metadata_raw: &str, output_text: &str) -> Vec
                 .filter(|(i, p)| {
                     !p.contains("://")
                         && (inline_media_tag(p) == Some(kind)
-                            || mimes
-                                .as_ref()
-                                .is_some_and(|m| mime_kind(m.get(*i).copied().unwrap_or("")) == Some(kind)))
+                            || mimes.as_ref().is_some_and(|m| {
+                                mime_kind(m.get(*i).copied().unwrap_or("")) == Some(kind)
+                            }))
                 })
                 .map(|(_, p)| (*p).to_owned())
                 .collect();
         }
         if out.is_empty()
-            && let Some(path) = map.get("path").and_then(Value::as_str).filter(|p| is_local_media(p))
+            && let Some(path) = map
+                .get("path")
+                .and_then(Value::as_str)
+                .filter(|p| is_local_media(p))
         {
             out.push(path.to_owned());
         }
@@ -191,7 +197,9 @@ pub fn job_stamp<S: TimelineHost>(s: &S, name: &str, payload: &ToolPayload) -> O
         Some(job) => {
             true.hash(&mut h);
             if let Some(p) = job.progress.as_ref() {
-                [p.progress, p.total, p.eta_seconds].map(|v| v.map(f64::to_bits)).hash(&mut h);
+                [p.progress, p.total, p.eta_seconds]
+                    .map(|v| v.map(f64::to_bits))
+                    .hash(&mut h);
                 (&p.message, &p.phase, &p.previews).hash(&mut h);
             }
         }
@@ -239,7 +247,9 @@ struct Render {
 
 fn render_from_job(job: &JobProgress, input: &Value) -> Render {
     let progress = match (job.progress, job.total) {
-        (Some(p), Some(t)) if p.is_finite() && t.is_finite() && t > 0.0 => Some((p / t).clamp(0.0, 1.0) as f32),
+        (Some(p), Some(t)) if p.is_finite() && t.is_finite() && t > 0.0 => {
+            Some((p / t).clamp(0.0, 1.0) as f32)
+        }
         (Some(p), None) if p.is_finite() && p >= 0.0 => {
             let norm = if p > 1.0 { p / 100.0 } else { p };
             Some(norm.clamp(0.0, 1.0) as f32)
@@ -259,7 +269,9 @@ fn render_from_job(job: &JobProgress, input: &Value) -> Render {
         window: None,
         total_windows: None,
         rendered_s: None,
-        duration_s: input["duration"].as_f64().filter(|v| v.is_finite() && *v > 0.0),
+        duration_s: input["duration"]
+            .as_f64()
+            .filter(|v| v.is_finite() && *v > 0.0),
         eta_s: job.eta_seconds.filter(|v| v.is_finite() && *v >= 0.0),
         phase: job.phase.clone(),
         refine_step: None,
@@ -279,7 +291,8 @@ fn render_progress(raw: &str, input: &Value) -> Render {
     };
     let whole = |keys: &[&str]| {
         let obj = obj?;
-        keys.iter().find_map(|k| obj.get(*k).and_then(Value::as_u64))
+        keys.iter()
+            .find_map(|k| obj.get(*k).and_then(Value::as_u64))
     };
     let text_field = |keys: &[&str]| {
         let obj = obj?;
@@ -290,7 +303,11 @@ fn render_progress(raw: &str, input: &Value) -> Render {
             .map(str::to_owned)
     };
     let previews = obj
-        .and_then(|o| ["previews", "previewUrls", "preview_urls"].iter().find_map(|k| o.get(*k).and_then(Value::as_array)))
+        .and_then(|o| {
+            ["previews", "previewUrls", "preview_urls"]
+                .iter()
+                .find_map(|k| o.get(*k).and_then(Value::as_array))
+        })
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
@@ -314,8 +331,11 @@ fn render_progress(raw: &str, input: &Value) -> Render {
         window: whole(&["window"]),
         total_windows: whole(&["totalWindows", "total_windows"]),
         rendered_s: num(&["renderedSeconds", "rendered_s"]),
-        duration_s: num(&["durationSeconds", "duration_s"])
-            .or_else(|| input["duration"].as_f64().filter(|v| v.is_finite() && *v > 0.0)),
+        duration_s: num(&["durationSeconds", "duration_s"]).or_else(|| {
+            input["duration"]
+                .as_f64()
+                .filter(|v| v.is_finite() && *v > 0.0)
+        }),
         eta_s: num(&["etaSeconds", "eta_s"]),
         phase: text_field(&["phase"]),
         refine_step: whole(&["refineStep", "refine_step"]),
@@ -337,33 +357,48 @@ fn prompt_of(c: &Call) -> Option<String> {
         .lines()
         .next()?
         .trim();
-    let mut cut = line.char_indices().nth(100).map_or(line, |(at, _)| &line[..at]);
+    let mut cut = line
+        .char_indices()
+        .nth(100)
+        .map_or(line, |(at, _)| &line[..at]);
     if cut.len() < line.len() {
         cut = cut.trim_end();
     }
-    (!cut.is_empty()).then(|| format!("{cut}{}", if cut.len() < line.len() { "\u{2026}" } else { "" }))
+    (!cut.is_empty()).then(|| {
+        format!(
+            "{cut}{}",
+            if cut.len() < line.len() {
+                "\u{2026}"
+            } else {
+                ""
+            }
+        )
+    })
+}
+
+#[inline(never)]
+fn turn_prose_media_in(t: &opencode_kit::model::Transcript, call_id: &str) -> Option<Vec<String>> {
+    let idx = t.messages.iter().position(|m| match m {
+        Message::Assistant(a) => a
+            .parts
+            .iter()
+            .any(|part| matches!(part, Part::Tool(tp) if &*tp.id == call_id)),
+        Message::Note { step, .. } => step
+            .parts
+            .iter()
+            .any(|part| matches!(part, Part::Tool(tp) if &*tp.id == call_id)),
+        _ => false,
+    })?;
+    let range = crate::media::turn::turn_range(t, idx);
+    Some(crate::media::turn::turn_media(&t.messages[range], "", &[]))
 }
 
 /// Media paths already named in assistant prose of the same turn, used to suppress duplicate
 /// tool-row media when `Dedupe::Reply` is enabled.
 fn turn_prose_media<S: TimelineHost>(s: &S, session: &str, call_id: &str) -> Vec<String> {
-    s.with_transcript(session, |t| {
-        let idx = t.messages.iter().position(|m| match m {
-            Message::Assistant(a) => a
-                .parts
-                .iter()
-                .any(|part| matches!(part, Part::Tool(tp) if &*tp.id == call_id)),
-            Message::Note { step, .. } => step
-                .parts
-                .iter()
-                .any(|part| matches!(part, Part::Tool(tp) if &*tp.id == call_id)),
-            _ => false,
-        })?;
-        let range = crate::media::turn::turn_range(t, idx);
-        Some(crate::media::turn::turn_media(&t.messages[range], "", &[]))
-    })
-    .flatten()
-    .unwrap_or_default()
+    s.with_transcript(session, |t| turn_prose_media_in(t, call_id))
+        .flatten()
+        .unwrap_or_default()
 }
 
 fn filtered_paths<S: TimelineHost>(s: &S, cx: &Ctx, c: &Call, kind: MediaTag) -> Vec<String> {
@@ -398,11 +433,21 @@ pub fn tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
         MediaTag::Audio => opencode_i18n::t!("rune.mediaTool.speech"),
     };
     let d = Display::of(s, cx, c, false);
-    let t = Trigger { title: title.into(), subtitle: prompt_of(c), ..Default::default() };
+    let t = Trigger {
+        title: title.into(),
+        subtitle: prompt_of(c),
+        ..Default::default()
+    };
     let card = still(trigger(s, p, cx, c, d, t, Press::None, None));
     let job = live_job(s, c);
     if busy(c.status, cx.live) || job.is_some() {
-        return card.child(running_body(s, p, c, kind, job.as_ref().and_then(|j| j.progress.as_ref())));
+        return card.child(running_body(
+            s,
+            p,
+            c,
+            kind,
+            job.as_ref().and_then(|j| j.progress.as_ref()),
+        ));
     }
     match finished_body(s, p, &cx, c, kind) {
         Some(done) => card.child(done),
@@ -410,38 +455,84 @@ pub fn tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
     }
 }
 
-/// Monochrome live progress card. Visual renders (`Video`, `Image`) reserve a fixed 16:9 slot
-/// from frame 0 so progress updates and previews never cause vertical layout shift; generic
-/// [`JobProgress`] labels and `eta_s` roll through Rune's tabular odometer.
-fn running_body<S: TimelineHost>(s: &S, p: &Pal, c: &Call, kind: MediaTag, job_progress: Option<&JobProgress>) -> El {
-    let meta = c.payload.raw_metadata();
-    let input = c.payload.input();
-    let r = match job_progress {
-        Some(jp) => render_from_job(jp, &input),
-        None => render_progress(&meta, &input),
-    };
-    let avail = crate::genui::width(s);
-    let slot_w = if avail > 0.0 { avail.min(SLOT_MAX_W).max(SLOT_MIN_W.min(avail)) } else { SLOT_MAX_W }.round();
+#[inline(never)]
+fn preview_button_face(p: &Pal, url: &str) -> El {
+    let label = opencode_i18n::t!("rune.mediaTool.render.preview");
+    el().key("preview-btn")
+        .role("button")
+        .h(24.0)
+        .px(10.0)
+        .center_y()
+        .radius(5.0)
+        .fill(p.layer3)
+        .hover(p.hover)
+        .press(p.pressed)
+        .box_shadow(Pal::ring_in(p.border))
+        .focusable(true)
+        .focus_default(p)
+        .label(label)
+        .help(url.to_owned())
+        .child(text(label.to_owned()).font(UI_SMALL).color(p.text))
+}
+
+#[inline(never)]
+fn running_body_frame(
+    p: &Pal,
+    call_id: &str,
+    kind: MediaTag,
+    r: &Render,
+    avail: f32,
+    preview_btn: Option<El>,
+) -> El {
+    let slot_w = if avail > 0.0 {
+        avail.min(SLOT_MAX_W).max(SLOT_MIN_W.min(avail))
+    } else {
+        SLOT_MAX_W
+    }
+    .round();
     let slot_h = (slot_w * 9.0 / 16.0).round();
 
-    let mut meta_left = row().key("meta-left").gap(10.0).center_y().shrink().min_w(0.0);
+    let mut meta_left = row()
+        .key("meta-left")
+        .gap(10.0)
+        .center_y()
+        .shrink()
+        .min_w(0.0);
     let mut has_left = false;
 
     if let Some(msg) = &r.message {
         has_left = true;
         let child = match r.message_value {
-            Some(val) => odometer(format!("media-msg-{}", c.id), msg.clone(), val, UI_SMALL, p.muted),
+            Some(val) => odometer(
+                format!("media-msg-{call_id}"),
+                msg.clone(),
+                val,
+                UI_SMALL,
+                p.muted,
+            ),
             None => text(msg.clone()).font(UI_SMALL).color(p.muted),
         };
         meta_left = meta_left.child(child);
     } else {
-        let refining = r.phase.as_deref().is_some_and(|ph| ph.eq_ignore_ascii_case("refining"));
+        let refining = r
+            .phase
+            .as_deref()
+            .is_some_and(|ph| ph.eq_ignore_ascii_case("refining"));
         if refining && let (Some(step), Some(total)) = (r.refine_step, r.refine_total) {
             has_left = true;
-            let label = opencode_i18n::t!("rune.mediaTool.render.refiningStep", step = step, total = total).to_string();
-            meta_left = meta_left.child(
-                odometer(format!("media-refine-{}", c.id), label, step as f64, UI_SMALL, p.muted),
-            );
+            let label = opencode_i18n::t!(
+                "rune.mediaTool.render.refiningStep",
+                step = step,
+                total = total
+            )
+            .to_string();
+            meta_left = meta_left.child(odometer(
+                format!("media-refine-{call_id}"),
+                label,
+                step as f64,
+                UI_SMALL,
+                p.muted,
+            ));
         } else if refining {
             has_left = true;
             meta_left = meta_left.child(
@@ -451,10 +542,16 @@ fn running_body<S: TimelineHost>(s: &S, p: &Pal, c: &Call, kind: MediaTag, job_p
             );
         } else if let (Some(w), Some(total)) = (r.window, r.total_windows) {
             has_left = true;
-            let label = opencode_i18n::t!("rune.mediaTool.render.window", window = w, total = total).to_string();
-            meta_left = meta_left.child(
-                odometer(format!("media-win-{}", c.id), label, w as f64, UI_SMALL, p.muted),
-            );
+            let label =
+                opencode_i18n::t!("rune.mediaTool.render.window", window = w, total = total)
+                    .to_string();
+            meta_left = meta_left.child(odometer(
+                format!("media-win-{call_id}"),
+                label,
+                w as f64,
+                UI_SMALL,
+                p.muted,
+            ));
         }
 
         if let Some(now) = r.rendered_s {
@@ -464,9 +561,13 @@ fn running_body<S: TimelineHost>(s: &S, p: &Pal, c: &Call, kind: MediaTag, job_p
                 Some(total) => format!("{secs}s / {}s", whole_s(total)),
                 None => format!("{secs}s"),
             };
-            meta_left = meta_left.child(
-                odometer(format!("media-rendered-{}", c.id), label, secs as f64, UI_SMALL, p.text),
-            );
+            meta_left = meta_left.child(odometer(
+                format!("media-rendered-{call_id}"),
+                label,
+                secs as f64,
+                UI_SMALL,
+                p.text,
+            ));
         }
     }
 
@@ -474,7 +575,13 @@ fn running_body<S: TimelineHost>(s: &S, p: &Pal, c: &Call, kind: MediaTag, job_p
         let fallback = match r.progress {
             Some(frac) => {
                 let pct = (frac * 100.0).round() as u64;
-                odometer(format!("media-pct-{}", c.id), format!("{pct}%"), pct as f64, UI_SMALL, p.muted)
+                odometer(
+                    format!("media-pct-{call_id}"),
+                    format!("{pct}%"),
+                    pct as f64,
+                    UI_SMALL,
+                    p.muted,
+                )
             }
             None => text(opencode_i18n::t!("rune.mediaTool.render.rendering").to_string())
                 .font(UI_SMALL)
@@ -483,13 +590,23 @@ fn running_body<S: TimelineHost>(s: &S, p: &Pal, c: &Call, kind: MediaTag, job_p
         meta_left = meta_left.child(fallback);
     }
 
-    let mut meta_bar = row().key("meta").w_full().gap(10.0).center_y().justify_between().child(meta_left);
+    let mut meta_bar = row()
+        .key("meta")
+        .w_full()
+        .gap(10.0)
+        .center_y()
+        .justify_between()
+        .child(meta_left);
     if let Some(eta) = r.eta_s {
         let secs = whole_s(eta);
         let eta_label = opencode_i18n::t!("rune.mediaTool.render.eta", seconds = secs).to_string();
-        meta_bar = meta_bar.child(
-            odometer_end(format!("media-eta-{}", c.id), eta_label, secs as f64, UI_SMALL, p.muted),
-        );
+        meta_bar = meta_bar.child(odometer_end(
+            format!("media-eta-{call_id}"),
+            eta_label,
+            secs as f64,
+            UI_SMALL,
+            p.muted,
+        ));
     }
 
     let frac = r.progress.unwrap_or(0.0);
@@ -499,29 +616,14 @@ fn running_body<S: TimelineHost>(s: &S, p: &Pal, c: &Call, kind: MediaTag, job_p
         .h(3.0)
         .radius(1.5)
         .fill(p.layer3)
-        .child(el().key("fill").h(3.0).w_frac(frac).radius(1.5).fill(p.muted).inert());
-
-    let preview_btn = r.previews.last().map(|url| {
-        let label = opencode_i18n::t!("rune.mediaTool.render.preview");
-        let target = url.clone();
-        el()
-            .key("preview-btn")
-            .role("button")
-            .h(24.0)
-            .px(10.0)
-            .center_y()
-            .radius(5.0)
-            .fill(p.layer3)
-            .hover(p.hover)
-            .press(p.pressed)
-            .box_shadow(Pal::ring_in(p.border))
-            .focusable(true)
-            .focus_default(p)
-            .label(label)
-            .help(url.clone())
-            .on_press(move |s: &mut S, tx: &mut Tx| s.open_link(&target, tx))
-            .child(text(label.to_owned()).font(UI_SMALL).color(p.text))
-    });
+        .child(
+            el().key("fill")
+                .h(3.0)
+                .w_frac(frac)
+                .radius(1.5)
+                .fill(p.muted)
+                .inert(),
+        );
 
     if kind == MediaTag::Audio {
         let compact = col()
@@ -541,14 +643,20 @@ fn running_body<S: TimelineHost>(s: &S, p: &Pal, c: &Call, kind: MediaTag, job_p
     let center_label = match r.progress {
         Some(f) if f > 0.0 => {
             let pct = (f * 100.0).round() as u64;
-            odometer(format!("media-stage-pct-{}", c.id), format!("{pct}%"), pct as f64, UI, p.muted)
+            odometer(
+                format!("media-stage-pct-{call_id}"),
+                format!("{pct}%"),
+                pct as f64,
+                UI,
+                p.muted,
+            )
         }
         _ => text(opencode_i18n::t!("rune.mediaTool.render.rendering").to_string())
             .font(UI)
             .color(p.faint),
     };
 
-    let mut stage = col()
+    let stage = col()
         .key("stage-16x9")
         .w(slot_w)
         .h(slot_h)
@@ -565,17 +673,56 @@ fn running_body<S: TimelineHost>(s: &S, p: &Pal, c: &Call, kind: MediaTag, job_p
                 .justify_end()
                 .children(preview_btn),
         )
-        .child(el().key("stage-center").w_full().center().child(center_label))
-        .child(col().key("stage-foot").w_full().gap(6.0).child(meta_bar).child(track));
-
-    // Keep the outer wrapper tight around the fixed 16:9 frame.
-    stage = stage.shrink();
+        .child(
+            el().key("stage-center")
+                .w_full()
+                .center()
+                .child(center_label),
+        )
+        .child(
+            col()
+                .key("stage-foot")
+                .w_full()
+                .gap(6.0)
+                .child(meta_bar)
+                .child(track),
+        )
+        .shrink();
     body(stage, true, 8.0)
+}
+
+/// Monochrome live progress card. Visual renders (`Video`, `Image`) reserve a fixed 16:9 slot
+/// from frame 0 so progress updates and previews never cause vertical layout shift; generic
+/// [`JobProgress`] labels and `eta_s` roll through Rune's tabular odometer.
+fn running_body<S: TimelineHost>(
+    s: &S,
+    p: &Pal,
+    c: &Call,
+    kind: MediaTag,
+    job_progress: Option<&JobProgress>,
+) -> El {
+    let meta = c.payload.raw_metadata();
+    let input = c.payload.input();
+    let r = match job_progress {
+        Some(jp) => render_from_job(jp, &input),
+        None => render_progress(&meta, &input),
+    };
+    let preview_btn = r.previews.last().map(|url| {
+        let target = url.clone();
+        preview_button_face(p, url).on_press(move |s: &mut S, tx: &mut Tx| s.open_link(&target, tx))
+    });
+    running_body_frame(p, c.id, kind, &r, crate::genui::width(s), preview_btn)
 }
 
 /// Hands completed image/video/audio files directly to the unified [`crate::media::gallery`]
 /// renderer after deduplicating against prose mentions in the same turn.
-fn finished_body<S: TimelineHost>(s: &S, p: &Pal, cx: &Ctx, c: &Call, kind: MediaTag) -> Option<El> {
+fn finished_body<S: TimelineHost>(
+    s: &S,
+    p: &Pal,
+    cx: &Ctx,
+    c: &Call,
+    kind: MediaTag,
+) -> Option<El> {
     if *c.status != ToolStatus::Completed {
         return None;
     }
@@ -600,9 +747,20 @@ fn finished_body<S: TimelineHost>(s: &S, p: &Pal, cx: &Ctx, c: &Call, kind: Medi
         width,
         false,
         None,
-    ).unwrap_or_else(|| {
-        let names: Vec<_> = paths.iter().map(|path| (opencode_kit::path::basename(path).to_owned(), false)).collect();
-        super::lists::loaded_item(s, p, opencode_i18n::t!("rune.mediaTool.saved"), &names, None).w_full()
+    )
+    .unwrap_or_else(|| {
+        let names: Vec<_> = paths
+            .iter()
+            .map(|path| (opencode_kit::path::basename(path).to_owned(), false))
+            .collect();
+        super::lists::loaded_item(
+            s,
+            p,
+            opencode_i18n::t!("rune.mediaTool.saved"),
+            &names,
+            None,
+        )
+        .w_full()
     });
     Some(body(content, true, 8.0))
 }
