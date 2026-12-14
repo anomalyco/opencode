@@ -37,6 +37,11 @@
       "label": "Español"
     },
     {
+      "id": "gl",
+      "tag": "gl",
+      "label": "Galego"
+    },
+    {
       "id": "fr",
       "tag": "fr",
       "label": "Français"

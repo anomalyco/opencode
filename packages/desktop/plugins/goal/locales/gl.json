@@ -1,0 +1,15 @@
+{
+  "requestFailed": "Fallou a solicitude",
+  "active": "Seguindo obxectivo",
+  "paused": "Obxectivo en pausa",
+  "reached": "Obxectivo acadado",
+  "statusActive": "Activo",
+  "statusPaused": "En pausa",
+  "statusFinished": "Rematado",
+  "pause": "Pausar",
+  "resume": "Retomar",
+  "clear": "Limpar",
+  "dismiss": "Descartar",
+  "clearCommand": "Limpar obxectivo",
+  "clearDescription": "Descarta ou limpa o obxectivo da sesión actual"
+}
