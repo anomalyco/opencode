@@ -488,6 +488,9 @@ fn trim_catalog(s: &App, mode: SweepMode) {
     if catalog.has_inactive(&keep) {
         let _ = catalog.prune_inactive(&keep);
     }
+    if catalog.has_parked_costs(active_cell) {
+        let _ = catalog.trim_parked_costs(active_cell);
+    }
 }
 
 fn trim_home_project_sessions(s: &mut App, mode: SweepMode) {

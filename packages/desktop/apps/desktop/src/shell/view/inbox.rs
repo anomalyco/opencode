@@ -71,11 +71,11 @@ pub(crate) fn inbox(s: &App, p: &Pal, inset: (f32, f32)) -> El {
         .w_full()
         .pb(pb)
         .growth(rune::GrowthSpec::default())
-        .virtual_rows(
+        .virtual_rows_key_with(
             n,
             // Most rows are a card and the 2 above it.
             CARD_H + 2.0,
-            move |_: &App, i| keys[i].key(&key_order, &key_drafts, &epoch).into(),
+            move |_: &App, i, emit| keys[i].emit_key(&key_order, &key_drafts, &epoch, emit),
             move |s: &App, i| {
                 let row = el().w_full().pt(space_above(&built, i)).pb(space_below(&built, i)).child(built[i].build(s, &pal, &built_order, &built_drafts, &built_epoch));
                 if matches!(built[i], Line::Card { .. }) { row.transition(super::tab_strip::place_change(*s.appearance_state.reduced_motion)) } else { row }
@@ -309,6 +309,25 @@ impl Line {
             return format!("line-{base}");
         }
         format!("line-{base}@{epoch}")
+    }
+
+    fn emit_key(&self, order: &Order, drafts: &[String], epoch: &str, emit: &mut dyn FnMut(&str)) {
+        let parts: [&str; 4] = match self {
+            Line::Card { g, at, .. } => ["line-", group_id(*g), "\0", &order.rows[*at].key],
+            Line::Header(g) | Line::Toggle(g) => ["line-inbox-", group_id(*g), "-header", ""],
+            Line::Drafts => ["line-inbox-drafts-header", "", "", ""],
+            Line::Draft { at, .. } => ["line-ib-", &drafts[*at], "", ""],
+            Line::More => ["line-inbox-more", "", "", ""],
+            Line::Empty => ["line-inbox-empty", "", "", ""],
+        };
+        let suffix = if epoch.is_empty() { ["", ""] } else { ["@", epoch] };
+        let (mut buf, mut len) = ([0u8; 256], 0usize);
+        for part in parts.into_iter().chain(suffix) {
+            let Some(dst) = len.checked_add(part.len()).and_then(|e| buf.get_mut(len..e)) else { emit(&self.key(order, drafts, epoch)); return; };
+            dst.copy_from_slice(part.as_bytes());
+            len += part.len();
+        }
+        if let Ok(s) = std::str::from_utf8(&buf[..len]) { emit(s); }
     }
 
     fn element_key(&self, order: &Order, drafts: &[String]) -> String {

@@ -32,40 +32,35 @@ fn extend_unique(order: &mut Vec<String>, items: impl IntoIterator<Item = String
 }
 
 impl App {
+    fn has_stale_tab_titles(&self, here: &opencode_kit::servers::ServerKey) -> bool {
+        let sessions = rune::Tracked::untracked(&self.sessions);
+        !sessions.is_empty()
+            && rune::Tracked::untracked(&self.tabs)
+                .iter()
+                .filter(|t| t.kind == TabKind::Session && t.server == *here)
+                .any(|t| {
+                    sessions.iter().rev().find(|s| s.id.as_str() == t.id.as_str()).is_some_and(|s| {
+                        &*s.title != t.title.as_str() || s.directory.as_str() != t.directory.as_str()
+                    })
+                })
+    }
+
     pub(crate) fn save_tabs(&mut self) {
         // Keep titles fresh for sessions outside the loaded list next launch without bumping
         // `Tracked::version(&self.tabs)` when nothing actually changed.
-        let here = crate::servers::runtime::active(self).clone();
-        let sessions = rune::Tracked::untracked(&self.sessions);
-        let has_here_tab = rune::Tracked::untracked(&self.tabs)
-            .iter()
-            .any(|t| t.kind == TabKind::Session && t.server == here);
-        if has_here_tab && !sessions.is_empty() {
-            let by_id: rustc_hash::FxHashMap<&str, (&str, &str)> = sessions
-                .iter()
-                .map(|s| (s.id.as_str(), (&*s.title, s.directory.as_str())))
-                .collect();
-            let any_stale = rune::Tracked::untracked(&self.tabs)
-                .iter()
-                .filter(|t| t.kind == TabKind::Session && t.server == here)
-                .any(|t| {
-                    by_id.get(t.id.as_str()).is_some_and(|&(title, dir)| {
-                        title != t.title.as_str() || dir != t.directory.as_str()
-                    })
-                });
-            if any_stale {
-                for t in self
-                    .tabs
-                    .iter_mut()
-                    .filter(|t| t.kind == TabKind::Session && t.server == here)
-                {
-                    if let Some(&(title, dir)) = by_id.get(t.id.as_str()) {
-                        if t.title.as_str() != title {
-                            title.clone_into(&mut t.title);
-                        }
-                        if t.directory.as_str() != dir {
-                            dir.clone_into(&mut t.directory);
-                        }
+        let here = crate::servers::runtime::active(self);
+        if self.has_stale_tab_titles(here) {
+            let here = here.clone();
+            let sessions = rune::Tracked::untracked(&self.sessions);
+            for t in self.tabs.iter_mut().filter(|t| t.kind == TabKind::Session && t.server == here) {
+                if let Some(s) = sessions.iter().rev().find(|s| s.id.as_str() == t.id.as_str()) {
+                    let title: &str = &s.title;
+                    let dir = s.directory.as_str();
+                    if t.title.as_str() != title {
+                        title.clone_into(&mut t.title);
+                    }
+                    if t.directory.as_str() != dir {
+                        dir.clone_into(&mut t.directory);
                     }
                 }
             }
@@ -92,26 +87,8 @@ impl App {
     /// changed is saved again, so a launch that can't reach the server still names its tabs (it was
     /// saved only when the tabs themselves changed).
     pub(crate) fn note_tab_titles(&mut self) {
-        let here = crate::servers::runtime::active(self).clone();
-        let tabs = rune::Tracked::untracked(&self.tabs);
-        let sessions = rune::Tracked::untracked(&self.sessions);
-        let has_here = tabs.iter().any(|t| t.kind == TabKind::Session && t.server == here);
-        let stale = if has_here && !sessions.is_empty() {
-            let by_id: rustc_hash::FxHashMap<&str, (&str, &str)> = sessions
-                .iter()
-                .map(|s| (s.id.as_str(), (&*s.title, s.directory.as_str())))
-                .collect();
-            tabs.iter()
-                .filter(|t| t.kind == TabKind::Session && t.server == here)
-                .any(|t| {
-                    by_id.get(t.id.as_str()).is_some_and(|&(title, dir)| {
-                        title != t.title.as_str() || dir != t.directory.as_str()
-                    })
-                })
-        } else {
-            false
-        };
-        if stale {
+        let here = crate::servers::runtime::active(self);
+        if self.has_stale_tab_titles(here) {
             self.save_tabs();
         }
     }
