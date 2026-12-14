@@ -227,7 +227,7 @@ pub struct PluginHost {
     pub(crate) pill_vms: Cell<u64>,
     /// Per-window cache of each session's last step with token usage (`services::session`).
     pub(crate) last_usage: RefCell<HashMap<String, services::CachedUsage>>,
-    /// Per-window bulk `Sessions.Changed` / `Dep::Sessions` sweep cache shared across VMs.
+    /// Per-window bounded 8-server LRU `Sessions.Changed` / `Dep::Sessions` sweep cache shared across VMs.
     pub(crate) session_sweep: RefCell<services::CachedSessionSweep>,
     /// Display scale of the panel currently rendering (`ui.terminalSurface`, `ui.browserSurface`).
     pub(crate) panel_scale: PanelScale,

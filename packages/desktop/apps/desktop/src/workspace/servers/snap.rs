@@ -163,9 +163,10 @@ fn inbox_stamp(s: &App, tab: TabSnapStamp) -> InboxSnapStamp {
 }
 
 fn clear_inbox_stamp(s: &App, key: &ServerKey) {
-    let mut map = s.checkout.state_untracked().snap_stamps.inbox.borrow_mut();
-    if !map.is_empty() {
-        map.remove(key);
+    let inbox = &s.checkout.state_untracked().snap_stamps.inbox;
+    let empty = inbox.borrow().is_empty();
+    if !empty {
+        inbox.borrow_mut().remove(key);
     }
 }
 
@@ -229,12 +230,17 @@ pub(super) fn is_parked_stale(
 }
 
 /// Notes the marks of the checked-out server's tabs, and their titles, for while it isn't.
-/// Skips rebuilding tab snapshots when every tracked input matches the last [`TabSnapStamp`].
+/// Skips rebuilding tab snapshots when every tracked input matches the last [`TabSnapStamp`],
+/// and skips `inbox_model::snap` while the window is not in `TabLayout::Inbox`.
 pub(super) fn snap(s: &mut App) {
     let key = s.checkout.slot.active.clone();
     let (_, _, cur_tab) = refresh_tabs(s, &key, tab_stamp(s));
-    crate::inbox_model::snap(s);
-    record_inbox_snap(s, &key, cur_tab);
+    if s.tab_layout() == TabLayout::Inbox {
+        crate::inbox_model::snap(s);
+        record_inbox_snap(s, &key, cur_tab);
+    } else {
+        clear_inbox_stamp(s, &key);
+    }
 }
 
 /// Refreshes tab snapshots when stale and invokes `inbox_model::snap` only when a tracked input
