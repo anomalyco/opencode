@@ -1361,6 +1361,49 @@ describe("OpencodePlugin", () => {
     ),
   )
 
+  for (const status of [200, 503]) {
+    it.effect(`revokes the refresh token on logout and removes the credential (revoke answers ${status})`, () =>
+      Effect.gen(function* () {
+        const credentials = yield* Credential.Service
+        const integrations = yield* Integration.Service
+        const revokes: { url: string; body: Record<string, string> }[] = []
+        const http = HttpClient.make((request) =>
+          HttpClientRequest.toWeb(request).pipe(
+            Effect.orDie,
+            Effect.flatMap((web) => Effect.promise(() => web.text())),
+            Effect.map((body) => {
+              if (!request.url.endsWith("/auth/oauth/revoke"))
+                return HttpClientResponse.fromWeb(request, new Response(null, { status: 404 }))
+              revokes.push({ url: request.url, body: Object.fromEntries(new URLSearchParams(body)) })
+              return HttpClientResponse.fromWeb(request, Response.json({}, { status }))
+            }),
+          ),
+        )
+        const credential = yield* credentials.create({
+          integrationID: Integration.ID.make("opencode"),
+          value: Credential.OAuth.make({
+            type: "oauth",
+            methodID: Integration.MethodID.make("device"),
+            access: "access",
+            refresh: "stored-refresh",
+            expires: Number.MAX_SAFE_INTEGER,
+            metadata: { server: "https://console.example.com" },
+          }),
+        })
+        yield* addPlugin().pipe(Effect.provideService(HttpClient.HttpClient, http))
+        yield* integrations.connection.remove(credential.id)
+
+        expect(revokes).toEqual([
+          {
+            url: "https://console.example.com/auth/oauth/revoke",
+            body: { token: "stored-refresh", token_type_hint: "refresh_token", client_id: "opencode-cli" },
+          },
+        ])
+        expect(yield* credentials.get(credential.id)).toBeUndefined()
+      }),
+    )
+  }
+
   it.effect("activates when the Console accepts the config request but never answers", () =>
     Effect.gen(function* () {
       const credentials = yield* Credential.Service
