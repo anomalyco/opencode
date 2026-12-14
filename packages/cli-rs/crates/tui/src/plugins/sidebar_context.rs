@@ -53,11 +53,13 @@ pub type Model = Option<Snapshot>;
 
 /// What the section last read for its session. It reads the session again only when its info or status changed,
 /// the models when its location changed, and the messages when their list changed or a message changed in place from
-/// the one the last usage came from on (or toggled earlier cache-token history). Its family also counts the busy
-/// subagents, the scripts, and the shells, which it reads again when a location changed.
+/// the one the last usage came from on (or toggled earlier cache-token history). For the prompt footer its family also
+/// counts the busy subagents, the scripts, and the shells, which it reads again when a location changed.
 #[derive(Default)]
 pub struct Last {
     session: String,
+    /// It counts the session's background work, which only the prompt footer shows.
+    counts: bool,
     location: Option<abi::LocationRef>,
     boundary: Option<String>,
     child: bool,
@@ -82,6 +84,11 @@ pub struct Last {
 impl Last {
     pub fn new(session: &str) -> Self {
         Self { session: session.to_owned(), ..Self::default() }
+    }
+
+    /// [`Self::new`] that also counts the session's background work.
+    pub fn counting(session: &str) -> Self {
+        Self { counts: true, ..Self::new(session) }
     }
 
     pub fn session(&self) -> &str {
@@ -115,10 +122,12 @@ impl Last {
         {
             let family = read.family(&self.session);
             // The busy subagents, scripts and shells, counted as Quiet's live line and the session popup count them.
-            let busy = read.setting(&format!("{BUSY}{}", self.session));
-            let count =
-                |at: usize| busy.as_ref().and_then(|busy| busy.get(at)?.as_u64()).map_or(0, |count| count as usize);
-            (self.running, self.scripts, self.shells) = (count(0), count(1), count(2));
+            if self.counts {
+                let busy = read.setting(&format!("{BUSY}{}", self.session));
+                let count =
+                    |at: usize| busy.as_ref().and_then(|busy| busy.get(at)?.as_u64()).map_or(0, |count| count as usize);
+                (self.running, self.scripts, self.shells) = (count(0), count(1), count(2));
+            }
             self.family = family.members.into_iter().map(|member| member.id).collect();
             self.cost = family.cost;
         }

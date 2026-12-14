@@ -773,8 +773,9 @@ pub struct Reads {
     server: RefCell<(Option<Location>, Vec<PluginInfo>)>,
     /// What the last change batch changed, for the plugins.
     batch: RefCell<abi::Changed>,
-    /// The sessions whose transcript the reader scrolled up from its last row, where Quiet's live line is.
-    away: RefCell<std::collections::HashSet<String>>,
+    /// The session whose transcript the reader scrolled up from its last row, where Quiet's live line is: the one
+    /// session view there is.
+    away: RefCell<Option<SessionID>>,
     pub(super) panel: RefCell<Option<super::panel::Live>>,
     /// The plugin dialog surface on screen, which one of the same key changes in place.
     pub(super) surface: RefCell<Option<Rc<super::panel::Body>>>,
@@ -899,7 +900,7 @@ impl abi::Read for Reader<'_> {
                     })
                     .collect(),
                 cost: state.cost(id),
-                shells: state.session_shells(id).len(),
+                shells: state.session_shells(id).count(),
                 scripts: jobs.iter().filter(|job| is_script(job, id)).count(),
             }
         })
@@ -1114,7 +1115,7 @@ impl abi::Read for Reader<'_> {
             if self.built_in.is_none() {
                 return None;
             }
-            return Some(Value::Bool(self.tui.reads.away.borrow().contains(id)));
+            return Some(Value::Bool(self.tui.reads.away.borrow().as_ref().is_some_and(|away| away.as_str() == id)));
         }
         // A session's background work, `session.busy.<id>` as `[agents, scripts, shells]`, counted as Quiet's live line
         // counts it. Only the built-ins get it.
@@ -1266,14 +1267,14 @@ pub fn local_changed(tui: &Tui) {
     tui.reads.changed(tui);
 }
 
-/// Records whether the reader scrolled `session`'s transcript up from its last row, where Quiet's live line is, and in
-/// Quiet tells the footer, which shows the pill of the background work meanwhile.
+/// Records whether the reader scrolled `session`'s transcript up from its last row, where Quiet's live line is. The
+/// prompt footer reads it as it draws; no other plugin hears of it.
 pub fn scrolled_away(tui: &Tui, session: &SessionID, away: bool) {
-    let mut sessions = tui.reads.away.borrow_mut();
-    let changed = if away { sessions.insert(session.0.clone()) } else { sessions.remove(&session.0) };
-    drop(sessions);
-    if changed && quiet(tui) {
-        local_changed(tui);
+    let mut current = tui.reads.away.borrow_mut();
+    if away {
+        *current = Some(session.clone());
+    } else if current.as_ref() == Some(session) {
+        *current = None;
     }
 }
 

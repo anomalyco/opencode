@@ -12,23 +12,24 @@
 //! reader scrolls it out of view, the prompt footer's pill counts the background work in its place; as they come back,
 //! the pill fades out over [`HANDOFF`] and the line fades in.
 
-use std::collections::{BTreeSet, HashSet};
+use std::borrow::Cow;
+use std::collections::HashSet;
 use std::time::Instant;
 
 use opencode_api::generated::{
     SessionMessageAssistant, SessionMessageAssistantContentItem, SessionMessageAssistantReasoning,
     SessionMessageAssistantTool, SessionMessageAssistantToolState, SessionMessageCompaction, SessionMessageSynthetic,
 };
-use opencode_store::{MessageKey, SessionStatus};
+use opencode_store::{MessageKey, SessionStatus, State};
 use opencode_tui_ui::motion::{Spinner, clamp, smootherstep};
 use opencode_tui_ui::theme::tint;
 use opencode_tui_ui::tool_info::{SubagentInput, ToolInput, ToolKind, tool_metadata};
 
-use super::grouping::{Group, Kind, instruction_paths, nest};
+use super::grouping::{Group, Kind, has_instruction_paths, nest};
 use super::messages::errors;
 use super::messages::list::{Context, Messages, Spec};
 use crate::prelude::*;
-use crate::subagents::{Busy, cut, subtree, width};
+use crate::subagents::{Busy, cut, width, within};
 
 /// The live line changes or goes once what it says next held this long, and holds what it says at least [`HOLD`]; a
 /// change that keeps changing shows [`DEFER`] after it began.
@@ -59,6 +60,8 @@ enum Role {
     /// Starts a reply: a prompt, the user's own shell command or skill, or a notice that woke the session by itself.
     Input,
     Hidden,
+    /// Part of the reply, though nothing to hide or show: a thought without text.
+    Skip,
     Shown,
     /// Shown between replies, and part of neither: a model switch, a compaction.
     Aside,
@@ -72,7 +75,7 @@ fn role(spec: &Spec, index: Messages<'_>, blocked: &HashSet<&str>) -> Role {
             }
             Some(SessionMessageInfo::System(_)) => Role::Hidden,
             Some(message @ SessionMessageInfo::Synthetic(synthetic)) => {
-                let hidden = report(synthetic) || !instruction_paths(Some(message)).is_empty();
+                let hidden = report(synthetic) || has_instruction_paths(Some(message));
                 if hidden { Role::Hidden } else { Role::Input }
             }
             Some(SessionMessageInfo::Idle(_)) => Role::Shown,
@@ -88,6 +91,7 @@ fn role(spec: &Spec, index: Messages<'_>, blocked: &HashSet<&str>) -> Role {
                     if asks || blocked.contains(tool.id.as_str()) { Role::Shown } else { Role::Hidden }
                 }
                 SessionMessageAssistantContentItem::Text(_) => Role::Shown,
+                SessionMessageAssistantContentItem::Reasoning(part) if !thinks(part) => Role::Skip,
                 _ => Role::Hidden,
             }
         }
@@ -120,30 +124,39 @@ fn thinks(part: &SessionMessageAssistantReasoning) -> bool {
 #[derive(Default)]
 struct Open {
     start: Option<MessageKey>,
+    /// The reply's messages, kept only where the rows reach the newest reply, whose last row lists them.
     messages: Vec<MessageKey>,
-    /// The hidden rows since the last one shown.
+    /// Some row hid since the last one shown, and some of them was work, not only footers.
+    hid: bool,
+    worked: bool,
+    /// The hidden rows since the last one shown, kept only to fold them in with `reveal`.
     hidden: Vec<Spec>,
     /// Where the reply's last row goes: after its own rows, before what an aside put after them.
     end: usize,
 }
 
 impl Open {
-    /// Hidden work, not only footers, is among `hidden`.
-    fn worked(&self) -> bool {
-        self.hidden.iter().any(|spec| matches!(spec, Spec::Message(_) | Spec::Part { .. }))
+    /// Hides `spec`, and with `reveal` keeps it for the group it folds into.
+    fn hide(&mut self, spec: Spec, reveal: bool) {
+        self.hid = true;
+        self.worked |= matches!(spec, Spec::Message(_) | Spec::Part { .. });
+        if reveal {
+            self.hidden.push(spec);
+        }
     }
 
     /// Drops the hidden rows before a visible one, or with `reveal` folds their work into one group. The reply's last
     /// row goes after the work they did. A group is `completed` unless the reply still works on it.
     fn flush(&mut self, out: &mut Vec<Spec>, index: Messages<'_>, reveal: bool, completed: bool) {
         let hidden = std::mem::take(&mut self.hidden);
-        if !hidden.iter().any(|spec| matches!(spec, Spec::Message(_) | Spec::Part { .. })) {
+        self.hid = false;
+        if !std::mem::take(&mut self.worked) {
             return;
         }
         // The group's header counts calls, thoughts and instructions; work of nothing else would leave it blank.
         let counted = |spec: &Spec| match spec {
             Spec::Part { .. } => true,
-            Spec::Message(key) => !instruction_paths(index.get(*key)).is_empty(),
+            Spec::Message(key) => has_instruction_paths(index.get(*key)),
             _ => false,
         };
         if reveal && hidden.iter().any(counted) {
@@ -161,7 +174,7 @@ impl Open {
         let mut end = self.end;
         // The closing line says an interruption that ended the reply; one its agents went on after keeps its row.
         if !live
-            && self.hidden.is_empty()
+            && !self.hid
             && end == out.len()
             && let Some(Spec::Footer(key)) = out.last()
             && index.assistant(*key).is_some_and(interrupted)
@@ -170,7 +183,7 @@ impl Open {
             end = out.len();
         }
         let answered = live || self.messages.iter().any(|key| index.assistant(*key).is_some());
-        let worked = self.worked();
+        let worked = self.worked;
         self.flush(out, index, reveal, !live);
         // Work without an answer (instructions read before the first prompt) has no closing line to belong to.
         let Some(start) = self.start.or(self.messages.first().copied()).filter(|_| answered) else { return };
@@ -190,39 +203,32 @@ pub fn project(
     tail: bool,
     reveal: bool,
 ) -> Vec<Spec> {
-    let mut out = Vec::with_capacity(rows.len());
+    // Without `reveal` most rows are work that hides.
+    let mut out = Vec::with_capacity(if reveal { rows.len() } else { rows.len() / 4 });
     let mut open = Open::default();
     for spec in rows {
         let role = role(&spec, index, blocked);
         if matches!(role, Role::Input) {
             open.flush(&mut out, index, reveal, true);
-            let start = match spec {
+            open.start = match spec {
                 Spec::Message(key) => Some(key),
                 _ => None,
             };
             out.push(spec);
-            open = Open { start, end: out.len(), ..Open::default() };
+            open.end = out.len();
+            open.messages.clear();
             continue;
         }
         if let Spec::Message(key) | Spec::Part { message: key, .. } | Spec::Footer(key) = &spec
+            && tail
             && !matches!(role, Role::Aside)
             && open.messages.last() != Some(key)
         {
             open.messages.push(*key);
         }
         match role {
-            Role::Hidden => {
-                let empty = match &spec {
-                    Spec::Part { message, part } => {
-                        let item = index.assistant(*message).and_then(|assistant| part.resolve(assistant));
-                        matches!(item, Some(SessionMessageAssistantContentItem::Reasoning(part)) if !thinks(part))
-                    }
-                    _ => false,
-                };
-                if !empty {
-                    open.hidden.push(spec);
-                }
-            }
+            Role::Hidden => open.hide(spec, reveal),
+            Role::Skip => {}
             Role::Shown => {
                 open.flush(&mut out, index, reveal, true);
                 out.push(spec);
@@ -276,13 +282,24 @@ fn outcome(tool: &SessionMessageAssistantTool) -> Outcome {
     }
 }
 
+/// A call's metadata entry `key`, borrowed from the call, as [`tool_metadata`] reads it.
+fn metadata<'a>(state: &'a SessionMessageAssistantToolState, key: &str) -> Option<&'a Value> {
+    match state {
+        SessionMessageAssistantToolState::Streaming(_) => None,
+        SessionMessageAssistantToolState::Running(state) => state.metadata.get(key),
+        SessionMessageAssistantToolState::Completed(state) => state.metadata.as_ref()?.get(key),
+        SessionMessageAssistantToolState::Error(state) => state.metadata.as_ref()?.get(key),
+        SessionMessageAssistantToolState::Unknown(state) => state.get("status").and(state.get("metadata"))?.get(key),
+    }
+}
+
 /// What a reply's work amounts to, as its closing line says it.
 #[derive(Default)]
-struct Tally {
-    files: BTreeSet<String>,
+struct Tally<'a> {
+    files: HashSet<&'a str>,
     /// The child sessions its calls started, and those that reported.
-    launched: BTreeSet<String>,
-    reported: BTreeSet<String>,
+    launched: HashSet<&'a str>,
+    reported: HashSet<&'a str>,
     /// Agents a script started without naming their sessions.
     unnamed: usize,
     failed: usize,
@@ -290,8 +307,8 @@ struct Tally {
     calls: usize,
 }
 
-impl Tally {
-    fn of(messages: &[MessageKey], index: Messages<'_>) -> Self {
+impl<'a> Tally<'a> {
+    fn of(messages: &[MessageKey], index: Messages<'a>) -> Self {
         let mut tally = Self::default();
         for key in messages {
             match index.get(*key) {
@@ -302,10 +319,10 @@ impl Tally {
                         }
                     }
                 }
-                Some(info @ SessionMessageInfo::Synthetic(synthetic)) if instruction_paths(Some(info)).is_empty() => {
+                Some(info @ SessionMessageInfo::Synthetic(synthetic)) if !has_instruction_paths(Some(info)) => {
                     tally.failed += usize::from(meta(synthetic, "state") == Some("error"));
                     if let Some(child) = meta(synthetic, "childID") {
-                        tally.reported.insert(child.to_owned());
+                        tally.reported.insert(child);
                     }
                 }
                 _ => {}
@@ -314,19 +331,19 @@ impl Tally {
         tally
     }
 
-    fn tool(&mut self, tool: &SessionMessageAssistantTool) {
+    fn tool(&mut self, tool: &'a SessionMessageAssistantTool) {
         let kind = ToolKind::of_ignore_ascii_case(&tool.name);
         if kind == ToolKind::Question {
             return;
         }
         self.calls += 1;
         self.failed += usize::from(outcome(tool) == Outcome::Failed);
-        let metadata = tool_metadata(&tool.state);
+        let entry = |key| metadata(&tool.state, key);
         if kind != ToolKind::Execute {
-            let child = metadata.get("sessionID").or(metadata.get("sessionId")).and_then(Value::as_str);
-            return self.count(kind, ToolInput::of(&tool.state), metadata.get("files"), child);
+            let child = entry("sessionID").or(entry("sessionId")).and_then(Value::as_str);
+            return self.count(kind, ToolInput::of(&tool.state), entry("files"), child);
         }
-        let calls = metadata.get("toolCalls").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+        let calls = entry("toolCalls").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
         for call in calls {
             let name = call.get("tool").and_then(Value::as_str).unwrap_or_default();
             let kind = if matches!(name, "agent" | "agent.start") { ToolKind::Subagent } else { ToolKind::of(name) };
@@ -334,10 +351,10 @@ impl Tally {
             let child = call.get("metadata").and_then(|metadata| metadata.get("sessionID")).and_then(Value::as_str);
             self.count(kind, input, None, child);
         }
-        self.paths(metadata.get("files"));
+        self.paths(entry("files"));
     }
 
-    fn count(&mut self, kind: ToolKind, input: ToolInput<'_>, files: Option<&Value>, child: Option<&str>) {
+    fn count(&mut self, kind: ToolKind, input: ToolInput<'a>, files: Option<&'a Value>, child: Option<&'a str>) {
         match kind {
             ToolKind::Edit | ToolKind::Write | ToolKind::Patch => {
                 if !self.paths(files)
@@ -347,7 +364,7 @@ impl Tally {
                 }
             }
             ToolKind::Subagent => match child.or(SubagentInput(input).session_id().non_empty()) {
-                Some(child) => drop(self.launched.insert(child.to_owned())),
+                Some(child) => drop(self.launched.insert(child)),
                 None => self.unnamed += 1,
             },
             _ => {}
@@ -355,17 +372,20 @@ impl Tally {
     }
 
     /// Takes in the changed files a call's metadata lists; false when it lists none.
-    fn paths(&mut self, files: Option<&Value>) -> bool {
+    fn paths(&mut self, files: Option<&'a Value>) -> bool {
         let files = files.and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
         let path = |file| ["filePath", "file", "relativePath"].iter().find_map(|key| Value::get(file, key)?.as_str());
         files.iter().filter_map(path).map(|path| self.file(path)).count() > 0
     }
 
     /// Counts a changed file once, whether a call names it in full or from the session's directory.
-    fn file(&mut self, path: &str) {
+    fn file(&mut self, path: &'a str) {
+        if self.files.contains(path) {
+            return;
+        }
         let tail = |long: &str, short: &str| long.strip_suffix(short).is_some_and(|rest| rest.ends_with('/'));
-        if !self.files.iter().any(|known| known == path || tail(known, path) || tail(path, known)) {
-            self.files.insert(path.to_owned());
+        if !self.files.iter().any(|known| tail(known, path) || tail(path, known)) {
+            self.files.insert(path);
         }
     }
 
@@ -414,12 +434,12 @@ fn join(clauses: Vec<(String, Color, bool)>, separator: Color, room: usize) -> R
         let last = clauses.iter().rposition(|(_, _, keep)| !keep).unwrap_or(clauses.len() - 1);
         drop(clauses.remove(last));
     }
-    let mut out = Rich::new();
+    let mut out = Rich::with_capacity(clauses.len() * 2);
     for (index, (text, color, _)) in clauses.into_iter().enumerate() {
         if index > 0 {
             out.push((" · ".to_owned(), separator));
         }
-        out.push((cut(&text, room), color));
+        out.push((if width(&text) <= room { text } else { cut(&text, room) }, color));
     }
     out
 }
@@ -434,9 +454,9 @@ struct Inner {
     line: View,
     /// The spinner and the text, which a click opens the session popup from while the line counts background work.
     hit: View,
-    /// The spinner's place in the prose's column, shown while it spins.
+    /// The spinner's place in the prose's column, shown while it spins, and the spinner in its color.
     slot: View,
-    spinner: RefCell<Option<Spinner>>,
+    spinner: RefCell<Option<(Spinner, Color)>>,
     text: Text,
     /// What the row says, and since when.
     said: RefCell<Say>,
@@ -455,7 +475,22 @@ struct Inner {
     painted: RefCell<Rich>,
     /// The popup's tab a click opens, while the line counts background work.
     tab: Cell<Option<&'static str>>,
+    /// The resting reply's closing line, and what it came from.
+    rested: RefCell<Option<(Rested, Closing)>>,
     this: Weak<Inner>,
+}
+
+/// A closing line's clauses: their text, color, and whether they stay when the line is short of room.
+type Closing = Rc<[(String, Color, bool)]>;
+
+/// What a resting reply's closing line comes from, which a render, a resize or a new theme that changes none of it
+/// does not work out again: a reply that rests changes only as messages come or its last step ends.
+struct Rested {
+    messages: Vec<MessageKey>,
+    completed: Option<f64>,
+    tps: bool,
+    legacy: bool,
+    colors: (Color, Color),
 }
 
 /// What a reply's last row says.
@@ -463,9 +498,9 @@ struct Inner {
 enum Say {
     Nothing,
     /// The resting reply's closing line.
-    Closing(Vec<(String, Color, bool)>),
+    Closing(Closing),
     /// The live line's clauses, and the popup's tab on the background work it counts.
-    Live(Vec<(String, bool)>, Option<&'static str>),
+    Live(Vec<(Cow<'static, str>, bool)>, Option<&'static str>),
 }
 
 struct Next {
@@ -503,6 +538,7 @@ impl Tail {
             width: Cell::new(cx.content_width()),
             painted: RefCell::default(),
             tab: Cell::new(None),
+            rested: RefCell::default(),
             this: this.clone(),
         });
         let (weak, tui) = (Rc::downgrade(&inner), cx.tui.weak());
@@ -528,18 +564,20 @@ impl Tail {
     /// and goes once that settled; it goes at once while the prompt's dock asks something.
     pub fn update(&self, cx: &Context<'_>, reply: &Reply) {
         let inner = &self.0;
-        inner.color.set(cx.theme.text.muted);
-        inner.backdrop.set(cx.theme.background.base);
-        inner.width.set(cx.content_width());
-        if asks(cx) {
-            return inner.show(Say::Nothing);
+        // The row paints again only when what it says, its look or its room changed.
+        let look = (cx.theme.text.muted, cx.theme.background.base, cx.content_width());
+        let restyled =
+            (inner.color.replace(look.0), inner.backdrop.replace(look.1), inner.width.replace(look.2)) != look;
+        let around = Around::get(cx.around, cx.state, cx.session);
+        if around.asks {
+            return inner.show(Say::Nothing, restyled);
         }
         if !reply.live {
-            let clauses = closing(cx, reply);
-            return inner.want(if clauses.is_empty() { Say::Nothing } else { Say::Closing(clauses) });
+            let clauses = inner.closing(cx, reply);
+            return inner.want(if clauses.is_empty() { Say::Nothing } else { Say::Closing(clauses) }, restyled);
         }
         let running = cx.state.status(cx.session) == SessionStatus::Running;
-        inner.want(live(running.then(|| action(cx)), Busy::read(cx.state, cx.session)));
+        inner.want(live(running.then(|| action(cx)), around.busy), restyled);
     }
 
     /// Fades the live line in from the page over [`HANDOFF`], as the reader scrolls back down to it and the footer's
@@ -569,7 +607,7 @@ impl Tail {
 /// The live line: what the session does while it runs and its most pressing background work, as the footer's pill
 /// names it, `Running command · 9 agents`; while it rests and only its background works, `Waiting for 2 agents` or
 /// `1 script running`.
-fn live(action: Option<String>, busy: Busy) -> Say {
+fn live(action: Option<Cow<'static, str>>, busy: Busy) -> Say {
     let (count, tab) = match busy {
         Busy { agents: 1.., .. } => (plural(busy.agents, "agent"), "subagents"),
         Busy { scripts: 1.., .. } => (plural(busy.scripts, "script"), "scripts"),
@@ -577,28 +615,26 @@ fn live(action: Option<String>, busy: Busy) -> Say {
         _ => return action.map_or(Say::Nothing, |action| Say::Live(vec![(action, true)], None)),
     };
     let clauses = match action {
-        Some(action) => vec![(action, true), (count, false)],
-        None if busy.agents > 0 => vec![(format!("Waiting for {count}"), true)],
-        None => vec![(format!("{count} running"), true)],
+        Some(action) => vec![(action, true), (count.into(), false)],
+        None if busy.agents > 0 => vec![(format!("Waiting for {count}").into(), true)],
+        None => vec![(format!("{count} running").into(), true)],
     };
     Say::Live(clauses, Some(tab))
 }
 
 /// A resting reply's closing line, only when it worked, was interrupted or the rate shows: `Worked 14s · 2 files
 /// edited · 1 failed`, `Interrupted · 10s`, `10s · 42.1 tok/s`. A reply of prose alone has none.
-fn closing(cx: &Context<'_>, reply: &Reply) -> Vec<(String, Color, bool)> {
+fn closing(cx: &Context<'_>, reply: &Reply, last: Option<(MessageKey, &SessionMessageAssistant)>) -> Closing {
     let theme = cx.theme;
     let muted = theme.text.muted;
     let tally = Tally::of(&reply.messages, cx.lookup);
-    let last = reply.messages.iter().rev().find_map(|key| cx.assistant(*key));
-    let (worked, interrupted) = (tally.worked(), last.is_some_and(interrupted));
+    let (worked, interrupted) = (tally.worked(), last.is_some_and(|(_, last)| interrupted(last)));
     let rate = last
         .filter(|_| cx.tps)
-        .and_then(|last| cx.lookup.key(last.id.as_str()))
-        .and_then(|key| cx.lookup.position(key))
+        .and_then(|(key, _)| cx.lookup.position(key))
         .and_then(|position| super::messages::footer::tokens_per_second(cx.lookup.visible, Some(position), cx.legacy));
     if !worked && !interrupted && rate.is_none() {
-        return Vec::new();
+        return Rc::new([]);
     }
     let time = spent(&reply.messages, cx.lookup).map(clock);
     let mut clauses = Vec::new();
@@ -628,7 +664,7 @@ fn closing(cx: &Context<'_>, reply: &Reply) -> Vec<(String, Color, bool)> {
     if let Some(rate) = rate {
         clauses.push((format!("{rate:.1} tok/s"), muted, false));
     }
-    clauses
+    clauses.into()
 }
 
 /// How long the reply's steps worked: the union of its finished assistant messages' spans, so a wait between them,
@@ -651,16 +687,36 @@ fn spent(messages: &[MessageKey], index: Messages<'_>) -> Option<f64> {
     Some(total)
 }
 
-/// A permission request or question in the session's subtree waits, which the prompt's dock shows.
-fn asks(cx: &Context<'_>) -> bool {
-    let state = cx.state;
-    let asks =
-        |id: &SessionID| !state.permissions(id.as_str()).is_empty() || !state.forms(id.as_str(), None).is_empty();
-    subtree(state, cx.session).iter().any(asks)
+/// What the live line reads beside its reply: a permission request or question waits in the session's subtree, which
+/// the prompt's dock shows, and the background work.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Around {
+    pub asks: bool,
+    pub busy: Busy,
+}
+
+impl Around {
+    /// What `kept` holds, else what the store says, kept until the transcript empties it as the session's family,
+    /// asks or background work change.
+    pub fn get(kept: &Cell<Option<Self>>, state: &State, session: &SessionID) -> Self {
+        if let Some(around) = kept.get() {
+            return around;
+        }
+        // Few sessions ask at once: each that does is looked up from, not the subtree down.
+        let mut asking = state.permission_sessions().chain(state.form_sessions());
+        let around = Self { asks: asking.any(|id| within(state, session, id)), busy: Busy::read(state, session) };
+        kept.set(Some(around));
+        around
+    }
+}
+
+/// The session or its background still works on its newest reply.
+pub fn working(state: &State, session: &SessionID, around: &Cell<Option<Around>>) -> bool {
+    state.status(session) == SessionStatus::Running || Around::get(around, state, session).busy.any()
 }
 
 /// What the running session does: `Thinking`, `Running command`, `Compacting`.
-fn action(cx: &Context<'_>) -> String {
+fn action(cx: &Context<'_>) -> Cow<'static, str> {
     let messages = cx.lookup.visible;
     let compacting = messages
         .iter()
@@ -668,18 +724,25 @@ fn action(cx: &Context<'_>) -> String {
         .take(8)
         .any(|message| matches!(message, SessionMessageInfo::Compaction(SessionMessageCompaction::Running(_))));
     if compacting {
-        return "Compacting".to_owned();
+        return "Compacting".into();
     }
     let last = messages.iter().rev().find_map(|message| match message {
         SessionMessageInfo::Assistant(assistant) => Some(assistant),
         _ => None,
     });
-    let Some(last) = last.filter(|last| last.time.completed.is_none()) else { return "Thinking".to_owned() };
+    let Some(last) = last.filter(|last| last.time.completed.is_none()) else { return "Thinking".into() };
     if last.retry.is_some() {
-        return "Waiting to retry".to_owned();
+        return "Waiting to retry".into();
     }
     let running = last.content.iter().rev().find_map(|item| match item {
-        SessionMessageAssistantContentItem::Tool(tool) if outcome(tool) == Outcome::Running => Some(tool),
+        SessionMessageAssistantContentItem::Tool(tool)
+            if matches!(
+                tool.state,
+                SessionMessageAssistantToolState::Streaming(_) | SessionMessageAssistantToolState::Running(_)
+            ) =>
+        {
+            Some(tool)
+        }
         _ => None,
     });
     let label = match running {
@@ -698,21 +761,24 @@ fn action(cx: &Context<'_>) -> String {
             ToolKind::Subagent => "Starting agent",
             ToolKind::Question => "Waiting for your answer",
             ToolKind::Skill => "Loading skill",
-            _ => return format!("Running {}", cut(&tool.name, 24)),
+            _ => return format!("Running {}", cut(&tool.name, 24)).into(),
         },
     };
-    label.to_owned()
+    label.into()
 }
 
 impl Inner {
-    /// Shows `say` at once unless the line is live, else once it settled.
-    fn want(&self, say: Say) {
+    /// Shows `say` at once unless the line is live, else once it settled; `restyled` paints what it says now again.
+    fn want(&self, say: Say, restyled: bool) {
         let said = self.said.borrow();
         if *said == say || !matches!(*said, Say::Live(..)) {
             drop(said);
-            return self.show(say);
+            return self.show(say, restyled);
         }
         drop(said);
+        if restyled {
+            self.draw();
+        }
         let now = errors::now();
         let mut next = self.next.borrow_mut();
         match next.as_mut() {
@@ -735,7 +801,7 @@ impl Inner {
         let wait = due - errors::now();
         if wait <= 0.0 {
             if let Some(next) = self.next.take() {
-                self.show(next.say);
+                self.show(next.say, false);
             }
             return;
         }
@@ -751,15 +817,38 @@ impl Inner {
         }
     }
 
-    /// Says `say` now, dropping what it would have said next.
-    fn show(&self, say: Say) {
+    /// Says `say` now, dropping what it would have said next. The row paints again only when that changes what it
+    /// says, `restyled` asks, or the line fades in.
+    fn show(&self, say: Say, restyled: bool) {
         self.stop();
         self.next.take();
-        if *self.said.borrow() != say {
+        let changed = *self.said.borrow() != say;
+        if changed {
             self.since.set(errors::now());
             *self.said.borrow_mut() = say;
         }
-        self.draw();
+        if changed || restyled || self.fade.get().is_some() {
+            self.draw();
+        }
+    }
+
+    /// [`closing`] of the resting `reply`, worked out again only when what it comes from changed.
+    fn closing(&self, cx: &Context<'_>, reply: &Reply) -> Closing {
+        let last = reply.messages.iter().rev().find_map(|key| Some((*key, cx.assistant(*key)?)));
+        let colors = (cx.theme.text.muted, cx.theme.text.feedback.error.base);
+        let completed = last.and_then(|(_, last)| last.time.completed);
+        let same = |rested: &Rested| {
+            rested.messages == reply.messages
+                && (rested.completed, rested.tps, rested.legacy, rested.colors)
+                    == (completed, cx.tps, cx.legacy, colors)
+        };
+        if let Some((_, clauses)) = self.rested.borrow().as_ref().filter(|(rested, _)| same(rested)) {
+            return clauses.clone();
+        }
+        let clauses = closing(cx, reply, last);
+        let rested = Rested { messages: reply.messages.clone(), completed, tps: cx.tps, legacy: cx.legacy, colors };
+        *self.rested.borrow_mut() = Some((rested, clauses.clone()));
+        clauses
     }
 
     /// Paints what the row says, the live line after its spinner, in the room the line's left padding and the spinner
@@ -779,7 +868,7 @@ impl Inner {
                 (join(clauses, color, room), None)
             }
             Say::Live(clauses, tab) => {
-                let clauses = clauses.iter().map(|(text, keep)| (text.clone(), color, *keep)).collect();
+                let clauses = clauses.iter().map(|(text, keep)| (text.to_string(), color, *keep)).collect();
                 (join(clauses, color, room), *tab)
             }
         };
@@ -801,16 +890,22 @@ impl Inner {
     /// Shows the spinner in `color` in its place before the text, or with `None` takes it and its place away.
     fn spin(&self, color: Option<Color>) {
         let mut spinner = self.spinner.borrow_mut();
-        match (color, spinner.as_ref()) {
-            (Some(color), Some(shown)) => shown.set_color(color),
+        match (color, spinner.as_mut()) {
+            // A new color lays the spinner out again, so the same one is left alone.
+            (Some(color), Some((shown, was))) => {
+                if *was != color {
+                    shown.set_color(color);
+                    *was = color;
+                }
+            }
             (Some(color), None) => {
                 let shown = Spinner::new(&self.app).color(color);
                 self.slot.add(&shown);
                 self.slot.visible(true);
-                *spinner = Some(shown);
+                *spinner = Some((shown, color));
             }
             (None, _) => {
-                if let Some(shown) = spinner.take() {
+                if let Some((shown, _)) = spinner.take() {
                     shown.detach();
                     self.slot.visible(false);
                 }

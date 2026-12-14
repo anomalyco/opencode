@@ -30,6 +30,8 @@ pub(super) struct Inner {
     away: Cell<bool>,
     /// The transcript's last row, where Quiet's live line is, is out of the view ([`Inner::line_away`]).
     line_away: Cell<bool>,
+    /// The prompt whose footer counts the background work in the line's place while it is out of view.
+    prompt: RefCell<Weak<crate::prompt::editor::Inner>>,
     scrollbar: Cell<bool>,
     /// Do not overwrite the saved position until restoration finishes.
     restored: Cell<bool>,
@@ -79,6 +81,7 @@ impl Controls {
             jumps: Cell::new(0),
             away: Cell::new(false),
             line_away: Cell::new(false),
+            prompt: RefCell::default(),
             scrollbar: Cell::new(false),
             restored: Cell::new(false),
             layers: RefCell::default(),
@@ -95,8 +98,10 @@ impl Controls {
         self.0.paint();
     }
 
-    /// Follow a submission to the newest rows unless `session.submit_scroll` is `keep`.
+    /// Follow a submission to the newest rows unless `session.submit_scroll` is `keep`. The prompt's footer hears as
+    /// the reader scrolls Quiet's live line away and back.
     pub fn follow_submits(&self, prompt: &crate::prompt::editor::Prompt) {
+        *self.0.prompt.borrow_mut() = prompt.weak();
         let weak = Rc::downgrade(&self.0);
         prompt.on_submit(move |tui| {
             let keep =
@@ -702,6 +707,15 @@ impl Inner {
         }
         if let (Some(tui), Some(session)) = (self.tui.upgrade(), self.transcript.session()) {
             crate::plugins::host::scrolled_away(&tui, &session, away);
+            // Only the footer reads it, and only while there is work to count; a fade it began draws itself on.
+            if self.transcript.quiet() && tui.data.read(|state| crate::subagents::Busy::read(state, &session).any()) {
+                let prompt = self.prompt.borrow().clone();
+                tui.app.defer(bind!(tui, |tui, _| {
+                    if let Some(prompt) = prompt.upgrade() {
+                        prompt.tell_footer(&tui, &opencode_plugin::abi::Changed { local: true, ..Default::default() });
+                    }
+                }));
+            }
         }
         if !away && self.restored.get() {
             self.transcript.fade_in_line();
@@ -709,10 +723,13 @@ impl Inner {
     }
 
     /// Whether the transcript's last row, where Quiet's live line is, is out of the view: the reader scrolled up from
-    /// it, or the window stops short of it. Message navigation's slack below the rows leaves it in view.
+    /// it, or the window stops short of it. Message navigation's slack below the rows leaves it in view. The rows end
+    /// where the content does but for that slack: the content view's resize, which runs this, comes before its rows
+    /// are laid out in that round, so a row's place, the slack's too, is still the last frame's.
     fn line_away(&self) -> bool {
-        let (_, top) = self.transcript.scroll().scroll_position();
-        !self.transcript.at_end() || top < (self.rows_height() - self.height()).max(0.0).floor()
+        let scroll = self.transcript.scroll();
+        let rows = f64::from(scroll.content_view().rect().height) - self.slack_height.get();
+        !self.transcript.at_end() || scroll.scroll_position().1 < (rows - self.height()).max(0.0).floor()
     }
 
     fn is_away(&self) -> bool {

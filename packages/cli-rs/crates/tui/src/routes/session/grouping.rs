@@ -1,6 +1,6 @@
 //! Fold transcript entries into expandable exploration, reasoning, instruction, and activity groups.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 
 use opencode_api::generated::{
     SessionMessageAssistant, SessionMessageAssistantContentItem, SessionMessageAssistantReasoning,
@@ -95,11 +95,20 @@ pub struct GroupId {
 impl GroupId {
     /// The ID the expanded groups are kept under: `<message>␟<part>␟<kind>␟<level>`.
     pub fn name(self, messages: &Messages<'_>) -> String {
+        use std::fmt::Write;
         let message = messages.get(self.message);
-        let mut name = format!("{}\u{1f}", message.map_or("", SessionMessageInfo::id));
+        let id = message.map_or("", SessionMessageInfo::id);
+        let mut name = String::with_capacity(id.len() + 64);
+        name.push_str(id);
+        name.push('\u{1f}');
+        // Writes to a string cannot fail.
         match self.part {
-            Some(Part::Text(ordinal)) => name.push_str(&format!("text:{ordinal}")),
-            Some(Part::Reasoning(ordinal)) => name.push_str(&format!("reasoning:{ordinal}")),
+            Some(Part::Text(ordinal)) => {
+                let _ = write!(name, "text:{ordinal}");
+            }
+            Some(Part::Reasoning(ordinal)) => {
+                let _ = write!(name, "reasoning:{ordinal}");
+            }
             Some(part @ Part::Tool(_)) => {
                 if let Some(SessionMessageInfo::Assistant(assistant)) = message
                     && let Some(SessionMessageAssistantContentItem::Tool(tool)) = part.resolve(assistant)
@@ -109,7 +118,7 @@ impl GroupId {
             }
             None => name.push_str("message"),
         }
-        name.push_str(&format!("\u{1f}{}\u{1f}{}", self.kind.name(), self.level));
+        let _ = write!(name, "\u{1f}{}\u{1f}{}", self.kind.name(), self.level);
         name
     }
 }
@@ -192,11 +201,12 @@ impl Settings {
         let revealed = !self.revealed.get();
         self.revealed.set(revealed);
         if revealed {
-            // Low's groups alone are activity groups or nest below one; the other verbosities' folds stay.
+            // Low's groups alone are activity groups or nest below one; the other verbosities' folds stay, and so do
+            // the compactions, kept by message ID alone.
             self.expanded.borrow_mut().retain(|name, _| {
                 let mut fields = name.rsplit('\u{1f}');
                 let (level, kind) = (fields.next(), fields.next());
-                level == Some("0") && kind != Some(Kind::Activity.name())
+                kind.is_none() || level == Some("0") && kind != Some(Kind::Activity.name())
             });
         }
     }
@@ -385,7 +395,7 @@ fn path(spec: &Spec, index: Messages<'_>, verbosity: Verbosity) -> (&'static [Ki
             let message = index.get(*key);
             // A running compaction is pending and leaves the group before it open.
             let running = matches!(message, Some(SessionMessageInfo::Compaction(SessionMessageCompaction::Running(_))));
-            let path: &[Kind] = if instruction_paths(message).is_empty() {
+            let path: &[Kind] = if !has_instruction_paths(message) {
                 &[]
             } else if low {
                 &[Kind::Activity, Kind::Instructions]
@@ -395,15 +405,15 @@ fn path(spec: &Spec, index: Messages<'_>, verbosity: Verbosity) -> (&'static [Ki
             (path, !running)
         }
         Spec::Part { message, part } => {
-            let kind = match part {
-                Part::Tool(_) => tool(index, *message, part).map(|tool| ToolKind::of_ignore_ascii_case(&tool.name)),
+            let tool = match part {
+                Part::Tool(_) => tool(index, *message, part),
                 _ => None,
             };
+            let kind = tool.map(|tool| ToolKind::of_ignore_ascii_case(&tool.name));
             let exploration = matches!(
                 kind,
                 Some(ToolKind::Read | ToolKind::Glob | ToolKind::Grep | ToolKind::WebFetch | ToolKind::WebSearch)
             );
-            let delegates = matches!(part, Part::Tool(_)) && tool(index, *message, part).is_some_and(delegation);
             let path: &[Kind] = match part {
                 Part::Text(_) => &[],
                 Part::Tool(_) if kind == Some(ToolKind::Question) => &[],
@@ -411,7 +421,7 @@ fn path(spec: &Spec, index: Messages<'_>, verbosity: Verbosity) -> (&'static [Ki
                 Part::Reasoning(_) => &[Kind::Reasoning],
                 Part::Tool(_) if exploration && low => &[Kind::Activity, Kind::Exploration],
                 Part::Tool(_) if exploration => &[Kind::Exploration],
-                Part::Tool(_) if low && delegates => &[Kind::Agents],
+                Part::Tool(_) if low && tool.is_some_and(delegation) => &[Kind::Agents],
                 Part::Tool(_) if low => &[Kind::Activity],
                 Part::Tool(_) => &[],
             };
@@ -425,7 +435,10 @@ fn path(spec: &Spec, index: Messages<'_>, verbosity: Verbosity) -> (&'static [Ki
 pub(crate) fn delegation(tool: &SessionMessageAssistantTool) -> bool {
     match ToolKind::of_ignore_ascii_case(&tool.name) {
         ToolKind::Subagent => true,
-        ToolKind::Execute => script_counts(tool).0 + script_counts(tool).1 > 0,
+        ToolKind::Execute => {
+            let (agents, workers, _) = script_counts(tool);
+            agents + workers > 0
+        }
         _ => false,
     }
 }
@@ -463,17 +476,20 @@ fn reasoning_done(spec: &Spec, index: Messages<'_>) -> bool {
 }
 
 pub fn instruction_paths(message: Option<&SessionMessageInfo>) -> Vec<String> {
-    let Some(SessionMessageInfo::Synthetic(message)) = message else { return Vec::new() };
-    let Some(instruction) =
-        message.metadata.as_ref().and_then(|metadata| metadata.get("instruction")).and_then(|value| value.as_object())
-    else {
-        return Vec::new();
-    };
-    instruction
-        .get("paths")
-        .and_then(|paths| paths.as_array())
-        .map(|paths| paths.iter().filter_map(|path| path.as_str().map(str::to_owned)).collect())
-        .unwrap_or_default()
+    instruction_entries(message).filter_map(Value::as_str).map(str::to_owned).collect()
+}
+
+/// Whether [`instruction_paths`] has any, without collecting them.
+pub fn has_instruction_paths(message: Option<&SessionMessageInfo>) -> bool {
+    instruction_entries(message).any(Value::is_string)
+}
+
+/// The entries of the paths an instruction message read in.
+fn instruction_entries(message: Option<&SessionMessageInfo>) -> std::slice::Iter<'_, Value> {
+    let Some(SessionMessageInfo::Synthetic(message)) = message else { return Default::default() };
+    let instruction = message.metadata.as_ref().and_then(|metadata| metadata.get("instruction"));
+    let paths = instruction.and_then(Value::as_object).and_then(|instruction| instruction.get("paths"));
+    paths.and_then(Value::as_array).map_or_else(Default::default, |paths| paths.iter())
 }
 
 pub fn exploration_label(tools: &[&SessionMessageAssistantTool], completed: bool) -> String {
@@ -750,7 +766,7 @@ impl GroupView {
         let header = inner.painted.borrow().as_ref()?.0.clone();
         let (top, body) = (inner.header.rect(), inner.body.rect());
         let (end, x) = (body.screen_y + f64::from(body.height), top.screen_x + f64::from(INDENT));
-        Some(Open { row: RowKey::Group(group), name, header, top: top.screen_y, end, x, closed: inner.body_rows() })
+        Some(Open { row: RowKey::Group(group), name, header, top: top.screen_y, end, x, closed: below(top, body) })
     }
 
     pub fn restyle(&self, cx: &Context<'_>) {
@@ -1072,8 +1088,7 @@ impl Inner {
         if !self.open.get() {
             return 0.0;
         }
-        let (header, body) = (self.header.rect(), self.body.rect());
-        (body.screen_y - header.screen_y) as f32 + body.height - header.height
+        below(self.header.rect(), self.body.rect())
     }
 
     fn paint(&self, header: Option<Header>) {
@@ -1105,15 +1120,24 @@ impl Inner {
     ) {
         let waiting = |node: &Node| matches!(node, Node::Entry(spec) if pending.contains(spec));
         let mut children = store.borrow_mut();
-        let mut old = std::mem::take(&mut *children);
+        let mut old = VecDeque::from(std::mem::take(&mut *children));
+        // The children mount again only when one came or moved: those that stay in order stay in place.
+        let mut moved = false;
         for (index, node) in nodes.iter().enumerate() {
             if waiting(node) {
                 continue;
             }
             let level = self.level + 1;
             let Some(key) = ChildKey::new(node, mode, level) else { continue };
-            let (key, child) = match old.iter().position(|(other, _)| *other == key) {
-                Some(position) => old.remove(position),
+            let kept = match old.front().is_some_and(|(other, _)| *other == key) {
+                true => old.pop_front(),
+                false => {
+                    moved = true;
+                    old.iter().position(|(other, _)| *other == key).and_then(|position| old.remove(position))
+                }
+            };
+            let (key, child) = match kept {
+                Some(kept) => kept,
                 None => {
                     let child = match node {
                         Node::Entry(_) if mode == Mode::Thought => Child::Thought(Thought::new(cx)),
@@ -1154,11 +1178,19 @@ impl Inner {
         for (_, child) in &old {
             child_root(child).detach();
         }
+        if !moved {
+            return;
+        }
         target.clear();
         for (_, child) in children.iter() {
             target.add(child_root(child));
         }
     }
+}
+
+/// The rows below `header` that `body` and its margin take.
+fn below(header: Rect, body: Rect) -> f32 {
+    (body.screen_y - header.screen_y) as f32 + body.height - header.height
 }
 
 /// Paints `header` into `view` for the hover state, unless `painted` holds it already, when only its color changes.

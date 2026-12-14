@@ -72,7 +72,7 @@ fn setup(setup: &mut abi::Setup) -> Result<(), String> {
         let mut mounts = mounts.borrow_mut();
         let (footer, pies) = mounts.entry(cx.mount.clone()).or_default();
         let mut pie = |percent, hovered| Pies::sync(pies, cx, glyphs, percent, hovered);
-        let node = footer.render(read, surface, &shown, &open, tip.get(), &mut pie);
+        let node = footer.render(read, surface, (&shown, &open), (tip.get(), glyphs), &mut pie);
         // Renders again on the next frame while the pill fades, and on none once it rests.
         if let (Some(_), Some(waker)) = (footer.fade.start, &animate) {
             waker.wake();
@@ -148,8 +148,14 @@ struct Footer {
     width: u16,
     hints: bool,
     quiet: bool,
+    /// The session is a subagent's, once its info is read.
+    child: Option<bool>,
     /// How far the pill shows in Quiet.
     fade: Fade,
+    /// What the host answers whether the reader scrolled Quiet's line away under, `session.away.<id>`.
+    away: String,
+    /// The last render faded the pill: Quiet's own prompt counted background work.
+    handing: bool,
     shown: Option<Model>,
 }
 
@@ -197,8 +203,10 @@ struct Model {
     keys: Keys,
     /// `prompt.hints`: whether the agent and command shortcuts show.
     hints: bool,
-    /// Quiet's live line counts the background work above the prompt, so the footer leaves out its pill.
+    /// Quiet's own prompt, whose pill counts agents as Quiet's live line does: `3 agents`, not `3 working`.
     quiet: bool,
+    /// Quiet's live line counts the background work above the prompt, so the footer leaves out its pill.
+    hidden: bool,
     /// The pill fades in or out in Quiet as the reader scrolls Quiet's line out of view and back.
     fading: Option<Fading>,
     /// The session pane owns the input; the hints read as disabled while a right pane has it.
@@ -292,9 +300,8 @@ impl Footer {
         &mut self,
         read: &dyn abi::Read,
         surface: &SurfaceInput,
-        goals: &Goals,
-        sidebars: &Sidebars,
-        hovered: bool,
+        (goals, sidebars): (&Goals, &Sidebars),
+        (hovered, glyphs): (bool, Glyphs),
         pie: &mut dyn FnMut(Option<i64>, bool) -> Shown,
     ) -> Node {
         const NONE: SlotInput = SlotInput { session_id: None, prompt: None, width: 0, height: 0 };
@@ -310,29 +317,35 @@ impl Footer {
         let now = Instant::now();
         if fresh || changed.local {
             self.hints = read.setting("prompt.hints").and_then(|value| value.as_bool()) != Some(false);
-            let quiet = read.setting(QUIET) == Some(serde_json::Value::Bool(true));
-            let away = input.session_id.as_deref().is_some_and(|session| {
-                read.setting(&format!("{AWAY}{session}")) == Some(serde_json::Value::Bool(true))
-            });
-            // The pill fades as the reader scrolls Quiet's line away and back; a fresh footer or another verbosity
-            // shows it where it is at once.
-            self.fade = if fresh || quiet != self.quiet { Fade::at(away) } else { self.fade.toward(away, now) };
-            self.quiet = quiet;
+            self.quiet = read.setting(QUIET) == Some(serde_json::Value::Bool(true));
         }
         if let Some(session) = &input.session_id {
-            let last = self.last.get_or_insert_with(|| Last::new(session));
+            let last = self.last.get_or_insert_with(|| Last::counting(session));
             self.printed = last.update(read, changed, fresh);
         }
         let last = self.last.as_ref();
-        let child = input
-            .session_id
-            .as_deref()
-            .and_then(|session| read.session(session))
-            .is_some_and(|session| session.info.parent_id.is_some());
-        // Only Quiet's own prompt fades its pill, and only while there is one; a fade that came all the way rests.
+        // A session's parent never changes, so its info is read once it is there.
+        if self.child.is_none() {
+            let session = input.session_id.as_deref().and_then(|session| read.session(session));
+            self.child = session.map(|session| session.info.parent_id.is_some());
+        }
+        let child = self.child.unwrap_or(false);
+        // Only Quiet's own prompt fades its pill, and only while there is one. It reads where the reader is as it
+        // draws: the transcript wakes the footer alone as they scroll Quiet's line away and back while work runs.
         let quiet = self.quiet && !child;
         let busy = last.is_some_and(|last| last.running + last.scripts + last.shells > 0);
-        if !quiet || !busy || self.fade.start.is_some_and(|start| now.saturating_duration_since(start) >= HANDOFF) {
+        let handing = quiet && busy;
+        if handing && let Some(session) = input.session_id.as_deref() {
+            if self.away.is_empty() {
+                self.away = format!("{AWAY}{session}");
+            }
+            let away = read.setting(&self.away) == Some(serde_json::Value::Bool(true));
+            // Work that just began, or another verbosity, shows the pill where it is at once.
+            self.fade = if self.handing { self.fade.toward(away, now) } else { Fade::at(away) };
+        }
+        self.handing = handing;
+        // A fade that came all the way rests.
+        if !handing || self.fade.start.is_some_and(|start| now.saturating_duration_since(start) >= HANDOFF) {
             self.fade = Fade::at(self.fade.away);
         }
         let level = if quiet { self.fade.level(now) } else { 1.0 };
@@ -350,9 +363,10 @@ impl Footer {
             keys: Keys { agents: read.shortcut("agent.cycle"), commands: read.shortcut("command.palette.show") },
             // A read-only child's strip keeps only its numbers; its keys sit beside them.
             hints: self.hints && !child,
+            quiet,
             // In Quiet the pill shows as far as its fade came. A child's strip keeps it beside its own status and stop
             // key.
-            quiet: level <= 0.0 && fading.is_none(),
+            hidden: level <= 0.0 && fading.is_none(),
             fading,
             interactive: read.interactive(),
             home: input.session_id.is_none(),
@@ -363,7 +377,7 @@ impl Footer {
                     .any(|plugin| plugin.id == CONTEXT && plugin.status == abi::PluginStatus::Active),
             cost: read.setting(COST) == Some(serde_json::Value::Bool(true)),
             hovered,
-            glyphs: match Glyphs::read(read) {
+            glyphs: match glyphs {
                 // The host sends the image of this percent in the ring's colour and names its id.
                 Glyphs::Placeholders(..) => self
                     .printed
@@ -402,9 +416,11 @@ fn view(model: &Model, session: &str) -> Node {
     let plural = |count: usize, what: &str| format!("{count} {what}{}", if count == 1 { "" } else { "s" });
     // One pill for the most pressing live work, which opens the session popup on its tab:
     // subagents (`⠋ 3 working`), else scripts, else shells. The popup's tabs count the rest. In Quiet the live line
-    // above the prompt counts them instead, while the reader has it in view.
+    // above the prompt counts them instead, while the reader has it in view, and the pill words them as it does
+    // (`3 agents`).
     let pill = match (model.subagents, model.scripts, model.shells) {
-        _ if model.quiet => None,
+        _ if model.hidden => None,
+        (1.., _, _) if model.quiet => Some((plural(model.subagents, "agent"), "subagents")),
         (1.., _, _) => Some((format!("{} working", model.subagents), "subagents")),
         (0, 1.., _) => Some((plural(model.scripts, "script"), "scripts")),
         (0, 0, 1..) => Some((plural(model.shells, "shell"), "shell")),

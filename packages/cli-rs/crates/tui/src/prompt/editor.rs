@@ -976,6 +976,12 @@ impl Inner {
     /// a resize tells them only the size changed, so they do not read the whole session again at each step of a drag.
     fn relayout(&self, tui: &Tui, changed: &abi::Changed) {
         self.refresh(tui);
+        self.tell_footer(tui, changed);
+    }
+
+    /// Draws the footer slots again for a change outside the store, such as the reader scrolling Quiet's live line
+    /// away, which no other plugin reads.
+    pub(crate) fn tell_footer(&self, tui: &Tui, changed: &abi::Changed) {
         self.footer_slots.borrow().1.iter().for_each(|slot| slot.sync(tui, Some(changed)));
     }
 

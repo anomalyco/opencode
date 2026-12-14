@@ -91,6 +91,11 @@ pub struct Family<'a> {
 impl<'a> Family<'a> {
     pub fn read(state: &'a State, id: &'a SessionID) -> Self {
         let root = state.root(id);
+        Self::of(state, id, root, &state.jobs(&SessionID(root.to_owned())))
+    }
+
+    /// [`Self::read`] of the family of `id`, whose root is `root`, with `jobs`, the root's.
+    fn of(state: &'a State, id: &'a SessionID, root: &'a str, jobs: &[&'a JobInfo]) -> Self {
         let mut children: HashMap<&str, Vec<&SessionInfo>> = HashMap::new();
         for info in state.family(id).iter().filter_map(|member| state.session(member)) {
             if let Some(parent) = &info.parent_id {
@@ -104,9 +109,9 @@ impl<'a> Family<'a> {
         // The root's job tree, once: a subagent job is its child's work, any other job its owner's. A child no loaded
         // info places is its starter's work, as `State::owned_jobs` counts it. A background shell is nobody's: a
         // finished subagent that leaves one running is done, not working forever.
-        let owners = state
-            .jobs(&SessionID(root.to_owned()))
-            .into_iter()
+        let owners = jobs
+            .iter()
+            .copied()
             .filter_map(|job| match job {
                 JobInfo::Subagent(job) => {
                     let placed = state.session(&job.child_session_id).is_some_and(|info| info.parent_id.is_some());
@@ -125,6 +130,9 @@ impl<'a> Family<'a> {
 
     /// Every known session below `id`, breadth first; a `parentID` cycle ends the walk.
     pub fn subtree(&self, id: &str) -> Vec<&'a str> {
+        if self.children(id).is_empty() {
+            return Vec::new();
+        }
         let mut out: Vec<&'a str> = Vec::new();
         let mut seen: HashSet<&str> = HashSet::from([id]);
         let mut queue: std::collections::VecDeque<&'a str> =
@@ -170,9 +178,29 @@ impl<'a> Family<'a> {
         self.subtree(id).into_iter().filter(|member| self.working(state, member)).count()
     }
 
+    /// Whether a session below `id` works, from the first one found; a `parentID` cycle ends the walk.
+    fn works_below(&self, state: &State, id: &str) -> bool {
+        let children = self.children(id);
+        if children.is_empty() {
+            return false;
+        }
+        let mut seen: HashSet<&str> = HashSet::from([id]);
+        let mut stack: Vec<&str> = children.iter().map(|child| child.id.as_str()).collect();
+        while let Some(current) = stack.pop() {
+            if !seen.insert(current) {
+                continue;
+            }
+            if self.working(state, current) {
+                return true;
+            }
+            stack.extend(self.children(current).iter().map(|child| child.id.as_str()));
+        }
+        false
+    }
+
     /// The direct children of `id` active themselves or below (the footer's `N working`).
     pub fn active_children(&self, state: &State, id: &str) -> usize {
-        let active = |child: &str| self.working(state, child) || self.working_below(state, child) > 0;
+        let active = |child: &str| self.working(state, child) || self.works_below(state, child);
         self.children(id).iter().filter(|child| active(child.id.as_str())).count()
     }
 
@@ -196,12 +224,24 @@ pub struct Busy {
 
 impl Busy {
     pub fn read(state: &State, id: &SessionID) -> Self {
-        let scripts = state.jobs(id).into_iter().filter(|job| crate::plugins::host::is_script(job, id)).count();
-        let shells = state.session_shells(id).into_iter();
+        let jobs = state.jobs(id);
+        // A session alone in its family has no children to count; a root's jobs are its family's.
+        let agents = match state.family(id).len() {
+            0 | 1 => 0,
+            _ => {
+                let root = state.root(id);
+                let family =
+                    if root == id.as_str() { Family::of(state, id, root, &jobs) } else { Family::read(state, id) };
+                family.active_children(state, id.as_str())
+            }
+        };
         Self {
-            agents: Family::read(state, id).active_children(state, id.as_str()),
-            scripts,
-            shells: shells.filter(|shell| shell.info.status == SessionMessageShellStatus::Running).count(),
+            agents,
+            scripts: jobs.iter().filter(|job| crate::plugins::host::is_script(job, id)).count(),
+            shells: state
+                .session_shells(id)
+                .filter(|shell| shell.info.status == SessionMessageShellStatus::Running)
+                .count(),
         }
     }
 
@@ -216,6 +256,14 @@ pub fn subtree(state: &State, id: &SessionID) -> Vec<SessionID> {
     std::iter::once(id.clone())
         .chain(family.subtree(id.as_str()).into_iter().map(|id| SessionID(id.to_owned())))
         .collect()
+}
+
+/// Whether `id` is `root` or a known session below it. No chain below `root` is longer than its family, so a
+/// `parentID` cycle ends the walk there.
+pub fn within(state: &State, root: &SessionID, id: &str) -> bool {
+    let parent = |id: &str| state.session(id)?.parent_id.as_ref().map(SessionID::as_str);
+    let steps = state.family(root).len().max(1);
+    std::iter::successors(Some(id), |id| parent(id)).take(steps).any(|id| id == root.as_str())
 }
 
 /// The loaded ancestors of `id`, its parent first.
