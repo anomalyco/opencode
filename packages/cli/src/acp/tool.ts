@@ -67,13 +67,17 @@ export function toLocations(toolName: string, input: ToolInput, cwd: string): To
 export function pendingToolCall(input: {
   readonly toolCallId: string
   readonly toolName: string
-  readonly state: { readonly input: ToolInput; readonly title?: string }
+  readonly state: {
+    readonly input: ToolInput
+    readonly title?: string
+    readonly metadata?: Readonly<Record<string, unknown>>
+  }
   readonly cwd: string
 }): ToolCall {
   return {
     toolCallId: input.toolCallId,
     name: input.toolName,
-    title: toolTitle(input.toolName, input.state.input, input.state.title),
+    title: toolTitle(input.toolName, input.state.input, input.state.metadata, input.state.title),
     kind: toToolKind(input.toolName),
     status: "pending",
     locations: toLocations(input.toolName, input.state.input, input.cwd),
@@ -84,14 +88,14 @@ export function pendingToolCall(input: {
 export function runningToolUpdate(input: {
   readonly toolCallId: string
   readonly toolName: string
-  readonly state: { readonly input: ToolInput }
+  readonly state: { readonly input: ToolInput; readonly metadata?: Readonly<Record<string, unknown>> }
   readonly cwd: string
 }): ToolCallUpdate {
   return {
     toolCallId: input.toolCallId,
     status: "in_progress",
     kind: toToolKind(input.toolName),
-    title: toolTitle(input.toolName, input.state.input),
+    title: toolTitle(input.toolName, input.state.input, input.state.metadata),
     locations: toLocations(input.toolName, input.state.input, input.cwd),
     rawInput: rawInput(input.toolName, input.state.input, input.cwd),
   }
@@ -116,6 +120,7 @@ export function completedToolUpdate(input: {
   return {
     toolCallId: input.toolCallId,
     status: "completed",
+    title: toolTitle(input.toolName, input.input, input.metadata),
     locations: toLocations(input.toolName, input.input, input.cwd),
     content: [...primary, ...images],
     rawOutput: {
@@ -137,7 +142,7 @@ export function errorToolUpdate(input: {
     toolCallId: input.toolCallId,
     status: "failed",
     kind: toToolKind(input.toolName),
-    title: toolTitle(input.toolName, input.input),
+    title: toolTitle(input.toolName, input.input, input.metadata),
     locations: toLocations(input.toolName, input.input, input.cwd),
     rawInput: rawInput(input.toolName, input.input, input.cwd),
     content: [...toolContent(input.content ?? []), { type: "content", content: { type: "text", text: input.error } }],
@@ -157,9 +162,51 @@ function toolContent(content: ReadonlyArray<Tool.Content>): ToolCallContent[] {
   })
 }
 
-function toolTitle(toolName: string, input: ToolInput, fallback?: string) {
-  if (isShell(toolName)) return stringValue(input.command) ?? stringValue(input.cmd) ?? fallback ?? toolName
+// The title keeps the tool's own name: a client shows the title where the name would be, so the detail must not
+// replace it.
+function toolTitle(
+  toolName: string,
+  input: ToolInput,
+  metadata?: Readonly<Record<string, unknown>>,
+  fallback?: string,
+) {
+  const name = canonicalName(toolName)
+  if (name === "shell") return stringValue(input.command) ?? stringValue(input.cmd) ?? fallback ?? toolName
+  if (name === "webfetch") {
+    const url = stringValue(input.url)
+    return url ? `${toolName} ${url}` : (fallback ?? toolName)
+  }
+  if (name === "execute") {
+    const call = executeTitle(metadata)
+    return call ? `${toolName} ${call}` : (fallback ?? toolName)
+  }
   return fallback || toolName
+}
+
+// A script's calls stream through its metadata; its title names the failed call, or else the latest one. Only scalar
+// arguments name a call; long or structured values stay in the raw input.
+function executeTitle(metadata: Readonly<Record<string, unknown>> | undefined) {
+  const calls = metadata?.toolCalls
+  if (!Array.isArray(calls)) return undefined
+  const failed = calls.findIndex((call) => callView(call)?.status === "error")
+  const call = callView(calls[failed >= 0 ? failed : calls.length - 1])
+  if (call === undefined) return undefined
+  const args = Object.entries(call.input)
+    .filter(([, value]) => typeof value === "string" || typeof value === "number" || typeof value === "boolean")
+    .map(([key, value]) => `${key}=${String(value).replace(/\s+/g, " ")}`)
+  return args.length ? `${call.tool} [${args.join(", ")}]` : call.tool
+}
+
+// Only rows a title can show decode; a failure is never named on a call that shows nowhere.
+function callView(call: unknown) {
+  if (typeof call !== "object" || call === null) return undefined
+  const { tool, status, input } = call as Record<string, unknown>
+  if (typeof tool !== "string" || typeof status !== "string") return undefined
+  return { tool, status, input: objectValue(input) ?? {} }
+}
+
+function objectValue(value: unknown) {
+  return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : undefined
 }
 
 function rawInput(toolName: string, input: ToolInput, cwd: string): ToolInput {
