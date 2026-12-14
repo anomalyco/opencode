@@ -161,14 +161,18 @@ const read = Effect.fnUntraced(function* (client: OpenCodeClient, cwd: string) {
     { concurrency: "unbounded" },
   ).pipe(Effect.mapError((cause) => new ACPError.CatalogLoadError({ cause })))
   const models = modelResult.data.filter((model) => model.enabled)
-  const preferred = defaultResult.data
-  // The parallel default read can name a model missing from this list.
-  const defaultModel = preferred ? findModel(models, preferred) : models[0]
-  if (!defaultModel) return yield* new ACPError.CatalogNotReadyError({ reason: "models" })
   const agents = agentResult.data.filter((agent) => agent.mode !== "subagent" && !agent.hidden)
   // Core lists its resolved default agent first, the same one a new session runs.
   const defaultAgent = agents[0]
   if (!defaultAgent) return yield* new ACPError.CatalogNotReadyError({ reason: "agents" })
+  // A new session without a model runs on its agent's model and variant before the server default.
+  const agentModel = defaultAgent.model && findModel(models, defaultAgent.model)
+  const preferred = defaultResult.data
+  // The parallel default read can name a model missing from this list.
+  const defaultModel = agentModel ?? (preferred ? findModel(models, preferred) : models[0])
+  if (!defaultModel) return yield* new ACPError.CatalogNotReadyError({ reason: "models" })
+  const defaultVariant =
+    (agentModel && defaultAgent.model?.variant) ?? defaultModel.variants.find((variant) => variant.id === "default")?.id
   const commands = commandResult.data.filter((command) => !builtinCommands.has(command.name))
   const commandNames = new Set(commands.map((command) => command.name))
   return {
@@ -176,7 +180,7 @@ const read = Effect.fnUntraced(function* (client: OpenCodeClient, cwd: string) {
     defaultModel: {
       providerID: defaultModel.providerID,
       id: defaultModel.id,
-      variant: defaultModel.variants.find((variant) => variant.id === "default")?.id,
+      variant: defaultVariant,
     },
     modes: agents.map((agent) => ({ id: agent.id, name: agent.name, description: agent.description })),
     defaultModeID: defaultAgent.id,
