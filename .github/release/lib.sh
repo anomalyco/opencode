@@ -128,13 +128,14 @@ upload_files() {
   if ! dry_run; then
     r2_credentials
   fi
-  local tmp_dir idx=0 failed=false pid
+  local tmp_dir idx=0 failed=false pid jq_rc=0
   local -a pids=() out_files=()
-  tmp_dir=$(mktemp -d)
+  tmp_dir=$(mktemp -d) || die "Failed to create temporary directory for R2 uploads"
+  [ -n "$tmp_dir" ] && [ -d "$tmp_dir" ] || die "Failed to create temporary directory for R2 uploads"
   for file in "$@"; do
     out_files+=("$tmp_dir/$idx.json")
     (
-      local name type
+      local name type sha_out file_sha file_size
       name=$(basename "$file")
       case "$name" in
         *.tar.gz) type=application/gzip ;;
@@ -142,14 +143,25 @@ upload_files() {
         *.zip) type=application/zip ;;
         *) type=application/octet-stream ;;
       esac
+      sha_out=$(sha256 "$file") || die "Failed to compute sha256 for $name"
+      file_sha=$(printf '%s\n' "$sha_out" | awk '{print tolower($1)}')
+      case "$file_sha" in
+        ''|*[!0123456789abcdef]*) die "Invalid sha256 for $name: $file_sha" ;;
+      esac
+      [ "${#file_sha}" -eq 64 ] || die "Invalid sha256 length for $name: $file_sha"
+      file_size=$(size "$file") || die "Failed to compute size for $name"
+      case "$file_size" in
+        ''|*[!0123456789]*) die "Invalid file size for $name: $file_size" ;;
+      esac
+      [ "$file_size" -gt 0 ] || die "Empty release file: $name"
       if dry_run; then
         echo "dry-run upload: bin/$OPENCODE_VERSION/$name" >&2
       else
         upload_file "$file" "$name" "$type" || die "Upload failed: $name"
       fi
       jq -n --arg name "$name" --arg url "https://opencode.ai/files/bin/$OPENCODE_VERSION/$name" \
-        --arg sha256 "$(sha256 "$file" | cut -c1-64)" --argjson size "$(size "$file")" \
-        '{($name): {url: $url, sha256: $sha256, size: $size}}' > "$tmp_dir/$idx.json"
+        --arg sha256 "$file_sha" --argjson size "$file_size" \
+        '{($name): {url: $url, sha256: $sha256, size: $size}}' > "$tmp_dir/$idx.json" || die "Failed to write manifest entry for $name"
     ) &
     pids+=("$!")
     idx=$((idx + 1))
@@ -163,8 +175,9 @@ upload_files() {
     rm -rf "$tmp_dir"
     die "One or more R2 uploads failed"
   fi
-  jq -s 'add' "${out_files[@]}"
+  jq -s 'add' ${out_files[@]+"${out_files[@]}"} || jq_rc=$?
   rm -rf "$tmp_dir"
+  [ "$jq_rc" -eq 0 ] || die "Failed to merge R2 upload manifest (jq exit $jq_rc)"
 }
 
 # Verifies an existing R2 object's ContentLength and Metadata.sha256 against the local file.

@@ -347,7 +347,7 @@ try {
     $parts = $Cargo -split ' '
     $targetArgs = @('--target', $triple)
     $featureArgs = if ($Features) { @('--features', $Features) } else { @() }
-    $profileArgs = if ($Profile -eq 'release') { @('--release') } else { @('--profile', $Profile) }
+    [string[]]$profileArgs = @(if ($Profile -eq 'release') { '--release' } else { '--profile', $Profile })
     & $parts[0] @($parts | Select-Object -Skip 1) build @profileArgs -p $Package @targetArgs @featureArgs
     if ($LASTEXITCODE -ne 0) { throw "cargo build $($profileArgs -join ' ') failed" }
 } finally {

@@ -73,9 +73,9 @@ $triple = @{ x64 = 'x86_64-pc-windows-msvc'; arm64 = 'aarch64-pc-windows-msvc' }
 if ($cross) { $target = Join-Path $target $triple }
 $isRelease = $Profile -in @('release', 'release-thin')
 $profileDir = switch ($Profile) { 'release' { 'release' } 'release-thin' { 'release-thin' } default { 'debug' } }
-$profileFlags = switch ($Profile) { 'release' { @('--release') } 'release-thin' { @('--profile', 'release-thin') } default { @() } }
+[string[]]$profileFlags = @(switch ($Profile) { 'release' { '--release' } 'release-thin' { '--profile', 'release-thin' } default { } })
 $bin = Join-Path $target $profileDir
-$flags = $profileFlags + @(if ($cross) { '--target', $triple })
+[string[]]$flags = $profileFlags + @(if ($cross) { '--target', $triple })
 $stem = "OpenCode-Rune-$version-windows-$Arch"
 New-Item -ItemType Directory -Force $Out | Out-Null
 $Out = (Resolve-Path $Out).Path
