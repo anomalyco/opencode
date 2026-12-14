@@ -214,8 +214,11 @@ export interface SessionStep {
   readonly sessionID: Session.ID
   /** The first step since new input started work after the session went idle. */
   readonly first: boolean
-  /** Synthetic messages recorded before the step, bypassing the inbox. Hidden from transcripts. */
-  readonly synthetic: Array<{ text: string; metadata?: Record<string, unknown> }>
+  /**
+   * Messages recorded in history before the step, sent to the model as user messages. They skip the inbox, so they
+   * never wake the Session or count as a prompt. Hidden from transcripts unless they have a `description`.
+   */
+  readonly messages: Array<{ text: string; description?: string; metadata?: Record<string, unknown> }>
 }
 export interface SessionHooks {
   readonly fork: { readonly sessionID: Session.ID }

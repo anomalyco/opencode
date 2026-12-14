@@ -1328,7 +1328,7 @@ describe("SessionRunnerLLM", () => {
     yield* hooks.register("session", "experimental.step", (event) =>
       Effect.sync(() => {
         firsts.push(event.first)
-        event.synthetic.push({ text: `Reminder ${firsts.length}`, metadata: { reminder: true } })
+        event.messages.push({ text: `Reminder ${firsts.length}`, metadata: { reminder: true } })
       }),
     )
     yield* hooks.register("session", "retry", (event) =>
@@ -3033,6 +3033,29 @@ describe("SessionRunnerLLM", () => {
     expect(yield* s.inbox).toEqual([])
   })
 
+  scenario("runs the step hook again, not as the first step, when a compaction takes over the boundary", function* (s) {
+    const hooks = yield* PluginHooks.Service
+    yield* s.runPrompt("Earlier work")
+    yield* s.admit("STEER_A")
+    const firsts: boolean[] = []
+    yield* hooks.register("session", "experimental.step", (event) => Effect.sync(() => firsts.push(event.first)))
+    const preparing = yield* Deferred.make<void>()
+    const release = yield* Deferred.make<void>()
+    s.systemLoadHook = Deferred.succeed(preparing, undefined).pipe(Effect.andThen(Deferred.await(release)))
+    yield* s.llm.push(
+      TestLLM.text("## Objective\n- Earlier work checkpoint", "summary"),
+      TestLLM.text("Steer complete", "steer"),
+    )
+    const run = yield* s.resume.pipe(Effect.forkChild)
+    yield* Deferred.await(preparing)
+    yield* s.session.compact({ sessionID })
+    yield* Deferred.succeed(release, undefined)
+    yield* Fiber.join(run)
+
+    expect(s.requests).toHaveLength(3)
+    expect(firsts).toEqual([true, false])
+  })
+
   for (const outcome of ["cancelled", "failed"] as const) {
     scenario(`preserves both earlier steers when prioritized compaction is ${outcome}`, function* (s) {
       yield* s.llm.push(TestLLM.text("Active complete", "active"))
@@ -4081,7 +4104,7 @@ describe("SessionRunnerLLM", () => {
     yield* hooks.register("session", "experimental.step", (event) =>
       Effect.sync(() => {
         firsts.push(event.first)
-        event.synthetic.push({ text: `Reminder ${firsts.length}` })
+        event.messages.push({ text: `Reminder ${firsts.length}` })
       }),
     )
     yield* s.llm.push(

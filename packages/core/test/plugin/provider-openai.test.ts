@@ -595,12 +595,12 @@ describe("OpenAIPlugin", () => {
           const event = yield* hooks.trigger("session", "experimental.step", {
             sessionID: session.id,
             first,
-            synthetic: [],
+            messages: [],
           })
-          yield* Effect.forEach(event.synthetic, (item) =>
+          yield* Effect.forEach(event.messages, (item) =>
             bus.publish(SessionEvent.Synthetic, { sessionID: session.id, text: item.text, metadata: item.metadata }),
           )
-          return event.synthetic
+          return event.messages
         })
       const texts = (first: boolean) => step(first).pipe(Effect.map((items) => items.map((item) => item.text)))
       const budget = (deadline: string) =>
@@ -685,9 +685,9 @@ describe("OpenAIPlugin", () => {
       const event = yield* hooks.trigger("session", "experimental.step", {
         sessionID: session.id,
         first: false,
-        synthetic: [],
+        messages: [],
       })
-      expect(event.synthetic.map((item) => item.text)).toEqual([
+      expect(event.messages.map((item) => item.text)).toEqual([
         expect.stringMatching(/The task deadline is 1970-01-01 01:00:00 UTC\.$/),
         "<current_time_reminder>It is 1970-01-01 00:00:01 UTC.</current_time_reminder>",
       ])

@@ -305,7 +305,7 @@ export const OpenAIPersistentRemindersPlugin = define({
     yield* ctx.session.hook("experimental.step", (event) =>
       Effect.gen(function* () {
         const remind = (texts: ReadonlyArray<string>, state: typeof PersistentReminder.Type) =>
-          texts.forEach((text) => event.synthetic.push({ text, metadata: { [PERSISTENT_REMINDER]: state } }))
+          texts.forEach((text) => event.messages.push({ text, metadata: { [PERSISTENT_REMINDER]: state } }))
         const entries = yield* ctx.session.instructions.entry.list({ sessionID: event.sessionID })
         const active =
           entries.some((entry) => entry.key === PERSISTENT_KEY) &&
