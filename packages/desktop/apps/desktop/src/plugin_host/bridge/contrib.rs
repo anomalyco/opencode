@@ -4,10 +4,13 @@
 //! the app) are mirrored by [`sync`] whenever contributions change.
 
 use std::cell::{Cell, RefCell};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use opencode_kit::client_mcp::{McpCall, McpTool};
+use opencode_plugin_runtime::contribs::Contrib;
+use opencode_plugin_spec::{McpToolSpec, ThemePalette, ThemeSeeds, ThemeVariant};
 use rune::{El, Tx, icon, row};
 
 use crate::App;
@@ -29,6 +32,12 @@ thread_local! {
     /// `adopt`, `stop`, `doze`, hot-reload) so `sync` skips unrelated `plugin_host::bump()` calls.
     /// Starts at 1 so a new window's `synced` (0) runs an initial sync once booted.
     static CONTRIB_EPOCH: Cell<u64> = const { Cell::new(1) };
+    /// Per-slice contribution fingerprints mirrored on the last `sync` so waking/sleeping a
+    /// plugin that leaves code actions, themes, or MCP tools untouched skips cloning, theme
+    /// resolution, and write locks.
+    static LAST_CODE_ACTIONS_FP: Cell<Option<u64>> = const { Cell::new(None) };
+    static LAST_THEMES_FP: Cell<Option<u64>> = const { Cell::new(None) };
+    static LAST_MCP_TOOLS_FP: Cell<Option<u64>> = const { Cell::new(None) };
 }
 
 /// Marks plugin contributions dirty so the next poll mirrors code actions, themes, and MCP tools.
@@ -52,41 +61,199 @@ fn empty_mcp_tools() -> Arc<[McpTool]> {
 /// Bumped each time the plugins' MCP tools change.
 static MCP_TOOLS_GENERATION: AtomicU64 = AtomicU64::new(0);
 
-/// Mirrors the plugins' code block actions and MCP tools, read off the app's state.
+fn hash_json_value(v: &serde_json::Value, h: &mut impl Hasher) {
+    match v {
+        serde_json::Value::Null => 0u8.hash(h),
+        serde_json::Value::Bool(b) => {
+            1u8.hash(h);
+            b.hash(h);
+        }
+        serde_json::Value::Number(n) => {
+            2u8.hash(h);
+            if let Some(i) = n.as_i64() {
+                (0u8, i).hash(h);
+            } else if let Some(u) = n.as_u64() {
+                (1u8, u).hash(h);
+            } else if let Some(f) = n.as_f64() {
+                (2u8, f.to_bits()).hash(h);
+            }
+        }
+        serde_json::Value::String(s) => {
+            3u8.hash(h);
+            s.hash(h);
+        }
+        serde_json::Value::Array(arr) => {
+            4u8.hash(h);
+            arr.len().hash(h);
+            for item in arr {
+                hash_json_value(item, h);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            5u8.hash(h);
+            map.len().hash(h);
+            for (k, val) in map {
+                k.hash(h);
+                hash_json_value(val, h);
+            }
+        }
+    }
+}
+
+fn hash_theme_seeds(s: &ThemeSeeds, h: &mut impl Hasher) {
+    (
+        s.neutral.as_str(),
+        s.primary.as_str(),
+        s.success.as_str(),
+        s.warning.as_str(),
+        s.error.as_str(),
+        s.info.as_str(),
+        s.interactive.as_str(),
+        s.diff_add.as_str(),
+        s.diff_delete.as_str(),
+    )
+        .hash(h);
+}
+
+fn hash_theme_palette(p: &ThemePalette, h: &mut impl Hasher) {
+    (
+        p.neutral.as_str(),
+        p.ink.as_str(),
+        p.primary.as_str(),
+        p.success.as_str(),
+        p.warning.as_str(),
+        p.error.as_str(),
+        p.info.as_str(),
+        p.accent.as_deref(),
+        p.interactive.as_deref(),
+        p.diff_add.as_deref(),
+        p.diff_delete.as_deref(),
+    )
+        .hash(h);
+}
+
+fn hash_theme_variant(v: &ThemeVariant, h: &mut impl Hasher) {
+    match &v.seeds {
+        Some(s) => {
+            1u8.hash(h);
+            hash_theme_seeds(s, h);
+        }
+        None => 0u8.hash(h),
+    }
+    match &v.palette {
+        Some(p) => {
+            1u8.hash(h);
+            hash_theme_palette(p, h);
+        }
+        None => 0u8.hash(h),
+    }
+    v.overrides.hash(h);
+    v.v2_overrides.hash(h);
+}
+
+fn hash_mcp_tools(tools: &[Contrib<McpToolSpec>], h: &mut impl Hasher, count: &mut usize) {
+    for c in tools {
+        *count += 1;
+        (c.spec.name.as_str(), c.spec.description.as_str(), c.spec.input_schema.len()).hash(h);
+        for (k, v) in &c.spec.input_schema {
+            k.hash(h);
+            hash_json_value(v, h);
+        }
+    }
+}
+
+/// Mirrors the plugins' code block actions, themes, and MCP tools, read off the app's state.
 pub fn sync(app: &App) {
     // A window whose plugins never started (`--no-plugins`) has none to list, and mustn't empty
     // the lists the process's other windows share.
-    if !app.plugins.boot.is_started() {
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    if !plugins.boot.is_started() {
         return;
     }
-    let mut all = Vec::new();
-    for (_, p) in app.plugins.listed() {
-        for c in &p.half.contribs.borrow().code_block_actions {
-            all.push(CodeAction { key: c.key, label: c.spec.title.clone(), plugin: p.manifest.id.clone(), icon: c.spec.icon.clone(), languages: c.spec.languages.clone() });
+    let (mut code_h, mut code_n) = (DefaultHasher::new(), 0usize);
+    let (mut theme_h, mut theme_n) = (DefaultHasher::new(), 0usize);
+    let (mut mcp_h, mut mcp_n) = (DefaultHasher::new(), 0usize);
+    for (_, p) in plugins.listed() {
+        let contribs = p.half.contribs.borrow();
+        let pid = p.manifest.id.as_str();
+        for c in &contribs.code_block_actions {
+            code_n += 1;
+            (c.key, pid, c.spec.title.as_str(), c.spec.icon.as_str(), c.spec.languages.as_slice())
+                .hash(&mut code_h);
         }
+        for c in &contribs.themes {
+            theme_n += 1;
+            (pid, c.spec.id.as_str(), c.spec.name.as_str()).hash(&mut theme_h);
+            hash_theme_variant(&c.spec.light, &mut theme_h);
+            hash_theme_variant(&c.spec.dark, &mut theme_h);
+        }
+        hash_mcp_tools(&contribs.mcp_tools, &mut mcp_h, &mut mcp_n);
     }
-    CODE_ACTIONS.with(|a| *a.borrow_mut() = all);
-    let mut plugin_themes = Vec::new();
-    for (_, p) in app.plugins.listed() {
-        for c in &p.half.contribs.borrow().themes {
-            let id = format!("{}:{}", p.manifest.id, c.spec.id);
-            let light = opencode_plugin_runtime::theme::resolve_theme_variant(&c.spec.light, false);
-            let dark = opencode_plugin_runtime::theme::resolve_theme_variant(&c.spec.dark, true);
-            plugin_themes.push((id, c.spec.name.clone(), [light, dark]));
+    code_n.hash(&mut code_h);
+    theme_n.hash(&mut theme_h);
+    let code_fp = code_h.finish();
+    let theme_fp = theme_h.finish();
+
+    let _ = crate::plugin_host::app_half::each(|a| {
+        hash_mcp_tools(&a.half.contribs.borrow().mcp_tools, &mut mcp_h, &mut mcp_n);
+        None::<()>
+    });
+    let _ = crate::plugin_host::dormant::each_app_half(|_, c| {
+        hash_mcp_tools(&c.mcp_tools, &mut mcp_h, &mut mcp_n);
+        None::<()>
+    });
+    mcp_n.hash(&mut mcp_h);
+    let mcp_fp = mcp_h.finish();
+
+    if LAST_CODE_ACTIONS_FP.get() != Some(code_fp) {
+        let mut all = Vec::with_capacity(code_n);
+        for (_, p) in plugins.listed() {
+            for c in &p.half.contribs.borrow().code_block_actions {
+                all.push(CodeAction {
+                    key: c.key,
+                    label: c.spec.title.clone(),
+                    plugin: p.manifest.id.clone(),
+                    icon: c.spec.icon.clone(),
+                    languages: c.spec.languages.clone(),
+                });
+            }
         }
+        CODE_ACTIONS.with(|a| *a.borrow_mut() = all);
+        LAST_CODE_ACTIONS_FP.set(Some(code_fp));
     }
-    opencode_ui::themes::sync_plugin_themes(plugin_themes);
-    let tools: Vec<McpTool> = super::commands::mcp_tools(app).into_iter().map(|(name, description, schema)| McpTool::new(name, description, schema)).collect();
-    let old = {
-        let Ok(mut t) = MCP_TOOLS.lock() else { return };
-        if t.as_deref().unwrap_or(&[]) != tools.as_slice() {
-            MCP_TOOLS_GENERATION.fetch_add(1, Ordering::Relaxed);
-            t.replace(Arc::from(tools))
-        } else {
-            None
+    if LAST_THEMES_FP.get() != Some(theme_fp) {
+        let mut plugin_themes = Vec::with_capacity(theme_n);
+        for (_, p) in plugins.listed() {
+            for c in &p.half.contribs.borrow().themes {
+                let id = format!("{}:{}", p.manifest.id, c.spec.id);
+                let light = opencode_plugin_runtime::theme::resolve_theme_variant(&c.spec.light, false);
+                let dark = opencode_plugin_runtime::theme::resolve_theme_variant(&c.spec.dark, true);
+                plugin_themes.push((id, c.spec.name.clone(), [light, dark]));
+            }
         }
-    };
-    drop(old);
+        opencode_ui::themes::sync_plugin_themes(plugin_themes);
+        LAST_THEMES_FP.set(Some(theme_fp));
+    }
+    if LAST_MCP_TOOLS_FP.get() != Some(mcp_fp) {
+        let tools: Vec<McpTool> = {
+            let _paused = rune::tracked::Paused::new();
+            super::commands::mcp_tools(app)
+                .into_iter()
+                .map(|(name, description, schema)| McpTool::new(name, description, schema))
+                .collect()
+        };
+        let old = {
+            let Ok(mut t) = MCP_TOOLS.lock() else { return };
+            if t.as_deref().unwrap_or(&[]) != tools.as_slice() {
+                MCP_TOOLS_GENERATION.fetch_add(1, Ordering::Relaxed);
+                t.replace(Arc::from(tools))
+            } else {
+                None
+            }
+        };
+        drop(old);
+        LAST_MCP_TOOLS_FP.set(Some(mcp_fp));
+    }
 }
 
 /// The plugins' tools on the app's client MCP (`rune_mcp::tools::catalog`). Open connections

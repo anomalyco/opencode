@@ -102,7 +102,6 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
     let session_chrome_id = session_chrome_stamp(s, id);
     let sessions_lineage = crate::session_cost::sessions_lineage_version(s);
     let children_stamp = displayed.map(|shown| (subagent_children_stamp(s, shown, sessions_lineage), transcript_refs_stamp(s, shown)));
-    let id_children_stamp = (displayed != Some(id)).then(|| subagent_children_stamp(s, id, sessions_lineage));
     let shown_stamp = displayed.map(|shown| s.shown_transcript_stamp(shown));
     let shown_fx = displayed.map(|shown| timeline_fx_stamp(s, shown));
     let shown_far = displayed.is_some_and(|shown| rune::Tracked::untracked(&s.timeline_fx.ends).is_far_untracked(shown));
@@ -204,7 +203,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
         (content_w.to_bits(), session_view::style::dock_w().to_bits(), device_scale),
         (hover_none, settled_software, speech_listening, session_view::timeline::projection_wanted(), web_gen, location_missing),
         (session_surfaces_ver, session_tip_ver),
-        (s.own_transcript_version(id), shown_stamp, shown_fx, shown_extras, (catalog_stamp, mention_found_stamp), (sessions_lineage, children_stamp, id_children_stamp)),
+        (s.own_transcript_version(id), shown_stamp, shown_fx, shown_extras, (catalog_stamp, mention_found_stamp), children_stamp),
         (session_chrome_id, crate::keymap::overrides::version(), s.narrow(), s.layout.narrow.sm()),
     );
     let (pill_count, pill_list, pills_rev) = if displayed.is_some() && !child && !location_missing {
@@ -222,7 +221,6 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
             (id, palette_key, locale_id, hover_none, settled_software, device_scale),
             (s.narrow(), s.layout.narrow.sm()),
             (capsule_seen, capsule_stamp, session_chrome_id, sessions_lineage),
-            id_children_stamp.or_else(|| children_stamp.map(|(c, _)| c)),
             (
                 rune::Tracked::id(&s.transcripts),
                 s.own_transcript_summary_version(id),
