@@ -309,12 +309,33 @@ pub(super) fn subscribe_hit(s: &App, tabs_len: usize) {
     }
 }
 
-/// Drops cached tab-strip UID and memoization entries on idle rest or periodic maintenance;
-/// rebuilt lazily on the next tab-strip commit.
-pub(crate) fn rest_trim() {
+/// Evicts stale-window tab-strip cache entries and shrinks excess capacity on single-window idle
+/// rest or periodic maintenance while keeping `active_tabs_cell` warm.
+pub(crate) fn rest_trim(active_tabs_cell: u64) {
     STRIP_CACHE.with(|cell| {
         if let Ok(mut entries) = cell.try_borrow_mut() {
-            entries.clear();
+            entries.retain_mut(|e| {
+                if e.tabs_cell != active_tabs_cell {
+                    return false;
+                }
+                if e.indices.capacity() > e.indices.len().saturating_mul(2).saturating_add(8) {
+                    e.indices.shrink_to_fit();
+                }
+                if let Some(m) = &mut e.memo {
+                    if m.bare.capacity() > m.bare.len().saturating_mul(2).saturating_add(8) {
+                        m.bare.shrink_to_fit();
+                    }
+                    if m.labels.capacity() > m.labels.len().saturating_mul(2).saturating_add(8) {
+                        m.labels.shrink_to_fit();
+                    }
+                    if let Some(s) = &mut m.shortcuts
+                        && s.capacity() > s.len().saturating_mul(2).saturating_add(8)
+                    {
+                        s.shrink_to_fit();
+                    }
+                }
+                true
+            });
             entries.shrink_to_fit();
         }
     });

@@ -7,7 +7,7 @@
 //! reordering, tie change, cross-server overtake, pinned-child update, title/badge/unread/archived/
 //! cutoff change, or relative-age boundary crossing invalidates immediately.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -98,6 +98,7 @@ struct StampCache {
 
 thread_local! {
     static CACHE: RefCell<VecDeque<StampCache>> = const { RefCell::new(VecDeque::new()) };
+    static LAST_ACTIVE: Cell<(u64, u8)> = const { Cell::new((0, 0)) };
 }
 
 #[inline]
@@ -582,15 +583,51 @@ pub(crate) fn stamp(s: &App, surface: NavSurface) -> (u8, u64, u64) {
         cache.digest = digest;
         digest
     });
+    LAST_ACTIVE.with(|last| last.set((lineage.0, key.surface)));
     (3, lineage.0, digest)
 }
 
-/// Drops cached sidebar list-stamp ordering vectors and parked nav bounds on idle rest or
-/// periodic maintenance; rebuilt lazily on the next sidebar commit.
-pub(crate) fn rest_trim() {
+/// Evicts stale server/surface sidebar list-stamp entries and shrinks excess vector capacity on
+/// single-window idle rest or periodic maintenance while keeping the active server's most recent
+/// sidebar surface warm so steady commits do not re-sort the session list.
+pub(crate) fn rest_trim(active_lineage_cell: u64) {
+    let last_surface = LAST_ACTIVE.with(|last| {
+        let (cell, surf) = last.get();
+        (cell == active_lineage_cell && surf != 0).then_some(surf)
+    });
     CACHE.with(|cell| {
         if let Ok(mut entries) = cell.try_borrow_mut() {
-            entries.clear();
+            entries.retain_mut(|c| {
+                let keep = c.lineage.0 == active_lineage_cell
+                    && last_surface.is_some_and(|surf| c.key.surface == surf);
+                if !keep {
+                    return false;
+                }
+                if c.order.capacity() > c.order.len().saturating_mul(2).saturating_add(64) {
+                    c.order.shrink_to_fit();
+                }
+                if c.settled_order.capacity()
+                    > c.settled_order.len().saturating_mul(2).saturating_add(64)
+                {
+                    c.settled_order.shrink_to_fit();
+                }
+                if c.parked_bounds.activity.capacity()
+                    > c.parked_bounds.activity.len().saturating_mul(2).saturating_add(64)
+                {
+                    c.parked_bounds.activity.shrink_to_fit();
+                }
+                if c.parked_bounds.working_updated.capacity()
+                    > c.parked_bounds.working_updated.len().saturating_mul(2).saturating_add(32)
+                {
+                    c.parked_bounds.working_updated.shrink_to_fit();
+                }
+                if c.parked_bounds.request_updated.capacity()
+                    > c.parked_bounds.request_updated.len().saturating_mul(2).saturating_add(32)
+                {
+                    c.parked_bounds.request_updated.shrink_to_fit();
+                }
+                true
+            });
             entries.shrink_to_fit();
         }
     });

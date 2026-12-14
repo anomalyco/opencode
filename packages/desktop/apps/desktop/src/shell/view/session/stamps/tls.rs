@@ -111,21 +111,57 @@ pub(super) fn with_session_scan_cache_mut<R>(
     SESSION_SCAN_CACHE.with_borrow_mut(f)
 }
 
-fn trim_deque<T>(cell: &RefCell<VecDeque<T>>) {
+fn trim_deque_retain<T>(cell: &RefCell<VecDeque<T>>, mut keep: impl FnMut(&mut T) -> bool) {
     if let Ok(mut q) = cell.try_borrow_mut() {
-        q.clear();
+        q.retain_mut(|entry| keep(entry));
         q.shrink_to_fit();
     }
 }
 
-/// Drops cached session-page stamp TLS tables on idle rest or periodic maintenance; rebuilt
-/// lazily on the next session view commit.
-pub(crate) fn rest_trim() {
-    CHROME_CACHE.with(trim_deque);
-    SUBAGENT_CHILDREN_CACHE.with(trim_deque);
-    REF_CACHE.with(trim_deque);
-    INBOX_STAMP_CACHE.with(trim_deque);
-    SESSION_SCAN_CACHE.with(trim_deque);
+/// Evicts closed-session entries and shrinks excess capacity across session-page stamp TLS tables
+/// on single-window idle rest or periodic maintenance while keeping every `keep_ids` session
+/// (active route and open desktop tabs) warm so returning to an open tab avoids cold rescans.
+pub(crate) fn rest_trim(keep_ids: &[&str]) {
+    let kept = |sid: &str| keep_ids.contains(&sid);
+    CHROME_CACHE.with(|c| trim_deque_retain(c, |e| kept(&e.id)));
+    SUBAGENT_CHILDREN_CACHE.with(|c| {
+        trim_deque_retain(c, |e| {
+            if !kept(&e.shown) {
+                return false;
+            }
+            e.indices.shrink_to_fit();
+            true
+        });
+    });
+    REF_CACHE.with(|c| {
+        trim_deque_retain(c, |e| {
+            if !kept(&e.shown) {
+                return false;
+            }
+            if e.ids.capacity() > e.ids.len().saturating_mul(2).saturating_add(8) {
+                e.ids.shrink_to_fit();
+            }
+            if e.tail_cursors.capacity() > e.tail_cursors.len().saturating_mul(2).saturating_add(8)
+            {
+                e.tail_cursors.shrink_to_fit();
+            }
+            true
+        });
+    });
+    INBOX_STAMP_CACHE.with(|c| trim_deque_retain(c, |(_, _, sid, _)| kept(sid)));
+    SESSION_SCAN_CACHE.with(|c| {
+        trim_deque_retain(c, |e| {
+            if !kept(&e.shown) {
+                return false;
+            }
+            if e.follow_shells.capacity()
+                > e.follow_shells.len().saturating_mul(2).saturating_add(8)
+            {
+                e.follow_shells.shrink_to_fit();
+            }
+            true
+        });
+    });
 }
 
 /// Owned heap bytes retained by session-page stamp TLS caches (`chrome`, `subagent_children`,

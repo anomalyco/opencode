@@ -142,8 +142,8 @@ struct ReactorGuard {
 
 impl Drop for ReactorGuard {
     fn drop(&mut self) {
-        ACTIVE_REACTOR_BYTES.store(0, Ordering::Relaxed);
         if self.active {
+            ACTIVE_REACTOR_BYTES.store(0, Ordering::Relaxed);
             teardown_reactor_on_error(&mut self.conns, &mut self.pending_attach);
             rune_core::task::idle();
         }
@@ -221,6 +221,7 @@ fn run_reactor(poller: Arc<polling::Poller>) {
     let mut to_remove: Vec<(usize, SseExit)> = Vec::new();
     let mut ready_events: Vec<(usize, bool, bool)> = Vec::new();
     let mut read_buf = vec![0u8; READ_BUF_BYTES];
+    let mut dirty_bytes = true;
 
     loop {
         {
@@ -248,6 +249,7 @@ fn run_reactor(poller: Arc<polling::Poller>) {
         }
 
         while let Some(pending) = guard.pending_attach.pop_front() {
+            dirty_bytes = true;
             let _ = step_sse_idle(&mut idle, SseIdleEvent::Worked);
             if !pending.stream.live(pending.epoch) { continue; }
             // `polling` reserves `usize::MAX` as its internal `NOTIFY_KEY`.
@@ -306,7 +308,10 @@ fn run_reactor(poller: Arc<polling::Poller>) {
                 conn.read_budget = ReadBudget::Continue;
             }
         }
-        remove_closed(&mut guard.conns, &mut to_remove, &mut idle);
+        if !to_remove.is_empty() {
+            dirty_bytes = true;
+            remove_closed(&mut guard.conns, &mut to_remove, &mut idle);
+        }
 
         let sweep_now = Instant::now();
         for (&key, conn) in &mut guard.conns {
@@ -329,8 +334,17 @@ fn run_reactor(poller: Arc<polling::Poller>) {
                 to_remove.push((key, SseExit::Failed(down(WireKind::TimedOut))));
             }
         }
-        remove_closed(&mut guard.conns, &mut to_remove, &mut idle);
-        if guard.conns.is_empty() { continue; }
+        if !to_remove.is_empty() {
+            dirty_bytes = true;
+            remove_closed(&mut guard.conns, &mut to_remove, &mut idle);
+        }
+        if guard.conns.is_empty() {
+            if dirty_bytes {
+                publish_reactor_bytes(&guard, read_buf.capacity(), to_remove.capacity(), ready_events.capacity());
+                dirty_bytes = false;
+            }
+            continue;
+        }
 
         for (&key, conn) in &mut guard.conns {
             let wanted = match conn.tls_write {
@@ -351,8 +365,13 @@ fn run_reactor(poller: Arc<polling::Poller>) {
             }
         }
         if !to_remove.is_empty() {
+            dirty_bytes = true;
             remove_closed(&mut guard.conns, &mut to_remove, &mut idle);
-            if guard.conns.is_empty() { continue; }
+            if guard.conns.is_empty() {
+                publish_reactor_bytes(&guard, read_buf.capacity(), to_remove.capacity(), ready_events.capacity());
+                dirty_bytes = false;
+                continue;
+            }
         }
 
         // Always poll so sibling sockets never starve when one socket hits `MAX_READS_PER_TURN`;
@@ -373,6 +392,8 @@ fn run_reactor(poller: Arc<polling::Poller>) {
                         conn.line_buf.shrink_idle();
                         conn.accumulator.shrink_idle();
                     }
+                    publish_reactor_bytes(&guard, read_buf.capacity(), to_remove.capacity(), ready_events.capacity());
+                    dirty_bytes = false;
                     rune_core::task::idle();
                     continue;
                 }
@@ -384,7 +405,10 @@ fn run_reactor(poller: Arc<polling::Poller>) {
             }
         };
 
-        publish_reactor_bytes(&guard, read_buf.capacity(), to_remove.capacity(), ready_events.capacity());
+        if dirty_bytes {
+            publish_reactor_bytes(&guard, read_buf.capacity(), to_remove.capacity(), ready_events.capacity());
+            dirty_bytes = false;
+        }
         events.clear();
         match poller.wait(&mut events, timeout) {
             Ok(_) => {
