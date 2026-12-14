@@ -446,8 +446,21 @@ fn grid_row(
     scale: f32,
     base_style: TextStyle,
 ) -> (GridRow, usize) {
+    let text_end = row_data
+        .cells
+        .iter()
+        .rposition(|cell| {
+            !cell.flags.contains(CellFlags::WIDE_SPACER_TAIL)
+                && !cell.flags.contains(CellFlags::INVISIBLE)
+                && cell.width == 1
+                && cell
+                    .grapheme
+                    .single_char()
+                    .is_some_and(|ch| ch != ' ' && is_grid_safe_monospaced(Some(ch)))
+        })
+        .map_or(0, |i| i + 1);
     let mut shape = Shape::new();
-    let mut line_text = String::with_capacity(row_data.cells.len());
+    let mut line_text = String::with_capacity(text_end);
     let mut line_spans: Vec<Span> = Vec::new();
     let mut pinned: Vec<(u16, u16, String, TextStyle, Color)> = Vec::new();
     let mut shape_ops = 0usize;
@@ -455,7 +468,9 @@ fn grid_row(
     for (idx, cell) in row_data.cells.iter().enumerate() {
         let col_idx = idx as u16;
         if cell.flags.contains(CellFlags::WIDE_SPACER_TAIL) || cell.flags.contains(CellFlags::INVISIBLE) {
-            line_text.push(' ');
+            if idx < text_end {
+                line_text.push(' ');
+            }
             continue;
         }
         let fg = cell_fg_color(cell);
@@ -482,14 +497,18 @@ fn grid_row(
         if let Some(ch) = single
             && draw_cell_art(&mut shape, ch, f32::from(col_idx) * cell_w, cell_w, cell_h, scale, fg)
         {
-            line_text.push(' ');
+            if idx < text_end {
+                line_text.push(' ');
+            }
             shape_ops += 1;
             continue;
         }
         // Wide glyphs, emoji and other scripts sit exactly on their cells, so a fallback font's
         // advances can't move the columns after them.
         if cell.width != 1 || !is_grid_safe_monospaced(single) {
-            line_text.push(' ');
+            if idx < text_end {
+                line_text.push(' ');
+            }
             if !cell.grapheme.is_empty() && single != Some(' ') {
                 let mut cell_style = base_style;
                 if cell.flags.contains(CellFlags::BOLD) {
@@ -500,6 +519,9 @@ fn grid_row(
                 }
                 pinned.push((col_idx, u16::from(cell.width.max(1)), row_data.cell_string(cell), cell_style, fg));
             }
+            continue;
+        }
+        if idx >= text_end {
             continue;
         }
         let byte_start = line_text.len();
@@ -529,15 +551,6 @@ fn grid_row(
             line_spans.push(sp);
         }
     }
-    let trimmed_len = line_text.trim_end_matches(' ').len();
-    line_text.truncate(trimmed_len);
-    line_spans.retain_mut(|sp| {
-        if sp.start as usize >= trimmed_len {
-            return false;
-        }
-        sp.end = sp.end.min(trimmed_len as u32);
-        sp.end > sp.start
-    });
 
     let est_bytes = std::mem::size_of::<GridRow>()
         .saturating_add(line_text.capacity())
@@ -553,7 +566,7 @@ fn grid_row(
 
     // A line the terminal wrapped at the edge reads on into the next row as one line.
     let mut row = GridRow::new(line_text, line_spans, base_style).wraps(row_data.wrapped);
-    for span in &row_data.bg_spans {
+    for span in &*row_data.bg_spans {
         if let Some(bg) = span.color {
             row = row.fill(span.start_col, span.end_col, bg.to_rune());
         }

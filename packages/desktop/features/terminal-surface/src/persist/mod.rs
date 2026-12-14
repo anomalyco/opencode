@@ -310,7 +310,7 @@ impl Snapshot {
         });
 
         let encode_row = |meta, sw: &StoredWorkspace, incomplete| {
-            let json = sw.to_json().to_string();
+            let json = serde_json::to_string(sw).unwrap_or_default();
             let digest = RowDigest::of(&json);
             (CachedRow { meta, digest, incomplete }, json)
         };
@@ -417,8 +417,7 @@ fn take_stored_terminals(host: &mut dyn TerminalSurfaceHost) {
     for (key, value) in rows {
         if !key.starts_with(&prefix) { continue; }
         let Some(dir) = row_dir(&key, &server) else { had_skipped = true; continue; };
-        let Ok(v) = serde_json::from_str::<Value>(&value) else { had_skipped = true; continue; };
-        let sw = StoredWorkspace::from_json_meta(&v);
+        let Ok(sw) = StoredWorkspace::parse_meta_str(&value) else { had_skipped = true; continue; };
         if sw.all.is_empty() { had_skipped = true; continue; }
         seeded.push((key, WorkspaceMeta::from_stored(&sw), RowDigest::of(&value)));
         let ws_key = workspace_key(&server, &dir);
