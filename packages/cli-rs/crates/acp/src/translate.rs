@@ -486,7 +486,7 @@ fn session_event<'a>(
         V2Event::SessionToolInputStarted(started) => {
             let data = &started.data;
             let tool = new_tool(&data.name);
-            let update = tools::pending_tool_call(Cow::Borrowed(&data.id), &data.name, &tool.input, None, cwd);
+            let update = tools::pending_tool_call(Cow::Borrowed(&data.id), &data.name, &tool.input, None, None, cwd);
             state.tools.insert((data.session_id.clone(), data.id.clone()), tool);
             Kind::ToolCall(update).into()
         }
@@ -494,8 +494,8 @@ fn session_event<'a>(
             let data = &called.data;
             let tool = tool_mut(&mut state.tools, &data.session_id, &data.id);
             tool.input = Arc::new(data.input.clone());
-            Kind::ToolCallUpdate(tools::running_tool_update(Cow::Borrowed(&data.id), &tool.name, &tool.input, cwd))
-                .into()
+            let update = tools::running_tool_update(Cow::Borrowed(&data.id), &tool.name, &tool.input, None, cwd);
+            Kind::ToolCallUpdate(update).into()
         }
         V2Event::SessionToolProgress(progress) => {
             let data = &progress.data;
@@ -503,8 +503,9 @@ fn session_event<'a>(
                 return Folded::default();
             };
             tool.metadata = data.metadata.clone();
-            Kind::ToolCallUpdate(tools::running_tool_update(Cow::Borrowed(&data.id), &tool.name, &tool.input, cwd))
-                .into()
+            let id = Cow::Borrowed(data.id.as_str());
+            let update = tools::running_tool_update(id, &tool.name, &tool.input, Some(&tool.metadata), cwd);
+            Kind::ToolCallUpdate(update).into()
         }
         V2Event::SessionToolSuccess(success) => {
             let data = &success.data;
