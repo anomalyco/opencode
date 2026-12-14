@@ -286,6 +286,7 @@ impl Origin {
         script_sources_with_psbc(
             files.iter().map(|(p, s)| (p.as_str(), s.as_str())),
             psbc,
+            matches!(self, Origin::Embedded { .. }),
             folder,
             entry,
         )
@@ -296,7 +297,7 @@ impl Origin {
     pub fn own_scripts(&self, folder: &str, entry: &str) -> rune_psychoscript::Sources {
         match self {
             Origin::Embedded { files, psbc, .. } => {
-                script_sources_with_psbc(files.iter().copied(), psbc, folder, entry)
+                script_sources_with_psbc(files.iter().copied(), psbc, true, folder, entry)
             }
             Origin::Dir { files, .. } => script_sources(files, folder, entry),
         }
@@ -615,6 +616,7 @@ pub fn script_sources(
     script_sources_with_psbc(
         files.iter().map(|(p, s)| (p.as_str(), s.as_str())),
         &[],
+        false,
         folder,
         entry,
     )
@@ -627,6 +629,7 @@ pub fn script_sources(
 fn script_sources_with_psbc<'a>(
     files: impl Iterator<Item = (&'a str, &'a str)> + Clone,
     psbc: &'static [(&'static str, &'static [u8])],
+    embedded: bool,
     folder: &str,
     entry: &str,
 ) -> rune_psychoscript::Sources {
@@ -659,8 +662,9 @@ fn script_sources_with_psbc<'a>(
     };
     let mut sources = files
         .filter(|(p, _)| {
+            let skip_manifest = embedded && *p == MANIFEST_JSON;
             keep_script(p)
-                || (p.ends_with(".json") && !p.starts_with("locales/") && *p != MANIFEST_JSON)
+                || (p.ends_with(".json") && !p.starts_with("locales/") && !skip_manifest)
         })
         .fold(rune_psychoscript::Sources::new(), |s, (p, text)| s.with(p, text))
         .folder(folder)

@@ -272,7 +272,7 @@ mod native {
                     roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
                 };
                 store.roots.shrink_to_fit();
-                let store_bytes = root_store_bytes(&store);
+                let store_bytes = root_store_bytes(&store, store.roots.len());
                 let config = finish_client_config(store);
                 BUILTIN_RUSTLS_BYTES.store(store_bytes, Ordering::Release);
                 config
@@ -316,34 +316,47 @@ mod native {
         drop(system);
 
         // Seed directly from `webpki_roots::TLS_SERVER_ROOTS` ('static pre-parsed anchors — zero
-        // heap allocation for Mozilla's roots, keeping externally supplied name constraints), then
-        // append only OS anchors whose `(subject, subject_public_key_info)` is not already trusted.
-        let mut seen_anchors: std::collections::HashSet<(&[u8], &[u8])> =
+        // heap allocation for Mozilla's roots, keeping externally supplied name constraints).
+        // Deduplicate OS anchors by `(subject, subject_public_key_info, name_constraints)` so
+        // corporate anchors sharing `(subject, spki)` with distinct constraints are never dropped
+        // order-dependently, while skipping unconstrained OS copies of Mozilla-constrained roots
+        // so Mozilla's explicit restrictions stay intact.
+        let mut seen_anchors: std::collections::HashSet<(&[u8], &[u8], Option<&[u8]>)> =
             std::collections::HashSet::with_capacity(
                 webpki_roots::TLS_SERVER_ROOTS.len() + os_store.roots.len(),
             );
+        let mut mozilla_constrained: std::collections::HashSet<(&[u8], &[u8])> =
+            std::collections::HashSet::new();
         for anchor in webpki_roots::TLS_SERVER_ROOTS {
-            seen_anchors.insert((
-                anchor.subject.as_ref(),
-                anchor.subject_public_key_info.as_ref(),
-            ));
+            let subject = anchor.subject.as_ref();
+            let spki = anchor.subject_public_key_info.as_ref();
+            let constraints = anchor.name_constraints.as_deref();
+            if constraints.is_some() {
+                mozilla_constrained.insert((subject, spki));
+            }
+            seen_anchors.insert((subject, spki, constraints));
         }
         let mut extra = 0usize;
         let mut keep = Vec::with_capacity(os_store.roots.len());
         for anchor in &os_store.roots {
-            let is_new = seen_anchors.insert((
-                anchor.subject.as_ref(),
-                anchor.subject_public_key_info.as_ref(),
-            ));
+            let subject = anchor.subject.as_ref();
+            let spki = anchor.subject_public_key_info.as_ref();
+            let constraints = anchor.name_constraints.as_deref();
+            let shadowed_by_mozilla_constraint =
+                constraints.is_none() && mozilla_constrained.contains(&(subject, spki));
+            let is_new = !shadowed_by_mozilla_constraint
+                && seen_anchors.insert((subject, spki, constraints));
             if is_new {
                 extra += 1;
             }
             keep.push(is_new);
         }
         drop(seen_anchors);
+        drop(mozilla_constrained);
 
+        let borrowed_prefix = webpki_roots::TLS_SERVER_ROOTS.len();
         let mut store = rustls::RootCertStore {
-            roots: Vec::with_capacity(webpki_roots::TLS_SERVER_ROOTS.len() + extra),
+            roots: Vec::with_capacity(borrowed_prefix + extra),
         };
         store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
         for (anchor, keep_anchor) in os_store.roots.into_iter().zip(keep) {
@@ -352,7 +365,7 @@ mod native {
             }
         }
         store.roots.shrink_to_fit();
-        let store_bytes = root_store_bytes(&store);
+        let store_bytes = root_store_bytes(&store, borrowed_prefix);
         eprintln!(
             "net-trust: read {count} roots from the system store in {} us ({} total unique roots)",
             started.elapsed().as_micros(),
@@ -363,16 +376,24 @@ mod native {
         config
     }
 
-    fn root_store_bytes(store: &rustls::RootCertStore) -> usize {
+    /// Approximate Rust-heap bytes retained by `store` and its `ClientConfig`: skips the
+    /// `borrowed_prefix` of `'static` `webpki_roots::TLS_SERVER_ROOTS` anchors whose DER bytes
+    /// live in `.rodata`, counting only the `Vec` backing and owned OS anchor DER allocations.
+    fn root_store_bytes(store: &rustls::RootCertStore, borrowed_prefix: usize) -> usize {
         let anchors = store
             .roots
             .capacity()
             .saturating_mul(std::mem::size_of::<rustls::pki_types::TrustAnchor<'static>>());
-        let der_bytes = store.roots.iter().fold(0usize, |acc, anchor| {
-            acc.saturating_add(anchor.subject.len())
-                .saturating_add(anchor.subject_public_key_info.len())
-                .saturating_add(anchor.name_constraints.as_deref().map_or(0, <[u8]>::len))
-        });
+        let der_bytes = store
+            .roots
+            .get(borrowed_prefix..)
+            .unwrap_or(&[])
+            .iter()
+            .fold(0usize, |acc, anchor| {
+                acc.saturating_add(anchor.subject.len())
+                    .saturating_add(anchor.subject_public_key_info.len())
+                    .saturating_add(anchor.name_constraints.as_deref().map_or(0, <[u8]>::len))
+            });
         std::mem::size_of::<rustls::ClientConfig>()
             .saturating_add(std::mem::size_of::<rustls::RootCertStore>())
             .saturating_add(anchors)
