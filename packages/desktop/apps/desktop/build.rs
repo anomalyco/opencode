@@ -480,7 +480,7 @@ fn embed_js_plugins(
     hashes.push_str("];\n");
     code = consts + &code + &contributions + &signals + &languages + &hashes;
     if wasm {
-        emit_wasm_host_chunks(manifest_dir, out, &mut code);
+        emit_wasm_host_chunks(manifest_dir, out, &cache_dir, compiler_fp.as_deref(), &mut code);
     } else {
         code.push_str("#[allow(dead_code)]\npub static HOST_CHUNKS: &[(&str, &[u8])] = &[];\n");
         let tsconfig = root.join("tsconfig.json");

@@ -35,9 +35,9 @@ mod embedded {
     include!(concat!(env!("OUT_DIR"), "/js_builtins.rs"));
 }
 
-/// Registers desktop's build-time precompiled host JS chunks with `opencode_plugin_runtime::chunk`
-/// once per process so `wasm32` builds decode every host JS helper via `CompiledModule::from_bytes`
-/// without compiling JavaScript at runtime.
+/// Registers desktop's and `opencode-plugin-runtime`'s build-time precompiled host JS chunks with
+/// `opencode_plugin_runtime::chunk` once per process so `wasm32` builds decode every host JS
+/// helper via `CompiledModule::from_bytes` without compiling JavaScript at runtime.
 pub(crate) fn register_host_chunks() {
     #[cfg(all(target_arch = "wasm32", not(disk_builtins)))]
     {
