@@ -226,6 +226,7 @@ impl App {
     }
 
     /// An event this window alone hears (e.g. fixture playback): both steps here.
+    #[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
     pub(crate) fn apply_event(&mut self, ty: &str, data: &Value) -> bool {
         let Heard::Event(e) = self.apply_shared(Incoming::Event { ty: ty.to_owned(), data: data.clone() }) else { return false };
         self.react(&e)

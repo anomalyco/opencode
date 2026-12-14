@@ -15,6 +15,7 @@ pub(crate) static CONNECT: Slot<Connect> = Slot::new();
 static CATALOGS: Slot<Catalogs> = Slot::new();
 
 /// Approximate heap bytes cached in this window's Connect `Catalogs` slot (untracked).
+#[cfg(feature = "perf-monitor")]
 pub(crate) fn catalogs_estimated_bytes(app: &App) -> usize {
     app.kernel.slots.try_untracked(&CATALOGS).map_or(0, Catalogs::estimated_bytes)
 }

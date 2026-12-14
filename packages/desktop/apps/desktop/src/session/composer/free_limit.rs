@@ -65,7 +65,7 @@ pub(crate) fn shown(s: &App) -> bool {
 
 /// `SessionFreeLimitPanel` (`free-limit-panel.tsx:93-132`), shown over the composer while
 /// `shown`.
-pub(crate) fn panel(s: &App, p: &Pal) -> El {
+pub(crate) fn panel(p: &Pal) -> El {
     let subscribe_label = t!("session.freeLimit.subscribe");
     let connect_label = t!("session.freeLimit.connect");
 

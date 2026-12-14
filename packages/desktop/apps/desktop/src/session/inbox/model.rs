@@ -513,6 +513,7 @@ fn sync_branches(
     s.sidebar_inbox.branches.poll(&server, &s.source, waker.as_ref(), now, tx)
 }
 
+#[cfg(feature = "perf-monitor")]
 pub(crate) use super::snap::project_heap_bytes;
 pub use super::snap::snap;
 
