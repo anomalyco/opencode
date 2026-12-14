@@ -20,12 +20,18 @@ fn main() -> io::Result<()> {
     println!("cargo:rustc-check-cfg=cfg(bundle_assets)");
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_BUNDLE_ASSETS");
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_BUNDLE_I18N");
-    let externalize = std::env::var_os("OPENCODE_RUNE_BUNDLE_I18N").is_some_and(|v| v == "1")
-        || std::env::var_os("OPENCODE_RUNE_BUNDLE_ASSETS").is_some_and(|v| v == "1");
-    let supported_os = std::env::var_os("CARGO_CFG_TARGET_OS")
-        .is_some_and(|os| os == "macos" || os == "windows" || os == "linux");
+    let bundle_assets = std::env::var_os("OPENCODE_RUNE_BUNDLE_ASSETS").is_some_and(|v| v == "1");
+    let bundle_i18n = std::env::var_os("OPENCODE_RUNE_BUNDLE_I18N").is_some_and(|v| v == "1");
+    let target_os = std::env::var_os("CARGO_CFG_TARGET_OS");
+    let is_macos_or_windows = target_os.as_deref().is_some_and(|os| os == "macos" || os == "windows");
+    let is_linux = target_os.as_deref().is_some_and(|os| os == "linux");
     let is_wasm = std::env::var_os("CARGO_CFG_TARGET_ARCH").is_some_and(|arch| arch == "wasm32");
-    let bundled = externalize && supported_os && !is_wasm;
+    // Linux packaged builds (`apps/desktop/scripts/package-linux.sh`) stage only the executable,
+    // so `OPENCODE_RUNE_BUNDLE_ASSETS=1` stays macOS/Windows-only while `OPENCODE_RUNE_BUNDLE_I18N=1`
+    // enables externalized locales across macOS, Windows, and Linux dev builds.
+    let bundled = !is_wasm
+        && ((bundle_assets && is_macos_or_windows)
+            || (bundle_i18n && (is_macos_or_windows || is_linux)));
     if !bundled {
         return rune_i18n::codegen::generate(Path::new("locales"), &out);
     }
@@ -45,14 +51,28 @@ fn main() -> io::Result<()> {
     std::fs::remove_dir_all(&generated).ok();
     rune_i18n::codegen::generate_later(Path::new("locales"), &out)?;
 
-    let profile = out.ancestors().nth(3).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::NotFound,
-            format!("could not derive target profile directory from OUT_DIR={}", out.display()),
-        )
-    })?;
-    let beside = profile.join("i18n");
-    std::fs::create_dir_all(&beside)?;
+    // In dev-only `OPENCODE_RUNE_BUNDLE_I18N=1` builds (never in `OPENCODE_RUNE_BUNDLE_ASSETS=1`
+    // packaged builds), expose `OUT_DIR/i18n` so binaries built with a split Cargo `build.build-dir`
+    // still find all externalized locales at runtime.
+    let dev_i18n_only = bundle_i18n && !bundle_assets;
+    if dev_i18n_only && let Some(dir) = generated.to_str() {
+        println!("cargo:rustc-env=OPENCODE_I18N_DEV_DIR={dir}");
+    }
+
+    let beside = match out.ancestors().nth(3) {
+        Some(profile) => {
+            let dir = profile.join("i18n");
+            std::fs::create_dir_all(&dir)?;
+            Some(dir)
+        }
+        None if dev_i18n_only => None,
+        None => {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("could not derive target profile directory from OUT_DIR={}", out.display()),
+            ));
+        }
+    };
 
     let mut locales: BTreeMap<String, (Option<PathBuf>, Option<PathBuf>)> = BTreeMap::new();
     for entry in std::fs::read_dir(&generated)? {
@@ -97,8 +117,10 @@ fn main() -> io::Result<()> {
         let (spans_h1, spans_h2) = fnv1a_128(&spans);
         let txt_name = OsString::from(format!("{id}.txt"));
         let spans_name = OsString::from(format!("{id}.spans"));
-        std::fs::write(beside.join(&txt_name), &txt)?;
-        std::fs::write(beside.join(&spans_name), &spans)?;
+        if let Some(beside) = &beside {
+            std::fs::write(beside.join(&txt_name), &txt)?;
+            std::fs::write(beside.join(&spans_name), &spans)?;
+        }
         written.insert(txt_name);
         written.insert(spans_name);
         writeln!(
@@ -113,15 +135,17 @@ fn main() -> io::Result<()> {
 ");
     std::fs::write(out.join("bundle_manifest.rs"), manifest)?;
 
-    // Remove stale locale files left behind when a locale is dropped or renamed across builds.
-    for entry in std::fs::read_dir(&beside)? {
-        let entry = entry?;
-        if !written.contains(&entry.file_name()) {
-            let path = entry.path();
-            if path.is_dir() {
-                std::fs::remove_dir_all(path).ok();
-            } else {
-                std::fs::remove_file(path).ok();
+    if let Some(beside) = &beside {
+        // Remove stale locale files left behind when a locale is dropped or renamed across builds.
+        for entry in std::fs::read_dir(beside)? {
+            let entry = entry?;
+            if !written.contains(&entry.file_name()) {
+                let path = entry.path();
+                if path.is_dir() {
+                    std::fs::remove_dir_all(path).ok();
+                } else {
+                    std::fs::remove_file(path).ok();
+                }
             }
         }
     }
