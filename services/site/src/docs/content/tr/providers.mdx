@@ -441,16 +441,98 @@ zaman korunur.
 }
 ```
 
-Kimliğinizin şu rollerden birine sahip olması gerekir:
+### Kurumlar için Azure
+
+Azure'u herkes için kurmak üzere kaynak adını yönetilen yapılandırmada dağıtın (bkz. [Dağıtım](/enterprise#deploy)).
+Ardından her kişi Azure'u `/connect` içinde **Microsoft Entra ID (Azure CLI)** veya bir API anahtarıyla bağlar.
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "providers": {
+    "azure": { "settings": { "resourceName": "contoso-ai" } },
+  },
+}
+```
+
+Kişilere Azure kaynağında şu rollerden birini verin:
 
 - Azure OpenAI modelleri için **Cognitive Services OpenAI User**.
 - Diğer Foundry modelleri için **Cognitive Services User**.
 
-Bir istek yanlış kiracıdan gelen bir token kullanıyorsa gerekli kiracıyla yeniden oturum açın.
+Kişiler kaynak üzerinde **Reader** gibi bir okuma iznine de sahipse Azure CLI bağlantıları dağıtımları Azure yönetim
+API'si üzerinden listeler (bkz. [Dağıtımlar](#deployments)). Yalnızca Azure'a izin vermek için bkz.
+[Yalnızca onaylı sağlayıcılara izin verme](/enterprise#allow-only-approved-providers).
 
-```bash
-az login --tenant TENANT_ID
+### Azure'u kimlikle kullanma
+
+İsteğe bağlıdır. `azure` sağlayıcısında bir [kimlik](/enterprise#company-sign-in) belirtin; istekler anahtar veya
+Azure CLI bağlantısı yerine kimliğin token'ını gönderir. Böylece örneğin kişiler Azure CLI kurmadan Entra ID ile
+oturum açabilir.
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "identities": {
+    "contoso": {
+      "type": "oidc",
+      "name": "Contoso",
+      "issuer": "https://login.microsoftonline.com/<tenant-id>/v2.0",
+      "client_id": "<application-id>",
+      "scope": "openid profile email offline_access https://cognitiveservices.azure.com/.default",
+      "callback_port": 51121,
+    },
+  },
+  "providers": {
+    "azure": { "identity": "contoso", "settings": { "resourceName": "contoso-ai" } },
+  },
+}
 ```
+
+Microsoft Entra yönetici merkezinde:
+
+1. Yalnızca kiracınız için bir uygulama kaydedin. **Authentication** altında, redirect URI olarak
+   `http://127.0.0.1:51121/callback` adresiyle **Mobile and desktop applications** platformunu ekleyin ve
+   `callback_port` için aynı portu kullanın.
+2. **API permissions** altında **Azure Cognitive Services** için temsilci türündeki `user_impersonation` iznini
+   ekleyin ve yönetici onayı verin.
+3. `issuer` içinde `common` veya `organizations` yerine kiracı ID'sini kullanın; OpenCode token'ların bu issuer'dan
+   geldiğini denetler.
+
+Kişilerin yine de [yukarıdaki rollere](#azure-for-organizations) sahip olması gerekir. `az` oturumu `command` kimliği
+olarak da çalışır. `--query`, çıktıyı OpenCode'un okuduğu `token` ve `expires_at` alanlarına dönüştürür; bu olmadan
+OpenCode token bulamaz.
+
+```jsonc
+{
+  "identities": {
+    "azure": {
+      "type": "command",
+      "name": "Azure CLI",
+      "command": [
+        "az",
+        "account",
+        "get-access-token",
+        "--scope",
+        "https://cognitiveservices.azure.com/.default",
+        "--query",
+        "{token:accessToken,expires_at:expires_on}",
+        "--output",
+        "json",
+      ],
+    },
+  },
+  "providers": {
+    "azure": { "identity": "azure", "settings": { "resourceName": "contoso-ai" } },
+  },
+}
+```
+
+- Kimlik kullanıldığında OpenCode dağıtımlarınızı listelemez. Azure kataloğu gösterilir ve her model aynı adı taşıyan
+  dağıtımı kullanır; diğer dağıtımları `models` altında eşleyin (bkz. [Dağıtımlar](#deployments)).
+- Test edildi: OpenCode'un testleri, kayıtlı bir Azure CLI bağlantısı olsa bile kimliğin token'ının API anahtarı
+  olmadan Azure OpenAI'ın Responses ve Chat Completions API'lerine ve Foundry'deki Claude'a ulaştığını doğrular.
+- Henüz test edilmedi: yukarıdaki Entra uygulama kaydının ve `az` komutunun gerçek Azure üzerinde denenmesi, ayrıca
+  Foundry'deki Claude'un `https://cognitiveservices.azure.com/.default` için alınan token'ı kabul edip etmediği.
+  Azure CLI bağlantısı Claude için `https://ai.azure.com/.default` ister.
 
 ## Bedrock
 
@@ -526,7 +608,7 @@ gcloud auth application-default login
 
 OpenCode projeyi sırasıyla `GOOGLE_VERTEX_PROJECT`, `GOOGLE_CLOUD_PROJECT`, `GCP_PROJECT` veya `GCLOUD_PROJECT`
 değişkenlerinden de çözümler. Konumu `GOOGLE_VERTEX_LOCATION`, `GOOGLE_CLOUD_LOCATION` veya `VERTEX_LOCATION`
-değişkenlerinden çözümler ve varsayılan olarak `us-central1` kullanır.
+değişkenlerinden çözümler ve varsayılan olarak en çok modeli sunan `global` konumunu kullanır.
 
 ```bash
 GOOGLE_CLOUD_PROJECT=my-project GOOGLE_VERTEX_LOCATION=europe-west4 opencode --standalone
@@ -543,6 +625,78 @@ opencode --standalone
 
 Gemini, Anthropic ve OpenAI uyumlu Vertex katalog modelleri için tek `google-vertex` sağlayıcı kimliğini kullanın. Eski
 `google-vertex-anthropic` sağlayıcı kimliği V2'de kullanılamaz.
+
+### Kurumlar için Vertex
+
+Vertex'i herkes için kurmak üzere projeyi ve konumu yönetilen yapılandırmada dağıtın
+(bkz. [Dağıtım](/enterprise#deploy)). Ardından her kişi `gcloud auth application-default login` ile ADC oluşturur.
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "providers": {
+    "google-vertex": { "settings": { "project": "acme-ai", "location": "global" } },
+  },
+}
+```
+
+Kişilere proje üzerinde **Vertex AI User** (`roles/aiplatform.user`) rolünü verin.
+
+Workforce Identity Federation ile kişiler Okta veya Entra ID gibi kimlik sağlayıcınızla `gcloud` üzerinden Google
+Cloud'da oturum açar. Oturum açma yapılandırmasını MDM ile dağıtın, ardından her kişi şunu çalıştırır:
+
+```bash
+gcloud iam workforce-pools create-login-config \
+  locations/global/workforcePools/<pool>/providers/<provider> --output-file=login.json
+gcloud auth application-default login --login-config=login.json
+```
+
+### Vertex'i kimlikle kullanma
+
+İsteğe bağlıdır. `google-vertex` sağlayıcısında bir [kimlik](/enterprise#company-sign-in) belirtin; istekler ADC
+yerine kimliğin token'ını gönderir. Böylece örneğin kişiler `gcloud` kurmadan oturum açabilir. Vertex Google OAuth
+access token'larını kabul ettiği için Google kimliği `token: "access"` kullanır.
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "identities": {
+    "google": {
+      "type": "oidc",
+      "name": "Acme Google",
+      "issuer": "https://accounts.google.com",
+      "client_id": "<client-id>.apps.googleusercontent.com",
+      "client_secret": "<client-secret>",
+      "scope": "openid email https://www.googleapis.com/auth/cloud-platform",
+      "token": "access",
+    },
+  },
+  "providers": {
+    "google-vertex": { "identity": "google", "settings": { "project": "acme-ai", "location": "global" } },
+  },
+}
+```
+
+Google Cloud konsolunda:
+
+1. **Google Auth Platform** altında audience değerini **Internal** olarak ayarlayın. Böylece yalnızca kuruluşunuz
+   oturum açar ve Google uygulamayı incelemez. Bunun için Google Workspace veya Cloud Identity gerekir.
+2. **Desktop app** türünde bir istemci oluşturun. Masaüstü uygulamasında gizli olmasa da Google bu istemcinin client
+   secret değerini zorunlu tutar.
+
+Kişilerin yine de Vertex AI User rolüne sahip olması gerekir. OpenCode Google'dan refresh token ister, böylece
+kişiler yalnızca Google istediğinde yeniden oturum açar. `gcloud` oturumu `command` kimliği olarak da çalışır:
+
+```jsonc
+{
+  "identities": {
+    "gcloud": { "type": "command", "name": "Google Cloud", "command": ["gcloud", "auth", "print-access-token"] },
+  },
+}
+```
+
+- Test edildi: OpenCode'un testleri, kimliğin token'ının ADC yerine Vertex'teki Gemini ve Claude'a ulaştığını,
+  `Authorization` üstbilgisindeki `{identity:<id>}` ile de ulaştığını doğrular.
+- Henüz test edilmedi: yukarıdaki OAuth istemcisinin, `gcloud` komutlarının ve Workforce Identity Federation'ın gerçek
+  Google Cloud üzerinde denenmesi.
 
 ## Copilot
 

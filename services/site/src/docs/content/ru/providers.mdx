@@ -390,16 +390,83 @@ OpenCode сопоставляет развёртывание с каталого
 }
 ```
 
-У вашего аккаунта должна быть одна из этих ролей:
+### Azure для организаций
+
+Чтобы настроить Azure для всех, доставьте имя ресурса в управляемой конфигурации (см. [Развёртывание](/enterprise#deploy)). Затем каждый пользователь подключает Azure в `/connect` через **Microsoft Entra ID (Azure CLI)** или API-ключ.
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "providers": {
+    "azure": { "settings": { "resourceName": "contoso-ai" } },
+  },
+}
+```
+
+Назначьте пользователям одну из этих ролей в ресурсе Azure:
 
 - **Cognitive Services OpenAI User** для моделей Azure OpenAI.
 - **Cognitive Services User** для других моделей Foundry.
 
-Если запрос использует токен из неправильного тенанта, войдите снова с нужным тенантом.
+Если у пользователей также есть доступ на чтение ресурса, например **Reader**, подключения Azure CLI получают список развёртываний через API управления Azure (см. [Развёртывания](#deployments)). Чтобы разрешить только Azure, см. [Только одобренные провайдеры](/enterprise#allow-only-approved-providers).
 
-```bash
-az login --tenant TENANT_ID
+### Azure с удостоверением
+
+Необязательно. Укажите [удостоверение](/enterprise#company-sign-in) для `azure`, и запросы будут отправлять его токен вместо ключа или подключения Azure CLI, например чтобы пользователи входили через Entra ID без установки Azure CLI.
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "identities": {
+    "contoso": {
+      "type": "oidc",
+      "name": "Contoso",
+      "issuer": "https://login.microsoftonline.com/<tenant-id>/v2.0",
+      "client_id": "<application-id>",
+      "scope": "openid profile email offline_access https://cognitiveservices.azure.com/.default",
+      "callback_port": 51121,
+    },
+  },
+  "providers": {
+    "azure": { "identity": "contoso", "settings": { "resourceName": "contoso-ai" } },
+  },
+}
 ```
+
+В центре администрирования Microsoft Entra:
+
+1. Зарегистрируйте приложение только для своего тенанта. В разделе **Authentication** добавьте платформу **Mobile and desktop applications** с `http://127.0.0.1:51121/callback` в качестве URI перенаправления и используйте тот же порт в `callback_port`.
+2. В разделе **API permissions** добавьте делегированное разрешение `user_impersonation` для **Azure Cognitive Services** и предоставьте согласие администратора.
+3. Используйте в `issuer` ID тенанта, а не `common` или `organizations`: OpenCode проверяет, что токены выданы именно этим издателем.
+
+Пользователям по-прежнему нужны [роли, указанные выше](#azure-for-organizations). Вход через `az` тоже работает как удостоверение `command`. `--query` преобразует его вывод в `token` и `expires_at`, которые читает OpenCode; без него OpenCode не найдёт токен.
+
+```jsonc
+{
+  "identities": {
+    "azure": {
+      "type": "command",
+      "name": "Azure CLI",
+      "command": [
+        "az",
+        "account",
+        "get-access-token",
+        "--scope",
+        "https://cognitiveservices.azure.com/.default",
+        "--query",
+        "{token:accessToken,expires_at:expires_on}",
+        "--output",
+        "json",
+      ],
+    },
+  },
+  "providers": {
+    "azure": { "identity": "azure", "settings": { "resourceName": "contoso-ai" } },
+  },
+}
+```
+
+- При использовании удостоверения OpenCode не получает список ваших развёртываний. Отображается каталог Azure, и каждая модель использует развёртывание с таким же именем; другие развёртывания сопоставьте в `models` (см. [Развёртывания](#deployments)).
+- Проверено: тесты OpenCode подтверждают, что токен удостоверения доходит до API Responses и Chat Completions в Azure OpenAI и до Claude в Foundry без API-ключа, даже если сохранено подключение Azure CLI.
+- Ещё не проверено: регистрация приложения Entra и приведённая выше команда `az` на реальном Azure, а также принимает ли Claude в Foundry токен для `https://cognitiveservices.azure.com/.default`. Подключение Azure CLI для Claude запрашивает `https://ai.azure.com/.default`.
 
 ## Bedrock
 
@@ -467,7 +534,7 @@ gcloud auth application-default login
 }
 ```
 
-OpenCode также определяет проект из `GOOGLE_VERTEX_PROJECT`, `GOOGLE_CLOUD_PROJECT`, `GCP_PROJECT` или `GCLOUD_PROJECT` в этом порядке. Локацию он определяет из `GOOGLE_VERTEX_LOCATION`, `GOOGLE_CLOUD_LOCATION` или `VERTEX_LOCATION`, по умолчанию `us-central1`.
+OpenCode также определяет проект из `GOOGLE_VERTEX_PROJECT`, `GOOGLE_CLOUD_PROJECT`, `GCP_PROJECT` или `GCLOUD_PROJECT` в этом порядке. Локацию он определяет из `GOOGLE_VERTEX_LOCATION`, `GOOGLE_CLOUD_LOCATION` или `VERTEX_LOCATION`, по умолчанию `global` — в этой локации доступно больше всего моделей.
 
 ```bash
 GOOGLE_CLOUD_PROJECT=my-project GOOGLE_VERTEX_LOCATION=europe-west4 opencode --standalone
@@ -482,6 +549,69 @@ opencode --standalone
 ```
 
 Используйте единый ID провайдера `google-vertex` для моделей каталога Vertex Gemini, Anthropic и совместимых с OpenAI. Старый ID `google-vertex-anthropic` в V2 недоступен.
+
+### Vertex для организаций
+
+Чтобы настроить Vertex для всех, доставьте проект и локацию в управляемой конфигурации (см. [Развёртывание](/enterprise#deploy)). Затем каждый пользователь создаёт ADC с помощью `gcloud auth application-default login`.
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "providers": {
+    "google-vertex": { "settings": { "project": "acme-ai", "location": "global" } },
+  },
+}
+```
+
+Назначьте пользователям роль **Vertex AI User** (`roles/aiplatform.user`) в проекте.
+
+При использовании Workforce Identity Federation пользователи входят в Google Cloud через вашего поставщика удостоверений, например Okta или Entra ID, с помощью `gcloud`. Доставьте конфигурацию входа через MDM, после чего каждый пользователь выполняет:
+
+```bash
+gcloud iam workforce-pools create-login-config \
+  locations/global/workforcePools/<pool>/providers/<provider> --output-file=login.json
+gcloud auth application-default login --login-config=login.json
+```
+
+### Vertex с удостоверением
+
+Необязательно. Укажите [удостоверение](/enterprise#company-sign-in) для `google-vertex`, и запросы будут отправлять его токен вместо ADC, например чтобы пользователи входили без установки `gcloud`. Vertex принимает токены доступа Google OAuth, поэтому удостоверение Google использует `token: "access"`.
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "identities": {
+    "google": {
+      "type": "oidc",
+      "name": "Acme Google",
+      "issuer": "https://accounts.google.com",
+      "client_id": "<client-id>.apps.googleusercontent.com",
+      "client_secret": "<client-secret>",
+      "scope": "openid email https://www.googleapis.com/auth/cloud-platform",
+      "token": "access",
+    },
+  },
+  "providers": {
+    "google-vertex": { "identity": "google", "settings": { "project": "acme-ai", "location": "global" } },
+  },
+}
+```
+
+В консоли Google Cloud:
+
+1. В разделе **Google Auth Platform** задайте аудиторию **Internal**, чтобы входить могли только пользователи вашей организации, а Google не проверял приложение. Для этого нужен Google Workspace или Cloud Identity.
+2. Создайте клиент типа **Desktop app**. Google требует его секрет клиента, хотя в десктопном приложении он не является секретным.
+
+Пользователям по-прежнему нужна роль Vertex AI User. OpenCode запрашивает у Google токен обновления, поэтому пользователям потребуется войти снова, только когда этого потребует Google. Вход через `gcloud` также работает как удостоверение `command`:
+
+```jsonc
+{
+  "identities": {
+    "gcloud": { "type": "command", "name": "Google Cloud", "command": ["gcloud", "auth", "print-access-token"] },
+  },
+}
+```
+
+- Проверено: тесты OpenCode подтверждают, что токен удостоверения доходит до Gemini и Claude в Vertex вместо ADC, а также что так же работает `{identity:<id>}` в заголовке `Authorization`.
+- Ещё не проверено: приведённые выше OAuth-клиент, команды `gcloud` и Workforce Identity Federation на реальном Google Cloud.
 
 ## Copilot
 

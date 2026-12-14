@@ -391,16 +391,83 @@ OpenCode 会先按部署所用的模型匹配目录。如果 Azure 的模型名�
 }
 ```
 
-你的身份需要具有以下角色之一：
+### 为组织配置 Azure
+
+要为所有人设置 Azure，请在托管配置中交付资源名称（参阅[部署](/enterprise#deploy)）。之后每位成员在 `/connect` 中通过 **Microsoft Entra ID (Azure CLI)** 或 API 密钥连接 Azure。
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "providers": {
+    "azure": { "settings": { "resourceName": "contoso-ai" } },
+  },
+}
+```
+
+在 Azure 资源上为成员分配以下角色之一：
 
 - **Cognitive Services OpenAI User**，用于 Azure OpenAI 模型。
 - **Cognitive Services User**，用于其他 Foundry 模型。
 
-如果请求使用了其他租户的令牌，请切换到正确的租户，再重新登录。
+如果成员还拥有该资源的读取权限（例如 **Reader**），Azure CLI 连接就会通过 Azure 管理 API 列出部署（参阅[部署](#deployments)）。如需只允许使用 Azure，请参阅[只允许已批准的提供商](/enterprise#allow-only-approved-providers)。
 
-```bash
-az login --tenant TENANT_ID
+### 通过身份使用 Azure
+
+可选。在 `azure` 上指定一个[身份](/enterprise#company-sign-in)后，请求会发送该身份的令牌，而不是密钥或 Azure CLI 连接，例如可以让成员无需安装 Azure CLI 即可使用 Entra ID 登录。
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "identities": {
+    "contoso": {
+      "type": "oidc",
+      "name": "Contoso",
+      "issuer": "https://login.microsoftonline.com/<tenant-id>/v2.0",
+      "client_id": "<application-id>",
+      "scope": "openid profile email offline_access https://cognitiveservices.azure.com/.default",
+      "callback_port": 51121,
+    },
+  },
+  "providers": {
+    "azure": { "identity": "contoso", "settings": { "resourceName": "contoso-ai" } },
+  },
+}
 ```
+
+在 Microsoft Entra 管理中心中：
+
+1. 注册一个仅供你的租户使用的应用程序。在 **Authentication** 下，添加 **Mobile and desktop applications** 平台，将 `http://127.0.0.1:51121/callback` 添加为重定向 URI，并使用与 `callback_port` 相同的端口。
+2. 在 **API permissions** 下，添加 **Azure Cognitive Services** 的委托权限 `user_impersonation`，并授予管理员同意。
+3. 在 `issuer` 中使用租户 ID，而不是 `common` 或 `organizations`：OpenCode 会检查令牌是否来自该 issuer。
+
+成员仍需要[上述角色](#azure-for-organizations)。`az` 登录也可以作为 `command` 身份使用。`--query` 会将其输出转换为 OpenCode 读取的 `token` 和 `expires_at`；没有它，OpenCode 将找不到令牌。
+
+```jsonc
+{
+  "identities": {
+    "azure": {
+      "type": "command",
+      "name": "Azure CLI",
+      "command": [
+        "az",
+        "account",
+        "get-access-token",
+        "--scope",
+        "https://cognitiveservices.azure.com/.default",
+        "--query",
+        "{token:accessToken,expires_at:expires_on}",
+        "--output",
+        "json",
+      ],
+    },
+  },
+  "providers": {
+    "azure": { "identity": "azure", "settings": { "resourceName": "contoso-ai" } },
+  },
+}
+```
+
+- 使用身份时，OpenCode 不会列出你的部署，而是显示 Azure 目录，每个模型使用与其同名的部署；其他部署请在 `models` 下映射（参阅[部署](#deployments)）。
+- 已测试：OpenCode 的测试会检查该身份的令牌能否在不使用 API 密钥的情况下到达 Azure OpenAI 的 Responses 和 Chat Completions API 以及 Foundry 中的 Claude，即使已保存 Azure CLI 连接也是如此。
+- 尚未测试：上述 Entra 应用注册和 `az` 命令在真实 Azure 环境中的表现，以及 Foundry 中的 Claude 是否接受 `https://cognitiveservices.azure.com/.default` 的令牌。Azure CLI 连接为 Claude 请求的是 `https://ai.azure.com/.default`。
 
 ## Bedrock
 
@@ -468,7 +535,7 @@ gcloud auth application-default login
 }
 ```
 
-OpenCode 也会依次从 `GOOGLE_VERTEX_PROJECT`、`GOOGLE_CLOUD_PROJECT`、`GCP_PROJECT` 或 `GCLOUD_PROJECT` 中解析项目。位置则从 `GOOGLE_VERTEX_LOCATION`、`GOOGLE_CLOUD_LOCATION` 或 `VERTEX_LOCATION` 中解析，默认为 `us-central1`。
+OpenCode 也会依次从 `GOOGLE_VERTEX_PROJECT`、`GOOGLE_CLOUD_PROJECT`、`GCP_PROJECT` 或 `GCLOUD_PROJECT` 中解析项目。位置则从 `GOOGLE_VERTEX_LOCATION`、`GOOGLE_CLOUD_LOCATION` 或 `VERTEX_LOCATION` 中解析，默认为 `global`，该位置提供的模型最多。
 
 ```bash
 GOOGLE_CLOUD_PROJECT=my-project GOOGLE_VERTEX_LOCATION=europe-west4 opencode --standalone
@@ -483,6 +550,69 @@ opencode --standalone
 ```
 
 Gemini、Anthropic 以及兼容 OpenAI 的 Vertex 目录模型统一使用 `google-vertex` 这一个提供商 ID。旧的 `google-vertex-anthropic` 提供商 ID 在 V2 中已不可用。
+
+### 为组织配置 Vertex
+
+要为所有人设置 Vertex，请在托管配置中交付项目和位置（参阅[部署](/enterprise#deploy)）。之后每位成员使用 `gcloud auth application-default login` 创建 ADC。
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "providers": {
+    "google-vertex": { "settings": { "project": "acme-ai", "location": "global" } },
+  },
+}
+```
+
+在项目上为成员授予 **Vertex AI User**（`roles/aiplatform.user`）角色。
+
+使用 Workforce Identity Federation 时，成员通过 `gcloud` 使用你的身份提供商（例如 Okta 或 Entra ID）登录 Google Cloud。通过 MDM 交付登录配置，然后每位成员运行：
+
+```bash
+gcloud iam workforce-pools create-login-config \
+  locations/global/workforcePools/<pool>/providers/<provider> --output-file=login.json
+gcloud auth application-default login --login-config=login.json
+```
+
+### 通过身份使用 Vertex
+
+可选。在 `google-vertex` 上指定一个[身份](/enterprise#company-sign-in)后，请求会发送该身份的令牌，而不是 ADC，例如可以让成员无需安装 `gcloud` 即可登录。Vertex 接受 Google OAuth 访问令牌，因此 Google 身份应使用 `token: "access"`。
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "identities": {
+    "google": {
+      "type": "oidc",
+      "name": "Acme Google",
+      "issuer": "https://accounts.google.com",
+      "client_id": "<client-id>.apps.googleusercontent.com",
+      "client_secret": "<client-secret>",
+      "scope": "openid email https://www.googleapis.com/auth/cloud-platform",
+      "token": "access",
+    },
+  },
+  "providers": {
+    "google-vertex": { "identity": "google", "settings": { "project": "acme-ai", "location": "global" } },
+  },
+}
+```
+
+在 Google Cloud 控制台中：
+
+1. 在 **Google Auth Platform** 下，将受众设置为 **Internal**，这样只有你的组织可以登录，Google 也不会审核该应用。这需要 Google Workspace 或 Cloud Identity。
+2. 创建类型为 **Desktop app** 的客户端。Google 要求提供其客户端密钥，尽管它在桌面应用中并不保密。
+
+成员仍需要 Vertex AI User 角色。OpenCode 会向 Google 请求刷新令牌，因此只有 Google 要求时，成员才需再次登录。`gcloud` 登录也可以作为 `command` 身份使用：
+
+```jsonc
+{
+  "identities": {
+    "gcloud": { "type": "command", "name": "Google Cloud", "command": ["gcloud", "auth", "print-access-token"] },
+  },
+}
+```
+
+- 已测试：OpenCode 的测试会检查该身份的令牌能否代替 ADC 到达 Vertex 上的 Gemini 和 Claude，以及 `Authorization` 标头中的 `{identity:<id>}` 能否同样做到。
+- 尚未测试：上述 OAuth 客户端、`gcloud` 命令和 Workforce Identity Federation 在真实 Google Cloud 环境中的表现。
 
 ## Copilot
 

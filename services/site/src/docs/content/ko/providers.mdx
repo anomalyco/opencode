@@ -428,16 +428,97 @@ OpenCode는 그런 배포의 이름을 경고로 기록합니다. 명시적으�
 }
 ```
 
-인증에 사용하는 ID에는 다음 역할 중 하나가 필요합니다.
+### 조직용 Azure
+
+모든 사용자에게 Azure를 설정하려면 관리형 구성으로 리소스 이름을 제공하세요([배포](/enterprise#deploy) 참고).
+그러면 각 사용자가 `/connect`에서 **Microsoft Entra ID (Azure CLI)** 또는 API 키로 Azure를 연결합니다.
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "providers": {
+    "azure": { "settings": { "resourceName": "contoso-ai" } },
+  },
+}
+```
+
+Azure 리소스에서 사용자에게 다음 역할 중 하나를 부여하세요.
 
 - Azure OpenAI 모델에는 **Cognitive Services OpenAI User**.
 - 다른 Foundry 모델에는 **Cognitive Services User**.
 
-요청이 잘못된 테넌트의 토큰을 사용하면 필요한 테넌트로 다시 로그인하세요.
+**Reader**처럼 리소스 읽기 권한도 있으면 Azure CLI 연결은 Azure 관리 API로 배포 목록을
+가져옵니다([배포](#deployments) 참고). Azure만 허용하려면
+[승인한 제공자만 허용](/enterprise#allow-only-approved-providers)을 참고하세요.
 
-```bash
-az login --tenant TENANT_ID
+### ID를 사용하는 Azure
+
+선택 사항입니다. `azure`에 [ID](/enterprise#company-sign-in)를 지정하면 요청은 키나 Azure CLI 연결 대신
+해당 ID의 토큰을 전송합니다. 예를 들어 사용자가 Azure CLI를 설치하지 않고 Entra ID로 로그인하도록 할 수 있습니다.
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "identities": {
+    "contoso": {
+      "type": "oidc",
+      "name": "Contoso",
+      "issuer": "https://login.microsoftonline.com/<tenant-id>/v2.0",
+      "client_id": "<application-id>",
+      "scope": "openid profile email offline_access https://cognitiveservices.azure.com/.default",
+      "callback_port": 51121,
+    },
+  },
+  "providers": {
+    "azure": { "identity": "contoso", "settings": { "resourceName": "contoso-ai" } },
+  },
+}
 ```
+
+Microsoft Entra admin center에서 다음을 진행하세요.
+
+1. 회사 테넌트에서만 사용할 수 있도록 애플리케이션을 등록하세요. **Authentication**에서
+   **Mobile and desktop applications** 플랫폼을 추가하고 리디렉션 URI로 `http://127.0.0.1:51121/callback`을
+   지정한 뒤 `callback_port`에 같은 포트를 사용하세요.
+2. **API permissions**에서 **Azure Cognitive Services**의 위임된 `user_impersonation` 권한을 추가하고
+   관리자 동의를 부여하세요.
+3. `issuer`에는 `common`이나 `organizations`가 아닌 테넌트 ID를 사용하세요.
+   OpenCode는 토큰이 해당 issuer에서 발급되었는지 확인합니다.
+
+사용자에게는 여전히 [위의 역할](#azure-for-organizations)이 필요합니다. `az` 로그인도 `command` ID로
+사용할 수 있습니다. `--query`는 출력을 OpenCode가 읽는 `token`과 `expires_at` 형식으로 바꿉니다. 이 옵션이
+없으면 OpenCode가 토큰을 찾지 못합니다.
+
+```jsonc
+{
+  "identities": {
+    "azure": {
+      "type": "command",
+      "name": "Azure CLI",
+      "command": [
+        "az",
+        "account",
+        "get-access-token",
+        "--scope",
+        "https://cognitiveservices.azure.com/.default",
+        "--query",
+        "{token:accessToken,expires_at:expires_on}",
+        "--output",
+        "json",
+      ],
+    },
+  },
+  "providers": {
+    "azure": { "identity": "azure", "settings": { "resourceName": "contoso-ai" } },
+  },
+}
+```
+
+- ID를 사용하면 OpenCode는 배포 목록을 가져오지 않습니다. Azure 카탈로그가 표시되며 각 모델은 같은 이름의
+  배포를 사용합니다. 다른 배포는 `models` 아래에서 매핑하세요([배포](#deployments) 참고).
+- 테스트 완료: OpenCode 테스트는 Azure CLI 연결이 저장되어 있어도 API 키 없이 ID의 토큰이 Azure OpenAI의
+  Responses 및 Chat Completions API와 Foundry의 Claude에 전달되는지 확인합니다.
+- 아직 테스트하지 않음: 위의 Entra 앱 등록과 `az` 명령어는 실제 Azure에서 아직 테스트하지 않았습니다.
+  Foundry의 Claude가 `https://cognitiveservices.azure.com/.default`용 토큰을 받는지도 확인하지 않았습니다.
+  Azure CLI 연결은 Claude에 대해 `https://ai.azure.com/.default`를 요청합니다.
 
 ## Bedrock
 
@@ -512,7 +593,7 @@ gcloud auth application-default login
 
 OpenCode는 `GOOGLE_VERTEX_PROJECT`, `GOOGLE_CLOUD_PROJECT`, `GCP_PROJECT`, `GCLOUD_PROJECT` 순서로 프로젝트도
 확인합니다. 위치는 `GOOGLE_VERTEX_LOCATION`, `GOOGLE_CLOUD_LOCATION`, `VERTEX_LOCATION`에서 확인하며 기본값은
-`us-central1`입니다.
+가장 많은 모델을 제공하는 `global`입니다.
 
 ```bash
 GOOGLE_CLOUD_PROJECT=my-project GOOGLE_VERTEX_LOCATION=europe-west4 opencode --standalone
@@ -529,6 +610,78 @@ opencode --standalone
 
 Gemini, Anthropic, OpenAI 호환 Vertex 카탈로그 모델에는 단일 `google-vertex` 제공자 ID를 사용하세요. 이전
 `google-vertex-anthropic` 제공자 ID는 V2에서 사용할 수 없습니다.
+
+### 조직용 Vertex
+
+모든 사용자에게 Vertex를 설정하려면 관리형 구성으로 프로젝트와 위치를 제공하세요([배포](/enterprise#deploy) 참고).
+그러면 각 사용자가 `gcloud auth application-default login`으로 ADC를 만듭니다.
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "providers": {
+    "google-vertex": { "settings": { "project": "acme-ai", "location": "global" } },
+  },
+}
+```
+
+프로젝트에서 사용자에게 **Vertex AI User**(`roles/aiplatform.user`)를 부여하세요.
+
+Workforce Identity Federation을 사용하면 사용자는 `gcloud`를 통해 Okta나 Entra ID 같은 회사의 ID 공급자로
+Google Cloud에 로그인합니다. 로그인 구성을 MDM으로 배포한 다음 각 사용자가 다음 명령어를 실행하세요.
+
+```bash
+gcloud iam workforce-pools create-login-config \
+  locations/global/workforcePools/<pool>/providers/<provider> --output-file=login.json
+gcloud auth application-default login --login-config=login.json
+```
+
+### ID를 사용하는 Vertex
+
+선택 사항입니다. `google-vertex`에 [ID](/enterprise#company-sign-in)를 지정하면 요청은 ADC 대신
+해당 ID의 토큰을 전송합니다. 예를 들어 사용자가 `gcloud`를 설치하지 않고 로그인하도록 할 수 있습니다.
+Vertex는 Google OAuth access token을 받으므로 Google ID에는 `token: "access"`를 사용합니다.
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "identities": {
+    "google": {
+      "type": "oidc",
+      "name": "Acme Google",
+      "issuer": "https://accounts.google.com",
+      "client_id": "<client-id>.apps.googleusercontent.com",
+      "client_secret": "<client-secret>",
+      "scope": "openid email https://www.googleapis.com/auth/cloud-platform",
+      "token": "access",
+    },
+  },
+  "providers": {
+    "google-vertex": { "identity": "google", "settings": { "project": "acme-ai", "location": "global" } },
+  },
+}
+```
+
+Google Cloud console에서 다음을 진행하세요.
+
+1. **Google Auth Platform**에서 audience를 **Internal**로 설정하세요. 그러면 조직 구성원만 로그인할 수 있고
+   Google이 앱을 검토하지 않습니다. 이 설정에는 Google Workspace 또는 Cloud Identity가 필요합니다.
+2. **Desktop app** 유형의 클라이언트를 만드세요. 데스크톱 앱에서는 client secret이 실제로 비밀이 아니지만
+   Google은 이를 요구합니다.
+
+사용자에게는 여전히 Vertex AI User 역할이 필요합니다. OpenCode는 Google에 refresh token을 요청하므로
+사용자는 Google이 요구할 때만 다시 로그인하면 됩니다. `gcloud` 로그인도 `command` ID로 사용할 수 있습니다.
+
+```jsonc
+{
+  "identities": {
+    "gcloud": { "type": "command", "name": "Google Cloud", "command": ["gcloud", "auth", "print-access-token"] },
+  },
+}
+```
+
+- 테스트 완료: OpenCode 테스트는 ID의 토큰이 ADC 대신 Vertex의 Gemini와 Claude에 전달되는지,
+  `Authorization` 헤더의 `{identity:<id>}`도 같은 방식으로 동작하는지 확인합니다.
+- 아직 테스트하지 않음: 위의 OAuth 클라이언트, `gcloud` 명령어, Workforce Identity Federation은
+  실제 Google Cloud에서 아직 테스트하지 않았습니다.
 
 ## Copilot
 
