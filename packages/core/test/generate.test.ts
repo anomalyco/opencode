@@ -424,9 +424,10 @@ describe("image and decision generation", () => {
           headers: request.headers,
           body: form ? Object.fromEntries(form.entries()) : text ? JSON.parse(text) : undefined,
         })
+        // Answers with times even unasked, as some providers do.
         if (
           request.url === "https://opencode.ai/inference/openai/v1/audio/transcriptions" &&
-          form?.get("response_format") === "verbose_json"
+          form?.get("model") === "jeff-asr"
         )
           return HttpClientResponse.fromWeb(
             request,
@@ -810,21 +811,33 @@ describe("image and decision generation", () => {
       const generate = yield* Generate.Service
       const audio = { data: Buffer.from(WAV).toString("base64"), mime: "audio/wav" }
       const plain = yield* generate.transcription({ model: ref("opencode", "jeff-asr"), audio })
-      const timed = yield* generate.transcription({ model: ref("opencode", "jeff-asr"), audio, timestamps: "word" })
+      const words = yield* generate.transcription({ model: ref("opencode", "jeff-asr"), audio, timestamps: "word" })
+      const segments = yield* generate.transcription({
+        model: ref("opencode", "jeff-asr"),
+        audio,
+        timestamps: "segment",
+      })
       expect(requests.map((request) => request.body)).toMatchObject([
         { model: "jeff-asr" },
         { model: "jeff-asr", response_format: "verbose_json", "timestamp_granularities[]": "word" },
+        { model: "jeff-asr", response_format: "verbose_json", "timestamp_granularities[]": "segment" },
       ])
       expect(requests[0].body).not.toHaveProperty("response_format")
-      expect(plain).not.toHaveProperty("words")
-      expect(plain).not.toHaveProperty("segments")
-      expect(timed).toMatchObject({ text: "Spin the wheel.", language: "en", duration: 1.2 })
-      expect(timed.segments).toStrictEqual([{ text: "Spin the wheel.", startSeconds: 0.1, endSeconds: 0.9 }])
-      expect(timed.words).toStrictEqual([
-        { text: "Spin", startSeconds: 0.1, endSeconds: 0.35 },
-        { text: "the", startSeconds: 0.35, endSeconds: 0.5 },
-        { text: "wheel.", startSeconds: 0.5, endSeconds: 0.9 },
-      ])
+      // The provider sent times anyway; a plain request still answers with text only.
+      expect(plain).toStrictEqual({ text: "Spin the wheel.", language: "en", duration: 1.2 })
+      const timed = {
+        text: "Spin the wheel.",
+        language: "en",
+        duration: 1.2,
+        segments: [{ text: "Spin the wheel.", startSeconds: 0.1, endSeconds: 0.9 }],
+        words: [
+          { text: "Spin", startSeconds: 0.1, endSeconds: 0.35 },
+          { text: "the", startSeconds: 0.35, endSeconds: 0.5 },
+          { text: "wheel.", startSeconds: 0.5, endSeconds: 0.9 },
+        ],
+      }
+      expect(words).toStrictEqual(timed)
+      expect(JSON.parse(JSON.stringify(segments))).toStrictEqual(timed)
     }),
   )
 

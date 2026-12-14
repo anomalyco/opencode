@@ -318,8 +318,13 @@ export const layer = Layer.effect(
         text: response.text,
         ...(response.language === undefined ? {} : { language: response.language }),
         ...(response.durationSeconds === undefined ? {} : { duration: response.durationSeconds }),
-        ...(response.segments === undefined ? {} : { segments: response.segments.map(timing) }),
-        ...(response.words === undefined ? {} : { words: response.words.map(timing) }),
+        // Times come back only when asked for, so a plain request answers exactly as before.
+        ...(input.timestamps === undefined || response.segments === undefined
+          ? {}
+          : { segments: response.segments.map(timing) }),
+        ...(input.timestamps === undefined || response.words === undefined
+          ? {}
+          : { words: response.words.map(timing) }),
         ...(usage?.cost?.source === "provider" ? { cost: Money.USD.make(usage.cost.usd) } : {}),
         ...(usage?.inputTokens === undefined && usage?.outputTokens === undefined
           ? {}

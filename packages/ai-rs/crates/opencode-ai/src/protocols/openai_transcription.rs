@@ -117,7 +117,7 @@ fn capabilities(model_id: &str) -> ModelCaps {
             language_field: LanguageField::Language,
         };
     }
-    // OpenCode's Omni-Ears answers verbose_json with word and segment times.
+    // OpenCode's jeff-asr answers verbose_json with word and segment times.
     if model_id == "jeff-asr" {
         return ModelCaps {
             stream: true,
