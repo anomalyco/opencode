@@ -1179,9 +1179,19 @@ impl Transcript {
         if let Some(session) = self.session() {
             tui.tabs.set_expanded_groups(&session.0, groups.expanded.borrow().clone());
         }
-        // In Quiet the rows that stay show what they showed; only the groups that come are new. At the others the
-        // groups stay and open or fold.
-        let changed = move |_| !quiet;
+        // In Quiet the rows that stay show what they showed, but the footers, which show in full while the work does;
+        // only the groups and footers that come are new. At the others the groups stay and open or fold.
+        let footers: HashSet<MessageKey> = match quiet {
+            true => {
+                let footer = |key: &RowKey| match key {
+                    RowKey::Footer(message) => Some(*message),
+                    _ => None,
+                };
+                inner.model.borrow().mounted.iter().filter_map(footer).collect()
+            }
+            false => HashSet::new(),
+        };
+        let changed = move |message| !quiet || footers.contains(&message);
         match line {
             Some((row, y)) => self.mount_row(tui, row, y, changed),
             None => inner.render(tui, changed),
@@ -3390,7 +3400,7 @@ impl Row {
                 view.update(cx, messages, previous.as_ref());
             }
             // It shows and hides this row, blank row above included, on its own timer as well.
-            (Body::Tail(view), Spec::Reply(reply)) => view.update(cx, reply),
+            (Body::Tail(view), Spec::Reply(_)) => view.update(cx),
             _ => {}
         }
     }

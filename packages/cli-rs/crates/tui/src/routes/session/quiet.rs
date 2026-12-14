@@ -1,29 +1,30 @@
-//! Quiet, Low verbosity's transcript with the `quiet-transcript` experiment on: all the prose, one live line while the
-//! newest reply works, and a closing line once it rests, when it did work.
+//! Quiet, Low verbosity's transcript with the `quiet-transcript` experiment on: all the prose, and one live line while
+//! the newest reply works.
 //!
 //! A reply is everything shown for one request, up to the next real input, with the continuations its agents and
-//! background jobs wake. Its thoughts, calls, agent receipts and per-message footers are hidden. Past replies read as
-//! prose with their breaks (errors, interruptions, compactions); only the newest ends in a [`Spec::Reply`] row, whose
-//! line [`Tail`] says in the prose's column, a blank row above it.
-//! `session.details` reveals the hidden work in this view only ([`super::grouping::Settings::revealed`]): each run
-//! of it between visible rows is one open activity group, with its reads and instructions open inside and its
-//! thoughts folded unless thinking shows. Nothing in the transcript spins but the live line, which comes at once, and
-//! changes or goes only once what it says next held for a moment, so a gap between steps does not blink it. While the
-//! reader scrolls it out of view, the prompt footer's pill counts the background work in its place; as they come back,
-//! the pill fades out over [`HANDOFF`] and the line fades in.
+//! background jobs wake. Its thoughts, calls and agent receipts are hidden, and its footers but an error's, a retry's
+//! or an interruption's. Replies read as prose with their breaks (errors, interruptions, compactions); only the newest
+//! ends in a [`Spec::Reply`] row, whose live line [`Tail`] says in the prose's column, a blank row above it, and which
+//! shows nothing once the reply rests. `session.details` reveals the hidden work and the footers in this view only
+//! ([`super::grouping::Settings::revealed`]): each run of work between visible rows is one open activity group, with
+//! its reads and instructions open inside and its thoughts folded unless thinking shows, and each footer shows in full.
+//! Nothing in the transcript spins but the live line, which comes at once, and changes or goes only once what it says
+//! next held for a moment, so a gap between steps does not blink it. While the reader scrolls it out of view, the
+//! prompt footer's pill counts the background work in its place; as they come back, the pill fades out over [`HANDOFF`]
+//! and the line fades in.
 
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::time::Instant;
 
 use opencode_api::generated::{
-    SessionMessageAssistant, SessionMessageAssistantContentItem, SessionMessageAssistantReasoning,
-    SessionMessageAssistantTool, SessionMessageAssistantToolState, SessionMessageCompaction, SessionMessageSynthetic,
+    SessionMessageAssistantContentItem, SessionMessageAssistantReasoning, SessionMessageAssistantToolState,
+    SessionMessageCompaction, SessionMessageSynthetic,
 };
 use opencode_store::{MessageKey, SessionStatus, State};
 use opencode_tui_ui::motion::{Spinner, clamp, smootherstep};
 use opencode_tui_ui::theme::tint;
-use opencode_tui_ui::tool_info::{SubagentInput, ToolInput, ToolKind, tool_metadata};
+use opencode_tui_ui::tool_info::ToolKind;
 
 use super::grouping::{Group, Kind, has_instruction_paths, nest};
 use super::messages::list::{Context, Messages, Spec};
@@ -44,12 +45,12 @@ pub(crate) fn handed(start: Instant, now: Instant) -> f64 {
     smootherstep(clamp(now.saturating_duration_since(start).as_secs_f64() / HANDOFF.as_secs_f64()))
 }
 
-/// The row that ends the newest reply, whose line [`Tail`] says.
+/// The row that ends the newest reply, whose live line [`Tail`] says while the session works on it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Reply {
     /// The input that started it, else its first loaded message.
     pub start: MessageKey,
-    /// Its messages, oldest first.
+    /// Its messages, oldest first, whose changes, a compaction's ending too, change what the line says.
     pub messages: Vec<MessageKey>,
     /// The session still works on it.
     pub live: bool,
@@ -66,7 +67,7 @@ enum Role {
     Aside,
 }
 
-fn role(spec: &Spec, index: Messages<'_>, blocked: &HashSet<&str>) -> Role {
+fn role(spec: &Spec, index: Messages<'_>, blocked: &HashSet<&str>, reveal: bool) -> Role {
     match spec {
         Spec::Message(key) => match index.get(*key) {
             Some(SessionMessageInfo::User(_) | SessionMessageInfo::Shell(_) | SessionMessageInfo::Skill(_)) => {
@@ -94,7 +95,9 @@ fn role(spec: &Spec, index: Messages<'_>, blocked: &HashSet<&str>) -> Role {
                 _ => Role::Hidden,
             }
         }
+        // Revealed, each footer shows in full.
         Spec::Footer(key) => match index.assistant(*key) {
+            _ if reveal => Role::Shown,
             Some(assistant) if assistant.error.is_some() || assistant.retry.is_some() => Role::Shown,
             _ => Role::Hidden,
         },
@@ -108,7 +111,7 @@ fn report(synthetic: &SessionMessageSynthetic) -> bool {
 }
 
 /// The user's own shell command that failed to start, which the server reports without a shell or a job: it shows as
-/// the input it was, and no reply's failure.
+/// the input it was.
 fn failed_command(synthetic: &SessionMessageSynthetic) -> bool {
     meta(synthetic, "source") == Some("shell")
         && meta(synthetic, "state") == Some("error")
@@ -118,10 +121,6 @@ fn failed_command(synthetic: &SessionMessageSynthetic) -> bool {
 
 fn meta<'a>(synthetic: &'a SessionMessageSynthetic, key: &str) -> Option<&'a str> {
     synthetic.metadata.as_ref()?.get(key)?.as_str()
-}
-
-pub fn interrupted(assistant: &SessionMessageAssistant) -> bool {
-    assistant.error.as_ref().is_some_and(|error| error.message == "Step interrupted")
 }
 
 /// The thought has text to show: OpenRouter's placeholder for a redacted one is none.
@@ -134,67 +133,32 @@ struct Open {
     start: Option<MessageKey>,
     /// The reply's messages, kept only where the rows reach the newest reply, whose last row lists them.
     messages: Vec<MessageKey>,
-    /// Some row hidden since the last one shown was work, not only a footer.
-    worked: bool,
-    /// The hidden rows since the last one shown, kept only to fold them in with `reveal`.
+    /// The work hidden since the last row shown, kept only to fold it in with `reveal`.
     hidden: Vec<Spec>,
-    /// Where the reply's last row goes: after its own rows, before what an aside put after them.
-    end: usize,
 }
 
 impl Open {
-    /// Hides `spec`, and with `reveal` keeps it for the group it folds into.
-    fn hide(&mut self, spec: Spec, reveal: bool) {
-        self.worked |= matches!(spec, Spec::Message(_) | Spec::Part { .. });
-        if reveal {
-            self.hidden.push(spec);
-        }
-    }
-
-    /// Drops the hidden rows before a visible one, or with `reveal` folds their work into one group. The reply's last
-    /// row goes after the work they did. A group is `completed` unless the reply still works on it.
-    fn flush(&mut self, out: &mut Vec<Spec>, index: Messages<'_>, reveal: bool, completed: bool) {
+    /// Folds the work hidden before a visible row into one group, `completed` unless the reply still works on it.
+    fn flush(&mut self, out: &mut Vec<Spec>, index: Messages<'_>, completed: bool) {
         let hidden = std::mem::take(&mut self.hidden);
-        if !std::mem::take(&mut self.worked) {
-            return;
-        }
         // The group's header counts calls, thoughts and instructions; work of nothing else would leave it blank.
         let counted = |spec: &Spec| match spec {
             Spec::Part { .. } => true,
             Spec::Message(key) => has_instruction_paths(index.get(*key)),
             _ => false,
         };
-        if reveal && hidden.iter().any(counted) {
-            let work: Vec<Spec> = hidden.into_iter().filter(|spec| !matches!(spec, Spec::Footer(_))).collect();
-            let size = work.len();
-            let children = nest(work, index);
+        if hidden.iter().any(counted) {
+            let size = hidden.len();
+            let children = nest(hidden, index);
             out.push(Spec::Group(Group { kind: Kind::Activity, children, size, completed, pending: Vec::new() }));
         }
-        self.end = out.len();
     }
 
-    /// Ends the session's newest reply in a [`Spec::Reply`] row, unless it has no answer. A past one keeps its
-    /// interruption's or error's own row as its only mark.
-    fn close(mut self, out: &mut Vec<Spec>, index: Messages<'_>, live: bool, reveal: bool) {
-        let mut end = self.end;
-        // The closing line says an interruption that ended the reply, also before an aside such as a compaction; one
-        // its agents went on after keeps its row.
-        let last = self.messages.iter().rev().find(|key| !compaction(index, **key));
-        if !live
-            && let Some(Spec::Footer(key)) = end.checked_sub(1).and_then(|at| out.get(at))
-            && last == Some(key)
-            && index.assistant(*key).is_some_and(interrupted)
-        {
-            out.remove(end - 1);
-            end -= 1;
-        }
-        let answered = live || self.messages.iter().any(|key| index.assistant(*key).is_some());
-        let worked = self.worked;
-        self.flush(out, index, reveal, !live);
-        // Work without an answer (instructions read before the first prompt) has no closing line to belong to.
-        let Some(start) = self.start.or(self.messages.first().copied()).filter(|_| answered) else { return };
-        let end = if live || worked { out.len() } else { end };
-        out.insert(end.min(out.len()), Spec::Reply(Reply { start, messages: self.messages, live }));
+    /// Ends the session's newest reply in a [`Spec::Reply`] row, which says what the session does while it works.
+    fn close(mut self, out: &mut Vec<Spec>, index: Messages<'_>, live: bool) {
+        self.flush(out, index, !live);
+        let Some(start) = self.start.or(self.messages.first().copied()) else { return };
+        out.push(Spec::Reply(Reply { start, messages: self.messages, live }));
     }
 }
 
@@ -213,15 +177,14 @@ pub fn project(
     let mut out = Vec::with_capacity(if reveal { rows.len() } else { rows.len() / 4 });
     let mut open = Open::default();
     for spec in rows {
-        let role = role(&spec, index, blocked);
+        let role = role(&spec, index, blocked, reveal);
         if matches!(role, Role::Input) {
-            open.flush(&mut out, index, reveal, true);
+            open.flush(&mut out, index, true);
             open.start = match spec {
                 Spec::Message(key) => Some(key),
                 _ => None,
             };
             out.push(spec);
-            open.end = out.len();
             open.messages.clear();
             continue;
         }
@@ -234,24 +197,19 @@ pub fn project(
             open.messages.push(*key);
         }
         match role {
-            Role::Hidden => open.hide(spec, reveal),
-            Role::Skip => {}
-            Role::Shown => {
-                open.flush(&mut out, index, reveal, true);
-                out.push(spec);
-                open.end = out.len();
-            }
-            Role::Aside | Role::Input => {
-                open.flush(&mut out, index, reveal, true);
+            Role::Hidden if reveal => open.hidden.push(spec),
+            Role::Hidden | Role::Skip => {}
+            Role::Shown | Role::Aside | Role::Input => {
+                open.flush(&mut out, index, true);
                 out.push(spec);
             }
         }
     }
     if !tail {
-        open.flush(&mut out, index, reveal, true);
+        open.flush(&mut out, index, true);
         return out;
     }
-    open.close(&mut out, index, live, reveal);
+    open.close(&mut out, index, live);
     out
 }
 
@@ -259,172 +217,10 @@ fn compaction(index: Messages<'_>, key: MessageKey) -> bool {
     matches!(index.get(key), Some(SessionMessageInfo::Compaction(_)))
 }
 
-/// How a call ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Outcome {
-    Running,
-    Done,
-    Failed,
-    /// The user declined or stopped it, which is no failure.
-    Stopped,
-}
-
-fn outcome(tool: &SessionMessageAssistantTool) -> Outcome {
-    let metadata = tool_metadata(&tool.state);
-    match &tool.state {
-        SessionMessageAssistantToolState::Streaming(_) | SessionMessageAssistantToolState::Running(_) => {
-            Outcome::Running
-        }
-        SessionMessageAssistantToolState::Error(state) => {
-            let message = state.error.message.as_str();
-            let declined = ["QuestionRejectedError", "rejected permission", "specified a rule", "user dismissed"];
-            let stopped = declined.iter().any(|needle| message.contains(needle))
-                || metadata.get("interrupted") == Some(&Value::Bool(true))
-                || state.error.r#type == "aborted"
-                || message.contains("interrupted");
-            if stopped { Outcome::Stopped } else { Outcome::Failed }
-        }
-        _ => match metadata.get("exit").and_then(Value::as_f64) {
-            _ if metadata.get("timeout") == Some(&Value::Bool(true)) => Outcome::Failed,
-            Some(code) if code != 0.0 => Outcome::Failed,
-            _ if metadata.get("error") == Some(&Value::Bool(true)) => Outcome::Failed,
-            _ => Outcome::Done,
-        },
-    }
-}
-
-/// A call's metadata entry `key`, borrowed from the call, as [`tool_metadata`] reads it.
-fn metadata<'a>(state: &'a SessionMessageAssistantToolState, key: &str) -> Option<&'a Value> {
-    match state {
-        SessionMessageAssistantToolState::Streaming(_) => None,
-        SessionMessageAssistantToolState::Running(state) => state.metadata.get(key),
-        SessionMessageAssistantToolState::Completed(state) => state.metadata.as_ref()?.get(key),
-        SessionMessageAssistantToolState::Error(state) => state.metadata.as_ref()?.get(key),
-        SessionMessageAssistantToolState::Unknown(state) => state.get("status").and(state.get("metadata"))?.get(key),
-    }
-}
-
-/// What a reply's work amounts to, as its closing line says it.
-#[derive(Default)]
-struct Tally<'a> {
-    files: HashSet<&'a str>,
-    /// The child sessions its calls started, and those that reported.
-    launched: HashSet<&'a str>,
-    reported: HashSet<&'a str>,
-    /// Agents a script started without naming their sessions.
-    unnamed: usize,
-    failed: usize,
-    /// The calls it made, questions aside: thoughts and prose alone are no work.
-    calls: usize,
-}
-
-impl<'a> Tally<'a> {
-    fn of(messages: &[MessageKey], index: Messages<'a>) -> Self {
-        let mut tally = Self::default();
-        for key in messages {
-            match index.get(*key) {
-                Some(SessionMessageInfo::Assistant(assistant)) => {
-                    for item in &assistant.content {
-                        if let SessionMessageAssistantContentItem::Tool(tool) = item {
-                            tally.tool(tool);
-                        }
-                    }
-                }
-                Some(info @ SessionMessageInfo::Synthetic(synthetic)) if !has_instruction_paths(Some(info)) => {
-                    tally.failed += usize::from(meta(synthetic, "state") == Some("error"));
-                    if let Some(child) = meta(synthetic, "childID") {
-                        tally.reported.insert(child);
-                    }
-                }
-                _ => {}
-            }
-        }
-        tally
-    }
-
-    fn tool(&mut self, tool: &'a SessionMessageAssistantTool) {
-        let kind = ToolKind::of_ignore_ascii_case(&tool.name);
-        if kind == ToolKind::Question {
-            return;
-        }
-        self.calls += 1;
-        self.failed += usize::from(outcome(tool) == Outcome::Failed);
-        let entry = |key| metadata(&tool.state, key);
-        if kind != ToolKind::Execute {
-            let child = entry("sessionID").or(entry("sessionId")).and_then(Value::as_str);
-            return self.count(kind, ToolInput::of(&tool.state), entry("files"), child);
-        }
-        let calls = entry("toolCalls").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
-        for call in calls {
-            let name = call.get("tool").and_then(Value::as_str).unwrap_or_default();
-            let kind = if matches!(name, "agent" | "agent.start") { ToolKind::Subagent } else { ToolKind::of(name) };
-            let input = call.get("input").map(ToolInput::json).unwrap_or_default();
-            let child = call.get("metadata").and_then(|metadata| metadata.get("sessionID")).and_then(Value::as_str);
-            self.count(kind, input, None, child);
-        }
-        self.paths(entry("files"));
-    }
-
-    fn count(&mut self, kind: ToolKind, input: ToolInput<'a>, files: Option<&'a Value>, child: Option<&'a str>) {
-        match kind {
-            ToolKind::Edit | ToolKind::Write | ToolKind::Patch => {
-                if !self.paths(files)
-                    && let Some(path) = input.any_path()
-                {
-                    self.file(path);
-                }
-            }
-            ToolKind::Subagent => match child.or(SubagentInput(input).session_id().non_empty()) {
-                Some(child) => drop(self.launched.insert(child)),
-                None => self.unnamed += 1,
-            },
-            _ => {}
-        }
-    }
-
-    /// Takes in the changed files a call's metadata lists; false when it lists none.
-    fn paths(&mut self, files: Option<&'a Value>) -> bool {
-        let files = files.and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
-        let path = |file| ["filePath", "file", "relativePath"].iter().find_map(|key| Value::get(file, key)?.as_str());
-        files.iter().filter_map(path).map(|path| self.file(path)).count() > 0
-    }
-
-    /// Counts a changed file once, whether a call names it in full or from the session's directory.
-    fn file(&mut self, path: &'a str) {
-        if self.files.contains(path) {
-            return;
-        }
-        let tail = |long: &str, short: &str| long.strip_suffix(short).is_some_and(|rest| rest.ends_with('/'));
-        if !self.files.iter().any(|known| tail(known, path) || tail(path, known)) {
-            self.files.insert(path);
-        }
-    }
-
-    /// Each agent once, however often it was launched and reported.
-    fn agents(&self) -> usize {
-        self.launched.union(&self.reported).count().max(self.launched.len() + self.unnamed)
-    }
-
-    /// The reply ran tools, changed files, had agents work or failed at something.
-    fn worked(&self) -> bool {
-        self.calls > 0 || !self.files.is_empty() || self.agents() > 0 || self.failed > 0
-    }
-}
-
 fn plural(count: usize, noun: &str) -> String {
     match count {
         1 => format!("1 {noun}"),
         _ => format!("{count} {noun}s"),
-    }
-}
-
-/// `14s`, `3m 05s`, `2h 10m`: whole units that keep their width as they tick.
-fn clock(milliseconds: f64) -> String {
-    let seconds = (milliseconds / 1000.0).max(0.0) as u64;
-    match seconds {
-        0..60 => format!("{}s", seconds.max(1)),
-        60..3600 => format!("{}m {:02}s", seconds / 60, seconds % 60),
-        _ => format!("{}h {:02}m", seconds / 3600, seconds % 3600 / 60),
     }
 }
 
@@ -470,7 +266,7 @@ fn fit(text: &str, room: usize) -> String {
     out
 }
 
-/// A reply's last row: the live line while the session works on it, then its closing line on the same row.
+/// A reply's last row: the live line while the session works on it, and nothing once it rests.
 pub struct Tail(Rc<Inner>);
 
 struct Inner {
@@ -501,30 +297,13 @@ struct Inner {
     painted: RefCell<Rich>,
     /// The popup's tab a click opens, while the line counts background work.
     tab: Cell<Option<&'static str>>,
-    /// The resting reply's closing line, and what it came from.
-    rested: RefCell<Option<(Rested, Closing)>>,
     this: Weak<Inner>,
-}
-
-/// A closing line's clauses: their text, color, and whether they stay when the line is short of room.
-type Closing = Rc<[(String, Color, bool)]>;
-
-/// What a resting reply's closing line comes from, which a render, a resize or a new theme that changes none of it
-/// does not work out again: a reply that rests changes only as messages come or its last step ends.
-struct Rested {
-    messages: Vec<MessageKey>,
-    completed: Option<f64>,
-    tps: bool,
-    legacy: bool,
-    colors: (Color, Color),
 }
 
 /// What a reply's last row says.
 #[derive(Clone, PartialEq)]
 enum Say {
     Nothing,
-    /// The resting reply's closing line.
-    Closing(Closing),
     /// The live line's clauses, and the popup's tab on the background work it counts.
     Live(Vec<(Cow<'static, str>, bool)>, Option<&'static str>),
 }
@@ -544,7 +323,7 @@ impl Tail {
         let slot = View::new(app).row().width(2).shrink(0.0).visible(false);
         let text = Text::new(app, "").wrap(WrapMode::None).min_width(0);
         let hit = View::new(app).row().min_width(0).child(&slot).child(&text);
-        // The prose's column: the live line's spinner in it and its text two cells on, the closing line's text in it.
+        // The prose's column: the live line's spinner in it and its text two cells on.
         let line = View::new(app).row().height(1).shrink(0.0).padding_edge(Edge::Left, 3).child(&hit);
         let inner = Rc::new_cyclic(|this| Inner {
             app: app.clone(),
@@ -564,7 +343,6 @@ impl Tail {
             width: Cell::new(cx.content_width()),
             painted: RefCell::default(),
             tab: Cell::new(None),
-            rested: RefCell::default(),
             this: this.clone(),
         });
         let (weak, tui) = (Rc::downgrade(&inner), cx.tui.weak());
@@ -585,10 +363,10 @@ impl Tail {
         &self.0.line
     }
 
-    /// Says the live line while the session or its background works on `reply`, else its closing line, and hides the
-    /// row, blank row above included, while there is nothing to say. The line comes at once, and the live line changes
-    /// and goes once that settled; it goes at once while the prompt's dock asks something.
-    pub fn update(&self, cx: &Context<'_>, reply: &Reply) {
+    /// Says the live line while the session or its background works, and hides the row, blank row above included,
+    /// while there is nothing to say. The line comes at once, and changes and goes once that settled, so a gap between
+    /// steps or before an agent's report does not blink it; it goes at once while the prompt's dock asks something.
+    pub fn update(&self, cx: &Context<'_>) {
         let inner = &self.0;
         // The row paints again only when what it says, its look or its room changed.
         let look = (cx.theme.text.muted, cx.theme.background.base, cx.content_width());
@@ -598,16 +376,12 @@ impl Tail {
         if around.asks {
             return inner.show(Say::Nothing, restyled);
         }
-        if !reply.live {
-            let clauses = inner.closing(cx, reply);
-            return inner.want(if clauses.is_empty() { Say::Nothing } else { Say::Closing(clauses) }, restyled);
-        }
         let running = cx.state.status(cx.session) == SessionStatus::Running;
         inner.want(live(running.then(|| action(cx)), around.busy), restyled);
     }
 
     /// Fades the live line in from the page over [`HANDOFF`], as the reader scrolls back down to it and the footer's
-    /// pill fades out. Any other line, or with animations off the live one too, shows at once.
+    /// pill fades out. With animations off it shows at once.
     pub fn fade_in(&self) {
         let inner = &self.0;
         if !matches!(*inner.said.borrow(), Say::Live(..)) || !opencode_tui_ui::motion::running() {
@@ -646,71 +420,6 @@ fn live(action: Option<Cow<'static, str>>, busy: Busy) -> Say {
         None => vec![(format!("{count} running").into(), true)],
     };
     Say::Live(clauses, Some(tab))
-}
-
-/// A resting reply's closing line, only when it worked, was interrupted or the rate shows: `Worked 14s · 2 files
-/// edited · 1 failed`, `Interrupted · 10s`, `10s · 42.1 tok/s`. A reply of prose alone has none.
-fn closing(cx: &Context<'_>, reply: &Reply, last: Option<(MessageKey, &SessionMessageAssistant)>) -> Closing {
-    let theme = cx.theme;
-    let muted = theme.text.muted;
-    let tally = Tally::of(&reply.messages, cx.lookup);
-    let (worked, interrupted) = (tally.worked(), last.is_some_and(|(_, last)| interrupted(last)));
-    let rate = last
-        .filter(|_| cx.tps)
-        .and_then(|(key, _)| cx.lookup.position(key))
-        .and_then(|position| super::messages::footer::tokens_per_second(cx.lookup.visible, Some(position), cx.legacy));
-    if !worked && !interrupted && rate.is_none() {
-        return Rc::new([]);
-    }
-    let time = spent(&reply.messages, cx.lookup).map(clock);
-    let mut clauses = Vec::new();
-    let mut add = |text: String, keep: bool| clauses.push((text, muted, keep));
-    if worked {
-        add(time.map_or_else(|| "Worked".to_owned(), |time| format!("Worked {time}")), true);
-        if interrupted {
-            add("interrupted".to_owned(), false);
-        }
-    } else {
-        if interrupted {
-            add("Interrupted".to_owned(), true);
-        }
-        if let Some(time) = time {
-            add(time, false);
-        }
-    }
-    if !tally.files.is_empty() {
-        add(format!("{} edited", plural(tally.files.len(), "file")), false);
-    }
-    if tally.agents() > 0 {
-        add(plural(tally.agents(), "agent"), false);
-    }
-    if tally.failed > 0 {
-        clauses.push((format!("{} failed", tally.failed), theme.text.feedback.error.base, true));
-    }
-    if let Some(rate) = rate {
-        clauses.push((format!("{rate:.1} tok/s"), muted, false));
-    }
-    clauses.into()
-}
-
-/// How long the reply's steps worked: the union of its finished assistant messages' spans, so a wait between them,
-/// for an agent that reports minutes later, does not count.
-fn spent(messages: &[MessageKey], index: Messages<'_>) -> Option<f64> {
-    let mut spans: Vec<(f64, f64)> = messages
-        .iter()
-        .filter_map(|key| index.assistant(*key))
-        .filter_map(|assistant| Some((assistant.time.created, assistant.time.completed?)))
-        .collect();
-    if spans.is_empty() {
-        return None;
-    }
-    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let (mut total, mut end) = (0.0, f64::MIN);
-    for (start, stop) in spans {
-        total += (stop - start.max(end)).max(0.0);
-        end = end.max(stop);
-    }
-    Some(total)
 }
 
 /// What the live line reads beside its reply: a permission request or question waits in the session's subtree, which
@@ -858,25 +567,6 @@ impl Inner {
         }
     }
 
-    /// [`closing`] of the resting `reply`, worked out again only when what it comes from changed.
-    fn closing(&self, cx: &Context<'_>, reply: &Reply) -> Closing {
-        let last = reply.messages.iter().rev().find_map(|key| Some((*key, cx.assistant(*key)?)));
-        let colors = (cx.theme.text.muted, cx.theme.text.feedback.error.base);
-        let completed = last.and_then(|(_, last)| last.time.completed);
-        let same = |rested: &Rested| {
-            rested.messages == reply.messages
-                && (rested.completed, rested.tps, rested.legacy, rested.colors)
-                    == (completed, cx.tps, cx.legacy, colors)
-        };
-        if let Some((_, clauses)) = self.rested.borrow().as_ref().filter(|(rested, _)| same(rested)) {
-            return clauses.clone();
-        }
-        let clauses = closing(cx, reply, last);
-        let rested = Rested { messages: reply.messages.clone(), completed, tps: cx.tps, legacy: cx.legacy, colors };
-        *self.rested.borrow_mut() = Some((rested, clauses.clone()));
-        clauses
-    }
-
     /// Paints what the row says, the live line after its spinner, in the room the line's left padding and the spinner
     /// leave, and shows the row, blank row above included, only while it says something. While the line fades in, its
     /// colors are mixed into the page by how far it has come.
@@ -885,23 +575,18 @@ impl Inner {
         let fade = |color: Color| if level < 1.0 { tint(self.backdrop.get(), color, level) } else { color };
         let color = fade(self.color.get());
         let said = self.said.borrow();
-        let spins = matches!(*said, Say::Live(..));
-        let room = self.width.get().saturating_sub(if spins { 5 } else { 3 }).max(1);
+        let room = self.width.get().saturating_sub(5).max(1);
         let (line, tab) = match &*said {
             Say::Nothing => (Rich::new(), None),
-            Say::Closing(clauses) => {
-                let clauses = clauses.iter().map(|(text, shade, keep)| (text.clone(), fade(*shade), *keep)).collect();
-                (join(clauses, color, room), None)
-            }
             Say::Live(clauses, tab) => {
                 let clauses = clauses.iter().map(|(text, keep)| (text.to_string(), color, *keep)).collect();
                 (join(clauses, color, room), *tab)
             }
         };
-        let shown = !matches!(*said, Say::Nothing);
+        let shown = matches!(*said, Say::Live(..));
         drop(said);
         self.row.visible(shown);
-        self.spin(spins.then_some(color));
+        self.spin(shown.then_some(color));
         self.point(tab);
         self.paint(line);
     }
@@ -1053,9 +738,10 @@ mod tests {
             kinds(&project(rows.clone(), index, &none, false, false, false)),
             ["message", "text", "message", "text"]
         );
-        // Revealed, each run of work is one group in its place, without the footers.
+        // Revealed, each run of work is one group in its place, and each footer shows.
         let revealed = project(rows.clone(), index, &none, true, true, true);
-        assert_eq!(kinds(&revealed), ["message", "group:2", "text", "message", "group:1", "text", "reply:2:true"]);
+        let expected = ["message", "group:2", "text", "footer", "message", "group:1", "text", "footer", "reply:2:true"];
+        assert_eq!(kinds(&revealed), expected);
         // A call that waits on a permission request shows.
         let blocked = HashSet::from(["c2"]);
         let waiting = project(rows, index, &blocked, true, true, false);
@@ -1063,45 +749,25 @@ mod tests {
     }
 
     #[test]
-    fn an_interruption_that_ends_the_newest_reply_goes_into_its_closing_line() {
+    fn an_interruption_keeps_its_row_and_the_reply_ends_in_its_live_line() {
         let interrupted = json!({ "error": { "type": "aborted", "message": "Step interrupted" } });
         let (list, rows) = two_replies(interrupted);
         let index = Messages::of(&list);
         let none = HashSet::new();
-        assert_eq!(
-            kinds(&project(rows.clone(), index, &none, false, true, false)),
-            ["message", "text", "message", "text", "reply:2:false"]
-        );
-        // While the reply still works, and in a past reply, the interruption keeps its row.
-        assert_eq!(
-            kinds(&project(rows.clone(), index, &none, true, true, false)),
-            ["message", "text", "message", "text", "footer", "reply:2:true"]
-        );
-        assert_eq!(
-            kinds(&project(rows.clone(), index, &none, false, false, false)),
-            ["message", "text", "message", "text", "footer"]
-        );
-        // A compaction after it changes neither, and the live line follows the compaction.
+        let quiet = project(rows.clone(), index, &none, false, true, false);
+        assert_eq!(kinds(&quiet), ["message", "text", "message", "text", "footer", "reply:2:false"]);
+        assert_eq!(kinds(&project(rows.clone(), index, &none, false, false, false)), &kinds(&quiet)[..5]);
+        // A compaction after it goes before the reply's last row, whose live line follows the compaction.
         let mut list = list.clone();
         let compaction = json!({
             "id": "c1", "type": "compaction", "status": "running", "reason": "auto", "summary": "",
             "time": { "created": 3 },
         });
         list.push(serde_json::from_value(compaction).unwrap());
-        let mut rows = [rows, vec![Spec::Message(MessageKey(4))]].concat();
-        let index = Messages::of(&list);
-        let quiet = project(rows.clone(), index, &none, false, true, false);
-        assert_eq!(kinds(&quiet), ["message", "text", "message", "text", "reply:2:false", "message"]);
-        let live = project(rows.clone(), index, &none, true, true, false);
+        let rows = [rows, vec![Spec::Message(MessageKey(4))]].concat();
+        let live = project(rows, Messages::of(&list), &none, true, true, false);
+        assert_eq!(kinds(&live), ["message", "text", "message", "text", "footer", "message", "reply:2:true"]);
         assert!(matches!(live.last(), Some(Spec::Reply(reply)) if reply.messages.contains(&MessageKey(4))));
-        // An agent's report after the interruption, before the compaction: the reply went on, and the row stays.
-        let report = json!({ "id": "s1", "type": "synthetic", "text": "done", "time": { "created": 3 },
-                             "metadata": { "source": "subagent", "childID": "ses_c" } });
-        list.insert(4, serde_json::from_value(report).unwrap());
-        rows.pop();
-        rows.extend([Spec::Message(MessageKey(4)), Spec::Message(MessageKey(5))]);
-        let went_on = project(rows, Messages::of(&list), &none, false, true, false);
-        assert_eq!(kinds(&went_on), ["message", "text", "message", "text", "footer", "reply:2:false", "message"]);
     }
 
     #[test]
@@ -1119,34 +785,9 @@ mod tests {
             Spec::Footer(MessageKey(1)),
             Spec::Message(MessageKey(2)),
         ];
-        // It ends the reply before it, with no failure to charge it, and waits for no answer of its own.
+        // It ends the reply before it, and starts its own.
         let quiet = project(rows, Messages::of(&list), &HashSet::new(), false, true, false);
-        assert_eq!(kinds(&quiet), ["message", "text", "message"]);
-    }
-
-    #[test]
-    fn a_reply_works_for_the_union_of_its_finished_steps() {
-        let step = |id: &str, created: u64, completed: Option<u64>| {
-            let time = match completed {
-                Some(completed) => json!({ "created": created, "completed": completed }),
-                None => json!({ "created": created }),
-            };
-            assistant(id, json!([]), json!({ "time": time }))
-        };
-        let list = messages(json!([
-            step("a", 0, Some(10_000)),
-            // Overlaps the first, and a minute's wait for an agent follows it.
-            step("b", 5_000, Some(15_000)),
-            step("c", 75_000, Some(80_000)),
-            // Unfinished, and ending before it began: neither counts.
-            step("d", 90_000, None),
-            step("e", 99_000, Some(95_000)),
-        ]));
-        let keys: Vec<MessageKey> = (0..5).map(MessageKey).collect();
-        assert_eq!(spent(&keys, Messages::of(&list)), Some(20_000.0));
-        assert_eq!(spent(&keys[3..4], Messages::of(&list)), None);
-        assert_eq!(clock(20_000.0), "20s");
-        assert_eq!([clock(0.0), clock(60_000.0), clock(3_725_000.0)], ["1s", "1m 00s", "1h 02m"]);
+        assert_eq!(kinds(&quiet), ["message", "text", "message", "reply:2:false"]);
     }
 
     #[test]
@@ -1154,10 +795,9 @@ mod tests {
         let shade = Color::rgb(1, 2, 3);
         let clauses = || {
             vec![
-                ("Worked 3m 05s".to_owned(), shade, true),
-                ("2 files edited".to_owned(), shade, false),
+                ("Running command".to_owned(), shade, true),
                 ("編集 🧑‍🔬 agents".to_owned(), shade, false),
-                ("1 failed".to_owned(), shade, true),
+                ("3 agents".to_owned(), shade, false),
             ]
         };
         // An emoji that a variation selector makes wide takes two cells.
@@ -1165,8 +805,11 @@ mod tests {
         for room in 1..60 {
             let text: String = join(clauses(), shade, room).into_iter().map(|(text, _)| text).collect();
             assert!(width(&text) <= room, "{room}: {text}");
-            if room >= width("Worked 3m 05s · 1 failed") {
-                assert!(text.starts_with("Worked 3m 05s") && text.ends_with("1 failed"), "{room}: {text}");
+            if room >= width("Running command") {
+                assert!(text.starts_with("Running command"), "{room}: {text}");
+            }
+            if room >= width("Running command · 編集 🧑‍🔬 agents · 3 agents") {
+                assert!(text.ends_with("3 agents"), "{room}: {text}");
             }
             let text: String = join(wide(), shade, room).into_iter().map(|(text, _)| text).collect();
             assert!(width(&text) <= room, "{room}: {text}");

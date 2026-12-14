@@ -57,7 +57,7 @@ fn turns(count: usize, reads: impl Fn(usize) -> usize) -> Value {
         messages.push(json!({
             "id": format!("msg_{turn:02}_a"), "type": "assistant", "agent": "build",
             "model": { "providerID": "provider", "id": "model" },
-            "time": { "created": at + 1, "completed": at + 2 }, "content": content,
+            "time": { "created": at + 1, "completed": at + 2 }, "finish": "stop", "content": content,
         }));
     }
     messages.reverse();
@@ -144,13 +144,13 @@ fn quiet_shows_its_line_at_once_settles_its_end_and_gives_way_to_a_request() {
     let screen = h.wait_for("Running command");
     assert!(!screen.contains("npm test") && !screen.contains("a.rs"), "the work hides:\n{screen}");
 
-    // The reply rests: the live line holds 400 ms, then the closing line takes its row.
+    // The reply rests: the live line holds 400 ms, then goes with its row, and nothing takes its place.
     status(&h, SessionStatus::Idle);
     h.app.advance(Duration::from_millis(300));
     assert!(h.app.text().contains("Running command"), "{}", h.app.text());
     h.app.advance(Duration::from_millis(150));
     let screen = h.app.text();
-    assert!(screen.contains("Worked") && !screen.contains("Running command"), "{screen}");
+    assert!(!screen.contains("Running command") && !screen.contains("Worked"), "{screen}");
 
     // The live line comes back at once, and a permission request takes it away at once.
     status(&h, SessionStatus::Running);
@@ -242,9 +242,14 @@ fn folding_the_work_with_only_a_group_in_view_keeps_the_rows_around_it() {
     let h = mount_with(true, "low", turns(30, |turn| if turn <= 5 { 30 } else { 1 }), "Answer 30.");
     h.dispatch("session.first");
     h.wait("the first prompt on top", || row(&h, "Question 1").is_some_and(|row| row <= 3));
-    while row(&h, "Question 3").is_some_and(|row| row > 1) {
+    let on_top = |h: &support::Harness| row(h, "Question 3").is_some_and(|row| row <= 1);
+    for _ in 0..200 {
+        if on_top(&h) {
+            break;
+        }
         h.dispatch("session.line.down");
     }
+    assert!(on_top(&h), "{}", h.app.text());
     h.leader("d");
     h.wait_for("t3/f0.rs");
     // Past the prompt's three rows and the blank row below it.
@@ -278,4 +283,25 @@ fn the_pill_or_the_line_counts_the_work_as_the_views_height_changes() {
     h.wait("the pill alone", || !h.app.text().contains("Running command") && once(&h));
     h.dispatch("prompt.clear");
     h.wait("the line or the pill", || once(&h));
+}
+
+/// A finished reply in Quiet ends in no footer of its own, an interrupted one in its `Interrupted` row; `<leader>d`
+/// shows each footer in full beside the work, and folds both again.
+#[test]
+fn details_shows_the_footers_in_full_beside_the_work() {
+    let mut messages = turns(2, |_| 1);
+    messages[0]["error"] = json!({ "type": "aborted", "message": "Step interrupted" });
+    let h = mount_with(true, "low", messages, "Answer 2.");
+    status(&h, SessionStatus::Idle);
+    h.app.advance(Duration::from_millis(500));
+    let screen = h.app.text();
+    assert!(screen.contains("Interrupted") && !screen.contains("Build ·") && !screen.contains("t1/f0.rs"), "{screen}");
+    h.leader("d");
+    let screen = h.wait_for_all(&["t1/f0.rs", "t2/f0.rs"]);
+    assert_eq!(screen.matches("Build · ").count(), 2, "{screen}");
+    assert!(screen.contains("· interrupted") && !screen.contains("Interrupted"), "{screen}");
+    h.leader("d");
+    h.wait_gone("t1/f0.rs");
+    let screen = h.app.text();
+    assert!(screen.contains("Interrupted") && !screen.contains("Build ·"), "{screen}");
 }

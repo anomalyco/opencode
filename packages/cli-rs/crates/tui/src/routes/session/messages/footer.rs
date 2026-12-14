@@ -43,9 +43,9 @@ impl Footer {
         let muted = Style::new().fg(theme.text.muted);
         let interrupted = message.error.as_ref().is_some_and(|error| error.message == "Step interrupted");
         self.error.update(cx, message);
-        if cx.groups.quiet() {
-            // The reply's own footer stands for its messages': only an error, or an interruption the reply went on
-            // after, keeps its row.
+        if cx.groups.quiet() && !cx.groups.revealed.get() {
+            // In Quiet only an error, a retry or an interruption keeps the footer's row, which says no more than that;
+            // with the work revealed it shows in full.
             let text = if interrupted { "Interrupted" } else { "" };
             if self.rendered.replace(text.to_owned()) != text {
                 self.line.set_text(vec![Span::styled(text, muted)]);
