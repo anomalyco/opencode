@@ -1,6 +1,13 @@
 import { Money } from "@opencode/schema/money"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/core/session"
+import { SessionEvent } from "@opencode/core/session/event"
+import { InstructionEntry } from "@opencode/core/session/instruction-entry"
+import { InstructionState } from "@opencode/core/session/instruction-state"
+import { SessionHistory } from "@opencode/core/session/history"
+import { Instructions } from "@opencode/core/instructions/index"
+import { Database } from "@opencode/core/database/database"
+import { SessionMessage } from "@opencode/core/session/message"
 import { openai } from "@opencode/ai/providers/openai"
 import { describe, expect } from "bun:test"
 import { Context, DateTime, Effect } from "effect"
@@ -467,6 +474,95 @@ describe("OpenAIPlugin", () => {
       expect(prepared.options.http).toBeUndefined()
       expect(defaulted.options.webSocket).toBeUndefined()
       expect(disabled.options.webSocket).toBeUndefined()
+    }),
+  )
+
+  it.effect("keeps Persistent instructions in session context while the Persistent variant is selected", () =>
+    Effect.gen(function* () {
+      yield* addPlugin()
+      const hooks = yield* PluginHooks.Service
+      const bus = yield* Bus.Service
+      const sessions = yield* Session.Service
+      const location = yield* Location.Service
+      const entries = yield* InstructionEntry.Service
+      const astra = (variant: string) =>
+        Model.Ref.make({
+          providerID: Provider.ID.openai,
+          id: Model.ID.make("gpt-6.3-astra"),
+          variant: Model.VariantID.make(variant),
+        })
+      const session = yield* sessions.create({ location, model: astra("persistent") })
+      const keys = entries.list(session.id).pipe(Effect.map((items) => items.map((item) => item.key)))
+      const select = (model: Model.Ref) =>
+        bus.publish(SessionEvent.ModelSelected, { sessionID: session.id, model }).pipe(Effect.andThen(drain))
+
+      expect(yield* keys).toEqual([])
+      // A prompt syncs before its first step reads instructions.
+      yield* hooks.trigger("session", "prompt", {
+        sessionID: session.id,
+        messageID: SessionMessage.ID.create(),
+        prompt: { text: "start" },
+        delivery: "steer",
+      })
+      expect(yield* keys).toEqual(["openai.persistent-mode"])
+      const { db } = yield* Database.Service
+      const history = Effect.gen(function* () {
+        const instructions = yield* entries.load(session.id)
+        yield* InstructionState.prepare(db, bus, instructions, session.id)
+        return yield* SessionHistory.entriesForRunner(db, session.id, instructions, "local")
+      })
+      expect(Instructions.join((yield* history).initial)).toContain("<persistent_mode>")
+
+      yield* select(astra("high"))
+      expect(yield* keys).toEqual([])
+      expect((yield* history).entries.at(-1)?.message).toMatchObject({
+        type: "system",
+        text: 'The context under "openai.persistent-mode" no longer applies. Disregard it.',
+      })
+      yield* select(astra("persistent"))
+      expect(yield* keys).toEqual(["openai.persistent-mode"])
+      yield* select(Model.Ref.make({ providerID: Provider.ID.make("anthropic"), id: Model.ID.make("claude") }))
+      expect(yield* keys).toEqual([])
+    }),
+  )
+
+  it.effect("follows the agent's model for Persistent mode when the session has none", () =>
+    Effect.gen(function* () {
+      yield* addPlugin()
+      const plugin = yield* Plugin.Service
+      const host = yield* PluginHost.make(plugin, "test")
+      yield* host.agent.transform((editor) =>
+        editor.update("build", (agent) => {
+          agent.model = {
+            providerID: Provider.ID.openai,
+            id: Model.ID.make("gpt-6.3-astra"),
+            variant: Model.VariantID.make("persistent"),
+          }
+        }),
+      )
+      const hooks = yield* PluginHooks.Service
+      const bus = yield* Bus.Service
+      const sessions = yield* Session.Service
+      const location = yield* Location.Service
+      const entries = yield* InstructionEntry.Service
+      const session = yield* sessions.create({ location, agent: Agent.ID.make("build") })
+      const keys = entries.list(session.id).pipe(Effect.map((items) => items.map((item) => item.key)))
+
+      yield* hooks.trigger("session", "prompt", {
+        sessionID: session.id,
+        messageID: SessionMessage.ID.create(),
+        prompt: { text: "start" },
+        delivery: "steer",
+      })
+      expect(yield* keys).toEqual(["openai.persistent-mode"])
+      yield* host.agent.transform((editor) =>
+        editor.update("build", (agent) => {
+          agent.model = { providerID: Provider.ID.openai, id: Model.ID.make("gpt-6.3-astra") }
+        }),
+      )
+      yield* bus.publish(SessionEvent.AgentSelected, { sessionID: session.id, agent: Agent.ID.make("build") })
+      yield* drain
+      expect(yield* keys).toEqual([])
     }),
   )
 

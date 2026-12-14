@@ -1,7 +1,8 @@
 import type { IntegrationOAuthMethodRegistration } from "@opencode/plugin/effect/integration"
 import { define } from "@opencode/plugin/effect/plugin"
 import type { SessionRequest } from "@opencode/plugin/effect/session"
-import { Context, Deferred, Effect, Exit, Option, Schema, Semaphore } from "effect"
+import type { Session } from "@opencode/schema/session"
+import { Context, Deferred, Effect, Exit, Option, Schema, Semaphore, Stream } from "effect"
 import type { Server } from "node:http"
 import { App } from "../../app.js"
 import { Credential } from "../../credential.js"
@@ -243,6 +244,16 @@ const headless = (app: App.Info) =>
     refresh: (value) => refresh(headlessMethodID, value, app),
   }) satisfies IntegrationOAuthMethodRegistration
 
+// Persistent mode is a session instruction, so turning it on or off reaches the model as a durable, in-order update.
+const PERSISTENT_KEY = "openai.persistent-mode"
+const PERSISTENT_INSTRUCTIONS = `<persistent_mode>
+Persistent mode is active until a later update disables it. Follow the user's goals through to a verified result. Respect explicit time limits, scope, pauses and stop requests.
+Before finishing, consider what you would do if the user said "keep going". If another in-scope step would materially improve or verify the result, do it now. Try another approach when blocked. Share progress on long tasks. Finish when the goal is met or you need the user's help; do not invent busywork.
+</persistent_mode>`
+
+const isPersistent = (model: Model.Ref | undefined) =>
+  model?.providerID === Provider.ID.openai && model.variant === "persistent"
+
 export const OpenAIPlugin = define({
   id: "opencode.provider.openai",
   effect: Effect.fn(function* (ctx) {
@@ -356,6 +367,27 @@ export const OpenAIPlugin = define({
           evt.headers["session-id"] = session ? SessionAffinity.get(session) : evt.sessionID
         }),
       { providerID: Provider.ID.openai },
+    )
+    // A session without its own model runs its agent's, so the agent decides then.
+    const syncPersistent = (sessionID: Session.ID) =>
+      Effect.gen(function* () {
+        const session = yield* ctx.session.get({ sessionID })
+        // The default agent comes first.
+        const agents = session.model ? [] : (yield* ctx.agent.list()).data
+        const agent = session.agent === undefined ? agents[0] : agents.find((item) => item.id === session.agent)
+        const active = isPersistent(session.model ?? agent?.model)
+        const entries = yield* ctx.session.instructions.entry.list({ sessionID })
+        const present = entries.some((entry) => entry.key === PERSISTENT_KEY)
+        if (active && !present)
+          yield* ctx.session.instructions.entry.put({ sessionID, key: PERSISTENT_KEY, value: PERSISTENT_INSTRUCTIONS })
+        if (!active && present) yield* ctx.session.instructions.entry.remove({ sessionID, key: PERSISTENT_KEY })
+      }).pipe(Effect.catchCause((cause) => Effect.logWarning("failed to sync Persistent mode", { sessionID, cause })))
+    // A prompt is admitted before its step reads instructions, so the first Persistent step already sees them.
+    yield* ctx.session.hook("prompt", (event) => syncPersistent(event.sessionID))
+    // Switching mid-turn applies from the next step.
+    yield* ctx.event.subscribe({ types: ["session.model.selected", "session.agent.selected"] }).pipe(
+      Stream.runForEach((event) => syncPersistent(event.data.sessionID)),
+      Effect.forkScoped({ startImmediately: true }),
     )
     // The ChatGPT backend rejects a requested output limit, and OpenAI counts one against rate limits.
     const omitOutputLimit = (evt: SessionRequest) =>
