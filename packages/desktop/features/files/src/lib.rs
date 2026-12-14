@@ -51,9 +51,9 @@ pub use host::{
 };
 pub use links::{Link, ReplyFileClick, click_reply_link, link_directory, open_link, open_reply_link};
 pub use markdown::{
-    MdView, PreviewMode, PreviewModeEvent, READ_ICON, READ_W, WRAP_STORAGE_KEY, WRAP_STORAGE_NS,
-    WrapPrefs, file_find_step, scroll_to_heading, set_file_wrap, sync_rendered_find,
-    toggle_rendered,
+    MdView, Pictures, PreviewMode, PreviewModeEvent, READ_ICON, READ_W, ReadPicture,
+    WRAP_STORAGE_KEY, WRAP_STORAGE_NS, WrapPrefs, file_find_step, scroll_to_heading,
+    set_file_wrap, sync_rendered_find, toggle_rendered,
 };
 pub use ops::{
     apply_reply, ensure_file_loaded, ensure_workspace_files, execute_job, filtered_files,

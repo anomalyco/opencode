@@ -307,6 +307,18 @@ fn render_virtual_row<H: FilesHost + 'static>(
     let fence_syntax_state = row_meta
         .fence_piece()
         .map_or((0u8, 0u64), |(fi, ord)| fences.borrow().band_state(fi, ord));
+    // A block that writes an image reads the picture store as the row builds (not when the body
+    // did), which subscribes it, so it builds again as its picture lands (a split table's rows
+    // and a split fence's pieces show none).
+    let row_pictures = (vdoc.images
+        && row_meta.table_piece().is_none()
+        && row_meta.fence_piece().is_none()
+        && vdoc
+            .body_str(doc.text())
+            .and_then(|body| body.get(row_meta.src_range()))
+            .is_some_and(super::index::writes_image))
+    .then(|| super::FilePictures::new(host, &ctx.sid))
+    .flatten();
     let row_memo_key = vdoc.row_key(row_idx);
     let memo_stamp = (
         vdoc.keys_rev,
@@ -319,7 +331,7 @@ fn render_virtual_row<H: FilesHost + 'static>(
         match_range.start,
         match_range.end,
         active_in_row,
-        fence_syntax_state,
+        (fence_syntax_state, row_pictures.as_ref().map(super::FilePictures::version)),
     );
 
     let live_rect = recall.row_live(row_idx as u32);
@@ -417,6 +429,7 @@ fn render_virtual_row<H: FilesHost + 'static>(
                 block_keys,
                 inherited_dir: row_meta.inherited_dir(),
                 join_outer_selection: true,
+                pictures: row_pictures,
             },
         )
     });
