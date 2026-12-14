@@ -206,6 +206,7 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             // Re-fetch slash commands and mention catalogs after reconnect (`packages/client/src/solid/data.ts:2541-2544`).
             s.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).slash.invalidate(&active_server, None);
             s.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(&active_server, None);
+            crate::automations::source::on_server_reconnected(s, &active_server);
             reconnect::back(s);
             crate::plugin_host::bridge::servers::on_stream_up(s, &active_server);
             // Terminals that failed under the old connection attach again (`server.connected`).
@@ -235,6 +236,7 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             crate::inbox_model::retry_failed_archived(s);
             let active_server = crate::servers::runtime::active(s).clone();
             reconnect::note_server_version(s, &active_server);
+            crate::automations::source::on_stream_opened(s, &active_server);
             crate::plugin_host::bridge::servers::on_stream_up(s, &active_server);
             crate::start_location::ask(s);
             s.reconnected_starts(tx);

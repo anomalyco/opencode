@@ -81,6 +81,7 @@ impl App {
             // Refresh composer slash commands on both location-scoped and locationless deferred
             // plugin registrations (`packages/client/src/solid/data.ts:1522-1540`, `opencode#66813`).
             self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).slash.invalidate(&server, loc);
+            crate::automations::source::on_commands_changed(self, &server, loc);
             changed = true;
         }
         if ty == "skill.updated" {
@@ -97,6 +98,7 @@ impl App {
         if ty == "config.updated" {
             crate::settings::pages::extensions::on_config_updated(self);
             crate::settings::pages::project_extensions::on_updated(self, loc);
+            crate::automations::source::on_commands_changed(self, &server, loc);
         }
         if ty == "env_secret.updated" {
             crate::settings::pages::secrets::on_updated(self);
