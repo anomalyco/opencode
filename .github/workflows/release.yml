@@ -121,7 +121,7 @@ jobs:
   # tagged v<version>. Runs git only. Waits for verify, so a stable release is tagged only after the gate passes.
   tag:
     needs: [plan, verify, plan-engines]
-    if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && needs.plan.outputs.set_staging != 'true' && (needs.verify.result == 'success' || needs.verify.result == 'skipped') && (needs.plan-engines.result == 'success' || needs.plan-engines.result == 'skipped') }}
+    if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && needs.plan.outputs.channel == 'latest' && needs.plan.outputs.set_staging != 'true' && (needs.verify.result == 'success' || needs.verify.result == 'skipped') && (needs.plan-engines.result == 'success' || needs.plan-engines.result == 'skipped') }}
     runs-on: ubuntu-24.04
     # Stable tags are pushed with the release deploy key, the only non-releasers actor the v* tag ruleset admits.
     environment: ${{ needs.plan.outputs.channel == 'latest' && needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
@@ -169,8 +169,8 @@ jobs:
 
   # Fetches the models.dev catalog once per run, so every CLI bundles the same copy.
   models-catalog:
-    needs: [plan, tag]
-    if: ${{ !cancelled() && needs.tag.result == 'success' }}
+    needs: [plan, plan-engines, tag]
+    if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && needs.plan.outputs.set_staging != 'true' && (needs.plan-engines.result == 'success' || needs.plan-engines.result == 'skipped') && (needs.plan.outputs.channel != 'latest' || needs.tag.result == 'success') }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 10
     env: *env
@@ -179,7 +179,7 @@ jobs:
         name: Check out
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
-          ref: ${{ needs.tag.outputs.sha }}
+          ref: ${{ needs.tag.outputs.sha || github.sha }}
           persist-credentials: false
       - name: Set up Bun
         uses: ./.github/actions/setup-bun
@@ -197,8 +197,8 @@ jobs:
   # Stages the Windows helper executables (rg.exe, opencode-pty.exe) so sign-windows-helpers can
   # Authenticode-sign them before build-cli and build-node embed them inside opencode.exe.
   build-windows-helpers:
-    needs: [plan, tag]
-    if: ${{ !cancelled() && needs.tag.result == 'success' }}
+    needs: [plan, plan-engines, tag]
+    if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && needs.plan.outputs.set_staging != 'true' && (needs.plan-engines.result == 'success' || needs.plan-engines.result == 'skipped') && (needs.plan.outputs.channel != 'latest' || needs.tag.result == 'success') }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 10
     env: *env
@@ -222,8 +222,8 @@ jobs:
 
   # Builds Rune Web (packages/desktop/apps/web) once so build-cli and build-node embed the same Wasm web bundle.
   build-web:
-    needs: [plan, tag]
-    if: ${{ !cancelled() && needs.tag.result == 'success' && (needs.plan.outputs.cli == 'true' || needs.plan.outputs.node == 'true') }}
+    needs: [plan, plan-engines, tag]
+    if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && needs.plan.outputs.set_staging != 'true' && (needs.plan-engines.result == 'success' || needs.plan-engines.result == 'skipped') && (needs.plan.outputs.channel != 'latest' || needs.tag.result == 'success') && (needs.plan.outputs.cli == 'true' || needs.plan.outputs.node == 'true') }}
     runs-on: blacksmith-16vcpu-ubuntu-2404
     timeout-minutes: 90
     env: *env
@@ -260,7 +260,7 @@ jobs:
 
   build-cli:
     needs: [plan, tag, models-catalog, sign-windows-helpers, build-web]
-    if: ${{ !cancelled() && !failure() && needs.tag.result == 'success' && needs.sign-windows-helpers.result == 'success' && needs.build-web.result == 'success' }}
+    if: ${{ !cancelled() && !failure() && needs.models-catalog.result == 'success' && needs.sign-windows-helpers.result == 'success' && needs.build-web.result == 'success' && (needs.plan.outputs.channel != 'latest' || needs.tag.result == 'success') }}
     runs-on: blacksmith-16vcpu-ubuntu-2404
     timeout-minutes: 30
     env: *env
@@ -333,7 +333,7 @@ jobs:
 
   build-node:
     needs: [plan, tag, models-catalog, sign-windows-helpers, build-web]
-    if: ${{ !cancelled() && !failure() && needs.tag.result == 'success' && needs.sign-windows-helpers.result == 'success' && needs.build-web.result == 'success' && needs.plan.outputs.node == 'true' }}
+    if: ${{ !cancelled() && !failure() && needs.models-catalog.result == 'success' && needs.sign-windows-helpers.result == 'success' && needs.build-web.result == 'success' && (needs.plan.outputs.channel != 'latest' || needs.tag.result == 'success') && needs.plan.outputs.node == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -399,7 +399,7 @@ jobs:
   # The macOS and Windows CLI packages and archives are re-packed after signing.
   build-npm:
     needs: [plan, tag, build-cli, build-node]
-    if: ${{ !cancelled() && !failure() && needs.plan.outputs.cli == 'true' }}
+    if: ${{ !cancelled() && !failure() && needs.build-cli.result == 'success' && needs.plan.outputs.cli == 'true' }}
     runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 30
     env: *env
@@ -440,7 +440,7 @@ jobs:
 
   build-docker:
     needs: [plan, tag, build-cli]
-    if: ${{ !cancelled() && !failure() && needs.tag.result == 'success' && needs.plan.outputs.release == 'true' }}
+    if: ${{ !cancelled() && !failure() && needs.build-cli.result == 'success' && (needs.plan.outputs.channel != 'latest' || needs.tag.result == 'success') && needs.plan.outputs.release == 'true' }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     env: *env
     outputs:
@@ -470,7 +470,7 @@ jobs:
   plan-engines:
     needs: [plan]
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.channel != 'beta' && needs.plan.outputs.set_staging != 'true' }}
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     permissions: { contents: read }
     outputs:
       browser_engine: ${{ steps.plan.outputs.browser_engine }}
@@ -502,11 +502,11 @@ jobs:
 
   build-engines:
     needs: [plan, plan-engines, tag]
-    if: ${{ !cancelled() && !failure() && needs.tag.result == 'success' && (needs.plan-engines.outputs.browser_engine == 'true' || needs.plan-engines.outputs.office_engine == 'true') }}
+    if: ${{ !cancelled() && !failure() && needs.plan.outputs.set_staging != 'true' && needs.plan-engines.result == 'success' && (needs.plan.outputs.channel != 'latest' || needs.tag.result == 'success') && (needs.plan-engines.outputs.browser_engine == 'true' || needs.plan-engines.outputs.office_engine == 'true') }}
     permissions: { contents: read }
     uses: ./.github/workflows/_build-engines.yml
     with:
-      sha: ${{ needs.tag.outputs.sha }}
+      sha: ${{ needs.tag.outputs.sha || github.sha }}
       channel: ${{ needs.plan.outputs.channel }}
       browser_engine: ${{ needs.plan-engines.outputs.browser_engine == 'true' }}
       browser_cef: ${{ needs.plan-engines.outputs.browser_cef == 'true' }}
@@ -517,13 +517,13 @@ jobs:
 
   build-desktop-macos:
     needs: [plan, tag, build-cli]
-    if: ${{ !cancelled() && !failure() && needs.tag.result == 'success' && needs.build-cli.result == 'success' && needs.plan.outputs.desktop == 'true' }}
+    if: ${{ !cancelled() && !failure() && needs.build-cli.result == 'success' && (needs.plan.outputs.channel != 'latest' || needs.tag.result == 'success') && needs.plan.outputs.desktop == 'true' }}
     permissions: { contents: read }
     uses: ./.github/workflows/_build-desktop.yml
     with:
       phase: build
       os: macos
-      sha: ${{ needs.tag.outputs.sha }}
+      sha: ${{ needs.tag.outputs.sha || github.sha }}
       version: ${{ needs.plan.outputs.version }}
       channel: ${{ needs.plan.outputs.channel }}
       dry_run: ${{ needs.plan.outputs.dry_run == 'true' }}
@@ -532,13 +532,13 @@ jobs:
 
   build-desktop-windows:
     needs: [plan, tag, build-cli]
-    if: ${{ !cancelled() && !failure() && needs.tag.result == 'success' && needs.build-cli.result == 'success' && needs.plan.outputs.desktop == 'true' }}
+    if: ${{ !cancelled() && !failure() && needs.build-cli.result == 'success' && (needs.plan.outputs.channel != 'latest' || needs.tag.result == 'success') && needs.plan.outputs.desktop == 'true' }}
     permissions: { contents: read }
     uses: ./.github/workflows/_build-desktop.yml
     with:
       phase: build
       os: windows
-      sha: ${{ needs.tag.outputs.sha }}
+      sha: ${{ needs.tag.outputs.sha || github.sha }}
       version: ${{ needs.plan.outputs.version }}
       channel: ${{ needs.plan.outputs.channel }}
       dry_run: ${{ needs.plan.outputs.dry_run == 'true' }}
@@ -547,13 +547,13 @@ jobs:
 
   build-desktop-linux:
     needs: [plan, plan-engines, tag, build-cli, build-engines]
-    if: ${{ !cancelled() && !failure() && needs.tag.result == 'success' && needs.build-cli.result == 'success' && needs.plan.outputs.desktop == 'true' && (needs.build-engines.result == 'success' || needs.build-engines.result == 'skipped') }}
+    if: ${{ !cancelled() && !failure() && needs.build-cli.result == 'success' && (needs.plan.outputs.channel != 'latest' || needs.tag.result == 'success') && needs.plan.outputs.desktop == 'true' && (needs.build-engines.result == 'success' || needs.build-engines.result == 'skipped') }}
     permissions: { contents: read }
     uses: ./.github/workflows/_build-desktop.yml
     with:
       phase: build
       os: linux
-      sha: ${{ needs.tag.outputs.sha }}
+      sha: ${{ needs.tag.outputs.sha || github.sha }}
       version: ${{ needs.plan.outputs.version }}
       channel: ${{ needs.plan.outputs.channel }}
       dry_run: ${{ needs.plan.outputs.dry_run == 'true' }}
@@ -691,7 +691,7 @@ jobs:
   # Signs the Windows helper executables (rg.exe, opencode-pty.exe) before build-cli and build-node embed them.
   sign-windows-helpers:
     needs: [plan, tag, build-windows-helpers]
-    if: ${{ !cancelled() && !failure() && needs.tag.result == 'success' }}
+    if: ${{ !cancelled() && !failure() && needs.build-windows-helpers.result == 'success' && (needs.plan.outputs.channel != 'latest' || needs.tag.result == 'success') }}
     runs-on: windows-2025
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
     permissions:
@@ -892,7 +892,7 @@ jobs:
     uses: ./.github/workflows/_build-desktop.yml
     with:
       phase: post-sign
-      sha: ${{ needs.tag.outputs.sha }}
+      sha: ${{ needs.tag.outputs.sha || github.sha }}
       version: ${{ needs.plan.outputs.version }}
       channel: ${{ needs.plan.outputs.channel }}
       dry_run: ${{ needs.plan.outputs.dry_run == 'true' }}
