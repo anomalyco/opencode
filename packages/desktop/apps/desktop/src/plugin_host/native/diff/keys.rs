@@ -58,7 +58,9 @@ fn step_review_file(app: &mut App, sid: &str, forward: bool, tx: &mut Tx) -> boo
     tx.instant();
     with_review_mut(app, sid, |sr| {
         sr.show(&target);
-        sr.tree.reveal(&target, tx);
+        if sr.tree.reveal(&target, tx) {
+            sr.bump_tree_rev();
+        }
     });
     crate::review::request_missing_file_texts(app, sid);
     crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);

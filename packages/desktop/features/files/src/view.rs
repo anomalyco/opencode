@@ -2,7 +2,6 @@
 //! files a filter finds. The file plugin places it (`ui.fileTree`); the narrow Files view
 //! draws it under its own filter.
 
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -26,6 +25,26 @@ pub use scroll::{attach_tree_width, page_tree, tree_scroll, tree_scroll_tls_byte
 pub(crate) use scroll::retain_tree_state;
 
 const TREE_ROW_H: f32 = chrome::ROW_H;
+
+/// Emits `"{prefix}{body}"` using a 256-byte stack buffer for ordinary paths, falling back to a
+/// single `String` only when `prefix.len() + body.len() > 256`.
+#[inline]
+pub fn emit_prefixed_key(prefix: &str, body: &str, emit: &mut dyn FnMut(&str)) {
+    let total = prefix.len() + body.len();
+    if total <= 256 {
+        let mut buf = [0u8; 256];
+        buf[..prefix.len()].copy_from_slice(prefix.as_bytes());
+        buf[prefix.len()..total].copy_from_slice(body.as_bytes());
+        if let Ok(s) = std::str::from_utf8(&buf[..total]) {
+            emit(s);
+        }
+        return;
+    }
+    let mut owned = String::with_capacity(total);
+    owned.push_str(prefix);
+    owned.push_str(body);
+    emit(&owned);
+}
 
 /// A hash of `tree`'s visible row ids in order (only `rows` of them, when given), as a virtual
 /// list's version (`El::virtual_rows_version`): it changes whenever a row's key can, as folders
@@ -111,8 +130,8 @@ fn open_tree_context_menu(host: &mut dyn FilesHost, rel: &str, press: PointerPre
     );
 }
 
-fn attach_open_in_context<H: FilesHost + 'static>(row: El, rel: String) -> El {
-    let dragged = rel.clone();
+fn attach_open_in_context<H: FilesHost + 'static>(row: El, rel: Rc<str>) -> El {
+    let dragged = Rc::clone(&rel);
     row.drag_out(move |s: &H| s.open_in_drag_item(&dragged))
         .on_secondary_press(move |s: &mut H, press: PointerPress, tx: &mut Tx| {
             open_tree_context_menu(s, &rel, press, tx);
@@ -213,13 +232,10 @@ pub fn workspace_tree_view<H: FilesHost + 'static>(
     active_path: Option<&str>,
     kinds: Option<Rc<HashMap<String, String>>>,
 ) -> El {
-    // Filter out internal `__placeholder__` sentinel leaves kept for empty collapsed directories.
-    let visible_indices: Vec<usize> = (0..ws.tree.visible_len())
-        .filter(|&i| ws.tree.row(i).is_some_and(|(n, _)| n.data != Some(true)))
-        .collect();
+    // Reuse cached non-placeholder visible row indices & version across redraws.
+    let (visible_indices, version) = ws.visible_tree_rows();
     let count = visible_indices.len();
-    let version = visible_ids_version(&ws.tree, Some(&visible_indices));
-    let idx_keys = visible_indices.clone();
+    let idx_keys = Rc::clone(&visible_indices);
     let sid_keys = session_id.to_owned();
     let sid_rows = session_id.to_owned();
     let act_owned = active_path.map(str::to_owned);
@@ -240,16 +256,15 @@ pub fn workspace_tree_view<H: FilesHost + 'static>(
             let sid = session_id.to_owned();
             move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| tree_key(s, &sid, ev, tx)
         })
-        .virtual_rows(
+        .virtual_rows_key_with(
             count,
             TREE_ROW_H,
-            move |s: &H, i| {
+            move |s: &H, i, emit| {
                 let raw = idx_keys[i];
-                s.files()
-                    .sessions
-                    .get(&sid_keys)
-                    .and_then(|w| w.tree.row(raw).map(|(_, tr)| Cow::Owned(format!("ft:{}", tr.id))))
-                    .unwrap_or(Cow::Borrowed("ft:empty"))
+                match s.files().sessions.get(&sid_keys).and_then(|w| w.tree.row(raw)) {
+                    Some((_, tr)) => emit_prefixed_key("ft:", tr.id, emit),
+                    None => emit("ft:empty"),
+                }
             },
             move |s: &H, i| {
                 let raw = visible_indices[i];
@@ -266,21 +281,21 @@ pub fn workspace_tree_view<H: FilesHost + 'static>(
                 };
                 let active = act_owned.as_deref() == Some(tr.id);
                 let is_dir = node.dir;
-                let id_click = tr.id.to_owned();
-                let id_dbl = tr.id.to_owned();
-                let id_ctx = tr.id.to_owned();
+                let id: Rc<str> = Rc::from(tr.id);
+                let id_click = Rc::clone(&id);
                 let glyph = (!is_dir).then(|| tree_icons::file(&node.name));
                 let expanded = if is_dir { Some(tr.expanded.unwrap_or(false)) } else { None };
                 let mut r = chrome::tree_row_in(&pal, &node.name, tr.depth, expanded, glyph, active, chrome::PIERRE)
                     .position_in_set(i + 1, count)
                     .on_press(move |s: &mut H, tx: &mut Tx| on_tree_row_press(s, &id_click, is_dir, tx));
                 if !is_dir {
+                    let id_dbl = Rc::clone(&id);
                     r = r.on_double_press(move |s: &mut H, tx: &mut Tx| {
                         ops::open_workspace_file_or_page(s, &id_dbl, false, tx);
                     });
                 }
                 let r = r.children(status.map(|st| chrome::change_letter(&pal, st).ml(6.0)));
-                attach_open_in_context::<H>(r, id_ctx)
+                attach_open_in_context::<H>(r, id)
             },
         )
         .virtual_rows_version(version);

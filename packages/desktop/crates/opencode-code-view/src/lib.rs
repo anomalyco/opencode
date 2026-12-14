@@ -39,7 +39,7 @@ pub use highlight::{
     sweep_syntax_pool, syntax_pool_overhead_bytes,
 };
 pub use notes::{Handoff, LineNotes, LineRange, diff_range};
-pub use prepared::{BAND_LINES, Prepared, Prior, band_keys, band_keys_bytes, drop_off_ui, ensure_band_keys, fresh_line_ids};
+pub use prepared::{BAND_LINES, LineIds, Prepared, Prior, band_keys_bytes, drop_off_ui, fresh_line_ids};
 pub use look::{CodeLook, DiffTints};
 pub(crate) use scroll::ScrollMetrics;
 pub use scroll::{scroll_bar, scroll_gutter};

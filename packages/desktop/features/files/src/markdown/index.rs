@@ -276,6 +276,35 @@ impl VirtualDoc {
         format!("mdr-{:016x}-{row_idx}", self.pane_tag)
     }
 
+    /// Stack-formats `"mdr-{pane_tag:016x}-{row_idx}"` matching [`Self::row_key`] with zero heap
+    /// allocation per virtual row.
+    #[inline]
+    pub(super) fn emit_row_key(&self, mut row_idx: usize, emit: &mut dyn FnMut(&str)) {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut buf = [0u8; 48];
+        buf[..4].copy_from_slice(b"mdr-");
+        let tag = self.pane_tag;
+        for (i, slot) in buf[4..20].iter_mut().enumerate() {
+            *slot = HEX[((tag >> (60 - i * 4)) & 0xf) as usize];
+        }
+        buf[20] = b'-';
+        let mut digits = [0u8; 20];
+        let mut pos = digits.len();
+        loop {
+            pos -= 1;
+            digits[pos] = b'0' + (row_idx % 10) as u8;
+            row_idx /= 10;
+            if row_idx == 0 {
+                break;
+            }
+        }
+        let dlen = digits.len() - pos;
+        buf[21..21 + dlen].copy_from_slice(&digits[pos..]);
+        if let Ok(s) = std::str::from_utf8(&buf[..21 + dlen]) {
+            emit(s);
+        }
+    }
+
     /// Parses `row_idx` back out of a row key or relative element path produced under [`Self::list_key`].
     pub(super) fn parse_row_index(&self, path: &str) -> Option<usize> {
         let prefix = format!("mdr-{:016x}-", self.pane_tag);
