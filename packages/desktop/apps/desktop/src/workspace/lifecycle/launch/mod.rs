@@ -425,6 +425,7 @@ pub fn ready(s: &mut App, tx: &mut Tx) -> bool {
     crate::plugin_host::doze_owed(s);
     // The menu bar was built before the saved shortcuts loaded.
     crate::menubar::refresh();
+    #[cfg(not(target_arch = "wasm32"))]
     crate::updater::start_if_packaged(s);
     // The browser engine, when this build's isn't installed, downloads in the background, and
     // the working copies an import's read left behind are swept: not from here, but once the

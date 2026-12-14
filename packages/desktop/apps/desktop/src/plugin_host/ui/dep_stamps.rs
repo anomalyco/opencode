@@ -160,7 +160,7 @@ mod imp {
     }
 
     /// An open measurement of one dep stamp; records its exclusive time on drop (also on unwind).
-    pub(crate) struct Probe {
+    pub(super) struct ProbeState {
         pair: Option<&'static Pair>,
         nested: bool,
         outer_child_ns: u64,
@@ -171,7 +171,7 @@ mod imp {
     /// Hold it across the unchanged hashing code: `let _probe = dep_stamps::probe(dep);`.
     #[track_caller]
     #[inline]
-    pub(crate) fn probe(dep: &Dep) -> Option<Probe> {
+    pub(super) fn probe(dep: &Dep) -> Option<ProbeState> {
         if !enabled() {
             return None;
         }
@@ -180,14 +180,14 @@ mod imp {
 
     #[cold]
     #[inline(never)]
-    fn start(loc: &'static Location<'static>, kind: u8) -> Probe {
+    fn start(loc: &'static Location<'static>, kind: u8) -> ProbeState {
         let pair = site(loc).and_then(|s| pair(s, kind));
         if pair.is_none() {
             DROPPED.fetch_add(1, Relaxed);
         }
         let (outer_child_ns, depth) = NEST.get();
         NEST.set((0, depth.saturating_add(1)));
-        Probe {
+        ProbeState {
             pair,
             nested: depth > 0,
             outer_child_ns,
@@ -195,7 +195,7 @@ mod imp {
         }
     }
 
-    impl Drop for Probe {
+    impl Drop for ProbeState {
         fn drop(&mut self) {
             let total = u64::try_from(self.t0.elapsed().as_nanos()).unwrap_or(u64::MAX);
             let (child_ns, depth) = NEST.get();
@@ -217,7 +217,7 @@ mod imp {
     /// Records whether the cache lookup the caller just decided from a dep stamp was a hit.
     #[track_caller]
     #[inline]
-    pub(crate) fn lookup(hit: bool) {
+    pub(super) fn lookup(hit: bool) {
         if enabled() {
             note_lookup(Location::caller(), hit);
         }
@@ -407,7 +407,24 @@ mod imp {
 }
 
 #[cfg(all(feature = "perf-monitor", not(target_arch = "wasm32")))]
-pub(crate) use imp::{Probe, Report, lookup, probe, report, reset};
+pub(crate) struct Probe(#[allow(dead_code)] imp::ProbeState);
+
+#[cfg(all(feature = "perf-monitor", not(target_arch = "wasm32")))]
+#[track_caller]
+#[inline]
+pub(crate) fn probe(dep: &crate::plugin_host::cx::Dep) -> Option<Probe> {
+    imp::probe(dep).map(Probe)
+}
+
+#[cfg(all(feature = "perf-monitor", not(target_arch = "wasm32")))]
+#[track_caller]
+#[inline]
+pub(crate) fn lookup(hit: bool) {
+    imp::lookup(hit);
+}
+
+#[cfg(all(feature = "perf-monitor", not(target_arch = "wasm32")))]
+pub(crate) use imp::{Report, report, reset};
 
 #[cfg(any(target_arch = "wasm32", not(feature = "perf-monitor")))]
 pub(crate) struct Probe;

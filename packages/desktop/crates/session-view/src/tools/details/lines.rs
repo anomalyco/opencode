@@ -161,7 +161,7 @@ pub(super) fn build_lines<S: TimelineHost>(
         let mut list = list;
         let paint_ref = paint.as_ref().map(|(side, limit)| (side, &theme, *limit));
         for (idx, &vrow) in vrows.iter().enumerate() {
-            list = list.child(shape_visual_row(p, raw, vrow, paint_ref, ink, layout).key(format!("l{idx}")));
+            list = list.child(shape_visual_row(p, raw, vrow, paint_ref, ink, layout).key(format!("l-{idx}")));
         }
         return (list, min_w);
     }
@@ -172,7 +172,7 @@ pub(super) fn build_lines<S: TimelineHost>(
         .virtual_rows_key_with(
             count,
             LINE_H,
-            |_: &S, idx, emit| crate::tools::log::emit_index_key(b'l', idx, emit),
+            |_: &S, idx, emit| crate::tools::log::emit_index_key("l-", idx, emit),
             move |_: &S, idx| {
                 let paint_ref = paint.as_ref().map(|(side, limit)| (side, &theme, *limit));
                 shape_visual_row(&pal, &raw_rc, vrows[idx], paint_ref, ink, layout)
@@ -214,7 +214,7 @@ pub(super) fn build_oversized_preview(p: &Pal, first: &str, last: &str, layout: 
     let mut rows = col().key("rows").dir(Direction::Ltr).w_full().min_w(min_w).py(PAD_Y).selection_group(true);
     let mut idx = 0usize;
     for r in first_rows {
-        rows = rows.child(shape_visual_row(p, first, r, None, None, layout).key(format!("l{idx}")));
+        rows = rows.child(shape_visual_row(p, first, r, None, None, layout).key(format!("l-{idx}")));
         idx += 1;
     }
     rows = rows.child(
@@ -226,11 +226,11 @@ pub(super) fn build_oversized_preview(p: &Pal, first: &str, last: &str, layout: 
             Some(p.faint),
             layout,
         )
-        .key(format!("l{idx}")),
+        .key(format!("l-{idx}")),
     );
     idx += 1;
     for r in last_rows {
-        rows = rows.child(shape_visual_row(p, last, r, None, None, layout).key(format!("l{idx}")));
+        rows = rows.child(shape_visual_row(p, last, r, None, None, layout).key(format!("l-{idx}")));
         idx += 1;
     }
     (rows, min_w)

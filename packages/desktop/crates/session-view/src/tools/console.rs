@@ -550,7 +550,7 @@ fn highlighted_code<S: TimelineHost>(p: &Pal, raw: &str, lang: &'static str, lim
         .virtual_rows_key_with(
             row_count,
             20.0 * VIRTUAL_CHUNK_LINES as f32,
-            |_: &S, i, emit| log::emit_index_key(b'c', i, emit),
+            |_: &S, i, emit| log::emit_index_key("", i, emit),
             move |_: &S, i| highlighted_chunk_row(&pal, &text_rc, &ends, &spans, i),
         )
         .virtual_rows_version(())

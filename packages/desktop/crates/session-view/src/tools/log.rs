@@ -11,9 +11,10 @@ use rune::{Color, El, GrowthSpec, TextStyle, col, text};
 use crate::{TimelineHost, palette::Pal, style::readable};
 
 /// Formats an ASCII `"{prefix}{n}"` virtual-row key on the stack (zero heap allocation for any
-/// `usize`) and passes the short-lived `&str` directly to Rune's `virtual_rows_key_with`.
+/// `usize`, `prefix.len() <= 3`) and passes the short-lived `&str` directly to Rune's
+/// `virtual_rows_key_with`.
 #[inline]
-pub(super) fn emit_index_key(prefix: u8, mut n: usize, emit: &mut dyn FnMut(&str)) {
+pub(super) fn emit_index_key(prefix: &str, mut n: usize, emit: &mut dyn FnMut(&str)) {
     let mut buf = [0u8; 24];
     let mut pos = buf.len();
     loop {
@@ -24,8 +25,9 @@ pub(super) fn emit_index_key(prefix: u8, mut n: usize, emit: &mut dyn FnMut(&str
             break;
         }
     }
-    pos -= 1;
-    buf[pos] = prefix;
+    let p = prefix.as_bytes();
+    pos -= p.len();
+    buf[pos..pos + p.len()].copy_from_slice(p);
     if let Ok(s) = std::str::from_utf8(&buf[pos..]) {
         emit(s);
     }
@@ -311,7 +313,7 @@ pub(super) fn rows<S: TimelineHost>(p: &Pal, raw: &str, font: TextStyle, ink: Co
         .virtual_rows_key_with(
             row_count,
             height * 4.0,
-            |_: &S, i, emit| emit_index_key(b'r', i, emit),
+            |_: &S, i, emit| emit_index_key("", i, emit),
             move |_: &S, i| {
                 let begin = if i == 0 { 0 } else { chunks.ends[i - 1] as usize };
                 let slice = &chunks.text[begin..chunks.ends[i] as usize];

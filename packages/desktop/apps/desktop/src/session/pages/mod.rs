@@ -92,7 +92,6 @@ pub(crate) struct State {
 const STALL_AFTER: Duration = Duration::from_secs(30);
 
 impl State {
-    #[cfg(feature = "frame-profile")]
     #[cfg(feature = "frame-profile")] pub(crate) fn profile_take_requests(&self) -> usize {
         self.pool.as_ref().map_or(0, |p| p.with_queue_mut(0, |q| q.jobs.drain(..).count()))
     }
@@ -437,7 +436,7 @@ impl Pages {
     }
 
     /// In-process delivery for deterministic stories/tests; no server or worker is started.
-    #[cfg(not(target_arch = "wasm32"))] pub(crate) fn fixture(ready: impl IntoIterator<Item = Arc<Page>>) -> (Self, Sender<PageResult>) {
+    #[cfg(any(not(target_arch = "wasm32"), feature = "frame-profile"))] pub(crate) fn fixture(ready: impl IntoIterator<Item = Arc<Page>>) -> (Self, Sender<PageResult>) {
         let (_unused, results) = channel();
         let (send, fixture_results) = channel();
         let mut q = Queue::default();

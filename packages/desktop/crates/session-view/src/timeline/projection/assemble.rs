@@ -323,7 +323,7 @@ pub(super) fn assemble(t: &Transcript, inp: &Inputs, mut k: Session) -> Session 
     {
         return k;
     }
-    let same = (new_len >= k.rows.len && prefix_same_keys(old, k.rows.len, &spans, new_len)).then_some(k.rows.generation);
+    let same = (k.rows.generation != 0 && new_len >= k.rows.len && prefix_same_keys(old, k.rows.len, &spans, new_len)).then_some(k.rows.generation);
     let prev = Some(&*k.rows);
     let stable_rows = if k.tail.is_busy() {
         k.spans.iter().flat_map(|sp| &sp.out.chunks).map(|c| c.len()).sum::<usize>().saturating_sub(1)
