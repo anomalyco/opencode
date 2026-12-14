@@ -481,6 +481,10 @@ pub trait TimelineHost: Sized + 'static {
     fn resolve_subagent<'a>(&'a self, _parent: &str, target: activity::events::SubagentTarget<'a>) -> Option<&'a str> {
         target.confirmed()
     }
+    /// The resolved child's model, used for its timeline tile even after the run finishes.
+    fn subagent_model_ref(&self, _child: &str) -> Option<&ModelRef> {
+        None
+    }
     fn subagent_run(&self, _parent: &str, _call: &str, _child: Option<&str>, status: &ToolStatus) -> subagent_card::Run {
         subagent_card::Run::from_status(status)
     }

@@ -5,7 +5,7 @@ mod state;
 pub(crate) use state::CodeWrapState;
 
 use opencode_kit::client::Request;
-use opencode_kit::model::{Inbox, Transcript};
+use opencode_kit::model::{Inbox, Message, ModelRef, Transcript};
 use rune::Tx;
 
 use crate::app::{AGENT_HOVER, CODE_WRAP};
@@ -447,6 +447,17 @@ impl session_view::TimelineHost for App {
         target: session_view::activity::events::SubagentTarget<'a>,
     ) -> Option<&'a str> {
         state::resolve_subagent(self, parent, target)
+    }
+    fn subagent_model_ref(&self, child: &str) -> Option<&ModelRef> {
+        let info = self.session_untracked(child)?;
+        info.model.as_deref().filter(|m| !m.id.is_empty()).or_else(|| {
+            // Fall back to the last assistant message's model (region.tsx:565-568).
+            let t = rune::Tracked::untracked(&self.transcripts).get(child)?;
+            t.messages.iter().rev().find_map(|msg| match msg {
+                Message::Assistant(a) => a.model.as_deref().filter(|m| !m.id.is_empty()),
+                _ => None,
+            })
+        })
     }
     fn subagent_run(
         &self,
