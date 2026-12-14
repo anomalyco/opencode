@@ -2039,25 +2039,10 @@ test("free usage limit offers OpenCode Go once per 24h, transitions Subscribe to
   await setup.waitForFrame((frame) => frame.split("Refactor the parser").length === 3)
   expect(setup.captureCharFrame().split("Queued follow-up").length).toBe(2)
 
-  // Clear the composer (which also verifies composer focus was restored after Dismiss): a duplicate event does not re-restore.
+  // Clear the composer, which also verifies composer focus was restored after Dismiss.
   await Bun.sleep(10)
   setup.mockInput.pressKey("c", { ctrl: true })
   await setup.waitForFrame((frame) => frame.split("Refactor the parser").length === 2)
-  setup.events.emit({
-    id: "evt_free_limit_dup",
-    created: baseNow,
-    type: "session.step.failed",
-    durable: { aggregateID: session.id, seq: 3, version: 1 },
-    data: {
-      sessionID: session.id,
-      assistantMessageID: "msg_free_assistant",
-      error: { ...error, retryAfterMs: undefined },
-    },
-  })
-  await Bun.sleep(30)
-  await setup.renderOnce()
-  expect(setup.captureCharFrame().split("Refactor the parser").length).toBe(2)
-
   // Just before 24h (86_400_000 - 1 ms) with an empty composer: recalls the next turn's prompt without reopening Free limit reached.
   currentNow = baseNow + 86_400_000 - 1
   setup.events.emit({

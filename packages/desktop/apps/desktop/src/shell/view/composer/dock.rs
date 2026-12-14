@@ -419,7 +419,7 @@ pub(in crate::shell::view) fn composer_dock_hash(
         })
         .flatten();
     let pending_stamp = pending_requests_stamp(s);
-    let chrome_stamp = (!is_child && !missing && !free_limited)
+    let chrome_stamp = (!is_child && !missing)
         .then(|| composer_chrome_stamp_hash(s));
     let body_hash = chrome_stamp.map(|cs| composer_body_hash(s, p, pending_stamp, cs));
     // `composer_body_hash` already reads and hashes `selected.model`, `presets`, and
