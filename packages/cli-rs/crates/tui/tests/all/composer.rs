@@ -825,3 +825,50 @@ fn popup_rows_show_live_subagent_cost_and_keep_title_truncation() {
     }));
     assert!(harness.wait(|harness| !harness.app.text().contains("$1.25") && harness.app.text().contains("  0:00")));
 }
+
+/// Quiet counts the background work as the session popup does, and without the experiment the pill counts it as
+/// before: a child that runs an agent whose own session is not loaded works, a child that only left a background
+/// command running is done for Quiet but working for the pill, and only running shells count.
+#[test]
+fn quiet_counts_the_work_as_the_popup_and_the_pill_counts_it_as_before() {
+    let job = |kind: &str, id: &str, session: &str, extra: Value| {
+        let mut job =
+            json!({ "kind": kind, "id": id, "sessionID": session, "status": "running", "time": { "started": 1 } });
+        job.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        job
+    };
+    let jobs = [
+        job("shell", "job_sh", "ses_c", json!({ "shellID": "sh_9", "command": "make watch" })),
+        job(
+            "subagent",
+            "job_g",
+            "ses_d",
+            json!({ "childSessionID": "ses_g", "agent": "explore", "description": "Dig" }),
+        ),
+    ];
+    let sessions = [
+        session("ses_a", None, "Fix the parser", 3),
+        session("ses_c", Some("ses_a"), "Scan (@explore subagent)", 2),
+        session("ses_d", Some("ses_a"), "Lint (@explore subagent)", 2),
+    ];
+    let mut routes = vec![
+        MemoryRoute::json("GET", "/api/session", 200, &json!({ "data": sessions, "cursor": {} })),
+        MemoryRoute::json("GET", "/api/session/active", 200, &json!({ "data": {} })),
+        MemoryRoute::json("GET", "/api/experimental/job", 200, &json!({ "data": jobs })),
+    ];
+    routes.extend(self::routes());
+    let harness = mount_routes(None, routes);
+    shell_started(&harness);
+    let mut exited = shell();
+    (exited["id"], exited["status"]) = (json!("sh_2"), json!("exited"));
+    harness.memory.emit(&json!({
+        "id": "evt_exited", "created": 2, "type": "shell.created",
+        "location": { "directory": "/project", "project": { "id": "proj_test", "directory": "/project" } },
+        "data": { "info": exited },
+    }));
+    assert!(harness.wait(|harness| harness.app.text().contains("2 working")), "{}", harness.app.text());
+    let id = opencode_api::generated::SessionID("ses_a".into());
+    let busy = |harness: &Harness| harness.tui.data.read(|state| opencode_tui::subagents::Busy::read(state, &id));
+    let expected = opencode_tui::subagents::Busy { agents: 1, scripts: 0, shells: 1 };
+    assert!(harness.wait(|harness| busy(harness) == expected), "{:?}", busy(&harness));
+}
