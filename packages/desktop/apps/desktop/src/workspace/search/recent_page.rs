@@ -18,8 +18,8 @@ pub use page::Page;
 use page::CleanReclaimStamp;
 pub(crate) use prune::{SHRINK_HEADROOM, has_ancestor_in, shrink_sessions_vec};
 use prune::{
-    MAX_UNREAD_ROOT_PINS, PrunePolicy, ReclaimMode, mark_ancestors, mark_family,
-    needs_sessions_shrink,
+    MAX_UNREAD_ROOT_PINS, PARKED_NO_TAB_MAX_ROOTS, PrunePolicy, PruneRequest, ReclaimMode,
+    mark_ancestors, mark_family, needs_sessions_shrink,
 };
 
 /// `recentReloadsOn`, recent-sessions-model.ts (#64503): reload page one only when a new root
@@ -104,22 +104,19 @@ impl App {
             }
             list.push(old);
         }
-        let parked_zero_tab = self.is_parked_zero_tab_server(&here);
+        let parked_zero_tab = self.is_parked_zero_tab_server(&here, false);
         let policy = if parked_zero_tab {
             PrunePolicy::for_reclaim(ReclaimMode::ParkedZeroTab)
         } else {
             PrunePolicy::listed()
         };
-        let keep_incoming = if parked_zero_tab { 0 } else { incoming_len };
-        let evicted_root = self.prune_stale_sessions(
-            &here,
-            keep_incoming,
-            &verify,
-            &mut list,
-            &mut evicted,
-            track_evicted,
-            policy,
-        );
+        let keep_incoming = if parked_zero_tab {
+            incoming_len.min(PARKED_NO_TAB_MAX_ROOTS)
+        } else {
+            incoming_len
+        };
+        let req = PruneRequest { here: &here, incoming_len, keep_incoming, verify: &verify, policy };
+        let evicted_root = self.prune_stale_sessions(req, &mut list, &mut evicted, track_evicted);
         shrink_sessions_vec(&mut list, parked_zero_tab);
         *self.sessions = list;
         if parked_zero_tab {
@@ -211,11 +208,17 @@ impl App {
         self.prune_sessions_with_mode(mode)
     }
 
-    /// Returns `true` when `here` is a live background server with zero open tabs, zero active
-    /// route, zero opening transition, and zero sibling-window views (and all sibling windows have
-    /// reported their shown sets).
-    fn is_parked_zero_tab_server(&self, here: &opencode_kit::servers::ServerKey) -> bool {
-        if !self.live() {
+    /// Returns `true` when `here` is a live background server with zero open tabs (including
+    /// drafts), zero active route, zero in-flight opening transition, and zero live sibling-window
+    /// views (session tabs, drafts, active route, Home, or Settings) — and all sibling windows
+    /// have reported their state. Shared by `sessions_listed`, `sweep_current_server`, and
+    /// `on_tab_closed` so every reclaim path agrees.
+    pub(crate) fn is_parked_zero_tab_server(
+        &self,
+        here: &opencode_kit::servers::ServerKey,
+        is_foreground: bool,
+    ) -> bool {
+        if !self.live() || is_foreground {
             return false;
         }
         let desired = crate::servers::runtime::desired(self);
@@ -238,7 +241,7 @@ impl App {
         !any_tab_here
             && !route_here
             && !opening_here
-            && crate::windows::other_windows_shown(win_id, here).is_empty()
+            && !crate::windows::other_windows_use_server(win_id, here)
     }
 
     /// 30 s active-sweep maintenance: trims `Vec<SessionInfo>` doubling slack and caps runaway
@@ -266,7 +269,14 @@ impl App {
         let policy = PrunePolicy::for_reclaim(mode);
         let plan = {
             let list = rune::Tracked::untracked(&self.sessions);
-            self.compute_session_keep_mask(&here, 0, &[], list, policy).and_then(|keep| {
+            let req = PruneRequest {
+                here: &here,
+                incoming_len: 0,
+                keep_incoming: 0,
+                verify: &[],
+                policy,
+            };
+            self.compute_session_keep_mask(req, list).and_then(|keep| {
                 if keep.iter().all(|&k| k) { return None; }
                 let evicted_root = list.iter().enumerate().any(|(i, s)| !keep[i] && s.parent.is_none() && !s.is_archived());
                 Some((keep, evicted_root))
@@ -340,16 +350,12 @@ impl App {
     /// multi-window startup gap while a sibling window has not yet reported its shown tabs/route.
     fn prune_stale_sessions(
         &self,
-        here: &opencode_kit::servers::ServerKey,
-        incoming_len: usize,
-        verify: &[String],
+        req: PruneRequest<'_>,
         list: &mut Vec<SessionInfo>,
         evicted: &mut HashSet<SharedStr>,
         track_evicted: bool,
-        policy: PrunePolicy,
     ) -> bool {
-        let Some(keep) = self.compute_session_keep_mask(here, incoming_len, verify, list, policy)
-        else {
+        let Some(keep) = self.compute_session_keep_mask(req, list) else {
             return false;
         };
         let mut evicted_root = false;
@@ -370,12 +376,10 @@ impl App {
 
     fn compute_session_keep_mask(
         &self,
-        here: &opencode_kit::servers::ServerKey,
-        incoming_len: usize,
-        verify: &[String],
+        req: PruneRequest<'_>,
         list: &[SessionInfo],
-        policy: PrunePolicy,
     ) -> Option<Vec<bool>> {
+        let PruneRequest { here, incoming_len, keep_incoming, verify, policy } = req;
         let len = list.len();
         let win_id = &rune::Tracked::untracked(&self.window).id;
         if crate::windows::any_other_window_unreported(win_id) {
@@ -411,7 +415,23 @@ impl App {
         let mut protected = vec![false; len];
         let mut family_seeds = vec![false; len];
         let mut family_seed_ids: HashSet<&str> = HashSet::new();
-        protected[..incoming_len.min(len)].fill(true);
+        let incoming_end = incoming_len.min(len);
+        if keep_incoming >= incoming_end {
+            protected[..incoming_end].fill(true);
+        } else if keep_incoming > 0 {
+            let mut incoming_roots: Vec<usize> = (0..incoming_end)
+                .filter(|&i| list[i].parent.is_none() && !list[i].is_archived())
+                .collect();
+            if incoming_roots.len() > keep_incoming {
+                incoming_roots.select_nth_unstable_by_key(keep_incoming, |&i| {
+                    (std::cmp::Reverse(recent_page.time(&list[i])), list[i].id.as_str(), i)
+                });
+                incoming_roots.truncate(keep_incoming);
+            }
+            for i in incoming_roots {
+                protected[i] = true;
+            }
+        }
         let pins = self.kernel.slots.try_untracked(&crate::tabs::pins::PINS);
         let nav = self.kernel.slots.try_untracked(&crate::shell::navigation::NEW_NAV);
         let shells = self.kernel.slots.try_untracked(&crate::subagents::SHELLS);
@@ -534,6 +554,21 @@ impl App {
         }
         for i in 0..len { if state[i] == 3 { protected[i] = true; } }
         mark_ancestors(&parent_idx, &mut protected);
+        // Always preserve the newest `policy.max_roots` unarchived roots independently of pins,
+        // running sessions, pending requests, or unread backlogs so protected older roots can
+        // never evict fresh roots within the retention window (`250` on 0-tab parked servers).
+        let mut newest_roots: Vec<usize> = (0..len)
+            .filter(|&i| list[i].parent.is_none() && !list[i].is_archived())
+            .collect();
+        if newest_roots.len() > policy.max_roots {
+            newest_roots.select_nth_unstable_by_key(policy.max_roots, |&i| {
+                (std::cmp::Reverse(recent_page.time(&list[i])), list[i].id.as_str(), i)
+            });
+            newest_roots.truncate(policy.max_roots);
+        }
+        for i in newest_roots {
+            protected[i] = true;
+        }
         // Bound unread root pinning outside `SESSION_INDEX_LIMIT` (and within `policy.max_roots` on
         // 0-tab parked servers), prioritizing manual unread marks before recency-ordered auto unread.
         let unread_cap = policy.max_roots.min(MAX_UNREAD_ROOT_PINS);
@@ -567,18 +602,6 @@ impl App {
                 active_roots.truncate(recent_visible);
             }
             for i in active_roots { protected[i] = true; }
-        }
-        // Separate unarchived-root budget so large protected subagent trees cannot starve older
-        // active roots out of memory (capped to `250` on 0-tab parked servers).
-        let protected_active_roots = (0..len).filter(|&i| protected[i] && list[i].parent.is_none() && !list[i].is_archived()).count();
-        let root_budget = policy.max_roots.saturating_sub(protected_active_roots);
-        if root_budget > 0 {
-            let mut extra_roots: Vec<usize> = (0..len).filter(|&i| !protected[i] && list[i].parent.is_none() && !list[i].is_archived()).collect();
-            if extra_roots.len() > root_budget {
-                extra_roots.select_nth_unstable_by_key(root_budget, |&i| (std::cmp::Reverse(recent_page.time(&list[i])), list[i].id.as_str(), i));
-                extra_roots.truncate(root_budget);
-            }
-            for i in extra_roots { protected[i] = true; }
         }
         // Fill remaining capacity with archived roots and completed children. Reclaim
         // keeps children of explicitly expanded parents even without an open tab, but

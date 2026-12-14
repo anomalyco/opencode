@@ -25,12 +25,21 @@ const MAX_RETAINED_ROOTS: usize = 500;
 
 /// Retention cap for 0-tab parked servers (no open tabs, shown route, or sibling-window views),
 /// preserving any explicitly pinned, running, pending, or archived-peek sessions.
-const PARKED_NO_TAB_MAX_ROOTS: usize = 250;
+pub(super) const PARKED_NO_TAB_MAX_ROOTS: usize = 250;
 const PARKED_NO_TAB_MAX_SESSIONS: usize = 250;
 
 /// Ceiling on unread root session pinning outside `SESSION_INDEX_LIMIT` so large historical unread
 /// backlogs cannot pin unbounded rows in `ServerData::sessions`.
 pub(super) const MAX_UNREAD_ROOT_PINS: usize = opencode_kit::client::SESSION_INDEX_LIMIT;
+
+#[derive(Clone, Copy)]
+pub(super) struct PruneRequest<'a> {
+    pub(super) here: &'a opencode_kit::servers::ServerKey,
+    pub(super) incoming_len: usize,
+    pub(super) keep_incoming: usize,
+    pub(super) verify: &'a [String],
+    pub(super) policy: PrunePolicy,
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct PrunePolicy {
