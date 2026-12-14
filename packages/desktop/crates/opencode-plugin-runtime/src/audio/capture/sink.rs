@@ -24,8 +24,6 @@ pub(in crate::audio) struct CaptureSink {
     prev_frame: [f32; 2],
     has_prev: bool,
     last_level_at: Option<Instant>,
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    f32_scratch: Vec<f32>,
     out_scratch: Vec<i16>,
     samples: Arc<Mutex<Vec<i16>>>,
     level_bits: Arc<AtomicU32>,
@@ -58,8 +56,6 @@ impl CaptureSink {
             prev_frame: [0.0; 2],
             has_prev: false,
             last_level_at: None,
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
-            f32_scratch: Vec::with_capacity(4096),
             out_scratch: Vec::with_capacity(4096),
             samples,
             level_bits,
@@ -68,24 +64,6 @@ impl CaptureSink {
             stop_flag,
             waker,
         }
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    pub(in crate::audio) fn push_i16(&mut self, data: &[i16]) {
-        self.f32_scratch.clear();
-        self.f32_scratch.extend(data.iter().map(|&s| f32::from(s) / 32768.0));
-        let buf = std::mem::take(&mut self.f32_scratch);
-        self.push_f32(&buf);
-        self.f32_scratch = buf;
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    pub(in crate::audio) fn push_u16(&mut self, data: &[u16]) {
-        self.f32_scratch.clear();
-        self.f32_scratch.extend(data.iter().map(|&s| (f32::from(s) - 32768.0) / 32768.0));
-        let buf = std::mem::take(&mut self.f32_scratch);
-        self.push_f32(&buf);
-        self.f32_scratch = buf;
     }
 
     pub(in crate::audio) fn push_f32(&mut self, interleaved: &[f32]) {

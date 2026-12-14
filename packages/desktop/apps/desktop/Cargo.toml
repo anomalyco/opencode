@@ -109,7 +109,7 @@ browser-pane = { path = "../../crates/browser-pane" }
 crc32fast = "1"
 flate2 = "1"
 # Random ids and passwords for plugins (System:RandomId, the askpass token).
-getrandom = "0.3"
+getrandom = "0.4"
 hex-client = { path = "../../crates/hex-client" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 opencode-feature-dictation = { path = "../../features/dictation" }
@@ -137,7 +137,7 @@ mimalloc = { version = "0.1", default-features = false }
 # playback, page sign-out, and wasm_js getrandom). `apps/desktop/src/lib.rs` embeds Inter and
 # IBM Plex Mono directly on wasm32, so Rune's `embedded-fonts` faces are unreachable.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-getrandom = { version = "0.3", features = ["wasm_js"] }
+getrandom = { version = "0.4", features = ["wasm_js"] }
 js-sys = "0.3"
 ureq-web = { path = "../../crates/ureq-web" }
 rqrr = { version = "0.11", default-features = false }
