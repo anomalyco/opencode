@@ -110,16 +110,8 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
     // keeps `timeline-fade-{shown}` and per-row memos sealed against global `Tracked<PickerCatalog>`
     // and `MENTIONS` subscriptions while updating immediately on real catalog or mention-title changes.
     let catalog_stamp = {
-        let _paused = rune::tracked::Paused::new();
-        let pk = &s.composer_ext.pickers;
-        let cat = pk.catalog_untracked();
-        (
-            cat.models.as_ptr().addr(),
-            cat.models.len(),
-            cat.provider_order.as_ptr().addr(),
-            cat.provider_order.len(),
-            pk.models_loaded(),
-        )
+        let cat = &s.composer_ext.pickers.catalog;
+        (rune::Tracked::id(cat), rune::Tracked::version(cat))
     };
     let mention_found_stamp = if children_stamp.is_some_and(|(_, refs)| refs != 0) {
         use std::hash::{DefaultHasher, Hash, Hasher};

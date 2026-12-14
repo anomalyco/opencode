@@ -621,7 +621,12 @@ pub fn tree_version(app: &App, session: &str) -> u64 {
 /// One open file's version (`Dep::FilesDoc`): its text, find bar, scroll, markdown and media.
 pub fn doc_version(app: &App, session: &str, path: &str) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
-    opencode_ui::style::a11y_active().hash(&mut h);
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    (
+        opencode_ui::style::a11y_active(),
+        plugins.plugin_available(crate::surfaces::browser::PLUGIN),
+    )
+        .hash(&mut h);
     let files = app.kernel.slots.get(&crate::files::FILES);
     if let Some(w) = files.sessions.get(session) {
         if let Some(d) = w.docs.get(path) {
@@ -641,6 +646,7 @@ pub fn doc_version(app: &App, session: &str, path: &str) -> u64 {
         if let Some(v) = w.videos.get(path) {
             v.version_hash(&mut h);
             files.is_fullscreen_video_path(session, path).hash(&mut h);
+            plugins.dialog_open().hash(&mut h);
         }
         if let Some(pdf) = w.pdfs.get(path) {
             hash_pdf_state(app, session, path, pdf, &mut h);

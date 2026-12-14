@@ -80,11 +80,14 @@ pub(super) fn render_opt_lazy(
             crate::settings::search::reveal_stamp(app),
         )
     });
+    let panel_scale = (surface.starts_with("panel:") || surface.starts_with("file:"))
+        .then(|| plugins.panel_scale.get().to_bits());
     (
         (half.surface_version(Some(script)), f.vm_id(), surface_epoch_for_key(surface)),
         (p.theme, p.generation, p.dark, reduced_motion),
         (
             opencode_ui::scroller::device_scale().to_bits(),
+            panel_scale,
             opencode_ui::style::touch_controls(),
             opencode_ui::style::hover_none(),
             settings_layout,
