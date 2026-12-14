@@ -47,7 +47,10 @@ mv -f "$out_dir/patches.json.tmp" "$out_dir/patches.json"
 unpack_zst() {
   local key=$1 arc=$2 dest=$3
   rm -rf "$dest" && mkdir -p "$dest"
-  zstd -dc "$arc" | tar -xf - -C "$dest" || return 1
+  local tmp_tar="$dest.tar"
+  zstd -dc "$arc" > "$tmp_tar" || { rm -f "$tmp_tar"; return 1; }
+  tar -xf "$tmp_tar" -C "$dest" || { rm -f "$tmp_tar"; return 1; }
+  rm -f "$tmp_tar"
   if [[ "$key" == macos-* ]]; then
     local -a apps=()
     while IFS= read -r -d '' app; do apps+=("$app"); done < <(find "$dest" -maxdepth 1 -type d -name '*.app' -print0)

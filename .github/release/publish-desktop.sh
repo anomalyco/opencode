@@ -256,7 +256,7 @@ cmd_publish() {
       const hasZstd = spawnSync("bash", ["-c", "command -v zstd >/dev/null 2>&1"]).status === 0;
       const listTarZst = (p) => {
         if (hasZstd) {
-          const r = spawnSync("bash", ["-c", "set -euo pipefail; zstd -dc \"$1\" | tar -tf -", "_", p], { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
+          const r = spawnSync("bash", ["-c", "set -euo pipefail; t=$(mktemp); trap 'rm -f \"$t\"' EXIT; zstd -dc \"$1\" > \"$t\"; tar -tf \"$t\"", "_", p], { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
           if (r.error || r.status !== 0) die("failed to list " + p + ": " + (r.stderr || r.error));
           return r.stdout;
         }

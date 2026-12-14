@@ -406,10 +406,12 @@ jobs:
           trap 'hdiutil detach -quiet "$check/dmg" 2>/dev/null || hdiutil detach -force -quiet "$check/dmg" 2>/dev/null || true; rm -rf "$check"' EXIT
           hdiutil attach -quiet -nobrowse -readonly -mountpoint "$check/dmg" "$stem.dmg"
           /usr/bin/ditto -x -k --norsrc "$stem.zip" "$check/zip"
-          tar_types=$(zstd -dc "$stem.tar.zst" | /usr/bin/tar -tvf - | awk '{print substr($1,1,1)}' | sort -u)
+          zstd -dc "$stem.tar.zst" > "$check/archive.tar"
+          tar_types=$(/usr/bin/tar -tvf "$check/archive.tar" | awk '{print substr($1,1,1)}' | sort -u)
           [ -n "$tar_types" ] && ! printf '%s\n' "$tar_types" | grep -qvE '^[-dl]$' || { echo "::error::Disallowed tar entry types: $tar_types" >&2; exit 1; }
           mkdir -p "$check/zst"
-          zstd -dc "$stem.tar.zst" | /usr/bin/tar -xf - -C "$check/zst"
+          /usr/bin/tar -xf "$check/archive.tar" -C "$check/zst"
+          rm -f "$check/archive.tar"
           for d in dmg zip zst; do
             apps/desktop/scripts/validate-app.sh "$check/$d/$app_name.app" "$OPENCODE_RUNE_VERSION" "$OPENCODE_RUNE_BUILD_CHANNEL"
           done
