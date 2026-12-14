@@ -73,11 +73,13 @@ export const Plugin = define({
       }
 
       for (const document of loaded.documents) {
-        // An integration's config only sets the model of an agent that exists, so it can't add an agent of its own.
+        // An integration's config only sets the model of an existing subagent or hidden agent. It can't add an agent, and
+        // the agents people pick start on the default model, which their own `model` overrides.
         const integrated = document instanceof ConfigIntegration.Document
         for (const [id, item] of Object.entries(document.info.agents ?? {})) {
           const agentID = Agent.ID.make(id)
-          if (integrated && editor.get(agentID) === undefined) continue
+          const existing = editor.get(agentID)
+          if (integrated && !(existing && (existing.mode === "subagent" || existing.hidden))) continue
           if (item.disabled) {
             editor.remove(agentID)
             continue
