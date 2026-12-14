@@ -142,8 +142,10 @@ naga = { git = "https://github.com/anomalyco/rune", rev = "2a2d12bd74b1782bc7f0a
 [profile.dev]
 debug = "line-tables-only"
 
-# Optimize build scripts and proc-macros (such as opencode-i18n JSON tables and desktop `.psbc`
-# JS compilation) at -O1 without debuginfo so they execute quickly without -O2 compile overhead.
+# Optimize workspace build scripts (such as opencode-i18n JSON tables, apps/desktop `.psbc` JS
+# compilation, and terminal/build.rs) at -O1 without debuginfo so they execute quickly without -O2
+# compile overhead. Note `[profile.dev.package."*"]` below takes precedence over `build-override`
+# for external crates, keeping external build-deps/proc-macros at -O2 for the AArch64 workaround.
 [profile.dev.build-override]
 opt-level = 1
 debug = false

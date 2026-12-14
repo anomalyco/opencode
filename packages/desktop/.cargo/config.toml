@@ -22,6 +22,9 @@ linker = "rust-lld"
 # copying DWARF into workspace `.rlib` archives and relocating it at link time. Scoped to Unix
 # desktop targets because Windows MSVC only supports `packed` PDBs, and kept in a `cfg(...)` table
 # so per-triple `CARGO_TARGET_<TRIPLE>_RUSTFLAGS` overrides concatenate rather than clobber it.
+# Note: in Cargo, any matching `target.*.rustflags` overrides user `[build] rustflags`; pass extra
+# flags via a separate `[target.*]` table in `~/.cargo/config.toml` or via `RUSTFLAGS` /
+# `CARGO_ENCODED_RUSTFLAGS`.
 [target.'cfg(any(target_os = "macos", target_os = "linux"))']
 rustflags = ["-C", "split-debuginfo=unpacked"]
 

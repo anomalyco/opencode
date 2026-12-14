@@ -14,9 +14,10 @@
 # A function the list names and this build lacks is skipped.
 #
 # When no explicit `-fuse-ld=` or `--ld-path=` flag is passed (and not delegating to `zig-cc`), the
-# wrapper auto-detects `ld.lld` (`-fuse-ld=lld`, which also enables startup symbol ordering), `mold`
-# (`-fuse-ld=mold` on Clang or GCC 12+), or `wild` (`--ld-path=wild` on Clang) from `$PATH`, falling
-# back cleanly to the default `cc` linker if none is installed.
+# wrapper auto-detects `ld.lld` (`-fuse-ld=lld`, which also enables startup symbol ordering),
+# `ld.mold` (`-fuse-ld=mold` on Clang or GCC 12+), or `wild` (`--ld-path=wild` on Clang) from
+# `$PATH`, falling back cleanly to the default `cc` linker if none is installed or if the
+# auto-selected linker fails.
 #
 # The order is an optimisation and never fails a build: with no list, no inspection tool, a linker
 # that is not lld (it alone takes an order), or a link that fails with the order, the exe is linked
@@ -38,7 +39,7 @@ for arg in "$@"; do
   case "$arg" in
     @*)
       if [ -f "${arg#@}" ]; then
-        while IFS= read -r line; do
+        while IFS= read -r line || [ -n "$line" ]; do
           line=${line#\"}
           line=${line%\"}
           line=${line//\\\"/\"}
@@ -64,13 +65,15 @@ for arg in "${args[@]}"; do
     has_explicit_ld=1
     case "$arg" in
       lld | ld.lld | */lld | */ld.lld) lld=1 ;;
+      *) lld=0 ;;
     esac
   fi
   case "$arg" in
     -fuse-ld=lld | -fuse-ld=*lld*) has_explicit_ld=1; lld=1 ;;
-    -fuse-ld=*) has_explicit_ld=1 ;;
+    -fuse-ld=*) has_explicit_ld=1; lld=0 ;;
     --ld-path=lld | --ld-path=ld.lld | --ld-path=*/lld | --ld-path=*/ld.lld) has_explicit_ld=1; lld=1 ;;
-    --ld-path | --ld-path=*) has_explicit_ld=1 ;;
+    --ld-path=*) has_explicit_ld=1; lld=0 ;;
+    --ld-path) has_explicit_ld=1 ;;
     -T | -T* | --script | --script=*) has_script=1 ;;
     -Wl,*)
       case ",${arg#-Wl,}," in
@@ -81,40 +84,60 @@ for arg in "${args[@]}"; do
   esac
   previous=$arg
 done
+# zig-cc strips -fuse-ld=* and always links via Zig's bundled lld.
+[ "$zig_cc" = 1 ] && lld=1
 
 # Auto-detect a fast linker when the caller did not choose one explicitly (and zig-cc is not active).
-# Prefer ld.lld (works with both GCC and Clang and supports --symbol-ordering-file), then mold
+# Prefer ld.lld (works with both GCC and Clang and supports --symbol-ordering-file), then ld.mold
 # (Clang or GCC 12+), then wild (Clang --ld-path=wild).
 cc_cmd=("$cc_bin")
+auto_ld=0
 if [ "$zig_cc" = 0 ] && [ "$has_explicit_ld" = 0 ]; then
   if command -v ld.lld >/dev/null 2>&1; then
     cc_cmd+=(-fuse-ld=lld)
+    auto_ld=1
     lld=1
-  elif command -v mold >/dev/null 2>&1; then
+  fi
+  if [ "$auto_ld" = 0 ] && command -v ld.mold >/dev/null 2>&1; then
     cc_ver=$("$cc_bin" --version 2>/dev/null || true)
     if printf '%s\n' "$cc_ver" | grep -qi clang; then
       cc_cmd+=(-fuse-ld=mold)
+      auto_ld=1
     elif printf '%s\n' "$cc_ver" | grep -qiE 'gcc|free software foundation'; then
       gcc_ver=$("$cc_bin" -dumpversion 2>/dev/null || true)
       gcc_major=${gcc_ver%%.*}
       if [ -n "$gcc_major" ] && [ "$gcc_major" -ge 12 ] 2>/dev/null; then
         cc_cmd+=(-fuse-ld=mold)
+        auto_ld=1
       fi
     fi
-  elif command -v wild >/dev/null 2>&1; then
+  fi
+  if [ "$auto_ld" = 0 ] && command -v wild >/dev/null 2>&1; then
     cc_ver=$("$cc_bin" --version 2>/dev/null || true)
     if printf '%s\n' "$cc_ver" | grep -qi clang; then
       cc_cmd+=(--ld-path=wild)
+      auto_ld=1
     fi
   fi
 fi
 
+# Run the link with the auto-selected fast linker if active; if it exits non-zero, retry cleanly
+# with the unmodified compiler invocation so an auto-selected flag never breaks a build.
+run_link() {
+  if [ "$auto_ld" = 1 ]; then
+    "${cc_cmd[@]}" "$@" && exit 0
+    echo "link-order-linux: auto-selected linker (${cc_cmd[1]}) failed; retrying with default $cc_bin" >&2
+    exec "$cc_bin" "$@"
+  fi
+  exec "${cc_cmd[@]}" "$@"
+}
+
 # Anything this script does not order is handed on at once (still benefiting from auto-detected linker).
 case "$(basename "${out:-none}")" in
   opencode-desktop | opencode_desktop-*) ;;
-  *) exec "${cc_cmd[@]}" "$@" ;;
+  *) run_link "$@" ;;
 esac
-[ "${OPENCODE_RUNE_LINK_ORDER:-1}" = 1 ] || exec "${cc_cmd[@]}" "$@"
+[ "${OPENCODE_RUNE_LINK_ORDER:-1}" = 1 ] || run_link "$@"
 
 note() {
   echo "link order: $1" >&2
@@ -133,15 +156,15 @@ fi
 
 if [ ! -s "$list" ]; then
   note "no list at $list; linked without the order"
-  exec "${cc_cmd[@]}" "$@"
+  run_link "$@"
 fi
 if [ "$lld" != 1 ]; then
   note "this link does not go through lld (only it takes an order); linked without the order"
-  exec "${cc_cmd[@]}" "$@"
+  run_link "$@"
 fi
 if [ "${#objects[@]}" -eq 0 ]; then
   note "no objects to read; linked without the order"
-  exec "${cc_cmd[@]}" "$@"
+  run_link "$@"
 fi
 
 if [ "$zig_cc" = 1 ]; then
@@ -232,10 +255,10 @@ fi
 
 if ! command -v nm >/dev/null 2>&1; then
   note "no nm; linked without the order"
-  exec "${cc_cmd[@]}" "$@"
+  run_link "$@"
 fi
 
-tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/opencode-order.XXXXXX") || exec "${cc_cmd[@]}" "$@"
+tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/opencode-order.XXXXXX") || run_link "$@"
 trap 'rm -rf "$tmpdir"' EXIT
 order="$tmpdir/order"
 # nm prints archive member headers (ending in ':') and complaints about non-object members: skip
@@ -259,11 +282,12 @@ listed=$(grep -c -v -e '^#' -e '^$' "$list")
 if [ ! -s "$order" ]; then
   note "none of the $listed listed functions are in this build; linked without the order"
   rm -rf "$tmpdir"
-  exec "${cc_cmd[@]}" "$@"
+  run_link "$@"
 fi
 note "$found of $listed listed functions are in this build ($(wc -l < "$order" | tr -d ' ') symbols)"
-# A link that fails with the order is made again without it, with the arguments as they came.
+# A link that fails with the order is made again without it (falling back to default cc if an
+# auto-selected linker flag itself fails).
 "${cc_cmd[@]}" "$@" -Wl,--symbol-ordering-file="$order" -Wl,--no-warn-symbol-ordering && exit 0
 note "THE LINK FAILED WITH THE ORDER FILE; linking without it"
 rm -rf "$tmpdir"
-exec "${cc_cmd[@]}" "$@"
+run_link "$@"
