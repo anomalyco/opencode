@@ -474,6 +474,19 @@ const rows: Row[] = [
     },
   },
   {
+    name: "fails an abandoned execute call with the title of its last script call",
+    events: live(
+      toolStarted(root, "call_exec", "execute"),
+      toolCalled(root, "call_exec", { code: "return 1" }),
+      toolProgress(root, "call_exec", {
+        toolCalls: [{ tool: "codesearch_find", status: "running", input: { project: "bynder" } }],
+      }),
+    ),
+    expected: {
+      abandoned: [{ toolCallId: "call_exec", status: "failed", title: "execute codesearch_find [project=bynder]" }],
+    },
+  },
+  {
     name: "cancels the compaction a cancelled turn left open",
     ctx: { compaction: true },
     events: live(compaction.started()),
@@ -797,6 +810,43 @@ const rows: Row[] = [
           toolCallId: "call_exec",
           status: "in_progress",
           title: "execute codesearch_find [project=bynder]",
+        },
+      ],
+    },
+  },
+  {
+    name: "replays a failed execute call with the title of its failed script call",
+    messages: [
+      assistantMessage("msg_tools", {
+        content: [
+          {
+            type: "tool",
+            id: "call_exec",
+            name: "execute",
+            time: { created: 2, completed: 3 },
+            state: {
+              status: "error",
+              input: { code: "boom" },
+              metadata: {
+                toolCalls: [
+                  { tool: "codesearch_find", status: "completed" },
+                  { tool: "todo_list_todos", status: "error", input: { project: "kb" } },
+                ],
+              },
+              error: { type: "tool.error", message: "script failed" },
+            },
+          },
+        ],
+      }),
+    ],
+    expected: {
+      updates: [
+        { sessionUpdate: "tool_call", toolCallId: "call_exec", title: "execute todo_list_todos [project=kb]" },
+        {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "call_exec",
+          status: "failed",
+          title: "execute todo_list_todos [project=kb]",
         },
       ],
     },
