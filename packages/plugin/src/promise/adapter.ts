@@ -2,9 +2,8 @@ import { Session } from "@opencode/schema/session"
 import { Tool } from "@opencode/schema/tool"
 import type { Rpc } from "@opencode/schema/rpc"
 import type { OpenCodeEvent } from "@opencode/client"
-import type { SessionGetInput } from "@opencode/client/effect/api"
 import type { RpcCallOptions, RpcEventPayload, SelectedEvent, SubscribeOptions } from "@opencode/client/promise/api"
-import { Effect, Predicate, Schema, SchemaAST, Stream } from "effect"
+import { Effect, Schema, SchemaAST, Stream } from "effect"
 import type { Scope } from "effect"
 import { HttpApiEndpoint, HttpApiSchema } from "effect/http-api"
 import { define } from "../effect/plugin.js"
@@ -30,6 +29,9 @@ interface CompiledEndpoint {
 
 const compiledEndpoints = new WeakMap<object, CompiledEndpoint>()
 const JsonInput = Schema.fromJsonString(Schema.Unknown)
+const isMissingSession = Schema.is(
+  Schema.Struct({ _tag: Schema.Literal("Session.NotFoundError"), sessionID: Session.ID }),
+)
 
 interface HostRpcCallContext {
   readonly error: (type: string, message: string, data?: unknown) => unknown
@@ -317,7 +319,16 @@ export function fromPromise(plugin: Plugin) {
                   Effect.flatMap(Schema.decodeUnknownEffect(JsonInput)),
                 )
                 const decoded = yield* Effect.forEach(compiled.decode, (decode) => decode(normalized))
-                const result = yield* method(Object.assign({}, ...decoded) as never)
+                const result = yield* method(Object.assign({}, ...decoded) as never).pipe(
+                  Effect.mapError((error) =>
+                    isMissingSession(error)
+                      ? new SessionNotFoundError({
+                          sessionID: error.sessionID,
+                          message: `Session not found: ${error.sessionID}`,
+                        })
+                      : error,
+                  ),
+                )
                 if (compiled.noContent) return undefined
                 return yield* compiled.encode(result)
               }),
@@ -713,20 +724,7 @@ export function fromPromise(plugin: Plugin) {
               ),
             list: adaptApiMethod(SessionEndpoints["session.list"], host.session.list),
             create: adaptApiMethod(SessionEndpoints["session.create"], host.session.create),
-            get: adaptApiMethod(SessionEndpoints["session.get"], (input: SessionGetInput) =>
-              host.session
-                .get(input)
-                .pipe(
-                  Effect.mapError((error) =>
-                    Predicate.isTagged(error, "Session.NotFoundError")
-                      ? new SessionNotFoundError({
-                          sessionID: input.sessionID,
-                          message: `Session not found: ${input.sessionID}`,
-                        })
-                      : error,
-                  ),
-                ),
-            ),
+            get: adaptApiMethod(SessionEndpoints["session.get"], host.session.get),
             remove: adaptApiMethod(SessionEndpoints["session.remove"], host.session.remove),
             switchAgent: adaptApiMethod(SessionEndpoints["session.switchAgent"], host.session.switchAgent),
             switchModel: adaptApiMethod(SessionEndpoints["session.switchModel"], host.session.switchModel),
