@@ -73,6 +73,7 @@ export const { use: useSessionTabs, provider: SessionTabsProvider } = createSimp
     // Keyed reconcile keeps tab object identity across reorders, so strip rows move instead of
     // mutating in place, which per-row animations and drag state depend on.
     const [store, updateStore] = storage.store<PersistedState>("tabs", {
+      perServer: true,
       initial: {
         global: empty(),
         cwd: {},
