@@ -23,13 +23,25 @@ impl App {
         }
     }
 
-    /// Which pages you hear now, as one number, for the views that cache session rows.
+    /// Which pages you hear now, as one number, for the views that cache session rows. A
+    /// tracked read of `HEARD`, so they rebuild when it moves.
     pub fn browser_heard_stamp(&self) -> u64 {
+        *self.kernel.slots.get(&crate::view::sidebar::pins::HEARD)
+    }
+
+    /// Moves `HEARD` after a poll when the pages you hear changed, answering whether it did: the
+    /// browser's own updates redraw only its plugin, not the tab strip or the sidebar.
+    pub(crate) fn note_browser_heard(&mut self) -> bool {
         use std::hash::{Hash, Hasher};
         let host = &rune::Tracked::untracked(&self.workspace_panes.browser).host;
         let mut h = std::hash::DefaultHasher::new();
         host.tabs().iter().filter(|t| host.tab_heard(t.id)).for_each(|t| t.id.hash(&mut h));
-        h.finish()
+        let stamp = h.finish();
+        if *self.kernel.slots.untracked(&crate::view::sidebar::pins::HEARD) == stamp {
+            return false;
+        }
+        *self.kernel.slots.get_mut(&crate::view::sidebar::pins::HEARD) = stamp;
+        true
     }
 
     /// The first page of session `sid` you hear now, for the sidebar's speaker.

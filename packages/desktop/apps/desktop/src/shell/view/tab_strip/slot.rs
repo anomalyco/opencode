@@ -130,7 +130,6 @@ fn decorate_slot(
     slot: El,
     density: TabDensity,
     bell: Option<El>,
-    speaker: Option<El>,
     mark: Option<TabItemStatus>,
     display_mark: Option<TabItemStatus>,
     muted: bool,
@@ -154,10 +153,6 @@ fn decorate_slot(
         }
     } else {
         slot
-    };
-    let slot = match speaker {
-        Some(speaker) if density != TabDensity::IconOnly => sidebar::pins::speaker_slot(slot, speaker, muted),
-        _ => slot,
     };
     let slot = if let Some((lbl, pal, sk, tab_id, active_pill, max_w)) = label_overlay {
         attach_tab_label(
@@ -255,7 +250,6 @@ pub(super) fn item<'a>(
     let flight = active.then(|| active_flight(&uid, meta.on_shelf));
     let bell = muted.then(|| sidebar::pins::muted_mark(p));
     let heard = if draft { None } else { s.session_browser_heard(&t.id) };
-    let speaker = heard.and_then(|_| sidebar::pins::speaker_mark(s, p, &t.id));
     // Bypass per-tab slot caching while inline-editing, actively dragging, or when group-break
     // partitions are present (whose private `TabBreak` boundaries alter per-tab drag `Lane` bounds).
     // Include both the full `order_ver` and this tab's underlying `App::tabs` `tab_index` so
@@ -286,6 +280,7 @@ pub(super) fn item<'a>(
             (draft, hide_avatar, draft && is_active, shortcut, show_hints),
             project_key,
             fallback_name,
+            heard,
         );
         let av = rune::memo(av_key.as_str(), av_ver, || {
             let built = match (draft, hide_avatar) {
@@ -299,7 +294,12 @@ pub(super) fn item<'a>(
                     crate::icons::tab_badge(s, p, face.project, name, shortcut, show_hints)
                 }
             };
-            built.key(av_key.clone())
+            // While you hear one of its pages, the speaker takes the avatar's 16 pt place inside
+            // the pill, where the strip already lays the title out around it.
+            match heard.and_then(|_| sidebar::pins::speaker_mark(s, p, &t.id)) {
+                Some(speaker) => speaker.key(av_key.clone()),
+                None => built.key(av_key.clone()),
+            }
         });
         item.avatar(av)
     } else {
@@ -320,7 +320,6 @@ pub(super) fn item<'a>(
                     slot,
                     density,
                     bell,
-                    speaker,
                     mark,
                     display_mark,
                     muted,
@@ -346,7 +345,6 @@ pub(super) fn item<'a>(
                 slot,
                 density,
                 bell,
-                speaker,
                 mark,
                 display_mark,
                 muted,

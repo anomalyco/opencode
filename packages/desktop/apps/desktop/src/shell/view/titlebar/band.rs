@@ -54,6 +54,7 @@ pub(in crate::shell::view) fn titlebar_band(
         ),
         (
             show_tabs_stamp.then(|| tab_strip::open_tabs_sessions_stamp(s, include_pins)),
+            show_tabs_stamp.then(|| s.browser_heard_stamp()),
             show_titlebar_items.then(|| crate::plugin_host::titlebar_surfaces_version(s, top)),
             show_titlebar_items.then(|| crate::plugin_host::ui::tooltip::slot_version_any(s, &["titlebar:"])),
             (!show_titlebar_items).then(crate::keymap::overrides::version),

@@ -164,6 +164,8 @@ pub(super) struct StripCtx<'a> {
     pub can_tear: bool,
     pub touch_controls: bool,
     pub hover_none: bool,
+    /// Which browser pages you hear (`App::browser_heard_stamp`): a session's tab shows a speaker.
+    pub heard: u64,
 }
 
 /// The strip keyed `key`, running `orientation`. A horizontal one shares `viewport` points
@@ -299,6 +301,7 @@ fn strip_memo_ver(
         (ctx.active_index, ctx.switching, ctx.spring.map(|sp| (sp.duration.to_bits(), sp.bounce.to_bits()))),
         (ctx.show_hints, ctx.sel_on, ctx.sel_mod, sel_active, hide_avatars),
         (ctx.can_tear, ctx.touch_controls, ctx.hover_none, ctx.width_lock_bits, previewed, sidebar_w_bits),
+        ctx.heard,
     )
         .hash(&mut h);
     for (idx, ((&tab_i, t), m)) in indices.iter().zip(tabs.iter()).zip(metas.iter()).enumerate() {
@@ -465,7 +468,7 @@ fn strip(
         // Treat `drag_active` as true only once dragging actually moves (`Dragging`/`Dropping` or
         // incoming cross-window drag), not during initial `Pressed` on an ordinary mouse click.
         drag_active: drag_moving, switching, spring, routed_session, routed_on_shelf, show_hints,
-        sel_on, sel_mod, sel_active, can_tear, touch_controls, hover_none,
+        sel_on, sel_mod, sel_active, can_tear, touch_controls, hover_none, heard: s.browser_heard_stamp(),
     };
     let (metas, strip_ver) = if let Some(ver) = cached_strip_ver {
         cache::subscribe_hit(s, tabs_len);

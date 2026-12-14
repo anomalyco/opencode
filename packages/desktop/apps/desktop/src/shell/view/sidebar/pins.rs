@@ -41,6 +41,9 @@ pub(crate) fn marked_slot(slot: El, mark: El, status: Option<TabItemStatus>) -> 
         .child(el().pin(None, Some(0.0), Some(4.0), Some(0.0)).w(16.0).center().child(mark))
 }
 
+/// Which browser pages you hear, as a stamp (`App::note_browser_heard`).
+pub(crate) static HEARD: opencode_kernel::Slot<u64> = opencode_kernel::Slot::new();
+
 /// A speaker drawn like the other 16 pt outline icons.
 pub(crate) static SPEAKER: Icon = Icon {
     name: "sidebar-speaker",
@@ -61,8 +64,3 @@ pub(crate) fn speaker_mark(s: &App, p: &Pal, sid: &str) -> Option<El> {
     )
 }
 
-/// [`marked_slot`] for the speaker: pinned at the tab's end, before the muted bell when it has one.
-pub(crate) fn speaker_slot(slot: El, speaker: El, after_bell: bool) -> El {
-    let end = if after_bell { 26.0 } else { 4.0 };
-    slot.pr(end + 18.0).child(el().pin(None, Some(0.0), Some(end), Some(0.0)).w(16.0).center().child(speaker))
-}

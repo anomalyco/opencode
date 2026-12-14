@@ -788,6 +788,7 @@ impl App {
         self.tick_browser_residency_at(now, connected);
         changed |= self.prune_browser_unseen(hard_hidden);
         changed |= self.sync_browser_openers();
+        changed |= self.note_browser_heard();
         (changed, connected, ready)
     }
 }
