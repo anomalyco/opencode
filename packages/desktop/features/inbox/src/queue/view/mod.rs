@@ -27,6 +27,9 @@ const LABEL: rune::TextStyle = rune::TextStyle::new(11.0, 530.0).lh(14.0).tracki
 /// Four rows show; more scroll, with half a row peeking.
 const ROW_H: f32 = 33.0;
 const MAX_LIST_H: f32 = 148.0;
+
+pub(super) fn fits(n: usize) -> bool { n as f32 * ROW_H <= MAX_LIST_H }
+
 /// How far the tray runs under the composer card (`-mb-3`, `queue-panel.tsx:93`).
 const TUCK: f32 = 12.0;
 /// Past this many rows the queue builds only those in sight of its scroll.
@@ -228,7 +231,7 @@ pub fn panel<H: QueueHost + 'static>(host: &H, p: &Pal, session: &str, busy: boo
         .w_full()
         .px(6.0)
         .pt(6.0)
-        .pb(if n > 4 { TUCK } else { TUCK + 6.0 });
+        .pb(if !fits(n) { TUCK } else { TUCK + 6.0 });
     if n > 3 {
         tray = tray.child(hrow().key("queue-count").px(6.0).pt(4.0).pb(1.0).child(odometer_reduced(
             format!("queue-count-{session}"),
@@ -239,7 +242,7 @@ pub fn panel<H: QueueHost + 'static>(host: &H, p: &Pal, session: &str, busy: boo
             host.reduced_motion(),
         )));
     }
-    let list = if n > 4 {
+    let list = if !fits(n) {
         col()
             .key("queue-scroll")
             .w_full()
@@ -393,13 +396,33 @@ fn shown_rows(host: &dyn QueueHost, session: &str) -> Vec<QueueRow> {
     super::rows(host, session)
 }
 
-/// A lazy row can first mount on a later scroll, after its source is gone.
-/// Only eager rows can take the composer's caption in the send commit.
-pub(super) fn card_targets(host: &dyn QueueHost, session: &str) -> Vec<String> {
+/// Only a stationary, fully visible tray has known launch destinations. A
+/// scroll list mounts clipped rows too, and a launch ignores all its clips.
+pub fn enqueue_target(host: &mut dyn QueueHost, session: &str, id: &str, tx: &mut Tx) -> Option<(String, rune::Live<f32>)> {
+    if !host.tray_flights(session) { return None; }
     let rows = shown_rows(host, session);
-    if rows.len() > VIRTUAL_PAST { return Vec::new(); }
+    let row = rows.iter().find(|r| r.id == id)?;
+    let key = row_key(host.queue_ops().get(session), row);
+    let ink = ink_key(&key, row, rows.len())?;
+    Some((ink, super::transfer::enqueue_ink(host, session, key, tx)))
+}
+
+// Check again when building the destination: another send in the same
+// commit can turn a visible tray into a scrolling one before takeoff.
+fn ink_key(key: &str, row: &QueueRow, n: usize) -> Option<String> {
+    (fits(n) && (!row.text.is_empty() || row.preview.is_some())).then(|| format!("ink-{key}"))
+}
+
+/// Only a visible row can keep a file or text handoff alive.
+pub(super) fn flight_targets(host: &dyn QueueHost, session: &str) -> Vec<(String, bool)> {
+    let rows = shown_rows(host, session);
+    if !fits(rows.len()) { return Vec::new(); }
     let ops = host.queue_ops().get(session);
-    rows.iter().filter(|r| r.card_target(ops)).map(|r| row_key(ops, r)).collect()
+    rows.iter().filter_map(|r| {
+        let card = r.card_target(ops);
+        let editing = ops.is_some_and(|q| q.editing() == Some(r.id.as_str()));
+        (card || (!editing && (!r.text.is_empty() || r.preview.is_some()))).then(|| (row_key(ops, r), card))
+    }).collect()
 }
 
 /// Launches a queued strip row's flight into its promoted timeline steer target (or snaps via
@@ -423,12 +446,8 @@ pub fn launch_row_steer(
             .and_then(|q| q.descent_for(id))
             .is_some_and(super::transfer::Descent::is_flying);
         if !reversing_descent {
-            host.prepare_file_delivery(from, target, id, tx);
-            if let Some(gate) = host.turn_launch_gate(session, id) {
-                tx.launch_gated(from.to_owned(), target.to_owned(), gate);
-            } else {
-                tx.launch(from.to_owned(), target.to_owned());
-            }
+            // A parked send starts a turn; a busy steer goes to Pending.
+            host.launch_delivery(from, target, id, !host.queue_can_wait(session), tx);
         }
     } else {
         tx.instant();

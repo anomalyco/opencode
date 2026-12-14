@@ -16,7 +16,7 @@ use rune::motion_gate::short;
 /// for the prompt's id, and the sources it may leave from, the first one seen winning.
 const LAUNCHES: &[(&str, &[&str])] = &[
     ("u-{q}/bubble", &["prompt"]),
-    ("queued-{q}", &["prompt"]),
+    ("ink-queued-{q}", &["prompt"]),
 ];
 /// Destinations mounted but not yet drawn, and flights in the air, at most.
 const PENDING: usize = 8;

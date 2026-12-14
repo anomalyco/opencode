@@ -13,6 +13,39 @@ use super::{
 use crate::{App, Route, Source, servers};
 
 impl App {
+    pub(crate) fn launch_visible_queue_row(from: &str, target: &str, id: &str, opens_turn: bool, tx: &mut Tx) {
+        // Both reads see the same paint, before the inbox commit shrinks the tray.
+        // Mounted rows include the half-row peek and rows beyond the viewport.
+        let clip = std::rc::Rc::new(std::cell::Cell::new(None));
+        let bounds = clip.clone();
+        tx.read_presented("queue-scroll", move |_: &mut App, drawn, tx| {
+            tx.live_only();
+            bounds.set(drawn.map(|([_, y, _, h], _)| (y, y + h)));
+        });
+        let (source, target, prompt) = (from.to_owned(), target.to_owned(), id.to_owned());
+        tx.read_presented(from, move |s: &mut App, drawn, tx| {
+            tx.local_only();
+            let Some(([_, y, w, h], opacity)) = drawn else { return };
+            if w <= 0.0 || h <= 0.0 || opacity <= 0.0
+                || clip.get().is_some_and(|(top, bottom)| y < top - 0.5 || y + h > bottom + 0.5)
+            {
+                return;
+            }
+            let fades = &session_view::TimelineHost::working_state(s).fades;
+            let gate = opens_turn.then(|| fades.launch(&prompt));
+            if target.ends_with("/attachments") {
+                // The merged frame Tx can have a zero clock; use the attachment row's clock.
+                let now = session_view::TimelineHost::clock(s);
+                fades.deliver_files(prompt, crate::queue::QueueHost::time_scale(s), now);
+            }
+            if let Some(gate) = gate {
+                tx.launch_gated(source, target, gate);
+            } else {
+                tx.launch(source, target);
+            }
+        });
+    }
+
     pub(crate) fn react_live(&mut self, e: &StreamEvent, tx: &mut Tx) -> bool {
         let ty = e.ty.as_str();
         // Promote a pending start as soon as the server emits any event for its session ID
@@ -78,9 +111,7 @@ impl App {
                     &face.id,
                 );
                 tx.motion(opencode_ui::roll::SLIDE);
-                let gate = session_view::TimelineHost::working_state(self).fades.launch(&face.id);
-                crate::queue::QueueHost::prepare_file_delivery(self, &key, &face.face, &face.id, tx);
-                tx.launch_gated(key, face.face.clone(), gate);
+                Self::launch_visible_queue_row(&key, &face.face, &face.id, true, tx);
                 Some(face.row.clone())
             } else {
                 None
