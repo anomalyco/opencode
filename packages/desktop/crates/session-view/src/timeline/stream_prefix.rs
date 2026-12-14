@@ -28,6 +28,8 @@ const MIN_PREFIX_BYTES: usize = 64;
 /// stay aligned for top-level, list-nested, and blockquote-nested code blocks.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FenceOwner { TopLevel, List { min_indent: usize }, Quote { depth: usize } }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MathGuard { None, Paren, Any }
 
 /// Explicit CommonMark / GFM line-scanner state machine.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -64,15 +66,15 @@ struct SplitCandidate {
     settled_has_rtl: bool,
 }
 
-pub(super) struct StreamSplit<'a> {
-    pub(super) split: usize,
-    pub(super) seam_mt: f32,
-    pub(super) settled_fences: usize,
-    pub(super) settled_source_fences: usize,
-    pub(super) settled_fence_langs: Vec<Option<&'a str>>,
-    pub(super) settled_hints: MarkdownHints,
-    pub(super) tail_hints: MarkdownHints,
-    pub(super) tail_dir: Option<rune::Direction>,
+pub(crate) struct StreamSplit<'a> {
+    pub(crate) split: usize,
+    pub(crate) seam_mt: f32,
+    pub(crate) settled_fences: usize,
+    pub(crate) settled_source_fences: usize,
+    pub(crate) settled_fence_langs: Vec<Option<&'a str>>,
+    pub(crate) settled_hints: MarkdownHints,
+    pub(crate) tail_hints: MarkdownHints,
+    pub(crate) tail_dir: Option<rune::Direction>,
 }
 
 #[inline]
@@ -363,7 +365,7 @@ impl Cursor {
         self.langs.capacity() * size_of::<Option<(usize, usize)>>()
     }
 
-    pub(super) fn find<'a>(&mut self, src: &'a str, scan_missing: bool) -> Option<StreamSplit<'a>> {
+    pub(super) fn find<'a>(&mut self, src: &'a str, guard: MathGuard) -> Option<StreamSplit<'a>> {
         if src.len() < MIN_PREFIX_BYTES + 2 || self.state == ScanState::Unsupported { return None; }
         super::record_reply_scan(self.pos, src.len());
         let mut lines = src[self.pos..].split_inclusive('\n').peekable();
@@ -382,7 +384,7 @@ impl Cursor {
             let scan = scratch.as_mut().unwrap_or(self);
             let line = clean(raw);
             let start = scan.pos;
-            if scan.step(src, line, next.map(clean), scan_missing).is_none() {
+            if scan.step(src, line, next.map(clean), guard).is_none() {
                 scan.state = ScanState::Unsupported;
                 return None;
             }
@@ -448,22 +450,25 @@ impl Cursor {
         !self.para_open() || m.can_interrupt_para || same_outer
     }
 
-    fn try_open_list_fence(&mut self, line_start: usize, line: &str, indent: usize, rest: &str) -> Option<bool> {
+    fn try_open_list_fence(&mut self, line_start: usize, line: &str, indent: usize, rest: &str, guard: MathGuard) -> Option<bool> {
         if self.prev_block == Some(BlockKind::List)
             && self.root_list_indent > 0
             && indent >= self.root_list_indent
             && indent <= self.list_indent + 3
-            && let Some((ch, len, lang)) = fence_open(rest)
+            && let Some(fence) = fence_open(rest)
         {
             let min_indent = if indent >= self.list_indent { self.list_indent } else { self.root_list_indent };
-            self.open_fence(line_start, line, ch, len, lang, FenceOwner::List { min_indent })?;
+            self.open_fence(line_start, line, fence, FenceOwner::List { min_indent }, guard)?;
             return Some(true);
         }
         Some(false)
     }
 
-    fn open_fence(&mut self, line_start: usize, line: &str, ch: u8, len: usize, lang: Option<&str>, owner: FenceOwner) -> Option<()> {
-        if lang.is_some_and(|l| l.eq_ignore_ascii_case("mermaid") || l.contains(['&', '\\'])) { return None; }
+    fn open_fence(&mut self, line_start: usize, line: &str, (ch, len, lang): (u8, usize, Option<&str>), owner: FenceOwner, guard: MathGuard) -> Option<()> {
+        if lang.is_some_and(|l| {
+            l.eq_ignore_ascii_case("mermaid") || l.contains(['&', '\\'])
+                || (guard == MathGuard::Any && (l.eq_ignore_ascii_case("math") || l.eq_ignore_ascii_case("latex") || l.eq_ignore_ascii_case("tex")))
+        }) { return None; }
         self.state = ScanState::InFence { ch, len, lang: lang_range(line_start, line, lang), owner };
         self.saw_blank = false;
         self.prev_bottom = Some(BlockKind::Code);
@@ -489,7 +494,7 @@ impl Cursor {
         });
     }
 
-    fn step(&mut self, src: &str, line: &str, next: Option<&str>, scan_missing: bool) -> Option<()> {
+    fn step(&mut self, src: &str, line: &str, next: Option<&str>, guard: MathGuard) -> Option<()> {
         let line_start = self.pos;
         let (indent, rest) = leading_indent(line);
         let is_blank = rest.is_empty();
@@ -520,14 +525,10 @@ impl Cursor {
         // or container-nested) can resolve links across the whole document.
         if line.contains("]:") { return None; }
         // Display math delimiters and CommonMark §4.6 HTML blocks fall back cleanly to single-pass.
-        if line.contains("$$")
-            || line.contains("\\[")
-            || rest.trim_end_matches([' ', '\t']) == "$"
-            || (scan_missing && line.contains("\\("))
+        if line.contains("$$") || line.contains("\\[") || rest.trim_end_matches([' ', '\t']) == "$"
+            || (guard != MathGuard::None && line.contains("\\(")) || (guard == MathGuard::Any && line.as_bytes().contains(&b'$'))
             || (indent <= 3 && starts_with_html_block(rest))
-        {
-            return None;
-        }
+        { return None; }
 
         // Indented lines (4+ columns): allow nested list items and list-scoped fenced code blocks
         // whose indent sits inside the active list item, bailing on indented code blocks.
@@ -536,23 +537,23 @@ impl Cursor {
                 if let Some(m) = list_marker(indent, rest) {
                     if m.indented_code || !self.accepts_list_marker(indent, m) { return None; }
                     self.list_indent = m.col;
-                    if let Some((ch, len, lang)) = fence_open(m.after) {
-                        self.open_fence(line_start, line, ch, len, lang, FenceOwner::List { min_indent: m.col })?;
+                    if let Some(fence) = fence_open(m.after) {
+                        self.open_fence(line_start, line, fence, FenceOwner::List { min_indent: m.col }, guard)?;
                         return Some(());
                     }
                     self.prev_bottom = Some(list_child_bottom(m.after, next)?);
                     self.saw_blank = false;
                     return Some(());
                 }
-                if self.try_open_list_fence(line_start, line, indent, rest)? { return Some(()); }
+                if self.try_open_list_fence(line_start, line, indent, rest, guard)? { return Some(()); }
             }
             return None;
         }
 
-        if self.try_open_list_fence(line_start, line, indent, rest)? { return Some(()); }
-        if let Some((ch, len, lang)) = fence_open(rest) {
+        if self.try_open_list_fence(line_start, line, indent, rest, guard)? { return Some(()); }
+        if let Some(fence) = fence_open(rest) {
             if self.saw_blank && indent == 0 { self.seam(BlockKind::Code); }
-            self.open_fence(line_start, line, ch, len, lang, FenceOwner::TopLevel)?;
+            self.open_fence(line_start, line, fence, FenceOwner::TopLevel, guard)?;
             return Some(());
         }
 
@@ -567,10 +568,10 @@ impl Cursor {
             let (q_depth, q_inner) = strip_blockquote_prefix(rest);
             let (inner_indent, inner_rest) = leading_indent(q_inner);
             if inner_indent >= 4 || starts_with_html_block(inner_rest) { return None; }
-            if let Some((ch, len, lang)) = fence_open(inner_rest) {
+            if let Some(fence) = fence_open(inner_rest) {
                 if inside_list { return None; }
                 if self.saw_blank && indent == 0 && line_start >= MIN_PREFIX_BYTES { self.seam(BlockKind::Quote); }
-                self.open_fence(line_start, line, ch, len, lang, FenceOwner::Quote { depth: q_depth })?;
+                self.open_fence(line_start, line, fence, FenceOwner::Quote { depth: q_depth }, guard)?;
                 return Some(());
             }
             if let Some(qm) = list_marker(inner_indent, inner_rest) && (qm.indented_code || fence_open(qm.after).is_some()) {
@@ -579,14 +580,14 @@ impl Cursor {
         }
         if let Some(m) = list_match {
             if m.indented_code { return None; }
-            if let Some((ch, len, lang)) = fence_open(m.after) {
+            if let Some(fence) = fence_open(m.after) {
                 if self.prev_block != Some(BlockKind::List) || indent < self.root_list_indent {
                     self.root_list_indent = m.col;
                     self.root_list_kind = m.kind;
                     self.block_start = line_start;
                 }
                 self.list_indent = m.col;
-                self.open_fence(line_start, line, ch, len, lang, FenceOwner::List { min_indent: m.col })?;
+                self.open_fence(line_start, line, fence, FenceOwner::List { min_indent: m.col }, guard)?;
                 return Some(());
             }
             list_child_bottom(m.after, next)?;
@@ -702,6 +703,12 @@ impl Cursor {
     }
 }
 
+/// Incremental settled-prefix split lookup for streaming reasoning Markdown (`style::reasoning`).
+pub(crate) fn find_split(src: &str, stream_key: Option<StreamSourceKey>) -> Option<StreamSplit<'_>> {
+    let epoch = stream_key.filter(|k| k.len == src.len()).map(|k| k.epoch);
+    super::row_height::with_reply(epoch, src.len(), |reply| reply.split.find(src, MathGuard::Any))
+}
+
 /// Attempts to render a streaming Markdown reply as a memoized settled prefix plus an active
 /// trailing block. Returns `None` whenever single-pass rendering is required.
 #[allow(clippy::too_many_arguments)]
@@ -723,15 +730,12 @@ pub(super) fn try_render_split<S: TimelineHost>(
     let epoch = stream_key.filter(|k| k.len == src.len() && scan.is_some()).map(|k| k.epoch);
     let info = super::row_height::with_reply(epoch, src.len(), |reply| {
         if reply.single_line(src.len()) { return None; }
-        reply.split.find(src, scan.is_none())
+        reply.split.find(src, if scan.is_none() { MathGuard::Paren } else { MathGuard::None })
     })?;
     if info.settled_hints.has_img && info.tail_hints.has_img { return None; }
-    if info.settled_fences > 0
-        && (!S::code_block_actions(p, None, "").is_empty()
-            || info.settled_fence_langs.iter().any(|&lang| !S::code_block_actions(p, lang, "").is_empty()))
-    {
-        return None;
-    }
+    if info.settled_fences > 0 && (!S::code_block_actions(p, None, "").is_empty()
+        || info.settled_fence_langs.iter().any(|&lang| !S::code_block_actions(p, lang, "").is_empty()))
+    { return None; }
 
     let copied = crate::copied::current(s);
     let settled = &src[..info.split];
@@ -739,8 +743,7 @@ pub(super) fn try_render_split<S: TimelineHost>(
     let overflow_frame = bool_code_ov.then(|| crate::genui::column_frame_key(s)).flatten();
     let table_doc_key = stream_key.map(|k| k.source_id).unwrap_or_else(|| {
         let mut h = DefaultHasher::new();
-        Rc::as_ptr(&s.media_store().markdown).addr().hash(&mut h);
-        row_key.hash(&mut h);
+        (Rc::as_ptr(&s.media_store().markdown).addr(), row_key).hash(&mut h);
         h.finish()
     });
     let prefix_key = format!("{row_key}-md-prefix");
@@ -758,13 +761,9 @@ pub(super) fn try_render_split<S: TimelineHost>(
             _ => (0u8, settled).hash(&mut h),
         }
         if info.settled_fences > 0 {
-            (
-                crate::copied::stamp(s), s.wrap_code_blocks(),
-                super::group_hash::code_wrap_stamp(s.code_wrap_overrides(), row_key),
-                crate::genui::width(s).to_bits(), crate::genui::diagram_width(s).to_bits(),
-                crate::diagram::shown_id(), s.diagrams().hidden_in(settled),
-                (rune_kit::syntax::web_ready_generation(), rune_kit::mermaid::web_ready_generation()),
-            ).hash(&mut h);
+            (crate::copied::stamp(s), s.wrap_code_blocks(), super::group_hash::code_wrap_stamp(s.code_wrap_overrides(), row_key),
+                crate::genui::width(s).to_bits(), crate::genui::diagram_width(s).to_bits(), crate::diagram::shown_id(), s.diagrams().hidden_in(settled),
+                (rune_kit::syntax::web_ready_generation(), rune_kit::mermaid::web_ready_generation())).hash(&mut h);
         }
         if info.settled_hints.has_img || info.settled_hints.has_link {
             let m = s.media_store();
