@@ -12,8 +12,9 @@ use super::CaptureConfig;
 /// Minimum interval between RMS level signal emissions (~20 Hz for VU meters).
 const LEVEL_INTERVAL: Duration = Duration::from_millis(50);
 
-/// Stateful channel mixer, click-free linear resampler, and throttled RMS meter owned directly by
-/// the audio callback thread (zero mutex on sink, reusable scratch buffers).
+/// Stateful channel mixer, click-free linear resampler, and throttled RMS meter driven from the
+/// native audio capture callback (reusable scratch buffers, guarded by an uncontended mutex for
+/// `Fn + Send + Sync` callback sharing).
 pub(in crate::audio) struct CaptureSink {
     in_rate: u32,
     in_channels: usize,
