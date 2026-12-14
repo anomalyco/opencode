@@ -24,6 +24,7 @@ const KEYS: &[Trigger] = &[replay(open)];
 
 const VARIANTS: &[(&str, usize)] = &[
     ("Favorites", 0),
+    ("Usage", 11),
     ("One favorite, another in use", 1),
     ("No favorites", 2),
     ("All", 3),
@@ -121,6 +122,7 @@ const LIST_VARIANTS: &[(&str, usize)] = &[
     ("New user", 2),
     ("One favorite, another in use", 1),
     ("Favorites", 0),
+    ("Usage", 11),
     ("Search", 4),
     ("Search, free", 6),
     ("Search, discounted", 10),
@@ -145,6 +147,12 @@ fn open_as(s: &mut App, _: &mut Play<App>, one_list: bool) {
     pk.prefs = Default::default();
     pk.presets_store = Default::default();
     let variant = *s.fixture_run.variant;
+    if variant == 11 {
+        let meters = [("claude-agent".into(), ("Weekly · 28% used".into(), false, 28.0))].into();
+        s.plugins.set_model_badges("story", 0, crate::plugin_host::ModelBadges { meters, ..Default::default() });
+    } else {
+        s.plugins.clear_model_badges("story", None);
+    }
     let haiku = preset("claude-agent", "haiku", "high");
     let console_opus = preset("opencode", "claude-opus-4-1", "high");
     let favorites: Vec<Preset> = match variant {

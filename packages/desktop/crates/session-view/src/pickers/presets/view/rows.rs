@@ -26,6 +26,7 @@ pub(super) fn memo_preset_row<S: PickerHost>(
     r: &Row<'_>,
     number: Option<usize>,
     host: Option<&str>,
+    usage: Option<(&str, bool, f64)>,
     view: PresetView,
     single: bool,
     is_active: bool,
@@ -46,6 +47,7 @@ pub(super) fn memo_preset_row<S: PickerHost>(
     (opencode_i18n::locale().id(), opencode_i18n::direction() as u8).hash(&mut h);
     (r.id.as_str(), kind_tag, r.model.key.as_ref(), r.model.name.as_ref(), pk.catalog.models.family(&r.model.key)).hash(&mut h);
     (&r.preset, number, host, view as u8, single, is_active, is_cur, show_effort).hash(&mut h);
+    usage.map(|(label, critical, percent)| (label, critical, percent.to_bits())).hash(&mut h);
     drag.map(|(index, placement)| {
         (index, std::mem::discriminant(&placement), placement.offset().to_bits(), crate::style::hover_none())
     }).hash(&mut h);
@@ -61,7 +63,7 @@ pub(super) fn memo_preset_row<S: PickerHost>(
     }
     // `rune::memo` assigns its ID as the root element's key, preserving `model-presets-row-*` lookups.
     rune::memo(format!("model-presets-row-{}", r.id), h.finish(), || {
-        preset_row::<S>(p, pk, r, number, host, view, single, is_active, is_cur, mark, show_effort, drag, offered, offer)
+        preset_row::<S>(p, pk, r, number, host, usage, view, single, is_active, is_cur, mark, show_effort, drag, offered, offer)
     })
 }
 
@@ -72,6 +74,7 @@ fn preset_row<S: PickerHost>(
     r: &Row<'_>,
     number: Option<usize>,
     host: Option<&str>,
+    usage: Option<(&str, bool, f64)>,
     view: PresetView,
     single: bool,
     is_active: bool,
@@ -186,6 +189,7 @@ fn preset_row<S: PickerHost>(
         .child(maker_icon(p, pk, r.model))
         .child(name_group)
         .children(host_el)
+        .children(usage.map(|value| crate::pickers::dialog::usage_meter::<S>(p, &r.model.name, value, true)))
         .child(star_btn)
         .child(check_slot);
     if !is_active && !matches!(drag, Some((_, Placement::Lifted(_)))) {

@@ -111,6 +111,7 @@ pub(super) fn list_section<S: PickerHost>(
                             r,
                             *number,
                             host.as_deref(),
+                            s.provider_meter(r.model.provider()),
                             view,
                             single,
                             is_active,

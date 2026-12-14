@@ -309,6 +309,21 @@ pub struct ModelBadge {
 }
 impl_record!(ModelBadge, ["providerId", "modelId", "label", "critical", "left"], [], []);
 
+/// An account usage meter in a provider's model picker header.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderMeter {
+    /// The provider id.
+    pub provider_id: String,
+    /// Short text describing the tightest limit.
+    pub label: String,
+    /// Percentage of the allowance used (0..100).
+    pub percent: f64,
+    /// Whether the provider is limiting requests.
+    pub critical: Option<bool>,
+}
+impl_record!(ProviderMeter, ["providerId", "label", "percent", "critical"], [], []);
+
 /// One OpenCode Go allowance window (`rolling`, `weekly`, or `monthly`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

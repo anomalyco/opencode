@@ -15,6 +15,8 @@ import { ProviderRefresh } from "./plugin/provider/refresh.js"
 
 export const Info = UsageLimits.Info
 export type Info = UsageLimits.Info
+export type Account = UsageLimits.Account
+export type Limit = UsageLimits.Limit
 
 export class UnavailableError extends Schema.TaggedError<UnavailableError>()("UsageLimits.UnavailableError", {
   message: Schema.String,

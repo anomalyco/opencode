@@ -154,6 +154,19 @@ impl PanelScale {
 /// Model-picker inline annotations (`"{providerId}:{modelId}" -> (label, critical, left_usd)`) from one plugin.
 pub(crate) type ModelBadgeMap = HashMap<String, (String, bool, Option<f64>)>;
 
+/// Header meters and row badges are published and invalidated together on account switches.
+#[derive(Default)]
+pub(crate) struct ModelBadges {
+    pub models: ModelBadgeMap,
+    pub meters: HashMap<String, (String, bool, f64)>,
+}
+
+impl ModelBadges {
+    fn is_empty(&self) -> bool {
+        self.models.is_empty() && self.meters.is_empty()
+    }
+}
+
 /// The window's plugin host (`WindowPluginHost`).
 #[derive(Default)]
 pub struct PluginHost {
@@ -181,7 +194,7 @@ pub struct PluginHost {
     pub(crate) restarts: runtime::lifecycle::Restarts,
     /// Per-plugin model-picker row annotations (`Models:SetBadges`), keyed by plugin id and tagged
     /// with the VM id that set them so reload/stop drops stale entries.
-    pub(crate) model_badges: BTreeMap<String, (u64, ModelBadgeMap)>,
+    pub(crate) model_badges: BTreeMap<String, (u64, ModelBadges)>,
     /// Per-plugin OpenCode Go usage windows for the model picker header (`Models:SetGoUsage`).
     pub(crate) go_usage: BTreeMap<String, (u64, session_view::pickers::GoUsage)>,
     pub overlay: Overlay,
@@ -295,7 +308,7 @@ impl PluginHost {
     pub fn model_badge(&self, key: &str) -> Option<(String, bool)> {
         let mut fallback: Option<(String, bool)> = None;
         for (_, badges) in self.model_badges.values() {
-            if let Some((label, critical, _)) = badges.get(key) {
+            if let Some((label, critical, _)) = badges.models.get(key) {
                 if *critical {
                     return Some((label.clone(), true));
                 }
@@ -307,11 +320,17 @@ impl PluginHost {
         fallback
     }
 
+    pub fn provider_meter(&self, provider: &str) -> Option<(&str, bool, f64)> {
+        self.model_badges.values().filter_map(|(_, badges)| badges.meters.get(provider))
+            .max_by(|a, b| a.1.cmp(&b.1).then_with(|| a.2.total_cmp(&b.2)))
+            .map(|(label, critical, percent)| (label.as_str(), *critical, *percent))
+    }
+
     /// Lowest remaining budget in US dollars reported by plugins for model `key` (`provider:model`).
     pub fn model_budget_left(&self, key: &str) -> Option<f64> {
         let mut lowest: Option<f64> = None;
         for (_, badges) in self.model_badges.values() {
-            if let Some((_, _, Some(left))) = badges.get(key) {
+            if let Some((_, _, Some(left))) = badges.models.get(key) {
                 lowest = Some(lowest.map_or(*left, |cur| cur.min(*left)));
             }
         }
@@ -319,7 +338,7 @@ impl PluginHost {
     }
 
     /// Replaces `plugin`'s inline model-picker badges (an empty map clears them).
-    pub fn set_model_badges(&mut self, plugin: &str, vm: u64, badges: ModelBadgeMap) {
+    pub fn set_model_badges(&mut self, plugin: &str, vm: u64, badges: ModelBadges) {
         if badges.is_empty() {
             self.model_badges.remove(plugin);
         } else {

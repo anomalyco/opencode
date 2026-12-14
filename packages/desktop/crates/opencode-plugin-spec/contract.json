@@ -1298,6 +1298,12 @@
       { "name": "critical", "type": "boolean?", "doc": "Emphasizes the annotation in danger ink (for example, a reached limit or blocked model)." },
       { "name": "left", "type": "number?", "doc": "Remaining budget in US dollars when the annotation represents a spending cap; used by the composer model trigger when low." }
     ] },
+    { "name": "ProviderMeter", "kind": "record", "rust": true, "doc": "An account usage meter in a provider's model picker header.", "fields": [
+      { "name": "providerId", "type": "string", "doc": "The provider id." },
+      { "name": "label", "type": "string", "doc": "Short text describing the tightest limit." },
+      { "name": "percent", "type": "number", "doc": "Percentage of the allowance used (0..100)." },
+      { "name": "critical", "type": "boolean?", "doc": "Whether the provider is limiting requests." }
+    ] },
     { "name": "GoUsageWindow", "kind": "record", "rust": true, "doc": "One OpenCode Go allowance window (`rolling`, `weekly`, or `monthly`).", "fields": [
       { "name": "percent", "type": "number", "doc": "Percentage of the window used (0..100)." },
       { "name": "limited", "type": "boolean", "doc": "Whether requests are currently rate-limited by this window." },
@@ -2683,7 +2689,7 @@
     { "name": "Models", "halves": ["window", "app"], "rust": true, "doc": "The server's model catalog.", "members": [
       { "name": "Get", "kind": "method", "sig": "(providerId: string, modelId: string) -> ModelInfo", "doc": "How the catalog names a model." },
       { "name": "List", "kind": "method", "sig": "() -> { ModelEntry }", "since": "1.5", "doc": "Every model currently in the host's catalog." },
-      { "name": "SetBadges", "kind": "method", "rust": false, "rustReason": "checks window half before decoding, skips non-object items, and preserves legacy 'Models.SetBadges...' TypeError messages", "sig": "(badges: { ModelBadge }) -> ()", "since": "1.5", "doc": "Replaces this plugin's inline model-picker badges. Pass an empty list to clear them. Window halves only." },
+      { "name": "SetBadges", "kind": "method", "rust": false, "sig": "(badges: { ModelBadge }, meters: { ProviderMeter }?) -> ()", "since": "1.5", "doc": "Replaces this plugin's inline model-picker badges and provider header meters. Pass an empty list to clear them. Window halves only." },
       { "name": "SetGoUsage", "kind": "method", "rust": false, "rustReason": "floors fractional resetsAt floats, checks window half before decoding, and preserves legacy 'Models.SetGoUsage...' error messages", "sig": "(go: GoUsage?) -> ()", "since": "1.15", "doc": "Replaces this plugin's OpenCode Go usage meter in the model picker header. Pass `null | undefined` to clear it. Window halves only." },
       { "name": "Changed", "kind": "signal", "payload": "()", "doc": "Fires when the catalog changes." }
     ] },

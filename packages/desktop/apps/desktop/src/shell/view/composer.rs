@@ -590,7 +590,7 @@ mod badge_scenes {
             let label = opencode_i18n::t!("usage.budget.left", amount = opencode_i18n::usd(left, 2));
             let mut badges = HashMap::new();
             badges.insert(key, (label, left <= 0.0, Some(left)));
-            s.plugins.set_model_badges("scene", 0, badges);
+            s.plugins.set_model_badges("scene", 0, crate::plugin_host::ModelBadges { models: badges, ..Default::default() });
         } else {
             s.plugins.clear_model_badges("scene", None);
         }

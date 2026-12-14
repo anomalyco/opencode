@@ -6148,6 +6148,18 @@ interface ModelBadge {
     left?: number;
 }
 
+/** An account usage meter in a provider's model picker header. */
+interface ProviderMeter {
+    /** The provider id. */
+    providerId: string;
+    /** Short text describing the tightest limit. */
+    label: string;
+    /** Percentage of the allowance used (0..100). */
+    percent: number;
+    /** Whether the provider is limiting requests. */
+    critical?: boolean;
+}
+
 /** One OpenCode Go allowance window (`rolling`, `weekly`, or `monthly`). */
 interface GoUsageWindow {
     /** Percentage of the window used (0..100). */
@@ -9834,10 +9846,10 @@ interface ModelsService {
      */
     List(): ModelEntry[];
     /**
-     * Replaces this plugin's inline model-picker badges. Pass an empty list to clear them. Window halves only.
+     * Replaces this plugin's inline model-picker badges and provider header meters. Pass an empty list to clear them. Window halves only.
      * @since 1.5
      */
-    SetBadges(badges: ModelBadge[]): void;
+    SetBadges(badges: ModelBadge[], meters?: ProviderMeter[]): void;
     /**
      * Replaces this plugin's OpenCode Go usage meter in the model picker header. Pass `null | undefined` to clear it. Window halves only.
      * @since 1.15

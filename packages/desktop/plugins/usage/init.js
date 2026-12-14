@@ -6,6 +6,7 @@
 const plugin = require("@opencode/plugin");
 const limits = require("./limits");
 const machine = require("./machine");
+const accounts = require("./accounts");
 let _view = null;
 function getView() {
     return _view || (_view = require("./view.js"));
@@ -197,9 +198,10 @@ module.exports = plugin.defineWindow((ctx) => {
             }
             servedProviders = { server, epoch: catalogEpoch, set: servedSet };
         }
-        if (badges.length > 0 || badgesPublished) {
-            badgesPublished = badges.length > 0;
-            Models.SetBadges(badges);
+        const meters = accounts.meters(I18n, info.accounts || []);
+        if (badges.length > 0 || meters.length > 0 || badgesPublished) {
+            badgesPublished = badges.length > 0 || meters.length > 0;
+            Models.SetBadges(badges, meters);
         }
         const go = info.go;
         if (go != null || goPublished) {
@@ -207,6 +209,25 @@ module.exports = plugin.defineWindow((ctx) => {
             Models.SetGoUsage(go);
         }
         lastPublished = { key, info, epoch: catalogEpoch, locale };
+    }
+
+    // Keep Console's model-specific spend, actions and Go popover. Older servers expose only
+    // /limits. A failing Console must not hide another provider's subscription.
+    async function readUsage(directory, includeAccounts) {
+        const get = (name) => Server.RequestAsync("GET",
+            `/api/experimental/usage/${name}?location%5Bdirectory%5D=${Server.EncodeUri(directory)}`,
+            null, { timeout: machine.TIMEOUT_S });
+        const [res, other] = await Promise.all([get("limits"), includeAccounts ? get("accounts") : null]);
+        const info = res.ok ? limits.parseInfo(res.json) : null;
+        const rows = other?.ok ? other.json?.data ?? other.json : null;
+        const accounts = Array.isArray(rows) ? rows.filter((a) =>
+            a && Array.isArray(a.providers) && Array.isArray(a.limits) &&
+            (!info || (a.id !== "opencode" && a.id !== "opencode-go"))
+        ) : [];
+        if (info) return { info: { ...info, accounts } };
+        if (accounts.length) return { info: { accounts, budgets: [], go: null } };
+        if (limits.isSignedOutResponse(res)) return { info: null };
+        return null;
     }
 
     function refreshForPicker() {
@@ -219,15 +240,10 @@ module.exports = plugin.defineWindow((ctx) => {
         const sigAtFetch = workspaceSig ?? computeWorkspaceSig(Models.List());
         syncedKeys[key] = true;
         task.spawn(async () => {
-            // Pass explicit timeout to bypass `get_text_ready`'s 503 retry loop and fail fast on
-            // declared `503 ServiceUnavailableError` (`packages/app/src/usage/dialog.tsx:93-106`).
-            const path = `/api/experimental/usage/limits?location%5Bdirectory%5D=${Server.EncodeUri(directory)}`;
-            const res = await Server.RequestAsync("GET", path, null, { timeout: machine.TIMEOUT_S });
-            if (gen !== invalidationGen || !res.ok) {
-                return;
-            }
+            const result = await readUsage(directory, modelPickerOpen);
+            if (gen !== invalidationGen || !result) return;
             resolvedAny = true;
-            const parsed = limits.parseInfo(res.json);
+            const parsed = result.info;
             if (parsed != null) {
                 workspaceSig = sigAtFetch;
                 cache[key] = parsed;
@@ -316,20 +332,15 @@ module.exports = plugin.defineWindow((ctx) => {
         });
 
         task.spawn(async () => {
-            // Pass explicit timeout to bypass `get_text_ready`'s 503 retry loop and fail fast on
-            // declared `503 ServiceUnavailableError` (`packages/app/src/usage/dialog.tsx:93-106`).
-            const path = `/api/experimental/usage/limits?location%5Bdirectory%5D=${Server.EncodeUri(directory)}`;
-            const res = await Server.RequestAsync("GET", path, null, { timeout: machine.TIMEOUT_S });
-            if (gen !== invalidationGen) {
-                return;
-            }
-            const parsed = res.ok ? limits.parseInfo(res.json) : null;
+            const result = await readUsage(directory, true);
+            if (gen !== invalidationGen || openState !== current) return;
+            const parsed = result?.info;
             if (parsed != null) {
                 resolvedAny = true;
                 workspaceSig = sigAtFetch;
                 cache[key] = parsed;
                 publishBadges();
-            } else if (res.ok && limits.isSignedOutResponse(res)) {
+            } else if (result && parsed == null) {
                 resolvedAny = true;
                 delete cache[key];
                 publishBadges();
@@ -339,7 +350,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 return;
             }
             let event;
-            if (res.ok && limits.isSignedOutResponse(res)) {
+            if (result && parsed == null) {
                 event = { type: "loaded", attempt, info: null };
             } else if (parsed != null) {
                 event = { type: "loaded", attempt, info: parsed };
@@ -445,7 +456,7 @@ module.exports = plugin.defineWindow((ctx) => {
         const credits = data.credits === true;
         const kind = data.load;
         if (kind === "ready") {
-            const info = limits.parseInfo(data.info);
+            const info = data.accounts ? { accounts: data.accounts, budgets: [], go: null } : limits.parseInfo(data.info);
             if (info != null) {
                 return [{ status: "ready", info }, model, credits];
             }
@@ -522,7 +533,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
                 const usageUrl =
                     load.status === "ready" || load.status === "refreshing"
-                        ? load.info.workspace.usageUrl
+                        ? load.info.workspace?.usageUrl ?? ""
                         : "";
 
                 return v.Memo("usage-dialog-body", memoVersion, () => {

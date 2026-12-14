@@ -5,6 +5,7 @@
 const ui = require("@opencode/ui");
 const limits = require("./limits");
 
+const accounts = require("./accounts");
 const view = {};
 
 // Typography matching Desktop's `usage/dialog.css`.
@@ -435,6 +436,35 @@ function contentNode(I18n, dir, v, nowMs, onSwitch) {
     return ui.col({ key: "usage-content", w: "full", gap: 16 }, children);
 }
 
+function accountNode(I18n, dir, account) {
+    const children = [];
+    if (account.balance != null) {
+        children.push(line(dir, I18n.T("usage.budget.left", {
+            amount: money(I18n, account.balance, false),
+        }), LINE_MED, "text-chrome", { px: 16 }));
+    }
+    for (const limit of account.limits) {
+        if (children.length) children.push(ui.box(DIVIDER));
+        const value = accounts.amount(I18n, limit.amount);
+        const detail = [];
+        if (limit.resetsAt != null) {
+            detail.push(I18n.T("usage.footer.resets", { time: formatTime(I18n, limit.resetsAt) }));
+        }
+        if (limit.sharedWith) detail.push(limit.sharedWith);
+        if (limit.setBy) detail.push(limit.setBy);
+        const parts = [
+            ui.row({ w: "full", align: "center", gap: 8 }, [
+                line(dir, limit.name, LINE_MED, "text-chrome", { grow: 1 }),
+                line(dir, value.label, LINE_MED, limit.limited ? "status-danger-strong" : "text-chrome"),
+            ]),
+        ];
+        if (value.percent != null) parts.push(track(value.percent / 100, limit.limited));
+        if (detail.length) parts.push(line(dir, detail.join(" · "), LINE, "text-muted"));
+        children.push(ui.col({ w: "full", gap: 8, px: 16 }, parts));
+    }
+    return section(dir, account.name, account.label, false, panel(12, children));
+}
+
 function fallbackNode(I18n, dir, load, onRetry) {
     if (load.status === "signed-out") {
         return ui.col({ key: "usage-state", w: "full", px: 12, pb: 12 }, [
@@ -464,9 +494,18 @@ view.render = function (I18n, load, model, credits, nowMs, callbacks) {
     let body;
     let foot = null;
     if (load.status === "ready" || load.status === "refreshing") {
-        const v = limits.view(load.info, model, credits);
-        body = contentNode(I18n, dir, v, nowMs, callbacks.onSwitch);
-        foot = footerRow(I18n, dir, v, callbacks.onDetails);
+        const sections = [];
+        const serves = (account) => model != null && account.providers.includes(model.provider);
+        const providers = (load.info.accounts || []).slice().sort((a, b) => Number(serves(b)) - Number(serves(a)));
+        for (const account of providers) sections.push(accountNode(I18n, dir, account));
+        if (load.info.workspace) {
+            const v = limits.view(load.info, model, credits);
+            const consoleUsage = contentNode(I18n, dir, v, nowMs, callbacks.onSwitch);
+            if (providers.length && serves(providers[0])) sections.push(consoleUsage);
+            else sections.unshift(consoleUsage);
+            foot = footerRow(I18n, dir, v, callbacks.onDetails);
+        }
+        body = ui.col({ w: "full", gap: 16, pb: foot ? 0 : 12 }, sections);
     } else {
         body = fallbackNode(I18n, dir, load, callbacks.onRetry);
     }

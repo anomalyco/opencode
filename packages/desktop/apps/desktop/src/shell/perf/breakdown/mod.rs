@@ -502,8 +502,10 @@ fn collect_plugins(app: &App, seen_bytes: &mut HashSet<usize>) -> [(&'static str
         host_caches = host_caches.saturating_add(string_map_bytes(&drag));
     }
     for (pid, (_, badges)) in &plugins.model_badges {
-        let labels = sat_sum(badges.values().map(|(label, _, _)| label.capacity()));
-        let badge_bytes = string_map_bytes(badges).saturating_add(labels);
+        let labels = sat_sum(badges.models.values().map(|(label, _, _)| label.capacity()));
+        let badge_bytes = string_map_bytes(&badges.models).saturating_add(labels)
+            .saturating_add(string_map_bytes(&badges.meters))
+            .saturating_add(sat_sum(badges.meters.values().map(|(label, _, _)| label.capacity())));
         host_caches = host_caches.saturating_add(pid.capacity()).saturating_add(badge_bytes);
     }
     if let Ok(sweep) = plugins.session_sweep.try_borrow() {
