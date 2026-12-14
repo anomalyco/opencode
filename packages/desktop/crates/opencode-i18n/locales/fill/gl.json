@@ -1,0 +1,7 @@
+{
+  "dialog.directory.parent": "Cartafol superior",
+  "dialog.directory.root": "Raíz",
+  "dialog.mcp.signIn.paste.label": "URL de redirección",
+  "dialog.mcp.signIn.paste.placeholder": "http://127.0.0.1:…/callback?code=…",
+  "dialog.mcp.signIn.paste.required": "Pega o URL desde a barra de enderezos do navegador"
+}
