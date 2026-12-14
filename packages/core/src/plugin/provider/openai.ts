@@ -255,7 +255,7 @@ Before finishing, consider what you would do if the user said "keep going". If a
 // HACK: Persistent mode's deadline and clock are written as hidden synthetic messages through `experimental.step`, then
 // sent to the model as developer messages. A proper mechanism replaces this later this week; do not copy it.
 const PERSISTENT_REMINDER = "openai.persistent-reminder"
-// Codex's turn budget for gpt-6.3-astra, minus its pointer to a clock tool opencode doesn't have.
+// OpenAI's turn budget for gpt-6.3-astra, minus its pointer to a clock tool opencode doesn't have.
 const PERSISTENT_BUDGET = `# Instructions
 
 Be extremely persistent. Use your 24-hour time budget fully to produce the best answer you can. Keep improving and verifying your work before submitting your final answer.
