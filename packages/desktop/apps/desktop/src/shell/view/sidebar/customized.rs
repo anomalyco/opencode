@@ -165,15 +165,16 @@ fn anchor(rows: &[Row], by_key: &HashMap<&str, usize>, mut i: usize) -> (usize, 
     (i, depth)
 }
 
-/// Shared Customize model state: gathered rows/items and computed groups for `server_count` visible servers.
-fn build_view(s: &App, server_count: usize) -> (Vec<Row>, Vec<Item<'_>>, Vec<Group>) {
+/// Shared Customize model state: gathered rows/items and computed groups for the visible servers.
+fn build_view<'a>(s: &'a App, servers: &[crate::servers::registry::Entry]) -> (Vec<Row>, Vec<Item<'a>>, Vec<Group>, bool) {
     let st = &s.project_state.customize;
+    let filters = st.filters.visible(|key| servers.iter().any(|e| e.key().as_str() == key));
     // The server groupings only separate anything with a second server; the saved choice
     // returns with it.
-    let grouping = if server_count > 1 || !st.grouping.by_server() { st.grouping } else { Grouping::Project };
+    let grouping = if servers.len() > 1 || !st.grouping.by_server() { st.grouping } else { Grouping::Project };
     let (rows, items) = gather(s, st.show.subagents);
-    let groups = m::view(&rows, &ViewState { grouping, ordering: st.ordering, show: st.show, filters: &st.filters, collapsed: &st.collapsed });
-    (rows, items, groups)
+    let groups = m::view(&rows, &ViewState { grouping, ordering: st.ordering, show: st.show, filters: &filters, collapsed: &st.collapsed });
+    (rows, items, groups, filters.count() > 0)
 }
 
 /// Row indices under a section's open tabs (their subagents), in rendered order.
@@ -218,7 +219,7 @@ pub(super) struct VisibleEntry {
 /// Visible entries for `Organize::Customize` in exact top-to-bottom rendered order.
 pub(super) fn visible_entries(s: &App) -> Vec<VisibleEntry> {
     let servers = crate::servers::registry::visible(s);
-    let (rows, items, groups) = build_view(s, servers.len());
+    let (rows, items, groups, _) = build_view(s, &servers);
     let listed: Vec<usize> = groups.iter().flat_map(|g| g.children.iter().flatten().chain(std::iter::once(g))).flat_map(|g| g.rows.iter().copied()).collect();
     let by_key: HashMap<&str, usize> = listed.iter().map(|&i| (rows[i].key.as_str(), i)).collect();
     let plans = plans(&rows, &items, &groups);
@@ -273,7 +274,7 @@ pub(super) fn visible_entries(s: &App) -> Vec<VisibleEntry> {
 /// (shared with `customized()` and `App::nav_order()`).
 pub(crate) fn visible_uids(s: &App) -> Vec<String> {
     let servers = crate::servers::registry::visible(s);
-    let (rows, items, groups) = build_view(s, servers.len());
+    let (rows, items, groups, _) = build_view(s, &servers);
     let listed: Vec<usize> = groups.iter().flat_map(|g| g.children.iter().flatten().chain(std::iter::once(g))).flat_map(|g| g.rows.iter().copied()).collect();
     let by_key: HashMap<&str, usize> = listed.iter().map(|&i| (rows[i].key.as_str(), i)).collect();
     let plans = plans(&rows, &items, &groups);
@@ -313,16 +314,14 @@ pub(crate) fn visible_uids(s: &App) -> Vec<String> {
 
 /// The Customize list in the sidebar's list slot.
 pub(crate) fn customized(s: &App, p: &Pal) -> El {
-    let st = &s.project_state.customize;
     let servers = crate::servers::registry::visible(s);
-    let (rows, items, groups) = build_view(s, servers.len());
+    let (rows, items, groups, filtered) = build_view(s, &servers);
     let listed: Vec<usize> = groups.iter().flat_map(|g| g.children.iter().flatten().chain(std::iter::once(g))).flat_map(|g| g.rows.iter().copied()).collect();
     let by_key: HashMap<&str, usize> = listed.iter().map(|&i| (rows[i].key.as_str(), i)).collect();
     let group_of: HashMap<usize, &Group> = groups.iter().flat_map(|g| g.children.iter().flatten().chain(std::iter::once(g))).flat_map(|g| g.rows.iter().map(move |&i| (i, g))).collect();
     let ctx = Ctx { s, p, rows: &rows, items: &items, by_key: &by_key, group_of: &group_of, visible_servers: servers.len() };
 
     let mut list = col().key("customize-sections").w_full().pt(4.0).child(ctx.sections(&plans(&rows, &items, &groups)));
-    let filtered = st.filters.count() > 0;
     if filtered && !listed.iter().any(|&i| !rows[i].active) {
         list = list.child(no_match(p));
     }
