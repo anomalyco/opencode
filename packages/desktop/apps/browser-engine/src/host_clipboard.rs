@@ -11,6 +11,7 @@
 //! `TabCdpObserver::answer_clipboard_ask` plus CSP sandbox verification, forwards the text as
 //! `EngineMsg::CopiedText`, and settles the originating page `Promise`.
 
+use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 
 use cef::{
@@ -26,6 +27,20 @@ pub(crate) const EXTRA_INFO_HOST_CLIPBOARD: &str = "opencode.host_clipboard";
 const MSG_CLIPBOARD_WRITE_TEXT: &str = "opencode.clipboard_write_text";
 const MSG_CLIPBOARD_WRITE_TEXT_RESULT: &str = "opencode.clipboard_write_text_result";
 const MAX_FRAME_ANCESTOR_DEPTH: usize = 64;
+const MAX_PENDING_WRITES: usize = 64;
+
+struct PendingClipboardWrite {
+    token: u64,
+    frame_id: String,
+    ctx_gen: i32,
+    req_id: i32,
+}
+
+#[derive(Default)]
+pub(crate) struct TabHostClipboardState {
+    next_token: u64,
+    pending: Vec<PendingClipboardWrite>,
+}
 
 fn send_write_text_result(frame: &Frame, ctx_gen: i32, req_id: i32, allowed: bool) {
     if frame.is_valid() == 0 {
@@ -64,7 +79,7 @@ fn frame_same_origin_unsandboxed(
     else {
         return false;
     };
-    if !notification_gate.is_committed_unsandboxed(&main_fid, &main_url, &main_origin) {
+    if notification_gate.is_known_sandboxed(&main_fid) {
         return false;
     }
     let check_frame = |f: &Frame| -> Option<bool> {
@@ -165,16 +180,72 @@ pub(crate) fn handle_browser_msg(
         send_write_text_result(frame, ctx_gen, req_id, false);
         return true;
     };
-    let allowed = if text.is_empty() {
-        true
-    } else {
-        bridge
-            .out_tx
-            .send(EngineMsg::CopiedText { tab_id: bridge.tab_id, text, cut_token: None })
-            .is_ok()
+    let frame_id = CefString::from(&frame.identifier()).to_string();
+    if frame_id.is_empty() {
+        send_write_text_result(frame, ctx_gen, req_id, false);
+        return true;
+    }
+    let (token, evicted) = {
+        let mut state = bridge.host_clipboard_writes.lock().unwrap();
+        let next = state.next_token.wrapping_add(1);
+        let token = if next == 0 { 1 } else { next };
+        state.next_token = token;
+        let evicted = (state.pending.len() >= MAX_PENDING_WRITES).then(|| state.pending.remove(0));
+        state.pending.push(PendingClipboardWrite { token, frame_id, ctx_gen, req_id });
+        (token, evicted)
     };
-    send_write_text_result(frame, ctx_gen, req_id, allowed);
+    if let Some(ev) = evicted
+        && let Some(b) = browser
+        && let Some(ev_frame) = b.frame_by_identifier(Some(&CefString::from(ev.frame_id.as_str())))
+    {
+        send_write_text_result(&ev_frame, ev.ctx_gen, ev.req_id, false);
+    }
+    if bridge
+        .out_tx
+        .send(EngineMsg::CopiedText {
+            tab_id: bridge.tab_id,
+            text,
+            cut_token: None,
+            write_token: Some(token),
+        })
+        .is_err()
+    {
+        bridge.host_clipboard_writes.lock().unwrap().pending.retain(|p| p.token != token);
+        send_write_text_result(frame, ctx_gen, req_id, false);
+    }
     true
+}
+
+/// Settles the originating renderer `writeText()` `Promise` once the host reports whether writing
+/// to the OS clipboard succeeded.
+pub(crate) fn confirm_write(
+    browser: &Browser,
+    state: &Mutex<TabHostClipboardState>,
+    token: u64,
+    ok: bool,
+) {
+    let entry = {
+        let mut st = state.lock().unwrap();
+        st.pending.iter().position(|p| p.token == token).map(|idx| st.pending.remove(idx))
+    };
+    if let Some(entry) = entry
+        && let Some(frame) =
+            browser.frame_by_identifier(Some(&CefString::from(entry.frame_id.as_str())))
+    {
+        send_write_text_result(&frame, entry.ctx_gen, entry.req_id, ok);
+    }
+}
+
+/// Rejects every in-flight `writeText()` `Promise` on `browser` when the host IPC disconnects.
+pub(crate) fn fail_all_pending(browser: &Browser, state: &Mutex<TabHostClipboardState>) {
+    let drained: Vec<_> = state.lock().unwrap().pending.drain(..).collect();
+    for entry in drained {
+        if let Some(frame) =
+            browser.frame_by_identifier(Some(&CefString::from(entry.frame_id.as_str())))
+        {
+            send_write_text_result(&frame, entry.ctx_gen, entry.req_id, false);
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -233,10 +304,18 @@ mod renderer {
   const permProto = global.Permissions && global.Permissions.prototype
   const origQuery = permProto && typeof permProto.query === "function" ? permProto.query : null
   const statusStateGet = getter(global.PermissionStatus && global.PermissionStatus.prototype, "state")
+  const setTimeoutFn = global.setTimeout, clearTimeoutFn = global.clearTimeout
   const rejectWith = (err) => reflectApply(promiseReject, PromiseCtor, [err])
   const denied = () => new DomExc("Write permission denied.", "NotAllowedError")
+  const timedOut = () => new DomExc("Clipboard write timed out.", "NotAllowedError")
+  const cancelTimer = (timer) => {
+    if (timer !== null && typeof clearTimeoutFn === "function") {
+      try { reflectApply(clearTimeoutFn, global, [timer]) } catch {}
+    }
+  }
   const MAX_BYTES = 4194304
   const FAST_SAFE_UNITS = 1398101
+  const REPLY_TIMEOUT_MS = 5000
 
   const isEligibleContext = (() => {
     try {
@@ -308,19 +387,35 @@ mod renderer {
           if (first && !first.done) {
             const stale = reflectApply(mapGet, waiting, [first.value])
             reflectApply(mapDel, waiting, [first.value])
-            if (stale) stale[1](denied())
+            if (stale) {
+              cancelTimer(stale[2])
+              stale[1](denied())
+            }
           }
         }
         next = (next % 2147483000) + 1
         const id = next
-        reflectApply(mapSet, waiting, [id, [resolve, reject]])
+        let timer = null
+        if (typeof setTimeoutFn === "function") {
+          try {
+            timer = reflectApply(setTimeoutFn, global, [() => {
+              const pending = reflectApply(mapGet, waiting, [id])
+              if (!pending) return
+              reflectApply(mapDel, waiting, [id])
+              pending[1](timedOut())
+            }, REPLY_TIMEOUT_MS])
+          } catch {}
+        }
+        reflectApply(mapSet, waiting, [id, [resolve, reject, timer]])
         try {
           if (bridge(id, text) !== 1) {
             reflectApply(mapDel, waiting, [id])
+            cancelTimer(timer)
             reject(denied())
           }
         } catch {
           reflectApply(mapDel, waiting, [id])
+          cancelTimer(timer)
           reject(denied())
         }
       })
@@ -355,6 +450,7 @@ mod renderer {
     const entry = reflectApply(mapGet, waiting, [id])
     if (!entry) return
     reflectApply(mapDel, waiting, [id])
+    cancelTimer(entry[2])
     if (allowed === 1) entry[0](undefined)
     else entry[1](denied())
   }

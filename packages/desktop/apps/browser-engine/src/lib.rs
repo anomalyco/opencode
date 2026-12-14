@@ -568,6 +568,7 @@ pub fn run_browser(
                                 | HostMsg::Key { .. }
                                 | HostMsg::CopySelection { .. }
                                 | HostMsg::ConfirmCut { .. }
+                                | HostMsg::ConfirmClipboardWrite { .. }
                                 | HostMsg::EditCmd { .. }
                                 | HostMsg::PasteText { .. }
                                 | HostMsg::Ime { .. }

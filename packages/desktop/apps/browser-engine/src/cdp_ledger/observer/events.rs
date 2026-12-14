@@ -218,10 +218,13 @@ impl TabCdpObserver {
                 && origin.as_deref().is_some_and(crate::prompts::is_secure_origin)
         };
         if allowed {
-            if let Some(text) = ask.text
-                && !text.is_empty()
-            {
-                let _ = self.out_tx.send(EngineMsg::CopiedText { tab_id: self.tab_id, text, cut_token: None });
+            if let Some(text) = ask.text {
+                let _ = self.out_tx.send(EngineMsg::CopiedText {
+                    tab_id: self.tab_id,
+                    text,
+                    cut_token: None,
+                    write_token: None,
+                });
             }
             ask.allow_msg
         } else {

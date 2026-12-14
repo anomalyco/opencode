@@ -312,6 +312,8 @@ impl EngineManager {
         let clipboard_gate = Arc::new(crate::clipboard_gate::TabClipboardGate::new(
             is_popup, is_preview, agent_driven, ext_cw, host_clipboard, self.ext_clipboard_write_ids.clone(), first_load_url,
         ));
+        let host_clipboard_writes =
+            Arc::new(Mutex::new(crate::host_clipboard::TabHostClipboardState::default()));
         let mut client = SidecarTabClient::new(
             render,
             display,
@@ -340,6 +342,7 @@ impl EngineManager {
                 passkeys: passkeys.clone(),
                 notification_gate: notification_gate.clone(),
                 clipboard_gate: clipboard_gate.clone(),
+                host_clipboard_writes: host_clipboard_writes.clone(),
                 selection: selection.clone(),
                 permissions: self.permissions.clone(),
                 scope_id,
@@ -402,7 +405,7 @@ impl EngineManager {
                 preview: preview_grant,
                 preview_spec,
                 view_state, snap, cdp_id_map, cdp_ledger, passkeys, media_gate, notification_gate,
-                selection, clipboard_gate, input_guard, emulation_scale, internal_picked, pending_clears,
+                selection, clipboard_gate, host_clipboard_writes, input_guard, emulation_scale, internal_picked, pending_clears,
                 prompts, menu: menu_state, download_gen, prior_download_gens, download_alive,
                 context: effective_context, last_loading: false, generation: tab_generation,
                 context_ready, deferred_initial, _cdp_reg: None, cdp_armed: false, held_buttons: 0,

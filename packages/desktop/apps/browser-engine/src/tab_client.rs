@@ -22,6 +22,7 @@ pub struct TabNativeBridge {
     pub passkeys: Arc<crate::passkeys::TabPasskeyGate>,
     pub notification_gate: Arc<crate::notification_gate::TabNotificationGate>,
     pub clipboard_gate: Arc<crate::clipboard_gate::TabClipboardGate>,
+    pub host_clipboard_writes: Arc<Mutex<crate::host_clipboard::TabHostClipboardState>>,
     pub selection: Arc<Mutex<crate::selection::TabSelectionState>>,
     pub permissions: Arc<crate::permissions::PermissionTracker>,
     pub scope_id: Option<String>,
