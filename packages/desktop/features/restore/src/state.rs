@@ -440,6 +440,12 @@ impl Restore {
         self.draft_debounce.get().is_pending()
     }
 
+    /// Whether route-switch-driven draft reconciliation is waiting on its trailing debounce deadline.
+    #[inline]
+    pub fn has_pending_route_draft_debounce(&self) -> bool {
+        self.route_draft_debounce.get().is_pending()
+    }
+
     /// Whether a pending debounced draft belongs to a different server than `server`.
     #[inline]
     pub fn pending_draft_server_differs(&self, server: &ServerKey) -> bool {
