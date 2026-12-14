@@ -34,7 +34,7 @@ pub mod wire;
 
 pub use attachment::{AttachedItem, active_mention_range, attachment_mention_labels, demote_attachment_pills, insert_attachment_mention};
 pub use badge::{bubble, bubble_text, echo, echo_mentions, echo_wire_mentions, kind_of, mention_title, open_mentioned};
-pub use index::{SessionsStamp, mention_items, mention_sessions, merged_roots, shown_mention};
+pub use index::{SessionsStamp, mention_items, mention_items_shared, mention_sessions, merged_roots, shown_mention};
 pub use popover::view;
 pub use refs::{ContextMenuItem, ContextMenuSpec, open_session_chip_menu, session_ref_of};
 pub(crate) use search_runtime::parse_session_id_word;
@@ -134,6 +134,11 @@ pub trait MentionsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn is_session_tab_open(&self, _id: &str) -> bool { false }
     /// Cache-invalidation stamp for loaded sessions, projects, and tabs.
     fn sessions_stamp(&self) -> SessionsStamp { SessionsStamp::default() }
+    /// Monotonic version stamp `(side_strip_stamp, attach_queue_ver, composer_ver)` guarding
+    /// [`Self::side_tab_keys`] (including resolved panel root, plugin surfaces, and tracked
+    /// provider reads) and [`Self::mention_attachments`]. Returning `(0, 0, 0)` disables
+    /// stamp-gated fast-hit caching and always queries both hooks.
+    fn context_stamp(&self) -> (u64, u64, u64) { (0, 0, 0) }
     /// Side-region tab keys `(strip_keys, active_key)` for the routed session, used to surface
     /// open `"file:"` tabs as recent mentions via `opencode_search::file_rank::file_tab_path`.
     fn side_tab_keys(&self) -> Option<(Vec<String>, Option<String>)> { None }
@@ -548,9 +553,10 @@ pub fn key(host: &mut dyn MentionsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// (`addMention`): from the last `@` before the caret that isn't a pill's, or at the caret
 /// when there's none.
 pub fn pick(host: &mut dyn MentionsHost, key: &str) {
-    let Some(item) = index::mention_items(host)
-        .into_iter()
+    let Some(item) = index::mention_items_shared(host)
+        .iter()
         .find(|i| i.key == key)
+        .cloned()
         .or_else(|| index::shown_mention(host, key))
     else {
         return;

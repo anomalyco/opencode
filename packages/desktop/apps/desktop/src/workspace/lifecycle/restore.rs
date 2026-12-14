@@ -289,6 +289,14 @@ impl RestoreHost for App {
         crate::plugin_host::tasks::run(Box::new(move || { let _guard = guard; job(); }));
     }
     fn route(&self) -> RestoreRoute { to_restore_route(&self.route) }
+    fn hash_route(&self, state: &mut dyn Hasher) {
+        let mut state = state;
+        match &*self.route {
+            Route::Home | Route::Automations => 0u8.hash(&mut state),
+            Route::Session { server, id } => (1u8, server, id.as_str()).hash(&mut state),
+            Route::Draft(id) => (2u8, id.as_str()).hash(&mut state),
+        }
+    }
     fn set_route(&mut self, route: RestoreRoute) { *self.route = from_restore_route(route); }
 
     fn tabs(&self) -> Vec<RestoreTab> {
