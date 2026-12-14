@@ -308,8 +308,10 @@ fn render_virtual_row<H: FilesHost + 'static>(
         .fence_piece()
         .map_or((0u8, 0u64), |(fi, ord)| fences.borrow().band_state(fi, ord));
     // A block that writes an image reads the picture store as the row builds (not when the body
-    // did), which subscribes it, so it builds again as its picture lands (a split table's rows
-    // and a split fence's pieces show none).
+    // did), which subscribes it, so it builds again as its picture lands. Split table and fence
+    // pieces get none: Rune's Markdown draws only an image that is its own block, and an image
+    // in a table cell stays its alt text in a short document's table too (`lift_image` in
+    // rune-kit's `markdown/parser/builder.rs`).
     let row_pictures = (vdoc.images
         && row_meta.table_piece().is_none()
         && row_meta.fence_piece().is_none()
