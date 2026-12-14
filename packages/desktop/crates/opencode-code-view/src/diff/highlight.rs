@@ -178,6 +178,17 @@ impl DiffSyntaxData {
         self.source_fingerprints.shrink_to_fit();
     }
 
+    /// Attaches one already-allocated `Side::New` `Arc<str>` to file `0` of a single-file
+    /// prepared diff (sharing the buffer with the main review `DiffSyntaxData` instead of
+    /// allocating a duplicate copy).
+    pub(crate) fn attach_prepared_single(&mut self, text: Arc<str>) {
+        let (hash, len) = source_fingerprint(&text);
+        self.source_fingerprints.clear();
+        self.source_fingerprints.push((0, hash, len));
+        self.source_fingerprints.shrink_to_fit();
+        self.attached.push((0, SharedLines::new(text)));
+    }
+
     pub(crate) fn prewarm(&mut self, files: &[FileDiff], only: Option<usize>) {
         let (doc_id, cid, epoch) = (self.doc.id(), self.content_id, settled_epoch());
         let (mut seen, mut pending, mut budget) = (Vec::new(), Vec::new(), 96usize);
@@ -578,16 +589,21 @@ fn side_bounds(file: &FileDiff, full: Option<&SharedLines>, side: Side) -> Optio
 
 fn build_source(file: &FileDiff, full: Option<&SharedLines>, side: Side, base: u32, end: u32) -> Arc<str> {
     // Zero-copy fast path: when highlighting the full `Side::New` text from line 1 and `full`
-    // already holds the complete `Arc<str>` covering `1..=end` with no out-of-range hunks, reuse
-    // it directly in O(1) (chunk callers clamp `last` to `end` so any trailing `\n` is ignored).
+    // holds an `Arc<str>` covering `1..=end` whose lines match every `Side::New` hunk line (no
+    // out-of-range hunks and no stale working-tree divergence), reuse it with zero allocations
+    // (chunk callers clamp `last` to `end` so any trailing `\n` is ignored).
     if side == Side::New
         && base == 1
         && !file.expandable()
         && let Some(src) = full
         && end == src.len()
         && file.hunks.iter().all(|hk| {
-            hk.new_count == 0
-                || (hk.first_u64(Side::New) >= 1 && hk.end_u64(Side::New) <= u64::from(end) + 1)
+            (hk.new_count == 0
+                || (hk.first_u64(Side::New) >= 1 && hk.end_u64(Side::New) <= u64::from(end) + 1))
+                && hk.lines.iter().all(|l| {
+                    l.number(Side::New)
+                        .is_none_or(|n| src.line(n) == Some(l.text.as_str()))
+                })
         })
     {
         return Arc::clone(&src.text);
