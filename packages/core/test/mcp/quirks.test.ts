@@ -35,6 +35,33 @@ const quirks: ReadonlyArray<{
   readonly check: (place: Place, server: Fixture) => Effect.Effect<void, unknown, Scope.Scope>
 }> = [
   {
+    // A server may answer an unknown URI with a tool-call-style error result instead of a JSON-RPC error (#70965).
+    name: "a resources/read error result surfaces the server's message, not a schema complaint",
+    server: { era: "modern" },
+    config: {},
+    intercept: () => (_, body) =>
+      body?.method === "resources/read"
+        ? rpc(body.id, {
+            resultType: "complete",
+            isError: true,
+            content: [{ type: "text", text: "Unknown resource URI" }],
+          })
+        : undefined,
+    check: (place, server) =>
+      Effect.gen(function* () {
+        const message = yield* place.mcp.readResource({ server: "fixture", uri: "docs://missing" }).pipe(
+          Effect.flip,
+          Effect.map((error) => error.message),
+        )
+        expect(message).toBe(
+          "MCP server returned an error result for resources/read docs://missing instead of contents. The resource is not available; use the server's tools directly, or list its resources again.",
+        )
+        // The SDK's own schema dump is what made agents think the integration was broken.
+        expect(message).not.toContain("expected array")
+        expect(message).not.toContain("Invalid result")
+      }),
+  },
+  {
     // Spring AI answers methods it has no handler for, the version probe included, with a 500.
     name: "a server that answers the version probe with HTTP 500 speaks legacy",
     server: { era: "legacy" },

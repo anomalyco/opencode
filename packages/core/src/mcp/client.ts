@@ -955,8 +955,21 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
           : Effect.succeed([]),
       readResource: (input) => {
         if (!advertised("resources")) return Effect.succeed(undefined)
-        return request("read MCP resource", (signal) =>
-          client.readResource({ uri: input.uri }, { signal: claim(signal, input), timeout: execution }),
+        // A server may answer an unknown URI with a tool-call-style error result (`isError` with `content`, no
+        // `contents`) instead of a JSON-RPC error. The SDK validates the reply against `ReadResourceResult` and
+        // reports the mismatch as a dump of its own schema expectations, which reads as "OpenCode is broken" and
+        // says nothing an agent can act on. Name what happened instead, before `failure` turns it into a plain Error.
+        return Effect.tryPromise({
+          try: (signal) =>
+            client.readResource({ uri: input.uri }, { signal: claim(signal, input), timeout: execution }),
+          catch: (error) =>
+            error instanceof SdkError && error.code === SdkErrorCode.InvalidResult
+              ? new Error(resourceErrorText(input.uri))
+              : failure(error),
+        }).pipe(
+          Effect.tapError((error) =>
+            Effect.logWarning("failed to read MCP resource", { server, error: error.message }),
+          ),
         )
       },
       prompt: (input) =>
@@ -1168,6 +1181,13 @@ function negotiation(protocol: ConfigMCP.Protocol, timeoutMs: number): VersionNe
   // Fail fast on servers that never answer the probe; stdio then falls back in place, HTTP through `negotiate`.
   if (protocol === "auto") return { mode: "auto", probe: { timeoutMs } }
   return { mode: { pin: protocol } }
+}
+
+// What a `resources/read` reply that is not a result says. MCP servers answer an unknown or unreadable URI with a
+// tool-call-style error result (`isError` with `content`) rather than a JSON-RPC error, and the SDK reports that as a
+// schema mismatch against `ReadResourceResult`. Say what the server did, so an agent can skip the resource and go on.
+function resourceErrorText(uri: string) {
+  return `MCP server returned an error result for resources/read ${uri} instead of contents. The resource is not available; use the server's tools directly, or list its resources again.`
 }
 
 function toCallToolResult(result: SdkCallToolResult): CallToolResult {
