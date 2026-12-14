@@ -39,18 +39,19 @@ eller en av de eldre påloggingsmetodene for **Codex**. Bruken går av kvoten i 
 ```
 
 ### Kontekstgrenser
+Med en ChatGPT-pålogging eller en eldre Codex-pålogging følger OpenCode standardgrensene for inndata i Codex:
+272 000 tokens for Astra og modeller før GPT-6.1, og 500 000 for andre modeller fra og med GPT-6.1.
 
-For disse påloggingene setter OpenCode som standard en lavere grense for kontekstvinduet enn modellen faktisk støtter.
-Grensene er de samme som standardgrensene i Codex, så du bruker opp kvoten omtrent like raskt som i andre OpenAI-produkter.
+Direkte OpenAI API-nøkler bruker også Codex' inndatavindu på 500 000 tokens for GPT-6.1 og nyere
+Sol- og Terra-modeller. OpenAIs API-priser for lang kontekst gjelder fortsatt over 272 000 inndatatokens.
 
-| Modell                | Inndatagrense |
-| --------------------- | ------------- |
-| GPT-6.1 Sol og nyere  | 500 000       |
-| Eldre modeller        | 272 000       |
+For andre GPT-modeller via API og leverandører som Zen og OpenRouter begrenser OpenCode inndata ved den første
+kontekstlengden der prisene i leverandørens katalog øker. Modeller uten registrert prisøkning,
+for eksempel GPT-4.1, beholder grensene fra katalogen. Automatisk komprimering starter før inndatagrensen
+for å gi plass til neste steg.
 
-Hvis du vil bruke modellens faktiske grense, slår du av pluginen som setter kontekstgrensen. Prefikset `-` deaktiverer
-den innebygde pluginen i konfigurasjonen uten å slå av de andre.
-
+Hvis du vil bruke modellens faktiske grense hos alle leverandører, slår du av pluginen som setter kontekstgrensen.
+Prefikset `-` deaktiverer den innebygde pluginen i konfigurasjonen uten å slå av de andre.
 ```jsonc title="opencode.jsonc"
 {
   "plugins": ["-opencode.provider.openai-context-caps"],
@@ -332,6 +333,7 @@ endrer ID-en som sendes til leverandøren.
 | `type` | Hva modellen produserer: `chat`, `decision`, `image`, `video`, `realtime`, `embedding` eller `transcription`. Standardverdien er `chat`. Du kan bare velge chatmodeller for økter. Sanntidsmodeller som svarer med tale, kan brukes til tale med mindre `disabled: true` er angitt. |
 | `releaseDate` | Utgivelsesdato som `YYYY-MM-DD` eller `YYYY-MM`. |
 | `package` | Overstyrer leverandørpakken for denne modellen. For en transkripsjonsmodell angir du transkripsjonsprotokollen, for eksempel `@opencode/ai/protocols/openai-transcription`. For sanntidsmodeller angir du ingen pakke, fordi taleøkter startes via modellens API. |
+| `realtime` | Taleprotokoll (`openai-realtime`, `openai-live`, `xai-realtime` eller `gemini-live`), eventuelt støttede `transports` (`webrtc`, `websocket`) og eventuell `auth`-modus for WebSocket (`ephemeral`, `none` eller `direct`) for sanntidsmodeller bak en egen gateway eller som kjører lokalt. |
 | `settings` | OpenCode-kontroller på modellnivå og pakkespesifikke JSON-innstillinger. |
 | `headers` | Flere forespørselsheadere med strengverdi. |
 | `body` | Ekstra JSON-felt i forespørselens innhold. |
@@ -724,6 +726,8 @@ Advanced-pluginen i standardformatet for OpenAI. Bruk rutens URL slik Kong tilby
 konfigurasjonen eller med `KONG_BASE_URL`. Du kan også oppgi `KONG_API_KEY` til OpenCode-serveren. Nøkkelen sendes i
 `apikey`-headeren som Kongs [key-auth](https://developer.konghq.com/plugins/key-auth/)-plugin leser som standard. Hvis
 rutens `key_names` angir en annen header, angir du den headeren i `headers` i stedet for å lagre en nøkkel.
+En `kong`-leverandør som angir sin egen `package`, slik en leverandør som ble skrevet før Kong-støtten måtte gjøre,
+sender fortsatt nøkkelen som `Authorization: Bearer`.
 
 Kong har ikke noe endpoint som viser modeller. Når en rute svarer på `GET <route>/models` med en OpenAI-modelliste, slik
 Kongs veiledninger konfigurerer ruter for klienter som trenger dette, legger OpenCode til modellene og oppdaterer dem
@@ -811,6 +815,54 @@ OpenCode finner språkmodeller i LM Studio via `/api/v1/models`. For vLLM sjekke
 `/v1/models`. Siden OpenCode ikke kan fastslå hvilke vLLM-modeller som støtter verktøy, er verktøy slått av for
 modellene den finner. Hvis du bruker en annen OpenAI-kompatibel kjøretid, følger du oppskriften for
 [egendefinert leverandør](#custom) og oppgir modellene selv.
+
+## Bifrost
+
+<Callout type="warning">
+  Støtten for Bifrost er eksperimentell og kan endres i enhver utgivelse. Den er aktivert i utviklingsbygg. I utgivelser
+  aktiverer du den med `"experimental": { "bifrost": true }` eller `OPENCODE_FLAGS=bifrost`.
+</Callout>
+
+Kjør `/connect`, velg Bifrost og oppgi URL-en til [Bifrost](https://docs.getbifrost.ai)-gatewayen din, for eksempel
+`http://localhost:8080`, med eller uten `/v1`, og en
+[virtuell nøkkel](https://docs.getbifrost.ai/features/governance/virtual-keys). Du blir ikke spurt om URL-en
+når den er angitt i konfigurasjonen eller med `BIFROST_BASE_URL`. Du kan også oppgi `BIFROST_API_KEY` til
+OpenCode-serveren eller angi dem i konfigurasjonen, der URL-en inkluderer `/v1`. En gateway som ikke krever
+virtuelle nøkler, fungerer med bare URL-en.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "experimental": { "bifrost": true },
+  "providers": {
+    "bifrost": {
+      "settings": {
+        "baseURL": "https://bifrost.example.com/v1",
+        "apiKey": "{env:BIFROST_API_KEY}",
+      },
+      "headers": { "x-bf-dim-team": "platform" },
+    },
+  },
+}
+```
+
+OpenCode henter modellene den virtuelle nøkkelen kan bruke, fra `/v1/models` og viser dem med Bifrosts ID,
+for eksempel `bifrost/openai/gpt-5.2`, med grensene for kontekst og utdata og prisene som Bifrost oppgir
+og bruker i budsjettene sine. Støtte for verktøy, bilder og resonnering hentes fra samme modell på models.dev.
+En modell som models.dev ikke kjenner, beholder verktøykall aktivert, og embedding-, bilde- og lydmodeller utelates.
+Listen oppdateres hvert tiende minutt og når nøkkelen eller konfigurasjonen endres. Den siste listen beholdes
+under et avbrudd. Overstyr en modell under `models`. Verdiene dine har forrang.
+
+Nøkkelen sendes i Bifrosts `x-bf-vk`-header, som også godtar nøkler uten prefikset `sk-bf-`. Modellsøket sender de
+samme headerne som chatforespørsler. Hvis nøkkelen avvises, viser `/connect` at du må oppgi en ny nøkkel.
+Når Bifrost avviser en forespørsel, for eksempel for en modell utenfor nøkkelens tillatelsesliste,
+står det hva du må endre. Meldinger om budsjett og hastighetsbegrensninger gjengis slik Bifrost formulerer dem.
+
+Bifrost Enterprise godtar også et token fra identitetsleverandøren din i stedet for en virtuell nøkkel. Definer
+identiteten under `identities` (se [bedriftspålogging](/enterprise#company-sign-in)) og oppgi navnet som
+leverandørens `identity`. Da tilbyr `/connect` bare påloggingen for denne identiteten,
+modellsøk og chat sender tokenet som bearer-token, og modellene som ble funnet, skjules når identiteten er logget ut.
+Bifrost med åpen kildekode validerer ikke slike tokens.
 
 ## Portkey
 
@@ -979,8 +1031,9 @@ bilde- og PDF-inndata, resonneringsinnsats og priser. Embedding-, bilde-, lyd- o
 utelates. Verktøy og bilder er deaktivert for en modell med mindre LiteLLM oppgir støtte for dem. Claude-modeller får
 Anthropic-bruddpunkter for promptcache. Når et modellnavn har flere utrullinger, bruker OpenCode de laveste grensene
 blant dem. Hvis en nøkkel ikke kan lese modellinformasjon, faller OpenCode tilbake til `/v1/models`, som gir grenser,
-men ingen egenskaper. Hvis det ikke finnes noen cachepris, prises cachede tokens som inndata. Listen oppdateres hvert
-tiende minutt og når nøkkelen eller konfigurasjonen endres. Den siste listen beholdes under et avbrudd.
+men ingen egenskaper, så modeller du oppgir under `models`, beholder sine egne. Hvis det ikke finnes noen cachepris,
+prises cachede tokens som inndata. Listen oppdateres hvert tiende minutt og når nøkkelen eller
+konfigurasjonen endres. Den siste listen beholdes under et avbrudd.
 
 Overstyr en modell som er funnet, under `models`. Verdiene dine har forrang, og resten hentes fra LiteLLM. LiteLLM
 oppgir ingen type for enkelte bildemodeller. Deaktiver en slik modell hvis den vises som en chatmodell:

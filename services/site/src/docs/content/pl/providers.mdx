@@ -41,19 +41,20 @@ więc OpenCode nie wyświetla kosztów tych modeli.
 ```
 
 ### Limity kontekstu
+Przy logowaniu przez ChatGPT lub starszym logowaniu Codex OpenCode stosuje domyślne limity wejścia Codex: 272,000
+tokenów dla Astra i modeli sprzed GPT-6.1 oraz 500,000 dla pozostałych modeli GPT-6.1 i nowszych.
 
-Przy tych metodach logowania OpenCode domyślnie ogranicza okno kontekstu do rozmiaru mniejszego niż rzeczywisty limit modelu.
-Limity odpowiadają wartościom domyślnym w Codex, więc limit użycia Twojego planu wyczerpuje się w podobnym tempie
-jak w innych produktach OpenAI.
+Bezpośrednie klucze API OpenAI również używają okna wejścia Codex o rozmiarze 500,000 tokenów dla modeli Sol i Terra
+w wersji GPT-6.1 i nowszych. Powyżej 272,000 tokenów wejściowych nadal obowiązują stawki OpenAI API dla długiego
+kontekstu.
 
-| Model                | Limit wejścia |
-| -------------------- | ------------- |
-| GPT-6.1 Sol i nowsze | 500,000       |
-| Starsze modele       | 272,000       |
+W przypadku innych modeli GPT w API oraz dostawców takich jak Zen i OpenRouter OpenCode ogranicza wejście do pierwszej
+długości kontekstu, przy której rosną ceny w katalogu dostawcy. Modele bez odnotowanego wzrostu ceny, takie jak
+GPT-4.1, zachowują limity z katalogu. Automatyczne kompaktowanie zaczyna się przed osiągnięciem limitu wejścia, aby
+zostawić miejsce na następny krok.
 
-Aby zrezygnować, wyłącz plugin limitów w konfiguracji. Prefiks `-` wyłącza wbudowany plugin; wszystkie inne pluginy
-pozostają włączone.
-
+Aby zrezygnować u wszystkich dostawców, wyłącz plugin limitów w konfiguracji. Prefiks `-` wyłącza wbudowany plugin;
+wszystkie inne pluginy pozostają włączone.
 ```jsonc title="opencode.jsonc"
 {
   "plugins": ["-opencode.provider.openai-context-caps"],
@@ -336,6 +337,7 @@ ID wysyłane do dostawcy.
 | `type` | Co generuje model: `chat`, `decision`, `image`, `video`, `realtime`, `embedding` lub `transcription`. Domyślna wartość to `chat`. W sesjach dostępne są tylko modele czatu. W sesjach głosowych dostępne są modele czasu rzeczywistego, które odpowiadają głosem, o ile nie ustawisz `disabled: true`. |
 | `releaseDate` | Data wydania w formacie `YYYY-MM-DD` lub `YYYY-MM`. |
 | `package` | Nadpisanie środowiska uruchomieniowego dla tego modelu. Model transkrypcji wskazuje swój protokół transkrypcji, taki jak `@opencode/ai/protocols/openai-transcription`; model czasu rzeczywistego nie przyjmuje żadnego, ponieważ sesje głosowe zaczynają się przez jego API. |
+| `realtime` | Protokół głosowy (`openai-realtime`, `openai-live`, `xai-realtime` lub `gemini-live`), opcjonalnie obsługiwane `transports` (`webrtc`, `websocket`) oraz opcjonalny tryb `auth` WebSocket (`ephemeral`, `none` lub `direct`) dla modeli czasu rzeczywistego dostępnych przez własną bramkę lub działających lokalnie. |
 | `settings` | Ustawienia OpenCode na poziomie modelu i opcje JSON właściwe dla pakietu. |
 | `headers` | Dodatkowe tekstowe nagłówki żądań. |
 | `body` | Dodatkowe pola treści żądania JSON. |
@@ -727,7 +729,8 @@ AI Proxy Advanced w domyślnym formacie OpenAI. Użyj adresu URL trasy w postaci
 pytanie o adres URL, jeśli określa go konfiguracja lub `KONG_BASE_URL`. Możesz też przekazać `KONG_API_KEY` serwerowi
 OpenCode. Klucz trafia do nagłówka `apikey`, który domyślnie odczytuje plugin
 [key-auth](https://developer.konghq.com/plugins/key-auth/) Kong. Jeśli `key_names` trasy wskazuje inny nagłówek,
-ustaw go w `headers` zamiast zapisywać klucz.
+ustaw go w `headers` zamiast zapisywać klucz. Dostawca `kong` z własnym `package`, wymaganym w konfiguracjach
+sprzed dodania obsługi Kong, nadal wysyła klucz jako `Authorization: Bearer`.
 
 Kong nie ma endpointu wyświetlającego listę modeli. Jeśli trasa odpowiada na `GET <route>/models` listą modeli OpenAI,
 tak jak konfigurują ją przewodniki Kong dla klientów, którzy jej potrzebują, OpenCode dodaje te modele i odświeża je
@@ -813,6 +816,52 @@ LM Studio odkrywa modele językowe z `/api/v1/models`. vLLM sprawdza `/health` p
 odkrywanie nie potrafi wywnioskować obsługi narzędzi, więc odkryte modele vLLM zaczynają z wyłączonymi narzędziami.
 W przypadku innego środowiska zgodnego z OpenAI użyj przepisu na [własnego dostawcę](#custom) i jawnie wymień jego
 modele.
+
+## Bifrost
+
+<Callout type="warning">
+  Obsługa Bifrost jest eksperymentalna i może się zmienić w dowolnym wydaniu. Jest włączona w kompilacjach
+  deweloperskich; w wydaniach włącz ją przez `"experimental": { "bifrost": true }` lub `OPENCODE_FLAGS=bifrost`.
+</Callout>
+
+Uruchom `/connect`, wybierz Bifrost i wpisz adres URL bramki [Bifrost](https://docs.getbifrost.ai), na przykład
+`http://localhost:8080`, z `/v1` lub bez niego, oraz [klucz wirtualny](https://docs.getbifrost.ai/features/governance/virtual-keys).
+OpenCode pominie pytanie o adres URL, jeśli określa go konfiguracja lub `BIFROST_BASE_URL`. Możesz też przekazać
+`BIFROST_API_KEY` serwerowi OpenCode albo ustawić adres URL i klucz w konfiguracji, gdzie adres URL zawiera `/v1`.
+Bramka, która nie wymusza kluczy wirtualnych, działa z samym adresem URL.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "experimental": { "bifrost": true },
+  "providers": {
+    "bifrost": {
+      "settings": {
+        "baseURL": "https://bifrost.example.com/v1",
+        "apiKey": "{env:BIFROST_API_KEY}",
+      },
+      "headers": { "x-bf-dim-team": "platform" },
+    },
+  },
+}
+```
+
+OpenCode wyświetla modele, których może używać klucz wirtualny, z `/v1/models` według ID Bifrost, na przykład
+`bifrost/openai/gpt-5.2`, wraz z limitami kontekstu i wyjścia oraz cenami zgłaszanymi przez Bifrost, z których
+korzystają jego budżety. Obsługa narzędzi, obrazów i rozumowania pochodzi z tego samego modelu w models.dev; model
+nieznany models.dev zachowuje obsługę wywołań narzędzi, a modele embeddingów, obrazów i dźwięku są pomijane. Lista
+jest odświeżana co 10 minut oraz po zmianie klucza lub konfiguracji, a podczas awarii zachowywana jest ostatnia lista.
+Nadpisz model w `models`; Twoje wartości mają pierwszeństwo.
+
+Klucz trafia do nagłówka `x-bf-vk` Bifrost, który przyjmuje też klucze bez prefiksu `sk-bf-`. Odkrywanie wysyła te same
+nagłówki co żądania czatu. Odrzucony klucz jest wyświetlany w `/connect` jako wymagający podania nowego klucza, a
+odmowy Bifrost, na przykład dla modelu spoza listy dozwolonych dla klucza, wskazują, co zmienić. Komunikaty o limitach
+budżetu i limitach zapytań są przekazywane w brzmieniu Bifrost.
+
+Bifrost Enterprise przyjmuje też zamiast klucza wirtualnego token od Twojego dostawcy tożsamości. Zdefiniuj tożsamość
+w `identities` (zobacz [logowanie firmowe](/enterprise#company-sign-in)) i podaj jej nazwę jako `identity` dostawcy:
+`/connect` oferuje wtedy tylko logowanie za jej pomocą, odkrywanie i czat wysyłają jej token jako token bearer, a po
+jej wylogowaniu odkryte modele są ukryte. Bifrost w wersji open source nie weryfikuje tych tokenów.
 
 ## Portkey
 
@@ -982,9 +1031,10 @@ wywołań narzędzi, obrazów i plików PDF na wejściu, poziomami wysiłku rozu
 obrazów, dźwięku i inne modele niebędące modelami czatu są pomijane. Narzędzia i obrazy pozostają wyłączone dla modelu,
 dopóki LiteLLM nie zgłosi ich obsługi. Modele Claude otrzymują punkty podziału cache promptów Anthropic. Gdy nazwa
 modelu ma kilka wdrożeń, OpenCode używa najmniejszych limitów spośród nich. Klucz, który może nie mieć dostępu do
-informacji o modelach, powoduje przejście na `/v1/models`, który podaje limity, ale nie możliwości. Jeśli brakuje ceny
-cache, tokeny z cache są wyceniane jak tokeny wejściowe. Lista jest odświeżana co 10 minut oraz po zmianie klucza lub
-konfiguracji, a podczas awarii zachowywana jest ostatnia lista.
+informacji o modelach, powoduje przejście na `/v1/models`, który podaje limity, ale nie możliwości, więc modele
+wymienione w `models` zachowują własne możliwości. Jeśli brakuje ceny cache, tokeny z cache są wyceniane jak tokeny
+wejściowe. Lista jest odświeżana co 10 minut oraz po zmianie klucza lub konfiguracji, a podczas awarii zachowywana
+jest ostatnia lista.
 
 Nadpisz odkryty model w `models`; Twoje wartości mają pierwszeństwo, a reszta pochodzi z LiteLLM. LiteLLM nie podaje
 typu niektórych modeli obrazów, dlatego wyłącz model, który pojawia się jako model czatu:

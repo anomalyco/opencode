@@ -36,16 +36,13 @@ Utilisez une offre ChatGPT Plus ou Pro au lieu d’une clé d’API OpenAI. Conn
 ```
 
 ### Limites de contexte
+Avec une connexion ChatGPT ou une ancienne connexion Codex, OpenCode applique les limites d’entrée par défaut de Codex : 272 000 tokens pour Astra et les modèles antérieurs à GPT-6.1, et 500 000 pour les autres modèles GPT-6.1 et ultérieurs.
 
-Pour ces méthodes de connexion, OpenCode fixe par défaut une fenêtre de contexte inférieure à la limite réelle du modèle. Les plafonds reprennent les valeurs par défaut de Codex pour que vous consommiez le quota de votre offre à un rythme comparable à celui des autres produits OpenAI.
+Les clés d’API OpenAI directes utilisent également la fenêtre d’entrée de 500 000 tokens de Codex pour les modèles Sol et Terra GPT-6.1 et ultérieurs. Les tarifs long contexte de l’API OpenAI s’appliquent toujours au-delà de 272 000 tokens d’entrée.
 
-| Modèle | Limite d’entrée |
-| --- | --- |
-| GPT-6.1 Sol et ultérieur | 500 000 |
-| Modèles plus anciens | 272 000 |
+Pour les autres modèles GPT de l’API et les fournisseurs comme Zen et OpenRouter, OpenCode plafonne l’entrée à la première longueur de contexte à partir de laquelle les prix du catalogue du fournisseur augmentent. Les modèles sans hausse de prix enregistrée, comme GPT-4.1, conservent les limites de leur catalogue. Le compactage automatique démarre avant la limite d’entrée pour laisser de la place à l’étape suivante.
 
-Pour supprimer ce plafond, désactivez le plugin qui l’applique dans votre configuration. Le préfixe `-` désactive un plugin intégré ; tous les autres plugins restent activés.
-
+Pour supprimer ce plafond chez tous les fournisseurs, désactivez le plugin qui l’applique dans votre configuration. Le préfixe `-` désactive un plugin intégré ; tous les autres plugins restent activés.
 ```jsonc title="opencode.jsonc"
 {
   "plugins": ["-opencode.provider.openai-context-caps"],
@@ -305,6 +302,7 @@ Ajoutez ou remplacez des modèles dans l’objet `models` d’un fournisseur. Po
 | `type` | Ce que produit le modèle : `chat`, `decision`, `image`, `video`, `realtime`, `embedding` ou `transcription`. La valeur par défaut est `chat` : seuls les modèles de chat sont proposés pour les sessions. Les modèles en temps réel qui répondent oralement sont proposés pour les sessions vocales, sauf si `disabled: true` est défini. |
 | `releaseDate` | Date de sortie au format `YYYY-MM-DD` ou `YYYY-MM`. |
 | `package` | Remplacement du runtime pour ce modèle. Un modèle de transcription nomme son protocole de transcription, comme `@opencode/ai/protocols/openai-transcription` ; un modèle temps réel n’en prend aucun, car les sessions vocales démarrent via son API. |
+| `realtime` | Protocole vocal (`openai-realtime`, `openai-live`, `xai-realtime` ou `gemini-live`), `transports` pris en charge facultatifs (`webrtc`, `websocket`) et mode `auth` WebSocket facultatif (`ephemeral`, `none` ou `direct`) pour les modèles temps réel locaux ou servis par une passerelle personnalisée. |
 | `settings` | Contrôles OpenCode au niveau du modèle et réglages JSON propres au paquet. |
 | `headers` | En-têtes de requête supplémentaires à valeur chaîne. |
 | `body` | Champs de corps de requête JSON supplémentaires. |
@@ -634,7 +632,7 @@ Le compte connecté doit avoir accès à Copilot Chat. Si GitHub signale l’abs
 
 ## Kong AI Gateway
 
-Faites pointer OpenCode vers une route Kong qui exécute le plugin [AI Proxy](https://developer.konghq.com/plugins/ai-proxy/) ou AI Proxy Advanced dans son format OpenAI par défaut. Utilisez l’URL de la route telle que Kong la sert, sans `/chat/completions`. Lancez `/connect`, sélectionnez Kong AI Gateway et saisissez l’URL de la route ainsi que votre clé ; l’URL n’est pas demandée lorsqu’elle est définie par la configuration ou `KONG_BASE_URL`. Vous pouvez aussi fournir `KONG_API_KEY` au serveur OpenCode. La clé est envoyée dans l’en-tête `apikey` que le plugin [key-auth](https://developer.konghq.com/plugins/key-auth/) de Kong lit par défaut ; si les `key_names` d’une route désignent un autre en-tête, définissez cet en-tête dans `headers` au lieu d’enregistrer une clé.
+Faites pointer OpenCode vers une route Kong qui exécute le plugin [AI Proxy](https://developer.konghq.com/plugins/ai-proxy/) ou AI Proxy Advanced dans son format OpenAI par défaut. Utilisez l’URL de la route telle que Kong la sert, sans `/chat/completions`. Lancez `/connect`, sélectionnez Kong AI Gateway et saisissez l’URL de la route ainsi que votre clé ; l’URL n’est pas demandée lorsqu’elle est définie par la configuration ou `KONG_BASE_URL`. Vous pouvez aussi fournir `KONG_API_KEY` au serveur OpenCode. La clé est envoyée dans l’en-tête `apikey` que le plugin [key-auth](https://developer.konghq.com/plugins/key-auth/) de Kong lit par défaut ; si les `key_names` d’une route désignent un autre en-tête, définissez cet en-tête dans `headers` au lieu d’enregistrer une clé. Un fournisseur `kong` qui définit son propre `package`, comme devait le faire un fournisseur écrit avant la prise en charge de Kong, continue d’envoyer sa clé sous la forme `Authorization: Bearer`.
 
 Kong ne possède aucun endpoint qui répertorie les modèles. Lorsqu’une route répond à `GET <route>/models` avec une liste de modèles OpenAI, comme dans les guides Kong destinés aux clients qui en ont besoin, OpenCode ajoute ces modèles et les actualise toutes les 10 minutes. Sinon, indiquez les ID de modèle sous `models`. Une route qui épingle un modèle dans AI Proxy n’accepte que cet ID. Les modèles connus de models.dev, comme `gpt-5.2` ou `openai/gpt-5.2`, récupèrent ses limites, sa prise en charge des outils et des images ainsi que ses intensités de raisonnement ; les valeurs configurées l’emportent.
 
@@ -703,6 +701,38 @@ LM Studio et vLLM disposent aussi d’une découverte locale intégrée. Leurs e
 ```
 
 LM Studio découvre les modèles de langage depuis `/api/v1/models`. vLLM vérifie `/health` avant de lire `/v1/models` ; sa découverte ne peut pas déduire la prise en charge des outils, si bien que les modèles vLLM découverts démarrent avec les outils désactivés. Pour un autre runtime compatible OpenAI, utilisez la recette du [fournisseur personnalisé](#custom) et listez explicitement ses modèles.
+
+## Bifrost
+
+<Callout type="warning">
+  La prise en charge de Bifrost est expérimentale et peut changer dans n’importe quelle version. Elle est activée dans les
+  builds de développement ; dans les versions publiées, activez-la avec `"experimental": { "bifrost": true }` ou
+  `OPENCODE_FLAGS=bifrost`.
+</Callout>
+
+Lancez `/connect`, sélectionnez Bifrost et saisissez l’URL de votre passerelle [Bifrost](https://docs.getbifrost.ai), comme `http://localhost:8080`, avec ou sans `/v1`, ainsi qu’une [clé virtuelle](https://docs.getbifrost.ai/features/governance/virtual-keys). L’URL n’est pas demandée lorsqu’elle est définie par la configuration ou `BIFROST_BASE_URL`. Vous pouvez aussi fournir `BIFROST_API_KEY` au serveur OpenCode, ou les définir dans la configuration, où l’URL inclut `/v1`. Une passerelle qui n’impose pas de clés virtuelles fonctionne avec l’URL seule.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "experimental": { "bifrost": true },
+  "providers": {
+    "bifrost": {
+      "settings": {
+        "baseURL": "https://bifrost.example.com/v1",
+        "apiKey": "{env:BIFROST_API_KEY}",
+      },
+      "headers": { "x-bf-dim-team": "platform" },
+    },
+  },
+}
+```
+
+OpenCode répertorie depuis `/v1/models` les modèles que la clé virtuelle peut utiliser sous leur ID Bifrost, comme `bifrost/openai/gpt-5.2`, avec les limites de contexte et de sortie ainsi que les prix signalés par Bifrost, que ses budgets utilisent. La prise en charge des outils, des images et du raisonnement provient du même modèle sur models.dev ; un modèle inconnu de models.dev conserve les appels d’outils activés, et les modèles d’embedding, d’image et d’audio sont exclus. La liste est actualisée toutes les 10 minutes ainsi que lorsque la clé ou la configuration change, et la dernière liste reste disponible pendant une panne. Remplacez un modèle sous `models` ; vos valeurs l’emportent.
+
+La clé est envoyée dans l’en-tête `x-bf-vk` de Bifrost, qui accepte aussi les clés sans le préfixe `sk-bf-`. La découverte envoie les mêmes en-têtes que les requêtes de chat. Une clé rejetée est signalée dans `/connect` comme nécessitant une nouvelle clé, et les refus de Bifrost, par exemple pour un modèle absent de la liste autorisée de la clé, indiquent ce qu’il faut modifier. Les limites de budget et de débit sont renvoyées telles que Bifrost les formule.
+
+Bifrost Enterprise accepte également un token provenant de votre fournisseur d’identité à la place d’une clé virtuelle. Définissez l’identité sous `identities` (consultez [Connexion d’entreprise](/enterprise#company-sign-in)) et indiquez son nom dans l’`identity` du fournisseur : `/connect` ne propose alors que sa méthode de connexion, la découverte et le chat envoient son token comme token bearer, et les modèles découverts sont masqués tant qu’elle est déconnectée. La version open source de Bifrost ne valide pas ces tokens.
 
 ## Portkey
 
@@ -833,7 +863,7 @@ Sans la configuration système, `/connect` demande d’abord l’URL du proxy. P
 }
 ```
 
-OpenCode lit `/v1/model/info` sur le proxy et ajoute ses modèles de chat avec leurs limites de contexte et de sortie, les appels d’outils, les entrées image et PDF, les intensités de raisonnement et les prix. Les modèles d’embedding, d’image, d’audio et les autres modèles hors chat sont exclus. Les outils et les images restent désactivés pour un modèle à moins que LiteLLM ne signale leur prise en charge. Les modèles Claude reçoivent les points de rupture du cache de prompts Anthropic. Lorsqu’un nom de modèle possède plusieurs déploiements, OpenCode utilise les limites les plus basses. Si une clé n’est pas autorisée à lire les informations des modèles, OpenCode se replie sur `/v1/models`, qui fournit les limites mais pas les capacités. En l’absence de prix pour le cache, les tokens mis en cache sont facturés comme des tokens d’entrée. La liste est actualisée toutes les 10 minutes ainsi que lorsque la clé ou la configuration change, et la dernière liste reste disponible pendant une panne.
+OpenCode lit `/v1/model/info` sur le proxy et ajoute ses modèles de chat avec leurs limites de contexte et de sortie, les appels d’outils, les entrées image et PDF, les intensités de raisonnement et les prix. Les modèles d’embedding, d’image, d’audio et les autres modèles hors chat sont exclus. Les outils et les images restent désactivés pour un modèle à moins que LiteLLM ne signale leur prise en charge. Les modèles Claude reçoivent les points de rupture du cache de prompts Anthropic. Lorsqu’un nom de modèle possède plusieurs déploiements, OpenCode utilise les limites les plus basses. Si une clé n’est pas autorisée à lire les informations des modèles, OpenCode se replie sur `/v1/models`, qui fournit les limites mais pas les capacités ; les modèles que vous indiquez sous `models` conservent donc les leurs. En l’absence de prix pour le cache, les tokens mis en cache sont facturés comme des tokens d’entrée. La liste est actualisée toutes les 10 minutes ainsi que lorsque la clé ou la configuration change, et la dernière liste reste disponible pendant une panne.
 
 Remplacez un modèle découvert sous `models` ; vos valeurs l’emportent et le reste provient de LiteLLM. LiteLLM ne signale aucun type pour certains modèles d’image : désactivez donc ceux qui apparaissent comme modèles de chat :
 

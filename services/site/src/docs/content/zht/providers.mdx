@@ -38,17 +38,17 @@ OpenCode 內建來自 [models.dev](https://models.dev) 的供應商與模型目�
 ```
 
 ### 上下文上限
+使用 ChatGPT 或舊版 Codex 登入時，OpenCode 會採用 Codex 的預設輸入上限：Astra 與 GPT-6.1 之前的模型為
+272,000 個 token，其他 GPT-6.1 與更新模型則為 500,000 個 token。
 
-使用上述方式登入時，OpenCode 預設採用低於模型實際上限的上下文視窗上限。這與 Codex 的預設值相同，
-因此消耗方案額度的速度與其他 OpenAI 產品相近。
+直接使用 OpenAI API 金鑰時，GPT-6.1 與更新的 Sol、Terra 模型同樣採用 Codex 的 500,000 token 輸入視窗。
+輸入超過 272,000 token 時，仍會套用 OpenAI 的長上下文 API 費率。
 
-| 模型 | 輸入上限 |
-| --- | --- |
-| GPT-6.1 Sol 與更新版本 | 500,000 |
-| 較舊模型 | 272,000 |
+對於其他 GPT API 模型，以及 Zen、OpenRouter 等供應商，OpenCode 會將輸入上限設在供應商目錄價格開始調漲的
+第一個上下文長度。未記錄價格調漲的模型（例如 GPT-4.1）會保留目錄中的上限。自動壓縮會在達到輸入上限前開始，
+為下一步保留空間。
 
-若要取消這項上限，請在設定中停用負責限制上下文的外掛。`-` 前綴會停用指定的內建外掛，其他外掛不受影響。
-
+若要在所有供應商取消這項上限，請在設定中停用負責限制上下文的外掛。`-` 前綴會停用指定的內建外掛，其他外掛不受影響。
 ```jsonc title="opencode.jsonc"
 {
   "plugins": ["-opencode.provider.openai-context-caps"],
@@ -325,6 +325,7 @@ WebSocket 傳輸上，`chunkTimeout` 改為限制訊框之間的間隔，預設�
 | `type` | 模型產生的內容：`chat`、`decision`、`image`、`video`、`realtime`、`embedding` 或 `transcription`。預設為 `chat`；一般工作階段只能選擇聊天模型。語音功能可選擇以語音回答的即時模型，但不包含設為 `disabled: true` 的模型。 |
 | `releaseDate` | 發布日期，格式為 `YYYY-MM-DD` 或 `YYYY-MM`。 |
 | `package` | 此模型的執行階段覆寫。轉錄模型會指定其轉錄協定，例如 `@opencode/ai/protocols/openai-transcription`；即時模型則不接受此項，因為語音工作階段會透過其 API 啟動。 |
+| `realtime` | 自訂閘道或本機即時模型使用的語音協定（`openai-realtime`、`openai-live`、`xai-realtime` 或 `gemini-live`）、選填的支援 `transports`（`webrtc`、`websocket`），以及選填的 WebSocket `auth` 模式（`ephemeral`、`none` 或 `direct`）。 |
 | `settings` | 模型層級的 OpenCode 控制項與套件專屬 JSON 設定。 |
 | `headers` | 其他字串請求標頭。 |
 | `body` | 其他 JSON 請求主體欄位。 |
@@ -700,7 +701,8 @@ Advanced 外掛，並使用其預設 OpenAI 格式的 Kong 路由。請直接使
 `/chat/completions`。執行 `/connect`、選擇 Kong AI Gateway，然後輸入路由 URL 與金鑰；若設定或
 `KONG_BASE_URL` 已提供 URL，系統便會略過此步驟。你也可以將 `KONG_API_KEY` 提供給 OpenCode 伺服器。
 金鑰會放在 Kong 的 [key-auth](https://developer.konghq.com/plugins/key-auth/) 外掛預設讀取的 `apikey`
-標頭中；若路由的 `key_names` 指定其他標頭，請改在 `headers` 中設定該標頭，而不要儲存金鑰。
+標頭中；若路由的 `key_names` 指定其他標頭，請改在 `headers` 中設定該標頭，而不要儲存金鑰。若 `kong`
+供應商自行設定了 `package`（在支援 Kong 之前撰寫的設定必須如此），則會繼續以 `Authorization: Bearer` 傳送金鑰。
 
 Kong 沒有列出模型的端點。若路由以 OpenAI 模型清單回應 `GET <route>/models`，就像 Kong 指南為需要模型清單的
 用戶端所設定的方式，OpenCode 會加入這些模型，並每 10 分鐘更新一次。否則，請在 `models` 下列出模型 ID。
@@ -782,6 +784,49 @@ LM Studio 與 vLLM 也內建本機探索。其預設端點為
 LM Studio 會從 `/api/v1/models` 探索語言模型。vLLM 會先檢查 `/health`，再讀取 `/v1/models`。
 探索時無法判斷 vLLM 模型是否支援工具，因此自動加入的模型預設會停用工具。若使用其他 OpenAI 相容
 執行階段，請使用[自訂供應商](#custom)的作法，並明確列出其模型。
+
+## Bifrost
+
+<Callout type="warning">
+  Bifrost 支援目前仍是實驗性功能，可能在任何版本中變更。開發版本預設啟用；正式版本請使用
+  `"experimental": { "bifrost": true }` 或 `OPENCODE_FLAGS=bifrost` 啟用。
+</Callout>
+
+執行 `/connect`、選擇 Bifrost，然後輸入 [Bifrost](https://docs.getbifrost.ai) 閘道的 URL（例如
+`http://localhost:8080`，可包含或不包含 `/v1`）以及[虛擬金鑰](https://docs.getbifrost.ai/features/governance/virtual-keys)。
+若設定或 `BIFROST_BASE_URL` 已提供 URL，系統便會略過此步驟。你也可以將 `BIFROST_API_KEY` 提供給
+OpenCode 伺服器，或在設定中指定，此時 URL 需包含 `/v1`。若閘道未強制使用虛擬金鑰，只提供 URL 即可。
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "experimental": { "bifrost": true },
+  "providers": {
+    "bifrost": {
+      "settings": {
+        "baseURL": "https://bifrost.example.com/v1",
+        "apiKey": "{env:BIFROST_API_KEY}",
+      },
+      "headers": { "x-bf-dim-team": "platform" },
+    },
+  },
+}
+```
+
+OpenCode 會從 `/v1/models` 以 Bifrost 的 ID 列出虛擬金鑰可使用的模型，例如 `bifrost/openai/gpt-5.2`，
+並附上 Bifrost 回報的上下文與輸出上限及價格，Bifrost 的預算也依據這些資料計算。工具、影像與推理支援
+來自 models.dev 上的相同模型；models.dev 不知道的模型會維持啟用工具呼叫，嵌入、影像與音訊模型則會被排除。
+清單每 10 分鐘更新一次，金鑰或設定變更時也會更新；服務中斷期間會保留上一份清單。若要覆寫模型，
+請在 `models` 下設定；你的值優先。
+
+金鑰會放在 Bifrost 的 `x-bf-vk` 標頭中，該標頭也接受不含 `sk-bf-` 前綴的金鑰。模型探索會傳送與聊天請求
+相同的標頭。若金鑰遭拒，`/connect` 會顯示需要新金鑰；Bifrost 的拒絕訊息（例如模型不在金鑰的允許清單中）
+會說明需要變更的內容。預算與速率限制則會依 Bifrost 的原始措辭傳回。
+
+Bifrost Enterprise 也接受來自你身分提供者的權杖來取代虛擬金鑰。請在 `identities` 下定義登入身分
+（請參閱[公司登入](/enterprise#company-sign-in)），並將其名稱設為供應商的 `identity`：之後 `/connect`
+只會提供該登入方式，模型探索與聊天會以 bearer token 傳送其權杖，登出期間則會隱藏探索到的模型。
+開源版 Bifrost 不會驗證這些權杖。
 
 ## Portkey
 
@@ -944,8 +989,8 @@ OpenCode 會讀取代理的 `/v1/model/info`，並加入其中的聊天模型，
 影像與 PDF 輸入、推理強度和價格。嵌入、影像、音訊及其他非聊天模型會被排除。除非 LiteLLM 回報模型支援，
 否則工具與影像維持停用。Claude 模型會取得 Anthropic 提示詞快取中斷點。若同一模型名稱有多個部署，
 OpenCode 會採用其中最小的上限。可能無權讀取模型資訊的金鑰會改用 `/v1/models`；該端點提供上限，
-但不提供能力。若沒有快取價格，快取 token 會按輸入價格計費。清單每 10 分鐘更新一次，金鑰或設定變更時也會更新；
-服務中斷期間會保留上一份清單。
+但不提供能力，因此你在 `models` 下列出的模型會保留各自設定的能力。若沒有快取價格，快取 token 會按輸入價格計費。
+清單每 10 分鐘更新一次，金鑰或設定變更時也會更新；服務中斷期間會保留上一份清單。
 
 若要覆寫探索到的模型，請在 `models` 下設定；你的值優先，其餘資料則來自 LiteLLM。
 LiteLLM 不會回報部分影像模型的類型，因此若影像模型顯示為聊天模型，請將其停用：
