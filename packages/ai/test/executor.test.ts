@@ -103,6 +103,38 @@ describe("RequestExecutor", () => {
     }),
   )
 
+  // A web `Response` can't be built with such a status, so a real socket sends it (#60501).
+  it.live("reports a provider failure with a status outside RFC 9110's range", () =>
+    Effect.gen(function* () {
+      const body = JSON.stringify({ error: { message: "proxy said no" } })
+      const server = yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          Bun.listen({
+            hostname: "127.0.0.1",
+            port: 0,
+            socket: {
+              data(socket) {
+                socket.end(
+                  `HTTP/1.1 999 Weird\r\ncontent-type: application/json\r\ncontent-length: ${body.length}\r\nconnection: close\r\n\r\n${body}`,
+                )
+              },
+            },
+          }),
+        ),
+        (server) => Effect.sync(() => server.stop(true)),
+      )
+      const executor = yield* RequestExecutor.Service
+      const error = yield* executor
+        .execute(HttpClientRequest.post(`http://127.0.0.1:${server.port}/v1/chat/completions`))
+        .pipe(Effect.flip)
+
+      expectAIError(error)
+      expect(error.message).toBe("proxy said no")
+      expect(error.reason).toMatchObject({ _tag: "Provider", problem: "internal", body })
+      expect(error.reason.http).toBeUndefined()
+    }).pipe(Effect.provide(RequestExecutor.layer.pipe(Layer.provide(RequestExecutor.fetchHttp)))),
+  )
+
   it.effect("classifies AWS modeled errors from every restJson1 identity location", () =>
     Effect.sync(() => {
       const cases = [
