@@ -335,14 +335,17 @@ pub fn collapsed_folders<T>(tree: &TreeModel<T>) -> HashSet<String> {
 }
 
 /// Prepares inline single-file diffs off the UI thread for each open narrow-review path.
+///
+/// Strips any attached whole-file `Sources` before preparing each inline diff so narrow
+/// accordions never duplicate full-file `SharedLines`/`AttachedText` buffers already owned by the
+/// main review `DiffDocState` (matching `NarrowReview::toggle` / `from_paths`).
 pub fn prepare_narrow_paths(paths: &[String], files: &[FileDiff]) -> Vec<(String, PreparedDiffDoc)> {
     paths
         .iter()
         .filter_map(|path| {
-            files
-                .iter()
-                .find(|f| f.path() == path)
-                .map(|f| (path.clone(), DiffDocState::inline_prepared(f.clone())))
+            files.iter().find(|f| f.path() == path).map(|f| {
+                (path.clone(), DiffDocState::inline_prepared(f.clone().into_patch_only()))
+            })
         })
         .collect()
 }
@@ -462,7 +465,6 @@ fn fetch_live_review(server: &Server, spec: ReviewFetchSpec, scope: ReviewFetchS
         let payloads = match scope {
             ReviewFetchScope::SummaryOnly => PreparedDiffPayloads::SummaryOnly,
             ReviewFetchScope::Full => {
-                let narrow = prepare_narrow_paths(&spec.narrow_open, &parsed.files);
                 let deferred_cap = match spec.mode {
                     ChangeMode::Git => crate::diff::highlight::MAX_DEFERRED_FULL_TEXT_BYTES,
                     ChangeMode::Branch | ChangeMode::Turn => crate::diff::highlight::MAX_FULL_TEXT_BYTES,
@@ -475,6 +477,7 @@ fn fetch_live_review(server: &Server, spec: ReviewFetchSpec, scope: ReviewFetchS
                     spec.find_query,
                     deferred_cap,
                 );
+                let narrow = prepare_narrow_paths(&spec.narrow_open, diffs.prepared.files());
                 PreparedDiffPayloads::Full(Box::new(PreparedFullPayloads { diffs, narrow }))
             }
         };
