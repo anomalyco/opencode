@@ -3,7 +3,7 @@ import { $ } from "bun"
 import fs from "fs/promises"
 import path from "path"
 import { and, eq, isNull } from "drizzle-orm"
-import { Context, Effect, Exit, Fiber, Layer, Queue, Scope, Stream } from "effect"
+import { Context, Effect, Exit, Fiber, Layer, Logger, Queue, Scope, Stream } from "effect"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { AbsolutePath } from "@opencode/core/schema"
@@ -161,6 +161,26 @@ describe.concurrent("Worktree", () => {
           { directory: abs(yield* Effect.promise(() => fs.realpath(linked))), strategy: "git" },
         ].toSorted((a, b) => a.directory.localeCompare(b.directory)),
       )
+    }),
+  )
+
+  it.live("refreshes a project outside any Git repository without discovery warnings", () =>
+    Effect.gen(function* () {
+      const input = yield* setup()
+      yield* Effect.promise(() => fs.rm(path.join(input.root.path, ".git"), { recursive: true, force: true }))
+      const worktree = yield* fixtureWorktree()
+      const warnings: unknown[] = []
+
+      yield* worktree
+        .refresh()
+        .pipe(
+          Effect.provide(
+            Logger.layer([Logger.make((entry) => entry.logLevel === "Warn" && warnings.push(entry.message))]),
+          ),
+        )
+
+      expect(warnings).toEqual([])
+      expect(yield* stored(input.projectID)).toEqual([{ directory: input.sourceDirectory, strategy: null }])
     }),
   )
 
