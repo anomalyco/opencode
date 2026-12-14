@@ -7,6 +7,7 @@
 //! `selectors`, `cssparser`, and `phf`.
 
 mod dom_lite;
+mod entities;
 mod parse;
 mod style;
 

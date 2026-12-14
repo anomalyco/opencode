@@ -204,6 +204,8 @@ fn run_single_attempt(
 
     let mut cmd = Command::new(curl_program());
     cmd.args([
+        "-q",
+        "--globoff",
         "--proto",
         "=https",
         "--proto-redir",
