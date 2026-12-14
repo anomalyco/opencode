@@ -465,8 +465,8 @@ fn a_rejected_key_shows_the_error_and_stays() {
     kit.wait_for("Connect Anthropic");
     kit.app.type_text("bad");
     kit.app.press("return");
-    kit.wait_for("Invalid API key");
-    assert!(kit.tui.dialogs.is_open());
+    let shown = kit.wait_for("Invalid API key");
+    assert!(!shown.contains("BadRequest") && kit.tui.dialogs.is_open(), "{shown}");
     assert_eq!(
         kit.writes(),
         [write("POST", &format!("/api/integration/anthropic/connect/key?{QUERY}"), json!({ "key": "bad" }))]

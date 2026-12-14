@@ -646,7 +646,7 @@ impl Manage {
                 match result {
                     // The active account comes first; the marker follows the reloaded list.
                     Ok(()) => local.load_integrations(),
-                    Err(error) => local.toasts.error(error.to_string()),
+                    Err(error) => local.toasts.error(error.tui_message()),
                 }
             }),
         );
@@ -677,7 +677,7 @@ impl Manage {
                                 flow.local.load_integrations();
                                 manage(&flow, members, choices);
                             }
-                            Err(error) => flow.local.toasts.error(error.to_string()),
+                            Err(error) => flow.local.toasts.error(error.tui_message()),
                         },
                     );
                 });
@@ -731,7 +731,7 @@ impl Manage {
                         local.toasts.show(ToastOptions::new(Variant::Success, done));
                         local.dialogs.clear();
                     }
-                    Err(error) => local.toasts.error(error.to_string()),
+                    Err(error) => local.toasts.error(error.tui_message()),
                 }
             }),
         );
@@ -832,7 +832,7 @@ fn key_prompt(flow: &Flow, integration: IntegrationInfo, title: String, answer: 
                 flow.clone().spawn(async move { client.integration_connect_key(&input).await }, move |result| {
                     match result {
                         Ok(()) => connected(&flow, &integration),
-                        Err(error) => set_error(error.to_string()),
+                        Err(error) => set_error(error.tui_message()),
                     }
                 });
             });
@@ -899,7 +899,7 @@ fn external_starting(
     let flow = flow.clone();
     flow.clone().spawn(async move { client.integration_connect_external(&input).await }, move |result| match result {
         Ok(()) => connected(&flow, &integration),
-        Err(error) => flow.fail(error.to_string()),
+        Err(error) => flow.fail(error.tui_message()),
     });
 }
 
@@ -925,7 +925,7 @@ fn oauth_starting(
         let attempt = match result {
             Ok(output) => output.data,
             Err(_) if closed.get() => return,
-            Err(error) => return flow.fail(error.to_string()),
+            Err(error) => return flow.fail(error.tui_message()),
         };
         let oauth = Rc::new(Oauth {
             flow: flow.clone(),
@@ -1107,7 +1107,7 @@ impl Oauth {
                     let (error, app) = (error.clone(), me.flow.local.app.clone());
                     me.flow.spawn(async move { client.integration_oauth_complete(&input).await }, move |result| {
                         if let Err(cause) = result {
-                            error.set_text(cause.to_string());
+                            error.set_text(cause.tui_message());
                             error.visible(true);
                             app.request_redraw();
                         }
@@ -1170,7 +1170,7 @@ impl Oauth {
                                 me.settled.set(true);
                                 connected(&me.flow, &me.integration);
                             }
-                            Err(error) => set_error(error.to_string()),
+                            Err(error) => set_error(error.tui_message()),
                         },
                     );
                 }));
@@ -1335,7 +1335,7 @@ fn command_starting(flow: &Flow, integration: IntegrationInfo, method: Integrati
         let attempt = match result {
             Ok(output) => output.data,
             Err(_) if closed.get() => return,
-            Err(error) => return flow.fail(error.to_string()),
+            Err(error) => return flow.fail(error.tui_message()),
         };
         let command = Rc::new(Command {
             flow: flow.clone(),
@@ -1491,7 +1491,7 @@ fn connected(flow: &Flow, integration: &IntegrationInfo) {
         let local = &flow.local;
         if let Err(error) = result {
             log::warn!("integration catalog: {error}");
-            local.toasts.error(error.to_string());
+            local.toasts.error(error.tui_message());
             return;
         }
         // Says who signed in. A connection nothing named is labeled after the integration, which the message already

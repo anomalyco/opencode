@@ -527,7 +527,7 @@ impl Connect {
                         state.render();
                         state.poll(output.data.attempt_id);
                     }
-                    Err(error) if !state.closed.get() => state.fail(error.to_string()),
+                    Err(error) if !state.closed.get() => state.fail(error.tui_message()),
                     Err(_) => {}
                 }
             }),
@@ -582,7 +582,7 @@ impl Connect {
                     return;
                 }
                 if let Err(error) = result {
-                    return state.fail(error.to_string());
+                    return state.fail(error.tui_message());
                 }
                 if !state.valid() {
                     return invalid();
