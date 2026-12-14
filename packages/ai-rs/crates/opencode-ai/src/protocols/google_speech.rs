@@ -25,7 +25,7 @@ use crate::transport::sse::{SseOptions, SseStream};
 
 const DEFAULT_SAMPLE_RATE: u32 = 24000;
 
-/// Typed provider-native `generationConfig` options for Google Speech; unknown keys pass through.
+/// Typed provider-native `generationConfig` options for Google Speech. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GoogleSpeechOptions {
     /// Sampling temperature controlling randomness.

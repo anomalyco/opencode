@@ -1,7 +1,7 @@
 //! Always-allow needs confirmation; rejection offers a reason field.
 
 use opencode_api::generated::{PermissionReply, PermissionRequest};
-use opencode_ui::permission::{Presentation, always_lines, presentation};
+use opencode_tui_ui::permission::{Presentation, always_lines, presentation};
 
 use super::scroll::Scroller;
 use crate::prelude::*;
@@ -347,7 +347,7 @@ pub fn paint(app: &App, root: &View, body: &Body<'_>) -> Painted {
                 let syntax = body.run.syntax.clone().unwrap_or_default();
                 let filetype = info.file.as_deref().and_then(crate::tools::filetype);
                 let look = crate::tools::diff_look(&body.run.block, theme.text);
-                let diff = opencode_ui::diff::view_with(
+                let diff = opencode_tui_ui::diff::view_with(
                     app,
                     &look,
                     &syntax,
@@ -364,7 +364,7 @@ pub fn paint(app: &App, root: &View, body: &Body<'_>) -> Painted {
         } else if let Some(patch) = &info.patch {
             match &body.run.syntax {
                 Some(syntax) => {
-                    opencode_ui::grammars::register();
+                    opencode_tui_ui::grammars::register();
                     let code = opentui::widget::Code::new(app)
                         .fg(theme.muted)
                         .syntax_theme(syntax.clone())
@@ -385,7 +385,7 @@ pub fn paint(app: &App, root: &View, body: &Body<'_>) -> Painted {
             // A shell command draws as a highlighted command line; without a syntax theme, as plain lines.
             match (&info.command, &body.run.command_syntax) {
                 (Some(command), Some(syntax)) => {
-                    let row = opencode_ui::code::command(app, syntax, theme.muted, theme.text, command);
+                    let row = opencode_tui_ui::code::command(app, syntax, theme.muted, theme.text, command);
                     content.add(&row.width(Length::percent(100.0)).shrink(0.0));
                 }
                 _ => {

@@ -1,4 +1,4 @@
-//! Cloudflare Workers AI provider (`cloudflare_workers_ai::provider(config)`).
+//! Cloudflare Workers AI provider ([`CloudflareWorkersAi`]).
 //!
 //! Port of `packages/ai/src/providers/cloudflare-workers-ai.ts`: serves OpenAI-compatible Chat
 //! Completions on `/client/v4/accounts/{account}/ai/v1` with `require_assistant_content: true`.

@@ -52,15 +52,6 @@ const CONTINUATION: &str = "requires_continuation";
 // Matches Google's GenAI SDKs (Python, JS, and Go).
 const MAX_STREAM_RECONNECTS_WITHOUT_PROGRESS: usize = 3;
 
-pub const NATIVE_KEYS: &[&str] = &[
-    "previousInteractionId",
-    "store",
-    "thinkingLevel",
-    "thinkingSummaries",
-    "serviceTier",
-    "safetySettings",
-];
-
 const OFFICE_DOCUMENT_MIME_TYPES: &[&str] = &[
     "application/msword",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -74,7 +65,7 @@ const OFFICE_DOCUMENT_MIME_TYPES: &[&str] = &[
     "application/vnd.oasis.opendocument.spreadsheet",
 ];
 
-/// Typed provider-native options for Google Interactions; unknown keys pass through unchanged.
+/// Typed provider-native options for Google Interactions. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct GoogleInteractionsOptions {
@@ -163,10 +154,6 @@ impl LanguageProtocol for GoogleInteractionsProtocol {
 
     fn path(&self) -> &'static str {
         "/interactions"
-    }
-
-    fn native_keys(&self) -> &'static [&'static str] {
-        NATIVE_KEYS
     }
 
     fn sanitizer(&self) -> Option<ToolSchemaSanitizer> {

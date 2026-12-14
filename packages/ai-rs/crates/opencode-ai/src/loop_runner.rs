@@ -1,4 +1,4 @@
-//! Multi-step agent tool loop (`ai::loop_stream`) and stream collector (`ai::collect`).
+//! Multi-step agent tool loop (`ai::agent_loop`) and stream collector (`EventStream::collect_loop`).
 //!
 //! Port of `packages/ai/src/loop.ts` and the loop/step orchestration in `packages/ai/src/text.ts`.
 
@@ -84,7 +84,7 @@ impl LoopOptions {
 }
 
 /// Folded result of [`crate::EventStream::collect_loop`] / [`crate::client::LoopCall::collect`]: every step
-/// of a `stream` or `loop_stream` folded into one plain value.
+/// of a `stream` or `agent_loop` folded into one plain value.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Collected {
     /// The final step's assistant message (same one the terminal `finish` carries).
@@ -422,7 +422,7 @@ enum CollectPhase {
     },
 }
 
-/// Fold a stream from `stream` or `loop_stream` into [`Collected`].
+/// Fold a stream from `stream` or `agent_loop` into [`Collected`].
 pub(crate) async fn collect_stream(mut stream: EventStream) -> Result<Collected> {
     let mut steps: Vec<TextResponse> = Vec::new();
     let mut messages: Vec<Message> = Vec::new();
@@ -736,7 +736,7 @@ enum StepStreamPhase {
     },
 }
 
-/// Explicit lifecycle state machine for `Client::loop_stream`.
+/// Explicit lifecycle state machine for `Client::agent_loop`.
 struct ActiveStep {
     request: Request,
     stream: EventStream,

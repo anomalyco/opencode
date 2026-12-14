@@ -23,7 +23,7 @@ const ID: &str = "openai-embeddings";
 const NAME: &str = "OpenAI Embeddings";
 pub const PATH: &str = "/embeddings";
 
-/// Typed native options for OpenAI `/embeddings`; unknown keys pass through unchanged.
+/// Typed options for OpenAI `/embeddings`. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OpenAiEmbeddingOptions {
     /// User.
@@ -157,10 +157,10 @@ impl EmbeddingProtocol for OpenAiEmbeddingsProtocol {
                         ));
                     }
                     let floats: Vec<f64> = bytes
-                        .chunks_exact(4)
-                        .map(|chunk| {
-                            f64::from(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
-                        })
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|chunk| f64::from(f32::from_le_bytes(*chunk)))
                         .collect();
                     embeddings.push(floats);
                 }

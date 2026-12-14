@@ -27,7 +27,7 @@ pub const DEFAULT_BASE_URL: &str = "https://api.assemblyai.com";
 pub const PATH: &str = "/v2/transcript";
 pub const UPLOAD_PATH: &str = "/v2/upload";
 
-/// Typed provider-native options for AssemblyAI Transcription; unknown keys pass through unchanged.
+/// Typed provider-native options for AssemblyAI Transcription. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AssemblyAiTranscriptionOptions {
     /// Keyterms prompt.
@@ -271,7 +271,12 @@ impl TranscriptionProtocol for AssemblyAiTranscriptionProtocol {
                 )
                 .with_http_context(http.clone())
             })?;
-            let status = parse_status(&route_id, &transcript, &raw, &http)?;
+            let status = match transcript.status.as_str() {
+                "queued" | "processing" | "completed" | "error" => {
+                    parse_status(&route_id, &transcript, &raw, &http)?
+                }
+                _ => JobStatus::Running { progress: None },
+            };
             Ok(StartedJob {
                 id: transcript.id,
                 status,

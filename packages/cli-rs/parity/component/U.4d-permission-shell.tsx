@@ -2,7 +2,7 @@
 // P-COMP fixtures of the permission prompt's shell command line: each command of the corpus below (written to
 // parity/fixtures/U.4d/corpus.json for Rust) in the real ShellCommand component ($ muted + <code filetype="bash">),
 // as the session prompt renders it, plus the wrapping command again at a narrow width so the row's shrink
-// behavior is compared. crates/ui/tests/all/permission_shell.rs compares opencode_ui::code::command with them.
+// behavior is compared. crates/ui/tests/all/permission_shell.rs compares opencode_tui_ui::code::command with them.
 import { mkdir } from "node:fs/promises"
 import { addDefaultParsers } from "@opentui/core"
 import parsers from "../../../tui/src/parsers-config"

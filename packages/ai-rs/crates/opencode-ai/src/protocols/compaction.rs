@@ -13,10 +13,10 @@ use crate::api::CompactionProtocol;
 use crate::classify::reported_code;
 use crate::error::{AiError, AiErrorReason, HttpContext, Result};
 use crate::protocols::openai_responses::{
-    OPENAI_RESPONSES_ADAPTER, OpenResponsesContinuationDriver, PATH, WEBSOCKET_PROTOCOL_HEADER,
-    WEBSOCKET_ROTATE_AFTER, encode_openai_responses_body, lower_conversation,
-    lower_openai_tool_entry, map_usage, provider_failure, resolve_freeform_tools, resolve_options,
-    to_ws_response_create,
+    OPENAI_RESPONSES_ADAPTER, OpenResponsesContinuationDriver, PATH, PERSISTENT_ITEMS,
+    WEBSOCKET_PROTOCOL_HEADER, WEBSOCKET_ROTATE_AFTER, encode_openai_responses_body,
+    lower_conversation, lower_openai_tool_entry, map_usage, persistent_reasoning_deadline,
+    provider_failure, resolve_freeform_tools, resolve_options, to_ws_response_create,
 };
 use crate::protocols::shared::{
     fold_tool_updates, join_url, mint_item_id, prompt_cache_key, strip_effort_updates,
@@ -37,7 +37,7 @@ use crate::transport::{
     BoxFuture, HttpMiddleware, HttpRequest, RequestExecutor, WebSocketHandshake, WebSocketOptions,
 };
 
-/// Allowed top-level wire keys on `POST /responses/compact` before unknown `native` pass-through.
+/// Allowed top-level wire keys on `POST /responses/compact` before lowered `ProviderOptions` keys.
 const COMPACT_ALLOWED_KEYS: &[&str] = &[
     "model",
     "input",
@@ -109,14 +109,27 @@ async fn execute_endpoint_compaction(
     })?;
 
     // Standalone `/compact` rejects effort updates and keeps every tool in top-level `tools`.
+    let persistent = persistent_reasoning_deadline(&request.native)?;
     let folded = fold_tool_updates(strip_effort_updates(request));
     let custom = resolve_freeform_tools(&folded);
-    let input = lower_conversation(&folded, true, false, &custom)?;
+    let mut input = lower_conversation(&folded, true, false, &custom)?;
+    if persistent.is_none() {
+        input.retain(|item| {
+            !item
+                .get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|ty| PERSISTENT_ITEMS.contains(&ty))
+        });
+    }
     let options = resolve_options(&request.native);
 
-    let mut lowered_tools = Vec::with_capacity(folded.tools.len());
+    let mut lowered_tools =
+        Vec::with_capacity(folded.tools.len() + usize::from(persistent.is_some()));
     for entry in &folded.tools {
         lowered_tools.push(lower_openai_tool_entry(entry, &custom)?);
+    }
+    if persistent.is_some() {
+        lowered_tools.push(json!({ "type": "clock" }));
     }
 
     let mut candidate = Map::new();
@@ -129,11 +142,19 @@ async fn execute_endpoint_compaction(
         candidate.insert("service_tier".into(), Value::String(tier.clone()));
     }
     let mut reasoning = Map::new();
-    if let Some(effort) = &options.reasoning_effort {
+    if persistent.is_none()
+        && let Some(effort) = &options.reasoning_effort
+    {
         reasoning.insert("effort".into(), Value::String(effort.as_str().to_owned()));
     }
     if let Some(summary) = &options.reasoning_summary {
         reasoning.insert("summary".into(), Value::String(summary.clone()));
+    }
+    if let Some(deadline) = &persistent {
+        reasoning.insert(
+            "experimental".into(),
+            json!({ "persistent": { "deadline": deadline } }),
+        );
     }
     if !reasoning.is_empty() {
         candidate.insert("reasoning".into(), Value::Object(reasoning));
@@ -206,10 +227,11 @@ async fn execute_endpoint_compaction(
     for (k, v) in request.model.headers() {
         http_req.set_header(k.clone(), v.clone());
     }
-    if let Some((auth_header, auth_value)) = request
+    for (auth_header, auth_value) in request
         .model
         .auth()
-        .resolve(request.model.provider(), request.api_key.as_ref())?
+        .resolve_async(request.model.provider(), request.api_key.as_ref())
+        .await?
     {
         http_req.set_header(auth_header, auth_value);
     }
@@ -607,10 +629,11 @@ async fn execute_trigger_compaction(
     for (k, v) in request.model.headers() {
         http_req.set_header(k.clone(), v.clone());
     }
-    if let Some((auth_header, auth_value)) = request
+    for (auth_header, auth_value) in request
         .model
         .auth()
-        .resolve(request.model.provider(), request.api_key.as_ref())?
+        .resolve_async(request.model.provider(), request.api_key.as_ref())
+        .await?
     {
         http_req.set_header(auth_header, auth_value);
     }

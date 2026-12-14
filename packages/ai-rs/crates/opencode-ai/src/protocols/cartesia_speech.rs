@@ -33,7 +33,7 @@ pub const SSE_PATH: &str = "/tts/sse";
 const DEFAULT_SAMPLE_RATE: u32 = 44100;
 const DEFAULT_BIT_RATE: u32 = 128000;
 
-/// Typed provider-native options for Cartesia Speech; unknown keys pass through unchanged.
+/// Typed provider-native options for Cartesia Speech. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CartesiaSpeechOptions {
     /// Sample rate.

@@ -141,7 +141,16 @@ const SourceProvider = Schema.Struct({
 
 // The model types opencode keeps. Only chat models are offered for sessions; the others are listed by type, realtime
 // ones that answer in speech also as voice models.
-const TYPES: readonly string[] = ["chat", "decision", "image", "video", "realtime", "embedding", "transcription"]
+const TYPES: readonly string[] = [
+  "chat",
+  "decision",
+  "image",
+  "video",
+  "realtime",
+  "embedding",
+  "transcription",
+  "speech",
+]
 
 const ContextCondition = Schema.Struct({ gt: Schema.optional(Schema.Finite), gte: Schema.optional(Schema.Finite) })
 const decodeModel = Schema.decodeUnknownResult(SourceModel)
@@ -172,13 +181,18 @@ export type Snapshot = {
   readonly speeds?: readonly Model.Info[]
   readonly voices?: readonly VoiceModel[]
   readonly environment: readonly string[]
-  /** On `openai` only: the model IDs (modes included) each ChatGPT subscription sign-in can use; see `OPENAI_SUBSCRIPTIONS`. */
-  readonly subscriptions?: Readonly<Record<string, readonly string[]>>
+  /** On `openai` only: models and modes for each ChatGPT subscription sign-in. */
+  readonly subscriptions?: Readonly<Record<string, readonly SubscriptionModel[]>>
+}
+
+type SubscriptionModel = {
+  readonly id: string
+  readonly modalities?: Pick<Model.Capabilities, "input" | "output">
 }
 
 // Temporary stopgap until the official v2 models.dev API, which returns these by default: the ChatGPT subscription
 // sign-ins (Codex, Sign in with ChatGPT) serve a subset of OpenAI's models. models.dev lists each as a provider it hides
-// unless asked for. They never become providers here: their model IDs are attached to `openai`, for that sign-in's
+// unless asked for. They never become providers here: their models are attached to `openai`, for that sign-in's
 // plugin to read (see plugin/provider/openai-subscription-models.ts).
 const OPENAI_SUBSCRIPTIONS = ["openai-codex", "openai-chatgpt"]
 const Subscription = Schema.Struct({
@@ -186,13 +200,13 @@ const Subscription = Schema.Struct({
     Schema.String,
     Schema.Struct({
       id: Schema.String,
-      experimental: Schema.optional(
-        Schema.Struct({ modes: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)) }),
-      ),
+      modalities: Schema.optional(Schema.Unknown),
+      experimental: SourceModel.fields.experimental,
     }),
   ),
 })
 const decodeSubscription = Schema.decodeUnknownOption(Subscription)
+const decodeModalities = Schema.decodeUnknownOption(SourceModel.fields.modalities)
 
 type Route = {
   readonly protocol: string
@@ -238,11 +252,15 @@ const normalize = Effect.fnUntraced(function* (catalog: Record<string, unknown>,
     OPENAI_SUBSCRIPTIONS.flatMap((id) => {
       const list = Option.getOrUndefined(decodeSubscription(source[id]))
       if (!list) return []
-      const ids = Object.values(list.models).flatMap((model) => [
-        model.id,
-        ...Object.keys(model.experimental?.modes ?? {}).map((mode) => `${model.id}-${mode}`),
-      ])
-      return [[id, ids]]
+      const models = Object.values(list.models).flatMap((model) => {
+        const values = Option.getOrUndefined(decodeModalities(model.modalities))
+        const modalities = values && modelModalities(values)
+        return [
+          { id: model.id, modalities },
+          ...Object.keys(model.experimental?.modes ?? {}).map((mode) => ({ id: `${model.id}-${mode}`, modalities })),
+        ]
+      })
+      return [[id, models]]
     }),
   )
   const snapshots = Object.values(source).flatMap((value) => {
@@ -406,21 +424,24 @@ function route(
     if (!protocol || !api) return undefined
     return { protocol, ...(api.base_url ? { baseURL: api.base_url } : {}) }
   }
-  // A transcription model names the transcription protocol of its `transcriptions` API
-  // (`protocols/openai-transcription`), which isn't a provider package: it's kept for the model's caller to load.
+  // A transcription model runs through its `transcriptions` API's entrypoint (`providers/<P>/transcriptions`), and is
+  // skipped when this build can't load one.
   if (model.type === "transcription") {
-    const api = apis.find(([protocol, entry]) => protocol === "transcriptions" && entry.sdk?.opencodeai)?.[1]
-    if (!api?.sdk?.opencodeai) return undefined
+    const [, api, opencodeai] =
+      apis.find(([protocol, , opencodeai]) => protocol === "transcriptions" && opencodeai) ?? []
+    if (!api || !opencodeai) return undefined
     return {
       protocol: "transcriptions",
-      package: api.sdk.opencodeai,
+      package: opencodeai,
       ...(api.base_url ? { baseURL: api.base_url } : {}),
     }
   }
+  // An entrypoint is named for its type's plural, but speech is its own plural (`providers/<P>/speech`).
+  const suffix = model.type === "speech" ? "/speech" : `/${model.type}s`
   const eligible = ([, entry, opencodeai]: (typeof apis)[number]) =>
     model.type === "chat"
       ? opencodeai || entry.sdk?.aisdk
-      : opencodeai?.endsWith(`/${model.type}s`) ||
+      : opencodeai?.endsWith(suffix) ||
         (model.type === "image" && opencodeai !== undefined && INTERACTIONS_IMAGE_PACKAGES.has(opencodeai))
   const preferred = recommended ? apis.find((api) => api[0] === model.recommended_api && eligible(api)) : undefined
   const [protocol, api, opencodeai] = preferred ?? apis.find(eligible) ?? []
@@ -637,7 +658,11 @@ function withPromotions(cases: readonly DateCase[]): DateCase[] {
   })
 }
 
-const nextDay = (day: string) => new Date(Date.parse(`${day}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10)
+// models.dev dates are unvalidated strings: one that isn't a day, or whose next day is past the last Date, has none.
+const nextDay = (day: string) => {
+  const next = new Date(Date.parse(`${day}T00:00:00Z`) + 86_400_000)
+  return Number.isNaN(next.getTime()) ? undefined : next.toISOString().slice(0, 10)
+}
 
 // A model's own price for a while ("half price until December"). Its price here stays the base price, as it always
 // has; the promotion says what models.dev charges against it, and until when.
@@ -740,8 +765,8 @@ function modality(value: string) {
   return kind === "text" || kind === "image" || kind === "audio" || kind === "video" ? kind : value
 }
 
-function modalities(values: readonly string[]) {
-  return [...new Set(values.map(modality))]
+function modelModalities(values: SourceModel["modalities"]) {
+  return { input: [...new Set(values.input.map(modality))], output: [...new Set(values.output.map(modality))] }
 }
 
 function modelInfo(
@@ -785,8 +810,7 @@ function modelInfo(
     capabilities: {
       tools: model.capabilities.tools.supported,
       ...(source.route.freeform && { freeform: source.route.freeform }),
-      input: modalities(model.modalities.input),
-      output: modalities(model.modalities.output),
+      ...modelModalities(model.modalities),
       temperature: model.capabilities.temperature,
     },
     variants: [...(input.variants ?? [])],
@@ -976,9 +1000,10 @@ const bundledSnapshot = Effect.suspend(() => {
 })
 
 // Versioned so an entry cached for another catalog query or format is never read: v1 was the v1 API, v2 had no
-// realtime models, v3 no embedding or transcription models, v4 stored raw JSON bodies, v5 had no speeds, v6 no promotions.
+// realtime models, v3 no embedding or transcription models, v4 stored raw JSON bodies, v5 had no speeds, v6 no promotions,
+// v7 only stored subscription model IDs.
 const cacheKey = (source: string) =>
-  source === defaultSource ? "models-dev:v7:catalog" : `models-dev:v7:catalog:${Hash.fast(source)}`
+  source === defaultSource ? "models-dev:v8:catalog" : `models-dev:v8:catalog:${Hash.fast(source)}`
 
 export const bodyDigest = (text: string) => Hash.sha256(text)
 
@@ -1007,6 +1032,8 @@ export const layer = (options?: Options) =>
 
       const source = options?.url || defaultSource
       const fetch = options?.fetch ?? true
+      const background = fetch && !process.argv.includes("--get-yargs-completions")
+      const scope = yield* Effect.scope
       const useKV = !options?.file
       const userAgent = App.useragent(app)
       const key = cacheKey(source)
@@ -1016,8 +1043,8 @@ export const layer = (options?: Options) =>
 
       // Free the multi-MB rows cached under earlier keys.
       yield* Effect.forEach(
-        ["models-dev:", "models-dev:v2:", "models-dev:v3:", "models-dev:v4:", "models-dev:v5:", "models-dev:v6:"].map(
-          (prefix) => key.replace("models-dev:v7:", prefix),
+        ["", "v2:", "v3:", "v4:", "v5:", "v6:", "v7:"].map((version) =>
+          key.replace("models-dev:v8:", `models-dev:${version}`),
         ),
         (old) => Effect.andThen(kv.remove(old), kv.remove(`${old}:meta`)),
         { discard: true },
@@ -1044,10 +1071,18 @@ export const layer = (options?: Options) =>
 
       const loadFromCache = Effect.fnUntraced(function* () {
         if (!useKV) return
-        const value = yield* kv.get(key)
-        if (value === undefined) return
+        const value = yield* kv.get(key, { onInvalid: null })
         const cached = Schema.decodeUnknownOption(Cache)(value)
-        if (Option.isNone(cached) || cached.value.version !== app.version) {
+        if (Option.isNone(cached)) {
+          const meta = yield* kv.get(metaKey)
+          if (value === undefined && meta === undefined) return
+          yield* evictCache()
+          // Startup refresh may already have trusted this metadata. Repair while serving the bundled snapshot.
+          if (meta !== undefined && background && options?.snapshot !== false)
+            yield* refresh(true).pipe(Effect.forkIn(scope))
+          return
+        }
+        if (cached.value.version !== app.version) {
           yield* evictCache()
           return
         }
@@ -1152,7 +1187,7 @@ export const layer = (options?: Options) =>
       const get = (speeds = false, promotions = false) =>
         cached.pipe(Effect.map((snapshots) => view(snapshots, speeds, promotions)))
 
-      const refresh = Effect.fn("ModelsDev.refresh")(function* (force = false) {
+      const refresh: Interface["refresh"] = Effect.fn("ModelsDev.refresh")(function* (force = false) {
         yield* lock
           .withPermit(
             Effect.gen(function* () {
@@ -1203,8 +1238,7 @@ export const layer = (options?: Options) =>
           )
       })
 
-      if (fetch && !process.argv.includes("--get-yargs-completions"))
-        yield* Effect.forkScoped(refresh().pipe(Effect.repeat(Schedule.spaced(ttl)), Effect.ignore))
+      if (background) yield* Effect.forkScoped(refresh().pipe(Effect.repeat(Schedule.spaced(ttl)), Effect.ignore))
 
       return Service.of({ get, refresh })
     }),

@@ -1,12 +1,12 @@
 use opencode_parity::{Fixture, compare, fixtures_dir};
-use opencode_ui::code;
-use opencode_ui::theme::{Catalog, ThemeMode};
+use opencode_tui_ui::code;
+use opencode_tui_ui::theme::{Catalog, ThemeMode};
 use opentui::prelude::*;
 use opentui::testing::TestApp;
 
 const CORPUS: &str = include_str!("../../../../parity/fixtures/U.4d/corpus.json");
 
-/// `opencode_ui::code::command` equals the TS `ShellCommand` (a muted `$` and `<code filetype="bash">`) cell for
+/// `opencode_tui_ui::code::command` equals the TS `ShellCommand` (a muted `$` and `<code filetype="bash">`) cell for
 /// cell: each command of the corpus at the fixture width, and the wrapping one again at a narrow width so the
 /// row's shrink behavior is compared, as parity/component/U.4d-permission-shell.tsx renders it.
 #[test]

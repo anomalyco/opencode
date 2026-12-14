@@ -136,7 +136,7 @@ pub struct ImageResponse {
     /// Token, modality, or billing usage reported by the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
-    /// Provider-native options or metadata (unknown keys pass through unchanged).
+    /// Provider-native metadata returned by or replayed to the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
     /// Warnings.
@@ -150,7 +150,7 @@ pub struct ImageFinishEvent {
     /// Token, modality, or billing usage reported by the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
-    /// Provider-native options or metadata (unknown keys pass through unchanged).
+    /// Provider-native metadata returned by or replayed to the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
     /// Warnings.

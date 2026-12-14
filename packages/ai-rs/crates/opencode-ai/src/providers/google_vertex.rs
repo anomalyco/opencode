@@ -1,4 +1,4 @@
-//! Google Vertex AI provider (`google_vertex::provider()`).
+//! Google Vertex AI provider ([`GoogleVertex`]).
 //!
 //! Port of `packages/ai/src/providers/google-vertex.ts` supporting all six Vertex language APIs:
 //! - `"generate-content"` (default): Gemini on Vertex (publisher models, tuned `endpoints/{id}`,
@@ -29,7 +29,9 @@ use crate::protocols::shared::{
     flatten_tools, json_number_f64, subtract_tokens, tool_call_from_json_text, tool_result_text,
     total_tokens, wrap_system_update,
 };
-use crate::protocols::{anthropic_messages, gemini, google_interactions, openai_chat};
+use crate::protocols::{
+    anthropic_messages, gemini, google_interactions, mistral_content, openai_chat,
+};
 use crate::provider::{AuthResolver, AuthSource, Model, ModelDefinition, Provider};
 use crate::schema::events::{
     EventStream, FinishEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent,
@@ -70,14 +72,6 @@ pub use crate::protocols::google_vertex_embed_content::GoogleVertexEmbeddingOpti
 #[cfg(feature = "embedding")]
 pub use crate::protocols::google_vertex_predict_embeddings::GoogleVertexPredictEmbeddingOptions;
 const VERTEX_ANTHROPIC_VERSION: &str = "vertex-2023-10-16";
-
-const VERTEX_GEMINI_NATIVE_KEYS: &[&str] = &[
-    "cachedContent",
-    "safetySettings",
-    "serviceTier",
-    "thinkingConfig",
-    "labels",
-];
 
 /// Compute the Vertex AI API hostname for `location`.
 pub(crate) fn vertex_host(location: &str) -> String {
@@ -312,7 +306,10 @@ impl GoogleVertexBuilder {
 
     /// Set API key.
     pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
-        self.api_key = Some(key.into());
+        let secret = key.into();
+        if !secret.expose().is_empty() {
+            self.api_key = Some(secret);
+        }
         self
     }
 
@@ -674,25 +671,11 @@ impl AuthResolver for VertexHybridAuth {
     ) -> BoxFuture<'a, Result<Vec<(String, String)>>> {
         Box::pin(async move {
             if let Some(key) = override_key {
-                let raw = key.expose();
-                if raw.trim().is_empty() {
-                    return Err(AiError::new(
-                        AiErrorReason::Authentication,
-                        "Explicit API key is empty",
-                    )
-                    .with_code(Some(format!("missing_{provider}_api_key"))));
-                }
+                let raw = crate::provider::validate_explicit_key(provider, key)?;
                 return Ok(vec![("x-goog-api-key".into(), raw.to_owned())]);
             }
             if let Some(key) = &self.express_key {
-                let raw = key.expose();
-                if raw.trim().is_empty() {
-                    return Err(AiError::new(
-                        AiErrorReason::Authentication,
-                        "Explicit API key is empty",
-                    )
-                    .with_code(Some(format!("missing_{provider}_api_key"))));
-                }
+                let raw = crate::provider::validate_explicit_key(provider, key)?;
                 return Ok(vec![("x-goog-api-key".into(), raw.to_owned())]);
             }
             self.oauth.resolve_async(provider, None).await
@@ -705,25 +688,11 @@ impl AuthResolver for VertexHybridAuth {
         override_key: Option<&Secret>,
     ) -> Result<Vec<(String, String)>> {
         if let Some(key) = override_key {
-            let raw = key.expose();
-            if raw.trim().is_empty() {
-                return Err(AiError::new(
-                    AiErrorReason::Authentication,
-                    "Explicit API key is empty",
-                )
-                .with_code(Some(format!("missing_{provider}_api_key"))));
-            }
+            let raw = crate::provider::validate_explicit_key(provider, key)?;
             return Ok(vec![("x-goog-api-key".into(), raw.to_owned())]);
         }
         if let Some(key) = &self.express_key {
-            let raw = key.expose();
-            if raw.trim().is_empty() {
-                return Err(AiError::new(
-                    AiErrorReason::Authentication,
-                    "Explicit API key is empty",
-                )
-                .with_code(Some(format!("missing_{provider}_api_key"))));
-            }
+            let raw = crate::provider::validate_explicit_key(provider, key)?;
             return Ok(vec![("x-goog-api-key".into(), raw.to_owned())]);
         }
         Ok(self.oauth.resolve(provider, None)?.into_iter().collect())
@@ -752,14 +721,6 @@ impl LanguageProtocol for VertexGeminiProtocol {
         } else {
             Cow::Owned(format!("/models/{model}:streamGenerateContent?alt=sse"))
         }
-    }
-
-    fn native_keys(&self) -> &'static [&'static str] {
-        VERTEX_GEMINI_NATIVE_KEYS
-    }
-
-    fn native_field(&self) -> Option<&'static str> {
-        Some("generationConfig")
     }
 
     fn extra_headers(
@@ -824,10 +785,6 @@ impl LanguageProtocol for VertexInteractionsProtocol {
 
     fn path(&self) -> &'static str {
         "/interactions"
-    }
-
-    fn native_keys(&self) -> &'static [&'static str] {
-        google_interactions::NATIVE_KEYS
     }
 
     fn extra_headers(
@@ -900,10 +857,6 @@ impl LanguageProtocol for VertexMessagesProtocol {
         Cow::Owned(format!("/{}:streamRawPredict", request.model.id()))
     }
 
-    fn native_keys(&self) -> &'static [&'static str] {
-        anthropic_messages::AnthropicMessagesProtocol.native_keys()
-    }
-
     fn fixed_headers(&self) -> &'static [(&'static str, &'static str)] {
         anthropic_messages::AnthropicMessagesProtocol.fixed_headers()
     }
@@ -947,18 +900,6 @@ impl LanguageProtocol for VertexMessagesProtocol {
 // 4. Vertex OpenAI Responses Protocol (`/responses`, stateless `store: false`)
 // =============================================================================
 
-const VERTEX_RESPONSES_NATIVE_KEYS: &[&str] = &[
-    "store",
-    "reasoningEffort",
-    "reasoningSummary",
-    "textVerbosity",
-    "serviceTier",
-    "parallelToolCalls",
-    "metadata",
-    "include",
-    "previousResponseId",
-];
-
 struct VertexResponsesProtocol;
 
 impl LanguageProtocol for VertexResponsesProtocol {
@@ -968,10 +909,6 @@ impl LanguageProtocol for VertexResponsesProtocol {
 
     fn path(&self) -> &'static str {
         "/responses"
-    }
-
-    fn native_keys(&self) -> &'static [&'static str] {
-        VERTEX_RESPONSES_NATIVE_KEYS
     }
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
@@ -1446,16 +1383,6 @@ impl LanguageProtocol for VertexResponsesProtocol {
 // 5. Vertex Mistral Chat Protocol (`:streamRawPredict`, omits `prompt_cache_key`)
 // =============================================================================
 
-const VERTEX_MISTRAL_NATIVE_KEYS: &[&str] = &[
-    "safePrompt",
-    "documentImageLimit",
-    "documentPageLimit",
-    "parallelToolCalls",
-    "reasoningEffort",
-    "promptMode",
-    "promptCacheKey",
-];
-
 fn normalize_mistral_tool_id(id: &str) -> String {
     let mut cleaned: String = id
         .chars()
@@ -1481,10 +1408,6 @@ impl LanguageProtocol for VertexMistralProtocol {
 
     fn path_for(&self, request: &Request) -> Cow<'static, str> {
         Cow::Owned(format!("/{}:streamRawPredict", request.model.id()))
-    }
-
-    fn native_keys(&self) -> &'static [&'static str] {
-        VERTEX_MISTRAL_NATIVE_KEYS
     }
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
@@ -1518,54 +1441,7 @@ impl LanguageProtocol for VertexMistralProtocol {
                         );
                     }
                 }
-                Message::User(user) => {
-                    if user
-                        .content
-                        .iter()
-                        .all(|p| matches!(p, UserContentPart::Text(_)))
-                    {
-                        let text: String = user
-                            .content
-                            .iter()
-                            .filter_map(|p| match p {
-                                UserContentPart::Text(t) => Some(t.text.as_str()),
-                                _ => None,
-                            })
-                            .collect();
-                        messages.push(json!({ "role": "user", "content": text }));
-                    } else {
-                        let mut parts = Vec::new();
-                        for p in &user.content {
-                            match p {
-                                UserContentPart::Text(t) => {
-                                    parts.push(json!({ "type": "text", "text": t.text }));
-                                }
-                                UserContentPart::Media(m) => {
-                                    let url = m.media.wire_url().ok_or_else(|| {
-                                        AiError::invalid_request(
-                                            "Mistral Chat requires inline media or a URL",
-                                        )
-                                    })?;
-                                    let mime = m.media.media_type.to_ascii_lowercase();
-                                    if mime.starts_with("image/") {
-                                        parts
-                                            .push(json!({ "type": "image_url", "image_url": url }));
-                                    } else if mime == "application/pdf" {
-                                        parts.push(
-                                            json!({ "type": "document_url", "document_url": url }),
-                                        );
-                                    } else {
-                                        return Err(AiError::invalid_request(format!(
-                                            "Mistral Chat does not support media type {}",
-                                            m.media.media_type
-                                        )));
-                                    }
-                                }
-                            }
-                        }
-                        messages.push(json!({ "role": "user", "content": parts }));
-                    }
-                }
+                Message::User(user) => messages.push(mistral_content::user(user)?),
                 Message::Assistant(assistant) => {
                     let mut text = String::new();
                     let mut tool_calls = Vec::new();
@@ -1602,7 +1478,7 @@ impl LanguageProtocol for VertexMistralProtocol {
                             "role": "tool",
                             "tool_call_id": normalize_mistral_tool_id(&tr.id),
                             "name": tr.name,
-                            "content": tool_result_text(tr),
+                            "content": mistral_content::tool(tr)?,
                         }));
                     }
                 }

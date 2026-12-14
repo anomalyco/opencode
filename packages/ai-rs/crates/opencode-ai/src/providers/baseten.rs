@@ -11,7 +11,7 @@ use crate::schema::options::NativeOptions;
 
 pub(crate) const DEFAULT_BASE_URL: &str = "https://inference.baseten.co/v1";
 
-/// Typed native options for Baseten System One decision requests; unknown keys pass through.
+/// Typed options for Baseten System One decision requests. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct BasetenDecisionOptions {
     /// Max len.

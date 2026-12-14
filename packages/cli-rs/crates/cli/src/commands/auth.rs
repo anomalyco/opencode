@@ -20,7 +20,7 @@ use opencode_api::generated::{
     IntegrationOauthStatusInput, LocationQueryInput, SessionMessageShellExit,
 };
 use opencode_api::js::{UrlError, number_to_string, parse_number, parse_url};
-use opencode_ui::form;
+use opencode_tui_ui::form;
 use opencode_util::{bail, err, error};
 use serde_json::{Value, json};
 
@@ -50,7 +50,7 @@ fn caught(result: error::Result<()>) -> error::Result<()> {
     if error.is::<Exit>() {
         return Err(error);
     }
-    eprintln!("{}", opencode_ui::terminal_text(&error_message(&error)));
+    eprintln!("{}", opencode_tui_ui::terminal_text(&error_message(&error)));
     Err(Exit(1).into())
 }
 
@@ -161,7 +161,7 @@ fn list(context: &Context, args: &AuthListArgs) -> error::Result<()> {
         .iter()
         .map(|(integration, source, kind)| format!("{}{}{kind}", pad_end(integration, width), pad_end(source, 28)))
         .collect();
-    print(&opencode_ui::terminal_text(&(lines.join("\n") + "\n")))
+    print(&opencode_tui_ui::terminal_text(&(lines.join("\n") + "\n")))
 }
 
 fn export(context: &Context, args: &AuthExportArgs) -> error::Result<()> {
@@ -1466,7 +1466,7 @@ impl std::fmt::Display for IntegrationChoice {
 /// label, ID, or category. Enter on an empty match asks again.
 pub(super) fn select_integration(choices: Vec<IntegrationChoice>, kind: &str) -> error::Result<String> {
     // `render_picker` draws the labels and hints itself, so they lose their control characters here.
-    let clean = |text: &str| opencode_ui::terminal_text(text).into_owned();
+    let clean = |text: &str| opencode_tui_ui::terminal_text(text).into_owned();
     let options = choices
         .into_iter()
         .map(|choice| IntegrationChoice {

@@ -107,6 +107,8 @@ pub mod minimax_images;
 pub mod minimax_video;
 #[cfg(feature = "mistral")]
 pub mod mistral_chat;
+#[cfg(any(feature = "mistral", feature = "google-vertex"))]
+pub(crate) mod mistral_content;
 #[cfg(any(
     feature = "alibaba",
     feature = "amazon-bedrock",
@@ -211,6 +213,8 @@ pub mod prepare;
     feature = "zai-coding-plan"
 ))]
 pub(crate) mod regional_shared;
+#[cfg(any(proto_open_responses, feature = "openai-responses"))]
+mod responses_reasoning;
 #[cfg(feature = "video")]
 pub mod seedance_video;
 pub mod shared;
@@ -228,6 +232,8 @@ pub mod venice_chat;
 pub mod xai_images;
 #[cfg(feature = "xai")]
 pub mod xai_responses;
+#[cfg(feature = "speech")]
+pub mod xai_speech;
 #[cfg(feature = "video")]
 pub mod xai_video;
 #[cfg(feature = "zai")]

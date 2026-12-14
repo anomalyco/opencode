@@ -124,6 +124,9 @@ type ServerEntry = {
   // The credential that authenticated this connection (null for anonymous, undefined before first selection).
   credentialID?: string | null
   registration?: State.Registration
+  // Set once the server connects: a remote server's 404 or 410 after that is a restart that forgot the session, not a
+  // server that's gone.
+  connected?: true
 }
 
 // Where a server's credentials live: its identity's for a server that uses one, otherwise its own integration's.
@@ -935,6 +938,7 @@ export const layer = (options?: Options) =>
             connected: Effect.gen(function* () {
               // Only skills the connection has yet to list still show the retained ones, until it lists them.
               const kept = McpLifecycle.retained(entry.phase)
+              entry.connected = true
               advance(entry, {
                 _tag: "Reset",
                 retained: kept && !entry.connection.skills ? { tools: [], skills: kept.skills } : undefined,
@@ -952,10 +956,12 @@ export const layer = (options?: Options) =>
                 const previous = McpLifecycle.retry(entry.phase)
                 const now = yield* Clock.currentTimeMillis
                 // A server that isn't there (a local command that doesn't exist, a URL that answers 404 or 410) is
-                // gone: it isn't retried, and its saved tools go with it. A first start that a remote server answered
-                // and refused would fail the same way again, as would one that needs auth or has an invalid config; a
-                // local process that exited, or a server that couldn't be reached for now, may come back.
-                const gone = refusal === "missing"
+                // gone: it isn't retried, and its saved tools go with it. Once a remote server has connected, a 404 is
+                // a restart: the new instance doesn't know the session, so it is retried and keeps its tools. A first
+                // start that a remote server answered and refused would fail the same way again, as would one that
+                // needs auth or has an invalid config; a local process that exited, or a server that couldn't be reached
+                // for now, may come back.
+                const gone = refusal === "missing" && !(entry.connected && remoteTarget(entry))
                 const kept = gone ? undefined : McpLifecycle.retained(entry.phase)
                 const nextRetry = gone
                   ? undefined

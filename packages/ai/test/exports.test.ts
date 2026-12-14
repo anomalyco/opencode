@@ -303,6 +303,7 @@ describe("public exports", () => {
       "inline",
     )
     expect(cartesia({ apiKey: "fixture" }).speech("sonic-3").api.name).toBe("cartesia-speech")
+    expect(xai({ apiKey: "fixture" }).speech("grok-tts").api.name).toBe("xai-speech")
     const aura = deepgram({ apiKey: "fixture" })
     expect(aura.speech("aura-2-thalia-en").api.name).toBe("deepgram-speech")
     expect(internal(aura.transcription("nova-3", { api: "deepgram-transcription" }).api).protocol.kind).toBe("inline")
@@ -325,6 +326,7 @@ describe("public exports", () => {
     expect(Object.keys(xai({ apiKey: "fixture" })).filter((key) => key !== "model")).toEqual([
       "image",
       "video",
+      "speech",
       "id",
       "apis",
       "models",

@@ -26,7 +26,7 @@ use crate::transport::ExecutedResponse;
 pub const DEFAULT_BASE_URL: &str = "https://api.elevenlabs.io";
 pub const PATH: &str = "/v1/text-to-speech";
 
-/// Typed provider-native options for ElevenLabs Speech; unknown keys pass through unchanged.
+/// Typed provider-native options for ElevenLabs Speech. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ElevenLabsSpeechOptions {
     /// Output format.

@@ -12,7 +12,7 @@ use opencode_local::cli_config::{Sidebar, TabsLayout};
 use opencode_local::serial::Serial;
 use opencode_local::storage::Storage;
 use opencode_plugin::{SlotInput, SlotMount, slot};
-use opencode_ui::toast::{ToastOptions, Variant};
+use opencode_tui_ui::toast::{ToastOptions, Variant};
 
 use crate::panel::{Host, Presentation};
 use crate::prelude::*;

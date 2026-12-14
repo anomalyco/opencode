@@ -84,6 +84,17 @@ describe("Api.with", () => {
     }),
   )
 
+  it.effect("merges query params and ignores explicit undefined fields across chained with calls", () =>
+    Effect.gen(function* () {
+      const base = ChatCompletions.with({ ...host, query: { "api-version": "2025-01-01" } })
+      const chained = base.with({ query: { trace: "1" } }).with({ baseURL: undefined, metadataKey: "custom" })
+      const calls = yield* send(ai.request({ model: model(chained), prompt: "hi" }))
+      expect(calls[0]?.url).toBe("https://api.deepseek.com/v1/chat/completions?api-version=2025-01-01&trace=1")
+      expect(chained.baseURL).toBe(host.baseURL)
+      expect(chained.metadataKey).toBe("custom")
+    }),
+  )
+
   it.effect("reads an effect base URL when the request is sent and fails on bad settings", () =>
     Effect.gen(function* () {
       const lazy = ChatCompletions.with({ ...host, baseURL: Effect.succeed("https://lazy.test/v1") })

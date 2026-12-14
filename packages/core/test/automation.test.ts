@@ -10,6 +10,7 @@ import { AutomationTable } from "@opencode/core/automation/sql"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Environment } from "@opencode/core/environment/index"
+import { Environments } from "@opencode/core/environments"
 import { Flag } from "@opencode/core/flag"
 import { Image } from "@opencode/core/image"
 import { Instance } from "@opencode/core/instance/service"
@@ -319,6 +320,10 @@ const automationLayer = AppNodeBuilder.build(
     Bus.node.replace(Bus.configured({ persist: true })),
     SessionExecution.node.replace(execution),
     LocationServiceMap.node.replace(locations),
+    // Virtual directories have nothing to check on disk.
+    Environments.node.replace(
+      Layer.mock(Environments.Service, { availability: () => Effect.succeed({ _tag: "Cold" }) }),
+    ),
   ],
 )
 const it = testEffect(automationLayer)
@@ -378,6 +383,7 @@ const pending = Database.Service.use(({ db }) =>
   db
     .select({ id: SessionInboxTable.id, sessionID: SessionInboxTable.session_id })
     .from(SessionInboxTable)
+    .where(eq(SessionInboxTable.type, "user"))
     .all()
     .pipe(Effect.orDie),
 )
@@ -481,6 +487,7 @@ describe("Automation", () => {
       yield* TestClock.adjust("150 seconds")
       yield* automations.tick
       expect(yield* pendingIDs).toEqual([])
+      expect(wakes).toEqual([])
 
       const resumed = yield* automations.resume(automation.id)
       expect(resumed.status).toBe("active")
@@ -590,13 +597,26 @@ describe("Automation", () => {
       ).toMatchObject({ reason: `Session ${otherID} is in another project` })
 
       // A target that moves away after creation pauses the automation rather than prompting outside the project.
+      const reason = `Target session ${otherID} moved to another project`
       yield* TestClock.adjust("1 minute")
       yield* automations.tick
       expect(yield* automations.get(automation.id)).toMatchObject({
         status: "paused",
         runCount: 1,
-        lastOutput: `Target session ${otherID} moved to another project`,
+        lastOutput: reason,
       })
+      yield* TestClock.adjust("1 minute")
+      yield* automations.tick
+      const sessions = yield* Session.Service
+      expect(yield* sessions.inbox(sessionID)).toMatchObject([
+        {
+          type: "synthetic",
+          payload: {
+            text: `Automation "nudge" (${automation.id}) paused: ${reason}`,
+          },
+        },
+      ])
+      expect(wakes).toEqual([otherID, sessionID])
     }),
   )
 
@@ -1445,6 +1465,15 @@ describe("Automation", () => {
         runCount: 0,
         lastOutput: "The session that authorized this automation's tools no longer exists",
       })
+      const sessions = yield* Session.Service
+      expect((yield* sessions.inbox(otherID)).filter((item) => item.type === "synthetic")).toMatchObject([
+        {
+          type: "synthetic",
+          payload: {
+            text: `Automation "targeted" (${targeted.id}) paused: Target session ${sessionID} no longer exists`,
+          },
+        },
+      ])
     }),
   )
 
@@ -2116,7 +2145,9 @@ describe("Automation", () => {
             sessionID,
             name: "note",
             trigger: every("1 minute"),
-            action: code(["// @input: note <<'EOF'", body, "EOF", "return { state: inputs.note }"].join("\n")),
+            action: code(
+              ["// @input: note <<'EOF'", body, "EOF", "return { state: { sessionID, note: inputs.note } }"].join("\n"),
+            ),
           },
           invocation,
         )
@@ -2126,7 +2157,10 @@ describe("Automation", () => {
         yield* TestClock.adjust("1 minute")
         yield* automations.tick
         expect(asked).toHaveLength(1)
-        expect(yield* automations.get(automation.id)).toMatchObject({ lastOutcome: "fired", state: body })
+        expect(yield* automations.get(automation.id)).toMatchObject({
+          lastOutcome: "fired",
+          state: { sessionID, note: body },
+        })
         expect(slack.posts).toEqual([])
       }),
     )
@@ -2385,7 +2419,8 @@ describe("Automation", () => {
         const automations = yield* setup()
         const sessions = yield* Session.Service
         agentRules = [...agentRules, { action: "subagent", resource: "helper", effect: "ask" }]
-        const nested = yield* sessions.create({ parentID: sessionID })
+        const middle = yield* sessions.create({ parentID: sessionID })
+        const nested = yield* sessions.create({ parentID: middle.id })
         const targets: Schema.Json[] = [
           { session: otherID },
           { subagent: "internal" },
@@ -2442,7 +2477,7 @@ describe("Automation", () => {
             runCount: 1,
             state: "before",
           })
-        expect((yield* automations.get(deep.id)).lastOutput).toBe("Subagent depth limit reached (1)")
+        expect((yield* automations.get(deep.id)).lastOutput).toBe("Subagent depth limit reached (2)")
         expect((yield* automations.get(blocked.id)).lastOutput).toBe(
           "Cannot start subagent helper: Permission denied: subagent",
         )
@@ -2456,8 +2491,10 @@ describe("Automation", () => {
         ])
         expect((yield* automations.get(rows[6]!.id)).lastOutput).toContain('Model "missing/model" is not available')
         expect(yield* pending).toEqual([])
-        expect(wakes).toEqual([])
-        expect((yield* sessions.list({ parentID: sessionID })).data.map((session) => session.id)).toEqual([nested.id])
+        expect(wakes.toSorted()).toEqual(
+          [sessionID, sessionID, sessionID, sessionID, sessionID, nested.id, denied.id].toSorted(),
+        )
+        expect((yield* sessions.list({ parentID: sessionID })).data.map((session) => session.id)).toEqual([middle.id])
         expect((yield* sessions.list({ parentID: nested.id })).data).toEqual([])
         expect((yield* sessions.list({ parentID: denied.id })).data).toEqual([])
       }),
@@ -2528,7 +2565,7 @@ describe("Automation", () => {
         yield* tick(automations)
         expect(slack.posts).toEqual(["checked"])
         expect(yield* pending).toEqual([])
-        expect(wakes).toEqual([])
+        expect(wakes).toEqual([sessionID])
       }),
     )
 
@@ -2575,7 +2612,7 @@ describe("Automation", () => {
         wakes.length = 0
         yield* TestClock.adjust("5 minutes")
         yield* automations.tick
-        expect(wakes).toEqual([])
+        expect(wakes).toEqual([sessionID])
         expect(yield* pending).toEqual(item)
         expect(yield* automations.get(automation.id)).toMatchObject({
           status: "paused",

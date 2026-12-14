@@ -1,4 +1,4 @@
-import { Duration, Schema, Struct } from "effect"
+import { Duration, Option, Schema, Struct } from "effect"
 import type { MaxTokensField } from "@opencode/schema/model-compatibility"
 import type { Api } from "../api.js"
 import type { ApiKeyInput } from "../secret.js"
@@ -164,38 +164,89 @@ export const timeoutConfig = <Time extends Duration.Input>(
 
 const DEFAULT_HTTP_TIMEOUT = Duration.millis(DEFAULT_HTTP_TIMEOUT_MS)
 const DEFAULT_CHUNK_TIMEOUT = Duration.millis(DEFAULT_CHUNK_TIMEOUT_MS)
+export const DEFAULT_TIMEOUTS: Timeouts = {
+  total: Duration.infinity,
+  headers: DEFAULT_HTTP_TIMEOUT,
+  chunk: DEFAULT_CHUNK_TIMEOUT,
+}
+
+const DURATION_FIELDS = new Set([
+  "weeks",
+  "days",
+  "hours",
+  "minutes",
+  "seconds",
+  "milliseconds",
+  "microseconds",
+  "nanoseconds",
+])
+const TIMEOUT_CONFIG_FIELDS = new Set(["total", "headers", "chunk"])
+
+const isFiniteNonNegative = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value) && value >= 0
+
+const parseDurationObject = (value: Record<string, unknown>): Option.Option<Duration.Duration> => {
+  const entries = Object.entries(value)
+  if (entries.length === 0) return Option.none()
+  const valid = entries.every(
+    ([key, item]) => DURATION_FIELDS.has(key) && (item === undefined || isFiniteNonNegative(item)),
+  )
+  if (!valid) return Option.none()
+  return Duration.fromInput(value as Duration.DurationObject)
+}
+
+const parseTimeoutValue = (value: unknown, fallback: Duration.Duration): Option.Option<Duration.Duration> => {
+  if (value === undefined) return Option.some(fallback)
+  if (value === false) return Option.some(Duration.infinity)
+  if (typeof value === "number") return isFiniteNonNegative(value) ? Option.some(Duration.millis(value)) : Option.none()
+  if (typeof value === "bigint") return value >= 0n ? Option.some(Duration.nanos(value)) : Option.none()
+  if (typeof value === "string") {
+    const parsed = Duration.fromInput(value as Duration.Input)
+    return Option.isSome(parsed) && Duration.isGreaterThanOrEqualTo(parsed.value, Duration.zero)
+      ? parsed
+      : Option.none()
+  }
+  if (Duration.isDuration(value))
+    return Duration.isGreaterThanOrEqualTo(value, Duration.zero) ? Option.some(value) : Option.none()
+  if (Array.isArray(value)) {
+    if (value.length !== 2 || !isFiniteNonNegative(value[0]) || !isFiniteNonNegative(value[1])) return Option.none()
+    return Duration.fromInput([value[0], value[1]])
+  }
+  if (isRecord(value)) return parseDurationObject(value)
+  return Option.none()
+}
 
 /**
- * Decode a `RequestTimeout` into the `Duration` of each phase. Unlike headers and chunks, `total` has no default, and a
- * zero `total` means no whole-request limit, as it always has.
+ * Parse a `RequestTimeout` into the `Duration` of each phase, rejecting malformed, negative, or non-finite values.
+ * Unlike headers and chunks, `total` has no default, and a zero `total` means no whole-request limit, as it always has.
  */
-export const decodeTimeouts = (timeout: RequestTimeout | undefined): Timeouts => {
-  const config = timeoutConfig(timeout)
-  const total = decodeTimeout(config.total, Duration.infinity)
-  return {
-    total: Duration.isZero(total) ? Duration.infinity : total,
-    headers: decodeTimeout(config.headers, DEFAULT_HTTP_TIMEOUT),
-    chunk: decodeTimeout(config.chunk, DEFAULT_CHUNK_TIMEOUT),
-  }
+export const parseTimeouts = (timeout: unknown): Option.Option<Timeouts> => {
+  if (timeout === undefined) return Option.some(DEFAULT_TIMEOUTS)
+  const config: TimeoutConfig<unknown> = isTimeoutConfig(timeout as RequestTimeout)
+    ? (timeout as TimeoutConfig<unknown>)
+    : { total: timeout }
+  const total = parseTimeoutValue(config.total, Duration.infinity)
+  const headers = parseTimeoutValue(config.headers, DEFAULT_HTTP_TIMEOUT)
+  const chunk = parseTimeoutValue(config.chunk, DEFAULT_CHUNK_TIMEOUT)
+  if (Option.isNone(total) || Option.isNone(headers) || Option.isNone(chunk)) return Option.none()
+  return Option.some({
+    total: Duration.isZero(total.value) ? Duration.infinity : total.value,
+    headers: headers.value,
+    chunk: chunk.value,
+  })
 }
 
 /** Decode one time option: `fallback` when unset, `Duration.infinity` when `false`. */
-export const decodeTimeout = (timeout: Duration.Input | false | undefined, fallback: Duration.Duration) => {
-  if (timeout === undefined) return fallback
-  if (timeout === false) return Duration.infinity
-  return Duration.fromInputUnsafe(timeout)
-}
-
-const DURATION_FIELDS = ["weeks", "days", "hours", "minutes", "seconds", "milliseconds", "microseconds", "nanoseconds"]
+export const decodeTimeout = (timeout: Duration.Input | false | undefined, fallback: Duration.Duration) =>
+  Option.getOrThrowWith(parseTimeoutValue(timeout, fallback), () => new Error(`Invalid timeout: ${String(timeout)}`))
 
 // A `Duration`, a `[seconds, nanos]` tuple and a `Duration.DurationObject` are objects too.
 const isTimeoutConfig = <Time extends Duration.Input>(
   timeout: RequestTimeout<Time> | undefined,
 ): timeout is TimeoutConfig<Time> =>
-  typeof timeout === "object" &&
-  !Array.isArray(timeout) &&
+  isRecord(timeout) &&
   !Duration.isDuration(timeout) &&
-  !DURATION_FIELDS.some((field) => field in timeout)
+  Object.keys(timeout).every((key) => TIMEOUT_CONFIG_FIELDS.has(key))
 
 const last = <A>(values: ReadonlyArray<A | undefined>) => values.findLast((value) => value !== undefined)
 

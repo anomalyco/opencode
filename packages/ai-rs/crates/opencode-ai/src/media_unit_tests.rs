@@ -619,6 +619,259 @@ async fn generation_surfaces_route_failure_and_streams_progress_then_result() {
     assert_eq!(events[2], json!("done"));
 }
 
+async fn drop_after_notify<F: std::future::Future + Unpin>(
+    mut fut: F,
+    signal: &tokio::sync::Notify,
+) {
+    let notified = signal.notified();
+    tokio::pin!(notified);
+    tokio::select! {
+        _ = &mut fut => panic!("future should still be pending before drop"),
+        _ = &mut notified => {}
+    }
+    drop(fut);
+}
+
+#[tokio::test]
+async fn generation_wait_drop_cancels_upstream_and_bounds_hung_cancel() {
+    use tokio::sync::Notify;
+
+    let clock = ManualClock::new();
+    let clock_arc: Arc<dyn Clock> = Arc::new(clock.clone());
+    let polled = Arc::new(Notify::new());
+    let cancel_called = Arc::new(Notify::new());
+    let cancels = Arc::new(AtomicUsize::new(0));
+    let (p, c_notify, c_count) = (polled.clone(), cancel_called.clone(), cancels.clone());
+
+    let route = GenerationRoute::new(
+        move || {
+            p.notify_one();
+            Box::pin(async { Ok(GenerationStatus::Running { progress: None }) })
+        },
+        || Box::pin(async { Ok("unused".to_owned()) }),
+        Some(Arc::new(move || {
+            c_count.fetch_add(1, Ordering::SeqCst);
+            c_notify.notify_one();
+            Box::pin(async { Ok(()) })
+        })),
+    );
+    drop_after_notify(
+        Box::pin(wait(
+            StartedGeneration {
+                id: "gen_drop".into(),
+                status: GenerationStatus::Running { progress: None },
+                route,
+            },
+            PollConfig::new().interval(Duration::from_secs(10)),
+            &clock_arc,
+        )),
+        &polled,
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(1), cancel_called.notified())
+        .await
+        .expect("dropping wait should trigger upstream cancel");
+    assert_eq!(cancels.load(Ordering::SeqCst), 1);
+
+    // A hung cancel is dropped once the 5s cancel timeout elapses on the injected Clock.
+    struct DropSignal(Arc<Notify>);
+    impl Drop for DropSignal {
+        fn drop(&mut self) {
+            self.0.notify_one();
+        }
+    }
+    let clock_hang = ManualClock::new();
+    let clock_hang_arc: Arc<dyn Clock> = Arc::new(clock_hang.clone());
+    let polled_h = Arc::new(Notify::new());
+    let cancel_started = Arc::new(Notify::new());
+    let cancel_dropped = Arc::new(Notify::new());
+    let (ph, cs, cd) = (
+        polled_h.clone(),
+        cancel_started.clone(),
+        cancel_dropped.clone(),
+    );
+    let hang_route = GenerationRoute::new(
+        move || {
+            ph.notify_one();
+            Box::pin(async { Ok(GenerationStatus::Running { progress: None }) })
+        },
+        || Box::pin(async { Ok("unused".to_owned()) }),
+        Some(Arc::new(move || {
+            let (started, dropped) = (cs.clone(), cd.clone());
+            Box::pin(async move {
+                let _guard = DropSignal(dropped);
+                started.notify_one();
+                futures_util::future::pending::<crate::error::Result<()>>().await
+            })
+        })),
+    );
+    drop_after_notify(
+        Box::pin(wait(
+            StartedGeneration {
+                id: "gen_hang".into(),
+                status: GenerationStatus::Running { progress: None },
+                route: hang_route,
+            },
+            PollConfig::new().interval(Duration::from_secs(10)),
+            &clock_hang_arc,
+        )),
+        &polled_h,
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(1), cancel_started.notified())
+        .await
+        .expect("hung cancel should start after drop");
+    clock_hang.wait_until_sleeping().await;
+    clock_hang.advance(Duration::from_secs(5)).await;
+    tokio::time::timeout(Duration::from_secs(1), cancel_dropped.notified())
+        .await
+        .expect("hung cancel should be dropped at 5s deadline");
+}
+
+#[tokio::test]
+async fn generation_stream_drop_cancels_upstream_even_if_cancel_fails() {
+    use tokio::sync::Notify;
+
+    let clock: Arc<dyn Clock> = Arc::new(ManualClock::new());
+    let cancel_called = Arc::new(Notify::new());
+    let cancels = Arc::new(AtomicUsize::new(0));
+    let (c_notify, c_count) = (cancel_called.clone(), cancels.clone());
+    let route = GenerationRoute::new(
+        || {
+            Box::pin(async {
+                Ok(GenerationStatus::Running {
+                    progress: Some(0.25),
+                })
+            })
+        },
+        || Box::pin(async { Ok("unused".to_owned()) }),
+        Some(Arc::new(move || {
+            c_count.fetch_add(1, Ordering::SeqCst);
+            c_notify.notify_one();
+            Box::pin(async { Err(AiError::invalid_output("test", "cancel failed", None)) })
+        })),
+    );
+    let mut stream = result_events(
+        StartedGeneration {
+            id: "gen_stream_drop".into(),
+            status: GenerationStatus::Running { progress: None },
+            route,
+        },
+        |p: ProgressEvent| p.id,
+        |r| vec![r],
+        PollConfig::new().interval(Duration::from_secs(10)),
+        clock,
+    );
+    assert_eq!(stream.next().await.unwrap().unwrap(), "gen_stream_drop");
+    drop(stream);
+    tokio::time::timeout(Duration::from_secs(1), cancel_called.notified())
+        .await
+        .expect("dropping stream early should trigger upstream cancel");
+    assert_eq!(cancels.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn generation_drop_after_terminal_status_does_not_cancel() {
+    use tokio::sync::Notify;
+
+    let clock = ManualClock::new();
+    let clock_arc: Arc<dyn Clock> = Arc::new(clock.clone());
+    let result_started = Arc::new(Notify::new());
+    let cancels = Arc::new(AtomicUsize::new(0));
+    let (rs, c_count) = (result_started.clone(), cancels.clone());
+    let route = GenerationRoute::new(
+        || Box::pin(async { Ok(GenerationStatus::Completed) }),
+        move || {
+            let started = rs.clone();
+            Box::pin(async move {
+                started.notify_one();
+                futures_util::future::pending::<crate::error::Result<String>>().await
+            })
+        },
+        Some(Arc::new(move || {
+            c_count.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(()) })
+        })),
+    );
+    drop_after_notify(
+        Box::pin(wait(
+            StartedGeneration {
+                id: "gen_done".into(),
+                status: GenerationStatus::Running { progress: None },
+                route,
+            },
+            PollConfig::new().interval(Duration::from_secs(1)),
+            &clock_arc,
+        )),
+        &result_started,
+    )
+    .await;
+    // Drain any spawned task and advance past the 5s cancel deadline to prove no cancel was spawned.
+    let sleeps_after_drop = clock.recorded_sleeps().len();
+    tokio::task::spawn(async {}).await.unwrap();
+    clock.advance(Duration::from_secs(10)).await;
+    assert_eq!(cancels.load(Ordering::SeqCst), 0);
+    assert_eq!(clock.recorded_sleeps().len(), sleeps_after_drop);
+}
+
+#[tokio::test]
+async fn image_generate_drop_cancels_upstream_interactions_job() {
+    use tokio::sync::Notify;
+
+    let clock: Arc<dyn Clock> = Arc::new(ManualClock::new());
+    let polled = Arc::new(Notify::new());
+    let cancelled = Arc::new(Notify::new());
+    let (p, c) = (polled.clone(), cancelled.clone());
+
+    let transport = ScriptedTransport::new(move |req, _nth| {
+        if req.method == "POST" && req.url.ends_with("/interactions") {
+            return json_resp(200, json!({ "id": "int_drop_1", "status": "in_progress" }));
+        }
+        if req.method == "POST" && req.url.ends_with("/interactions/int_drop_1/cancel") {
+            c.notify_one();
+            return json_resp(200, json!({ "id": "int_drop_1", "status": "cancelled" }));
+        }
+        p.notify_one();
+        json_resp(200, json!({ "id": "int_drop_1", "status": "in_progress" }))
+    });
+
+    let client = Client::builder()
+        .transport(Arc::new(transport.clone()))
+        .clock(clock)
+        .build()
+        .unwrap();
+    let model = crate::providers::Google::from_env()
+        .api_key("test")
+        .base_url("https://google.test/v1beta")
+        .interactions_image("gemini-nano-banana-3");
+
+    drop_after_notify(
+        client
+            .image()
+            .generate(ImageRequest::new(model, "A lighthouse"))
+            .poll(PollConfig::new().interval(Duration::from_secs(10)))
+            .into_future(),
+        &polled,
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(1), cancelled.notified())
+        .await
+        .expect("dropping image().generate() mid-poll should cancel upstream interaction");
+
+    let routes: Vec<String> = transport
+        .calls()
+        .into_iter()
+        .map(|call| format!("{} {}", call.method, call.url))
+        .collect();
+    assert_eq!(
+        routes,
+        vec![
+            "POST https://google.test/v1beta/interactions",
+            "GET https://google.test/v1beta/interactions/int_drop_1",
+            "POST https://google.test/v1beta/interactions/int_drop_1/cancel",
+        ]
+    );
+}
 // ===========================================================================
 // 2. image-sizing.test.ts (all cases)
 // ===========================================================================
@@ -1563,4 +1816,73 @@ async fn mutating_source_on_cloned_asset_drops_credentials_and_cache() {
         *hooked.lock().unwrap(),
         vec!["https://provider.test/video.mp4"]
     );
+}
+
+#[cfg(feature = "reqwest-transport")]
+#[tokio::test]
+async fn media_download_keeps_credentials_off_cross_origin_redirects() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    async fn serve(listener: &TcpListener, response: &str) -> String {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        let mut buf = [0u8; 1024];
+        while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = socket.read(&mut buf).await.unwrap();
+            assert!(n > 0, "connection closed before the request headers ended");
+            request.extend_from_slice(&buf[..n]);
+        }
+        socket.write_all(response.as_bytes()).await.unwrap();
+        String::from_utf8(request).unwrap().to_ascii_lowercase()
+    }
+
+    let issuer = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let cdn = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let issuer_url = format!("http://{}", issuer.local_addr().unwrap());
+    let cdn_url = format!("http://{}", cdn.local_addr().unwrap());
+
+    let issuer_task = tokio::spawn(async move {
+        let first = serve(
+            &issuer,
+            "HTTP/1.1 302 Found\r\nLocation: /moved\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        let second = serve(
+            &issuer,
+            &format!(
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: {cdn_url}/video.mp4\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        (first, second)
+    });
+    let cdn_task = tokio::spawn(async move {
+        serve(
+            &cdn,
+            "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabc",
+        )
+        .await
+    });
+
+    let client = Client::builder()
+        .transport(Arc::new(crate::ReqwestTransport::default()))
+        .build()
+        .unwrap();
+    let asset = MediaAsset::from_url(format!("{issuer_url}/file"))
+        .media_type("video/mp4")
+        .with_download_header("x-goog-api-key", "media-secret");
+
+    assert_eq!(
+        client.media().bytes(&asset).await.unwrap(),
+        Bytes::from_static(b"abc")
+    );
+    let (first, second) = issuer_task.await.unwrap();
+    let cdn_request = cdn_task.await.unwrap();
+    assert!(first.starts_with("get /file "));
+    assert!(first.contains("x-goog-api-key: media-secret"));
+    assert!(second.starts_with("get /moved "));
+    assert!(second.contains("x-goog-api-key: media-secret"));
+    assert!(cdn_request.starts_with("get /video.mp4 "));
+    assert!(!cdn_request.contains("media-secret"));
 }

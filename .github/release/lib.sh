@@ -32,7 +32,78 @@ stage_account() {
 }
 
 sha256() {
-  if command -v sha256sum > /dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi
+  if [ "$(uname -s)" = Darwin ] && [ -x /usr/bin/shasum ]; then
+    /usr/bin/shasum -a 256 "$@"
+  elif command -v sha256sum > /dev/null; then
+    sha256sum "$@"
+  else
+    shasum -a 256 "$@"
+  fi
+}
+
+# Fetches a URL to a file and prints the HTTP status code, retrying transient network, 429, and 5xx errors.
+fetch_url() {
+  local url=$1 out=$2 attempt rc status delay
+  for attempt in 1 2 3; do
+    rc=0
+    status=$(curl -sS --connect-timeout 15 --max-time 30 -w '%{http_code}' "$url" -o "$out") || rc=$?
+    if [ "$rc" = 0 ] && { [ "$status" = 200 ] || [ "$status" = 404 ] || { [ "$status" -ge 400 ] && [ "$status" -lt 500 ] && [ "$status" != 429 ]; }; }; then
+      printf '%s' "$status"; return 0
+    fi
+    echo "::warning::Fetch attempt $attempt failed ($url: rc=$rc status=${status:-none})" >&2
+    if [ "$attempt" = 3 ]; then
+      [ "$rc" = 0 ] || die "Could not fetch $url"
+      printf '%s' "$status"; return 0
+    fi
+    delay=${OPENCODE_FEED_RETRY_DELAY:-$((attempt * 2))}
+    [ "$delay" = 0 ] || sleep "$delay"
+  done
+}
+
+# Validates the live desktop feed at <url> for <channel> and <target-version>, writes the body to <out>,
+# and prints 'empty', 'electron', or 'rune'. Fails closed on rollout-hidden 404 (unless explicitly opted in
+# for first-ever channel bootstrap), non-200 status, malformed JSON, wrong row identity, inactive rollout
+# fallback (.active == false), malformed revoked_versions, revoked target version, or malformed targets/history.
+read_desktop_feed() {
+  local url=$1 out=$2 expected_ch=$3 target_ver=$4 status
+  status=$(fetch_url "$url" "$out")
+  if [ "$status" = 404 ]; then
+    if [ "${OPENCODE_ALLOW_EMPTY_DESKTOP_FEED:-false}" = true ] || dry_run; then
+      printf 'empty'; return 0
+    fi
+    die "Live desktop feed $url returned HTTP 404 (may be rollout-hidden; set OPENCODE_ALLOW_EMPTY_DESKTOP_FEED=true only for first-ever channel bootstrap)"
+  fi
+  [ "$status" = 200 ] || die "Live desktop feed $url returned HTTP $status"
+  jq -e --arg ch "$expected_ch" '
+    type == "object" and (.version | type == "string") and (.metadata | type == "object")
+    and .channel == $ch and .name == "desktop" and .distribution == "opencode"
+  ' "$out" > /dev/null 2>&1 || die "Malformed or mismatched HTTP 200 JSON from live desktop feed $url (expected channel=$expected_ch, name=desktop, distribution=opencode)"
+  if jq -e '.active == false' "$out" > /dev/null 2>&1; then
+    die "Live desktop feed $url returned an inactive rollout fallback (.active == false, version=$(jq -r '.version // "unknown"' "$out")) on channel '$expected_ch'. Set the '$expected_ch' rollout duration to 0 hours (duration_hours=0) in https://opencode.ai/update/admin and retry."
+  fi
+  jq -e '.active == true' "$out" > /dev/null 2>&1 ||
+    die "Live desktop feed $url is missing authoritative .active == true state; refusing to proceed"
+  jq -e '
+    def slot_ok($o; $k): ($o | has($k) | not) or (($o[$k] | type == "array") and ($o[$k] | all(type == "string")));
+    slot_ok(.metadata; "revoked_versions") and slot_ok(.metadata; "revokedVersions") and slot_ok(.; "revoked_versions") and slot_ok(.; "revokedVersions")
+  ' "$out" > /dev/null || die "Malformed revoked_versions in live desktop feed $url"
+  if jq -e --arg v "$target_ver" '[(.metadata.revoked_versions // []), (.metadata.revokedVersions // []), (.revoked_versions // []), (.revokedVersions // [])] | add | index($v) != null' "$out" > /dev/null; then
+    die "Refusing to build/publish revoked desktop version $target_ver"
+  fi
+  if jq -e '.metadata | has("targets")' "$out" > /dev/null; then
+    jq -e '
+      def obj_map: type == "object" and all(.[]; type == "object");
+      (.metadata.targets | obj_map)
+      and ((.metadata | has("history") | not)
+           or ((.metadata.history | type == "array")
+               and all(.metadata.history[]; type == "object" and (.version | type == "string") and (.targets | obj_map))))
+    ' "$out" > /dev/null || die "Malformed metadata.targets or metadata.history in live desktop feed $url"
+    printf 'rune'
+  else
+    jq -e '(.metadata.files | type == "object") and (.metadata.manifests | type == "object")' "$out" > /dev/null ||
+      die "Unexpected HTTP 200 envelope from live desktop feed $url (missing metadata.targets and not a valid legacy Electron feed)"
+    printf 'electron'
+  fi
 }
 
 # Windows runners pass D:\a\_temp style paths; Git Bash tools want /d/a/_temp.
@@ -53,6 +124,7 @@ upload_files() {
     name=$(basename "$file")
     case "$name" in
       *.tar.gz) type=application/gzip ;;
+      *.tar.zst) type=application/zstd ;;
       *.zip) type=application/zip ;;
       *) type=application/octet-stream ;;
     esac
@@ -71,20 +143,78 @@ upload_files() {
   done | jq -s 'add'
 }
 
-# Uploads one file to R2 and confirms the stored object has the local size: upload_file <file> <name> <type>.
-# R2 intermittently rejects CompleteMultipartUpload with InvalidPart, so failed uploads are retried.
+# Verifies an existing R2 object's ContentLength and Metadata.sha256 against the local file.
+# Returns 0 on exact match, 1 on mismatch or missing sha256 metadata, or 2 on transient head-object failure.
+check_uploaded_object() {
+  local key=$1 endpoint=$2 want_size=$3 want_sha=$4 head_out got_size="" got_sha=""
+  head_out=$(aws s3api head-object --bucket opencode-production-files --key "$key" --endpoint-url "$endpoint" \
+    --query '[ContentLength, Metadata.sha256]' --output text 2>/dev/null | tr -d '\r') || return 2
+  read -r got_size got_sha <<< "$head_out" || true
+  [ "$got_size" = "$want_size" ] && [ "$got_sha" = "$want_sha" ]
+}
+
+# Uploads one file to R2 with If-None-Match: * (never overwriting an existing key) and verifies the stored object's
+# ContentLength and Metadata.sha256: upload_file <file> <name> <type>.
+# PUT retries are separated from HEAD verification so a transient HEAD blip never re-runs PUT into a 412.
+# HTTP 412 / PreconditionFailed succeeds idempotently only when HEAD proves both ContentLength and Metadata.sha256
+# match the local file; any content mismatch or missing sha256 metadata fails immediately without retrying.
 upload_file() {
-  local key="bin/$OPENCODE_VERSION/$2" endpoint="https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com" attempt
+  local key="bin/$OPENCODE_VERSION/$2" endpoint="https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com"
+  local want_size want_sha attempt head_attempt err rc head_rc uploaded=false
+  want_size=$(size "$1")
+  want_sha=$(sha256 "$1" | cut -c1-64)
+
   for attempt in 1 2 3; do
-    if aws s3 cp "$1" "s3://opencode-production-files/$key" --only-show-errors --endpoint-url "$endpoint" \
-      --content-type "$3" --content-disposition "attachment; filename=\"$2\"" \
-      --cache-control "public, max-age=31536000, immutable" >&2 &&
-      [ "$(aws s3api head-object --bucket opencode-production-files --key "$key" --endpoint-url "$endpoint" \
-        --query ContentLength --output text)" = "$(size "$1")" ]; then
-      return
+    err=""
+    rc=0
+    err=$(aws s3api put-object --bucket opencode-production-files --key "$key" --body "$1" \
+      --endpoint-url "$endpoint" --content-type "$3" \
+      --content-disposition "attachment; filename=\"$2\"" \
+      --cache-control "public, max-age=31536000, immutable" \
+      --metadata "sha256=$want_sha" \
+      --if-none-match '*' 2>&1 > /dev/null) || rc=$?
+    if [ "$rc" = 0 ]; then
+      uploaded=true
+      break
+    fi
+    if [ -n "$err" ]; then
+      printf '%s\n' "$err" >&2
+    fi
+    if [[ "$err" == *PreconditionFailed* || "$err" == *"(412)"* || "$err" == *"HTTP 412"* || "$err" == *"status code: 412"* ]]; then
+      for head_attempt in 1 2 3; do
+        head_rc=0
+        check_uploaded_object "$key" "$endpoint" "$want_size" "$want_sha" || head_rc=$?
+        if [ "$head_rc" = 0 ]; then
+          echo "R2 object already exists with matching size and sha256: $key" >&2
+          return 0
+        fi
+        if [ "$head_rc" = 1 ]; then
+          echo "::error::Refusing to overwrite existing R2 object: $key" >&2
+          return 1
+        fi
+        echo "::warning::HEAD verification after 412 attempt $head_attempt failed: $2" >&2
+        [ "$head_attempt" = 3 ] || sleep $((head_attempt * 5))
+      done
+      echo "::error::Could not verify existing R2 object after 412: $key" >&2
+      return 1
     fi
     echo "::warning::Upload attempt $attempt failed: $2" >&2
-    sleep $((attempt * 5))
+    [ "$attempt" = 3 ] || sleep $((attempt * 5))
+  done
+  [ "$uploaded" = true ] || return 1
+
+  for attempt in 1 2 3; do
+    head_rc=0
+    check_uploaded_object "$key" "$endpoint" "$want_size" "$want_sha" || head_rc=$?
+    if [ "$head_rc" = 0 ]; then
+      return 0
+    fi
+    if [ "$head_rc" = 1 ]; then
+      echo "::error::Uploaded R2 object size/sha256 mismatch: $key" >&2
+      return 1
+    fi
+    echo "::warning::Upload verification attempt $attempt failed: $2" >&2
+    [ "$attempt" = 3 ] || sleep $((attempt * 5))
   done
   return 1
 }
@@ -101,28 +231,31 @@ r2_credentials() {
   # These are R2's own credentials, so drop the role credentials the job assumed to read Secrets Manager.
   unset AWS_SESSION_TOKEN AWS_PROFILE AWS_REGION
   export AWS_DEFAULT_REGION=auto AWS_REQUEST_CHECKSUM_CALCULATION=when_required AWS_RESPONSE_CHECKSUM_VALIDATION=when_required
-  # Larger parts mean fewer CompleteMultipartUpload parts for the 200-350 MB desktop builds.
-  AWS_CONFIG_FILE=$(mktemp)
-  export AWS_CONFIG_FILE
-  printf '[default]\ns3 =\n  multipart_threshold = 64MB\n  multipart_chunksize = 64MB\n' > "$AWS_CONFIG_FILE"
 }
 
-# Registers one artifact with the update server: publish_update <name> <distribution> <metadata json>.
+# Registers one artifact with the update server: publish_update <name> <distribution> <metadata json | @metadata-file>.
+# Uses temp files + curl --data-binary @file so large desktop manifests (>128 KiB with history) never hit Linux MAX_ARG_STRLEN.
 publish_update() {
-  local body status token attempt
-  body=$(jq -n --arg channel "$OPENCODE_CHANNEL" --arg version "$OPENCODE_VERSION" --arg name "$1" --arg distribution "$2" \
-    --argjson metadata "$3" '{channel: $channel, name: $name, distribution: $distribution, version: $version, metadata: $metadata}')
-  echo "$body" | jq .
-  if dry_run; then return; fi
+  local body_file status token attempt
+  body_file=$(mktemp)
+  if [[ "$3" == @* ]]; then
+    jq -n --arg channel "$OPENCODE_CHANNEL" --arg version "$OPENCODE_VERSION" --arg name "$1" --arg distribution "$2" \
+      --slurpfile metadata "${3#@}" '{channel: $channel, name: $name, distribution: $distribution, version: $version, metadata: $metadata[0]}' > "$body_file"
+  else
+    printf '%s' "$3" | jq --arg channel "$OPENCODE_CHANNEL" --arg version "$OPENCODE_VERSION" --arg name "$1" --arg distribution "$2" \
+      '{channel: $channel, name: $name, distribution: $distribution, version: $version, metadata: .}' > "$body_file"
+  fi
+  jq . "$body_file"
+  if dry_run; then rm -f "$body_file"; return; fi
   token=$(curl -fsS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
     "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://update.opencode.ai" | jq -er .value)
   for attempt in 1 2 3; do
     status=$(curl -sS -o "$RUNNER_TEMP/update-response" -w '%{http_code}' -X POST https://opencode.ai/update/api/publish \
-      -H "Authorization: Bearer $token" -H "Content-Type: application/json" --data "$body")
-    if [ "$status" -lt 300 ]; then return; fi
+      -H "Authorization: Bearer $token" -H "Content-Type: application/json" --data-binary "@$body_file")
+    if [ "$status" -lt 300 ]; then rm -f "$body_file"; return; fi
     cat "$RUNNER_TEMP/update-response"
     # D1 can commit the upsert and still time out. Replaying the same artifact is safe.
-    if [ "$status" -lt 500 ] || [ "$attempt" = 3 ]; then die "Update server returned $status"; fi
+    if [ "$status" -lt 500 ] || [ "$attempt" = 3 ]; then rm -f "$body_file"; die "Update server returned $status"; fi
     sleep "$attempt"
   done
 }

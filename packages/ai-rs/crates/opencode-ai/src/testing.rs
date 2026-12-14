@@ -463,7 +463,7 @@ pub struct TestClientBuilder {
 }
 
 impl TestClientBuilder {
-    /// Stub `stream` (automatically backs `generate`, `text`, and `loop_stream` unless `generate` is also set).
+    /// Stub `stream` (automatically backs `generate`, `text`, and `agent_loop` unless `generate` is also set).
     pub fn stream<F, Fut>(mut self, f: F) -> Self
     where
         F: Fn(Request) -> Fut + Send + Sync + 'static,

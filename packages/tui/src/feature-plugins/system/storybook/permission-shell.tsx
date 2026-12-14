@@ -1,5 +1,5 @@
 import type { Plugin } from "@opencode/plugin/tui"
-import { useTerminalDimensions } from "@opentui/solid"
+import { useTerminalDimensions } from "../../../util/terminal-dimensions"
 import { createSignal } from "solid-js"
 import { ShellCommand } from "../../../component/shell-command"
 import { useTheme, useThemes } from "../../../context/theme"

@@ -4,6 +4,8 @@
 //! Port of `packages/ai/src/protocols/utils/partial-json.ts` (originally adapted from
 //! `partial-json-parser-js`, MIT License).
 
+use std::borrow::Cow;
+
 use serde_json::{Map, Number, Value};
 
 /// Bitflags controlling which incomplete JSON constructs [`parse_partial_json`] accepts.
@@ -37,66 +39,65 @@ pub enum PartialJsonError {
 }
 
 /// Repair invalid string escapes and raw ASCII control characters (`<= 0x1f`) inside JSON strings.
-pub fn repair_json(input: &str) -> String {
-    let chars: Vec<char> = input.chars().collect();
-    let mut repaired = String::with_capacity(input.len());
+///
+/// Borrows `input` when it needs no repair.
+pub fn repair_json(input: &str) -> Cow<'_, str> {
+    let bytes = input.as_bytes();
+    let mut repaired: Option<String> = None;
+    let mut copied = 0;
     let mut quoted = false;
     let mut index = 0;
 
-    while index < chars.len() {
-        let ch = chars[index];
+    while index < bytes.len() {
+        let b = bytes[index];
         if !quoted {
-            repaired.push(ch);
-            if ch == '"' {
-                quoted = true;
+            quoted = b == b'"';
+            index += 1;
+            continue;
+        }
+        let replacement = match b {
+            b'"' => {
+                quoted = false;
+                None
             }
-            index += 1;
-            continue;
-        }
-
-        if ch == '"' {
-            repaired.push(ch);
-            quoted = false;
-            index += 1;
-            continue;
-        }
-
-        if ch == '\\' {
-            if let Some(&next) = chars.get(index + 1) {
-                if next == 'u'
-                    && index + 5 < chars.len()
-                    && chars[index + 2..index + 6]
-                        .iter()
-                        .all(|c| c.is_ascii_hexdigit())
+            b'\\' => {
+                let next = bytes.get(index + 1).copied();
+                if next == Some(b'u')
+                    && bytes
+                        .get(index + 2..index + 6)
+                        .is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit))
                 {
-                    for &c in &chars[index..index + 6] {
-                        repaired.push(c);
-                    }
                     index += 6;
                     continue;
                 }
-                if matches!(next, '"' | '\\' | '/' | 'b' | 'f' | 'n' | 'r' | 't' | 'u') {
-                    repaired.push('\\');
-                    repaired.push(next);
+                if matches!(
+                    next,
+                    Some(b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' | b'u')
+                ) {
                     index += 2;
                     continue;
                 }
+                Some(Cow::Borrowed("\\\\"))
             }
-            repaired.push_str("\\\\");
-            index += 1;
-            continue;
-        }
-
-        let code = ch as u32;
-        if code <= 0x1f {
-            repaired.push_str(&format!("\\u{code:04x}"));
-        } else {
-            repaired.push(ch);
+            0x00..=0x1f => Some(Cow::Owned(format!("\\u{b:04x}"))),
+            _ => None,
+        };
+        if let Some(replacement) = replacement {
+            let out = repaired.get_or_insert_with(|| String::with_capacity(input.len() + 8));
+            out.push_str(&input[copied..index]);
+            out.push_str(&replacement);
+            copied = index + 1;
         }
         index += 1;
     }
 
-    repaired
+    match repaired {
+        Some(mut out) => {
+            out.push_str(&input[copied..]);
+            Cow::Owned(out)
+        }
+        None => Cow::Borrowed(input),
+    }
 }
 
 /// Parse complete or incomplete JSON, restricted by `allow_partial` bitflags.
@@ -113,16 +114,15 @@ pub fn parse_partial_json(
     }
 
     let repaired = repair_json(input);
-    if repaired != input
-        && let Ok(val) = serde_json::from_str::<Value>(&repaired)
-    {
+    let changed = matches!(repaired, Cow::Owned(_));
+    if changed && let Ok(val) = serde_json::from_str::<Value>(&repaired) {
         return Ok(val);
     }
 
     match Parser::new(input, allow_partial).parse_any() {
         Ok(val) => Ok(val),
         Err(err) => {
-            if repaired != input {
+            if changed {
                 Parser::new(&repaired, allow_partial).parse_any()
             } else {
                 Err(err)

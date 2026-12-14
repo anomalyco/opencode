@@ -1,4 +1,4 @@
-//! Venice AI inference provider (`venice::provider()`).
+//! Venice AI inference provider ([`Venice`]).
 //!
 //! Serves Venice Chat Completions (`"chat-completions"`) as default and stateless Open Responses
 //! (`"responses"`) via `provider.model_with(id, ModelDefinition::api("responses"))`.

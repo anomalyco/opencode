@@ -342,8 +342,10 @@ pub fn store(app: &App, client: Client, options: opencode_store::Options) -> ope
 }
 
 pub fn dark_app(width: u16, height: u16) -> TestApp {
-    let theme =
-        opencode_ui::theme::Catalog::default().load("opencode", opencode_ui::theme::ThemeMode::Dark).unwrap().theme;
+    let theme = opencode_tui_ui::theme::Catalog::default()
+        .load("opencode", opencode_tui_ui::theme::ThemeMode::Dark)
+        .unwrap()
+        .theme;
     TestApp::with_options(
         width,
         height,

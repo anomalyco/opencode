@@ -3,7 +3,7 @@
 //! Port of `packages/ai/src/protocols/mistral-chat.ts` and
 //! `packages/ai/src/protocols/utils/mistral-tool-id.ts`.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 
 use futures_util::StreamExt;
@@ -12,9 +12,10 @@ use serde_json::{Map, Value, json};
 use crate::api::{Api, LanguageProtocol};
 use crate::classify::{ProviderFailureInput, classify_provider_failure, reported_code};
 use crate::error::{AiError, AiErrorReason, ProviderProblem, Result};
+use crate::protocols::mistral_content;
 use crate::protocols::shared::{
     flatten_tools, json_number_f64, sends_prompt_cache_key, subtract_tokens, sum_tokens,
-    tool_call_from_json_text, tool_result_text, wrapped_system_update,
+    tool_call_from_json_text, wrapped_system_update,
 };
 use crate::schema::events::{
     EventStream, FinishEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent,
@@ -22,30 +23,16 @@ use crate::schema::events::{
     ToolInputDeltaEvent, ToolInputEndEvent, ToolInputStartEvent, Usage,
 };
 use crate::schema::finish::{FinishDetails, FinishReason};
-use crate::schema::media::MediaAsset;
-use crate::schema::messages::{
-    AssistantContentPart, AssistantMessage, MediaPart, Message, ToolCallPart, ToolMessage,
-    UserContentPart, UserMessage,
-};
+use crate::schema::messages::{AssistantContentPart, AssistantMessage, Message, ToolCallPart};
 use crate::schema::options::NativeMetadata;
 use crate::schema::request::Request;
-use crate::schema::tools::{ToolChoice, ToolResultContentPart, ToolResultValue};
+use crate::schema::tools::ToolChoice;
 use crate::transport::ExecutedResponse;
 use crate::transport::sse::{SseOptions, SseStream};
 
 const ADAPTER: &str = "mistral-chat";
 pub const DEFAULT_BASE_URL: &str = "https://api.mistral.ai/v1";
 pub const PATH: &str = "/chat/completions";
-
-pub const NATIVE_KEYS: &[&str] = &[
-    "safePrompt",
-    "documentImageLimit",
-    "documentPageLimit",
-    "parallelToolCalls",
-    "reasoningEffort",
-    "promptMode",
-    "promptCacheKey",
-];
 
 /// Mistral Chat Completions protocol implementation.
 pub struct MistralChatProtocol;
@@ -62,10 +49,6 @@ impl LanguageProtocol for MistralChatProtocol {
 
     fn path(&self) -> &'static str {
         PATH
-    }
-
-    fn native_keys(&self) -> &'static [&'static str] {
-        NATIVE_KEYS
     }
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
@@ -280,94 +263,14 @@ impl LanguageProtocol for MistralChatProtocol {
 // =============================================================================
 
 pub fn is_valid_mistral_tool_id(id: &str) -> bool {
-    id.len() == 9 && id.bytes().all(|b| b.is_ascii_alphanumeric())
-}
-
-fn write_base36_padded_7(mut value: u32, dst: &mut [u8; 7]) {
-    const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
-    *dst = [b'0'; 7];
-    let mut pos = 7;
-    while value > 0 && pos > 0 {
-        pos -= 1;
-        dst[pos] = DIGITS[(value % 36) as usize];
-        value /= 36;
-    }
+    crate::protocols::shared::is_valid_mistral_tool_id(id)
 }
 
 pub fn hash_mistral_tool_id(value: &str) -> String {
-    let hash_with = |seed: u32| -> u32 {
-        let mut result = seed;
-        let mut utf16 = [0u16; 2];
-        for ch in value.chars() {
-            let code = ch.encode_utf16(&mut utf16)[0] as u32;
-            result = (result ^ code).wrapping_mul(16_777_619);
-        }
-        result
-    };
-    let mut first = [b'0'; 7];
-    let mut second = [b'0'; 7];
-    write_base36_padded_7(hash_with(2_166_136_261), &mut first);
-    write_base36_padded_7(hash_with(2_246_822_519), &mut second);
-    let mut out = String::with_capacity(9);
-    for &b in first[5..].iter().chain(second.iter()) {
-        out.push(b as char);
-    }
-    out
+    crate::protocols::shared::hash_mistral_tool_id(value)
 }
 
-struct MistralIdNormalizer {
-    used: HashSet<String>,
-    mapped: HashMap<String, String>,
-}
-
-impl MistralIdNormalizer {
-    fn from_request(request: &Request) -> Self {
-        let mut used = HashSet::new();
-        for msg in &request.messages {
-            match msg {
-                Message::Assistant(a) => {
-                    for part in &a.content {
-                        if let AssistantContentPart::ToolCall(c) = part
-                            && is_valid_mistral_tool_id(&c.id)
-                        {
-                            used.insert(c.id.clone());
-                        }
-                    }
-                }
-                Message::Tool(t) => {
-                    for part in &t.content {
-                        if is_valid_mistral_tool_id(&part.id) {
-                            used.insert(part.id.clone());
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        Self {
-            used,
-            mapped: HashMap::new(),
-        }
-    }
-
-    fn normalize(&mut self, id: &str) -> String {
-        if is_valid_mistral_tool_id(id) {
-            return id.to_owned();
-        }
-        if let Some(prev) = self.mapped.get(id) {
-            return prev.clone();
-        }
-        let mut attempt = 0u64;
-        let mut candidate = hash_mistral_tool_id(id);
-        while self.used.contains(&candidate) {
-            attempt += 1;
-            candidate = hash_mistral_tool_id(&format!("{id}:{attempt}"));
-        }
-        self.used.insert(candidate.clone());
-        self.mapped.insert(id.to_owned(), candidate.clone());
-        candidate
-    }
-}
+use crate::protocols::shared::MistralIdNormalizer;
 
 // =============================================================================
 // Options & Request Lowering
@@ -443,46 +346,6 @@ fn is_mistral_thinking_content(val: &Value) -> bool {
             .get("thinking")
             .and_then(Value::as_array)
             .is_some_and(|arr| arr.iter().all(Value::is_object))
-}
-
-fn lower_media(part: &MediaPart) -> Result<Value> {
-    let mime = part.media.media_type.to_ascii_lowercase();
-    let url = part.media.wire_url().ok_or_else(|| {
-        AiError::invalid_request("Mistral Chat requires inline media (bytes or base64) or a URL")
-    })?;
-    if mime.starts_with("image/") {
-        return Ok(json!({ "type": "image_url", "image_url": url }));
-    }
-    if mime == "application/pdf" {
-        return Ok(json!({ "type": "document_url", "document_url": url }));
-    }
-    Err(AiError::invalid_request(format!(
-        "Mistral Chat does not support media type {}",
-        part.media.media_type
-    )))
-}
-
-fn lower_user(user: &UserMessage) -> Result<Value> {
-    let mut content = Vec::with_capacity(user.content.len());
-    let mut all_text = true;
-    let mut text_buf = String::new();
-    for part in &user.content {
-        match part {
-            UserContentPart::Text(t) => {
-                text_buf.push_str(&t.text);
-                content.push(json!({ "type": "text", "text": t.text }));
-            }
-            UserContentPart::Media(m) => {
-                all_text = false;
-                content.push(lower_media(m)?);
-            }
-        }
-    }
-    if all_text {
-        Ok(json!({ "role": "user", "content": text_buf }))
-    } else {
-        Ok(json!({ "role": "user", "content": content }))
-    }
 }
 
 fn lower_assistant(
@@ -570,65 +433,8 @@ fn lower_tool_call(call: &ToolCallPart, norm: &mut MistralIdNormalizer) -> Value
     })
 }
 
-fn lower_tool_results(
-    tool_msg: &ToolMessage,
-    norm: &mut MistralIdNormalizer,
-) -> Result<Vec<Value>> {
-    let mut out = Vec::with_capacity(tool_msg.content.len());
-    for part in &tool_msg.content {
-        let id = norm.normalize(&part.id);
-        match &part.result {
-            ToolResultValue::Json { .. }
-            | ToolResultValue::Text { .. }
-            | ToolResultValue::Error { .. } => {
-                out.push(json!({
-                    "role": "tool",
-                    "tool_call_id": id,
-                    "name": part.name,
-                    "content": tool_result_text(part),
-                }));
-            }
-            ToolResultValue::Content { value } => {
-                let mut content = Vec::with_capacity(value.len());
-                let mut all_text = true;
-                let mut text_buf = String::new();
-                for item in value {
-                    match item {
-                        ToolResultContentPart::Text { text } => {
-                            text_buf.push_str(text);
-                            content.push(json!({ "type": "text", "text": text }));
-                        }
-                        ToolResultContentPart::File {
-                            uri,
-                            data,
-                            mime,
-                            filename,
-                        } => {
-                            all_text = false;
-                            if let Some(asset) =
-                                MediaAsset::from_tool_file(uri.as_deref(), data.as_deref(), mime)
-                            {
-                                let mut mp = MediaPart::new(asset);
-                                mp.filename = filename.clone();
-                                content.push(lower_media(&mp)?);
-                            }
-                        }
-                    }
-                }
-                out.push(json!({
-                    "role": "tool",
-                    "tool_call_id": id,
-                    "name": part.name,
-                    "content": if all_text { Value::String(text_buf) } else { Value::Array(content) },
-                }));
-            }
-        }
-    }
-    Ok(out)
-}
-
 fn lower_messages(request: &Request) -> Result<Vec<Value>> {
-    let mut norm = MistralIdNormalizer::from_request(request);
+    let mut norm = MistralIdNormalizer::from_messages(&request.messages);
     let mut messages = Vec::new();
     if !request.system.is_empty() {
         let content = if request.system.len() == 1 {
@@ -652,7 +458,7 @@ fn lower_messages(request: &Request) -> Result<Vec<Value>> {
                 messages.push(json!({ "role": "user", "content": wrapped.text }));
             }
             Message::User(user) => {
-                messages.push(lower_user(user)?);
+                messages.push(mistral_content::user(user)?);
             }
             Message::Assistant(assistant) => {
                 if let Some(v) = lower_assistant(assistant, &mut norm)? {
@@ -660,7 +466,14 @@ fn lower_messages(request: &Request) -> Result<Vec<Value>> {
                 }
             }
             Message::Tool(tool_msg) => {
-                messages.extend(lower_tool_results(tool_msg, &mut norm)?);
+                for part in &tool_msg.content {
+                    messages.push(json!({
+                        "role": "tool",
+                        "tool_call_id": norm.normalize(&part.id),
+                        "name": part.name,
+                        "content": mistral_content::tool(part)?,
+                    }));
+                }
             }
         }
     }
@@ -683,6 +496,15 @@ fn lower_messages(request: &Request) -> Result<Vec<Value>> {
 enum ToolKey {
     Index(usize),
     Str(String),
+}
+
+impl std::fmt::Display for ToolKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Index(idx) => write!(f, "{idx}"),
+            Self::Str(s) => f.write_str(s),
+        }
+    }
 }
 
 struct ActiveMistralTool {
@@ -902,7 +724,7 @@ impl MistralParserState {
             } else {
                 let source = match wire_id {
                     Some(w) => w.to_owned(),
-                    None => format!("generated:{key:?}"),
+                    None => format!("generated:{key}"),
                 };
                 self.normalize_stream_id(&source)
             };
@@ -1260,5 +1082,21 @@ mod tests {
         let hashed = hash_mistral_tool_id("call_123456");
         assert!(is_valid_mistral_tool_id(&hashed));
         assert_eq!(hashed, hash_mistral_tool_id("call_123456"));
+    }
+
+    #[test]
+    fn generated_tool_id_matches_ts_source_string() {
+        let mut state = MistralParserState::default();
+        let raw = serde_json::json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"f","arguments":"{}"}}]},"finish_reason":"tool_calls"}]});
+        let mut events = state.step(&raw, &raw.to_string()).unwrap();
+        events.extend(state.finalize().unwrap());
+        let id = events
+            .iter()
+            .find_map(|e| match e {
+                StreamEvent::ToolCall(c) => Some(c.id.clone()),
+                _ => None,
+            })
+            .expect("tool call");
+        assert_eq!(id, hash_mistral_tool_id("generated:0"));
     }
 }

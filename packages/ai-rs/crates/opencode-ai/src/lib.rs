@@ -25,6 +25,7 @@ pub mod error;
 #[cfg(feature = "experimental")]
 #[cfg_attr(docsrs, doc(cfg(feature = "experimental")))]
 pub mod experimental;
+#[cfg(any(feature = "image", feature = "video"))]
 pub(crate) mod generation;
 pub mod loop_runner;
 pub mod media;
@@ -371,8 +372,8 @@ pub use transport::ReqwestTransport;
 #[cfg(feature = "websocket")]
 pub use transport::TungsteniteConnector;
 pub use transport::{
-    HttpMiddleware, HttpRequest, HttpResponse, Next, TimedBodyStream, Transport, TransportError,
-    WebSocketChannel, WebSocketConnector, WebSocketEvent, WebSocketEventType, WebSocketFallback,
-    WebSocketFrame, WebSocketHandshake, WebSocketHookContext, WebSocketOptions, WebSocketPool,
-    WebSocketPoolSettings, WebSocketSource, middleware_fn,
+    HttpMiddleware, HttpRequest, HttpResponse, Next, RedirectMode, TimedBodyStream, Transport,
+    TransportError, WebSocketChannel, WebSocketConnector, WebSocketEvent, WebSocketEventType,
+    WebSocketFallback, WebSocketFrame, WebSocketHandshake, WebSocketHookContext, WebSocketOptions,
+    WebSocketPool, WebSocketPoolSettings, WebSocketSource, middleware_fn,
 };

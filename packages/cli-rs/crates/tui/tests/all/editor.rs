@@ -6,8 +6,8 @@ use std::sync::Arc;
 use opencode_api::generated::SessionID;
 use opencode_tui::Route;
 use opencode_tui::prompt::editor_context::{self, LabelState, Source, zed};
-use opencode_ui::path::Flavor;
-use opencode_ui::prompt_input::parse::file_url;
+use opencode_tui_ui::path::Flavor;
+use opencode_tui_ui::prompt_input::parse::file_url;
 use serde_json::{Value, json};
 
 use crate::support::ide;

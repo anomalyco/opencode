@@ -310,6 +310,13 @@ pub struct VeniceOptions {
         skip_serializing_if = "Option::is_none"
     )]
     pub venice_parameters: Option<Value>,
+    /// Wire option `prompt_cache_key`.
+    #[serde(
+        rename = "promptCacheKey",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub prompt_cache_key: Option<String>,
     /// Wire option `prompt_cache_retention`.
     #[serde(
         rename = "promptCacheRetention",
@@ -401,6 +408,12 @@ impl VeniceOptions {
     /// Set `venice_parameters`.
     pub fn venice_parameters(mut self, params: Value) -> Self {
         self.venice_parameters = Some(params);
+        self
+    }
+
+    /// Set `prompt_cache_key`.
+    pub fn prompt_cache_key(mut self, key: impl Into<String>) -> Self {
+        self.prompt_cache_key = Some(key.into());
         self
     }
 
@@ -1867,6 +1880,8 @@ pub enum SpeechProviderOptions {
     Cartesia(crate::protocols::cartesia_speech::CartesiaSpeechOptions),
     /// Typed options for `Deepgram`.
     Deepgram(crate::protocols::deepgram_speech::DeepgramSpeechOptions),
+    /// Typed options for `Xai`.
+    Xai(crate::protocols::xai_speech::XaiSpeechOptions),
 }
 
 #[cfg(feature = "speech")]
@@ -1878,6 +1893,7 @@ impl SpeechProviderOptions {
             Self::ElevenLabs(_) => protocol_id == "elevenlabs-speech",
             Self::Cartesia(_) => protocol_id == "cartesia-speech",
             Self::Deepgram(_) => protocol_id == "deepgram-speech",
+            Self::Xai(_) => protocol_id == "xai-speech",
         };
         if valid {
             return Ok(());
@@ -1892,6 +1908,7 @@ impl SpeechProviderOptions {
             Self::ElevenLabs(o) => serialize_options(o),
             Self::Cartesia(o) => serialize_options(o),
             Self::Deepgram(o) => serialize_options(o),
+            Self::Xai(o) => serialize_options(o),
         }
     }
 }
@@ -1924,6 +1941,12 @@ impl From<crate::protocols::cartesia_speech::CartesiaSpeechOptions> for SpeechPr
 impl From<crate::protocols::deepgram_speech::DeepgramSpeechOptions> for SpeechProviderOptions {
     fn from(o: crate::protocols::deepgram_speech::DeepgramSpeechOptions) -> Self {
         Self::Deepgram(o)
+    }
+}
+#[cfg(feature = "speech")]
+impl From<crate::protocols::xai_speech::XaiSpeechOptions> for SpeechProviderOptions {
+    fn from(o: crate::protocols::xai_speech::XaiSpeechOptions) -> Self {
+        Self::Xai(o)
     }
 }
 

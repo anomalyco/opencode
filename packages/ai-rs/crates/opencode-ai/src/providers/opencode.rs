@@ -1,4 +1,4 @@
-//! OpenCode Zen / Go inference provider (`opencode::provider()`).
+//! OpenCode Zen / Go inference provider ([`OpenCode`]).
 
 use crate::protocols::{anthropic_messages, openai_chat};
 #[cfg(feature = "google")]
@@ -61,6 +61,7 @@ impl_provider_video!(OpenCode);
 impl_provider_embedding!(OpenCode);
 impl_provider_decision!(OpenCode);
 impl_provider_transcription!(OpenCode);
+impl_provider_speech!(OpenCode);
 
 impl OpenCode {
     /// Build the OpenCode provider reading `OPENCODE_API_KEY` lazily on each request.
@@ -128,6 +129,16 @@ impl OpenCode {
             builder = builder.api(crate::protocols::openai_transcription::api().with(|o| {
                 o.base_url = Some(DEFAULT_CHAT_BASE_URL.to_owned());
             }));
+        }
+        // Every speech model, whoever makes it, speaks OpenAI's speech API at OpenCode's inference, which also takes a
+        // `language` that OpenAI's own rejects.
+        #[cfg(feature = "speech")]
+        {
+            builder = builder.api(
+                crate::protocols::openai_speech::api_with_language().with(|o| {
+                    o.base_url = Some(DEFAULT_CHAT_BASE_URL.to_owned());
+                }),
+            );
         }
         #[cfg(feature = "image")]
         {

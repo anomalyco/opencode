@@ -33,6 +33,7 @@ import { ModelsDev } from "@opencode/core/models-dev"
 import { Npm } from "@opencode/util/npm"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
+import { ProviderRefresh } from "@opencode/core/plugin/provider/refresh"
 import { Provider } from "@opencode/core/provider"
 import { PushList } from "@opencode/core/push/list"
 import { PushSender } from "@opencode/core/push/sender"
@@ -78,6 +79,7 @@ const generateLayer = Layer.succeed(
   Generate.Service,
   Generate.Service.of({
     text: () => Effect.succeed(""),
+    speech: () => Effect.die("unused"),
     image: () => Effect.die("unused"),
     decisions: () => Effect.die("unused"),
     transcription: () => Effect.die("unused"),
@@ -133,6 +135,7 @@ export const makePluginTestLayer = (
       Generate.node,
       LayerNodePlatform.httpClient,
       Plugin.node,
+      ProviderRefresh.node,
       Agent.node,
       Artifact.node,
       AISDK.node,

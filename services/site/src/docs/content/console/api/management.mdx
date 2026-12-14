@@ -6,6 +6,10 @@ description: "Manage a workspace's members, tags, roles, and invitations from sc
 The Management API lets scripts and agents manage a workspace: its members, tags, roles, and invitations. Every request
 is JSON over HTTPS at `https://opencode.ai/console/api/v2/...` and authenticated with an API key.
 
+The other Console API endpoints in `openapi.json` have their own pages:
+[Budget policies](/console/api/budget-policies) for spend limits, [Usage export](/console/api/usage-export) for daily
+usage, and [Models](/console/api/models) for the model catalog.
+
 Call `GET /api/v2/me` first. It works with any valid key, and it reports who the key acts as and what it may do.
 
 ```bash

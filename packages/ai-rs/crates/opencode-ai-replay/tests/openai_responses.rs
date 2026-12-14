@@ -697,6 +697,65 @@ async fn replays_openai_responses_hosted_image_generation_and_edit() {
 }
 
 // =============================================================================
+// openai-responses-video/* (1/1)
+// =============================================================================
+
+#[tokio::test]
+async fn replays_openai_responses_hosted_video_read_and_follow_up() {
+    let (client, transport) = client_for(
+        "openai-responses-video/reads-an-uploaded-video-and-replays-the-reads-in-a-follow-up",
+    );
+    let model = openai::OpenAi::from_env()
+        .api_key("fixture")
+        .model("gpt-6.3-astra");
+    let video = Message::user_parts([
+        UserContentPart::Media(MediaPart::new(
+            MediaAsset::from_provider_ref("openai", "file-FDnSyDSpr9NK2RWUs6wz1E")
+                .media_type("video/mp4"),
+        )),
+        UserContentPart::Text(TextPart::new(
+            "Which colors appear, and at what time does it change? Answer in one sentence.",
+        )),
+    ]);
+    let first = client
+        .generate(
+            Request::messages(model.clone(), [video.clone()])
+                .tools([openai::video_read()])
+                .reasoning_effort(opencode_ai::ReasoningEffort::Low),
+        )
+        .await
+        .unwrap();
+    let reads = first
+        .message
+        .content
+        .iter()
+        .filter(|part| {
+            matches!(part, AssistantContentPart::ToolResult(tr) if tr.name == "video_read" && tr.provider_executed == Some(true))
+        })
+        .count();
+    assert!(reads >= 2);
+    let text = first.message.text().to_lowercase();
+    assert!(text.contains("red") && text.contains("blue"));
+
+    let second = client
+        .generate(
+            Request::messages(
+                model,
+                [
+                    video,
+                    Message::assistant(first.message),
+                    Message::user("What does the audio sound like? Answer in one sentence."),
+                ],
+            )
+            .tools([openai::video_read()])
+            .reasoning_effort(opencode_ai::ReasoningEffort::Low),
+        )
+        .await
+        .unwrap();
+    assert!(!second.message.text().is_empty());
+    transport.assert_exhausted();
+}
+// =============================================================================
 // openai-responses-websocket/* (3/3)
 // =============================================================================
 

@@ -233,12 +233,7 @@ export const loop = <
     prepare({ ...rest, tools }).pipe(
       // Untyped callers may omit `tools`.
       Effect.map((built) =>
-        driveLoop(
-          { tools: runnableTools(tools ?? [], input.messages ?? []), until, options },
-          built,
-          [],
-          undefined,
-        ),
+        driveLoop({ tools: runnableTools(tools ?? [], input.messages ?? []), until, options }, built, [], undefined),
       ),
     ),
   )
@@ -309,7 +304,7 @@ const stepStream = (
         Stream.suspend(() => {
           const response = ResponseFold.complete(state)
           if (!response || !finish) return Stream.empty
-          const invalid = state.events.filter((event) => event.type === "tool-input-error")
+          const invalid = state.invalid
           const next = after({ response, invalid, finish })
           if (index === undefined) return next
           const stepFinish = StreamEvent.stepFinish({

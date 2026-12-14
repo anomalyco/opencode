@@ -1,0 +1,375 @@
+//! Incremental `GhosttyRenderState` viewport extraction and `RowId`-keyed row cache for [`VtCore`].
+
+#![forbid(unsafe_code)]
+
+use std::collections::{VecDeque, hash_map::Entry};
+use std::sync::Arc;
+
+use crate::core::{SnapshotDirty, VtCore};
+use crate::ffi::{
+    GHOSTTY_CELL_WIDE_SPACER_HEAD, GHOSTTY_CELL_WIDE_SPACER_TAIL, GHOSTTY_CELL_WIDE_WIDE,
+    GHOSTTY_MODE_BRACKETED_PASTE, GHOSTTY_MODE_FOCUS_EVENT, GhosttyRenderStateColors,
+};
+use crate::ghostty::render::{RowView, StyleColor};
+use crate::grapheme::Grapheme;
+use crate::theme::Rgb;
+use crate::types::{
+    BgSpan, CellFlags, CursorShape, CursorSnapshot, RenderedCell, ScrollbarSnapshot, TerminalRow,
+    TerminalSnapshot, UnderlineKind,
+};
+
+/// Off-screen extracted rows cached while actively scrolling (4-10 viewports; trimmed on idle).
+const ROW_CACHE_CAP: usize = 256;
+/// Maximum retained capacity of `VtCore::grapheme_overflow` between snapshots.
+const MAX_GRAPHEME_SCRATCH_CAP: usize = 4096;
+
+/// O(1) lookup of a row with `id` in the previous viewport slice: probes `row_idx` in place,
+/// then `row_idx + scroll_delta` for scrolled viewports, latching `scroll_delta` lazily on the
+/// first shifted row hit so subsequent rows avoid HashMap probes even while a selection is active.
+#[inline]
+fn find_prev_viewport_row<'a>(
+    prev: &'a [Arc<TerminalRow>],
+    row_idx: usize,
+    id: u128,
+    scroll_delta: &mut Option<isize>,
+) -> Option<&'a Arc<TerminalRow>> {
+    if let Some(r) = prev.get(row_idx)
+        && r.id == id
+    {
+        return Some(r);
+    }
+    if let Some(delta) = *scroll_delta
+        && let Some(shifted) = row_idx.checked_add_signed(delta)
+        && let Some(r) = prev.get(shifted)
+        && r.id == id
+    {
+        return Some(r);
+    }
+    if scroll_delta.is_none()
+        && let Some(found) = prev.iter().position(|r| r.id == id)
+    {
+        *scroll_delta = Some(found as isize - row_idx as isize);
+        return prev.get(found);
+    }
+    None
+}
+
+impl VtCore {
+    /// Updates `GhosttyRenderState` and produces an immutable [`TerminalSnapshot`].
+    /// Clean rows (`dirty == false`), scroll-shifted viewport rows, and re-emitted identical rows
+    /// reuse their existing `Arc<TerminalRow>` with zero redundant cloning.
+    pub fn snapshot(&mut self) -> Arc<TerminalSnapshot> {
+        let mut frame = self.render.update(&self.term);
+        let meta = frame.meta();
+        let term_meta = self.term.snapshot_meta();
+        let scroll_only = self.snapshot_dirty == SnapshotDirty::Clean;
+        let default_fg = Rgb::from_ffi(meta.colors.foreground);
+        let mut screen_rows = Vec::with_capacity(usize::from(meta.rows));
+        let mut scroll_delta: Option<isize> = None;
+
+        let mut rows = frame.rows_iter();
+        let mut row_idx = 0usize;
+        while let Some(mut row) = rows.next_row() {
+            let (id, row_dirty) = row.id_and_dirty();
+            let prev_hit = find_prev_viewport_row(&self.last_viewport_rows, row_idx, id, &mut scroll_delta);
+            let reused = if !row_dirty || scroll_only {
+                prev_hit
+                    .cloned()
+                    .or_else(|| self.row_cache.get(&id).cloned())
+            } else {
+                None
+            };
+
+            let arc_row = match reused {
+                Some(r) => r,
+                None => {
+                    let built = extract_row(
+                        &mut row,
+                        id,
+                        meta.cols,
+                        &meta.colors,
+                        default_fg,
+                        &mut self.grapheme_overflow,
+                    );
+                    let existing = prev_hit.or_else(|| self.row_cache.get(&id));
+                    if let Some(same) = existing
+                        .filter(|e| e.content_hash == built.content_hash && e.as_ref() == &built)
+                    {
+                        Arc::clone(same)
+                    } else {
+                        let arc = Arc::new(built);
+                        if !self.has_selection {
+                            cache_row(&mut self.row_cache, &mut self.row_lru, id, Arc::clone(&arc));
+                            self.cache_bytes_dirty = true;
+                        }
+                        arc
+                    }
+                }
+            };
+            screen_rows.push(arc_row);
+            row_idx += 1;
+        }
+        frame.clean();
+
+        self.grapheme_overflow.clear();
+        if self.grapheme_overflow.capacity() > MAX_GRAPHEME_SCRATCH_CAP {
+            self.grapheme_overflow.shrink_to(0);
+            self.cache_bytes_dirty = true;
+        }
+
+        self.last_viewport_rows.clone_from(&screen_rows);
+        self.snapshot_dirty = SnapshotDirty::Clean;
+
+        let find = self.find_view(meta.cols, meta.rows);
+        let marks = if self.marks.is_empty() {
+            Vec::new()
+        } else {
+            screen_rows
+                .iter()
+                .enumerate()
+                .filter_map(|(i, r)| {
+                    self.marks
+                        .on_row(r.id, r.content_hash)
+                        .map(|m| (i as u16, m))
+                })
+                .collect()
+        };
+        let cursor_color = if meta.colors.cursor_has_value {
+            Rgb::from_ffi(meta.colors.cursor)
+        } else {
+            self.theme.cursor
+        };
+
+        Arc::new(TerminalSnapshot {
+            cols: meta.cols,
+            rows: meta.rows,
+            screen_rows,
+            cursor: CursorSnapshot {
+                in_viewport: meta.cursor.viewport_has_value,
+                col: meta.cursor.viewport_x,
+                row: meta.cursor.viewport_y,
+                wide_tail: meta.cursor.wide_tail,
+                visible: meta.cursor.visible,
+                blinking: meta.cursor.blinking,
+                password_input: meta.cursor.password_input,
+                shape: CursorShape::from_render_style(meta.cursor.visual_style),
+            },
+            scrollbar: ScrollbarSnapshot {
+                total: term_meta.scrollbar.total,
+                offset: term_meta.scrollbar.offset,
+                len: term_meta.scrollbar.len,
+                at_bottom: term_meta.viewport_active,
+            },
+            fg: default_fg,
+            bg: Rgb::from_ffi(meta.colors.background),
+            cursor_color,
+            selection_alpha: self.theme.selection_alpha,
+            alt_screen: term_meta.alt_screen,
+            mouse_tracking: term_meta.mouse_tracking,
+            bracketed_paste: self.mode_enabled(GHOSTTY_MODE_BRACKETED_PASTE),
+            focus_reporting: self.mode_enabled(GHOSTTY_MODE_FOCUS_EVENT),
+            kitty_keyboard_flags: term_meta.kitty_flags,
+            title: self.title.clone(),
+            pwd: self.pwd.clone(),
+            bell_count: self.cb().bell_count,
+            find,
+            marks,
+            written: self.written,
+        })
+    }
+}
+
+fn cache_row(
+    row_cache: &mut rune_core::HashMap<u128, Arc<TerminalRow>>,
+    row_lru: &mut VecDeque<u128>,
+    id: u128,
+    row: Arc<TerminalRow>,
+) {
+    match row_cache.entry(id) {
+        Entry::Occupied(mut e) => {
+            e.insert(row);
+        }
+        Entry::Vacant(e) => {
+            e.insert(row);
+            row_lru.push_back(id);
+            if row_lru.len() > ROW_CACHE_CAP
+                && let Some(evicted) = row_lru.pop_front()
+            {
+                row_cache.remove(&evicted);
+            }
+        }
+    }
+}
+
+fn extract_row(
+    row: &mut RowView<'_>,
+    id: u128,
+    cols: u16,
+    colors: &GhosttyRenderStateColors,
+    default_fg: Rgb,
+    grapheme_overflow: &mut Vec<u8>,
+) -> TerminalRow {
+    let (header, mut cell_cursor) = row.open_cells();
+    let mut cells = Vec::with_capacity(usize::from(cols));
+    let mut bg_spans: Vec<BgSpan> = Vec::new();
+    let mut text = String::with_capacity(usize::from(cols));
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mix = |h: &mut u64, v: u64| {
+        *h = (*h ^ v).wrapping_mul(0x0100_0000_01b3);
+    };
+
+    let default_bg = Rgb::from_ffi(colors.background);
+    let (sel_start, sel_end) = header.selection.unwrap_or((u16::MAX, 0));
+    let mut col = 0u16;
+    while let Some(cell) = cell_cursor.next_cell() {
+        let selected = col >= sel_start && col <= sel_end;
+        let summary = cell.summary();
+
+        let mut flags = CellFlags(0);
+        let mut underline = UnderlineKind::None;
+        let mut underline_color = None;
+
+        if summary.wide_tag == GHOSTTY_CELL_WIDE_WIDE {
+            flags.0 |= CellFlags::WIDE.0;
+        } else if summary.wide_tag == GHOSTTY_CELL_WIDE_SPACER_TAIL
+            || summary.wide_tag == GHOSTTY_CELL_WIDE_SPACER_HEAD
+        {
+            flags.0 |= CellFlags::WIDE_SPACER_TAIL.0;
+        }
+        if summary.has_hyperlink {
+            flags.0 |= CellFlags::HYPERLINK.0;
+        }
+
+        if summary.has_styling {
+            let style = cell.style();
+            if style.bold() {
+                flags.0 |= CellFlags::BOLD.0;
+            }
+            if style.italic() {
+                flags.0 |= CellFlags::ITALIC.0;
+            }
+            if style.faint() {
+                flags.0 |= CellFlags::FAINT.0;
+            }
+            if style.blink() {
+                flags.0 |= CellFlags::BLINK.0;
+            }
+            if style.inverse() {
+                flags.0 |= CellFlags::INVERSE.0;
+            }
+            if style.invisible() {
+                flags.0 |= CellFlags::INVISIBLE.0;
+            }
+            if style.strikethrough() {
+                flags.0 |= CellFlags::STRIKETHROUGH.0;
+            }
+            if style.overline() {
+                flags.0 |= CellFlags::OVERLINE.0;
+            }
+            underline = UnderlineKind::from_ffi(style.underline);
+            underline_color = resolve_style_color(style.underline_color, colors);
+        }
+
+        let mut fg = summary.fg.map_or(default_fg, Rgb::from_ffi);
+        let mut bg = summary.bg.map(Rgb::from_ffi);
+        if flags.contains(CellFlags::INVERSE) {
+            let resolved_bg = bg.unwrap_or(default_bg);
+            bg = Some(fg);
+            fg = resolved_bg;
+        }
+
+        // Inline `char` for single-scalar cells, or a slice into `text` for multi-codepoint clusters.
+        let grapheme = if summary.grapheme_len > 0 && !flags.contains(CellFlags::WIDE_SPACER_TAIL) {
+            let mut small = [0u8; 15];
+            let s = cell.grapheme_utf8(&mut small, grapheme_overflow);
+            for &b in s.as_bytes() {
+                mix(&mut hash, u64::from(b));
+            }
+            let start = text.len();
+            text.push_str(s);
+            Grapheme::from_row_slice(s, start, s.len())
+        } else {
+            if !flags.contains(CellFlags::WIDE_SPACER_TAIL) {
+                text.push(' ');
+                mix(&mut hash, 0x20);
+            }
+            Grapheme::EMPTY
+        };
+        let width = if flags.contains(CellFlags::WIDE) {
+            2
+        } else if flags.contains(CellFlags::WIDE_SPACER_TAIL) {
+            0
+        } else {
+            1
+        };
+
+        mix(
+            &mut hash,
+            (u64::from(fg.r) << 40)
+                | (u64::from(fg.g) << 32)
+                | (u64::from(fg.b) << 24)
+                | (u64::from(flags.0) << 8)
+                | (u64::from(underline as u8) << 2)
+                | u64::from(selected),
+        );
+        if let Some(b) = bg {
+            mix(
+                &mut hash,
+                (u64::from(b.r) << 16) | (u64::from(b.g) << 8) | u64::from(b.b),
+            );
+        }
+        if let Some(uc) = underline_color {
+            mix(
+                &mut hash,
+                0x100_0000 | (u64::from(uc.r) << 16) | (u64::from(uc.g) << 8) | u64::from(uc.b),
+            );
+        }
+
+        let next_col = col.saturating_add(1);
+        if bg.is_some() || selected {
+            match bg_spans.last_mut() {
+                Some(last)
+                    if last.end_col == col && last.color == bg && last.selected == selected =>
+                {
+                    last.end_col = next_col;
+                }
+                _ => bg_spans.push(BgSpan {
+                    start_col: col,
+                    end_col: next_col,
+                    color: bg,
+                    selected,
+                }),
+            }
+        }
+
+        cells.push(RenderedCell {
+            grapheme,
+            underline_color,
+            flags,
+            fg,
+            width,
+            underline,
+            selected,
+        });
+        col = next_col;
+    }
+
+    mix(&mut hash, u64::from(header.wrapped));
+
+    TerminalRow {
+        id,
+        content_hash: hash,
+        wrapped: header.wrapped,
+        cells,
+        bg_spans,
+        text,
+    }
+}
+
+fn resolve_style_color(c: StyleColor, colors: &GhosttyRenderStateColors) -> Option<Rgb> {
+    match c {
+        StyleColor::Rgb(rgb) => Some(Rgb::from_ffi(rgb)),
+        StyleColor::Palette(idx) => Some(Rgb::from_ffi(colors.palette[usize::from(idx)])),
+        StyleColor::None => None,
+    }
+}

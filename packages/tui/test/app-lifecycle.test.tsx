@@ -1858,11 +1858,15 @@ test("free usage limit offers OpenCode Go once per 24h, transitions Subscribe to
     variants: [],
     time: { released: 2 },
   }
+  // Go's catalog lists this one first, and Console serves it only to workspaces that allow Global regions, which
+  // onboarding never assumes.
+  const globalOnlyGoModel = { ...goModel, id: "deepseek-v4-pro", name: "DeepSeek V4 Pro" }
   const error = {
     type: "provider.free-limit",
     message: "Free usage limit reached.",
     status: 429,
-    retryAfterMs: 3_600_000,
+    // Console jitters a free-tier retry-after (3600-4500 s), so it is no reset time.
+    retryAfterMs: 3_700_000,
   }
   let authorized = false
   let releaseOAuth!: () => void
@@ -1895,7 +1899,7 @@ test("free usage limit offers OpenCode Go once per 24h, transitions Subscribe to
       if (url.pathname === "/api/model")
         return json({
           location,
-          data: authorized ? [goModel, freeModel] : [freeModel],
+          data: authorized ? [globalOnlyGoModel, goModel, freeModel] : [freeModel],
         })
       if (url.pathname === "/api/integration")
         return json({
@@ -2017,6 +2021,8 @@ test("free usage limit offers OpenCode Go once per 24h, transitions Subscribe to
   expect(upsell).toContain("don't show again")
   expect(upsell).toContain("dismiss")
   expect(upsell).toContain("subscribe")
+  expect(upsell).toContain("You've used today's free messages.")
+  expect(upsell).not.toContain("Resets at")
   expect(upsell).not.toContain("Connect OpenCode Go")
   expect(upsell).not.toContain("Session failed")
   // Dismiss closes the modal, leaves the muted notice, and restores focus to the composer.
@@ -2024,7 +2030,8 @@ test("free usage limit offers OpenCode Go once per 24h, transitions Subscribe to
   setup.mockInput.pressEnter()
   await setup.waitForFrame((frame) => !frame.includes("Free limit reached"))
   const frame = setup.captureCharFrame()
-  expect(frame).toContain("You've used today's free messages. They reset at")
+  expect(frame).toContain("You've used today's free messages.")
+  expect(frame).not.toContain("reset at")
   expect(frame).toContain("Upgrade to OpenCode Go → /connect · Switch model → /models")
   expect(frame).not.toContain("Error:")
   expect(frame).not.toContain("Session failed")
@@ -2032,24 +2039,10 @@ test("free usage limit offers OpenCode Go once per 24h, transitions Subscribe to
   await setup.waitForFrame((frame) => frame.split("Refactor the parser").length === 3)
   expect(setup.captureCharFrame().split("Queued follow-up").length).toBe(2)
 
-  // Clear the composer (which also verifies composer focus was restored after Dismiss): a duplicate event does not re-restore.
+  // Clear the composer, which also verifies composer focus was restored after Dismiss.
   await Bun.sleep(10)
   setup.mockInput.pressKey("c", { ctrl: true })
   await setup.waitForFrame((frame) => frame.split("Refactor the parser").length === 2)
-  setup.events.emit({
-    id: "evt_free_limit_dup",
-    created: baseNow,
-    type: "session.step.failed",
-    durable: { aggregateID: session.id, seq: 3, version: 1 },
-    data: {
-      sessionID: session.id,
-      assistantMessageID: "msg_free_assistant",
-      error: { ...error, retryAfterMs: undefined },
-    },
-  })
-  await setup.waitForFrame((frame) => !frame.includes("They reset at"))
-  expect(setup.captureCharFrame().split("Refactor the parser").length).toBe(2)
-
   // Just before 24h (86_400_000 - 1 ms) with an empty composer: recalls the next turn's prompt without reopening Free limit reached.
   currentNow = baseNow + 86_400_000 - 1
   setup.events.emit({
@@ -2112,6 +2105,7 @@ test("free usage limit offers OpenCode Go once per 24h, transitions Subscribe to
   releaseOAuth()
   await promptResent.promise
   await setup.waitForFrame((frame) => !frame.includes("GOGO-1234") && frame.includes("GLM-5 Go"))
+  // The catalog lists a model that needs Global regions first, so Subscribe selects the next Go model it can use.
   expect(switchedModels).toEqual([{ model: { providerID: "opencode-go", id: "glm-5-go" } }])
   expect(resentPrompts).toHaveLength(1)
   expect(resentPrompts[0]).toMatchObject({
@@ -2539,7 +2533,7 @@ test("free usage limit Subscribe handles mid-auth/mid-sync Escape, sync failure,
     durable: { aggregateID: session.id, seq: 1, version: 1 },
     data: { sessionID: session.id, assistantMessageID: "msg_free_assistant_3", error },
   })
-  await restarted.waitForFrame((frame) => frame.includes("You've used today's free messages. They reset at"))
+  await restarted.waitForFrame((frame) => frame.includes("You've used today's free messages."))
   await Bun.sleep(30)
   await restarted.renderOnce()
   expect(restarted.captureCharFrame()).not.toContain("Free limit reached")
@@ -2627,8 +2621,8 @@ test("free usage limit claims suppression atomically across two TUI instances an
   first.events.emit(event)
   second.events.emit(event)
   await Promise.all([
-    first.waitForFrame((frame) => frame.includes("You've used today's free messages. They reset at")),
-    second.waitForFrame((frame) => frame.includes("You've used today's free messages. They reset at")),
+    first.waitForFrame((frame) => frame.includes("You've used today's free messages.")),
+    second.waitForFrame((frame) => frame.includes("You've used today's free messages.")),
   ])
   await first.waitForFrame(
     () =>
@@ -2656,7 +2650,7 @@ test("free usage limit claims suppression atomically across two TUI instances an
   await typing.mockInput.typeText("Draft in progress")
   await typing.waitForFrame((frame) => frame.includes("Draft in progress"))
   typing.events.emit(event)
-  await typing.waitForFrame((frame) => frame.includes("You've used today's free messages. They reset at"))
+  await typing.waitForFrame((frame) => frame.includes("You've used today's free messages."))
   const frame = typing.captureCharFrame()
   expect(frame).toContain("Draft in progress")
   expect(frame.split("Refactor the parser").length).toBe(2)

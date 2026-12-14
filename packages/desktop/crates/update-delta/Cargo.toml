@@ -1,0 +1,23 @@
+[package]
+name = "update-delta"
+version = "0.0.1"
+description = "Thin wrapper and CLI over rune-update::delta (ocpatch-v1 / rnpatch-v1)"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+default = []
+diff = ["rune-update/diff"]
+cli = ["diff"]
+
+[[bin]]
+name = "update-delta"
+path = "src/main.rs"
+required-features = ["cli"]
+
+[dependencies]
+rune-update = { workspace = true, features = ["delta"] }
+
+[lints]
+workspace = true

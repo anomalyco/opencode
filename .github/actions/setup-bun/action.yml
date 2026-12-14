@@ -9,6 +9,10 @@ inputs:
     description: "Additional flags to pass to 'bun install'"
     required: false
     default: ""
+  cache:
+    description: "Restore and save Bun/dependency caches"
+    required: false
+    default: "true"
 runs:
   using: "composite"
   steps:
@@ -22,9 +26,11 @@ runs:
     - name: Get baseline download URL
       id: bun-url
       shell: bash
+      env:
+        BUN_VERSION: ${{ inputs.bun-version }}
       run: |
         if [ "$RUNNER_ARCH" = "X64" ]; then
-          V="${{ inputs.bun-version }}"
+          V="$BUN_VERSION"
           if [ -z "$V" ]; then V=$(node -p "require('./package.json').packageManager.split('@')[1]"); fi
           TAG=$([ "$V" = "canary" ] && echo "canary" || echo "bun-v${V}")
           case "$RUNNER_OS" in
@@ -41,9 +47,11 @@ runs:
         bun-version: ${{ !steps.bun-url.outputs.url && inputs.bun-version || '' }}
         bun-version-file: ${{ !steps.bun-url.outputs.url && !inputs.bun-version && 'package.json' || '' }}
         bun-download-url: ${{ steps.bun-url.outputs.url }}
+        no-cache: ${{ inputs.cache == 'false' }}
 
     - name: Get cache directory
       id: cache
+      if: inputs.cache != 'false'
       shell: bash
       run: |
         echo "dir=$(bun pm cache)" >> "$GITHUB_OUTPUT"
@@ -53,7 +61,7 @@ runs:
     # extracting the same packages itself, so Windows installs skip the cache.
     - name: Restore Bun dependencies
       id: bun-cache
-      if: runner.os != 'Windows'
+      if: inputs.cache != 'false' && runner.os != 'Windows'
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: ${{ steps.cache.outputs.dir }}
@@ -67,11 +75,19 @@ runs:
       shell: bash
 
     - name: Install dependencies
-      run: bun install --frozen-lockfile ${{ inputs.install-flags }}
       shell: bash
+      env:
+        INSTALL_FLAGS: ${{ inputs.install-flags }}
+      run: |
+        if [ -n "$INSTALL_FLAGS" ]; then
+          read -r -a flags <<< "$INSTALL_FLAGS"
+          bun install --frozen-lockfile "${flags[@]}"
+        else
+          bun install --frozen-lockfile
+        fi
 
     - name: Save Bun dependencies
-      if: runner.os != 'Windows' && steps.bun-cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target'
+      if: inputs.cache != 'false' && runner.os != 'Windows' && steps.bun-cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target'
       uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: ${{ steps.cache.outputs.dir }}

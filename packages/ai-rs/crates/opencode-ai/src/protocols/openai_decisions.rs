@@ -38,7 +38,7 @@ pub struct PromptCacheOptions {
     pub ttl: Option<String>,
 }
 
-/// Typed native options for OpenAI `/decisions`; unknown keys pass through unchanged.
+/// Typed options for OpenAI `/decisions`. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OpenAiDecisionOptions {
     /// Prompt cache key.

@@ -1,0 +1,251 @@
+name: build-engines
+
+on:
+  workflow_call:
+    inputs:
+      sha:
+        required: true
+        type: string
+      channel:
+        required: true
+        type: string
+      browser_engine:
+        required: true
+        type: boolean
+      browser_cef:
+        required: true
+        type: boolean
+      cef_version:
+        required: false
+        type: string
+        default: ""
+      browser_version:
+        required: false
+        type: string
+        default: ""
+      office_engine:
+        required: true
+        type: boolean
+      office_version:
+        required: false
+        type: string
+        default: ""
+    outputs:
+      digest_linux_x64:
+        value: ${{ jobs.build.outputs.digest_linux_x64 }}
+      digest_linux_arm64:
+        value: ${{ jobs.build.outputs.digest_linux_arm64 }}
+      digest_macos_arm64:
+        value: ${{ jobs.build.outputs.digest_macos_arm64 }}
+      digest_macos_x64:
+        value: ${{ jobs.build.outputs.digest_macos_x64 }}
+      digest_windows_x64:
+        value: ${{ jobs.build.outputs.digest_windows_x64 }}
+      digest_windows_arm64:
+        value: ${{ jobs.build.outputs.digest_windows_arm64 }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  OPENCODE_CHANNEL: ${{ inputs.channel }}
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { target: linux-x64, os: linux, arch: x64, host: blacksmith-4vcpu-ubuntu-2404 }
+          - { target: linux-arm64, os: linux, arch: arm64, host: blacksmith-4vcpu-ubuntu-2404-arm }
+          - { target: macos-arm64, os: macos, arch: arm64, host: blacksmith-6vcpu-macos-26 }
+          - { target: macos-x64, os: macos, arch: x64, host: macos-26-intel }
+          - { target: windows-x64, os: windows, arch: x64, host: blacksmith-8vcpu-windows-2025 }
+          - { target: windows-arm64, os: windows, arch: arm64, host: blacksmith-8vcpu-windows-2025 }
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 90
+    outputs:
+      digest_linux_x64: ${{ steps.digest.outputs.digest_linux_x64 }}
+      digest_linux_arm64: ${{ steps.digest.outputs.digest_linux_arm64 }}
+      digest_macos_arm64: ${{ steps.digest.outputs.digest_macos_arm64 }}
+      digest_macos_x64: ${{ steps.digest.outputs.digest_macos_x64 }}
+      digest_windows_x64: ${{ steps.digest.outputs.digest_windows_x64 }}
+      digest_windows_arm64: ${{ steps.digest.outputs.digest_windows_arm64 }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+
+      - name: Install Linux dependencies
+        if: matrix.os == 'linux'
+        shell: bash
+        env:
+          BUILD_BROWSER: ${{ inputs.browser_engine }}
+        run: |
+          sudo apt-get update
+          pkgs=(build-essential binutils bzip2 curl jq xz-utils zstd)
+          if [ "$BUILD_BROWSER" = true ]; then
+            pkgs+=(cmake ninja-build libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libdbus-1-3 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libpango-1.0-0 libcairo2 libasound2t64)
+          fi
+          sudo apt-get install -y --no-install-recommends "${pkgs[@]}"
+
+      - name: Install Linux Rust toolchain
+        if: matrix.os == 'linux' && (inputs.browser_engine || inputs.office_engine)
+        working-directory: packages/desktop
+        shell: bash
+        run: rustup toolchain install
+
+      - name: Configure Linux Zig C/C++ linker (glibc 2.31)
+        if: matrix.os == 'linux' && (inputs.browser_engine || inputs.office_engine)
+        shell: bash
+        run: bash packages/desktop/scripts/setup-linux-zig-cc.sh --glibc 2.31 --mode standalone
+
+      - name: Set up macOS toolchain
+        if: matrix.os == 'macos'
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+          BUILD_BROWSER: ${{ inputs.browser_engine }}
+          BUILD_OFFICE: ${{ inputs.office_engine }}
+        run: |
+          if [ "$BUILD_BROWSER" = true ]; then
+            cmp -s .github/release/entitlements/browser-engine.plist packages/desktop/apps/browser-engine/entitlements.plist
+            if ! command -v cmake > /dev/null || ! command -v ninja > /dev/null; then brew install cmake ninja; fi
+          fi
+          if [ "$BUILD_BROWSER" = true ] || [ "$BUILD_OFFICE" = true ]; then
+            (cd packages/desktop && rustup toolchain install)
+            [ "$ARCH" = arm64 ] || (cd packages/desktop && rustup target add x86_64-apple-darwin)
+          fi
+
+      - name: Set up Windows toolchain
+        if: matrix.os == 'windows'
+        shell: pwsh
+        env:
+          ARCH: ${{ matrix.arch }}
+          BUILD_BROWSER: ${{ inputs.browser_engine }}
+          BUILD_OFFICE: ${{ inputs.office_engine }}
+        run: |
+          if ($env:BUILD_BROWSER -eq 'true') {
+            $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+            if ((-not (Get-Command cmake -ErrorAction SilentlyContinue) -or -not (Get-Command ninja -ErrorAction SilentlyContinue)) -and (Test-Path -LiteralPath $vswhere)) {
+              $vs = (& $vswhere -latest -products * -property installationPath | Select-Object -First 1)
+              if ($vs) {
+                foreach ($sub in 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin', 'Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja') {
+                  $dir = Join-Path $vs $sub
+                  if (Test-Path -LiteralPath $dir) { $env:PATH = "$dir;$env:PATH"; $dir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append }
+                }
+              }
+            }
+            foreach ($t in 'cmake', 'ninja') { if (-not (Get-Command $t -ErrorAction SilentlyContinue)) { throw "Missing $t" } }
+          }
+          if ($env:BUILD_BROWSER -eq 'true' -or $env:BUILD_OFFICE -eq 'true') {
+            Push-Location packages/desktop
+            try {
+              rustup toolchain install
+              if ($env:ARCH -eq 'arm64') { rustup target add aarch64-pc-windows-msvc }
+            } finally { Pop-Location }
+          }
+
+      - name: Build Linux engines
+        if: matrix.os == 'linux'
+        working-directory: packages/desktop
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+          BUILD_BROWSER: ${{ inputs.browser_engine }}
+          BUILD_CEF: ${{ inputs.browser_cef }}
+          BUILD_OFFICE: ${{ inputs.office_engine }}
+          CEF_VERSION: ${{ inputs.cef_version }}
+          BROWSER_VERSION: ${{ inputs.browser_version }}
+          OFFICE_VERSION: ${{ inputs.office_version }}
+          OPENCODE_RUNE_MAX_GLIBC: "2.31"
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          if [ "$BUILD_CEF" = true ]; then
+            bash apps/browser-engine/scripts/package-linux.sh --arch "$ARCH" --component cef "$RUNNER_TEMP/cef"
+            cp "$RUNNER_TEMP/cef/OpenCode-Browser-CEF-$CEF_VERSION-linux-$ARCH.tar.zst" "$RUNNER_TEMP/out/"
+          fi
+          if [ "$BUILD_BROWSER" = true ]; then
+            bash apps/browser-engine/scripts/package-linux.sh --arch "$ARCH" --component wrapper "$RUNNER_TEMP/wrapper"
+            wrapper_arc="$RUNNER_TEMP/wrapper/OpenCode-Browser-Engine-Wrapper-$BROWSER_VERSION-linux-$ARCH.tar.zst"
+            cp "$wrapper_arc" "$RUNNER_TEMP/out/"
+            cef_arc="$RUNNER_TEMP/out/OpenCode-Browser-CEF-$CEF_VERSION-linux-$ARCH.tar.zst"
+            if [ "$BUILD_CEF" != true ]; then
+              cef_arc="$RUNNER_TEMP/live-cef.tar.zst"
+              bash ../../.github/release/engine-feed.sh --resolve-cef "linux-$ARCH-cef" --cef-version "$CEF_VERSION" --download "$cef_arc" > /dev/null
+            fi
+            bash apps/browser-engine/scripts/package-linux.sh --arch "$ARCH" --combine "$cef_arc" "$wrapper_arc" "$RUNNER_TEMP/out"
+            if unshare -Ur true 2>/dev/null; then
+              mkdir -p "$RUNNER_TEMP/probe"
+              tar --zstd -xf "$RUNNER_TEMP/out/OpenCode-Browser-Engine-$BROWSER_VERSION-linux-$ARCH.tar.zst" -C "$RUNNER_TEMP/probe"
+              bash ../../.github/release/verify-engine-runtime.sh linux-bin "$RUNNER_TEMP/probe/OpenCode Browser Engine/opencode-browser-engine"
+            fi
+          fi
+          if [ "$BUILD_OFFICE" = true ]; then
+            bash apps/office-engine/scripts/package-linux.sh --arch "$ARCH" "$RUNNER_TEMP/office"
+            cp "$RUNNER_TEMP/office/OpenCode-Office-Engine-$OFFICE_VERSION-linux-$ARCH.tar.zst" "$RUNNER_TEMP/out/"
+          fi
+
+      - name: Build unsigned macOS engines
+        if: matrix.os == 'macos'
+        working-directory: packages/desktop
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+          BUILD_BROWSER: ${{ inputs.browser_engine }}
+          BUILD_CEF: ${{ inputs.browser_cef }}
+          BUILD_OFFICE: ${{ inputs.office_engine }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          if [ "$BUILD_CEF" = true ]; then
+            bash apps/browser-engine/scripts/package-release.sh --arch "$ARCH" --component cef --assemble-only "$RUNNER_TEMP/out/unsigned-browser-cef-macos-$ARCH.zip"
+          fi
+          if [ "$BUILD_BROWSER" = true ]; then
+            bash apps/browser-engine/scripts/package-release.sh --arch "$ARCH" --component wrapper --assemble-only "$RUNNER_TEMP/out/unsigned-browser-wrapper-macos-$ARCH.zip"
+          fi
+          if [ "$BUILD_OFFICE" = true ]; then
+            bash apps/office-engine/scripts/package-macos.sh --arch "$ARCH" --assemble-only "$RUNNER_TEMP/out/unsigned-office-macos-$ARCH.zip"
+          fi
+
+      - name: Build unsigned Windows engines
+        if: matrix.os == 'windows'
+        working-directory: packages/desktop
+        shell: pwsh
+        env:
+          ARCH: ${{ matrix.arch }}
+          BUILD_BROWSER: ${{ inputs.browser_engine }}
+          BUILD_CEF: ${{ inputs.browser_cef }}
+          BUILD_OFFICE: ${{ inputs.office_engine }}
+        run: |
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $out = Join-Path $env:RUNNER_TEMP 'out'
+          $stage = Join-Path $env:RUNNER_TEMP 'stage'
+          New-Item -ItemType Directory -Force -Path $out, $stage | Out-Null
+          function Stage-Zip([string]$Script, [hashtable]$ScriptArgs, [string]$SubDir, [string]$ZipName) {
+            $global:LASTEXITCODE = 0
+            & $Script @ScriptArgs
+            if ($LASTEXITCODE -ne 0) { throw "$Script exited with $LASTEXITCODE" }
+            [IO.Compression.ZipFile]::CreateFromDirectory((Join-Path $stage $SubDir), (Join-Path $out $ZipName), [IO.Compression.CompressionLevel]::Fastest, $false)
+          }
+          if ($env:BUILD_CEF -eq 'true') { Stage-Zip 'apps/browser-engine/scripts/package-windows.ps1' @{ Arch = $env:ARCH; Component = 'Cef'; Out = $stage; StageOnly = $true } "stage-cef-$env:ARCH" "unsigned-browser-cef-windows-$env:ARCH.zip" }
+          if ($env:BUILD_BROWSER -eq 'true') { Stage-Zip 'apps/browser-engine/scripts/package-windows.ps1' @{ Arch = $env:ARCH; Component = 'Wrapper'; Out = $stage; StageOnly = $true } "stage-wrapper-$env:ARCH" "unsigned-browser-wrapper-windows-$env:ARCH.zip" }
+          if ($env:BUILD_OFFICE -eq 'true') { Stage-Zip 'apps/office-engine/scripts/package-windows.ps1' @{ Arch = $env:ARCH; Out = $stage; StageOnly = $true } "stage-$env:ARCH" "unsigned-office-windows-$env:ARCH.zip" }
+
+      - id: upload
+        name: Upload
+        uses: ./.github/release/upload
+        with:
+          name: build-engines-${{ matrix.target }}
+          path: ${{ runner.temp }}/out
+          retention-days: "7"
+
+      - id: digest
+        name: Report digest
+        shell: bash
+        env:
+          TARGET_OS: ${{ matrix.os }}
+          TARGET_ARCH: ${{ matrix.arch }}
+          DIGEST: ${{ steps.upload.outputs.digest }}
+        run: echo "digest_${TARGET_OS}_${TARGET_ARCH}=${DIGEST}" >> "$GITHUB_OUTPUT"
