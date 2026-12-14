@@ -22,6 +22,8 @@ pub mod snooze;
 pub mod strip_motion;
 pub(crate) mod undo_history;
 
+use std::sync::Arc;
+
 use opencode_servers::tabs as doc;
 use opencode_kit::servers::{ServerKey, TabKey};
 
@@ -35,7 +37,7 @@ pub enum TabKind {
     Draft,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug)]
 pub struct Tab {
     /// A session's id, or a draft's own `draft_…` id.
     pub id: String,
@@ -46,23 +48,75 @@ pub struct Tab {
     /// A draft's directory is where its session will start; its title is unused.
     pub title: String,
     pub directory: String,
+    /// Precomputed [`Tab::uid`] backing [`Tab::uid_str`] and [`Tab::uid_arc`] without per-commit
+    /// `String` allocations.
+    cached_uid: Arc<str>,
+}
+
+impl PartialEq for Tab {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.kind == other.kind
+            && self.server == other.server
+            && self.title == other.title
+            && self.directory == other.directory
+    }
+}
+
+impl Eq for Tab {}
+
+impl std::hash::Hash for Tab {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.id.hash(state);
+        self.kind.hash(state);
+        self.server.hash(state);
+        self.title.hash(state);
+        self.directory.hash(state);
+    }
+}
+
+fn compute_uid(kind: TabKind, server: &ServerKey, id: &str) -> Arc<str> {
+    match kind {
+        TabKind::Session if !server.is_sidecar() => Arc::from(format!("{id}~{:08x}", fnv(server.as_str()))),
+        TabKind::Session | TabKind::Draft => Arc::from(id),
+    }
 }
 
 impl Tab {
     /// A tab for session `id` on the server the window works against now.
     pub fn session(id: impl Into<String>, title: impl Into<String>, directory: impl Into<String>) -> Tab {
-        Tab { id: id.into(), kind: TabKind::Session, server: crate::servers::runtime::current(), title: title.into(), directory: directory.into() }
+        Tab::session_on(id, crate::servers::runtime::current(), title, directory)
+    }
+
+    /// A tab for session `id` on an explicit `server`.
+    pub fn session_on(id: impl Into<String>, server: ServerKey, title: impl Into<String>, directory: impl Into<String>) -> Tab {
+        let id = id.into();
+        let cached_uid = compute_uid(TabKind::Session, &server, &id);
+        Tab { id, kind: TabKind::Session, server, title: title.into(), directory: directory.into(), cached_uid }
     }
 
     /// A draft tab whose session will start on the server the window works against now.
     pub fn draft(id: impl Into<String>, directory: impl Into<String>) -> Tab {
-        Tab { id: id.into(), kind: TabKind::Draft, server: crate::servers::runtime::current(), title: String::new(), directory: directory.into() }
+        let id = id.into();
+        let server = crate::servers::runtime::current();
+        let cached_uid = compute_uid(TabKind::Draft, &server, &id);
+        Tab { id, kind: TabKind::Draft, server, title: String::new(), directory: directory.into(), cached_uid }
     }
 
     /// The tab on `server` instead.
     pub fn on(mut self, server: ServerKey) -> Tab {
-        self.server = server;
+        self.set_server(server);
         self
+    }
+
+    /// Updates `server` in place while keeping the cached [`Tab::uid`] synchronized.
+    pub fn set_server(&mut self, server: ServerKey) {
+        if self.server != server {
+            self.server = server;
+            if self.kind == TabKind::Session {
+                self.cached_uid = compute_uid(self.kind, &self.server, &self.id);
+            }
+        }
     }
 
     pub fn is_draft(&self) -> bool {
@@ -82,22 +136,38 @@ impl Tab {
         }
     }
 
+    /// Borrowed unique tab identifier (`Tab::uid`), cached on the tab for zero-allocation hot paths.
+    #[inline]
+    pub fn uid_str(&self) -> &str {
+        debug_assert!(
+            match self.kind {
+                TabKind::Session => session_uid_eq(&self.server, &self.id, &self.cached_uid),
+                TabKind::Draft => self.id.as_str() == &*self.cached_uid,
+            },
+            "Tab::cached_uid out of sync with (kind, server, id)",
+        );
+        &self.cached_uid
+    }
+
+    /// Shared unique tab identifier (`Tab::uid`), avoiding per-tab `String` allocations.
+    #[allow(dead_code)]
+    #[inline]
+    pub fn uid_arc(&self) -> Arc<str> {
+        let _ = self.uid_str();
+        Arc::clone(&self.cached_uid)
+    }
+
     /// What the strips, menus and keys call it: unique among a window's tabs, as Desktop's
     /// `tabKey` is. A draft's id, a session's id on the app's own server, and on another server the
     /// id marked with its server, so a session two keys list (one server added twice) is two tabs.
     pub fn uid(&self) -> String {
-        match self.kind {
-            TabKind::Session => session_uid(&self.server, &self.id),
-            TabKind::Draft => self.id.clone(),
-        }
+        self.uid_str().to_owned()
     }
 
     /// Zero-allocation equivalent of `self.uid() == key`.
+    #[inline]
     pub fn uid_eq(&self, key: &str) -> bool {
-        match self.kind {
-            TabKind::Session => session_uid_eq(&self.server, &self.id, key),
-            TabKind::Draft => self.id == key,
-        }
+        self.uid_str() == key
     }
 
     /// Its identity in the window's file (`tabKey`).
@@ -131,8 +201,11 @@ impl Tab {
     pub fn from_doc(tab: &doc::Tab, info: Option<&doc::TabInfo>) -> Tab {
         let field = |f: fn(&doc::TabInfo) -> &Option<String>| info.and_then(|i| f(i).clone()).unwrap_or_default();
         match tab {
-            doc::Tab::Session(t) => Tab { id: t.session_id.clone(), kind: TabKind::Session, server: t.server.clone(), title: field(|i| &i.title), directory: field(|i| &i.directory) },
-            doc::Tab::Draft(d) => Tab { id: d.draft_id.clone(), kind: TabKind::Draft, server: d.server.clone(), title: String::new(), directory: d.directory.clone() },
+            doc::Tab::Session(t) => Tab::session_on(t.session_id.clone(), t.server.clone(), field(|i| &i.title), field(|i| &i.directory)),
+            doc::Tab::Draft(d) => {
+                let cached_uid = compute_uid(TabKind::Draft, &d.server, &d.draft_id);
+                Tab { id: d.draft_id.clone(), kind: TabKind::Draft, server: d.server.clone(), title: String::new(), directory: d.directory.clone(), cached_uid }
+            }
         }
     }
 }
