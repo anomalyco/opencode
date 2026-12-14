@@ -88,33 +88,144 @@ tarball_integrity() {
   printf 'sha512-%s\n' "$b64"
 }
 
-is_transient_npm_error() {
-  printf '%s\n' "$1" | grep -Eiq     'ECONNRESET|ETIMEDOUT|ESOCKETTIMEDOUT|EAI_AGAIN|ENOTFOUND|ECONNREFUSED|EPIPE|ERR_SOCKET_TIMEOUT|FetchError|socket hang up|network timeout|E429|429 Too Many Requests|status code:? 429|HTTP 429|E5[0-9]{2}|50[0234] |status code:? 5[0-9]{2}|HTTP 5[0-9]{2}|Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout'
+tarball_sha512_hex() {
+  local hex
+  if command -v openssl > /dev/null 2>&1; then
+    hex=$(openssl dgst -sha512 -r "$1" | awk '{print tolower($1)}') || die "Failed to compute sha512 hex for $1"
+  elif command -v sha512sum > /dev/null 2>&1; then
+    hex=$(sha512sum "$1" | awk '{print tolower($1)}') || die "Failed to compute sha512 hex for $1"
+  else
+    hex=$(node -e 'const fs=require("fs"),c=require("crypto");process.stdout.write(c.createHash("sha512").update(fs.readFileSync(process.argv[1])).digest("hex"))' "$1") || die "Failed to compute sha512 hex for $1"
+  fi
+  case "$hex" in
+    ''|*[!0123456789abcdef]*) die "Invalid sha512 hex for $1: $hex" ;;
+  esac
+  [ "${#hex}" -eq 128 ] || die "Invalid sha512 hex length for $1: $hex"
+  printf '%s\n' "$hex"
 }
 
-# Verifies an already-published version on npm against the local tarball.
-# Returns: 0 = exact dist.integrity + provenance match; 1 = not published (404/empty);
-# 2 = published but integrity or provenance mismatch/missing (fail closed); 3 = transient view error.
+# Extracts only `npm error` / `npm ERR!` lines so `npm notice` lines (e.g., shasum hex containing `e501`)
+# are never inspected as error codes.
+npm_error_lines() {
+  printf '%s\n' "$1" | grep -E '^[[:space:]]*npm[[:space:]]+(error|ERR!)([[:space:]]|$)' || true
+}
+
+# Returns 0 if npm output indicates the package/version does not exist in the registry (HTTP 404 / E404).
+is_not_found_npm_error() {
+  local err_lines non_notice
+  err_lines=$(npm_error_lines "$1")
+  if [ -n "$err_lines" ] && printf '%s\n' "$err_lines" | grep -Eq \
+    '^[[:space:]]*npm[[:space:]]+(error|ERR!)[[:space:]]+code[[:space:]]+E404([[:space:]]|$)|^[[:space:]]*npm[[:space:]]+(error|ERR!)[[:space:]]+404([[:space:]]|$)|is not in this registry|No match found for version'; then
+    return 0
+  fi
+  non_notice=$(printf '%s\n' "$1" | grep -Ev '^[[:space:]]*npm[[:space:]]+notice([[:space:]]|$)' || true)
+  printf '%s\n' "$non_notice" | grep -Eq \
+    '"code"[[:space:]]*:[[:space:]]*"E404"|is not in this registry|No match found for version'
+}
+
+# Returns 0 if npm output contains an explicit permanent client/auth/conflict error code.
+# Always takes precedence over transient patterns so permanent errors are never retried.
+is_permanent_npm_error() {
+  local err_lines non_notice
+  err_lines=$(npm_error_lines "$1")
+  if [ -n "$err_lines" ] && printf '%s\n' "$err_lines" | grep -Eq \
+    '^[[:space:]]*npm[[:space:]]+(error|ERR!)[[:space:]]+code[[:space:]]+(E400|E401|E402|E403|E404|E409|E413|E422|ENEEDAUTH|EPUBLISHCONFLICT)([[:space:]]|$)|^[[:space:]]*npm[[:space:]]+(error|ERR!)[[:space:]]+(400|401|402|403|404|409|413|422)([[:space:]]|$)'; then
+    return 0
+  fi
+  non_notice=$(printf '%s\n' "$1" | grep -Ev '^[[:space:]]*npm[[:space:]]+notice([[:space:]]|$)' || true)
+  printf '%s\n' "$non_notice" | grep -Eq \
+    '"code"[[:space:]]*:[[:space:]]*"(E400|E401|E402|E403|E404|E409|E413|E422|ENEEDAUTH|EPUBLISHCONFLICT)"'
+}
+
+# Returns 0 only when `npm error` / `npm ERR!` lines (excluding `npm notice`) indicate a transient
+# network, 429, or 5xx error. Explicit permanent error codes always take precedence and return 1.
+is_transient_npm_error() {
+  if is_permanent_npm_error "$1"; then
+    return 1
+  fi
+  local err_lines non_notice
+  err_lines=$(npm_error_lines "$1")
+  if [ -n "$err_lines" ]; then
+    printf '%s\n' "$err_lines" | grep -Eq \
+      '^[[:space:]]*npm[[:space:]]+(error|ERR!)[[:space:]]+code[[:space:]]+(ECONNRESET|ETIMEDOUT|ESOCKETTIMEDOUT|EAI_AGAIN|ENOTFOUND|ECONNREFUSED|EPIPE|ERR_SOCKET_TIMEOUT|E429|E5[0-9]{2})([[:space:]]|$)|^[[:space:]]*npm[[:space:]]+(error|ERR!)[[:space:]]+(429|5[0-9]{2})([[:space:]]|$)|^[[:space:]]*npm[[:space:]]+(error|ERR!)[[:space:]]+(network[[:space:]]|FetchError|request to .* failed|.*(ECONNRESET|ETIMEDOUT|ESOCKETTIMEDOUT|EAI_AGAIN|ENOTFOUND|ECONNREFUSED|EPIPE|ERR_SOCKET_TIMEOUT|socket hang up|network timeout|429 Too Many Requests|status code:? (429|5[0-9]{2})|HTTP (429|5[0-9]{2})))'
+    return $?
+  fi
+  non_notice=$(printf '%s\n' "$1" | grep -Ev '^[[:space:]]*npm[[:space:]]+notice([[:space:]]|$)' || true)
+  printf '%s\n' "$non_notice" | grep -Eq \
+    '"code"[[:space:]]*:[[:space:]]*"(ECONNRESET|ETIMEDOUT|ESOCKETTIMEDOUT|EAI_AGAIN|ENOTFOUND|ECONNREFUSED|EPIPE|ERR_SOCKET_TIMEOUT|E429|E5[0-9]{2})"'
+}
+
+# Verifies an already-published version on npm against the local tarball's sha512 integrity and the registry's
+# SLSA v1 provenance attestation payload (predicateType, subject sha512 digest, workflow repository, and path).
+# Note: verifies exact tarball integrity and the fetched registry DSSE provenance payload claims rather than
+# performing full local Sigstore/Rekor cryptographic chain verification.
+# Returns: 0 = dist.integrity + provenance attestation payload match; 1 = not published (E404/empty);
+# 2 = permanent auth/client error OR published with integrity/provenance mismatch/missing (fail closed);
+# 3 = transient lookup error (retryable / caller may proceed with warning).
 verify_published() {
-  local name=$1 file=$2 work=$3 want_sri rc=0 err_msg=""
+  local name=$1 file=$2 work=$3 want_sri want_sha512 rc=0 err_msg="" att_url="" att_status="" att_rc=0
   want_sri=$(tarball_integrity "$file") || return 2
+  want_sha512=$(tarball_sha512_hex "$file") || return 2
   npm view --prefer-online "$name@$OPENCODE_VERSION" --json > "$work/view.out" 2> "$work/view.err" || rc=$?
   if [ "$rc" -ne 0 ]; then
     err_msg=$(cat "$work/view.err" "$work/view.out" 2>/dev/null || true)
-    if [[ "$err_msg" == *E404* || "$err_msg" == *"404 Not Found"* || "$err_msg" == *"is not in this registry"* || "$err_msg" == *"No match found for version"* ]]; then
+    if is_not_found_npm_error "$err_msg"; then
       return 1
     fi
-    return 3
+    if is_permanent_npm_error "$err_msg"; then
+      echo "::error::Permanent npm view error for $name@$OPENCODE_VERSION: $err_msg" >&2
+      return 2
+    fi
+    if is_transient_npm_error "$err_msg"; then
+      echo "::warning::Transient npm view error for $name@$OPENCODE_VERSION (exit $rc)" >&2
+      return 3
+    fi
+    echo "::error::Unexpected npm view error for $name@$OPENCODE_VERSION (exit $rc): $err_msg" >&2
+    return 2
   fi
   if [ ! -s "$work/view.out" ]; then
     return 1
   fi
-  if jq -e --arg v "$OPENCODE_VERSION" --arg sri "$want_sri"     '(type == "object") and (.version == $v) and (.dist.integrity == $sri) and
-     ((.dist.attestations | type == "object") and
-      ((.dist.attestations.url // "") | type == "string" and length > 0) and
-      ((.dist.attestations.provenance.predicateType // "") | type == "string" and length > 0))'     "$work/view.out" > /dev/null 2>&1; then
+  att_url=$(jq -er --arg v "$OPENCODE_VERSION" --arg sri "$want_sri" \
+    'select((type == "object") and (.version == $v) and (.dist.integrity == $sri) and
+      ((.dist.attestations | type == "object") and
+       ((.dist.attestations.provenance.predicateType // "") == "https://slsa.dev/provenance/v1") and
+       ((.dist.attestations.url // "") | type == "string" and startswith("https://registry.npmjs.org/-/npm/v1/attestations/"))))
+     | .dist.attestations.url' "$work/view.out" 2>/dev/null) || {
+    echo "::error::$name@$OPENCODE_VERSION already exists on npm but failed dist.integrity or provenance metadata check" >&2
+    return 2
+  }
+  att_status=$(curl -sS --connect-timeout 15 --max-time 30 -w '%{http_code}' "$att_url" -o "$work/attestations.json") || att_rc=$?
+  if [ "$att_rc" -ne 0 ]; then
+    echo "::warning::Transient error fetching npm attestation bundle for $name@$OPENCODE_VERSION (curl exit $att_rc)" >&2
+    return 3
+  fi
+  case "$att_status" in
+    429|5[0-9][0-9])
+      echo "::warning::Transient HTTP $att_status fetching npm attestation bundle for $name@$OPENCODE_VERSION" >&2
+      return 3
+      ;;
+    200) ;;
+    *)
+      echo "::error::Failed to fetch npm attestation bundle for $name@$OPENCODE_VERSION (HTTP $att_status)" >&2
+      return 2
+      ;;
+  esac
+  if jq -e --arg sha512 "$want_sha512" \
+    '(.attestations | type == "array") and
+     ([.attestations[] | select(.predicateType == "https://slsa.dev/provenance/v1") |
+       (.bundle.dsseEnvelope.signatures | type == "array" and length > 0) and
+       ((.bundle.dsseEnvelope.payload // "") | type == "string" and length > 0) and
+       ((.bundle.dsseEnvelope.payload | @base64d | fromjson) |
+         (.predicateType == "https://slsa.dev/provenance/v1") and
+         (.subject | type == "array" and length > 0) and
+         (.subject[0].digest.sha512 == $sha512) and
+         (.predicate.buildDefinition.externalParameters.workflow.repository == "https://github.com/anomalyco/opencode") and
+         (.predicate.buildDefinition.externalParameters.workflow.path == ".github/workflows/release.yml"))] | any)' \
+    "$work/attestations.json" > /dev/null 2>&1; then
     return 0
   fi
+  echo "::error::$name@$OPENCODE_VERSION already exists on npm but attestation payload failed subject/workflow verification" >&2
   return 2
 }
 
@@ -128,11 +239,10 @@ publish_one() {
       local pre_rc=0
       verify_published "$name" "$file" "$work" || pre_rc=$?
       if [ "$pre_rc" -eq 0 ]; then
-        echo "already published $name@$OPENCODE_VERSION (integrity and provenance verified)"
+        echo "already published $name@$OPENCODE_VERSION (integrity and provenance attestation verified)"
         exit 0
       fi
       if [ "$pre_rc" -eq 2 ]; then
-        echo "::error::$name@$OPENCODE_VERSION already exists on npm but failed integrity/provenance verification" >&2
         exit 1
       fi
     fi
@@ -149,11 +259,10 @@ publish_one() {
     local check_rc=0
     verify_published "$name" "$file" "$work" || check_rc=$?
     if [ "$check_rc" -eq 0 ]; then
-      echo "published $name@$OPENCODE_VERSION (integrity and provenance verified after transient error)"
+      echo "published $name@$OPENCODE_VERSION (integrity and provenance attestation verified after transient error)"
       exit 0
     fi
     if [ "$check_rc" -eq 2 ]; then
-      echo "::error::$name@$OPENCODE_VERSION failed integrity/provenance verification after transient error" >&2
       exit 1
     fi
     local retry_err="" retry_rc=0
@@ -163,7 +272,7 @@ publish_one() {
     local post_rc=0
     verify_published "$name" "$file" "$work" || post_rc=$?
     if [ "$post_rc" -eq 0 ]; then
-      echo "published $name@$OPENCODE_VERSION (integrity and provenance verified after retry)"
+      echo "published $name@$OPENCODE_VERSION (integrity and provenance attestation verified after retry)"
       exit 0
     fi
     exit 1
@@ -220,7 +329,7 @@ wait_for_registry() {
           exit 0
         fi
         err_msg=$(cat "$err_file" "$out_file" 2>/dev/null || true)
-        if [[ "$err_msg" == *E404* || "$err_msg" == *"404 Not Found"* || "$err_msg" == *"is not in this registry"* || "$err_msg" == *"No match found for version"* ]] || is_transient_npm_error "$err_msg"; then
+        if is_not_found_npm_error "$err_msg" || is_transient_npm_error "$err_msg"; then
           exit 0
         fi
         printf '::error::Unexpected npm view error for %s@%s (exit %d): %s\n' "$name" "$OPENCODE_VERSION" "$rc" "$err_msg" >&2
