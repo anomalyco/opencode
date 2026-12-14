@@ -318,8 +318,8 @@ pub(crate) fn reasoning_body<S: TimelineHost>(
             animate,
             style,
             Vec::new(),
-            Vec::new(),
-            None,
+            crate::copied::empty(),
+            || None,
             || None,
             &[],
             None,
@@ -375,7 +375,7 @@ fn try_render_reasoning_split<S: TimelineHost>(
     if info.settled_fences > 0
         && (!S::code_block_actions(p, None, "").is_empty()
             || info
-                .settled_fence_langs
+                .settled_langs()
                 .iter()
                 .any(|&lang| !S::code_block_actions(p, lang, "").is_empty()))
     {
@@ -392,7 +392,13 @@ fn try_render_reasoning_split<S: TimelineHost>(
         },
         |k| k.source_id,
     );
-    let prefix_key = format!("{part_scope}-md-prefix");
+    let (mut prefix_key_buf, mut prefix_key_owned) = ([0u8; 160], String::new());
+    let prefix_key = crate::timeline::stream_prefix::stack_suffixed_key(
+        &mut prefix_key_buf,
+        &mut prefix_key_owned,
+        part_scope,
+        "-md-prefix",
+    );
     let prefix_ver = {
         let mut h = DefaultHasher::new();
         (
@@ -433,7 +439,7 @@ fn try_render_reasoning_split<S: TimelineHost>(
         h.finish()
     };
 
-    let prefix_el = rune::memo(prefix_key.as_str(), prefix_ver, || {
+    let prefix_el = rune::memo(prefix_key, prefix_ver, || {
         markdown_styled_wrap_split::<S, (&[Range<usize>], rune_kit::Highlight)>(
             p,
             settled,
@@ -442,8 +448,8 @@ fn try_render_reasoning_split<S: TimelineHost>(
             animate,
             style.clone(),
             Vec::new(),
-            Vec::new(),
-            None,
+            crate::copied::empty(),
+            || None,
             || None,
             &[],
             None,
@@ -459,7 +465,7 @@ fn try_render_reasoning_split<S: TimelineHost>(
                 code_index_offset: 0,
             },
         )
-        .key(prefix_key.clone())
+        .key(prefix_key.to_owned())
     });
 
     // Derive a tail-scoped verified `StreamSourceKey` sharing `source_id` so `VerifiedCache`
@@ -476,8 +482,8 @@ fn try_render_reasoning_split<S: TimelineHost>(
         animate,
         style.clone(),
         Vec::new(),
-        Vec::new(),
-        None,
+        crate::copied::empty(),
+        || None,
         || None,
         &[],
         info.tail_dir,

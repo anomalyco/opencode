@@ -290,8 +290,10 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
                     // Scope scrollbar hover to the timeline area above `composer_dock`, matching
                     // `jump::over` (`jump.rs:308`) and official `screen.tsx:446-455` + `session-composer-region.tsx:52-60`
                     // (where the composer dock is a `z-[70]` sibling above `viewRoot`, not inside it).
+                    let (mut scroll_key_buf, mut scroll_key_owned) = ([0u8; 160], String::new());
+                    let scroll_key = stack_region_key(&mut scroll_key_buf, &mut scroll_key_owned, "scroll-", shown);
                     session_view::jump::over_scroll_counted(s, p, shown, scroll_fade, pill_count, pill_list, top)
-                        .scroll_bar_hover(&format!("scroll-{shown}"))
+                        .scroll_bar_hover(scroll_key)
                         .on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
                             let nav = s.kernel.slots.untracked(&crate::message_nav::MESSAGE_NAV);
                             if nav.view.get() != Some(r) {
@@ -364,7 +366,9 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
             .fill(p.bg_base)
             .child(bar);
         if let Some(shown) = displayed {
-            wrap = wrap.scroll_bar_hover(&format!("scroll-{shown}"));
+            let (mut scroll_key_buf, mut scroll_key_owned) = ([0u8; 160], String::new());
+            let scroll_key = stack_region_key(&mut scroll_key_buf, &mut scroll_key_owned, "scroll-", shown);
+            wrap = wrap.scroll_bar_hover(scroll_key);
         }
         if opening_inert {
             wrap = wrap.inert();
