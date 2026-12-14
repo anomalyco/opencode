@@ -424,6 +424,20 @@ describe("LiteLLMPlugin", () => {
     ),
   )
 
+  it.effect("names a configured provider before discovery succeeds", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const providers = yield* Provider.Service
+        // Nothing listens on port 9, so discovery never returns models.
+        yield* configure({ litellm: { settings: { baseURL: "http://127.0.0.1:9" } } })
+        yield* install()
+        yield* installConfig()
+
+        expect(yield* providers.get(providerID)).toMatchObject({ name: "LiteLLM", integrationID })
+      }),
+    ),
+  )
+
   it.live("signs in through the browser, renews once and revokes when removed", () =>
     withEnv(unset, () =>
       Effect.gen(function* () {

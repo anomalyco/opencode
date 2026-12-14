@@ -337,6 +337,12 @@ export const BifrostPlugin = define({
       // from config or the environment stands in until then.
       const root = resolveRoot(configured.settings?.baseURL ?? process.env[baseURLEnv])
       const baseURL = state?.baseURL ?? (root ? `${root}/v1` : undefined)
+      // A configured provider is Bifrost's even before discovery succeeds, or when it fails.
+      if (configured.configured)
+        editor.update(providerID, (provider) => {
+          provider.name = "Bifrost"
+          provider.integrationID = integrationID
+        })
       if (!baseURL || (models.length === 0 && configured.models.length === 0)) return
       editor.update(providerID, (provider) => {
         provider.name = "Bifrost"

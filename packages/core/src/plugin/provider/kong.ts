@@ -262,6 +262,12 @@ export const KongPlugin = define({
       // can't be reached, so the URL from config or the environment stands in until then.
       const baseURL = state?.baseURL ?? gatewayURL(configured.settings?.baseURL ?? process.env[baseURLEnv], chatPath)
       const ids = new Map([...(state?.discovered ?? []).map((id) => [id, id] as const), ...configured.models])
+      // A configured provider is Kong's even before discovery succeeds, or when it fails.
+      if (configured.configured)
+        editor.update(providerID, (provider) => {
+          provider.name = "Kong AI Gateway"
+          provider.integrationID = integrationID
+        })
       if (!baseURL || ids.size === 0) return
       editor.update(providerID, (provider) => {
         provider.name = "Kong AI Gateway"

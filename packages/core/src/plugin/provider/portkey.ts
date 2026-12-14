@@ -247,6 +247,12 @@ export const PortkeyPlugin = define({
 
     yield* ctx.provider.transform((editor) => {
       const state = discovered.current
+      // A configured provider is Portkey's even before discovery succeeds, or when it fails.
+      if (configured.configured)
+        editor.update(providerID, (provider) => {
+          provider.name = "Portkey"
+          provider.integrationID = integrationID
+        })
       if (!state || state.models.length === 0) return
       const known = catalog(editor.list())
       editor.update(providerID, (provider) => {

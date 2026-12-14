@@ -31,6 +31,8 @@ export function foldProvider(entries: readonly Entry[], id: string) {
     .filter((entry): entry is Document => entry.type === "document")
     .flatMap((entry) => (entry.info.providers?.[id] ? [entry.info.providers[id]] : []))
   return {
+    // Whether any document configures the provider at all.
+    configured: items.length > 0,
     settings: foldSettings(entries, id, undefined),
     headers: items.reduce<Record<string, string> | undefined>(
       (headers, item) => Provider.mergeHeaders(headers, item.headers),

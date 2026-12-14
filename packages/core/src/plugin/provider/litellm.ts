@@ -369,6 +369,12 @@ export const LiteLLMPlugin = define({
 
     yield* ctx.provider.transform((providers) => {
       const state = discovered.current
+      // A configured provider is LiteLLM's even before discovery succeeds, or when it fails.
+      if (configured.configured)
+        providers.update(providerID, (provider) => {
+          provider.name = "LiteLLM"
+          provider.integrationID = integrationID
+        })
       if (!state || state.models.length === 0) return
       providers.update(providerID, (provider) => {
         provider.name = "LiteLLM"
