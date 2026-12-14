@@ -422,8 +422,13 @@ jobs:
           codesign --verify --deep --strict -R="$req" "$check/zst/$app_name.app"
           spctl --assess --type execute --verbose=2 "$check/dmg/$app_name.app"
           spctl --assess --type execute --verbose=2 "$check/zst/$app_name.app"
-          diff -qr "$check/dmg/$app_name.app" "$check/zip/$app_name.app"
-          diff -qr "$check/dmg/$app_name.app" "$check/zst/$app_name.app"
+          if diff --no-dereference /dev/null /dev/null >/dev/null 2>&1; then
+            diff_flags=(-qr --no-dereference)
+          else
+            diff_flags=(-qr)
+          fi
+          diff "${diff_flags[@]}" "$check/dmg/$app_name.app" "$check/zip/$app_name.app"
+          diff "${diff_flags[@]}" "$check/dmg/$app_name.app" "$check/zst/$app_name.app"
           OPENCODE_RUNE_SMOKE_HEADLESS=1 apps/desktop/scripts/smoke-app.sh "$check/dmg/$app_name.app"
 
       - name: Verify signed Windows archives and version

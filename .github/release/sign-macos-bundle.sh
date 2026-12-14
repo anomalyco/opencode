@@ -41,22 +41,33 @@ if [ "${1:-}" = --sign-desktop ]; then
   mkdir -p "$out"
   if [ "${OPENCODE_CHANNEL:-dev}" = latest ]; then
     app_name="OpenCode" bundle_id="ai.opencode.desktop"
+    desktop_macho_allowlist=$(printf '%s\n' \
+      "Contents/MacOS/$app_name" \
+      'Contents/Resources/opencode-cli' \
+      'Contents/Frameworks/Squirrel.framework/Versions/A/Squirrel' \
+      'Contents/Frameworks/Squirrel.framework/Versions/A/Resources/ShipIt')
   else
     app_name="OpenCode Dev" bundle_id="ai.opencode.desktop.dev"
+    desktop_macho_allowlist=$(printf '%s\n' \
+      "Contents/MacOS/$app_name" \
+      'Contents/MacOS/opencode-desktop' \
+      'Contents/Resources/opencode-cli' \
+      'Contents/Frameworks/Squirrel.framework/Versions/A/Squirrel' \
+      'Contents/Frameworks/Squirrel.framework/Versions/A/Resources/ShipIt')
   fi
   command -v zstd > /dev/null || brew install zstd
   bash "$0" --input "$in/unsigned-desktop-macos-$arch.zip" --bundle "$app_name.app" \
-    --arch "$arch" --bundle-id "$bundle_id" --version "$OPENCODE_VERSION" \
+    --arch "$arch" --bundle-id "$bundle_id" --executable "$app_name" --version "$OPENCODE_VERSION" \
     --entitlements "$release_dir/entitlements/desktop.plist" \
     --cli-entitlements "$release_dir/entitlements/desktop-cli.plist" \
-    --macho-allowlist "$(printf '%s\n' 'Contents/MacOS/opencode-desktop' 'Contents/Resources/opencode-cli')" \
+    --macho-allowlist "$desktop_macho_allowlist" \
     --out "$out/opencode-desktop-mac-$arch.zip" \
     --tar-zst-out "$out/opencode-desktop-mac-$arch.tar.zst" \
     --dmg-out "$out/opencode-desktop-mac-$arch.dmg"
   exit 0
 fi
 
-input="" bundle="" arch="" out="" tar_zst_out="" dmg_out="" bundle_id="" version="" entitlements="" cli_entitlements=""
+input="" bundle="" arch="" out="" tar_zst_out="" dmg_out="" bundle_id="" executable="" version="" entitlements="" cli_entitlements=""
 embed_framework="" split_wrapper_out="" macho_allowlist=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -67,6 +78,7 @@ while [ $# -gt 0 ]; do
     --tar-zst-out) tar_zst_out=$2; shift 2 ;;
     --dmg-out) dmg_out=$2; shift 2 ;;
     --bundle-id) bundle_id=$2; shift 2 ;;
+    --executable) executable=$2; shift 2 ;;
     --version) version=$2; shift 2 ;;
     --entitlements) entitlements=$2; shift 2 ;;
     --cli-entitlements) cli_entitlements=$2; shift 2 ;;
@@ -196,8 +208,12 @@ elif [ "$bundle" = "OpenCode Office Engine.app" ]; then
   [ -z "$(find "$target" ! -type d ! -type f)" ] || die "Office engine bundle must not contain symlinks"
   found_files=$(cd "$target" && find . -type f -print | sed 's|^\./||' | LC_ALL=C sort)
   [ "$found_files" = "$(printf 'Contents/Info.plist\nContents/MacOS/opencode-office-engine')" ] || die "Unexpected files in Office Engine: $found_files"
-elif [ -n "$bundle_id" ] || [ -n "$version" ]; then
-  check_plist "$target/Contents/Info.plist" "$bundle_id" "" "$version"
+elif [ -n "$bundle_id" ] || [ -n "$executable" ] || [ -n "$version" ]; then
+  check_plist "$target/Contents/Info.plist" "$bundle_id" "$executable" "$version"
+  if [ -d "$target/Contents/Frameworks/Squirrel.framework" ]; then
+    check_plist "$target/Contents/Frameworks/Squirrel.framework/Versions/A/Resources/Info.plist" \
+      "${bundle_id:+$bundle_id.squirrel-bridge}" "Squirrel" "1.0" "1"
+  fi
 fi
 check_macho "$target" "$macho_allowlist"
 
@@ -270,10 +286,24 @@ fi
 # Sign .app deepest-first while leaving an already-signed embedded framework untouched.
 # Defined as a function so macOS /bin/bash 3.2 does not misparse `case ...)` inside `< <(...)`.
 list_sign_items() {
-  local prune_path="${embedded_dest:-/__none__}" f
+  local prune_path="${embedded_dest:-/__none__}" f app_dir app_exe fw_parent fw_ver_dir fw_bundle
   {
     find "$target/Contents" \( -path "$prune_path" -prune \) -o -type f -print0 | while IFS= read -r -d '' f; do
-      case "$f" in *.app/Contents/MacOS/*) continue ;; esac
+      case "$f" in
+        *.app/Contents/MacOS/*)
+          app_dir=${f%/Contents/MacOS/*}
+          app_exe=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app_dir/Contents/Info.plist" 2>/dev/null || true)
+          if [ -n "$app_exe" ] && [ "$f" = "$app_dir/Contents/MacOS/$app_exe" ]; then
+            continue
+          fi
+          ;;
+        *.framework/Versions/*/*)
+          fw_parent=${f%/*}; fw_ver_dir=${fw_parent%/*}; fw_bundle=${fw_ver_dir%/*}
+          if [ "${fw_ver_dir##*/}" = Versions ] && [ "${fw_bundle##*/}" = "${f##*/}.framework" ]; then
+            continue
+          fi
+          ;;
+      esac
       if file -b "$f" | grep -q 'Mach-O'; then printf '%s\n' "$f"; fi
     done
     find "$target/Contents" \( -path "$prune_path" -prune \) -o -type d \( -name '*.app' -o -name '*.framework' \) -print
