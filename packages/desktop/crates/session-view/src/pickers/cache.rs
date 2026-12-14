@@ -18,10 +18,10 @@ use super::shared::{
     ParsedAgents, ParsedModels, ParsedProviders, Shrinkable, agents_bytes, empty_agents_arc,
     empty_models_arc, empty_providers_arc, model_ref_bytes, providers_bytes,
 };
-use super::{
-    PickerCatalog, Pickers, intern_model_groups, parse_agents_parts, parse_config_value,
-    parse_model_list, parse_providers_parts, wall_ms,
+use super::parse_stream::{
+    parse_agents_value, parse_config_value, parse_models_value, parse_providers_value,
 };
+use super::{PickerCatalog, Pickers, intern_model_groups, wall_ms};
 
 /// Inactive per-server LRU slots per list (active + 2 inactive = 3 distinct catalogs per server
 /// before a miss falls back to the cross-server shared table or compact JSON reparsing).
@@ -363,7 +363,7 @@ impl Pickers {
         if self.try_apply_cached_providers(content_id) {
             return;
         }
-        let (providers, provider_order, provider_integrations) = parse_providers_parts(providers);
+        let (providers, provider_order, provider_integrations) = parse_providers_value(providers);
         let arc = global_providers().intern(content_id, ParsedProviders { providers, provider_order, provider_integrations });
         self.install_providers_arc(content_id, arc);
     }
@@ -437,11 +437,11 @@ impl Pickers {
         if self.try_apply_cached_models(content_id) {
             return;
         }
-        let (parsed, providers_cid) = {
+        let parsed = {
             let cat = Tracked::untracked(&self.catalog);
-            (parse_model_list(models, &cat.providers, wall_ms()), cat.cache.active_providers)
+            parse_models_value(models, &cat.providers, wall_ms(), cat.cache.active_providers)
         };
-        let arc = cache_models_entry(content_id, ParsedModels::from_models_with_limits(parsed, models, providers_cid));
+        let arc = cache_models_entry(content_id, parsed);
         self.install_models_arc(content_id, arc);
     }
 
@@ -487,7 +487,7 @@ impl Pickers {
         if self.try_apply_cached_agents(content_id) {
             return;
         }
-        let (agents, agent_models) = parse_agents_parts(agents);
+        let (agents, agent_models) = parse_agents_value(agents);
         let arc = global_agents().intern(content_id, ParsedAgents { agents, agent_models });
         self.install_agents_arc(content_id, arc);
     }

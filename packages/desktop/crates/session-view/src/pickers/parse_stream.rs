@@ -1,6 +1,7 @@
-//! Single-pass zero-DOM streaming JSON parsers for `/api/provider`, `/api/model`, `/api/agent`,
-//! and `/api/config` payloads (`Pickers::load_*_str`), plus the `serde_json::Value` parsers for
-//! cached and fixture paths.
+//! Unified single-pass `serde::Deserializer` parsers for `/api/provider`, `/api/model`,
+//! `/api/agent`, and `/api/config` payloads, driving both zero-DOM `&str` inputs
+//! (`Pickers::load_*_str`) and cached/fixture `&serde_json::Value` inputs through the same
+//! visitors.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -47,6 +48,10 @@ fn decode_str<'de, V: Visitor<'de>>(raw: &'de str, visitor: V, fallback: impl Fn
         Ok(val) if de.end().is_ok() => val,
         _ => fallback(),
     }
+}
+
+fn decode_val<'de, V: Visitor<'de>>(val: &'de Value, visitor: V, fallback: impl FnOnce() -> V::Value) -> V::Value {
+    val.deserialize_any(visitor).unwrap_or_else(|_| fallback())
 }
 
 fn decode_model_ref_map<'de, A: MapAccess<'de>>(map: &mut A, id_key: &str) -> Result<ModelRef, A::Error> {
@@ -112,51 +117,7 @@ impl Pickers {
     }
 }
 
-pub(super) fn parse_providers_parts(
-    providers: &Value,
-) -> (HashMap<String, String>, Box<[String]>, HashMap<String, String>) {
-    let items = providers.as_array().map_or(&[][..], Vec::as_slice);
-    let order = items.iter().filter_map(|p| p["id"].as_str()).map(str::to_owned).collect();
-    let names = items.iter().filter_map(|p| {
-        let (id, name) = (p["id"].as_str()?, p["name"].as_str()?);
-        (!name.is_empty() && name != id).then(|| (id.to_owned(), name.to_owned()))
-    }).collect();
-    let integrations = items.iter().filter_map(|p| {
-        let (id, integration) = (p["id"].as_str()?, p["integrationID"].as_str()?);
-        (!integration.is_empty()).then(|| (id.to_owned(), integration.to_owned()))
-    }).collect();
-    (names, order, integrations)
-}
-
-pub(super) fn parse_agents_parts(agents: &Value) -> (Box<[String]>, HashMap<String, ModelRef>) {
-    let s = |v: &Value, key: &str| v[key].as_str().unwrap_or("").to_owned();
-    let agents: Vec<&Value> = agents.as_array().into_iter().flatten()
-        .filter(|a| a["mode"].as_str() != Some("subagent") && !a["hidden"].as_bool().unwrap_or(false)).collect();
-    fn id_of(a: &Value) -> Option<&str> { a["id"].as_str().or_else(|| a["name"].as_str()) }
-    let list = agents.iter().copied().filter_map(id_of).map(str::to_owned).collect();
-    let agent_models = agents.iter().filter_map(|a| {
-        let id = id_of(a)?;
-        let m = &a["model"];
-        let model = ModelRef { id: s(m, "id"), provider: s(m, "providerID"), variant: normalized_variant(m["variant"].as_str().unwrap_or("")).to_owned() };
-        (!model.id.is_empty()).then(|| (id.to_owned(), model))
-    }).collect();
-    (list, agent_models)
-}
-
-pub(super) fn parse_config_value(config: &Value) -> Option<ModelRef> {
-    let list = config.as_array().or_else(|| config["data"].as_array());
-    let last = list.into_iter().flatten().rfind(|e| e["type"] == "document" && !e["info"]["model"].is_null());
-    last.map(|e| &e["info"]["model"]).and_then(|m| match m.as_str() {
-        Some(s) => s.split_once('/').map(|(provider, id)| ModelRef { id: id.to_owned(), provider: provider.to_owned(), variant: String::new() }),
-        None => Some(ModelRef {
-            id: m["model"].as_str().unwrap_or("").to_owned(),
-            provider: m["providerID"].as_str().unwrap_or("").to_owned(),
-            variant: normalized_variant(m["variant"].as_str().unwrap_or("")).to_owned(),
-        }),
-    })
-}
-
-// ── Streaming `/api/provider` ────────────────────────────────────────────────────────────────────
+// ── `/api/provider` ──────────────────────────────────────────────────────────────────────────────
 
 #[derive(Default)]
 struct WireProvider { id: Option<String>, name: Option<String>, integration_id: Option<String> }
@@ -166,35 +127,42 @@ map_fields!('de, WireProvider, |map, out| {
     "integrationID" => out.integration_id = map.next_value::<Atom<'de>>()?.into_string(),
 });
 
-fn parse_providers_str(raw: &str) -> (HashMap<String, String>, Box<[String]>, HashMap<String, String>) {
-    struct V;
-    impl<'de> Visitor<'de> for V {
-        lenient_arms!(
-            (HashMap<String, String>, Box<[String]>, HashMap<String, String>),
-            (HashMap::new(), Box::new([]), HashMap::new())
-        );
-        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
-            strict_drain_map(map)?;
-            Ok((HashMap::new(), Box::new([]), HashMap::new()))
-        }
-        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-            let (mut names, mut integrations) = (HashMap::new(), HashMap::new());
-            let mut order = Vec::with_capacity(seq.size_hint().unwrap_or(0));
-            while let Some(p) = seq.next_element::<WireProvider>()? {
-                let Some(id) = p.id else { continue };
-                if let Some(name) = p.name && !name.is_empty() && name != id { names.insert(id.clone(), name); }
-                if let Some(integration) = p.integration_id && !integration.is_empty() {
-                    integrations.insert(id.clone(), integration);
-                }
-                order.push(id);
-            }
-            Ok((names, order.into_boxed_slice(), integrations))
-        }
+struct ProvidersVisitor;
+impl<'de> Visitor<'de> for ProvidersVisitor {
+    lenient_arms!(
+        (HashMap<String, String>, Box<[String]>, HashMap<String, String>),
+        (HashMap::new(), Box::new([]), HashMap::new())
+    );
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+        strict_drain_map(map)?;
+        Ok((HashMap::new(), Box::new([]), HashMap::new()))
     }
-    decode_str(raw, V, || (HashMap::new(), Box::new([]), HashMap::new()))
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let (mut names, mut integrations) = (HashMap::new(), HashMap::new());
+        let mut order = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+        while let Some(p) = seq.next_element::<WireProvider>()? {
+            let Some(id) = p.id else { continue };
+            if let Some(name) = p.name && !name.is_empty() && name != id { names.insert(id.clone(), name); }
+            if let Some(integration) = p.integration_id && !integration.is_empty() {
+                integrations.insert(id.clone(), integration);
+            }
+            order.push(id);
+        }
+        Ok((names, order.into_boxed_slice(), integrations))
+    }
 }
 
-// ── Streaming `/api/agent` ───────────────────────────────────────────────────────────────────────
+fn parse_providers_str(raw: &str) -> (HashMap<String, String>, Box<[String]>, HashMap<String, String>) {
+    decode_str(raw, ProvidersVisitor, || (HashMap::new(), Box::new([]), HashMap::new()))
+}
+
+pub(super) fn parse_providers_value(
+    providers: &Value,
+) -> (HashMap<String, String>, Box<[String]>, HashMap<String, String>) {
+    decode_val(providers, ProvidersVisitor, || (HashMap::new(), Box::new([]), HashMap::new()))
+}
+
+// ── `/api/agent` ─────────────────────────────────────────────────────────────────────────────────
 
 struct WireAgentModel(Option<ModelRef>);
 map_visitor!('de, WireAgentModel, WireAgentModel(None), |map| {
@@ -204,38 +172,78 @@ map_visitor!('de, WireAgentModel, WireAgentModel(None), |map| {
 
 #[derive(Default)]
 struct WireAgent { id: Option<String>, name: Option<String>, subagent: bool, hidden: bool, model: Option<ModelRef> }
-map_fields!('de, WireAgent, |map, out| {
-    "id" => out.id = map.next_value::<Atom<'de>>()?.into_string(),
-    "name" => out.name = map.next_value::<Atom<'de>>()?.into_string(),
-    "mode" => out.subagent = map.next_value::<Atom<'de>>()?.as_str() == Some("subagent"),
-    "hidden" => out.hidden = map.next_value::<Atom<'de>>()?.as_bool().unwrap_or(false),
-    "model" => out.model = map.next_value::<WireAgentModel>()?.0,
-});
 
-fn parse_agents_str(raw: &str) -> (Box<[String]>, HashMap<String, ModelRef>) {
-    struct V;
-    impl<'de> Visitor<'de> for V {
-        lenient_arms!((Box<[String]>, HashMap<String, ModelRef>), (Box::new([]), HashMap::new()));
-        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
-            strict_drain_map(map)?;
-            Ok((Box::new([]), HashMap::new()))
-        }
-        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-            let mut list = Vec::with_capacity(seq.size_hint().unwrap_or(0));
-            let mut agent_models = HashMap::new();
-            while let Some(a) = seq.next_element::<WireAgent>()? {
-                if a.subagent || a.hidden { continue; }
-                let Some(id) = a.id.or(a.name) else { continue };
-                if let Some(model) = a.model { agent_models.insert(id.clone(), model); }
-                list.push(id);
+impl<'de> de::Deserialize<'de> for WireAgent {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = WireAgent;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("any JSON value") }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> { Ok(WireAgent::default()) }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> { Ok(WireAgent::default()) }
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(WireAgent::default()) }
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(WireAgent::default()) }
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(WireAgent::default()) }
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(WireAgent::default()) }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(WireAgent { id: Some(tight_string(v)), ..WireAgent::default() })
             }
-            Ok((list.into_boxed_slice(), agent_models))
+            fn visit_string<E: de::Error>(self, mut v: String) -> Result<Self::Value, E> {
+                v.shrink_to_fit();
+                Ok(WireAgent { id: Some(v), ..WireAgent::default() })
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                strict_drain_seq(seq)?;
+                Ok(WireAgent::default())
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut out = WireAgent::default();
+                while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+                    match &*k {
+                        "id" => out.id = map.next_value::<Atom<'de>>()?.into_string(),
+                        "name" => out.name = map.next_value::<Atom<'de>>()?.into_string(),
+                        "mode" => out.subagent = map.next_value::<Atom<'de>>()?.as_str() == Some("subagent"),
+                        "hidden" => out.hidden = map.next_value::<Atom<'de>>()?.as_bool().unwrap_or(false),
+                        "model" => out.model = map.next_value::<WireAgentModel>()?.0,
+                        _ => { map.next_value::<StrictIgnored>()?; }
+                    }
+                }
+                Ok(out)
+            }
         }
+        d.deserialize_any(V)
     }
-    decode_str(raw, V, || (Box::new([]), HashMap::new()))
 }
 
-// ── Streaming `/api/config` ──────────────────────────────────────────────────────────────────────
+struct AgentsVisitor;
+impl<'de> Visitor<'de> for AgentsVisitor {
+    lenient_arms!((Box<[String]>, HashMap<String, ModelRef>), (Box::new([]), HashMap::new()));
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+        strict_drain_map(map)?;
+        Ok((Box::new([]), HashMap::new()))
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let mut list = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+        let mut agent_models = HashMap::new();
+        while let Some(a) = seq.next_element::<WireAgent>()? {
+            if a.subagent || a.hidden { continue; }
+            let Some(id) = a.id.or(a.name) else { continue };
+            if let Some(model) = a.model { agent_models.insert(id.clone(), model); }
+            list.push(id);
+        }
+        Ok((list.into_boxed_slice(), agent_models))
+    }
+}
+
+fn parse_agents_str(raw: &str) -> (Box<[String]>, HashMap<String, ModelRef>) {
+    decode_str(raw, AgentsVisitor, || (Box::new([]), HashMap::new()))
+}
+
+pub(super) fn parse_agents_value(agents: &Value) -> (Box<[String]>, HashMap<String, ModelRef>) {
+    decode_val(agents, AgentsVisitor, || (Box::new([]), HashMap::new()))
+}
+
+// ── `/api/config` ────────────────────────────────────────────────────────────────────────────────
 
 #[derive(Default)]
 enum WireConfigModel { #[default] Null, Present(Option<ModelRef>) }
@@ -291,23 +299,28 @@ fn decode_config_seq<'de, A: SeqAccess<'de>>(seq: &mut A) -> Result<Option<Model
 struct WireConfigSeq(Option<ModelRef>);
 seq_visitor!('de, WireConfigSeq, WireConfigSeq(None), |seq| { Ok(WireConfigSeq(decode_config_seq(&mut seq)?)) });
 
-fn parse_config_str(raw: &str) -> Option<ModelRef> {
-    struct V;
-    impl<'de> Visitor<'de> for V {
-        lenient_arms!(Option<ModelRef>, None);
-        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> { decode_config_seq(&mut seq) }
-        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-            let mut last = None;
-            while let Some(k) = map.next_key::<KeyStr<'de>>()? {
-                if &*k == "data" { last = map.next_value::<WireConfigSeq>()?.0; } else { map.next_value::<StrictIgnored>()?; }
-            }
-            Ok(last)
+struct ConfigVisitor;
+impl<'de> Visitor<'de> for ConfigVisitor {
+    lenient_arms!(Option<ModelRef>, None);
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> { decode_config_seq(&mut seq) }
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut last = None;
+        while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+            if &*k == "data" { last = map.next_value::<WireConfigSeq>()?.0; } else { map.next_value::<StrictIgnored>()?; }
         }
+        Ok(last)
     }
-    decode_str(raw, V, || None)
 }
 
-// ── Streaming `/api/model` ───────────────────────────────────────────────────────────────────────
+fn parse_config_str(raw: &str) -> Option<ModelRef> {
+    decode_str(raw, ConfigVisitor, || None)
+}
+
+pub(super) fn parse_config_value(config: &Value) -> Option<ModelRef> {
+    decode_val(config, ConfigVisitor, || None)
+}
+
+// ── `/api/model` ─────────────────────────────────────────────────────────────────────────────────
 
 struct WireVariant(Option<String>);
 
@@ -484,6 +497,7 @@ struct WireModel {
     id: Option<String>,
     provider_id: Option<String>,
     provider_fallback: Option<String>,
+    group: Option<String>,
     name: Option<String>,
     disabled: bool,
     deprecated: bool,
@@ -504,6 +518,7 @@ map_fields!('de, WireModel, |map, m| {
     "id" => m.id = map.next_value::<Atom<'de>>()?.into_string(),
     "providerID" => m.provider_id = map.next_value::<Atom<'de>>()?.into_string(),
     "provider" => m.provider_fallback = map.next_value::<Atom<'de>>()?.into_string(),
+    "group" => m.group = map.next_value::<Atom<'de>>()?.into_string(),
     "name" => m.name = map.next_value::<Atom<'de>>()?.into_string(),
     "enabled" => m.disabled = map.next_value::<Atom<'de>>()?.as_bool() == Some(false),
     "status" => m.deprecated = map.next_value::<Atom<'de>>()?.as_str() == Some("deprecated"),
@@ -525,6 +540,12 @@ map_fields!('de, WireModel, |map, m| {
 
 struct ListedAux { released: Option<f64>, family: Option<Arc<str>>, speed_base_id: Option<(String, String)> }
 
+/// Desktop's default model list (`models.tsx:128-140` `visible`): each provider's newest model
+/// per `(family, free, speed_tier)` released in the last six months, OpenCode's free models, and
+/// models with no release date (`time.released == 0`, `global-sync/utils.ts:122`). Speed variants
+/// folded onto an existing base via `experimental.speed` are skipped so they never evict their
+/// base model. Manage models controls explicit visibility; an explicit picker search also
+/// discovers default-collapsed models matching the query by name or ID.
 fn compute_hidden(models: &[Model], aux: &[ListedAux], now_ms: i64) -> Vec<bool> {
     const SIX_MONTHS: f64 = 6.0 * 30.436875 * 24.0 * 3600.0 * 1000.0;
     let present: HashSet<(&str, &str)> = models.iter().map(|m| (m.provider(), m.id())).collect();
@@ -551,93 +572,138 @@ fn compute_hidden(models: &[Model], aux: &[ListedAux], now_ms: i64) -> Vec<bool>
     models.iter().map(|m| !shown.contains(m.key.as_ref())).collect()
 }
 
-fn parse_models_stream(
-    raw: &str,
-    names: &HashMap<String, String>,
-    now: i64,
-    providers_cid: u64,
-) -> ParsedModels {
-    struct ModelsVisitor<'a> { names: &'a HashMap<String, String>, now: i64, providers_cid: u64 }
+enum ModelParseMode<'a> {
+    Live { names: &'a HashMap<String, String>, now: i64 },
+    Fixture,
+}
 
-    impl<'de> Visitor<'de> for ModelsVisitor<'_> {
-        lenient_arms!(Option<ParsedModels>, None);
+struct ModelsVisitor<'a> { mode: ModelParseMode<'a>, providers_cid: u64 }
 
-        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
-            strict_drain_map(map)?;
-            Ok(None)
-        }
+impl<'de> Visitor<'de> for ModelsVisitor<'_> {
+    lenient_arms!(Option<ParsedModels>, None);
 
-        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-            let cap = seq.size_hint().unwrap_or(0);
-            let (mut models, mut listed_aux) = (Vec::with_capacity(cap), Vec::with_capacity(cap));
-            let (mut meta_updates, mut variant_pool) = (Vec::new(), Vec::new());
-            let (mut speeds, mut promotions, mut families) = (HashMap::new(), HashMap::new(), HashMap::new());
-            let mut family_pool: HashSet<Arc<str>> = HashSet::new();
-            let mut groups: HashMap<String, ModelGroupName> = HashMap::with_capacity(self.names.len().max(8));
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+        strict_drain_map(map)?;
+        Ok(None)
+    }
 
-            while let Some(entry) = seq.next_element::<WireModel>()? {
-                let speed = entry.exp_speed.or(entry.top_speed).flatten();
-                let promotion = entry.exp_promotion.or(entry.top_promotion).flatten();
-                let family_arc = entry.family.as_deref().map(|fam| {
-                    family_pool.get(fam).cloned().unwrap_or_else(|| {
-                        let shared: Arc<str> = Arc::from(fam);
-                        family_pool.insert(Arc::clone(&shared));
-                        shared
-                    })
-                });
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let cap = seq.size_hint().unwrap_or(0);
+        let mut models = Vec::with_capacity(cap);
+        let mut listed_aux = Vec::with_capacity(if matches!(self.mode, ModelParseMode::Live { .. }) { cap } else { 0 });
+        let (mut meta_updates, mut variant_pool) = (Vec::new(), Vec::new());
+        let (mut speeds, mut promotions, mut families) = (HashMap::new(), HashMap::new(), HashMap::new());
+        let mut family_pool: HashSet<Arc<str>> = HashSet::new();
+        let mut groups: HashMap<String, ModelGroupName> = match self.mode {
+            ModelParseMode::Live { names, .. } => HashMap::with_capacity(names.len().max(8)),
+            ModelParseMode::Fixture => HashMap::new(),
+        };
 
-                let listed_idx = if !entry.disabled && !entry.deprecated {
+        while let Some(entry) = seq.next_element::<WireModel>()? {
+            let speed = entry.exp_speed.or(entry.top_speed).flatten();
+            let promotion = entry.exp_promotion.or(entry.top_promotion).flatten();
+            let family_arc = entry.family.as_deref().map(|fam| {
+                family_pool.get(fam).cloned().unwrap_or_else(|| {
+                    let shared: Arc<str> = Arc::from(fam);
+                    family_pool.insert(Arc::clone(&shared));
+                    shared
+                })
+            });
+
+            let listed_idx = match self.mode {
+                ModelParseMode::Live { names, .. } => {
+                    if !entry.disabled && !entry.deprecated {
+                        let id = entry.id.as_deref().unwrap_or("");
+                        let provider = entry.provider_id.as_deref().unwrap_or("");
+                        let raw_name = entry.name.as_deref().unwrap_or("");
+                        let latest = raw_name.contains("(latest)");
+                        let name: Box<str> = if latest { raw_name.replace("(latest)", "").trim().into() } else { raw_name.trim().into() };
+                        let group = intern_group(&mut groups, names.get(provider).map_or(provider, String::as_str));
+                        let variants = Model::intern_variants(&mut variant_pool, entry.variants);
+                        let model = Model::new(provider, id, group, name)
+                            .with_variants(variants)
+                            .with_free(provider == "opencode" && entry.cost.array_input_free)
+                            .with_latest(latest)
+                            .with_released(entry.released.map_or(0, |r| r as i64))
+                            .with_inputs(entry.capabilities.inputs)
+                            .with_audio_package(entry.package.as_deref())
+                            .with_tools(entry.capabilities.tools);
+                        let idx = models.len();
+                        models.push(model);
+                        listed_aux.push(ListedAux {
+                            released: entry.released.filter(|&r| r != 0.0),
+                            family: family_arc.clone(),
+                            speed_base_id: speed.as_ref().map(|sp| (sp.base.clone(), sp.id.clone())),
+                        });
+                        Some(idx)
+                    } else {
+                        None
+                    }
+                }
+                ModelParseMode::Fixture => {
                     let id = entry.id.as_deref().unwrap_or("");
-                    let provider = entry.provider_id.as_deref().unwrap_or("");
-                    let raw_name = entry.name.as_deref().unwrap_or("");
-                    let latest = raw_name.contains("(latest)");
-                    let name: Box<str> = if latest { raw_name.replace("(latest)", "").trim().into() } else { raw_name.trim().into() };
-                    let group = intern_group(&mut groups, self.names.get(provider).map_or(provider, String::as_str));
+                    let provider = entry.provider_fallback.as_deref().or(entry.provider_id.as_deref()).unwrap_or("");
+                    let group = intern_group(&mut groups, entry.group.as_deref().unwrap_or(""));
                     let variants = Model::intern_variants(&mut variant_pool, entry.variants);
-                    let model = Model::new(provider, id, group, name)
+                    let model = Model::new(provider, id, group, entry.name.as_deref().unwrap_or(""))
                         .with_variants(variants)
-                        .with_free(provider == "opencode" && entry.cost.array_input_free)
-                        .with_latest(latest)
                         .with_released(entry.released.map_or(0, |r| r as i64))
                         .with_inputs(entry.capabilities.inputs)
                         .with_audio_package(entry.package.as_deref())
                         .with_tools(entry.capabilities.tools);
                     let idx = models.len();
                     models.push(model);
-                    listed_aux.push(ListedAux {
-                        released: entry.released.filter(|&r| r != 0.0),
-                        family: family_arc.clone(),
-                        speed_base_id: speed.as_ref().map(|sp| (sp.base.clone(), sp.id.clone())),
-                    });
                     Some(idx)
-                } else {
-                    None
-                };
+                }
+            };
 
-                if let Some(id) = entry.id.as_deref() {
-                    let meta_provider = entry.provider_id.as_deref().or(entry.provider_fallback.as_deref()).unwrap_or("");
-                    if entry.context_limit.is_some() || entry.cost.input.is_some() || entry.cost.paid {
-                        let target = match listed_idx {
-                            Some(idx) if entry.provider_id.is_some() || entry.provider_fallback.is_none() => StreamedMetaTarget::Listed(idx),
-                            _ => StreamedMetaTarget::Extra(format!("{meta_provider}:{id}").into_boxed_str()),
-                        };
-                        meta_updates.push(StreamedModelMeta { target, limit: entry.context_limit, input_cost: entry.cost.input, is_paid: entry.cost.paid });
-                    }
-                    if speed.is_some() || promotion.is_some() || family_arc.is_some() {
-                        let key: Box<str> = format!("{meta_provider}:{id}").into_boxed_str();
-                        if let Some(sp) = speed { speeds.insert(key.clone(), sp); }
-                        if let Some(pr) = promotion { promotions.insert(key.clone(), pr); }
-                        if let Some(fam) = family_arc { families.insert(key, fam); }
-                    }
+            if let Some(id) = entry.id.as_deref() {
+                let meta_provider = entry.provider_id.as_deref().or(entry.provider_fallback.as_deref()).unwrap_or("");
+                if entry.context_limit.is_some() || entry.cost.input.is_some() || entry.cost.paid {
+                    let target = match listed_idx {
+                        Some(idx) if models[idx].provider() == meta_provider => StreamedMetaTarget::Listed(idx),
+                        _ => StreamedMetaTarget::Extra(format!("{meta_provider}:{id}").into_boxed_str()),
+                    };
+                    meta_updates.push(StreamedModelMeta { target, limit: entry.context_limit, input_cost: entry.cost.input, is_paid: entry.cost.paid });
+                }
+                if speed.is_some() || promotion.is_some() || family_arc.is_some() {
+                    let key: Box<str> = format!("{meta_provider}:{id}").into_boxed_str();
+                    if let Some(sp) = speed { speeds.insert(key.clone(), sp); }
+                    if let Some(pr) = promotion { promotions.insert(key.clone(), pr); }
+                    if let Some(fam) = family_arc { families.insert(key, fam); }
                 }
             }
-
-            let hidden_flags = compute_hidden(&models, &listed_aux, self.now);
-            for (m, hidden) in models.iter_mut().zip(hidden_flags) { m.set_hidden(hidden); }
-            Ok(Some(ParsedModels::from_streamed(models, meta_updates, speeds, promotions, families, self.providers_cid)))
         }
-    }
 
-    decode_str(raw, ModelsVisitor { names, now, providers_cid }, || None)
+        if let ModelParseMode::Live { now, .. } = self.mode {
+            let hidden_flags = compute_hidden(&models, &listed_aux, now);
+            for (m, hidden) in models.iter_mut().zip(hidden_flags) { m.set_hidden(hidden); }
+        }
+        Ok(Some(ParsedModels::from_streamed(models, meta_updates, speeds, promotions, families, self.providers_cid)))
+    }
+}
+
+fn parse_models_stream(
+    raw: &str,
+    names: &HashMap<String, String>,
+    now: i64,
+    providers_cid: u64,
+) -> ParsedModels {
+    decode_str(raw, ModelsVisitor { mode: ModelParseMode::Live { names, now }, providers_cid }, || None)
         .unwrap_or_else(|| ParsedModels::from_models(Vec::new(), providers_cid))
+}
+
+pub(super) fn parse_models_value(
+    models: &Value,
+    names: &HashMap<String, String>,
+    now: i64,
+    providers_cid: u64,
+) -> ParsedModels {
+    decode_val(models, ModelsVisitor { mode: ModelParseMode::Live { names, now }, providers_cid }, || None)
+        .unwrap_or_else(|| ParsedModels::from_models(Vec::new(), providers_cid))
+}
+
+pub(super) fn parse_fixture_models_value(models: &Value) -> ParsedModels {
+    decode_val(models, ModelsVisitor { mode: ModelParseMode::Fixture, providers_cid: 0 }, || None)
+        .unwrap_or_else(|| ParsedModels::from_models(Vec::new(), 0))
 }
