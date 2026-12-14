@@ -68,11 +68,11 @@ pub(super) fn named(calls: &[NamedCall]) -> Option<&NamedCall> {
     }
 }
 
-pub(super) fn natural_h<S: TimelineHost>(s: &S, key_prefix: &str, calls: &[NamedCall]) -> f32 {
+pub(super) fn natural_h(calls: &[NamedCall], is_open: &dyn Fn(usize) -> bool) -> f32 {
     let open_rows: usize = calls
         .iter()
         .enumerate()
-        .filter(|(n, c)| !c.input.is_empty() && s.expanded().contains(&format!("{key_prefix}{n}")))
+        .filter(|(n, c)| !c.input.is_empty() && is_open(*n))
         .map(|(_, c)| c.input.iter().map(|(_, v)| v.split('\n').count()).sum::<usize>())
         .sum();
     2.0 * PAD_Y + calls.len() as f32 * ROW_H + open_rows as f32 * TOOL_CODE.line_px()
@@ -82,47 +82,59 @@ pub(super) fn list<S: TimelineHost>(s: &S, p: &Pal, sp: &SheetPal, key_prefix: &
     let mut rows = col().key("rows").w_full().py(PAD_Y);
     for (n, c) in calls.iter().enumerate() {
         let key = format!("{key_prefix}{n}");
-        let opens = !c.input.is_empty();
-        let open = opens && s.expanded().contains(&key);
-        let mut line = row().key(format!("call-{n}")).w_full().min_h(ROW_H).px(PAD_X).gap(6.0).center_y();
-        line = line.child(text(c.tool.to_string()).key("name").font(UI.lh(20.0)).color(if c.failed { p.danger } else { p.text }));
-        if c.failed {
-            line = line.child(el().key("warn").w(14.0).center().child(icon(&rune_theme_opencode::icons::OUTLINE_HEXAGONAL_WARNING, 14.0).color(p.danger).offset(0.0, 1.0)));
+        let open = !c.input.is_empty() && s.expanded().contains(&key);
+        let mut line = call_face(p, n, c, open);
+        if !c.input.is_empty() {
+            line = line.on_press(move |s: &mut S, _: &mut Tx| {
+                let expanded = s.expanded_mut();
+                if !expanded.remove(&key) {
+                    expanded.insert(key.clone());
+                }
+            });
         }
-        if !open && let Some(sum) = c.summary.as_deref() {
-            let args = text(sum.to_owned()).key("args").font(TOOL_CODE).color(p.muted).truncate_fade().shrink().min_w(0.0);
-            line = line.child(if opens { args.group_color(p.text) } else { args });
-        }
-        if opens {
-            line = line
-                .role("button").expanded(open).radius(4.0)
-                .focus_default(p).hover_group_focus().hover_motion(INSTANT, INSTANT)
-                .on_press(move |s: &mut S, _: &mut Tx| {
-                    let expanded = s.expanded_mut();
-                    if !expanded.remove(&key) {
-                        expanded.insert(key.clone());
-                    }
-                });
-        }
-        let mut item = col().key(format!("call-item-{n}")).w_full().child(line);
-        if open {
-            let mut fields = col().key("input").w_full().gap(2.0).pl(PAD_X + 13.0).pr(PAD_X).pb(6.0);
-            for (k, v) in &c.input {
-                fields = fields.child(
-                    row().w_full().gap(6.0)
-                        .child(text(format!("{k}:")).font(TOOL_CODE).color(p.muted))
-                        .child(readable(p, text(v.to_string()).font(TOOL_CODE).color(p.text).wrap_anywhere()).shrink().min_w(0.0)),
-                );
-            }
-            item = item.child(fields);
-        }
-        rows = rows.child(item);
+        rows = rows.child(col().key(format!("call-item-{n}")).w_full().child(line).children(open.then(|| input_face(p, c))));
     }
-    let viewport = col()
+    let scrolled = scroller("execute-scroll-calls").bar(Bar::Styled(native_bar(p))).build::<S>(p, viewport_face(max_h), rows);
+    col().key("calls").w_full().fill(sp.bg).child(scrolled)
+}
+
+/// One call's row: its tool, a warning glyph if it failed and, while closed, its input summary.
+/// A call with input is a button; the caller attaches the toggle.
+#[inline(never)]
+fn call_face(p: &Pal, n: usize, c: &NamedCall, open: bool) -> El {
+    let opens = !c.input.is_empty();
+    let mut line = row().key(format!("call-{n}")).w_full().min_h(ROW_H).px(PAD_X).gap(6.0).center_y();
+    line = line.child(text(c.tool.to_string()).key("name").font(UI.lh(20.0)).color(if c.failed { p.danger } else { p.text }));
+    if c.failed {
+        line = line.child(el().key("warn").w(14.0).center().child(icon(&rune_theme_opencode::icons::OUTLINE_HEXAGONAL_WARNING, 14.0).color(p.danger).offset(0.0, 1.0)));
+    }
+    if !open && let Some(sum) = c.summary.as_deref() {
+        let args = text(sum.to_owned()).key("args").font(TOOL_CODE).color(p.muted).truncate_fade().shrink().min_w(0.0);
+        line = line.child(if opens { args.group_color(p.text) } else { args });
+    }
+    if opens {
+        line = line.role("button").expanded(open).radius(4.0).focus_default(p).hover_group_focus().hover_motion(INSTANT, INSTANT);
+    }
+    line
+}
+
+#[inline(never)]
+fn input_face(p: &Pal, c: &NamedCall) -> El {
+    let mut fields = col().key("input").w_full().gap(2.0).pl(PAD_X + 13.0).pr(PAD_X).pb(6.0);
+    for (k, v) in &c.input {
+        fields = fields.child(
+            row().w_full().gap(6.0)
+                .child(text(format!("{k}:")).font(TOOL_CODE).color(p.muted))
+                .child(readable(p, text(v.to_string()).font(TOOL_CODE).color(p.text).wrap_anywhere()).shrink().min_w(0.0)),
+        );
+    }
+    fields
+}
+
+#[inline(never)]
+fn viewport_face(max_h: f32) -> El {
+    col()
         .w_full().max_h(max_h).shrink().min_h(0.0)
         .focusable(true).tab_index(-1).no_focus_ring().role("region")
-        .label_static(opencode_i18n::t!("rune.execute.calls"));
-    col()
-        .key("calls").w_full().fill(sp.bg)
-        .child(scroller("execute-scroll-calls").bar(Bar::Styled(native_bar(p))).build::<S>(p, viewport, rows))
+        .label_static(opencode_i18n::t!("rune.execute.calls"))
 }

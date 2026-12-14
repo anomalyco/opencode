@@ -169,11 +169,8 @@ fn ink(p: &Pal, i: Ink) -> Color {
 pub(super) fn build_tree_lines<S: TimelineHost>(p: &Pal, lines: &Rc<[TreeLine]>, layout: LineLayout) -> (El, f32) {
     let list = col().key("rows").dir(Direction::Ltr).w_full().min_w(layout.dialog_w).py(PAD_Y).selection_group(true);
     if lines.len() <= VIRTUAL_LINES {
-        let mut list = list;
-        for (idx, l) in lines.iter().enumerate() {
-            list = list.child(tree_row(p, l, layout).key(format!("l-{idx}")));
-        }
-        return (list, layout.dialog_w);
+        return (static_rows(p, lines, layout, list), layout.dialog_w);
+
     }
     let (lines, pal) = (Rc::clone(lines), *p);
     // The lines are rebuilt with the prepared details, so their address tells one build from the next.
@@ -191,6 +188,12 @@ pub(super) fn build_tree_lines<S: TimelineHost>(p: &Pal, lines: &Rc<[TreeLine]>,
     (el, layout.dialog_w)
 }
 
+#[inline(never)]
+fn static_rows(p: &Pal, lines: &[TreeLine], layout: LineLayout, list: El) -> El {
+    lines.iter().enumerate().fold(list, |list, (idx, l)| list.child(tree_row(p, l, layout).key(format!("l-{idx}"))))
+}
+
+#[inline(never)]
 fn tree_row(p: &Pal, l: &TreeLine, layout: LineLayout) -> El {
     let spans: Vec<Span> = l
         .segs

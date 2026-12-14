@@ -231,14 +231,10 @@ pub(super) fn build_lines<S: TimelineHost>(
     let list = col().key("rows").dir(Direction::Ltr).w_full().min_w(min_w).py(PAD_Y).selection_group(true);
 
     if vrows.len() <= VIRTUAL_LINES {
-        let mut list = list;
         let paint_ref = paint.as_ref().map(|(side, limit)| (side, &theme, *limit));
-        for (idx, &vrow) in vrows.iter().enumerate() {
-            list = list.child(shape_visual_row(p, raw, vrow, paint_ref, ink, layout).key(format!("l-{idx}")));
-        }
-        return (list, min_w);
-    }
+        return (static_rows(p, raw, &vrows, paint_ref, ink, layout, list), min_w);
 
+    }
     let (count, raw_rc, vrows, pal) = (vrows.len(), Rc::<str>::from(raw), Rc::new(vrows), *p);
     let el = list
         .growth(GrowthSpec::default())
@@ -257,23 +253,43 @@ pub(super) fn build_lines<S: TimelineHost>(
     (el, min_w)
 }
 
+#[inline(never)]
+fn static_rows(
+    p: &Pal,
+    raw: &str,
+    vrows: &[VisualRow],
+    paint: Option<(&Side, &rune_kit::syntax::SyntaxTheme, usize)>,
+    ink: Option<Color>,
+    layout: LineLayout,
+    list: El,
+) -> El {
+    vrows.iter().enumerate().fold(list, |list, (idx, &vrow)| list.child(shape_visual_row(p, raw, vrow, paint, ink, layout).key(format!("l-{idx}"))))
+}
+
 pub(super) fn oversized_banner<S: TimelineHost>(p: &Pal, session: &str, call_id: &str, bytes: usize, layout: LineLayout) -> El {
     let (session, call_id) = (session.to_owned(), call_id.to_owned());
+    let save = save_button_face(p).on_press(move |s: &mut S, tx: &mut Tx| s.save_tool_output(&session, &call_id, tx));
+    oversized_banner_frame(p, bytes, layout, save)
+}
+
+#[inline(never)]
+fn save_button_face(p: &Pal) -> El {
     let save = opencode_i18n::t!("rune.scale.save");
+    row()
+        .key("save-raw").role("button").focusable(true).focus_default(p).label_static(save)
+        .px(8.0).min_h(22.0).center().radius(5.0).fill(p.layer2).hover(p.hover)
+        .child(text(save).font(UI_MED).color(p.text))
+}
+
+#[inline(never)]
+fn oversized_banner_frame(p: &Pal, bytes: usize, layout: LineLayout, save: El) -> El {
     let notice = opencode_i18n::t!("rune.scale.tooLarge", size = format!("{} B", opencode_i18n::integer(bytes as i64)));
     row()
         .key("oversized-banner").w_full().h(OVERSIZED_BANNER_H).gap(8.0)
         .pl(layout.gutter_w + CODE_PL).pr(CODE_PR + 24.0).pt(4.0).center_y()
         .child(text(notice).font(UI).color(p.muted))
-        .child(
-            row()
-                .key("save-raw").role("button").focusable(true).focus_default(p).label_static(save)
-                .px(8.0).min_h(22.0).center().radius(5.0).fill(p.layer2).hover(p.hover)
-                .on_press(move |s: &mut S, tx: &mut Tx| s.save_tool_output(&session, &call_id, tx))
-                .child(text(save).font(UI_MED).color(p.text)),
-        )
+        .child(save)
 }
-
 pub(super) fn build_oversized_preview(p: &Pal, first: &str, last: &str, layout: LineLayout) -> (El, f32) {
     let (first_rows, c1) = expand_visual_rows(first, layout.wrap_cols);
     let (mut last_rows, c2) = expand_visual_rows(last, layout.wrap_cols);

@@ -11,26 +11,30 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use opencode_kit::model::{Message, Part, ToolStatus};
-use rune::{Cx, El, Key, KeyEvent, Spring, TextStyle, Tx, col, el, icon, row, text};
+use rune::{Cx, El, Key, KeyEvent, TextStyle, Tx};
 use serde_json::Value;
 
 use super::Call;
 use super::log::Excerpt;
 use crate::TimelineHost;
-use crate::focus::FocusExt;
-use crate::palette::{Elevate as _, Pal};
-use crate::scroller::{GUTTER as BAR_GUTTER, border_width};
-use crate::style::{CODE, INSTANT, TOOL_CODE, activity_ring_sized};
+use crate::palette::Pal;
+use crate::scroller::GUTTER as BAR_GUTTER;
+use crate::style::CODE;
 
 mod calls;
+mod chrome;
 mod lines;
 mod tree;
 mod zone;
 
 use calls::NamedCall;
+use chrome::{
+    body_frame, close_button_face, code_content, code_spec, fold_face, folds, heights, result_content, result_spec, rule,
+    sheet_frame, sheet_size,
+};
 use lines::wrapped_counts;
 use tree::{TreeLine, build_tree};
-use zone::{OversizedZone, SheetPal, ZoneContent, ZoneSpec, split_height, zone};
+use zone::{SheetPal, zone};
 
 const RADIUS: f32 = 10.0;
 const HEADER_H: f32 = 38.0;
@@ -310,198 +314,68 @@ pub fn overlay<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
         return Vec::new();
     };
     let [win_w, win_h] = cx.layout_size("zoomed").or_else(|| cx.layout_size("window")).unwrap_or([1280.0, 820.0]);
-    let size = crate::dialog::DialogSize::Large;
-    let (w, max_dialog_h) = (size.width(win_w), size.height(win_h));
-    let m = Metrics {
-        text_w: w - CODE_PL - CODE_PR - BAR_GUTTER,
-        ch: rune::text::measure("0", &[], CODE_FONT, None).0,
-        gutter_ch: rune::text::measure("0", &[], GUTTER_FONT, None).0,
-    };
+    let size = sheet_size(win_w, win_h);
     let prefix = format!("execute-details:{session}:");
     let Some((id, prep)) = s.expanded().iter().find_map(|k| {
         let id = k.strip_prefix(&prefix)?;
-        let prep = resolve_prepared(s, session, id, &m)?;
+        let prep = resolve_prepared(s, session, id, &size.metrics)?;
         Some((id.to_owned(), prep))
     }) else {
         clear_details_cache();
         return Vec::new();
     };
-    let id = id.as_str();
     let d = &prep.details;
-    let (sp, hairline) = (SheetPal::new(p), border_width(0.5));
+    let sp = SheetPal::new(p);
     let close = move |s: &mut S| {
         let sid = s.active_session_id().map(str::to_owned);
         s.expanded_mut().retain_for(sid.as_deref(), |k| !k.starts_with("execute-details:"));
     };
 
-    let natural_h = |rows: usize| 2.0 * PAD_Y + rows as f32 * LINE_H;
-    let has_result = !matches!(prep.shown, Shown::Nothing);
-    let has_code = !d.code.is_empty();
     let code_key = format!("execute-details-code:{session}:{id}");
     let calls_key = format!("execute-details-calls:{session}:{id}");
     let call_prefix = format!("execute-details-call:{session}:{id}:");
-    let code_open = has_code && (!has_result || s.expanded().contains(&code_key));
-    let calls_row = has_result && d.calls.len() >= 2;
-    let calls_open = calls_row && s.expanded().contains(&calls_key);
+    let f = folds(&prep, s.expanded().contains(&code_key), s.expanded().contains(&calls_key));
+    let calls_natural = f.calls_open.then(|| calls::natural_h(&d.calls, &|n| s.expanded().contains(&format!("{call_prefix}{n}"))));
+    let h = heights(&prep, &size, &f, calls_natural);
 
-    let folds = usize::from(has_result && has_code) + usize::from(calls_row);
-    let avail = max_dialog_h - HEADER_H - hairline - folds as f32 * (FOLD_H + hairline);
-    let calls_h = calls_open.then(|| calls::natural_h(s, &call_prefix, &d.calls).min((avail * 0.4).floor()));
-    let avail = avail - calls_h.map_or(0.0, |h| h + hairline);
-    let result_natural = natural_h(prep.result_rows) + if matches!(prep.shown, Shown::Oversized { .. }) { OVERSIZED_BANNER_H } else { 0.0 };
-    let code_natural = natural_h(prep.code_rows);
-    let (result_h, code_h) = match (has_result, code_open) {
-        (false, _) => (0.0, avail),
-        (true, false) => (avail, 0.0),
-        (true, true) => split_height(avail - hairline, result_natural, code_natural),
-    };
+    let close_btn = close_button_face(p).on_press(move |s: &mut S, _: &mut Tx| close(s));
+    let mut body = body_frame(p, &sp, d, size.hairline, close_btn);
 
-    let rule = |key: &'static str| el().key(key).w_full().h(hairline).fill(p.border);
-    // The clip goes on a child: on the card it would clip the card's own shadow too.
-    let mut body = col()
-        .w_full()
-        .shrink()
-        .min_h(0.0)
-        .clip_rounded(RADIUS)
-        .child(build_header(p, &sp, d, close))
-        .child(rule("head-rule"));
-
-    if has_result {
-        let is_error = matches!(prep.shown, Shown::Error);
-        let content = match &prep.shown {
-            Shown::Nothing => unreachable!("has_result"),
-            Shown::Error => ZoneContent::Ink { raw: d.error.as_deref().unwrap_or(""), color: p.danger },
-            Shown::Text(t) => ZoneContent::Plain(t),
-            Shown::Json { text, limit } if *limit <= MAX_SYNTAX_BYTES => ZoneContent::Syntax { raw: text, lang: "json", limit: *limit },
-            Shown::Json { text, .. } => ZoneContent::Plain(text),
-            Shown::Tree { lines, .. } => ZoneContent::Tree(lines),
-            Shown::Oversized { first, last, bytes, .. } => ZoneContent::Oversized(Box::new(OversizedZone {
-                session: session.to_owned(),
-                call_id: id.to_owned(),
-                first: first.clone(),
-                last: last.clone(),
-                bytes: *bytes,
-            })),
-        };
-        body = body.child(zone(
-            s,
-            p,
-            &sp,
-            ZoneSpec {
-                dialog_w: w, max_h: result_h, natural_h: result_natural, gutter_w: prep.result_gutter_w, hairline,
-                wrap: prep.result_cols, ch: m.ch, id: &d.id,
-                part: if is_error { "error" } else { "output" },
-                region_label: if is_error { opencode_i18n::t!("ui.tool.execute.error") } else { opencode_i18n::t!("ui.tool.execute.output") },
-                copy_text: prep.copy_text(),
-                copy_label: if is_error { opencode_i18n::t!("ui.toolErrorCard.copyError") } else { opencode_i18n::t!("ui.tool.execute.copyOutput") },
-                is_error,
-            },
-            content,
-        ));
-        if has_code {
-            body = body.child(rule("code-rule")).child(fold_row::<S>(p, &sp, "code-fold", opencode_i18n::t!("ui.tool.execute.code"), code_open, code_key));
+    if f.has_result {
+        body = body.child(zone(s, p, &sp, result_spec(&prep, &size, &h), result_content(&prep, p, session, &id)));
+        if f.has_code {
+            body = body
+                .child(rule("code-rule", size.hairline, p))
+                .child(fold_row::<S>(p, &sp, "code-fold", opencode_i18n::t!("ui.tool.execute.code"), f.code_open, code_key));
         }
     }
 
-    if code_open {
-        body = body.child(rule("code-zone-rule")).child(zone(
-            s,
-            p,
-            &sp,
-            ZoneSpec {
-                dialog_w: w, max_h: code_h, natural_h: code_natural, gutter_w: prep.code_gutter_w, hairline,
-                wrap: prep.code_cols, ch: m.ch, id: &d.id, part: "code", region_label: opencode_i18n::t!("ui.tool.execute.code"),
-                copy_text: &d.code, copy_label: opencode_i18n::t!("ui.tool.execute.copyCode"), is_error: false,
-            },
-            if d.code.len() <= MAX_SYNTAX_BYTES {
-                ZoneContent::Syntax { raw: &d.code, lang: "js", limit: d.code.len() }
-            } else {
-                ZoneContent::Plain(&d.code)
-            },
-        ));
+    if f.code_open {
+        body = body.child(rule("code-zone-rule", size.hairline, p)).child(zone(s, p, &sp, code_spec(&prep, &size, &h), code_content(d)));
     }
 
-    if calls_row {
-        body = body.child(rule("calls-rule")).child(fold_row::<S>(p, &sp, "calls-fold", opencode_i18n::t!("rune.execute.calls"), calls_open, calls_key));
-        if let Some(h) = calls_h {
-            body = body.child(rule("calls-list-rule")).child(calls::list(s, p, &sp, &call_prefix, &d.calls, h));
+    if f.calls_row {
+        body = body
+            .child(rule("calls-rule", size.hairline, p))
+            .child(fold_row::<S>(p, &sp, "calls-fold", opencode_i18n::t!("rune.execute.calls"), f.calls_open, calls_key));
+        if let Some(calls_h) = h.calls {
+            body = body.child(rule("calls-list-rule", size.hairline, p)).child(calls::list(s, p, &sp, &call_prefix, &d.calls, calls_h));
         }
     }
 
-    let scrim_t = crate::dialog::scrim_transition();
-    let sheet_t = if s.reduced_motion() { scrim_t } else { crate::dialog::transition() };
-
-    let sheet = col()
-        .key("execute-dialog")
-        .role("dialog")
-        .label_static(opencode_i18n::t!("ui.tool.execute"))
-        .absolute(((win_w - w) * 0.5).max(0.0), size.top(win_h))
-        .w(w)
-        .max_h(max_dialog_h)
-        .radius(RADIUS)
-        .fill(sp.chrome)
-        .elevate(sp.elevation)
-        .motion(Spring::NONE)
-        .transition(sheet_t)
-        .modal(true, close)
-        .raise()
-        .child(body);
-
-    let scrim = el().key("execute-scrim").absolute(0.0, 0.0).w_full().h_full().fill(sp.scrim).transition(scrim_t);
-    vec![scrim, sheet]
+    let (scrim, sheet) = sheet_frame(&sp, win_w, &size, s.reduced_motion(), body);
+    vec![scrim, sheet.modal(true, close)]
 }
 
-/// A `Code` or `Calls` row: a chevron and its label, toggling `toggle` in the reader's state.
+/// A `Code` or `Calls` row toggling `toggle` in the reader's state.
 fn fold_row<S: TimelineHost>(p: &Pal, sp: &SheetPal, key: &'static str, label: &'static str, open: bool, toggle: String) -> El {
-    let glyph = if open { &rune_theme_opencode::icons::CHEVRON_DOWN } else { &rune_theme_opencode::icons::CHEVRON_RIGHT };
-    row()
-        .key(key).role("button").expanded(open).label_static(label)
-        .w_full().h(FOLD_H).px(12.0).gap(8.0).center_y().fill(sp.chrome)
-        .focus_default(p).hover(p.hover).press(p.pressed).hover_motion(INSTANT, INSTANT)
-        .on_press(move |s: &mut S, _: &mut Tx| {
-            let expanded = s.expanded_mut();
-            if !expanded.remove(&toggle) {
-                expanded.insert(toggle.clone());
-            }
-        })
-        .child(el().w(14.0).center().child(icon(glyph, 12.0).color(p.icon_muted)))
-        .child(text(label).font(STATUS_FONT).color(p.text))
-}
-
-fn build_header<S: TimelineHost>(p: &Pal, sp: &SheetPal, d: &Details, close: impl Fn(&mut S) + 'static) -> El {
-    let named = calls::named(&d.calls).map(|c| {
-        let ink = if c.failed { p.danger } else { p.muted };
-        let mut call = row().key("named-call").gap(8.0).center_y().shrink().min_w(0.0)
-            .child(text(c.tool.to_string()).font(TOOL_CODE).color(ink));
-        if let Some(t) = c.title.as_deref() {
-            call = call.child(text(t.to_owned()).font(TOOL_CODE).color(if c.failed { p.danger } else { p.faint }).truncate_fade().shrink().min_w(0.0));
+    fold_face(p, sp, key, label, open).on_press(move |s: &mut S, _: &mut Tx| {
+        let expanded = s.expanded_mut();
+        if !expanded.remove(&toggle) {
+            expanded.insert(toggle.clone());
         }
-        call
-    });
-    let running = (d.error.is_none() && matches!(d.status, ToolStatus::Running | ToolStatus::Pending)).then(|| {
-        row().key("status-running").gap(5.0).center_y()
-            .child(activity_ring_sized(p, 13.0))
-            .child(text(opencode_i18n::t!("ui.tool.execute.running")).font(STATUS_FONT).color(p.muted))
-    });
-
-    row()
-        .key("header").w_full().h(HEADER_H).pl(12.0).pr(9.0).gap(10.0).center_y().fill(sp.chrome)
-        .child(text(opencode_i18n::t!("ui.tool.execute")).key("title").font(TITLE_FONT).color(p.text))
-        .children(named)
-        .children(running)
-        .child(el().grow(1.0))
-        .child(
-            row()
-                .key("close").role("button").label_static(opencode_i18n::t!("ui.common.close"))
-                .help(opencode_i18n::t!("ui.common.close")).size(20.0, 20.0).center().radius(4.0)
-                .focus_default(p).hover_group_focus().hover(p.hover).press(p.pressed).hover_motion(INSTANT, INSTANT)
-                .on_press(move |s: &mut S, _: &mut Tx| {
-                    close(s);
-                })
-                .child(icon(&rune_theme_opencode::icons::CLOSE, 16.0).color(p.icon_muted).group_color(p.icon)),
-        )
+    })
 }
-
 /// Splits `execute` output into the returned value and its trailing `Warnings:` / `Logs:`
 /// sections (`packages/util/src/execute-output.ts`). A script that only logs has nothing before
 /// `Logs:`, so a leading one counts too; leading `Warnings:` keep their label, being diagnostics
