@@ -7,7 +7,7 @@
 //! prompt whose top is scrolled above the timeline holds the toggle where it was pressed instead.
 //!
 //! Opened, Show less never scrolls out under the composer: while the prompt runs on below the
-//! timeline its toggle holds just above the activity row (`jump::prompt_clearance`), on a band of the
+//! timeline its toggle holds above the fade and any floating controls, on a band of the
 //! bubble's colour, and lands back on the bubble's own bottom edge as that scrolls up to it.
 
 use rune::{Color, El, Tx, col, el, icon, row, text};
@@ -517,7 +517,9 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, shown: &st
         .child(backing(surface).key("fold-backing").pin(Some(0.0), Some(-OVERLAP), Some(0.0), Some(0.0)))
         .child(toggle::<S>(p, id, open, fold.past));
     if open || shutting {
-        let inset = crate::jump::prompt_clearance(s, session);
+        // The bubble's own bottom padding can sit in the composer fade. Stop the
+        // hit target at the clear edge, including on prompts with cards below.
+        let inset = (crate::jump::prompt_clearance(s, session) - bottom_pad).max(0.0);
         // One sticky transform: the skirt starts at the band's bottom even on the very
         // first point of travel. Only the veil fades; the mask must stay opaque.
         let skirt = backing(surface)
