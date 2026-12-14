@@ -2022,12 +2022,15 @@ test("free usage limit offers OpenCode Go once per 24h, transitions Subscribe to
   expect(upsell).toContain("subscribe")
   expect(upsell).not.toContain("Connect OpenCode Go")
   expect(upsell).not.toContain("Session failed")
+  expect(upsell).not.toContain("Resets at")
   // Dismiss closes the modal, leaves the muted notice, and restores focus to the composer.
   setup.mockInput.pressArrow("left")
   setup.mockInput.pressEnter()
   await setup.waitForFrame((frame) => !frame.includes("Free limit reached"))
   const frame = setup.captureCharFrame()
-  expect(frame).toContain("You've used today's free messages. They reset at")
+  expect(frame).toContain("You've used today's free messages.")
+  // Console jitters the free-tier retry-after, so it is never shown as a reset time.
+  expect(frame).not.toContain("reset at")
   expect(frame).toContain("Upgrade to OpenCode Go → /connect · Switch model → /models")
   expect(frame).not.toContain("Error:")
   expect(frame).not.toContain("Session failed")
@@ -2050,7 +2053,7 @@ test("free usage limit offers OpenCode Go once per 24h, transitions Subscribe to
       error: { ...error, retryAfterMs: undefined },
     },
   })
-  await setup.waitForFrame((frame) => !frame.includes("They reset at"))
+  await Bun.sleep(50)
   expect(setup.captureCharFrame().split("Refactor the parser").length).toBe(2)
 
   // Just before 24h (86_400_000 - 1 ms) with an empty composer: recalls the next turn's prompt without reopening Free limit reached.
@@ -2543,7 +2546,7 @@ test("free usage limit Subscribe handles mid-auth/mid-sync Escape, sync failure,
     durable: { aggregateID: session.id, seq: 1, version: 1 },
     data: { sessionID: session.id, assistantMessageID: "msg_free_assistant_3", error },
   })
-  await restarted.waitForFrame((frame) => frame.includes("You've used today's free messages. They reset at"))
+  await restarted.waitForFrame((frame) => frame.includes("You've used today's free messages."))
   await Bun.sleep(30)
   await restarted.renderOnce()
   expect(restarted.captureCharFrame()).not.toContain("Free limit reached")
@@ -2631,8 +2634,8 @@ test("free usage limit claims suppression atomically across two TUI instances an
   first.events.emit(event)
   second.events.emit(event)
   await Promise.all([
-    first.waitForFrame((frame) => frame.includes("You've used today's free messages. They reset at")),
-    second.waitForFrame((frame) => frame.includes("You've used today's free messages. They reset at")),
+    first.waitForFrame((frame) => frame.includes("You've used today's free messages.")),
+    second.waitForFrame((frame) => frame.includes("You've used today's free messages.")),
   ])
   await first.waitForFrame(
     () =>
@@ -2660,7 +2663,7 @@ test("free usage limit claims suppression atomically across two TUI instances an
   await typing.mockInput.typeText("Draft in progress")
   await typing.waitForFrame((frame) => frame.includes("Draft in progress"))
   typing.events.emit(event)
-  await typing.waitForFrame((frame) => frame.includes("You've used today's free messages. They reset at"))
+  await typing.waitForFrame((frame) => frame.includes("You've used today's free messages."))
   const frame = typing.captureCharFrame()
   expect(frame).toContain("Draft in progress")
   expect(frame.split("Refactor the parser").length).toBe(2)

@@ -287,7 +287,6 @@ pub(in crate::shell::view) struct ComposerDockStamp {
     dock_hash: u64,
     is_child: bool,
     missing: bool,
-    free_limited: bool,
     body_hash: Option<u64>,
     chrome_stamp: Option<u64>,
 }
@@ -397,7 +396,6 @@ pub(in crate::shell::view) fn composer_dock_hash(
         _ => (None, false),
     };
     let missing = !is_child && crate::location_missing::replaces_composer(s);
-    let free_limited = !is_child && !missing && crate::free_limit::replaces_composer(s);
     // Only child/subagent docks (`SubagentBar`) and missing-location cards depend on per-session
     // `session_chrome_stamp` (`id`/`title`/`dir`); normal root sessions feed their visible
     // composer dependencies via `composer_body_hash` so clean-to-clean tab switches hit cache.
@@ -419,7 +417,7 @@ pub(in crate::shell::view) fn composer_dock_hash(
         })
         .flatten();
     let pending_stamp = pending_requests_stamp(s);
-    let chrome_stamp = (!is_child && !missing && !free_limited)
+    let chrome_stamp = (!is_child && !missing)
         .then(|| composer_chrome_stamp_hash(s));
     let body_hash = chrome_stamp.map(|cs| composer_body_hash(s, p, pending_stamp, cs));
     // `composer_body_hash` already reads and hashes `selected.model`, `presets`, and
@@ -430,12 +428,12 @@ pub(in crate::shell::view) fn composer_dock_hash(
         opencode_i18n::locale().id(),
         session_view::style::dock_w().to_bits(),
         composer_surfaces_ver,
-        (is_child, missing, free_limited, session_chrome, queue_key, body_hash),
+        (is_child, missing, session_chrome, queue_key, body_hash),
         (crate::go_limit::dock_stamp(s), pending_stamp, selected_badge),
     );
     let mut h = DefaultHasher::new();
     inputs.hash(&mut h);
-    ComposerDockStamp { dock_hash: h.finish(), is_child, missing, free_limited, body_hash, chrome_stamp }
+    ComposerDockStamp { dock_hash: h.finish(), is_child, missing, body_hash, chrome_stamp }
 }
 
 #[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
@@ -454,7 +452,7 @@ pub(in crate::shell::view) fn composer_dock_with(
     p: &Pal,
     stamp: ComposerDockStamp,
 ) -> El {
-    let ComposerDockStamp { dock_hash, is_child, missing, free_limited, body_hash, chrome_stamp } = stamp;
+    let ComposerDockStamp { dock_hash, is_child, missing, body_hash, chrome_stamp } = stamp;
     if let Some(slot) = s.kernel.slots.try_untracked(&COMPOSER_EDITOR_REGION) {
         slot.last_chrome_stamp.set(chrome_stamp);
     }
@@ -464,8 +462,8 @@ pub(in crate::shell::view) fn composer_dock_with(
     };
     let (mut dock_buf, mut dock_owned) = ([0u8; 160], String::new());
     let dock_key = super::super::session::stack_region_key(&mut dock_buf, &mut dock_owned, "composer-dock-", target);
-    rune::region_with(dock_key, (dock_hash, is_child, missing, free_limited, body_hash), || {
-        // Child/subagent sessions hide the prompt composer, queue, and free-limit panel, showing
+    rune::region_with(dock_key, (dock_hash, is_child, missing, body_hash), || {
+        // Child/subagent sessions hide the prompt composer and queue, showing
         // only any active question/permission dock (mb-2) above the quiet `SubagentBar`
         // (`packages/app/src/session/composer/session-composer-region.tsx:41,68-111`).
         let inner = if is_child
@@ -501,8 +499,6 @@ pub(in crate::shell::view) fn composer_dock_with(
             };
             let body = if missing {
                 crate::location_missing::panel(s, p)
-            } else if free_limited {
-                crate::free_limit::panel(s, p)
             } else if let Some(slot) = s.kernel.slots.try_untracked(&COMPOSER_EDITOR_REGION) {
                 col()
                     .key("composer-body")

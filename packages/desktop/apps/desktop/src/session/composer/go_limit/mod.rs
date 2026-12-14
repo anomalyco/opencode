@@ -35,6 +35,8 @@ pub(crate) use view::tray;
 /// Window in which a refused step loaded from history still opens the tray once
 /// (`recentFailure`, `go-limit-tray.tsx:87-99`, `opencode#69590`).
 const RECENT_FAILURE_MS: i64 = 60_000;
+/// `MAX_RETRY_AFTER_MS` (`usage-exceeded-dialogs.tsx:21`): 45 days.
+const MAX_RETRY_AFTER_MS: i64 = 45 * 86_400_000;
 
 pub(crate) static GO_LIMIT: Slot<GoLimitTray> = Slot::new();
 
@@ -185,6 +187,16 @@ pub(super) fn dispatch(s: &mut App, event: Event) -> bool {
     true
 }
 
+/// When a Go usage limit resets (`usage-exceeded-dialogs.tsx:26-41`), or `None` when
+/// `retry_after_ms` is missing or out of `[0, 45 days]`.
+fn limit_reset_at(created_ms: i64, retry_after_ms: Option<i64>) -> Option<i64> {
+    let delay = retry_after_ms?;
+    if created_ms <= 0 || !(0..=MAX_RETRY_AFTER_MS).contains(&delay) {
+        return None;
+    }
+    created_ms.checked_add(delay)
+}
+
 fn non_empty_model(m: &ModelRef) -> Option<String> {
     (!m.provider.is_empty() && !m.id.is_empty()).then(|| format!("{}:{}", m.provider, m.id))
 }
@@ -325,7 +337,7 @@ fn show_failure(s: &mut App, session_id: &str, f: FailureRef<'_>) -> bool {
         return false;
     }
     let reset_at = if f.ty == "provider.go-limit" {
-        crate::free_limit::limit_reset_at(f.created_ms, f.retry_after_ms)
+        limit_reset_at(f.created_ms, f.retry_after_ms)
     } else {
         None
     };

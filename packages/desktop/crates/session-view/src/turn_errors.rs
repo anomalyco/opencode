@@ -38,11 +38,13 @@ pub enum Limit {
 pub fn limit(a: &Assistant) -> Option<(Limit, Option<i64>)> {
     let e = a.failure()?;
     Some(match e.kind.as_str() {
-        "provider.free-limit" | "provider.go-limit" => {
-            let kind = if e.kind == "provider.go-limit" { Limit::Go } else { Limit::Free };
+        // OpenCode Console jitters the free tier's `retry-after` so it reveals neither which check
+        // refused nor the real reset (`anomalyco/opencode#70966`): it is no reset time.
+        "provider.free-limit" => (Limit::Free, None),
+        "provider.go-limit" => {
             let base = a.completed.unwrap_or(a.created);
             let at = e.retry_after_ms.filter(|d| (0..=MAX_RETRY_AFTER_MS).contains(d)).filter(|_| base > 0).map(|d| base + d);
-            (kind, at)
+            (Limit::Go, at)
         }
         "provider.budget-limit" | "provider.model-budget-limit" => {
             let kind = if e.kind == "provider.budget-limit" { Limit::Budget } else { Limit::ModelBudget };
@@ -120,13 +122,11 @@ fn reset_time(at: i64, now: i64) -> String {
 pub fn limit_copy(kind: Limit, at: Option<i64>, now: i64) -> (String, Option<&'static str>) {
     use opencode_i18n::t;
     match kind {
-        Limit::Free | Limit::Go => {
-            let go = kind == Limit::Go;
-            let title = if go { t!("ui.sessionTurn.goLimit.title") } else { t!("ui.sessionTurn.freeLimit.title") };
-            let Some(at) = at else { return (title.to_owned(), None) };
-            let time = reset_time(at, now);
-            (if go { t!("ui.sessionTurn.goLimit.lineReset", time = time) } else { t!("ui.sessionTurn.freeLimit.lineReset", time = time) }, None)
-        }
+        Limit::Free => (t!("ui.sessionTurn.freeLimit.title").to_owned(), None),
+        Limit::Go => match at {
+            Some(at) => (t!("ui.sessionTurn.goLimit.lineReset", time = reset_time(at, now)), None),
+            None => (t!("ui.sessionTurn.goLimit.title").to_owned(), None),
+        },
         Limit::Budget => (
             match at {
                 Some(at) => t!("ui.sessionTurn.budgetLimit.all", time = budget_time(LocalTime::at(at))),
