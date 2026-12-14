@@ -442,14 +442,18 @@ pub fn home_search_key(host: &mut dyn HomeSearchHost, ev: &KeyEvent, tx: &mut Tx
             return true;
         }
     }
-    if !m.alt && !m.cmd && !m.ctrl && home_search_open(host) {
-        let selected = host.home_selected().cloned();
-        let ids: Vec<String> = home_search_results(host, selected.as_ref()).into_iter().map(|s| s.id.to_string()).collect();
-        match ev.key {
-            Key::Down | Key::Up if !m.shift && !ids.is_empty() => {
+    if home_search_open(host) {
+        let step = opencode_ui::popover::nav_step_tx(ev, false, tx);
+        let enter = !m.alt && !m.cmd && !m.ctrl && !m.shift && ev.key == Key::Enter;
+        if step.is_some() || enter {
+            let selected = host.home_selected().cloned();
+            let ids: Vec<String> = home_search_results(host, selected.as_ref()).into_iter().map(|s| s.id.to_string()).collect();
+            if let Some(delta) = step
+                && !ids.is_empty()
+            {
                 let active = home_search_active(host, &ids);
                 let from = ids.iter().position(|id| Some(id) == active.as_ref());
-                let next = cycle(ids.len(), from, if ev.key == Key::Down { 1 } else { -1 });
+                let next = cycle(ids.len(), from, delta);
                 let picked = ids[next].clone();
                 host.home_search_mut().activate(picked.clone());
                 host.prefetch_session(&picked);
@@ -457,7 +461,7 @@ pub fn home_search_key(host: &mut dyn HomeSearchHost, ev: &KeyEvent, tx: &mut Tx
                 tx.scroll_into_view_in("home-search-list", format!("sr-{picked}"));
                 return true;
             }
-            Key::Enter if !m.shift => {
+            if enter {
                 if let Some(id) = home_search_active(host, &ids) {
                     if host.session(&id).is_none()
                         && let Some(ses) = host
@@ -474,7 +478,6 @@ pub fn home_search_key(host: &mut dyn HomeSearchHost, ev: &KeyEvent, tx: &mut Tx
                 }
                 return true;
             }
-            _ => {}
         }
     }
     host.handle_fallback_key(ev, tx)

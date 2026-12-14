@@ -9,7 +9,7 @@ use opencode_kit::servers::ServerKey;
 use opencode_search::file_rank::{file_tab_path, parse_path_and_line};
 use opencode_search::query::{Highlight, cycle};
 use opencode_ui::keymap::Bind;
-use rune::{Chord, Key, KeyEvent};
+use rune::{Chord, Key, KeyEvent, Tx};
 
 use crate::{PaletteCommand, SwitcherHost, SwitcherMode, project_or_dir, quick_open, search_index, servers, session_index, shown};
 
@@ -267,8 +267,11 @@ pub fn rank(entries: Vec<Entry>) -> Vec<Entry> {
 }
 
 /// `searchListMove`: arrows step and wrap, ⌘ or ⌥ with them jump sections, Home and End go to
-/// the ends. Shift and Ctrl leave the key to the field.
-pub fn move_for(ev: &KeyEvent) -> Option<Move> {
+/// the ends, and on macOS ⌃N / ⌃P step rows. Other Shift and Ctrl chords leave the key to the field.
+pub fn move_for(ev: &KeyEvent, tx: &Tx) -> Option<Move> {
+    if let Some(step) = opencode_ui::popover::nav_step_tx(ev, false, tx) {
+        return Some(if step > 0 { Move::Next } else { Move::Previous });
+    }
     if ev.mods.shift || ev.mods.ctrl {
         return None;
     }

@@ -134,27 +134,26 @@ pub fn key(host: &mut dyn ConnectHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     };
     let list = targets(host);
-    match ev.key {
-        Key::Escape => close(host, tx),
-        Key::Down | Key::Up if !list.is_empty() => {
-            let n = list.len();
-            let next = match (active, ev.key == Key::Down) {
-                (None, true) => 0,
-                (None, false) => n - 1,
-                (Some(i), true) => (i + 1) % n,
-                (Some(i), false) => (i + n - 1) % n,
-            };
-            tx.instant();
-            if let Modal::Unpaid { active } = &mut host.connect_mut().modal {
-                *active = Some(next);
-            }
+    if ev.key == Key::Escape {
+        close(host, tx);
+    } else if let Some(step) = opencode_ui::popover::nav_step_tx(ev, false, tx)
+        && !list.is_empty()
+    {
+        let n = list.len();
+        let next = match (active, step > 0) {
+            (None, true) => 0,
+            (None, false) => n - 1,
+            (Some(i), true) => (i + 1) % n,
+            (Some(i), false) => (i + n - 1) % n,
+        };
+        tx.instant();
+        if let Modal::Unpaid { active } = &mut host.connect_mut().modal {
+            *active = Some(next);
         }
-        Key::Enter => {
-            if let Some(target) = active.and_then(|i| list.into_iter().nth(i)) {
-                activate(host, target, tx);
-            }
-        }
-        _ => {}
+    } else if ev.key == Key::Enter
+        && let Some(target) = active.and_then(|i| list.into_iter().nth(i))
+    {
+        activate(host, target, tx);
     }
     true
 }
