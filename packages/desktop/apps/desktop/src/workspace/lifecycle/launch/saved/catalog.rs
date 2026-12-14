@@ -19,8 +19,12 @@
 //! Written with the saved session list (`saved_list`): when the first reads land and as a
 //! window hides, closes or quits.
 
+use std::borrow::Cow;
+use std::fmt;
+
 use opencode_kit::model::ModelRef;
-use serde_json::{Value, json};
+use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde_json::{Value, json, value::RawValue};
 
 use crate::App;
 
@@ -31,6 +35,126 @@ const VERSION: u64 = 1;
 /// More models than a window's tabs run with.
 const MODELS: usize = 16;
 
+#[derive(Default)]
+struct LenientU64(Option<u64>);
+
+impl<'de> de::Deserialize<'de> for LenientU64 {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = LenientU64;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("any JSON value")
+            }
+            fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                Ok(LenientU64(Some(v)))
+            }
+            fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                Ok(LenientU64(u64::try_from(v).ok()))
+            }
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(LenientU64(None))
+            }
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(LenientU64(None))
+            }
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(LenientU64(None))
+            }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(LenientU64(None))
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(LenientU64(None))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(LenientU64(None))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(LenientU64(None))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+#[derive(Default)]
+struct LenientStr<'a>(Option<Cow<'a, str>>);
+
+impl<'de: 'a, 'a> de::Deserialize<'de> for LenientStr<'a> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = LenientStr<'de>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("any JSON value")
+            }
+            fn visit_borrowed_str<E: de::Error>(self, v: &'de str) -> Result<Self::Value, E> {
+                Ok(LenientStr(Some(Cow::Borrowed(v))))
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(LenientStr(Some(Cow::Owned(v.to_owned()))))
+            }
+            fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(LenientStr(Some(Cow::Owned(v))))
+            }
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(LenientStr(None))
+            }
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(LenientStr(None))
+            }
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(LenientStr(None))
+            }
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(LenientStr(None))
+            }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(LenientStr(None))
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(LenientStr(None))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(LenientStr(None))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(LenientStr(None))
+            }
+        }
+        let LenientStr(s) = d.deserialize_any(V)?;
+        Ok(LenientStr(s))
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct SavedCatalog<'a> {
+    #[serde(default)]
+    v: LenientU64,
+    #[serde(borrow, default)]
+    server: LenientStr<'a>,
+    #[serde(borrow, default)]
+    providers: Option<&'a RawValue>,
+    #[serde(borrow, default)]
+    config: Option<&'a RawValue>,
+    #[serde(borrow, default)]
+    models: Option<&'a RawValue>,
+    #[serde(borrow, default)]
+    agents: Option<&'a RawValue>,
+}
+
+fn parse_section(raw: Option<&RawValue>) -> Value {
+    match raw.map(|rv| rv.get().trim()) {
+        None | Some("[]" | "null") => Value::Null,
+        Some(text) => serde_json::from_str(text).unwrap_or(Value::Null),
+    }
+}
+
 /// Before the first frame of a window whose server answers after it: the saved catalog.
 pub(crate) fn restore(s: &mut App) {
     if !s.persists() || !crate::servers::runtime::active(s).is_sidecar() || !s.composer_ext.pickers.catalog.models.is_empty() {
@@ -38,18 +162,34 @@ pub(crate) fn restore(s: &mut App) {
     }
     let crate::Source::Live { server, .. } = &*s.source else { return };
     let (storage_key, server_id) = super::scope(&server.base, KEY);
-    let Some(saved) = crate::storage::json(GLOBAL, &storage_key)
-        .filter(|v| v["v"].as_u64() == Some(VERSION) && v["server"].as_str() == Some(server_id.as_str()))
-    else {
+    let Some(raw) = crate::storage::text(GLOBAL, &storage_key) else {
         return;
     };
+    let Ok(saved) = serde_json::from_str::<SavedCatalog<'_>>(&raw) else {
+        return;
+    };
+    if saved.v.0 != Some(VERSION) || saved.server.0.as_deref() != Some(server_id.as_str()) {
+        return;
+    }
     rune::marks::mark("state.catalog");
     let pickers = &mut s.composer_ext.pickers;
-    pickers.load_providers(&saved["providers"]);
-    pickers.load_config(&saved["config"]);
-    crate::plugin_host::services::app_meta::update_from_config(&saved["config"]);
-    pickers.load_models(&saved["models"]);
-    pickers.load_agents(&saved["agents"]);
+    {
+        let providers = parse_section(saved.providers);
+        pickers.load_providers(&providers);
+    }
+    {
+        let config = parse_section(saved.config);
+        pickers.load_config(&config);
+        crate::plugin_host::services::app_meta::update_from_config(&config);
+    }
+    {
+        let models = parse_section(saved.models);
+        pickers.load_models(&models);
+    }
+    {
+        let agents = parse_section(saved.agents);
+        pickers.load_agents(&agents);
+    }
 }
 
 /// Keeps what the window's sessions run with, for the next launch. Only from a catalog the

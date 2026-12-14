@@ -60,7 +60,7 @@ pub use state::{
 pub use undo::{Kept as KeptUndo, flush_undo, poll_undo, undo_document};
 
 use persist::{closed_json, hot_side_hash, note_written, restore_stamp};
-use state::{Written, digest_value, shrink_map_2x};
+use state::{Digest, Written, digest_str, digest_value, shrink_map_2x};
 
 /// The app-wide keys Desktop keeps the sidebar's and the inbox's state in.
 pub const GLOBAL: &str = "opencode.global.dat";
@@ -115,7 +115,7 @@ pub fn restore_ui(host: &mut dyn RestoreHost, doc: &WindowDoc, server: &str) {
     host.set_last_project(last_project);
 
     host.restore_mut().drafts = HashMap::new();
-    take_drafts(host, &doc.drafts);
+    take_boot_drafts(host, &doc.drafts);
     host.restore_closed_tabs(&doc.closed);
     host.restore_mut().unread_closed = doc.unread_closed.clone();
 
@@ -215,7 +215,9 @@ pub fn restore_ui(host: &mut dyn RestoreHost, doc: &WindowDoc, server: &str) {
     *host.restore().written.borrow_mut() = Written::default();
     note_written(host);
     // `side` is stored as it was read (a profile from before `side.rest` has every session's
-    // panels in it): once hydrated, the split is written (`hydrate_restore`).
+    // panels in it): once hydrated, the split is written (`hydrate_restore`). `written.keys`
+    // stores structural `RowDigest`s compared by `PERSIST_FLUSH` (`save_window_if_changed`), so
+    // both rows keep `digest_value` parity rather than raw-text `digest_str`.
     if !browser_rekeyed {
         let mut written = host.restore().written.borrow_mut();
         if let Some(side) = &doc.side {
@@ -306,43 +308,69 @@ pub fn tell_storage_notice(host: &mut dyn RestoreHost) -> bool {
     true
 }
 
-/// Takes saved drafts into the window: a draft is its text, or `{ text, mode }` for one in
-/// shell mode, as Desktop keeps the mode in the draft it persists (`ComposerPersistedState.mode`).
-/// A draft the window already holds keeps its own.
-fn take_drafts(host: &mut dyn RestoreHost, drafts: &[(TabKey, Value)]) {
+/// Takes saved boot drafts into the window during `restore_ui`, skipping `written.drafts`
+/// hashing because `restore_ui` immediately resets `Written::default()` and calls `note_written`.
+fn take_boot_drafts(host: &mut dyn RestoreHost, drafts: &[(TabKey, Value)]) {
     let mut ran_codec = false;
     for (key, d) in drafts {
-        let k = match key {
-            TabKey::Draft(id) => id.clone(),
-            TabKey::Session { session_id, .. } => session_id.clone(),
-        };
-        let skip = {
-            let r = host.restore();
-            r.written.borrow_mut().drafts.insert(key.encode(), digest_value(d));
-            r.drafts.contains_key(&k) || r.parked.contains_key(&k) || r.shown.as_deref() == Some(k.as_str())
-        };
-        if skip {
-            continue;
-        }
-        let draft = draft_doc::decode(d);
-        {
-            let r = host.restore_mut();
-            if !draft.text.is_empty() {
-                if draft.text.len() >= DraftText::COMPRESS_MIN_BYTES {
-                    ran_codec = true;
-                }
-                r.drafts.insert(k.clone(), DraftText::settled(&draft.text));
-            }
-            if draft.parked.worth_keeping(&draft.text) {
-                r.parked.insert(k.clone(), draft.parked);
-            }
-        }
-        if draft.shell {
-            host.park_composer_mode(k, Mode::Shell);
-        }
+        take_one_draft(host, key, d, None, &mut ran_codec);
     }
     if ran_codec {
         opencode_kit::model::release_tls_zstd_contexts();
+    }
+}
+
+/// Takes hydrated saved drafts into the window using O(bytes) raw-text `digest_str` digests
+/// (matching `persist/drafts.rs`'s `digest_str(&draft)` without re-serializing each `Value` DOM).
+fn take_hydrated_drafts(host: &mut dyn RestoreHost, drafts: &[(TabKey, Arc<str>, Value)]) {
+    let mut ran_codec = false;
+    for (key, raw, d) in drafts {
+        take_one_draft(host, key, d, Some(digest_str(raw)), &mut ran_codec);
+    }
+    if ran_codec {
+        opencode_kit::model::release_tls_zstd_contexts();
+    }
+}
+
+/// Takes one saved draft into the window: a draft is its text, or `{ text, mode }` for one in
+/// shell mode, as Desktop keeps the mode in the draft it persists (`ComposerPersistedState.mode`).
+/// A draft the window already holds keeps its own.
+fn take_one_draft(
+    host: &mut dyn RestoreHost,
+    key: &TabKey,
+    d: &Value,
+    written_digest: Option<Digest>,
+    ran_codec: &mut bool,
+) {
+    let k = match key {
+        TabKey::Draft(id) => id.clone(),
+        TabKey::Session { session_id, .. } => session_id.clone(),
+    };
+    let skip = {
+        let r = host.restore();
+        if let Some(digest) = written_digest {
+            r.written.borrow_mut().drafts.insert(key.encode(), digest);
+        }
+        r.drafts.contains_key(&k) || r.parked.contains_key(&k) || r.shown.as_deref() == Some(k.as_str())
+    };
+    if skip {
+        return;
+    }
+    let draft = draft_doc::decode(d);
+    {
+        let r = host.restore_mut();
+        if !draft.text.is_empty() {
+            if draft.text.len() >= DraftText::COMPRESS_MIN_BYTES {
+                *ran_codec = true;
+            }
+            r.drafts.insert(k.clone(), DraftText::settled(&draft.text));
+        }
+        if draft.parked.worth_keeping(&draft.text) {
+            r.parked.insert(k.clone(), draft.parked);
+        }
+    }
+    if draft.shell {
+        host.park_composer_mode(k, Mode::Shell);
     }
 }
 
@@ -358,26 +386,25 @@ pub fn hydrate_restore(host: &mut dyn RestoreHost) -> bool {
     }
     let mut expired = Vec::new();
     if matches!(host.restore().hydration, Hydration::Boot) {
-        let raw = doc::load_window_raw(host);
-        let parsed = WindowDoc::from_json(&raw);
+        let hydrated = doc::load_hydration_rows(host);
         let now_ms = host.now_ms();
         // Tabs closed since launch stay newest.
-        expired = host.hydrate_closed_tabs(&parsed.closed, &raw["rune.closedDrafts"], now_ms);
-        let closed = closed_json(&host.closed_tabs_doc(), &parsed.unread_closed);
+        expired = host.hydrate_closed_tabs(&hydrated.closed, &hydrated.closed_drafts, now_ms);
+        let closed = closed_json(&host.closed_tabs_doc(), &hydrated.unread_closed);
         let closed_drafts = host.closed_drafts_json();
-        host.restore_side_rest(&raw["side.rest"]);
+        host.restore_side_rest(&hydrated.side_rest);
         let browser_rekeyed =
-            host.restore_browser_tabs_rest(&raw["browser.tabs.rest"], &raw["browser.tabs.icons"]);
+            host.restore_browser_tabs_rest(&hydrated.browser_tabs_rest, &hydrated.browser_tabs_icons);
         let r = host.restore_mut();
-        r.unread_closed = parsed.unread_closed;
+        r.unread_closed = hydrated.unread_closed;
         {
             let mut written = r.written.borrow_mut();
             written.keys.insert("tabs.closed", digest_value(&closed));
             written.keys.insert("rune.closedDrafts", digest_value(&closed_drafts));
             if !browser_rekeyed {
-                written.keys.insert("side.rest", digest_value(&raw["side.rest"]));
-                written.keys.insert("browser.tabs.rest", digest_value(&raw["browser.tabs.rest"]));
-                written.keys.insert("browser.tabs.icons", digest_value(&raw["browser.tabs.icons"]));
+                written.keys.insert("side.rest", digest_value(&hydrated.side_rest));
+                written.keys.insert("browser.tabs.rest", digest_value(&hydrated.browser_tabs_rest));
+                written.keys.insert("browser.tabs.icons", digest_value(&hydrated.browser_tabs_icons));
             } else {
                 written.keys.remove("side.rest");
                 written.keys.remove("browser.tabs.rest");
@@ -387,8 +414,8 @@ pub fn hydrate_restore(host: &mut dyn RestoreHost) -> bool {
         // The next poll compares every row with what's stored (writes only what differs).
         r.invalidate_stamp();
     }
-    let (ready, pending) = doc::window_drafts(host);
-    take_drafts(host, &ready);
+    let (ready, pending) = doc::window_drafts_raw(host);
+    take_hydrated_drafts(host, &ready);
     // A draft closed more than a week ago goes with its words.
     if !expired.is_empty() {
         let r = host.restore_mut();
