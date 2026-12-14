@@ -4,32 +4,17 @@ use serde_json::Value;
 
 use crate::{Ask, COORDINATOR, Kind, Note, NotificationsHost, actions, preview};
 
-fn session_run_body(host: &dyn NotificationsHost, sid: &str, title: &str, failed: bool, previews: bool) -> String {
-    if failed {
-        let detail = previews
-            .then(|| host.session_error_text(sid))
-            .flatten()
-            .and_then(|raw| preview::summarize_plain(&raw));
-        preview::join_title_detail(title, detail.as_deref(), || {
-            opencode_i18n::t!("notification.session.error.fallbackDescription").to_owned()
-        })
-    } else {
-        let detail = previews
-            .then(|| host.session_reply_text(sid))
-            .flatten()
-            .and_then(|raw| preview::summarize_markdown(&raw));
-        preview::join_title_detail(title, detail.as_deref(), || sid.to_owned())
-    }
-}
-
 fn apply_request_privacy(session_body: String, ask: Ask, previews: bool) -> (String, Ask) {
     if previews {
         let body = actions::body(&session_body, &ask);
         return (body, ask);
     }
+    // Without previews, hide request details and downgrade both permissions and questions to
+    // click-to-open banners so OS toasts never offer blind approval or leak choice labels.
     let ask = match ask {
-        Ask::Question { request, .. } => Ask::Form { request },
-        other => other,
+        Ask::Permission { request, .. } | Ask::Question { request, .. } | Ask::Form { request } => {
+            Ask::Form { request }
+        }
     };
     (session_body, ask)
 }
@@ -47,7 +32,12 @@ fn decide(host: &dyn NotificationsHost, ty: &str, data: &Value, sid: &str, runni
                 return None;
             }
             let title = host.tab_title(sid)?;
-            let body = session_run_body(host, sid, &title, false, prefs.previews);
+            let detail = prefs
+                .previews
+                .then(|| host.session_reply_text(sid))
+                .flatten()
+                .and_then(|raw| preview::summarize_markdown(&raw));
+            let body = preview::join_title_detail(&title, detail.as_deref(), || sid.to_owned());
             Some((Kind::Agent, Kind::Agent.title(), sid.to_owned(), body))
         }
         "session.execution.failed" if prefs.errors => {
@@ -55,7 +45,22 @@ fn decide(host: &dyn NotificationsHost, ty: &str, data: &Value, sid: &str, runni
                 return None;
             }
             let title = host.tab_title(sid)?;
-            let body = session_run_body(host, sid, &title, true, prefs.previews);
+            let detail = if prefs.previews {
+                data["error"]["message"]
+                    .as_str()
+                    .or_else(|| data["error"].as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .and_then(preview::summarize_plain)
+                    .or_else(|| {
+                        host.session_error_text(sid)
+                            .and_then(|raw| preview::summarize_plain(&raw))
+                    })
+            } else {
+                None
+            };
+            let body = preview::join_title_detail(&title, detail.as_deref(), || {
+                opencode_i18n::t!("notification.session.error.fallbackDescription").to_owned()
+            });
             Some((Kind::Error, Kind::Error.title(), sid.to_owned(), body))
         }
         "permission.asked" | "form.created" => {
@@ -160,19 +165,25 @@ pub fn notify_resync_session(host: &mut dyn NotificationsHost, sid: &str, failed
         return false;
     }
     let prefs = host.notification_prefs();
+    // Gap resync runs before background transcript reload lands, so stay title-only to avoid
+    // surfacing a stale pre-gap or prior-turn reply/error from the cached transcript.
     let (kind, title, body) = if failed {
         if !prefs.errors {
             return false;
         }
         let Some(tab_title) = host.tab_title(sid) else { return false };
-        let body = session_run_body(host, sid, &tab_title, true, prefs.previews);
+        let body = if tab_title.is_empty() {
+            opencode_i18n::t!("notification.session.error.fallbackDescription").to_owned()
+        } else {
+            tab_title
+        };
         (Kind::Error, Kind::Error.title(), body)
     } else {
         if !prefs.agent {
             return false;
         }
         let Some(tab_title) = host.tab_title(sid) else { return false };
-        let body = session_run_body(host, sid, &tab_title, false, prefs.previews);
+        let body = if tab_title.is_empty() { sid.to_owned() } else { tab_title };
         (Kind::Agent, Kind::Agent.title(), body)
     };
     let server = host.active_server_key().as_str().to_owned();

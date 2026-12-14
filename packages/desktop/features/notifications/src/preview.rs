@@ -6,6 +6,20 @@ pub const PREVIEW_CHARS: usize = 100;
 /// Tail window within which clipped previews prefer breaking on whitespace.
 const WORD_BREAK_WINDOW: usize = 16;
 
+/// Maximum UTF-8 bytes scanned from raw input so huge replies cannot stall the UI thread.
+const MAX_SCAN_BYTES: usize = 8192;
+
+/// Maximum recursive link/image nesting depth parsed by [`strip_inline`].
+const MAX_INLINE_DEPTH: usize = 8;
+
+fn bounded_prefix(raw: &str) -> &str {
+    if raw.len() <= MAX_SCAN_BYTES {
+        raw
+    } else {
+        &raw[..raw.floor_char_boundary(MAX_SCAN_BYTES)]
+    }
+}
+
 /// Summarizes Markdown reply text into a single-line preview (`<= PREVIEW_CHARS` chars).
 ///
 /// Pass 1 collects prose lines while skipping fenced code blocks, thematic breaks, and GFM table
@@ -13,7 +27,7 @@ const WORD_BREAK_WINDOW: usize = 16;
 /// Markdown syntax without breaking `snake_case`. Pass 2 falls back to non-empty lines inside
 /// fenced code blocks for code-only replies.
 pub fn summarize_markdown(raw: &str) -> Option<String> {
-    let cleaned = crate::strip_bidi(raw);
+    let cleaned = crate::strip_bidi(bounded_prefix(raw));
     let mut prose = String::new();
     let mut fence: Option<(u8, usize)> = None;
     let mut saw_code = false;
@@ -35,7 +49,7 @@ pub fn summarize_markdown(raw: &str) -> Option<String> {
         if t.is_empty() || is_thematic_break(t) || is_table_delim(t) {
             continue;
         }
-        let plain = strip_inline(strip_block_prefix(t));
+        let plain = strip_inline(strip_block_prefix(t), 0);
         if !plain.trim().is_empty() {
             if !prose.is_empty() {
                 prose.push(' ');
@@ -79,7 +93,7 @@ pub fn summarize_markdown(raw: &str) -> Option<String> {
 
 /// Summarizes plain text (such as an error message) into a single-line preview (`<= PREVIEW_CHARS` chars).
 pub fn summarize_plain(raw: &str) -> Option<String> {
-    normalize_and_clip(&crate::strip_bidi(raw))
+    normalize_and_clip(&crate::strip_bidi(bounded_prefix(raw)))
 }
 
 /// Joins a session `title` with an optional preview `detail`, falling back to `fallback()` when both are empty.
@@ -167,8 +181,10 @@ fn strip_block_prefix(mut s: &str) -> &str {
     }
 }
 
-fn strip_inline(s: &str) -> String {
+fn strip_inline(s: &str, depth: usize) -> String {
     let (mut out, mut i, bytes) = (String::with_capacity(s.len()), 0usize, s.as_bytes());
+    let last_tick = bytes.iter().rposition(|&x| x == b'`');
+    let last_close = bytes.iter().rposition(|&x| x == b']');
     while i < bytes.len() {
         let b = bytes[i];
         if b == b'\\' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_punctuation() {
@@ -179,7 +195,9 @@ fn strip_inline(s: &str) -> String {
         if b == b'`' {
             let ticks = bytes[i..].iter().take_while(|&&x| x == b'`').count();
             let start = i + ticks;
-            if let Some(close) = find_ticks(bytes, start, ticks) {
+            if last_tick.is_some_and(|end| start <= end)
+                && let Some(close) = find_ticks(bytes, start, ticks)
+            {
                 let inner = &s[start..close];
                 out.push_str(inner.strip_prefix(' ').and_then(|t| t.strip_suffix(' ')).unwrap_or(inner));
                 i = close + ticks;
@@ -188,10 +206,14 @@ fn strip_inline(s: &str) -> String {
             i += ticks;
             continue;
         }
-        if (b == b'!' && bytes.get(i + 1) == Some(&b'[')) || b == b'[' {
+        if depth < MAX_INLINE_DEPTH
+            && ((b == b'!' && bytes.get(i + 1) == Some(&b'[')) || b == b'[')
+        {
             let open = if b == b'!' { i + 1 } else { i };
-            if let Some((label, next)) = parse_link(s, open) {
-                out.push_str(&strip_inline(label));
+            if last_close.is_some_and(|end| open < end)
+                && let Some((label, next)) = parse_link(s, open)
+            {
+                out.push_str(&strip_inline(label, depth + 1));
                 i = next;
                 continue;
             }
