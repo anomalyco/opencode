@@ -319,7 +319,7 @@ pub(crate) fn from_cache(cache: &crate::cache::Cache) -> BootPacket {
                 continue;
             }
             w.push(Kind::State, name, key, value.as_bytes());
-            let tab = (key == "tabs.recent").then(|| serde_json::from_str::<serde_json::Value>(value).ok().and_then(|v| v["key"].as_str().map(str::to_owned))).flatten();
+            let tab = (key == "tabs.recent").then(|| parse_recent_tab_key(value)).flatten();
             if let Some(tab) = &tab
                 && let Some((_, session)) = session_of(tab)
             {
@@ -360,4 +360,142 @@ pub(crate) fn from_cache(cache: &crate::cache::Cache) -> BootPacket {
 pub fn session_of(tab_key: &str) -> Option<(&str, &str)> {
     let (server, href) = tab_key.split_once('\n')?;
     Some((server, href.rsplit_once("/session/")?.1))
+}
+
+/// Streams a persisted `"tabs.recent"` JSON object extracting its `"key"` (required string) and
+/// optional `"routeSessionId"` string without allocating a `serde_json::Value` DOM.
+pub(crate) fn parse_recent_tab(raw: &str) -> Option<(String, Option<String>)> {
+    use std::borrow::Cow;
+    use std::fmt;
+    use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+
+    struct StrictIgnored;
+    impl<'de> Deserialize<'de> for StrictIgnored {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct V;
+            impl<'de> Visitor<'de> for V {
+                type Value = StrictIgnored;
+                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.write_str("any JSON")
+                }
+                fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> { Ok(StrictIgnored) }
+                fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> { Ok(StrictIgnored) }
+                fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(StrictIgnored) }
+                fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(StrictIgnored) }
+                fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(StrictIgnored) }
+                fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(StrictIgnored) }
+                fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> { Ok(StrictIgnored) }
+                fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                    while seq.next_element::<StrictIgnored>()?.is_some() {}
+                    Ok(StrictIgnored)
+                }
+                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                    while map.next_entry::<StrictIgnored, StrictIgnored>()?.is_some() {}
+                    Ok(StrictIgnored)
+                }
+            }
+            d.deserialize_any(V)
+        }
+    }
+
+    struct KeyStr<'a>(Cow<'a, str>);
+    impl<'de> Deserialize<'de> for KeyStr<'de> {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct V;
+            impl<'de> Visitor<'de> for V {
+                type Value = KeyStr<'de>;
+                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.write_str("a string key")
+                }
+                fn visit_borrowed_str<E: de::Error>(self, v: &'de str) -> Result<Self::Value, E> {
+                    Ok(KeyStr(Cow::Borrowed(v)))
+                }
+                fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                    Ok(KeyStr(Cow::Owned(v.to_owned())))
+                }
+                fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
+                    Ok(KeyStr(Cow::Owned(v)))
+                }
+            }
+            d.deserialize_str(V)
+        }
+    }
+
+    struct StrictString(Option<String>);
+    impl<'de> Deserialize<'de> for StrictString {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct V;
+            impl<'de> Visitor<'de> for V {
+                type Value = StrictString;
+                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.write_str("any JSON")
+                }
+                fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> { Ok(StrictString(None)) }
+                fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> { Ok(StrictString(None)) }
+                fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(StrictString(None)) }
+                fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(StrictString(None)) }
+                fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(StrictString(None)) }
+                fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(StrictString(None)) }
+                fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                    Ok(StrictString(Some(v.to_owned())))
+                }
+                fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
+                    Ok(StrictString(Some(v)))
+                }
+                fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                    while seq.next_element::<StrictIgnored>()?.is_some() {}
+                    Ok(StrictString(None))
+                }
+                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                    while map.next_entry::<StrictIgnored, StrictIgnored>()?.is_some() {}
+                    Ok(StrictString(None))
+                }
+            }
+            d.deserialize_any(V)
+        }
+    }
+
+    struct RootV;
+    impl<'de> Visitor<'de> for RootV {
+        type Value = Option<(String, Option<String>)>;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("any JSON")
+        }
+        fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> { Ok(None) }
+        fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> { Ok(None) }
+        fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(None) }
+        fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(None) }
+        fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(None) }
+        fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(None) }
+        fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> { Ok(None) }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            while seq.next_element::<StrictIgnored>()?.is_some() {}
+            Ok(None)
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut key = None;
+            let mut route_session_id = None;
+            while let Some(KeyStr(k)) = map.next_key::<KeyStr<'de>>()? {
+                match &*k {
+                    "key" => key = map.next_value::<StrictString>()?.0,
+                    "routeSessionId" => route_session_id = map.next_value::<StrictString>()?.0,
+                    _ => {
+                        map.next_value::<StrictIgnored>()?;
+                    }
+                }
+            }
+            Ok(key.map(|k| (k, route_session_id)))
+        }
+    }
+
+    let mut de = serde_json::Deserializer::from_str(raw);
+    match de.deserialize_any(RootV) {
+        Ok(res) if de.end().is_ok() => res,
+        _ => None,
+    }
+}
+
+/// Streams a persisted `"tabs.recent"` JSON object extracting only its `"key"` string.
+pub(crate) fn parse_recent_tab_key(raw: &str) -> Option<String> {
+    parse_recent_tab(raw).map(|(k, _)| k)
 }
