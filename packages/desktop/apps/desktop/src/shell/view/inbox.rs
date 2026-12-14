@@ -639,8 +639,7 @@ fn card(
     })
 }
 
-/// Hard upper bound on per-window working-age retained regions so large workspaces cannot grow
-/// the cache without limit.
+/// Hard upper bound on per-window working-age retained regions.
 const MAX_AGE_REGIONS: usize = 128;
 
 #[derive(Default)]
@@ -651,35 +650,30 @@ struct AgeRegionsInner {
 }
 
 impl AgeRegionsInner {
-    fn len(&self) -> usize {
-        self.entries[0].len() + self.entries[1].len()
-    }
+    fn len(&self) -> usize { self.entries[0].len() + self.entries[1].len() }
 
     fn prune_unmounted(&mut self, max_age: u64) {
         let pass = self.pass;
         for map in &mut self.entries {
-            map.retain(|_, (region, last_seen)| {
-                region.is_mounted() || pass.wrapping_sub(*last_seen) <= max_age
-            });
+            map.retain(|_, (r, seen)| r.is_mounted() || pass.wrapping_sub(*seen) <= max_age);
         }
     }
 
     fn enforce_cap(&mut self, max_len: usize) {
-        if self.len() <= max_len {
-            return;
-        }
+        if self.len() <= max_len { return; }
         self.prune_unmounted(0);
+        let pass = self.pass;
         while self.len() > max_len {
             let victim = self
                 .entries
                 .iter()
                 .enumerate()
-                .flat_map(|(slot, map)| {
-                    map.iter().map(move |(k, (region, last_seen))| {
-                        (region.is_mounted(), *last_seen, slot, k)
-                    })
+                .flat_map(move |(slot, map)| {
+                    map.iter()
+                        .filter(move |(_, (_, seen))| *seen != pass)
+                        .map(move |(k, (r, seen))| (r.is_mounted(), *seen, slot, k))
                 })
-                .min_by_key(|&(mounted, last_seen, _, _)| (mounted, last_seen))
+                .min_by_key(|&(mounted, seen, _, _)| (mounted, seen))
                 .map(|(_, _, slot, k)| (slot, k.clone()));
             let Some((slot, key)) = victim else { break };
             self.entries[slot].remove(&key);
@@ -687,8 +681,8 @@ impl AgeRegionsInner {
     }
 }
 
-/// Per-window working-age [`rune::RetainedRegion`] cache stored in [`opencode_kernel::StateSlots`]
-/// so closed windows release their entries automatically.
+/// Per-window working-age [`rune::RetainedRegion`] cache in [`opencode_kernel::StateSlots`] so
+/// closed windows release their entries automatically.
 #[derive(Default)]
 pub(crate) struct AgeRegions(std::cell::RefCell<AgeRegionsInner>);
 
@@ -707,9 +701,7 @@ impl AgeRegions {
     pub(crate) fn estimated_bytes(&self) -> usize {
         let Ok(state) = self.0.try_borrow() else { return 0 };
         state.entries.iter().fold(0usize, |acc, map| {
-            let table = map
-                .capacity()
-                .saturating_mul(size_of::<String>() + size_of::<(rune::RetainedRegion, u64)>() + 1);
+            let table = map.capacity().saturating_mul(size_of::<String>() + size_of::<(rune::RetainedRegion, u64)>() + 1);
             let keys = map.keys().fold(0usize, |kacc, k| kacc.saturating_add(k.capacity()));
             acc.saturating_add(table).saturating_add(keys)
         })
@@ -719,8 +711,7 @@ impl AgeRegions {
 /// Static slot handle registering per-window [`AgeRegions`] in `kernel::build`.
 pub(crate) static AGE_REGIONS: opencode_kernel::Slot<AgeRegions> = opencode_kernel::Slot::new();
 
-/// Advances the per-pass generation, sweeps unmounted [`rune::RetainedRegion`] handles every pass,
-/// and enforces [`MAX_AGE_REGIONS`].
+/// Advances the per-pass generation, sweeps unmounted handles every pass, and enforces `<= 128`.
 fn begin_age_region_pass(s: &App) {
     let Some(slot) = s.kernel.slots.try_untracked(&AGE_REGIONS) else { return };
     let mut state = slot.0.borrow_mut();
@@ -729,38 +720,30 @@ fn begin_age_region_pass(s: &App) {
     state.enforce_cap(MAX_AGE_REGIONS);
 }
 
+fn working_age_now(s: &App, since: i64) -> i64 {
+    if (*s.now_ms).saturating_sub(since) >= 60_000 {
+        s.now_minute_ms().max(since.saturating_add(60_000))
+    } else {
+        s.now_second_ms()
+    }
+}
+
 /// Isolated 1 Hz working-age leaf (`< 60 s`) backed by a per-window `RetainedRegion` so reading
 /// `NOW_SECOND` never propagates into `card`, `"sidebar-list"`, or `"sidebar-contents"`. Disarms
 /// its 1 Hz subscription right at the exact 60-second boundary without jumping backwards.
-fn working_age_leaf(
-    s: &App,
-    in_shelf: bool,
-    key: &str,
-    since: i64,
-    faint: Color,
-    locale: &'static str,
-) -> El {
-    let Some(slot) = s.kernel.slots.try_untracked(&AGE_REGIONS) else {
-        let now = s.now_second_ms();
-        return el()
-            .key(format!("age-{key}"))
-            .child(text(age(InboxStatus::Working, Some(since), now).unwrap_or_default()).font(AGE).color(faint));
+fn working_age_leaf(s: &App, in_shelf: bool, key: &str, since: i64, faint: Color, locale: &'static str) -> El {
+    let fallback = || {
+        let now = working_age_now(s, since);
+        el().key(format!("age-{key}")).child(text(age(InboxStatus::Working, Some(since), now).unwrap_or_default()).font(AGE).color(faint))
     };
+    let Some(slot) = s.kernel.slots.try_untracked(&AGE_REGIONS) else { return fallback() };
     let mut state = slot.0.borrow_mut();
-    let pass = state.pass;
-    let bucket = usize::from(in_shelf);
+    let (pass, bucket) = (state.pass, usize::from(in_shelf));
     let build = |region: &rune::RetainedRegion| {
         el().key(format!("age-{key}")).retained(region, move |s: &App, _cx: &mut rune::Cx<App>| {
-            let cur_ms = *rune::Tracked::untracked(&s.now_ms);
-            let now = if cur_ms.saturating_sub(since) >= 60_000 {
-                s.now_minute_ms().max(since.saturating_add(60_000))
-            } else {
-                s.now_second_ms()
-            };
+            let now = working_age_now(s, since);
             rune::memo("age-text", (since, now, faint, locale), || {
-                text(age(InboxStatus::Working, Some(since), now).unwrap_or_default())
-                    .font(AGE)
-                    .color(faint)
+                text(age(InboxStatus::Working, Some(since), now).unwrap_or_default()).font(AGE).color(faint)
             })
         })
     };
@@ -770,10 +753,12 @@ fn working_age_leaf(
     }
     if state.len() >= MAX_AGE_REGIONS {
         state.enforce_cap(MAX_AGE_REGIONS - 1);
+        if state.len() >= MAX_AGE_REGIONS {
+            drop(state);
+            return fallback();
+        }
     }
-    let (region, _) = state.entries[bucket]
-        .entry(key.to_owned())
-        .or_insert_with(|| (rune::RetainedRegion::new(), pass));
+    let (region, _) = state.entries[bucket].entry(key.to_owned()).or_insert_with(|| (rune::RetainedRegion::new(), pass));
     build(region)
 }
 

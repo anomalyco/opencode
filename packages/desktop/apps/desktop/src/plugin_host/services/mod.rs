@@ -295,7 +295,7 @@ pub fn create_editor(
     let p = id.clone();
     method(ctx, obj, "Version", move |_, _| {
         cx::read(Dep::Editor(p.clone(), index));
-        Ok(Val::num(super::editors::version(&p, index) as f64))
+        Ok(Val::num(super::editors::version(&p, index)))
     });
     let p = id.clone();
     method(ctx, obj, "SetText", move |ctx, args| {

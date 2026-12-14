@@ -217,6 +217,9 @@ pub fn fire_watched(app: &App, i: usize, vm: u64) -> bool {
     if to_fire.is_empty() {
         return false;
     }
+    if to_fire.len() > 1 {
+        to_fire.sort_by(|a, b| a.0.cmp(&b.0));
+    }
     let mut fired = false;
     for (idx, (name, mut payload)) in to_fire.into_iter().enumerate() {
         // Re-observe plain signals after an earlier synchronous handler ran in the same pass,
