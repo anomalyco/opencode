@@ -1,6 +1,7 @@
-//! A language's messages loaded on demand from external files beside the packaged app
-//! (`Contents/Resources/i18n/<id>.{txt,spans}` on macOS; `i18n/<id>.{txt,spans}` beside
-//! `opencode-desktop.exe` on Windows), whose binary embeds English only (`build.rs`).
+//! A language's messages loaded on demand from external files beside the binary
+//! (`Contents/Resources/i18n/<id>.{txt,spans}` in packaged macOS `.app` bundles, or
+//! `i18n/<id>.{txt,spans}` beside the executable on Windows, Linux, and non-bundled macOS
+//! builds such as `dev-fast`), whose binary embeds English only (`build.rs`).
 //!
 //! Files are the build's own blobs, verified against the build's compiled-in length and 128-bit
 //! FNV-1a manifest before leaking into the catalog. Each chosen locale is read once with bounded
@@ -35,17 +36,53 @@ fn fnv1a_128(bytes: &[u8]) -> (u64, u64) {
 static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
 static STATES: OnceLock<Box<[OnceLock<LoadState>]>> = OnceLock::new();
 
-/// Directory containing `<id>.txt` and `<id>.spans` for this packaged build, resolved once.
+#[cfg(not(target_arch = "wasm32"))]
+fn find_i18n_dir() -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(exe_dir) = exe.parent()
+    {
+        #[cfg(target_os = "macos")]
+        if let Some(bundle_dir) = exe_dir.parent().map(|p| p.join("Resources").join("i18n"))
+            && bundle_dir.is_dir()
+        {
+            return Some(bundle_dir);
+        }
+        // Holds for `target/[<triple>/]<profile>/i18n` (`dev-fast`, `cargo run`), thin exe +
+        // `opencode-desktop.dll`, one-file exe, portable zips, and Linux installs: `current_exe()`
+        // returns the host executable's path beside `i18n/`.
+        let beside = exe_dir.join("i18n");
+        if beside.is_dir() {
+            return Some(beside);
+        }
+        // Standalone examples and `deps/` binaries live one directory below
+        // `target/[<triple>/]<profile>/i18n`.
+        if exe_dir
+            .file_name()
+            .is_some_and(|name| name == "examples" || name == "deps")
+            && let Some(parent_i18n) = exe_dir.parent().map(|p| p.join("i18n"))
+            && parent_i18n.is_dir()
+        {
+            return Some(parent_i18n);
+        }
+    }
+    // Fallback for `OPENCODE_RUNE_BUNDLE_I18N=1` dev builds using split Cargo
+    // `build.build-dir` (unset in `OPENCODE_RUNE_BUNDLE_ASSETS=1` packaged builds).
+    option_env!("OPENCODE_I18N_DEV_DIR")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_dir())
+}
+
+/// Directory containing `<id>.txt` and `<id>.spans` for this build, resolved once.
 fn i18n_dir() -> Option<&'static PathBuf> {
     DIR.get_or_init(|| {
-        let exe = std::env::current_exe().ok()?;
-        #[cfg(target_os = "macos")]
-        let dir = exe.parent()?.parent()?.join("Resources").join("i18n");
-        #[cfg(target_os = "windows")]
-        // Holds for thin exe + `opencode-desktop.dll`, one-file exe, and portable zips:
-        // `current_exe()` returns the host executable's path beside `i18n/`.
-        let dir = exe.parent()?.join("i18n");
-        dir.is_dir().then_some(dir)
+        #[cfg(target_arch = "wasm32")]
+        {
+            None
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            find_i18n_dir()
+        }
     })
     .as_ref()
 }

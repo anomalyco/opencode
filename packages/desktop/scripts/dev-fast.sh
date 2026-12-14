@@ -2,7 +2,8 @@
 # Fast edit-compile-run loop for OpenCode (Rune) on macOS/Linux.
 # Uses the `dev-fast` profile (`debug = 0` on workspace crates, 64 codegen units, `rune` at `-O2`),
 # skips optional stories and the office feature crate via `--no-default-features --features knobs`,
-# and enables plugin hot reload.
+# externalizes non-English locales via `OPENCODE_RUNE_BUNDLE_I18N=1` (~8 MiB less `.rodata` per
+# relink while keeping all 63 locales available at runtime), and enables plugin hot reload.
 #
 # Usage:
 #   scripts/dev-fast.sh [app args...]
@@ -12,6 +13,10 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
 cd "$ROOT"
+
+# Keep English embedded and load the other locales on demand from `target/dev-fast/i18n/`
+# without enabling `apps/desktop`'s macOS font-bundle `cfg(bundle_assets)`.
+export OPENCODE_RUNE_BUNDLE_I18N="${OPENCODE_RUNE_BUNDLE_I18N:-1}"
 
 FEATURES="knobs"
 if [ "${OPENCODE_DEV_OFFICE:-0}" = "1" ]; then
