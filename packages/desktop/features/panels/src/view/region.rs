@@ -547,6 +547,14 @@ pub fn side_region<H: PanelsHost + 'static>(
             .opacity_motion(if col_open { OPEN_FADE } else { CLOSE_FADE })
             .a11y_hidden(),
     );
+    if col_open && resizing_w {
+        column = column.child(
+            el().key("side-panel-resizing")
+                .pin(Some(0.0), Some(0.0), None, None)
+                .size(0.0, 0.0)
+                .a11y_hidden(),
+        );
+    }
     let col_area = el()
         .key("side-column-area")
         .w_full()

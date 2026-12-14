@@ -150,12 +150,14 @@ struct RowMark {
 /// Updated from `El::on_layout_any` callbacks so horizontal panel slides never take per-frame
 /// `Live<[f32; 4]>` mutex writes.
 pub(super) struct DocRecall {
-    /// Settled viewport `[y, w, h]` recorded on layout (width feeds `effective_read_width`;
+    /// Viewport `[y, w, h]` recorded on layout (width feeds `effective_read_width`;
     /// `(y, h)` feeds scroll-anchor capture).
     view_rect: Cell<[f32; 3]>,
+    /// Last reading-column width passed into `build_body` (compared against settled drawn layout).
+    built_read_w: Cell<f32>,
     /// Tracked invalidation token bumped only when settled reading-column width changes past
-    /// `0.5` pt, so enclosing `region_with` (`side-body-{sid}`) rebuilds for real width changes
-    /// while staying warm across scrolls and slides.
+    /// `0.5` pt outside springs and live divider drags, so enclosing `region_with`
+    /// (`side-body-{sid}`) rebuilds for settled width changes while staying warm mid-flight.
     read_w_rev: Tracked<()>,
     /// Laid-out content `(y, h)` recorded on layout.
     content_yh: Cell<(f32, f32)>,
@@ -170,6 +172,7 @@ impl Default for DocRecall {
     fn default() -> Self {
         Self {
             view_rect: Cell::new([0.0; 3]),
+            built_read_w: Cell::new(0.0),
             read_w_rev: Tracked::new(()),
             content_yh: Cell::new((0.0, 0.0)),
             rows: RefCell::default(),
@@ -233,9 +236,27 @@ impl DocRecall {
         }
     }
 
-    /// Records the viewport's laid-out `[y, w, h]` and returns `true` when the settled
-    /// reading-column width changed past `0.5` pt so retained table plans and row versions refresh.
-    fn note_view_layout(&self, skey: &str, rect: [f32; 4], page: bool) -> bool {
+    /// Records the viewport's laid-out `[y, w, h]` untracked (always `live_only`; never bumps
+    /// `read_w_rev` mid-spring or mid-drag).
+    fn note_view_layout(&self, skey: &str, rect: [f32; 4]) {
+        if !(rect[2] > 0.0
+            && rect[3] > 0.0
+            && rect[1].is_finite()
+            && rect[2].is_finite()
+            && rect[3].is_finite())
+        {
+            return;
+        }
+        let next = [rect[1], rect[2], rect[3]];
+        self.view_rect.set(next);
+        let _ = LAST_LAYOUT.try_with(|cell| {
+            if let Ok(mut cache) = cell.try_borrow_mut() {
+                cache.record_view(skey, next);
+            }
+        });
+    }
+
+    fn needs_read_width_refresh(&self, rect: [f32; 4], page: bool) -> bool {
         if !(rect[2] > 0.0
             && rect[3] > 0.0
             && rect[1].is_finite()
@@ -244,20 +265,20 @@ impl DocRecall {
         {
             return false;
         }
-        let prev_w = compute_read_width(self.view_rect.get()[1], page);
-        let next = [rect[1], rect[2], rect[3]];
-        self.view_rect.set(next);
-        let _ = LAST_LAYOUT.try_with(|cell| {
-            if let Ok(mut cache) = cell.try_borrow_mut() {
-                cache.record_view(skey, next);
-            }
-        });
-        let new_w = compute_read_width(rect[2], page);
-        let changed = (new_w - prev_w).abs() > 0.5;
-        if changed {
-            Tracked::touch(&self.read_w_rev);
+        let built_w = self.built_read_w.get();
+        let prev_w = if built_w > 0.0 { built_w } else { compute_read_width(0.0, page) };
+        (compute_read_width(rect[2], page) - prev_w).abs() > 0.5
+    }
+
+    /// Commits a settled drawn viewport rect (after springs rest and outside live `resizing_w`
+    /// drags), bumping `read_w_rev` only when the reading-column width differs from `built_read_w`.
+    fn commit_settled_view_layout(&self, skey: &str, rect: [f32; 4], page: bool) -> bool {
+        self.note_view_layout(skey, rect);
+        if !self.needs_read_width_refresh(rect, page) {
+            return false;
         }
-        changed
+        Tracked::touch(&self.read_w_rev);
+        true
     }
 
     fn note_content_layout(&self, skey: &str, rect: [f32; 4]) {
@@ -516,7 +537,9 @@ fn compute_read_width(vw: f32, page: bool) -> f32 {
 pub(super) fn effective_read_width(sid: &str, path: &str, slot: &VirtualSlot, page: bool) -> f32 {
     let skey = super::scroll_key(sid, path);
     slot.recall.seed_from_last_layout(&skey);
-    compute_read_width(slot.recall.tracked_view_width(), page)
+    let read_w = compute_read_width(slot.recall.tracked_view_width(), page);
+    slot.recall.built_read_w.set(read_w);
+    read_w
 }
 
 /// Attaches untracked `El::on_layout_any` scroll-anchor tracking and one-shot `El::on_mount`
@@ -535,9 +558,11 @@ pub(super) fn attach_scroll_recall<H: FilesHost + 'static>(
     slot.recall.seed_from_last_layout(&skey);
     let skey_content = skey.clone();
     let skey_view = skey.clone();
+    let skey_drawn = skey.clone();
     let recall_mount = Rc::clone(&slot.recall);
     let recall_content = Rc::clone(&slot.recall);
     let recall_view = Rc::clone(&slot.recall);
+    let recall_drawn = Rc::clone(&slot.recall);
     let vdoc = Rc::clone(&slot.doc);
     let content = content.on_layout_any(move |rect, tx| {
         recall_content.note_content_layout(&skey_content, rect);
@@ -562,12 +587,28 @@ pub(super) fn attach_scroll_recall<H: FilesHost + 'static>(
     });
     // Attach viewport layout tracking on the outer scroll area returned by `scroller::build` so
     // `opencode_ui::scroller`'s own overflow-measurement `on_layout_tx` on `viewport` stays intact.
-    // Omit `tx.live_only()` when the settled reading width changed so table plans and rows refresh.
-    build_scroller(viewport, content).on_layout_any(move |rect, tx| {
-        if !recall_view.note_view_layout(&skey_view, rect, page) {
+    // `on_layout_any` stays strictly `live_only` (zero tracked writes during scrolls, springs, or
+    // divider drags), while `on_drawn_layout_tx` (suppressed by Rune while any ancestor `P_LIVE_W`
+    // spring animates, and gated on `"side-panel-resizing"` during live divider drags) bumps
+    // `read_w_rev` once width has settled so retained table plans and row versions stay accurate.
+    build_scroller(viewport, content)
+        .on_layout_any(move |rect, tx| {
+            recall_view.note_view_layout(&skey_view, rect);
             tx.live_only();
-        }
-    })
+        })
+        .on_drawn_layout_tx::<H>(move |_: &mut H, rect, tx: &mut Tx| {
+            tx.live_only();
+            if !recall_drawn.needs_read_width_refresh(rect, page) {
+                return;
+            }
+            let recall_pick = Rc::clone(&recall_drawn);
+            let skey_pick = skey_drawn.clone();
+            tx.read_layout::<H>("side-panel-resizing", move |_, resizing, tx| {
+                if resizing.is_some() || !recall_pick.commit_settled_view_layout(&skey_pick, rect, page) {
+                    tx.live_only();
+                }
+            });
+        })
 }
 
 #[derive(Clone)]
