@@ -334,7 +334,7 @@ fn shown_in_window(app: &App, i: usize, id: &str, record: &Record) -> bool {
         if own_slot
             && slots.iter().any(|e| match slot_at(e) {
                 Some("window.bottom" | "window.right" | "window.overlay") => true,
-                Some("sidebar.section" | "sidebar.header") => !app.window.is_settings(),
+                Some("sidebar.section" | "sidebar.header" | "sidebar.footer") => !app.window.is_settings(),
                 _ => false,
             })
         {
@@ -350,7 +350,7 @@ fn shown_in_window(app: &App, i: usize, id: &str, record: &Record) -> bool {
         && slots.iter().any(|e| {
             matches!(
                 slot_at(e),
-                Some("window.bottom" | "window.right" | "window.overlay" | "sidebar.section" | "sidebar.header")
+                Some("window.bottom" | "window.right" | "window.overlay" | "sidebar.section" | "sidebar.header" | "sidebar.footer")
             )
         })
     {

@@ -172,6 +172,8 @@ string_enum! {
         SidebarSection = "sidebar.section",
         /// Compact action area in the left navigation sidebar header. Receives `{ server?, directory? }`.
         SidebarHeader = "sidebar.header",
+        /// Rendered below the session list in the left navigation sidebar, above titlebar items. Receives `{ server?, directory? }`.
+        SidebarFooter = "sidebar.footer",
         /// A full-window overlay layer drawn above window chrome (for splash screens, HUDs and visual effects). Receives `{ server?, directory?, sessionId? }`.
         WindowOverlay = "window.overlay",
     }
