@@ -685,35 +685,35 @@ impl Transcript {
         })
     }
 
-    /// Unpacks only the cold suffix that intersects or follows any message in `fresh`.
-    /// Normal newest-page refreshes (no message preceding `self.messages[0]`) do zero decompression.
+    /// Unpacks only the cold suffix that intersects or may precede/overlap any message in `fresh`.
+    /// Normal newest-page refreshes (zero cold-ID hits and every unanchored message strictly newer
+    /// than all timestamped cold chunks or anchored after a stamped hot head) do zero decompression.
     pub(super) fn unpack_for_merge(&mut self, fresh: &[Message]) -> usize {
+        use super::transcript::order;
         let chunks = self.cold.chunks();
         if chunks.is_empty() || fresh.is_empty() { return 0; }
+        let cold_all_stamped = chunks.iter().all(|c| !c.0.has_untimestamped && c.0.max_created > 0);
+        let cold_max_ts = if cold_all_stamped { chunks.iter().map(ColdChunk::max_created).max().unwrap_or(0) } else { 0 };
+        let hot_head_stamped = self.messages.first().and_then(order::own_created).is_some();
+        let mut anchored_hot = false;
         let mut earliest: Option<usize> = None;
         for m in fresh {
             let id = m.id();
-            let m_ts = super::transcript::order::own_created(m);
             if let Some(idx) = self.cold.chunk_index_of(id) {
                 earliest = Some(earliest.map_or(idx, |e| e.min(idx)));
-            } else if let Some(ts) = m_ts
-                && let Some(idx) = chunks.iter().position(|c| c.0.max_created > 0 && ts <= c.0.max_created)
-            {
-                earliest = Some(earliest.map_or(idx, |e| e.min(idx)));
-            } else if self.messages.is_empty() || super::transcript::order::precedes_at(m, &self.messages, 0) {
-                let idx = match m_ts {
-                    Some(ts) => chunks
-                        .iter()
-                        .position(|c| {
-                            c.0.has_untimestamped
-                                || c.0.max_created == 0
-                                || ts <= c.0.max_created
-                                || (c.0.min_created > 0 && ts < c.0.min_created)
-                        })
-                        .unwrap_or(chunks.len() - 1),
-                    None => 0,
-                };
-                earliest = Some(earliest.map_or(idx, |e| e.min(idx)));
+            } else if self.hot_index_of(id).is_some() {
+                anchored_hot |= hot_head_stamped;
+            } else if !anchored_hot {
+                let m_ts = order::own_created(m);
+                if cold_all_stamped && m_ts.is_some_and(|ts| ts > cold_max_ts) {
+                    anchored_hot |= hot_head_stamped || self.messages.is_empty();
+                } else {
+                    let idx = match m_ts {
+                        Some(ts) => chunks.iter().position(|c| c.0.has_untimestamped || c.0.max_created == 0 || ts <= c.0.max_created || (c.0.min_created > 0 && ts < c.0.min_created)).unwrap_or(chunks.len() - 1),
+                        None => 0,
+                    };
+                    earliest = Some(earliest.map_or(idx, |e| e.min(idx)));
+                }
             }
         }
         earliest.map_or(0, |idx| self.unpack_from(idx))

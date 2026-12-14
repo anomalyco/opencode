@@ -541,6 +541,18 @@ pub(crate) fn on_tab_closed(
         {
             let _ = s.kernel.slots.get_mut(&crate::line_comments::LINE_COMMENTS).forget_session(sid);
         }
+        let parent_open = s.ancestors(sid).skip(1).any(|anc| {
+            s.tabs.iter().any(|t| !t.is_draft() && t.id == anc)
+                || matches!(&*s.route, Route::Session { id: rid, .. } if rid == anc)
+        });
+        if !parent_open
+            && s.kernel
+                .slots
+                .try_untracked(&crate::agent_rows::AGENT_ROWS)
+                .is_some_and(|ar| ar.has_session_data(sid))
+        {
+            s.kernel.slots.get_mut(&crate::agent_rows::AGENT_ROWS).forget_session(sid);
+        }
         if s.panel_session_id() != Some(sid.as_str())
             && s.kernel
                 .slots
