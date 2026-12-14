@@ -206,6 +206,20 @@ export interface SessionIdle {
   readonly background: ReadonlyArray<SessionIdleBackground>
 }
 
+/**
+ * Runs before each model step, ahead of the input that step delivers, and again right after a compaction inside a
+ * step. Experimental.
+ *
+ * HACK: `synthetic` is a stopgap for OpenAI Persistent mode's time reminders, to be replaced by a proper mechanism
+ * later this week. Do not build on it or copy the pattern.
+ */
+export interface SessionStep {
+  readonly sessionID: Session.ID
+  /** `turn` when new work starts, `compaction` right after a compaction, otherwise `step`. */
+  readonly reason: "turn" | "step" | "compaction"
+  /** Synthetic messages recorded before the step, bypassing the inbox. Hidden from transcripts. */
+  readonly synthetic: Array<{ text: string; metadata?: Record<string, unknown> }>
+}
 export interface SessionHooks {
   readonly fork: { readonly sessionID: Session.ID }
   readonly prompt: SessionPrompt
@@ -221,6 +235,7 @@ export interface SessionHooks {
   readonly "experimental.ws.send": SessionWebSocketSend
   readonly "experimental.ws.receive": SessionWebSocketReceive
   readonly retry: SessionRetry
+  readonly "experimental.step": SessionStep
   readonly "experimental.idle": SessionIdle
 }
 

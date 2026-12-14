@@ -8,9 +8,11 @@ import { SessionHistory } from "@opencode/core/session/history"
 import { Instructions } from "@opencode/core/instructions/index"
 import { Database } from "@opencode/core/database/database"
 import { SessionMessage } from "@opencode/core/session/message"
+import { Message } from "@opencode/ai/effect"
 import { openai } from "@opencode/ai/providers/openai"
 import { describe, expect } from "bun:test"
 import { Context, DateTime, Effect } from "effect"
+import { TestClock } from "effect/testing"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
 import { Location } from "@opencode/core/location"
@@ -566,6 +568,75 @@ describe("OpenAIPlugin", () => {
     }),
   )
 
+  it.effect("records Persistent deadline and clock reminders before steps, and sends them as developer messages", () =>
+    Effect.gen(function* () {
+      yield* addPlugin()
+      const hooks = yield* PluginHooks.Service
+      const bus = yield* Bus.Service
+      const sessions = yield* Session.Service
+      const location = yield* Location.Service
+      const astra = (variant: string) =>
+        Model.Ref.make({
+          providerID: Provider.ID.openai,
+          id: Model.ID.make("gpt-6.3-astra"),
+          variant: Model.VariantID.make(variant),
+        })
+      const session = yield* sessions.create({ location, model: astra("persistent") })
+      yield* hooks.trigger("session", "prompt", {
+        sessionID: session.id,
+        messageID: SessionMessage.ID.create(),
+        prompt: { text: "start" },
+        delivery: "steer",
+      })
+      const step = (reason: "turn" | "step" | "compaction") =>
+        hooks
+          .trigger("session", "experimental.step", { sessionID: session.id, reason, synthetic: [] })
+          .pipe(Effect.map((event) => event.synthetic))
+      const texts = (reason: "turn" | "step" | "compaction") =>
+        step(reason).pipe(Effect.map((items) => items.map((item) => item.text)))
+      const budget = (deadline: string) =>
+        expect.stringMatching(
+          new RegExp(
+            `^<developer_instructions># Instructions\\n[^]*</developer_instructions>\\n\\nThe task deadline is ${deadline}\\.$`,
+          ),
+        )
+      const clock = (at: string) => `<current_time_reminder>It is ${at}.</current_time_reminder>`
+
+      const started = yield* step("turn")
+      expect(started.map((item) => item.text)).toEqual([
+        budget("1970-01-02 00:00:00 UTC"),
+        clock("1970-01-01 00:00:00 UTC"),
+      ])
+      // At most one clock reminder a second.
+      expect(yield* texts("step")).toEqual([])
+      yield* TestClock.adjust("1 second")
+      expect(yield* texts("step")).toEqual([clock("1970-01-01 00:00:01 UTC")])
+      yield* TestClock.adjust("12 hours")
+      expect(yield* texts("step")).toEqual([
+        "<developer_instructions>The task deadline is 1970-01-02 12:00:01 UTC. This replaces the previous task deadline.</developer_instructions>",
+        clock("1970-01-01 12:00:01 UTC"),
+      ])
+      // A compacted window gets the full budget and the time again, even within the second.
+      expect(yield* texts("compaction")).toEqual([budget("1970-01-02 12:00:01 UTC"), clock("1970-01-01 12:00:01 UTC")])
+
+      const context = yield* hooks.trigger("session", "context", {
+        sessionID: session.id,
+        agent: Agent.ID.make("build"),
+        model: astra("persistent"),
+        system: [],
+        tools: {},
+        options: {},
+        messages: [Message.user("hello"), { ...Message.user(started[1].text), metadata: started[1].metadata }],
+      })
+      expect(context.messages.map((message) => message.role)).toEqual(["user", "system"])
+      expect(Message.text(context.messages[1])).toBe(clock("1970-01-01 00:00:00 UTC"))
+
+      yield* bus.publish(SessionEvent.ModelSelected, { sessionID: session.id, model: astra("high") })
+      yield* drain
+      expect(yield* texts("step")).toEqual(["The previous reasoning budget and deadline no longer apply."])
+      expect(yield* texts("turn")).toEqual([])
+    }),
+  )
   it.effect("exposes the persistent variant on OpenAI gpt-6.3-astra for both API key and OAuth", () =>
     Effect.gen(function* () {
       const providers = yield* Provider.Service

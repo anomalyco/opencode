@@ -96,6 +96,7 @@ const layer = Layer.effect(
       // that step, which records the next position, before the next handoff can happen.
       let step = at._tag === "Continue" ? at.step : 1
       let entering = true
+      let compactedSinceStep = false
       if (at._tag === "Fresh" && !at.forced) {
         const pending = yield* SessionInbox.boundary(db, sessionID, reach(at, entering, promotable))
         if (pending._tag === "Empty" || pending._tag === "Parked") return DrainResult.Complete()
@@ -173,7 +174,10 @@ const layer = Layer.effect(
                         messages: history.messages,
                       },
                     })
-                    if (result.status === "completed") mediaLimits.clearSession(sessionID)
+                    if (result.status === "completed") {
+                      mediaLimits.clearSession(sessionID)
+                      compactedSinceStep = true
+                    }
                     return result
                   }).pipe(
                     Effect.catch((error) =>
@@ -217,6 +221,16 @@ const layer = Layer.effect(
               const ready = yield* restore(
                 Effect.gen(function* () {
                   const selected = yield* prepareContext(sessionID)
+                  // Before the prompt this step delivers, so taking back an interrupted prompt still finds it unanswered.
+                  yield* recordStep(
+                    sessionID,
+                    at._tag === "Fresh" || (at._tag === "BetweenTurns" && !steered)
+                      ? "turn"
+                      : compactedSinceStep
+                        ? "compaction"
+                        : "step",
+                  )
+                  compactedSinceStep = false
                   // Delivery re-plans after preparation; only a fresh turn's entry may take a queued prompt.
                   const promoted = yield* inbox.promote(
                     sessionID,
@@ -246,6 +260,18 @@ const layer = Layer.effect(
         at = continuing ? { _tag: "Continue", step } : { _tag: "BetweenTurns" }
         entering = false
       }
+    })
+
+    // HACK: plugin-supplied synthetic messages written straight to history, skipping the inbox, so OpenAI Persistent
+    // mode can record its time reminders. A proper mechanism replaces this later this week; do not copy it.
+    const recordStep = Effect.fn("SessionRunner.recordStep")(function* (
+      sessionID: SessionSchema.ID,
+      reason: PluginHooks.Domains["session"]["experimental.step"]["reason"],
+    ) {
+      const event = yield* hooks.trigger("session", "experimental.step", { sessionID, reason, synthetic: [] })
+      yield* Effect.forEach(event.synthetic, (item) =>
+        bus.publish(SessionEvent.Synthetic, { sessionID, text: item.text, metadata: item.metadata }),
+      )
     })
 
     const prepareContext = Effect.fn("SessionRunner.prepareContext")(function* (sessionID: SessionSchema.ID) {
@@ -289,7 +315,12 @@ const layer = Layer.effect(
       let recoverSignature = true
       let recoverContinuation = true
       let retryAttempt: number | undefined
+      let compactedSinceStep = false
       while (true) {
+        if (compactedSinceStep) {
+          yield* recordStep(sessionID, "compaction")
+          compactedSinceStep = false
+        }
         // Reuse boundary preparation once; retries refresh context without delivering more input.
         const loaded =
           initial ??
@@ -303,6 +334,7 @@ const layer = Layer.effect(
         if (compacted.status === "completed") {
           mediaLimits.clearSession(sessionID)
           assistantMessageID = SessionMessage.ID.create()
+          compactedSinceStep = true
           continue
         }
         yield* compaction.precompute(Effect.succeed(loaded), estimate)
@@ -470,6 +502,7 @@ const layer = Layer.effect(
             recoverOverflow = false
             mediaLimits.clearSession(sessionID)
             assistantMessageID = SessionMessage.ID.create()
+            compactedSinceStep = true
           }),
           TrimMedia: Effect.fnUntraced(function* () {
             mediaRecoveries--

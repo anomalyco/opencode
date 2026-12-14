@@ -1,8 +1,9 @@
+import { Message } from "@opencode/ai/effect"
 import type { IntegrationOAuthMethodRegistration } from "@opencode/plugin/effect/integration"
 import { define } from "@opencode/plugin/effect/plugin"
 import type { SessionRequest } from "@opencode/plugin/effect/session"
 import type { Session } from "@opencode/schema/session"
-import { Context, Deferred, Effect, Exit, Option, Schema, Semaphore, Stream } from "effect"
+import { Clock, Context, Deferred, Effect, Exit, Option, Schema, Semaphore, Stream } from "effect"
 import type { Server } from "node:http"
 import { App } from "../../app.js"
 import { Credential } from "../../credential.js"
@@ -251,6 +252,23 @@ Persistent mode is active until a later update disables it. Follow the user's go
 Before finishing, consider what you would do if the user said "keep going". If another in-scope step would materially improve or verify the result, do it now. Try another approach when blocked. Share progress on long tasks. Finish when the goal is met or you need the user's help; do not invent busywork.
 </persistent_mode>`
 
+// HACK: Persistent mode's deadline and clock are written as hidden synthetic messages through `experimental.step`, then
+// sent to the model as developer messages. A proper mechanism replaces this later this week; do not copy it.
+const PERSISTENT_REMINDER = "openai.persistent-reminder"
+// Codex's turn budget for gpt-6.3-astra, minus its pointer to a clock tool opencode doesn't have.
+const PERSISTENT_BUDGET = `# Instructions
+
+Be extremely persistent. Use your 24-hour time budget fully to produce the best answer you can. Keep improving and verifying your work before submitting your final answer.
+
+Before ending your turn, ask yourself what you would do next if the user simply replied “keep going.” If that would meaningfully improve, complete, or verify the requested result and is within scope, do it now and reassess.
+
+You will be given a deadline to complete your task. Make sure to be as thorough as possible within that time budget.`
+const PERSISTENT_BUDGET_MS = 86_400_000
+const PERSISTENT_RENEWAL_MS = 43_200_000
+const PERSISTENT_CLOCK_MS = 1_000
+
+const utc = (at: number) => `${new Date(at).toISOString().slice(0, 19).replace("T", " ")} UTC`
+
 const isPersistent = (model: Model.Ref | undefined) =>
   model?.providerID === Provider.ID.openai && model.variant === "persistent"
 
@@ -389,6 +407,54 @@ export const OpenAIPlugin = define({
       Stream.runForEach((event) => syncPersistent(event.data.sessionID)),
       Effect.forkScoped({ startImmediately: true }),
     )
+    // Like Codex, the turn's deadline lives in memory: a restart starts a fresh budget.
+    const budgets = new Map<Session.ID, { renewed: number; deadline: number; clock: number }>()
+    yield* ctx.session.hook("experimental.step", (event) =>
+      Effect.gen(function* () {
+        const budget = budgets.get(event.sessionID)
+        const remind = (text: string) => event.synthetic.push({ text, metadata: { [PERSISTENT_REMINDER]: true } })
+        const entries = yield* ctx.session.instructions.entry.list({ sessionID: event.sessionID })
+        const session = yield* ctx.session.get({ sessionID: event.sessionID })
+        if (!entries.some((entry) => entry.key === PERSISTENT_KEY) || session.parentID) {
+          if (!budget) return
+          budgets.delete(event.sessionID)
+          remind("The previous reasoning budget and deadline no longer apply.")
+          return
+        }
+        const now = yield* Clock.currentTimeMillis
+        const fresh = budget === undefined || event.reason === "turn"
+        const renew = fresh || now - budget.renewed >= PERSISTENT_RENEWAL_MS
+        const deadline = renew ? now + PERSISTENT_BUDGET_MS : budget.deadline
+        if (fresh || event.reason === "compaction")
+          remind(
+            `<developer_instructions>${PERSISTENT_BUDGET}</developer_instructions>\n\nThe task deadline is ${utc(deadline)}.`,
+          )
+        else if (renew)
+          remind(
+            `<developer_instructions>The task deadline is ${utc(deadline)}. This replaces the previous task deadline.</developer_instructions>`,
+          )
+        const tick = fresh || event.reason === "compaction" || now - budget.clock >= PERSISTENT_CLOCK_MS
+        if (tick) remind(`<current_time_reminder>It is ${utc(now)}.</current_time_reminder>`)
+        budgets.set(event.sessionID, {
+          renewed: renew ? now : budget.renewed,
+          deadline,
+          clock: tick ? now : budget.clock,
+        })
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("failed to remind Persistent mode", { sessionID: event.sessionID, cause }),
+        ),
+      ),
+    )
+    const asDeveloper = (event: SessionRequest) =>
+      Effect.sync(() => {
+        event.messages = event.messages.map((message) =>
+          message.metadata?.[PERSISTENT_REMINDER] === true
+            ? Message.system(message.content.flatMap((part) => (part.type === "text" ? [part] : [])))
+            : message,
+        )
+      })
+    for (const name of ["context", "compaction"] as const) yield* ctx.session.hook(name, asDeveloper)
     // The ChatGPT backend rejects a requested output limit, and OpenAI counts one against rate limits.
     const omitOutputLimit = (evt: SessionRequest) =>
       Effect.sync(() => {

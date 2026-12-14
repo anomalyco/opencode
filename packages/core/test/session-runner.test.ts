@@ -1322,6 +1322,36 @@ describe("SessionRunnerLLM", () => {
     expect(idles).toEqual([2])
   })
 
+  scenario("records step hook messages ahead of the step's prompt, once per step and not per retry", function* (s) {
+    const hooks = yield* PluginHooks.Service
+    const reasons: PluginHooks.Domains["session"]["experimental.step"]["reason"][] = []
+    yield* hooks.register("session", "experimental.step", (event) =>
+      Effect.sync(() => {
+        reasons.push(event.reason)
+        event.synthetic.push({ text: `Reminder ${reasons.length}`, metadata: { reminder: true } })
+      }),
+    )
+    yield* hooks.register("session", "retry", (event) =>
+      Effect.sync(() => {
+        event.decision = { retry: true, delay: 0 }
+      }),
+    )
+    yield* s.llm.push(
+      TestLLM.complete({ reason: "content-filter", raw: "refusal", detail: "Output flagged by safety filter." }),
+      TestLLM.toolCall("call-echo", "echo", { text: "hello" }),
+      TestLLM.text("Done", "text-done"),
+    )
+
+    yield* s.runPrompt("Start")
+
+    expect(s.requests).toHaveLength(3)
+    expect(reasons).toEqual(["turn", "step"])
+    const context = yield* s.context
+    expect(context.map((message) => message.type)).toEqual(["synthetic", "user", "assistant", "synthetic", "assistant"])
+    expect(context[0]).toMatchObject({ type: "synthetic", text: "Reminder 1", metadata: { reminder: true } })
+    expect(context[3]).toMatchObject({ type: "synthetic", text: "Reminder 2" })
+    expect(s.requests[0]?.messages.map((message) => message.role)).toEqual(["user", "user"])
+  })
   scenario("passes background work of the session and its descendants to the idle hook", function* (s) {
     const jobs = yield* Job.Service
     const hooks = yield* PluginHooks.Service
