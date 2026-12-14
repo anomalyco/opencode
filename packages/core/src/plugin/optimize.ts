@@ -16,7 +16,7 @@ import PROMPT_KIMI from "./system-prompt/kimi.txt"
 import PROMPT_TRINITY from "./system-prompt/trinity.txt"
 import PROMPT_ANTHROPIC from "./system-prompt/anthropic.txt"
 
-const GPT_6_2 = ["gpt-6.2", "gpt-6-2", "gpt-62", "gpt-latest", "gpt-sol-latest", "gpt-astra-latest", "gpt-terra-latest"]
+const GPT_6_2 = ["gpt-6.2", "gpt-6-2", "gpt-62", "gpt-latest", "gpt-sol-latest", "gpt-terra-latest"]
 
 type ModelMatch = { readonly id: string; readonly name?: string; readonly family?: string }
 type Mode = "override" | "append" | "after-first-line"
@@ -28,6 +28,7 @@ type Rule = {
 const rules: Array<Rule> = []
 export const OpenAIPlugin = make("opencode.prompt.openai", (model) => {
   const id = model.id.toLowerCase()
+  if (id.includes("gpt-astra-latest")) return PROMPT_ASTRA_6_3
   // Derived from Codex's prompts, where GPT-6.2 Sol and Astra share the same core instructions.
   if (GPT_6_2.some((prefix) => id.includes(prefix))) return PROMPT_GPT_6_2
   if (!id.includes("gpt")) return undefined
