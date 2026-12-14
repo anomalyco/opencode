@@ -56,6 +56,21 @@ fn find_prev_viewport_row<'a>(
     None
 }
 
+#[inline]
+fn row_still_visible(
+    screen_rows: &[Arc<TerminalRow>],
+    prev_idx: usize,
+    id: u128,
+    scroll_delta: Option<isize>,
+) -> bool {
+    screen_rows.get(prev_idx).is_some_and(|r| r.id == id)
+        || scroll_delta
+            .and_then(|d| prev_idx.checked_add_signed(-d))
+            .and_then(|j| screen_rows.get(j))
+            .is_some_and(|r| r.id == id)
+        || screen_rows.iter().any(|r| r.id == id)
+}
+
 impl VtCore {
     /// Updates `GhosttyRenderState` and produces an immutable [`TerminalSnapshot`].
     /// Clean rows (`dirty == false`), scroll-shifted viewport rows, and re-emitted identical rows
@@ -71,13 +86,16 @@ impl VtCore {
 
         let mut rows = frame.rows_iter();
         let mut row_idx = 0usize;
+        let mut lru_dirty = false;
         while let Some(mut row) = rows.next_row() {
             let (id, row_dirty) = row.id_and_dirty();
             let prev_hit = find_prev_viewport_row(&self.last_viewport_rows, row_idx, id, &mut scroll_delta);
             let reused = if !row_dirty || scroll_only {
-                prev_hit
-                    .cloned()
-                    .or_else(|| self.row_cache.get(&id).cloned())
+                prev_hit.cloned().or_else(|| {
+                    (!self.has_selection)
+                        .then(|| self.row_cache.get(&id).cloned())
+                        .flatten()
+                })
             } else {
                 None
             };
@@ -93,7 +111,11 @@ impl VtCore {
                         default_fg,
                         &mut self.grapheme_overflow,
                     );
-                    let existing = prev_hit.or_else(|| self.row_cache.get(&id));
+                    let existing = prev_hit.or_else(|| {
+                        (!self.has_selection)
+                            .then(|| self.row_cache.get(&id))
+                            .flatten()
+                    });
                     if let Some(same) = existing
                         .filter(|e| e.content_hash == built.content_hash && e.as_ref() == &built)
                     {
@@ -114,6 +136,8 @@ impl VtCore {
                                 *slot = Arc::clone(&arc);
                                 self.cache_bytes_dirty = true;
                             }
+                        } else if self.row_cache.remove(&id).is_some() {
+                            lru_dirty = true;
                         }
                         arc
                     }
@@ -135,20 +159,31 @@ impl VtCore {
         } else {
             ROW_CACHE_CAP
         };
-        if !self.has_selection {
+        // Only promote displaced `last_viewport_rows` on pure scroll frames (`scroll_only`): when VT
+        // output mutated the screen in the same batch (`!scroll_only`), a displaced row may have been
+        // modified before scrolling off-screen, so skip promotion and drop any older cached copy.
+        if scroll_only && !self.has_selection {
             for (prev_idx, prev) in self.last_viewport_rows.drain(..).enumerate() {
-                let still_visible = screen_rows.get(prev_idx).is_some_and(|r| r.id == prev.id)
-                    || scroll_delta
-                        .and_then(|d| prev_idx.checked_add_signed(-d))
-                        .and_then(|j| screen_rows.get(j))
-                        .is_some_and(|r| r.id == prev.id)
-                    || screen_rows.iter().any(|r| r.id == prev.id);
-                if !still_visible && !prev.bg_spans.iter().any(|s| s.selected) {
+                if !row_still_visible(&screen_rows, prev_idx, prev.id, scroll_delta)
+                    && !prev.bg_spans.iter().any(|s| s.selected)
+                {
                     let id = prev.id;
                     cache_row(&mut self.row_cache, &mut self.row_lru, id, prev, cache_cap);
                     self.cache_bytes_dirty = true;
                 }
             }
+        } else if !scroll_only && !self.row_cache.is_empty() {
+            for (prev_idx, prev) in self.last_viewport_rows.drain(..).enumerate() {
+                if !row_still_visible(&screen_rows, prev_idx, prev.id, scroll_delta)
+                    && self.row_cache.remove(&prev.id).is_some()
+                {
+                    lru_dirty = true;
+                }
+            }
+        }
+        if lru_dirty {
+            self.row_lru.retain(|id| self.row_cache.contains_key(id));
+            self.cache_bytes_dirty = true;
         }
         if evict_row_cache(&mut self.row_cache, &mut self.row_lru, cache_cap) {
             if term_meta.viewport_active && self.row_cache.capacity() > ACTIVE_ROW_CACHE_CAP * 2 {

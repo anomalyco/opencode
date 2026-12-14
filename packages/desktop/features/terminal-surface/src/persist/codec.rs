@@ -1,9 +1,10 @@
 //! Persisted terminal workspace models (`StoredPty`, `StoredWorkspace`) and base64url key codec.
 
-use opencode_kit::json::__serde::de::{Deserialize, IgnoredAny, MapAccess, SeqAccess};
+use opencode_kit::json::__serde::de::{self, Deserialize};
 use opencode_kit::json::__serde::ser::{Serialize, SerializeMap, Serializer};
 use opencode_kit::json::lenient::{
-    KeyStr, LenientBool, LenientI64, LenientString, LenientU64, map_visitor, seq_visitor,
+    KeyStr, LenientBool, LenientI64, LenientString, LenientU64, lenient_arms, map_visitor,
+    seq_visitor,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::{Value, json};
@@ -204,6 +205,29 @@ impl Serialize for StoredWorkspace {
     }
 }
 
+/// Zero-alloc strict ignorer using `deserialize_any` so unpaired surrogate escapes (e.g.
+/// `\uD800`) and overflowed numbers (e.g. `1e999`) are rejected identically to
+/// `serde_json::Value`, unlike `serde::de::IgnoredAny`.
+struct StrictIgnored;
+
+impl<'de> Deserialize<'de> for StrictIgnored {
+    fn deserialize<D: de::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> de::Visitor<'de> for V {
+            lenient_arms!(StrictIgnored, StrictIgnored);
+            fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<StrictIgnored>()?.is_some() {}
+                Ok(StrictIgnored)
+            }
+            fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<KeyStr<'de>, StrictIgnored>()?.is_some() {}
+                Ok(StrictIgnored)
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
 struct MetaPty(Option<StoredPty>);
 map_visitor!('de, MetaPty, MetaPty(None), |map| {
     let mut id: Option<String> = None;
@@ -225,7 +249,7 @@ map_visitor!('de, MetaPty, MetaPty(None), |map| {
             "scrollY" => scroll_y = map.next_value::<LenientU64>()?.0,
             "cursor" => cursor = map.next_value::<LenientI64>()?.0,
             _ => {
-                map.next_value::<IgnoredAny>()?;
+                map.next_value::<StrictIgnored>()?;
             }
         }
     }
@@ -281,7 +305,7 @@ map_visitor!('de, MetaWorkspace, MetaWorkspace(StoredWorkspace::default()), |map
             "active" => active = map.next_value::<LenientString>()?.0,
             "all" => all = map.next_value::<MetaPtyList>()?.0,
             _ => {
-                map.next_value::<IgnoredAny>()?;
+                map.next_value::<StrictIgnored>()?;
             }
         }
     }
