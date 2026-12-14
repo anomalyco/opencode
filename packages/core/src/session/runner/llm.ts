@@ -96,8 +96,6 @@ const layer = Layer.effect(
       // that step, which records the next position, before the next handoff can happen.
       let step = at._tag === "Continue" ? at.step : 1
       let entering = true
-      // A boundary a control took over runs the hook again; that rerun isn't a new turn.
-      let reminded = false
       if (at._tag === "Fresh" && !at.forced) {
         const pending = yield* SessionInbox.boundary(db, sessionID, reach(at, entering, promotable))
         if (pending._tag === "Empty" || pending._tag === "Parked") return DrainResult.Complete()
@@ -222,9 +220,8 @@ const layer = Layer.effect(
                   // Before the prompt this step delivers, so taking back an interrupted prompt still finds it unanswered.
                   yield* recordStep(
                     sessionID,
-                    !reminded && (at._tag === "Fresh" || (at._tag === "BetweenTurns" && !steered)) ? "turn" : "step",
+                    at._tag === "Fresh" || (at._tag === "BetweenTurns" && !steered) ? "turn" : "step",
                   )
-                  reminded = true
                   // Delivery re-plans after preparation; only a fresh turn's entry may take a queued prompt.
                   const promoted = yield* inbox.promote(
                     sessionID,
@@ -249,7 +246,6 @@ const layer = Layer.effect(
       while (true) {
         const next = yield* advanceToStep()
         if (next._tag !== "Ready") return next
-        reminded = false
         const continuing = yield* runStep(next.context, step, input.interruption, input.stopReason)
         step++
         at = continuing ? { _tag: "Continue", step } : { _tag: "BetweenTurns" }
@@ -320,11 +316,8 @@ const layer = Layer.effect(
             Effect.flatMap(retryAttempt === undefined ? loadContext : context.load),
           ))
         initial = undefined
-        const compacted = yield* compaction.compact({
-          reason: "auto",
-          context: checked,
-          estimate: SessionCompaction.estimatePrompt(checked),
-        })
+        const checkedEstimate = SessionCompaction.estimatePrompt(checked)
+        const compacted = yield* compaction.compact({ reason: "auto", context: checked, estimate: checkedEstimate })
         if (compacted.status === "failed") return yield* new StepFailedError({ error: compacted.error })
         if (compacted.status === "completed") {
           mediaLimits.clearSession(sessionID)
@@ -338,7 +331,7 @@ const layer = Layer.effect(
             ? yield* prepareContext(sessionID).pipe(Effect.flatMap(context.load))
             : checked
         compactedSinceStep = false
-        const estimate = SessionCompaction.estimatePrompt(loaded)
+        const estimate = loaded === checked ? checkedEstimate : SessionCompaction.estimatePrompt(loaded)
         yield* compaction.precompute(Effect.succeed(loaded), estimate)
         const stepLimitReached = loaded.agent.info.steps !== undefined && step >= loaded.agent.info.steps
         const endsTurnTool =

@@ -318,12 +318,13 @@ export const OpenAIPersistentRemindersPlugin = define({
           return
         }
         // The newest reminder in the window since the last compaction is the session's newest one.
-        const shown = Option.getOrUndefined(
-          Option.firstSomeOf((yield* sessions.context(event.sessionID)).toReversed().map(reminderOf)),
-        )
+        const window = yield* sessions.context(event.sessionID)
+        const shown = Option.getOrUndefined(Option.firstSomeOf(window.toReversed().map(reminderOf)))
         const last = shown ?? (yield* lastReminder(event.sessionID, Number.POSITIVE_INFINITY))
         const now = yield* Clock.currentTimeMillis
-        const budget = event.reason === "turn" ? undefined : last?.budget
+        // Nothing happened since the last reminders, as when a control or a move takes over the boundary: no new turn.
+        const idle = window.length > 0 && Option.isSome(reminderOf(window[window.length - 1]))
+        const budget = event.reason === "turn" && !idle ? undefined : last?.budget
         const renew = budget === undefined || now - budget.renewed >= PERSISTENT_RENEWAL_MS
         const renewed = renew ? now : budget.renewed
         const deadline = renew ? now + PERSISTENT_BUDGET_MS : budget.deadline

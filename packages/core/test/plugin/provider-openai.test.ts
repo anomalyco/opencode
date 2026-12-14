@@ -617,6 +617,8 @@ describe("OpenAIPlugin", () => {
         budget("1970-01-02 00:00:00 UTC"),
         clock("1970-01-01 00:00:00 UTC"),
       ])
+      // Nothing happened since, as when a control or a move takes over the boundary: no new turn.
+      expect(yield* texts("turn")).toEqual([])
       // At most one clock reminder a second.
       expect(yield* texts("step")).toEqual([])
       yield* TestClock.adjust("1 second")
