@@ -1,7 +1,10 @@
+#[path = "viewer_inner.rs"]
+mod inner;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use rune::{Cx, El, Image, Key, KeyEvent, Spring, SpringPair, SurfaceFit, Transition, Tx, el};
+use rune::{Cx, El, Image, Key, KeyEvent, Spring, SpringPair, Transition, Tx, el};
 use rune_kit::{ImageZoom, Preview};
 
 use opencode_kit::model::Attachment;
@@ -19,8 +22,13 @@ use crate::palette::Pal;
 /// Explicit promotion state from the already-ready thumbnail to the on-demand full-res image.
 pub(crate) enum Resolution {
     /// Encoded bytes were evicted while off-screen/parked; awaiting background refetch completion.
-    Fetching { fallback: Image },
-    Decoding { full: Image, fallback: Image },
+    Fetching {
+        fallback: Image,
+    },
+    Decoding {
+        full: Image,
+        fallback: Image,
+    },
     Ready(Image),
 }
 
@@ -32,7 +40,11 @@ enum ResolutionEvent {
 impl Resolution {
     pub(crate) fn new(full: Image, fallback: Image) -> Self {
         if full.is_ready() {
-            if full.error().is_none() { Self::Ready(full) } else { Self::Ready(fallback) }
+            if full.error().is_none() {
+                Self::Ready(full)
+            } else {
+                Self::Ready(fallback)
+            }
         } else {
             Self::Decoding { full, fallback }
         }
@@ -50,7 +62,9 @@ impl Resolution {
     fn step(&mut self, event: ResolutionEvent) -> bool {
         match (self, event) {
             (slot @ Self::Fetching { .. }, ResolutionEvent::Refetched(load)) => {
-                let Self::Fetching { fallback } = slot else { return false };
+                let Self::Fetching { fallback } = slot else {
+                    return false;
+                };
                 let is_image = matches!(load, super::FullLoad::Image(_));
                 let next = Self::from_load(load, fallback.clone());
                 let promoted = is_image && matches!(next, Self::Ready(_));
@@ -58,11 +72,17 @@ impl Resolution {
                 promoted
             }
             (slot @ Self::Decoding { .. }, ResolutionEvent::DecodeSettled) => {
-                let Self::Decoding { full, fallback } = slot else { return false };
+                let Self::Decoding { full, fallback } = slot else {
+                    return false;
+                };
                 if !full.is_ready() {
                     return false;
                 }
-                let next = if full.error().is_none() { full.clone() } else { fallback.clone() };
+                let next = if full.error().is_none() {
+                    full.clone()
+                } else {
+                    fallback.clone()
+                };
                 *slot = Self::Ready(next);
                 true
             }
@@ -93,10 +113,23 @@ pub struct Viewing {
 }
 
 impl Viewing {
-    fn for_attachment(store: &super::MediaStore, id: String, file: Attachment, fallback: Image, strip: Option<GalleryStrip>) -> Self {
+    fn for_attachment(
+        store: &super::MediaStore,
+        id: String,
+        file: Attachment,
+        fallback: Image,
+        strip: Option<GalleryStrip>,
+    ) -> Self {
         let load = store.full_load(&file);
         let natural = store.natural_size(&file);
-        Self { id, name: file.name.clone(), resolution: Resolution::from_load(load, fallback), natural, dragged: Dragged::File(file), strip }
+        Self {
+            id,
+            name: file.name.clone(),
+            resolution: Resolution::from_load(load, fallback),
+            natural,
+            dragged: Dragged::File(file),
+            strip,
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -112,7 +145,14 @@ impl Viewing {
     ) -> Self {
         let load = md.full_load(directory.as_deref(), &src);
         let natural = md.natural_size(directory.as_deref(), &src).or(fallback_nat);
-        Self { id, name, resolution: Resolution::from_load(load, fallback), natural, dragged: Dragged::Markdown { directory, src }, strip }
+        Self {
+            id,
+            name,
+            resolution: Resolution::from_load(load, fallback),
+            natural,
+            dragged: Dragged::Markdown { directory, src },
+            strip,
+        }
     }
 }
 
@@ -126,7 +166,11 @@ pub struct Strip {
 
 impl Strip {
     pub fn new(key: impl Into<String>, files: Arc<[Attachment]>, at: usize) -> Strip {
-        Strip { key: key.into(), files, at }
+        Strip {
+            key: key.into(),
+            files,
+            at,
+        }
     }
 
     /// The open image's shared-element id.
@@ -139,8 +183,16 @@ impl Strip {
 /// markdown image (`opencode#68452`).
 #[derive(Clone)]
 pub(crate) enum GalleryItem {
-    Attachment { id: String, file: Attachment },
-    Markdown { id: String, name: String, directory: Option<String>, src: String },
+    Attachment {
+        id: String,
+        file: Attachment,
+    },
+    Markdown {
+        id: String,
+        name: String,
+        directory: Option<String>,
+        src: String,
+    },
 }
 
 impl GalleryItem {
@@ -164,9 +216,15 @@ impl GalleryStrip {
             .files
             .iter()
             .enumerate()
-            .map(|(i, file)| GalleryItem::Attachment { id: super::gallery_id(&strip.key, i), file: file.clone() })
+            .map(|(i, file)| GalleryItem::Attachment {
+                id: super::gallery_id(&strip.key, i),
+                file: file.clone(),
+            })
             .collect();
-        Self { items, at: strip.at }
+        Self {
+            items,
+            at: strip.at,
+        }
     }
 }
 
@@ -201,27 +259,52 @@ fn show<S: TimelineHost>(s: &mut S, v: Viewing) {
 ///
 /// `strip`: the gallery it belongs to, which the viewer steps through with ← and → (a lone
 /// image is a strip of one).
-pub fn opens<S: TimelineHost>(s: &S, thumb: El, held: El, strip: Strip, image: Image, message: Option<&str>) -> El {
+pub fn opens<S: TimelineHost>(
+    s: &S,
+    thumb: El,
+    held: El,
+    strip: Strip,
+    image: Image,
+    message: Option<&str>,
+) -> El {
     let id = strip.id();
     if s.media_store().viewing.as_ref().is_some_and(|v| v.id == id) {
         return held.key(HELD);
     }
     let dragged = Dragged::File(strip.files[strip.at].clone());
-    let thumb = super::menu::on_image::<S>(draggable::<S>(thumb, dragged.clone()), dragged, message);
-    thumb.matched(id.clone()).token_motion(flight(s)).on_press(move |s: &mut S, tx: &mut Tx| {
-        let gallery = reply_strip(s, &id).unwrap_or_else(|| GalleryStrip::from_strip(&strip));
-        let v = Viewing::for_attachment(s.media_store(), id.clone(), strip.files[strip.at].clone(), image.clone(), Some(gallery));
-        open(s, v, tx);
-    })
+    let thumb =
+        super::menu::on_image::<S>(draggable::<S>(thumb, dragged.clone()), dragged, message);
+    thumb
+        .matched(id.clone())
+        .token_motion(flight(s))
+        .on_press(move |s: &mut S, tx: &mut Tx| {
+            let gallery = reply_strip(s, &id).unwrap_or_else(|| GalleryStrip::from_strip(&strip));
+            let v = Viewing::for_attachment(
+                s.media_store(),
+                id.clone(),
+                strip.files[strip.at].clone(),
+                image.clone(),
+                Some(gallery),
+            );
+            open(s, v, tx);
+        })
 }
 
 /// Opens the viewer on the `index`th of `files`, the gallery keyed `key`, as pressing its
 /// thumbnail does (the storybook's images stories). False while its image isn't loaded.
-pub fn view_image<S: TimelineHost>(s: &mut S, key: &str, files: &[Attachment], index: usize, tx: &mut Tx) -> bool {
+pub fn view_image<S: TimelineHost>(
+    s: &mut S,
+    key: &str,
+    files: &[Attachment],
+    index: usize,
+    tx: &mut Tx,
+) -> bool {
     let strip = Strip::new(key, files.into(), index);
     let id = strip.id();
     let gallery = reply_strip(s, &id).unwrap_or_else(|| GalleryStrip::from_strip(&strip));
-    let Some(v) = viewing(s, gallery) else { return false };
+    let Some(v) = viewing(s, gallery) else {
+        return false;
+    };
     open(s, v, tx);
     true
 }
@@ -233,125 +316,28 @@ pub fn view_image<S: TimelineHost>(s: &mut S, key: &str, files: &[Attachment], i
 /// attachments) or when the reply has fewer than 2 images.
 pub(crate) fn reply_strip<S: TimelineHost>(s: &S, target_id: &str) -> Option<GalleryStrip> {
     let session = s.active_session_id()?;
-    let directory = s.session_directory(session).map(str::to_owned);
-    let script_diffs = s.full_codemode(session);
+    let ctx = inner::ReplyStripCtx {
+        directory: s.session_directory(session),
+        script_diffs: s.full_codemode(session),
+        transcript_media: s.transcript_media(),
+        knobs: s.knobs(),
+        detail: s.timeline_detail(),
+        line_hold: s.line_hold(),
+        md: &s.media_store().markdown,
+    };
+    let chips = |body: &str| crate::session_chips::chips(s, body);
     s.with_transcript(session, |t| {
         let proj = crate::timeline::rows(s, t);
-        let mut reply_items: Vec<GalleryItem> = Vec::new();
-        let mut found: Option<usize> = None;
-        for row in proj.iter() {
-            match &row.content {
-                crate::timeline::RowContent::User { .. }
-                | crate::timeline::RowContent::UserImages { .. }
-                | crate::timeline::RowContent::Pending { .. }
-                | crate::timeline::RowContent::Compaction { .. }
-                | crate::timeline::RowContent::CompactionQueued(_) => {
-                    if let Some(at) = found {
-                        return (reply_items.len() >= 2).then(|| GalleryStrip { items: reply_items.into(), at });
-                    }
-                    reply_items.clear();
-                }
-                crate::timeline::RowContent::TurnText { message, part, .. } => {
-                    if let Some(opencode_kit::model::Message::Assistant(a)) = t.messages.get(*message)
-                        && let Some(opencode_kit::model::Part::Text { text: body }) = a.parts.get(*part)
-                    {
-                        let body_cow = body.as_cow();
-                        let body = s
-                            .line_hold()
-                            .paced(&t.session, &a.id, *part)
-                            .filter(|&n| body_cow.is_char_boundary(n))
-                            .map_or(body_cow.as_ref(), |n| &body_cow[..n]);
-                        let chips = crate::session_chips::chips(s, body);
-                        let src = chips.as_deref().unwrap_or(body);
-                        let before = reply_items.len();
-                        if src.contains("![") {
-                            markdown_images(&row.key, directory.as_deref(), src, &mut reply_items);
-                        }
-                        if s.transcript_media() && src.contains('`') {
-                            let cfg = crate::media::Config::read(true, s.knobs());
-                            let skip = if cfg.dedupe == crate::media::Dedupe::Tools {
-                                let range = crate::media::turn::turn_range(t, *message);
-                                crate::media::turn::turn_tool_media(&t.messages[range], s.timeline_detail())
-                            } else {
-                                Vec::new()
-                            };
-                            let (groups, folders) = crate::media::parse::extract_line_groups(src, &skip);
-                            let md = &s.media_store().markdown;
-                            if cfg.placement == crate::media::Placement::Reply {
-                                let gkey = format!("{}-media-end", row.key);
-                                for g in &groups {
-                                    push_media_images(md, directory.as_deref(), cfg.lookup, &gkey, &g.paths, &folders, &mut reply_items);
-                                }
-                            } else {
-                                for (idx, g) in groups.iter().enumerate() {
-                                    let gkey = format!("{}-media-{idx}", row.key);
-                                    push_media_images(md, directory.as_deref(), cfg.lookup, &gkey, &g.paths, &folders, &mut reply_items);
-                                }
-                            }
-                        }
-                        found = found.or_else(|| find_item_from(&reply_items, before, target_id));
-                    }
-                }
-                crate::timeline::RowContent::TurnFooter { reply: Some(reply), interrupted: false, .. }
-                    if s.transcript_media() =>
-                {
-                    let cfg = crate::media::Config::read(true, s.knobs());
-                    if cfg.turn {
-                        let idx = *reply as usize;
-                        let range = crate::media::turn::turn_range(t, idx);
-                        let last_text = crate::timeline::parts::last_reply_text(&t.messages[idx]).filter(|p| p.may_have_tick()).map_or(std::borrow::Cow::Borrowed(""), opencode_kit::model::ProseText::as_cow);
-                        if let Some(media) = crate::media::turn::turn_gallery_media(
-                            crate::media::turn::turn_id(t, idx),
-                            &t.messages[range],
-                            &last_text,
-                            &cfg,
-                            s.timeline_detail(),
-                        ) {
-                            let before = reply_items.len();
-                            let gkey = format!("turn-media-{}", media.id);
-                            push_media_images(&s.media_store().markdown, directory.as_deref(), cfg.lookup, &gkey, &media.paths, &media.folders, &mut reply_items);
-                            found = found.or_else(|| find_item_from(&reply_items, before, target_id));
-                        }
-                    }
-                }
-                crate::timeline::RowContent::ToolImages { start, end, tools } => {
-                    let (start, end) = (*start as usize, proj.turn_bounds(*start as usize, *end as usize, false).0);
-                    let slice = t.messages.get(start..end.min(t.messages.len())).unwrap_or(&[]);
-                    let key = tools.first().map_or_else(|| "tool-images".to_owned(), |id| format!("tool-images-{id}"));
-                    let mut idx = 0usize;
-                    for tool_id in tools {
-                        if let Some(files) = find_tool_files(slice, tool_id) {
-                            push_attachments(&key, files, &mut idx, target_id, &mut found, &mut reply_items);
-                        }
-                    }
-                }
-                crate::timeline::RowContent::Turn { start, end, detail, .. } => {
-                    let crate::timeline::TurnRowKind::Calls { kind: crate::turns::Calls::One, group, .. } = &detail.kind else {
-                        continue;
-                    };
-                    let (end, _) = proj.turn_bounds(*start, *end, false);
-                    if let Some(first_loc) = group.first() {
-                        let slice_end = (*start + first_loc.entry as usize + 1).min(end).min(t.messages.len());
-                        if let Some(slice) = t.messages.get(*start..slice_end)
-                            && let Some(step) = first_loc.step(slice, script_diffs)
-                            && let Some(tool) = step.tool_ref()
-                        {
-                            let key = format!("step-images-{}", tool.id);
-                            let mut idx = 0usize;
-                            push_attachments(&key, &tool.files, &mut idx, target_id, &mut found, &mut reply_items);
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        found.and_then(|at| (reply_items.len() >= 2).then(|| GalleryStrip { items: reply_items.into(), at }))
+        inner::reply_strip_in(t, &proj, &ctx, target_id, &chips)
     })
     .flatten()
 }
 
 fn find_item_from(items: &[GalleryItem], from: usize, target_id: &str) -> Option<usize> {
-    items[from..].iter().position(|it| it.id() == target_id).map(|i| from + i)
+    items[from..]
+        .iter()
+        .position(|it| it.id() == target_id)
+        .map(|i| from + i)
 }
 
 fn push_media_images(
@@ -364,7 +350,8 @@ fn push_media_images(
     out: &mut Vec<GalleryItem>,
 ) {
     for path in paths {
-        if crate::media::parse::inline_media_tag(path) != Some(crate::media::parse::MediaTag::Image) {
+        if crate::media::parse::inline_media_tag(path) != Some(crate::media::parse::MediaTag::Image)
+        {
             continue;
         }
         let hint = folders.get(path).map(String::as_str);
@@ -389,17 +376,26 @@ fn push_attachments(
     found: &mut Option<usize>,
     out: &mut Vec<GalleryItem>,
 ) {
-    for f in files.iter().filter(|f| super::shows(std::slice::from_ref(f))) {
+    for f in files
+        .iter()
+        .filter(|f| super::shows(std::slice::from_ref(f)))
+    {
         let id = super::gallery_id(key, *idx);
         if found.is_none() && id == target_id {
             *found = Some(out.len());
         }
-        out.push(GalleryItem::Attachment { id, file: f.clone() });
+        out.push(GalleryItem::Attachment {
+            id,
+            file: f.clone(),
+        });
         *idx += 1;
     }
 }
 
-fn find_tool_files<'a>(messages: &'a [opencode_kit::model::Message], tool_id: &str) -> Option<&'a [Attachment]> {
+fn find_tool_files<'a>(
+    messages: &'a [opencode_kit::model::Message],
+    tool_id: &str,
+) -> Option<&'a [Attachment]> {
     messages.iter().find_map(|m| {
         let step = match m {
             opencode_kit::model::Message::Assistant(a) => Some(a),
@@ -445,7 +441,12 @@ fn markdown_images(scope: &str, directory: Option<&str>, body: &str, out: &mut V
                     } else {
                         alt
                     };
-                    out.push(GalleryItem::Markdown { id, name, directory: directory.map(str::to_owned), src });
+                    out.push(GalleryItem::Markdown {
+                        id,
+                        name,
+                        directory: directory.map(str::to_owned),
+                        src,
+                    });
                 }
             }
             _ => {}
@@ -455,18 +456,7 @@ fn markdown_images(scope: &str, directory: Option<&str>, body: &str, out: &mut V
 
 /// The viewer on the strip's open image, when it's loaded.
 fn viewing<S: TimelineHost>(s: &S, strip: GalleryStrip) -> Option<Viewing> {
-    match strip.items.get(strip.at)?.clone() {
-        GalleryItem::Attachment { id, file } => {
-            let store = s.media_store();
-            let fallback = store.image(&file).filter(|img| img.error().is_none())?;
-            Some(Viewing::for_attachment(store, id, file, fallback, Some(strip)))
-        }
-        GalleryItem::Markdown { id, name, directory, src } => {
-            let md = &s.media_store().markdown;
-            let fallback = md.image(directory.as_deref(), &src).filter(|img| img.error().is_none())?;
-            Some(Viewing::for_markdown(md, id, name, directory, src, fallback, None, Some(strip)))
-        }
-    }
+    inner::viewing_in(s.media_store(), strip)
 }
 
 /// ← and →: the reply's or gallery's previous or next picture, fitted, stopping at either end
@@ -481,15 +471,7 @@ fn arrow<S: TimelineHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.media_store().zoom.owns_escape() {
         return true;
     }
-    let Some(strip) = s.media_store().viewing.as_ref().and_then(|v| v.strip.clone()) else { return true };
-    // The nearest loaded picture that way: a file that isn't one, or failed, is passed over.
-    let at = |j| viewing(s, GalleryStrip { at: j, ..strip.clone() });
-    let next = if ev.key == Key::Left {
-        (0..strip.at).rev().find_map(at)
-    } else {
-        (strip.at + 1..strip.items.len()).find_map(at)
-    };
-    if let Some(v) = next {
+    if let Some(v) = inner::next_strip_viewing(s.media_store(), ev.key == Key::Left) {
         // Swap in place as official Desktop does (`image-preview.tsx:59-60`) rather than
         // cross-flying outgoing and incoming thumbnails across the screen.
         tx.instant();
@@ -512,7 +494,9 @@ pub fn shown(size: Option<[u32; 2]>, w: f32, h: f32) -> [f32; 4] {
 
 fn natural_of(v: &Viewing) -> Option<[u32; 2]> {
     match &v.resolution {
-        Resolution::Fetching { fallback } | Resolution::Decoding { fallback, .. } => v.natural.or_else(|| fallback.size()),
+        Resolution::Fetching { fallback } | Resolution::Decoding { fallback, .. } => {
+            v.natural.or_else(|| fallback.size())
+        }
         Resolution::Ready(img) => img.size().or(v.natural),
     }
 }
@@ -523,41 +507,15 @@ pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
     // transitions state, or a zoom glide is running.
     let active = s.active_session_id();
     let animate_hide = s.smooth_timeline() && !s.reduced_motion();
-    let clips = s.media_store().videos.poll(active, animate_hide, tx) | s.media_store().audio.poll(active, tx);
-    if clips { let _ = s.media_store_mut(); }
-    let event = {
-        let store = s.media_store();
-        match store.viewing.as_ref().map(|v| (&v.resolution, &v.dragged)) {
-            Some((Resolution::Fetching { .. }, dragged)) => {
-                let (load, nat) = match dragged {
-                    Dragged::File(f) => (store.full_load(f), store.natural_size(f)),
-                    Dragged::Markdown { directory, src } => (
-                        store.markdown.full_load(directory.as_deref(), src),
-                        store.markdown.natural_size(directory.as_deref(), src),
-                    ),
-                };
-                match load {
-                    super::FullLoad::Fetching => None,
-                    settled => Some((ResolutionEvent::Refetched(settled), nat)),
-                }
-            }
-            Some((Resolution::Decoding { full, .. }, _)) if full.is_ready() => Some((ResolutionEvent::DecodeSettled, None)),
-            _ => None,
-        }
-    };
-    let mut size_changed = false;
-    let promoted = if let Some((ev, nat)) = event {
-        s.media_store_mut().viewing.as_mut().is_some_and(|v| {
-            let before = natural_of(v);
-            if v.natural.is_none() {
-                v.natural = nat;
-            }
-            let did = v.resolution.step(ev);
-            size_changed = natural_of(v) != before;
-            did || size_changed
-        })
-    } else {
-        false
+    let clips = s.media_store().videos.poll(active, animate_hide, tx)
+        | s.media_store().audio.poll(active, tx);
+    if clips {
+        let _ = s.media_store_mut();
+    }
+    let event = inner::poll_resolution_event(s.media_store());
+    let (promoted, size_changed) = match event {
+        Some((ev, nat)) => inner::apply_resolution_event(s.media_store_mut(), ev, nat),
+        None => (false, false),
     };
     if size_changed && !s.reduced_motion() {
         tx.animated();
@@ -576,14 +534,19 @@ fn close<S: TimelineHost>(s: &mut S, tx: &mut Tx) {
 /// Then it flies home over the header and composer, as it flew out; a place scrolled under them
 /// takes it home inside its clip, so it slides under the edge instead of landing unseen.
 fn home_in_view<S: TimelineHost>(s: &S, cx: &Cx<S>) -> bool {
-    let Some(home) = cx.window_layout(HELD) else { return false };
-    let port = if s.media_store().viewing.as_ref().is_some_and(|v| v.id.starts_with("composer:")) {
+    let home = cx.window_layout(HELD);
+    let port = if s
+        .media_store()
+        .viewing
+        .as_ref()
+        .is_some_and(|v| v.id.starts_with("composer:"))
+    {
         cx.window_layout("attachments-scroll")
     } else {
-        s.active_session_id().and_then(|id| cx.window_layout(&format!("scroll-{id}")))
+        s.active_session_id()
+            .and_then(|id| cx.window_layout(&format!("scroll-{id}")))
     };
-    let Some(port) = port else { return false };
-    home[0] >= port[0] - 0.5 && home[1] >= port[1] - 0.5 && home[0] + home[2] <= port[0] + port[2] + 0.5 && home[1] + home[3] <= port[1] + port[3] + 0.5
+    inner::rect_in_port(home, port)
 }
 
 fn zoom<S: TimelineHost>(s: &mut S) -> &mut ImageZoom {
@@ -592,32 +555,21 @@ fn zoom<S: TimelineHost>(s: &mut S) -> &mut ImageZoom {
 
 /// The open viewer, over the whole window: a scrim, and the preview.
 pub fn viewer<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
-    let Some(v) = &s.media_store().viewing else { return Vec::new() };
+    let Some(v) = &s.media_store().viewing else {
+        return Vec::new();
+    };
     // The preview fills the overlay layer it's drawn in, so it fits the image to its own box. The
     // shell's `window` row is shorter under a plugin's bottom bar, and a story's stage has none
     // (the image then fitted a made-up 1280 × 820 and ran off the stage). Before the preview
     // has a box of its own, the `zoomed` layer it sits in stands in.
-    let window = cx.layout_size(rune_kit::image_zoom::KEY).or_else(|| cx.layout_size("zoomed")).or_else(|| cx.layout_size("window")).unwrap_or([1280.0, 820.0]);
+    let window = cx
+        .layout_size(rune_kit::image_zoom::KEY)
+        .or_else(|| cx.layout_size("zoomed"))
+        .or_else(|| cx.layout_size("window"))
+        .unwrap_or([1280.0, 820.0]);
     let fade = SpringPair::new(Spring::new(0.15, 0.0), Spring::new(0.12, 0.0));
-    let scrim = el().key("image-viewer-scrim").absolute(0.0, 0.0).w_full().h_full().fill(p.scrim).transition(Transition::opacity().springs(fade));
-    let shown = v.resolution.shown();
-    let natural = natural_of(v).map_or([1.0, 1.0], |[w, h]| [w as f32, h as f32]);
     let store = s.media_store();
-    let kit = crate::palette::kit(p);
-    // `PreviewCore::build` sets `.instant_changes()` on `self.image` for zoom glides, which would
-    // otherwise abort airborne matched flights on unprompted `poll` commits. Isolate `.matched` on
-    // `image-viewer-picture` with `.animated_changes()` while not gliding.
-    let arrive = Transition::scale(0.96).springs(fade);
-    let picture = el()
-        .key("image-viewer-picture")
-        .w_full()
-        .h_full()
-        .radius(kit.radius.md * store.zoom.view().scale)
-        .matched(v.id.clone())
-        .token_motion(flight(s))
-        .pixels_fit(shown.pixels(), SurfaceFit::Fill)
-        .transition(arrive);
-    let picture = if store.zoom.gliding() { picture } else { picture.animated_changes() };
+    let (scrim, picture, natural) = inner::viewer_scrim_and_picture(p, v, store, flight(s), fade);
     let image = super::menu::on_image::<S>(el(), v.dragged.clone(), None)
         .key("image-viewer")
         .role("img")
@@ -626,7 +578,10 @@ pub fn viewer<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
         .child(picture);
     let unclipped = home_in_view(s, cx);
     let preview = Preview::new(zoom::<S>, natural, image)
-        .icons(&rune_theme_opencode::icons::MINUS, &rune_theme_opencode::icons::PLUS)
+        .icons(
+            &rune_theme_opencode::icons::MINUS,
+            &rune_theme_opencode::icons::PLUS,
+        )
         .labels(
             opencode_i18n::t!("ui.imagePreview.zoomOut"),
             opencode_i18n::t!("ui.imagePreview.zoomToFit"),
@@ -647,7 +602,12 @@ pub fn viewer<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
         })
         // Arrows step the gallery; every other key goes on to the preview's own zoom keys.
         .on_key(arrow::<S>)
-        .build(&store.zoom, &crate::palette::kit(p), window, cx.is_reduced_motion())
+        .build(
+            &store.zoom,
+            &crate::palette::kit(p),
+            window,
+            cx.is_reduced_motion(),
+        )
         .role("dialog")
         .label(v.name.clone());
     vec![scrim, preview]
@@ -677,4 +637,3 @@ pub(crate) fn open_markdown_image<S: TimelineHost>(
     );
     open(s, v, tx);
 }
-
