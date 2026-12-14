@@ -39,15 +39,15 @@ pwsh scripts/dev-fast.ps1 --server http://127.0.0.1:4096
 pwsh scripts/dev-fast.ps1 -Office                  # opt back into Word/Excel/PPT previews
 ```
 
-Workspace `dev` builds default to `debug = "line-tables-only"` (preserving `file:line` backtraces without full local-variable/type debuginfo; pass `--config profile.dev.debug=2` when stepping through locals in a debugger) and keep debuginfo unpacked on macOS/Linux (`-C split-debuginfo=unpacked` in `packages/desktop/.cargo/config.toml`, which also applies to Linux `perf` builds). In Cargo, `[profile.*.package."*"]` takes precedence over `build-override` for external crates, so `[profile.dev.build-override]` (`opt-level = 1`, `debug = false`) specifically optimizes **workspace build scripts** (`opencode-i18n`, `apps/desktop/build.rs`, `crates/terminal/build.rs`) without affecting `[profile.dev.package."*"]` (`opt-level = 2`, `debug = false`, kept at `-O2` until the toolchain moves past `rustc 1.99.1`, which miscompiles a safe `#[derive(PartialEq)]` comparison on AArch64 at `-O1`). In `release` (where no `package."*"` override exists), `[profile.release.build-override]` compiles workspace build scripts and host build-dependencies/proc-macros at `opt-level = 1` with `debug = false` instead of Cargo's default `-O0`. Full `opt-level = 3` in `dev` stays only on the frame-hot crates (`project-icon`, `rune`, `rune-paint`, `rune-text`, `rune-image`, `parley_engine`, `image`, `flate2`, `crc32fast`, `opencode-search`, `memchr`).
+Workspace `dev` builds default to `debug = "line-tables-only"` (preserving `file:line` backtraces without full local-variable/type debuginfo; pass `--config profile.dev.debug=2` when stepping through locals in a debugger). In Cargo, `[profile.dev.package."*"]` takes precedence over `build-override` for external crates, so `[profile.dev.build-override]` (`opt-level = 2`, `debug = false`) specifically optimizes **workspace build scripts** (`opencode-i18n`, `apps/desktop/build.rs`, `crates/terminal/build.rs`) while matching `[profile.dev.package."*"]` (`opt-level = 2`, `debug = false`; `opt-level = 1` is avoided until the toolchain moves past `rustc 1.99.1`, which miscompiles a safe `#[derive(PartialEq)]` comparison on AArch64 at `-O1`). Full `opt-level = 3` in `dev` stays only on the frame-hot crates (`project-icon`, `rune`, `rune-paint`, `rune-text`, `rune-image`, `parley_engine`, `image`, `flate2`, `crc32fast`, `opencode-search`, `memchr`).
 
 ## 3. Profile matrix
 
-All profiles defined in `packages/desktop/Cargo.toml` (`dev` inherits `[profile.dev.build-override]` for workspace build scripts; `release` family inherits `[profile.release.build-override]` at `opt-level = 1`, `debug = false`):
+All profiles defined in `packages/desktop/Cargo.toml` (`dev` and `dev-fast` inherit `[profile.dev.build-override]` at `opt-level = 2`, `debug = false` for workspace build scripts):
 
 | Profile | Key settings | Peak RAM (`rustc`) | Clean build | Use case / scripts |
 | --- | --- | --- | --- | --- |
-| `dev` | `opt-level=0` workspace, `debug="line-tables-only"`, `opt-level=2` / `debug=false` deps (`opt-level=3` on hot crates), Unix `-C split-debuginfo=unpacked` | ~2–4 GB | ~1–3 min | File:line backtraces, `apps/desktop/scripts/dev.sh` (use `--config profile.dev.debug=2` for full debugger locals) |
+| `dev` | `opt-level=0` workspace, `debug="line-tables-only"`, `opt-level=2` / `debug=false` deps & workspace build scripts (`opt-level=3` on hot crates) | ~2–4 GB | ~1–3 min | File:line backtraces, `apps/desktop/scripts/dev.sh` (use `--config profile.dev.debug=2` for full debugger locals) |
 | `dev-fast` | `inherits = "dev"`, `debug=0`, `codegen-units=64` | ~1.5–3 GB | ~1–2 min (fast relink) | Default local Rust iteration (`scripts/dev-fast.sh`, `scripts/dev-fast.ps1`) |
 | `release-quick` | `inherits = "release"`, `lto=false`, `codegen-units=16` (`opt-level=3`, `incremental=false`) | ~3–5 GB | ~2–5 min | Fast optimized iteration, quick perf checks, Linux release packaging (`.github/workflows/release.yml` + `apps/desktop/scripts/package-linux.sh`) |
 | `release-thin` | `inherits = "release"`, `lto="thin"`, `codegen-units=16` (`opt-level=3`, `incremental=false`) | ~4–6 GB | ~4–10 min | Near-release speed for perf checks and daily dogfooding |
@@ -56,7 +56,7 @@ All profiles defined in `packages/desktop/Cargo.toml` (`dev` inherits `[profile.
 
 ## 4. Shared build caching, fast linkers, and disk cleanup
 
-Configure `sccache` and linker overrides in your **user** `~/.cargo/config.toml` or environment - do **not** clobber `packages/desktop/.cargo/config.toml` (it pins `git-fetch-with-cli`, Windows `+crt-static` + bundled `rust-lld`, Unix `-C split-debuginfo=unpacked`, Linux `link-order-linux.sh`, WASM `getrandom_backend="wasm_js"` + `+simd128`, and `LIBSQLITE3_FLAGS`).
+Configure `sccache` and linker overrides in your **user** `~/.cargo/config.toml` or environment - do **not** clobber `packages/desktop/.cargo/config.toml` (it pins `git-fetch-with-cli`, Windows `+crt-static` + bundled `rust-lld`, Linux `link-order-linux.sh`, WASM `getrandom_backend="wasm_js"` + `+simd128`, and `LIBSQLITE3_FLAGS`).
 
 ### Shared `sccache` (Windows / macOS / Linux)
 
@@ -91,7 +91,7 @@ Fast linkers are enabled automatically out of the box when installed on `$PATH`;
 | **Linux** | `ld.lld`, `ld.mold`, or `wild` | `sudo apt install lld` / `mold` or `cargo install --locked wild-linker` | Auto-detected by `apps/desktop/scripts/link-order-linux.sh` (`ld.lld` → `ld.mold` on Clang/GCC 12+ → `wild` on Clang, falling back to default `cc` if absent or if the auto-selected linker fails). Override in `~/.cargo/config.toml` with `[target.'cfg(target_os = "linux")']` and `rustflags = ["-C", "link-arg=-fuse-ld=..."]` |
 | **macOS** | `ld_prime` (default) / `lld` | Built into Xcode 15+ (`brew install lld` optional) | Default is fast; optional `[target.'cfg(target_os = "macos")']`<br>`rustflags = ["-C", "link-arg=-fuse-ld=lld"]` |
 
-For an explicit `wild` override on Linux with Clang, use `rustflags = ["-C", "link-arg=--ld-path=wild"]`. Note that because `packages/desktop/.cargo/config.toml` defines `rustflags` under `[target.'cfg(any(target_os = "macos", target_os = "linux"))']`, Cargo ignores user `[build] rustflags` in `~/.cargo/config.toml` on macOS/Linux; pass extra flags via a separate `[target.*]` table in `~/.cargo/config.toml` (concatenates) or via `RUSTFLAGS` / `CARGO_ENCODED_RUSTFLAGS` (overrides config `rustflags`). On Windows, **never** set a global `RUSTFLAGS` env var — it overrides `.cargo/config.toml`'s `+crt-static` flags (use `-Sccache` / `OPENCODE_DEV_SCCACHE=1` with `scripts/dev-fast`, which passes `--remap-path-prefix` via a target-triple `--config` array that concatenates with `[target.'cfg(...)']`).
+For an explicit `wild` override on Linux with Clang, use `rustflags = ["-C", "link-arg=--ld-path=wild"]`. On Windows, **never** set a global `RUSTFLAGS` env var — it overrides `.cargo/config.toml`'s `+crt-static` flags (use `-Sccache` / `OPENCODE_DEV_SCCACHE=1` with `scripts/dev-fast`, which passes `--remap-path-prefix` via a target-triple `--config` array that concatenates with `[target.'cfg(...)']`).
 
 ### Reclaim `target/` disk space
 

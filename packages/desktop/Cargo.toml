@@ -143,11 +143,10 @@ naga = { git = "https://github.com/anomalyco/rune", rev = "2a2d12bd74b1782bc7f0a
 debug = "line-tables-only"
 
 # Optimize workspace build scripts (such as opencode-i18n JSON tables, apps/desktop `.psbc` JS
-# compilation, and terminal/build.rs) at -O1 without debuginfo so they execute quickly without -O2
-# compile overhead. Note `[profile.dev.package."*"]` below takes precedence over `build-override`
-# for external crates, keeping external build-deps/proc-macros at -O2 for the AArch64 workaround.
+# compilation, and terminal/build.rs) at -O2 without debuginfo, matching `[profile.dev.package."*"]`
+# below so AArch64 avoids rustc 1.99.1's `-O1` miscompilation while keeping build scripts fast.
 [profile.dev.build-override]
-opt-level = 1
+opt-level = 2
 debug = false
 
 # Keep dependencies lean in dev with opt-level = 2, not 1: rustc 1.99.1 on aarch64 miscompiles
@@ -190,10 +189,6 @@ opt-level = 3
 lto = "fat"
 codegen-units = 1
 incremental = false
-
-[profile.release.build-override]
-opt-level = 1
-debug = false
 
 
 # A release build in minutes, for iterating on something you then time with `release`: 16 codegen units,
