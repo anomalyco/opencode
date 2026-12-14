@@ -15,7 +15,7 @@ struct UnlinkGuard {
 impl Drop for UnlinkGuard {
     fn drop(&mut self) {
         if self.armed {
-            let _ = std::fs::remove_file(&self.path);
+            std::fs::remove_file(&self.path).ok();
         }
     }
 }

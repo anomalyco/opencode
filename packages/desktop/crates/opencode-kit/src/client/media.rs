@@ -92,7 +92,12 @@ struct OwnedTempDir {
 #[cfg(not(target_arch = "wasm32"))]
 impl OwnedTempDir {
     fn create(prefix: &str) -> std::io::Result<Self> {
-        let base = std::env::temp_dir();
+        let mut base = std::env::temp_dir();
+        if base.is_relative()
+            && let Ok(cwd) = std::env::current_dir()
+        {
+            base = cwd.join(base);
+        }
         let mut builder = std::fs::DirBuilder::new();
         builder.recursive(false);
         #[cfg(unix)]
@@ -123,7 +128,7 @@ impl OwnedTempDir {
 #[cfg(not(target_arch = "wasm32"))]
 impl Drop for OwnedTempDir {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
+        std::fs::remove_dir_all(&self.path).ok();
     }
 }
 
@@ -170,7 +175,7 @@ impl OwnedTempPath {
 #[cfg(not(target_arch = "wasm32"))]
 impl Drop for OwnedTempPath {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        std::fs::remove_file(&self.path).ok();
     }
 }
 

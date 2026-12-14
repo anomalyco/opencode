@@ -48,9 +48,6 @@ pub mod subagent_card;
 mod table_fmt;
 pub mod timeline;
 pub mod title;
-#[cfg(not(target_arch = "wasm32"))]
-#[path = "tools/save.rs"]
-mod tool_save;
 pub mod tools;
 pub mod turn_diff;
 pub mod turn_errors;
@@ -248,7 +245,7 @@ pub trait TimelineHost: Sized + 'static {
                 Ok(Some(path)) => {
                     let report = s.output_save_reporter();
                     if let Err(e) = rune::task::spawn("save-tool-output", move || {
-                        if let Err(e) = tool_save::write_atomic(&path, raw.as_bytes()) {
+                        if let Err(e) = tools::save::write_atomic(&path, raw.as_bytes()) {
                             report(e.to_string());
                         }
                     }) { s.output_save_failed(e.to_string()); }
