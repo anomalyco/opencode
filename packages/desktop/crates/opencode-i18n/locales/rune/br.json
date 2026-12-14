@@ -231,7 +231,7 @@
   "rune.settings.general.row.terminalMarks.descriptionCmd": "Inicia o cmd com um prompt que marca cada comando e a pasta em que foi executado, para você pular entre eles. O cmd não consegue informar como um comando terminou. Seu próprio prompt é mantido.",
   "rune.settings.general.row.terminalMarks.search": "Marcar comandos no terminal",
   "rune.settings.general.row.terminalMarks.title": "Marcar comandos em {{shell}}",
-  "rune.settings.general.row.terminalOptionMeta.description": "Option e uma tecla enviam Esc e a tecla, para os atalhos de palavras do shell. Desativado, Option digita o caractere do teclado, como é.",
+  "rune.settings.general.row.terminalOptionMeta.description": "Option e uma tecla enviam Esc e a tecla, para os atalhos de palavras do shell. Com essa opção desativada, a tecla Option digita o caractere do teclado, como 'é'.",
   "rune.settings.general.row.terminalOptionMeta.title": "Usar Option como Meta no terminal",
   "rune.settings.general.row.terminalPlacement.bottom": "Embaixo",
   "rune.settings.general.row.terminalPlacement.description": "Escolha onde o terminal abre nas sessões.",
