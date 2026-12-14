@@ -31,7 +31,7 @@ struct SpecSigHost<'a> {
 
 #[inline]
 fn disc_open(expanded: &Disclosures, key: &str, default: bool) -> bool {
-    expanded.get(key).map_or(default, Disclosure::open)
+    expanded.get(key).map_or(default, Disclosure::is_open)
 }
 
 #[inline]

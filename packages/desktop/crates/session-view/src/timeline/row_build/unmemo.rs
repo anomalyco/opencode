@@ -121,7 +121,9 @@ fn build_turn_unmemoized_inner(
                 let needs_body = match steps.first() {
                     Some(Step::Thought { msg, index, .. }) => {
                         let rkey = format!("r-{msg}-{index}");
-                        expanded.get(&rkey).map_or(default_open, Disclosure::open)
+                        expanded
+                            .get(&rkey)
+                            .map_or(default_open, Disclosure::is_open)
                             || matches!(expanded.get(&rkey), Some(Disclosure::Shutting { .. }))
                     }
                     _ => false,

@@ -9,7 +9,9 @@ use opencode_kit::model::{ToolPayload, ToolStatus, Transcript};
 use rune::El;
 
 use super::super::super::group_hash::plan::Dependencies;
-use super::super::super::group_hash::{ToolsAuxStamp, TurnStamp, extra_after_for, steps_from_locs};
+use super::super::super::group_hash::{
+    SubagentRowStamp, ToolsAuxStamp, TurnStamp, extra_after_for, steps_from_locs,
+};
 use super::super::super::row_height::{self, FLAG_MATH, FLAG_MERMAID, TextScan};
 use super::super::super::stamp_cache::{self, CacheWrite, TimelineRowCtx};
 use super::super::super::{GroupLocs, RowSpec};
@@ -24,7 +26,7 @@ use crate::turns::{self, GroupPlan, Loc, Step};
 
 #[inline]
 fn disc_open(expanded: &Disclosures, key: &str, default: bool) -> bool {
-    expanded.get(key).map_or(default, Disclosure::open)
+    expanded.get(key).map_or(default, Disclosure::is_open)
 }
 
 #[inline]
@@ -239,7 +241,7 @@ pub(super) fn memo_subagent_row(
     pt: f32,
     at: Loc,
     script_diffs: bool,
-    sub_ver: &dyn Fn(&Step<'_>) -> u64,
+    sub_ver: &dyn Fn(&Step<'_>) -> SubagentRowStamp,
     detail_of: &dyn Fn(usize) -> u64,
     build: &dyn Fn(&Step<'_>) -> El,
 ) -> Option<El> {
