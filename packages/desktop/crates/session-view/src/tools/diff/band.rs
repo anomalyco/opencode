@@ -18,10 +18,10 @@ use std::rc::Rc;
 
 use rune::{Align, Color, ColorSpan, El, Span, col, el, row, text};
 use rune_kit::diff::{FileDiff, LineKind};
-use rune_kit::syntax::{Highlight, Paint, SyntaxTheme};
+use rune_kit::syntax::{Paint, SyntaxTheme};
 use rustc_hash::FxHasher;
 
-use super::super::diff_cache::{Item, PreparedDiff};
+use super::super::diff_cache::{DiffLineHighlights, Item, PreparedDiff};
 use super::keys::fmt_line_no;
 use super::{Look, ROW, TAB, TabStops, expand_tabs};
 use crate::style::{INSTANT, readable};
@@ -132,11 +132,11 @@ fn line_fits_unwrapped(raw: &str, max_cols: usize) -> bool {
 }
 
 #[inline]
-fn has_weight_override(theme: &SyntaxTheme, highlights: &[Highlight]) -> bool {
+fn has_weight_override(theme: &SyntaxTheme, highlights: DiffLineHighlights<'_>) -> bool {
     theme.has_weights()
         && highlights
             .iter()
-            .any(|(_, paint)| matches!(*paint, Paint::Kind(k) if theme.weight(k).is_some()))
+            .any(|(_, _, paint)| matches!(paint, Paint::Kind(k) if theme.weight(k).is_some()))
 }
 
 #[inline]
@@ -144,11 +144,14 @@ fn item_text_and_highlights<'a>(
     item: Item,
     fd: &'a FileDiff,
     prepared: &'a PreparedDiff,
-) -> Option<(&'a str, &'a [Highlight])> {
+) -> Option<(&'a str, DiffLineHighlights<'a>)> {
     match item {
         Item::Line(hi, li) => {
             let h = &fd.hunks[hi];
-            Some((h.lines[li].text.as_str(), prepared.hunk_line_highlights(hi, h, li)))
+            Some((
+                h.lines[li].text.as_str(),
+                prepared.hunk_line_highlights(hi, h, li),
+            ))
         }
         Item::GapLine(gi, off) => {
             let gap = prepared.gaps()[gi];
@@ -237,23 +240,30 @@ pub(super) fn plan_entries(
 
 /// Whether `highlights` over a `len`-byte line can be emitted as compact 24-byte [`ColorSpan`]s
 /// (ordered, disjoint, in-bounds, and carrying no font-weight override under `theme`).
-pub(super) fn is_color_span_eligible(theme: &SyntaxTheme, len: usize, highlights: &[Highlight]) -> bool {
+pub(super) fn is_color_span_eligible(
+    theme: &SyntaxTheme,
+    len: usize,
+    highlights: DiffLineHighlights<'_>,
+) -> bool {
     if u32::try_from(len).is_err() {
         return false;
     }
+    if highlights.is_empty() {
+        return true;
+    }
     let check_weights = theme.has_weights();
     let mut prev_end = 0usize;
-    for (r, paint) in highlights {
-        if r.start > r.end || r.end > len || r.start < prev_end {
+    for (start, end, paint) in highlights.iter() {
+        if start > end || end > len || start < prev_end {
             return false;
         }
         if check_weights
-            && let Paint::Kind(k) = *paint
+            && let Paint::Kind(k) = paint
             && theme.weight(k).is_some()
         {
             return false;
         }
-        prev_end = r.end;
+        prev_end = end;
     }
     true
 }
@@ -262,7 +272,7 @@ pub(super) fn is_color_span_eligible(theme: &SyntaxTheme, len: usize, highlights
 /// `highlights` directly into `out_spans` with zero intermediate per-line allocations.
 pub(super) fn push_expanded_color_spans(
     raw: &str,
-    highlights: &[Highlight],
+    highlights: DiffLineHighlights<'_>,
     theme: &SyntaxTheme,
     out_text: &mut String,
     out_spans: &mut Vec<ColorSpan>,
@@ -270,12 +280,12 @@ pub(super) fn push_expanded_color_spans(
     let base = out_text.len();
     if !raw.contains('\t') {
         out_text.push_str(raw);
-        for (r, paint) in highlights {
-            if r.start < r.end {
+        for (start, end, paint) in highlights.iter() {
+            if start < end {
                 out_spans.push(ColorSpan::new(
-                    (base + r.start) as u32,
-                    (base + r.end) as u32,
-                    theme.paint(*paint),
+                    (base + start) as u32,
+                    (base + end) as u32,
+                    theme.paint(paint),
                 ));
             }
         }
@@ -295,12 +305,12 @@ pub(super) fn push_expanded_color_spans(
         let at32 = at as u32;
         (base + at) as u32 + (TAB.len() as u32 - 1) * tabs.partition_point(|&t| t < at32) as u32
     };
-    for (r, paint) in highlights {
-        if r.start < r.end {
-            let s = shift(r.start);
-            let e = shift(r.end);
+    for (start, end, paint) in highlights.iter() {
+        if start < end {
+            let s = shift(start);
+            let e = shift(end);
             if s < e {
-                out_spans.push(ColorSpan::new(s, e, theme.paint(*paint)));
+                out_spans.push(ColorSpan::new(s, e, theme.paint(paint)));
             }
         }
     }
@@ -314,7 +324,11 @@ pub(super) fn band_memo_hash(items: &[Item], fd: &FileDiff, prepared: &PreparedD
         match item {
             Item::Line(hi, li) => {
                 let l = &fd.hunks[hi].lines[li];
-                let num = if l.kind == LineKind::Removed { l.old } else { l.new };
+                let num = if l.kind == LineKind::Removed {
+                    l.old
+                } else {
+                    l.new
+                };
                 (0u8, hi, li, num, l.changes.as_slice()).hash(&mut h);
             }
             Item::GapLine(gi, off) => {
@@ -382,11 +396,13 @@ pub(super) fn band_el(
                     false,
                 )
             }
-            _ => (RowTone::Neutral, None, "", &[][..], false),
+            _ => (RowTone::Neutral, None, "", DiffLineHighlights::EMPTY, false),
         };
         tones[j] = tone;
         code_cap += raw.len();
-        if use_color_spans && (has_word_changes || !is_color_span_eligible(&look.theme, raw.len(), highlights)) {
+        if use_color_spans
+            && (has_word_changes || !is_color_span_eligible(&look.theme, raw.len(), highlights))
+        {
             use_color_spans = false;
         }
         match number {
@@ -432,7 +448,8 @@ pub(super) fn band_el(
             if j > 0 {
                 code_buf.push('\n');
             }
-            let (raw, highlights) = item_text_and_highlights(item, fd, prepared).unwrap_or(("", &[]));
+            let (raw, highlights) = item_text_and_highlights(item, fd, prepared)
+                .unwrap_or(("", DiffLineHighlights::EMPTY));
             push_expanded_color_spans(raw, highlights, &look.theme, &mut code_buf, &mut cspans);
         }
         let trailing_nl = code_buf.bytes().rev().take_while(|&b| b == b'\n').count();
@@ -449,41 +466,51 @@ pub(super) fn band_el(
                 code_buf.push('\n');
             }
             let base = code_buf.len() as u32;
-            let (raw, highlights, changes, word): (&str, &[Highlight], &[Range<usize>], Option<(Color, Color)>) =
-                match item {
-                    Item::Line(hi, li) => {
-                        let h = &fd.hunks[hi];
-                        let l = &h.lines[li];
-                        let word = match l.kind {
-                            LineKind::Added if !look.plain_add => Some((p.diff.add_word, p.diff.add_word_text)),
-                            LineKind::Removed => Some((p.diff.del_word, p.diff.del_word_text)),
-                            _ => None,
-                        };
-                        (
-                            l.text.as_str(),
-                            prepared.hunk_line_highlights(hi, h, li),
-                            l.changes.as_slice(),
-                            word,
-                        )
-                    }
-                    Item::GapLine(gi, off) => {
-                        let gap = prepared.gaps()[gi];
-                        let (old_no, new_no) = (
-                            gap.old_start.saturating_add(off as u32),
-                            gap.new_start.saturating_add(off as u32),
-                        );
-                        (
-                            fd.context_line(old_no, new_no).unwrap_or(""),
-                            prepared.gap_line_highlights(gi, fd, off),
-                            &[],
-                            None,
-                        )
-                    }
-                    _ => ("", &[], &[], None),
-                };
-            let mut line_spans = look.theme.spans(highlights, 0);
+            let (raw, highlights, changes, word): (
+                &str,
+                DiffLineHighlights<'_>,
+                &[Range<usize>],
+                Option<(Color, Color)>,
+            ) = match item {
+                Item::Line(hi, li) => {
+                    let h = &fd.hunks[hi];
+                    let l = &h.lines[li];
+                    let word = match l.kind {
+                        LineKind::Added if !look.plain_add => {
+                            Some((p.diff.add_word, p.diff.add_word_text))
+                        }
+                        LineKind::Removed => Some((p.diff.del_word, p.diff.del_word_text)),
+                        _ => None,
+                    };
+                    (
+                        l.text.as_str(),
+                        prepared.hunk_line_highlights(hi, h, li),
+                        l.changes.as_slice(),
+                        word,
+                    )
+                }
+                Item::GapLine(gi, off) => {
+                    let gap = prepared.gaps()[gi];
+                    let (old_no, new_no) = (
+                        gap.old_start.saturating_add(off as u32),
+                        gap.new_start.saturating_add(off as u32),
+                    );
+                    (
+                        fd.context_line(old_no, new_no).unwrap_or(""),
+                        prepared.gap_line_highlights(gi, fd, off),
+                        &[],
+                        None,
+                    )
+                }
+                _ => ("", DiffLineHighlights::EMPTY, &[], None),
+            };
+            let mut line_spans = highlights.to_spans(&look.theme);
             if let Some(word) = word {
-                line_spans.extend(changes.iter().map(|r| Span::new(r.start, r.end).bg(word.0, 0.0).color(word.1)));
+                line_spans.extend(
+                    changes
+                        .iter()
+                        .map(|r| Span::new(r.start, r.end).bg(word.0, 0.0).color(word.1)),
+                );
             }
             let (shown, shifted) = expand_tabs(raw, line_spans);
             code_buf.push_str(&shown);
@@ -562,7 +589,12 @@ pub(super) fn band_el(
         let run_y = run_start as f32 * ROW;
         let run_h = (run_end - run_start) as f32 * ROW;
         let round_here = run_end == len && bottom_r > 0.0;
-        let mut bg = el().absolute(0.0, run_y).w_full().h(run_h).fill(fill).inert();
+        let mut bg = el()
+            .absolute(0.0, run_y)
+            .w_full()
+            .h(run_h)
+            .fill(fill)
+            .inert();
         if round_here {
             bg = bg.corners([0.0, 0.0, bottom_r, bottom_r]);
         }
