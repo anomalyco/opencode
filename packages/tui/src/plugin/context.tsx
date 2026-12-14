@@ -168,7 +168,6 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
       ),
     (id, error) => log.warn("a markdown preprocessor threw", { id, error: errorMessage(error) }),
   )
-  )
   const clearContributions = (id: string) => {
     setStore("registrations", id, "routes", reconcileStore({}))
     setStore("registrations", id, "slots", reconcileStore({}))
