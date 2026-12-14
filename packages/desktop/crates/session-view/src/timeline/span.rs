@@ -135,10 +135,13 @@ impl SpanBuilder {
         }
     }
 
-    fn tail_at(&self, t: &Transcript, first: usize) -> usize {
+    /// Where a turn's tail goes: above the dividers, diffs and compactions that close the turn.
+    /// A turn nothing has answered yet (`unanswered`) keeps its switches above the tail: they were
+    /// made before its prompt ran, so the reply under them is the switched model's.
+    fn tail_at(&self, t: &Transcript, first: usize, unanswered: bool) -> usize {
         let spacer = |r: &RowSpec| match &r.content {
             RowContent::TurnDiff { .. } | RowContent::Compaction { .. } => true,
-            RowContent::Notice { message, .. } => matches!(&t.messages[*message as usize], Message::Notice(n) if crate::turn_errors::is_divider(n)),
+            RowContent::Notice { message, .. } => !unanswered && matches!(&t.messages[*message as usize], Message::Notice(n) if crate::turn_errors::is_divider(n)),
             _ => false,
         };
         let min_p = first.saturating_sub(self.chunks_rows);
@@ -690,7 +693,7 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
                     idle_after || !assistant_step_live(a, inp.executing())
                 });
             let tail_busy = inp.busy() && inp.revert.is_none() && !assistant_settled;
-            let at = out.tail_at(t, open.first as usize);
+            let at = out.tail_at(t, open.first as usize, open.reply.is_none() && open.last_step.is_none());
             let reports = notices.len();
             out.bump_shells(at, reports + 1);
             out.pending.splice(at..at, notices);
@@ -773,7 +776,7 @@ fn assistant_step_live(a: &model::Assistant, executing: bool) -> bool {
 fn seal<S: TimelineHost>(s: &S, t: &Transcript, out: &mut SpanBuilder, open: &Open, hint: Option<MsgIx>) {
     let fading = open.last_step.is_some() && hint.is_some_and(|i| t.messages[i.get()].id() == &*open.turn);
     if open.reply.is_none() && !open.aborted && !fading { return; }
-    let at = out.tail_at(t, open.first as usize);
+    let at = out.tail_at(t, open.first as usize, false);
     out.bump_shells(at, 1);
     let anchor = open.reply.or(open.last_step).map_or(0, MsgIx::get_u32);
     let sources = !open.aborted && open.reply.is_some_and(|i| super::parts::sources_of(s, t, i.get()).is_some());
