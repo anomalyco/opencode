@@ -8,6 +8,8 @@ import { Config } from "@opencode/core/config"
 import { Directory, Document, Event, Info } from "@opencode/schema/config"
 import { Model } from "@opencode/schema/model"
 import { ConfigAgentPlugin } from "@opencode/core/config/plugin/agent"
+import { ConfigIntegration } from "@opencode/core/config/integration"
+import { Integration } from "@opencode/schema/integration"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { FSUtil } from "@opencode/util/fs-util"
@@ -430,6 +432,46 @@ permissions: [{ action: edit, resource: "*", effect: deny }]`,
         headers: { first: "one", shared: "last", second: "two" },
         body: { enabled: true, profile: "review", retries: 2, effort: "high" },
       })
+    }),
+  )
+
+  it.effect("sets only existing agents' models from an integration's config, below user config", () =>
+    Effect.gen(function* () {
+      const agents = yield* Agent.Service
+      const build = Agent.ID.make("build")
+      const plan = Agent.ID.make("plan")
+      yield* agents.transform((editor) => {
+        editor.update(build, (agent) => {
+          agent.system = "Build."
+        })
+        editor.update(plan, () => {})
+      })
+      const integration = Integration.ID.make("opencode")
+      const entries = [
+        ConfigIntegration.make({
+          integrationID: integration,
+          connection: { type: "env", name: "OPENCODE_API_KEY" },
+          info: Schema.decodeUnknownSync(ConfigIntegration.Remote)({
+            agents: {
+              build: { model: "console/build", system: "Console." },
+              plan: { model: "console/plan" },
+              ghost: { model: "console/ghost" },
+            },
+          }),
+        }),
+        new Document({ type: "document", info: decode({ agents: { plan: { model: "user/plan" } } }) }),
+      ]
+
+      yield* ConfigAgentPlugin.Plugin.effect(host({ agent: agentHost(agents) })).pipe(
+        Effect.provide(Config.testLayer(entries)),
+      )
+
+      expect(yield* agents.get(build)).toMatchObject({
+        system: "Build.",
+        model: { providerID: "console", id: "build" },
+      })
+      expect((yield* agents.get(plan))?.model).toEqual(Model.Ref.parse("user/plan"))
+      expect(yield* agents.get(Agent.ID.make("ghost"))).toBeUndefined()
     }),
   )
 

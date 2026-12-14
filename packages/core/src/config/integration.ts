@@ -2,10 +2,14 @@ export * as ConfigIntegration from "./integration.js"
 
 import { Effect, Option, Schema, SchemaGetter } from "effect"
 import { Config, type Entry } from "@opencode/schema/config"
+import { ConfigAgent } from "@opencode/schema/config/agent"
+import { ConfigCompaction } from "@opencode/schema/config/compaction"
 import { ConfigMCP } from "@opencode/schema/config/mcp"
+import { ConfigMedia } from "@opencode/schema/config/media"
 import { ConfigModel } from "@opencode/schema/config/model"
 import { ConfigPolicy } from "@opencode/schema/config/policy"
 import { ConfigProvider } from "@opencode/schema/config/provider"
+import { ConfigToolOutput } from "@opencode/schema/config/tool-output"
 import { Connection } from "@opencode/schema/connection"
 import { IntegrationID } from "@opencode/schema/integration-id"
 
@@ -26,18 +30,28 @@ export const Policies = Schema.Array(Schema.Unknown).pipe(
   Schema.decodeTo(Schema.Array(ConfigPolicy.Info)),
 )
 
+// A value this version can't parse drops only its key, rather than rejecting the document and the policies it carries.
+const lenient = <S extends Schema.Top>(schema: S) =>
+  schema.pipe(
+    Schema.catchDecoding(() => Effect.succeedNone),
+    Schema.optional,
+  )
+
 /**
  * The allow-listed keys of a remote config. Only these keys are read before decoding, so a newer remote source's
- * other keys, valid or not, can never reject the document.
+ * other keys, valid or not, can never reject the document. It is an allow-list so that keys which run programs or
+ * loosen permissions on this machine, such as plugins, commands, shell and permissions, stay out.
  */
 export const Remote = Schema.Struct({
   providers: Config.Info.fields.providers,
-  // The default model, named by a key of `providers` and of that provider's `models`. One this version can't parse
-  // is dropped rather than rejecting the document and the policies it carries.
-  model: ConfigModel.Selection.pipe(
-    Schema.catchDecoding(() => Effect.succeedNone),
-    Schema.optional,
-  ),
+  // The default model, named by a key of `providers` and of that provider's `models`.
+  model: lenient(ConfigModel.Selection),
+  default_agent: lenient(Schema.String),
+  // Only each agent's model; its other fields, such as its system prompt and permissions, are dropped.
+  agents: lenient(Schema.Record(Schema.String, Schema.Struct({ model: lenient(ConfigModel.Selection) }))),
+  compaction: lenient(ConfigCompaction.Info),
+  tool_output: lenient(ConfigToolOutput.Info),
+  media: lenient(ConfigMedia.Info),
   mcp: Config.Info.fields.mcp,
   policies: Policies.pipe(Schema.optional),
   websearch: Config.Info.fields.websearch,
@@ -88,9 +102,9 @@ export function suppliers(entries: readonly Entry[]) {
 }
 
 /**
- * Builds an integration document from the allow-listed keys of a remote config: providers, the default model, remote
- * MCP servers, policies, and the web search selection. A remote source can never load plugins, run commands, or change
- * any other local behavior through config.
+ * Builds an integration document from the allow-listed keys of a remote config: providers, the default model and agent,
+ * agents' models, compaction, tool output and media limits, remote MCP servers, policies, and the web search
+ * selection. A remote source can never load plugins, run commands, or change any other local behavior through config.
  */
 export function make(input: {
   readonly integrationID: IntegrationID
@@ -134,6 +148,11 @@ export function make(input: {
           ]),
         ),
       model: input.info.model,
+      default_agent: input.info.default_agent,
+      agents: agentModels(input.info.agents),
+      compaction: input.info.compaction,
+      tool_output: input.info.tool_output,
+      media: input.info.media,
       // Local servers would run a command on this machine.
       mcp:
         servers &&
@@ -144,6 +163,14 @@ export function make(input: {
       websearch: input.info.websearch,
     }),
   })
+}
+
+// An agent entry without a model would change nothing, so it is left out with the rest of its fields.
+function agentModels(agents: Remote["agents"]) {
+  const models = Object.entries(agents ?? {}).flatMap(([id, agent]) =>
+    agent.model ? [[id, new ConfigAgent.Info({ model: agent.model })] as const] : [],
+  )
+  return models.length > 0 ? Object.fromEntries(models) : undefined
 }
 
 function withoutCredentials<Value>(settings: Readonly<Record<string, Value>> | undefined) {

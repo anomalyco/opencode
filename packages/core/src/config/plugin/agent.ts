@@ -7,6 +7,7 @@ import path from "path"
 import { Effect, Result, SchemaIssue, SchemaParser } from "effect"
 import { Agent } from "../../agent.js"
 import { Config } from "../../config.js"
+import { ConfigIntegration } from "../integration.js"
 import { ConfigMarkdown } from "../markdown.js"
 import { ConfigEntryObserver } from "./entry-observer.js"
 import { FSUtil } from "@opencode/util/fs-util"
@@ -72,8 +73,11 @@ export const Plugin = define({
       }
 
       for (const document of loaded.documents) {
+        // An integration's config only sets the model of an agent that exists, so it can't add an agent of its own.
+        const integrated = document instanceof ConfigIntegration.Document
         for (const [id, item] of Object.entries(document.info.agents ?? {})) {
           const agentID = Agent.ID.make(id)
+          if (integrated && editor.get(agentID) === undefined) continue
           if (item.disabled) {
             editor.remove(agentID)
             continue
