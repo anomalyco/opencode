@@ -107,6 +107,22 @@ describe("slashArgumentAutocomplete", () => {
 })
 
 describe("directoryAutocompleteSearch", () => {
+  test("splits Windows paths on the last native or forward separator", () => {
+    const search = (query: string) => directoryAutocompleteSearch(query, "D:/project", "D:/home")
+    if (path.sep === "/") {
+      expect(search("packages\\core").query).toBe("packages\\core")
+      return
+    }
+    expect(search("C:\\Windows")).toEqual({ directory: "C:\\", prefix: "C:\\", query: "Windows" })
+    expect(search("packages\\core")).toEqual({
+      directory: "D:\\project\\packages",
+      prefix: "packages\\",
+      query: "core",
+    })
+    expect(search("packages/core\\src").query).toBe("src")
+    expect(search("packages\\core/src").query).toBe("src")
+  })
+
   test("searches from home after a home prefix", () => {
     expect(directoryAutocompleteSearch("~", "/project", "/home/user")).toEqual({
       directory: "/home/user",
