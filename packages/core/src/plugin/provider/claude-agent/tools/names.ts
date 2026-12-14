@@ -16,15 +16,3 @@ export function short(name: string) {
 export function original(name: string, tools: readonly LanguageModelV3FunctionTool[]) {
   return tools.find((tool) => PREFIX + short(tool.name) === name)?.name
 }
-
-// Claude Code cuts each MCP tool description at this many characters.
-const DESCRIPTION_LIMIT = 2048
-
-export function description(tool: LanguageModelV3FunctionTool) {
-  const text = tool.description ?? ""
-  if (tool.name !== "subagent" || text.length <= DESCRIPTION_LIMIT) return text.slice(0, DESCRIPTION_LIMIT)
-  // The subagent list comes last in a long description, so move it first to keep it after the cut.
-  const agents = text.indexOf("Available subagents:")
-  if (agents === -1) return text.slice(0, DESCRIPTION_LIMIT)
-  return (text.slice(agents) + "\n\n" + text.slice(0, agents)).slice(0, DESCRIPTION_LIMIT)
-}
