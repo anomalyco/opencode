@@ -85,13 +85,16 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, c: &Compaction, piece: Piece, run: 
     }
 }
 
+type MermaidStamp = (Option<u64>, u64);
+type AsyncStamp = Option<(Option<u64>, Option<MermaidStamp>)>;
+
 #[inline(never)]
 fn hash_memo_stamp(
     c: &Compaction,
     piece: Piece,
     run: Run,
     flags: [bool; 5],
-    async_ver: Option<(Option<u64>, Option<(Option<usize>, u64)>)>,
+    async_ver: AsyncStamp,
     knobs: &rune_knobs::Knobs,
     width_bits: u32,
 ) -> u64 {

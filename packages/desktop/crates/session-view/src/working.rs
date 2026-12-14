@@ -334,7 +334,7 @@ enum HandoffNext<'a> { Keep, Idle, Active(&'a str, &'a str), Settling(&'a Landin
 
 struct SyncUpdate {
     active_sid: Option<String>, active_has_prose: bool, thought_row: bool, steady_changed: bool,
-    handoff: Option<Handoff>, landing: landings::Change, shown: Option<Option<(String, &'static str)>>,
+    handoff: Option<Handoff>, shown: Option<Option<(String, &'static str)>>,
     relabel: Option<Relabel>, next_activity: Option<Option<(String, LiveActivity)>>,
     ended_sessions: Vec<String>, started_sessions: Vec<String>,
 }
@@ -342,7 +342,7 @@ struct SyncUpdate {
 fn eval_sync<S: TimelineHost>(
     s: &S, clock: f64, active_sid: Option<&str>, active_live: bool,
     turn_info: Option<(&str, Option<&LandingOwner>, &str)>, check_tracked: bool,
-) -> Option<SyncUpdate> {
+) -> Option<(landings::Change, SyncUpdate)> {
     let w = s.working_state();
     let active_draining = active_sid.zip(turn_info.and_then(|(_, r, _)| r)).is_some_and(|(id, owner)| s.line_hold().is_draining(id, &owner.reply_id));
     let landing = w.landing_change(active_sid, turn_info, active_live || active_draining);
@@ -444,70 +444,70 @@ fn eval_sync<S: TimelineHost>(
         }),
         HandoffNext::Settled(session, run_key) => Some(Handoff::Settled { session: session.to_owned(), run_key: run_key.to_owned() }),
     };
-    Some(SyncUpdate {
+    Some((landing, SyncUpdate {
         active_sid: active_sid.map(str::to_owned),
         active_has_prose, thought_row, steady_changed, handoff,
-        landing,
         shown: (!same_words).then(|| words.map(|(id, words)| (id.to_owned(), words))),
         relabel,
         next_activity: (!same_activity).then(|| next_activity.map(|(sid, act)| (sid.to_owned(), act))),
         ended_sessions,
         started_sessions,
-    })
+    }))
 }
 
 #[inline(never)]
-fn steady_due_for(knobs: &rune_knobs::Knobs, w: &Working) -> Option<f64> {
-    if w.timing_cache.get().is_some() { return w.steady_due.get(); }
-    let steady = w.steady.borrow();
-    matches!(*steady, Steady::Settling { .. }).then(|| steady.due(Timing::of(knobs))).flatten()
+fn steady_due_cached(w: &Working) -> Option<Option<f64>> {
+    if w.timing_cache.get().is_some() { return Some(w.steady_due.get()); }
+    if matches!(*w.steady.borrow(), Steady::Settling { .. }) { None } else { Some(None) }
+}
+
+#[inline]
+fn steady_due_for<S: TimelineHost>(s: &S, w: &Working) -> Option<f64> {
+    steady_due_cached(w).unwrap_or_else(|| w.steady.borrow().due(Timing::of(s.knobs())))
 }
 
 #[inline(never)]
-fn has_due_timer_core(w: &Working, knobs: &rune_knobs::Knobs, pass: Option<f64>, now: f64) -> bool {
-    let armed_due = match w.wake.get() {
-        WakeState::Disarmed => false,
-        WakeState::Armed { due, fade_check, .. } => now + 1e-6 >= due || fade_check.is_some_and(|u| now + 1e-6 >= u),
-    };
-    armed_due
-        || steady_due_for(knobs, w).is_some_and(|u| now >= u)
-        || w.settle_deadline().is_some_and(|d| now >= d)
-        || w.fades.due(now)
-        || pass.is_some_and(|end| now >= end)
-        || crate::turns::has_due_settle(now)
+fn has_due_armed(w: &Working, now: f64) -> bool {
+    matches!(w.wake.get(), WakeState::Armed { due, fade_check, .. } if now + 1e-6 >= due || fade_check.is_some_and(|u| now + 1e-6 >= u))
 }
+
+#[inline(never)]
+fn has_due_state(w: &Working, now: f64) -> bool { w.settle_deadline().is_some_and(|d| now >= d) || w.fades.due(now) }
 
 /// True when any `Working` timer or handoff deadline (armed wake, steady label dwell, turn-end
 /// settle, fade exit, finishing sweep pass, resting landing, or row label settle) is due at `now`.
 pub fn has_due_timer<S: TimelineHost>(s: &S, now: f64) -> bool {
     let w = s.working_state();
-    has_due_timer_core(w, s.knobs(), pass_end(s, w), now) || resting_landing_due(s) || w.landings_due(s, now)
+    has_due_armed(w, now)
+        || steady_due_for(s, w).is_some_and(|u| now >= u)
+        || has_due_state(w, now)
+        || pass_end(s, w).is_some_and(|end| now >= end)
+        || resting_landing_due(s)
+        || w.landings_due(s, now)
+        || crate::turns::has_due_settle(now)
 }
 
 #[inline(never)]
-fn idle_tick_core(w: &Working, knobs: &rune_knobs::Knobs, clock: f64, pass: Option<f64>, extra_due: bool, tx: &mut rune::Tx) -> bool {
-    w.poll_clock.set(clock);
-    let (steady, leaving, settle, turns_due) = (steady_due_for(knobs, w), w.fades.leaving_until(), w.settle_deadline(), crate::turns::next_settle_due());
-    let due = extra_due
-        || steady.is_some_and(|u| clock >= u)
-        || settle.is_some_and(|d| clock >= d)
-        || leaving.is_some_and(|u| clock >= u)
-        || pass.is_some_and(|end| clock >= end)
-        || turns_due.is_some_and(|u| clock >= u);
-    if due { return false; }
-    arm_due(w, clock, min_due([leaving, pass, steady, settle, turns_due]), None, tx);
-    true
+fn idle_tick_snapshot(w: &Working) -> (Option<f64>, Option<f64>, Option<f64>) {
+    (w.fades.leaving_until(), w.settle_deadline(), crate::turns::next_settle_due())
 }
+
+#[inline(never)]
+fn idle_tick_arm(w: &Working, clock: f64, dues: [Option<f64>; 5], tx: &mut rune::Tx) -> bool { arm_due(w, clock, min_due(dues), None, tx); true }
 
 /// Fast path when all host state inputs to [`sync`] are unchanged: updates `poll_clock`, arms
 /// `tx` for pending timers, and returns `true` when no deadline or post-turn drip drain is due.
 pub fn idle_tick<S: TimelineHost>(s: &S, tx: &mut rune::Tx) -> bool {
     let (clock, w) = (s.clock(), s.working_state());
+    w.poll_clock.set(clock);
     let active_live = s.active_session_id().is_some_and(|id| w.since.contains_key(id));
-    let extra_due = (!active_live && (s.line_hold().next_wake_due().is_some() || matches!(w.handoff, Handoff::Active { .. })))
-        || resting_landing_due(s)
-        || w.landings_due(s, clock);
-    idle_tick_core(w, s.knobs(), clock, pass_end(s, w), extra_due, tx)
+    let (steady, (leaving, settle, turns_due), pass) = (steady_due_for(s, w), idle_tick_snapshot(w), pass_end(s, w));
+    let due = steady.is_some_and(|u| clock >= u) || settle.is_some_and(|d| clock >= d)
+        || (!active_live && (s.line_hold().next_wake_due().is_some() || matches!(w.handoff, Handoff::Active { .. })))
+        || leaving.is_some_and(|u| clock >= u) || pass.is_some_and(|end| clock >= end)
+        || resting_landing_due(s) || w.landings_due(s, clock) || turns_due.is_some_and(|u| clock >= u);
+    if due { return false; }
+    idle_tick_arm(w, clock, [leaving, pass, steady, settle, turns_due], tx)
 }
 
 /// Like [`sync`], when the host already verified that no tracked session's liveness changed.
@@ -541,7 +541,7 @@ fn sync_with<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx, check_tracked: bool)
         Some(sid) => read_turn_info(sr, sid, |info| eval_sync(sr, clock, active_sid, active_live, info, check_tracked)),
         None => eval_sync(sr, clock, active_sid, active_live, None, check_tracked),
     };
-    let Some(update) = update else {
+    let Some((landing, update)) = update else {
         if labels_settled {
             let active = active_sid.map(str::to_owned);
             let w = s.working_state_mut();
@@ -552,7 +552,7 @@ fn sync_with<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx, check_tracked: bool)
     };
     let thought_row = update.thought_row;
     let mut working = std::mem::take(s.working_state_mut());
-    let sealed = working.advance_landings(s, clock, update.landing);
+    let sealed = working.advance_landings(s, clock, landing);
     let settled_offscreen = (update.handoff.is_some() || sealed) && match update.handoff.as_ref().unwrap_or(&working.handoff) {
         Handoff::Settled { session, .. } => !s.ends().at_end(session) && !s.run_state(session).stopped(),
         _ => false,
@@ -679,7 +679,7 @@ fn min_due(vals: [Option<f64>; 5]) -> Option<f64> {
 
 fn arm_with<S: TimelineHost>(s: &S, clock: f64, fade_due: Option<f64>, tx: &mut rune::Tx) {
     let w = s.working_state();
-    let due = min_due([w.fades.leaving_until(), pass_end(s, w), steady_due_for(s.knobs(), w), w.settle_deadline(), crate::turns::next_settle_due()]);
+    let due = min_due([w.fades.leaving_until(), pass_end(s, w), steady_due_for(s, w), w.settle_deadline(), crate::turns::next_settle_due()]);
     arm_due(w, clock, due, fade_due, tx);
 }
 
@@ -745,8 +745,6 @@ pub const COPY: f32 = 20.0;
 pub const COPY_GLYPH: f32 = 14.0;
 pub const COPY_AT: (f32, f32) = (-2.0, 8.0);
 
-struct SheenSpec { is_live: bool, intensity: f32, since: Option<f64>, relabeled: Relabel, old_band: Option<Band>, word_band: Band }
-
 #[inline(never)]
 fn label_base(p: &Pal, words: &str, on: bool, is_live: bool, quiet: bool) -> (El, rune::TextStyle) {
     let (weak, strong) = colors(p);
@@ -755,29 +753,30 @@ fn label_base(p: &Pal, words: &str, on: bool, is_live: bool, quiet: bool) -> (El
 }
 
 #[inline(never)]
-fn label_sheen(p: &Pal, base: El, font: rune::TextStyle, words: &str, sp: SheenSpec) -> El {
+fn finishing_pass_for(words: &str, since: Option<f64>, relabeled: Relabel, old_band: Option<Band>) -> Option<(Band, f64, f32, f64)> {
+    let (Relabel::Finishing { at, band, .. }, Some(was)) = (relabeled, old_band) else { return None };
+    let origin = since?;
+    let pass = ((at - origin) / was.period).floor();
+    let end = origin + (pass + 1.0) * was.period;
+    Some((finishing(was, band, width(words), origin, at), at, pass_phase(at, origin, was.period), end - at))
+}
+
+#[inline(never)]
+fn label_sheen_finishing(p: &Pal, base: El, font: rune::TextStyle, words: &str, fp: (Band, f64, f32, f64), opts: (bool, f32, f64)) -> El {
+    let ((b, at, p_at, rem), (is_live, intensity, origin)) = (fp, opts);
     let (weak, strong) = colors(p);
-    let origin = sp.since.unwrap_or_default();
-    let run = Run { since: origin, now: origin };
-    let finishing_pass = match (sp.relabeled, sp.old_band, sp.since) {
-        (Relabel::Finishing { at, band, .. }, Some(was), Some(_)) => {
-            let pass = ((at - run.since) / was.period).floor();
-            let end = run.since + (pass + 1.0) * was.period;
-            Some((finishing(was, band, width(words), run.since, at), at, pass_phase(at, run.since, was.period), end - at))
-        }
-        _ => None,
-    };
-    if !sp.is_live && finishing_pass.is_none() && sp.since.is_some() { return base; }
-    let lit = weak.mix(strong, sp.intensity);
-    if let Some((b, at, p_at, rem)) = finishing_pass {
-        if !rem.is_finite() || rem <= 1e-3 {
-            return if sp.is_live { base.child(sheen(run, words, font, lit, b)) } else { base };
-        }
-        let here = b.x0 + p_at * (b.x1 - b.x0);
-        let key = format!("sheen-fin-{:x}", at.to_bits());
-        return base.child(sheen_slide(&key, words, font, lit, Band { x0: here, period: rem, ..b }, 0.0, Some(1)));
+    let lit = weak.mix(strong, intensity);
+    if !rem.is_finite() || rem <= 1e-3 {
+        return if is_live { base.child(sheen(Run { since: origin, now: origin }, words, font, lit, b)) } else { base };
     }
-    base.child(sheen(run, words, font, lit, sp.word_band))
+    let key = format!("sheen-fin-{:x}", at.to_bits());
+    base.child(sheen_slide(&key, words, font, lit, Band { x0: b.x0 + p_at * (b.x1 - b.x0), period: rem, ..b }, 0.0, Some(1)))
+}
+
+#[inline(never)]
+fn label_sheen_steady(p: &Pal, base: El, font: rune::TextStyle, words: &str, intensity: f32, origin: f64, word_band: Band) -> El {
+    let (weak, strong) = colors(p);
+    base.child(sheen(Run { since: origin, now: origin }, words, font, weak.mix(strong, intensity), word_band))
 }
 
 fn label_str<S: TimelineHost>(s: &S, p: &Pal, session: &str, on: bool, is_live: bool, words: &str) -> El {
@@ -787,7 +786,11 @@ fn label_str<S: TimelineHost>(s: &S, p: &Pal, session: &str, on: bool, is_live: 
     let wstate = s.working_state();
     let since = wstate.since.get(session).copied();
     let relabeled = if s.active_session_id() == Some(session) { wstate.relabeled } else { Relabel::Steady };
-    let old_band = match relabeled { Relabel::Finishing { old, .. } if since.is_some() => Some(band_of(s, old)), _ => None };
-    let word_band = band_of(s, words);
-    label_sheen(p, base, font, words, SheenSpec { is_live, intensity: s.knobs().get(&WORKING_INTENSITY), since, relabeled, old_band, word_band })
+    let old_band = match relabeled { Relabel::Finishing { old, .. } => Some(band_of(s, old)), Relabel::Steady => None };
+    let fp = finishing_pass_for(words, since, relabeled, old_band);
+    if !is_live && fp.is_none() && since.is_some() { return base; }
+    let intensity = s.knobs().get(&WORKING_INTENSITY);
+    let origin = since.unwrap_or_default();
+    if let Some(fp) = fp { return label_sheen_finishing(p, base, font, words, fp, (is_live, intensity, origin)); }
+    label_sheen_steady(p, base, font, words, intensity, origin, band_of(s, words))
 }

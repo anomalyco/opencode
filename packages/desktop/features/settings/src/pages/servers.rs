@@ -201,8 +201,9 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     let sections = if single {
         match servers.first() {
             Some(own) => {
+                let conn = connection_row(s, p, own, false);
                 let shells = own.availability.pages_connection().is_some().then(|| shell_row(s, p, own, "settings-shell"));
-                servers_single_sections(p, connection_row(s, p, own, false), shells)
+                servers_single_sections(p, conn, shells)
             }
             None => Vec::new(),
         }

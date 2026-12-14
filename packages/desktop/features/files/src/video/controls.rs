@@ -170,7 +170,7 @@ pub fn fullscreen_overlay<H: FilesHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) ->
     let picture = fullscreen_picture_face(v, controls_el)
         .on_press(move |s: &mut H, tx: &mut Tx| on_stage_press(s, &press_sid, &press_path, tx));
     let stage = fullscreen_stage_shell(p, path, picture, loading)
-        .modal_tx(false, |s: &mut H, tx: &mut Tx| exit_fullscreen(s, tx))
+        .modal_tx(false, |s: &mut H, tx: &mut Tx| { exit_fullscreen(s, tx); })
         .on_pointer_move_local(move |s: &mut H, _, tx| on_stage_pointer_move(s, &move_sid, &move_path, tx))
         .on_hover_change(move |s: &mut H, inside, tx| on_stage_hover_change(s, &hover_sid, &hover_path, inside, tx));
     vec![stage]
@@ -376,7 +376,7 @@ fn expand_button_face(shown: bool) -> El {
 /// that darkens to `rgb(0 0 0 / 0.55)` under the pointer and the white `outline-expand` glyph.
 fn expand_button<H: FilesHost + 'static>(sid: &str, path: &str, shown: bool) -> El {
     let (sid, path) = (sid.to_owned(), path.to_owned());
-    expand_button_face(shown).on_press(move |s: &mut H, tx: &mut Tx| enter_fullscreen(s, &sid, &path, tx))
+    expand_button_face(shown).on_press(move |s: &mut H, tx: &mut Tx| { enter_fullscreen(s, &sid, &path, tx); })
 }
 
 #[inline(never)]
@@ -393,7 +393,7 @@ fn exit_fullscreen_button_face() -> El {
 
 /// Exit full-screen control sitting in the fullscreen slot between mute and the overflow menu.
 fn exit_fullscreen_button<H: FilesHost + 'static>() -> El {
-    exit_fullscreen_button_face().on_press(|s: &mut H, tx: &mut Tx| exit_fullscreen(s, tx))
+    exit_fullscreen_button_face().on_press(|s: &mut H, tx: &mut Tx| { exit_fullscreen(s, tx); })
 }
 
 static EXIT_FULLSCREEN: Icon = Icon {

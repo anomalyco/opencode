@@ -370,7 +370,7 @@ pub fn open_tail_secs(k: &Knobs) -> f64 {
 }
 
 #[inline(never)]
-fn apply_tail_effect(ends: &crate::follow::Ends, active_sid: Option<&str>, tx: Option<&mut Tx>, effect: Effect) {
+fn apply_tail_effect(ends: &crate::jump::Ends, active_sid: Option<&str>, tx: Option<&mut Tx>, effect: Effect) {
     match effect {
         Effect::WakeAt(_) => {}
         Effect::StartTail { session, group } => ends.recall.marks(&session).start_group_contact(&group),
@@ -436,7 +436,7 @@ pub fn springing<S: TimelineHost>(s: &S) -> bool {
 }
 
 #[inline(never)]
-fn travel_in(ends: &crate::follow::Ends, active_id: Option<&str>, row: &str, hint: f32) -> f32 {
+fn travel_in(ends: &crate::jump::Ends, active_id: Option<&str>, row: &str, hint: f32) -> f32 {
     let Some(marks) = active_id.and_then(|id| ends.recall.get(id)) else { return hint };
     let head = if row.starts_with("cmp-") { marks.header_height(&format!("{row}/bar")).unwrap_or(crate::compaction::WORDS) } else { 28.0 };
     // Less the header the row keeps while shut (`bar`'s drawn `over + WORDS + under`, else 28 pt).
@@ -449,12 +449,12 @@ fn travel_in(ends: &crate::follow::Ends, active_id: Option<&str>, row: &str, hin
 fn sticky_header(row: &str, header: &str) -> bool { header != row && header.contains('/') }
 
 #[inline(never)]
-fn sticky_header_stuck_in(ends: &crate::follow::Ends, active_id: Option<&str>, row: &str, header: &str) -> bool {
+fn sticky_header_stuck_in(ends: &crate::jump::Ends, active_id: Option<&str>, row: &str, header: &str) -> bool {
     sticky_header(row, header) && active_id.and_then(|id| ends.recall.get(id)).is_some_and(|m| m.is_header_stuck(header))
 }
 
 #[inline(never)]
-fn sweeps_end_metrics(ends: &crate::follow::Ends, id: &str, row: &str, hint: f32) -> (f32, Option<f32>) {
+fn sweeps_end_metrics(ends: &crate::jump::Ends, id: &str, row: &str, hint: f32) -> (f32, Option<f32>) {
     (travel_in(ends, Some(id), row, hint), ends.recall.get(id).and_then(|m| m.scrolled_above()))
 }
 
@@ -617,7 +617,7 @@ pub fn set_instant<S: TimelineHost>(key: String, default_open: bool, hold: Strin
 /// `hold_at_end` asks Rune's `fold_hidden_above` + `give_way` to cut offscreen height above a
 /// stuck header; scrolled up, `follow::step`.
 #[inline(never)]
-fn step_follow_disclosure(ends: &mut crate::follow::Ends, tx: &mut Tx, id: Option<&str>, opening: bool, row: &str, header: &str) {
+fn step_follow_disclosure(ends: &mut crate::jump::Ends, tx: &mut Tx, id: Option<&str>, opening: bool, row: &str, header: &str) {
     if let Some(crate::follow::Effect::Keep(key)) = ends.step(id, crate::follow::Event::Disclosure { opening, row, header }) {
         tx.keep_on_screen(key);
     }
@@ -759,7 +759,7 @@ pub fn collapse_group<S: TimelineHost>(key: String) -> impl Fn(&mut S, &mut Tx) 
 }
 
 #[inline(never)]
-fn poll_check_due(expanded: &Disclosures, ends: &crate::follow::Ends, now: f64, tx: &mut Tx) -> bool {
+fn poll_check_due(expanded: &Disclosures, ends: &crate::jump::Ends, now: f64, tx: &mut Tx) -> bool {
     let Some(due) = expanded.next_due() else {
         expanded.3.sync_wake(Some(now), None, tx);
         return false;

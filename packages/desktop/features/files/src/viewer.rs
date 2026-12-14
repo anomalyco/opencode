@@ -139,6 +139,7 @@ pub fn files_main<H: FilesHost + PopupHost + 'static>(
     let wrap_on = doc.is_some_and(|d| d.wrap());
     let find_on = doc.is_some_and(|d| d.find_open());
     let crumb = files_crumb(p, path, proj_title, sidebar_open, doc, rendered);
+    let meta = media_meta(s, ws, path);
 
     let at = |f: fn(&mut dyn FilesHost, &str, &str, &mut Tx)| {
         let (sid, path) = (session_id.to_owned(), path.to_owned());
@@ -178,7 +179,7 @@ pub fn files_main<H: FilesHost + PopupHost + 'static>(
         actions.push(open_in);
     }
     let content = code_area_on(s, p, session_id, ws, path, false, notes, Route::NarrowFiles);
-    files_main_frame(p, sidebar_open, crumb, media_meta(s, ws, path), actions, content)
+    files_main_frame(p, sidebar_open, crumb, meta, actions, content)
 }
 
 /// Alias for [`code_area`]: renders the open file view with optional line comments `notes`.

@@ -205,7 +205,6 @@ pub(super) fn focus_in_options(focused: Option<&str>) -> bool {
 
 #[inline(never)]
 fn initial_focus_in(d: &Dock, f: &Form, is_classic: bool) -> String {
-    if d.is_minimized(&f.id) { return "q-minimize".to_owned(); }
     let (tab, _) = place_in(d, f);
     let n = rows(&f.fields[tab]).len();
     if is_classic {
@@ -219,7 +218,9 @@ fn initial_focus_in(d: &Dock, f: &Form, is_classic: bool) -> String {
 
 /// Element key taking focus when the dock opens (`land()`, `session-question-dock-classic.tsx:299-305`).
 pub fn initial_focus<S: DockHost>(s: &S) -> String {
-    asking(s).map_or_else(|| "q-opt-0".to_owned(), |f| initial_focus_in(s.dock(), &f, classic(s)))
+    let Some(f) = asking(s) else { return "q-opt-0".to_owned() };
+    if s.dock().is_minimized(&f.id) { return "q-minimize".to_owned(); }
+    initial_focus_in(s.dock(), &f, classic(s))
 }
 
 pub(super) fn focused_option(focused: Option<&str>, n: usize, has_custom: bool) -> Option<usize> {
@@ -631,9 +632,13 @@ fn stop_typing_in(d: &mut Dock, f: &Form, tab: usize) {
 pub(super) fn stop_typing<S: DockHost>(s: &mut S, f: &Form, tab: usize) { stop_typing_in(s.dock_mut(), f, tab); }
 
 #[inline(never)]
-fn select_in(d: &mut Dock, f: &Form, tab: usize, i: usize, is_classic: bool) {
-    let Some((value, ..)) = rows(&f.fields[tab]).into_iter().nth(i) else { return };
-    let (k, clear_typed) = (f.key(tab), !is_classic && !f.multi(tab));
+fn option_value(f: &Form, tab: usize, i: usize) -> Option<String> {
+    rows(&f.fields[tab]).into_iter().nth(i).map(|(value, ..)| value)
+}
+
+#[inline(never)]
+fn select_in(d: &mut Dock, f: &Form, tab: usize, value: String, clear_typed: bool) {
+    let k = f.key(tab);
     if f.multi(tab) {
         stop_typing_in(d, f, tab);
         let picks = ensure_dock(d, f).picks.entry(k).or_default();
@@ -652,8 +657,9 @@ fn select_in(d: &mut Dock, f: &Form, tab: usize, i: usize, is_classic: bool) {
 
 pub(super) fn select<S: DockHost>(s: &mut S, f: &Form, tab: usize, i: usize) {
     if busy(s, f) { return; }
-    let is_classic = classic(s);
-    select_in(s.dock_mut(), f, tab, i, is_classic);
+    let Some(value) = option_value(f, tab, i) else { return };
+    let clear_typed = !classic(s) && !f.multi(tab);
+    select_in(s.dock_mut(), f, tab, value, clear_typed);
 }
 
 pub(super) fn start_typing<S: DockHost>(s: &mut S, f: &Form, tab: usize) {
