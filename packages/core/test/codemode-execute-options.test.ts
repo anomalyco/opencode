@@ -256,7 +256,7 @@ describe("execute timeout and background", () => {
           },
           { mode: { full: true, agents: false }, services: Context.empty() as never },
         )
-      for (const code of ["const x: string = 1", "return (", "   "]) {
+      for (const code of ["enum E { A }", "return (", "   "]) {
         const foreground = yield* run({ code })
         const result = yield* run({ code, background: true }).pipe(Effect.provideService(CodeModeJob.Current, h.run))
         expect(result.metadata?.jobID).toBeUndefined()
