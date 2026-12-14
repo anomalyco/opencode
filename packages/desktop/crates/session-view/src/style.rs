@@ -138,7 +138,6 @@ pub(crate) fn reasoning_in_row<S: TimelineHost>(s: &S, p: &Pal, key: &str, row_k
     let closing = closing && has_details;
     let thinking_word = opencode_i18n::t!("ui.sessionTurn.status.thinking");
     let thought_word = opencode_i18n::t!("ui.message.thought");
-    let title = if streaming { crate::working::shimmer(s, p, thinking_word, UI) } else { text(thought_word).font(UI).color(p.muted) };
     // Extract the latest completed thought summary heading (`message-content.tsx:917`,
     // `reasoningHeading`) while shut (`!open`): shown via `heading_row` in `p.muted` beside
     // shimmering "Thinking" while streaming and kept under the same drum key beside "Thought"
@@ -160,14 +159,25 @@ pub(crate) fn reasoning_in_row<S: TimelineHost>(s: &S, p: &Pal, key: &str, row_k
     // Its words as official's trigger names itself from them, "Thought 4s": the texts below are
     // nothing new for a reader. Keep the heading drum mounted across open/close on `SLIDE`
     // (`tail::status_row`) so its clipped width leads `▾` instead of leaving a fading duplicate.
-    let sw_quiet = s.software_decorative_reduced();
-    let quiet = s.reduced_motion() || sw_quiet;
+    let quiet = s.reduced_motion() || s.software_decorative_reduced();
     let mut trigger = row()
         .key("trigger").label(label).busy(streaming).w_full().min_w(0.0).h(28.0).gap(0.0).center_y().radius(4.0);
-    if !sw_quiet {
+    if !quiet {
         trigger = trigger.animate_layout().animated_changes().motion(opencode_ui::roll::SLIDE);
     }
-    trigger = trigger.child(title.key(if streaming { "thinking" } else { "thought" }));
+    // Roll only the status word. The neighboring heading retains its face and baseline.
+    let word = if streaming { thinking_word } else { thought_word };
+    let title = opencode_ui::drum::Drum::new(format!("thought/{key}"), word, UI, p.muted)
+        .pad_y(TRIGGER_INSET).edge_x(6.0).reduced(quiet)
+        .face(&|words, active| {
+            if streaming && active {
+                crate::working::shimmer(s, p, words, UI)
+            } else {
+                row().child(text(words.to_owned()).key("label").font(UI).color(p.muted))
+            }
+        })
+        .build();
+    trigger = trigger.child(title.key("thought"));
     if raw_heading.is_some() || duration.is_some() {
         let secondary = match (open, raw_heading.as_deref(), duration.as_deref()) {
             (false, Some(head), Some(took)) if long_duration => format!("{head}\t\u{00b7} {took}"),
