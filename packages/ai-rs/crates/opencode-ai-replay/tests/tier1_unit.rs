@@ -616,7 +616,7 @@ fn cohere_keeps_images_in_their_original_tool_results() {
             {"role": "tool", "tool_call_id": "second", "content": [{"type": "image_url", "image_url": {"url": url}}]}
         ])
     );
-    let error = compiler()
+    let audio = compiler()
         .compile_request(&Request::messages(
             model,
             [tool(
@@ -624,28 +624,28 @@ fn cohere_keeps_images_in_their_original_tool_results() {
                 vec![file("data:audio/wav;base64,Zm9v", "audio/wav")],
             )],
         ))
-        .unwrap_err();
-    assert!(matches!(
-        error.reason(),
-        AiErrorReason::InvalidRequest { .. }
-    ));
+        .unwrap();
+    assert_eq!(
+        audio.body["messages"][0]["content"],
+        "ERROR: Cannot read audio (this API does not support audio/wav input). Inform the user."
+    );
 }
 
 #[test]
 fn cohere_validates_media_and_thinking_budget() {
     let prov = cohere::Cohere::from_env().api_key("fixture");
-    let bad_media = compiler()
+    let audio = compiler()
         .compile_request(&Request::messages(
             prov.model("command-a-03-2025"),
             [Message::user_parts([UserContentPart::Media(
                 MediaPart::new(MediaAsset::from_base64("Zm9v", "audio/wav")),
             )])],
         ))
-        .unwrap_err();
-    assert!(matches!(
-        bad_media.reason(),
-        AiErrorReason::InvalidRequest { .. }
-    ));
+        .unwrap();
+    assert_eq!(
+        audio.body["messages"][0]["content"][0]["text"],
+        "ERROR: Cannot read audio (this API does not support audio/wav input). Inform the user."
+    );
 
     let bad_budget = compiler()
         .compile_request(

@@ -1,13 +1,30 @@
 import { describe, expect, test } from "bun:test"
 import path from "node:path"
-import { Message, ToolMessage, ToolResultPart, Media, UserMessage, TextPart } from "@opencode/ai/effect"
-import { boundMedia, unsupportedParts } from "@opencode/core/session/model-request"
+import {
+  type LanguageModel,
+  Message,
+  ToolMessage,
+  ToolResultPart,
+  Media,
+  UserMessage,
+  TextPart,
+} from "@opencode/ai/effect"
+import { anthropic, google, openai, xai } from "@opencode/ai/providers"
+import { boundMedia, mediaRequest } from "@opencode/core/session/model-request"
 
 const capabilities = (input: string[]) => ({ tools: true, input, output: ["text"] })
 
-describe("SessionModelRequest.unsupportedParts", () => {
+const responses = openai().model("fixture")
+const grok = xai().model("fixture")
+const prepare = (
+  messages: readonly Message[],
+  caps: ReturnType<typeof capabilities>,
+  model: LanguageModel = responses,
+) => mediaRequest({ model: { model, capabilities: caps }, messages }).messages
+
+describe("SessionModelRequest.mediaRequest", () => {
   test("replaces unsupported user media with a visible error", () => {
-    const messages = unsupportedParts(
+    const messages = prepare(
       [
         Message.user([
           TextPart.make("Describe these files"),
@@ -26,7 +43,7 @@ describe("SessionModelRequest.unsupportedParts", () => {
   })
 
   test("replaces unsupported media nested in tool results", () => {
-    const messages = unsupportedParts(
+    const messages = prepare(
       [
         Message.tool(
           ToolResultPart.make({
@@ -61,7 +78,7 @@ describe("SessionModelRequest.unsupportedParts", () => {
   })
 
   test("classifies stored media by its bare type, ignoring case and parameters", () => {
-    const messages = unsupportedParts(
+    const messages = prepare(
       [
         Message.tool(
           ToolResultPart.make({
@@ -125,11 +142,11 @@ describe("SessionModelRequest.unsupportedParts", () => {
         }),
       ),
     ]
-    const result = unsupportedParts(messages, capabilities(["text", "image"]), "xai")
+    const result = prepare(messages, capabilities(["text", "image"]), grok)
 
     expect(result[0]?.content).toEqual([
       ...user,
-      TextPart.make('ERROR: Cannot read "d.gif" (this model does not support image/gif input). Inform the user.'),
+      TextPart.make('ERROR: Cannot read "d.gif" (this API does not support image/gif input). Inform the user.'),
     ])
     expect(result[1]?.content[0]).toMatchObject({
       type: "tool-result",
@@ -139,12 +156,12 @@ describe("SessionModelRequest.unsupportedParts", () => {
           { type: "text", text: "Image read successfully" },
           {
             type: "text",
-            text: 'ERROR: Cannot read "e.gif" (this model does not support image/gif input). Inform the user.',
+            text: 'ERROR: Cannot read "e.gif" (this API does not support image/gif input). Inform the user.',
           },
         ],
       },
     })
-    expect(unsupportedParts(messages, capabilities(["text", "image"]), "openai")).toEqual(messages)
+    expect(prepare(messages, capabilities(["text", "image"]))).toEqual(messages)
   })
 
   test("replaces PDFs that need a password and keeps permissions-only ones", async () => {
@@ -155,7 +172,7 @@ describe("SessionModelRequest.unsupportedParts", () => {
       media: Media.base64(await pdf("owner-rc4"), "application/pdf"),
       filename: "terms.pdf",
     }
-    const result = unsupportedParts(
+    const result = prepare(
       [
         Message.user([
           { type: "media", media: Media.base64(await pdf("user-rc4"), "application/pdf"), filename: "statement.pdf" },
@@ -215,7 +232,7 @@ describe("SessionModelRequest.unsupportedParts", () => {
         }),
       ),
     ]
-    const result = unsupportedParts(messages, capabilities(["text", "image"]))
+    const result = prepare(messages, capabilities(["text", "image"]))
     expect(result).toHaveLength(messages.length)
     result.forEach((message, index) => expect(message).toBe(messages[index]))
   })
@@ -242,7 +259,7 @@ describe("SessionModelRequest.unsupportedParts", () => {
     })
     const untouched = ToolResultPart.make({ id: "call_3", name: "read", result: "done" })
     const unsupported = Message.make({ role: "tool", content: [tool, untouched] })
-    const result = unsupportedParts([text, supported, unsupported], capabilities(["text"]))
+    const result = prepare([text, supported, unsupported], capabilities(["text"]))
 
     expect(result[0]).toBe(text)
     expect(result[1]).toBe(supported)
@@ -304,12 +321,12 @@ describe("SessionModelRequest.unsupportedParts", () => {
     const bmpMsg = [
       Message.user({ type: "media", media: Media.base64(bmp.toString("base64"), "image/bmp"), filename: "ok.bmp" }),
     ]
-    expect(unsupportedParts(bmpMsg, capabilities(["text", "image/bmp"]))[0]).toBe(bmpMsg[0])
+    expect(prepare(bmpMsg, capabilities(["text", "image/bmp"]))[0]).toBe(bmpMsg[0])
 
-    const result = unsupportedParts(messages, accepts, "xai")
+    const result = prepare(messages, accepts, grok)
     expect(result[0]?.content).toMatchObject([
       { type: "media", filename: "photo.png", media: { mediaType: "image/jpeg" } },
-      TextPart.make('ERROR: Cannot read "anim.png" (this model does not support image/gif input). Inform the user.'),
+      TextPart.make('ERROR: Cannot read "anim.png" (this API does not support image/gif input). Inform the user.'),
       TextPart.make('ERROR: Cannot read "empty.png" (the image data is empty or not valid base64). Inform the user.'),
       TextPart.make('ERROR: Cannot read "bad.png" (the image data is empty or not valid base64). Inform the user.'),
     ])
@@ -329,8 +346,8 @@ describe("SessionModelRequest.unsupportedParts", () => {
   })
 })
 
-describe("SessionModelRequest.unsupportedParts audio and video", () => {
-  test("refuses audio and video on protocols that cannot carry them, even when the model lists them", () => {
+describe("SessionModelRequest.mediaRequest audio and video", () => {
+  test("preserves media the protocol can encode and marks unsupported formats", () => {
     const messages = [
       Message.user([
         { type: "media", media: Media.base64("AAAA", "audio/wav"), filename: "clip.wav" },
@@ -339,22 +356,34 @@ describe("SessionModelRequest.unsupportedParts audio and video", () => {
     ]
     const accepts = capabilities(["text", "audio", "video"])
 
-    expect(unsupportedParts(messages, accepts, "google", "generate-content")).toEqual(messages)
-    expect(unsupportedParts(messages, accepts, "openrouter", "chat-completions")[0]?.content).toEqual([
-      TextPart.make('ERROR: Cannot read "clip.wav" (this model does not support audio input). Inform the user.'),
-      TextPart.make('ERROR: Cannot read "clip.mp4" (this model does not support video input). Inform the user.'),
+    expect(prepare(messages, accepts, responses)).toEqual(messages)
+    expect(prepare(messages, accepts, google().model("fixture"))).toEqual(messages)
+    expect(prepare(messages, accepts, openai().model("fixture", { api: "chat-completions" }))).toEqual(messages)
+    expect(prepare(messages, accepts, anthropic().model("fixture"))[0]?.content).toEqual([
+      TextPart.make('ERROR: Cannot read "clip.wav" (this API does not support audio/wav input). Inform the user.'),
+      messages[0].content[1],
     ])
+  })
+
+  test("an unsupported fifth attachment cannot evict four sendable audio clips", () => {
+    const clips = Array.from({ length: 4 }, () =>
+      Message.user({ type: "media", media: Media.base64("AAAA", "audio/wav") }),
+    )
+    const video = Message.user({ type: "media", media: Media.base64("AAAA", "video/mp4") })
+    const sent = prepare([...clips, video], capabilities(["text", "audio"]))
+    expect(sent.slice(0, 4)).toEqual(clips)
+    expect(sent[4]?.content[0]).toMatchObject({ type: "text", text: expect.stringContaining("does not support video") })
   })
 
   test("carries audio but not video on Responses, as the model's modalities allow", () => {
     const audio = Message.user({ type: "media", media: Media.base64("AAAA", "audio/wav"), filename: "clip.wav" })
     const video = Message.user({ type: "media", media: Media.base64("AAAA", "video/mp4"), filename: "clip.mp4" })
 
-    expect(unsupportedParts([audio], capabilities(["text", "audio/wav"]), "openai", "responses")[0]).toBe(audio)
-    expect(unsupportedParts([audio], capabilities(["text", "image"]), "openai", "responses")[0]?.content).toEqual([
+    expect(prepare([audio], capabilities(["text", "audio/wav"]))[0]).toBe(audio)
+    expect(prepare([audio], capabilities(["text", "image"]))[0]?.content).toEqual([
       TextPart.make('ERROR: Cannot read "clip.wav" (this model does not support audio input). Inform the user.'),
     ])
-    expect(unsupportedParts([video], capabilities(["text", "video"]), "openai", "responses")[0]?.content).toEqual([
+    expect(prepare([video], capabilities(["text", "audio"]))[0]?.content).toEqual([
       TextPart.make('ERROR: Cannot read "clip.mp4" (this model does not support video input). Inform the user.'),
     ])
   })

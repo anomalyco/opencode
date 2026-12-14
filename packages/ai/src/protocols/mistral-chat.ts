@@ -719,6 +719,7 @@ const finishEvents = Effect.fnUntraced(function* (state: ParserState) {
 export const nativeKeys = Object.keys(MistralOptions.fields)
 
 export const protocol = Protocol.make({
+  supportsMedia: (mime) => !mime.startsWith("video/"),
   id: ADAPTER,
   body: { from: fromRequest },
   nativeKeys,

@@ -10,6 +10,7 @@ use serde_json::{Map, Value};
 
 use crate::client::{Client, RunOptions};
 use crate::error::{AiError, AiErrorReason, ProviderProblem, Result};
+use crate::input_media::input_media;
 use crate::protocols::prepare::{fold_tools, tools_update};
 use crate::response::ResponseFold;
 use crate::schema::events::{
@@ -222,9 +223,11 @@ fn advance_request(
         }),
         other => other,
     };
-    request
-        .messages
-        .extend(step_messages(response, calls, results));
+    request.messages.extend(
+        step_messages(response, calls, results)
+            .into_iter()
+            .map(|message| input_media(&request.model, message)),
+    );
     request
 }
 

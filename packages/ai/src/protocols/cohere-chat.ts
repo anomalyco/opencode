@@ -325,6 +325,7 @@ const step = Effect.fnUntraced(function* (state: State, event: Event) {
 })
 
 export const protocol = Protocol.make({
+  supportsMedia: (mime) => mime.startsWith("image/"),
   id: ADAPTER,
   body: { from: fromRequest },
   nativeKeys: Object.keys(Options.fields),

@@ -1219,6 +1219,10 @@ const composed = Effect.gen(function* () {
 })
 ```
 
+Language requests keep supported attachments and replace known unsupported images, PDFs, audio and video with a text notice.
+This also applies to tool results added by `ai.loop`. Keep the original messages to replay them with a different model.
+Malformed sources such as local file URLs still fail.
+
 `Media.ref(provider, id)` represents provider file handles such as OpenAI file IDs or Gemini Files URIs; routes
 only forward refs that belong to their own provider (OpenAI, xAI, and Gemini images accept them). No shipped route
 returns a ref yet, and `ai.bytes` / `ai.materialize` on a ref fail by design. Empty or omitted `images` uses

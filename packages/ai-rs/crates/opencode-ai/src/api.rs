@@ -130,6 +130,11 @@ pub(crate) trait LanguageProtocol: Send + Sync + 'static {
     /// Stable protocol identifier (e.g. `"openai-chat"`, `"openai-responses"`, `"anthropic-messages"`).
     fn id(&self) -> &'static str;
 
+    /// Known restrictions on image, PDF, audio and video inputs.
+    fn supports_media(&self, _mime: &str) -> bool {
+        true
+    }
+
     /// Default endpoint path appended to `base_url` (e.g. `"/chat/completions"`).
     fn path(&self) -> &'static str;
 

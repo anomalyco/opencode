@@ -151,30 +151,17 @@ const mimeToModality = (mime: string) => {
   if (mime === "application/pdf") return "pdf"
 }
 
-// xAI rejects any other image type (e.g. GIF) with invalid_image, and the stored image would fail every later turn.
-const XAI_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp"])
-
-// Which APIs can carry audio and video at all; whether a model accepts them comes from its input modalities. Other
-// APIs reject them, even for a model that lists the modality (e.g. a Gemini model behind an OpenAI Chat-compatible route).
-const AUDIO_APIS = new Set(["generate-content", "interactions", "responses"])
-const VIDEO_APIS = new Set(["generate-content", "interactions"])
-
 type MediaUpdate = string | { readonly mime: string } | undefined
 
-const unsupportedMedia = (
-  media: {
-    readonly mime: string
-    readonly name: string | undefined
-    readonly inline:
-      | { readonly kind: "base64"; readonly data: string }
-      | { readonly kind: "bytes"; readonly data: Uint8Array }
-      | undefined
-    readonly data: () => Uint8Array | undefined
-  },
-  capabilities: Model.Capabilities,
-  provider: string | undefined,
-  api: string | undefined,
-): MediaUpdate => {
+const repairMedia = (media: {
+  readonly mime: string
+  readonly name: string | undefined
+  readonly inline:
+    | { readonly kind: "base64"; readonly data: string }
+    | { readonly kind: "bytes"; readonly data: Uint8Array }
+    | undefined
+  readonly data: () => Uint8Array | undefined
+}): MediaUpdate => {
   // Stored media can carry any case or parameters (MCP servers report them as-is), so classify the bare type.
   const declared = Mime.essence(media.mime)
   const modality = mimeToModality(declared)
@@ -193,16 +180,6 @@ const unsupportedMedia = (
       return `ERROR: Cannot read ${label} (unsupported image format: ${detected}). Inform the user.`
     if (detected !== undefined) mime = detected
   }
-  const apis = modality === "audio" ? AUDIO_APIS : modality === "video" ? VIDEO_APIS : undefined
-  const unsupported =
-    !capabilities.input.some((item) => item.startsWith(modality)) ||
-    (apis !== undefined && api !== undefined && !apis.has(api))
-      ? modality
-      : provider === "xai" && modality === "image" && !XAI_IMAGE_MIMES.has(mime)
-        ? mime
-        : undefined
-  if (unsupported)
-    return `ERROR: Cannot read ${label} (this model does not support ${unsupported} input). Inform the user.`
   // Providers reject a PDF that needs a password, and the stored one would fail every later turn.
   const bytes = modality === "pdf" ? media.data() : undefined
   if (bytes && Pdf.needsPassword(bytes))
@@ -316,12 +293,26 @@ const replaceMedia = (
   })
 }
 
-export const unsupportedParts = (
-  messages: LLMRequest["messages"],
-  capabilities: Model.Capabilities,
-  provider?: string,
-  api?: string,
-) => replaceMedia(messages, (media) => unsupportedMedia(media, capabilities, provider, api))
+/** Use the active connection's modalities. Budget and estimate only attachments the AI request retained. */
+export function mediaRequest(
+  input: Omit<LLMRequestInput, "model" | "messages" | "prompt"> & {
+    readonly model: Pick<SessionRunnerModel.Resolved, "model" | "capabilities">
+    readonly messages: LLMRequest["messages"]
+    readonly limits?: MediaLimit.Bounds
+  },
+): LLMRequest {
+  const { model, messages, limits, ...options } = input
+  const request = ai.request({
+    ...options,
+    model: {
+      ...model.model,
+      modalities: { input: model.capabilities.input, output: model.capabilities.output },
+    },
+    messages: replaceMedia(messages, repairMedia),
+  })
+  // Keep the resolved route's identity; the modality override is only for projecting messages.
+  return { ...request, model: model.model, messages: boundMedia(request.messages, limits) }
+}
 
 const mediaKind = (mime: string): MediaLimit.MediaKind | undefined => mimeToModality(Mime.essence(mime))
 
@@ -514,8 +505,17 @@ export const layer = Layer.effect(
       ) as GenerationOptionsFields
       const native = Object.fromEntries(entries.filter(([k]) => !Object.hasOwn(GenerationOptions.fields, k)))
       const affinity = SessionAffinity.get(session)
-      const base = ai.request({
-        model: model.model,
+      // Strip the stored metadata hooks could read, so it never reaches the provider.
+      const messages = (converted ? shaped.messages.map(SessionHookMessage.fromHook) : input.messages).map(
+        (message) => {
+          const { metadata, ...rest } = message
+          return metadata === undefined ? message : Message.make(rest)
+        },
+      )
+      const base = mediaRequest({
+        model,
+        messages,
+        limits: mediaLimits?.bounds(session.id, model),
         http: {
           headers: {
             "x-opencode-session-id": session.id,
@@ -534,19 +534,6 @@ export const layer = Layer.effect(
         affinity: /^ses_[0-9a-f]{64}$/.test(affinity) ? affinity.slice(4) : affinity,
         cache: model.cache?.ttl === undefined ? undefined : { ttl: model.cache.ttl },
         system,
-        messages: boundMedia(
-          unsupportedParts(
-            // Strip the stored metadata hooks could read, so it never reaches the provider.
-            (converted ? shaped.messages.map(SessionHookMessage.fromHook) : input.messages).map((message) => {
-              const { metadata, ...rest } = message
-              return metadata === undefined ? message : Message.make(rest)
-            }),
-            model.capabilities,
-            model.model.provider,
-            model.model.api.name,
-          ),
-          mediaLimits?.bounds(session.id, model),
-        ),
         tools: Array.from(hooked, ([name, t]) => ({ ...t, name })),
         toolChoice: input.toolChoice,
         ...generation,

@@ -845,6 +845,10 @@ impl LanguageProtocol for VertexInteractionsProtocol {
 struct VertexMessagesProtocol;
 
 impl LanguageProtocol for VertexMessagesProtocol {
+    fn supports_media(&self, mime: &str) -> bool {
+        anthropic_messages::AnthropicMessagesProtocol.supports_media(mime)
+    }
+
     fn id(&self) -> &'static str {
         anthropic_messages::AnthropicMessagesProtocol.id()
     }
@@ -1398,6 +1402,10 @@ fn normalize_mistral_tool_id(id: &str) -> String {
 struct VertexMistralProtocol;
 
 impl LanguageProtocol for VertexMistralProtocol {
+    fn supports_media(&self, mime: &str) -> bool {
+        mistral_content::supports_media(mime)
+    }
+
     fn id(&self) -> &'static str {
         "mistral-chat"
     }

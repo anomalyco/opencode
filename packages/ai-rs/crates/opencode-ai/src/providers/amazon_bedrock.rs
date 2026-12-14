@@ -31,6 +31,10 @@ use crate::transport::{BoxFuture, ExecutedResponse, RequestExecutor};
 struct MantleMessagesProtocol;
 
 impl LanguageProtocol for MantleMessagesProtocol {
+    fn supports_media(&self, mime: &str) -> bool {
+        AnthropicMessagesProtocol.supports_media(mime)
+    }
+
     fn id(&self) -> &'static str {
         AnthropicMessagesProtocol.id()
     }

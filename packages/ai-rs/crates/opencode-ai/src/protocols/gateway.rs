@@ -50,6 +50,10 @@ impl GatewayProtocol {
 }
 
 impl LanguageProtocol for GatewayProtocol {
+    fn supports_media(&self, mime: &str) -> bool {
+        self.inner.supports_media(mime)
+    }
+
     fn id(&self) -> &'static str {
         self.id
     }

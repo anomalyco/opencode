@@ -526,6 +526,63 @@ async fn tool_handler_trait_dispatches_stateful_tool_and_stream_ergonomics_work(
 // =============================================================================
 
 #[test]
+fn replaces_unsupported_media_in_prompts_and_loop_results() {
+    let provider = openai_compatible::OpenAiCompatible::with_id("test", "https://example.test");
+    let model = provider
+        .model_with(
+            "vision",
+            crate::ModelDefinition {
+                modalities: Some(crate::schema::options::ModelModalities {
+                    input: vec!["text".into(), "image/png".into()],
+                    output: vec!["text".into()],
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let req = Request::prompt_parts(
+        model,
+        [crate::MediaPart::new(crate::MediaAsset::from_base64("AAAA", "audio/wav")).into()],
+    );
+    let Message::User(user) = &req.messages[0] else {
+        panic!()
+    };
+    assert!(
+        matches!(&user.content[0], crate::UserContentPart::Text(part) if part.text.contains("does not support audio"))
+    );
+    let step =
+        TextResponse {
+            message: AssistantMessage::new(vec![AssistantContentPart::ToolCall(
+                ToolCallPart::new("1", "read", json!({})),
+            )]),
+            usage: None,
+            finish: FinishDetails::new(FinishReason::ToolCalls),
+        };
+    let file = |mime: &str| ToolResultContentPart::File {
+        uri: Some(format!("data:{mime};base64,AAAA")),
+        mime: mime.into(),
+        data: None,
+        filename: None,
+    };
+    let results = [DispatchResult {
+        result: ToolResultValue::Content {
+            value: vec![file("audio/wav"), file("image/png")],
+        },
+        events: vec![],
+    }];
+    let next = next_request(&req, &step, &pending_calls(&step, &[]), &results);
+    let Message::Tool(tool) = &next.messages[2] else {
+        panic!()
+    };
+    let ToolResultValue::Content { value } = &tool.content[0].result else {
+        panic!()
+    };
+    assert!(
+        matches!(&value[0], ToolResultContentPart::Text { text } if text.contains("does not support audio"))
+    );
+    assert_eq!(value[1], file("image/png"));
+}
+#[test]
 fn pending_calls_and_next_request_and_add_usage() {
     let read = ToolCallPart::new("call-1", "read_file", json!({ "path": "a.txt" }));
     let hosted = ToolCallPart::new("call-2", "web_search", json!({})).provider_executed(true);

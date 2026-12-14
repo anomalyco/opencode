@@ -610,6 +610,10 @@ while let Some(event) = stream.next().await {
 
 `MediaAsset` is the single asset type shared across multimodal messages, tool results, images, video, speech, transcription, decisions, and embeddings. Build assets with `MediaAsset::{from_bytes, from_base64, from_url, from_provider_ref, from_data_url, from_file, from_file_sync}` (or `ai::file`), and read, stream, or persist them lazily via `MediaAsset::{bytes, base64, data_url, chunks, materialize, write}` or `client.media()` / `ai::media()`.
 
+Language requests keep supported attachments and replace known unsupported images, PDFs, audio and video with a text notice.
+This also applies to tool results added by `agent_loop`. Keep the original messages to replay them with a different model.
+Malformed sources such as local file URLs still fail.
+
 <!-- example: media_inputs#assets -->
 ```rust
 // One asset type for messages, tool results and media requests.

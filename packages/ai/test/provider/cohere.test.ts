@@ -245,26 +245,27 @@ it.effect("Cohere keeps images and text in their original tool results", () =>
   }),
 )
 
-it.effect("Cohere rejects unsupported media instead of silently dropping it", () =>
+it.effect("Cohere sends text markers for unsupported user and tool media", () =>
   Effect.gen(function* () {
-    const error = yield* compileRequest(
-      ai.request({
-        model: cohere.model("command-a-03-2025"),
-        messages: [Message.user([{ type: "media", media: Media.base64("Zm9v", "audio/wav") }])],
-      }),
-    ).pipe(Effect.flip)
-    expect(error.reason._tag).toBe("InvalidRequest")
     const tool = Message.tool({
       id: "audio",
       name: "read",
       resultType: "content",
       result: [{ type: "file", mime: "audio/wav", uri: "data:audio/wav;base64,Zm9v" }],
     })
-    const failure = yield* compileRequest(
-      ai.request({ model: cohere.model("command-a-plus-05-2026"), messages: [tool] }),
-    ).pipe(Effect.flip)
-    expect(failure.reason._tag).toBe("InvalidRequest")
-    expect(failure.message).toContain("audio/wav")
+    const prepared = yield* compileRequest(
+      ai.request({
+        model: cohere.model("command-a-plus-05-2026"),
+        messages: [Message.user({ type: "media", media: Media.base64("Zm9v", "audio/wav") }), tool],
+      }),
+    )
+    expect(prepared.body.messages).toMatchObject([
+      {
+        role: "user",
+        content: [{ type: "text", text: expect.stringContaining("API does not support audio/wav input") }],
+      },
+      { role: "tool", tool_call_id: "audio", content: expect.stringContaining("API does not support audio/wav input") },
+    ])
   }),
 )
 

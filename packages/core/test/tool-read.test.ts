@@ -22,7 +22,8 @@ import { location } from "./fixture/location"
 import { withTempDir } from "./fixture/tmpdir"
 import { Tool } from "@opencode/core/tool"
 import { ReadTool } from "@opencode/core/tool/plugin/read"
-import { unsupportedParts } from "@opencode/core/session/model-request"
+import { openai } from "@opencode/ai/providers/openai"
+import { mediaRequest } from "@opencode/core/session/model-request"
 import { Message, ToolResultPart } from "@opencode/ai/effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { SessionInstructions } from "@opencode/core/session/instructions"
@@ -657,8 +658,9 @@ describe("ReadTool", () => {
       if (result.status !== "completed") return
 
       const sent = (input: string[]) =>
-        unsupportedParts(
-          [
+        mediaRequest({
+          model: { model: openai().model("test"), capabilities: { tools: true, input, output: ["text"] } },
+          messages: [
             Message.tool(
               ToolResultPart.make({
                 id: "call-audio",
@@ -667,8 +669,7 @@ describe("ReadTool", () => {
               }),
             ),
           ],
-          { tools: true, input, output: ["text"] },
-        )[0]?.content[0]
+        }).messages[0]?.content[0]
       expect(sent(["text", "audio"])).toMatchObject({ result: { value: [{ type: "text" }, file] } })
       // The same refusal an unsupported PDF gets.
       expect(sent(["text", "image", "pdf"])).toMatchObject({

@@ -1,3 +1,4 @@
+import { inputMedia } from "./input-media.js"
 import { incompleteStreamError } from "./route/executor-service.js"
 import { Effect, Stream } from "effect"
 import {
@@ -83,7 +84,10 @@ export const nextRequest = (
     request.toolChoice?.type === "required" || request.toolChoice?.type === "tool"
       ? { type: "auto" as const, disableParallelToolUse: request.toolChoice.disableParallelToolUse }
       : request.toolChoice,
-  messages: [...request.messages, ...stepMessages(response, calls, results)],
+  messages: [
+    ...request.messages,
+    ...stepMessages(response, calls, results).map((message) => inputMedia(request.model, message)),
+  ],
 })
 
 type UsageCombine = {
