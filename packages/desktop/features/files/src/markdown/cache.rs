@@ -31,6 +31,61 @@ pub(super) use self::prepare_doc as resolve_plan_for_nav;
 
 /// Maximum per-document `(y, h)` row-rect cells retained for first-visible anchor capture.
 const MAX_ROW_MARKS: usize = 64;
+/// Maximum per-scroller viewport/content geometry snapshots remembered across same-file reloads
+/// so a fresh `DocRecall` keeps non-zero `(vy, vw, vh)` and `(cy, ch)` if Rune suppresses an
+/// unchanged `El::on_layout_any` callback for the reused scroller key.
+const MAX_LAST_LAYOUT: usize = 32;
+
+#[derive(Clone, Copy, Default)]
+struct LastLayout {
+    view: [f32; 3],
+    content: (f32, f32),
+    touched: u64,
+}
+
+#[derive(Default)]
+struct LastLayoutCache {
+    map: HashMap<String, LastLayout>,
+    tick: u64,
+}
+
+impl LastLayoutCache {
+    fn record_view(&mut self, skey: &str, view: [f32; 3]) {
+        self.tick = self.tick.wrapping_add(1);
+        let touched = self.tick;
+        if let Some(entry) = self.map.get_mut(skey) {
+            entry.view = view;
+            entry.touched = touched;
+            return;
+        }
+        self.evict_if_full();
+        self.map.insert(skey.to_owned(), LastLayout { view, content: (0.0, 0.0), touched });
+    }
+
+    fn record_content(&mut self, skey: &str, content: (f32, f32)) {
+        self.tick = self.tick.wrapping_add(1);
+        let touched = self.tick;
+        if let Some(entry) = self.map.get_mut(skey) {
+            entry.content = content;
+            entry.touched = touched;
+            return;
+        }
+        self.evict_if_full();
+        self.map.insert(skey.to_owned(), LastLayout { view: [0.0; 3], content, touched });
+    }
+
+    fn evict_if_full(&mut self) {
+        if self.map.len() >= MAX_LAST_LAYOUT
+            && let Some(victim) = self.map.iter().min_by_key(|(_, v)| v.touched).map(|(k, _)| k.clone())
+        {
+            self.map.remove(&victim);
+        }
+    }
+}
+
+thread_local! {
+    static LAST_LAYOUT: RefCell<LastLayoutCache> = RefCell::new(LastLayoutCache::default());
+}
 
 /// Saved scroll reading place captured when a virtualized Markdown tab unmounts.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -153,12 +208,60 @@ impl DocRecall {
         self.step_anchor(AnchorEvent::ExplicitSeek);
     }
 
-    fn note_view_layout(&self, rect: [f32; 4]) {
-        self.view_rect.set([rect[1], rect[2], rect[3]]);
+    fn seed_from_last_layout(&self, skey: &str) {
+        let cur_view = self.view_rect.get();
+        let cur_content = self.content_yh.get();
+        if cur_view[2] > 0.0 && cur_content.1 > 0.0 {
+            return;
+        }
+        let saved = LAST_LAYOUT
+            .try_with(|cell| cell.try_borrow().ok().and_then(|c| c.map.get(skey).copied()))
+            .ok()
+            .flatten();
+        if let Some(last) = saved {
+            if cur_view[2] <= 0.0 && last.view[2] > 0.0 {
+                self.view_rect.set(last.view);
+            }
+            if cur_content.1 <= 0.0 && last.content.1 > 0.0 {
+                self.content_yh.set(last.content);
+            }
+        }
     }
 
-    fn note_content_layout(&self, rect: [f32; 4]) {
-        self.content_yh.set((rect[1], rect[3]));
+    /// Records the viewport's laid-out `[y, w, h]` and returns `true` when the settled
+    /// reading-column width changed past `0.5` pt so retained table plans and row versions refresh.
+    fn note_view_layout(&self, skey: &str, rect: [f32; 4], page: bool) -> bool {
+        if !(rect[2] > 0.0
+            && rect[3] > 0.0
+            && rect[1].is_finite()
+            && rect[2].is_finite()
+            && rect[3].is_finite())
+        {
+            return false;
+        }
+        let prev_w = compute_read_width(self.view_rect.get()[1], page);
+        let next = [rect[1], rect[2], rect[3]];
+        self.view_rect.set(next);
+        let _ = LAST_LAYOUT.try_with(|cell| {
+            if let Ok(mut cache) = cell.try_borrow_mut() {
+                cache.record_view(skey, next);
+            }
+        });
+        let new_w = compute_read_width(rect[2], page);
+        (new_w - prev_w).abs() > 0.5
+    }
+
+    fn note_content_layout(&self, skey: &str, rect: [f32; 4]) {
+        if !(rect[3] > 0.0 && rect[1].is_finite() && rect[3].is_finite()) {
+            return;
+        }
+        let next = (rect[1], rect[3]);
+        self.content_yh.set(next);
+        let _ = LAST_LAYOUT.try_with(|cell| {
+            if let Ok(mut cache) = cell.try_borrow_mut() {
+                cache.record_content(skey, next);
+            }
+        });
     }
 
     fn view_width(&self) -> f32 {
@@ -378,11 +481,7 @@ impl VirtualSlot {
     }
 }
 
-/// Resolves the actual reading-column width from the scroller's settled laid-out viewport width
-/// (quantized to whole points so subpixel jitter never invalidates `TablePlan` caches),
-/// falling back to `768.0` in artifact-sheet `page` mode and `READ_W` in standard panel mode.
-pub(super) fn effective_read_width(slot: &VirtualSlot, page: bool) -> f32 {
-    let vw = slot.recall.view_width();
+fn compute_read_width(vw: f32, page: bool) -> f32 {
     let max_w = if page { 768.0 } else { super::READ_W };
     if !(vw > 0.0 && vw.is_finite()) {
         return max_w;
@@ -399,6 +498,15 @@ pub(super) fn effective_read_width(slot: &VirtualSlot, page: bool) -> f32 {
     avail.clamp(160.0, max_w).round()
 }
 
+/// Resolves the actual reading-column width from the scroller's settled laid-out viewport width
+/// (quantized to whole points so subpixel jitter never invalidates `TablePlan` caches),
+/// falling back to `768.0` in artifact-sheet `page` mode and `READ_W` in standard panel mode.
+pub(super) fn effective_read_width(sid: &str, path: &str, slot: &VirtualSlot, page: bool) -> f32 {
+    let skey = super::scroll_key(sid, path);
+    slot.recall.seed_from_last_layout(&skey);
+    compute_read_width(slot.recall.view_width(), page)
+}
+
 /// Attaches untracked `El::on_layout_any` scroll-anchor tracking and one-shot `El::on_mount`
 /// reading-place restoration around a `scroller(key).build` call for a virtualized Markdown
 /// scroller without registering per-frame `Live<[f32; 4]>` `drawn_rect_into` mutex writes.
@@ -406,17 +514,21 @@ pub(super) fn attach_scroll_recall<H: FilesHost + 'static>(
     sid: &str,
     path: &str,
     slot: &VirtualSlot,
+    page: bool,
     viewport: El,
     content: El,
     build_scroller: impl FnOnce(El, El) -> El,
 ) -> El {
+    let skey = super::scroll_key(sid, path);
+    slot.recall.seed_from_last_layout(&skey);
+    let skey_content = skey.clone();
+    let skey_view = skey.clone();
     let recall_mount = Rc::clone(&slot.recall);
     let recall_content = Rc::clone(&slot.recall);
     let recall_view = Rc::clone(&slot.recall);
     let vdoc = Rc::clone(&slot.doc);
-    let skey = super::scroll_key(sid, path);
     let content = content.on_layout_any(move |rect, tx| {
-        recall_content.note_content_layout(rect);
+        recall_content.note_content_layout(&skey_content, rect);
         tx.live_only();
     });
     let viewport = viewport.on_mount(move |_: &mut H, tx: &mut Tx| match recall_mount.on_mount() {
@@ -438,9 +550,11 @@ pub(super) fn attach_scroll_recall<H: FilesHost + 'static>(
     });
     // Attach viewport layout tracking on the outer scroll area returned by `scroller::build` so
     // `opencode_ui::scroller`'s own overflow-measurement `on_layout_tx` on `viewport` stays intact.
+    // Omit `tx.live_only()` when the settled reading width changed so table plans and rows refresh.
     build_scroller(viewport, content).on_layout_any(move |rect, tx| {
-        recall_view.note_view_layout(rect);
-        tx.live_only();
+        if !recall_view.note_view_layout(&skey_view, rect, page) {
+            tx.live_only();
+        }
     })
 }
 

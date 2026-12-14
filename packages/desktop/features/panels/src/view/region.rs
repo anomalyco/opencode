@@ -342,13 +342,11 @@ pub fn side_region<H: PanelsHost + 'static>(
     } else {
         top
     };
-    // Keep fixed `.w(w)` during `follow_sidebar` so sidebar open/close slides this column at its
-    // settled width instead of stretching/shrinking and reflowing Markdown previews every frame.
-    let mut column = col()
+    let column = col()
         .key("side-column")
-        .pin(Some(SIDE_BLEED), Some(layer_top), None, Some(col_bottom - (layer_top - top)))
-        .w(w)
+        .pin(Some(SIDE_BLEED), Some(layer_top), follow_sidebar.then_some(slot_w - w), Some(col_bottom - (layer_top - top)))
         .paint_contained_self();
+    let mut column = if follow_sidebar { column } else { column.w(w) };
     if col_open && resizing_w {
         side.live_size.side_w.snap(w);
         column = column.live_width(&side.live_size.side_w);

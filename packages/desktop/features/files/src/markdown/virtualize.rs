@@ -90,7 +90,7 @@ pub(super) fn build_body<H: FilesHost + 'static>(
     let fences = Rc::clone(&slot.fences);
     let mount_guard = recall.acquire_mount();
 
-    let read_w = cache::effective_read_width(slot, page);
+    let read_w = cache::effective_read_width(sid, path, slot, page);
     let env_stamp = compute_env_stamp(p);
     let style_stamp = compute_style_stamp(p, env_stamp);
     let paths_rev = paths.map(|c| c.rev);
@@ -179,7 +179,7 @@ pub(super) fn build_body<H: FilesHost + 'static>(
             move |_: &H, row_idx| Cow::Owned(key_vdoc.row_key(row_idx)),
             build_fn,
         )
-        .virtual_rows_version((vdoc.keys_rev, vdoc.doc_rev, vdoc.pane_tag, rune_kit::syntax::web_ready_generation(), rune_kit::mermaid::web_ready_generation()))
+        .virtual_rows_version((vdoc.keys_rev, vdoc.doc_rev, vdoc.pane_tag, read_w.to_bits(), rune_kit::syntax::web_ready_generation(), rune_kit::mermaid::web_ready_generation()))
         .virtual_overscan(BLOCK_OVERSCAN_VP, BLOCK_EDGE_VP)
         .virtual_row_estimates(estimate_fn)
         .virtual_row_estimates_version((vdoc.keys_rev, vdoc.doc_rev, env_stamp, table_layout_stamp))
@@ -642,7 +642,7 @@ pub(super) fn wrap_scroller<H: FilesHost + 'static>(
                 .build::<H>(p, vp, ct)
         };
         let scroll = match virtual_slot {
-            Some(slot) => cache::attach_scroll_recall::<H>(sid, path, slot, viewport, content, build),
+            Some(slot) => cache::attach_scroll_recall::<H>(sid, path, slot, page, viewport, content, build),
             None => build(viewport, content),
         };
         // `min-height: 100%`: the sheet runs to the view's foot however short the text.
@@ -692,7 +692,7 @@ pub(super) fn wrap_scroller<H: FilesHost + 'static>(
         .child(body.w_full().max_w(super::READ_W));
     let build = |vp, ct| opencode_ui::scroller::scroller(key).build::<H>(p, vp, ct);
     match virtual_slot {
-        Some(slot) => cache::attach_scroll_recall::<H>(sid, path, slot, viewport, content, build),
+        Some(slot) => cache::attach_scroll_recall::<H>(sid, path, slot, page, viewport, content, build),
         None => build(viewport, content),
     }
 }
