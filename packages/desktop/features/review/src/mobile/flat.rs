@@ -4,7 +4,6 @@
 
 mod plan;
 
-use std::borrow::Cow;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -17,7 +16,7 @@ use rune::{El, Tx, col, el, memo};
 use self::plan::{
     FlatEntry, NarrowMode, NarrowPlan, diff_viewer_key, encode_file_key, estimate_flat_row,
     extract_narrow_selection, finish_virtual_list, format_row_key, on_expand_unwrapped,
-    prepare_unwrapped_list, read_narrow_diff, read_narrow_diff_mut, resolve_flat_row_key,
+    emit_flat_row_key, prepare_unwrapped_list, read_narrow_diff, read_narrow_diff_mut,
     unwrapped_diff_container, unwrapped_item_frame, unwrapped_more_button_face,
     unwrapped_open_button_face, unwrapped_row_limit, unwrapped_rows_base, unwrapped_window_footer,
     virtual_list_base, wrap_unwrapped_content,
@@ -72,7 +71,9 @@ fn list_virtual<H: ReviewHost + 'static>(
     let keys_version = plan.keys_version;
     let renderers = Rc::new(RendererCache::<H>::new(plan.open_count));
 
-    let key_fn = row_keys::<H>(Rc::clone(&plan), id.to_owned(), touch);
+    let key_plan = Rc::clone(&plan);
+    let key_sid = id.to_owned();
+    let density = if touch { "t" } else { "m" };
     let est_plan = Rc::clone(&plan);
     let est_sid = id.to_owned();
     let estimate_fn = move |s: &H, flat_idx: usize| -> f32 {
@@ -171,7 +172,14 @@ fn list_virtual<H: ReviewHost + 'static>(
         None => virtual_list_base(),
     };
     let list = list
-        .virtual_rows(total_rows, LINE_H, key_fn, build_fn)
+        .virtual_rows_key_with(
+            total_rows,
+            LINE_H,
+            move |s: &H, flat_idx, emit| {
+                emit_flat_row_key(s, &key_plan, &key_sid, density, flat_idx, emit);
+            },
+            build_fn,
+        )
         .virtual_row_estimates(estimate_fn);
     let scroll = finish_virtual_list(p, scroll_key, list, keys_version);
     match notes {
@@ -180,15 +188,6 @@ fn list_virtual<H: ReviewHost + 'static>(
         }
         None => scroll,
     }
-}
-
-fn row_keys<H: ReviewHost + 'static>(
-    plan: Rc<NarrowPlan>,
-    sid: String,
-    touch: bool,
-) -> impl for<'a> Fn(&'a H, usize) -> Cow<'a, str> + 'static {
-    let density = if touch { "t" } else { "m" };
-    move |s, flat_idx| resolve_flat_row_key(s, &plan, &sid, density, flat_idx)
 }
 
 type RendererSlots<H> = Vec<Option<Rc<DiffRowRenderer<H>>>>;

@@ -11,7 +11,6 @@ mod entities;
 mod parse;
 mod style;
 
-use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -198,6 +197,26 @@ fn key(n: usize) -> String {
 
 fn item_key(n: usize) -> String {
     format!("html-item-{n}")
+}
+
+/// Stack-formats `"html-item-{n}"` matching [`item_key`] with zero heap allocation per row.
+#[inline]
+fn emit_item_key(mut n: usize, emit: &mut dyn FnMut(&str)) {
+    let mut buf = [0u8; 32];
+    let mut pos = buf.len();
+    loop {
+        pos -= 1;
+        buf[pos] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    pos -= 10;
+    buf[pos..pos + 10].copy_from_slice(b"html-item-");
+    if let Ok(s) = std::str::from_utf8(&buf[pos..]) {
+        emit(s);
+    }
 }
 
 impl LabelDoc for Page {
@@ -424,10 +443,10 @@ pub(crate) fn view<H: 'static>(
             .max_w(READ_MAX_W)
             .selection_group(true)
             .growth(GrowthSpec::default())
-            .virtual_rows(
+            .virtual_rows_key_with(
                 doc.items.len(),
                 ITEM_EST_H,
-                |_: &H, n| Cow::Owned(item_key(n)),
+                |_: &H, n, emit| emit_item_key(n, emit),
                 move |_: &H, n| {
                     doc_v.items.get(n).map_or_else(el, |item| {
                         col().w_full().child(paint_item(&pal, &doc_v, item, &marks))
