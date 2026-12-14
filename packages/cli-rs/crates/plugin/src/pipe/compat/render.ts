@@ -581,6 +581,9 @@ function node(at: VNode, reading: Reading): Json {
       const spans = textSpans(at, reading)
       return compact({
         type: "text",
+        // Only the plugin's own id: a generated one would name a node nothing can look up, and the host needs the id to
+        // scroll a row into view or to target hover events.
+        id: typeof props.id === "string" && props.id ? props.id : undefined,
         spans,
         fg: color(props.fg),
         wrap: props.wrapMode === "none" ? "none" : props.wrapMode === "char" ? "char" : undefined,

@@ -586,6 +586,31 @@ test("an element's focus is the host's and it emits as OpenTUI's renderables", a
   expect(fake.watches.has(`scroll:${surface}:list`)).toBe(true)
 })
 
+test("a text node keeps the plugin's id, so the host can scroll to it", () => {
+  const fake = host()
+  const ctx = plugin("t.textid", fake)
+  ctx.ui.slot({
+    append: "sidebar.content",
+    render: () =>
+      h("box", {
+        get children() {
+          return [
+            h("scrollbox", { id: "list", get children() {
+              return [h("text", { id: "row-3", children: "row 3" }), h("text", { children: "no id" })]
+            } }),
+          ]
+        },
+      }),
+  })
+  const tree = view(fake, 0, "a").draw()
+  const find = (node: Json): Json => (node?.type === "scroll" ? node : (node?.children ?? []).map(find).find(Boolean))
+  const rows = find(tree).children
+  // The plugin's own id crosses, so `scrollChildIntoView("row-3")` names a node the host has.
+  expect(rows[0].id).toBe("row-3")
+  // A text without one stays without one: a generated id would name a node nothing can look up.
+  expect(rows[1].id).toBeUndefined()
+})
+
 test("a renderable added inside itself throws", () => {
   const { BoxRenderable } = modules["@opentui/core"] as Json
   const outer = new BoxRenderable(undefined, {})
