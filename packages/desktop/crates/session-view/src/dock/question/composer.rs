@@ -77,7 +77,7 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
             // Hovered header steps back unpicked active highlight (`question-answer-composer.css:403-412`, `opencode#68559`).
             let is_active = active == Some(i) && !(header_tint && !picked);
             let base = option_row(p, picked, is_active, prev_picked, next_picked, desc.is_empty());
-            let row_el = attach_option_content(base, p, OptionContent { role: "option", multi, idx: i, label, desc, picked, instant: reduced, unpicked: Some(p.layer1), gap: 2.0 });
+            let row_el = attach_option_content(base, p, OptionContent { role: "option", multi, mark: multi, idx: i, label, desc, picked, instant: reduced, unpicked: Some(p.layer1), gap: 2.0 });
             let row_el = if live {
                 // Listbox `q-options-{tab}` is the single Tab stop (`session-question-dock-classic.tsx:81`); single-choice clicks advance (`opencode#68047`).
                 row_el.focusable(false)
@@ -198,14 +198,18 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
         b
     };
 
-    let actions_el = row().key("q-actions").child(advance_btn);
+    // A single-choice click already answers (`press_option`), so Next/Send shows only for a typed answer.
+    let actions_el = (multi || n == 0 || has_text).then(|| row().key("q-actions").child(advance_btn));
+    if !allow_custom && actions_el.is_none() {
+        return Some(vec![body]);
+    }
     let base_footer = row().key("question-footer").w_full().mt(8.0).transition(dock_fade(s));
     let mut footer = if allow_custom {
         base_footer.padding(8.0).gap(4.0).items_end().radius(crate::composer::RADIUS)
             .fill(if p.dark { p.layer1 } else { p.bg_base }).elevate(p.raised)
-            .children(custom_mark).child(input_wrap).child(actions_el)
+            .children(custom_mark).child(input_wrap).children(actions_el)
     } else {
-        base_footer.justify_end().child(actions_el)
+        base_footer.justify_end().children(actions_el)
     };
     if live && allow_custom {
         footer = footer.preserve_focus_on_press(true).press_on_down().on_press(|s: &mut S, tx: &mut Tx| {

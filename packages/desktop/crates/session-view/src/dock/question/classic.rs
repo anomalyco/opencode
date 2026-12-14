@@ -104,6 +104,8 @@ pub(super) fn press_option<S: DockHost>(s: &mut S, i: usize, composer_mode: bool
 pub(super) struct OptionContent<'a> {
     pub role: &'static str,
     pub multi: bool,
+    /// Draws the radio/checkbox mark; composer single-choice rows answer on click, so they show none.
+    pub mark: bool,
     pub idx: usize,
     pub label: &'a str,
     pub desc: &'a str,
@@ -123,7 +125,7 @@ pub(super) fn attach_option_content(base: El, p: &Pal, opt: OptionContent<'_>) -
         .label(opt.label.to_owned())
         .checked(opt.picked)
         .no_focus_ring()
-        .child(mark(p, opt.multi, opt.picked, opt.instant, opt.unpicked))
+        .children(opt.mark.then(|| mark(p, opt.multi, opt.picked, opt.instant, opt.unpicked)))
         .child(main)
         .children((opt.idx < 9).then(|| shortcut(p, opt.idx + 1, opt.picked, opt.instant)))
 }
@@ -244,7 +246,7 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
         for (i, (value, label, desc)) in list.iter().enumerate() {
             let picked = picks.contains(value);
             let base = card(p, picked, ring && focus == i, instant).items_start().padding(10.0);
-            let item = attach_option_content(base, p, OptionContent { role, multi, idx: i, label, desc, picked, instant, unpicked: None, gap: 4.0 });
+            let item = attach_option_content(base, p, OptionContent { role, multi, mark: true, idx: i, label, desc, picked, instant, unpicked: None, gap: 4.0 });
             let item = if live {
                 item.on_press(move |s: &mut S, tx: &mut Tx| press_option(s, i, false, tx))
             } else {
