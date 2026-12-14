@@ -344,9 +344,9 @@ pub fn turn_words((turn, turns): (usize, usize), more: bool, text: &str) -> Stri
 /// activity pills float inside the rest so they never push rows above or double-count the lane.
 const TAIL: f32 = 92.0;
 /// Viewport multiplier kept mounted either side of the timeline's virtual window.
-/// Paired with `OVERSCAN_EDGE` (`0.25`), `1.0` vp per side gives `0.75` vp of uninterrupted
-/// `PoseOnly` scroll travel before `needs_window` refills, matching Rune's `1.0` vp capture cap.
-pub(crate) const BOTTOM_OVERSCAN: f32 = 1.0;
+/// Paired with a `0.25` vp refill edge, `0.75` vp per side doubles uninterrupted `PoseOnly`
+/// scroll travel (`0.25` -> `0.50` vp) while keeping per-refill Markdown shaping tightly bounded.
+pub(crate) const BOTTOM_OVERSCAN: f32 = 0.75;
 
 /// Shared environment captured once behind `Rc` by `timeline()`'s virtual-list closures
 /// (`on_visible_rows`, row keys, row builder, known heights, and unmeasured estimates) so every
@@ -530,7 +530,7 @@ fn timeline_inner<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcri
             .virtual_rows_version(version)
             // Desktop mounts the visible rows plus overscan (`virtualizer.tsx`). Passing explicit
             // `(overscan, edge)` drops Rune's 32-row pinned floor (cold-open still mounts visible +
-            // 0.05 vp first) while giving `1.0 - 0.25 = 0.75` vp of uninterrupted `PoseOnly` runway.
+            // 0.05 vp first) while giving `0.75 - 0.25 = 0.50` vp of uninterrupted `PoseOnly` runway.
             .virtual_overscan(BOTTOM_OVERSCAN, 0.25)
             // Switching back starts from the heights this tab already drew, rather than
             // mounting a screenful of 80 pt estimates that may each be 2,000 pt replies.

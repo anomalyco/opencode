@@ -92,35 +92,43 @@ impl Drop for InPersistTickGuard { fn drop(&mut self) { IN_PERSIST_TICK.with(|c|
 
 struct RestoreAsyncGuard { in_flight: Arc<AtomicUsize>, outcome_gen: Arc<AtomicU64>, done: AtomicBool }
 impl RestoreAsyncGuard {
-    fn finish(&self) {
-        if !self.done.swap(true, Ordering::AcqRel) {
-            self.outcome_gen.fetch_add(1, Ordering::Release);
-            self.in_flight.fetch_sub(1, Ordering::Release);
-        }
-    }
+    fn finish(&self) { if !self.done.swap(true, Ordering::AcqRel) { self.outcome_gen.fetch_add(1, Ordering::Release); self.in_flight.fetch_sub(1, Ordering::Release); } }
 }
 impl Drop for RestoreAsyncGuard { fn drop(&mut self) { self.finish(); } }
 
 const RESTORE_SCROLL_SETTLE_SECS: f64 = 0.120;
 const RESTORE_SCROLL_MAX_WAIT_SECS: f64 = 5.0;
+const ROUTE_DRAFT_HOLD_SECS: f64 = 0.55;
 /// Keyed trailing wake for non-urgent `restore.persist` deferred across active scroll/drag (`"rstr_scr"`).
 const RESTORE_SCROLL_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x7273_7472_5f73_6372);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct UrgentPersistVer { route: u64, tabs: u64, checkout: u64, composer: u64, attach: u64, quote: u64, add_menu: u64, parked_drafts: u64 }
+fn urgent_persist_ver(s: &App) -> UrgentPersistVer {
+    let sl = &s.kernel.slots;
+    UrgentPersistVer {
+        route: rune::Tracked::version(&s.route), tabs: rune::Tracked::version(&s.tabs), checkout: s.checkout.version(),
+        composer: rune::Tracked::version(&s.composer).wrapping_add(sl.version(&crate::queue::QUEUE_OPS)),
+        attach: rune::Tracked::version(s.composer_ext.attach.queue_tracked()), quote: sl.version(&crate::quote::QUOTE),
+        add_menu: sl.version(&crate::add_menu::ADD_MENU), parked_drafts: sl.untracked(&RESTORE).parked_drafts_version(),
+    }
+}
+
 #[derive(Clone, Copy, Default)]
-enum ScrollDefer { #[default] Idle, Deferred { first: f64, wake_armed: f64 } }
-enum ScrollDeferEvent { Poll { now: f64, defer: bool }, Flush }
+enum ScrollDefer { #[default] Idle, Deferred { first: f64, wake_armed: f64 }, PendingCancel }
+enum ScrollDeferEvent { Poll { now: f64, defer: bool }, Flush { has_tx: bool } }
 enum ScrollDeferEffect { Run { cancel_wake: bool }, Skip, WakeAt(f64) }
 
 impl ScrollDefer {
     fn step(&mut self, event: ScrollDeferEvent) -> ScrollDeferEffect {
         match (*self, event) {
-            (Self::Idle, ScrollDeferEvent::Flush | ScrollDeferEvent::Poll { defer: false, .. }) => ScrollDeferEffect::Run { cancel_wake: false },
-            (Self::Deferred { .. }, ScrollDeferEvent::Flush | ScrollDeferEvent::Poll { defer: false, .. }) => { *self = Self::Idle; ScrollDeferEffect::Run { cancel_wake: true } }
+            (Self::Idle, ScrollDeferEvent::Flush { .. } | ScrollDeferEvent::Poll { defer: false, .. }) => ScrollDeferEffect::Run { cancel_wake: false },
+            (Self::Deferred { .. } | Self::PendingCancel, ScrollDeferEvent::Flush { has_tx: false }) => { *self = Self::PendingCancel; ScrollDeferEffect::Run { cancel_wake: false } }
+            (Self::Deferred { .. } | Self::PendingCancel, ScrollDeferEvent::Flush { has_tx: true } | ScrollDeferEvent::Poll { defer: false, .. }) => { *self = Self::Idle; ScrollDeferEffect::Run { cancel_wake: true } }
             (cur, ScrollDeferEvent::Poll { now, defer: true }) if !now.is_finite() => { *self = Self::Idle; ScrollDeferEffect::Run { cancel_wake: !matches!(cur, Self::Idle) } }
-            (Self::Idle, ScrollDeferEvent::Poll { now, defer: true }) => { let due = now + RESTORE_SCROLL_SETTLE_SECS; *self = Self::Deferred { first: now, wake_armed: due }; ScrollDeferEffect::WakeAt(due) }
+            (Self::Idle | Self::PendingCancel, ScrollDeferEvent::Poll { now, defer: true }) => { let due = now + RESTORE_SCROLL_SETTLE_SECS; *self = Self::Deferred { first: now, wake_armed: due }; ScrollDeferEffect::WakeAt(due) }
             (Self::Deferred { first, wake_armed }, ScrollDeferEvent::Poll { now, defer: true }) => {
-                let origin = first.min(now);
-                let hard_cap = origin + RESTORE_SCROLL_MAX_WAIT_SECS;
+                let (origin, hard_cap) = (first.min(now), first.min(now) + RESTORE_SCROLL_MAX_WAIT_SECS);
                 if now + 1e-4 >= hard_cap { *self = Self::Idle; return ScrollDeferEffect::Run { cancel_wake: true }; }
                 let next_due = (now + RESTORE_SCROLL_SETTLE_SECS).min(hard_cap);
                 if wake_armed > now + 1e-4 && wake_armed <= next_due + 1e-4 { *self = Self::Deferred { first: origin, wake_armed }; ScrollDeferEffect::Skip }
@@ -137,9 +145,9 @@ struct CleanPersistTick { tracked_epoch: (u64, u64), checkout_ver: u64, async_ou
 /// off-UI `SideSnapshot` barriers, `preview_liveness`, scroll deferral, and the clean-epoch gate.
 #[derive(Default)]
 struct SidePersistCache {
-    hot: SideWriteTrack, rest: SideWriteTrack, preview_liveness: Cell<Option<[u64; 9]>>,
-    clean_tick: Cell<Option<CleanPersistTick>>, scroll_defer: Cell<ScrollDefer>, prev_focused: Cell<bool>,
-    async_in_flight: Arc<AtomicUsize>, async_outcome_gen: Arc<AtomicU64>,
+    hot: SideWriteTrack, rest: SideWriteTrack, preview_liveness: Cell<Option<[u64; 9]>>, clean_tick: Cell<Option<CleanPersistTick>>,
+    scroll_defer: Cell<ScrollDefer>, last_urgent: Cell<Option<UrgentPersistVer>>, route_draft_until: Cell<f64>,
+    prev_focused: Cell<bool>, async_in_flight: Arc<AtomicUsize>, async_outcome_gen: Arc<AtomicU64>,
 }
 
 impl SidePersistCache {
@@ -148,26 +156,23 @@ impl SidePersistCache {
         RestoreAsyncGuard { in_flight: Arc::clone(&self.async_in_flight), outcome_gen: Arc::clone(&self.async_outcome_gen), done: AtomicBool::new(false) }
     }
     #[inline]
-    fn has_async_work(&self, expected_gen: u64) -> bool {
-        self.async_in_flight.load(Ordering::Acquire) > 0 || self.async_outcome_gen.load(Ordering::Acquire) != expected_gen
-    }
-    fn step_scroll_defer(&self, event: ScrollDeferEvent, tx: &mut Tx) -> bool {
+    fn has_async_work(&self, expected_gen: u64) -> bool { self.async_in_flight.load(Ordering::Acquire) > 0 || self.async_outcome_gen.load(Ordering::Acquire) != expected_gen }
+    fn step_scroll_defer(&self, event: ScrollDeferEvent, tx: Option<&mut Tx>) -> bool {
         let mut st = self.scroll_defer.get();
         let fx = st.step(event);
         self.scroll_defer.set(st);
         match fx {
-            ScrollDeferEffect::Run { cancel_wake } => { if cancel_wake { tx.cancel_wake(RESTORE_SCROLL_WAKE_KEY); } true }
+            ScrollDeferEffect::Run { cancel_wake } => { if cancel_wake && let Some(tx) = tx { tx.cancel_wake(RESTORE_SCROLL_WAKE_KEY); } true }
             ScrollDeferEffect::Skip => false,
-            ScrollDeferEffect::WakeAt(due) => { tx.wake_at_key(RESTORE_SCROLL_WAKE_KEY, due); false }
+            ScrollDeferEffect::WakeAt(due) => { if let Some(tx) = tx { tx.wake_at_key(RESTORE_SCROLL_WAKE_KEY, due); } false }
         }
     }
     /// Cancels in-flight off-UI `side` / `side.rest` jobs and waits for active `storage::set`.
     fn cancel_async_writes(&self) -> (bool, bool) {
-        let (had_side, had_rest) = (self.hot.cancel(), self.rest.cancel());
-        self.preview_liveness.set(None);
-        self.clean_tick.set(None);
-        self.scroll_defer.set(ScrollDefer::Idle);
-        (had_side, had_rest)
+        let out = (self.hot.cancel(), self.rest.cancel());
+        self.preview_liveness.set(None); self.clean_tick.set(None);
+        let _ = self.step_scroll_defer(ScrollDeferEvent::Flush { has_tx: false }, None);
+        out
     }
 }
 
@@ -500,15 +505,11 @@ impl persist::RestoreSideHost for App {
     fn as_restore_host_mut(&mut self) -> &mut dyn RestoreHost { self }
 
     fn persist_hot_side(&mut self, is_hot: &dyn Fn(&str) -> bool, sync: bool) -> bool {
-        if self.window.id.is_empty() {
-            return false;
-        }
+        if self.window.id.is_empty() { return false; }
         let side = self.kernel.slots.untracked(&crate::panels::SIDE);
         let stamp = side.stamp_hash_where(is_hot);
         let track = &self.kernel.slots.untracked(&SIDE_PERSIST).hot;
-        if !sync && !track.is_aborted() && track.stamp.get() == Some(stamp) {
-            return false;
-        }
+        if !sync && !track.is_aborted() && track.stamp.get() == Some(stamp) { return false; }
         let ns = opencode_storage::window_namespace(&self.window.id);
         // Browser builds have no OS worker threads and `pagehide` cannot drain JSPI fibers, so
         // keep dirty writes synchronous on `wasm32` while unchanged ticks still short-circuit above.
@@ -526,21 +527,13 @@ impl persist::RestoreSideHost for App {
         true
     }
 
-    fn persist_rest_side(
-        &mut self,
-        is_rest: &dyn Fn(&str) -> bool,
-        sync: bool,
-    ) -> (Option<(u64, u64)>, bool) {
-        if self.window.id.is_empty() {
-            return (None, false);
-        }
+    fn persist_rest_side(&mut self, is_rest: &dyn Fn(&str) -> bool, sync: bool) -> (Option<(u64, u64)>, bool) {
+        if self.window.id.is_empty() { return (None, false); }
         let side = self.kernel.slots.untracked(&crate::panels::SIDE);
         let selected = self.select_side_rest_keys(side, is_rest);
         let stamp = side.stamp_hash_keys(&selected);
         let track = &self.kernel.slots.untracked(&SIDE_PERSIST).rest;
-        if !sync && !track.is_aborted() && track.stamp.get() == Some(stamp) {
-            return (Some(stamp), false);
-        }
+        if !sync && !track.is_aborted() && track.stamp.get() == Some(stamp) { return (Some(stamp), false); }
         let ns = opencode_storage::window_namespace(&self.window.id);
         if sync || cfg!(target_arch = "wasm32") {
             let value = side.to_json_sorted_keys(&selected);
@@ -689,7 +682,7 @@ impl App {
     pub fn poll_restore(&mut self, now: bool) {
         let c = self.kernel.slots.untracked(&SIDE_PERSIST);
         c.clean_tick.set(None);
-        c.scroll_defer.set(ScrollDefer::Idle);
+        let _ = c.step_scroll_defer(ScrollDeferEvent::Flush { has_tx: false }, None);
         if !self.window.is_settings() { persist::poll_restore_side(self, now); }
     }
     pub(crate) fn composer_holds(&self, key: &str) -> bool { composer_holds(self, key) }
@@ -760,6 +753,7 @@ impl Feature<App> for RestoreFeature {
             let r = s.kernel.slots.untracked(&RESTORE);
             let focused = rune::Tracked::untracked(&s.window).focused;
             let blur_flush = !is_settings && cache.prev_focused.replace(focused) && !focused && r.has_pending_draft_debounce();
+            let cur_urgent = urgent_persist_ver(s);
             if !changed && !blur_flush
                 && let Some(c) = cache.clean_tick.get()
                 && c.is_settings == is_settings && now.is_finite() && now < c.next_due_clock
@@ -768,19 +762,27 @@ impl Feature<App> for RestoreFeature {
                 && !cache.has_async_work(c.async_outcome_gen)
                 && !cache.hot.is_aborted() && !cache.rest.is_aborted()
                 && (is_settings || r.hydrated()) && !persist::has_pending_restore_blobs(r)
-            { let _ = cache.step_scroll_defer(ScrollDeferEvent::Flush, tx); return false; }
-            // Keep 80 ms mid-scroll Full flushes from running non-urgent preview/debounce writes and disarming PoseOnly (hard-capped at 5 s).
+            { cache.last_urgent.set(Some(cur_urgent)); let _ = cache.step_scroll_defer(ScrollDeferEvent::Flush { has_tx: true }, Some(tx)); return false; }
+            // Detect composer/route/tab/draft changes before ScrollDefer so continuous scrolling never delays draft journaling or exit-route tracking.
+            let prev_urgent = cache.last_urgent.get();
+            if prev_urgent.is_some_and(|p| (p.route, p.tabs, p.checkout, p.parked_drafts) != (cur_urgent.route, cur_urgent.tabs, cur_urgent.checkout, cur_urgent.parked_drafts)) && now.is_finite() {
+                cache.route_draft_until.set(now + ROUTE_DRAFT_HOLD_SECS);
+            }
+            let urgent_pending = prev_urgent != Some(cur_urgent) || r.has_pending_draft_debounce() || (now.is_finite() && now < cache.route_draft_until.get());
             let missing_transcript = !is_settings && matches!(rune::Tracked::untracked(&s.route), Route::Session { id, .. } if !rune::Tracked::untracked(&s.transcripts).contains_key(id));
-            let defer = !changed && !blur_flush && crate::tick::can_throttle(s) && crate::tick::is_scroll_or_drag_active()
-                && (is_settings || r.hydrated()) && !persist::has_pending_restore_blobs(r) && !r.has_pending_draft_debounce() && !missing_transcript;
-            if !cache.step_scroll_defer(ScrollDeferEvent::Poll { now, defer }, tx) { return false; }
+            let defer = !changed && !blur_flush && !urgent_pending && crate::tick::can_throttle(s) && crate::tick::is_scroll_or_drag_active()
+                && (is_settings || r.hydrated()) && !persist::has_pending_restore_blobs(r) && !missing_transcript;
+            if !cache.step_scroll_defer(ScrollDeferEvent::Poll { now, defer }, Some(tx)) { return false; }
             let outcome_before = cache.async_outcome_gen.load(Ordering::Acquire);
             if blur_flush { s.kernel.slots.untracked(&SIDE_PERSIST).clean_tick.set(None); persist::poll_restore_side(s, false); }
             { let _guard = InPersistTickGuard::enter(); changed |= persist::poll_persist_tick_side(s, now, tx, is_settings); }
+            let post_urgent = urgent_persist_ver(s);
             let cache = s.kernel.slots.untracked(&SIDE_PERSIST);
+            cache.last_urgent.set(Some(post_urgent));
             let next_clean = (!changed && !cache.has_async_work(outcome_before))
                 .then(|| persist::clean_tick_next_due(&*s, now, is_settings)).flatten()
                 .map(|next_due_clock| CleanPersistTick { tracked_epoch: rune::tracked::current_mutation_epoch(), checkout_ver: s.checkout.version(), async_outcome_gen: outcome_before, next_due_clock, is_settings });
+            if next_clean.is_some_and(|c| c.next_due_clock.is_infinite()) { cache.route_draft_until.set(0.0); }
             cache.clean_tick.set(next_clean);
             changed
         });
