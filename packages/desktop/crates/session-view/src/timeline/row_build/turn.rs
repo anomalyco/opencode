@@ -10,7 +10,7 @@ use super::{RowShell, hold_math_if, stream_key};
 use super::super::group_hash::{self, RowMemoContext, extra_after_for, steps_from_locs};
 use super::super::row_height::{self, FLAG_MATH, FLAG_MERMAID};
 use super::super::stamp_cache::{self, CacheWrite, TimelineRowCtx};
-use super::super::{Projection, RowSpec, TurnRow, TurnRowKind, entries_in, footer_text};
+use super::super::{Projection, RowSpec, TurnRow, TurnRowKind, entries_in};
 use crate::TimelineHost;
 use crate::detail::Category;
 use crate::palette::Pal;
@@ -387,7 +387,7 @@ impl RowSpec {
         match blocks.get(block) {
             Some(Block::Text { body, live, msg, part, .. }) => {
                 let mi = start + msg;
-                body.with_str(|b| self.text_row(s, p, t, mi, *part, b, fade, *live, pt, footer_text(t, mi, *part), None))
+                body.with_str(|b| self.text_row(s, p, t, mi, *part, b, fade, *live, pt, proj, None))
             }
             _ => self.wrap_block(s, &t.session, &blocks, block, turn_live, flat_exec, turns::block_row(s, p, &t.session, &blocks, block, start..end, turn_live, fade, pt, flat_exec)),
         }
