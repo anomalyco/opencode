@@ -12,7 +12,10 @@ export interface Input<A, E> {
   /** Everything that changes the answer, such as the connection and base URL. Never a raw secret: see `fingerprint`. */
   readonly key: string
   readonly load: Effect.Effect<A, E>
-  /** How long a result stays fresh. Defaults to `interval`; a caller refreshing on a timer uses the same value. */
+  /**
+   * How long a result stays fresh. Defaults to `interval`; a caller refreshing on a timer measures the same value
+   * from when its load finishes.
+   */
   readonly interval?: Duration.Input
   /** Skips the age check, but still joins a running load. */
   readonly force?: boolean
@@ -57,11 +60,11 @@ const layer = Layer.effect(
     const entries = new Map<string, Entry>()
 
     const start = Effect.fnUntraced(function* (key: string, entry: Entry, load: Effect.Effect<unknown, unknown>) {
-      const time = yield* Clock.currentTimeMillis
       const exit = yield* Effect.exit(
         Effect.retry(load, { schedule: Schedule.exponential("1 second"), times: 3, while: transient }),
       )
-      entry.read = yield* Clock.currentTimeMillis
+      const time = yield* Clock.currentTimeMillis
+      entry.read = time
       if (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) return yield* exit
       if (Exit.isFailure(exit)) yield* Effect.logWarning("failed to load shared value", { key, cause: exit.cause })
       if (Exit.isFailure(exit) && Cause.hasDies(exit.cause)) return yield* exit

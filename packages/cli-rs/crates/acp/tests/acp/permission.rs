@@ -45,7 +45,7 @@ async fn forwards_allow_once_and_allow_always_selections_to_the_server() {
                             session,
                             "perm_once",
                             json!({
-                                "action": "shell", "metadata": { "command": "printf hello" },
+                                "action": "shell", "save": ["printf *"], "metadata": { "command": "printf hello" },
                                 "source": { "type": "tool", "messageID": "msg_allow", "id": "call_once" },
                             }),
                         ),
@@ -53,7 +53,7 @@ async fn forwards_allow_once_and_allow_always_selections_to_the_server() {
                             session,
                             "perm_always",
                             json!({
-                                "action": "read", "metadata": { "path": "/workspace/file.ts" },
+                                "action": "read", "save": ["*"], "metadata": { "path": "/workspace/file.ts" },
                                 "source": { "type": "tool", "messageID": "msg_allow", "id": "call_always" },
                             }),
                         ),
@@ -110,6 +110,14 @@ async fn forwards_allow_once_and_allow_always_selections_to_the_server() {
                 "locations": [{ "path": "/workspace/file.ts" }], "rawInput": { "path": "/workspace/file.ts" },
             },
         }),
+    );
+    // Nothing to save, so no "Always allow".
+    assert_eq!(
+        permissions[2]["options"],
+        json!([
+            { "optionId": "once", "kind": "allow_once", "name": "Allow once" },
+            { "optionId": "reject", "kind": "reject_once", "name": "Reject" },
+        ])
     );
     assert_eq!(
         decisions(&acp),

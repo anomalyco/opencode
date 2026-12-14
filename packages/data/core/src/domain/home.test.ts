@@ -6,7 +6,8 @@ process.env.DATA_DATABASE_HOST = "localhost"
 process.env.DATA_DATABASE_USERNAME = "stats"
 process.env.DATA_DATABASE_PASSWORD = "stats"
 
-const { buildRetentionEntries, buildStatsHomeData, normalizeStatRows } = await import("./home")
+const { buildRetentionEntries, buildStatsHomeData, buildStatsLabData, buildStatsModelData, normalizeStatRows } =
+  await import("./home")
 
 test("daily rankings use yesterday while weekly rankings retain seven days and their previous-period change", () => {
   const rows = Array.from({ length: 14 }, (_, index) =>
@@ -79,6 +80,41 @@ test("new model days rank individual models and take their share of all tokens",
   expect(launch?.daily.at(-1)).toMatchObject({ share: 0.3, rank: 2 })
 })
 
+test("new models carry their distinct users for each week in the window", () => {
+  const row = (periodKey: string, tier: string, uniqueUsers: number) =>
+    ({
+      periodKey,
+      updatedAt: new Date(Date.UTC(2026, 10, 25)),
+      tier,
+      provider: "test",
+      model: "launch",
+      sessions: 1,
+      uniqueUsers,
+      inputTokens: 1,
+      outputTokens: 0,
+      reasoningTokens: 0,
+      cacheReadTokens: 0,
+      totalTokens: 1,
+      inputCostMicrocents: 0,
+      outputCostMicrocents: 0,
+      totalCostMicrocents: 0,
+    }) satisfies ModelStatMetric
+  const days = [row("2026-11-18", "Go", 5), row("2026-11-25", "Go", 5)]
+  const weeks = [
+    row("2026-W40", "Go", 99),
+    row("2026-W47", "Go", 70),
+    row("2026-W47", "Free", 30),
+    row("2026-W48", "Go", 40),
+  ]
+
+  const launch = buildStatsHomeData(days, weeks, [], []).newModels.find((item) => item.model === "launch")
+
+  expect(launch?.weekly).toEqual([
+    { week: "2026-11-16", users: 100 },
+    { week: "2026-11-23", users: 40 },
+  ])
+})
+
 describe("weekly series", () => {
   const days = Array.from({ length: 18 }, (_, index) => `2026-11-${String(index + 1).padStart(2, "0")}`).flatMap(
     (key) => [metric(key, "model-a", 1_000_000_000_000, 4), metric(key, "model-b", 2_000_000_000_000, 4)],
@@ -123,7 +159,11 @@ describe("weekly series", () => {
       { model: "model-c", value: 50 },
       { model: "Other", value: 0 },
     ])
-    expect(past.usage.Go["2M"].at(-1)?.segments.map((segment) => segment.model)).toEqual(["model-b", "model-a", "Other"])
+    expect(past.usage.Go["2M"].at(-1)?.segments.map((segment) => segment.model)).toEqual([
+      "model-b",
+      "model-a",
+      "Other",
+    ])
   })
 
   test("parses ISO week keys across year boundaries", () => {
@@ -186,6 +226,29 @@ describe("model usage attribution", () => {
 
   test("keeps unknown usage when a different lab has the same model name", () => {
     expect(normalizeStatRows([row, { ...row, provider: "another-lab" }])).toHaveLength(2)
+  })
+
+  test("ignores zero-token rows so unrouted models and labs do not resolve to empty pages", () => {
+    const zeroTokenRow: ModelStatMetric = {
+      ...row,
+      periodKey: "2026-09-14",
+      provider: "ghost-lab",
+      model: "unrouted-model-1.0",
+      sessions: 14,
+      uniqueUsers: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+    }
+    const zeroTokenWeek: ModelStatMetric = { ...zeroTokenRow, periodKey: "2026-W38" }
+
+    expect(normalizeStatRows([zeroTokenRow])).toEqual([])
+    expect(buildStatsModelData("unrouted-model-1-0", [row, zeroTokenRow], [zeroTokenWeek], [], "ghost-lab")).toBeNull()
+    expect(buildStatsLabData("ghost-lab", [row, zeroTokenRow], [zeroTokenWeek], [])).toBeNull()
+    expect(buildStatsModelData("longcat-2.5-preview", [row, zeroTokenRow], [], [], "meituan")).toMatchObject({
+      model: "longcat-2.5-preview",
+      totals: { tokens: 100 },
+    })
   })
 })
 

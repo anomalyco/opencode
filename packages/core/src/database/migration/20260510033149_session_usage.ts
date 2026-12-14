@@ -1,17 +1,15 @@
-import { Effect } from "effect"
 import type { DatabaseMigration } from "../migration.js"
 
 const migration: DatabaseMigration.Migration = {
   id: "20260510033149_session_usage",
-  up(tx) {
-    return Effect.gen(function* () {
-      yield* tx.run(`ALTER TABLE \`session\` ADD \`cost\` real DEFAULT 0 NOT NULL;`)
-      yield* tx.run(`ALTER TABLE \`session\` ADD \`tokens_input\` integer DEFAULT 0 NOT NULL;`)
-      yield* tx.run(`ALTER TABLE \`session\` ADD \`tokens_output\` integer DEFAULT 0 NOT NULL;`)
-      yield* tx.run(`ALTER TABLE \`session\` ADD \`tokens_reasoning\` integer DEFAULT 0 NOT NULL;`)
-      yield* tx.run(`ALTER TABLE \`session\` ADD \`tokens_cache_read\` integer DEFAULT 0 NOT NULL;`)
-      yield* tx.run(`ALTER TABLE \`session\` ADD \`tokens_cache_write\` integer DEFAULT 0 NOT NULL;`)
-      yield* tx.run(`
+  statements: [
+    `ALTER TABLE \`session\` ADD \`cost\` real DEFAULT 0 NOT NULL;`,
+    `ALTER TABLE \`session\` ADD \`tokens_input\` integer DEFAULT 0 NOT NULL;`,
+    `ALTER TABLE \`session\` ADD \`tokens_output\` integer DEFAULT 0 NOT NULL;`,
+    `ALTER TABLE \`session\` ADD \`tokens_reasoning\` integer DEFAULT 0 NOT NULL;`,
+    `ALTER TABLE \`session\` ADD \`tokens_cache_read\` integer DEFAULT 0 NOT NULL;`,
+    `ALTER TABLE \`session\` ADD \`tokens_cache_write\` integer DEFAULT 0 NOT NULL;`,
+    `
         UPDATE session
         SET
           cost = coalesce((
@@ -50,9 +48,8 @@ const migration: DatabaseMigration.Migration = {
             WHERE message.session_id = session.id
               AND json_extract(message.data, '$.role') = 'assistant'
           ), 0)
-      `)
-    })
-  },
+      `,
+  ],
 }
 
 export default migration

@@ -266,21 +266,6 @@ export function make(
             )
           : resourceDeployments(url, credential)
 
-      // Local and quick, so a switch rebinds the provider before discovery for the new connection calls Azure.
-      const rebind = () =>
-        loading.withPermit(
-          Effect.gen(function* () {
-            const current = yield* load()
-            if (
-              IntegrationConnection.key(current.connection) === IntegrationConnection.key(loaded.connection) &&
-              current.resource === loaded.resource
-            )
-              return
-            Object.assign(loaded, current, { url: undefined, deployments: undefined })
-            yield* ctx.provider.reload()
-          }),
-        )
-
       const discover = Effect.fn("AzurePlugin.discover")(function* (options: ProviderRefresh.Options) {
         const connection = loaded.connection
         const settings = (yield* providers.get(Provider.ID.azure))?.settings
@@ -418,18 +403,44 @@ export function make(
         }
       })
 
+      const polling = yield* FiberHandle.make<void, never>()
+      const syncPolling = Effect.suspend(() =>
+        loaded.connection
+          ? FiberHandle.run(
+              polling,
+              Effect.sleep(SharedCache.interval).pipe(
+                Effect.andThen(FiberHandle.run(discovery, refresh, { onlyIfMissing: true })),
+                Effect.forever,
+              ),
+              { onlyIfMissing: true },
+            )
+          : FiberHandle.clear(polling),
+      )
+
+      // Local and quick, so a switch rebinds the provider and updates polling under the same lock before discovery runs.
+      const rebind = () =>
+        loading.withPermit(
+          Effect.gen(function* () {
+            const current = yield* load()
+            const unchanged =
+              IntegrationConnection.key(current.connection) === IntegrationConnection.key(loaded.connection) &&
+              current.resource === loaded.resource
+            if (!unchanged) {
+              Object.assign(loaded, current, { url: undefined, deployments: undefined })
+              yield* ctx.provider.reload()
+            }
+            yield* syncPolling
+          }),
+        )
+
       // A switch interrupts discovery for the previous connection instead of waiting for its Azure calls.
       yield* ProviderRefresh.onSwitch(
         "azure",
         rebind().pipe(Effect.andThen(FiberHandle.run(discovery, ProviderRefresh.switched(discover, apply)))),
       )
       // Deployments load in the background so startup never waits on Azure; the catalog serves until they arrive.
+      yield* loading.withPermit(syncPolling)
       yield* rebind().pipe(Effect.andThen(FiberHandle.run(discovery, refresh)), Effect.forkScoped)
-      yield* Effect.sleep(SharedCache.interval).pipe(
-        Effect.andThen(FiberHandle.run(discovery, refresh, { onlyIfMissing: true })),
-        Effect.forever,
-        Effect.forkScoped,
-      )
 
       // Entra bearer tokens are minted per request from the target URL's scope, so they are injected
       // at the transport hooks rather than stored as a credential.

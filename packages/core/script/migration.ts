@@ -129,16 +129,13 @@ async function typescriptMigrations() {
 }
 
 function renderMigration(name: string, sql: string) {
-  return `import { Effect } from "effect"
-import type { DatabaseMigration } from "../migration.js"
+  return `import type { DatabaseMigration } from "../migration.js"
 
 const migration: DatabaseMigration.Migration = {
   id: ${JSON.stringify(name)},
-  up(tx) {
-    return Effect.gen(function* () {
-${renderStatements(sql)}
-    })
-  },
+  statements: [
+${renderStatements(sql, renderMigrationStatement)}
+  ],
 }
 
 export default migration
@@ -149,10 +146,10 @@ function renderSchema(sql: string) {
   return `import { Effect } from "effect"
 import type { DatabaseMigration } from "./migration.js"
 
-const schema: Omit<DatabaseMigration.Migration, "id"> = {
+const schema: Omit<DatabaseMigration.Imperative, "id"> = {
   up(tx) {
     return Effect.gen(function* () {
-${renderStatements(sql)}
+${renderStatements(sql, renderSchemaStatement)}
     })
   },
 }
@@ -161,19 +158,27 @@ export default schema
 `
 }
 
-function renderStatements(sql: string) {
+function renderStatements(sql: string, render: (statement: string) => string) {
   return sql
     .split("--> statement-breakpoint")
     .map((statement) => statement.trim())
     .filter((statement) => statement.length > 0)
-    .map(renderRun)
+    .map(render)
     .join("\n")
 }
 
-function renderRun(statement: string) {
+function renderSchemaStatement(statement: string) {
+  return `      yield* tx.run(${renderSql(statement)})`
+}
+
+function renderMigrationStatement(statement: string) {
+  return `    ${renderSql(statement)},`
+}
+
+function renderSql(statement: string) {
   const lines = statement.replaceAll("\t", "  ").split("\n")
-  if (lines.length === 1) return `      yield* tx.run(\`${escapeTemplate(lines[0])}\`)`
-  return `      yield* tx.run(\`\n${lines.map((line) => `        ${escapeTemplate(line)}`).join("\n")}\n      \`)`
+  if (lines.length === 1) return `\`${escapeTemplate(lines[0])}\``
+  return `\`\n${lines.map((line) => `        ${escapeTemplate(line)}`).join("\n")}\n      \``
 }
 
 function escapeTemplate(line: string) {

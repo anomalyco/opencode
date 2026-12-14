@@ -5,7 +5,11 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-/// Capabilities are advertised in protocol order. opencode-drive requires `ui.focus` and `ui.click`, so they are
+/// The frontend surface this endpoint declares: it draws terminal cells (`ui.capture`), see
+/// `packages/protocol/src/simulation/terminal.ts`.
+pub const SURFACE: &str = "terminal";
+
+/// Core then terminal capabilities, in protocol order. opencode-drive requires `ui.focus` and `ui.click`, so they are
 /// offered, but with no renderable numbers they always fail; `ui.state` lists no elements.
 pub const CAPABILITIES: &[&str] = &[
     "ui.type",
@@ -189,6 +193,7 @@ pub fn handshake(params: &HandshakeParams, version: &str) -> Result<Value, Strin
         "role": "ui",
         "server": { "name": "opencode", "version": if version.is_empty() { "unknown" } else { version } },
         "capabilities": CAPABILITIES,
+        "surface": SURFACE,
     }))
 }
 

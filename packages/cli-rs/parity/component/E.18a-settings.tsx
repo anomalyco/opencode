@@ -29,13 +29,21 @@ await renderComponent({
   config: { animations: true, session: { sidebar: "hide" }, scroll: { speed: 2.5 }, leader: { timeout: 2250 } },
   act: (setup) => setup.mockInput.typeText("speed"),
 })
+// The `rich_media` flag turns both image previews on unless the config sets them.
+await renderComponent({
+  ...settings,
+  fixture: "E.18a/settings-rich-media",
+  config: { experimental: { rich_media: true } },
+  // Ready unfiltered, then filtered.
+  ready: (f: string) => f.includes("esc") && (f.includes("Scroll") || f.includes("Image previews")),
+  act: (setup) => setup.mockInput.typeText("images"),
+})
 
-// The Rust client graduated `new-designs` (parity/deviations/X02-new-designs-graduated.md): its registry drops the
-// entry, as packages/tui/AGENTS.md describes graduating. The dialog is recorded with the same registry.
-registry.splice(
-  registry.findIndex((experiment) => experiment.id === "new-designs"),
-  1,
-)
+// The Rust client graduated `new-designs` (parity/deviations/X02-new-designs-graduated.md) and `compaction_fold`
+// (X05-compaction-fold-graduated.md): its registry drops the entries, as packages/tui/AGENTS.md describes graduating.
+// The dialog is recorded with the same registry.
+const graduated = ["new-designs", "compaction_fold"]
+registry.splice(0, registry.length, ...registry.filter((experiment) => !graduated.includes(experiment.id)))
 const experiments = {
   width: 80,
   height: 24,
@@ -49,3 +57,5 @@ await renderComponent({
   config: { experimental: { "client-mcp": true } },
   act: (setup) => setup.mockInput.pressArrow("down"),
 })
+// A flag's entry shows the flag's resolved value, which `all_flags` turns on.
+await renderComponent({ ...experiments, fixture: "E.18a/experiments-flag", config: { experimental: { all_flags: true } } })

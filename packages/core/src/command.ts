@@ -100,6 +100,14 @@ export const node = makeLocationNode({
   deps: [Bus.node],
 })
 
+/** Splits a command's argument text on whitespace, keeping quoted strings and `[Image N]` placeholders whole. */
+export function parseArguments(input: string) {
+  return (input.match(argsRegex) ?? []).map((argument) => argument.replace(quoteTrimRegex, ""))
+}
+
+const argsRegex = /(?:\[Image\s+\d+\]|"[^"]*"|'[^']*'|[^\s"']+)/gi
+const quoteTrimRegex = /^["']|["']$/g
+
 function errorMessage(error: unknown) {
   if (error instanceof Error) return error.message
   if (typeof error === "string") return error

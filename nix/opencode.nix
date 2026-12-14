@@ -55,7 +55,8 @@ stdenvNoCC.mkDerivation (finalAttrs: {
     runHook preBuild
 
     cd ./packages/cli
-    bun --bun ./script/build.ts --single --skip-install
+    # Headless CLI build until a dedicated Nix derivation builds packages/desktop/apps/web.
+    bun --bun ./script/build.ts --single --skip-install --skip-ripgrep --skip-web-ui
 
     runHook postBuild
   '';

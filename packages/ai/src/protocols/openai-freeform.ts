@@ -3,9 +3,9 @@ import {
   JsonSchema,
   ToolDefinition,
   type Freeform,
-  type LLMEvent,
+  type StreamEvent,
   type LLMRequest,
-  type ProviderMetadata,
+  type NativeMetadata,
 } from "../schema/index.js"
 import { encodeJson, flattenTools, isRecord } from "./shared.js"
 import { ToolStream } from "./utils/tool-stream.js"
@@ -232,7 +232,7 @@ export const close = <K extends string | number>(
   metadataKey: string,
   final?: string,
 ) =>
-  [...keys].reduce<{ readonly tools: ToolStream.State<K>; readonly events: ReadonlyArray<LLMEvent> }>(
+  [...keys].reduce<{ readonly tools: ToolStream.State<K>; readonly events: ReadonlyArray<StreamEvent> }>(
     (result, key) => {
       const pending = result.tools[key]
       if (!pending) return result
@@ -267,9 +267,9 @@ const settle = (
   return {
     ...tool,
     input: parsed.input,
-    providerMetadata: {
-      ...tool.providerMetadata,
-      [metadataKey]: { ...tool.providerMetadata?.[metadataKey], header: parsed.header },
+    native: {
+      ...tool.native,
+      [metadataKey]: { ...tool.native?.[metadataKey], header: parsed.header },
     },
   }
 }
@@ -281,7 +281,7 @@ export const metadata = (itemId: string, custom: boolean) => (custom ? { itemId,
  * Whether a replayed call keeps its item id: only when it goes out as the type it arrived as, since OpenAI item ids
  * name their type (`fc_`, `ctc_`). The `call_id` always survives.
  */
-export const keepsItemID = (providerMetadata: ProviderMetadata | undefined, key: string, custom: boolean) =>
-  (providerMetadata?.[key]?.custom === true) === custom
+export const keepsItemID = (native: NativeMetadata | undefined, key: string, custom: boolean) =>
+  (native?.[key]?.custom === true) === custom
 
 export * as OpenAIFreeform from "./openai-freeform.js"

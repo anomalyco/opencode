@@ -1,10 +1,10 @@
 // Emits, per endpoint: the request builder in `opencode-api-types` (`client::<name>`, typed by
 // its output, with no transport), the `Client` method that sends it, the endpoint's row of the operations table the
-// Luau prelude's `plugin.client` builds requests from, and a probe that builds the request from JSON, for the table
-// test (`typed-client`).
+// script carrier's `client` builds requests from, and a probe that builds the request from JSON, for the table test
+// (`typed-client`).
 import type { Endpoint, Group } from "@opencode/httpapi-codegen"
 import type { SchemaRepresentation } from "effect"
-import { example, luauType } from "./example.ts"
+import { example, fieldType } from "./example.ts"
 import { pascal, snake, type Types } from "./types.ts"
 
 export type Field = {
@@ -27,13 +27,13 @@ export type Method = {
   readonly successStatus: number
 }
 
-/** A row of the operations table: what the Luau prelude needs to build the request (`crates/plugin/src/luau`). */
+/** A row of the operations table: what a script carrier needs to build the request (`crates/plugin/src/client.rs`). */
 export type Operation = {
   readonly method: string
   readonly path: string
   /**
-   * Each input field: its name, where it goes, whether it may be left out, and the Luau type of a path, query or header
-   * field (`null` for a payload field, which the Luau stub types from the OpenAPI document).
+   * Each input field: its name, where it goes, whether it may be left out, and the type of a path, query or header
+   * field (`null` for a payload field, which the script stub types from the OpenAPI document).
    */
   readonly fields: ReadonlyArray<readonly [string, Field["source"], boolean, string | null]>
   /** `object`: the payload fields make an object; `json`: the payload field is the body; `bytes`: a byte body. */
@@ -148,7 +148,7 @@ export function emitMethod(types: Types, method: Method) {
               ? null
               : field.representation === undefined
                 ? "string"
-                : luauType(types, field.representation),
+                : fieldType(types, field.representation),
           ] as const,
       ),
       body: method.binaryBody

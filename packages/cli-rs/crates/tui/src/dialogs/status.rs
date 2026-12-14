@@ -2,7 +2,7 @@
 
 use opencode_api::generated::{McpServer, McpServerStatus};
 use opencode_store::Catalog;
-use opencode_ui::dialog::{DialogCx, layout};
+use opencode_tui_ui::dialog::{DialogCx, layout};
 
 use crate::prelude::*;
 

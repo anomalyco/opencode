@@ -33,6 +33,13 @@ export type Step =
       deviation?: Deviation[]
     }
 
+// A screen is drawn only once TS's plugins are ready, but TS keeps "Finishing startup…" over the footer for three
+// seconds after that. A checkpoint taken then compares a row Rust never draws (E.8/navigate). `ready` is the text
+// the scenario waits for first; both clients are past startup once the notice is gone.
+export function started(ready: string): Step[] {
+  return [{ until: ready }, { gone: "Finishing startup" }]
+}
+
 export type SimScenario = {
   width?: number
   height?: number
@@ -46,8 +53,9 @@ export type SimScenario = {
   sessions?: { title?: string; prompts: string[] }[]
   // Rules after the allow-all rule; the last matching rule wins.
   permissions?: { action: string; resource: string; effect: "allow" | "deny" | "ask" }[]
-  // The instant, in milliseconds since the epoch, at which the server's and both clients' clocks start
-  // (`sim/clock.ts`), for screens that show today's date.
+  // The instant, in milliseconds since the epoch, at which a side's simulated clock starts (`sim/clock.ts`); its
+  // server and client share that timeline. The runner's fixed default keeps a run's date from choosing what a screen
+  // shows; set it only for a screen that must show a particular date.
   now?: number
   // Files under the working directory, written before the server starts.
   files?: Record<string, string>

@@ -40,10 +40,14 @@ export const Compatibility = Schema.Struct({
   streamUsage: Schema.Boolean.pipe(optional),
   /** Prompt-cache marker syntax the endpoint accepts. Overrides the route default; both send `cache_control`, and `alibaba` skips tool definitions. */
   cacheFormat: CacheFormat.pipe(optional),
+  /** Anthropic Messages: drop prior thinking blocks without a signature instead of sending them with an empty one. Unset detects from the provider. */
+  requireSignature: Schema.Boolean.pipe(optional),
   /** Anthropic Messages and Bedrock Converse: supports Anthropic's thinking-prefix mismatch controls. Overrides model-ID detection. */
   supportsThinkingBlockBinding: Schema.Boolean.pipe(optional),
   /** Anthropic Messages and OpenAI Responses: supports per-message effort updates. Overrides model-ID detection. */
   supportsEffortUpdates: Schema.Boolean.pipe(optional),
+  /** Anthropic Messages: accepts system messages mid-conversation. Overrides model-ID detection. */
+  supportsSystemUpdates: Schema.Boolean.pipe(optional),
   /** System One: where the decision host reads media. Unset keeps the route default. */
   mediaInput: MediaInput.pipe(optional),
 }).annotate({ identifier: "Model.Compatibility" })
@@ -51,5 +55,5 @@ export const Compatibility = Schema.Struct({
 // Provider defaults inherited by its models. Model-version features stay model-only.
 export interface ProviderCompatibility extends Schema.Schema.Type<typeof ProviderCompatibility> {}
 export const ProviderCompatibility = Schema.Struct(
-  Struct.omit(Compatibility.fields, ["supportsThinkingBlockBinding", "supportsEffortUpdates"]),
+  Struct.omit(Compatibility.fields, ["supportsThinkingBlockBinding", "supportsEffortUpdates", "supportsSystemUpdates"]),
 ).annotate({ identifier: "Provider.Compatibility" })

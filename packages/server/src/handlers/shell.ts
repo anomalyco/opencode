@@ -1,8 +1,9 @@
+import { FileAccess } from "@opencode/core/file-access"
 import { Shell } from "@opencode/core/shell"
 import { Location } from "@opencode/core/location"
 import { Effect } from "effect"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
-import { ShellNotFoundError } from "@opencode/protocol/errors"
+import { ServiceUnavailableError, ShellNotFoundError } from "@opencode/protocol/errors"
 import { Api } from "../api"
 import { response } from "../location"
 
@@ -11,24 +12,31 @@ export const ShellHandler = HttpApiBuilder.group(Api, "server.shell", (handlers)
     return handlers
       .handle(
         "shell.list",
-        Effect.fn(function* () {
+        Effect.fnUntraced(function* () {
           const shell = yield* Shell.Service
           return yield* response(shell.list())
         }),
       )
       .handle(
         "shell.create",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           const shell = yield* Shell.Service
           const location = yield* Location.Service
+          const access = yield* FileAccess.Service
+          const cwd = ctx.payload.cwd || location.directory
           return yield* response(
-            shell.create({ ...ctx.payload, cwd: ctx.payload.cwd || location.directory }).pipe(Effect.orDie),
+            access.resolve({ path: cwd, kind: "directory" }).pipe(
+              Effect.flatMap((target) =>
+                shell.create({ ...ctx.payload, cwd: target.absolute, environment: target.environment }),
+              ),
+              Effect.mapError((error) => new ServiceUnavailableError({ message: error.message, service: "shell" })),
+            ),
           )
         }),
       )
       .handle(
         "shell.get",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           const shell = yield* Shell.Service
           return yield* response(
             shell
@@ -45,7 +53,7 @@ export const ShellHandler = HttpApiBuilder.group(Api, "server.shell", (handlers)
       )
       .handle(
         "shell.output",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           const shell = yield* Shell.Service
           return yield* response(
             shell
@@ -62,7 +70,7 @@ export const ShellHandler = HttpApiBuilder.group(Api, "server.shell", (handlers)
       )
       .handle(
         "shell.remove",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           const shell = yield* Shell.Service
           yield* shell.remove(ctx.params.id).pipe(Effect.catchTag("Shell.NotFoundError", () => Effect.void))
           return HttpApiSchema.NoContent.make()

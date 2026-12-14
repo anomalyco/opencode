@@ -1,10 +1,11 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
+import { App } from "@opencode/core/app"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
-import { XAIPlugin } from "@opencode/core/plugin/provider/xai"
+import { revoke, XAIPlugin } from "@opencode/core/plugin/provider/xai"
 import { Model } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
 import { testEffect } from "../lib/effect"
@@ -65,6 +66,52 @@ describe("XAIPlugin", () => {
           metadata: { account: "account" },
         }),
       })
+    }),
+  )
+
+  it.live("revokes the refresh token on sign-out", () =>
+    Effect.gen(function* () {
+      const requests = new Array<{ method: string; type: string | null; form: Record<string, string> }>()
+      const statuses = [200, 400]
+      const server = yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          Bun.serve({
+            port: 0,
+            fetch: async (request) => {
+              requests.push({
+                method: request.method,
+                type: request.headers.get("content-type"),
+                form: Object.fromEntries(new URLSearchParams(await request.text())),
+              })
+              return new Response(null, { status: statuses.shift() })
+            },
+          }),
+        ),
+        (server) => Effect.sync(() => server.stop()),
+      )
+      const url = `http://localhost:${server.port}/oauth2/revoke`
+      const value = Credential.OAuth.make({
+        type: "oauth",
+        methodID: Integration.MethodID.make("device"),
+        access: "access",
+        refresh: "refresh-token",
+        expires: 1,
+      })
+
+      yield* revoke(value, App.make(), url)
+      expect(requests).toEqual([
+        {
+          method: "POST",
+          type: "application/x-www-form-urlencoded",
+          form: {
+            token: "refresh-token",
+            token_type_hint: "refresh_token",
+            client_id: "b1a00492-073a-47ea-816f-4c329264a828",
+          },
+        },
+      ])
+
+      expect(yield* Effect.flip(revoke(value, App.make(), url))).toBeInstanceOf(Error)
     }),
   )
 

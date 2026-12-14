@@ -1,5 +1,7 @@
 export * as Mime from "./mime.js"
 
+import { Media } from "@opencode/ai/effect"
+
 export function detect(bytes: Uint8Array) {
   return detectMedia(bytes) ?? (isText(bytes) ? "text/plain" : "application/octet-stream")
 }
@@ -19,30 +21,59 @@ export function detectMedia(bytes: Uint8Array) {
   if (startsWith(bytes, [0x25, 0x50, 0x44, 0x46, 0x2d])) return "application/pdf"
   if (startsWith(bytes, [0x52, 0x49, 0x46, 0x46]) && startsWith(bytes.subarray(8), [0x57, 0x45, 0x42, 0x50]))
     return "image/webp"
-  if (bytes.length >= 12 && ascii(bytes, 4, 8) === "ftyp") {
-    // AVIF, HEIC, QuickTime and M4A share MP4's container; the major brand tells them apart, and generic HEIF brands
-    // list `avif`/`avis` among the compatible brands that follow the minor version.
-    const brand = ascii(bytes, 8, 12)
-    const boxEnd = Math.min(new DataView(bytes.buffer, bytes.byteOffset).getUint32(0), bytes.length)
-    const compatible = Array.from({ length: Math.floor((boxEnd - 16) / 4) }, (_, index) =>
-      ascii(bytes, 16 + index * 4, 20 + index * 4),
-    )
-    const generic = brand === "mif1" || brand === "msf1"
-    if (
-      brand === "avif" ||
-      brand === "avis" ||
-      (generic && (compatible.includes("avif") || compatible.includes("avis")))
-    )
-      return "image/avif"
-    if (generic || ["heic", "heix", "hevc", "hevx"].includes(brand)) return "image/heic"
-    if (brand === "qt  ") return "video/quicktime"
-    if (brand === "M4A ") return "audio/mp4"
-    return "video/mp4"
-  }
+  // Audio, video and ISO-BMFF images share the model layer's sniffer so attachments, reads and stored blobs agree.
+  const container = Media.detectMediaType(bytes)
+  if (container && (/^(audio|video)\//.test(container) || container === "image/avif" || container === "image/heic"))
+    return container
   const pdf = ascii(bytes, 0, 1024).search(/%PDF-\d\.\d\s*%[\x80-\xff]{4}/)
   if (pdf > 0 && isText(bytes.subarray(0, pdf)) && !isText(bytes)) return "application/pdf"
   return undefined
 }
+
+/** The bare type, lowercased and without parameters: `Application/PDF; name=a.pdf` is `application/pdf`. */
+export const essence = (mime: string) => mime.split(";", 1)[0].trim().toLowerCase()
+
+const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/
+const validBase64 = (value: string) =>
+  value.length > 0 &&
+  value.length % 4 !== 1 &&
+  BASE64_PATTERN.test(value) &&
+  (!value.endsWith("=") || value.length % 4 === 0)
+
+/** Validates non-empty standard base64 (ignoring ASCII whitespace) without copying clean inputs. */
+export function isValidBase64(value: string) {
+  if (value.length === 0) return false
+  if (!/\s/.test(value)) return validBase64(value)
+  return validBase64(value.replace(/\s+/g, ""))
+}
+
+/** Sniffs media magic bytes from the leading 48 decoded bytes of a base64 string. */
+export function detectMediaFromBase64(value: string) {
+  const sample = /\s/.test(value.slice(0, 96)) ? value.slice(0, 256).replace(/\s+/g, "") : value
+  const head = sample.slice(0, 64)
+  if (head.length < 4) return undefined
+  return detectMedia(Buffer.from(head.slice(0, head.length - (head.length % 4)), "base64"))
+}
+
+// Audio and video formats Gemini, the main model family that accepts them, documents. Other containers stay binary files,
+// since a stored attachment the provider rejects would fail every later request.
+export const audioVideo = new Set([
+  "audio/wav",
+  "audio/mpeg",
+  "audio/aiff",
+  "audio/aac",
+  "audio/ogg",
+  "audio/flac",
+  "audio/mp4",
+  "video/mp4",
+  "video/mpeg",
+  "video/quicktime",
+  "video/x-msvideo",
+  "video/x-flv",
+  "video/webm",
+  "video/x-ms-wmv",
+  "video/3gpp",
+])
 
 export const isTextual = (mime: string) =>
   !mime ||
