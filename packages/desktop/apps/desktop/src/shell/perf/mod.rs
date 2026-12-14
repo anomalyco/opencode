@@ -63,13 +63,13 @@ use rune_perf_monitor::ui::{
 use rune_perf_monitor::{CacheCounts, HostSpanHandle, MonitorConfig};
 
 #[cfg(not(feature = "perf-monitor"))]
-pub use self::disabled::{
+pub(crate) use self::disabled::{
     PERF, active_edge, active_span_handle, dep_version, on_close, on_rest, on_visibility,
     outer_extent, poll, process, pub_version, render_edge, seed_view_data, snapshot,
     snapshot_for_window, spans, start_export,
 };
 #[cfg(all(not(feature = "perf-monitor"), not(target_arch = "wasm32")))]
-pub use self::disabled::{WindowHandle, install};
+pub(crate) use self::disabled::{WindowHandle, install};
 #[cfg(all(not(feature = "perf-monitor"), not(target_arch = "wasm32")))]
 pub(crate) use self::disabled::on_frame_drawn;
 #[cfg(not(feature = "perf-monitor"))]

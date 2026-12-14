@@ -734,6 +734,7 @@ impl BrowserRpcState {
     }
 
     /// Approximate `(captures, diagnostics)` heap bytes retained across all live and preserved sessions.
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn estimated_bytes(&self) -> (usize, usize) {
         let mut captures = 0usize;
         let mut diagnostics = 0usize;
@@ -750,6 +751,7 @@ impl BrowserRpcState {
     }
 
     /// Approximate heap bytes retained by reusable reconcile scratch buffers.
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn reconcile_scratch_bytes(&self) -> usize {
         self.reconcile_scratch.borrow().retained_bytes()
     }

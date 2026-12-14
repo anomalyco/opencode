@@ -39,6 +39,7 @@ impl PopupCardState {
             && self.dir == other.dir
     }
 
+    #[cfg(feature = "perf-monitor")]
     pub(super) fn heap_bytes(&self) -> usize {
         self.content.heap_bytes()
     }
@@ -63,6 +64,7 @@ pub(super) struct DesiredNativePopup {
     pub(super) card: PopupCardState,
 }
 
+#[cfg(feature = "perf-monitor")]
 impl DesiredNativePopup {
     pub(super) fn heap_bytes(&self) -> usize {
         self.tab
@@ -80,6 +82,7 @@ pub(super) enum StagedState {
     DirtyDismiss,
 }
 
+#[cfg(feature = "perf-monitor")]
 impl StagedState {
     pub(super) fn heap_bytes(&self) -> usize {
         match self {

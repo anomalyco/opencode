@@ -93,8 +93,9 @@ pub(super) enum StreamEvent {
     Frame { connected: bool, now: rune_core::time::Instant },
     /// The connection attempt failed, timed out, returned an unexpected response, rejected
     /// handshake, or ended (EOF).
+    #[cfg(not(target_arch = "wasm32"))]
     Failed { error: WireError, loopback: bool, now: rune_core::time::Instant },
-    /// Like [`StreamEvent::Failed`], carrying an optional parsed HTTP `Retry-After` duration.
+    /// Like `StreamEvent::Failed`, carrying an optional parsed HTTP `Retry-After` duration.
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     FailedWithRetryAfter { error: WireError, loopback: bool, now: rune_core::time::Instant, retry_after: Option<Duration> },
     /// The retry sleep elapsed naturally.
@@ -119,9 +120,9 @@ pub(super) enum StreamEffect {
     DeliverFrame,
     /// First event was not `server.connected`; close this response and feed `StreamEvent::Failed`.
     RejectHandshake(WireError),
-    /// Report `Incoming::StreamDown(error)` to `inbox`, waking the window iff `wake` (native always
-    /// wakes so `EventHub` drains `inbox` on every retry).
-    ReportDown { error: WireError, #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))] wake: bool },
+    /// Report `Incoming::StreamDown(error)` to `inbox`, waking the window iff `wake` (both native
+    /// and web always wake so `EventHub` drains `inbox` on every retry).
+    ReportDown { error: WireError, #[allow(dead_code)] wake: bool },
     /// Wait `delay_ms`, interruptible by `wake_reconnects()`, then feed [`StreamEvent::WaitElapsed`]
     /// or [`StreamEvent::Woken`].
     Wait { delay_ms: u64 },
@@ -168,47 +169,21 @@ pub(super) fn stream_step(state: &mut StreamState, event: StreamEvent) -> Effect
             *state = StreamState::Open { connected_at, attempt };
             Effects::one(StreamEffect::DeliverFrame)
         }
+        #[cfg(not(target_arch = "wasm32"))]
         (
             prev @ (StreamState::Open { .. }
             | StreamState::Initial
             | StreamState::Reconnecting { .. }
             | StreamState::AuthReconnecting { .. }),
-            ev @ (StreamEvent::Failed { .. } | StreamEvent::FailedWithRetryAfter { .. }),
-        ) => {
-            let (error, loopback, now, retry_after) = match ev {
-                StreamEvent::Failed { error, loopback, now } => (error, loopback, now, None),
-                StreamEvent::FailedWithRetryAfter { error, loopback, now, retry_after } => (error, loopback, now, retry_after),
-                _ => unreachable!(),
-            };
-            if is_auth_refused(&error) {
-                let (prev_auth, wake) = match prev {
-                    StreamState::AuthReconnecting { auth_attempt, last_error } => (auth_attempt, last_error != error),
-                    StreamState::Reconnecting { last_error, .. } => (0, last_error.as_ref() != Some(&error)),
-                    StreamState::Open { .. } | StreamState::Initial => (0, true),
-                    _ => unreachable!(),
-                };
-                let auth_attempt = prev_auth.saturating_add(1);
-                let delay_ms = auth_retry_delay_ms(auth_attempt);
-                *state = StreamState::AuthWaiting { auth_attempt, last_error: error.clone() };
-                Effects::two(StreamEffect::ReportDown { error, wake }, StreamEffect::Wait { delay_ms })
-            } else {
-                let (base, wake) = match prev {
-                    // Reset attempt counter only when the stream stayed connected >= reconnectDelay
-                    // (`packages/client/src/solid/connection.ts:158-159`).
-                    StreamState::Open { connected_at, attempt } => {
-                        (if now.duration_since(connected_at) >= Duration::from_millis(RECONNECT_DELAY_MS) { 0 } else { attempt }, true)
-                    }
-                    StreamState::Initial => (0, true),
-                    StreamState::Reconnecting { attempt, last_error } => (attempt, last_error.as_ref() != Some(&error)),
-                    StreamState::AuthReconnecting { last_error, .. } => (0, last_error != error),
-                    _ => unreachable!(),
-                };
-                let next_attempt = base.saturating_add(1);
-                let delay_ms = reconnect_delay_ms(loopback, next_attempt, &error, retry_after);
-                *state = StreamState::Waiting { attempt: next_attempt, last_error: error.clone() };
-                Effects::two(StreamEffect::ReportDown { error, wake }, StreamEffect::Wait { delay_ms })
-            }
-        }
+            StreamEvent::Failed { error, loopback, now },
+        ) => step_failed(state, prev, error, loopback, now, None),
+        (
+            prev @ (StreamState::Open { .. }
+            | StreamState::Initial
+            | StreamState::Reconnecting { .. }
+            | StreamState::AuthReconnecting { .. }),
+            StreamEvent::FailedWithRetryAfter { error, loopback, now, retry_after },
+        ) => step_failed(state, prev, error, loopback, now, retry_after),
         (StreamState::Waiting { attempt, last_error }, StreamEvent::WaitElapsed) => {
             *state = StreamState::Reconnecting { attempt, last_error: Some(last_error) };
             Effects::none()
@@ -225,6 +200,44 @@ pub(super) fn stream_step(state: &mut StreamState, event: StreamEvent) -> Effect
             *state = prev;
             Effects::none()
         }
+    }
+}
+
+fn step_failed(
+    state: &mut StreamState,
+    prev: StreamState,
+    error: WireError,
+    loopback: bool,
+    now: rune_core::time::Instant,
+    retry_after: Option<Duration>,
+) -> Effects<StreamEffect> {
+    if is_auth_refused(&error) {
+        let (prev_auth, wake) = match prev {
+            StreamState::AuthReconnecting { auth_attempt, last_error } => (auth_attempt, last_error != error),
+            StreamState::Reconnecting { last_error, .. } => (0, last_error.as_ref() != Some(&error)),
+            StreamState::Open { .. } | StreamState::Initial => (0, true),
+            _ => unreachable!(),
+        };
+        let auth_attempt = prev_auth.saturating_add(1);
+        let delay_ms = auth_retry_delay_ms(auth_attempt);
+        *state = StreamState::AuthWaiting { auth_attempt, last_error: error.clone() };
+        Effects::two(StreamEffect::ReportDown { error, wake }, StreamEffect::Wait { delay_ms })
+    } else {
+        let (base, wake) = match prev {
+            // Reset attempt counter only when the stream stayed connected >= reconnectDelay
+            // (`packages/client/src/solid/connection.ts:158-159`).
+            StreamState::Open { connected_at, attempt } => {
+                (if now.duration_since(connected_at) >= Duration::from_millis(RECONNECT_DELAY_MS) { 0 } else { attempt }, true)
+            }
+            StreamState::Initial => (0, true),
+            StreamState::Reconnecting { attempt, last_error } => (attempt, last_error.as_ref() != Some(&error)),
+            StreamState::AuthReconnecting { last_error, .. } => (0, last_error != error),
+            _ => unreachable!(),
+        };
+        let next_attempt = base.saturating_add(1);
+        let delay_ms = reconnect_delay_ms(loopback, next_attempt, &error, retry_after);
+        *state = StreamState::Waiting { attempt: next_attempt, last_error: error.clone() };
+        Effects::two(StreamEffect::ReportDown { error, wake }, StreamEffect::Wait { delay_ms })
     }
 }
 

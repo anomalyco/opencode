@@ -95,6 +95,7 @@ impl FloatingState {
         matches!(self, Self::Closing { .. })
     }
 
+    #[cfg(feature = "perf-monitor")]
     pub(in super::super) fn heap_bytes(&self) -> usize {
         match self {
             Self::Closed | Self::Closing { .. } => 0,

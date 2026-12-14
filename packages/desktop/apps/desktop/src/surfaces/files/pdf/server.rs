@@ -54,6 +54,7 @@ impl PdfHttpServer {
     /// Approximate heap bytes retained by the loopback PDF preview server when already started,
     /// counting `PdfEntry::bytes` only when exclusively owned here so bytes shared with
     /// `SessionFiles::pdfs` are never double-counted.
+    #[cfg(feature = "perf-monitor")]
     pub(super) fn estimated_bytes_if_started() -> usize {
         let Some(Ok(srv)) = SERVER.get() else {
             return 0;

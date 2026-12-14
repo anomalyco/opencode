@@ -331,6 +331,7 @@ pub(crate) fn prune_settled(
 }
 
 /// Approximate heap bytes retained by UI-thread `REPORTS` and `VIEWED_BUMPS`.
+#[cfg(feature = "perf-monitor")]
 pub(crate) fn estimated_bytes() -> usize {
     let reports_bytes = REPORTS.with(|cell| {
         let Ok(reports) = cell.try_borrow() else { return 0 };

@@ -3,6 +3,7 @@
 pub use opencode_feature_mentions::*;
 
 use std::borrow::Cow;
+#[cfg(feature = "perf-monitor")]
 use std::collections::HashSet;
 
 use opencode_kernel::{Feature, KernelBuilder, Slot};
@@ -19,6 +20,7 @@ static SESSION_REFS: Slot<refs::Lookups> = Slot::new();
 
 /// Approximate heap bytes retained by [`MENTIONS`] and [`SESSION_REFS`], deduplicating shared
 /// session interner handles via `seen_bytes`.
+#[cfg(feature = "perf-monitor")]
 pub(crate) fn estimated_bytes(
     app: &App,
     seen_bytes: &mut HashSet<usize>,
