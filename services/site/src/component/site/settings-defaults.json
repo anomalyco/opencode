@@ -112,7 +112,8 @@
     "desktop",
     "terminal",
     "mobile",
-    "sdk"
+    "sdk",
+    "ai"
   ],
   "linkBlue": "console",
   "darkBlue": "6b8fff",
