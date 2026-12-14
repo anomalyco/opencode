@@ -66,7 +66,7 @@ defaults:
 jobs:
   plan:
     if: github.repository == 'anomalyco/opencode' && !inputs.revoke_engine && !inputs.revoke_desktop
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     outputs:
