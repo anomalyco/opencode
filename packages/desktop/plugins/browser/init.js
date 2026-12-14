@@ -65,6 +65,8 @@ const DEFAULT_PREFS = Object.freeze({
     advanced: false,
     welcomed: false,
     remoteSignIns: false,
+    muteAgent: true,
+    muteHidden: false,
 });
 
 function normalizePreferences(raw) {
@@ -77,6 +79,8 @@ function normalizePreferences(raw) {
         advanced: raw.advanced === true,
         welcomed: raw.welcomed === true,
         remoteSignIns: raw.remoteSignIns === true,
+        muteAgent: raw.muteAgent !== false,
+        muteHidden: raw.muteHidden === true,
     };
 }
 
@@ -87,6 +91,18 @@ function settingsEntries(i18n, caps) {
             title: i18n.T("settings.links.title"),
             description: i18n.T("settings.links.description"),
             keywords: "links open system default browser opencode's browser web shift click",
+        },
+        {
+            id: "settings-browser-mute-agent",
+            title: i18n.T("settings.sound.muteAgent.title"),
+            description: i18n.T("settings.sound.muteAgent.description"),
+            keywords: "sound audio mute speaker agent tabs quiet volume",
+        },
+        {
+            id: "settings-browser-mute-hidden",
+            title: i18n.T("settings.sound.muteHidden.title"),
+            description: i18n.T("settings.sound.muteHidden.description"),
+            keywords: "sound audio mute speaker background hidden tabs quiet volume",
         },
         {
             id: "settings-browser-agent-pages",
@@ -1547,6 +1563,32 @@ module.exports = plugin.defineWindow((ctx) => {
                     maxW: 160,
                 }),
             ];
+            // Chrome's speaker: on while the page plays sound, crossed out once you muted a page
+            // that made sound. Pressing it mutes or unmutes the page without selecting its tab.
+            const audio = typeof tab.Audio === "function" ? tab.Audio() : "none";
+            if (audio === "playing" || audio === "muted") {
+                const muted = audio === "muted";
+                const words = I18n.T(muted ? "tab.unmute" : "tab.mute");
+                children.push(ui.iconButton({
+                    key: `browser-tab-audio-${id}`,
+                    icon: muted ? "volume-off" : "volume",
+                    variant: "ghost-muted",
+                    size: "small",
+                    w: 20,
+                    h: 20,
+                    label: words,
+                    help: words,
+                    helpSide: "bottom",
+                    pressed: muted,
+                    onPress: () => {
+                        if (muted) {
+                            tab.Unmute();
+                        } else {
+                            tab.Mute();
+                        }
+                    },
+                }));
+            }
             const asking = typeof tab.Asking === "function" && tab.Asking() === true;
             const unseen = !asking
                 && (unseenTabs[id] === true || (typeof tab.Unseen === "function" && tab.Unseen() === true));
@@ -1641,6 +1683,49 @@ module.exports = plugin.defineWindow((ctx) => {
             }
             const mode = Layout.RegionFocused() ? "address" : "kept";
             task.spawn(() => openNew(null, mode));
+            return null;
+        },
+    });
+
+    // Sound across every session's pages: find the one playing, or silence them all.
+    function soundTabs(audio) {
+        return Browser.Tabs(null).filter((tab) => typeof tab.Audio === "function" && tab.Audio() === audio);
+    }
+    ctx.AddCommand({
+        id: "playing",
+        title: I18n.T("command.playing"),
+        group: I18n.T("command.category.view"),
+        enabled: () => soundTabs("playing").length > 0,
+        run: () => {
+            const tab = soundTabs("playing")[0];
+            if (tab == null) {
+                return false;
+            }
+            tab.Reveal();
+            return null;
+        },
+    });
+    ctx.AddCommand({
+        id: "muteAll",
+        title: I18n.T("command.muteAll"),
+        group: I18n.T("command.category.view"),
+        enabled: () => soundTabs("playing").length > 0,
+        run: () => {
+            for (const tab of Browser.Tabs(null)) {
+                tab.Mute();
+            }
+            return null;
+        },
+    });
+    ctx.AddCommand({
+        id: "unmuteAll",
+        title: I18n.T("command.unmuteAll"),
+        group: I18n.T("command.category.view"),
+        enabled: () => soundTabs("muted").length > 0,
+        run: () => {
+            for (const tab of Browser.Tabs(null)) {
+                tab.Unmute();
+            }
             return null;
         },
     });

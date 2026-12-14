@@ -274,6 +274,7 @@ wrap_load_handler! {
                 let mut s = self.snap.lock().unwrap();
                 s.document += 1;
                 s.audible = false;
+                s.playing = false;
                 let _ = self.out_tx.send(EngineMsg::TabUpdate { tab: s.clone() });
                 if was_playback {
                     emit_tab_meta(&self.events, self.tab_id, None, None, None, Some(false));

@@ -3,13 +3,13 @@ use std::sync::{Arc, Mutex};
 
 use cef::rc::Rc as _;
 use cef::{
-    Browser, CefString, Client, CommandHandler, ContextMenuHandler, DialogHandler, DictionaryValue,
+    AudioHandler, AudioParameters, Browser, CefString, Client, CommandHandler, ContextMenuHandler, DialogHandler, DictionaryValue,
     DisplayHandler, DownloadHandler, FindHandler, Frame, FrameHandler, ImplBinaryValue,
-    ImplBrowser, ImplBrowserHost, ImplClient, ImplCommandHandler, ImplDictionaryValue, ImplFrame,
+    ImplAudioHandler, ImplBrowser, ImplBrowserHost, ImplClient, ImplCommandHandler, ImplDictionaryValue, ImplFrame,
     ImplFrameHandler, ImplListValue, ImplProcessMessage, JsdialogHandler, LifeSpanHandler,
     ListValue, LoadHandler, PermissionHandler, ProcessId, ProcessMessage, RenderHandler,
     RequestHandler, ValueType, WindowOpenDisposition, WrapClient, WrapCommandHandler,
-    WrapFrameHandler, sys, wrap_client, wrap_command_handler, wrap_frame_handler,
+    WrapAudioHandler, WrapFrameHandler, sys, wrap_audio_handler, wrap_client, wrap_command_handler, wrap_frame_handler,
 };
 
 #[derive(Clone)]
@@ -209,6 +209,32 @@ wrap_command_handler! {
     }
 }
 
+// Chromium's own audible signal, which needs no script in the page: CEF asks for stream
+// parameters each time the tab becomes audible. Answering 0 declines the capture, so the sound
+// keeps playing through the speakers. Chromium reports no end without a capture, so
+// `TabMediaGate` (on armed tabs) or the next document clears `playing` again.
+wrap_audio_handler! {
+    struct TabAudioHandler {
+        snap: Arc<Mutex<crate::wire::TabSnapshot>>,
+        out_tx: crate::output::Output,
+    }
+
+    impl AudioHandler {
+        fn audio_parameters(
+            &self,
+            _browser: Option<&mut Browser>,
+            _params: Option<&mut AudioParameters>,
+        ) -> ::std::os::raw::c_int {
+            let mut s = self.snap.lock().unwrap();
+            if !s.playing {
+                s.playing = true;
+                let _ = self.out_tx.send(crate::wire::EngineMsg::TabUpdate { tab: s.clone() });
+            }
+            0
+        }
+    }
+}
+
 wrap_client! {
     pub struct SidecarTabClient {
         render: RenderHandler,
@@ -233,6 +259,10 @@ wrap_client! {
         }
         fn display_handler(&self) -> Option<DisplayHandler> {
             Some(self.display.clone())
+        }
+        fn audio_handler(&self) -> Option<AudioHandler> {
+            let bridge = self.native_bridge.as_ref()?;
+            Some(TabAudioHandler::new(bridge.snap.clone(), bridge.out_tx.clone()))
         }
         fn load_handler(&self) -> Option<LoadHandler> {
             Some(self.load.clone())

@@ -485,6 +485,8 @@ impl EngineManager {
             agent_driven: false,
             document: 0,
             audible: false,
+            playing: false,
+            muted: false,
         }));
         let allowed_ext = vec![ext_id.clone()];
         let file_roots = Arc::new(Mutex::new(Vec::new()));

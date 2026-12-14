@@ -82,6 +82,13 @@ pub struct TabSnapshot {
     /// `TabMediaGate`) or active camera/microphone capture (`DisplayHandler::on_media_access_change`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub audible: bool,
+    /// Whether the page plays sound now (`HTMLMediaElement` / `AudioContext` via `TabMediaGate`),
+    /// without the camera or microphone capture `audible` also counts.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub playing: bool,
+    /// Whether the engine mutes the page's sound (`HostMsg::SetAudioMuted`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub muted: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -206,6 +213,10 @@ pub enum HostMsg {
     },
     Stop { tab_id: u64 },
     SetZoom { tab_id: u64, factor: f64 },
+    /// Mutes or unmutes the page's sound output (`CefBrowserHost::SetAudioMuted`); the page keeps
+    /// playing and its media elements stay unmuted. Kept across navigations, not across a new
+    /// browser (hibernation), so the app sends it again when `TabSnapshot::muted` differs.
+    SetAudioMuted { tab_id: u64, muted: bool },
     SetColorScheme { dark: bool },
     SetFrameRate {
         #[serde(default)]

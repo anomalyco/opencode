@@ -11,6 +11,8 @@ pub mod persist;
 #[cfg(not(target_arch = "wasm32"))]
 mod activity;
 #[cfg(not(target_arch = "wasm32"))]
+mod audio;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod app_icons;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod comment;
@@ -121,6 +123,11 @@ mod web {
         }
 
         pub fn sync_visible_browser_tabs(&mut self) {}
+        pub fn session_browser_heard(&self, _: &str) -> Option<u64> { None }
+        pub fn browser_heard_stamp(&self) -> u64 { 0 }
+        pub fn session_browser_audio(&self, _: &str) -> Option<bool> { None }
+        pub fn set_session_browser_muted(&mut self, _: &str, _: bool) {}
+        pub fn reveal_browser_tab(&mut self, _: u64, _: &mut Tx) {}
         pub(crate) fn note_closing_browser_tab_viewport(&self, _: crate::panels::SessionPane, _: u64) {}
         pub fn set_browser_window_minimized(&mut self, _: bool) {}
         pub fn close_browser_tabs_for_session(&mut self, _: &str) {}
@@ -165,6 +172,8 @@ mod native {
         pub app_icons: super::app_icons::AppIcons,
         /// Last observed plugin store version for `plugin.browser/rune.sitePermissions`.
         pub site_permissions_version: u64,
+        /// The store generation `plugin.browser/preferences`' mute rules were last read at.
+        pub audio_prefs_gen: Option<u64>,
         /// Async preview proxy errors `(tab_id, binding_generation, code)` (e.g. artifact 404).
         pub preview_errors: Option<(
             std::sync::mpsc::Sender<(u64, u64, String)>,
@@ -218,7 +227,7 @@ mod native {
         browser_pane::destination_origin(url).map(|_| url.trim())
     }
 
-    fn browser_pref_bool(key: &str) -> bool {
+    pub(super) fn browser_pref_bool(key: &str, default: bool) -> bool {
         struct Key<'de>(std::borrow::Cow<'de, str>);
         impl<'de> serde::Deserialize<'de> for Key<'de> {
             fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -277,7 +286,7 @@ mod native {
                 de.end().ok()?;
                 val
             })
-            .unwrap_or(true)
+            .unwrap_or(default)
     }
 
     pub(crate) fn permission_store() -> browser_pane::PermissionStore {
@@ -374,12 +383,12 @@ mod native {
 
         /// Whether `Settings > Browser` (`Open links in`) picks OpenCode over the default browser (defaults to `true`).
         pub fn browser_links_enabled(&self) -> bool {
-            browser_pref_bool("links")
+            browser_pref_bool("links", true)
         }
 
         /// Whether "Open browser automatically" (`Settings > Browser`) is enabled (defaults to `true`).
         pub fn browser_agent_pages_enabled(&self) -> bool {
-            browser_pref_bool("agentPages")
+            browser_pref_bool("agentPages", true)
         }
 
         /// No engine can drive live tabs in this build (`Unsupported` or `Fault::NotPublished`).

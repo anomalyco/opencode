@@ -248,6 +248,28 @@ settings.create = function (env, refresh) {
             ),
         ]));
 
+        // Sound: whether pages the agent opens start muted, and whether pages whose tab isn't
+        // shown play without sound. A tab's own speaker mutes or unmutes it.
+        const soundRow = (id, pref, name) => ui.settingsRow(
+            {
+                id,
+                title: i18n.T(`settings.sound.${name}.title`),
+                description: i18n.T(`settings.sound.${name}.description`),
+            },
+            ui.switch({
+                key: `${id}-switch`,
+                label: i18n.T(`settings.sound.${name}.title`),
+                checked: prefs[pref] === true,
+                onChange: (event) => {
+                    env.updatePreferences({ [pref]: event != null && event.checked === true });
+                },
+            })
+        );
+        sections.push(ui.settingsList({ key: "settings-browser-sound-section", title: i18n.T("settings.sound.title") }, [
+            soundRow("settings-browser-mute-agent", "muteAgent", "muteAgent"),
+            soundRow("settings-browser-mute-hidden", "muteHidden", "muteHidden"),
+        ]));
+
         // 4. Collapsible Advanced disclosure heading (`settings.tsx:172-198`)
         const disclosureItems = [
             ui.text(i18n.T("settings.advanced"), HEADING),

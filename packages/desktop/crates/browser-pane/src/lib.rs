@@ -18,6 +18,7 @@
 #![recursion_limit = "256"]
 
 pub mod address;
+pub mod audio;
 #[cfg(feature = "engine")]
 mod background;
 #[cfg(feature = "engine")]

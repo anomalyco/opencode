@@ -272,6 +272,7 @@ fn render_session_row(
             (info.running_children, info.status, info.activity, info.archived, info.hidden),
             (sr.status, sr.depth, sr.subagents, sr.pinned, sr.selected, sr.archived, sr.hidden_until_reply, ArchiveAction::for_row(sr)),
             (pos, size, under_project, under_server, marked, muted, multi_selected),
+            s.session_browser_heard(&info.id),
             (layout_key, actions, servers_multi, server_label.as_deref(), age_label.as_deref()),
         )
             .hash(&mut h);
@@ -429,6 +430,7 @@ fn render_session_row(
                 open_session_menu(s, &srv_menu, &id_menu, &uid_menu, act_menu, pinned, archived, archive_action, press, tx);
             })
             .child(body)
+            .children(crate::view::sidebar::pins::speaker_mark(s, p, &info.id))
             .children(sr.subagents.map(|view| subagent_toggle(p, sr, view)))
             .children(inline);
         if muted {

@@ -198,6 +198,8 @@ impl EngineManager {
             agent_driven,
             document: 0,
             audible: false,
+            playing: false,
+            muted: false,
         }));
         #[cfg(target_os = "macos")]
         crate::handlers::clear_macos_tab_accepted_frame(tab_id);

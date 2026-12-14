@@ -79,9 +79,15 @@ impl TabCdpObserver {
                 let _ = self.out_tx.send(EngineMsg::TabUpdate { tab: s.clone() });
             }
         }
-        if let Some(audible) = mg.playback_audible_changed {
+        if let Some(playing) = mg.playback_audible_changed {
+            let mut s = self.snap.lock().unwrap();
+            if s.playing != playing {
+                s.playing = playing;
+                let _ = self.out_tx.send(EngineMsg::TabUpdate { tab: s.clone() });
+            }
+            drop(s);
             let _ = self.events.send(crate::Event::TabMeta {
-                tab_id: self.tab_id, url: None, title: None, loading: None, audible: Some(audible),
+                tab_id: self.tab_id, url: None, title: None, loading: None, audible: Some(playing),
             });
         }
         if let Some(ask) = mg.ask

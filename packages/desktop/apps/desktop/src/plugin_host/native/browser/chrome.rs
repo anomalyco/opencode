@@ -259,6 +259,14 @@ pub(super) fn read_file(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Compl
     })
 }
 
+fn audio_mark(app: &App, id: u64) -> &'static str {
+    match tab_of(app, id).map(|t| t.audio.mark()) {
+        Some(browser_pane::audio::AudioMark::Playing) => "playing",
+        Some(browser_pane::audio::AudioMark::Muted) => "muted",
+        Some(browser_pane::audio::AudioMark::None) | None => "none",
+    }
+}
+
 pub(super) fn tab_methods(ctx: &mut HostCtx<'_>, obj: Val, id: u64) -> JsResult<()> {
     // Strip dots (`Asking`, `Unseen`, `Unnamed`), overlay spotlight (`OverlayAccent`), privacy,
     // and external-open capability (`packages/gui-plugins/src/browser/{model,machine,panel}.ts*`).
@@ -274,6 +282,11 @@ pub(super) fn tab_methods(ctx: &mut HostCtx<'_>, obj: Val, id: u64) -> JsResult<
         tab_getter(ctx, obj, id, name, f, |_, v| Val::bool(v));
     }
     tab_getter(ctx, obj, id, "Favicon", |a, id| tab_of(a, id).and_then(|t| t.favicon.clone()), |c, v| opt_str_val(c, v.as_deref()));
+    // The tab's speaker: `none`, `playing` or `muted` (a page that made sound and is muted).
+    tab_getter(ctx, obj, id, "Audio", audio_mark, |c, v| opt_str_val(c, Some(v)));
+    chrome_tab_later(ctx, obj, id, "Mute", |s, id, _| s.workspace_panes.browser.host.set_tab_muted(id, true));
+    chrome_tab_later(ctx, obj, id, "Unmute", |s, id, _| s.workspace_panes.browser.host.set_tab_muted(id, false));
+    chrome_tab_later(ctx, obj, id, "Reveal", |s, id, tx| s.reveal_browser_tab(id, tx));
 
     // Shift+Click on the toolbar Reload button triggers hard reload (`panel.tsx:973`).
     method(ctx, obj, "ReloadFromClick", move |ctx, _| {

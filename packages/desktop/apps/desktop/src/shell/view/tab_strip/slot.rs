@@ -130,6 +130,7 @@ fn decorate_slot(
     slot: El,
     density: TabDensity,
     bell: Option<El>,
+    speaker: Option<El>,
     mark: Option<TabItemStatus>,
     display_mark: Option<TabItemStatus>,
     muted: bool,
@@ -153,6 +154,10 @@ fn decorate_slot(
         }
     } else {
         slot
+    };
+    let slot = match speaker {
+        Some(speaker) if density != TabDensity::IconOnly => sidebar::pins::speaker_slot(slot, speaker, muted),
+        _ => slot,
     };
     let slot = if let Some((lbl, pal, sk, tab_id, active_pill, max_w)) = label_overlay {
         attach_tab_label(
@@ -249,6 +254,8 @@ pub(super) fn item<'a>(
     let active = meta.routed;
     let flight = active.then(|| active_flight(&uid, meta.on_shelf));
     let bell = muted.then(|| sidebar::pins::muted_mark(p));
+    let heard = if draft { None } else { s.session_browser_heard(&t.id) };
+    let speaker = heard.and_then(|_| sidebar::pins::speaker_mark(s, p, &t.id));
     // Bypass per-tab slot caching while inline-editing, actively dragging, or when group-break
     // partitions are present (whose private `TabBreak` boundaries alter per-tab drag `Lane` bounds).
     // Include both the full `order_ver` and this tab's underlying `App::tabs` `tab_index` so
@@ -258,7 +265,7 @@ pub(super) fn item<'a>(
         let mut h = DefaultHasher::new();
         (
             (uid.as_str(), t.server.as_str(), is_active, is_adjacent_to_active, prev_is_active, mark, display_mark, muted, unread),
-            (face.title.as_ref(), drag_active, marked, active, flight.as_deref()),
+            (face.title.as_ref(), drag_active, marked, active, flight.as_deref(), heard),
             (strip_key, ctx.vertical, index, tab_index, ctx.count, ctx.viewport_bits, ctx.width_lock_bits, ctx.nav_ids_ver, ctx.order_ver, prev_id),
             (ctx.pal_key, ctx.icons_ver, ctx.scale_bits, ctx.locale_id),
             (draft, hide_avatar, shortcut, show_hints, project_key, fallback_name),
@@ -313,6 +320,7 @@ pub(super) fn item<'a>(
                     slot,
                     density,
                     bell,
+                    speaker,
                     mark,
                     display_mark,
                     muted,
@@ -338,6 +346,7 @@ pub(super) fn item<'a>(
                 slot,
                 density,
                 bell,
+                speaker,
                 mark,
                 display_mark,
                 muted,

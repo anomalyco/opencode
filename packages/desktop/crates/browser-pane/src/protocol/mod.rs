@@ -141,6 +141,13 @@ pub struct TabSnapshot {
     /// `TabMediaGate`) or active camera/microphone capture (`DisplayHandler::on_media_access_change`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub audible: bool,
+    /// Whether the page plays sound now, without the camera or microphone capture `audible` also
+    /// counts. Always `false` from engines before it existed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub playing: bool,
+    /// Whether the engine mutes the page's sound (`HostMsg::SetAudioMuted`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub muted: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

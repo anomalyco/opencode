@@ -541,6 +541,7 @@ wrap_request_handler! {
                 let was_loading = s.loading;
                 s.loading = false;
                 s.audible = false;
+                s.playing = false;
                 s.load_error = Some("page_crashed".into());
                 let _ = self.out_tx.send(EngineMsg::TabUpdate { tab: s.clone() });
                 (s.url.clone(), was_loading)

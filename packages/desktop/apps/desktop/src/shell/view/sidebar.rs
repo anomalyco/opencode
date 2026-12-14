@@ -313,6 +313,7 @@ pub(super) fn region_inputs(s: &App, p: &Pal) -> impl std::hash::Hash {
         crate::plugin_host::ui::tooltip::slot_version_any(s, &["slot:sidebar.header:", "slot:sidebar.section:", "slot:sidebar.footer:", "titlebar:"]),
         crate::keymap::overrides::version(),
         sidebar_sessions_stamp(s),
+        s.browser_heard_stamp(),
         super::inbox::restore_stamp(s),
         (
             crate::servers::runtime::servers_semantic_digest(),

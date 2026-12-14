@@ -222,6 +222,9 @@ impl BrowserHost {
         }
         self.visible_tabs = next;
         self.sync_all_residency(rune::time::Instant::now());
+        if self.audio_prefs.mute_hidden {
+            self.sync_all_mutes();
+        }
         if !self.is_connected() {
             return;
         }

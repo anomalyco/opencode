@@ -171,6 +171,7 @@ fn build_pill(
         .child(super::look::wash(fill))
         .child(el().size(16.0, 16.0).center().a11y_hidden().child(avatar))
         .child(title)
+        .children((!draft && !preview_only).then(|| super::super::pins::speaker_mark(s, p, &t.id)).flatten().map(|m| m.mr(END_CLEAR - 8.0)))
         .children(tail);
     pill = if lifted {
         pill.motion(super::GLIDE).elevate(p.floating)

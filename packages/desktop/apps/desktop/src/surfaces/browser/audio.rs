@@ -1,0 +1,69 @@
+//! Sound from the browser's pages for the rest of the app: Settings › Browser's mute rules handed to
+//! the host, which session's pages you hear now (the sidebar's speaker), and muting them.
+
+use browser_pane::audio::{AudioPrefs, TabSound};
+
+use crate::App;
+
+impl App {
+    /// Hands `plugin.browser/preferences`' mute rules to the host after a store write.
+    pub(crate) fn sync_browser_audio_prefs(&mut self) {
+        let store_gen = crate::plugin_host::services::store::generation();
+        if rune::Tracked::untracked(&self.workspace_panes.browser).audio_prefs_gen == Some(store_gen) {
+            return;
+        }
+        let prefs = AudioPrefs {
+            mute_agent: super::native::browser_pref_bool("muteAgent", true),
+            mute_hidden: super::native::browser_pref_bool("muteHidden", false),
+        };
+        let b = &mut self.workspace_panes.browser;
+        b.audio_prefs_gen = Some(store_gen);
+        if b.host.audio_prefs() != prefs {
+            b.host.set_audio_prefs(prefs);
+        }
+    }
+
+    /// Which pages you hear now, as one number, for the views that cache session rows.
+    pub fn browser_heard_stamp(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let host = &rune::Tracked::untracked(&self.workspace_panes.browser).host;
+        let mut h = std::hash::DefaultHasher::new();
+        host.tabs().iter().filter(|t| host.tab_heard(t.id)).for_each(|t| t.id.hash(&mut h));
+        h.finish()
+    }
+
+    /// The first page of session `sid` you hear now, for the sidebar's speaker.
+    pub fn session_browser_heard(&self, sid: &str) -> Option<u64> {
+        let b = &self.workspace_panes.browser;
+        b.session_tabs.get(sid)?.iter().copied().find(|&id| b.host.tab_heard(id))
+    }
+
+    /// Opens page `id`'s session and selects its tab there.
+    pub fn reveal_browser_tab(&mut self, id: u64, tx: &mut rune::Tx) {
+        use crate::session_menu::SessionMenuHost as _;
+        let Some(sid) = self.browser_tab_session(id).map(str::to_owned) else { return };
+        let server = self.browser_server_for_session(Some(&sid));
+        self.open_session(&server, &sid, tx);
+        self.show_pane_tab(tx, |s| {
+            s.register_existing_browser_tab_for_session(&sid, id, true);
+            s.workspace_panes.browser.host.focus_tab(id);
+        });
+    }
+
+    /// Mutes or unmutes every page of session `sid`.
+    pub fn set_session_browser_muted(&mut self, sid: &str, muted: bool) {
+        let Some(ids) = self.workspace_panes.browser.session_tabs.get(sid).cloned() else { return };
+        for id in ids {
+            self.workspace_panes.browser.host.set_tab_muted(id, muted);
+        }
+    }
+
+    /// Once a page of session `sid` made sound in its current document: whether every such page
+    /// is muted. `None` while none has.
+    pub fn session_browser_audio(&self, sid: &str) -> Option<bool> {
+        let b = &self.workspace_panes.browser;
+        let mut sounded = b.session_tabs.get(sid)?.iter().filter_map(|&id| b.host.tab(id)).filter(|t| t.audio.sound != TabSound::Silent).peekable();
+        sounded.peek()?;
+        Some(sounded.all(|t| t.audio.muted))
+    }
+}

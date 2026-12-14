@@ -64,6 +64,7 @@ pub(super) fn session_row(s: &App, p: &Pal, key: String, r: SessionRow) -> El {
             icons_ver,
             (server.as_str(), id, &*session.title, sel_key.as_str(), label.as_deref(), project_key),
             (active, multi_selected, open_tab, depth, status, muted),
+            s.session_browser_heard(id),
         )
             .hash(&mut h);
         h.finish()
@@ -105,6 +106,7 @@ pub(super) fn session_row(s: &App, p: &Pal, key: String, r: SessionRow) -> El {
         // Rename from its menu opens the Rename dialog (`project-session-row.tsx:185-197`).
         let target = Target::on(server, id, Spot::Row);
         row = row.child(text(title).key("title").font(UI_MED).color(if highlighted { p.text } else { p.faint }).grow(1.0).shrink().min_w(0.0).truncate().dir(rune::Direction::Auto));
+        row = row.children(super::pins::speaker_mark(s, p, id));
         if let Some(label) = label {
             row = row.child(text(label).key("server").font(LABEL).color(p.faint).shrink().truncate());
         }
