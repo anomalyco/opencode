@@ -2,8 +2,9 @@ import { Session } from "@opencode/schema/session"
 import { Tool } from "@opencode/schema/tool"
 import type { Rpc } from "@opencode/schema/rpc"
 import type { OpenCodeEvent } from "@opencode/client"
+import type { SessionGetInput } from "@opencode/client/effect/api"
 import type { RpcCallOptions, RpcEventPayload, SelectedEvent, SubscribeOptions } from "@opencode/client/promise/api"
-import { Effect, Schema, SchemaAST, Stream } from "effect"
+import { Effect, Predicate, Schema, SchemaAST, Stream } from "effect"
 import type { Scope } from "effect"
 import { HttpApiEndpoint, HttpApiSchema } from "effect/http-api"
 import { define } from "../effect/plugin.js"
@@ -220,8 +221,12 @@ export function fromPromise(plugin: Plugin) {
     id: plugin.id,
     effect: (host) =>
       Effect.gen(function* () {
-        const [{ ClientApi }, { OpenCodeEvent }] = yield* Effect.promise(() =>
-          Promise.all([import("@opencode/protocol/client"), import("@opencode/protocol/groups/event")]),
+        const [{ ClientApi }, { OpenCodeEvent }, { SessionNotFoundError }] = yield* Effect.promise(() =>
+          Promise.all([
+            import("@opencode/protocol/client"),
+            import("@opencode/protocol/groups/event"),
+            import("@opencode/protocol/errors"),
+          ]),
         )
         const encodeOpenCodeEvent = Schema.encodeUnknownEffect(OpenCodeEvent)
         const AgentEndpoints = ClientApi.groups["server.agent"].endpoints
@@ -708,7 +713,20 @@ export function fromPromise(plugin: Plugin) {
               ),
             list: adaptApiMethod(SessionEndpoints["session.list"], host.session.list),
             create: adaptApiMethod(SessionEndpoints["session.create"], host.session.create),
-            get: adaptApiMethod(SessionEndpoints["session.get"], host.session.get),
+            get: adaptApiMethod(SessionEndpoints["session.get"], (input: SessionGetInput) =>
+              host.session
+                .get(input)
+                .pipe(
+                  Effect.mapError((error) =>
+                    Predicate.isTagged(error, "Session.NotFoundError")
+                      ? new SessionNotFoundError({
+                          sessionID: input.sessionID,
+                          message: `Session not found: ${input.sessionID}`,
+                        })
+                      : error,
+                  ),
+                ),
+            ),
             remove: adaptApiMethod(SessionEndpoints["session.remove"], host.session.remove),
             switchAgent: adaptApiMethod(SessionEndpoints["session.switchAgent"], host.session.switchAgent),
             switchModel: adaptApiMethod(SessionEndpoints["session.switchModel"], host.session.switchModel),
