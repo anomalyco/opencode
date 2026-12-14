@@ -228,7 +228,7 @@ pub(super) fn header_with_context(
 /// details, and any third-party `session.header` plugin slots). In a narrow window the location's
 /// worktree name hides, then its project name, then the actions drop their details; only then does
 /// the title truncate.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) fn header_in(s: &App, p: &Pal, info: Option<&SessionInfo>, t: Option<&Transcript>, scope: &str) -> El {
     let context = HeaderContext { toggle_in_strip: crate::panels::view::toggle_in_strip(s), launch: false, plugins: None };
     header_in_with_toggle(s, p, info, t, scope, context)

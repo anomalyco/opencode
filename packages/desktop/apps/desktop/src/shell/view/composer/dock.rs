@@ -554,7 +554,7 @@ pub(in crate::shell::view) fn composer(s: &App, p: &Pal) -> El {
 }
 
 /// The composer, keyed `{scope}-composer` when `scope` isn't empty (copies on one stage).
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) fn composer_in(s: &App, p: &Pal, scope: &str) -> El {
     session_view::composer::composer_in(s, p, scope)
 }

@@ -537,7 +537,8 @@ pub fn enter(s: &mut App) {
     }
     set_current(&s.checkout.slot.active);
     peer::enter(s);
-    if switched && is_local_sidecar(&want) { crate::plugin_host::on_sidecar_plugins_updated(s, &want); }
+    #[cfg(not(target_arch = "wasm32"))]
+    if switched && is_local_sidecar(&want) { crate::plugin_host::retry_sidecar_plugins_if_failed(s, &want); }
 }
 
 /// `App::turn_scope`: the turn ends; the copy goes back.
@@ -553,7 +554,8 @@ pub fn switch(s: &mut App, key: &ServerKey) {
     crate::plugin_host::dormant::bump_goal_epoch(s);
     s.pages.set_active(None); snap::snap(s); peer::leave(s);
     swap_to(s, key, true); set_current(key); peer::enter(s);
-    if is_local_sidecar(key) { crate::plugin_host::on_sidecar_plugins_updated(s, key); }
+    #[cfg(not(target_arch = "wasm32"))]
+    if is_local_sidecar(key) { crate::plugin_host::retry_sidecar_plugins_if_failed(s, key); }
 }
 
 /// Restores the window's prior server checkout when `with_server_inner` exits or unwinds.

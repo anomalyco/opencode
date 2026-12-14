@@ -59,7 +59,11 @@ pub use machines::{Hot, HotEffect, Life, LifeEffect, LifeEvent, Trust, TrustEffe
 pub use plugin::{Half, Plugin};
 pub use runtime::boot::{boot_builtin, doze_owed, ensure_plugin_running, first_frame, setup};
 #[cfg(not(target_arch = "wasm32"))] pub use runtime::lifecycle::dispose_window;
-pub(crate) use runtime::sidecar::on_plugins_updated as on_sidecar_plugins_updated;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use runtime::sidecar::{
+    on_plugins_updated as on_sidecar_plugins_updated,
+    retry_if_failed as retry_sidecar_plugins_if_failed,
+};
 pub use runtime::lifecycle::{drive, fire_named, poll, reload, toggle};
 pub use servers::{
     ServerRec, all as contributed_servers, authenticating as server_authenticating, changed as servers_changed,
@@ -227,7 +231,7 @@ pub struct PluginHost {
     pub(crate) pill_vms: Cell<u64>,
     /// Per-window cache of each session's last step with token usage (`services::session`).
     pub(crate) last_usage: RefCell<HashMap<String, services::CachedUsage>>,
-    /// Per-window bulk `Sessions.Changed` / `Dep::Sessions` sweep cache shared across VMs.
+    /// Per-window bounded 8-server LRU `Sessions.Changed` / `Dep::Sessions` sweep cache shared across VMs.
     pub(crate) session_sweep: RefCell<services::CachedSessionSweep>,
     /// Display scale of the panel currently rendering (`ui.terminalSurface`, `ui.browserSurface`).
     pub(crate) panel_scale: PanelScale,

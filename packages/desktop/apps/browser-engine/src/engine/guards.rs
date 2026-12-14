@@ -343,6 +343,7 @@ impl EngineManager {
             | M::EditCmd { .. }
             | M::CopySelection { .. }
             | M::ConfirmCut { .. }
+            | M::ConfirmClipboardWrite { .. }
             | M::PasteText { .. }
             | M::Ime { .. }
             | M::FrameRead { .. }

@@ -7,7 +7,7 @@ license.workspace = true
 
 [dependencies]
 base64.workspace = true
-getrandom = "0.3"
+getrandom = "0.4"
 net-trust = { path = "../net-trust" }
 rune-core.workspace = true
 rune-text.workspace = true
@@ -31,7 +31,7 @@ windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock"] }
 # (ureq-web) and a streamed fetch for the event stream.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
-getrandom = { version = "0.3", features = ["wasm_js"] }
+getrandom = { version = "0.4", features = ["wasm_js"] }
 js-sys = "0.3"
 ureq-web = { path = "../ureq-web" }
 wasm-bindgen = "0.2"

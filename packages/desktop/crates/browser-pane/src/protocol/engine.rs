@@ -182,6 +182,8 @@ pub enum EngineMsg {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cut_token: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        write_token: Option<u64>,
     },
     /// A tab whose first navigation became the person's download, now placed (or cancelled).
     DownloadOnlyTab { tab_id: u64 },

@@ -113,9 +113,12 @@ pub fn setup(app: &mut App, waker: Waker) {
     if start_now && let Some(plan) = first {
         first_screen::boot_app_halves(app, plan.app_only);
     }
-    // A side panel open on New tab lists the sleeping built-ins' entries from their records
-    // (`first_screen`): those go to sleep before this frame, not after it.
-    if app.active_session_id().is_some_and(|session| dormant::shows_launchers(app, session)) {
+    // A desktop side panel open on New tab lists the sleeping built-ins' entries from their
+    // records (`first_screen`): those go to sleep before this frame, not after it.
+    if !app.narrow()
+        && !app.settings_open()
+        && app.active_session_id().is_some_and(|session| dormant::shows_launchers(app, session))
+    {
         doze_owed(app);
     }
     // A headless run (a capture, a check) reads the plugin folders before it draws; a window
@@ -223,6 +226,9 @@ fn start_later(app: &mut App) {
         if first_screen::debug_bar_shown() {
             adopt_later_id(app, "debug");
             dormant::wake(app, "debug", dormant::Why::Use);
+        }
+        for id in first_screen::dormant_route_slots(app) {
+            dormant::wake(app, &id, dormant::Why::Use);
         }
         if app.kernel.slots.get(&crate::switcher::SWITCHER).is_open() {
             adopt_later_kinds(app, &["Command"]);

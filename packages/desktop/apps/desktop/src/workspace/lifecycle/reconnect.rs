@@ -735,7 +735,7 @@ pub fn page_in(s: &mut App, id: &str) {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod story {
     use crate::App;
     use crate::stories::{Story, Trigger, replay};

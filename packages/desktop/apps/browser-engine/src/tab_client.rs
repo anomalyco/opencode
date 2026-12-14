@@ -16,10 +16,13 @@ use cef::{
 pub struct TabNativeBridge {
     pub tab_id: u64,
     pub is_preview: bool,
+    pub host_clipboard: bool,
     pub context_ready: Arc<AtomicBool>,
     pub snap: Arc<Mutex<crate::wire::TabSnapshot>>,
     pub passkeys: Arc<crate::passkeys::TabPasskeyGate>,
     pub notification_gate: Arc<crate::notification_gate::TabNotificationGate>,
+    pub clipboard_gate: Arc<crate::clipboard_gate::TabClipboardGate>,
+    pub host_clipboard_writes: Arc<Mutex<crate::host_clipboard::TabHostClipboardState>>,
     pub selection: Arc<Mutex<crate::selection::TabSelectionState>>,
     pub permissions: Arc<crate::permissions::PermissionTracker>,
     pub scope_id: Option<String>,
@@ -151,12 +154,24 @@ wrap_frame_handler! {
     }
 }
 
-/// `extra_info` for a new browser: born print-gated, every frame's context locks `window.print`
-/// in the renderer before any page script (`opencode_browser_engine_helper::lock_print`), which
-/// no CDP-attached script can race (#662-B1).
-pub fn print_gate_info(gated: bool) -> Option<DictionaryValue> {
-    let dict = cef::dictionary_value_create().filter(|_| gated)?;
-    dict.set_bool(Some(&CefString::from("opencode.print_gated")), 1);
+/// `extra_info` for a new browser:
+/// - `opencode.print_gated`: locks `window.print` in the renderer before any page script (#662-B1).
+/// - `opencode.host_clipboard`: routes `navigator.clipboard.writeText()` through the native V8
+///   bridge to the Wayland host clipboard without arming CDP on human tabs (#70903).
+pub fn browser_extra_info(print_gated: bool, host_clipboard: bool) -> Option<DictionaryValue> {
+    if !print_gated && !host_clipboard {
+        return None;
+    }
+    let dict = cef::dictionary_value_create()?;
+    if print_gated {
+        dict.set_bool(Some(&CefString::from("opencode.print_gated")), 1);
+    }
+    if host_clipboard {
+        dict.set_bool(
+            Some(&CefString::from(crate::host_clipboard::EXTRA_INFO_HOST_CLIPBOARD)),
+            1,
+        );
+    }
     Some(dict)
 }
 
@@ -405,6 +420,16 @@ wrap_client! {
                 return 1;
             }
             if crate::selection::handle_browser_reply(Some(frame), &msg_name, Some(msg), bridge) {
+                return 1;
+            }
+            if crate::host_clipboard::handle_browser_msg(
+                browser.as_deref(),
+                frame,
+                &msg_name,
+                msg,
+                &self.prompts,
+                bridge,
+            ) {
                 return 1;
             }
             0

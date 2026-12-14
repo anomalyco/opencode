@@ -91,6 +91,12 @@ impl BrowserHost {
         self.send(HostMsg::ConfirmCut { tab_id, token });
     }
 
+    /// Reports whether the host wrote a page `navigator.clipboard.writeText()` payload to the OS
+    /// clipboard so the engine can settle the originating page `Promise` (#70903).
+    pub fn confirm_clipboard_write(&mut self, tab_id: u64, token: u64, ok: bool) {
+        self.send(HostMsg::ConfirmClipboardWrite { tab_id, token, ok });
+    }
+
     pub fn ime(&mut self, ime: &Ime) -> bool {
         let Some(tab_id) = self.popup_tab_id().filter(|_| self.popup_focused()).or(self.focused_tab) else {
             return false;

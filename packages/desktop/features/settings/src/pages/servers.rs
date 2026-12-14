@@ -152,6 +152,41 @@ fn handle_add_pick(s: &mut dyn SettingsHost, picked: Option<&str>, tx: &mut Tx) 
     }
 }
 
+#[inline(never)]
+fn build_add_server_menu(items: Vec<(String, String)>) -> Menu {
+    Menu::new(t!("dialog.server.add.button")).align(Align::End).gap(4.0).min_width(160.0)
+        .item(Item::new("add", t!("dialog.server.add.button")))
+        .items(items.into_iter().map(|(key, title)| Item::new(key, title)))
+}
+
+#[inline(never)]
+fn servers_single_sections(p: &Pal, conn_row: El, shell_rows: Option<Vec<El>>) -> Vec<El> {
+    let mut out = vec![super::section(p, "settings-server-connection", Some(t!("settings.server.section.connection")), card(p, vec![conn_row]))];
+    if let Some(rows) = shell_rows {
+        out.push(super::section(p, "settings-server-preferences", Some(t!("settings.tab.preferences")), list(p, "settings-server-preferences-list", rows)));
+    }
+    out
+}
+
+#[inline(never)]
+fn servers_multi_card(s: &dyn SettingsHost, p: &Pal, server: &Server, ready: bool, row: El) -> El {
+    let selected = &s.settings_pages().server.key;
+    let row = if ready {
+        let target = if server.key == *selected { "settings-shell".to_owned() } else { format!("settings-shell:{}", server.key) };
+        super::revealable(s, p, &target, 20.0, row)
+    } else {
+        row
+    };
+    col().key(format!("settings-server-{}", server.key)).role("region").label(server.name.clone()).w_full().child(card(p, vec![row]))
+}
+
+#[inline(never)]
+fn servers_page_frame(s: &dyn SettingsHost, p: &Pal, single: bool, add: El, sections: Vec<El>) -> El {
+    let title = if single { t!("settings.section.server") } else { t!("settings.tab.servers") };
+    let body = col().w_full().gap(32.0).children(sections).children(s.plugin_sections_for_page(p, "servers"));
+    page_with(p, "settings-servers-page", header_with(p, title, t!("settings.servers.description"), Some(add)), body, true)
+}
+
 pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     let servers = inventory::list(s);
     let open = s.popup().open_at("settings-add-server");
@@ -160,45 +195,25 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
         if items.is_empty() {
             return s.open_server_dialog(None, tx);
         }
-        let menu = Menu::new(t!("dialog.server.add.button"))
-            .align(Align::End)
-            .gap(4.0)
-            .min_width(160.0)
-            .item(Item::new("add", t!("dialog.server.add.button")))
-            .items(items.into_iter().map(|(key, title)| Item::new(key, title)));
-        popup::open(s, menu, "settings-add-server", tx, |s: &mut H, picked, tx| handle_add_pick(s, picked, tx));
+        popup::open(s, build_add_server_menu(items), "settings-add-server", tx, |s: &mut H, picked, tx| handle_add_pick(s, picked, tx));
     });
     let single = servers.len() <= 1;
-    let title = if single { t!("settings.section.server") } else { t!("settings.tab.servers") };
-    let selected = &s.settings_pages().server.key;
-    let mut body = col().w_full().gap(32.0);
-    if single {
-        if let Some(own) = servers.first() {
-            body = body.child(super::section(p, "settings-server-connection", Some(t!("settings.server.section.connection")), card(p, vec![connection_row(s, p, own, false)])));
-            if own.availability.pages_connection().is_some() {
-                body = body.child(super::section(
-                    p,
-                    "settings-server-preferences",
-                    Some(t!("settings.tab.preferences")),
-                    list(p, "settings-server-preferences-list", shell_row(s, p, own, "settings-shell")),
-                ));
+    let sections = if single {
+        match servers.first() {
+            Some(own) => {
+                let conn = connection_row(s, p, own, false);
+                let shells = own.availability.pages_connection().is_some().then(|| shell_row(s, p, own, "settings-shell"));
+                servers_single_sections(p, conn, shells)
             }
+            None => Vec::new(),
         }
     } else {
-        for server in &servers {
+        servers.iter().map(|server| {
             let ready = server.availability.pages_connection().is_some();
-            let row = connection_row(s, p, server, ready);
-            let row = if ready {
-                let target = if server.key == *selected { "settings-shell".to_owned() } else { format!("settings-shell:{}", server.key) };
-                super::revealable(s, p, &target, 20.0, row)
-            } else {
-                row
-            };
-            body = body.child(col().key(format!("settings-server-{}", server.key)).role("region").label(server.name.clone()).w_full().child(card(p, vec![row])));
-        }
-    }
-    body = body.children(s.plugin_sections_for_page(p, "servers"));
-    page_with(p, "settings-servers-page", header_with(p, title, t!("settings.servers.description"), Some(add)), body, true)
+            servers_multi_card(s, p, server, ready, connection_row(s, p, server, ready))
+        }).collect()
+    };
+    servers_page_frame(s, p, single, add, sections)
 }
 
 fn shell_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, server: &Server, target: &str) -> Vec<El> {
@@ -229,20 +244,28 @@ fn status_badge(p: &Pal, key: &'static str, label: &'static str) -> El {
         .child(text(label).font(HIDDEN_BADGE).color(p.muted))
 }
 
+#[inline(never)]
+fn plugin_server_row_wrap(s: &dyn SettingsHost, p: &Pal, server_key: &ServerKey, rec_name: &str, hidden: bool) -> El {
+    let drawn = s.plugin_server_row(p, server_key.as_str()).unwrap_or_else(|| text(rec_name.to_owned()).font(BODY_MED.lh(16.0)).color(p.text));
+    let drawn = if hidden { drawn.opacity(0.6) } else { drawn };
+    col().key(format!("settings-server-row-{server_key}")).w_full().py(20.0).child(drawn)
+}
+
+#[inline(never)]
+fn http_server_row_wrap(server_key: &ServerKey, inner: El) -> El {
+    col().key(format!("settings-server-row-{server_key}")).w_full().py(20.0).child(inner)
+}
+
 fn connection_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, server: &Server, shell_menu: bool) -> El {
     let shell_key = shell_menu.then(|| server.key.clone());
     let hidden = s.server_is_hidden(&server.key);
     match &server.kind {
-        Kind::Plugin(rec) => {
-            let drawn = s.plugin_server_row(p, server.key.as_str()).unwrap_or_else(|| text(rec.name.clone()).font(BODY_MED.lh(16.0)).color(p.text));
-            let drawn = if hidden { drawn.opacity(0.6) } else { drawn };
-            col().key(format!("settings-server-row-{}", server.key)).w_full().py(20.0).child(drawn)
-        }
+        Kind::Plugin(rec) => plugin_server_row_wrap(s, p, &server.key, &rec.name, hidden),
         Kind::Http(http) => {
             let key = ServerConn::http_server(&http.url).map_or_else(|| ServerKey::new(&http.url), |c| c.key());
             let health = s.server_health(&key);
             let open = s.popup().open_at(&format!("settings-server-menu-{}", http.url));
-            col().key(format!("settings-server-row-{}", server.key)).w_full().py(20.0).child(http_row_with::<H>(p, http, health.as_ref(), shell_key, open, hidden))
+            http_server_row_wrap(&server.key, http_row_with::<H>(p, http, health.as_ref(), shell_key, open, hidden))
         }
         Kind::Own { .. } => own_row::<H>(s, p, server, shell_key, hidden),
     }
@@ -400,12 +423,8 @@ fn server_lead(p: &Pal, health: Option<&Health>, name: String, url: String, badg
     if dimmed { lead.opacity(0.6) } else { lead }
 }
 
-#[allow(deprecated)]
-fn own_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, server: &Server, shell_key: Option<ServerKey>, hidden: bool) -> El {
-    let disabled = s.local_server_disabled();
-    let forced = s.local_server_forced_disabled();
-    let open = s.popup().open_at("settings-server-menu");
-    let dots = server_dots::<H>(p, "settings-server-menu".to_owned(), server.key.clone(), None, shell_key, open);
+#[inline(never)]
+fn own_row_frame(p: &Pal, server: &Server, disabled: bool, hidden: bool, enable: Option<El>, dots: El) -> El {
     let badge = if disabled {
         Some(("settings-server-disabled-badge", t!("rune.settings.servers.disabled")))
     } else if hidden {
@@ -413,6 +432,17 @@ fn own_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, server: &Serve
     } else {
         None
     };
+    row().key("settings-server-local").w_full().py(20.0).gap(16.0).center_y()
+        .child(server_lead(p, server.health.as_ref(), server.name.clone(), server.address(), badge, hidden || disabled))
+        .child(row().gap(8.0).center_y().children(enable).child(dots))
+}
+
+#[allow(deprecated)]
+fn own_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, server: &Server, shell_key: Option<ServerKey>, hidden: bool) -> El {
+    let disabled = s.local_server_disabled();
+    let forced = s.local_server_forced_disabled();
+    let open = s.popup().open_at("settings-server-menu");
+    let dots = server_dots::<H>(p, "settings-server-menu".to_owned(), server.key.clone(), None, shell_key, open);
     let enable = (disabled && s.can_toggle_local_server()).then(|| {
         let mut btn = widgets::button(t!("rune.server.menu.enableLocal"), ButtonVariant::Neutral)
             .size(rune_kit::ButtonSize::Small)
@@ -425,14 +455,7 @@ fn own_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, server: &Serve
         }
         btn
     });
-    row()
-        .key("settings-server-local")
-        .w_full()
-        .py(20.0)
-        .gap(16.0)
-        .center_y()
-        .child(server_lead(p, server.health.as_ref(), server.name.clone(), server.address(), badge, hidden || disabled))
-        .child(row().gap(8.0).center_y().children(enable).child(dots))
+    own_row_frame(p, server, disabled, hidden, enable, dots)
 }
 
 fn open_edit_http(s: &mut dyn SettingsHost, url: &str, tx: &mut Tx) {
@@ -443,6 +466,14 @@ fn open_edit_http(s: &mut dyn SettingsHost, url: &str, tx: &mut Tx) {
 #[allow(deprecated)]
 pub fn http_row<H: SettingsHost + PopupHost + 'static>(p: &Pal, server: &HttpServer, health: Option<&Health>) -> El {
     http_row_with::<H>(p, server, health, None, false, false)
+}
+
+#[inline(never)]
+fn http_row_frame(p: &Pal, server: &HttpServer, health: Option<&Health>, hidden: bool, authenticate: Option<El>, dots: El) -> El {
+    let badge = hidden.then_some(("settings-server-hidden-badge", t!("settings.servers.hidden")));
+    row().w_full().gap(16.0).center_y()
+        .child(server_lead(p, health, server.label(), server.url.clone(), badge, hidden))
+        .child(row().gap(8.0).center_y().children(authenticate).child(dots))
 }
 
 #[allow(deprecated)]
@@ -458,13 +489,7 @@ fn http_row_with<H: SettingsHost + PopupHost + 'static>(p: &Pal, server: &HttpSe
             .build(&kit(p))
             .key(format!("settings-server-authenticate-{}", server.url))
     });
-    let badge = hidden.then_some(("settings-server-hidden-badge", t!("settings.servers.hidden")));
-    row()
-        .w_full()
-        .gap(16.0)
-        .center_y()
-        .child(server_lead(p, health, server.label(), server.url.clone(), badge, hidden))
-        .child(row().gap(8.0).center_y().children(authenticate).child(dots))
+    http_row_frame(p, server, health, hidden, authenticate, dots)
 }
 
 /// Desktop's `SettingsServerSwitcher` on a per-server page's header ([`switcher::view`]).
