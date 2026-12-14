@@ -77,6 +77,21 @@ pub struct Project {
     pub icon: ProjectIcon,
 }
 
+impl Project {
+    /// Trims excess doubling slack on the project's immutable identifier and folder strings.
+    pub fn shrink_to_fit(&mut self) {
+        if self.id.capacity() > self.id.len() {
+            self.id.shrink_to_fit();
+        }
+        if self.name.capacity() > self.name.len() {
+            self.name.shrink_to_fit();
+        }
+        if self.directory.capacity() > self.directory.len() {
+            self.directory.shrink_to_fit();
+        }
+    }
+}
+
 /// The project's `icon`: a discovered image (`url`, usually a data URL), a chosen one
 /// (`override`) or a chosen avatar colour. Backed by `Option<Arc<str>>` (`OptSharedStr`) so
 /// unset fields allocate 0 B and cloning a `Project` never copies multi-KiB data URLs.
@@ -391,11 +406,11 @@ impl Message {
 
 pub(super) fn s(v: &Value) -> String { v.as_str().unwrap_or("").to_owned() }
 
-/// Shrinks a settled `String` only when excess doubling capacity is significant
-/// (`cap >= len * 2` with `>= 256 B` slack, or `>= 4096 B` slack). Never called while streaming.
+/// Shrinks a settled `String` when excess doubling capacity is significant
+/// (`>= 64 B` slack, or `cap >= len * 2` with `>= 16 B` slack). Never called while streaming.
 pub(super) fn shrink_string_slack(s: &mut String) {
     let slack = s.capacity().saturating_sub(s.len());
-    if slack >= 4096 || (slack >= 256 && s.capacity() >= s.len().saturating_mul(2)) {
+    if slack >= 64 || (slack >= 16 && s.capacity() >= s.len().saturating_mul(2)) {
         s.shrink_to_fit();
     }
 }

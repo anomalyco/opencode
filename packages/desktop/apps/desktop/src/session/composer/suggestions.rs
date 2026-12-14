@@ -134,6 +134,7 @@ impl SuggestionsHost for App {
 
 impl App {
     pub fn suggest(&mut self, event: machine::Event<'_>, tx: &mut Tx) -> bool {
+        crate::model_prefs::ensure_prompt_history(self);
         opencode_feature_composer_input::suggestions::suggest(self, event, tx)
     }
 
@@ -154,6 +155,7 @@ impl App {
     }
 
     pub fn history_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        crate::model_prefs::ensure_prompt_history(self);
         opencode_feature_composer_input::suggestions::history_key(self, ev, tx)
     }
 

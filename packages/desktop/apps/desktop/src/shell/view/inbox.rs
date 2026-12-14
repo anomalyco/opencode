@@ -45,7 +45,7 @@ pub(crate) fn inbox(s: &App, p: &Pal, inset: (f32, f32)) -> El {
     // is still waiting and there is nothing to show yet.
     if s.live()
         && crate::launch::waiting(s)
-        && s.sessions.is_empty()
+        && rune::Tracked::untracked(&s.sessions).is_empty()
         && !s.sidebar_inbox.has_other_server_rows()
         && draft_ids(s).is_empty()
     {
@@ -53,6 +53,7 @@ pub(crate) fn inbox(s: &App, p: &Pal, inset: (f32, f32)) -> El {
             row().key("inbox-loading").w_full().padding(8.0).justify_center().child(rune_kit::Loader::new().build(&crate::palette::kit(p))),
         );
     }
+    begin_age_region_pass();
     let InboxSnapshot { order, ui, drafts, items, epoch } = InboxSnapshot::of(s);
     // Only the rows in sight are built (a virtual list), whatever Show more shows: each row is
     // its session, and its card reads the session as it stands. The rows' places stand as the
@@ -523,8 +524,11 @@ fn card(
     let archived = info.is_archived();
     let pinned = pins::state(s).doc.is_pinned(&PinRef::new(e.server.clone(), info.id.clone()));
     let server_tag = crate::servers::runtime::tag(e.server);
-    let age_label = (e.status != InboxStatus::Working)
-        .then(|| age(e.status, e.since, s.now_minute_ms()))
+    let min_ms = s.now_minute_ms();
+    let live_age = e.status == InboxStatus::Working
+        && e.since.is_some_and(|since| min_ms.saturating_sub(since) < 60_000);
+    let age_label = (!live_age)
+        .then(|| age(e.status, e.since, min_ms))
         .flatten();
     let routed = matches!(&*s.route, Route::Session { id: r, server } if server == e.server && s.root_of(r) == info.id);
     let switch_spring = routed.then(|| s.switch_spring()).flatten();
@@ -540,7 +544,7 @@ fn card(
             session_view::scroller::device_scale().to_bits(),
             (rune::Tracked::id(&s.appearance_state.icons), rune::Tracked::version(&s.appearance_state.icons)),
             (key.as_str(), &*info.title, info.directory.as_str(), project_key, server_tag.as_deref()),
-            (e.worktree, e.branch, e.status, e.since, age_label.as_deref(), e.waiting(), archived),
+            (e.worktree, e.branch, e.status, e.since, live_age, age_label.as_deref(), e.waiting(), archived),
             (selected, highlighted, pinned, in_shelf, group, card_epoch, pos_size, shelf_reduced_motion),
             (routed, switch_spring.map(|sp| (sp.duration.to_bits(), sp.bounce.to_bits()))),
         )
@@ -579,15 +583,15 @@ fn card(
                 end = end.child(el().key("dot").child(status_dot(p, dot, DOT)));
             }
         }
-        if e.status == InboxStatus::Working {
-            if let Some(since) = e.since {
-                let (faint, locale) = (p.faint, opencode_i18n::locale().id());
-                end = end.child(rune::region_with(format!("age-{key}"), (since, faint, locale), || {
-                    let min_ms = s.now_minute_ms();
-                    let now = if min_ms.saturating_sub(since) >= 60_000 { min_ms } else { s.now_second_ms() };
-                    text(age(InboxStatus::Working, Some(since), now).unwrap_or_default()).font(AGE).color(faint)
-                }));
-            }
+        if let Some(since) = e.since.filter(|_| live_age) {
+            end = end.child(working_age_leaf(
+                rune::Tracked::id(&s.window),
+                in_shelf,
+                &key,
+                since,
+                p.faint,
+                opencode_i18n::locale().id(),
+            ));
         } else if let Some(label) = age_label {
             end = end.child(text(label).key("age").font(AGE).color(p.faint));
         }
@@ -632,6 +636,70 @@ fn card(
             card = card.transition(super::tab_strip::place_change(reduced_motion));
         }
         card
+    })
+}
+
+#[derive(Default)]
+struct AgeRegions {
+    pass: u64,
+    entries: std::collections::HashMap<(u64, bool, String), (rune::RetainedRegion, u64)>,
+}
+
+thread_local! {
+    static WORKING_AGE_REGIONS: std::cell::RefCell<AgeRegions> =
+        std::cell::RefCell::new(AgeRegions::default());
+}
+
+/// Advances the per-pass generation and sweeps unmounted `RetainedRegion` handles (including dead
+/// windows) once they have gone unseen for at least one full inbox pass.
+fn begin_age_region_pass() {
+    WORKING_AGE_REGIONS.with_borrow_mut(|state| {
+        state.pass = state.pass.wrapping_add(1);
+        let pass = state.pass;
+        if state.entries.len() > 32 {
+            state.entries.retain(|_, (region, last_seen)| {
+                region.is_mounted() || pass.wrapping_sub(*last_seen) <= 1
+            });
+        }
+    });
+}
+
+/// Isolated 1 Hz working-age leaf (`< 60 s`) backed by a per-window `RetainedRegion` so reading
+/// `NOW_SECOND` never propagates into `card`, `"sidebar-list"`, or `"sidebar-contents"`. Disarms
+/// its 1 Hz subscription right at the exact 60-second boundary without jumping backwards.
+fn working_age_leaf(
+    window_id: u64,
+    in_shelf: bool,
+    key: &str,
+    since: i64,
+    faint: Color,
+    locale: &'static str,
+) -> El {
+    WORKING_AGE_REGIONS.with_borrow_mut(|state| {
+        let pass = state.pass;
+        if state.entries.len() > 64 {
+            state.entries.retain(|_, (region, last_seen)| {
+                region.is_mounted() || pass.wrapping_sub(*last_seen) <= 1
+            });
+        }
+        let (region, last_seen) = state
+            .entries
+            .entry((window_id, in_shelf, key.to_owned()))
+            .or_insert_with(|| (rune::RetainedRegion::new(), pass));
+        *last_seen = pass;
+        el().key(format!("age-{key}")).retained(region, move |s: &App, _cx: &mut rune::Cx<App>| {
+            let cur_ms = *rune::Tracked::untracked(&s.now_ms);
+            let now = if cur_ms.saturating_sub(since) >= 60_000 {
+                s.now_minute_ms().max(since.saturating_add(60_000))
+            } else {
+                s.now_second_ms()
+            };
+            rune::memo("age-text", (since, now, faint, locale), || {
+                text(age(InboxStatus::Working, Some(since), now).unwrap_or_default())
+                    .font(AGE)
+                    .color(faint)
+            })
+        })
     })
 }
 

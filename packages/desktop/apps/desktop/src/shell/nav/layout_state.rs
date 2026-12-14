@@ -331,6 +331,7 @@ impl App {
 
     /// Reconciles the shell layout and Consolidated Tabs/List snapshot with current settings.
     pub fn sync_tab_layout(&mut self, tx: &mut Tx) {
+        crate::model_prefs::ensure_layout_stores(self, tx);
         crate::tabs::navigation_switch::sync(self, tx);
         let prev = self.layout.motion.target();
         let layout = self.settings.effective_tab_layout();
