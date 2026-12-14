@@ -132,7 +132,7 @@ impl Sent {
             SentEvent::Tick { now } => {
                 let (late, waiting): (Vec<Sending>, Vec<Sending>) = std::mem::take(&mut self.0).into_iter().partition(|s| now + 1e-9 >= s.due);
                 self.0 = waiting;
-                let mut effects: Vec<SentEffect> = late.into_iter().map(|s| SentEffect::Failed(s.server, s.session, s.hidden)).collect();
+                let mut effects: Vec<SentEffect> = late.into_iter().rev().map(|s| SentEffect::Failed(s.server, s.session, s.hidden)).collect();
                 effects.extend(self.next_due().map(SentEffect::WakeAt));
                 Effects::Many(effects)
             }
@@ -245,22 +245,35 @@ fn dispatch(host: &mut dyn SessionMenuHost, event: Event, tx: &mut Tx) {
 
 /// The delete of `session` on `server` goes now: its undo toast went, or the app quits.
 pub fn send_delete(host: &mut dyn SessionMenuHost, server: ServerKey, session: String, hidden: Vec<SessionInfo>, tx: &mut Tx) {
+    send_deletes(host, vec![(server, session, hidden)], tx);
+}
+
+/// Sends a batch of deferred deletes, processing any immediate failures or stage replies in
+/// reverse order so restored tabs return to their exact prior indices.
+pub fn send_deletes(host: &mut dyn SessionMenuHost, batch: Vec<(ServerKey, String, Vec<SessionInfo>)>, tx: &mut Tx) {
     let now = host.clock();
-    sent_event(host, SentEvent::Sent { server: server.clone(), session: session.clone(), hidden, now }, "", tx);
-    // A story's write goes nowhere and a build that can't write sends none: each answers at once.
-    let sent = on_server(host, &server, |h| h.write_server(Write::Delete(session.clone()))).unwrap_or(false);
-    if host.stage_active() || !sent {
-        sent_event(host, SentEvent::Replied { session, server, ok: sent }, "", tx);
+    let stage = host.stage_active();
+    let mut immediate = Vec::new();
+    for (server, session, hidden) in batch {
+        sent_event(host, SentEvent::Sent { server: server.clone(), session: session.clone(), hidden, now }, "", tx);
+        // A story's write goes nowhere and a build that can't write sends none: each answers at once.
+        let sent = on_server(host, &server, |h| h.write_server(Write::Delete(session.clone()))).unwrap_or(false);
+        if stage || !sent {
+            immediate.push((server, session, sent));
+        }
+    }
+    for (server, session, ok) in immediate.into_iter().rev() {
+        sent_event(host, SentEvent::Replied { session, server, ok }, "", tx);
     }
 }
 
 /// Undo on a delete's toast: its sessions are listed again, nothing sent.
 pub fn undelete(host: &mut dyn SessionMenuHost, server: &ServerKey, session: &str, hidden: Vec<SessionInfo>, tx: &mut Tx) {
-    unhide(host, server, session, hidden, tx);
+    unhide(host, server, session, hidden, true, tx);
 }
 
-fn unhide(host: &mut dyn SessionMenuHost, server: &ServerKey, session: &str, hidden: Vec<SessionInfo>, tx: &mut Tx) {
-    if on_server(host, server, |h| {
+fn unhide(host: &mut dyn SessionMenuHost, server: &ServerKey, session: &str, hidden: Vec<SessionInfo>, restore_focus: bool, tx: &mut Tx) {
+    let _ = on_server(host, server, |h| {
         if hidden.is_empty() {
             return;
         }
@@ -270,11 +283,8 @@ fn unhide(host: &mut dyn SessionMenuHost, server: &ServerKey, session: &str, hid
         {
             sessions.extend(missing);
         }
-    })
-    .is_some()
-    {
-        host.on_sessions_unhidden(server, session, &hidden, tx);
-    }
+    });
+    host.on_sessions_unhidden(server, session, &hidden, restore_focus, tx);
 }
 
 /// Runs `event` through the deletes sent and carries out what it asks.
@@ -295,7 +305,7 @@ pub(crate) fn sent_event(host: &mut dyn SessionMenuHost, event: SentEvent, why: 
             }
             SentEffect::Failed(server, session, hidden) => {
                 tx.instant();
-                unhide(host, &server, &session, hidden, tx);
+                unhide(host, &server, &session, hidden, false, tx);
                 // A refusal with the server's words has its own toast (`from_server`, in
                 // `session_write_replied`).
                 if why.is_empty() {

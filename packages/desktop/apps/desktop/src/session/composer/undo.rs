@@ -338,11 +338,7 @@ pub fn commit_all(s: &mut App) {
 fn commit(s: &mut App, what: Undoable, tx: &mut Tx) {
     match what {
         Undoable::Deleted { server, session, hidden, tabs } => s.send_delete(server, session, hidden, tabs, tx),
-        Undoable::DeletedMany(all) => {
-            for entry in all {
-                s.send_delete(entry.server, entry.session, entry.hidden, entry.tabs, tx);
-            }
-        }
+        Undoable::DeletedMany(all) => s.send_deletes_bulk(all, tx),
         _ => {}
     }
 }

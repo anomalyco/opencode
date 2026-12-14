@@ -5,17 +5,22 @@ use opencode_kit::model::SessionInfo;
 use opencode_kit::servers::ServerKey;
 use rune::Tx;
 
-use super::{SessionMenuHost, send_delete, undelete};
+use super::{SessionMenuHost, send_delete, send_deletes, undelete};
 use crate::archive_trail::TabWas;
 use crate::tabs::{ClosedTab, Tab, TabKind};
 use crate::{App, Route};
 
-/// A tab (or active tabless Inbox page) hidden on delete confirm so Undo or server failure
-/// restores it in its exact prior place without leaking into "Recently closed".
+/// State hidden on delete confirm so Undo or server failure restores it cleanly without
+/// mutating "Recently closed" (`gestures.closed`) or `tab_closed_ms` during the undo window.
 #[derive(Clone, Debug)]
 pub(crate) enum DeletedTab {
+    /// An open session tab detached directly from `App::tabs`.
     Tab { entry: ClosedTab, was: TabWas },
+    /// An active session shown under the tabless Inbox layout.
     Page { server: ServerKey, id: String },
+    /// An entry already in `gestures.closed`, detached during the undo window so `⇧⌘T` and
+    /// "Recently closed" cannot reopen a pending-delete session.
+    ClosedOnly { entry: ClosedTab },
 }
 
 /// One pending bulk-deleted session tree and the tabs closed when it was hidden.
@@ -46,7 +51,14 @@ impl App {
         self.kernel.slots.get_mut(&DELETED_TABS).staged = tabs;
     }
 
-    pub(super) fn on_sessions_unhidden_impl(&mut self, server: &ServerKey, session: &str, restored: &[SessionInfo], tx: &mut Tx) {
+    pub(super) fn on_sessions_unhidden_impl(
+        &mut self,
+        server: &ServerKey,
+        session: &str,
+        restored: &[SessionInfo],
+        restore_focus: bool,
+        tx: &mut Tx,
+    ) {
         crate::servers::runtime::with_server(self, server, |s| {
             for info in restored {
                 if info.is_archived() {
@@ -71,7 +83,7 @@ impl App {
             }
             *in_flight = keep;
         }
-        self.restore_deleted_session_tabs(tabs, tx);
+        self.restore_deleted_session_tabs(tabs, restore_focus, tx);
     }
 
     pub(super) fn on_sessions_removed_impl(&mut self, server: &ServerKey, gone: &[String], tx: &mut Tx) {
@@ -161,9 +173,24 @@ impl App {
         send_delete(self, server, session, hidden, tx);
     }
 
+    pub(crate) fn send_deletes_bulk(&mut self, all: Vec<DeletedEntry>, tx: &mut Tx) {
+        let mut batch = Vec::with_capacity(all.len());
+        {
+            let in_flight = &mut self.kernel.slots.get_mut(&DELETED_TABS).in_flight;
+            for entry in all {
+                if !entry.tabs.is_empty() {
+                    in_flight.retain(|(srv, sid, _)| !(*srv == entry.server && *sid == entry.session));
+                    in_flight.push((entry.server.clone(), entry.session.clone(), entry.tabs));
+                }
+                batch.push((entry.server, entry.session, entry.hidden));
+            }
+        }
+        send_deletes(self, batch, tx);
+    }
+
     pub(crate) fn undelete(&mut self, server: &ServerKey, session: &str, hidden: Vec<SessionInfo>, tabs: Vec<DeletedTab>, tx: &mut Tx) {
         undelete(self, server, session, hidden, tx);
-        self.restore_deleted_session_tabs(tabs, tx);
+        self.restore_deleted_session_tabs(tabs, true, tx);
     }
 
     fn clear_deleted_tab_refs(&mut self, server: &ServerKey, ids: &[String], tx: &mut Tx) {
@@ -185,9 +212,52 @@ impl App {
         }
     }
 
-    /// Closes open session tabs matching `(server, ids)` on Frame 0 and detaches their
-    /// `ClosedTab` entries out of `gestures.closed` so pending deletes never leak into
-    /// "Recently closed", while returning them for Undo or server failure restore.
+    /// Removes open session tab `uid` directly on Frame 0 without pushing into `gestures.closed`,
+    /// bumping `tab_closed_ms`, or persisting via `save_tabs`, returning its detached `ClosedTab`.
+    fn detach_open_session_tab(&mut self, uid: &str, tx: &mut Tx) -> Option<ClosedTab> {
+        let i = self.tab_at(uid)?;
+        crate::tabs::groups::remember_auto(self);
+        crate::tabs::strip_motion::cancel_user_close(self, uid);
+        let shown = self.current_tab().as_deref() == Some(uid);
+        if !shown && self.animate_sidebar_tabs() {
+            tx.animated();
+        } else {
+            tx.instant();
+        }
+        let next = if shown { self.next_tab_after_closing(uid) } else { None };
+        let group = self.closed_tab_group(&self.tabs[i]);
+        let tab = self.tabs.remove(i);
+        self.notify_tab_closed_groups(&tab);
+        let (server, id) = (tab.server.clone(), tab.id.clone());
+        let prompted = crate::servers::runtime::with_server(self, &server, |s| {
+            s.transcripts.get(&id).map_or(true, |t| t.has_user_message())
+        })
+        .unwrap_or(false);
+        let entry = ClosedTab { tab, index: i, prompted, group };
+        if shown {
+            match next {
+                Some(next) => self.select_tab(&next, tx),
+                None => {
+                    self.close_picker(false);
+                    self.go_home(tx);
+                    tx.blur();
+                }
+            }
+        }
+        crate::shell::memory_reclaim::on_tab_closed(self, &server, &id, shown, tx);
+        let still_open = self.tabs.iter().any(|t| !t.is_draft() && t.id == id)
+            || matches!(&*self.route, Route::Session { id: rid, .. } if rid == &id);
+        if !still_open {
+            self.leave_session_queue_edit(&id);
+            self.hibernate_browser_tabs_for_session(&id);
+        }
+        tx.request_cold_trim();
+        Some(entry)
+    }
+
+    /// Detaches open session tabs and already-closed `Closed` entries matching `(server, ids)` on
+    /// Frame 0 without pushing into `gestures.closed`, bumping `tab_closed_ms`, or calling
+    /// `save_tabs` before the delete commits, returning them for Undo or server failure restore.
     pub(crate) fn hide_deleted_session_tabs(&mut self, server: &ServerKey, ids: &[String], tx: &mut Tx) -> Vec<DeletedTab> {
         self.clear_deleted_tab_refs(server, ids, tx);
         let current_uid = self.current_tab();
@@ -216,14 +286,23 @@ impl App {
             self.open_inbox_session(&next, tx);
         }
         let mut detached = Vec::new();
+        let mut open_ids: Vec<String> = Vec::with_capacity(matching.len());
         for (uid, sid, was) in matching {
-            App::close_tab(self, &uid, tx);
-            if let Some(entry) = self.gestures.closed.take_on(&self.tabs, server, &sid) {
+            open_ids.push(sid.clone());
+            if let Some(entry) = self.detach_open_session_tab(&uid, tx) {
                 detached.push(DeletedTab::Tab { entry, was });
             }
+            // Drop any stale closed duplicate for the same session so `⇧⌘T` cannot reopen it.
+            self.gestures.closed.remove_on(server, |cid| cid == sid.as_str());
         }
-        if !detached.is_empty() {
-            App::save_tabs(self);
+        // Also detach already-closed entries so pending-delete sessions cannot reopen via `⇧⌘T`
+        // during the 8 s undo window, and come back to "Recently closed" on Undo/failure.
+        for sid in ids {
+            if !open_ids.iter().any(|o| o == sid)
+                && let Some(entry) = self.gestures.closed.take_on(&self.tabs, server, sid)
+            {
+                detached.push(DeletedTab::ClosedOnly { entry });
+            }
         }
         if delete_current && !had_shown_tab {
             if !has_successor {
@@ -236,7 +315,7 @@ impl App {
         detached
     }
 
-    fn restore_deleted_session_tabs(&mut self, tabs: Vec<DeletedTab>, tx: &mut Tx) {
+    fn restore_deleted_session_tabs(&mut self, tabs: Vec<DeletedTab>, restore_focus: bool, tx: &mut Tx) {
         if tabs.is_empty() {
             return;
         }
@@ -253,7 +332,7 @@ impl App {
                     let uid = if already {
                         entry.tab.uid()
                     } else {
-                        let activate = was == TabWas::Shown;
+                        let activate = restore_focus && was == TabWas::Shown;
                         let (_, uid) = self.insert_closed_entry(entry, false, activate, false);
                         if self.animate_sidebar_tabs() {
                             crate::tabs::strip_motion::mark_coming(self, &uid, tx);
@@ -261,23 +340,37 @@ impl App {
                         saved = true;
                         uid
                     };
-                    if was == TabWas::Shown {
+                    if restore_focus && was == TabWas::Shown {
                         select_uid = Some(uid);
                     }
                 }
+                DeletedTab::ClosedOnly { entry } => {
+                    let already_open = self
+                        .tabs
+                        .iter()
+                        .any(|t| t.kind == TabKind::Session && t.is(&entry.tab.server, &entry.tab.id));
+                    if !already_open {
+                        self.gestures.closed.push(entry);
+                        saved = true;
+                    }
+                }
                 DeletedTab::Page { server, id } => {
-                    reopen_page = Some((server, id));
+                    if restore_focus {
+                        reopen_page = Some((server, id));
+                    }
                 }
             }
         }
         if saved {
             App::save_tabs(self);
         }
-        if let Some(uid) = select_uid {
-            self.select_tab(&uid, tx);
-        } else if let Some((server, id)) = reopen_page {
-            crate::servers::runtime::switch(self, &server);
-            self.open(&id, tx);
+        if restore_focus {
+            if let Some(uid) = select_uid {
+                self.select_tab(&uid, tx);
+            } else if let Some((server, id)) = reopen_page {
+                crate::servers::runtime::switch(self, &server);
+                self.open(&id, tx);
+            }
         }
     }
 

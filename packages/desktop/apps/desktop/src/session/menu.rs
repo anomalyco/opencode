@@ -271,8 +271,8 @@ impl SessionMenuHost for App {
         self.on_sessions_hidden_impl(server, ids, tx);
     }
 
-    fn on_sessions_unhidden(&mut self, server: &ServerKey, session: &str, restored: &[SessionInfo], tx: &mut Tx) {
-        self.on_sessions_unhidden_impl(server, session, restored, tx);
+    fn on_sessions_unhidden(&mut self, server: &ServerKey, session: &str, restored: &[SessionInfo], restore_focus: bool, tx: &mut Tx) {
+        self.on_sessions_unhidden_impl(server, session, restored, restore_focus, tx);
     }
 
     fn on_session_renamed(&mut self, server: &ServerKey, id: &str, title: &str) {
