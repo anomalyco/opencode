@@ -19,17 +19,26 @@ fn main() -> io::Result<()> {
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap_or_default());
     println!("cargo:rustc-check-cfg=cfg(bundle_assets)");
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_BUNDLE_ASSETS");
-    let bundled = std::env::var_os("OPENCODE_RUNE_BUNDLE_ASSETS").is_some_and(|v| v == "1")
-        && std::env::var_os("CARGO_CFG_TARGET_OS").is_some_and(|os| os == "macos" || os == "windows");
+    println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_BUNDLE_I18N");
+    let externalize = std::env::var_os("OPENCODE_RUNE_BUNDLE_I18N").is_some_and(|v| v == "1")
+        || std::env::var_os("OPENCODE_RUNE_BUNDLE_ASSETS").is_some_and(|v| v == "1");
+    let supported_os = std::env::var_os("CARGO_CFG_TARGET_OS")
+        .is_some_and(|os| os == "macos" || os == "windows" || os == "linux");
+    let is_wasm = std::env::var_os("CARGO_CFG_TARGET_ARCH").is_some_and(|arch| arch == "wasm32");
+    let bundled = externalize && supported_os && !is_wasm;
     if !bundled {
         return rune_i18n::codegen::generate(Path::new("locales"), &out);
     }
     // Packaged macOS (`apps/desktop/scripts/build-app.sh`) and Windows
-    // (`apps/installer/scripts/package.ps1`) builds keep English embedded in the binary and ship
-    // every other language as `<id>.txt` and `<id>.spans` (`src/bundle.rs`): on macOS XProtect
-    // reads every byte of a new exe before launch, and on Windows it trims ~8 MiB of unused
-    // `.rdata` from `opencode-desktop.dll`. The files go beside the binary
-    // (`target/[<triple>/]<profile>/i18n`), where the packaging scripts pick them up.
+    // (`apps/installer/scripts/package.ps1`) builds (`OPENCODE_RUNE_BUNDLE_ASSETS=1`), as well as
+    // fast local dev loops (`scripts/dev-fast.{sh,ps1}`, `OPENCODE_RUNE_BUNDLE_I18N=1`) on
+    // Windows, macOS, and Linux, keep English embedded in the binary and ship every other language
+    // as `<id>.txt` and `<id>.spans` (`src/bundle.rs`): on macOS XProtect reads every byte of a
+    // new exe before launch, on Windows it trims ~8 MiB of unused `.rdata` from
+    // `opencode-desktop.dll`, and in `dev-fast` it strips ~8 MiB of static locale `.rodata` from
+    // every relink without enabling `apps/desktop`'s macOS font-bundle `cfg(bundle_assets)`. The
+    // files go beside the binary (`target/[<triple>/]<profile>/i18n`), where both the packaging
+    // scripts and local `cargo run` launches pick them up.
     println!("cargo:rustc-cfg=bundle_assets");
     let generated = out.join("i18n");
     // Clear previous outputs first so dropped or renamed locales do not linger across rebuilds.
