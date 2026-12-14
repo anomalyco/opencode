@@ -266,6 +266,7 @@ pub fn dispose_window(app: &mut App, reason: opencode_plugin_spec::DisposeReason
         services::reap(&half, None);
         if let Some(vm) = vm { services::store::withdraw_vm(&half.id, plugin::Kind::Window, vm); }
         services::browser_contract::revoke_half(&half.token, None);
+        half.clear_stopped_vm();
     }
     #[cfg(not(target_arch = "wasm32"))]
     opencode_plugin_runtime::process::flush_detached(std::time::Duration::from_millis(300));
@@ -281,10 +282,8 @@ fn stop(app: &mut App, i: usize, script: Script, sleeping: bool) {
     let vm = script.vm_id().or_else(|| half.adopted_vm.get());
     fire_disposing(app, &half, &script, opencode_plugin_spec::DisposeReason::Disable);
     script.close_completions();
+    half.clear_stopped_vm();
     drop(script);
-    half.adopted_vm.set(None);
-    half.in_flight_async.borrow_mut().clear();
-    *half.contribs.borrow_mut() = plugin::Contribs::default();
     crate::plugin_host::contrib::bump();
     reap::reap_plugin_surfaces(app, &half.id, &half, None);
     if let Some(vm) = vm {
