@@ -170,7 +170,7 @@ pub(in crate::shell::perf) struct ToolOutputDiagnostics {
 pub(in crate::shell::perf) struct AllocatorDiagnostics {
     pub(crate) live_bytes: u64,
     pub(crate) peak_bytes: u64,
-    pub(crate) live_allocations: u64,
+    pub(crate) allocation_requests: u64,
     pub(crate) largest_allocation_bytes: u64,
     pub(crate) accounted_breakdown_bytes: u64,
     pub(crate) unattributed_live_bytes: u64,
@@ -181,12 +181,12 @@ impl AllocatorDiagnostics {
     fn write_json(&self, out: &mut impl Write) -> io::Result<()> {
         write!(
             out,
-            "{{ \"liveBytes\": {}, \"peakBytes\": {}, \"liveAllocations\": {}, \
+            "{{ \"liveBytes\": {}, \"peakBytes\": {}, \"allocationRequests\": {}, \
              \"largestAllocationBytes\": {}, \"accountedBreakdownBytes\": {}, \
              \"unattributedLiveBytes\": {}, \"tags\": {{",
             self.live_bytes,
             self.peak_bytes,
-            self.live_allocations,
+            self.allocation_requests,
             self.largest_allocation_bytes,
             self.accounted_breakdown_bytes,
             self.unattributed_live_bytes,

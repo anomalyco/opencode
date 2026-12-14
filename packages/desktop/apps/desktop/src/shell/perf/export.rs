@@ -237,7 +237,7 @@ fn sample_allocator(breakdown: &[(&'static str, u64)]) -> Option<breakdown::Allo
     Some(breakdown::AllocatorDiagnostics {
         live_bytes,
         peak_bytes,
-        live_allocations: h.allocations,
+        allocation_requests: h.allocations,
         largest_allocation_bytes: h.largest as u64,
         accounted_breakdown_bytes,
         unattributed_live_bytes,

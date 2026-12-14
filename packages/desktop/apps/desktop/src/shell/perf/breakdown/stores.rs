@@ -225,7 +225,7 @@ fn mcp_hub_bytes(app: &App, seen_bytes: &mut HashSet<usize>) -> usize {
     use opencode_kit::client_mcp::McpTool;
 
     let mut total = 0usize;
-    let catalog = crate::rune_mcp::catalog();
+    let catalog = crate::rune_mcp::tools::catalog();
     if !catalog.is_empty() && seen_bytes.insert(std::sync::Arc::as_ptr(&catalog).cast::<()>().addr()) {
         total = total.saturating_add(catalog.len().saturating_mul(size_of::<McpTool>()));
         for tool in catalog.iter() {

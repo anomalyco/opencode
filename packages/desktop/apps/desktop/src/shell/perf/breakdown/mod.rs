@@ -168,7 +168,7 @@ pub(super) fn collect(app: &App, now: Instant, has_rune_rewind: bool) -> Breakdo
     push("app.project_icons", Tracked::untracked(&app.appearance_state.icons).estimated_bytes(&mut seen_bytes));
     push("app.diagrams", Tracked::untracked(&app.timeline_fx.diagram).estimated_bytes());
     push("app.turn_diffs", Tracked::untracked(&app.turn_diffs).estimated_bytes());
-    push("app.context_windows", Tracked::untracked(&app.context_windows).estimated_bytes());
+    push("app.context_windows", Tracked::untracked(&app.context_windows).estimated_bytes_dedup(&mut seen_bytes));
     push("app.find", slots.try_untracked(&crate::find::FIND).map_or(0, |f| f.estimated_bytes()));
     if let Some(nav) = slots.try_untracked(&crate::shell::navigation::NEW_NAV) {
         let nav_bytes = nav.session_cache.try_borrow().map_or(0, |cache| cache.estimated_bytes(&mut seen_bytes));

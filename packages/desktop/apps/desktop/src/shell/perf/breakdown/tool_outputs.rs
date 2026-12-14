@@ -17,8 +17,8 @@
 use std::collections::{HashMap, HashSet};
 
 use opencode_kit::model::{
-    Assistant, AssistantCold, Attachment, ColdChunk, Compaction, Message, Part, TextPhase,
-    ToolPart, ToolStatus, Transcript,
+    Assistant, AssistantCold, Attachment, Compaction, Message, Part, TextPhase, ToolPart,
+    ToolStatus, Transcript,
 };
 use rune::time::Instant;
 
@@ -413,31 +413,18 @@ impl TranscriptAccumulator {
     }
 
     fn walk_cold_chunks(&mut self, t: &Transcript, seen_bytes: &mut HashSet<usize>) {
+        // Always charge this transcript's independently owned `Vec<ColdChunk>` capacity (including
+        // slack), even when every `ColdChunk` pointer inside it is shared with another transcript.
+        self.add_overhead(t.cold.vec_bytes());
         let cold = t.cold_chunks();
         if cold.is_empty() {
             return;
         }
-        let vec_len_bytes = cold.len().saturating_mul(size_of::<ColdChunk>());
-        self.add_overhead(vec_len_bytes);
-        let mut all_known_chunks = 0usize;
-        let mut unique_chunks = 0usize;
         for chunk in cold {
-            let meta_overhead = chunk
-                .first_id()
-                .len()
-                .saturating_add(chunk.last_id().len())
-                .saturating_add(chunk.min_id().len())
-                .saturating_add(chunk.max_id().len())
-                .saturating_add(chunk.user_ids().len().saturating_mul(size_of::<Box<str>>()))
-                .saturating_add(chunk.user_ids().iter().fold(0usize, |a, u| a.saturating_add(u.len())));
-            all_known_chunks = all_known_chunks
-                .saturating_add(chunk.stored_bytes())
-                .saturating_add(meta_overhead);
             self.cold.total_chunk_refs = self.cold.total_chunk_refs.saturating_add(1);
             if !seen_bytes.insert(chunk.ptr_id()) {
                 continue;
             }
-            unique_chunks += 1;
             self.cold.unique_chunks = self.cold.unique_chunks.saturating_add(1);
             if chunk.is_compressed() {
                 self.cold.compressed_chunks = self.cold.compressed_chunks.saturating_add(1);
@@ -453,24 +440,15 @@ impl TranscriptAccumulator {
             self.cold.stored_bytes = self.cold.stored_bytes.saturating_add(stored);
             self.partition.cold_stored_bytes =
                 self.partition.cold_stored_bytes.saturating_add(stored);
+            let meta_overhead = chunk
+                .overhead_bytes()
+                .saturating_add(chunk.first_id().len())
+                .saturating_add(chunk.last_id().len())
+                .saturating_add(chunk.min_id().len())
+                .saturating_add(chunk.max_id().len())
+                .saturating_add(chunk.user_ids().len().saturating_mul(size_of::<Box<str>>()))
+                .saturating_add(chunk.user_ids().iter().fold(0usize, |a, u| a.saturating_add(u.len())));
             self.add_overhead(meta_overhead);
-        }
-        // `Packing::heap_bytes` includes `Vec<ColdChunk>` capacity slack, `size_of::<ColdChunkInner>()`,
-        // and `ColdChunkInner::ids_packed.len()`; subtracting `cold_index_bytes`, `vec_len_bytes`,
-        // and every chunk's `stored_bytes + meta_overhead` yields those exact extra overhead bytes.
-        let extra = t
-            .cold
-            .heap_bytes()
-            .saturating_sub(t.cold_index_bytes())
-            .saturating_sub(vec_len_bytes)
-            .saturating_sub(all_known_chunks);
-        if unique_chunks == cold.len() {
-            self.add_overhead(extra);
-        } else if unique_chunks > 0 {
-            let scaled = (extra as u128)
-                .saturating_mul(unique_chunks as u128)
-                / (cold.len() as u128);
-            self.add_overhead(usize::try_from(scaled).unwrap_or(usize::MAX));
         }
     }
 }

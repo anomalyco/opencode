@@ -208,7 +208,11 @@ impl Windows {
 
     /// Approximate owned heap bytes retained across per-session Desktop context windows.
     pub fn estimated_bytes(&self) -> usize {
-        let mut seen = HashSet::new();
+        self.estimated_bytes_dedup(&mut HashSet::new())
+    }
+
+    /// Like [`Self::estimated_bytes`], deduplicating shared `SharedStr` stub IDs against `seen`.
+    pub fn estimated_bytes_dedup(&self, seen: &mut HashSet<usize>) -> usize {
         let mut total = self
             .map
             .capacity()
@@ -220,13 +224,13 @@ impl Windows {
             for (sid, w) in by_id {
                 let stubs = w.stubs.iter().fold(
                     w.stubs.capacity().saturating_mul(std::mem::size_of::<Stub>()),
-                    |a, st| a.saturating_add(st.id.heap_bytes(&mut seen)),
+                    |a, st| a.saturating_add(st.id.heap_bytes(seen)),
                 );
                 let places = w
                     .places
                     .capacity()
                     .saturating_mul(std::mem::size_of::<(SharedStr, usize)>() + 1)
-                    .saturating_add(w.places.keys().fold(0usize, |a, k| a.saturating_add(k.heap_bytes(&mut seen))));
+                    .saturating_add(w.places.keys().fold(0usize, |a, k| a.saturating_add(k.heap_bytes(seen))));
                 total = total.saturating_add(sid.capacity()).saturating_add(stubs).saturating_add(places);
             }
         }
