@@ -579,11 +579,20 @@ fn sanitize_diagnostics(v: &Value) -> Option<Value> {
                 "poseChromeBytesWritten",
                 "totalPosePayloadBytes",
                 "rejectedTotal",
+                "armsCommitted",
+                "zeroYieldSuppressions",
+                "blockingAnimSourcesMask",
             ],
             &mut m,
         );
         if let Some(rej) = ps.get("rejections").and_then(|x| num_map(x, 64)) {
             m.insert("rejections".into(), rej);
+        }
+        if let Some(sub) = ps.get("noArmedSubreasons").and_then(|x| num_map(x, 16)) {
+            m.insert("noArmedSubreasons".into(), sub);
+        }
+        if let Some(sub) = ps.get("dirtySubreasons").and_then(|x| num_map(x, 16)) {
+            m.insert("dirtySubreasons".into(), sub);
         }
         dst.insert("poseScroll".into(), Value::Object(m));
     }
