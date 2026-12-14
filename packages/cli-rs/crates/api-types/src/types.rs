@@ -4023,7 +4023,7 @@ pub struct SessionInstructionsUpdated {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct SessionSyntheticData {
+pub struct SessionSystemData {
     #[serde(rename = "sessionID")]
     pub session_id: SessionID,
     pub text: String,
@@ -4031,6 +4031,20 @@ pub struct SessionSyntheticData {
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<IndexMap<String, serde_json::Value>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionSystem {
+    pub id: EventID,
+    #[serde(serialize_with = "crate::ser::number")]
+    pub created: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<IndexMap<String, serde_json::Value>>,
+    pub r#type: tag::SessionSystem,
+    pub durable: SessionCreatedDurable,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<LocationRef>,
+    pub data: SessionSystemData,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -4044,7 +4058,7 @@ pub struct SessionSynthetic {
     pub durable: SessionCreatedDurable,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<LocationRef>,
-    pub data: SessionSyntheticData,
+    pub data: SessionSystemData,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -4825,6 +4839,7 @@ pub enum SessionEventDurable {
     SessionExecutionFailed(SessionExecutionFailed),
     SessionExecutionInterrupted(SessionExecutionInterrupted),
     SessionInstructionsUpdated(SessionInstructionsUpdated),
+    SessionSystem(SessionSystem),
     SessionSynthetic(SessionSynthetic),
     SessionSkillActivated(SessionSkillActivated),
     SessionShellStarted(SessionShellStarted),
@@ -4887,6 +4902,7 @@ impl SessionEventDurable {
             Some("session.execution.failed") => raw.variant().map(Self::SessionExecutionFailed),
             Some("session.execution.interrupted") => raw.variant().map(Self::SessionExecutionInterrupted),
             Some("session.instructions.updated") => raw.variant().map(Self::SessionInstructionsUpdated),
+            Some("session.system") => raw.variant().map(Self::SessionSystem),
             Some("session.synthetic") => raw.variant().map(Self::SessionSynthetic),
             Some("session.skill.activated") => raw.variant().map(Self::SessionSkillActivated),
             Some("session.shell.started") => raw.variant().map(Self::SessionShellStarted),
@@ -4945,6 +4961,7 @@ impl SessionEventDurable {
             Self::SessionExecutionFailed(value) => value.r#type.as_str(),
             Self::SessionExecutionInterrupted(value) => value.r#type.as_str(),
             Self::SessionInstructionsUpdated(value) => value.r#type.as_str(),
+            Self::SessionSystem(value) => value.r#type.as_str(),
             Self::SessionSynthetic(value) => value.r#type.as_str(),
             Self::SessionSkillActivated(value) => value.r#type.as_str(),
             Self::SessionShellStarted(value) => value.r#type.as_str(),
@@ -5001,6 +5018,7 @@ impl SessionEventDurable {
             Self::SessionExecutionFailed(value) => value.id.as_str(),
             Self::SessionExecutionInterrupted(value) => value.id.as_str(),
             Self::SessionInstructionsUpdated(value) => value.id.as_str(),
+            Self::SessionSystem(value) => value.id.as_str(),
             Self::SessionSynthetic(value) => value.id.as_str(),
             Self::SessionSkillActivated(value) => value.id.as_str(),
             Self::SessionShellStarted(value) => value.id.as_str(),
@@ -5057,6 +5075,7 @@ impl SessionEventDurable {
             Self::SessionExecutionFailed(value) => value.created,
             Self::SessionExecutionInterrupted(value) => value.created,
             Self::SessionInstructionsUpdated(value) => value.created,
+            Self::SessionSystem(value) => value.created,
             Self::SessionSynthetic(value) => value.created,
             Self::SessionSkillActivated(value) => value.created,
             Self::SessionShellStarted(value) => value.created,
@@ -5113,6 +5132,7 @@ impl SessionEventDurable {
             Self::SessionExecutionFailed(value) => value.metadata.as_ref(),
             Self::SessionExecutionInterrupted(value) => value.metadata.as_ref(),
             Self::SessionInstructionsUpdated(value) => value.metadata.as_ref(),
+            Self::SessionSystem(value) => value.metadata.as_ref(),
             Self::SessionSynthetic(value) => value.metadata.as_ref(),
             Self::SessionSkillActivated(value) => value.metadata.as_ref(),
             Self::SessionShellStarted(value) => value.metadata.as_ref(),
@@ -5169,6 +5189,7 @@ impl SessionEventDurable {
             Self::SessionExecutionFailed(value) => value.durable.aggregate_id.as_str(),
             Self::SessionExecutionInterrupted(value) => value.durable.aggregate_id.as_str(),
             Self::SessionInstructionsUpdated(value) => value.durable.aggregate_id.as_str(),
+            Self::SessionSystem(value) => value.durable.aggregate_id.as_str(),
             Self::SessionSynthetic(value) => value.durable.aggregate_id.as_str(),
             Self::SessionSkillActivated(value) => value.durable.aggregate_id.as_str(),
             Self::SessionShellStarted(value) => value.durable.aggregate_id.as_str(),
@@ -5227,6 +5248,7 @@ impl SessionEventDurable {
             Self::SessionExecutionFailed(value) => value.durable.seq,
             Self::SessionExecutionInterrupted(value) => value.durable.seq,
             Self::SessionInstructionsUpdated(value) => value.durable.seq,
+            Self::SessionSystem(value) => value.durable.seq,
             Self::SessionSynthetic(value) => value.durable.seq,
             Self::SessionSkillActivated(value) => value.durable.seq,
             Self::SessionShellStarted(value) => value.durable.seq,
@@ -5285,6 +5307,7 @@ impl SessionEventDurable {
             Self::SessionExecutionFailed(value) => value.durable.version,
             Self::SessionExecutionInterrupted(value) => value.durable.version,
             Self::SessionInstructionsUpdated(value) => value.durable.version,
+            Self::SessionSystem(value) => value.durable.version,
             Self::SessionSynthetic(value) => value.durable.version,
             Self::SessionSkillActivated(value) => value.durable.version,
             Self::SessionShellStarted(value) => value.durable.version,
@@ -5343,6 +5366,7 @@ impl SessionEventDurable {
             Self::SessionExecutionFailed(value) => value.location.as_ref(),
             Self::SessionExecutionInterrupted(value) => value.location.as_ref(),
             Self::SessionInstructionsUpdated(value) => value.location.as_ref(),
+            Self::SessionSystem(value) => value.location.as_ref(),
             Self::SessionSynthetic(value) => value.location.as_ref(),
             Self::SessionSkillActivated(value) => value.location.as_ref(),
             Self::SessionShellStarted(value) => value.location.as_ref(),
@@ -5399,6 +5423,7 @@ impl SessionEventDurable {
             Self::SessionExecutionFailed(value) => value.data.session_id.as_str(),
             Self::SessionExecutionInterrupted(value) => value.data.session_id.as_str(),
             Self::SessionInstructionsUpdated(value) => value.data.session_id.as_str(),
+            Self::SessionSystem(value) => value.data.session_id.as_str(),
             Self::SessionSynthetic(value) => value.data.session_id.as_str(),
             Self::SessionSkillActivated(value) => value.data.session_id.as_str(),
             Self::SessionShellStarted(value) => value.data.session_id.as_str(),
@@ -5483,6 +5508,7 @@ impl SessionLogItem {
             | Some("session.execution.failed")
             | Some("session.execution.interrupted")
             | Some("session.instructions.updated")
+            | Some("session.system")
             | Some("session.synthetic")
             | Some("session.skill.activated")
             | Some("session.shell.started")
@@ -10085,6 +10111,7 @@ pub enum V2Event {
     SessionExecutionFailed(SessionExecutionFailed),
     SessionExecutionInterrupted(SessionExecutionInterrupted),
     SessionInstructionsUpdated(SessionInstructionsUpdated),
+    SessionSystem(SessionSystem),
     SessionSynthetic(SessionSynthetic),
     SessionSkillActivated(SessionSkillActivated),
     SessionShellStarted(SessionShellStarted),
@@ -10205,6 +10232,7 @@ impl V2Event {
             Some("session.execution.failed") => raw.variant().map(Self::SessionExecutionFailed),
             Some("session.execution.interrupted") => raw.variant().map(Self::SessionExecutionInterrupted),
             Some("session.instructions.updated") => raw.variant().map(Self::SessionInstructionsUpdated),
+            Some("session.system") => raw.variant().map(Self::SessionSystem),
             Some("session.synthetic") => raw.variant().map(Self::SessionSynthetic),
             Some("session.skill.activated") => raw.variant().map(Self::SessionSkillActivated),
             Some("session.shell.started") => raw.variant().map(Self::SessionShellStarted),
@@ -10321,6 +10349,7 @@ impl V2Event {
             Self::SessionExecutionFailed(value) => value.r#type.as_str(),
             Self::SessionExecutionInterrupted(value) => value.r#type.as_str(),
             Self::SessionInstructionsUpdated(value) => value.r#type.as_str(),
+            Self::SessionSystem(value) => value.r#type.as_str(),
             Self::SessionSynthetic(value) => value.r#type.as_str(),
             Self::SessionSkillActivated(value) => value.r#type.as_str(),
             Self::SessionShellStarted(value) => value.r#type.as_str(),
@@ -10435,6 +10464,7 @@ impl V2Event {
             Self::SessionExecutionFailed(value) => value.id.as_str(),
             Self::SessionExecutionInterrupted(value) => value.id.as_str(),
             Self::SessionInstructionsUpdated(value) => value.id.as_str(),
+            Self::SessionSystem(value) => value.id.as_str(),
             Self::SessionSynthetic(value) => value.id.as_str(),
             Self::SessionSkillActivated(value) => value.id.as_str(),
             Self::SessionShellStarted(value) => value.id.as_str(),
@@ -10549,6 +10579,7 @@ impl V2Event {
             Self::SessionExecutionFailed(value) => Some(value.created),
             Self::SessionExecutionInterrupted(value) => Some(value.created),
             Self::SessionInstructionsUpdated(value) => Some(value.created),
+            Self::SessionSystem(value) => Some(value.created),
             Self::SessionSynthetic(value) => Some(value.created),
             Self::SessionSkillActivated(value) => Some(value.created),
             Self::SessionShellStarted(value) => Some(value.created),
@@ -10662,6 +10693,7 @@ impl V2Event {
             Self::SessionExecutionFailed(value) => value.metadata.as_ref(),
             Self::SessionExecutionInterrupted(value) => value.metadata.as_ref(),
             Self::SessionInstructionsUpdated(value) => value.metadata.as_ref(),
+            Self::SessionSystem(value) => value.metadata.as_ref(),
             Self::SessionSynthetic(value) => value.metadata.as_ref(),
             Self::SessionSkillActivated(value) => value.metadata.as_ref(),
             Self::SessionShellStarted(value) => value.metadata.as_ref(),
@@ -10767,6 +10799,7 @@ impl V2Event {
             Self::SessionExecutionFailed(value) => Some(value.durable.aggregate_id.as_str()),
             Self::SessionExecutionInterrupted(value) => Some(value.durable.aggregate_id.as_str()),
             Self::SessionInstructionsUpdated(value) => Some(value.durable.aggregate_id.as_str()),
+            Self::SessionSystem(value) => Some(value.durable.aggregate_id.as_str()),
             Self::SessionSynthetic(value) => Some(value.durable.aggregate_id.as_str()),
             Self::SessionSkillActivated(value) => Some(value.durable.aggregate_id.as_str()),
             Self::SessionShellStarted(value) => Some(value.durable.aggregate_id.as_str()),
@@ -10881,6 +10914,7 @@ impl V2Event {
             Self::SessionExecutionFailed(value) => Some(value.durable.seq),
             Self::SessionExecutionInterrupted(value) => Some(value.durable.seq),
             Self::SessionInstructionsUpdated(value) => Some(value.durable.seq),
+            Self::SessionSystem(value) => Some(value.durable.seq),
             Self::SessionSynthetic(value) => Some(value.durable.seq),
             Self::SessionSkillActivated(value) => Some(value.durable.seq),
             Self::SessionShellStarted(value) => Some(value.durable.seq),
@@ -10995,6 +11029,7 @@ impl V2Event {
             Self::SessionExecutionFailed(value) => Some(value.durable.version),
             Self::SessionExecutionInterrupted(value) => Some(value.durable.version),
             Self::SessionInstructionsUpdated(value) => Some(value.durable.version),
+            Self::SessionSystem(value) => Some(value.durable.version),
             Self::SessionSynthetic(value) => Some(value.durable.version),
             Self::SessionSkillActivated(value) => Some(value.durable.version),
             Self::SessionShellStarted(value) => Some(value.durable.version),
@@ -11120,6 +11155,7 @@ pub enum EventKind {
     SessionExecutionFailed,
     SessionExecutionInterrupted,
     SessionInstructionsUpdated,
+    SessionSystem,
     SessionSynthetic,
     SessionSkillActivated,
     SessionShellStarted,
@@ -11202,7 +11238,7 @@ pub enum EventKind {
 
 impl EventKind {
     /// How many kinds there are, `Unknown` included.
-    pub const COUNT: usize = 108;
+    pub const COUNT: usize = 109;
 
     /// The kind an event whose `type` is `tag` decodes to.
     pub fn from_tag(tag: &str) -> Self {
@@ -11237,6 +11273,7 @@ impl EventKind {
             "session.execution.failed" => Self::SessionExecutionFailed,
             "session.execution.interrupted" => Self::SessionExecutionInterrupted,
             "session.instructions.updated" => Self::SessionInstructionsUpdated,
+            "session.system" => Self::SessionSystem,
             "session.synthetic" => Self::SessionSynthetic,
             "session.skill.activated" => Self::SessionSkillActivated,
             "session.shell.started" => Self::SessionShellStarted,
@@ -11358,6 +11395,7 @@ impl V2Event {
             Self::SessionExecutionFailed(_) => EventKind::SessionExecutionFailed,
             Self::SessionExecutionInterrupted(_) => EventKind::SessionExecutionInterrupted,
             Self::SessionInstructionsUpdated(_) => EventKind::SessionInstructionsUpdated,
+            Self::SessionSystem(_) => EventKind::SessionSystem,
             Self::SessionSynthetic(_) => EventKind::SessionSynthetic,
             Self::SessionSkillActivated(_) => EventKind::SessionSkillActivated,
             Self::SessionShellStarted(_) => EventKind::SessionShellStarted,
@@ -15743,21 +15781,21 @@ pub mod tag {
         SessionStepEnded = "session.step.ended", SessionStepFailed = "session.step.failed",
         SessionStepFirstToken = "session.step.first-token", SessionStepStarted = "session.step.started",
         SessionStepStreamed = "session.step.streamed", SessionSynthetic = "session.synthetic",
-        SessionTextDelta = "session.text.delta", SessionTextEnded = "session.text.ended",
-        SessionTextStarted = "session.text.started", SessionToolCalled = "session.tool.called",
-        SessionToolDurable = "session.tool.durable", SessionToolFailed = "session.tool.failed",
-        SessionToolInputDelta = "session.tool.input.delta", SessionToolInputEnded = "session.tool.input.ended",
-        SessionToolInputStarted = "session.tool.input.started", SessionToolProgress = "session.tool.progress",
-        SessionToolSuccess = "session.tool.success", SessionUnarchived = "session.unarchived",
-        SessionUsageRecorded = "session.usage.recorded", SessionUsageUpdated = "session.usage.updated",
-        SessionViewed = "session.viewed", Shell = "shell", ShellCreated = "shell.created",
-        ShellDeleted = "shell.deleted", ShellExited = "shell.exited", Skill = "skill", SkillUpdated = "skill.updated",
-        Snapshot = "snapshot", Streaming = "streaming", String = "string", Subagent = "subagent", Summary = "summary",
-        Synthetic = "synthetic", System = "system", Text = "text", Through = "through", Tool = "tool",
-        TuiCommandExecute = "tui.command.execute", TuiPromptAppend = "tui.prompt.append",
-        TuiSessionSelect = "tui.session.select", TuiToastShow = "tui.toast.show", Unpaired = "unpaired", Uri = "uri",
-        Url = "url", User = "user", VcsBranchUpdated = "vcs.branch.updated", Video = "video", Webrtc = "webrtc",
-        WebsearchUpdated = "websearch.updated", Websocket = "websocket", WorktreeResolved = "worktree.resolved",
-        WorktreeUpdated = "worktree.updated",
+        SessionSystem = "session.system", SessionTextDelta = "session.text.delta",
+        SessionTextEnded = "session.text.ended", SessionTextStarted = "session.text.started",
+        SessionToolCalled = "session.tool.called", SessionToolDurable = "session.tool.durable",
+        SessionToolFailed = "session.tool.failed", SessionToolInputDelta = "session.tool.input.delta",
+        SessionToolInputEnded = "session.tool.input.ended", SessionToolInputStarted = "session.tool.input.started",
+        SessionToolProgress = "session.tool.progress", SessionToolSuccess = "session.tool.success",
+        SessionUnarchived = "session.unarchived", SessionUsageRecorded = "session.usage.recorded",
+        SessionUsageUpdated = "session.usage.updated", SessionViewed = "session.viewed", Shell = "shell",
+        ShellCreated = "shell.created", ShellDeleted = "shell.deleted", ShellExited = "shell.exited", Skill = "skill",
+        SkillUpdated = "skill.updated", Snapshot = "snapshot", Streaming = "streaming", String = "string",
+        Subagent = "subagent", Summary = "summary", Synthetic = "synthetic", System = "system", Text = "text",
+        Through = "through", Tool = "tool", TuiCommandExecute = "tui.command.execute",
+        TuiPromptAppend = "tui.prompt.append", TuiSessionSelect = "tui.session.select", TuiToastShow = "tui.toast.show",
+        Unpaired = "unpaired", Uri = "uri", Url = "url", User = "user", VcsBranchUpdated = "vcs.branch.updated",
+        Video = "video", Webrtc = "webrtc", WebsearchUpdated = "websearch.updated", Websocket = "websocket",
+        WorktreeResolved = "worktree.resolved", WorktreeUpdated = "worktree.updated",
     }
 }

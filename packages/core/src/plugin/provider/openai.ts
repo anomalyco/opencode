@@ -1,7 +1,7 @@
 import type { IntegrationOAuthMethodRegistration } from "@opencode/plugin/effect/integration"
 import { define } from "@opencode/plugin/effect/plugin"
-import type { SessionRequest } from "@opencode/plugin/effect/session"
-import { Context, Deferred, Effect, Exit, Option, Schema, Semaphore } from "effect"
+import type { SessionRequest, SessionStep } from "@opencode/plugin/effect/session"
+import { Clock, Context, Deferred, Effect, Exit, Option, Schema, Semaphore, Stream } from "effect"
 import type { Server } from "node:http"
 import { App } from "../../app.js"
 import { Credential } from "../../credential.js"
@@ -243,6 +243,50 @@ const headless = (app: App.Info) =>
     refresh: (value) => refresh(headlessMethodID, value, app),
   }) satisfies IntegrationOAuthMethodRegistration
 
+const persistent = `<persistent_mode>
+Persistent mode is active until disabled. Follow the user's goals through to a verified result. Respect explicit time limits, scope, pauses and stop requests.
+Before finishing, consider what you would do if the user said “keep going”. If another in-scope step would materially improve or verify the result, do it now. Try another approach when blocked. Share progress on long tasks. Finish when the goal is met or you need the user's help; do not invent busywork.
+</persistent_mode>`
+
+const day = 86_400_000
+type Deadlines = Map<SessionStep["sessionID"], number>
+
+const persistentStep = Effect.fnUntraced(function* (deadlines: Deadlines, event: SessionStep) {
+  if (event.parentID) return
+  const last = (key: string) =>
+    event.messages.findLast((m) => m.type === "system" && m.metadata?.[key] !== undefined)?.metadata?.[key]
+  const visible = last("openai.deadline")
+  if (
+    event.model.providerID !== Provider.ID.openai ||
+    event.model.id !== "gpt-6.3-astra" ||
+    event.model.variant !== "persistent"
+  ) {
+    deadlines.delete(event.sessionID)
+    if (typeof visible === "number")
+      event.system.push({
+        text: "Persistent mode is disabled. Its instructions and deadline no longer apply.",
+        metadata: { "openai.deadline": null },
+      })
+    return
+  }
+
+  const at = yield* Clock.currentTimeMillis
+  // A compacted window loses the grant. Only fall back to memory when history has no answer;
+  // a recorded deactivation (null) must win over a cached deadline.
+  const deadline = visible === undefined ? deadlines.get(event.sessionID) : visible
+  const activate = typeof visible !== "number"
+  const renew = event.wake || typeof deadline !== "number" || at >= deadline - day / 2
+  const until = renew ? at + day : deadline
+  deadlines.set(event.sessionID, until)
+  if (activate || renew) {
+    const text = `Advisory deadline: ${new Date(until).toISOString()}. Respect earlier user limits.`
+    event.system.push({ text: activate ? `${persistent}\n${text}` : text, metadata: { "openai.deadline": until } })
+  }
+  const tick = last("openai.clock")
+  if (activate || typeof tick !== "number" || at - tick >= 1000)
+    event.system.push({ text: `Current UTC time: ${new Date(at).toISOString()}`, metadata: { "openai.clock": at } })
+})
+
 export const OpenAIPlugin = define({
   id: "opencode.provider.openai",
   effect: Effect.fn(function* (ctx) {
@@ -352,6 +396,21 @@ export const OpenAIPlugin = define({
         }),
       { providerID: Provider.ID.openai },
     )
+    const deadlines: Deadlines = new Map()
+    yield* ctx.event
+      .subscribe({
+        types: [
+          "session.execution.succeeded",
+          "session.execution.failed",
+          "session.execution.interrupted",
+          "session.deleted",
+        ],
+      })
+      .pipe(
+        Stream.runForEach((event) => Effect.sync(() => deadlines.delete(event.data.sessionID))),
+        Effect.forkScoped({ startImmediately: true }),
+      )
+    yield* ctx.session.hook("experimental.step", (event) => persistentStep(deadlines, event))
     // The ChatGPT backend rejects a requested output limit, and OpenAI counts one against rate limits.
     const omitOutputLimit = (evt: SessionRequest) =>
       Effect.sync(() => {

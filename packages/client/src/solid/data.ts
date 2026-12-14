@@ -1117,6 +1117,16 @@ export function createData(config: CreateDataInput) {
           time: { created: event.created },
         })
         return
+      case "session.system":
+        message.insert(event.data.sessionID, {
+          id: SessionMessage.ID.fromEvent(event.id),
+          type: "system",
+          text: event.data.text,
+          description: event.data.description,
+          metadata: event.data.metadata,
+          time: { created: event.created },
+        })
+        return
       case "session.synthetic":
         message.insert(event.data.sessionID, {
           id: SessionMessage.ID.fromEvent(event.id),

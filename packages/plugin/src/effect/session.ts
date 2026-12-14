@@ -206,6 +206,19 @@ export interface SessionIdle {
   readonly background: ReadonlyArray<SessionIdleBackground>
 }
 
+/** Runs after input delivery and compaction, before a primary model request. */
+export interface SessionStep {
+  readonly sessionID: Session.ID
+  readonly parentID?: Session.ID
+  readonly model: Model.Ref
+  /** New work entering from idle or the queue, not an in-flight steer. */
+  readonly wake: boolean
+  /** Visible messages in this step's active context window, oldest first. */
+  readonly messages: ReadonlyArray<SessionMessage.Info>
+  /** System notices persisted before this step and replayed in place. Only `text` reaches the model. */
+  readonly system: Array<{ text: string; description?: string; metadata?: Record<string, unknown> }>
+}
+
 export interface SessionHooks {
   readonly fork: { readonly sessionID: Session.ID }
   readonly prompt: SessionPrompt
@@ -221,6 +234,7 @@ export interface SessionHooks {
   readonly "experimental.ws.send": SessionWebSocketSend
   readonly "experimental.ws.receive": SessionWebSocketReceive
   readonly retry: SessionRetry
+  readonly "experimental.step": SessionStep
   readonly "experimental.idle": SessionIdle
 }
 

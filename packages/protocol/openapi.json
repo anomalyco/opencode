@@ -11313,6 +11313,7 @@
                     "session.execution.failed",
                     "session.execution.interrupted",
                     "session.instructions.updated",
+                    "session.system",
                     "session.synthetic",
                     "session.skill.activated",
                     "session.shell.started",
@@ -11428,6 +11429,7 @@
                           "session.execution.failed",
                           "session.execution.interrupted",
                           "session.instructions.updated",
+                          "session.system",
                           "session.synthetic",
                           "session.skill.activated",
                           "session.shell.started",
@@ -28792,6 +28794,9 @@
             "$ref": "#/components/schemas/session.instructions.updated"
           },
           {
+            "$ref": "#/components/schemas/session.system"
+          },
+          {
             "$ref": "#/components/schemas/session.synthetic"
           },
           {
@@ -32006,6 +32011,9 @@
           },
           {
             "$ref": "#/components/schemas/session.instructions.updated"
+          },
+          {
+            "$ref": "#/components/schemas/session.system"
           },
           {
             "$ref": "#/components/schemas/session.synthetic"
@@ -36425,6 +36433,64 @@
           "type": {
             "type": "string",
             "enum": ["session.synthetic"]
+          },
+          "durable": {
+            "type": "object",
+            "properties": {
+              "aggregateID": {
+                "type": "string"
+              },
+              "seq": {
+                "$ref": "#/components/schemas/Event.Seq"
+              },
+              "version": {
+                "$ref": "#/components/schemas/Event.VersionEncoded_c77c5abcb68d"
+              }
+            },
+            "required": ["aggregateID", "seq", "version"],
+            "additionalProperties": false
+          },
+          "location": {
+            "$ref": "#/components/schemas/Location.Ref"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "sessionID": {
+                "$ref": "#/components/schemas/Session.ID"
+              },
+              "text": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "metadata": {
+                "type": "object"
+              }
+            },
+            "required": ["sessionID", "text"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["id", "created", "type", "durable", "data"],
+        "additionalProperties": false
+      },
+      "session.system": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Event.ID"
+          },
+          "created": {
+            "type": "number"
+          },
+          "metadata": {
+            "type": "object"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["session.system"]
           },
           "durable": {
             "type": "object",

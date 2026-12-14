@@ -252,6 +252,7 @@ const overrides: Record<string, unknown> = {
   "session.inbox.cancelled": { data: { inboxID: "msg_0006" } },
   "session.inbox.delivery.changed": { data: { inboxID: "msg_0006", delivery: "queue" } },
   "session.instructions.updated": { data: { text: "Use tabs", delta: { "AGENTS.md": "Use tabs" } } },
+  "session.system": { data: { text: "note", description: "Note" } },
   "session.synthetic": { data: { text: "note", description: "Note" } },
   "session.shell.started": { data: { shell: { ...shell, id: "sh_2", metadata: { sessionID: "ses_a" } } } },
   "session.shell.ended": {

@@ -2503,6 +2503,9 @@ fn shape(message: &SessionMessageInfo) -> u64 {
             (terminal(assistant), assistant.retry.is_some(), assistant.error.as_ref().map(error)).hash(&mut hasher);
         }
         SessionMessageInfo::Idle(idle) => idle.error.as_ref().map(error).hash(&mut hasher),
+        SessionMessageInfo::System(system) => {
+            system.description.as_deref().is_none_or(|text| text.trim().is_empty()).hash(&mut hasher);
+        }
         SessionMessageInfo::Synthetic(synthetic) => {
             synthetic.description.as_deref().is_none_or(|text| text.trim().is_empty()).hash(&mut hasher);
             grouping::instruction_paths(Some(message)).hash(&mut hasher);
@@ -2757,6 +2760,11 @@ pub fn reduce(messages: Messages<'_>, turn_tokens: bool) -> Vec<Spec> {
                 }
                 shown_error = None;
                 flush(&mut rows, &mut steps, &mut previous_turn);
+                continue;
+            }
+            SessionMessageInfo::System(system)
+                if system.description.as_deref().is_none_or(|text| text.trim().is_empty()) =>
+            {
                 continue;
             }
             SessionMessageInfo::Synthetic(synthetic)

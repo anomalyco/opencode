@@ -1229,6 +1229,7 @@ function projectSession(
         yield* repl.releaseFrom(db, event.data.sessionID, boundary.seq)
       })
     case SessionEvent.MessageContentUpdated.type:
+    case SessionEvent.System.type:
     case SessionEvent.Synthetic.type:
     case SessionEvent.Skill.Activated.type:
     case SessionEvent.Shell.Started.type:

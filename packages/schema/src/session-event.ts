@@ -281,6 +281,18 @@ export const InstructionsUpdated = Event.durable({
 })
 export type InstructionsUpdated = typeof InstructionsUpdated.Type
 
+export const System = Event.durable({
+  type: "session.system",
+  ...options,
+  schema: {
+    ...Base,
+    text: Schema.String,
+    description: Schema.String.pipe(optional),
+    metadata: Schema.Record(Schema.String, Schema.Unknown).pipe(optional),
+  },
+})
+export type System = typeof System.Type
+
 export const Synthetic = Event.durable({
   type: "session.synthetic",
   ...options,
@@ -701,6 +713,7 @@ export const Definitions = Event.inventory(
   Execution.Failed,
   Execution.Interrupted,
   InstructionsUpdated,
+  System,
   Synthetic,
   Skill.Activated,
   Shell.Started,
