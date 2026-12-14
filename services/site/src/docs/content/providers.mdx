@@ -43,10 +43,12 @@ or one of the legacy **Codex** sign-in methods. Usage counts against your plan, 
 With a ChatGPT or legacy Codex sign-in, OpenCode follows Codex's default input limits: 272,000 tokens for Astra and models
 before GPT-6.1, and 500,000 for other GPT-6.1 and newer models.
 
-For GPT models billed by the token, including OpenAI API keys, Zen, and OpenRouter, OpenCode caps input at the
-first context length where the provider's catalog prices increase. For example, GPT-6.2 Sol on the OpenAI API
-defaults to 272,000 input tokens. Models without a recorded price increase, such as GPT-4.1, keep their catalog
-limits. Automatic compaction starts before the input limit to leave room for the next step.
+Direct OpenAI API keys also use Codex's 500,000-token input window for GPT-6.1 and newer Sol and Terra models.
+OpenAI's long-context API rates still apply above 272,000 input tokens.
+
+For other GPT API models and providers such as Zen and OpenRouter, OpenCode caps input at the first context
+length where the provider's catalog prices increase. Models without a recorded price increase, such as GPT-4.1,
+keep their catalog limits. Automatic compaction starts before the input limit to leave room for the next step.
 
 To opt out across providers, disable the cap plugin in your config. The `-` prefix turns off a built-in plugin; all other plugins stay
 enabled.

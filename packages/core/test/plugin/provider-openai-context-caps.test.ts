@@ -124,21 +124,24 @@ describe("OpenAIContextCapsPlugin", () => {
       }),
     )
 
-  it.effect("uses the first GPT price increase across metered providers", () =>
+  it.effect("matches Codex for direct Sol and Terra API keys and respects third-party pricing", () =>
     Effect.gen(function* () {
       yield* setup(Credential.Key.make({ type: "key", key: "sk-test" }))
 
       const capped = { context: 400_000, input: 272_000, output: 128_000 }
+      const current = { context: 628_000, input: 500_000, output: 128_000 }
+      expect(yield* limit("gpt-6.3-astra")).toEqual(capped)
+      expect(yield* limit("gpt-5.6-sol")).toEqual(capped)
       expect(yield* limit("gpt-4.1")).toEqual(full)
       expect(yield* limit("openai/gpt-4.1-mini", "openrouter")).toEqual(full)
-      expect(yield* limit("gpt-6.2-sol")).toEqual(capped)
-      expect(yield* limit("gpt-6.1-terra")).toEqual(capped)
-      expect(yield* limit("gpt-6.1-sol")).toEqual(capped)
+      expect(yield* limit("gpt-6.2-sol")).toEqual(current)
+      expect(yield* limit("gpt-6.1-terra")).toEqual(current)
+      expect(yield* limit("gpt-6.1-sol")).toEqual(current)
       expect(yield* limit("gpt-6.3-astra", "opencode")).toEqual(capped)
       expect(yield* limit("openai/gpt-6.2-sol", "openrouter")).toEqual(capped)
       expect(yield* limit("deployment", "azure")).toEqual({ context: 428_000, input: 300_000, output: 128_000 })
       expect(yield* limit("grok-4.6", "opencode")).toEqual(full)
-      expect(yield* limit("gpt-6.1-sol-fast")).toEqual(full)
+      expect(yield* limit("gpt-6.1-sol-fast")).toEqual(current)
     }),
   )
 })
