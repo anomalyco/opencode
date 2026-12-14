@@ -6,11 +6,12 @@ use opencode_api::error::Error;
 use opencode_api::generated::{
     ConnectionCredentialInfo, ConnectionInfo, CredentialActivateInput, CredentialID, CredentialRemoveInput,
     CredentialUpdateInput, FormAnswer, IntegrationAttempt, IntegrationAttemptMode, IntegrationAttemptStatus,
-    IntegrationCommandAttemptStatus, IntegrationCommandCancelInput, IntegrationCommandConnectInput,
-    IntegrationCommandMethod, IntegrationCommandStatusInput, IntegrationConnectExternalInput,
-    IntegrationConnectKeyInput, IntegrationExternalMethod, IntegrationID, IntegrationInfo, IntegrationKeyMethod,
-    IntegrationMethod, IntegrationOAuthMethod, IntegrationOauthCancelInput, IntegrationOauthCompleteInput,
-    IntegrationOauthConnectInput, IntegrationOauthStatusInput, LocationQueryInput,
+    IntegrationAttemptTime, IntegrationCommandAttempt, IntegrationCommandAttemptStatus, IntegrationCommandCancelInput,
+    IntegrationCommandConnectInput, IntegrationCommandMethod, IntegrationCommandStatusInput,
+    IntegrationConnectExternalInput, IntegrationConnectKeyInput, IntegrationExternalMethod, IntegrationID,
+    IntegrationInfo, IntegrationKeyMethod, IntegrationMethod, IntegrationNotFoundError, IntegrationOAuthMethod,
+    IntegrationOauthCancelInput, IntegrationOauthCompleteInput, IntegrationOauthConnectInput,
+    IntegrationOauthStatusInput, LocationQueryInput,
 };
 use opencode_api::js::locale_compare;
 use opencode_store::Catalog;
@@ -352,7 +353,11 @@ fn list_options(
             let choices = connect_choices(&members);
             let connections: Vec<ConnectionInfo> =
                 members.iter().flat_map(|member| member.connections.clone()).collect();
-            let status = members.iter().any(|member| member.connections.first().is_some_and(signed_out));
+            // The integration's own status covers a sign-in nobody has made yet, which has no connection to carry one.
+            let status = members.iter().any(|member| {
+                member.connections.first().is_some_and(signed_out)
+                    || member.experimental.as_ref().is_some_and(|experimental| experimental.status.is_some())
+            });
             // Matches the ID too, so "google" finds the Google integration that shows as "Gemini API key", and what
             // is listed under the row, so "claude" finds Anthropic.
             let search = std::iter::once(integration.id.0.clone())
@@ -952,12 +957,16 @@ struct Oauth {
     timer: Cell<Option<TimerId>>,
 }
 
+/// Whether a status check failed only because the integration is not loaded: an attempt outlives its integration's
+/// registration, which is missing while plugins load or reload. Nothing waits past the attempt's expiry.
+fn unloaded(error: &Error, time: &IntegrationAttemptTime) -> bool {
+    error.declared().is_some_and(|error| error.is::<IntegrationNotFoundError>())
+        && (opencode_util::time::now_ms() as f64) < time.expires
+}
+
 /// A pending device flow keeps polling; an unrecognized status expires it.
-pub(super) async fn oauth_complete(
-    client: opencode_api::client::Client,
-    input: IntegrationOauthStatusInput,
-) -> Result<bool, String> {
-    match client.integration_oauth_status(&input).await.map_err(|error| error.to_string())?.data {
+pub(super) fn oauth_complete(status: IntegrationAttemptStatus) -> Result<bool, String> {
+    match status {
         IntegrationAttemptStatus::Pending(_) => Ok(false),
         IntegrationAttemptStatus::Complete(_) => Ok(true),
         IntegrationAttemptStatus::Failed(failed) => Err(failed.message),
@@ -1024,11 +1033,17 @@ impl Oauth {
         let client = self.flow.local.client.clone();
         let input = self.status_input();
         self.flow.local.app.spawn(
-            oauth_complete(client, input),
+            async move { client.integration_oauth_status(&input).await },
             bind!(self, |me, cx, result| {
                 if me.settled.get() {
                     return;
                 }
+                let result = match result {
+                    Ok(output) => oauth_complete(output.data),
+                    Err(error) if unloaded(&error, &me.attempt.time) => Ok(false),
+                    // A failed status check doesn't end the attempt, so closing still cancels it.
+                    Err(error) => return me.flow.fail(error.tui_message()),
+                };
                 if matches!(result, Ok(false)) {
                     me.timer.set(Some(cx.set_timeout(
                         POLL,
@@ -1318,7 +1333,7 @@ fn command_starting(flow: &Flow, integration: IntegrationInfo, method: Integrati
     let flow = flow.clone();
     flow.clone().spawn(async move { client.integration_command_connect(&input).await }, move |result| {
         let attempt = match result {
-            Ok(output) => output.data.attempt_id,
+            Ok(output) => output.data,
             Err(_) if closed.get() => return,
             Err(error) => return flow.fail(error.to_string()),
         };
@@ -1342,7 +1357,7 @@ fn command_starting(flow: &Flow, integration: IntegrationInfo, method: Integrati
 struct Command {
     flow: Flow,
     integration: IntegrationInfo,
-    attempt: opencode_api::generated::IntegrationAttemptID,
+    attempt: IntegrationCommandAttempt,
     output: RefCell<Option<Text>>,
     settled: Cell<bool>,
     timer: Cell<Option<TimerId>>,
@@ -1372,21 +1387,20 @@ impl Command {
         let client = self.flow.local.client.clone();
         let input = IntegrationCommandStatusInput {
             integration_id: self.integration.id.clone(),
-            attempt_id: self.attempt.clone(),
+            attempt_id: self.attempt.attempt_id.clone(),
             location: self.flow.location(),
         };
         self.flow.local.app.spawn(
             async move { client.integration_command_status(&input).await },
-            bind!(self, |me, cx, result| {
+            bind!(self, |me, _, result| {
                 if me.settled.get() {
                     return;
                 }
                 let status = match result {
                     Ok(output) => output.data,
-                    Err(error) => {
-                        me.settled.set(true);
-                        return me.flow.fail(error.to_string());
-                    }
+                    Err(error) if unloaded(&error, &me.attempt.time) => return me.poll_later(),
+                    // As in `Oauth::poll`, closing cancels the attempt.
+                    Err(error) => return me.flow.fail(error.tui_message()),
                 };
                 match status {
                     IntegrationCommandAttemptStatus::Pending(pending) => {
@@ -1394,13 +1408,7 @@ impl Command {
                             output.set_text(pending.message.unwrap_or_default().trim().to_owned());
                         }
                         me.flow.local.app.request_redraw();
-                        me.timer.set(Some(cx.set_timeout(
-                            POLL,
-                            bind!(me, |me, _| {
-                                me.timer.set(None);
-                                me.poll();
-                            }),
-                        )));
+                        me.poll_later();
                     }
                     IntegrationCommandAttemptStatus::Complete(_) => {
                         me.settled.set(true);
@@ -1419,6 +1427,16 @@ impl Command {
         );
     }
 
+    fn poll_later(self: &Rc<Self>) {
+        self.timer.set(Some(self.flow.local.app.set_timeout(
+            POLL,
+            bind!(self, |me, _| {
+                me.timer.set(None);
+                me.poll();
+            }),
+        )));
+    }
+
     fn close(&self) {
         if let Some(timer) = self.timer.take() {
             self.flow.local.app.cancel_timer(timer);
@@ -1433,7 +1451,7 @@ impl Command {
         let client = self.flow.local.client.clone();
         let input = IntegrationCommandCancelInput {
             integration_id: self.integration.id.clone(),
-            attempt_id: self.attempt.clone(),
+            attempt_id: self.attempt.attempt_id.clone(),
             location: self.flow.location(),
         };
         self.flow.spawn(async move { client.integration_command_cancel(&input).await }, |_| {});

@@ -542,7 +542,10 @@ impl Connect {
         };
         let client = self.local.client.clone();
         self.local.app.spawn(
-            integration::oauth_complete(client, input),
+            async move {
+                let output = client.integration_oauth_status(&input).await.map_err(|error| error.tui_message())?;
+                integration::oauth_complete(output.data)
+            },
             bind!(self, |state, cx, result| {
                 if state.closed.get() {
                     return;
