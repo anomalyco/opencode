@@ -10,6 +10,7 @@ import { RequestKind } from "@opencode/core/plugin/provider/claude-agent/languag
 import { ClaudeSystemPrompt } from "@opencode/core/plugin/provider/claude-agent/language-model/system-prompt"
 import { ClaudeIntegration } from "@opencode/core/plugin/provider/claude-agent/integration"
 import { ClaudeProvider } from "@opencode/core/plugin/provider/claude-agent/provider"
+import { ClaudeContextCapsPlugin } from "@opencode/core/plugin/provider/claude-context-caps"
 import { Credential } from "@opencode/core/credential"
 import { Database } from "@opencode/core/database/database"
 import { Environment } from "@opencode/core/environment/index"
@@ -235,8 +236,34 @@ describe("ClaudeAgentPlugin models", () => {
       expect(find(models, "opus").name).toBe("Claude Opus 5.5")
       expect(find(models, "fable").name).toBe("Claude Fable")
       expect(find(models, "sonnet[1m]").name).toBe("Claude Sonnet 4.6 (1M context)")
+      expect(find(models, bedrock).family).toBe(Model.Family.make("claude-opus"))
       expect(find(models, bedrock).name).toBe(bedrock)
       expect(find(models, "work").name).toBe("Work model")
+    }),
+  )
+
+  it.live("applies Claude context caps to subscription aliases and resolved IDs without prices", () =>
+    Effect.gen(function* () {
+      const plugin = yield* Plugin.Service
+      yield* ClaudeContextCapsPlugin.effect(yield* PluginHost.make(plugin, ClaudeContextCapsPlugin.id))
+      const store = yield* storage
+      const large = { efforts: [], contextWindow: 1_000_000 }
+      yield* store.set("models", {
+        models: [
+          { ...large, id: "opus", name: "Opus" },
+          { ...large, id: "sonnet[1m]", name: "Sonnet 4.6" },
+          { ...large, id: "work", name: "Work", resolvedModel: "claude-fable-5-1" },
+          { ...large, id: "custom", name: "Opus" },
+        ],
+      })
+      yield* connect
+      yield* addPlugin(FakeIO.make({ claude: FakeClaude.make([]) }))
+      const models = yield* claudeModels
+      expect(find(models, "opus").family).toBe(Model.Family.make("claude-opus"))
+      expect(find(models, "sonnet[1m]").family).toBe(Model.Family.make("claude-sonnet"))
+      expect(find(models, "work").family).toBe(Model.Family.make("claude-fable"))
+      expect(find(models, "work").limit.context).toBe(432_000)
+      expect(find(models, "custom").limit.context).toBe(1_000_000)
     }),
   )
 

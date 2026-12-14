@@ -161,6 +161,7 @@ function priceSource(account: AccountInfo, baseURL: string | undefined) {
 // doesn't is a raw ID (`us.anthropic.claude-opus-4-6-v1` on Bedrock, Vertex or Foundry), a name the user set in
 // `ANTHROPIC_DEFAULT_*_MODEL_NAME`, or one Anthropic's server sent, and stays as Claude Code gave it.
 const FAMILY_LABEL = /^(Opus|Sonnet|Haiku|Fable|Mythos)\b/
+const FAMILY_ID = new RegExp(FAMILY_LABEL.source, "i")
 
 function modelName(label: string) {
   return FAMILY_LABEL.test(label) ? `Claude ${label}` : label
@@ -172,13 +173,14 @@ function toModel(model: CatalogModel, prices: ReadonlyMap<string, Model.Info> | 
   const id = (model.resolvedModel ?? model.id).replace(/\[1m\]$/, "")
   // Mantle names models `anthropic.claude-…`, and Vertex lists current models as `claude-…@default`
   const priced = prices?.get(id) ?? prices?.get(id.replace(/^anthropic\./, "")) ?? prices?.get(`${id}@default`)
+  // Subscriptions have no price catalog. Claude Code reports both aliases (opus) and provider-qualified IDs.
+  const family = FAMILY_ID.exec(id.replace(/^.*\bclaude-/, ""))?.[1]
   return {
     ...defaults,
     name: modelName(model.name),
     // The SDK reports context windows before a prompt, but not output limits. 0 means unknown in OpenCode.
     limit: { context: model.contextWindow ?? defaults.limit.context, output: 0 },
-    // OpenCode picks the title model by family (Model.small).
-    family: model.id.includes("haiku") ? Model.Family.make("claude-haiku") : undefined,
+    family: priced?.family ?? (family ? Model.Family.make(`claude-${family.toLowerCase()}`) : undefined),
     capabilities: { tools: true, input: ["text", "image", "pdf"], output: ["text"] },
     variants: model.efforts.map((effort) => ({ id: Model.VariantID.make(effort), settings: { effort } })),
     cost: priced?.cost ?? [],
