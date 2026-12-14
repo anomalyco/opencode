@@ -59,45 +59,75 @@ const CARD_RADIUS: f32 = 10.0;
 const SLOT_EPS: f32 = 0.5;
 
 enum SlotEvent {
-    Drag,
-    Snap(f32),
-    View { target: f32, animate: bool, session: u64 },
+    View { target: f32, animate: bool, dragging: bool, reduced: bool, session: u64 },
     Armed(u64),
+    Mounted(u64),
     Completed(u64),
 }
 
-fn step_slot_phase(motion: &SlotMotion, event: SlotEvent) -> SlotPhase {
+enum WidthUpdate {
+    Keep,
+    Snap(f32),
+    Set(f32),
+}
+
+struct SlotEffects {
+    width: WidthUpdate,
+    settled: bool,
+}
+
+fn step_slot_phase(phase: &mut SlotPhase, event: SlotEvent) -> SlotEffects {
     use SlotPhase::{Arming, Dragging, Flying, Resting};
-    let prev = motion.phase.get();
-    let next = match event {
-        SlotEvent::Drag => Dragging,
-        SlotEvent::Snap(w) => Resting(w),
+    use WidthUpdate::{Keep, Set, Snap};
+    let prev = *phase;
+    let (next, width) = match event {
         SlotEvent::Armed(token) => match prev {
-            Arming(f) if f.token == token => Flying(f),
-            _ => prev,
+            Arming(f) if f.token == token => (Flying(f), Set(f.target)),
+            _ => (prev, Keep),
         },
-        SlotEvent::Completed(token) => match prev {
-            Flying(f) if f.token == token => Resting(f.target),
-            _ => prev,
+        // On first attachment the slot is Arming. A *new* mount during Flying
+        // has no spring to finish: the previous node took its callback with it.
+        SlotEvent::Mounted(token) | SlotEvent::Completed(token) => match prev {
+            Flying(f) if f.token == token => (Resting(f.target), Keep),
+            _ => (prev, Keep),
         },
-        SlotEvent::View { target, animate, session } => {
+        SlotEvent::View { dragging: true, target, .. } => (Dragging, Snap(target)),
+        SlotEvent::View { reduced: true, target, .. } => (Resting(target), Snap(target)),
+        SlotEvent::View { target, animate, session, .. } => {
             let flight = |from| {
                 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
                 let token = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 SlotFlight { from, target, token, session }
             };
             match prev {
-                Arming(f) | Flying(f) if f.session != session => Resting(target),
-                Arming(f) | Flying(f) if (target - f.target).abs() <= SLOT_EPS => prev,
-                Flying(f) if animate => Flying(flight(f.from)),
+                Arming(f) | Flying(f) if f.session != session => (Resting(target), Snap(target)),
+                Arming(f) | Flying(f) if (target - f.target).abs() <= SLOT_EPS => (prev, Keep),
+                // Retarget the latched spring without seeding either endpoint.
+                Flying(f) if animate => (Flying(flight(f.from)), Set(target)),
                 Resting(from) | Arming(SlotFlight { from, .. })
-                    if animate && (target - from).abs() > SLOT_EPS => Arming(flight(from)),
-                _ => Resting(target),
+                    if animate && (target - from).abs() > SLOT_EPS => (Arming(flight(from)), Snap(from)),
+                _ => (Resting(target), Snap(target)),
             }
         }
     };
-    motion.phase.set(next);
-    next
+    *phase = next;
+    SlotEffects {
+        width,
+        settled: matches!(prev, Arming(_) | Flying(_)) && matches!(next, Resting(_) | Dragging),
+    }
+}
+
+fn dispatch_slot(motion: &SlotMotion, slot: &rune::Live<f32>, event: SlotEvent) -> SlotPhase {
+    let mut phase = motion.phase.get();
+    let effects = step_slot_phase(&mut phase, event);
+    motion.phase.set(phase);
+    match effects.width {
+        WidthUpdate::Snap(w) => { slot.snap(w); }
+        WidthUpdate::Set(w) => { slot.set(w); }
+        WidthUpdate::Keep => {}
+    }
+    if effects.settled { rune::Tracked::touch(&motion.settled); }
+    phase
 }
 
 /// Keep the cached header subscribed only until its own live width settles.
@@ -110,74 +140,49 @@ fn apply_slot_width<H: PanelsHost + 'static>(
     animate: bool,
     dragging: bool,
 ) -> El {
-    let prev = motion.phase.get();
-    let event = if dragging {
-        SlotEvent::Drag
-    } else if host.reduced_motion() || (!animate && matches!(prev, SlotPhase::Resting(_) | SlotPhase::Dragging)) {
-        SlotEvent::Snap(target)
-    } else {
-        // Navigation never inherits a previous session's in-flight width. Don't make
-        // a parked session header depend on the window's route.
+    // Navigation never inherits a previous session's in-flight width. Don't make
+    // a parked session header depend on the window's route.
+    let session = if animate || matches!(motion.phase.get(), SlotPhase::Arming(_) | SlotPhase::Flying(_)) {
         let _paused = rune::tracked::Paused::new();
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut h = DefaultHasher::new();
         host.active_session_id().hash(&mut h);
-        SlotEvent::View { target, animate, session: h.finish() }
+        h.finish()
+    } else {
+        0
     };
-    let next = step_slot_phase(motion, event);
-    if matches!(prev, SlotPhase::Arming(_) | SlotPhase::Flying(_))
-        && matches!(next, SlotPhase::Resting(_) | SlotPhase::Dragging)
-    {
-        // A route change or drag can park a header before its completion runs.
-        rune::Tracked::touch(&motion.settled);
-    }
-    let flight = match next {
-        SlotPhase::Resting(w) => {
-            slot.snap(w);
-            return node.w(w);
-        }
-        SlotPhase::Dragging => {
-            slot.snap(target);
-            return node.w(target).live_width(slot);
-        }
-        SlotPhase::Arming(f) => {
-            slot.snap(f.from);
-            f
-        }
-        SlotPhase::Flying(f) => {
-            // A reversal retargets the latched spring without re-seeding either endpoint.
-            if next != prev {
-                slot.set(f.target);
-            }
-            f
-        }
+    let next = dispatch_slot(motion, slot, SlotEvent::View {
+        target, animate, dragging, session, reduced: host.reduced_motion(),
+    });
+    let token = match next {
+        SlotPhase::Resting(w) => return node.w(w),
+        SlotPhase::Dragging => return node.w(target).live_width(slot),
+        SlotPhase::Arming(f) | SlotPhase::Flying(f) => f.token,
     };
 
     rune::Tracked::token(&motion.settled).record();
-    let token = flight.token;
-    let done = Rc::clone(motion);
+    let handler = || {
+        let motion = Rc::clone(motion);
+        let live = slot.clone();
+        move |event| dispatch_slot(&motion, &live, event)
+    };
+    let mounted = handler();
+    let completed = handler();
     let node = node
         .live_width(slot.smooth_with(SIDE_SPRING.completion(token)).rest_within(0.01))
-        .on_anim_complete(move |_: &mut H, token, _, _| {
-            let before = done.phase.get();
-            if step_slot_phase(&done, SlotEvent::Completed(token)) != before {
-                rune::Tracked::touch(&done.settled);
-            }
-        });
+        .on_mount(move |_: &mut H, tx| {
+            if !matches!(mounted(SlotEvent::Mounted(token)), SlotPhase::Resting(_)) { tx.live_only(); }
+        })
+        .on_anim_complete(move |_: &mut H, token, _, _| { completed(SlotEvent::Completed(token)); });
     if matches!(next, SlotPhase::Arming(_)) {
-        let live = slot.clone();
-        let motion = Rc::clone(motion);
+        let armed = handler();
         return node.on_layout_any(move |_, tx| {
-            let before = motion.phase.get();
-            if step_slot_phase(&motion, SlotEvent::Armed(token)) != before {
-                live.set(flight.target);
-            }
+            armed(SlotEvent::Armed(token));
             tx.live_only();
         });
     }
     node
 }
-
 /// The chat header is built before the side region consumes the pending flight.
 pub fn header_slot_width<H: PanelsHost + 'static>(host: &H, reserve: bool, node: El) -> El {
     let side = host.side_untracked();
