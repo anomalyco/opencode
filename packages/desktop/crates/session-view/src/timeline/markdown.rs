@@ -339,10 +339,15 @@ fn markdown_view_inner<S: TimelineHost>(
         None
     };
     let col_w = crate::style::content_w().max(0.0);
-    let msg_rc: Option<std::rc::Rc<str>> = message.map(std::rc::Rc::from);
+    let msg_rc_cell: std::cell::OnceCell<Option<std::rc::Rc<str>>> = std::cell::OnceCell::new();
+    let get_msg_rc = || {
+        msg_rc_cell
+            .get_or_init(|| message.map(std::rc::Rc::from))
+            .clone()
+    };
     let make_media = || {
         Some(crate::images::markdown::MdMedia {
-            message: msg_rc.clone(),
+            message: get_msg_rc(),
             scope: Some(std::rc::Rc::from(row_key)),
             ..crate::images::md_media(s, session)
         })
@@ -395,7 +400,7 @@ fn markdown_view_inner<S: TimelineHost>(
                     bool_code_ov,
                     max_w,
                     pl,
-                    msg_rc.as_ref(),
+                    &get_msg_rc,
                     &make_media,
                 )
             },
@@ -421,8 +426,8 @@ fn markdown_view_inner<S: TimelineHost>(
                     animate,
                     style,
                     highlights,
-                    crate::copied::current(s),
-                    msg_rc.clone(),
+                    crate::copied::shared(s),
+                    &get_msg_rc,
                     || {
                         if whole {
                             make_media()

@@ -460,8 +460,9 @@ pub(super) fn view<S: TimelineHost>(s: &S, p: &Pal, fd: Rc<FileDiff>, plain_add:
 }
 
 /// [`view`]'s rows and coalesced bands built by index, reused across view rebuilds via
-/// [`PreparedDiff`]. Single-row virtual keys borrow static ASCII keys without per-row heap
-/// allocation, while `rune::memo` IDs stay per-card scoped via `StackRowKey`.
+/// [`PreparedDiff`]. Virtual row and band keys emit directly from static ASCII tables or stack
+/// `StackRowKey` buffers without per-row heap allocation, while `rune::memo` IDs stay per-card
+/// scoped via `StackRowKey`.
 #[allow(clippy::too_many_arguments)]
 fn virtual_view<S: TimelineHost>(look: Look, fd: Rc<FileDiff>, rows: VirtualItems, entries: Rc<[DiffEntry]>, max_cols: usize, gap_prefix: Rc<str>, scope: u64, bottom_r: f32, out: El) -> El {
     let count = entries.len();
@@ -475,19 +476,24 @@ fn virtual_view<S: TimelineHost>(look: Look, fd: Rc<FileDiff>, rows: VirtualItem
     let keys_entries = Rc::clone(&entries);
     let heights_entries = Rc::clone(&entries);
     out.growth(rune::GrowthSpec::default())
-        .virtual_rows(
+        .virtual_rows_key_with(
             count,
             ROW,
-            move |_: &S, i| {
+            move |_: &S, i, emit| {
                 let items = keys_expanded.as_deref().unwrap_or_else(|| keys_prepared.items());
                 match keys_entries[i] {
                     DiffEntry::Single(idx) => {
                         let item = items[idx];
-                        super::diff_cache::static_virtual_row_key(&keys_prepared, item)
-                            .unwrap_or_else(|| Cow::Owned(StackRowKey::unscoped(item).as_str().to_owned()))
+                        if let Some(key) = super::diff_cache::static_virtual_row_key(&keys_prepared, item) {
+                            emit(&key);
+                        } else {
+                            let key = StackRowKey::unscoped(item);
+                            emit(key.as_str());
+                        }
                     }
                     DiffEntry::Band { start, len } => {
-                        Cow::Owned(StackRowKey::unscoped_band(items[start], len).as_str().to_owned())
+                        let key = StackRowKey::unscoped_band(items[start], len);
+                        emit(key.as_str());
                     }
                 }
             },

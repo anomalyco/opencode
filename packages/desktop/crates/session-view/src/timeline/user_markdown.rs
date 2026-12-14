@@ -304,7 +304,7 @@ pub fn view<S: TimelineHost>(
     let has_fence = md_src.contains("```") || md_src.contains("~~~");
     let has_code = has_fence || has_indented_code_line(md_src);
     let code_wrap = if has_code { CodeWrap::of(s, &row_key) } else { CodeWrap::default() };
-    let copied = if has_code { crate::copied::current(s) } else { Vec::new() };
+    let copied = if has_code { crate::copied::shared(s) } else { crate::copied::empty() };
     let code_links = md_src.contains('`').then(|| s.code_links(session, md_src, false)).flatten();
     let has_session_refs = !tips.is_empty() || md_src.contains("session-raw:");
     let link_opts = MarkdownLinkOpts {
