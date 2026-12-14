@@ -1,6 +1,6 @@
 {
   "$comment": "The OpenCode plugin contract: the single source of truth for TypeScript plugin declarations (plugins/opencode.d.ts), plugin.toml schema, API docs and the host's Rust decoders. Edit this file, then run `cargo run -p opencode-plugin-spec -- --write`. Type strings use the canonical contract DSL; `integer` is a whole number (JS `number`), `buffer` maps to `Uint8Array`, and `*Async` methods return `Promise<T>`.",
-  "contract": "1.20",
+  "contract": "1.21",
   "versioning": {
     "format": "MAJOR.MINOR",
     "rules": [
@@ -145,6 +145,7 @@
       { "value": "session.message.menu", "since": "1.14", "doc": "Custom rows appended to a timeline message's action and context menu. Receives `{ sessionId, messageId, role, text }`." },
       { "value": "sidebar.section", "since": "1.14", "doc": "Rendered as a custom section in the left navigation sidebar. Receives `{ server?, directory? }`." },
       { "value": "sidebar.header", "since": "1.15", "doc": "Compact action area in the left navigation sidebar header. Receives `{ server?, directory? }`." },
+      { "value": "sidebar.footer", "since": "1.21", "doc": "Rendered below the session list in the left navigation sidebar, above titlebar items. Receives `{ server?, directory? }`." },
       { "value": "window.overlay", "since": "1.14", "doc": "A full-window overlay layer drawn above window chrome (for splash screens, HUDs and visual effects). Receives `{ server?, directory?, sessionId? }`." }
     ] },
     { "name": "HostSettingsPage", "rust": true, "doc": "A host settings page a settings page can add a section to.", "values": [

@@ -1,7 +1,7 @@
 //! Plugin shell slots rendered into Desktop chrome: `window.bottom`, `window.right`, `window.overlay`,
 //! `session.header`, `session.location.menu`, `session.panel.*`, `home.main`,
 //! `new-session.composer.after`, `session.message.footer`, `session.message.menu`,
-//! `sidebar.section`, and `sidebar.header`, plus dependency-memoized `titlebar_items` and
+//! `sidebar.section`, `sidebar.header`, and `sidebar.footer`, plus dependency-memoized `titlebar_items` and
 //! `composer_pills`. Every slot goes through [`surfaces::render_opt_lazy`](super::surfaces::render_opt_lazy),
 //! so idle frames enter zero JS VMs and construct zero `Data::Map` props on memo hits.
 
@@ -317,6 +317,11 @@ pub fn sidebar_section_slots(app: &App, p: &Pal) -> Vec<El> {
 /// Plugins' `sidebar.header` compact action slot content in the left navigation sidebar header.
 pub fn sidebar_header_slots(app: &App, p: &Pal) -> Vec<El> {
     context_slots(app, p, SlotName::SidebarHeader)
+}
+
+/// Plugins' `sidebar.footer` slot content below the session list in the left navigation sidebar.
+pub fn sidebar_footer_slots(app: &App, p: &Pal) -> Vec<El> {
+    context_slots(app, p, SlotName::SidebarFooter)
 }
 
 /// Plugins' `window.overlay` full-window overlays drawn in `overlays::layer::PLUGIN_TOP`.
