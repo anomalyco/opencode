@@ -723,7 +723,7 @@ describe("generate_image", () => {
 
       const result = yield* run({ prompt: "bad aspect", aspect: "wide" })
       expect(result.status).toBe("error")
-      if (result.status === "error") expect(result.error.message).toContain('Invalid aspect "wide"')
+      expect(failure(result)).toContain('Invalid aspect "wide"')
       expect(fixture.requests).toHaveLength(0)
     }),
   )
