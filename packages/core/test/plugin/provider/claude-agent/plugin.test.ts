@@ -247,6 +247,13 @@ describe("ClaudeAgentPlugin models", () => {
       const plugin = yield* Plugin.Service
       yield* ClaudeContextCapsPlugin.effect(yield* PluginHost.make(plugin, ClaudeContextCapsPlugin.id))
       const store = yield* storage
+      const providers = yield* Provider.Service
+      yield* providers.transform((editor) => {
+        editor.models.update(Provider.ID.anthropic, Model.ID.make("claude-next-1"), (model) => {
+          model.family = Model.Family.make("claude-next")
+          model.cost = price
+        })
+      })
       const large = { efforts: [], contextWindow: 1_000_000 }
       yield* store.set("models", {
         models: [
@@ -254,6 +261,7 @@ describe("ClaudeAgentPlugin models", () => {
           { ...large, id: "sonnet[1m]", name: "Sonnet 4.6" },
           { ...large, id: "work", name: "Work", resolvedModel: "claude-fable-5-1" },
           { ...large, id: "custom", name: "Opus" },
+          { ...large, id: "preview", name: "Preview", resolvedModel: "claude-next-1" },
           { id: "haiku", name: "Custom", efforts: [], resolvedModel: "my-gateway-model" },
           { id: "us.anthropic.claude-3-5-haiku-20241022", name: "Legacy", efforts: [] },
         ],
@@ -266,6 +274,9 @@ describe("ClaudeAgentPlugin models", () => {
       expect(find(models, "work").family).toBe(Model.Family.make("claude-fable"))
       expect(find(models, "haiku").family).toBe(Model.Family.make("claude-haiku"))
       expect(find(models, "us.anthropic.claude-3-5-haiku-20241022").family).toBe(Model.Family.make("claude-haiku"))
+      expect(find(models, "preview").family).toBe(Model.Family.make("claude-next"))
+      expect(find(models, "preview").cost).toEqual([])
+      expect(find(models, "preview").limit.context).toBe(432_000)
       expect(find(models, "work").limit.context).toBe(432_000)
       expect(find(models, "custom").limit.context).toBe(1_000_000)
     }),
