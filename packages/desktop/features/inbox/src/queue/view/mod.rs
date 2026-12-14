@@ -177,11 +177,22 @@ pub fn panel<H: QueueHost + 'static>(host: &H, p: &Pal, session: &str, busy: boo
     let rows = shown_rows(host, session);
     let ops = host.queue_ops().get(session);
     host.queue_reveals().retain_session_rows(session, &rows, ops);
-    let shell = col().key("queue").w_full().max_w(opencode_ui::style::dock_w()).clip_soft(0.0);
+    // Keep the hairline on the shrinking edge. Removing the shadow outright lets
+    // an unrelated commit cut it off. Fade only the surface, never a flying row.
+    let fade = if host.reduced_motion() || !rows.is_empty() {
+        rune::Anim::INSTANT
+    } else {
+        rune::Curve::tween(0.18, rune::Easing::LINEAR).into()
+    };
+    let surface = el().key("queue-surface").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .radius(10.0).fill(p.bg_base).box_shadow(Pal::ring_in(p.border))
+        .opacity(if rows.is_empty() { 0.0 } else { 1.0 })
+        .opacity_motion(fade)
+        .inert().a11y_hidden();
+    let shell = col().key("queue").w_full().max_w(opencode_ui::style::dock_w()).radius(10.0).clip_soft(0.0).child(surface);
     if rows.is_empty() {
         return shell.h(0.0);
     }
-    let shell = shell.radius(10.0).fill(p.bg_base).box_shadow(Pal::ring_in(p.border));
     let n = rows.len();
     let ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
     let list = if n > VIRTUAL_PAST {
