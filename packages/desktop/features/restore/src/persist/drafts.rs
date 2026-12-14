@@ -31,20 +31,19 @@ pub(super) fn drafts_now(host: &dyn RestoreHost) -> HashMap<String, String> {
     for k in r.drafts.keys().chain(r.parked.keys()).chain(r.blobs_pending()) {
         modes.entry(k.clone()).or_insert(Mode::Normal);
     }
-    let parked_atts = parked::parked_attachment_keys(host.window_id());
-    for (_, k) in &parked_atts {
-        modes.entry(k.clone()).or_insert(Mode::Normal);
-    }
     for (k, mode) in host.parked_composer_modes() {
         modes.insert(k, mode);
     }
     let shown = r.shown.as_deref();
+    let active_server = host.active_server();
+    let mut covered: Vec<(opencode_kit::servers::ServerKey, String)> = Vec::new();
     let mut out: HashMap<String, String> = modes
         .into_iter()
         .filter(|(k, _)| shown != Some(k.as_str()))
         .filter_map(|(k, mode)| {
             let text = r.drafts.get(&k).map_or(std::borrow::Cow::Borrowed(""), crate::DraftText::as_cow);
             let owner = parked::owner_server_for_draft(host, &k);
+            covered.push((owner.clone(), k.clone()));
             let merged = parked::merged_inactive_parked(host, &owner, &k);
             let parts = merged.as_ref().or_else(|| r.parked.get(&k)).map(draft_doc::Parts::of);
             let v = draft_doc::encode(
@@ -58,6 +57,24 @@ pub(super) fn drafts_now(host: &dyn RestoreHost) -> HashMap<String, String> {
             Some((draft_tab_key_for(host, &owner, &k).encode(), v))
         })
         .collect();
+    for (server, k) in parked::parked_attachment_keys(host.window_id()) {
+        if (shown == Some(k.as_str()) && server == active_server)
+            || covered.iter().any(|(cs, ck)| *cs == server && *ck == k)
+        {
+            continue;
+        }
+        let Some(p) = parked::parked_attachments_only(host.window_id(), &server, &k) else {
+            continue;
+        };
+        if let Some(v) = draft_doc::encode("", false, Some(draft_doc::Parts::of(&p)), &r.blobs, None, None) {
+            let tab_key = if k.starts_with("draft_") {
+                TabKey::draft(&k)
+            } else {
+                TabKey::session(server, &k)
+            };
+            out.insert(tab_key.encode(), v);
+        }
+    }
     if let Some(k) = shown && let Some(v) = encode_shown_draft(host, k) {
         out.insert(draft_tab_key(host, k).encode(), v);
     }

@@ -130,10 +130,19 @@ pub(crate) fn all_parked_inlines(window_id: &str) -> Vec<Attachment> {
 
 pub(crate) fn owner_server_for_draft(host: &dyn RestoreHost, key: &str) -> opencode_kit::servers::ServerKey {
     if let Some(opencode_kit::servers::TabKey::Session { server, .. }) = host.tab_key_by_id(key) { return server; }
-    if let Some(tab) = host.tabs().into_iter().find(|t| t.id == key) { return tab.server; }
-    let (w, active) = (host.window_id(), host.active_server());
-    if has_parked_uploads(w, &active, key) || has_parked_inlines(w, &active, key) { return active; }
-    parked_attachment_keys(w).into_iter().find(|(_, k)| k == key).map_or(active, |(s, _)| s)
+    host.tabs().into_iter().find(|t| t.id == key).map_or_else(|| host.active_server(), |t| t.server)
+}
+
+fn merge_parked_attachments(mut p: Parked, uploads: Vec<PathAttachment>, inlines: Vec<Attachment>) -> Parked {
+    for r in uploads {
+        if !p.paths.iter().any(|x| x.path == r.path) { p.paths.push(r); }
+    }
+    for f in inlines {
+        if !p.files.iter().any(|x| x.as_loaded().is_some_and(|a| a.bytes == f.bytes && a.media == f.media)) {
+            p.files.push(ParkedFile::loaded(f));
+        }
+    }
+    p
 }
 
 /// Returns a merged [`Parked`] view for inactive draft `key` on `server` when background uploads
@@ -143,24 +152,23 @@ pub(crate) fn merged_inactive_parked(
     server: &opencode_kit::servers::ServerKey,
     key: &str,
 ) -> Option<Parked> {
-    let window_id = host.window_id();
-    let uploads = clone_parked_uploads(window_id, server, key);
-    let inlines = clone_parked_inlines(window_id, server, key);
-    if uploads.is_empty() && inlines.is_empty() {
-        return None;
-    }
-    let mut p = host.restore().parked.get(key).cloned().unwrap_or_default();
-    for r in uploads {
-        if !p.paths.iter().any(|x| x.path == r.path) {
-            p.paths.push(r);
-        }
-    }
-    for f in inlines {
-        if !p.files.iter().any(|x| x.as_loaded().is_some_and(|a| a.bytes == f.bytes && a.media == f.media)) {
-            p.files.push(ParkedFile::loaded(f));
-        }
-    }
-    Some(p)
+    let w = host.window_id();
+    let (uploads, inlines) = (clone_parked_uploads(w, server, key), clone_parked_inlines(w, server, key));
+    if uploads.is_empty() && inlines.is_empty() { return None; }
+    let base = host.restore().parked.get(key).cloned().unwrap_or_default();
+    Some(merge_parked_attachments(base, uploads, inlines))
+}
+
+/// Builds a server-isolated [`Parked`] containing only completed background attachments for
+/// `(window_id, server, key)` (without reading `Restore::parked` belonging to another server).
+pub(crate) fn parked_attachments_only(
+    window_id: &str,
+    server: &opencode_kit::servers::ServerKey,
+    key: &str,
+) -> Option<Parked> {
+    let (uploads, inlines) = (clone_parked_uploads(window_id, server, key), clone_parked_inlines(window_id, server, key));
+    if uploads.is_empty() && inlines.is_empty() { return None; }
+    Some(merge_parked_attachments(Parked::default(), uploads, inlines))
 }
 
 /// Delivers background uploads and async inline files that completed for `key` while another draft
