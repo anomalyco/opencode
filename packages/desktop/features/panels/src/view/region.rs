@@ -1,17 +1,16 @@
 //! The animated side column and the layout of its visible panes.
 
-use std::cell::Cell;
 use std::rc::Rc;
 
 use opencode_ui::palette::{Elevate as _, Pal};
-use rune::{Anim, Curve, Cx, Easing, El, Tx, col, el};
+use rune::{Anim, AnimExt as _, Curve, Cx, Easing, El, Tx, col, el};
 
 use super::{SIDE_SPRING, pane_box, split_handle, toggle_in_strip};
 use crate::SessionPane;
 use crate::drag::note_zones;
 use crate::host::PanelsHost;
 use crate::keys::closing_side_entry;
-use crate::resize::SlotPhase;
+use crate::resize::{SlotFlight, SlotMotion, SlotPhase};
 use crate::state::flight::PaneFlight;
 use crate::state::{
     CloseTabGuardEvent, ResolvedRegion, SPLIT_DEFAULT_RATIO, peek_resolved_side_region,
@@ -59,172 +58,133 @@ const CARD_RADIUS: f32 = 10.0;
 
 const SLOT_EPS: f32 = 0.5;
 
-#[derive(Clone, Copy, Debug)]
 enum SlotEvent {
-    View {
-        target: f32,
-        flight: PaneFlight,
-        dragging: bool,
-        at_target: bool,
-        retarget_idle: bool,
-    },
-    Armed,
+    Drag,
+    Snap(f32),
+    View { target: f32, animate: bool, session: u64 },
+    Armed(u64),
+    Completed(u64),
 }
 
-enum SlotEffect {
-    Static(f32),
-    Arm { from: f32 },
-    Fly { publish: Option<f32> },
-    Drag(f32),
-}
-
-fn step_slot_phase(state: &mut SlotPhase, event: SlotEvent) -> SlotEffect {
-    match event {
-        SlotEvent::Armed => {
-            if let SlotPhase::Arming { from, target } = *state {
-                *state = SlotPhase::Flying { from, target };
-                SlotEffect::Fly { publish: Some(target) }
-            } else {
-                SlotEffect::Fly { publish: None }
+fn step_slot_phase(motion: &SlotMotion, event: SlotEvent) -> SlotPhase {
+    use SlotPhase::{Arming, Dragging, Flying, Resting};
+    let prev = motion.phase.get();
+    let next = match event {
+        SlotEvent::Drag => Dragging,
+        SlotEvent::Snap(w) => Resting(w),
+        SlotEvent::Armed(token) => match prev {
+            Arming(f) if f.token == token => Flying(f),
+            _ => prev,
+        },
+        SlotEvent::Completed(token) => match prev {
+            Flying(f) if f.token == token => Resting(f.target),
+            _ => prev,
+        },
+        SlotEvent::View { target, animate, session } => {
+            let flight = |from| {
+                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+                let token = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                SlotFlight { from, target, token, session }
+            };
+            match prev {
+                Arming(f) | Flying(f) if f.session != session => Resting(target),
+                Arming(f) | Flying(f) if (target - f.target).abs() <= SLOT_EPS => prev,
+                Flying(f) if animate => Flying(flight(f.from)),
+                Resting(from) | Arming(SlotFlight { from, .. })
+                    if animate && (target - from).abs() > SLOT_EPS => Arming(flight(from)),
+                _ => Resting(target),
             }
         }
-        SlotEvent::View { target, flight, dragging, at_target, retarget_idle } => {
-            if dragging {
-                *state = SlotPhase::Dragging;
-                return SlotEffect::Drag(target);
-            }
-            match *state {
-                SlotPhase::Resting(from) => {
-                    if flight == PaneFlight::Owed && (target - from).abs() > SLOT_EPS {
-                        *state = SlotPhase::Arming { from, target };
-                        SlotEffect::Arm { from }
-                    } else {
-                        *state = SlotPhase::Resting(target);
-                        SlotEffect::Static(target)
-                    }
-                }
-                SlotPhase::Arming { from, target: prev } => {
-                    if (flight == PaneFlight::Owed || retarget_idle)
-                        && (target - prev).abs() > SLOT_EPS
-                    {
-                        if (target - from).abs() <= SLOT_EPS || at_target {
-                            *state = SlotPhase::Resting(target);
-                            SlotEffect::Static(target)
-                        } else {
-                            *state = SlotPhase::Arming { from, target };
-                            SlotEffect::Arm { from }
-                        }
-                    } else if (target - prev).abs() <= SLOT_EPS && !at_target {
-                        SlotEffect::Arm { from }
-                    } else {
-                        *state = SlotPhase::Resting(target);
-                        SlotEffect::Static(target)
-                    }
-                }
-                SlotPhase::Flying { from, target: prev } => {
-                    // Check `at_target` before retargeting so a rapid reversal back to the
-                    // laid-out width before the first spring tick settles cleanly to `Resting`.
-                    if at_target {
-                        *state = SlotPhase::Resting(target);
-                        SlotEffect::Static(target)
-                    } else if (flight == PaneFlight::Owed || retarget_idle)
-                        && (target - prev).abs() > SLOT_EPS
-                    {
-                        *state = SlotPhase::Flying { from, target };
-                        SlotEffect::Fly { publish: Some(target) }
-                    } else if (target - prev).abs() <= SLOT_EPS {
-                        SlotEffect::Fly { publish: None }
-                    } else {
-                        *state = SlotPhase::Resting(target);
-                        SlotEffect::Static(target)
-                    }
-                }
-                SlotPhase::Dragging => {
-                    *state = SlotPhase::Resting(target);
-                    SlotEffect::Static(target)
-                }
-            }
-        }
-    }
+    };
+    motion.phase.set(next);
+    next
 }
 
-fn step_cell(cell: &Cell<SlotPhase>, event: SlotEvent) -> SlotEffect {
-    let mut phase = cell.get();
-    let effect = step_slot_phase(&mut phase, event);
-    cell.set(phase);
-    effect
-}
-
-fn arm_slot(slot: &rune::Live<f32>, phase: &Cell<SlotPhase>) {
-    if let SlotEffect::Fly { publish: Some(target) } = step_cell(phase, SlotEvent::Armed) {
-        slot.set(target);
-    }
-}
-
-/// Applies static `El::w(target)` when settled at rest, unsmoothed `El::live_width` during drags,
-/// and smoothed `SIDE_SPRING` `El::live_width` only while a pane flight is arming or in-flight.
-#[allow(clippy::too_many_arguments)]
-fn apply_slot_width(
+/// Keep the cached header subscribed only until its own live width settles.
+fn apply_slot_width<H: PanelsHost + 'static>(
+    host: &H,
     node: El,
     slot: &rune::Live<f32>,
-    phase: &Rc<Cell<SlotPhase>>,
+    motion: &Rc<SlotMotion>,
     target: f32,
-    flight: PaneFlight,
+    animate: bool,
     dragging: bool,
-    at_target: bool,
-    retarget_idle: bool,
 ) -> El {
-    let effect = step_cell(
-        phase,
-        SlotEvent::View { target, flight, dragging, at_target, retarget_idle },
-    );
-    match effect {
-        SlotEffect::Static(w) => {
-            slot.snap(w);
-            node.w(w)
-        }
-        SlotEffect::Arm { from } => {
-            slot.snap(from);
-            let live = slot.clone();
-            let phase_rc = Rc::clone(phase);
-            node.live_width(slot.smooth(SIDE_SPRING)).on_layout_any(move |_, tx| {
-                arm_slot(&live, &phase_rc);
-                tx.live_only();
-            })
-        }
-        SlotEffect::Fly { publish } => {
-            if let Some(w) = publish {
-                slot.set(w);
-            }
-            node.live_width(slot.smooth(SIDE_SPRING))
-        }
-        SlotEffect::Drag(w) => {
-            slot.snap(w);
-            node.w(w).live_width(slot)
-        }
+    let prev = motion.phase.get();
+    let event = if dragging {
+        SlotEvent::Drag
+    } else if host.reduced_motion() || (!animate && matches!(prev, SlotPhase::Resting(_) | SlotPhase::Dragging)) {
+        SlotEvent::Snap(target)
+    } else {
+        // Navigation never inherits a previous session's in-flight width. Don't make
+        // a parked session header depend on the window's route.
+        let _paused = rune::tracked::Paused::new();
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        host.active_session_id().hash(&mut h);
+        SlotEvent::View { target, animate, session: h.finish() }
+    };
+    let next = step_slot_phase(motion, event);
+    if matches!(prev, SlotPhase::Arming(_) | SlotPhase::Flying(_))
+        && matches!(next, SlotPhase::Resting(_) | SlotPhase::Dragging)
+    {
+        // A route change or drag can park a header before its completion runs.
+        rune::Tracked::touch(&motion.settled);
     }
+    let flight = match next {
+        SlotPhase::Resting(w) => {
+            slot.snap(w);
+            return node.w(w);
+        }
+        SlotPhase::Dragging => {
+            slot.snap(target);
+            return node.w(target).live_width(slot);
+        }
+        SlotPhase::Arming(f) => {
+            slot.snap(f.from);
+            f
+        }
+        SlotPhase::Flying(f) => {
+            // A reversal retargets the latched spring without re-seeding either endpoint.
+            if next != prev {
+                slot.set(f.target);
+            }
+            f
+        }
+    };
+
+    rune::Tracked::token(&motion.settled).record();
+    let token = flight.token;
+    let done = Rc::clone(motion);
+    let node = node
+        .live_width(slot.smooth_with(SIDE_SPRING.completion(token)).rest_within(0.01))
+        .on_anim_complete(move |_: &mut H, token, _, _| {
+            let before = done.phase.get();
+            if step_slot_phase(&done, SlotEvent::Completed(token)) != before {
+                rune::Tracked::touch(&done.settled);
+            }
+        });
+    if matches!(next, SlotPhase::Arming(_)) {
+        let live = slot.clone();
+        let motion = Rc::clone(motion);
+        return node.on_layout_any(move |_, tx| {
+            let before = motion.phase.get();
+            if step_slot_phase(&motion, SlotEvent::Armed(token)) != before {
+                live.set(flight.target);
+            }
+            tx.live_only();
+        });
+    }
+    node
 }
 
 /// The chat header is built before the side region consumes the pending flight.
-/// Move SessionHeaderSpacer (packages/app/src/session/header/session-header.tsx)
-/// in layout too: otherwise its siblings lose the full 28 + 8 pt on frame one.
-/// At rest, detaches `El::live_width` so `session-header` stays parkable and free of
-/// cross-boundary layout-size hazards.
-pub fn header_slot_width(host: &dyn PanelsHost, reserve: bool, node: El) -> El {
+pub fn header_slot_width<H: PanelsHost + 'static>(host: &H, reserve: bool, node: El) -> El {
     let side = host.side_untracked();
-    let slot = &side.live_size.header_slot_w;
-    let phase = &side.live_size.header_slot_phase;
-    let target = if reserve { 36.0 } else { 0.0 };
-    let flight = side.pane_flight.get();
-    let active = flight == PaneFlight::Owed
-        || matches!(phase.get(), SlotPhase::Arming { .. } | SlotPhase::Flying { .. });
-    let at_target = if active {
-        rune::memo::layout_with("header-side-slot", move |r| (r[2] - target).abs() <= SLOT_EPS)
-            .unwrap_or(false)
-    } else {
-        true
-    };
-    apply_slot_width(node, slot, phase, target, flight, false, at_target, false)
+    apply_slot_width(
+        host, node, &side.live_size.header_slot_w, &side.live_size.header_motion,
+        if reserve { 36.0 } else { 0.0 }, side.pane_flight.get() == PaneFlight::Owed, false,
+    )
 }
 
 /// Right-hand column of `Side` tabs, animated on `SIDE_SPRING`.
@@ -268,47 +228,24 @@ pub fn side_region<H: PanelsHost + 'static>(
     // As in packages/app/src/session/screen.tsx, move the split by layout while sliding or
     // dragging so the header, timeline, pills and composer stay on the same frame, and detach
     // `live_width` once settled so resting shell nodes never block timeline boundary remounts.
-    let side_phase = side.live_size.side_slot_phase.get();
+    let side_phase = side.live_size.side_motion.phase.get();
     // An already open pane takes the space the sidebar gives back. Let its slot
     // start on the same frame as the sidebar instead of resizing chat up front.
     let sidebar_flying = host.sidebar_flying();
     let follow_sidebar = col_open && sidebar_flying && match side_phase {
-        SlotPhase::Resting(from) | SlotPhase::Arming { from, .. } | SlotPhase::Flying { from, .. } => from > SLOT_EPS,
+        SlotPhase::Resting(from) => from > SLOT_EPS,
+        SlotPhase::Arming(f) | SlotPhase::Flying(f) => f.from > SLOT_EPS,
         SlotPhase::Dragging => false,
     };
-    let flight = if follow_sidebar && matches!(side_phase, SlotPhase::Resting(_)) {
-        PaneFlight::Owed
-    } else {
-        flight
-    };
-    let side_active = flight == PaneFlight::Owed
-        || matches!(side_phase, SlotPhase::Arming { .. } | SlotPhase::Flying { .. });
-    // Project layout reads to discrete booleans so `view()` only rebuilds on threshold
-    // crossings (at most twice per toggle) instead of every `SIDE_SPRING` animation frame.
-    // When opening instantaneously without a pending or in-flight slide (for example switching
-    // from a closed-panel tab to an open-panel tab), `apply_slot_width` snaps directly to
-    // `slot_w`; skip reading the outgoing tab's stale `r[2] == 0.0` rect so Pass 1 keeps
-    // `clip_rounded = true` and reuses `side-body-{sid}` without a Pass 2 rebuild.
-    let shown = col_open || cx.layout_with("side-region", |r| r[2] > 0.5).unwrap_or(false);
-    let sliding = !col_open
-        || (side_active
-            && cx.layout_with("side-region", move |r| r[2] + 0.5 < slot_w).unwrap_or(false));
-    let at_target = if !col_open {
-        !shown
-    } else if side_active {
-        cx.layout_with("side-region", move |r| (r[2] - slot_w).abs() <= SLOT_EPS).unwrap_or(false)
-    } else {
-        true
-    };
-    let retarget_idle = match side_phase {
-        SlotPhase::Arming { target: prev, .. } | SlotPhase::Flying { target: prev, .. } => {
-            (window_resized || sidebar_flying)
-                && prev > SLOT_EPS
-                && slot_w > SLOT_EPS
+    let retarget = match side_phase {
+        SlotPhase::Arming(f) | SlotPhase::Flying(f) => {
+            (window_resized || sidebar_flying) && f.target > SLOT_EPS && slot_w > SLOT_EPS
         }
-        SlotPhase::Resting(_) | SlotPhase::Dragging => false,
+        SlotPhase::Resting(_) => follow_sidebar,
+        SlotPhase::Dragging => false,
     };
     let outer = apply_slot_width(
+        host,
         el().key("side-region")
             .role("complementary")
             .h_full()
@@ -318,13 +255,13 @@ pub fn side_region<H: PanelsHost + 'static>(
             // ring and shadow keep their resting profile mid-flight instead of blending.
             .motion_snaps(),
         &side.live_size.side_slot_w,
-        &side.live_size.side_slot_phase,
+        &side.live_size.side_motion,
         slot_w,
-        flight,
+        flight == PaneFlight::Owed || retarget,
         resizing_w,
-        at_target,
-        retarget_idle,
     );
+    let sliding = matches!(side.live_size.side_motion.phase.get(), SlotPhase::Arming(_) | SlotPhase::Flying(_));
+    let shown = col_open || sliding;
     // Keep the clip outset and the card's matching inset constant. Animating the
     // inset separately from the live clip would halve the gutter on the first frame.
 
