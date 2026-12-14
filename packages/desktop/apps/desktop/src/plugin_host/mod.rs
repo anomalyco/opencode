@@ -494,8 +494,8 @@ pub fn has_running_listener_for_active_server(app: &App, ty: &str) -> bool {
     }
     let active = crate::servers::runtime::active(app);
     let desired = crate::servers::runtime::desired(app);
-    let is_window_srv = active == &desired;
     let srv = server_id_str(active);
+    let is_window_srv = srv == server_id_str(&desired);
     rune::Tracked::untracked(&app.plugins).running().any(|(_, p)| {
         p.half.events.borrow().iter().any(|(_, prefix, server, _)| {
             ty.starts_with(prefix.as_str())
@@ -544,7 +544,7 @@ pub fn server_event(app: &mut App, ty: &str, data: &std::sync::Arc<serde_json::V
     }
     let active = crate::servers::runtime::active(app);
     let desired = crate::servers::runtime::desired(app);
-    let is_window_srv = active == &desired;
+    let is_window_srv = server_id_str(active) == server_id_str(&desired);
     let plugins = rune::Tracked::untracked(&app.plugins);
     let wanted = plugins.running().any(|(_, p)| {
         p.half.events.borrow().iter().any(|(_, prefix, server, _)| {

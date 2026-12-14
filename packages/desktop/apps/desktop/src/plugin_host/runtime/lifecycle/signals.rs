@@ -212,38 +212,10 @@ pub(super) fn dispatch_vm_work(
                         }
                     }
                 }
-                if listeners.is_empty() {
-                    continue;
-                }
-                if listeners.len() == 1 {
-                    if let Some(signal) = listeners.pop() {
-                        ran |= fire_with_args(app, i, signal, |hctx, vals| {
-                            vals.push(build_event_val(hctx, srv, ty, data));
-                        });
-                    }
-                    continue;
-                }
-                // All matching listeners live in the same VM and read `event` without mutating it,
-                // so marshal the JSON payload once and share the pinned JS event object.
-                let shared_event = rune::Tracked::untracked(&app.plugins).list[i]
-                    .script()
-                    .filter(|script| script.vm_id() == Some(vm))
-                    .and_then(|script| {
-                        script.with_ctx(|hctx| JsVal::pin(hctx, build_event_val(hctx, srv, ty, data)))?
-                    });
                 for signal in listeners.drain(..) {
-                    if app.plugins.list[i].script().and_then(Script::vm_id) != Some(vm) {
-                        break;
-                    }
-                    if let Some(event_val) = shared_event.as_ref() {
-                        ran |= fire_with_args(app, i, signal, |hctx, vals| {
-                            vals.push(event_val.val(hctx));
-                        });
-                    } else {
-                        ran |= fire_with_args(app, i, signal, |hctx, vals| {
-                            vals.push(build_event_val(hctx, srv, ty, data));
-                        });
-                    }
+                    ran |= fire_with_args(app, i, signal, |hctx, vals| {
+                        vals.push(build_event_val(hctx, srv, ty, data));
+                    });
                 }
             }
         }
