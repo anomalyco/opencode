@@ -146,7 +146,8 @@ impl Dependencies {
         let ui_on = self.ui && s.code_block_lang("ui");
         ui_on.hash(&mut h);
         if ui_on || self.column_width {
-            crate::genui::width(s).to_bits().hash(&mut h);
+            let width = if ui_on || self.math || self.fence { crate::genui::width(s) } else { super::block_width(s) };
+            width.to_bits().hash(&mut h);
         }
         if ui_on {
             s.active_session_id().hash(&mut h);

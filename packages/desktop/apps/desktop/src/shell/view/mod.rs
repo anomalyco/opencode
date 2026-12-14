@@ -52,7 +52,6 @@ use regions::{
 };
 pub(crate) use settings_window::window_title as settings_window_title;
 pub(crate) use tab_strip::tab_strip;
-pub(crate) use window_slots::has_right_edge as has_right_window_slot;
 pub(super) use window_slots::resolve_window_slots;
 pub use composer::*;
 pub(crate) use draft::*;
@@ -340,8 +339,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
             #[cfg(target_arch = "wasm32")]
             let closed_popup = false;
             let flipped = s.observe_app_link_window_rect(rect, tx);
-            let released_hold = s.observe_window_width_for_sidebar_hold(rect[2]);
-            if !crate::narrow::settle(s, tx) && !flipped && !closed_popup && !released_hold { tx.live_only(); }
+            if !crate::narrow::settle(s, tx) && !flipped && !closed_popup { tx.live_only(); }
         });
     // Only attach root magnify when pinch-to-zoom is enabled so Ctrl + scroll (e.g. a Ctrl+Opt
     // push-to-talk hotkey) is not routed into pinch_wheel and swallowed before scrolling.
@@ -430,10 +428,12 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     // last as the far end of a close's travel); shut, nothing reads it, so a resize runs no view.
     // Opening reads it fresh, in the frame it opens.
     let bottom_candidate = !s.settings_open() && s.bottom_has_candidate();
+    let cover = (!s.settings_open()).then(|| crate::plugin_host::server_cover(s, p)).flatten();
+    let covered = cover.is_some();
     // Measure against `window-main` (fallback `zoom`) so side_region, bottom_dock, side_toggle,
     // and resize_handle automatically subtract any open `window.right` slot width. Keep `narrow`
     // in `app()` on `zoom` so opening `window.right` near the breakpoint never oscillates.
-    let measured_w = if s.side_mounted() || bottom_candidate || sidebar_dragging || window_slots::has_right_edge(s) {
+    let measured_w = if s.side_mounted() || bottom_candidate || covered || sidebar_dragging || window_slots::has_right_edge(s) {
         cx.layout_size("window-main")
             .or_else(|| cx.layout_size("zoom"))
             .map_or(0.0, |[w, _]| w)
@@ -611,8 +611,6 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     // A plugin's cover over a tab whose server isn't ready (`PluginServerCover`): the whole main
     // area from under the titlebar row (`<main>`, not the panels' inset in it), the page and its
     // panels mounted under it.
-    let cover = (!s.settings_open()).then(|| crate::plugin_host::server_cover(s, p)).flatten();
-    let covered = cover.is_some();
     if let Some(cover) = cover {
         let cover = pin_to_main(s, cover, live_main_w, measured_w, w, Some(chrome().main_top()), chrome().foot());
         root = root.child(cover.paint_contained(main));

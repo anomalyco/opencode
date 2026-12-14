@@ -352,7 +352,7 @@ pub fn build() -> Kernel<App> {
     crate::commands::register_shell_commands(&mut b);
     macro_rules! reg_slots { ($($s:path),+ $(,)?) => { $(b.register_slot(&$s);)+ }; }
     reg_slots!(
-        crate::layout_state::PEEK, crate::layout_state::PEEK_INPUT, crate::layout_state::SIDEBAR_A11Y_DEFER, crate::layout_state::SIDEBAR_WIDTH_HOLD,
+        crate::layout_state::PEEK, crate::layout_state::PEEK_INPUT, crate::layout_state::SIDEBAR_A11Y_DEFER,
         crate::app::VIEW_RUNS, crate::app::DISPLAY_HZ, crate::app::ACTIVE_RENDERER, crate::app::OUTPUT_ERRORS,
         crate::app::CODE_WRAP, crate::app::MATH, crate::app::FRAMED,
         crate::app::FIXTURE_SENDS, crate::app::AGENT_HOVER,

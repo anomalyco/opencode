@@ -21,7 +21,18 @@ pub(super) fn pin_to_main(
     top: Option<f32>,
     bottom: f32,
 ) -> El {
-    if live_resize {
+    if sidebar::docked_flight(s) && measured_w > 0.0 {
+        let lv = s.kernel.slots.untracked(&sidebar::SIDEBAR_LIVE);
+        // The window can resize while the cached sidebar never rebuilds. Seed the
+        // outgoing geometry until its layout callback starts all tracks together.
+        if sidebar::dock_arming(s) {
+            let from = if *s.sidebar_open { 0.0 } else { sidebar_w };
+            lv.bottom_dock_w.snap((measured_w - from).max(0.0));
+        } else {
+            lv.bottom_dock_w.set((measured_w - s.sidebar_shown_w()).max(0.0));
+        }
+        node.pin(None, top, Some(0.0), Some(bottom)).live_width(lv.bottom_dock_w.smooth(sidebar::SIDEBAR_SPRING))
+    } else if live_resize {
         let dock_w = (measured_w - sidebar_w).max(0.0);
         let lv = s.kernel.slots.untracked(&sidebar::SIDEBAR_LIVE);
         lv.bottom_dock_w.snap(dock_w);

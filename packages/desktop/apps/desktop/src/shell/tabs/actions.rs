@@ -299,17 +299,7 @@ impl App {
         if !self.shows_sidebar() {
             return false;
         }
-        // The side region's contents glide with its edge while the sidebar's flight moves it
-        // (`panels::view::region_card`), and land at once again after.
-        if self.side_open()
-            && let Some(crate::panels::EdgeFlightEffect::WakeAfter(after)) = self
-                .kernel
-                .slots
-                .get_mut(&crate::panels::SIDE)
-                .step_edge_flight(crate::panels::EdgeFlightEvent::Started { now: *self.clock })
-        {
-            tx.wake_after(after);
-        }
+        crate::view::sidebar::toggle_dock(self, tx);
         *self.sidebar_open = !*self.sidebar_open;
         let event = if *self.sidebar_open { crate::layout_state::PeekEvent::DockOpened } else { crate::layout_state::PeekEvent::DockClosed };
         self.peek_event(event, *self.clock);
@@ -454,11 +444,8 @@ impl App {
         // below runs once on the incoming server instead of duplicating `on_tab_switched`.
         crate::servers::runtime::switch(self, &tab.server);
         if !tab.is_draft() {
-            self.open_mode(&tab.id, mode, tx);
-            let _ = self.sync_sidebar_width_hold();
-            return;
+            return self.open_mode(&tab.id, mode, tx);
         }
-        let _ = self.clear_sidebar_width_hold();
         self.close_settings();
         self.close_picker(false);
         *self.opening = None;

@@ -69,8 +69,8 @@ pub trait PanelsHost: opencode_kernel::AppEnv {
     fn sidebar_resizing(&self) -> bool {
         false
     }
-    /// Clears any active docked-sidebar transcript width hold; returns `true` if a hold was active.
-    fn clear_sidebar_width_hold(&mut self) -> bool {
+    /// The docked sidebar is moving the split through live layout.
+    fn sidebar_flying(&self) -> bool {
         false
     }
     /// Whether an active drag affecting `pane` should commit on 32 pt bucket boundaries (either a

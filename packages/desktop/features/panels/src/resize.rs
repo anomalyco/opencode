@@ -143,8 +143,9 @@ pub(crate) enum SlotPhase {
     /// Rune's initial `LatchOp::Snap` seeds `P_LIVE_W` at `from`, and an `on_layout_any` arming
     /// handler publishes `slot.set(target)` on the next frame to launch the spring smoothly.
     Arming { from: f32, target: f32 },
-    /// Actively animating on `SIDE_SPRING` toward `target` with `live_width` already latched.
-    Flying { target: f32 },
+    /// Keep the origin through retargets: an opening card reveals at its full width,
+    /// whereas an already open card can resize with the dock.
+    Flying { from: f32, target: f32 },
     /// Actively tracking a resize drag with unsmoothed `El::live_width`.
     Dragging,
 }
