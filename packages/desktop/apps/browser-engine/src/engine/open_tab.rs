@@ -466,6 +466,7 @@ impl EngineManager {
             t.passkeys.clone(),
             t.media_gate.clone(),
             t.clipboard_gate.clone(),
+            t.host_clipboard_writes.clone(),
             t.allowed_ext_ids.clone(),
             t.context_ready.clone(),
             t.deferred_initial.clone(),

@@ -289,6 +289,7 @@ impl EngineManager {
         t.menu.cancel_all();
         t.prompts.dismiss_all();
         t.download_alive.store(false, Ordering::Release);
+        crate::host_clipboard::fail_all_pending(&t.browser, &t.host_clipboard_writes);
         t.close_cef(defer_on_windows, &self.events);
     }
 
