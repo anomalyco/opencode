@@ -227,10 +227,7 @@ export function Session(props: {
   })
   onCleanup(() => epilogue.session())
   // A /btw side thread's main session, which the thread returns to.
-  const mainSessionID = createMemo(() => {
-    const fork = session()?.fork
-    return fork?.side ? fork.sessionID : undefined
-  })
+  const mainSessionID = createMemo(() => data.session.sideParent(route.sessionID))
   const descendantSessionIDs = createMemo(() => {
     if (session()?.parentID) return []
     const own = data.session.family(route.sessionID).filter((id) => id !== route.sessionID)

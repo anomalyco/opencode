@@ -86,7 +86,7 @@ pub fn model_trigger_badge<S: PickerHost>(s: &S, model_key: &str) -> Option<(Str
 
 /// A toolbar button that opens the `kind` list, labelled with what's picked.
 pub fn trigger<S: PickerHost>(s: &S, p: &Pal, kind: Kind, label: &str, color: Color, chevron: bool) -> El {
-    let open = s.pickers().open() == Some(kind);
+    let open = s.pickers().target.is_none() && s.pickers().open() == Some(kind);
     let label = text(label.to_owned()).font(BUTTON).color(if open { p.text } else { color }).truncate_fade();
     wrap(s, p, kind, crate::composer::ghost_with(p, kind.key(), label, chevron, open))
 }
@@ -179,7 +179,7 @@ pub fn model_label_w(k: &rune_knobs::Knobs, m: &ModelRef, provider: Option<&str>
 /// list on a press.
 fn wrap<S: PickerHost>(s: &S, p: &Pal, kind: Kind, button: El) -> El {
     // A new label resizes it and moves its neighbours in the choice, with no glide.
-    let open_here = s.pickers().open() == Some(kind);
+    let open_here = s.pickers().target.is_none() && s.pickers().open() == Some(kind);
     let mut button = button.label(kind.choose_label()).motion(Spring::NONE);
     if kind != Kind::Model {
         button = button.expanded(open_here);
@@ -278,6 +278,41 @@ pub fn triggers<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
     out
 }
 
+/// Use the same triggers and overlay as the main composer, anchored to this draft.
+pub fn embedded<S: PickerHost>(s: &S, p: &Pal, scope: &str, selection: &super::Selection, compact: bool) -> Vec<El> {
+    let bind = |button: El, kind: Kind| {
+        let scope = scope.to_owned();
+        let key = format!("{}-{scope}", kind.key());
+        let selection = selection.clone();
+        button.key(key.clone()).on_press(move |s: &mut S, tx: &mut Tx| {
+            if s.pickers().open().is_some() {
+                s.close_picker_with(super::menu::CloseReason::Replaced, tx);
+            }
+            let pointer = !tx.by_keys() && !tx.focus_visible() && tx.focused() == Some(&key);
+            let gesture = if pointer { super::menu::Gesture::Pointer } else {
+                super::menu::Gesture::Keyboard(super::menu::EntryFocus::First)
+            };
+            s.pickers_mut().target = Some(Box::new(super::Target { scope: scope.clone(), selection: selection.clone() }));
+            s.open_picker_with(kind, gesture, tx);
+            if kind == Kind::Model { tx.instant(); } else { pop::motion::opening(s.knobs(), tx); }
+        })
+    };
+    let m = &selection.model;
+    if s.picker_model_presets() {
+        return vec![bind(super::presets::view::trigger_for(s, p, m, true), Kind::Model).shrink().min_w(0.0)];
+    }
+    let pk = s.pickers();
+    let provider = (!compact).then(|| pk.provider_label(m)).flatten();
+    let badge = model_trigger_badge(s, &m.key());
+    let model = model_trigger(s, p, m, provider.as_deref(), &pk.model_name(m), badge.as_ref().map(|(l, d)| (l.as_str(), *d)), true);
+    let mut items = vec![bind(model, Kind::Model).shrink().min_w(0.0)];
+    if pk.catalog.models.find_key(&m.key()).is_some_and(|item| !item.variants.is_empty()) {
+        let label = if is_default_effort(&m.variant) { opencode_i18n::t!("common.default").to_owned() } else { effort_label(&m.variant) };
+        items.push(bind(trigger(s, p, Kind::Effort, &label, p.muted, true), Kind::Effort));
+    }
+    items
+}
+
 /// The speed's button when the preset menu is off and a non-standard speed is active
 /// (`packages/app/src/composer/editor/editor.tsx:613-625`, `opencode#69456`).
 pub fn speed_trigger<S: PickerHost>(s: &S, p: &Pal, chevron: bool) -> Option<El> {
@@ -295,7 +330,7 @@ pub fn effort_trigger<S: PickerHost>(s: &S, p: &Pal, variant: &str, chevron: boo
     let default = is_default_effort(variant);
     let label = if default { opencode_i18n::t!("common.default").to_owned() } else { effort_label(variant) };
     let button = trigger(s, p, Kind::Effort, &label, p.muted, chevron);
-    let shown = crate::style::hover_none() || !default || s.pickers().open() == Some(Kind::Effort) || s.pickers().composer_hovered;
+    let shown = crate::style::hover_none() || !default || (s.pickers().target.is_none() && s.pickers().open() == Some(Kind::Effort)) || s.pickers().composer_hovered;
     let button = button.opacity_motion(rune::Anim::INSTANT);
     let button = if shown { button } else { button.group_opacity(0.0, 1.0) };
     el().key("effort-slot").hover_group_focus().hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT).child(button)
@@ -376,5 +411,5 @@ pub fn picker<S: PickerHost>(s: &S, p: &Pal) -> El {
         }
         menu = menu.child(col().key("picker-footer").w_full().padding(MENU.inset).child(add_row));
     }
-    pop::place(s.knobs(), menu, kind.key(), Side::Top, Align::Start, 6.0)
+    pop::place(s.knobs(), menu, &s.picker_anchor(kind), Side::Top, Align::Start, 6.0)
 }

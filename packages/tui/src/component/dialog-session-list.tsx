@@ -163,7 +163,8 @@ export function DialogSessionList() {
   const options = createMemo(() => {
     const today = new Date().toDateString()
     const exactID = parseSessionID(filter().trim())
-    const visible = (session: SessionInfo) => (!session.parentID && !session.fork?.side) || session.id === exactID
+    const visible = (session: SessionInfo) =>
+      (!session.parentID && !data.session.sideParent(session.id)) || session.id === exactID
     const sessionMap = new Map(
       sessions()
         .filter(visible)

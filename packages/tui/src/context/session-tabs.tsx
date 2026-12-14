@@ -118,10 +118,7 @@ export const { use: useSessionTabs, provider: SessionTabsProvider } = createSimp
     }
 
     // A /btw side thread stays in its session's tab.
-    const root = (sessionID: string) => {
-      const fork = data.session.get(sessionID)?.fork
-      return data.session.root(fork?.side ? fork.sessionID : sessionID)
-    }
+    const root = (sessionID: string) => data.session.root(data.session.sideParent(sessionID) ?? sessionID)
     const title = (sessionID: string, persisted?: string, fallback?: string) => {
       const session = data.session.get(sessionID)
       return session?.title ?? persisted ?? fallback ?? (session ? withTimestampedFallback(session) : undefined)
@@ -356,7 +353,7 @@ export const { use: useSessionTabs, provider: SessionTabsProvider } = createSimp
     onCleanup(
       event.on("session.deleted", (evt) => {
         // Deleting a side thread leaves its session's tab open.
-        if (data.session.get(evt.data.sessionID)?.fork?.side) return
+        if (data.session.sideParent(evt.data.sessionID)) return
         const target = root(evt.data.sessionID)
         setClosedTabs((entries) => entries.filter((entry) => entry.tab.sessionID !== target))
         remove(evt.data.sessionID, enabled())

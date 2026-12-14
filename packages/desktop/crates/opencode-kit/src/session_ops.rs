@@ -321,6 +321,23 @@ impl Server {
             .map(|opt| opt.unwrap_or_else(SessionInfo::empty_wire))
     }
 
+    /// SSE activity can trigger an individual read even for sessions excluded from
+    /// the index. An older server without the experimental endpoint only has ordinary forks.
+    pub(crate) fn listed_session(&self, id: &str) -> Result<Option<SessionInfo>, WireError> {
+        let path = format!("/api/session/{}", encode_component(id));
+        let Some((info, fork)) = self.get_json_within_with(&path, SESSION_GET_TIMEOUT, SessionInfo::parse_lookup)? else {
+            return Ok(None);
+        };
+        if fork {
+            match self.get(&format!("/api/experimental/session/{}/side/metadata", encode_component(id))) {
+                Ok(meta) if meta["data"]["mainSessionID"].is_string() => return Ok(None),
+                Err(e) if e.status() != Some(404) => return Err(e),
+                _ => {}
+            }
+        }
+        Ok(Some(info))
+    }
+
     /// Every direct subagent session of `session`, newest first, in pages of 200 (Desktop's
     /// `listChildren`), streaming each page directly without building intermediate `Value` DOMs.
     pub fn fetch_children(&self, session: &str) -> Result<Vec<SessionInfo>, WireError> {

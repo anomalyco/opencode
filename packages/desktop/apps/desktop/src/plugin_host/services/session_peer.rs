@@ -500,7 +500,7 @@ pub fn model_version(app: &App, provider: &str, model: &str) -> u64 {
     let p = &app.composer_ext.pickers.catalog;
     let key = format!("{provider}:{model}");
     hash_of((
-        p.models.iter().find(|m| m.provider() == provider && m.id() == model).map(|m| (&m.name, m.variants.as_slice())),
+        p.models.iter().find(|m| m.provider() == provider && m.id() == model).map(|m| &m.name),
         p.providers.get(provider),
         p.limits.get(&key),
         p.paid.contains(&key),
@@ -548,9 +548,6 @@ impl models_binding::Service for ModelsHost {
                 Ok(spec::ModelInfo {
                     provider_name,
                     model_name: listed.map(|m| m.name.to_string()),
-                    variants: listed.map(|m| {
-                        m.variants.iter().filter(|v| !opencode_kit::model::is_default_effort(v)).cloned().collect()
-                    }),
                     context_limit: p.limits.get(&key).map(|&l| l as i64),
                     output_limit: None,
                     paid: Some(p.paid.contains(&key)),

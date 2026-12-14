@@ -24,8 +24,6 @@ const ListInputBase = {
   limit: PositiveInt.pipe(Schema.optional),
   order: Schema.Literals(["asc", "desc"]).pipe(Schema.optional),
   parentID: Schema.NullOr(Session.ID).pipe(Schema.optional),
-  /** Only this session's /btw side threads. Without it, side threads are left out. */
-  side: Session.ID.pipe(Schema.optional),
   archived: Schema.Boolean.pipe(Schema.optional),
   anchor: Session.ListAnchor.pipe(Schema.optional),
 }
@@ -59,6 +57,8 @@ export type MessagesInput = {
 
 export interface Interface {
   readonly get: (sessionID: Session.ID) => Effect.Effect<Session.Info | undefined>
+  readonly listSides: (sessionID: Session.ID) => Effect.Effect<Session.Info[]>
+  readonly sideParent: (sessionID: Session.ID) => Effect.Effect<Session.ID | undefined>
   readonly list: (input?: ListInput) => Effect.Effect<Session.Info[]>
   readonly messages: (input: MessagesInput) => Effect.Effect<SessionMessage.Info[], MessageDecodeError>
   readonly context: (sessionID: Session.ID) => Effect.Effect<SessionMessage.Info[], MessageDecodeError>
@@ -159,12 +159,31 @@ const layer = Layer.effect(
         const row = yield* db.select().from(SessionTable).where(eq(SessionTable.id, sessionID)).get().pipe(Effect.orDie)
         return row ? fromRow(row) : undefined
       }),
+      listSides: Effect.fnUntraced(function* (sessionID) {
+        const rows = yield* db
+          .select()
+          .from(SessionTable)
+          .where(and(eq(SessionTable.fork_session_id, sessionID), eq(SessionTable.fork_side, true)))
+          .orderBy(desc(SessionTable.time_updated), desc(SessionTable.id))
+          .all()
+          .pipe(Effect.orDie)
+        return rows.map(fromRow)
+      }),
+      sideParent: Effect.fnUntraced(function* (sessionID) {
+        const row = yield* db
+          .select({ parent: SessionTable.fork_session_id })
+          .from(SessionTable)
+          .where(and(eq(SessionTable.id, sessionID), eq(SessionTable.fork_side, true)))
+          .get()
+          .pipe(Effect.orDie)
+        return row?.parent ?? undefined
+      }),
       list: Effect.fn("SessionStore.list")(function* (input = {}) {
         const direction = input.anchor?.direction ?? "next"
         const requestedOrder = input.order ?? "desc"
         const order = direction === "previous" ? (requestedOrder === "asc" ? "desc" : "asc") : requestedOrder
         const sortColumn = SessionTable.time_updated
-        const conditions: SQL[] = []
+        const conditions: SQL[] = [isNull(SessionTable.fork_side)]
         if ("directory" in input) conditions.push(eq(SessionTable.directory, input.directory))
         if (input.workspaceID) conditions.push(eq(SessionTable.workspace_id, input.workspaceID))
         if ("project" in input) conditions.push(eq(SessionTable.project_id, input.project))
@@ -176,11 +195,6 @@ const layer = Layer.effect(
           )
         if (input.archived !== undefined)
           conditions.push(input.archived ? isNotNull(SessionTable.time_archived) : isNull(SessionTable.time_archived))
-        conditions.push(
-          input.side === undefined
-            ? isNull(SessionTable.fork_side)
-            : and(eq(SessionTable.fork_session_id, input.side), eq(SessionTable.fork_side, true))!,
-        )
         if (input.anchor) {
           conditions.push(
             order === "asc"
@@ -197,7 +211,7 @@ const layer = Layer.effect(
         const query = db
           .select()
           .from(SessionTable)
-          .where(conditions.length > 0 ? and(...conditions) : undefined)
+          .where(and(...conditions))
           .orderBy(
             order === "asc" ? asc(sortColumn) : desc(sortColumn),
             order === "asc" ? asc(SessionTable.id) : desc(SessionTable.id),

@@ -517,6 +517,7 @@ impl App {
     }
     fn showing_transcript_directly(&self, sid: &str) -> bool {
         matches!(&*self.route, Route::Session { id: open, .. } if open.as_str() == sid || self.displayed_session(open) == Some(sid))
+            || crate::plugin_host::native::thread::contains(self, sid)
     }
 
     /// Whether `sid`'s server-reported cost (`session.usage.updated`) is visible in this window:

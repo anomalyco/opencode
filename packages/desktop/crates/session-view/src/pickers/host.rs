@@ -178,8 +178,23 @@ pub trait PickerHost: ComposerHost {
         (agent, model)
     }
 
+    /// The picker overlay may belong to a second composer. Keep its selection separate
+    /// from `selection()`, which still drives the routed page and its outgoing prompts.
+    fn picker_selection(&self) -> Selection {
+        self.pickers().target.as_ref().map_or_else(|| self.selection(), |target| target.selection.clone())
+    }
+
+    fn picker_anchor(&self, kind: Kind) -> std::borrow::Cow<'static, str> {
+        match &self.pickers().target {
+            Some(target) => format!("{}-{}", kind.key(), target.scope).into(),
+            None => kind.key().into(),
+        }
+    }
+
+    fn picker_commit_embedded(&mut self, _scope: &str, _model: ModelRef) {}
+
     fn picker_items_for(&self, kind: Kind) -> PickerItems {
-        let selection = self.selection();
+        let selection = self.picker_selection();
         let pk = self.pickers();
         match kind {
             Kind::Model => pk.cached_model_items(
@@ -220,7 +235,7 @@ pub trait PickerHost: ComposerHost {
     fn model_effort(&self, key: &str) -> Option<String> {
         let pk = self.pickers();
         let m = pk.catalog.models.iter().find(|m| m.key.as_ref() == key).filter(|m| !m.variants.is_empty())?;
-        let s = self.selection();
+        let s = self.picker_selection();
         let current = s.model.id == m.id() && s.model.provider == m.provider();
         let effort = pk.staged.get(key).cloned()
             .or_else(|| current.then(|| s.model.variant.clone()))
@@ -272,7 +287,7 @@ pub trait PickerHost: ComposerHost {
     }
 
     fn picker_current(&self, kind: Kind) -> String {
-        let s = self.selection();
+        let s = self.picker_selection();
         match kind {
             Kind::Model => s.model.key(),
             Kind::Agent => s.agent,
@@ -321,6 +336,7 @@ pub trait PickerHost: ComposerHost {
         let opening_model = kind == Kind::Model && self.pickers().open() != Some(Kind::Model);
         let opening_agent = kind == Kind::Agent && self.pickers().open() != Some(Kind::Agent);
         if opening_model
+            && self.pickers().target.is_none()
             && !self.pickers().has_paid_provider()
             && self.picker_open_unpaid(tx)
         {
@@ -372,6 +388,7 @@ pub trait PickerHost: ComposerHost {
         if pk.open().is_some() {
             let _ = menu::step(&mut pk.menu, menu::Event::Close(menu::CloseReason::Replaced));
         }
+        pk.target = None;
         pk.provider_filter = Some(provider.to_owned());
         pk.clear_items_cache();
         let eff = menu::step(
@@ -404,6 +421,14 @@ pub trait PickerHost: ComposerHost {
         pk.search.focused = false;
         pk.search.cancel_composition();
         pk.search.break_history_group();
+        if let Some(target) = pk.target.take() {
+            match eff {
+                menu::Effect::ReturnTrigger { key, ring } => tx.return_focus(format!("{key}-{}", target.scope), ring),
+                menu::Effect::FocusComposer => tx.return_focus(format!("prompt-{}", target.scope), false),
+                _ => {}
+            }
+            return;
+        }
         self.apply_menu_effect(eff, tx);
     }
 

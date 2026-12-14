@@ -9,7 +9,7 @@ use rune::{Align, Color, El, KeyPlatform, Spring, TextStyle, Transition, Tx, col
 
 use super::actions::set_view;
 use super::state::{
-    Entry, PresetView, SpeedEvent, SpeedMenu, active_row, current_model, current_preset, effective_view, entries,
+    Entry, PresetView, SpeedEvent, SpeedMenu, active_row, current_preset, effective_view, entries,
 };
 use super::{BOLT, CLOCK, Offer, Speed, bolts_of, maker_of, offer_label, speed_name};
 use crate::palette::{Elevate as _, Pal};
@@ -93,12 +93,15 @@ fn speed_mark(p: &Pal, speed: &str, offered: &[Speed]) -> El {
 
 /// Composer trigger for the experimental model preset menu (`ModelPresetControl`).
 pub fn trigger<S: PickerHost>(s: &S, p: &Pal, chevron: bool) -> El {
-    let open = s.pickers().open() == Some(Kind::Model);
-    let sel = s.selection().model;
+    trigger_for(s, p, &s.selection().model, chevron)
+}
+
+pub(crate) fn trigger_for<S: PickerHost>(s: &S, p: &Pal, sel: &opencode_kit::model::ModelRef, chevron: bool) -> El {
+    let open = s.pickers().target.is_none() && s.pickers().open() == Some(Kind::Model);
     let pk = s.pickers();
-    let item = current_model(s).filter(|_| pk.is_model_available(&sel));
-    let cur = item.and_then(|_| current_preset(s));
-    let name = pk.model_name(&sel);
+    let item = pk.catalog.models.find_key(&pk.standard_key(&sel.key())).filter(|_| pk.is_model_available(sel));
+    let cur = item.and_then(|_| super::state::preset_for(pk, sel));
+    let name = pk.model_name(sel);
     let mut words = row().key("preset-trigger-words").shrink().min_w(0.0).gap(6.0).center_y();
     words = words.child(text(name).key("model-name").font(BUTTON).color(p.muted).shrink().truncate_fade());
     if let Some(variant) = cur.as_ref().and_then(|c| c.variant.as_deref()) {
@@ -148,8 +151,8 @@ pub fn trigger<S: PickerHost>(s: &S, p: &Pal, chevron: bool) -> El {
 pub fn trigger_label_w<S: PickerHost>(s: &S, measure: impl Fn(&str) -> f32) -> [f32; 2] {
     let sel = s.selection().model;
     let pk = s.pickers();
-    let item = current_model(s).filter(|_| pk.is_model_available(&sel));
-    let cur = item.and_then(|_| current_preset(s));
+    let item = pk.catalog.models.find_key(&pk.standard_key(&sel.key())).filter(|_| pk.is_model_available(&sel));
+    let cur = item.and_then(|_| super::state::preset_for(pk, &sel));
     let name = pk.model_name(&sel);
     let mut w = measure(&name);
     if item.is_some() {
@@ -239,7 +242,7 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
     // its default flip (`preset-menu.tsx:297`), which is plainly a bug here: on a new session
     // the short Favorites list fits above the composer and a search's longer one doesn't, so
     // the menu jumped over its trigger between two keystrokes.
-    let anchored = pop::place_pinned(s.knobs(), surface, Kind::Model.key(), s.picker_presets_side(), Align::Start, 6.0);
+    let anchored = pop::place_pinned(s.knobs(), surface, &s.picker_anchor(Kind::Model), s.picker_presets_side(), Align::Start, 6.0);
     let mut out = vec![scrim, anchored];
 
     if let (SpeedMenu::Open(sel_idx), Some(row)) = (pk.preset_menu.speed_menu, active.as_ref())

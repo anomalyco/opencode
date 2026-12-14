@@ -716,15 +716,15 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
                         Request::Projects => send_res(server.projects().map(Incoming::Projects)),
                         Request::DefaultDirectory => server.get("/api/location").ok().as_ref().and_then(model::parse_location).is_none_or(|loc| send(Incoming::DefaultDirectory(loc.directory))),
                         Request::Flags { directory, req } => { let outcome = server.flags(directory.as_deref()); send(Incoming::Flags { directory, req, outcome }) }
-                        Request::Info(id) => match server.fetch_session(&id) {
-                            // The desktop index excludes side forks, including single reads triggered by SSE.
-                            Ok(info) if info.id.is_empty() => true,
-                            result => send_res(result.map(Incoming::Info)),
+                        Request::Info(id) => match server.listed_session(&id) {
+                            Ok(Some(info)) => send(Incoming::Info(info)),
+                            Ok(None) => true,
+                            Err(e) => send(Incoming::Failed(e)),
                         },
                         // A 404 miss (deleted, another server's) says so quietly; transient failures stay silent.
-                        Request::Lookup(id) => match server.fetch_session(&id) {
-                            Ok(info) if info.id.is_empty() => send(Incoming::LookupMissing(id)),
-                            Ok(info) => send(Incoming::Info(info)),
+                        Request::Lookup(id) => match server.listed_session(&id) {
+                            Ok(None) => send(Incoming::LookupMissing(id)),
+                            Ok(Some(info)) => send(Incoming::Info(info)),
                             Err(e) if e.status() == Some(404) => send(Incoming::LookupMissing(id)),
                             Err(_) => true,
                         },

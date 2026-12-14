@@ -513,6 +513,7 @@ impl crate::App {
             self.open_now(&id, tx);
         }
         self.show_page_owned(*owned, false, tx);
+        crate::plugin_host::native::thread::refresh(self, &id);
         if speculative_routed
             && self.live()
             && !self.queue.starts.has(&id)

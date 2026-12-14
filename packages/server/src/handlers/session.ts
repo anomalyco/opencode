@@ -282,6 +282,14 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
         }),
       )
       .handle(
+        "session.side.metadata",
+        Effect.fnUntraced(function* (ctx) {
+          const info = yield* requireSession(ctx.params.sessionID)
+          const mainSessionID = info.fork && (yield* session.sideParent(info.id))
+          return { data: mainSessionID ? { mainSessionID, agent: info.agent, model: info.model } : null }
+        }),
+      )
+      .handle(
         "session.switchAgent",
         Effect.fnUntraced(function* (ctx) {
           yield* session

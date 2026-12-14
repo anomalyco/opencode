@@ -74,14 +74,37 @@ pub fn composer<S: ComposerHost>(s: &S, p: &Pal) -> El {
 
 /// Renders the shared composer, keyed `{scope}-composer` when `scope` isn't empty.
 pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
-    let docked = s.composer_docked_actions() && scope.is_empty();
-    let shell = s.composer_shell_mode();
+    render(s, p, scope, None)
+}
+
+/// A second composer in the same window. It owns its draft and toolbar, but uses
+/// the same field, scroll, submit control and card as the routed conversation.
+pub struct Embedded<'a, S> {
+    pub edit: &'a rune::TextEdit,
+    pub access: for<'b> fn(&'b mut S, &str) -> Option<&'b mut rune::TextEdit>,
+    pub submit: fn(&mut S, &str, bool, &mut rune::Tx),
+    pub busy: bool,
+    pub submitting: bool,
+    pub placeholder: String,
+    pub toolbar: Vec<El>,
+}
+
+pub fn embedded<S: ComposerHost>(s: &S, p: &Pal, scope: &str, input: Embedded<'_, S>) -> El {
+    render(s, p, scope, Some(input))
+}
+
+fn render<S: ComposerHost>(s: &S, p: &Pal, scope: &str, embedded: Option<Embedded<'_, S>>) -> El {
+    let primary = embedded.is_none();
+    let edit = embedded.as_ref().map_or_else(|| s.composer_edit(), |input| input.edit);
+    let scoped = embedded.as_ref().map(|_| std::sync::Arc::<str>::from(scope));
+    let docked = scope.is_empty() && s.composer_docked_actions();
+    let shell = primary && s.composer_shell_mode();
     let prompt_font = if shell { SHELL_PROMPT } else { crate::style::bubble_font(p.dark) };
     let min_editor_h = editor_min_h(prompt_font);
 
-    let ready = ready(s);
-    let busy = s.composer_busy();
-    let stop = stopping(s);
+    let ready = if primary { ready(s) } else { !edit.text.trim().is_empty() };
+    let busy = embedded.as_ref().map_or_else(|| s.composer_busy(), |input| input.busy);
+    let stop = if primary { stopping(s) } else { busy && !ready };
     let glyph = match (stop, shell) {
         (true, _) => icon(&ic::STOP, 16.0).key("stop-glyph"),
         (false, true) => icon(&ic::ARROW_UNDO_DOWN, 16.0).key("send-glyph"),
@@ -89,7 +112,7 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
     };
     // Send finishes a dictation and sends its words, so it stays live while one runs.
     let submit = (!docked).then(|| {
-        let live = ready || stop || s.composer_dictating();
+        let live = (ready || stop || (primary && s.composer_dictating())) && !embedded.as_ref().is_some_and(|v| v.submitting);
         let label = if stop {
             opencode_i18n::t!("ui.promptInput.stop")
         } else {
@@ -104,6 +127,11 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
         // `tabIndex={mode === "normal" ? undefined : -1}` (`editor.tsx:1546-1569`).
         if live {
             let b = if shell { b.tab_index(-1) } else { b };
+            if let Some(input) = &embedded {
+                let id = scope.to_owned();
+                let submit = input.submit;
+                return b.help(label).help_above().on_press(move |s: &mut S, tx: &mut rune::Tx| submit(s, &id, stop, tx));
+            }
             let surface = super::submit_id(s, scope);
             b.help(label).help_above().on_press(move |s: &mut S, tx: &mut rune::Tx| {
                 if stop {
@@ -122,7 +150,7 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
         }
     });
     let key = if scope.is_empty() { Cow::Borrowed("composer") } else { Cow::Owned(format!("{scope}-composer")) };
-    let face = s.composer_face(p);
+    let face = primary.then(|| s.composer_face(p)).flatten();
     // Track pointer hover explicitly rather than `.hover_group()` so prompt keyboard focus does
     // not reveal the default effort button (`editor.css:87`).
     // A landmark F6 lands on (the prompt, or the request standing in its place).
@@ -139,8 +167,8 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
         // Never call window-wide `tx.instant()` here: when a multi-line composer shrinks on
         // submit out from under a still pointer, `on_hover_change(false)` would wipe scroll
         // `Slack` and snap the in-flight `SLIDE` launch; `effort-slot` already sets `INSTANT`.
-        .on_hover_change(|s: &mut S, inside, _: &mut rune::Tx| {
-            s.composer_set_hovered(inside);
+        .on_hover_change(move |s: &mut S, inside, _: &mut rune::Tx| {
+            if primary { s.composer_set_hovered(inside); }
         });
     // A face with surfaces of its own keeps its shadows: no card under it and no clip over it.
     // Otherwise `--v2-elevation-raised` (`editor.tsx:248-251`): two drops, a 0.5 pt ring and
@@ -160,12 +188,11 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
             .matched_motion(opencode_ui::roll::SLIDE),
         None => box_el,
     };
-    let held = s.composer_held_height();
+    let held = primary.then(|| s.composer_held_height()).flatten();
     let box_el = match held {
         Some(h) => box_el.h(h),
         None => box_el,
     };
-    let edit = s.composer_edit();
     // Gate offscreen clip-fade mask layers off for 1-line non-overflowing prompts: a single
     // line sits cleanly inside `16 pt` top / `8 pt` bottom padding without reaching either
     // feathered edge. Enable while height is held for history previews or once the prompt
@@ -203,7 +230,7 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
                 // the room `editor-pad` keeps for it. Drop the 180 pt cap while holding height for
                 // history previews (`editor.tsx:297`).
                 .child(
-                    crate::scroller::scroller("editor-scroll")
+                    crate::scroller::scroller(scoped.as_ref().map_or_else(|| "editor-scroll".into(), |id| format!("editor-scroll-{id}")))
                         .bar(crate::scroller::Bar::Styled(crate::scroller::native_bar(p)))
                         .build::<S>(
                             p,
@@ -221,8 +248,8 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
                             // The scroll box keeps its 8 pt scroll bar's room at its end
                             // (`scrollbar-gutter: stable`, `--scrollbar-size`), on the app's side.
                             {
-                                let empty = s.composer_edit().text.is_empty();
-                                let ghost = (!s.composer_edit().is_composing() && !shell)
+                                let empty = edit.text.is_empty();
+                                let ghost = (primary && !edit.is_composing() && !shell)
                                     .then(|| s.composer_ghost_text())
                                     .flatten();
                                 let ghost_color = |kind: &str| if kind == "status" { p.muted } else { p.faint };
@@ -230,7 +257,7 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
                                 // skips the localized `t!` + `String` on every keystroke.
                                 let (placeholder_text, placeholder_color) = match ghost {
                                     Some((gt, kind)) if empty => (gt.to_owned(), ghost_color(kind)),
-                                    _ if empty => (s.composer_placeholder(), p.faint),
+                                    _ if empty => (embedded.as_ref().map_or_else(|| s.composer_placeholder(), |v| v.placeholder.clone()), p.faint),
                                     _ => (String::new(), p.faint),
                                 };
                                 let ghost_overlay = ghost.filter(|_| !empty).map(|(gt, kind)| {
@@ -257,17 +284,17 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
                                     .w_full()
                                     .pr(SCROLLBAR)
                                     .child(
-                                        clip.child(
-                                            named_prompt(
+                                        clip.child({
+                                            let field = named_prompt(
                                                 s,
                                                 prompt_dir(
                                                     crate::style::field(
-                                                        s.composer_edit(),
+                                                        edit,
                                                         prompt_font,
                                                     ),
                                                     shell,
                                                 )
-                                                .key("prompt"),
+                                                .key(scoped.as_ref().map_or_else(|| Cow::Borrowed("prompt"), |id| Cow::Owned(format!("prompt-{id}")))),
                                             )
                                             // `ps-4 pt-4 pb-2`, and 12 less the gutter at the end
                                             // (`editor.tsx:314`, `editor.css:29-34`), on the editor itself,
@@ -291,28 +318,41 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
                                             } else {
                                                 rune::EnterKeyHint::Send
                                             })
-                                            .on_edit(S::composer_edit_mut)
-                                            .pill_style(composer_pill_style(
-                                                p,
-                                                s.composer_edit(),
-                                                s.composer_attachments(),
-                                                s.composer_path_attachments(),
-                                            ))
-                                            .on_pill_secondary(S::composer_on_pill_secondary)
-                                            .field_menu(field_menu::build::<S>, field_menu::pick::<S>)
-                                            .on_input_change(S::composer_on_change)
-                                            .on_input_key(S::composer_on_key)
-                                            .on_input_paste(attachments::paste::<S>)
-                                            // Like the TUI and Desktop, blank Enter never interrupts
-                                            // (`packages/app/src/composer/machine.ts:405`, `opencode#60977`);
-                                            // only Stop, Escape and Ctrl+G do. Held Enter repeats are ignored
-                                            // (`editor.tsx:390`).
-                                            .on_submit(|s: &mut S, tx: &mut rune::Tx| {
-                                                if !tx.key_repeat() {
-                                                    s.composer_send(tx);
-                                                }
-                                            }),
-                                        ),
+                                            .field_menu(field_menu::build::<S>, field_menu::pick::<S>);
+                                            if let Some(input) = &embedded {
+                                                let access = input.access;
+                                                let submit = input.submit;
+                                                let id = scope.to_owned();
+                                                let target = id.clone();
+                                                field.label_static(opencode_i18n::t!("ui.promptInput.label"))
+                                                    .on_edit_opt(move |s: &mut S| access(s, &id))
+                                                    .on_submit(move |s: &mut S, tx: &mut rune::Tx| {
+                                                        if !tx.key_repeat() { submit(s, &target, false, tx); }
+                                                    })
+                                            } else {
+                                                field
+                                                    .on_edit(S::composer_edit_mut)
+                                                    .pill_style(composer_pill_style(
+                                                        p,
+                                                        s.composer_edit(),
+                                                        s.composer_attachments(),
+                                                        s.composer_path_attachments(),
+                                                    ))
+                                                    .on_pill_secondary(S::composer_on_pill_secondary)
+                                                    .on_input_change(S::composer_on_change)
+                                                    .on_input_key(S::composer_on_key)
+                                                    .on_input_paste(attachments::paste::<S>)
+                                                    // Like the TUI and Desktop, blank Enter never interrupts
+                                                    // (`packages/app/src/composer/machine.ts:405`, `opencode#60977`);
+                                                    // only Stop, Escape and Ctrl+G do. Held Enter repeats are ignored
+                                                    // (`editor.tsx:390`).
+                                                    .on_submit(|s: &mut S, tx: &mut rune::Tx| {
+                                                        if !tx.key_repeat() {
+                                                            s.composer_send(tx);
+                                                        }
+                                                    })
+                                            }
+                                        }),
                                     )
                                     .children(ghost_overlay)
                             },
@@ -332,7 +372,11 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
                 // instead of blurring it so typing enters via `type_to_compose` as a stray keyboard focus.
                 .preserve_focus_on_press(true)
                 .press_on_down()
-                .on_press(|s: &mut S, tx: &mut rune::Tx| {
+                .on_press(move |s: &mut S, tx: &mut rune::Tx| {
+                    if let Some(id) = &scoped {
+                        tx.focus(format!("prompt-{id}"), false);
+                        return;
+                    }
                     if !s.composer_edit().focused {
                         let end = s.composer_edit().text.len();
                         let e = s.composer_edit_mut();
@@ -342,17 +386,17 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
                     tx.focus("prompt", false);
                 })
                 // Shell mode sends no attachments or secrets, so it shows none (`editor.tsx:345`).
-                .children(if shell { None } else { s.composer_secret_editor(p) })
+                .children(if primary && !shell { s.composer_secret_editor(p) } else { None })
                 // Keep a zero-height slot even when empty. Its clip opens on the same
                 // layout spring that moves the editor below ComposerAttachments
                 // (packages/app/src/composer/editor/editor.tsx), including on reversal.
                 .child(
                     col().key("attachment-slot").w_full().clip_fade(0.0, 0.0, 0.0, 4.0)
-                        .children(if shell { None } else { attachments::chips(s, p) }),
+                        .children(if primary && !shell { attachments::chips(s, p) } else { None }),
                 )
                 .child(editor)
                 .children((!docked || !shell).then(|| {
-                    let trailing_items = s.composer_toolbar_trailing(p, scope);
+                    let trailing_items = if primary { s.composer_toolbar_trailing(p, scope) } else { Vec::new() };
                     let slot = submit.map(|b| {
                         let s = el().key("submit-slot").size(28.0, 28.0).child(b);
                         match &flight {
@@ -388,7 +432,7 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
                         .px(8.0)
                         .gap(2.0)
                         .center_y()
-                        .children(s.composer_toolbar_items(p, scope, busy && ready))
+                        .children(embedded.map_or_else(|| s.composer_toolbar_items(p, scope, busy && ready), |input| input.toolbar))
                         // Trailing controls (Exit shell, dictation mic, and Send/Stop) ride the
                         // composer's right edge together as one matched cluster; the button's own
                         // swaps land at once.
@@ -402,7 +446,7 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
                         None => bar,
                     }
                 }))
-                .children(s.composer_below_toolbar(p))
+                .children(primary.then(|| s.composer_below_toolbar(p)).flatten())
         }
     }
 }

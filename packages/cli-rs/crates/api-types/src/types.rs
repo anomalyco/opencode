@@ -678,8 +678,6 @@ pub struct SessionInfoFork {
     #[serde(rename = "sessionID")]
     pub session_id: SessionID,
     pub boundary: SessionForkBoundary,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub side: Option<bool>,
 }
 
 /// `Money.USD`
@@ -3141,6 +3139,25 @@ pub struct ExperimentalSessionSideListInput {
 /// Output of `Client::experimental_session_side_list`.
 pub type ExperimentalSessionSideListOutput = Vec<SessionInfo>;
 
+/// Input of `Client::experimental_session_side_metadata`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalSessionSideMetadataInput {
+    pub session_id: SessionID,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExperimentalSessionSideMetadataOutput2 {
+    #[serde(rename = "mainSessionID")]
+    pub main_session_id: SessionID,
+    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
+    pub agent: Option<Option<AgentID>>,
+    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
+    pub model: Option<Option<ModelRef>>,
+}
+
+/// Output of `Client::experimental_session_side_metadata`.
+pub type ExperimentalSessionSideMetadataOutput = Option<ExperimentalSessionSideMetadataOutput2>;
+
 /// Input of `Client::experimental_session_skill`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExperimentalSessionSkillInput {
@@ -3748,8 +3765,6 @@ pub struct SessionForkedData {
     #[serde(rename = "parentID")]
     pub parent_id: SessionID,
     pub boundary: SessionForkBoundary,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub side: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<IndexMap<String, InstructionHash>>,
     #[serde(rename = "instructionEntries", default, skip_serializing_if = "Option::is_none")]

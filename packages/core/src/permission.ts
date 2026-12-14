@@ -232,7 +232,7 @@ const layer = Layer.effect(
       if (!session) return yield* new SessionErrors.NotFoundError({ sessionID })
       const agent = yield* agents.resolve(agentID ?? session.agent)
       return {
-        side: session.fork?.side === true,
+        side: !!session.fork && (yield* sessions.sideParent(sessionID)) !== undefined,
         policy: PermissionPolicy.fromRules(agent?.permissions ?? missingAgentPermissions, session.permissions ?? []),
       }
     })

@@ -77,6 +77,9 @@ impl<'de> Visitor<'de> for EnvVisitor {
         }
 
         let kind = match ty.as_deref() {
+            Some("synthetic") if extra.as_ref().is_some_and(|fields|
+                fields.get("metadata").is_some_and(|m| m["notice"] == "side-thread")
+            ) => MessageStubKind::SideThread,
             Some("assistant") => MessageStubKind::Assistant,
             Some("user" | "shell") => MessageStubKind::Prompt,
             _ => MessageStubKind::Other,

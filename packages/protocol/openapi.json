@@ -2020,6 +2020,108 @@
         "summary": "List side threads"
       }
     },
+    "/api/experimental/session/{sessionID}/side/metadata": {
+      "get": {
+        "tags": ["session"],
+        "operationId": "experimental.session.side.metadata",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.ID"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "mainSessionID": {
+                              "$ref": "#/components/schemas/Session.ID"
+                            },
+                            "agent": {
+                              "anyOf": [
+                                {
+                                  "$ref": "#/components/schemas/Agent.ID"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "model": {
+                              "anyOf": [
+                                {
+                                  "$ref": "#/components/schemas/Model.Ref"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            }
+                          },
+                          "required": ["mainSessionID"],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Return the main session and current selection of a /btw thread, or null for an ordinary session or fork. Experimental: may change without compatibility guarantees.",
+        "summary": "Get side thread metadata"
+      }
+    },
     "/api/session/{sessionID}/agent": {
       "post": {
         "tags": ["session"],
@@ -29404,9 +29506,6 @@
               },
               "boundary": {
                 "$ref": "#/components/schemas/Session.ForkBoundary"
-              },
-              "side": {
-                "type": "boolean"
               }
             },
             "required": ["sessionID", "boundary"],
@@ -35013,9 +35112,6 @@
               },
               "boundary": {
                 "$ref": "#/components/schemas/Session.ForkBoundary"
-              },
-              "side": {
-                "type": "boolean"
               },
               "instructions": {
                 "type": "object",

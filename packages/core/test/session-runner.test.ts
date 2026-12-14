@@ -1881,7 +1881,10 @@ describe("SessionRunnerLLM", () => {
       const main = s.requests.at(-1)
       if (!side || !main) throw new Error("Expected both requests")
 
-      expect(thread).toMatchObject({ title: "Why that approach?", fork: { sessionID, side: true } })
+      expect(thread).toMatchObject({ title: "Why that approach?", fork: { sessionID } })
+      expect(thread.fork).not.toHaveProperty("side")
+      expect(yield* s.session.sideParent(thread.id)).toBe(sessionID)
+      expect(yield* s.session.sideParent(sessionID)).toBeUndefined()
       expect(side.tools.map((tool) => tool.name)).not.toContain("handoff")
       expect(side.messages.find((message) => message.role === "system" && message.tools)).toMatchObject({
         tools: { add: [{ name: "handoff" }] },

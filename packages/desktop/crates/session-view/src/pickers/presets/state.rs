@@ -168,7 +168,7 @@ pub fn catalog_offers_speeds(pk: &Pickers) -> bool {
 
 /// Standard catalog model for the current selection.
 pub fn current_model<S: PickerHost>(s: &S) -> Option<&Model> {
-    let sel = s.selection().model;
+    let sel = s.picker_selection().model;
     let pk = s.pickers();
     let std_key = pk.standard_key(&sel.key());
     pk.catalog.models.find_key(&std_key)
@@ -176,8 +176,10 @@ pub fn current_model<S: PickerHost>(s: &S) -> Option<&Model> {
 
 /// Current selection as a `Preset`.
 pub fn current_preset<S: PickerHost>(s: &S) -> Option<Preset> {
-    let sel = s.selection().model;
-    let pk = s.pickers();
+    preset_for(s.pickers(), &s.picker_selection().model)
+}
+
+pub(super) fn preset_for(pk: &Pickers, sel: &opencode_kit::model::ModelRef) -> Option<Preset> {
     let std_key = pk.standard_key(&sel.key());
     let model = pk.catalog.models.find_key(&std_key)?;
     let variant = crate::pickers::normalized_variant(&sel.variant);
@@ -218,7 +220,7 @@ pub(super) fn is_favorite_model(pk: &Pickers, preset: &Preset) -> bool {
 /// All saved favorites with their effort & speed, merging in models starred elsewhere in the app.
 pub fn presets_list<S: PickerHost>(s: &S) -> Vec<Preset> {
     let pk = s.pickers();
-    let agent = s.selection().agent;
+    let agent = s.picker_selection().agent;
     let mut saved: Vec<Preset> = pk
         .presets_store
         .saved()
@@ -458,7 +460,7 @@ pub(super) fn catalog_row<'a>(
 /// Complete ordered list of entries (notes, headings, rows) shown in the preset menu.
 pub fn entries<'a, S: PickerHost>(s: &'a S) -> Vec<Entry<'a>> {
     let pk = s.pickers();
-    let agent = s.selection().agent;
+    let agent = s.picker_selection().agent;
     let valid = valid_presets(s);
     let query = pk.search.text.trim();
 

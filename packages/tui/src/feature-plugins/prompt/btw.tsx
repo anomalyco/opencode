@@ -38,14 +38,12 @@ export default Plugin.define({
         const running = createMemo(() => {
           const sessionID = input.sessionID
           if (!sessionID) return 0
-          const fork = data.session.get(sessionID)?.fork
-          const main = fork?.side ? fork.sessionID : sessionID
+          const main = data.session.sideParent(sessionID) ?? sessionID
           return data.session
             .list()
             .filter(
               (session) =>
-                session.fork?.side &&
-                session.fork.sessionID === main &&
+                data.session.sideParent(session.id) === main &&
                 session.id !== sessionID &&
                 data.session.status(session.id) === "running",
             ).length
@@ -75,7 +73,7 @@ export default Plugin.define({
             .create({ sessionID, question })
             .then((thread) => {
               // Known before navigating, so its session's tab stays selected instead of a new tab opening.
-              data.session.remember(thread)
+              data.session.rememberSide(sessionID, thread)
               context.ui.router.navigate({ type: "session", sessionID: thread.id })
             })
             .catch((cause: unknown) => toast.error(cause))
@@ -125,7 +123,7 @@ export default Plugin.define({
                   if (asked) await answer(route.sessionID, asked)
                   return
                 }
-                const main = session?.fork?.side ? session.fork.sessionID : route.sessionID
+                const main = data.session.sideParent(route.sessionID) ?? route.sessionID
                 if (question) return ask(main, question)
                 context.ui.dialog.show(() => <DialogSideThreads sessionID={main} onNew={() => void askNew(main)} />)
               },

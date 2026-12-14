@@ -355,10 +355,14 @@ pub fn decide<S: DockHost>(s: &mut S, id: &str, decision: &str, tx: &mut Tx) {
 
 /// The permission's face of the composer surface: header and patterns, then the answers.
 pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
-    let (Pending::Permission { id, session, action, resources, message, input, can_save, .. }, total) = active(s)? else {
-        return None;
-    };
-    let origin = origin(s, &session);
+    let (request, total) = active(s)?;
+    let origin = origin(s, request.session());
+    card(s, p, request, total, origin)
+}
+
+/// Render the same approval dock for a session displayed alongside the active page.
+pub fn card<S: DockHost>(s: &S, p: &Pal, request: Pending, total: usize, origin: Option<String>) -> Option<Vec<El>> {
+    let Pending::Permission { id, action, resources, message, input, can_save, .. } = request else { return None };
     // Intentional UX addition over official Desktop's `session-permission-dock.tsx` (which hides
     // queue depth and subagent origin): when multiple requests wait or a subagent asks, show a
     // compact `1 of N` counter and subagent label so identical cards remain distinguishable.

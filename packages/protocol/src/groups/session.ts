@@ -347,6 +347,28 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
       ),
     )
     .add(
+      HttpApiEndpoint.get("session.side.metadata", "/api/experimental/session/:sessionID/side/metadata", {
+        params: { sessionID: Session.ID },
+        success: Schema.Struct({
+          data: Schema.NullOr(
+            Schema.Struct({
+              mainSessionID: Session.ID,
+              agent: Agent.ID.pipe(Schema.optional),
+              model: Model.Ref.pipe(Schema.optional),
+            }),
+          ),
+        }),
+        error: SessionNotFoundError,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.session.side.metadata",
+          summary: "Get side thread metadata",
+          description:
+            "Return the main session and current selection of a /btw thread, or null for an ordinary session or fork. Experimental: may change without compatibility guarantees.",
+        }),
+      ),
+    )
+    .add(
       HttpApiEndpoint.post("session.switchAgent", "/api/session/:sessionID/agent", {
         params: { sessionID: Session.ID },
         payload: Schema.Struct({ agent: Agent.ID }),

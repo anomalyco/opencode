@@ -20,6 +20,7 @@ pub mod open_in;
 pub mod perf;
 pub mod sidebar;
 pub mod terminal;
+pub(crate) mod thread;
 pub mod tree;
 
 use std::rc::Rc;

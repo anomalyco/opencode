@@ -93,7 +93,11 @@ pub fn parse_permission(v: &Value) -> Option<Pending> {
         id,
         session: s(&v["sessionID"]),
         action: s(&v["action"]),
-        resources: v["resources"].as_array().into_iter().flatten().filter_map(|r| r.as_str().map(str::to_owned)).collect(),
+        resources: if v["action"] == "handoff" {
+            v["metadata"]["message"].as_str().map(str::to_owned).into_iter().collect()
+        } else {
+            v["resources"].as_array().into_iter().flatten().filter_map(|r| r.as_str().map(str::to_owned)).collect()
+        },
         message: s(&v["message"]),
         input: v["metadata"]["input"]
             .as_object()

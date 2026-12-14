@@ -1,6 +1,6 @@
 {
   "$comment": "The OpenCode plugin contract: the single source of truth for TypeScript plugin declarations (plugins/opencode.d.ts), plugin.toml schema, API docs and the host's Rust decoders. Edit this file, then run `cargo run -p opencode-plugin-spec -- --write`. Type strings use the canonical contract DSL; `integer` is a whole number (JS `number`), `buffer` maps to `Uint8Array`, and `*Async` methods return `Promise<T>`.",
-  "contract": "1.21",
+  "contract": "1.20",
   "versioning": {
     "format": "MAJOR.MINOR",
     "rules": [
@@ -1277,7 +1277,6 @@
     { "name": "ModelInfo", "kind": "record", "rust": true, "doc": "A model as the server's catalog names it.", "fields": [
       { "name": "providerName", "type": "string?", "doc": "The provider's name. `null | undefined` when the catalog does not list the provider." },
       { "name": "modelName", "type": "string?", "doc": "The model's name. `null | undefined` when the catalog does not list it." },
-      { "name": "variants", "type": "{ string }?", "since": "1.21", "doc": "Selectable variant ids for this model, excluding the default. Absent when the catalog does not list the model." },
       { "name": "contextLimit", "type": "integer?", "doc": "Its context window in tokens." },
       { "name": "outputLimit", "type": "integer?", "doc": "Its output limit in tokens." },
       { "name": "paid", "type": "boolean?", "doc": "Any of its token prices is above zero." }

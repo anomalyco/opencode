@@ -95,6 +95,8 @@ import type {
   ExperimentalSessionSideCreateOutput,
   ExperimentalSessionSideListInput,
   ExperimentalSessionSideListOutput,
+  ExperimentalSessionSideMetadataInput,
+  ExperimentalSessionSideMetadataOutput,
   ExperimentalSessionSkillInput,
   ExperimentalSessionSkillOutput,
   ExperimentalSessionWaitInput,
@@ -1202,6 +1204,17 @@ export function make(options: ClientOptions) {
               {
                 method: "GET",
                 path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/side`,
+                successStatus: 200,
+                declaredStatuses: [400, 401, 404],
+                empty: false,
+              },
+              requestOptions,
+            ).then((value) => value.data),
+          metadata: (input: ExperimentalSessionSideMetadataInput, requestOptions?: RequestOptions) =>
+            request<{ readonly data: ExperimentalSessionSideMetadataOutput }>(
+              {
+                method: "GET",
+                path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/side/metadata`,
                 successStatus: 200,
                 declaredStatuses: [400, 401, 404],
                 empty: false,

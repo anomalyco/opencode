@@ -223,7 +223,7 @@ const layer = Layer.effect(
         agents: codeModeAgents,
         ...(full && replFlag ? { repl: true, ...(session.parentID !== undefined ? { subagent: true } : {}) } : {}),
       }
-      const side = session.fork?.side === true
+      const side = !!session.fork && (yield* store.sideParent(sessionID)) !== undefined
       const available = modelTools({ model: policyModel, websearch: hasWebSearch, fullCodeMode: mode.full, side })
       const delegate =
         !Permission.Policy.isActionDenied(policy, "subagent") &&

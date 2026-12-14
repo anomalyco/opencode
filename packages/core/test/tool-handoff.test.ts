@@ -35,7 +35,6 @@ const info = (id: Session.ID, created: number, side: boolean) =>
           fork: {
             sessionID: mainID,
             boundary: { type: "through", messageID: SessionMessage.ID.make("msg_copied") },
-            side: true,
           },
         }
       : {}),
@@ -47,6 +46,7 @@ const user = (id: string, text: string, created: number) =>
 const sessions = Layer.mock(Session.Service, {
   revert: { stage: () => Effect.die("unused"), clear: () => Effect.die("unused"), commit: () => Effect.die("unused") },
   get: (id) => Effect.succeed(id === threadID ? info(threadID, 2_000, true) : info(mainID, 1_000, false)),
+  sideParent: (id) => Effect.succeed(id === threadID ? mainID : undefined),
   messages: () =>
     Effect.succeed([
       user("msg_copied_question", "Copied from the main session", 1_500),

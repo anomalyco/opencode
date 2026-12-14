@@ -1,4 +1,4 @@
-# OpenCode plugin API reference (contract 1.21)
+# OpenCode plugin API reference (contract 1.20)
 
 > Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit. For a walkthrough, read [Writing a plugin](writing-a-plugin.md).
 
@@ -6,7 +6,7 @@ Contents: [Versioning](#versioning) · [Modules and globals](#modules-and-global
 
 ## Versioning
 
-Contract versions are `MAJOR.MINOR`. This is contract `1.21`.
+Contract versions are `MAJOR.MINOR`. This is contract `1.20`.
 
 - A plugin names the contract it targets in plugin.toml: `contract = "1.0"`.
 - Minor versions (1.1, 1.2, …) only add: new optional properties on `ui.*` nodes and specs, new semantic tokens (each with a 1.0 fallback token), new services, methods, signals, contribution kinds and enum values. A plugin that targets 1.0 runs unchanged on every 1.x host.
@@ -3032,7 +3032,6 @@ A model as the server's catalog names it.
 |---|---|---|
 | `providerName` | `string \| undefined` | The provider's name. `null \| undefined` when the catalog does not list the provider. |
 | `modelName` | `string \| undefined` | The model's name. `null \| undefined` when the catalog does not list it. |
-| `variants` | `string[] \| undefined` | Selectable variant ids for this model, excluding the default. Absent when the catalog does not list the model. Since 1.21. |
 | `contextLimit` | `number \| undefined` | Its context window in tokens. |
 | `outputLimit` | `number \| undefined` | Its output limit in tokens. |
 | `paid` | `boolean \| undefined` | Any of its token prices is above zero. |

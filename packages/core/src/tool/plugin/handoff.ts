@@ -37,12 +37,12 @@ export const Plugin = {
           execute: (input, context) =>
             Effect.gen(function* () {
               const thread = yield* sessions.get(context.sessionID)
-              const main = thread.fork?.side ? thread.fork.sessionID : undefined
+              const main = yield* sessions.sideParent(context.sessionID)
               if (!main) return yield* new ToolFailure({ message: "handoff only works in a /btw side thread" })
               yield* permission.assert({
                 action: name,
                 resources: ["*"],
-                metadata: { message: input.message },
+                metadata: { message: input.message, required: true },
                 ...Permission.invocation(context),
               })
               const started = DateTime.toEpochMillis(thread.time.created)

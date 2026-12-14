@@ -3476,7 +3476,6 @@ declare module "opencode:plugin" {
     sessionID: SessionID
     parentID: SessionID
     boundary: SessionForkBoundary
-    side?: boolean
     instructions?: Record<string, unknown>
     instructionEntries?: InstructionEntrySnapshot
   }>
@@ -3610,7 +3609,6 @@ declare module "opencode:plugin" {
     fork?: {
       sessionID: SessionID
       boundary: SessionForkBoundary
-      side?: boolean
     }
     projectID: ProjectID
     agent?: AgentID
@@ -5406,6 +5404,13 @@ declare module "opencode:plugin" {
           list: (input: {
             sessionID: string
           }) => Promise<SessionInfo[]>
+          metadata: (input: {
+            sessionID: string
+          }) => Promise<{
+            mainSessionID: SessionID
+            agent?: AgentID | null
+            model?: ModelRef | null
+          } | null>
         }
         skill: (input: {
           sessionID: string

@@ -580,6 +580,15 @@ pub fn experimental_session_side_list(
     call
 }
 
+/// `GET /api/experimental/session/:sessionID/side/metadata` (`side.metadata`)
+pub fn experimental_session_side_metadata(
+    input: &ExperimentalSessionSideMetadataInput,
+) -> Call<ExperimentalSessionSideMetadataOutput> {
+    let mut call = Call::new("GET", String::new(), Reply::Data, 200, &[400, 401, 404]);
+    call.path = format!("/api/experimental/session/{}/side/metadata", call.param(&input.session_id));
+    call
+}
+
 /// `POST /api/experimental/session/:sessionID/skill` (`skill`)
 pub fn experimental_session_skill(input: &ExperimentalSessionSkillInput) -> Call<()> {
     let mut call = Call::new("POST", String::new(), Reply::Empty, 204, &[400, 401, 404, 409, 502]);
@@ -2877,6 +2886,12 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
         })()),
         "experimental.session.side.list" => Some((|| {
             Ok(experimental_session_side_list(&ExperimentalSessionSideListInput {
+                session_id: field(input, "sessionID")?,
+            })
+            .cast())
+        })()),
+        "experimental.session.side.metadata" => Some((|| {
+            Ok(experimental_session_side_metadata(&ExperimentalSessionSideMetadataInput {
                 session_id: field(input, "sessionID")?,
             })
             .cast())

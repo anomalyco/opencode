@@ -28,12 +28,12 @@ export function DialogSideThreads(props: { sessionID: string; onNew: () => void 
     // Session events keep the loaded threads current; this loads the ones asked before the TUI started.
     void client.api.experimental.session.side
       .list({ sessionID: props.sessionID })
-      .then((threads) => threads.forEach((thread) => data.session.remember(thread)))
+      .then((threads) => threads.forEach((thread) => data.session.rememberSide(props.sessionID, thread)))
       .catch(toast.error)
   })
 
   const threads = createMemo(() =>
-    data.session.list().filter((session) => session.fork?.side && session.fork.sessionID === props.sessionID),
+    data.session.list().filter((session) => data.session.sideParent(session.id) === props.sessionID),
   )
   const options = createMemo(() => [
     { title: "New question…", value: NEW, category: "Ask" },

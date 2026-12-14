@@ -1,4 +1,4 @@
-// OpenCode plugin contract 1.21: TypeScript ambient declarations for Psychoscript JS plugins.
+// OpenCode plugin contract 1.20: TypeScript ambient declarations for Psychoscript JS plugins.
 // Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit.
 // Type-check plugins with `tsc --noEmit -p plugins/tsconfig.json`.
 
@@ -6108,11 +6108,6 @@ interface ModelInfo {
     providerName?: string;
     /** The model's name. `null | undefined` when the catalog does not list it. */
     modelName?: string;
-    /**
-     * Selectable variant ids for this model, excluding the default. Absent when the catalog does not list the model.
-     * @since 1.21
-     */
-    variants?: string[];
     /** Its context window in tokens. */
     contextLimit?: number;
     /** Its output limit in tokens. */
