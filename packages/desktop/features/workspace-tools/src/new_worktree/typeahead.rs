@@ -160,6 +160,30 @@ impl Typeahead {
         self.phase = Phase::Loading { query: query.clone(), due };
         Effects::two(Effect::Request(query), Effect::WakeAt(due))
     }
+
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        let mut total = self
+            .cache
+            .capacity()
+            .saturating_mul(size_of::<String>() + size_of::<Vec<String>>() + 1)
+            .saturating_add(self.shown.capacity().saturating_mul(size_of::<String>()))
+            .saturating_add(self.input.capacity());
+        if let Phase::Debouncing { query, .. } | Phase::Loading { query, .. } = &self.phase {
+            total = total.saturating_add(query.capacity());
+        }
+        for (k, v) in &self.cache {
+            total = total
+                .saturating_add(k.capacity())
+                .saturating_add(v.capacity().saturating_mul(size_of::<String>()));
+            for item in v {
+                total = total.saturating_add(item.capacity());
+            }
+        }
+        for item in &self.shown {
+            total = total.saturating_add(item.capacity());
+        }
+        total
+    }
 }
 
 /// `hay.to_lowercase().contains(lower)`, where `lower` is already lowercased. An ASCII branch

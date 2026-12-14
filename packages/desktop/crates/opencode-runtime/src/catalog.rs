@@ -3,17 +3,233 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::sync::Arc;
+use std::hash::Hasher;
 
 use opencode_kit::model::SessionInfo;
 use rune::Tracked;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHasher};
 
 /// Minimum session count that builds the indexed snapshot (below the 500-row root index page).
 pub const THRESHOLD: usize = 128;
 
 /// Maximum per-server snapshots retained in LRU order (most recently used at the tail).
 const MAX_SERVERS: usize = 8;
+
+/// Sentinel session index marking an unoccupied slot in [`RowIndex`].
+const EMPTY_SLOT: u32 = u32::MAX;
+
+#[inline]
+fn hash_id(id: &str) -> u32 {
+    let mut h = FxHasher::default();
+    h.write(id.as_bytes());
+    let v = h.finish();
+    (v as u32) ^ ((v >> 32) as u32)
+}
+
+/// Compact open-addressed `(hash32, session_idx)` table (`8 B/slot`, zero `Arc` clones).
+/// Collisions are resolved by verifying `sessions[session_idx as usize].id.as_str() == id`.
+#[derive(Default)]
+struct RowIndex {
+    slots: Vec<(u32, u32)>,
+    len: usize,
+}
+
+impl RowIndex {
+    #[inline]
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn rebuild(&mut self, sessions: &[SessionInfo]) {
+        let cap = sessions
+            .len()
+            .saturating_add(sessions.len() / 2)
+            .saturating_add(1)
+            .max(16)
+            .next_power_of_two();
+        self.slots.clear();
+        if self.slots.capacity() > cap.saturating_mul(2).saturating_add(64) {
+            self.slots.shrink_to(cap);
+        }
+        self.slots.resize(cap, (0, EMPTY_SLOT));
+        self.len = 0;
+        let mask = cap - 1;
+        for (i, s) in sessions.iter().enumerate() {
+            let Ok(idx) = u32::try_from(i) else { break };
+            if idx == EMPTY_SLOT {
+                break;
+            }
+            let id = s.id.as_str();
+            let h = hash_id(id);
+            let mut pos = (h as usize) & mask;
+            for _ in 0..cap {
+                let (sh, si) = self.slots[pos];
+                if si == EMPTY_SLOT {
+                    self.slots[pos] = (h, idx);
+                    self.len += 1;
+                    break;
+                }
+                if sh == h && sessions[si as usize].id.as_str() == id {
+                    break;
+                }
+                pos = (pos + 1) & mask;
+            }
+        }
+    }
+
+    #[inline]
+    fn get(&self, sessions: &[SessionInfo], id: &str) -> Option<u32> {
+        let cap = self.slots.len();
+        if cap == 0 {
+            return None;
+        }
+        let mask = cap - 1;
+        let h = hash_id(id);
+        let mut pos = (h as usize) & mask;
+        for _ in 0..cap {
+            let (sh, si) = self.slots[pos];
+            if si == EMPTY_SLOT {
+                return None;
+            }
+            if sh == h
+                && let Some(row) = sessions.get(si as usize)
+                && row.id.as_str() == id
+            {
+                return Some(si);
+            }
+            pos = (pos + 1) & mask;
+        }
+        None
+    }
+
+    #[inline]
+    fn heap_bytes(&self) -> usize {
+        self.slots.capacity().saturating_mul(size_of::<(u32, u32)>())
+    }
+}
+
+/// Per-root family depth-sum accumulator: depths `0..2` stay inline with zero heap `Vec`s,
+/// spilling to `Vec<f64>` only for nesting depths `>= 2` (grandchild's child and deeper).
+enum LevelAcc {
+    Inline(u8, [f64; 2]),
+    Spill(Vec<f64>),
+}
+
+impl Default for LevelAcc {
+    #[inline]
+    fn default() -> Self {
+        Self::Inline(0, [0.0; 2])
+    }
+}
+
+impl LevelAcc {
+    #[inline]
+    fn as_slice(&self) -> &[f64] {
+        match self {
+            Self::Inline(len, arr) => &arr[..usize::from(*len).min(2)],
+            Self::Spill(v) => v.as_slice(),
+        }
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.as_slice().is_empty()
+    }
+
+    #[inline]
+    fn clear(&mut self) {
+        match self {
+            Self::Inline(len, arr) => {
+                *len = 0;
+                *arr = [0.0; 2];
+            }
+            Self::Spill(v) => v.clear(),
+        }
+    }
+
+    #[inline]
+    fn add_at(&mut self, depth: usize, amount: f64) {
+        match self {
+            Self::Inline(len, arr) if depth < 2 => {
+                if usize::from(*len) <= depth {
+                    *len = (depth + 1) as u8;
+                }
+                arr[depth] += amount;
+            }
+            Self::Inline(len, arr) => {
+                let mut v = Vec::with_capacity(depth + 1);
+                v.extend_from_slice(&arr[..usize::from(*len).min(2)]);
+                v.resize(depth + 1, 0.0);
+                v[depth] += amount;
+                *self = Self::Spill(v);
+            }
+            Self::Spill(v) => {
+                if v.len() <= depth {
+                    v.resize(depth + 1, 0.0);
+                }
+                v[depth] += amount;
+            }
+        }
+    }
+
+    #[inline]
+    fn apply_delta_at(&mut self, depth: usize, delta: f64) -> bool {
+        let cur = self.as_slice().get(depth).copied().unwrap_or(0.0);
+        let next = cur + delta;
+        if !next.is_finite() || next < 0.0 {
+            return false;
+        }
+        match self {
+            Self::Inline(len, arr) if depth < 2 => {
+                if usize::from(*len) <= depth {
+                    *len = (depth + 1) as u8;
+                }
+                arr[depth] = next;
+            }
+            Self::Inline(len, arr) => {
+                let mut v = Vec::with_capacity(depth + 1);
+                v.extend_from_slice(&arr[..usize::from(*len).min(2)]);
+                v.resize(depth + 1, 0.0);
+                v[depth] = next;
+                *self = Self::Spill(v);
+            }
+            Self::Spill(v) => {
+                if v.len() <= depth {
+                    v.resize(depth + 1, 0.0);
+                }
+                v[depth] = next;
+            }
+        }
+        true
+    }
+
+    /// Demotes a spilled vector back to inline storage once deep descendants have been pruned.
+    #[inline]
+    fn compact_if_shallow(&mut self) {
+        if let Self::Spill(v) = self
+            && v.len() <= 2
+        {
+            let mut arr = [0.0; 2];
+            for (dst, &src) in arr.iter_mut().zip(v.iter()) {
+                *dst = src;
+            }
+            *self = Self::Inline(v.len() as u8, arr);
+        }
+    }
+
+    #[inline]
+    fn fold_total(&self, root_cost: f64) -> f64 {
+        self.as_slice().iter().fold(root_cost, |sum, &v| sum + v)
+    }
+
+    #[inline]
+    fn heap_bytes(&self) -> usize {
+        match self {
+            Self::Inline(_, _) => 0,
+            Self::Spill(v) => v.capacity().saturating_mul(size_of::<f64>()),
+        }
+    }
+}
 
 /// Narrow mutation epochs for [`Catalog`] so metadata-only and `.cost`-only writes avoid O(N)
 /// row verification and family-cost rebuilds.
@@ -47,8 +263,8 @@ struct Snapshot {
     row_len: usize,
     lineage_key: Option<(u64, u64)>,
     costs_key: Option<(u64, u64)>,
-    row: FxHashMap<Arc<str>, u32>,
-    levels: FxHashMap<u32, Vec<f64>>,
+    row: RowIndex,
+    levels: FxHashMap<u32, LevelAcc>,
     /// Only families with children need a sum, kept in the scalar path's depth/row order.
     total: FxHashMap<u32, f64>,
 }
@@ -78,23 +294,13 @@ impl Snapshot {
         }
         let same_ids = self.row.len() == sessions.len()
             && sessions.iter().enumerate().all(|(i, s)| {
-                u32::try_from(i).ok().is_some_and(|idx| {
-                    self.row
-                        .get_key_value(s.id.as_str())
-                        .is_some_and(|(k, &v)| v == idx && Arc::ptr_eq(k, s.id.as_arc()))
-                })
+                u32::try_from(i)
+                    .ok()
+                    .filter(|&idx| idx != EMPTY_SLOT)
+                    .is_some_and(|idx| self.row.get(sessions, s.id.as_str()) == Some(idx))
             });
         if !same_ids {
-            self.row.clear();
-            if self.row.capacity() > sessions.len().saturating_mul(2).saturating_add(64) {
-                self.row.shrink_to(sessions.len());
-            }
-            self.row.reserve(sessions.len());
-            for (i, s) in sessions.iter().enumerate() {
-                if let Ok(idx) = u32::try_from(i) {
-                    self.row.entry(s.id.clone_arc()).or_insert(idx);
-                }
-            }
+            self.row.rebuild(sessions);
             if self.levels.len() > sessions.len() {
                 self.levels.retain(|&idx, _| (idx as usize) < sessions.len());
             }
@@ -115,23 +321,27 @@ impl Snapshot {
         for s in sessions.iter().filter(|s| s.parent.is_some()) {
             let mut parent = s.parent.as_deref();
             for depth in 0..32 {
-                let Some(&i) = parent.and_then(|p| self.row.get(p)) else { break };
+                let Some(i) = parent.and_then(|p| self.row.get(sessions, p)) else { break };
                 parent = sessions[i as usize].parent.as_deref();
                 if parent.is_none() {
-                    let sums = self.levels.entry(i).or_default();
-                    if sums.len() <= depth {
-                        sums.resize(depth + 1, 0.0);
-                    }
-                    sums[depth] += s.cost;
+                    self.levels.entry(i).or_default().add_at(depth, s.cost);
                     break;
                 }
             }
         }
+        self.levels.retain(|_, depths| {
+            depths.compact_if_shallow();
+            !depths.is_empty()
+        });
+        if self.levels.capacity() > self.levels.len().saturating_mul(2).saturating_add(32) {
+            self.levels.shrink_to(self.levels.len().saturating_add(16));
+        }
         self.total.clear();
         for (&i, depths) in &self.levels {
-            if !depths.is_empty() {
-                self.total.insert(i, depths.iter().fold(sessions[i as usize].cost, |sum, &v| sum + v));
-            }
+            self.total.insert(i, depths.fold_total(sessions[i as usize].cost));
+        }
+        if self.total.capacity() > self.total.len().saturating_mul(2).saturating_add(32) {
+            self.total.shrink_to(self.total.len().saturating_add(16));
         }
         self.costs_key = cost_key;
     }
@@ -150,13 +360,12 @@ impl Snapshot {
             if let Some(depths) = self.levels.get(&idx_u32)
                 && !depths.is_empty()
             {
-                let root_total = depths.iter().fold(change.new_cost, |sum, &v| sum + v);
-                self.total.insert(idx_u32, root_total);
+                self.total.insert(idx_u32, depths.fold_total(change.new_cost));
             }
         } else {
             let mut parent = raw[change.idx].parent.as_deref();
             for depth in 0..32 {
-                let Some(&root_idx) = parent.and_then(|p| self.row.get(p)) else { break };
+                let Some(root_idx) = parent.and_then(|p| self.row.get(raw, p)) else { break };
                 let Some(root_row) = raw.get(root_idx as usize) else {
                     self.costs_key = None;
                     return;
@@ -164,17 +373,11 @@ impl Snapshot {
                 parent = root_row.parent.as_deref();
                 if parent.is_none() {
                     let sums = self.levels.entry(root_idx).or_default();
-                    if sums.len() <= depth {
-                        sums.resize(depth + 1, 0.0);
-                    }
-                    let next_depth_sum = sums[depth] + delta;
-                    if !next_depth_sum.is_finite() || next_depth_sum < 0.0 {
+                    if !sums.apply_delta_at(depth, delta) {
                         self.costs_key = None;
                         return;
                     }
-                    sums[depth] = next_depth_sum;
-                    let root_total = sums.iter().fold(root_row.cost, |sum, &v| sum + v);
-                    self.total.insert(root_idx, root_total);
+                    self.total.insert(root_idx, sums.fold_total(root_row.cost));
                     break;
                 }
             }
@@ -232,7 +435,9 @@ impl Catalog {
         id: &str,
         epochs: CatalogEpochs,
     ) -> Option<usize> {
-        self.with_snapshot_raw(sessions, epochs, false, |_, snap| snap.row.get(id).map(|&i| i as usize))
+        self.with_snapshot_raw(sessions, epochs, false, |raw, snap| {
+            snap.row.get(raw, id).map(|i| i as usize)
+        })
     }
 
     /// Untracked read-only lookup when the row index for `(id, version)` or `(lineage, len)` is
@@ -258,12 +463,17 @@ impl Catalog {
         let snap = slots.iter().rev().find(|s| {
             s.key == key || (lineage_ok && s.lineage_key == Some(lineage) && s.row_len == raw.len())
         })?;
-        Some(snap.row.get(id).map(|&i| i as usize))
+        Some(snap.row.get(raw, id).map(|i| i as usize))
     }
 
     /// Looks up `id`'s row index and family cost sum using narrow lineage/cost epochs to avoid
     /// O(N) rebuilds on metadata-only and incremental `.cost` writes (tracked read on `sessions`).
-    pub fn lookup(&self, sessions: &Tracked<Vec<SessionInfo>>, id: &str, epochs: CatalogEpochs) -> Option<(usize, f64)> {
+    pub fn lookup(
+        &self,
+        sessions: &Tracked<Vec<SessionInfo>>,
+        id: &str,
+        epochs: CatalogEpochs,
+    ) -> Option<(usize, f64)> {
         // Small lists stay linear; once the 500-row index lands, lookups and family costs are O(1).
         // A tracked read is intentional: a memo that uses this result must depend on the sessions.
         let _ = &**sessions;
@@ -278,7 +488,7 @@ impl Catalog {
         epochs: CatalogEpochs,
     ) -> Option<(usize, f64)> {
         self.with_snapshot_raw(sessions, epochs, true, |raw, snap| {
-            let i = *snap.row.get(id)?;
+            let i = snap.row.get(raw, id)?;
             Some((i as usize, snap.total.get(&i).copied().unwrap_or(raw[i as usize].cost)))
         })
     }
@@ -297,7 +507,8 @@ impl Catalog {
             return;
         }
         let mut slots = self.0.borrow_mut();
-        let Some(snap) = slots.iter_mut().rev().find(|s| s.key.0 == cell_id && s.key != (0, 0)) else {
+        let Some(snap) = slots.iter_mut().rev().find(|s| s.key.0 == cell_id && s.key != (0, 0))
+        else {
             return;
         };
         let rows_warm = snap.row_len == raw.len()
@@ -345,32 +556,37 @@ impl Catalog {
         before.saturating_sub(len)
     }
 
-    /// Approximate heap bytes retained across all cached server snapshots (excluding shared
-    /// `Arc<str>` session ID payloads owned by `SessionInfo`).
+    /// Approximate heap bytes retained across all cached server snapshots.
     pub fn estimated_bytes(&self) -> usize {
         let Ok(slots) = self.0.try_borrow() else { return 0 };
         let mut total = slots.capacity().saturating_mul(size_of::<Snapshot>());
         for snap in slots.iter() {
             total = total
-                .saturating_add(
-                    snap.row
-                        .capacity()
-                        .saturating_mul(size_of::<Arc<str>>() + size_of::<u32>() + 1),
-                )
-                .saturating_add(
-                    snap.levels
-                        .capacity()
-                        .saturating_mul(size_of::<u32>() + size_of::<Vec<f64>>() + 1),
-                )
-                .saturating_add(
-                    snap.total
-                        .capacity()
-                        .saturating_mul(size_of::<u32>() + size_of::<f64>() + 1),
-                );
+                .saturating_add(snap.row.heap_bytes())
+                .saturating_add(hashbrown_table_bytes::<u32, LevelAcc>(snap.levels.capacity()))
+                .saturating_add(hashbrown_table_bytes::<u32, f64>(snap.total.capacity()));
             for v in snap.levels.values() {
-                total = total.saturating_add(v.capacity().saturating_mul(size_of::<f64>()));
+                total = total.saturating_add(v.heap_bytes());
             }
         }
         total
     }
+}
+
+/// Approximate heap allocation of a `hashbrown` table with `cap` usable entries
+/// (`buckets = ceil(cap * 8 / 7)` power-of-two slots of `(K, V)` + 1 control byte + 16 B SIMD tail).
+#[inline]
+fn hashbrown_table_bytes<K, V>(cap: usize) -> usize {
+    if cap == 0 {
+        return 0;
+    }
+    let buckets = cap
+        .saturating_mul(8)
+        .saturating_add(6)
+        .saturating_div(7)
+        .max(4)
+        .next_power_of_two();
+    buckets
+        .saturating_mul(size_of::<(K, V)>().saturating_add(1))
+        .saturating_add(16)
 }
