@@ -159,7 +159,7 @@ describe("WarmingPlugin interval", () => {
     }),
   )
 
-  it.effect("warms at 90% of the shortest TTL in the model's catalog without a cache.ttl", () =>
+  it.effect("warms at 90% of the shortest TTL in the model's capabilities without a cache.ttl", () =>
     Effect.gen(function* () {
       const warming = yield* run(true, undefined, [], Duration.zero, anthropic().model("claude-haiku-4-5"))
       yield* warming.turn
