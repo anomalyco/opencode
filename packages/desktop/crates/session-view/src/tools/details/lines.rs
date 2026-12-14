@@ -172,7 +172,7 @@ pub(super) fn build_lines<S: TimelineHost>(
         .virtual_rows_key_with(
             count,
             LINE_H,
-            |_: &S, idx, emit| crate::tools::log::emit_index_key("l-", idx, emit),
+            |_: &S, idx, emit| opencode_ui::virtual_key::emit_index_key("l-", idx, emit),
             move |_: &S, idx| {
                 let paint_ref = paint.as_ref().map(|(side, limit)| (side, &theme, *limit));
                 shape_visual_row(&pal, &raw_rc, vrows[idx], paint_ref, ink, layout)

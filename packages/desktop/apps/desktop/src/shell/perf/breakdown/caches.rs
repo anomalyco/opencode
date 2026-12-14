@@ -1,6 +1,6 @@
 //! Export-time heap byte attribution for plugin custom diffs, code-field gutter caches,
 //! annotations (`LINE_COMMENTS`, `QUOTE` + `QUOTE_MORE`), inline PDF previews, file-tree scroll
-//! TLS maps, code-view `BAND_KEYS`, and prompt history.
+//! TLS maps, and prompt history.
 //!
 //! Runs strictly on demand inside [`super::collect`] without touching `Tracked` cells, keeping all
 //! rows disjoint from off-allocator rows (`native.storage.sqlite`, `app.office.shared_surfaces`)
@@ -17,7 +17,7 @@ use super::{data_bytes, sat_sum, string_set_bytes, table_bytes, vec_bytes};
 use crate::App;
 
 /// Appends disjoint, non-zero byte rows for remaining plugin, annotation, Files TLS, and
-/// code-view static caches.
+/// prompt-history static caches.
 pub(super) fn collect(app: &App, push: &mut impl FnMut(&'static str, usize)) {
     let slots = &app.kernel.slots;
     push(
@@ -64,7 +64,6 @@ pub(super) fn collect(app: &App, push: &mut impl FnMut(&'static str, usize)) {
             .try_untracked(&crate::shell::view::inbox::AGE_REGIONS)
             .map_or(0, |r| r.estimated_bytes()),
     );
-    push("app.code_view.band_keys", opencode_code_view::band_keys_bytes());
     push(
         "app.prompts.history",
         slots

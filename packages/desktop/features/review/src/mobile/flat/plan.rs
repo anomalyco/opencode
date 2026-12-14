@@ -317,22 +317,6 @@ pub(super) fn estimate_flat_row(
 }
 
 #[inline]
-fn format_u_suffix<'a>(prefix: &[u8], mut n: usize, buf: &'a mut [u8; 32]) -> &'a str {
-    let mut pos = buf.len();
-    loop {
-        pos -= 1;
-        buf[pos] = b'0' + (n % 10) as u8;
-        n /= 10;
-        if n == 0 {
-            break;
-        }
-    }
-    pos -= prefix.len();
-    buf[pos..pos + prefix.len()].copy_from_slice(prefix);
-    std::str::from_utf8(&buf[pos..]).unwrap_or("")
-}
-
-#[inline]
 fn emit_row_key(prefix: &[u8; 5], encoded: &str, suffix: Option<&str>, emit: &mut dyn FnMut(&str)) {
     let extra = suffix.map_or(0, |s| 1 + s.len());
     let total = 5 + encoded.len() + extra;
@@ -366,8 +350,7 @@ pub(super) fn emit_flat_row_key(
     emit: &mut dyn FnMut(&str),
 ) {
     let Some(entry) = plan.resolve(flat_idx) else {
-        let mut buf = [0u8; 32];
-        emit(format_u_suffix(b"nr-stale-", flat_idx, &mut buf));
+        opencode_ui::virtual_key::emit_index_key("nr-stale-", flat_idx, emit);
         return;
     };
     match entry {
@@ -394,7 +377,8 @@ pub(super) fn emit_flat_row_key(
                 Some(k) => emit_row_key(b"nr:d:", enc, Some(k), emit),
                 None => {
                     let mut stale_buf = [0u8; 32];
-                    let stale = format_u_suffix(b"stale-", row_idx, &mut stale_buf);
+                    let stale =
+                        opencode_ui::virtual_key::format_index_key(b"stale-", row_idx, &mut stale_buf);
                     emit_row_key(b"nr:d:", enc, Some(stale), emit);
                 }
             }

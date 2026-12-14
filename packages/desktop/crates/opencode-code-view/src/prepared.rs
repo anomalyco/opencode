@@ -19,16 +19,6 @@ pub const BAND_LINES: u32 = 18;
 
 static NEXT_LINE_ID: AtomicU32 = AtomicU32::new(1);
 
-/// Retained as a no-op compatibility hook: band keys are now formatted inline on a 24-byte stack
-/// buffer via `El::virtual_rows_key_with` with zero global table allocation.
-pub fn rest_band_keys() {}
-
-/// Approximate heap bytes retained by global band-key storage (always `0` since band keys are
-/// formatted inline on the stack).
-pub fn band_keys_bytes() -> usize {
-    0
-}
-
 /// Compact monotonic line identities for a [`CodeDocState`](crate::CodeDocState).
 ///
 /// Fresh opens, unchanged refreshes, whole-file rewrites, and pure tail appends/truncations stay

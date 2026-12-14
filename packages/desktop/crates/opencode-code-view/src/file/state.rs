@@ -252,32 +252,18 @@ impl CodeDocState {
 
     pub fn line_id(&self, n: u32) -> u32 { self.line_ids.get((n as usize).wrapping_sub(1)).unwrap_or(0) }
 
-    /// Formats band `b`'s virtual-row key onto a 24-byte stack buffer (`"cbn{lid}"` for replaced
-    /// bands, `"cb{b}"` otherwise) and passes it to `emit` with zero heap allocation.
+    /// Formats band `b`'s virtual-row key onto a stack buffer (`"cbn{lid}"` for replaced bands,
+    /// `"cb{b}"` otherwise) and passes it to `emit` with zero heap allocation.
     #[inline]
     pub(crate) fn emit_band_key(&self, b: usize, emit: &mut dyn FnMut(&str)) {
-        let mut buf = [0u8; 24];
-        let mut pos = buf.len();
-        let (prefix, mut n): (&[u8], usize) =
+        let (prefix, n) =
             if u32::try_from(b).is_ok_and(|bu| self.replaced_bands.contains(&bu)) {
                 let lid = self.line_ids.get(b.saturating_mul(BAND_LINES as usize)).unwrap_or(0);
-                (b"cbn", lid as usize)
+                ("cbn", lid as usize)
             } else {
-                (b"cb", b)
+                ("cb", b)
             };
-        loop {
-            pos -= 1;
-            buf[pos] = b'0' + (n % 10) as u8;
-            n /= 10;
-            if n == 0 {
-                break;
-            }
-        }
-        pos -= prefix.len();
-        buf[pos..pos + prefix.len()].copy_from_slice(prefix);
-        if let Ok(s) = std::str::from_utf8(&buf[pos..]) {
-            emit(s);
-        }
+        opencode_ui::virtual_key::emit_index_key(prefix, n, emit);
     }
 
     pub(crate) fn begin_build(&self) {

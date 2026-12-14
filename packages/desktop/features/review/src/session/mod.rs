@@ -11,6 +11,7 @@ use opencode_code_view::data::review::{
 use opencode_code_view::diff::ACTIVE_FULL_TEXT_BYTES;
 use opencode_code_view::prepared::drop_off_ui;
 use opencode_code_view::{DiffDocState, ExpandMode, SharedFileDiffs};
+use rune::Tx;
 use rune_kit::diff::{DiffMode, FileDiff};
 use rune_kit::{FileNode, TreeModel};
 
@@ -156,12 +157,6 @@ struct ReviewFilterCache {
     version: u64,
 }
 
-#[inline]
-fn contains_ascii_lower(hay: &[u8], needle_lower: &[u8]) -> bool {
-    needle_lower.is_empty()
-        || hay.windows(needle_lower.len()).any(|w| w.eq_ignore_ascii_case(needle_lower))
-}
-
 impl Default for SessionReview {
     fn default() -> Self {
         Self {
@@ -211,6 +206,15 @@ impl SessionReview {
         self.tree_version_cache.set(None);
     }
 
+    /// Reveals `path` in `self.tree` and bumps `tree_rev` whenever visibility changes.
+    pub fn reveal_in_tree(&mut self, path: &str, tx: &mut Tx) -> bool {
+        let changed = self.tree.reveal(path, tx);
+        if changed {
+            self.bump_tree_rev();
+        }
+        changed
+    }
+
     pub(crate) fn bump_meta_rev(&mut self) {
         self.meta_rev = self.meta_rev.wrapping_add(1);
         *self.filtered_cache.get_mut() = None;
@@ -251,17 +255,11 @@ impl SessionReview {
         {
             return (Rc::clone(&hit.list), hit.version);
         }
-        let lower = q.to_ascii_lowercase();
-        let qb = lower.as_bytes();
-        let list: Rc<[String]> = if qb.is_empty() {
-            self.meta.iter().map(|m| m.path.clone()).collect()
-        } else {
-            self.meta
-                .iter()
-                .filter(|m| contains_ascii_lower(m.path.as_bytes(), qb))
-                .map(|m| m.path.clone())
-                .collect()
-        };
+        let list: Rc<[String]> = opencode_code_view::data::review::filter_review_files(
+            self.meta.iter().map(|m| m.path.as_str()),
+            q,
+        )
+        .into();
         let mut h = DefaultHasher::new();
         list.hash(&mut h);
         let version = h.finish();

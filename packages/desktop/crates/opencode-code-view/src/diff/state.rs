@@ -288,14 +288,20 @@ impl DiffDocState {
     }
 
     pub fn poll_highlights(&mut self) -> bool {
+        if !self.syntax.has_pending() {
+            return false;
+        }
         let (vis, only, total) = (self.state.visible_rows(), self.state.only(), self.state.row_count());
-        let range = if vis.is_empty() { 0..total.min(96) } else { vis.start.min(total)..vis.end.min(total) };
+        let vis_empty = vis.is_empty();
+        let range = if vis_empty { 0..total.min(96) } else { vis.start.min(total)..vis.end.min(total) };
+        let mut spans: Option<VisibleChunkSpans> = None;
         let changed = self.syntax.poll(|f, c| {
-            (only == Some(f as usize) && vis.is_empty()) || range.clone().any(|r| {
-                self.state.row_meta(r).is_some_and(|m| {
-                    m.file as u32 == f && [m.old_line, m.new_line].into_iter().flatten().any(|ln| (ln.saturating_sub(1) / crate::CHUNK_LINES).abs_diff(c) <= 1)
-                })
-            })
+            if only == Some(f as usize) && vis_empty {
+                return true;
+            }
+            spans
+                .get_or_insert_with(|| VisibleChunkSpans::collect(&self.state, range.clone()))
+                .contains_near(f, c)
         });
         if changed { self.state.invalidate_highlights(); }
         changed
@@ -329,6 +335,55 @@ impl DiffDocState {
             .saturating_add(self.heights.estimated_bytes())
             .saturating_add(self.find.estimated_bytes())
             .saturating_add(self.overview.estimated_bytes())
+    }
+}
+
+/// Per-file visible `(file, min_chunk, max_chunk)` spans precomputed in one pass over
+/// `visible_rows` so `DiffSyntax::poll`'s `near(f, c)` check stays `O(1)` instead of `O(rows)`.
+struct VisibleChunkSpans {
+    inline: [(u32, u32, u32); 4],
+    inline_len: usize,
+    overflow: Vec<(u32, u32, u32)>,
+}
+
+impl VisibleChunkSpans {
+    fn collect(state: &DiffState, range: std::ops::Range<usize>) -> Self {
+        let mut out = Self { inline: [(0, 0, 0); 4], inline_len: 0, overflow: Vec::new() };
+        for r in range {
+            let Some(m) = state.row_meta(r) else { continue };
+            let file = m.file as u32;
+            for ln in [m.old_line, m.new_line].into_iter().flatten() {
+                out.record(file, ln.saturating_sub(1) / crate::CHUNK_LINES);
+            }
+        }
+        out
+    }
+
+    fn record(&mut self, file: u32, chunk: u32) {
+        if let Some(slot) = self.inline[..self.inline_len]
+            .iter_mut()
+            .chain(self.overflow.iter_mut())
+            .find(|s| s.0 == file)
+        {
+            slot.1 = slot.1.min(chunk);
+            slot.2 = slot.2.max(chunk);
+            return;
+        }
+        if self.inline_len < self.inline.len() {
+            self.inline[self.inline_len] = (file, chunk, chunk);
+            self.inline_len += 1;
+        } else {
+            self.overflow.push((file, chunk, chunk));
+        }
+    }
+
+    fn contains_near(&self, file: u32, chunk: u32) -> bool {
+        self.inline[..self.inline_len]
+            .iter()
+            .chain(self.overflow.iter())
+            .any(|&(f, lo, hi)| {
+                f == file && (lo.saturating_sub(1)..=hi.saturating_add(1)).contains(&chunk)
+            })
     }
 }
 

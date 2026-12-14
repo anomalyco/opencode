@@ -108,9 +108,7 @@ pub(super) fn make_model(ctx: &mut HostCtx<'_>, kind: TreeKind, root: Option<&st
                         w.tree.select(&path);
                     }
                 } else if let Some(sr) = s.kernel.slots.get_mut(&crate::review::REVIEW).sessions.get_mut(&sid) {
-                    if sr.tree.reveal(&path, tx) {
-                        sr.bump_tree_rev();
-                    }
+                    sr.reveal_in_tree(&path, tx);
                     sr.stamp += 1;
                 }
             }));
@@ -372,7 +370,7 @@ fn change_tree(app: &App, p: &Pal, sid: &str, kinds: Rc<HashMap<String, String>>
             ROW_H,
             move |s: &App, i, emit| {
                 match s.kernel.slots.get(&crate::review::REVIEW).sessions.get(&sid_keys).and_then(|r| r.tree.row(i)) {
-                    Some((_, tr)) => crate::files::view::emit_prefixed_key("rt:", tr.id, emit),
+                    Some((_, tr)) => opencode_ui::virtual_key::emit_prefixed_key("rt:", tr.id, emit),
                     None => emit("rt:empty"),
                 }
             },
@@ -470,7 +468,7 @@ fn filtered(app: &App, p: &Pal, sid: &str, query: &str, _kinds: Rc<HashMap<Strin
     let list = col().key("review-filter-rows").w_full().px(4.0).pb(8.0).growth(GrowthSpec::default()).role("listbox").virtual_rows_key_with(
         found.len(),
         LIST_ROW_H,
-        move |_s: &App, i, emit| crate::files::view::emit_prefixed_key("rf:", &keys[i], emit),
+        move |_s: &App, i, emit| opencode_ui::virtual_key::emit_prefixed_key("rf:", &keys[i], emit),
         move |s: &App, i| {
             let path = &found[i];
             let meta = s.kernel.slots.get(&crate::review::REVIEW).sessions.get(&sid_rows).and_then(|sr| sr.meta.iter().find(|m| &m.path == path));

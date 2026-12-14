@@ -26,26 +26,6 @@ pub(crate) use scroll::retain_tree_state;
 
 const TREE_ROW_H: f32 = chrome::ROW_H;
 
-/// Emits `"{prefix}{body}"` using a 256-byte stack buffer for ordinary paths, falling back to a
-/// single `String` only when `prefix.len() + body.len() > 256`.
-#[inline]
-pub fn emit_prefixed_key(prefix: &str, body: &str, emit: &mut dyn FnMut(&str)) {
-    let total = prefix.len() + body.len();
-    if total <= 256 {
-        let mut buf = [0u8; 256];
-        buf[..prefix.len()].copy_from_slice(prefix.as_bytes());
-        buf[prefix.len()..total].copy_from_slice(body.as_bytes());
-        if let Ok(s) = std::str::from_utf8(&buf[..total]) {
-            emit(s);
-        }
-        return;
-    }
-    let mut owned = String::with_capacity(total);
-    owned.push_str(prefix);
-    owned.push_str(body);
-    emit(&owned);
-}
-
 /// A hash of `tree`'s visible row ids in order (only `rows` of them, when given), as a virtual
 /// list's version (`El::virtual_rows_version`): it changes whenever a row's key can, as folders
 /// open and close or files come and go, and reads ids in place where the list would format
@@ -262,7 +242,7 @@ pub fn workspace_tree_view<H: FilesHost + 'static>(
             move |s: &H, i, emit| {
                 let raw = idx_keys[i];
                 match s.files().sessions.get(&sid_keys).and_then(|w| w.tree.row(raw)) {
-                    Some((_, tr)) => emit_prefixed_key("ft:", tr.id, emit),
+                    Some((_, tr)) => opencode_ui::virtual_key::emit_prefixed_key("ft:", tr.id, emit),
                     None => emit("ft:empty"),
                 }
             },

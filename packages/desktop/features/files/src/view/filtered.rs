@@ -9,7 +9,7 @@ use opencode_ui::style::{UI_MED, UI_SMALL};
 use rune::{Anim, Color, Direction, El, GrowthSpec, Span, Tx, col, icon, rich, row, text};
 use rune_theme_opencode::tree_icons;
 
-use super::{attach_open_in_context, emit_prefixed_key, kind_status};
+use super::{attach_open_in_context, kind_status};
 use crate::{FilesHost, ops};
 
 const INSTANT: Anim = Anim::INSTANT;
@@ -65,7 +65,7 @@ pub fn filtered_files_view<H: FilesHost + 'static>(
         .virtual_rows_key_with(
             count,
             LIST_ROW_H,
-            move |_s: &H, i, emit| emit_prefixed_key("ff:", &keys_vec[i], emit),
+            move |_s: &H, i, emit| opencode_ui::virtual_key::emit_prefixed_key("ff:", &keys_vec[i], emit),
             move |_s: &H, i| {
                 let path = &filtered[i];
                 let highlighted = matched_path.as_deref().map_or(i == 0, |hp| hp == path);
