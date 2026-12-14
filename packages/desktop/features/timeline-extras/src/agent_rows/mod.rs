@@ -2,6 +2,7 @@
 //! and how it ended (`session_view::subagent_card` draws it).
 
 pub mod calls;
+pub use calls::has_shown_running_subagent_row;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -635,7 +636,7 @@ pub fn poll(host: &mut dyn AgentRowsHost, tx: &mut Tx) -> bool {
         *host.agent_rows().poll_cache.borrow_mut() = quiet_cache(poll_stamp, fallback);
         return false;
     }
-    let (witness, all_loaded) = find_shown_running_subagent(host, active_sid);
+    let (witness, all_loaded) = calls::find_shown_running_subagent(host, active_sid, true);
     let Some(witness) = witness else {
         let fallback = (poll_stamp.is_none() && all_loaded)
             .then(|| (active_sid.to_owned(), running_fingerprint(host.running_sessions())));
@@ -755,7 +756,7 @@ fn ancestors<'a>(host: &'a dyn AgentRowsHost, id: &'a str) -> impl Iterator<Item
 }
 
 /// Whether `id` is `ancestor` or a session below it (up to 32 steps).
-fn descends(host: &dyn AgentRowsHost, id: &str, ancestor: &str) -> bool {
+pub(super) fn descends(host: &dyn AgentRowsHost, id: &str, ancestor: &str) -> bool {
     ancestors(host, id).take(32).any(|cur| cur == ancestor)
 }
 
@@ -769,24 +770,4 @@ fn active_is_running_subagent(host: &dyn AgentRowsHost) -> bool {
     let Some(id) = host.active_session_id() else { return false };
     host.running_sessions().contains(id)
         && host.session_info(id).is_some_and(|i| i.parent.is_some())
-}
-
-/// Returns `(witness_subagent_id, all_running_loaded)` for `active_id`: checks `parent.is_some()`
-/// before walking ancestors so running root sessions never trigger 32-deep parent walks.
-fn find_shown_running_subagent<'a>(host: &'a dyn AgentRowsHost, active_id: &str) -> (Option<&'a str>, bool) {
-    let mut all_loaded = true;
-    for r in host.running_sessions() {
-        let Some(info) = host.session_info(r) else {
-            all_loaded = false;
-            continue;
-        };
-        if info.parent.is_some() && descends(host, r, active_id) {
-            return (Some(r.as_str()), all_loaded);
-        }
-    }
-    // A detached job can outlive both executions. A foreground call can also
-    // acquire its child ID before the child's execution.started is delivered.
-    let job = host.child_job_of(active_id);
-    let parent = host.running_sessions().get(active_id).map(String::as_str);
-    (job.or(parent), all_loaded)
 }

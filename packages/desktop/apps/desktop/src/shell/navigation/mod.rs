@@ -31,7 +31,7 @@ type CellVer = (u64, u64);
 #[derive(PartialEq, Eq)]
 struct NavCacheStamp {
     source: CellVer,
-    sessions: CellVer,
+    sessions: (u8, u64, u64),
     projects: CellVer,
     running: CellVer,
     requests: CellVer,
@@ -364,15 +364,16 @@ fn slot<T: 'static>(s: &App, k: &'static Slot<T>) -> (u64, u64) {
 /// touching every `Tracked` and `Slot` dependency (`collect_input` + `project`) up front through
 /// [`tracked`] and [`slot`] so Rune's region invalidation set and the cache stamp can never drift.
 ///
-/// `recent_page` and `RESTORE` stay untracked here (their visible effects enter `sidebar::region_inputs`
-/// via `sidebar_sessions_stamp` and `inbox::restore_stamp`), and `s.plugins` is omitted because
-/// navigation reads only `server_sources::version()` (never `PluginHost` itself).
+/// `route`, `recent_page`, and `RESTORE` stay untracked here (active route selection is tracked by
+/// `list::view` while `NavCacheStamp.route` keys the cache; session/list changes enter via
+/// `list_stamp::stamp`, `sidebar_sessions_stamp`, and `inbox::restore_stamp`), and `s.plugins` is
+/// omitted because navigation reads only `server_sources::version()` (never `PluginHost` itself).
 pub fn cached_view(s: &App) -> (std::rc::Rc<view_model::ViewInput>, std::rc::Rc<view_model::ListView>) {
     let nav_state = state(s);
     let restore_ref = s.kernel.slots.untracked(&crate::restore::RESTORE);
     let now_min = s.now_minute_ms();
     let settings_open = s.settings_open();
-    let shown_draft = matches!(&*s.route, crate::Route::Draft(_))
+    let shown_draft = matches!(rune::Tracked::untracked(&s.route), crate::Route::Draft(_))
         || restore_ref.shown.as_deref().is_some_and(|sh| s.tabs.iter().any(|t| t.is_draft() && t.id == sh));
     let draft_composer = shown_draft.then(|| [
         tracked(&s.composer),
@@ -381,7 +382,7 @@ pub fn cached_view(s: &App) -> (std::rc::Rc<view_model::ViewInput>, std::rc::Rc<
     ]);
     let stamp = NavCacheStamp {
         source: tracked(&s.source),
-        sessions: crate::session_cost::sessions_structural_version(s),
+        sessions: crate::view::sidebar::list_stamp::stamp(s, crate::tabs::actions::NavSurface::NewNavSessions),
         projects: tracked(&s.projects),
         running: tracked(&s.running),
         requests: tracked(&s.requests),
@@ -391,7 +392,7 @@ pub fn cached_view(s: &App) -> (std::rc::Rc<view_model::ViewInput>, std::rc::Rc<
         sidebar_inbox_branches: tracked(&s.sidebar_inbox.branches),
         recent_page: (rune::Tracked::id(&s.recent_page), rune::Tracked::version(&s.recent_page)),
         tabs: tracked(&s.tabs),
-        route: tracked(&s.route),
+        route: (rune::Tracked::id(&s.route), rune::Tracked::version(&s.route)),
         settings: tracked(&s.settings),
         checkout: tracked(s.checkout.tracked()),
         project_closed: tracked(&s.project_state.closed),

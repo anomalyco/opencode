@@ -77,11 +77,22 @@ struct CacheKey {
     recent_asc: bool,
 }
 
+#[derive(Default)]
+struct ParkedNavBounds {
+    stamp: u64,
+    include_subagents: bool,
+    archives_len: usize,
+    activity: Vec<i64>,
+    working_updated: Vec<i64>,
+    request_updated: Vec<i64>,
+}
+
 struct StampCache {
     key: CacheKey,
     lineage: (u64, u64),
     order: Vec<usize>,
     settled_order: Vec<usize>,
+    parked_bounds: ParkedNavBounds,
     digest: u64,
 }
 
@@ -104,7 +115,89 @@ fn ensure_sorted(order: &mut [usize], cmp: impl Fn(usize, usize) -> Ordering) {
     }
 }
 
-fn hash_updated_order(s: &App, ids: impl Iterator<Item = impl AsRef<str>>, h: &mut DefaultHasher) {
+fn refresh_parked_nav_bounds(
+    s: &App,
+    include_subagents: bool,
+    parked_stamp: u64,
+    archives_len: usize,
+    out: &mut ParkedNavBounds,
+) {
+    out.stamp = parked_stamp;
+    out.include_subagents = include_subagents;
+    out.archives_len = archives_len;
+    out.activity.clear();
+    out.working_updated.clear();
+    out.request_updated.clear();
+    if parked_stamp == 0 {
+        return;
+    }
+    let here = s.checkout.active_untracked();
+    let archives = &s.sidebar_inbox.state_untracked().archives;
+    for key in s.checkout.keys_untracked_ref() {
+        if key == here {
+            continue;
+        }
+        s.checkout.with_parked_nav(key, |link, _, _, _, _| {
+            link.with_nav_data(|_, sessions, recent_page, running, requests, pending, inboxes, _| {
+                for info in sessions {
+                    if include_subagents || info.parent.is_none() {
+                        out.activity.push(recent_page.time(info));
+                    }
+                }
+                if let Some(arch) = archives.get(key) {
+                    for info in &arch.list {
+                        if include_subagents || info.parent.is_none() {
+                            out.activity.push(recent_page.time(info));
+                        }
+                    }
+                }
+                let push_chain = |sid: &str, dest: &mut Vec<i64>| {
+                    let mut cur = sessions.iter().find(|i| i.id == sid);
+                    for _ in 0..32 {
+                        let Some(info) = cur else {
+                            break;
+                        };
+                        dest.push(info.updated);
+                        let Some(parent) = info.parent.as_deref() else {
+                            break;
+                        };
+                        if parent == info.id.as_str() {
+                            break;
+                        }
+                        cur = sessions.iter().find(|i| i.id == parent);
+                    }
+                };
+                for rid in running {
+                    push_chain(rid, &mut out.working_updated);
+                }
+                for (iid, ib) in inboxes {
+                    if !ib.items.is_empty() || ib.compaction.is_some() {
+                        push_chain(iid, &mut out.working_updated);
+                    }
+                }
+                for p in pending {
+                    if matches!(p, Pending::Permission { .. }) {
+                        push_chain(p.session(), &mut out.working_updated);
+                    }
+                }
+                for (sid, _) in requests {
+                    push_chain(sid, &mut out.request_updated);
+                }
+            });
+        });
+    }
+    for v in [&mut out.activity, &mut out.working_updated, &mut out.request_updated] {
+        v.sort_unstable_by(|a, b| b.cmp(a));
+        v.dedup();
+    }
+}
+
+fn hash_updated_order(
+    s: &App,
+    ids: impl Iterator<Item = impl AsRef<str>>,
+    remote_bounds: &[i64],
+    h: &mut DefaultHasher,
+) {
     let mut rows: Vec<(i64, &str)> = Vec::new();
     for raw in ids {
         let sid = raw.as_ref();
@@ -117,14 +210,20 @@ fn hash_updated_order(s: &App, ids: impl Iterator<Item = impl AsRef<str>>, h: &m
             }
         }
     }
-    if rows.len() <= 1 {
+    if rows.is_empty() || (rows.len() == 1 && remote_bounds.is_empty()) {
         return;
     }
     rows.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
     rows.len().hash(h);
     let mut prev_ts: Option<i64> = None;
     for (ts, id) in rows {
-        (id, prev_ts == Some(ts)).hash(h);
+        let remote = (!remote_bounds.is_empty()).then(|| {
+            (
+                remote_bounds.partition_point(|&t| t > ts),
+                remote_bounds.partition_point(|&t| t >= ts),
+            )
+        });
+        (id, prev_ts == Some(ts), remote).hash(h);
         prev_ts = Some(ts);
     }
 }
@@ -151,7 +250,7 @@ fn hash_pinned_session(s: &App, sid: &str, h: &mut DefaultHasher) {
 
 /// Computes `(lineage_cell_id, digest)` for list-based sidebar surfaces without touching any
 /// `Tracked` cells outside `sidebar-contents`'s own subscriptions.
-pub(super) fn stamp(s: &App, surface: NavSurface) -> (u8, u64, u64) {
+pub(crate) fn stamp(s: &App, surface: NavSurface) -> (u8, u64, u64) {
     let lineage = crate::session_cost::sessions_lineage_version(s);
     let structural = crate::session_cost::sessions_structural_version(s);
     let recent_page_ver = (Tracked::id(&s.recent_page), Tracked::version(&s.recent_page));
@@ -183,15 +282,21 @@ pub(super) fn stamp(s: &App, surface: NavSurface) -> (u8, u64, u64) {
         None
     };
     let inbox_state = s.sidebar_inbox.state_untracked();
+    let mut parked_nav_stamp = 0u64;
+    let mut archives_len = 0usize;
     let other_servers_hash = if surface == NavSurface::Inbox && inbox_state.has_other_servers() {
         let mut oh = DefaultHasher::new();
         inbox_state.other_servers_hash(&mut oh);
         Some(oh.finish())
     } else if surface == NavSurface::NewNavSessions {
-        let parked = s.checkout.parked_nav_stamp(s);
+        parked_nav_stamp = s.checkout.parked_nav_stamp(s);
+        archives_len = inbox_state.archives.values().map(|a| a.list.len()).sum();
         let servers_digest = crate::servers::runtime::servers_semantic_digest();
-        (parked != 0 || servers_digest != 0)
-            .then(|| parked ^ servers_digest.wrapping_mul(0x9e37_79b9_7f4a_7c15))
+        (parked_nav_stamp != 0 || servers_digest != 0 || archives_len != 0).then(|| {
+            parked_nav_stamp
+                ^ servers_digest.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                ^ (archives_len as u64).wrapping_mul(0xbf58_476d_1ce4_e5b9)
+        })
     } else {
         None
     };
@@ -244,6 +349,7 @@ pub(super) fn stamp(s: &App, surface: NavSurface) -> (u8, u64, u64) {
                     lineage: (0, 0),
                     order: Vec::new(),
                     settled_order: Vec::new(),
+                    parked_bounds: ParkedNavBounds::default(),
                     digest: 0,
                 });
                 entries.len() - 1
@@ -298,6 +404,19 @@ pub(super) fn stamp(s: &App, surface: NavSurface) -> (u8, u64, u64) {
         } else {
             (Vec::new(), Vec::new())
         };
+        if surface == NavSurface::NewNavSessions
+            && (cache.parked_bounds.stamp != parked_nav_stamp
+                || cache.parked_bounds.include_subagents != include_subagents
+                || cache.parked_bounds.archives_len != archives_len)
+        {
+            refresh_parked_nav_bounds(
+                s,
+                include_subagents,
+                parked_nav_stamp,
+                archives_len,
+                &mut cache.parked_bounds,
+            );
+        }
 
         let mut h = DefaultHasher::new();
         (lineage, key.surface, include_subagents, recent_asc, other_servers_hash, cache.order.len()).hash(&mut h);
@@ -357,6 +476,13 @@ pub(super) fn stamp(s: &App, surface: NavSurface) -> (u8, u64, u64) {
                         | (u8::from(ts >= cutoff_30d) << 2)
                         | (u8::from(cutoff_custom.is_none_or(|c| ts >= c)) << 3);
                     (win_bits, age_bucket(now_min, i.updated)).hash(&mut h);
+                    if !cache.parked_bounds.activity.is_empty() {
+                        (
+                            cache.parked_bounds.activity.partition_point(|&t| t > ts),
+                            cache.parked_bounds.activity.partition_point(|&t| t >= ts),
+                        )
+                            .hash(&mut h);
+                    }
                 }
                 _ => {}
             }
@@ -418,10 +544,17 @@ pub(super) fn stamp(s: &App, surface: NavSurface) -> (u8, u64, u64) {
                         .filter(|p| matches!(p, Pending::Permission { .. }))
                         .map(|p| p.session()),
                 );
-            hash_updated_order(s, working_iter, &mut h);
+            hash_updated_order(s, working_iter, &cache.parked_bounds.working_updated, &mut h);
             let requests = Tracked::untracked(&s.requests);
-            if requests.len() > 1 {
-                hash_updated_order(s, requests.iter().map(|(sid, _)| sid), &mut h);
+            if requests.len() > 1
+                || (!requests.is_empty() && !cache.parked_bounds.request_updated.is_empty())
+            {
+                hash_updated_order(
+                    s,
+                    requests.iter().map(|(sid, _)| sid),
+                    &cache.parked_bounds.request_updated,
+                    &mut h,
+                );
             }
         }
         let requests = Tracked::untracked(&s.requests);
