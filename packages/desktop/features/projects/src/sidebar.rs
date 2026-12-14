@@ -3,6 +3,7 @@
 //!   sidebar view, filters, and per-group Show more counts (`sidebar-customized.tsx`).
 //! - [`Recent`]: Recent sidebar pins (`sidebar.recent`) and revealed count (`recent-sessions.tsx`).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
@@ -182,13 +183,24 @@ pub struct Filters {
 }
 
 impl Filters {
+    /// A removed or hidden server must not leave the sidebar with no selectable matches.
+    /// Keep the saved keys intact while plugin servers are still starting up.
+    pub fn visible(&self, listed: impl Fn(&str) -> bool) -> Cow<'_, Self> {
+        if self.server.iter().all(|key| listed(key)) {
+            return Cow::Borrowed(self);
+        }
+        let mut filters = self.clone();
+        filters.server.retain(|key| listed(key));
+        Cow::Owned(filters)
+    }
+
     pub fn count(&self) -> usize {
         self.status.len() + self.server.len() + self.project.len()
     }
 }
 
-/// Customize sidebar view (`sidebar.view`, shared by every window) with this window's filters and
-/// Show more counts, which reset on reload.
+/// Customize sidebar view (`sidebar.view`). The server selection travels with the view;
+/// status, project and Show more counts are local to the window.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Customize {
     pub grouping: Grouping,
@@ -196,7 +208,6 @@ pub struct Customize {
     pub show: Show,
     /// Collapsed groups by key.
     pub collapsed: BTreeMap<String, bool>,
-    /// This window's filters (`local.filters`).
     pub filters: Filters,
     /// Rows each group's footer shows, past its first step (`local.limits`).
     pub limits: HashMap<String, usize>,
@@ -209,6 +220,7 @@ impl Customize {
             "ordering": self.ordering.name(),
             "show": { "recent": self.show.recent, "subagents": self.show.subagents, "serverLabels": self.show.server_labels },
             "collapsed": self.collapsed,
+            "serverFilter": self.filters.server,
         })
     }
 
@@ -222,6 +234,15 @@ impl Customize {
             subagents: flag("subagents", d.subagents),
             server_labels: flag("serverLabels", d.server_labels),
         };
+        let mut seen = HashSet::new();
+        self.filters.server = v["serverFilter"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|key| !key.is_empty() && seen.insert(*key))
+            .map(str::to_owned)
+            .collect();
         self.collapsed = v["collapsed"]
             .as_object()
             .into_iter()
@@ -232,7 +253,7 @@ impl Customize {
 
     /// The persisted half, for the restore stamp.
     pub fn stamp(&self, h: &mut impl Hasher) {
-        (self.grouping, self.ordering, self.show, &self.collapsed).hash(h);
+        (self.grouping, self.ordering, self.show, &self.collapsed, &self.filters.server).hash(h);
     }
 
     pub fn collapsed(&self, key: &str) -> bool {

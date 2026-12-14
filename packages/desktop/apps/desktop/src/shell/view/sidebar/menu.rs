@@ -33,7 +33,7 @@ pub(super) fn open(s: &mut App, o: Options, tx: &mut Tx) {
         .item(Item::new("show:recent", t!("sidebar.view.show.recent")).checked(st.show.recent))
         .item(Item::new("show:subagents", t!("sidebar.view.show.subagents")).checked(st.show.subagents))
         .item(Item::new("show:serverLabels", t!("sidebar.view.show.serverLabels")).checked(st.show.server_labels));
-    let f = &st.filters;
+    let f = st.filters.visible(|key| o.servers.iter().any(|(id, _)| id == key));
     let status = Status::ALL.iter().fold(Menu::new(t!("sidebar.view.filter.status")), |m, v| m.item(Item::new(["filter:status:", v.name()].concat(), v.label()).checked(f.status.contains(v))));
     let servers = o.servers.iter().fold(Menu::new(t!("sidebar.view.filter.server")), |m, (k, l)| m.item(Item::new(["filter:server:", k.as_str()].concat(), l.clone()).checked(f.server.contains(k))));
     let projects = o
