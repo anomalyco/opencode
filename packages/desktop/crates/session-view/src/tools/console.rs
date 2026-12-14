@@ -54,29 +54,14 @@ pub fn shell<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
     if out_len > log::INLINE {
         // Size and the recovery action are useful even while shut. Opening this card changes
         // only its two actual excerpts, never mounts another scrolling console or its chrome.
-        let truncated = sum.truncated;
-        let partial = truncated || d.phase != Phase::Completed;
-        let measure = format!("{}{} B", if partial { "≥ " } else { "" }, opencode_i18n::integer(out_len as i64));
-        let label = opencode_i18n::t!("rune.scale.tooLarge", size = measure);
-        let save = if partial {format!("{} · {}",opencode_i18n::t!("ui.message.copy"),opencode_i18n::t!("plugin.file.view.preview"))} else {opencode_i18n::t!("rune.scale.save").into()};
-        let (session,id)=(cx.session.to_owned(),c.id.to_owned());
-        let action=row().key(if partial {"copy-preview"} else {"save-raw"}).role("button").label(save.clone()).focusable(true).focus_default(p).px(8.0).min_h(28.0).center().radius(6.0).fill(p.layer2).hover(p.hover)
-            .on_press(move |s:&mut S,tx:&mut Tx| if partial {if let Some(value)=super::raw_output(s,&session,&id){tx.copy(value);}} else {s.save_tool_output(&session,&id,tx)})
-            .child(text(save).font(crate::style::UI_MED).color(p.text));
-        let summary = row().key("size").w_full().gap(8.0).center_y().child(text(label).font(crate::style::UI).color(p.muted).wrap()).child(action);
-        let mut card=col().key("large-output").w_full().padding(12.0).fill(p.bg_base).child(summary);
-        if d.mounted() {
-            let out = current_output(s, c);
-            if let Excerpt::Ends { first, last, .. } = Excerpt::new(&out) {
-                let head=super::plain::clean(first);
-                let tail=super::plain::clean(last);
-                let excerpt = readable(p,text(format!("{head}\n…\n{tail}")).font(TOOL_CODE).color(p.muted).wrap_anywhere()).key("excerpt").w_full().pt(4.0);
-                // The size and its action stay; only the excerpt folds away, with top padding inside
-                // the slot so a zero-height closing wrapper leaves no flex gap behind.
-                card=card.child(crate::disclosure::body_slot(crate::disclosure::reveal(s.knobs(),excerpt), d.shutting));
-            }
-        }
-        return col().w_full().hover_group_focus().hover_motion(INSTANT, INSTANT).child(trigger(s,p,cx,c,d,t,Press::Toggle(super::key(c.id)),None)).child(card);
+        let partial = sum.truncated || d.phase != Phase::Completed;
+        let (session, id) = (cx.session.to_owned(), c.id.to_owned());
+        let action = large_output_action_face(p, partial).on_press(move |s: &mut S, tx: &mut Tx| {
+            if partial { if let Some(value) = super::raw_output(s, &session, &id) { tx.copy(value); } } else { s.save_tool_output(&session, &id, tx) }
+        });
+        let excerpt = d.mounted().then(|| large_output_excerpt(p, s.knobs(), &current_output(s, c), d.shutting)).flatten();
+        let card = large_output_card(p, out_len, partial, action, excerpt);
+        return shell_hover_wrap(trigger(s, p, cx, c, d, t, Press::Toggle(super::key(c.id)), None), card);
     }
     // Open, the console starts the small gap under the trigger's line, which ends 6 above the
     // trigger's foot (`timeline-next.css:395-402`, `:486-494`).
@@ -92,7 +77,38 @@ pub fn shell<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
     let card = console(s, p, cx.session, c.id, Some((command, d, decorated)), &out);
     let slot = crate::disclosure::body_slot(crate::disclosure::reveal(s.knobs(), body(card, false, GAP)), !d.open());
     // The moving viewport crosses the trigger. Keep the trigger clickable for a reversal.
-    col().w_full().hover_group_focus().hover_motion(INSTANT, INSTANT).child(line.paint_order(1)).child(slot)
+    shell_hover_wrap(line.paint_order(1), slot)
+}
+
+#[inline(never)]
+fn large_output_action_face(p: &Pal, partial: bool) -> El {
+    let save = if partial { format!("{} · {}", opencode_i18n::t!("ui.message.copy"), opencode_i18n::t!("plugin.file.view.preview")) } else { opencode_i18n::t!("rune.scale.save").into() };
+    row().key(if partial { "copy-preview" } else { "save-raw" }).role("button").label(save.clone())
+        .focusable(true).focus_default(p).px(8.0).min_h(28.0).center().radius(6.0).fill(p.layer2).hover(p.hover)
+        .child(text(save).font(crate::style::UI_MED).color(p.text))
+}
+
+#[inline(never)]
+fn large_output_excerpt(p: &Pal, knobs: &rune_knobs::Knobs, out: &str, shutting: bool) -> Option<El> {
+    let Excerpt::Ends { first, last, .. } = Excerpt::new(out) else { return None };
+    let (head, tail) = (super::plain::clean(first), super::plain::clean(last));
+    let excerpt = readable(p, text(format!("{head}\n…\n{tail}")).font(TOOL_CODE).color(p.muted).wrap_anywhere()).key("excerpt").w_full().pt(4.0);
+    // The size and its action stay; only the excerpt folds away, with top padding inside
+    // the slot so a zero-height closing wrapper leaves no flex gap behind.
+    Some(crate::disclosure::body_slot(crate::disclosure::reveal(knobs, excerpt), shutting))
+}
+
+#[inline(never)]
+fn large_output_card(p: &Pal, out_len: usize, partial: bool, action: El, excerpt: Option<El>) -> El {
+    let measure = format!("{}{} B", if partial { "≥ " } else { "" }, opencode_i18n::integer(out_len as i64));
+    let label = opencode_i18n::t!("rune.scale.tooLarge", size = measure);
+    let summary = row().key("size").w_full().gap(8.0).center_y().child(text(label).font(crate::style::UI).color(p.muted).wrap()).child(action);
+    col().key("large-output").w_full().padding(12.0).fill(p.bg_base).child(summary).children(excerpt)
+}
+
+#[inline(never)]
+fn shell_hover_wrap(first: El, second: El) -> El {
+    col().w_full().hover_group_focus().hover_motion(INSTANT, INSTANT).child(first).child(second)
 }
 
 const GAP: f32 = crate::timeline::rhythm::S - 6.0;
@@ -108,8 +124,9 @@ struct CommandFold {
 }
 
 impl CommandFold {
-    fn new<S: TimelineHost>(s: &S, display: Display) -> Self {
-        let motion = if crate::disclosure::springing(s) { crate::disclosure::fold(s.knobs()).into() } else { INSTANT };
+    #[inline(never)]
+    fn new(springing: bool, knobs: &rune_knobs::Knobs, display: Display) -> Self {
+        let motion = if springing { crate::disclosure::fold(knobs).into() } else { INSTANT };
         let dy = if display.open() {
             0.0
         } else {
@@ -130,30 +147,21 @@ impl CommandFold {
         Some((x - left, w, width))
     }
 
-    fn words<S: TimelineHost>(self, p: &Pal, id: &str, cmd: &str, decorated: bool) -> El {
-        let virtualized = exceeds_inline_console(cmd);
-        let wrapped = || {
-            if virtualized {
-                log::rows::<S>(p, cmd, TOOL_CODE, p.text, false, TOOL_CODE.line_px())
-            } else {
-                text(cmd.to_owned()).font(TOOL_CODE).color(p.text).wrap_anywhere()
-            }
-        };
-        let ink = if self.display.mounted() {
-            wrapped()
-        } else {
-            // Preserve whitespace and the first soft break. Even Wide fits far
-            // fewer than 256 mono cells. Only shorten a printable ASCII prefix;
-            // otherwise keep the first line up to the log's own chunk boundary.
-            let end = if virtualized { cmd.floor_char_boundary(VIRTUAL_CHUNK_BYTES.min(cmd.len())) } else { cmd.len() };
-            let line = cmd[..end].split('\n').next().unwrap_or_default();
-            let head = line.get(..256)
-                .filter(|s| s.bytes().all(|b| b.is_ascii_graphic() || b == b' '))
-                .unwrap_or(line);
-            let first = text(head.to_owned()).font(TOOL_CODE).color(p.text).wrap_anywhere();
-            // Keep the first log row's path without mounting a nested virtual list.
-            if virtualized { col().child(first.key("0").w_full()) } else { first }
-        };
+    #[inline(never)]
+    fn collapsed_ink(p: &Pal, cmd: &str, virtualized: bool) -> El {
+        // Preserve whitespace and the first soft break. Even Wide fits far
+        // fewer than 256 mono cells. Only shorten a printable ASCII prefix;
+        // otherwise keep the first line up to the log's own chunk boundary.
+        let end = if virtualized { cmd.floor_char_boundary(VIRTUAL_CHUNK_BYTES.min(cmd.len())) } else { cmd.len() };
+        let line = cmd[..end].split('\n').next().unwrap_or_default();
+        let head = line.get(..256).filter(|s| s.bytes().all(|b| b.is_ascii_graphic() || b == b' ')).unwrap_or(line);
+        let first = text(head.to_owned()).font(TOOL_CODE).color(p.text).wrap_anywhere();
+        // Keep the first log row's path without mounting a nested virtual list.
+        if virtualized { col().child(first.key("0").w_full()) } else { first }
+    }
+
+    #[inline(never)]
+    fn wrap_words(self, p: &Pal, id: &str, ink: El, measure_node: Option<El>, virtualized: bool, decorated: bool) -> El {
         let mut ink = ink.key("ink").shrink_by(0.0).transition(rune::Transition::none());
         let area_key = format!("command-area-{id}");
         let mut area = col().w_full();
@@ -183,9 +191,9 @@ impl CommandFold {
                 let start = if opencode_i18n::direction() == opencode_i18n::Direction::Rtl { arrow_gap } else { title_gap };
                 start - inset
             };
-            if self.display.shutting {
+            if let Some(m) = measure_node {
                 // Keep the result at its natural position while the clip closes.
-                area = area.child(wrapped().key("measure").w_full().inert().a11y_hidden().opacity(0.0).transition(rune::Transition::none()));
+                area = area.child(m.key("measure").w_full().inert().a11y_hidden().opacity(0.0).transition(rune::Transition::none()));
                 clip = clip.pin(Some(0.0), Some(0.0), Some(0.0), None);
                 if virtualized {
                     // The console is no longer scrollable. Resolve the log's
@@ -195,6 +203,18 @@ impl CommandFold {
             }
         }
         area.key(area_key).child(self.shift(clip, dx, self.dy).child(readable(p, ink)))
+    }
+
+    fn words<S: TimelineHost>(self, p: &Pal, id: &str, cmd: &str, decorated: bool) -> El {
+        let virtualized = exceeds_inline_console(cmd);
+        let wrapped = || if virtualized {
+            log::rows::<S>(p, cmd, TOOL_CODE, p.text, false, TOOL_CODE.line_px())
+        } else {
+            text(cmd.to_owned()).font(TOOL_CODE).color(p.text).wrap_anywhere()
+        };
+        let ink = if self.display.mounted() { wrapped() } else { Self::collapsed_ink(p, cmd, virtualized) };
+        let measure_node = (!self.display.open() && self.display.shutting).then(wrapped);
+        self.wrap_words(p, id, ink, measure_node, virtualized, decorated)
     }
 
     fn shift(self, node: El, dx: f32, dy: f32) -> El {
@@ -258,6 +278,7 @@ const VIRTUAL_CONSOLE_LINES: usize = 120;
 const VIRTUAL_CHUNK_BYTES: usize = 1024;
 const VIRTUAL_CHUNK_LINES: usize = 4;
 
+#[inline(never)]
 fn console_shell(p: &Pal, mut stack: El, fold: Option<CommandFold>) -> El {
     // A terminal reads left to right in any window; its Copy buttons stay at its right.
     // `border: 0.5px solid border-base` (`message-part.css:806`) takes its device pixel in layout, as
@@ -502,6 +523,17 @@ fn slice_chunk_spans(spans: &[Span], chunk_start: usize, shown_end: usize) -> Ve
     out
 }
 
+#[inline(never)]
+fn highlighted_chunk_row(pal: &Pal, text_rc: &str, ends: &[u32], spans: &[Span], i: usize) -> El {
+    let begin = if i == 0 { 0 } else { ends[i - 1] as usize };
+    let end = ends[i] as usize;
+    let slice = &text_rc[begin..end];
+    let shown = slice.strip_suffix('\n').unwrap_or(slice);
+    let chunk_spans = slice_chunk_spans(spans, begin, begin + shown.len());
+    let line = text(shown.to_owned()).font(TOOL_CODE).color(pal.text).spans(chunk_spans).wrap_anywhere();
+    readable(pal, line).w_full().min_h(20.0)
+}
+
 fn highlighted_code<S: TimelineHost>(p: &Pal, raw: &str, lang: &'static str, limit: usize) -> El {
     if raw.len() > MAX_SYNTAX_BYTES {
         return log::visible::<S>(p, raw, TOOL_CODE, p.text, false, 20.0);
@@ -524,19 +556,7 @@ fn highlighted_code<S: TimelineHost>(p: &Pal, raw: &str, lang: &'static str, lim
             row_count,
             20.0 * VIRTUAL_CHUNK_LINES as f32,
             |_: &S, i| chunk_key(i),
-            move |_: &S, i| {
-                let begin = if i == 0 { 0 } else { ends[i - 1] as usize };
-                let end = ends[i] as usize;
-                let slice = &text_rc[begin..end];
-                let shown = slice.strip_suffix('\n').unwrap_or(slice);
-                let chunk_spans = slice_chunk_spans(&spans, begin, begin + shown.len());
-                let line = text(shown.to_owned())
-                    .font(TOOL_CODE)
-                    .color(pal.text)
-                    .spans(chunk_spans)
-                    .wrap_anywhere();
-                readable(&pal, line).w_full().min_h(20.0)
-            },
+            move |_: &S, i| highlighted_chunk_row(&pal, &text_rc, &ends, &spans, i),
         )
         .virtual_rows_version((trimmed.len(), row_count, hash_fx, theme_key))
         .virtual_overscan(0.5, 0.25)
@@ -548,7 +568,7 @@ fn highlighted_code<S: TimelineHost>(p: &Pal, raw: &str, lang: &'static str, lim
 /// viewport clipped concentrically inside it.
 pub fn console<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, command: Option<(&str, Display, bool)>, out: &str) -> El {
     let mut stack = col().key("bash-body").w_full();
-    let fold = command.map(|(_, d, _)| CommandFold::new(s, d));
+    let fold = command.map(|(_, d, _)| CommandFold::new(crate::disclosure::springing(s), s.knobs(), d));
     if let (Some((cmd, _, decorated)), Some(f)) = (command, fold) {
         let words = f.words::<S>(p, id, cmd, decorated);
         let section = if f.display.mounted() {
@@ -648,26 +668,32 @@ pub fn output_view<S: TimelineHost>(p: &Pal, session: &str, id: &str, raw: &str,
     output_view_opt::<S>(p, session, Some(id), raw, shell)
 }
 
+#[inline(never)]
+fn save_raw_button_face(p: &Pal) -> El {
+    let save = opencode_i18n::t!("rune.scale.save");
+    row().key("save-raw").role("button").focusable(true).focus_default(p).label_static(save)
+        .px(8.0).min_h(28.0).center().radius(6.0).fill(p.layer2).hover(p.hover)
+        .child(text(save).font(crate::style::UI_MED).color(p.text))
+}
+
+#[inline(never)]
+fn excerpt_card_frame(p: &Pal, bytes: usize, save_btn: Option<El>, body_el: El) -> El {
+    let notice = opencode_i18n::t!("rune.scale.tooLarge", size = format!("{} B", opencode_i18n::integer(bytes as i64)));
+    let head = row().w_full().gap(8.0).center_y().child(text(notice).font(crate::style::UI).color(p.muted).wrap()).children(save_btn);
+    col().w_full().padding(12.0).radius(6.0).fill(p.bg_base).border(0.5, p.ring).gap(4.0).child(head).child(body_el)
+}
+
 fn output_view_opt<S: TimelineHost>(p: &Pal, session: &str, id: Option<&str>, raw: &str, shell: bool) -> El {
     let (font, ink, lh) = if shell { (TOOL_CODE, p.muted, 20.0) } else { (crate::style::MD, p.text, 22.4) };
     let view = |t: &str| log::visible::<S>(p, t, font, ink, shell, lh);
     match Excerpt::new(raw) {
         Excerpt::Whole(t) => view(t),
         Excerpt::Ends { first, last, bytes } => {
-            let notice = opencode_i18n::t!("rune.scale.tooLarge", size = format!("{} B", opencode_i18n::integer(bytes as i64)));
-            let mut head = row().w_full().gap(8.0).center_y().child(text(notice).font(crate::style::UI).color(p.muted).wrap());
-            if let Some(id) = id {
+            let save_btn = id.map(|id| {
                 let (session, id) = (session.to_owned(), id.to_owned());
-                let save = opencode_i18n::t!("rune.scale.save");
-                head = head.child(
-                    row().key("save-raw").role("button").focusable(true).focus_default(p).label_static(save).px(8.0).min_h(28.0).center().radius(6.0).fill(p.layer2).hover(p.hover)
-                        .on_press(move |s: &mut S, tx: &mut Tx| s.save_tool_output(&session, &id, tx))
-                        .child(text(save).font(crate::style::UI_MED).color(p.text)),
-                );
-            }
-            col().w_full().padding(12.0).radius(6.0).fill(p.bg_base).border(0.5, p.ring).gap(4.0)
-                .child(head)
-                .child(view(&format!("{first}\n…\n{last}")))
+                save_raw_button_face(p).on_press(move |s: &mut S, tx: &mut Tx| s.save_tool_output(&session, &id, tx))
+            });
+            excerpt_card_frame(p, bytes, save_btn, view(&format!("{first}\n…\n{last}")))
         }
     }
 }
@@ -703,35 +729,33 @@ fn section_text(p: &Pal, words: El, rule_h: f32) -> El {
     col().key("text").w_full().pt(PAD_Y + rule_h).px(PAD_X).pb(PAD_Y).child(readable(p, words).w_full())
 }
 
-/// One section of the console: its text on its fill, 12 pt in from each edge, and its copy
-/// button 4 pt in from the top right. A backdrop of the section's fill sits behind the button,
-/// fading out to its left, top and bottom, so text under it softens rather than being cut.
-fn section<S: TimelineHost>(
-    s: &S,
-    p: &Pal,
-    id: &str,
-    part: Part,
-    words: El,
-    copy: impl Fn(&mut S) -> Option<String> + 'static,
-) -> El {
-    let copy_key = format!("copy-tool-{id}-{}", part.name);
-    let (fill, label) = (part.fill, part.label);
-    let glyph = crate::copied::glyph(s, &copy_key, 14.0, p.icon_muted);
-    let button = crate::copied::icon_button_with::<S>(
-        p, "copy", copy_key.clone(), crate::copied::is_copied(s, &copy_key),
-        label, true, glyph, copy,
-    );
+#[inline(never)]
+fn section_frame(p: &Pal, part: Part, words: El, button: El) -> El {
     let rule_h = if part.rule { crate::scroller::border_width(RING) } else { 0.0 };
-    let backdrop = el().key("backdrop").absolute(-24.0, -4.0).size(52.0, 36.0).clip_fade_linear(24.0, 8.0, 0.0, 8.0).child(el().w_full().h_full().fill(fill));
+    let backdrop = el().key("backdrop").absolute(-24.0, -4.0).size(52.0, 36.0).clip_fade_linear(24.0, 8.0, 0.0, 8.0).child(el().w_full().h_full().fill(part.fill));
     let holder = crate::style::hover_reveal(el().key("copy-holder").size(24.0, 24.0).pin(None, Some(4.0 + rule_h), Some(4.0), None)).child(backdrop).child(button);
     // `border-block-start: 0.5px` (`message-part.css:901`) takes one snapped device pixel above
     // `bash-pre`'s 10×12 pt padding (`timeline-next.css:745`, `opencode#67341`).
     let inset = section_text(p, words, rule_h);
-    let mut sec = col().key(part.name).w_full().fill(fill).child(inset).child(holder);
+    let mut sec = col().key(part.name).w_full().fill(part.fill).child(inset).child(holder);
     // `border-block-start: 0.5px solid border-base` (`message-part.css:901`): one whole device
     // pixel, drawn after the copy button's backdrop, which stops below it.
     if part.rule {
         sec = sec.child(el().key("rule").absolute(0.0, 0.0).w_full().h(rule_h).fill(p.border));
     }
     sec
+}
+
+/// One section of the console: its text on its fill, 12 pt in from each edge, and its copy
+/// button 4 pt in from the top right. A backdrop of the section's fill sits behind the button,
+/// fading out to its left, top and bottom, so text under it softens rather than being cut.
+fn section<S: TimelineHost>(
+    s: &S, p: &Pal, id: &str, part: Part, words: El, copy: impl Fn(&mut S) -> Option<String> + 'static,
+) -> El {
+    let copy_key = format!("copy-tool-{id}-{}", part.name);
+    let glyph = crate::copied::glyph(s, &copy_key, 14.0, p.icon_muted);
+    let button = crate::copied::icon_button_with::<S>(
+        p, "copy", copy_key.clone(), crate::copied::is_copied(s, &copy_key), part.label, true, glyph, copy,
+    );
+    section_frame(p, part, words, button)
 }
