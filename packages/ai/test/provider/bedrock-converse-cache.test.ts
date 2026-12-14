@@ -9,6 +9,19 @@ import { languageModel } from "../lib/model.js"
 const bedrock = AmazonBedrock.amazonBedrock({ apiKey: "fixture" })
 
 describe("Bedrock Converse cache policy", () => {
+  it.effect("declares explicit caching only for the Claude releases it caches", () =>
+    Effect.sync(() => {
+      const explicit = (id: string) => {
+        const cache = bedrock.model(id).capabilities?.cache
+        return cache === false ? undefined : cache?.explicit
+      }
+      expect(explicit("meta.llama3-3-70b-instruct-v1:0")).toBeUndefined()
+      expect(explicit("amazon.nova-lite-v1:0")).toBeUndefined()
+      expect(explicit("anthropic.claude-3-haiku-20240307-v1:0")).toBeUndefined()
+      expect(explicit("us.anthropic.claude-sonnet-4-5-20250929-v1:0")).toBe(true)
+    }),
+  )
+
   for (const id of [
     "deepseek.r1-v1:0",
     "meta.llama3-3-70b-instruct-v1:0",

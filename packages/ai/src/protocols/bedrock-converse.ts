@@ -923,7 +923,8 @@ export const api = Api.http({
   protocol,
   path,
   framing,
-  capabilities: { cache: { explicit: true } },
+  // Only Claude takes cache points, so other models don't place cache markers.
+  capabilities: (modelID) => (BedrockCache.supported(modelID) ? { cache: { explicit: true } } : {}),
 })
 
 export * as BedrockConverse from "./bedrock-converse.js"
