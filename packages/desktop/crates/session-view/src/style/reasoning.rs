@@ -376,8 +376,7 @@ fn try_render_reasoning_split<S: TimelineHost>(
         && (!S::code_block_actions(p, None, "").is_empty()
             || info
                 .settled_langs()
-                .iter()
-                .any(|&lang| !S::code_block_actions(p, lang, "").is_empty()))
+                .any(|lang| !S::code_block_actions(p, lang, "").is_empty()))
     {
         return None;
     }

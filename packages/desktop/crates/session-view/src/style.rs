@@ -542,11 +542,17 @@ pub(crate) fn markdown_styled_wrap_split<S: TimelineHost, H: rune_kit::markdown:
         } else {
             None
         };
+        let may_have_any_link = has_img
+            || has_link
+            || code_links.is_some()
+            || md_src.contains("](")
+            || md_src.contains('<')
+            || md_src.contains("]:");
         let link_opts = MarkdownLinkOpts {
             check_can_open_session: false,
             instant_external: false,
             session: None,
-            message: if has_img || has_link || code_links.is_some() {
+            message: if may_have_any_link {
                 make_message().or_else(|| media.as_ref().and_then(|m| m.message.clone()))
             } else {
                 None

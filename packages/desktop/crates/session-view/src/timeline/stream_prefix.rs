@@ -97,6 +97,7 @@ pub(crate) struct StreamSplit<'a> {
     pub(crate) settled_source_fences: usize,
     pub(crate) settled_fence_langs: [Option<&'a str>; MAX_SETTLED_LANGS],
     pub(crate) settled_langs_len: u8,
+    pub(crate) settled_langs_overflow: Vec<Option<&'a str>>,
     pub(crate) settled_hints: MarkdownHints,
     pub(crate) tail_hints: MarkdownHints,
     pub(crate) tail_dir: Option<rune::Direction>,
@@ -104,8 +105,11 @@ pub(crate) struct StreamSplit<'a> {
 
 impl<'a> StreamSplit<'a> {
     #[inline]
-    pub(crate) fn settled_langs(&self) -> &[Option<&'a str>] {
-        &self.settled_fence_langs[..usize::from(self.settled_langs_len)]
+    pub(crate) fn settled_langs(&self) -> impl Iterator<Item = Option<&'a str>> + '_ {
+        self.settled_fence_langs[..usize::from(self.settled_langs_len)]
+            .iter()
+            .copied()
+            .chain(self.settled_langs_overflow.iter().copied())
     }
 }
 
@@ -177,26 +181,33 @@ impl Cursor {
         }
         let scan = scratch.as_ref().unwrap_or(self);
         let cand = scan.candidate?;
-        if scan.last_ink <= cand.split
-            || (cand.settled_has_rtl && cand.settled_fences > 0)
-            || cand.settled_langs_len > MAX_SETTLED_LANGS
-        {
+        if scan.last_ink <= cand.split || (cand.settled_has_rtl && cand.settled_fences > 0) {
             return None;
         }
+        let inline_len = cand.settled_langs_len.min(MAX_SETTLED_LANGS);
         let mut settled_fence_langs = [None; MAX_SETTLED_LANGS];
         for (dst, l) in settled_fence_langs
             .iter_mut()
-            .zip(scan.langs[..cand.settled_langs_len].iter())
+            .zip(scan.langs[..inline_len].iter())
         {
             *dst = l.map(|(a, b)| &src[a..b]);
         }
+        let settled_langs_overflow = if cand.settled_langs_len > MAX_SETTLED_LANGS {
+            scan.langs[MAX_SETTLED_LANGS..cand.settled_langs_len]
+                .iter()
+                .map(|l| l.map(|(a, b)| &src[a..b]))
+                .collect()
+        } else {
+            Vec::new()
+        };
         Some(StreamSplit {
             split: cand.split,
             seam_mt: seam_margin(cand.prev_block, cand.prev_bottom, cand.next_block, table_margin()),
             settled_fences: cand.settled_fences,
             settled_source_fences: cand.settled_source_fences,
             settled_fence_langs,
-            settled_langs_len: cand.settled_langs_len as u8,
+            settled_langs_len: inline_len as u8,
+            settled_langs_overflow,
             settled_hints: cand.settled_hints,
             tail_hints: scan.tail,
             tail_dir: cand.tail_dir,
@@ -520,7 +531,7 @@ pub(super) fn try_render_split<S: TimelineHost>(
     })?;
     if info.settled_hints.has_img && info.tail_hints.has_img { return None; }
     if info.settled_fences > 0 && (!S::code_block_actions(p, None, "").is_empty()
-        || info.settled_langs().iter().any(|&lang| !S::code_block_actions(p, lang, "").is_empty()))
+        || info.settled_langs().any(|lang| !S::code_block_actions(p, lang, "").is_empty()))
     { return None; }
 
     let copied = crate::copied::shared(s);
