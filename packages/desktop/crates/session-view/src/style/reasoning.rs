@@ -1,12 +1,15 @@
 //! Reasoning disclosure rows and expanded thought Markdown views ([`super`]).
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
+use std::rc::Rc;
 
 use rune::{El, TextStyle, col, row, text};
 
 use super::{
-    CodeWrap, MarkdownHints, NESTED_GAP, UI, markdown_styled_wrap_scanned, nested_collapsible,
-    outline, sticky_top, streaming_motion,
+    CodeWrap, MarkdownHints, NESTED_GAP, SplitMarkdownOpts, UI, content_w, hover_none,
+    markdown_styled_wrap_scanned, markdown_styled_wrap_split, nested_collapsible, outline,
+    sticky_top, streaming_motion,
 };
 use crate::TimelineHost;
 use crate::palette::Pal;
@@ -113,6 +116,28 @@ pub(crate) fn thought_height_hint(parts: &[ThoughtPart]) -> f32 {
                     (line.trim().chars().count().max(1) as f32 / CHARS_PER_LINE).ceil() * LINE_H;
             }
         }
+    }
+    if non_empty == 0 { 0.0 } else { total }
+}
+
+/// O(1) byte-length fallback height estimate for live streaming thoughts so open streaming
+/// disclosures skip O(N) UTF-8 paragraph/char scans on every 60 Hz token delta.
+pub(super) fn thought_height_hint_streaming(parts: &[ThoughtPart]) -> f32 {
+    const LINE_H: f32 = 20.0;
+    // Slightly denser than `CHARS_PER_LINE` (68) to account for paragraph breaks and short lines
+    // without walking the accumulated thought buffer while streaming.
+    const BYTES_PER_LINE: f32 = 56.0;
+    let (mut total, mut non_empty) = (NESTED_GAP, 0usize);
+    for part in parts {
+        let bytes = part.body.len();
+        if bytes == 0 {
+            continue;
+        }
+        if non_empty > 0 {
+            total += THOUGHT_RUN_GAP;
+        }
+        non_empty += 1;
+        total += (bytes as f32 / BYTES_PER_LINE).ceil().max(1.0) * LINE_H;
     }
     if non_empty == 0 { 0.0 } else { total }
 }
@@ -271,6 +296,20 @@ pub(crate) fn reasoning_body<S: TimelineHost>(
         let meta = stream_meta.get(i).copied().unwrap_or_default();
         let body_cow = part.body.as_cow();
         let part_scope = format!("{fold_row}-{key}-{i}");
+        if part.streaming
+            && let Some(split_el) = try_render_reasoning_split(
+                s,
+                p,
+                &part_scope,
+                body_cow.as_ref(),
+                reveal,
+                animate,
+                meta.stream_key,
+                &style,
+            )
+        {
+            return split_el;
+        }
         markdown_styled_wrap_scanned::<S, (&[Range<usize>], rune_kit::Highlight)>(
             p,
             body_cow.as_ref(),
@@ -309,4 +348,154 @@ pub(crate) fn reasoning_body<S: TimelineHost>(
         crate::disclosure::collapse_in_row::<S>(key.to_owned(), default_open, fold_row, hold, hint),
     );
     outline::finish_reasoning_body(section, top_offset, closing)
+}
+
+/// Attempts to render a live streaming reasoning part as a memoized settled prefix plus an active
+/// trailing block, mirroring `TurnText`'s `stream_prefix::try_render_split` so streaming deltas
+/// only rebuild the active trailing block instead of re-parsing the full thought buffer.
+#[allow(clippy::too_many_arguments)]
+fn try_render_reasoning_split<S: TimelineHost>(
+    s: &S,
+    p: &Pal,
+    part_scope: &str,
+    src: &str,
+    reveal: f32,
+    animate: bool,
+    stream_key: Option<rune_kit::markdown::StreamSourceKey>,
+    style: &rune_kit::MarkdownStyle,
+) -> Option<El> {
+    if S::rewrite_markdown(src).is_some() {
+        return None;
+    }
+    let info = crate::timeline::stream_prefix::find_split(src, stream_key)?;
+    if info.settled_hints.has_img && info.tail_hints.has_img {
+        return None;
+    }
+    if info.settled_fences > 0
+        && (!S::code_block_actions(p, None, "").is_empty()
+            || info
+                .settled_fence_langs
+                .iter()
+                .any(|&lang| !S::code_block_actions(p, lang, "").is_empty()))
+    {
+        return None;
+    }
+
+    let settled = &src[..info.split];
+    let tail = &src[info.split..];
+    let table_doc_key = stream_key.map_or_else(
+        || {
+            let mut h = DefaultHasher::new();
+            (Rc::as_ptr(&s.media_store().markdown).addr(), part_scope).hash(&mut h);
+            h.finish()
+        },
+        |k| k.source_id,
+    );
+    let prefix_key = format!("{part_scope}-md-prefix");
+    let prefix_ver = {
+        let mut h = DefaultHasher::new();
+        (
+            (
+                p.theme,
+                p.generation,
+                p.dark,
+                p.forced,
+                p.readable,
+                opencode_ui::readability::stamp(),
+            ),
+            opencode_i18n::locale().id(),
+            crate::scroller::device_scale().to_bits(),
+            rune::text::font_epoch(),
+            (hover_none(), animate),
+            content_w().to_bits(),
+            (part_scope, S::reply_link_help_version()),
+        )
+            .hash(&mut h);
+        match stream_key {
+            Some(k) if k.len == src.len() => (1u8, k.source_id, k.epoch, info.split).hash(&mut h),
+            _ => (0u8, settled).hash(&mut h),
+        }
+        if info.settled_fences > 0 {
+            (
+                crate::genui::width(s).to_bits(),
+                crate::genui::diagram_width(s).to_bits(),
+                crate::diagram::shown_id(),
+                s.diagrams().hidden_in(settled),
+                (
+                    rune_kit::syntax::web_ready_generation(),
+                    rune_kit::mermaid::web_ready_generation(),
+                ),
+            )
+                .hash(&mut h);
+        }
+        h.finish()
+    };
+
+    let prefix_el = rune::memo(prefix_key.as_str(), prefix_ver, || {
+        markdown_styled_wrap_split::<S, (&[Range<usize>], rune_kit::Highlight)>(
+            p,
+            settled,
+            0.0,
+            false,
+            animate,
+            style.clone(),
+            Vec::new(),
+            Vec::new(),
+            None,
+            || None,
+            &[],
+            None,
+            None,
+            CodeWrap::scoped(part_scope),
+            Some(info.settled_hints),
+            None,
+            SplitMarkdownOpts {
+                table_key: Some(crate::table_fmt::TableCacheKey::new(
+                    table_doc_key,
+                    crate::table_fmt::StreamRole::Prefix,
+                )),
+                code_index_offset: 0,
+            },
+        )
+        .key(prefix_key.clone())
+    });
+
+    // Derive a tail-scoped verified `StreamSourceKey` sharing `source_id` so `VerifiedCache`
+    // reuses a single slot per streaming thought part and resets cleanly when `split` advances.
+    let tail_stream_key = stream_key.filter(|k| k.len == src.len()).map(|k| {
+        let mixed_epoch = k.epoch.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (info.split as u64);
+        rune_kit::markdown::StreamSourceKey::new(k.source_id, mixed_epoch, tail.len())
+    });
+    let tail_el = markdown_styled_wrap_split::<S, (&[Range<usize>], rune_kit::Highlight)>(
+        p,
+        tail,
+        reveal,
+        true,
+        animate,
+        style.clone(),
+        Vec::new(),
+        Vec::new(),
+        None,
+        || None,
+        &[],
+        info.tail_dir,
+        None,
+        CodeWrap::scoped(part_scope),
+        Some(info.tail_hints),
+        tail_stream_key,
+        SplitMarkdownOpts {
+            table_key: Some(crate::table_fmt::TableCacheKey::new(
+                table_doc_key,
+                crate::table_fmt::StreamRole::Tail,
+            )),
+            code_index_offset: info.settled_source_fences,
+        },
+    )
+    .key("md-tail");
+    let tail_el = if info.seam_mt > 0.0 {
+        tail_el.mt(info.seam_mt)
+    } else {
+        tail_el
+    };
+    Some(col().w_full().child(prefix_el).child(tail_el))
 }

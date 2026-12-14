@@ -337,10 +337,18 @@ fn wrap_scroll<S: 'static>(
 }
 
 fn row_matches_hash(st: &CodeDocState, n: u32) -> u64 {
+    if st.match_count() == 0 {
+        return 0;
+    }
+    let matches = st.line_matches(n);
+    if matches.is_empty() {
+        return 0;
+    }
     use std::hash::{Hash, Hasher};
     let mut h = std::hash::DefaultHasher::new();
-    st.line_matches(n).hash(&mut h);
-    h.finish()
+    matches.hash(&mut h);
+    let out = h.finish();
+    if out == 0 { 1 } else { out }
 }
 
 const PREINTERNED_LINE_KEYS: usize = 1024;
@@ -390,66 +398,51 @@ fn code_col_base(l: &CodeLook, st: &CodeDocState, n: u32) -> El {
     let truncated = lead_ell || trail_ell;
     let shaped = &raw[win_start..win_end];
     let cap = shaped.len();
-    let mut hl = st.highlights(n);
-    if truncated {
-        hl.retain_mut(|(r, _)| {
-            let a = r.start.max(win_start);
-            let b = r.end.min(win_end);
-            if a < b {
-                *r = (a - win_start)..(b - win_start);
-                true
-            } else {
-                false
-            }
-        });
-    }
     let src_key = StackKey::source_file(n);
     let has_visible_matches = if truncated {
         line_matches.iter().any(|(r, _)| r.start.max(win_start) < r.end.min(win_end))
     } else {
         !line_matches.is_empty()
     };
-    let mut code_txt = if !has_visible_matches
-        && let Some(cspans) = l.color_spans(cap, &hl, &[], None)
-    {
-        let (shown, mut cspans) = crate::expand_tabs_color_cow(shaped, cspans);
-        if truncated {
-            let buf = wrap_ellipses(&shown, lead_ell, trail_ell, &mut cspans, |out, shift| {
-                for sp in out.iter_mut() {
-                    sp.start = sp.start.saturating_add(shift);
-                    sp.end = sp.end.saturating_add(shift);
-                }
-                out.insert(0, rune::ColorSpan::new(0, shift, l.faint));
-            }, |out, a, b| out.push(rune::ColorSpan::new(a as u32, b as u32, l.faint)));
-            text(buf).color_spans_shared(Rc::from(cspans))
-        } else if cspans.is_empty() {
-            text(shown)
-        } else {
-            text(shown).color_spans_shared(Rc::from(cspans))
-        }
+    let fast_spans = (!truncated && !has_visible_matches && !shaped.contains('\t')).then(|| {
+        let chunk = st.chunk_of_pooled(n);
+        let off = (n.saturating_sub(1) % crate::CHUNK_LINES) as usize;
+        l.chunk_color_spans(chunk.as_deref(), off, cap)
+    }).flatten();
+    let mut code_txt = if let Some(cspans) = fast_spans {
+        if cspans.is_empty() { text(shaped) } else { text(shaped).color_spans_shared(cspans) }
     } else {
-        let match_bgs: Vec<(Range<usize>, Color)> = line_matches
-            .iter()
-            .filter_map(|(r, active)| {
+        let mut hl = st.highlights(n);
+        if truncated {
+            hl.retain_mut(|(r, _)| {
+                let (a, b) = (r.start.max(win_start), r.end.min(win_end));
+                if a < b { *r = (a - win_start)..(b - win_start); true } else { false }
+            });
+        }
+        if !has_visible_matches && let Some(cspans) = l.color_spans(cap, &hl, &[], None) {
+            let (shown, mut cspans) = crate::expand_tabs_color_cow(shaped, cspans);
+            if truncated {
+                let buf = wrap_ellipses(&shown, lead_ell, trail_ell, &mut cspans, |out, shift| {
+                    for sp in out.iter_mut() { sp.start = sp.start.saturating_add(shift); sp.end = sp.end.saturating_add(shift); }
+                    out.insert(0, rune::ColorSpan::new(0, shift, l.faint));
+                }, |out, a, b| out.push(rune::ColorSpan::new(a as u32, b as u32, l.faint)));
+                text(buf).color_spans_shared(Rc::from(cspans))
+            } else if cspans.is_empty() { text(shown) } else { text(shown).color_spans_shared(Rc::from(cspans)) }
+        } else {
+            let match_bgs: Vec<(Range<usize>, Color)> = line_matches.iter().filter_map(|(r, active)| {
                 let a = if truncated { r.start.max(win_start) } else { r.start };
                 let b = if truncated { r.end.min(win_end) } else { r.end };
                 (a < b).then(|| ((a - win_start)..(b - win_start), if *active { l.active_match_bg } else { l.match_bg }))
-            })
-            .collect();
-        let spans = l.spans(cap, &hl, &match_bgs, None);
-        let (shown, mut spans) = expand_tabs(shaped, spans);
-        let buf = if truncated {
-            wrap_ellipses(&shown, lead_ell, trail_ell, &mut spans, |out, shift| {
-                for sp in out.iter_mut() {
-                    sp.start = sp.start.saturating_add(shift);
-                    sp.end = sp.end.saturating_add(shift);
-                }
-                out.insert(0, rune::Span { color: Some(l.faint), ..rune::Span::new(0, shift as usize) });
-            }, |out, a, b| out.push(rune::Span { color: Some(l.faint), ..rune::Span::new(a, b) }))
-        } else {
-            shown
-        };
-        rich(buf, spans)
+            }).collect();
+            let (shown, mut spans) = expand_tabs(shaped, l.spans(cap, &hl, &match_bgs, None));
+            let buf = if truncated {
+                wrap_ellipses(&shown, lead_ell, trail_ell, &mut spans, |out, shift| {
+                    for sp in out.iter_mut() { sp.start = sp.start.saturating_add(shift); sp.end = sp.end.saturating_add(shift); }
+                    out.insert(0, rune::Span { color: Some(l.faint), ..rune::Span::new(0, shift as usize) });
+                }, |out, a, b| out.push(rune::Span { color: Some(l.faint), ..rune::Span::new(a, b) }))
+            } else { shown };
+            rich(buf, spans)
+        }
     };
     code_txt = code_txt
         .font(l.mono)

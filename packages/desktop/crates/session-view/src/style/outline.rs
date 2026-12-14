@@ -9,7 +9,7 @@ use rune_kit::Markdown;
 use super::{
     CODE_LINK, CodeLinks, HOVER_FADE, TRIGGER_INSET, ThoughtPart, UI, arrow, content_w, hover_none,
     markdown_style, mix_table_fmt_epoch,
-    reasoning::{THOUGHT, thought_font},
+    reasoning::{THOUGHT, thought_font, thought_height_hint_streaming},
     thought_height_hint,
 };
 use crate::focus::FocusExt;
@@ -66,10 +66,12 @@ pub(super) fn reasoning_header_meta(
                 .map(|took| format!("{thought_word} \u{00b7} {took}"))
         })
         .flatten();
-    let hint = if open {
-        thought_height_hint(parts)
-    } else {
+    let hint = if !open {
         0.0
+    } else if streaming || parts.iter().any(|part| part.streaming) {
+        thought_height_hint_streaming(parts)
+    } else {
+        thought_height_hint(parts)
     };
     ReasoningHeaderMeta {
         has_details,

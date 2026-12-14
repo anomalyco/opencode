@@ -2,6 +2,7 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
+use std::rc::Rc;
 
 use opencode_ui::palette::{Pal, kit};
 use rune::{Color, ColorSpan, Span, TextStyle};
@@ -152,6 +153,21 @@ impl CodeLook {
             out.push(ColorSpan::new(r.start as u32, r.end as u32, self.syntax.paint(*paint)));
         }
         Some(out)
+    }
+
+    /// Single-allocation `PackedSpan -> Rc<[ColorSpan]>` fast path for untabbed, untruncated
+    /// lines without background highlights or word-diff overrides (`None` falls back to full
+    /// [`Self::spans`] layering).
+    pub fn chunk_color_spans(
+        &self,
+        chunk: Option<&crate::HighlightChunk>,
+        offset: usize,
+        len: usize,
+    ) -> Option<Rc<[ColorSpan]>> {
+        match chunk {
+            Some(ch) => ch.line_color_spans(offset, len, &self.syntax),
+            None => Some(crate::highlight::empty_color_spans()),
+        }
     }
 
     /// `highlights` coloured, with `bgs` (word changes, find matches) under them: a Markdown

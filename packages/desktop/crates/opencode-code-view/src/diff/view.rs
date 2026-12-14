@@ -407,15 +407,26 @@ fn build_narrow_line<S: 'static>(
         .children(tint.map(|t| el().key("bar").absolute(0.0, 0.0).w(BAR_W).h_full().fill(t.bar)))
         .children(line_no.map(|n| text(fmt_u32(n, &mut num_buf)).font(l.mono).color(fg)));
     if let Some(at) = line_no.map(|n| LineRef::new(side, n)) { num = bind_narrow_drag(num, r.get_mut.clone(), r.notes.clone(), meta.file, idx, at, path.to_owned()); }
-    let hl = line_no.map_or_else(Default::default, |n| doc.line_highlights(meta.file, LineRef::new(side, n), line_text));
     let has_word_bgs = tint.is_some() && !changes.is_empty();
-    let mut ct = if !has_word_bgs && let Some(cspans) = l.color_spans(line_text.len(), &hl.runs, &[], None) {
-        let (shown, cspans) = crate::expand_tabs_color_cow(line_text, cspans);
-        if cspans.is_empty() { text(shown) } else { text(shown).color_spans_shared(Rc::from(cspans)) }
+    let fast_spans = (!has_word_bgs && !line_text.contains('\t')).then(|| match line_no {
+        Some(n) => {
+            let ch = doc.syntax.chunk_of(meta.file, side, n);
+            l.chunk_color_spans(ch.as_deref(), (n.saturating_sub(1) % crate::CHUNK_LINES) as usize, line_text.len())
+        }
+        None => Some(crate::highlight::empty_color_spans()),
+    }).flatten();
+    let mut ct = if let Some(cspans) = fast_spans {
+        if cspans.is_empty() { text(line_text) } else { text(line_text).color_spans_shared(cspans) }
     } else {
-        let bgs: Vec<_> = tint.map_or_else(Vec::new, |t| changes.iter().cloned().map(|rg| (rg, t.word)).collect());
-        let (shown, spans) = expand_tabs(line_text, l.spans(line_text.len(), &hl.runs, &bgs, tint.map(|t| (t.word, t.word_text))));
-        rich(shown, spans)
+        let hl = line_no.map_or_else(Default::default, |n| doc.line_highlights(meta.file, LineRef::new(side, n), line_text));
+        if !has_word_bgs && let Some(cspans) = l.color_spans(line_text.len(), &hl.runs, &[], None) {
+            let (shown, cspans) = crate::expand_tabs_color_cow(line_text, cspans);
+            if cspans.is_empty() { text(shown) } else { text(shown).color_spans_shared(Rc::from(cspans)) }
+        } else {
+            let bgs: Vec<_> = tint.map_or_else(Vec::new, |t| changes.iter().cloned().map(|rg| (rg, t.word)).collect());
+            let (shown, spans) = expand_tabs(line_text, l.spans(line_text.len(), &hl.runs, &bgs, tint.map(|t| (t.word, t.word_text))));
+            rich(shown, spans)
+        }
     }.font(l.mono).color(l.plain).span_radius(3.0).selectable(true).selection_color(l.selection);
     let wrap = doc.wrap();
     ct = if wrap { ct.w_full().wrap_anywhere() } else { ct.single_line() };

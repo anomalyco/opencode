@@ -24,7 +24,7 @@ mod row_height;
 mod span;
 mod spec;
 mod stamp_cache;
-mod stream_prefix;
+pub(crate) mod stream_prefix;
 pub mod tail;
 mod tls;
 mod turn_cache;

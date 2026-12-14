@@ -64,15 +64,15 @@ struct SplitCandidate {
     settled_has_rtl: bool,
 }
 
-pub(super) struct StreamSplit<'a> {
-    pub(super) split: usize,
-    pub(super) seam_mt: f32,
-    pub(super) settled_fences: usize,
-    pub(super) settled_source_fences: usize,
-    pub(super) settled_fence_langs: Vec<Option<&'a str>>,
-    pub(super) settled_hints: MarkdownHints,
-    pub(super) tail_hints: MarkdownHints,
-    pub(super) tail_dir: Option<rune::Direction>,
+pub(crate) struct StreamSplit<'a> {
+    pub(crate) split: usize,
+    pub(crate) seam_mt: f32,
+    pub(crate) settled_fences: usize,
+    pub(crate) settled_source_fences: usize,
+    pub(crate) settled_fence_langs: Vec<Option<&'a str>>,
+    pub(crate) settled_hints: MarkdownHints,
+    pub(crate) tail_hints: MarkdownHints,
+    pub(crate) tail_dir: Option<rune::Direction>,
 }
 
 #[inline]
@@ -463,7 +463,11 @@ impl Cursor {
     }
 
     fn open_fence(&mut self, line_start: usize, line: &str, ch: u8, len: usize, lang: Option<&str>, owner: FenceOwner) -> Option<()> {
-        if lang.is_some_and(|l| l.eq_ignore_ascii_case("mermaid") || l.contains(['&', '\\'])) { return None; }
+        if lang.is_some_and(|l| {
+            l.eq_ignore_ascii_case("mermaid") || l.eq_ignore_ascii_case("math")
+                || l.eq_ignore_ascii_case("latex") || l.eq_ignore_ascii_case("tex")
+                || l.contains(['&', '\\'])
+        }) { return None; }
         self.state = ScanState::InFence { ch, len, lang: lang_range(line_start, line, lang), owner };
         self.saw_blank = false;
         self.prev_bottom = Some(BlockKind::Code);
@@ -520,14 +524,10 @@ impl Cursor {
         // or container-nested) can resolve links across the whole document.
         if line.contains("]:") { return None; }
         // Display math delimiters and CommonMark §4.6 HTML blocks fall back cleanly to single-pass.
-        if line.contains("$$")
-            || line.contains("\\[")
-            || rest.trim_end_matches([' ', '\t']) == "$"
-            || (scan_missing && line.contains("\\("))
+        if line.contains("$$") || line.contains("\\[") || rest.trim_end_matches([' ', '\t']) == "$"
+            || (scan_missing && (line.contains("\\(") || line.as_bytes().contains(&b'$')))
             || (indent <= 3 && starts_with_html_block(rest))
-        {
-            return None;
-        }
+        { return None; }
 
         // Indented lines (4+ columns): allow nested list items and list-scoped fenced code blocks
         // whose indent sits inside the active list item, bailing on indented code blocks.
@@ -702,6 +702,12 @@ impl Cursor {
     }
 }
 
+/// Incremental settled-prefix split lookup for streaming reasoning Markdown (`style::reasoning`).
+pub(crate) fn find_split<'a>(src: &'a str, stream_key: Option<StreamSourceKey>) -> Option<StreamSplit<'a>> {
+    let epoch = stream_key.filter(|k| k.len == src.len()).map(|k| k.epoch);
+    super::row_height::with_reply(epoch, src.len(), |reply| reply.split.find(src, true))
+}
+
 /// Attempts to render a streaming Markdown reply as a memoized settled prefix plus an active
 /// trailing block. Returns `None` whenever single-pass rendering is required.
 #[allow(clippy::too_many_arguments)]
@@ -726,12 +732,9 @@ pub(super) fn try_render_split<S: TimelineHost>(
         reply.split.find(src, scan.is_none())
     })?;
     if info.settled_hints.has_img && info.tail_hints.has_img { return None; }
-    if info.settled_fences > 0
-        && (!S::code_block_actions(p, None, "").is_empty()
-            || info.settled_fence_langs.iter().any(|&lang| !S::code_block_actions(p, lang, "").is_empty()))
-    {
-        return None;
-    }
+    if info.settled_fences > 0 && (!S::code_block_actions(p, None, "").is_empty()
+        || info.settled_fence_langs.iter().any(|&lang| !S::code_block_actions(p, lang, "").is_empty()))
+    { return None; }
 
     let copied = crate::copied::current(s);
     let settled = &src[..info.split];
@@ -739,8 +742,7 @@ pub(super) fn try_render_split<S: TimelineHost>(
     let overflow_frame = bool_code_ov.then(|| crate::genui::column_frame_key(s)).flatten();
     let table_doc_key = stream_key.map(|k| k.source_id).unwrap_or_else(|| {
         let mut h = DefaultHasher::new();
-        Rc::as_ptr(&s.media_store().markdown).addr().hash(&mut h);
-        row_key.hash(&mut h);
+        (Rc::as_ptr(&s.media_store().markdown).addr(), row_key).hash(&mut h);
         h.finish()
     });
     let prefix_key = format!("{row_key}-md-prefix");
@@ -758,13 +760,9 @@ pub(super) fn try_render_split<S: TimelineHost>(
             _ => (0u8, settled).hash(&mut h),
         }
         if info.settled_fences > 0 {
-            (
-                crate::copied::stamp(s), s.wrap_code_blocks(),
-                super::group_hash::code_wrap_stamp(s.code_wrap_overrides(), row_key),
-                crate::genui::width(s).to_bits(), crate::genui::diagram_width(s).to_bits(),
-                crate::diagram::shown_id(), s.diagrams().hidden_in(settled),
-                (rune_kit::syntax::web_ready_generation(), rune_kit::mermaid::web_ready_generation()),
-            ).hash(&mut h);
+            (crate::copied::stamp(s), s.wrap_code_blocks(), super::group_hash::code_wrap_stamp(s.code_wrap_overrides(), row_key),
+                crate::genui::width(s).to_bits(), crate::genui::diagram_width(s).to_bits(), crate::diagram::shown_id(), s.diagrams().hidden_in(settled),
+                (rune_kit::syntax::web_ready_generation(), rune_kit::mermaid::web_ready_generation())).hash(&mut h);
         }
         if info.settled_hints.has_img || info.settled_hints.has_link {
             let m = s.media_store();
