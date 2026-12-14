@@ -43,9 +43,11 @@ pub(crate) fn draft_handoff(s: &App, panel: El) -> El {
         && rune::Tracked::untracked(&s.queue.starts).header_launching(id)
         && super::composer::composer_launch_token(s).is_some()
     {
-        panel
-            .child_exit(Transition::offset(0.0, 8.0).combined(Transition::opacity()))
-            .child_exit_motion(Curve::tween(0.075, Easing::EXIT))
+        // The tray clears first. A broad feather passes up through the wordmark
+        // as the whole page drifts down and slightly across, under the prompt.
+        let mut exit = Transition::offset(1.5, 6.0).combined(Transition::opacity());
+        exit.removal.reveal = Some(rune::Reveal { edge: rune::Edge::Top, feather: 288.0 });
+        panel.child_exit(exit).child_exit_motion(Curve::tween(0.14, Easing::LINEAR))
     } else {
         panel
     }

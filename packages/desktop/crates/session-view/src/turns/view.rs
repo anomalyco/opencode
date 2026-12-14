@@ -63,7 +63,9 @@ pub fn group<S: TimelineHost>(
     extra_after: &std::collections::HashSet<&str>,
 ) -> El {
     if steps.iter().all(|st| matches!(st, Step::Thought { .. })) {
-        return thoughts_in_row(s, p, steps, &[], live, false, fade, crate::style::sticky_top(), Some(key));
+        // Match the live thought row's outer padding slot, keeping the keyed header in place.
+        let inner = thoughts_in_row(s, p, steps, &[], live, false, fade, crate::style::sticky_top(), Some(key));
+        return col().w_full().child(inner);
     }
     if steps.iter().all(is_work) {
         let work = activity::work_events(steps);
