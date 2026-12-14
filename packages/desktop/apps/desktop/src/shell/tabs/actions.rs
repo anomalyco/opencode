@@ -377,16 +377,22 @@ impl App {
         for id in stale { self.dispose_empty_draft_state(id); }
     }
 
+    pub(crate) fn new_draft_tab(&mut self, tx: &mut Tx) {
+        *self.opening = None;
+        self.open_draft_tab();
+        crate::view::sidebar::rows::start_at_top(self, tx);
+    }
+
     /// Adds a "New session" draft tab in the last folder picked and shows it (`newDraft`).
     ///
     /// In session-list layouts (`uses_drafts_section`), where inactive empty drafts are omitted
     /// from the sidebar, reuses an already-active empty draft on the active server and prunes stale
     /// empty drafts so repeated "New session" clicks never accumulate hidden empty tabs.
-    pub(crate) fn open_draft_tab(&mut self) -> String {
+    pub(crate) fn open_draft_tab(&mut self) {
         self.clear_header_launch();
         let dir = (*self.default_dir).clone();
         let here = crate::servers::runtime::active(self).clone();
-        let reused = self.uses_drafts_section().then(|| {
+        let reused = self.uses_drafts_section() && {
             let current_empty = match &*self.route {
                 Route::Draft(id) if !self.draft_has_content(id) => {
                     self.tabs.iter().find(|t| t.is_draft() && t.id == *id && t.server == here).map(|t| t.id.clone())
@@ -394,21 +400,20 @@ impl App {
                 _ => None,
             };
             self.prune_empty_drafts(current_empty.as_deref());
-            if let Some(id) = current_empty {
-                if let Some(tab) = self.tabs.iter_mut().find(|t| t.is_draft() && t.id == id) && tab.directory != dir {
-                    tab.directory.clone_from(&dir);
-                    self.forget_new_worktree();
-                }
-                return Some(id);
+            if let Some(id) = current_empty.as_deref()
+                && let Some(tab) = self.tabs.iter_mut().find(|t| t.is_draft() && t.id == id)
+                && tab.directory != dir
+            {
+                tab.directory.clone_from(&dir);
+                self.forget_new_worktree();
             }
-            None
-        }).flatten();
-        let id = reused.unwrap_or_else(|| {
+            current_empty.is_some()
+        };
+        if !reused {
             let id = tabs::draft_id();
             self.tabs.push(Tab::draft(id.clone(), dir.clone()));
-            *self.route = Route::Draft(id.clone());
-            id
-        });
+            *self.route = Route::Draft(id);
+        }
         let _ = self.show_draft();
         self.apply_default_destination();
         // Official's `LocationProvider` (`workspaces/location.tsx:63-64`) resolves the draft's
@@ -418,7 +423,6 @@ impl App {
         }
         self.composer.focused = self.fixture_run.stage.is_none() && !session_view::style::touch_controls();
         self.save_tabs();
-        id
     }
 
     /// Shows tab `key` (`tab_at`): a session tab opens its session, a draft tab its new-session
@@ -472,7 +476,7 @@ impl App {
 
     /// The draft the open page shows becomes session `id`'s tab, in its place (Desktop's
     /// `prepareSession`). The draft's id, or None when no draft is open.
-    pub(crate) fn promote_draft(&mut self, id: &str, directory: &str) -> Option<String> {
+    pub(crate) fn promote_draft(&mut self, id: &str, directory: &str, tx: &mut Tx) -> Option<String> {
         let Route::Draft(draft) = (*self.route).clone() else { return None };
         let idx = self.tabs.iter().position(|t| t.id == draft)?;
         if self.tab_layout() == crate::layout_state::TabLayout::Inbox {
@@ -481,6 +485,7 @@ impl App {
         } else {
             self.tabs[idx] = Tab::session(id, "", directory);
         }
+        crate::view::sidebar::rows::start_at_top(self, tx);
         self.promote_draft_blobs(&draft, id);
         self.forget_draft_history(&draft);
         self.save_tabs();

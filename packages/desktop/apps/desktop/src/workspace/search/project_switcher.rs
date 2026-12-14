@@ -48,8 +48,7 @@ impl ProjectSwitcherHost for App {
     }
 
     fn open_draft_tab(&mut self, tx: &mut Tx) {
-        let draft_id = App::open_draft_tab(self);
-        crate::shell::navigation::list::reveal_draft(self, &draft_id, tx);
+        self.new_draft_tab(tx);
     }
 
     fn set_composer_focused(&mut self, focused: bool) {

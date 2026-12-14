@@ -82,7 +82,7 @@ impl App {
     /// Prepares session `id`'s provisional metadata and promotes the open draft tab before
     /// registering the start in `queue.starts` and routing to it via `open_with(KeepMotion)`.
     /// Returns the draft's id, or None when no draft showed.
-    fn prepare_start(&mut self, id: &str, directory: &str) -> Option<String> {
+    fn prepare_start(&mut self, id: &str, directory: &str, tx: &mut Tx) -> Option<String> {
         let draft_route = match &*self.route {
             Route::Draft(d) => Some(d.clone()),
             _ => None,
@@ -107,7 +107,7 @@ impl App {
         info.project = self.project_for_session(&info).map(|p| opencode_kit::model::intern_project(&p.id)).unwrap_or_default();
         self.sessions.insert(0, info);
         // The draft's tab becomes the session's, where it stands.
-        let draft = self.promote_draft(id, directory);
+        let draft = self.promote_draft(id, directory, tx);
         if let Some(tok) = draft.as_deref().or(draft_route.as_deref()) {
             let header_view_run = session_view::TimelineHost::smooth_timeline(self)
                 .then(|| self.view_runs());
@@ -120,7 +120,7 @@ impl App {
     /// live one waits for the server's answer to the write already sent.
     pub(crate) fn start(&mut self, id: &str, tx: &mut Tx) {
         let directory = self.draft_dir().to_owned();
-        let draft = self.prepare_start(id, &directory);
+        let draft = self.prepare_start(id, &directory, tx);
         if self.live() {
             let held = self.unsent.latest_for_session(id).map(|pid| Held { id: pid.to_owned() });
             let now = *self.clock;
@@ -146,7 +146,7 @@ impl App {
             if !self.enqueue_prompt(sent, Write::StartAs { session: id.to_owned(), directory: directory.clone(), prompt }) {
                 return false;
             }
-            let draft = self.prepare_start(id, &directory);
+            let draft = self.prepare_start(id, &directory, tx);
             let now = *self.clock;
             let _ = self.queue.starts.step(id, Event::BeginCreating { directory, draft, held: Some(held), now });
             self.open_with(id, crate::session::meta::open::OpenCommit::KeepMotion, tx);
@@ -159,7 +159,7 @@ impl App {
             Place::Existing(d) => Write::StartAs { session: id.to_owned(), directory: d.clone(), prompt },
         };
         if !self.enqueue_prepared(sent, write) { return false; }
-        let draft = self.prepare_start(id, &directory);
+        let draft = self.prepare_start(id, &directory, tx);
         let now = *self.clock;
         // Register in `queue.starts` before `open_with` so its pending-start guard skips
         // server reads while the worktree or MCP setup is still running.
