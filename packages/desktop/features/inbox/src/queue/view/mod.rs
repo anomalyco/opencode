@@ -192,10 +192,10 @@ pub fn panel<H: QueueHost + 'static>(host: &H, p: &Pal, session: &str, busy: boo
             .key("queue-list")
             .w_full()
             .growth(rune::GrowthSpec::default())
-            .virtual_rows(
+            .virtual_rows_key_with(
                 n,
                 ROW_H,
-                move |_: &H, k| keys[k].clone().into(),
+                move |_: &H, k, emit| emit(&keys[k]),
                 move |s: &H, k| el().w_full().child(queue_row::<H>(&pal, &session_id, &rows[k], &ids, row_state(s, &session_id, &rows[k], k, busy))),
             )
             .virtual_rows_version(version)

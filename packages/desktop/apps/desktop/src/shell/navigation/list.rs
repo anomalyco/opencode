@@ -377,10 +377,10 @@ pub fn view(s: &App, p: &Pal) -> El {
             .w_full()
             .pb(8.0)
             .growth(rune::GrowthSpec::default())
-            .virtual_rows(
+            .virtual_rows_key_with(
                 n,
                 estimate,
-                move |_: &App, i| line_vkey(&keys_view, keys_lines[i]).to_owned().into(),
+                move |_: &App, i, emit| emit(line_vkey(&keys_view, keys_lines[i])),
                 move |s: &App, i| {
                     let line = built_lines[i];
                     let above = space_above(&built_view, &built_lines, i);

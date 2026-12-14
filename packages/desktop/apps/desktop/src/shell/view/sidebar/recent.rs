@@ -490,15 +490,22 @@ struct GroupHeader {
 /// Virtualized session list inside `recent-scroll` (using Rune's native `.virtual_rows`, matching
 /// `inbox.rs`): windows against `recent-scroll` directly using real measured row heights and
 /// scroll anchoring, avoiding nested `TabStrip` scrollers and their viewport-offset band bug.
-fn virtual_list(
-    p: &Pal,
-    list_key: &'static str,
-    here: opencode_kit::servers::ServerKey,
-    lines: Vec<RecentLine<GroupHeader>>,
-    consolidated: bool,
-    hide_avatars: bool,
-    estimate: f32,
-) -> El {
+fn emit_recent_key(line: &RecentLine<GroupHeader>, emit: &mut dyn FnMut(&str)) {
+    match line {
+        RecentLine::Session { vkey, .. } => emit(vkey),
+        RecentLine::More => emit("rg-more"),
+        h @ RecentLine::Header { key, .. } => {
+            let mut b = [0u8; 128];
+            if let Some(d) = 8usize.checked_add(key.len()).and_then(|e| b.get_mut(8..e)) {
+                d.copy_from_slice(key.as_bytes()); b[..8].copy_from_slice(b"rg-head-");
+                if let Ok(s) = std::str::from_utf8(&b[..8 + key.len()]) { emit(s); return; }
+            }
+            emit(&h.key());
+        }
+    }
+}
+
+fn virtual_list(p: &Pal, list_key: &'static str, here: opencode_kit::servers::ServerKey, lines: Vec<RecentLine<GroupHeader>>, consolidated: bool, hide_avatars: bool, estimate: f32) -> El {
     let n = lines.len();
     let version = super::rows::recent_lines_version(&lines);
     let lines = Rc::new(lines);
@@ -510,10 +517,10 @@ fn virtual_list(
         .focus_group()
         .w_full()
         .growth(rune::GrowthSpec::default())
-        .virtual_rows(
+        .virtual_rows_key_with(
             n,
             estimate,
-            move |_: &App, i| keys[i].key().into(),
+            move |_: &App, i, emit| emit_recent_key(&keys[i], emit),
             move |s: &App, i| {
                 let above = super::rows::recent_space_above(&built, i);
                 let child = match &built[i] {
