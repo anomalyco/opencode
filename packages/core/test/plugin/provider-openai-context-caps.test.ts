@@ -85,17 +85,18 @@ describe("ClaudeContextCapsPlugin", () => {
   it.effect("caps 1M Claude models from any provider and leaves smaller windows alone", () =>
     Effect.gen(function* () {
       const catalog = yield* Provider.Service
-      const models: [string, string, string, number][] = [
+      const models: [string, string, string, number, number?][] = [
         ["anthropic", "claude-opus-5-5", "claude-opus", 1_000_000],
         ["openrouter", "anthropic/claude-sonnet-5", "claude-sonnet", 1_000_000],
         ["anthropic", "claude-haiku-5", "claude-haiku", 200_000],
+        ["anthropic", "claude-sonnet-5", "claude-sonnet", 1_000_000, 400_000],
         ["openrouter", "google/gemini-4-neon", "gemini", 1_000_000],
       ]
       yield* catalog.transform((catalog) => {
-        for (const [providerID, id, family, context] of models)
+        for (const [providerID, id, family, context, input] of models)
           catalog.models.update(Provider.ID.make(providerID), Model.ID.make(id), (model) => {
             model.family = Model.Family.make(family)
-            model.limit = { context, output: 64_000 }
+            model.limit = { context, input, output: 64_000 }
           })
       })
       const plugin = yield* Plugin.Service
@@ -110,6 +111,7 @@ describe("ClaudeContextCapsPlugin", () => {
         capped,
         capped,
         { context: 200_000, output: 64_000 },
+        { context: 1_000_000, input: 400_000, output: 64_000 },
         { context: 1_000_000, output: 64_000 },
       ])
       expect(SessionCompaction.calculateCeiling(capped, undefined)).toBe(367_200)

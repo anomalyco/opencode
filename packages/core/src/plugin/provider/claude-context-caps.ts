@@ -1,5 +1,6 @@
 import { define } from "@opencode/plugin/effect/plugin"
 import { Effect } from "effect"
+import { SessionCompaction } from "../../session/compaction.js"
 import type { PluginInternal } from "../internal.js"
 
 // Claude models with a 1M window accept all of it, but every step resends the whole conversation and Anthropic bills
@@ -15,7 +16,7 @@ export const ClaudeContextCapsPlugin = define({
     yield* ctx.model.transform((models) => {
       for (const item of models.provider.list())
         for (const model of item.models.values()) {
-          if (!model.family?.startsWith("claude") || model.limit.context <= context) continue
+          if (!model.family?.startsWith("claude") || SessionCompaction.inputWindow(model.limit) <= context) continue
           models.update(item.provider.id, model.id, (draft) => {
             draft.limit = { ...draft.limit, context }
           })
