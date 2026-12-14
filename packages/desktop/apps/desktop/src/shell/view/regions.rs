@@ -108,8 +108,7 @@ pub(super) fn automations_region(s: &App, p: &Pal, panel_sz: [f32; 2]) -> El {
     let inputs = (
         shell_region_stamp(p),
         [panel_sz[0].to_bits(), panel_sz[1].to_bits()],
-        ["automations-list-scroll", "automations-detail-scroll", "auto-failure-output"]
-            .map(|k| session_view::scroller::gutter(k) > 0.0),
+        session_view::scroller::gutter("auto-failure-output") > 0.0,
     );
     rune::region_with("automations-panel", inputs, || crate::automations::view::page(s, p, panel_sz))
 }
