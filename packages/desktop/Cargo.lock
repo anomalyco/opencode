@@ -1752,24 +1752,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "image"
-version = "0.25.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "85ab80394333c02fe689eaf900ab500fbd0c2213da414687ebf995a65d5a6104"
-dependencies = [
- "bytemuck",
- "byteorder-lite",
- "color_quant",
- "gif",
- "image-webp",
- "moxcms",
- "num-traits",
- "png",
- "zune-core",
- "zune-jpeg",
-]
-
-[[package]]
 name = "image-webp"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1925,6 +1907,12 @@ dependencies = [
  "getrandom 0.4.3",
  "libc",
 ]
+
+[[package]]
+name = "jpeg-encoder"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b454d911ac55068f53495488d8ccd0646eaa540c033a28ee15b07838afafb01f"
 
 [[package]]
 name = "js-sys"
@@ -2643,7 +2631,7 @@ dependencies = [
  "getrandom 0.4.3",
  "harness-log",
  "hex-client",
- "image",
+ "jpeg-encoder",
  "js-sys",
  "libc",
  "mimalloc",
@@ -2689,6 +2677,7 @@ dependencies = [
  "opencode-servers",
  "opencode-storage",
  "opencode-ui",
+ "png",
  "procwatch",
  "project-icon",
  "rqrr",
@@ -2718,6 +2707,8 @@ dependencies = [
  "web-sys",
  "win-install",
  "windows-sys 0.61.2",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -2759,7 +2750,6 @@ dependencies = [
 name = "opencode-feature-composer-input"
 version = "0.0.1"
 dependencies = [
- "image",
  "opencode-i18n",
  "opencode-kernel",
  "opencode-kit",
@@ -4013,10 +4003,11 @@ checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 name = "project-icon"
 version = "0.0.1"
 dependencies = [
- "image",
  "opencode-kit",
  "rune",
  "serde_json",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -5391,7 +5382,6 @@ version = "0.0.1"
 dependencies = [
  "browser-policy",
  "harness-log",
- "image",
  "opencode-i18n",
  "opencode-kit",
  "opencode-runtime",
@@ -5456,7 +5446,7 @@ version = "1.4.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c4db69cba1110affc0e9f7bcd48bbf87b3f4fc7c61fc9155afd4c469eb3d6c1b"
 dependencies = [
- "errno 0.2.8",
+ "errno 0.3.14",
  "libc",
 ]
 

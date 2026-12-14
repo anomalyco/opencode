@@ -683,23 +683,18 @@ fn run(cache: &ImageCache, job: &Job) -> Option<(Key, Option<Shown>)> {
                 #[cfg(not(target_arch = "wasm32"))]
                 {
                     // Desktop's `<img>` fills the tile as it is (`object-fit: cover`), never trimmed or
-                    // set small on a plate as a found repo icon is. Pre-crop/downscale before `Buf`
-                    // (16 B/px f32) so a 4K server icon never spikes hundreds of megabytes for a 64 px tile.
-                    if let Ok(mut reader) = image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format() {
-                        let mut limits = image::Limits::default();
-                        limits.max_image_width = Some(4096);
-                        limits.max_image_height = Some(4096);
-                        limits.max_alloc = Some(64 * 1024 * 1024);
-                        reader.limits(limits);
-                        if let Ok(icon) = reader.decode() {
-                            let rgba = if icon.width().max(icon.height()) > PX * 4 {
-                                icon.resize_to_fill(PX * 2, PX * 2, image::imageops::FilterType::Triangle).into_rgba8()
-                            } else {
-                                icon.into_rgba8()
-                            };
-                            let buf = Buf::from_rgba8(&rgba).cover();
-                            return Some((key, Some(raster(cache, buf, false))));
-                        }
+                    // set small on a plate as a found repo icon is. Decode and cover-crop directly to
+                    // `PX` through Rune's bounded raster pipeline so a 4K server icon never allocates
+                    // a full-size 16 B/px f32 `Buf`.
+                    let limits = rune::ImageLimits::new()
+                        .with_max_source_side(4096)
+                        .with_max_source_alloc(64 * 1024 * 1024)
+                        .with_max_side(4096)
+                        .with_max_alloc(64 * 1024 * 1024);
+                    if let Ok(rgba) = rune::raster_rgba_cover(&bytes, PX, limits) {
+                        let image = cache.rgba(PX, PX, rgba.as_slice());
+                        let src = Arc::new(RgbaImage::from_raw(PX, PX, rgba).unwrap_or_else(|| RgbaImage::new(PX, PX)));
+                        return Some((key, Some(Shown::Tile(image, src))));
                     }
                 }
                 #[cfg(target_arch = "wasm32")]

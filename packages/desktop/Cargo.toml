@@ -172,8 +172,6 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.parley_engine]
 opt-level = 3
-[profile.dev.package.image]
-opt-level = 3
 [profile.dev.package.flate2]
 opt-level = 3
 [profile.dev.package.crc32fast]
