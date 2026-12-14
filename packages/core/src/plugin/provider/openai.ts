@@ -372,9 +372,9 @@ export const OpenAIPlugin = define({
     const syncPersistent = (sessionID: Session.ID) =>
       Effect.gen(function* () {
         const session = yield* ctx.session.get({ sessionID })
-        // The default agent comes first, and it also stands in for one that no longer exists.
+        // The default agent comes first.
         const agents = session.model ? [] : (yield* ctx.agent.list()).data
-        const agent = agents.find((item) => item.id === session.agent) ?? agents[0]
+        const agent = session.agent === undefined ? agents[0] : agents.find((item) => item.id === session.agent)
         const active = isPersistent(session.model ?? agent?.model)
         const entries = yield* ctx.session.instructions.entry.list({ sessionID })
         const present = entries.some((entry) => entry.key === PERSISTENT_KEY)
