@@ -1,3 +1,4 @@
+import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
 import { ConfigIdentityPlugin } from "@opencode/core/config/plugin/identity"
 import { ConfigProviderPlugin } from "@opencode/core/config/plugin/provider"
@@ -9,9 +10,11 @@ import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { LiteLLMPlugin } from "@opencode/core/plugin/provider/litellm"
 import { Provider } from "@opencode/core/provider"
-import { Document, Info } from "@opencode/schema/config"
+import { WebSearch } from "@opencode/core/websearch"
+import { Document, Event, Info } from "@opencode/schema/config"
 import { describe, expect } from "bun:test"
 import { Clock, Effect, Schema } from "effect"
+import { HttpClientError } from "effect/http"
 import { TestClock } from "effect/testing"
 import captured from "../fixture/litellm.json"
 import { withEnv } from "../fixture/env"
@@ -29,6 +32,7 @@ const unset = {
   LITELLM_PROXY_API_KEY: undefined,
   LITELLM_BASE_URL: undefined,
   LITELLM_PROXY_URL: undefined,
+  LITELLM_SEARCH_TOOL: undefined,
 }
 
 // A LiteLLM proxy with a master key: model routes answer 401 without a key it issued. The sign-in endpoints answer as
@@ -38,12 +42,15 @@ const proxy = Effect.acquireRelease(
     const state = {
       info: captured.model_info as unknown,
       infoStatus: 200,
+      searchResponse: { results: [] } as unknown,
+      searchStatus: 200,
       refusal: undefined as string | undefined,
       challenge: "",
       redirect: "",
       generation: 0,
       live: { access: "", refresh: "" },
       requests: [] as { readonly path: string; readonly headers: Headers }[],
+      searchRequests: [] as { readonly path: string; readonly headers: Headers; readonly body: unknown }[],
       refreshes: [] as Record<string, string>[],
       revoked: [] as Record<string, string>[],
     }
@@ -112,6 +119,10 @@ const proxy = Effect.acquireRelease(
         if (url.pathname === "/team/info") return Response.json({ team_info: { team_alias: "Payments" } })
         if (url.pathname === "/v1/model/info") return Response.json(state.info, { status: state.infoStatus })
         if (url.pathname === "/v1/models") return Response.json(captured.models)
+        if (request.method === "POST" && url.pathname.startsWith("/v1/search/")) {
+          state.searchRequests.push({ path: url.pathname, headers: request.headers, body: await request.json() })
+          return Response.json(state.searchResponse, { status: state.searchStatus })
+        }
         return new Response(null, { status: 404 })
       },
     })
@@ -508,6 +519,159 @@ describe("LiteLLMPlugin", () => {
             "LiteLLM refused to renew your sign-in (the user is no longer a member of the team this grant was issued for). Sign in with LiteLLM again.",
         })
         expect(yield* modelIDs).toEqual(["bare-custom", "claude-sonnet", "stub-chat"])
+      }),
+    ),
+  )
+
+  it.effect("does not register a web search provider when searchTool is unset", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const litellm = yield* proxy
+        const websearch = yield* WebSearch.Service
+        yield* configure({ litellm: { settings: { baseURL: litellm.origin, apiKey: "sk-key" } } })
+        yield* install()
+
+        expect(yield* websearch.providers()).toEqual([])
+      }),
+    ),
+  )
+
+  it.effect("registers web search from settings.searchTool or LITELLM_SEARCH_TOOL without setting it as default", () =>
+    withEnv({ ...unset, LITELLM_SEARCH_TOOL: "  env-search  " }, () =>
+      Effect.gen(function* () {
+        const litellm = yield* proxy
+        const websearch = yield* WebSearch.Service
+        yield* configure({ litellm: { settings: { baseURL: litellm.origin, apiKey: "sk-key" } } })
+        yield* install()
+
+        expect(yield* websearch.providers()).toEqual([{ id: WebSearch.ID.make("litellm"), name: "LiteLLM" }])
+        expect(yield* websearch.default()).toBeUndefined()
+
+        yield* websearch.query({ query: "env tool check", providerID: WebSearch.ID.make("litellm") })
+        expect(litellm.state.searchRequests[0]?.path).toBe("/v1/search/env-search")
+      }),
+    ),
+  )
+
+  it.effect("queries POST /v1/search/<encodedTool> with auth, custom headers, and maps results", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const litellm = yield* proxy
+        const websearch = yield* WebSearch.Service
+        litellm.state.searchResponse = {
+          results: [
+            {
+              url: "https://example.com/1",
+              title: "First Result",
+              snippet: "Relevant snippet",
+              date: "2026-03-01T12:00:00.000Z",
+              last_updated: "2026-03-02T00:00:00.000Z",
+            },
+            {
+              url: "https://example.com/2",
+              title: "",
+              snippet: null,
+              date: null,
+              last_updated: "2026-03-05T00:00:00.000Z",
+            },
+            {
+              url: "https://example.com/3",
+              title: null,
+              snippet: "Fallback only",
+              date: "not-a-date",
+            },
+          ],
+        }
+        yield* configure({
+          litellm: {
+            headers: { "x-team": "platform" },
+            settings: { baseURL: `${litellm.origin}/v1/`, apiKey: "sk-key", searchTool: "team/web search" },
+          },
+        })
+        yield* install()
+        yield* installConfig()
+
+        const response = yield* websearch.query({
+          query: "opencode litellm",
+          providerID: WebSearch.ID.make("litellm"),
+        })
+
+        expect(litellm.state.searchRequests).toHaveLength(1)
+        const req = litellm.state.searchRequests[0]
+        expect(req?.path).toBe("/v1/search/team%2Fweb%20search")
+        expect(req?.body).toEqual({ query: "opencode litellm", max_results: 8 })
+        expect(req?.headers.get("authorization")).toBe("Bearer sk-key")
+        expect(req?.headers.get("x-team")).toBe("platform")
+        expect(req?.headers.get("accept")).toContain("application/json")
+
+        expect(response.providerID).toBe(WebSearch.ID.make("litellm"))
+        expect(response.results).toEqual([
+          {
+            url: "https://example.com/1",
+            title: "First Result",
+            content: "Relevant snippet",
+            time: { published: Date.parse("2026-03-01T12:00:00.000Z") },
+          },
+          {
+            url: "https://example.com/2",
+            time: { published: Date.parse("2026-03-05T00:00:00.000Z") },
+          },
+          {
+            url: "https://example.com/3",
+            content: "Fallback only",
+            time: {},
+          },
+        ])
+      }),
+    ),
+  )
+
+  it.effect("propagates HTTP 429 errors from LiteLLM web search", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const litellm = yield* proxy
+        const websearch = yield* WebSearch.Service
+        litellm.state.searchStatus = 429
+        litellm.state.searchResponse = { error: { message: "Rate limit exceeded" } }
+        yield* configure({
+          litellm: { settings: { baseURL: litellm.origin, apiKey: "sk-key", searchTool: "perplexity" } },
+        })
+        yield* install()
+
+        const error = yield* websearch
+          .query({ query: "rate limited", providerID: WebSearch.ID.make("litellm") })
+          .pipe(Effect.flip)
+        expect(error).toBeInstanceOf(WebSearch.RequestError)
+        if (!(error instanceof WebSearch.RequestError)) return
+        expect(HttpClientError.isHttpClientError(error.cause)).toBe(true)
+        if (HttpClientError.isHttpClientError(error.cause)) {
+          expect(error.cause.response?.status).toBe(429)
+        }
+      }),
+    ),
+  )
+
+  it.effect("registers and unregisters web search when searchTool changes in config", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const litellm = yield* proxy
+        const bus = yield* Bus.Service
+        const websearch = yield* WebSearch.Service
+        yield* configure({ litellm: { settings: { baseURL: litellm.origin, apiKey: "sk-key" } } })
+        yield* install()
+        expect(yield* websearch.providers()).toEqual([])
+
+        yield* configure({
+          litellm: { settings: { baseURL: litellm.origin, apiKey: "sk-key", searchTool: "tavily-proxy" } },
+        })
+        yield* bus.publish(Event.Updated, {})
+        expect(
+          yield* eventually(websearch.providers(), (list) => list.some((item) => item.id === "litellm")),
+        ).toEqual([{ id: WebSearch.ID.make("litellm"), name: "LiteLLM" }])
+
+        yield* configure({ litellm: { settings: { baseURL: litellm.origin, apiKey: "sk-key" } } })
+        yield* bus.publish(Event.Updated, {})
+        expect(yield* eventually(websearch.providers(), (list) => list.length === 0)).toEqual([])
       }),
     ),
   )
