@@ -28,6 +28,7 @@ import { absurd, Context, Effect, Exit, Layer, Option, Result, Schema, Scope, Si
 import { HttpClient } from "effect/http"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { App } from "./app.js"
+import { CopilotDecisions } from "./github-copilot/decisions.js"
 import { AIHttpClient, aiClient, aiHttpClient } from "./effect/app-node-platform.js"
 import { Integration } from "./integration.js"
 import { ModelResolver } from "./model-resolver.js"
@@ -274,6 +275,8 @@ export const layer = Layer.effect(
         .resolveDecision(input.model)
         .pipe(Effect.mapError((error) => resolutionError(input.model, "decision", error)))
       if (!model) return yield* missing(input.model, "decision")
+      const request = input.model.providerID === "github-copilot" ? CopilotDecisions.prepare(input) : input
+      if ("message" in request) return yield* new InvalidRequestError(request)
       const response = yield* ai.decision
         .generate({
           model,
@@ -282,7 +285,7 @@ export const layer = Layer.effect(
               ? { type: "media" as const, media: Media.base64(part.data, part.mime), filename: part.name }
               : part,
           ),
-          questions: input.questions,
+          questions: request.questions,
           http: { headers: { "User-Agent": App.useragent(app) } },
         })
         .pipe(

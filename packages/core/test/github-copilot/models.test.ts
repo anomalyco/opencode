@@ -394,7 +394,7 @@ test("loads Copilot image models with /v1 routing and skips chat-only requiremen
     expect(models.has(Model.ID.make("disabled-image"))).toBe(false)
     expect(models.has(Model.ID.make("edit-only-image"))).toBe(false)
     expect(models.has(Model.ID.make("no-endpoint-image"))).toBe(false)
-    expect(models.has(Model.ID.make("gpt-6-luna-decisions"))).toBe(false)
+    expect(models.get(Model.ID.make("gpt-6-luna-decisions"))?.type).toBe("decision")
   } finally {
     await server.stop(true)
   }
