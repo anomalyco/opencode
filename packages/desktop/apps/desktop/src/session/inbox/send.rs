@@ -47,7 +47,14 @@ impl App {
             crate::status_toast::say(self, opencode_i18n::t!("rune.send.uploading.title"), opencode_i18n::t!("rune.send.uploading.description"));
             return;
         }
-        if !self.kernel.slots.get(&crate::add_menu::ADD_MENU).shell() {
+        let confirming_queue = matches!(
+            &*self.route,
+            Route::Session { id, .. }
+                if crate::queue::QueueHost::queue_ops(self)
+                    .get(id)
+                    .is_some_and(|q| !q.undoing() && q.editing().is_some())
+        );
+        if confirming_queue || !self.kernel.slots.get(&crate::add_menu::ADD_MENU).shell() {
             if self.composer_ext.attach.has_pending_reads() || self.has_pending_draft_blobs() {
                 crate::status_toast::say(
                     self,
