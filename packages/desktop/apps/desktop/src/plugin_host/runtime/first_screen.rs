@@ -58,6 +58,20 @@ fn any_pane_open(app: &App, session: &str) -> bool {
     side_open || side.is_some_and(|st| st.bottom_open)
 }
 
+/// Whether a recorded slot entry with target `at` renders on `Route::Session { id: session }`
+/// (excluding `session.panel.new*`, which are gated separately by `empty_side` / `shows_launchers`).
+fn session_slot_at_shown(app: &App, session: &str, at: Option<&str>) -> bool {
+    match at {
+        Some("home.main" | "new-session.composer.after" | "session.panel.new" | "session.panel.new.list") => {
+            false
+        }
+        Some("session.panel.end") => any_pane_open(app, session),
+        // `session.header`, `session.location.menu`, `session.message.footer`,
+        // `session.message.menu`, or any unknown future slot target.
+        _ => true,
+    }
+}
+
 /// Whether a single recorded slot entry `e` renders on `app`'s current window, Settings, and route
 /// state (`session.panel.new*` are gated separately by `empty_side` / `shows_launchers`).
 fn slot_entry_shown(app: &App, e: &Entry) -> bool {
@@ -75,15 +89,7 @@ fn slot_entry_shown(app: &App, e: &Entry) -> bool {
     match rune::Tracked::untracked(&app.route) {
         Route::Home | Route::Automations => at == Some("home.main"),
         Route::Draft(_) => at == Some("new-session.composer.after"),
-        Route::Session { id: session, .. } => match at {
-            Some("home.main" | "new-session.composer.after" | "session.panel.new" | "session.panel.new.list") => {
-                false
-            }
-            Some("session.panel.end") => any_pane_open(app, session),
-            // `session.header`, `session.location.menu`, `session.message.footer`,
-            // `session.message.menu`, or any unknown future slot target.
-            _ => true,
-        },
+        Route::Session { id: session, .. } => session_slot_at_shown(app, session, at),
     }
 }
 
@@ -94,6 +100,21 @@ pub(super) fn record_slot_shown(app: &App, id: &str, record: &Record) -> bool {
         return false;
     }
     record.window.get("slots").is_some_and(|es| es.iter().any(|e| slot_entry_shown(app, e)))
+}
+
+/// Whether plugin `id`'s cached dormant `record` contributes any slot rendered when routing to or
+/// pre-warming `session` (ignoring `app.route`, which may still be `Home` or another session).
+pub(super) fn record_slot_shown_for_session(app: &App, id: &str, session: &str, record: &Record) -> bool {
+    if id == "debug" {
+        return false;
+    }
+    record.window.get("slots").is_some_and(|es| {
+        es.iter().any(|e| match slot_at(e) {
+            Some("window.bottom" | "window.right" | "window.overlay") => true,
+            Some("sidebar.section" | "sidebar.header" | "sidebar.footer") => !app.window.is_settings(),
+            at => session_slot_at_shown(app, session, at),
+        })
+    })
 }
 
 /// Dormant bundled plugins whose cached slot record matches `app`'s current route/window state
@@ -386,6 +407,8 @@ pub(super) fn plan(app: &App, builtins: &[sources::Found]) -> Plan {
     };
     // A link handler draws nothing: it answers when a link is opened, which starts it (`commands::open_link`).
     out.extend(sources::builtin_ids().filter(|id| has(id, &["CodeBlock"]) && draws_block(id)));
+    // `wasm32` seeds viewport width before `boot::setup`; on native, `Narrow` measures window width
+    // during first layout, so native narrow gating takes effect right after initial measurement.
     let narrow = app.narrow();
     let side_state = app.kernel.slots.get(&crate::panels::SIDE);
     // A subagent's page draws its root's strip (`App::panel_root`).

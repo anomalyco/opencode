@@ -624,7 +624,7 @@ fn asleep_launchers(app: &App, ctx: &PanelSessionCtx) -> Vec<PanelLauncherDesc> 
     let fns = |key: &str, name: &str| dormant::recorded_fn(app, id, "panels", key, name);
     let c = p.half.contribs.borrow();
     if dormant::launchers_visible(app, ctx.session_id)
-        && (c.panels.iter().any(|q| fns(q.key, "enabled")) || c.menu_items.iter().any(|m| dormant::recorded_fn(app, id, "menu_items", m.key, "when")))
+        && (c.panels.iter().any(|q| !fns(q.key, "list") && q.spec.launcher != Some(false) && fns(q.key, "enabled")) || c.menu_items.iter().any(|m| dormant::recorded_fn(app, id, "menu_items", m.key, "when")))
     {
         dormant::want_now(app, id);
     }
@@ -773,15 +773,15 @@ pub fn wake_mobile_panels(app: &mut App) -> bool {
 /// The narrow-window views the plugins' panels offer the routed session (`PanelSpec.mobile`),
 /// each keyed by its panel's tab key, `<plugin>:<panel>`.
 pub fn narrow_views(app: &App) -> Vec<(String, opencode_plugin_spec::PanelMobileView)> {
-    let session = app.active_session_id().unwrap_or_default();
-    let more_open = app.layout.narrow.more.is_open();
-    let plugins = rune::Tracked::untracked(&app.plugins);
-    for (_, p) in plugins.listed() {
-        if !p.running() && p.half.contribs.borrow().panels.iter().any(|c| {
+    let (session, more_open) = (app.active_session_id().unwrap_or_default(), app.layout.narrow.more.is_open());
+    fn owner(k: &str) -> Option<&str> { crate::panels::tabs::split_panel_key(k).map(|(id, _)| id) }
+    let (active, drawn) = (owner(app.narrow_view()), app.layout.narrow.more.drawn_view().and_then(owner));
+    for (_, p) in rune::Tracked::untracked(&app.plugins).listed().filter(|(_, p)| !p.running()) {
+        let pid = p.manifest.id.as_str();
+        let shown = active == Some(pid) || drawn == Some(pid) || p.half.contribs.borrow().panels.iter().any(|c| {
             c.spec.mobile.as_ref().is_some_and(|m| more_open || m.kind == opencode_plugin_spec::PanelMobileKind::Tab)
-        }) {
-            crate::plugin_host::dormant::want_now(app, &p.manifest.id);
-        }
+        });
+        if shown { crate::plugin_host::dormant::want_now(app, pid); }
     }
     let ids: Vec<String> = app.plugins.running().map(|(_, p)| p.manifest.id.clone()).collect();
     ids.iter()

@@ -108,7 +108,7 @@ fn panel_rows(record: &Record) -> impl Iterator<Item = &opencode_plugin_runtime:
 /// plugin with no entry there needn't, nor one whose entries are all in its record: of fifteen
 /// built-ins a side panel restored on New tab started before its first frame, four have such an
 /// entry (strobe `rec_7ecdd3`, `rec_5a45c9`, `rec_2fd572`: 18.5 ms of plugin starts).
-pub(super) fn is_new_tab_slot(e: &opencode_plugin_runtime::dormant::Entry) -> bool {
+fn is_new_tab_slot(e: &opencode_plugin_runtime::dormant::Entry) -> bool {
     matches!(e.spec.get("at").and_then(|v| v.as_str()), Some("session.panel.new" | "session.panel.new.list"))
 }
 
@@ -502,8 +502,8 @@ fn for_session(app: &App, session: &str, include_goal: bool) -> Vec<String> {
     let split_tabs = super::first_screen::shown_panel_tabs(app, session);
     let with_tabs: Vec<&str> = split_tabs.iter().map(|&(plugin, _)| plugin).collect();
     let file_instances: Vec<&str> = split_tabs.iter().filter_map(|&(plugin, inst)| (plugin == "file").then_some(inst)).collect();
-    let on_new_tab = shows_launchers(app, session);
     let mobile = app.narrow();
+    let on_new_tab = !mobile && shows_launchers(app, session);
     let has = |a: &Asleep, kind: &str| a.record.window.get(kind).is_some_and(|es| !es.is_empty());
 
     app.plugins
@@ -511,10 +511,10 @@ fn for_session(app: &App, session: &str, include_goal: bool) -> Vec<String> {
         .asleep
         .iter()
         .filter(|(id, a)| {
-            let non_new_tab_slot = a.record.window.get("slots").is_some_and(|es| es.iter().any(|e| !is_new_tab_slot(e)));
-            let slot = non_new_tab_slot && (id.as_str() != "debug" || super::first_screen::debug_bar_shown());
+            let slot = (id.as_str() == "debug" && super::first_screen::debug_bar_shown())
+                || super::first_screen::record_slot_shown_for_session(app, id, session, &a.record);
             let launcher = on_new_tab && launcher_needs(&a.record);
-            let mobile_panel = mobile && a.record.window.get("panels").is_some_and(|es| es.iter().any(|e| e.spec.get("mobile").is_some_and(|v| !v.is_null())));
+            let mobile_panel = mobile && super::dormant_sweep::has_shown_mobile_panel(app, &a.record);
             let pills = has(a, "composer_pills") && (id.as_str() != "goal" || (include_goal && super::event_wakes::goal_needs_wake(app, session)));
             slot || pills || with_tabs.contains(&id.as_str()) || super::first_screen::needs_file_viewer(&a.record, &file_instances) || launcher || mobile_panel
         })

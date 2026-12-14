@@ -246,7 +246,7 @@ pub(crate) fn poll_active_sleep(app: &mut App, tx: &Tx) -> bool {
 /// Whether `record` declares a mobile panel currently shown on narrow chrome: top-bar `tab`
 /// entries always show, while `menu` / `drawer` entries only show while the More drawer is open
 /// (matching `ui::panels::narrow_views`; an active narrow/more tab is pinned separately below).
-fn has_shown_mobile_panel(app: &App, record: &Record) -> bool {
+pub(super) fn has_shown_mobile_panel(app: &App, record: &Record) -> bool {
     let more_open = app.layout.narrow.more.is_open();
     record.window.get("panels").is_some_and(|es| {
         es.iter().any(|e| {
