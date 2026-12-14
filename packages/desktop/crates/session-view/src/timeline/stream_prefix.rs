@@ -365,7 +365,7 @@ impl Cursor {
         self.langs.capacity() * size_of::<Option<(usize, usize)>>()
     }
 
-    pub(super) fn find<'a>(&mut self, src: &'a str, guard: MathGuard) -> Option<StreamSplit<'a>> {
+    fn find<'a>(&mut self, src: &'a str, guard: MathGuard) -> Option<StreamSplit<'a>> {
         if src.len() < MIN_PREFIX_BYTES + 2 || self.state == ScanState::Unsupported { return None; }
         super::record_reply_scan(self.pos, src.len());
         let mut lines = src[self.pos..].split_inclusive('\n').peekable();

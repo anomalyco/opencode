@@ -185,6 +185,7 @@ pub fn mark_pasted(plugin: &str, index: usize) {
     });
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn take_pasted(plugin: &str, index: usize) -> bool {
     PASTED.with(|p| p.borrow_mut().remove(&(plugin.to_owned(), index)))
 }

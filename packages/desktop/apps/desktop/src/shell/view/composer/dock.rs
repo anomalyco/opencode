@@ -540,7 +540,7 @@ pub(in crate::shell::view) fn composer_dock_with(
                 .pb(super::super::DOCK_SIDE)
                 .children(queue)
                 .children(go_tray)
-                .children(free_limited.then(|| crate::free_limit::panel(s, p).mb(8.0)))
+                .children(free_limited.then(|| crate::free_limit::panel(p).mb(8.0)))
                 .child(body)
         };
         col().transition(Transition::none()).w_full().child(inner)

@@ -48,6 +48,7 @@ pub(crate) static CUSTOM_DIFFS: Slot<CustomDiffStore> = Slot::new();
 
 impl CustomDiffStore {
     /// Approximate heap bytes retained by all active and pending custom plugin diff documents.
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn estimated_bytes(&self) -> usize {
         fn entry_bytes(e: &CustomDiffEntry, seen: &mut std::collections::HashSet<usize>) -> usize {
             let applied = e

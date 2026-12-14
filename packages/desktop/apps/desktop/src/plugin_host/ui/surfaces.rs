@@ -420,7 +420,9 @@ fn with_join3<R>(a: &str, b: &str, c: &str, f: impl FnOnce(&str) -> R) -> R {
 
 // ---- Popovers and dialogs ----------------------------------------------------------------------
 
-pub use super::overlays::{dialog_card, dialog_view_in, popover_view};
+#[cfg(not(target_arch = "wasm32"))]
+pub use super::overlays::dialog_card;
+pub use super::overlays::{dialog_view_in, popover_view};
 
 /// A server source's entry `rec` (key `key`), as its window half's `row` draws it in
 /// Settings › Servers, with its latest health check.

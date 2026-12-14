@@ -40,6 +40,7 @@ pub fn popover_key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// The pane's passkey notice asks the bundled browser plugin for its import dialog on the page's
 /// `site`: chosen already when `choose` (a tab of the person's), and `tab` loads again once cookies
 /// came in (official `panel.tsx:603-618`).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn browser_import_site(app: &mut App, site: Option<String>, choose: bool, tab: u64, tx: &mut Tx) {
     let _ = runtime::boot::ensure_plugin_running(app, crate::surfaces::browser::PLUGIN);
     let payload = rune_psychoscript::Data::Map(std::collections::BTreeMap::from([
