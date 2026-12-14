@@ -1,5 +1,5 @@
 name: release
-run-name: "${{ inputs.revoke_engine && format('revoke-engine {0}', inputs.revoke_engine) || format('release {0}{1}', inputs.bump != 'none' && inputs.bump || '', inputs.version) }}"
+run-name: "${{ inputs.revoke_engine && format('revoke-engine {0}', inputs.revoke_engine) || inputs.revoke_desktop && format('revoke-desktop {0}', inputs.revoke_desktop) || format('release {0}{1}', inputs.bump != 'none' && inputs.bump || '', inputs.version) }}"
 
 # Builds are separated from signing and publishing.
 # - build-* jobs run repository code (`bun run build`, `bun run pack`) with no environment, secrets or id-token.
@@ -42,11 +42,16 @@ on:
         required: false
         type: string
         default: ""
+      revoke_desktop:
+        description: "Kill switch: revoke desktop version(s) (<dev|latest>:<ver>[,<ver>...], e.g. dev:0.0.0-dev-1450)"
+        required: false
+        type: string
+        default: ""
 
 concurrency:
   # Give each revoke or set-staging dispatch its own workflow-level group so emergency ops never queue behind builds;
-  # job-level concurrency on publish-engines, revoke-engine, publish-desktop, and set-staging serializes writes per channel.
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.revoke_engine && format('revoke-engine-{0}', github.run_id) || (!inputs.dry_run && (inputs.bump == '' || inputs.bump == 'none') && inputs.version != '' && inputs.staging_percentage != '' && inputs.release_notes == '') && 'staging' || (((inputs.bump != '' && inputs.bump != 'none') || inputs.version != '') && 'release' || 'build') }}
+  # job-level concurrency on publish-engines, revoke-engine, publish-desktop, revoke-desktop, and set-staging serializes writes per channel.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.revoke_engine && format('revoke-engine-{0}', github.run_id) || inputs.revoke_desktop && format('revoke-desktop-{0}', github.run_id) || (!inputs.dry_run && (inputs.bump == '' || inputs.bump == 'none') && inputs.version != '' && inputs.staging_percentage != '' && inputs.release_notes == '') && 'staging' || (((inputs.bump != '' && inputs.bump != 'none') || inputs.version != '') && 'release' || 'build') }}
   # Beta ships only the newest commit to the team. A cancelled beta run can leave unreferenced files in R2, but only
   # publish-desktop records a release, in one request.
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref_name == 'beta' }}
@@ -60,7 +65,7 @@ defaults:
 
 jobs:
   plan:
-    if: github.repository == 'anomalyco/opencode' && !inputs.revoke_engine
+    if: github.repository == 'anomalyco/opencode' && !inputs.revoke_engine && !inputs.revoke_desktop
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -178,6 +183,8 @@ jobs:
           persist-credentials: false
       - name: Set up Bun
         uses: ./.github/actions/setup-bun
+        with:
+          cache: "false"
       - name: Fetch
         run: bun packages/core/script/update-models-snapshot.ts .cache/models-catalog/api.json
       - name: Upload
@@ -203,6 +210,7 @@ jobs:
         uses: ./.github/actions/setup-bun
         with:
           bun-version: 1.4.4
+          cache: "false"
       - name: Stage Windows helpers
         run: bun packages/cli/script/stage-windows-helpers.ts --outdir="$RUNNER_TEMP/windows-helpers"
       - id: upload
@@ -262,6 +270,7 @@ jobs:
         uses: ./.github/actions/setup-bun
         with:
           bun-version: 1.4.4
+          cache: "false"
       - &download-models-catalog
         name: Download models catalog
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -313,6 +322,8 @@ jobs:
       - *checkout
       - name: Set up Bun
         uses: ./.github/actions/setup-bun
+        with:
+          cache: "false"
       - name: Set up Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -370,6 +381,8 @@ jobs:
       - *checkout
       - name: Set up Bun
         uses: ./.github/actions/setup-bun
+        with:
+          cache: "false"
       - &download-cli
         name: Download
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -403,6 +416,8 @@ jobs:
     if: ${{ !cancelled() && !failure() && needs.tag.result == 'success' && needs.plan.outputs.release == 'true' }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     env: *env
+    outputs:
+      digest: ${{ steps.upload.outputs.digest }}
     steps:
       - *checkout
       - *download-cli
@@ -412,10 +427,13 @@ jobs:
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
       - name: Set up Bun
         uses: ./.github/actions/setup-bun
+        with:
+          cache: "false"
       - name: Pack
         working-directory: packages/cli
         run: bun run pack:docker
-      - name: Upload
+      - id: upload
+        name: Upload
         uses: ./.github/release/upload
         with:
           name: build-docker
@@ -515,6 +533,8 @@ jobs:
         uses: ./.github/release/download
         with:
           pattern: build-npm
+          digests: build-npm=${{ needs.build-npm.outputs.npm_digest }}
+          require-digests: "true"
       - &configure-release-role
         id: aws
         name: Configure AWS credentials
@@ -565,6 +585,8 @@ jobs:
         uses: ./.github/release/download
         with:
           pattern: build-npm
+          digests: build-npm=${{ needs.build-npm.outputs.npm_digest }}
+          require-digests: "true"
       - name: Unpack
         run: bash .github/release/unpack-windows.sh "$RUNNER_TEMP/in" "$RUNNER_TEMP/work"
       - &azure-login
@@ -878,7 +900,7 @@ jobs:
             ${{ runner.temp }}/in/build-archives/opencode*
 
   publish-npm:
-    needs: [plan, sign-macos, sign-windows, build-docker, publish-attestations, verify, plan-engines, build-engines, sign-engines-macos, sign-engines-windows, verify-engines, pack-desktop, sign-desktop-windows]
+    needs: [plan, build-npm, sign-macos, sign-windows, build-docker, publish-attestations, verify, plan-engines, build-engines, sign-engines-macos, sign-engines-windows, verify-engines, pack-desktop, sign-desktop-windows]
     if: ${{ !cancelled() && !failure() && needs.plan.outputs.cli == 'true' && (needs.plan.outputs.release != 'true' || needs.build-docker.result == 'success') && (needs.plan.outputs.desktop != 'true' || (needs.pack-desktop.result == 'success' && needs.sign-desktop-windows.result == 'success')) }}
     runs-on: ubuntu-24.04
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
@@ -898,14 +920,15 @@ jobs:
         uses: ./.github/release/download
         with:
           pattern: "{build-npm,build-archives,sign-macos,sign-windows}"
-          digests: sign-macos=${{ needs.sign-macos.outputs.digest }} sign-windows=${{ needs.sign-windows.outputs.digest }}
+          digests: build-npm=${{ needs.build-npm.outputs.npm_digest }} build-archives=${{ needs.build-npm.outputs.archives_digest }} sign-macos=${{ needs.sign-macos.outputs.digest }} sign-windows=${{ needs.sign-windows.outputs.digest }}
+          require-digests: "true"
       - name: Publish
         run: bash .github/release/publish-npm.sh "$RUNNER_TEMP/in/build-npm" "$RUNNER_TEMP/in/sign-macos" "$RUNNER_TEMP/in/sign-windows"
         env:
           GH_TOKEN: ${{ github.token }}
 
   publish-cli:
-    needs: [plan, sign-macos, sign-windows, publish-npm, verify]
+    needs: [plan, build-npm, sign-macos, sign-windows, publish-npm, verify]
     if: ${{ !cancelled() && !failure() && needs.plan.outputs.cli == 'true' }}
     runs-on: ubuntu-24.04
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
@@ -987,6 +1010,7 @@ jobs:
       - name: Revoke sidecar engine
         env:
           REVOKE_ENGINE: ${{ inputs.revoke_engine }}
+          REVOKE_DESKTOP: ${{ inputs.revoke_desktop }}
           TRIGGERING_ACTOR: ${{ github.triggering_actor }}
           INPUT_BUMP: ${{ inputs.bump }}
           INPUT_VERSION: ${{ inputs.version }}
@@ -998,8 +1022,8 @@ jobs:
             echo "::error::${TRIGGERING_ACTOR:-unknown} is not allowed to revoke sidecar engines" >&2
             exit 1
           fi
-          if { [ -n "$INPUT_BUMP" ] && [ "$INPUT_BUMP" != none ]; } || [ -n "$INPUT_VERSION" ] || [ -n "$INPUT_STAGING_PERCENTAGE" ] || [ -n "$INPUT_RELEASE_NOTES" ]; then
-            echo "::error::Do not combine revoke_engine with bump, version, staging_percentage, or release_notes" >&2
+          if { [ -n "$INPUT_BUMP" ] && [ "$INPUT_BUMP" != none ]; } || [ -n "$INPUT_VERSION" ] || [ -n "$INPUT_STAGING_PERCENTAGE" ] || [ -n "$INPUT_RELEASE_NOTES" ] || [ -n "$REVOKE_DESKTOP" ]; then
+            echo "::error::Do not combine revoke_engine with bump, version, staging_percentage, release_notes, or revoke_desktop" >&2
             exit 1
           fi
           if ! [[ "$REVOKE_ENGINE" =~ ^(dev|latest):(browser|office):([0-9]+\.[0-9]+\.[0-9]+-[0-9]+(,[0-9]+\.[0-9]+\.[0-9]+-[0-9]+)*)$ ]]; then
@@ -1010,6 +1034,46 @@ jobs:
           kind=${BASH_REMATCH[2]}
           IFS=, read -r -a vers <<< "${BASH_REMATCH[3]}"
           OPENCODE_CHANNEL="$channel" bash .github/release/engine-feed.sh --revoke "$kind" "${vers[@]}"
+
+  # Emergency kill switch: revokes one or more bad desktop versions on dev or latest without running any builds.
+  revoke-desktop:
+    if: github.repository == 'anomalyco/opencode' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev' && inputs.revoke_desktop
+    concurrency:
+      group: release-desktop-${{ startsWith(inputs.revoke_desktop, 'latest:') && 'latest' || 'dev' }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    environment: ${{ !inputs.dry_run && 'release' || '' }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - *checkout-release
+      - name: Revoke desktop
+        env:
+          REVOKE_DESKTOP: ${{ inputs.revoke_desktop }}
+          REVOKE_ENGINE: ${{ inputs.revoke_engine }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          INPUT_BUMP: ${{ inputs.bump }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_STAGING_PERCENTAGE: ${{ inputs.staging_percentage }}
+          INPUT_RELEASE_NOTES: ${{ inputs.release_notes }}
+          OPENCODE_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [ -z "$TRIGGERING_ACTOR" ] || ! (shopt -s nocasematch; [[ "$TRIGGERING_ACTOR" = thdxr || "$TRIGGERING_ACTOR" = Hona || "$TRIGGERING_ACTOR" = rekram1-node ]]); then
+            echo "::error::${TRIGGERING_ACTOR:-unknown} is not allowed to revoke desktop releases" >&2
+            exit 1
+          fi
+          if { [ -n "$INPUT_BUMP" ] && [ "$INPUT_BUMP" != none ]; } || [ -n "$INPUT_VERSION" ] || [ -n "$INPUT_STAGING_PERCENTAGE" ] || [ -n "$INPUT_RELEASE_NOTES" ] || [ -n "$REVOKE_ENGINE" ]; then
+            echo "::error::Do not combine revoke_desktop with bump, version, staging_percentage, release_notes, or revoke_engine" >&2
+            exit 1
+          fi
+          if ! [[ "$REVOKE_DESKTOP" =~ ^(dev|latest):([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(,[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)*)$ ]]; then
+            echo "::error::Invalid revoke_desktop '$REVOKE_DESKTOP'; expected <dev|latest>:<ver>[,<ver>...]" >&2
+            exit 1
+          fi
+          channel=${BASH_REMATCH[1]}
+          IFS=, read -r -a vers <<< "${BASH_REMATCH[2]}"
+          OPENCODE_CHANNEL="$channel" OPENCODE_DRY_RUN="$OPENCODE_DRY_RUN" bash .github/release/publish-desktop.sh --revoke "${vers[@]}"
 
   publish-docker:
     needs: [plan, build-docker, sign-macos, sign-windows, verify, plan-engines, build-engines, sign-engines-macos, sign-engines-windows, verify-engines, pack-desktop, sign-desktop-windows]
@@ -1026,13 +1090,15 @@ jobs:
         uses: ./.github/release/download
         with:
           pattern: build-docker
+          digests: build-docker=${{ needs.build-docker.outputs.digest }}
+          require-digests: "true"
       - name: Publish
         run: bash .github/release/publish-docker.sh "$RUNNER_TEMP/in/build-docker"
         env:
           GH_TOKEN: ${{ github.token }}
 
   publish-homebrew:
-    needs: [plan, sign-macos, sign-windows, publish-cli, verify]
+    needs: [plan, build-npm, sign-macos, sign-windows, publish-cli, verify]
     if: ${{ !cancelled() && !failure() && needs.plan.outputs.release == 'true' }}
     runs-on: ubuntu-24.04
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
@@ -1050,7 +1116,7 @@ jobs:
 
   # The AUR package installs the published npm tarballs, so it follows the npm publish.
   publish-aur:
-    needs: [plan, sign-macos, sign-windows, publish-npm, verify]
+    needs: [plan, build-npm, sign-macos, sign-windows, publish-npm, verify]
     if: ${{ !cancelled() && !failure() && needs.plan.outputs.release == 'true' }}
     runs-on: ubuntu-24.04
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
@@ -1193,4 +1259,4 @@ jobs:
     env: *env
     steps:
       - *checkout-release
-      - { name: Update desktop staging percentage, env: { OPENCODE_STAGING_PERCENTAGE: "${{ needs.plan.outputs.staging_percentage }}", OPENCODE_STAGING_ENDPOINT: "${{ vars.OPENCODE_STAGING_ENDPOINT }}" }, run: bash .github/release/publish-desktop.sh --set-staging }
+      - { name: Update desktop staging percentage, env: { OPENCODE_STAGING_PERCENTAGE: "${{ needs.plan.outputs.staging_percentage }}" }, run: bash .github/release/publish-desktop.sh --set-staging }

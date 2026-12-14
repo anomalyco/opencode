@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # publish-desktop.sh: publishes Rune desktop binaries, verified ocpatch-v1 deltas, AnomalyFeed targets,
 # external download slug aliases, and electron-updater compatibility manifests to opencode.ai/update,
-# or adjusts staging/rollout percentage on the live latest release (--set-staging).
+# adjusts staging/rollout percentage (--set-staging), or revokes bad desktop version(s) (--revoke).
 . "$(dirname "$0")/lib.sh"
 
 case "${OPENCODE_CHANNEL:-}" in
@@ -20,18 +20,6 @@ trap 'rm -rf "$work"' EXIT
 
 cmd_set_staging() {
   [ "$OPENCODE_CHANNEL" = latest ] || die "--set-staging is only allowed on OPENCODE_CHANNEL=latest"
-  if [ -n "${OPENCODE_STAGING_ENDPOINT:-}" ]; then
-    local body token status resp="$work/staging-resp.json"
-    body=$(jq -n --arg channel latest --arg name desktop --arg distribution opencode --arg version "$OPENCODE_VERSION" --argjson rollout_percent "$rollout_percent" \
-      '{channel: $channel, name: $name, distribution: $distribution, version: $version, rollout_percent: $rollout_percent}')
-    echo "$body" | jq .
-    if dry_run; then return 0; fi
-    token=$(curl -fsS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://update.opencode.ai" | jq -er .value)
-    status=$(curl -sS -o "$resp" -w '%{http_code}' -X POST "$OPENCODE_STAGING_ENDPOINT" -H "Authorization: Bearer $token" -H "Content-Type: application/json" --data "$body")
-    [ "$status" -ge 200 ] && [ "$status" -lt 300 ] || die "Conditional staging endpoint returned HTTP $status: $(cat "$resp" 2>/dev/null)"
-    jq -e '.updated == 1' "$resp" > /dev/null || die "Conditional staging endpoint did not update exactly one active row: $(cat "$resp" 2>/dev/null)"
-    return 0
-  fi
   local live="$work/live.json" status live_ver updated
   status=$(fetch_url "$feed_url" "$live")
   [ "$status" = 200 ] || die "Could not fetch live latest desktop feed (HTTP $status)"
@@ -61,6 +49,94 @@ cmd_set_staging() {
     | .manifests |= with_entries(.value |= (if $pct < 100 then .stagingPercentage = $pct else del(.stagingPercentage) end))
   ' "$live")
   publish_update desktop opencode "$updated"
+}
+
+cmd_revoke() {
+  [ $# -ge 1 ] || die "Usage: publish-desktop.sh --revoke <ver> [ver...]"
+  local raw_ver
+  for raw_ver in "$@"; do
+    [[ "$raw_ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] ||
+      die "Invalid desktop version '$raw_ver' for --revoke"
+  done
+  local rev_json live="$work/live.json" status payload target_ver metadata
+  rev_json=$(printf '%s\n' "$@" | jq -R . | jq -cs 'unique')
+
+  status=$(fetch_url "$feed_url" "$live")
+  [ "$status" = 200 ] || die "Could not fetch live $wire_channel desktop feed $feed_url for revoke (HTTP $status)"
+  jq -e --arg ch "$wire_channel" '
+    type == "object" and (.version | type == "string") and (.metadata | type == "object")
+    and .channel == $ch and .name == "desktop" and .distribution == "opencode"
+  ' "$live" > /dev/null 2>&1 ||
+    die "Malformed or mismatched HTTP 200 JSON from live desktop feed $feed_url (expected channel=$wire_channel, name=desktop, distribution=opencode)"
+  if jq -e '.active == false' "$live" > /dev/null 2>&1; then
+    die "Live desktop feed $feed_url returned an inactive rollout fallback (.active == false, version=$(jq -r '.version // "unknown"' "$live")). Set the '$wire_channel' rollout duration to 0 hours (duration_hours=0) in https://opencode.ai/update/admin and retry."
+  fi
+  jq -e '.active == true' "$live" > /dev/null 2>&1 ||
+    die "Live desktop feed $feed_url is missing authoritative .active == true state; refusing revoke"
+  jq -e '
+    def obj_map: type == "object" and all(.[]; type == "object");
+    def slot_ok($o; $k): ($o | has($k) | not) or (($o[$k] | type == "array") and ($o[$k] | all(type == "string")));
+    (.metadata.targets | obj_map)
+    and slot_ok(.metadata; "revoked_versions") and slot_ok(.metadata; "revokedVersions")
+    and slot_ok(.; "revoked_versions") and slot_ok(.; "revokedVersions")
+    and ((.metadata | has("history") | not) or (.metadata.history | type == "array"))
+  ' "$live" > /dev/null 2>&1 ||
+    die "Live desktop feed $feed_url is missing authoritative Rune metadata.targets or has malformed metadata; refusing revoke"
+
+  payload=$(jq -e --arg ch "$wire_channel" --argjson revs "$rev_json" '
+    def norm_meta:
+      (if (.release_github == null and (.github | type == "object")) then .release_github = .github else . end)
+      | del(.github, .revokedVersions);
+    def complete_entry:
+      type == "object"
+      and (.version | type == "string")
+      and (.targets | type == "object") and ((.targets | length) > 0)
+      and (.files | type == "object") and ((.files | length) > 0)
+      and (.manifests | type == "object") and ((.manifests | length) > 0);
+    (([(.metadata.revoked_versions // []), (.metadata.revokedVersions // []), (.revoked_versions // []), (.revokedVersions // [])] | add) + $revs | unique) as $rev
+    | (.version) as $cur
+    | ((.metadata.history // []) | map(select(type == "object" and (.version | type == "string") and (.targets | type == "object")))) as $hist
+    | if ($rev | index($cur) != null) then
+        ([$hist[] | . as $e | select(($rev | index($e.version) == null) and ($e | complete_entry))]) as $candidates
+        | if ($candidates | length) > 0 then
+            ($candidates[0]) as $next
+            | {
+                version: $next.version,
+                metadata: {
+                  notes_url: ($next.notes_url // (if $ch == "latest" then "https://github.com/anomalyco/opencode/releases/tag/v" + $next.version else "https://github.com/anomalyco/opencode" end)),
+                  rollout_percent: 100,
+                  revoked_versions: $rev,
+                  targets: ($next.targets | with_entries(.value |= del(.patches))),
+                  history: ([$hist[] | select(.version != $next.version)][:8]),
+                  files: $next.files,
+                  manifests: ($next.manifests | with_entries(.value |= del(.stagingPercentage)))
+                }
+              }
+          else
+            {
+              version: .version,
+              metadata: (
+                .metadata | norm_meta
+                | .revoked_versions = $rev
+                | .rollout_percent = 0
+                | if (.manifests | type) == "object" then .manifests |= with_entries(.value |= (.stagingPercentage = 0)) else . end
+              )
+            }
+          end
+      else
+        {
+          version: .version,
+          metadata: (
+            .metadata | norm_meta
+            | .revoked_versions = $rev
+          )
+        }
+      end
+  ' "$live") || die "Failed to compute revoked desktop manifest for $*"
+
+  target_ver=$(jq -er '.version' <<< "$payload" | tr -d '\r')
+  metadata=$(jq -c '.metadata' <<< "$payload")
+  OPENCODE_CHANNEL="$wire_channel" OPENCODE_VERSION="$target_ver" publish_update desktop opencode "$metadata"
 }
 
 feed_manifest() {
@@ -118,16 +194,21 @@ cmd_publish() {
   fi
   if [ "$feed_kind" = rune ]; then
     history=$(jq -c --arg cur "$OPENCODE_VERSION" '
-      ([{version: .version, targets: .metadata.targets}]
+      ([{version: .version, targets: .metadata.targets, files: .metadata.files, manifests: .metadata.manifests, notes_url: .metadata.notes_url}]
        + ((.metadata.history // []) | if type == "array" then map(select(type == "object" and (.version | type == "string") and (.targets | type == "object"))) else [] end))
       | reduce .[] as $e ({seen: [$cur], out: []};
           if (.seen | index($e.version) != null) then .
-          else {seen: (.seen + [$e.version]), out: (.out + [{version: $e.version, targets: ($e.targets | with_entries(.value |= del(.patches)))}])} end)
+          else {seen: (.seen + [$e.version]), out: (.out + [
+            {version: $e.version, targets: ($e.targets | with_entries(.value |= del(.patches)))}
+            + (if ($e.files | type) == "object" then {files: $e.files} else {} end)
+            + (if ($e.manifests | type) == "object" then {manifests: $e.manifests} else {} end)
+            + (if ($e.notes_url | type) == "string" then {notes_url: $e.notes_url} else {} end)
+          ])} end)
       | .out[:8]
     ' "$live")
   fi
 
-  # Verify ocpatch-v1 headers (data-only) before uploading patches.
+  # Verify ocpatch-v1 headers, digests, and manifest file lists against signed .tar.zst targets before uploading patches.
   local patches_map='{}'
   local -a patch_files=()
   local patches_json="$in_dir/desktop-deltas/patches.json"
@@ -135,21 +216,66 @@ cmd_publish() {
     local js verified_json="$work/verified-patches.json"
     js=$(command -v node || command -v bun) || die "node or bun is required to verify delta patches"
     "$js" -e '
-      const { createHash } = require("node:crypto"), fs = require("node:fs"), path = require("node:path");
+      const { createHash } = require("node:crypto"), { spawnSync } = require("node:child_process"), fs = require("node:fs"), zlib = require("node:zlib");
       const die = (m) => { console.error(m); process.exit(1); };
       const [pjson, pdir, ver, outPath, ...specs] = process.argv.slice(1);
       const zstInfo = {};
       for (const s of specs) {
         const i = s.indexOf("="), k = s.slice(0, i), p = s.slice(i + 1), b = fs.readFileSync(p);
-        zstInfo[k] = [b.length, createHash("sha256").update(b).digest("hex")];
+        zstInfo[k] = [b.length, createHash("sha256").update(b).digest("hex"), p];
       }
+      const hasZstd = spawnSync("bash", ["-c", "command -v zstd >/dev/null 2>&1"]).status === 0;
+      const listTarZst = (p) => {
+        if (hasZstd) {
+          const r = spawnSync("bash", ["-c", "set -euo pipefail; zstd -dc \"$1\" | tar -tf -", "_", p], { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
+          if (r.error || r.status !== 0) die("failed to list " + p + ": " + (r.stderr || r.error));
+          return r.stdout;
+        }
+        if (typeof zlib.zstdDecompressSync === "function") {
+          const tarBuf = zlib.zstdDecompressSync(fs.readFileSync(p));
+          const t = spawnSync("tar", ["-tf", "-"], { input: tarBuf, encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
+          if (t.error || t.status !== 0) die("tar -tf failed for " + p + ": " + (t.stderr || t.error));
+          return t.stdout;
+        }
+        const direct = spawnSync("tar", ["--zstd", "-tf", p], { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
+        if (direct.error || direct.status !== 0) die("failed to list " + p + ": " + (direct.stderr || direct.error));
+        return direct.stdout;
+      };
+      const tarFilesCache = {};
+      const tarFilesFor = (k, p) => {
+        if (tarFilesCache[k]) return tarFilesCache[k];
+        const norm = [];
+        for (const raw of listTarZst(p).split(/\r?\n/)) {
+          const s = raw.replace(/^(?:\.\/)+/, "");
+          if (!s || s === "." || s.endsWith("/")) continue;
+          norm.push(s);
+        }
+        let out = norm;
+        if (k.startsWith("macos-")) {
+          let root = null;
+          out = [];
+          for (const s of norm) {
+            const slash = s.indexOf("/");
+            if (slash <= 0) die("unexpected top-level macOS archive entry in " + p + ": " + s);
+            const head = s.slice(0, slash);
+            if (!head.endsWith(".app")) die("unexpected macOS bundle root in " + p + ": " + head);
+            if (root === null) root = head;
+            else if (root !== head) die("multiple macOS .app roots in " + p + ": " + root + " vs " + head);
+            out.push(s.slice(slash + 1));
+          }
+        }
+        out.sort();
+        if (out.length === 0) die("empty target archive " + p);
+        for (let i = 1; i < out.length; i++) if (out[i] === out[i - 1]) die("duplicate tar entry in " + p + ": " + out[i]);
+        return (tarFilesCache[k] = out);
+      };
       const entries = JSON.parse(fs.readFileSync(pjson, "utf8"));
       if (!Array.isArray(entries)) die("patches.json must be a JSON array");
       const out = {}, files = [], seen = new Set();
       for (const e of entries) {
         const { target_key: k, file: fn, from_version: fver, from_sha256: fsha, to_sha256: tsha, size: sz, sha256: psha } = e;
         if (!zstInfo[k] || !/^[A-Za-z0-9._-]+\.ocpatch$/.test(fn)) die("bad patch entry " + k + "/" + fn);
-        const [zsize, zsha] = zstInfo[k];
+        const [zsize, zsha, zpath] = zstInfo[k];
         if (tsha !== zsha || fsha === zsha || !/^[0-9a-f]{64}$/.test(fsha) || !/^[0-9a-f]{64}$/.test(psha)) die("digest mismatch " + fn);
         if (seen.has(k + ":" + fsha)) die("duplicate patch " + k + "/" + fsha);
         seen.add(k + ":" + fsha);
@@ -162,6 +288,20 @@ cmd_publish() {
         if (hlen === 0 || hlen > 4 * 1024 * 1024 || 12 + hlen > buf.length) die("bad header len " + fn);
         const hdr = JSON.parse(buf.subarray(12, 12 + hlen).toString("utf8"));
         if (hdr.format !== "ocpatch-v1" || hdr.from_sha256 !== fsha || hdr.to_sha256 !== zsha) die("header mismatch " + fn);
+        if (!Array.isArray(hdr.entries) || hdr.entries.length === 0) die("empty patch entries " + fn);
+        const pFiles = [];
+        for (const ent of hdr.entries) {
+          if (!ent || typeof ent !== "object" || typeof ent.path !== "string" || !ent.path || ent.path.startsWith("/") || ent.path.endsWith("/") || ent.path.includes("\\") || ent.path.split("/").some((seg) => !seg || seg === "." || seg === "..")) {
+            die("invalid patch entry path in " + fn);
+          }
+          pFiles.push(ent.path);
+        }
+        pFiles.sort();
+        for (let i = 1; i < pFiles.length; i++) if (pFiles[i] === pFiles[i - 1]) die("duplicate patch entry path in " + fn + ": " + pFiles[i]);
+        const tFiles = tarFilesFor(k, zpath);
+        if (pFiles.length !== tFiles.length || pFiles.some((x, i) => x !== tFiles[i])) {
+          die("patch file list mismatch for " + fn + " (patch=" + pFiles.length + ", target=" + tFiles.length + ")");
+        }
         if (createHash("sha256").update(buf).digest("hex") !== psha) die("sha256 mismatch " + fn);
         (out[k] ||= []).push({ format: "ocpatch-v1", from_version: fver, from_sha256: fsha, url: "https://opencode.ai/files/bin/" + ver + "/" + fn, size: sz, sha256: psha });
         files.push(pp);
@@ -244,5 +384,6 @@ cmd_publish() {
 case "${1:-}" in
   --publish) shift; cmd_publish "$@" ;;
   --set-staging) shift; cmd_set_staging "$@" ;;
-  *) die "Usage: publish-desktop.sh --publish <in-dir> | --set-staging" ;;
+  --revoke) shift; cmd_revoke "$@" ;;
+  *) die "Usage: publish-desktop.sh --publish <in-dir> | --set-staging | --revoke <ver> [ver...]" ;;
 esac
