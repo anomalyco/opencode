@@ -12,12 +12,13 @@ use std::num::NonZeroU64;
 use std::ops::Range;
 use std::rc::{Rc, Weak};
 
-use rune::Live;
+use rune::{El, ScrollAnchor, Tx};
 use rustc_hash::FxHashSet;
 
 use super::index::fences::FenceSyntaxCache;
 use super::index::{HeadingEntry, VirtualDoc};
 use super::tables::TablePlanCache;
+use crate::FilesHost;
 use crate::frontmatter::Property;
 
 pub(crate) use store::{has_pending_fence_syntax, install_prebuilt_plan, step_pending_fence_syntax};
@@ -28,7 +29,7 @@ pub use store::{evict_doc, evict_session, has_trimmable_cache, rest_trim_cache};
 /// Resolves the cached [`PreparedDoc`] for rendered Find or heading navigation.
 pub(super) use self::prepare_doc as resolve_plan_for_nav;
 
-/// Maximum per-document `Live<[f32; 4]>` row-rect handles retained for first-visible anchor capture.
+/// Maximum per-document `(y, h)` row-rect cells retained for first-visible anchor capture.
 const MAX_ROW_MARKS: usize = 64;
 
 /// Saved scroll reading place captured when a virtualized Markdown tab unmounts.
@@ -86,14 +87,19 @@ impl AnchorState {
 }
 
 struct RowMark {
-    drawn: Live<[f32; 4]>,
+    yh: Rc<Cell<(f32, f32)>>,
     touched: u64,
 }
 
-/// Live geometry handles and anchor state for one virtualized Markdown document.
+/// Untracked layout geometry and anchor state for one virtualized Markdown document.
+/// Updated from `El::on_layout_any` callbacks so horizontal panel slides never take per-frame
+/// `Live<[f32; 4]>` mutex writes.
 pub(super) struct DocRecall {
-    pub view_drawn: Live<[f32; 4]>,
-    pub content_drawn: Live<[f32; 4]>,
+    /// Settled viewport `[y, w, h]` recorded on layout (width feeds `effective_read_width`;
+    /// `(y, h)` feeds scroll-anchor capture).
+    view_rect: Cell<[f32; 3]>,
+    /// Laid-out content `(y, h)` recorded on layout.
+    content_yh: Cell<(f32, f32)>,
     rows: RefCell<HashMap<u32, RowMark>>,
     visible: Cell<(u32, u32)>,
     tick: Cell<u64>,
@@ -104,8 +110,8 @@ pub(super) struct DocRecall {
 impl Default for DocRecall {
     fn default() -> Self {
         Self {
-            view_drawn: Live::new([0.0; 4]),
-            content_drawn: Live::new([0.0; 4]),
+            view_rect: Cell::new([0.0; 3]),
+            content_yh: Cell::new((0.0, 0.0)),
             rows: RefCell::default(),
             visible: Cell::new((0, 0)),
             tick: Cell::new(0),
@@ -139,12 +145,24 @@ impl DocRecall {
         eff
     }
 
-    pub(super) fn on_mount(&self) -> AnchorEffect {
+    fn on_mount(&self) -> AnchorEffect {
         self.step_anchor(AnchorEvent::Mount)
     }
 
     pub(super) fn note_explicit_seek(&self) {
         self.step_anchor(AnchorEvent::ExplicitSeek);
+    }
+
+    fn note_view_layout(&self, rect: [f32; 4]) {
+        self.view_rect.set([rect[1], rect[2], rect[3]]);
+    }
+
+    fn note_content_layout(&self, rect: [f32; 4]) {
+        self.content_yh.set((rect[1], rect[3]));
+    }
+
+    fn view_width(&self) -> f32 {
+        self.view_rect.get()[1]
     }
 
     fn next_tick(&self) -> u64 {
@@ -153,12 +171,12 @@ impl DocRecall {
         next
     }
 
-    pub(super) fn row_live(&self, row_idx: u32) -> Live<[f32; 4]> {
+    pub(super) fn row_yh(&self, row_idx: u32) -> Rc<Cell<(f32, f32)>> {
         let next_tick = self.next_tick();
         let mut rows = self.rows.borrow_mut();
         if let Some(m) = rows.get_mut(&row_idx) {
             m.touched = next_tick;
-            return m.drawn.clone();
+            return Rc::clone(&m.yh);
         }
         if rows.len() >= MAX_ROW_MARKS {
             let (vis_a, vis_b) = self.visible.get();
@@ -171,13 +189,13 @@ impl DocRecall {
                 rows.remove(&victim);
             }
         }
-        let drawn = Live::new([0.0; 4]);
+        let yh = Rc::new(Cell::new((0.0, 0.0)));
         let mark = RowMark {
-            drawn: drawn.clone(),
+            yh: Rc::clone(&yh),
             touched: next_tick,
         };
         rows.insert(row_idx, mark);
-        drawn
+        yh
     }
 
     pub(super) fn note_visible(&self, range: Range<usize>) {
@@ -200,8 +218,8 @@ impl DocRecall {
     }
 
     fn capture_saved_scroll(&self) -> Option<SavedScroll> {
-        let [_, vy, _, vh] = self.view_drawn.get();
-        let [_, cy, _, ch] = self.content_drawn.get();
+        let [vy, _, vh] = self.view_rect.get();
+        let (cy, ch) = self.content_yh.get();
         if vh <= 0.0 || ch <= 0.0 {
             return None;
         }
@@ -211,14 +229,14 @@ impl DocRecall {
         }
         let rows = self.rows.borrow();
         if let Some(m0) = rows.get(&0) {
-            let [_, y0, _, h0] = m0.drawn.get();
+            let (y0, h0) = m0.yh.get();
             if h0 > 0.0 && y0 >= vy {
                 return Some(SavedScroll::OffsetY(scrolled_y));
             }
         }
         let (vis_a, vis_b) = self.visible.get();
         let anchor = (vis_a..vis_b).find_map(|row| {
-            let [_, ry, _, rh] = rows.get(&row)?.drawn.get();
+            let (ry, rh) = rows.get(&row)?.yh.get();
             (rh > 0.0 && ry + rh > vy + 0.5).then_some(SavedScroll::RowAnchor {
                 row,
                 rel_top: ry - vy,
@@ -242,8 +260,13 @@ impl DocRecall {
     }
 
     fn estimated_bytes(&self) -> usize {
-        let cap = self.rows.try_borrow().map_or(0, |r| r.capacity());
-        size_of::<Self>().saturating_add(cap.saturating_mul(size_of::<(u32, RowMark)>() + 1))
+        let (len, cap) = self
+            .rows
+            .try_borrow()
+            .map_or((0, 0), |r| (r.len(), r.capacity()));
+        size_of::<Self>()
+            .saturating_add(cap.saturating_mul(size_of::<(u32, RowMark)>() + 1))
+            .saturating_add(len.saturating_mul(size_of::<Cell<(f32, f32)>>()))
     }
 }
 
@@ -353,6 +376,72 @@ impl VirtualSlot {
         *self.found.borrow_mut() = Some((cp.rev, Rc::clone(&built)));
         built
     }
+}
+
+/// Resolves the actual reading-column width from the scroller's settled laid-out viewport width
+/// (quantized to whole points so subpixel jitter never invalidates `TablePlan` caches),
+/// falling back to `768.0` in artifact-sheet `page` mode and `READ_W` in standard panel mode.
+pub(super) fn effective_read_width(slot: &VirtualSlot, page: bool) -> f32 {
+    let vw = slot.recall.view_width();
+    let max_w = if page { 768.0 } else { super::READ_W };
+    if !(vw > 0.0 && vw.is_finite()) {
+        return max_w;
+    }
+    let avail = if page {
+        if vw <= 600.0 {
+            vw - 48.0
+        } else {
+            vw * 0.75 - opencode_ui::scroller::GUTTER * 0.25
+        }
+    } else {
+        vw - 56.0
+    };
+    avail.clamp(160.0, max_w).round()
+}
+
+/// Attaches untracked `El::on_layout_any` scroll-anchor tracking and one-shot `El::on_mount`
+/// reading-place restoration around a `scroller(key).build` call for a virtualized Markdown
+/// scroller without registering per-frame `Live<[f32; 4]>` `drawn_rect_into` mutex writes.
+pub(super) fn attach_scroll_recall<H: FilesHost + 'static>(
+    sid: &str,
+    path: &str,
+    slot: &VirtualSlot,
+    viewport: El,
+    content: El,
+    build_scroller: impl FnOnce(El, El) -> El,
+) -> El {
+    let recall_mount = Rc::clone(&slot.recall);
+    let recall_content = Rc::clone(&slot.recall);
+    let recall_view = Rc::clone(&slot.recall);
+    let vdoc = Rc::clone(&slot.doc);
+    let skey = super::scroll_key(sid, path);
+    let content = content.on_layout_any(move |rect, tx| {
+        recall_content.note_content_layout(rect);
+        tx.live_only();
+    });
+    let viewport = viewport.on_mount(move |_: &mut H, tx: &mut Tx| match recall_mount.on_mount() {
+        AnchorEffect::None => tx.live_only(),
+        AnchorEffect::Restore(SavedScroll::OffsetY(y)) => {
+            tx.scroll_to_y(skey.clone(), y);
+            tx.live_only();
+        }
+        AnchorEffect::Restore(SavedScroll::RowAnchor { row, rel_top }) => {
+            if (row as usize) < vdoc.rows.len() {
+                let anchor = ScrollAnchor::from_viewport_offset(
+                    vdoc.row_key(row as usize),
+                    f64::from(rel_top),
+                );
+                tx.scroll_to_anchor(anchor);
+            }
+            tx.live_only();
+        }
+    });
+    // Attach viewport layout tracking on the outer scroll area returned by `scroller::build` so
+    // `opencode_ui::scroller`'s own overflow-measurement `on_layout_tx` on `viewport` stays intact.
+    build_scroller(viewport, content).on_layout_any(move |rect, tx| {
+        recall_view.note_view_layout(rect);
+        tx.live_only();
+    })
 }
 
 #[derive(Clone)]
