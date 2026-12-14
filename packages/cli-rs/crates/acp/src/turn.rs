@@ -484,11 +484,11 @@ impl Turns {
         let abort = events.abort_handle();
         let _abort = AbortOnDrop(abort.clone());
         let mut joined = result.clone();
+        // A command waits for its response turn like a plain prompt: clients drop updates that arrive after
+        // the request resolved. The expanded prompt runs through the same inbox, so its turn ends with a
+        // terminal like any other; a client that cannot wait cancels the request.
         let work = async {
             self.submit(attached, prepared).await?;
-            if prepared.command.is_some() {
-                return Ok(Terminal::Succeeded);
-            }
             join(&mut joined).await
         };
         tokio::select! {
