@@ -318,6 +318,7 @@ impl Link {
     }
 
     /// Reads parked `ServerData` auxiliary stores without swapping or subscribing.
+    #[cfg(feature = "perf-monitor")]
     #[allow(clippy::type_complexity)]
     pub(crate) fn with_breakdown_extra<R>(
         &self,

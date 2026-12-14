@@ -103,6 +103,7 @@ pub(crate) fn state_mut(s: &mut App) -> &mut NavState {
     s.kernel.slots.get_mut(&NEW_NAV)
 }
 
+#[cfg(feature = "perf-monitor")]
 fn groups_doc_bytes(doc: &groups::GroupsDoc) -> usize {
     let mut total = doc
         .groups
@@ -126,6 +127,7 @@ fn groups_doc_bytes(doc: &groups::GroupsDoc) -> usize {
     total
 }
 
+#[cfg(feature = "perf-monitor")]
 fn nav_draft_bytes(d: &model::NavDraft) -> usize {
     d.key
         .len()
@@ -139,6 +141,7 @@ impl NavState {
     /// Approximate heap bytes owned by `NavState` (`session_cache`, `view_cache`, `groups`,
     /// `collapsed`, `expanded`, `subagents`, and `deferred_focus`), deduplicating shared
     /// `Rc<NavSession>` and `Rc<[NavProject]>` handles against `seen_bytes`.
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn estimated_bytes(&self, seen_bytes: &mut HashSet<usize>) -> usize {
         use std::rc::Rc;
         let mut total = self

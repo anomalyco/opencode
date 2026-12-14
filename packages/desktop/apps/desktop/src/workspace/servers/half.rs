@@ -517,6 +517,7 @@ impl Checkout {
     }
 
     /// Visits every parked server half's `(media, used, closed, new_worktree)` without swapping or subscribing.
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn for_each_parked_extras(
         &self,
         mut f: impl FnMut(

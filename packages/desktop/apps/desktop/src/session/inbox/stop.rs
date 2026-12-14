@@ -114,6 +114,7 @@ fn step(stop: &mut Option<Stop>, seq: &mut Seq, event: Event) -> Effects<Effect>
 
 impl Stops {
     /// Approximate heap bytes owned by pending/confirmed stop entries.
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn estimated_bytes(&self) -> usize {
         let mut total = self.by.capacity().saturating_mul(size_of::<String>() + size_of::<Stop>() + 1);
         for (sid, stop) in &self.by {

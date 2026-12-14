@@ -47,6 +47,7 @@ fn shrink_map<K: Eq + Hash, V>(map: &mut HashMap<K, V>) {
 
 impl Page {
     /// Approximate heap bytes owned by this page (deduplicating shared `Arc<str>` session IDs).
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn estimated_bytes(&self, seen_bytes: &mut HashSet<usize>) -> usize {
         let mut total = self
             .entries
@@ -207,13 +208,18 @@ impl Page {
         !self.sends.is_empty() || !self.receipts.is_empty()
     }
 
+    #[inline]
+    fn can_prune_evicted_send(&self, sid: &str, evicted: &HashSet<Arc<str>>) -> bool {
+        evicted.contains(sid) && !matches!(self.sends.get(sid), Some(SendTime::Accepted { .. }))
+    }
+
     pub(super) fn has_evicted_sends(&self, evicted: &HashSet<Arc<str>>) -> (bool, bool) {
         if evicted.is_empty() {
             return (false, false);
         }
         (
-            self.sends.keys().any(|id| evicted.contains(id.as_str())),
-            self.receipts.iter().any(|(sid, _)| evicted.contains(sid.as_str())),
+            self.sends.keys().any(|id| self.can_prune_evicted_send(id, evicted)),
+            self.receipts.iter().any(|(sid, _)| self.can_prune_evicted_send(sid, evicted)),
         )
     }
 
@@ -222,24 +228,31 @@ impl Page {
         shrink_map(&mut self.entries);
     }
 
-    /// Drops `sends` and `receipts` only for explicitly evicted sessions (never touching
-    /// newly sent sessions that have not yet landed in `ServerData::sessions`).
+    /// Drops settled `sends` and `receipts` only for explicitly evicted sessions (never touching
+    /// newly sent sessions not yet in `ServerData::sessions` or unresolved `SendTime::Accepted`
+    /// entries).
     pub(super) fn prune_evicted_sends(
         &mut self,
         evicted: &HashSet<Arc<str>>,
         prune_sends: bool,
         prune_receipts: bool,
     ) {
-        if prune_sends {
-            self.sends.retain(|id, _| !evicted.contains(id.as_str()));
-            shrink_map(&mut self.sends);
-        }
         if prune_receipts {
-            self.receipts.retain(|(sid, _)| !evicted.contains(sid.as_str()));
+            let sends = &self.sends;
+            self.receipts.retain(|(sid, _)| {
+                !(evicted.contains(sid.as_str())
+                    && !matches!(sends.get(sid.as_str()), Some(SendTime::Accepted { .. })))
+            });
             let target = self.receipts.len().saturating_add(SHRINK_HEADROOM);
             if self.receipts.capacity() > target.saturating_add(32) {
                 self.receipts.shrink_to(target);
             }
+        }
+        if prune_sends {
+            self.sends.retain(|id, state| {
+                !(evicted.contains(id.as_str()) && !matches!(state, SendTime::Accepted { .. }))
+            });
+            shrink_map(&mut self.sends);
         }
     }
 }

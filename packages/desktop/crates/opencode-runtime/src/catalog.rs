@@ -563,20 +563,30 @@ impl Catalog {
         for snap in slots.iter() {
             total = total
                 .saturating_add(snap.row.heap_bytes())
-                .saturating_add(
-                    snap.levels
-                        .capacity()
-                        .saturating_mul(size_of::<u32>() + size_of::<LevelAcc>() + 1),
-                )
-                .saturating_add(
-                    snap.total
-                        .capacity()
-                        .saturating_mul(size_of::<u32>() + size_of::<f64>() + 1),
-                );
+                .saturating_add(hashbrown_table_bytes::<u32, LevelAcc>(snap.levels.capacity()))
+                .saturating_add(hashbrown_table_bytes::<u32, f64>(snap.total.capacity()));
             for v in snap.levels.values() {
                 total = total.saturating_add(v.heap_bytes());
             }
         }
         total
     }
+}
+
+/// Approximate heap allocation of a `hashbrown` table with `cap` usable entries
+/// (`buckets = ceil(cap * 8 / 7)` power-of-two slots of `(K, V)` + 1 control byte + 16 B SIMD tail).
+#[inline]
+fn hashbrown_table_bytes<K, V>(cap: usize) -> usize {
+    if cap == 0 {
+        return 0;
+    }
+    let buckets = cap
+        .saturating_mul(8)
+        .saturating_add(6)
+        .saturating_div(7)
+        .max(4)
+        .next_power_of_two();
+    buckets
+        .saturating_mul(size_of::<(K, V)>().saturating_add(1))
+        .saturating_add(16)
 }

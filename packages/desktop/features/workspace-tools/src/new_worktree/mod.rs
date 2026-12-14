@@ -140,13 +140,9 @@ impl NewWorktree {
                 .saturating_add(v.as_ref().map_or(0, String::capacity));
         }
         for (k, dirs) in &self.listed {
-            let slice = dirs.as_slice();
             total = total
                 .saturating_add(k.capacity())
-                .saturating_add(slice.len().saturating_mul(size_of::<String>()));
-            for d in slice {
-                total = total.saturating_add(d.capacity());
-            }
+                .saturating_add(dirs.estimated_bytes());
         }
         for (k, list) in &self.managed {
             total = total
