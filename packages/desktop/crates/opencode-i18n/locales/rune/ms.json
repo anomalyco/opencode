@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Tiada apa-apa dihantar",
   "rune.send.nothingSentSentence": "Tiada apa-apa dihantar.",
   "rune.send.retry": "Cuba semula",
-  "rune.send.slow": "Menghantar · pelayan belum menjawab · mesej disimpan dan akan disemak jika tiada jawapan",
+  "rune.send.slow": "Masih menghantar…",
   "rune.send.unconfirmed": "Belum disahkan",
   "rune.send.uploading.description": "Hantar semula setelah selesai.",
   "rune.send.uploading.title": "Lampiran masih dimuat naik",

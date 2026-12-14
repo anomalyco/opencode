@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "未傳送任何內容",
   "rune.send.nothingSentSentence": "未傳送任何內容。",
   "rune.send.retry": "重試",
-  "rune.send.slow": "正在傳送 · 伺服器尚未回應 · 已保留，若無回應將進行核對",
+  "rune.send.slow": "仍在傳送…",
   "rune.send.unconfirmed": "未確認",
   "rune.send.uploading.description": "上傳完成後請重新傳送。",
   "rune.send.uploading.title": "附件仍在上傳",

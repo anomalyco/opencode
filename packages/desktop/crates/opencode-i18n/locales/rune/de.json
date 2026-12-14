@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Es wurde nichts gesendet",
   "rune.send.nothingSentSentence": "Es wurde nichts gesendet.",
   "rune.send.retry": "Erneut versuchen",
-  "rune.send.slow": "Wird gesendet · der Server hat noch nicht geantwortet · die Nachricht bleibt erhalten und wird geprüft, falls keine Antwort kommt",
+  "rune.send.slow": "Wird noch gesendet…",
   "rune.send.unconfirmed": "Nicht bestätigt",
   "rune.send.uploading.description": "Senden Sie erneut, sobald sie fertig sind.",
   "rune.send.uploading.title": "Anhänge werden noch hochgeladen",

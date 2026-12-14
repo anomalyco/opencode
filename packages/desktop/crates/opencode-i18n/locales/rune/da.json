@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Intet blev sendt",
   "rune.send.nothingSentSentence": "Intet blev sendt.",
   "rune.send.retry": "Prøv igen",
-  "rune.send.slow": "Sender · serveren har ikke svaret endnu · beskeden er gemt og bliver tjekket, hvis der ikke kommer svar",
+  "rune.send.slow": "Sender stadig…",
   "rune.send.unconfirmed": "Ikke bekræftet",
   "rune.send.uploading.description": "Send igen, når de er færdige.",
   "rune.send.uploading.title": "Vedhæftninger uploades stadig",

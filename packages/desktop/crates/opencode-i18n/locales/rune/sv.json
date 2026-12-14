@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Inget skickades",
   "rune.send.nothingSentSentence": "Inget skickades.",
   "rune.send.retry": "Försök igen",
-  "rune.send.slow": "Skickar · servern har inte svarat än · meddelandet sparas och kontrolleras om inget svar kommer",
+  "rune.send.slow": "Skickar fortfarande…",
   "rune.send.unconfirmed": "Inte bekräftat",
   "rune.send.uploading.description": "Skicka igen när de är klara.",
   "rune.send.uploading.title": "Bilagorna laddas fortfarande upp",

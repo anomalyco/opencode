@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Ekkert var sent",
   "rune.send.nothingSentSentence": "Ekkert var sent.",
   "rune.send.retry": "Reyndu aftur",
-  "rune.send.slow": "Sendi · netþjónninn hefur ekki svarað enn · skilaboðin eru geymd og verða athuguð ef ekkert svar berst",
+  "rune.send.slow": "Enn er verið að senda…",
   "rune.send.unconfirmed": "Ekki staðfest",
   "rune.send.uploading.description": "Sendu aftur þegar þau klárast.",
   "rune.send.uploading.title": "Viðhengi eru enn að hlaðast upp",

@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Semmi sem lett elküldve",
   "rune.send.nothingSentSentence": "Semmi sem lett elküldve.",
   "rune.send.retry": "Próbálja újra",
-  "rune.send.slow": "Küldés · a kiszolgáló még nem válaszolt · az üzenet megmarad, és ellenőrizzük, ha nem jön válasz",
+  "rune.send.slow": "Küldés még folyamatban…",
   "rune.send.unconfirmed": "Nincs megerősítve",
   "rune.send.uploading.description": "Küldje újra, ha befejeződtek.",
   "rune.send.uploading.title": "A mellékletek feltöltése még tart",

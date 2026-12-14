@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Einki varð sent",
   "rune.send.nothingSentSentence": "Einki varð sent.",
   "rune.send.retry": "Royn aftur",
-  "rune.send.slow": "Sendir · ambætarin hevur ikki svarað enn · boðini eru goymd og verða kannað, um einki svar kemur",
+  "rune.send.slow": "Sendir enn…",
   "rune.send.unconfirmed": "Ikki váttað",
   "rune.send.uploading.description": "Send aftur, tá ið tær eru lidnar.",
   "rune.send.uploading.title": "Viðheftingar verða enn lagdar upp",

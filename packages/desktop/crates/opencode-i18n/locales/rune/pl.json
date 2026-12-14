@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Nic nie zostało wysłane",
   "rune.send.nothingSentSentence": "Nic nie zostało wysłane.",
   "rune.send.retry": "Ponów próbę",
-  "rune.send.slow": "Wysyłanie · serwer jeszcze nie odpowiedział · wiadomość jest zachowana i zostanie sprawdzona, jeśli odpowiedź nie nadejdzie",
+  "rune.send.slow": "Nadal trwa wysyłanie…",
   "rune.send.unconfirmed": "Niepotwierdzone",
   "rune.send.uploading.description": "Wyślij ponownie, gdy się zakończą.",
   "rune.send.uploading.title": "Załączniki są wciąż przesyłane",

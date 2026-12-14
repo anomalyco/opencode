@@ -23,6 +23,12 @@ enum FooterActions {
     LocalFailed { can_edit: bool },
 }
 
+// The pending run and queue already name an ordinary wait. A restored
+// outbox row outside the inbox still needs its own caption.
+fn in_inbox(host: &dyn SendFailedHost, sent: &super::Sent) -> bool {
+    host.inboxes().get(&sent.session).is_some_and(|i| i.items.iter().any(|item| item.id == sent.id))
+}
+
 fn footer_spec(host: &dyn SendFailedHost, id: &str) -> Option<FooterSpec> {
     let unsent = host.unsent();
     let state = unsent.state(id)?;
@@ -30,19 +36,18 @@ fn footer_spec(host: &dyn SendFailedHost, id: &str) -> Option<FooterSpec> {
         let label = match &sent.phase {
             Phase::Sending { then: Some(AfterCheck::Edit), .. } | Phase::Unconfirmed { then: Some(AfterCheck::Edit), .. } => opencode_i18n::t!("rune.sendFailed.checkingBeforeEdit").into(),
             Phase::Sending { then: Some(AfterCheck::Delete), .. } | Phase::Unconfirmed { then: Some(AfterCheck::Delete), .. } => opencode_i18n::t!("rune.sendFailed.checkingBeforeDelete").into(),
-            // Past `SLOW_SEND` it says why the wait goes on (kept for starts intentionally).
+            // After five seconds, show the delay even on a new session's first prompt.
             Phase::Sending { then: None, slow: super::SlowSend::Slow, .. } => opencode_i18n::t!("rune.send.slow").into(),
             // New-session starts already have a live status lane ("Starting session" while in
             // `Starts`, and "Working" via `App::session_busy` after `session.created` promotion
             // or relaunch), matching `Phase::Preparing` and official Desktop
             // (`packages/app/src/new-session/machine.ts`).
-            Phase::Sending { then: None, .. } if sent.creates() => return None,
+            Phase::Sending { then: None, .. } if sent.creates() || in_inbox(host, sent) => return None,
             Phase::Sending { then: None, .. } => opencode_i18n::t!("rune.sendFailed.sending").into(),
             Phase::Waiting { why } if why == super::reason::WAITING_FOR_CONNECTION => opencode_i18n::t!("rune.sendFailed.waitingForConnection").into(),
             Phase::Waiting { why } if !why.is_empty() => opencode_i18n::t!("rune.sendFailed.retrying", why = super::reason::localize(why)),
-            // `last_settled_message` skips `State::Waiting`, so only hide empty-reason
-            // `Waiting` while this window's `Starts` still owns the status lane.
-            Phase::Waiting { .. } if sent.creates() && host.is_session_starting(&sent.session) => return None,
+            // The inbox or session-start lane already represents an ordinary wait.
+            Phase::Waiting { .. } if in_inbox(host, sent) || (sent.creates() && host.is_session_starting(&sent.session)) => return None,
             Phase::Waiting { .. } => opencode_i18n::t!("rune.sendFailed.waitingToSend").into(),
             Phase::Unconfirmed { why, .. } if why.is_empty() => opencode_i18n::t!("rune.sendFailed.checkingDelivery").into(),
             Phase::Unconfirmed { why, .. } => opencode_i18n::t!("rune.sendFailed.checkingDeliveryWithReason", why = super::reason::localize(why)),
@@ -91,7 +96,7 @@ pub fn footer_version(host: &dyn SendFailedHost, id: &str) -> u64 {
         // creating empty-reason `Waiting` rows so other prompts do not subscribe to `Starts`.
         let preparing = matches!(s.phase, Phase::Preparing);
         let starting_wait = s.creates() && matches!(&s.phase, Phase::Waiting { why } if why.is_empty()) && host.is_session_starting(&s.session);
-        (s.state(), preparing, s.then(), s.why(), unsent.slow(id), s.creates(), starting_wait).hash(&mut version);
+        (s.state(), preparing, s.then(), s.why(), unsent.slow(id), s.creates(), starting_wait, in_inbox(host, s)).hash(&mut version);
         return version.finish() | 8;
     }
     match unsent.state(id) {
@@ -110,7 +115,7 @@ pub fn footer_version(host: &dyn SendFailedHost, id: &str) -> u64 {
 /// Status line under a user prompt bubble while sending, waiting, checking delivery, or failed.
 pub fn footer<H: SendFailedHost + 'static>(host: &H, p: &Pal, id: &str) -> Option<El> {
     let spec = footer_spec(host, id)?;
-    let mut line = row().key("send-status").h(20.0).gap(8.0).center_y().child(text(spec.label).font(UI_SMALL).color(p.faint));
+    let mut line = row().key(format!("send-status-{id}")).h(20.0).gap(8.0).center_y().child(text(spec.label).font(UI_SMALL).color(p.faint));
     match spec.actions {
         FooterActions::None => {}
         FooterActions::OutboxRetry => {

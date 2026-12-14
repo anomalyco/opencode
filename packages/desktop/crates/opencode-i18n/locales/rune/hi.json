@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "कुछ नहीं भेजा गया",
   "rune.send.nothingSentSentence": "कुछ नहीं भेजा गया।",
   "rune.send.retry": "पुन: प्रयास करें",
-  "rune.send.slow": "भेजा जा रहा है · सर्वर ने अभी तक जवाब नहीं दिया · यह सुरक्षित है, और जवाब न आने पर जांचा जाएगा",
+  "rune.send.slow": "अभी भी भेजा जा रहा है…",
   "rune.send.unconfirmed": "पुष्टि नहीं हुई",
   "rune.send.uploading.description": "पूरा होने पर फिर से भेजें।",
   "rune.send.uploading.title": "अटैचमेंट अभी अपलोड हो रहे हैं",

@@ -344,7 +344,7 @@
   "rune.send.nothingSent": "未发送任何内容",
   "rune.send.nothingSentSentence": "未发送任何内容。",
   "rune.send.retry": "重试",
-  "rune.send.slow": "正在发送 · 服务器尚未响应 · 已保留，如无响应将进行核对",
+  "rune.send.slow": "仍在发送…",
   "rune.send.unconfirmed": "未确认",
   "rune.send.uploading.description": "上传完成后请重新发送。",
   "rune.send.uploading.title": "附件仍在上传",

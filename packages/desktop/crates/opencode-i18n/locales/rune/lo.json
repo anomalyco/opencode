@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "ບໍ່ໄດ້ສົ່ງຫຍັງເລີຍ",
   "rune.send.nothingSentSentence": "ບໍ່ໄດ້ສົ່ງຫຍັງເລີຍ.",
   "rune.send.retry": "ລອງໃໝ່",
-  "rune.send.slow": "ກຳລັງສົ່ງ · ເຊີບເວີຍັງບໍ່ໄດ້ຕອບ · ມັນຖືກເກັບໄວ້ ແລະ ຈະຖືກກວດສອບຖ້າບໍ່ມີຄຳຕອບ",
+  "rune.send.slow": "ຍັງກຳລັງສົ່ງ…",
   "rune.send.unconfirmed": "ຍັງບໍ່ໄດ້ຢືນຢັນ",
   "rune.send.uploading.description": "ສົ່ງອີກຄັ້ງເມື່ອອັບໂຫຼດແລ້ວ.",
   "rune.send.uploading.title": "ໄຟລ໌ແນບຍັງອັບໂຫຼດຢູ່",

@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Hiçbir şey gönderilmedi",
   "rune.send.nothingSentSentence": "Hiçbir şey gönderilmedi.",
   "rune.send.retry": "Yeniden dene",
-  "rune.send.slow": "Gönderiliyor · sunucu henüz yanıt vermedi · ileti saklanıyor ve yanıt gelmezse kontrol edilecek",
+  "rune.send.slow": "Hâlâ gönderiliyor…",
   "rune.send.unconfirmed": "Onaylanmadı",
   "rune.send.uploading.description": "Tamamlandıklarında yeniden gönderin.",
   "rune.send.uploading.title": "Ekler hâlâ yükleniyor",

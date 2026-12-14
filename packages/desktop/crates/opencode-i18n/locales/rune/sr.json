@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Ништа није послато",
   "rune.send.nothingSentSentence": "Ништа није послато.",
   "rune.send.retry": "Покушај поново",
-  "rune.send.slow": "Шаље се · сервер још није одговорио · порука је сачувана и биће проверена ако одговор не стигне",
+  "rune.send.slow": "Још се шаље…",
   "rune.send.unconfirmed": "Није потврђено",
   "rune.send.uploading.description": "Пошаљи поново када заврше.",
   "rune.send.uploading.title": "Прилози се још отпремају",
