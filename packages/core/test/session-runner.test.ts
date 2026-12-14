@@ -1324,11 +1324,11 @@ describe("SessionRunnerLLM", () => {
 
   scenario("records step hook messages ahead of the step's prompt, once per step and not per retry", function* (s) {
     const hooks = yield* PluginHooks.Service
-    const reasons: PluginHooks.Domains["session"]["experimental.step"]["reason"][] = []
+    const firsts: boolean[] = []
     yield* hooks.register("session", "experimental.step", (event) =>
       Effect.sync(() => {
-        reasons.push(event.reason)
-        event.synthetic.push({ text: `Reminder ${reasons.length}`, metadata: { reminder: true } })
+        firsts.push(event.first)
+        event.synthetic.push({ text: `Reminder ${firsts.length}`, metadata: { reminder: true } })
       }),
     )
     yield* hooks.register("session", "retry", (event) =>
@@ -1345,7 +1345,7 @@ describe("SessionRunnerLLM", () => {
     yield* s.runPrompt("Start")
 
     expect(s.requests).toHaveLength(3)
-    expect(reasons).toEqual(["turn", "step"])
+    expect(firsts).toEqual([true, false])
     const context = yield* s.context
     expect(context.map((message) => message.type)).toEqual(["synthetic", "user", "assistant", "synthetic", "assistant"])
     expect(context[0]).toMatchObject({ type: "synthetic", text: "Reminder 1", metadata: { reminder: true } })
@@ -4077,11 +4077,11 @@ describe("SessionRunnerLLM", () => {
 
     s.currentModel = compactModel
     s.requests.length = 0
-    const reasons: PluginHooks.Domains["session"]["experimental.step"]["reason"][] = []
+    const firsts: boolean[] = []
     yield* hooks.register("session", "experimental.step", (event) =>
       Effect.sync(() => {
-        reasons.push(event.reason)
-        event.synthetic.push({ text: `Reminder ${reasons.length}` })
+        firsts.push(event.first)
+        event.synthetic.push({ text: `Reminder ${firsts.length}` })
       }),
     )
     yield* s.llm.push(
@@ -4091,7 +4091,7 @@ describe("SessionRunnerLLM", () => {
     yield* s.runPrompt("Recent exact request ".repeat(180))
 
     expect(s.requests).toHaveLength(2)
-    expect(reasons).toEqual(["turn", "step"])
+    expect(firsts).toEqual([true, false])
     expect(JSON.stringify(s.requests[1].messages)).toContain("Reminder 2")
     expect((yield* store.context(sessionID)).map((message) => message.type)).toEqual([
       "compaction",

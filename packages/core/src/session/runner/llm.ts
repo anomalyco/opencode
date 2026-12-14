@@ -218,10 +218,7 @@ const layer = Layer.effect(
                 Effect.gen(function* () {
                   const selected = yield* prepareContext(sessionID)
                   // Before the prompt this step delivers, so taking back an interrupted prompt still finds it unanswered.
-                  yield* recordStep(
-                    sessionID,
-                    at._tag === "Fresh" || (at._tag === "BetweenTurns" && !steered) ? "turn" : "step",
-                  )
+                  yield* recordStep(sessionID, at._tag === "Fresh" || (at._tag === "BetweenTurns" && !steered))
                   // Delivery re-plans after preparation; only a fresh turn's entry may take a queued prompt.
                   const promoted = yield* inbox.promote(
                     sessionID,
@@ -253,13 +250,9 @@ const layer = Layer.effect(
       }
     })
 
-    // HACK: plugin-supplied synthetic messages written straight to history, skipping the inbox, so OpenAI Persistent
-    // mode can record its time reminders. A proper mechanism replaces this later this week; do not copy it.
-    const recordStep = Effect.fn("SessionRunner.recordStep")(function* (
-      sessionID: SessionSchema.ID,
-      reason: PluginHooks.Domains["session"]["experimental.step"]["reason"],
-    ) {
-      const event = yield* hooks.trigger("session", "experimental.step", { sessionID, reason, synthetic: [] })
+    // Hook output is context, not input: written straight to history, so it never wakes the session or counts as a prompt.
+    const recordStep = Effect.fn("SessionRunner.recordStep")(function* (sessionID: SessionSchema.ID, first: boolean) {
+      const event = yield* hooks.trigger("session", "experimental.step", { sessionID, first, synthetic: [] })
       yield* Effect.forEach(event.synthetic, (item) =>
         bus.publish(SessionEvent.Synthetic, { sessionID, text: item.text, metadata: item.metadata }),
       )
@@ -327,7 +320,7 @@ const layer = Layer.effect(
         }
         // Only once the check has passed, so what the hook records can't start another compaction.
         const loaded =
-          compactedSinceStep && (yield* recordStep(sessionID, "step"))
+          compactedSinceStep && (yield* recordStep(sessionID, false))
             ? yield* prepareContext(sessionID).pipe(Effect.flatMap(context.load))
             : checked
         compactedSinceStep = false

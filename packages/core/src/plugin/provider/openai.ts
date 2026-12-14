@@ -253,8 +253,8 @@ Persistent mode is active until a later update disables it. Follow the user's go
 Before finishing, consider what you would do if the user said "keep going". If another in-scope step would materially improve or verify the result, do it now. Try another approach when blocked. Share progress on long tasks. Finish when the goal is met or you need the user's help; do not invent busywork.
 </persistent_mode>`
 
-// HACK: Persistent mode's deadline and clock are written as hidden synthetic messages through `experimental.step`, then
-// sent to the model as developer messages. A proper mechanism replaces this later this week; do not copy it.
+// HACK: Persistent mode's deadline and clock are recorded as hidden synthetic messages, then rewritten to developer
+// messages on the way out. A proper mechanism replaces this later this week; do not copy it.
 const PERSISTENT_REMINDER = "openai.persistent-reminder"
 // OpenAI's turn budget for gpt-6.3-astra, minus its pointer to a clock tool opencode doesn't have.
 const PERSISTENT_BUDGET = `# Instructions
@@ -324,7 +324,7 @@ export const OpenAIPersistentRemindersPlugin = define({
         const now = yield* Clock.currentTimeMillis
         // Nothing happened since the last reminders, as when a control or a move takes over the boundary: no new turn.
         const idle = window.length > 0 && Option.isSome(reminderOf(window[window.length - 1]))
-        const budget = event.reason === "turn" && !idle ? undefined : last?.budget
+        const budget = event.first && !idle ? undefined : last?.budget
         const renew = budget === undefined || now - budget.renewed >= PERSISTENT_RENEWAL_MS
         const renewed = renew ? now : budget.renewed
         const deadline = renew ? now + PERSISTENT_BUDGET_MS : budget.deadline

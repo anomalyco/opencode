@@ -590,11 +590,11 @@ describe("OpenAIPlugin", () => {
         delivery: "steer",
       })
       // Records each step's reminders as the runner does: the plugin reads its state back from them.
-      const step = (reason: "turn" | "step") =>
+      const step = (first: boolean) =>
         Effect.gen(function* () {
           const event = yield* hooks.trigger("session", "experimental.step", {
             sessionID: session.id,
-            reason,
+            first,
             synthetic: [],
           })
           yield* Effect.forEach(event.synthetic, (item) =>
@@ -602,8 +602,7 @@ describe("OpenAIPlugin", () => {
           )
           return event.synthetic
         })
-      const texts = (reason: "turn" | "step") =>
-        step(reason).pipe(Effect.map((items) => items.map((item) => item.text)))
+      const texts = (first: boolean) => step(first).pipe(Effect.map((items) => items.map((item) => item.text)))
       const budget = (deadline: string) =>
         expect.stringMatching(
           new RegExp(
@@ -612,26 +611,26 @@ describe("OpenAIPlugin", () => {
         )
       const clock = (at: string) => `<current_time_reminder>It is ${at}.</current_time_reminder>`
 
-      const started = yield* step("turn")
+      const started = yield* step(true)
       expect(started.map((item) => item.text)).toEqual([
         budget("1970-01-02 00:00:00 UTC"),
         clock("1970-01-01 00:00:00 UTC"),
       ])
       // Nothing happened since, as when a control or a move takes over the boundary: no new turn.
-      expect(yield* texts("turn")).toEqual([])
+      expect(yield* texts(true)).toEqual([])
       // At most one clock reminder a second.
-      expect(yield* texts("step")).toEqual([])
+      expect(yield* texts(false)).toEqual([])
       yield* TestClock.adjust("1 second")
-      expect(yield* texts("step")).toEqual([clock("1970-01-01 00:00:01 UTC")])
+      expect(yield* texts(false)).toEqual([clock("1970-01-01 00:00:01 UTC")])
       yield* TestClock.adjust("12 hours")
-      expect(yield* texts("step")).toEqual([
+      expect(yield* texts(false)).toEqual([
         "<developer_instructions>The task deadline is 1970-01-02 12:00:01 UTC. This replaces the previous task deadline.</developer_instructions>",
         clock("1970-01-01 12:00:01 UTC"),
       ])
       // A compacted window gets the full budget and the time again, even within the second.
       yield* bus.publish(SessionEvent.Compaction.Started, { sessionID: session.id, reason: "manual" })
       yield* bus.publish(SessionEvent.Compaction.Ended, { sessionID: session.id, reason: "manual", text: "summary" })
-      expect(yield* texts("step")).toEqual([budget("1970-01-02 12:00:01 UTC"), clock("1970-01-01 12:00:01 UTC")])
+      expect(yield* texts(false)).toEqual([budget("1970-01-02 12:00:01 UTC"), clock("1970-01-01 12:00:01 UTC")])
 
       const context = yield* hooks.trigger("session", "context", {
         sessionID: session.id,
@@ -647,8 +646,8 @@ describe("OpenAIPlugin", () => {
 
       yield* bus.publish(SessionEvent.ModelSelected, { sessionID: session.id, model: astra("high") })
       yield* drain
-      expect(yield* texts("step")).toEqual(["The previous reasoning budget and deadline no longer apply."])
-      expect(yield* texts("turn")).toEqual([])
+      expect(yield* texts(false)).toEqual(["The previous reasoning budget and deadline no longer apply."])
+      expect(yield* texts(true)).toEqual([])
     }),
   )
   it.effect("reads the Persistent deadline back from history, so it outlives the plugin's memory", () =>
@@ -685,7 +684,7 @@ describe("OpenAIPlugin", () => {
       // Recovery resumes mid-turn, and the compacted window no longer shows the budget.
       const event = yield* hooks.trigger("session", "experimental.step", {
         sessionID: session.id,
-        reason: "step",
+        first: false,
         synthetic: [],
       })
       expect(event.synthetic.map((item) => item.text)).toEqual([
