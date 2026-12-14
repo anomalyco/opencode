@@ -343,6 +343,18 @@ test("lists Claude Agent's account and sign-in under Anthropic", async () => {
   expect(methods).toMatch(/Claude Agent[\s\S]*API key/)
 })
 
+test("asks for a sign-in an integration reports it needs before it has any connection", async () => {
+  await using fixture = await renderMenu()
+  await fixture.app.waitForFrame(
+    (frame) => frame.includes("LiteLLM") && fixture.app.renderer.currentFocusedRenderable instanceof InputRenderable,
+  )
+
+  await fixture.app.mockInput.typeText("litellm")
+  const frame = await fixture.app.waitForFrame((frame) => !frame.includes("OpenAI"))
+  expect(frame).toContain("Sign in required →")
+  expect(frame).not.toContain("✓")
+})
+
 async function renderMenu(integrationID?: string) {
   const calls = createFetch(async (url, request) => {
     if (url.pathname !== "/api/integration") return undefined
@@ -352,6 +364,13 @@ async function renderMenu(integrationID?: string) {
       data: [
         { id: "openai", name: "OpenAI", methods: [{ type: "key", label: "API key" }], connections: [] },
         { id: "anthropic", name: "Anthropic", methods: [{ type: "key", label: "API key" }], connections: [] },
+        {
+          id: "litellm",
+          name: "LiteLLM",
+          methods: [{ type: "oauth", id: "identity:acme", label: "Sign in with Acme SSO" }],
+          connections: [],
+          experimental: { status: { status: "needs_auth", message: "Sign in with Acme SSO" } },
+        },
         {
           id: "claude-agent",
           name: "Claude Agent",

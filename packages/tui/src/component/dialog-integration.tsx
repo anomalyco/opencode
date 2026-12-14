@@ -160,7 +160,10 @@ export function DialogIntegration(
       const connections = members.flatMap((member) => member.connections)
       let category = "Services"
       if (integration.id in INTEGRATION_PRIORITY) category = "Popular"
-      const status = members.map((member) => member.connections[0]?.status).find((status) => status !== undefined)
+      // The integration's own status covers a sign-in nobody has made yet, which has no connection to carry one.
+      const status = members
+        .map((member) => member.connections[0]?.status ?? member.experimental?.status)
+        .find((status) => status !== undefined)
       return {
         title: integration.name,
         value: integration.id,
