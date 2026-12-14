@@ -98,7 +98,6 @@ impl Drop for RestoreAsyncGuard { fn drop(&mut self) { self.finish(); } }
 
 const RESTORE_SCROLL_SETTLE_SECS: f64 = 0.120;
 const RESTORE_SCROLL_MAX_WAIT_SECS: f64 = 5.0;
-const ROUTE_DRAFT_HOLD_SECS: f64 = 0.55;
 /// Keyed trailing wake for non-urgent `restore.persist` deferred across active scroll/drag (`"rstr_scr"`).
 const RESTORE_SCROLL_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x7273_7472_5f73_6372);
 
@@ -146,8 +145,8 @@ struct CleanPersistTick { tracked_epoch: (u64, u64), checkout_ver: u64, async_ou
 #[derive(Default)]
 struct SidePersistCache {
     hot: SideWriteTrack, rest: SideWriteTrack, preview_liveness: Cell<Option<[u64; 9]>>, clean_tick: Cell<Option<CleanPersistTick>>,
-    scroll_defer: Cell<ScrollDefer>, last_urgent: Cell<Option<UrgentPersistVer>>, route_draft_until: Cell<f64>,
-    prev_focused: Cell<bool>, async_in_flight: Arc<AtomicUsize>, async_outcome_gen: Arc<AtomicU64>,
+    scroll_defer: Cell<ScrollDefer>, last_urgent: Cell<Option<UrgentPersistVer>>, prev_focused: Cell<bool>,
+    async_in_flight: Arc<AtomicUsize>, async_outcome_gen: Arc<AtomicU64>,
 }
 
 impl SidePersistCache {
@@ -753,8 +752,10 @@ impl Feature<App> for RestoreFeature {
             let r = s.kernel.slots.untracked(&RESTORE);
             let focused = rune::Tracked::untracked(&s.window).focused;
             let blur_flush = !is_settings && cache.prev_focused.replace(focused) && !focused && r.has_pending_draft_debounce();
+            // Compare urgent versions before the clean-tick shortcut so untracked parked-draft bumps are never swallowed.
             let cur_urgent = urgent_persist_ver(s);
-            if !changed && !blur_flush
+            let urgent_changed = cache.last_urgent.get() != Some(cur_urgent);
+            if !changed && !blur_flush && !urgent_changed
                 && let Some(c) = cache.clean_tick.get()
                 && c.is_settings == is_settings && now.is_finite() && now < c.next_due_clock
                 && c.tracked_epoch == rune::tracked::current_mutation_epoch()
@@ -762,13 +763,8 @@ impl Feature<App> for RestoreFeature {
                 && !cache.has_async_work(c.async_outcome_gen)
                 && !cache.hot.is_aborted() && !cache.rest.is_aborted()
                 && (is_settings || r.hydrated()) && !persist::has_pending_restore_blobs(r)
-            { cache.last_urgent.set(Some(cur_urgent)); let _ = cache.step_scroll_defer(ScrollDeferEvent::Flush { has_tx: true }, Some(tx)); return false; }
-            // Detect composer/route/tab/draft changes before ScrollDefer so continuous scrolling never delays draft journaling or exit-route tracking.
-            let prev_urgent = cache.last_urgent.get();
-            if prev_urgent.is_some_and(|p| (p.route, p.tabs, p.checkout, p.parked_drafts) != (cur_urgent.route, cur_urgent.tabs, cur_urgent.checkout, cur_urgent.parked_drafts)) && now.is_finite() {
-                cache.route_draft_until.set(now + ROUTE_DRAFT_HOLD_SECS);
-            }
-            let urgent_pending = prev_urgent != Some(cur_urgent) || r.has_pending_draft_debounce() || (now.is_finite() && now < cache.route_draft_until.get());
+            { let _ = cache.step_scroll_defer(ScrollDeferEvent::Flush { has_tx: true }, Some(tx)); return false; }
+            let urgent_pending = urgent_changed || r.has_pending_draft_debounce() || r.has_pending_route_draft_debounce();
             let missing_transcript = !is_settings && matches!(rune::Tracked::untracked(&s.route), Route::Session { id, .. } if !rune::Tracked::untracked(&s.transcripts).contains_key(id));
             let defer = !changed && !blur_flush && !urgent_pending && crate::tick::can_throttle(s) && crate::tick::is_scroll_or_drag_active()
                 && (is_settings || r.hydrated()) && !persist::has_pending_restore_blobs(r) && !missing_transcript;
@@ -782,7 +778,6 @@ impl Feature<App> for RestoreFeature {
             let next_clean = (!changed && !cache.has_async_work(outcome_before))
                 .then(|| persist::clean_tick_next_due(&*s, now, is_settings)).flatten()
                 .map(|next_due_clock| CleanPersistTick { tracked_epoch: rune::tracked::current_mutation_epoch(), checkout_ver: s.checkout.version(), async_outcome_gen: outcome_before, next_due_clock, is_settings });
-            if next_clean.is_some_and(|c| c.next_due_clock.is_infinite()) { cache.route_draft_until.set(0.0); }
             cache.clean_tick.set(next_clean);
             changed
         });

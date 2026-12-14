@@ -125,6 +125,8 @@ impl Disclosures {
     /// Narrow O(1) mutation stamp for `session` isolating unrelated resident tabs.
     #[inline]
     pub fn session_stamp(&self, session: &str) -> (u64, u64) { self.2.stamp(session) }
+    /// O(1) global mutation counter bumped on every disclosure transition across all sessions/forks.
+    #[inline] pub fn mutation_rev(&self) -> u64 { self.2.mutation_rev() }
     #[inline]
     pub fn has_session_scope(&self, session: &str) -> bool { self.2.has_session(session, &self.0, self.3.has_timed()) }
     pub fn forget_session(&mut self, session: &str) { self.2.forget_session(session, &mut self.0, &self.1, &mut self.3); }

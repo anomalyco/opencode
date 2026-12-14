@@ -25,7 +25,7 @@ pub const NEAR_TOP_PT: f32 = 200.0;
 struct StickyStamp {
     transcript_ver: u64,
     projection_gen: u64,
-    expanded_stamp: (u64, u64),
+    expanded_rev: u64,
     defaults: u8,
 }
 
@@ -232,6 +232,8 @@ pub(crate) fn has_sticky_disclosure<S: TimelineHost>(s: &S, id: &str) -> bool {
     let edit_open = detail.expanded(Category::Edit);
     let expanded = s.expanded();
     let any_shutting = expanded.any_shutting_matching(|_| true);
+    // Early exit without touching the transcript/projection: O(1) when `none_touched()`, and
+    // bounded by touched disclosures (rather than all timeline rows) when all touched keys are shut.
     if !thinking_open
         && !edit_open
         && (expanded.none_touched() || (!any_shutting && expanded.iter().next().is_none()))
@@ -241,9 +243,8 @@ pub(crate) fn has_sticky_disclosure<S: TimelineHost>(s: &S, id: &str) -> bool {
     let defaults = u8::from(thinking_open) | (u8::from(edit_open) << 1);
     s.with_transcript(id, |t| {
         let specs = super::rows(s, t);
-        // Every `Disclosures` mutation bumps `session_stamp(id)`, and `tls::{forget_sessions,
-        // retain_sessions, rest_trim}` evict `STICKY_CACHE` alongside `expanded.forget_session`,
-        // so `(transcript_ver, projection_gen, session_stamp, defaults)` gives O(1) cache hits
+        // Key by global `expanded.mutation_rev()` so first-ownership toggles of shared keys in a
+        // forked session invalidate cached results across all sibling forks, giving O(1) cache hits
         // while bypassing caching during active `Shutting` springs and on unversioned hosts.
         let cache_stamp = (!any_shutting)
             .then(|| s.transcript_version(id))
@@ -251,7 +252,7 @@ pub(crate) fn has_sticky_disclosure<S: TimelineHost>(s: &S, id: &str) -> bool {
             .map(|transcript_ver| StickyStamp {
                 transcript_ver,
                 projection_gen: specs.generation,
-                expanded_stamp: expanded.session_stamp(id),
+                expanded_rev: expanded.mutation_rev(),
                 defaults,
             });
         let source_id = s.transcript_source_id();
