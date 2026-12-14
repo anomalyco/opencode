@@ -570,6 +570,9 @@ export type ExperimentalSessionExportInput = { readonly sessionID: Session.ID; r
 export type ExperimentalSessionExportOutput = {
   readonly info: Session.Info
   readonly messages: ReadonlyArray<SessionMessage.Info>
+  readonly systemPrompts?:
+    | ReadonlyArray<{ readonly messageID: SessionMessage.ID; readonly parts: ReadonlyArray<string> }>
+    | undefined
 }
 export type ExperimentalSessionExportOperation<E = never> = (
   input: ExperimentalSessionExportInput,

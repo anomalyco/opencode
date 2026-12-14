@@ -3,6 +3,7 @@ import { SessionInbox } from "@opencode/schema/session-inbox"
 import { PromptInput } from "@opencode/schema/prompt-input"
 import { Session } from "@opencode/schema/session"
 import { SessionContextUsage } from "@opencode/schema/session-context-usage"
+import { SessionTransfer } from "@opencode/schema/session-transfer"
 import { SessionStats } from "@opencode/schema/session-stats"
 import { TokenUsage } from "@opencode/schema/token-usage"
 import { Money } from "@opencode/schema/money"
@@ -54,6 +55,7 @@ const PublicSessionInfo = Schema.Struct({
 const PublicSessionTransfer = Schema.Struct({
   info: PublicSessionInfo,
   messages: Schema.Array(PublicSessionMessage),
+  systemPrompts: SessionTransfer.Data.fields.systemPrompts,
 }).annotate({ identifier: "SessionTransfer.Data" })
 
 const PublicMovePayload = Schema.Struct({

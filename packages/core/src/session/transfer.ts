@@ -23,6 +23,7 @@ import { SessionBlob } from "./blob.js"
 import { SessionEvent } from "./event.js"
 import { SessionMessage } from "./message.js"
 import { SessionProjector } from "./projector.js"
+import { SystemPromptHistory } from "./system-prompt-history.js"
 import { SessionMessageTable, SessionTable } from "./sql.js"
 
 export const Data = SessionTransfer.Data
@@ -69,7 +70,12 @@ const layer = Layer.effect(
           info: yield* sessions.get(input.sessionID),
           messages: (yield* sessions.messages({ sessionID: input.sessionID, order: "asc" })).filter(isSettled),
         }
-        return input.sanitize ? sanitize(data) : data
+        if (input.sanitize) return sanitize(data)
+        const recorded = yield* SystemPromptHistory.list(db, input.sessionID)
+        if (recorded.length === 0) return data
+        const included = new Set(data.messages.map((message) => message.id))
+        const systemPrompts = recorded.filter((prompt) => included.has(prompt.messageID))
+        return systemPrompts.length ? { ...data, systemPrompts } : data
       }),
       import: Effect.fn("SessionTransfer.import")(function* (input) {
         const sessionID = input.data.info.id

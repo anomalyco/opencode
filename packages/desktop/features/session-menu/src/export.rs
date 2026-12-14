@@ -61,8 +61,8 @@ pub fn export_session_on(host: &mut dyn SessionMenuHost, server: &ServerKey, id:
     if !host.menus_mut().exports.step(&target, Event::Request) {
         return;
     }
-    let client = on_server(host, server, |h| h.live_server().cloned()).flatten();
-    let Some(client) = client else {
+    let client = on_server(host, server, |h| h.live_server().cloned().map(|c| (c, h.export_system_prompt(id)))).flatten();
+    let Some((client, prompts)) = client else {
         return failed(host, &target, t!("toast.session.export.failed.description").to_owned());
     };
     let Some(deliver) = host.deliverer() else {
@@ -70,7 +70,7 @@ pub fn export_session_on(host: &mut dyn SessionMenuHost, server: &ServerKey, id:
     };
     let job = target.clone();
     if let Err(e) = rune::task::spawn("session-export", move || {
-        let result = client.export_session(&job.1);
+        let result = client.export_session(&job.1, prompts);
         deliver(Box::new(move |h, tx| match result {
             Ok((name, json)) if h.menus_mut().exports.step(&job, Event::Fetched) => save(h, tx, job, name, json),
             Err(e) => failed(h, &job, e.to_string()),

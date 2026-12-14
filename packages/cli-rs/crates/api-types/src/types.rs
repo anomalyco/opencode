@@ -3112,9 +3112,18 @@ pub struct ExperimentalSessionExportInput {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionTransferDataSystemPromptsItem {
+    #[serde(rename = "messageID")]
+    pub message_id: SessionMessageID,
+    pub parts: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct SessionTransferData {
     pub info: SessionInfo,
     pub messages: Vec<SessionMessageInfo>,
+    #[serde(rename = "systemPrompts", default, skip_serializing_if = "Option::is_none")]
+    pub system_prompts: Option<Vec<SessionTransferDataSystemPromptsItem>>,
 }
 
 /// Output of `Client::experimental_session_export`.
@@ -14673,6 +14682,8 @@ pub struct ConfigEntryDocumentInfoExperimental {
     pub all_flags: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub todo: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub export_system_prompt: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media_blob: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

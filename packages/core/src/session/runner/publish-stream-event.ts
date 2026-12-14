@@ -31,6 +31,7 @@ type Input = {
   readonly pendingSnapshot?: Effect.Effect<Snapshot.ID | undefined>
   readonly started: number
   readonly assistantMessageID: SessionMessage.ID
+  readonly recordSystemPrompt?: (seq: number) => Effect.Effect<void>
 }
 
 const asRecord = (value: unknown): Record<string, unknown> => (isRecord(value) ? value : { value })
@@ -140,15 +141,19 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
     // Check again after the await, so the check and the mark below never straddle a yield.
     if (stepStarted) return assistantMessageID
     stepStarted = true
-    yield* bus.publish(SessionEvent.Step.Started, {
-      sessionID: input.sessionID,
-      agent: input.agent,
-      model: input.model,
-      credentialID: input.credentialID,
-      assistantMessageID,
-      snapshot,
-      started: input.started,
-    })
+    yield* bus.publish(
+      SessionEvent.Step.Started,
+      {
+        sessionID: input.sessionID,
+        agent: input.agent,
+        model: input.model,
+        credentialID: input.credentialID,
+        assistantMessageID,
+        snapshot,
+        started: input.started,
+      },
+      { commit: input.recordSystemPrompt },
+    )
     return assistantMessageID
   })
   const currentAssistantMessageID = () =>

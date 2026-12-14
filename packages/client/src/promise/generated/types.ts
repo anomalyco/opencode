@@ -3099,6 +3099,7 @@ export type ConfigEntry =
           codemode_vm?: boolean
           all_flags?: boolean
           todo?: boolean
+          export_system_prompt?: boolean
           media_blob?: boolean
           artifacts?: boolean
           console_watches?: boolean
@@ -3419,7 +3420,11 @@ export type FormCreated = {
   data: { form: FormInfo1 }
 }
 
-export type SessionTransferData = { info: SessionInfo; messages: Array<SessionMessageInfo> }
+export type SessionTransferData = {
+  info: SessionInfo
+  messages: Array<SessionMessageInfo>
+  systemPrompts?: Array<{ messageID: SessionMessageID; parts: Array<string> }>
+}
 
 export type SessionMessagesResponse = {
   data: Array<SessionMessageInfo>

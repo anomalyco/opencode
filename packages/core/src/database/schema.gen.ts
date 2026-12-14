@@ -341,6 +341,17 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
         );
       `)
       yield* tx.run(`
+        CREATE TABLE \`session_system_prompt\` (
+          \`session_id\` text NOT NULL,
+          \`message_id\` text NOT NULL,
+          \`seq\` integer NOT NULL,
+          \`hash\` text NOT NULL,
+          \`parts\` text NOT NULL,
+          CONSTRAINT \`session_system_prompt_pk\` PRIMARY KEY(\`session_id\`, \`seq\`),
+          CONSTRAINT \`fk_session_system_prompt_message_id_session_message_id_fk\` FOREIGN KEY (\`message_id\`) REFERENCES \`session_message\`(\`id\`) ON DELETE CASCADE
+        );
+      `)
+      yield* tx.run(`
         CREATE TABLE \`session_v2\` (
           \`id\` text PRIMARY KEY,
           \`project_id\` text NOT NULL,
@@ -456,6 +467,7 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
       yield* tx.run(
         `CREATE INDEX \`session_part_session_message_idx\` ON \`session_part\` (\`session_id\`,\`message_id\`,\`ordinal\`);`,
       )
+      yield* tx.run(`CREATE INDEX \`session_system_prompt_message_idx\` ON \`session_system_prompt\` (\`message_id\`);`)
       yield* tx.run(`CREATE INDEX \`session_v2_project_idx\` ON \`session_v2\` (\`project_id\`);`)
       yield* tx.run(`CREATE INDEX \`session_v2_workspace_idx\` ON \`session_v2\` (\`workspace_id\`);`)
       yield* tx.run(

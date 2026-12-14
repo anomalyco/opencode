@@ -46,6 +46,7 @@ interface Input {
   readonly handoffPrepared?: () => boolean
   readonly sessionID: SessionSchema.ID
   readonly assistantMessageID: SessionMessage.ID
+  readonly recordSystemPrompt?: (seq: number) => Effect.Effect<void>
   readonly agent: Agent.ID
   readonly model: SessionRunnerModel.Resolved
   readonly prepared: Omit<SessionModelRequest.Prepared, "event">
@@ -99,6 +100,7 @@ export const make = Effect.gen(function* () {
     const publisher = createStreamEventPublisher(bus, {
       sessionID: input.sessionID,
       assistantMessageID: input.assistantMessageID,
+      recordSystemPrompt: input.recordSystemPrompt,
       agent: input.agent,
       model: input.model.ref,
       credentialID: input.model.credentialID,

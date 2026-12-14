@@ -180,7 +180,19 @@ impl Server {
     /// the single-message inline budget to `SINGLE_MESSAGE_INLINE_LIMIT` at `limit == 1`) when a
     /// screenshot-heavy page exceeds `MESSAGE_INLINE_LIMIT` (32 MiB), without sending
     /// `X-OpenCode-Capabilities: experimental-media-uri` so exports stay self-contained.
-    pub fn export_session(&self, session: &str) -> Result<(String, String), WireError> {
+    pub fn export_session(&self, session: &str, prompts: bool) -> Result<(String, String), WireError> {
+        // Recorded system prompts are export-only; individual message pages never expose them.
+        if prompts {
+            let path = format!("/api/experimental/session/{session}/export");
+            let response = self.read_inline_page(&path, true)?;
+            let data = &response["data"];
+            if !data["info"].is_object() || !data["messages"].is_array() {
+                return Err(WireError::new("GET", &path, WireKind::Shape("missing session export".into())));
+            }
+            let json = serde_json::to_string_pretty(data)
+                .map_err(|e| WireError::new("GET", &path, WireKind::Other(e.to_string())))?;
+            return Ok((export_filename(&data["info"], session), json));
+        }
         let mut v = self.get_json(&format!("/api/session/{session}"), None, Duration::from_secs(60)).map(|(v, _)| v)?;
         let info = if let Some(data) = v.as_object_mut().and_then(|m| m.remove("data")) {
             data
