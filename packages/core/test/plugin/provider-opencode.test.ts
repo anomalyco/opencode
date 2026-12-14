@@ -1513,7 +1513,7 @@ describe("OpencodePlugin", () => {
       yield* addPlugin().pipe(inProcess(server))
       expect(state.configs).toBe(1)
 
-      const limits = yield* UsageLimits.Service.pipe(Effect.provide(UsageLimits.layer))
+      const limits = yield* UsageLimits.Service.pipe(Effect.provide(UsageLimits.layer, { local: true }))
       yield* limits.get()
       yield* eventually(
         Effect.sync(() => state.configs),
@@ -1543,7 +1543,7 @@ describe("OpencodePlugin", () => {
       yield* addPlugin().pipe(inProcess(server))
       expect(state.configs).toBe(1)
 
-      const limits = yield* UsageLimits.Service.pipe(Effect.provide(UsageLimits.layer))
+      const limits = yield* UsageLimits.Service.pipe(Effect.provide(UsageLimits.layer, { local: true }))
       yield* limits.get()
       yield* drain
       expect(state.configs).toBe(1)
