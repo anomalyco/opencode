@@ -82,9 +82,9 @@ export async function createBrowserProfile(input: {
 }) {
   const session = electron.session.fromPartition(PARTITION)
   const previews = createPreviews(session, input.signal, input.verifier)
-  // Keep Electron's own user agent. Sign-in pages such as Google's refuse an agent that claims to be Chrome
-  // while the Client Hints still name Chromium as the only brand; Electron's product token sends them to
-  // the embedded-browser flow, which works.
+  // Keep Electron's own user agent. In controlled tests Google's sign-in rejected the plain Chrome UA
+  // (Chromium-only Client Hints) at /v3/signin/rejected, while Electron's UA reached the normal flow.
+  // Why Google treats it that way is an inference, not established here.
   // Each tab's download handler by its web contents ID; the pane fills it. Guarded before any extension loads or pane
   // exists, so no page of the profile ever has Electron's default handlers, which grant every permission.
   const downloads = new Map<number, (item: Electron.DownloadItem) => void>()

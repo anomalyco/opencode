@@ -4,9 +4,9 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { runElectronFixture } from "../electron-run"
 
-// The profile's session keeps Electron's own user agent. Sign-in pages such as Google's refuse an agent that claims
-// to be Chrome while the Client Hints still name Chromium as the only brand, and take Electron's embedded-browser
-// flow instead. This runs the real profile in the pinned Electron.
+// The profile's session keeps Electron's own user agent: the profile must not rewrite it. Sign-in experiments are
+// separate: Google rejected the plain Chrome UA, while Electron's UA reached the normal flow. The mechanism behind
+// that rejection is not established by this test. This runs the real profile in the pinned Electron.
 test("the browser profile keeps Electron's user agent", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "opencode-profile-ua-"))
 
