@@ -317,6 +317,7 @@ const layer = Layer.effect(
                   const isAcp = Boolean(model && backend)
                   const promoteScope = entering && at._tag !== "Continue" ? promotable : "steer"
                   let recorded = 0
+                  let stepMessages: ReadonlyArray<SessionInbox.SyntheticNote> | undefined
                   if (!isAcp) {
                     // Before the prompt this step delivers, so taking back an interrupted prompt still finds it unanswered.
                     recorded = yield* recordStep(
@@ -349,8 +350,19 @@ const layer = Layer.effect(
                           return { priorMessages, target }
                         })
                       : undefined
+                  if (isAcp && !autoCompact) {
+                    const planned = yield* SessionInbox.boundary(db, sessionID, promoteScope)
+                    if (planned._tag === "Promote" && planned.items.some((item) => item.type === "user")) {
+                      // Run async plugin hooks outside the per-session inbox lock so hooks can call
+                      // session controls (compact/move/cancel) without deadlocking or blocking user actions.
+                      stepMessages = yield* collectStep(
+                        sessionID,
+                        !hooked && (at._tag === "Fresh" || (at._tag === "BetweenTurns" && !steered)),
+                      )
+                    }
+                  }
                   const deferred = { compact: false }
-                  let initialItems: ReadonlyArray<SessionInbox.Prompt> | undefined
+                  let committedUser = false
                   // Delivery re-plans after preparation; only a fresh turn's entry may take a queued prompt.
                   const promoted = yield* inbox.promote(
                     sessionID,
@@ -358,30 +370,28 @@ const layer = Layer.effect(
                     isAcp
                       ? (items) => {
                           if (!items.some((item) => item.type === "user")) return false
-                          // A user steer that joined a synthetic-only queued item must wait for the next
-                          // boundary so experimental.step runs ahead of it.
-                          if (initialItems !== undefined && !initialItems.some((item) => item.type === "user"))
+                          if (autoCompact) {
+                            deferred.compact = true
                             return true
-                          if (!autoCompact) return false
-                          deferred.compact = true
-                          return true
+                          }
+                          // Defer if a user steer arrived after our pre-check (either as next.items or joining a
+                          // synthetic-only queued item) so experimental.step runs outside the lock before delivery.
+                          if (stepMessages === undefined) return true
+                          return false
                         }
                       : undefined,
                     isAcp
-                      ? (items) =>
-                          Effect.gen(function* () {
-                            initialItems = items
-                            if (!items.some((item) => item.type === "user")) return
-                            // Inside the per-session inbox lock, right before publishing the confirmed user batch:
-                            // cancellations and controls cannot interleave, and persistence order stays hook-before-user.
-                            recorded = yield* recordStep(
-                              sessionID,
-                              !hooked && (at._tag === "Fresh" || (at._tag === "BetweenTurns" && !steered)),
-                            )
-                            hooked = true
-                          })
+                      ? (items) => {
+                          if (!items.some((item) => item.type === "user")) return undefined
+                          committedUser = true
+                          return stepMessages
+                        }
                       : undefined,
                   )
+                  if (committedUser) {
+                    recorded = stepMessages?.length ?? 0
+                    hooked = true
+                  }
                   if (deferred.compact && autoCompact && backend) {
                     const compacted = yield* acp.compact({
                       sessionID,
@@ -557,9 +567,14 @@ const layer = Layer.effect(
     })
 
     // Hook output is context, not input: written straight to history, so it never wakes the session or counts as a prompt.
-    const recordStep = Effect.fn("SessionRunner.recordStep")(function* (sessionID: SessionSchema.ID, first: boolean) {
+    const collectStep = Effect.fn("SessionRunner.collectStep")(function* (sessionID: SessionSchema.ID, first: boolean) {
       const event = yield* hooks.trigger("session", "experimental.step", { sessionID, first, messages: [] })
-      yield* Effect.forEach(event.messages, (item) =>
+      return event.messages
+    })
+
+    const recordStep = Effect.fn("SessionRunner.recordStep")(function* (sessionID: SessionSchema.ID, first: boolean) {
+      const messages = yield* collectStep(sessionID, first)
+      yield* Effect.forEach(messages, (item) =>
         bus.publish(SessionEvent.Synthetic, {
           sessionID,
           text: item.text,
@@ -567,7 +582,7 @@ const layer = Layer.effect(
           metadata: item.metadata,
         }),
       )
-      return event.messages.length
+      return messages.length
     })
 
     const prepareContext = Effect.fn("SessionRunner.prepareContext")(function* (sessionID: SessionSchema.ID) {

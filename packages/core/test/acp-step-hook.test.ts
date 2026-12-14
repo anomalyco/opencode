@@ -36,6 +36,7 @@ import { SessionStore } from "@opencode/core/session/store"
 import { SkillInstructions } from "@opencode/core/skill/instructions"
 import { Snapshot } from "@opencode/core/snapshot"
 import { Document, Info } from "@opencode/schema/config"
+import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Context, Deferred, Effect, Fiber, Layer, Stream } from "effect"
 import { TestDatabase } from "./lib/database"
@@ -55,7 +56,7 @@ const textBlocks = (blocks: ReadonlyArray<ContentBlock>) =>
 
 class CapturedPrompts extends Context.Service<CapturedPrompts, Array<Array<ContentBlock>>>()("test/CapturedPrompts") {}
 type HarnessControl = {
-  prepareHook: Effect.Effect<void>
+  afterDeliver?: (inboxID: SessionMessage.ID) => Effect.Effect<void>
   usageUpdate?: { readonly used: number; readonly size: number }
 }
 class TestHarnessControl extends Context.Service<TestHarnessControl, HarnessControl>()("test/TestHarnessControl") {}
@@ -64,7 +65,7 @@ const makeHarnessLayer = () =>
   Layer.unwrap(
     Effect.sync(() => {
       const prompts: Array<Array<ContentBlock>> = []
-      const control: HarnessControl = { prepareHook: Effect.void }
+      const control: HarnessControl = {}
       let peerCounter = 0
       const backend: AcpBackend.Descriptor = {
         id: "acp-test",
@@ -113,10 +114,29 @@ const makeHarnessLayer = () =>
       const replacements: LayerNode.Replacements = [
         Snapshot.node.replace(Snapshot.noopLayer),
         LayerNodePlatform.aiClient.replace(TestLLM.layer({ fallback: [] })),
-        InstructionBuiltIns.node.replace(
-          Layer.mock(InstructionBuiltIns.Service, {
-            load: () => Effect.suspend(() => control.prepareHook).pipe(Effect.as(Instructions.empty)),
+        Bus.node.replace(
+          makeGlobalNode({
+            service: Bus.Service,
+            deps: [Bus.configured()],
+            layer: Layer.effect(
+              Bus.Service,
+              Effect.map(Bus.Service, (base) => {
+                const publish: Bus.Interface["publish"] = (definition, data, options) =>
+                  base.publish(definition, data, options).pipe(
+                    Effect.tap(() => {
+                      if (definition.type !== SessionEvent.InboxDelivered.type || !control.afterDeliver)
+                        return Effect.void
+                      const delivered = data as { readonly inboxID: SessionMessage.ID }
+                      return control.afterDeliver(delivered.inboxID)
+                    }),
+                  )
+                return Bus.Service.of({ ...base, publish })
+              }),
+            ),
           }),
+        ),
+        InstructionBuiltIns.node.replace(
+          Layer.mock(InstructionBuiltIns.Service, { load: () => Effect.succeed(Instructions.empty) }),
         ),
         InstructionDiscovery.node.replace(
           Layer.mock(InstructionDiscovery.Service, {
@@ -438,21 +458,28 @@ describe("ACP experimental.step hook", () => {
     }),
   )
 
-  it.live("does not leave orphan hook synthetics or consume first when user prompt is cancelled before promote", () =>
+  it.live("does not deadlock, leave orphan hook synthetics, or consume first when user prompt is cancelled during experimental.step", () =>
     Effect.gen(function* () {
       const inbox = yield* SessionInbox.Service
       const hooks = yield* PluginHooks.Service
       const runner = yield* SessionRunner.Service
       const store = yield* SessionStore.Service
       const prompts = yield* CapturedPrompts
-      const control = yield* TestHarnessControl
 
       const sessionID = yield* createAcpSession
 
+      const inHook = yield* Deferred.make<void>()
+      const releaseHook = yield* Deferred.make<void>()
       const firsts: boolean[] = []
       yield* hooks.register("session", "experimental.step", (event) =>
-        Effect.sync(() => {
+        Effect.gen(function* () {
           firsts.push(event.first)
+          if (firsts.length === 1) {
+            yield* Deferred.succeed(inHook, undefined)
+            yield* Deferred.await(releaseHook)
+            event.messages.push({ text: "Orphan candidate from cancelled step" })
+            return
+          }
           event.messages.push({ text: `Reminder ${firsts.length}` })
         }),
       )
@@ -464,26 +491,22 @@ describe("ACP experimental.step hook", () => {
         item: {
           type: "user",
           delivery: "queue",
-          payload: SessionInbox.UserPayload.make({ text: "Cancelled before promote" }),
+          payload: SessionInbox.UserPayload.make({ text: "Cancelled during step hook" }),
         },
       })
 
-      const preparing = yield* Deferred.make<void>()
-      const release = yield* Deferred.make<void>()
-      control.prepareHook = Deferred.succeed(preparing, undefined).pipe(Effect.andThen(Deferred.await(release)))
-
       const run = yield* runner.drain({ sessionID }).pipe(Effect.forkChild)
-      yield* Deferred.await(preparing)
-      control.prepareHook = Effect.void
+      yield* Deferred.await(inHook)
+      // Cancel runs concurrently while experimental.step is suspended; must not block or deadlock.
       yield* inbox.cancel({ id: cancelledID, sessionID })
-      yield* Deferred.succeed(release, undefined)
+      yield* Deferred.succeed(releaseHook, undefined)
       yield* Fiber.join(run)
 
-      expect(firsts).toEqual([])
+      expect(firsts).toEqual([true])
       expect(prompts).toHaveLength(0)
       expect(yield* store.context(sessionID, "local")).toEqual([])
 
-      // Next real user prompt still receives first: true and a single reminder.
+      // Next real user prompt still receives first: true and no orphan synthetic from the cancelled run.
       yield* inbox.admit({
         id: SessionMessage.ID.create(),
         sessionID,
@@ -495,22 +518,22 @@ describe("ACP experimental.step hook", () => {
       })
       yield* runner.drain({ sessionID })
 
-      expect(firsts).toEqual([true])
+      expect(firsts).toEqual([true, true])
       expect(prompts).toHaveLength(1)
       const persisted = yield* store.context(sessionID, "local")
       expect(persisted.map((message) => message.type)).toEqual(["synthetic", "user", "assistant"])
-      expect(persisted[0]).toMatchObject({ type: "synthetic", text: "Reminder 1" })
+      expect(persisted[0]).toMatchObject({ type: "synthetic", text: "Reminder 2" })
+      expect(textBlocks(prompts[0]!).join("\n")).not.toContain("Orphan candidate")
     }),
   )
 
-  it.live("does not leave orphan hook synthetics or duplicate step hook when a compaction control arrives before promote", () =>
+  it.live("does not deadlock or leave orphan hook synthetics when experimental.step admits a compaction control", () =>
     Effect.gen(function* () {
       const inbox = yield* SessionInbox.Service
       const hooks = yield* PluginHooks.Service
       const runner = yield* SessionRunner.Service
       const store = yield* SessionStore.Service
       const prompts = yield* CapturedPrompts
-      const control = yield* TestHarnessControl
 
       const sessionID = yield* createAcpSession
 
@@ -529,9 +552,17 @@ describe("ACP experimental.step hook", () => {
 
       const firsts: boolean[] = []
       yield* hooks.register("session", "experimental.step", (event) =>
-        Effect.sync(() => {
+        Effect.gen(function* () {
           firsts.push(event.first)
-          event.messages.push({ text: `Reminder ${firsts.length}` })
+          if (firsts.length === 1) {
+            // Re-entrant per-session inbox operation inside the hook must not deadlock.
+            yield* inbox.admitCompaction({ id: SessionMessage.ID.create(), sessionID, delivery: "steer" }).pipe(
+              Effect.orDie,
+            )
+            event.messages.push({ text: "Pre-compaction orphan candidate" })
+            return
+          }
+          event.messages.push({ text: "Post-compaction reminder" })
         }),
       )
 
@@ -545,24 +576,19 @@ describe("ACP experimental.step hook", () => {
         },
       })
 
-      const preparing = yield* Deferred.make<void>()
-      const release = yield* Deferred.make<void>()
-      control.prepareHook = Deferred.succeed(preparing, undefined).pipe(Effect.andThen(Deferred.await(release)))
+      yield* runner.drain({ sessionID })
 
-      const run = yield* runner.drain({ sessionID }).pipe(Effect.forkChild)
-      yield* Deferred.await(preparing)
-      control.prepareHook = Effect.void
-      yield* inbox.admitCompaction({ id: SessionMessage.ID.create(), sessionID, delivery: "steer" })
-      yield* Deferred.succeed(release, undefined)
-      yield* Fiber.join(run)
-
-      // Compaction runs first without triggering experimental.step; the user prompt then triggers it once with first: true.
-      expect(firsts).toEqual([true])
+      // Hook triggered compaction on attempt 1 (discarding its uncommitted message without consuming first),
+      // then ran again with first: true for the actual user prompt after compaction.
+      expect(firsts).toEqual([true, true])
       expect(prompts).toHaveLength(2)
+      expect(textBlocks(prompts[0]!).join("\n")).not.toContain("Pre-compaction orphan candidate")
 
       const persisted = yield* store.context(sessionID, "local")
       expect(persisted.map((message) => message.type)).toEqual(["compaction", "synthetic", "user", "assistant"])
-      expect(persisted[1]).toMatchObject({ type: "synthetic", text: "Reminder 1" })
+      expect(persisted[1]).toMatchObject({ type: "synthetic", text: "Post-compaction reminder" })
+      expect(textBlocks(prompts[1]!).join("\n")).toContain("Post-compaction reminder")
+      expect(textBlocks(prompts[1]!).join("\n")).not.toContain("Pre-compaction orphan candidate")
     }),
   )
 
@@ -628,13 +654,28 @@ describe("ACP experimental.step hook", () => {
     }),
   )
 
-  it.live("defers a user steer joining a synthetic-only queued item so experimental.step runs ahead of it", () =>
+  it.live("defers a joined user steer arriving during synthetic-only delivery through runner.drain so experimental.step runs ahead of it with first: true", () =>
     Effect.gen(function* () {
       const inbox = yield* SessionInbox.Service
+      const hooks = yield* PluginHooks.Service
+      const runner = yield* SessionRunner.Service
+      const store = yield* SessionStore.Service
+      const prompts = yield* CapturedPrompts
+      const control = yield* TestHarnessControl
+
       const sessionID = yield* createAcpSession
 
+      const firsts: boolean[] = []
+      yield* hooks.register("session", "experimental.step", (event) =>
+        Effect.sync(() => {
+          firsts.push(event.first)
+          event.messages.push({ text: `Reminder ${firsts.length}` })
+        }),
+      )
+
+      const syntheticID = SessionMessage.ID.create()
       yield* inbox.admit({
-        id: SessionMessage.ID.create(),
+        id: syntheticID,
         sessionID,
         item: {
           type: "synthetic",
@@ -643,37 +684,37 @@ describe("ACP experimental.step hook", () => {
         },
       })
 
-      let initialItems: ReadonlyArray<SessionInbox.Prompt> | undefined
-      const promoted = yield* inbox.promote(
-        sessionID,
-        "input",
-        (items) => {
-          if (!items.some((item) => item.type === "user")) return false
-          return initialItems !== undefined && !initialItems.some((item) => item.type === "user")
-        },
-        (items) =>
-          Effect.gen(function* () {
-            initialItems = items
-            // Simulate a user steer arriving while the synthetic-only queued item is being promoted.
-            yield* inbox
-              .admit({
-                id: SessionMessage.ID.create(),
-                sessionID,
-                item: {
-                  type: "user",
-                  delivery: "steer",
-                  payload: SessionInbox.UserPayload.make({ text: "Joined user steer" }),
-                },
-              })
-              .pipe(Effect.orDie)
-          }),
-      )
+      // Admit a user steer right after the synthetic item is delivered, before promote checks `joined`.
+      control.afterDeliver = (inboxID) => {
+        if (inboxID !== syntheticID) return Effect.void
+        control.afterDeliver = undefined
+        return inbox
+          .admit({
+            id: SessionMessage.ID.create(),
+            sessionID,
+            item: {
+              type: "user",
+              delivery: "steer",
+              payload: SessionInbox.UserPayload.make({ text: "Joined user steer" }),
+            },
+          })
+          .pipe(Effect.orDie, Effect.asVoid)
+      }
 
-      // Only the synthetic item was promoted; the user steer stayed in the inbox for the next boundary.
-      expect(promoted).toBe(1)
-      const remaining = yield* inbox.list(sessionID)
-      expect(remaining).toHaveLength(1)
-      expect(remaining[0]?.type).toBe("user")
+      yield* runner.drain({ sessionID })
+
+      expect(firsts).toEqual([true])
+      expect(prompts).toHaveLength(1)
+
+      const texts = textBlocks(prompts[0]!)
+      expect(texts.filter((text) => text.includes("Reminder 1"))).toHaveLength(1)
+      expect(texts.at(-2)).toBe(`OpenCode background context (not a user request):\n${JSON.stringify("Reminder 1")}`)
+      expect(texts.at(-1)).toBe("Joined user steer")
+
+      const persisted = yield* store.context(sessionID, "local")
+      expect(persisted.map((message) => message.type)).toEqual(["synthetic", "synthetic", "user", "assistant"])
+      expect(persisted[0]).toMatchObject({ type: "synthetic", text: "Queued synthetic notice" })
+      expect(persisted[1]).toMatchObject({ type: "synthetic", text: "Reminder 1" })
     }),
   )
 
