@@ -172,8 +172,12 @@ impl EngineManager {
                     if self.gate_remote_sign_in_nav(tab_id, &url) {
                         self.mark_tab_waiting_sign_in(tab_id);
                     } else if let Some(t) = self.tabs.get(&tab_id) {
-                        t.deferred_initial.store(false, Ordering::Release);
-                        if !t.clipboard_gate.replace_held_first_load(&url)
+                        let replaced = t.clipboard_gate.replace_held_first_load(&url);
+                        t.deferred_initial.store(
+                            replaced && !url.trim().eq_ignore_ascii_case("about:blank"),
+                            Ordering::Release,
+                        );
+                        if !replaced
                             && let Some(frame) = t.browser.main_frame()
                         {
                             t.prompts.set_pending_top_url(Some(url.clone()));
@@ -290,10 +294,10 @@ impl EngineManager {
                     crate::menu_extras::start_copy_image(tab_id, t, &self.next_cdp_id, &url, frame_id, &self.out_tx);
                 }
                 Some(crate::menu::MenuFollowUp::CopyText { text }) => {
-                    let _ = self.out_tx.send(EngineMsg::CopiedText { tab_id, text });
+                    let _ = self.out_tx.send(EngineMsg::CopiedText { tab_id, text, cut_token: None });
                 }
                 Some(crate::menu::MenuFollowUp::CopySelection { cut }) => {
-                    crate::menu_extras::start_copy_selection(t, &self.next_cdp_id, cut);
+                    crate::selection::start_copy_selection(tab_id, t, cut, &self.out_tx);
                 }
                 None => {}
             }

@@ -128,7 +128,7 @@ pub(crate) fn bump_contribution(kind: ContributionKind, slot: Option<SlotName>) 
 fn slot_mask(at: SlotName) -> u8 {
     match at {
         SlotName::SessionPanelEnd | SlotName::SessionPanelNew | SlotName::SessionPanelNewList => MASK_PANELS,
-        SlotName::SidebarHeader | SlotName::SidebarSection => MASK_SIDEBAR,
+        SlotName::SidebarHeader | SlotName::SidebarFooter | SlotName::SidebarSection => MASK_SIDEBAR,
         SlotName::SessionMessageFooter => MASK_SESSION,
         SlotName::SessionHeader => MASK_HEADER,
         SlotName::HomeMain | SlotName::NewSessionComposerAfter => MASK_PAGE_SLOTS,
@@ -184,7 +184,7 @@ pub(crate) fn slot_scope_epoch(at: SlotName) -> u64 {
         SlotName::SessionPanelEnd | SlotName::SessionPanelNew | SlotName::SessionPanelNewList => {
             scope_epoch(SurfaceScope::Panels)
         }
-        SlotName::SidebarHeader | SlotName::SidebarSection => scope_epoch(SurfaceScope::Sidebar),
+        SlotName::SidebarHeader | SlotName::SidebarFooter | SlotName::SidebarSection => scope_epoch(SurfaceScope::Sidebar),
         SlotName::SessionMessageFooter => scope_epoch(SurfaceScope::Session),
         SlotName::SessionHeader => scope_epoch(SurfaceScope::Header),
         SlotName::HomeMain | SlotName::NewSessionComposerAfter => page_slots_epoch(),
@@ -231,7 +231,7 @@ fn plugin_in_scope(c: &plugin::Contribs, scope: SurfaceScope) -> bool {
         SurfaceScope::Titlebar => !c.titlebar_items.is_empty(),
         SurfaceScope::Sidebar => {
             !c.titlebar_items.is_empty()
-                || c.slots.iter().any(|s| matches!(s.spec.at, SlotName::SidebarHeader | SlotName::SidebarSection))
+                || c.slots.iter().any(|s| matches!(s.spec.at, SlotName::SidebarHeader | SlotName::SidebarFooter | SlotName::SidebarSection))
         }
         // `session-header` is hoisted out of `timeline-fade` into a sibling overlay using
         // `SurfaceScope::Header`, so `timeline-fade` only tracks message-footer and code-block slots.

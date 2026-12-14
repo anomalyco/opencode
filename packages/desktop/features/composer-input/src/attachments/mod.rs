@@ -1,6 +1,7 @@
 //! Images and files on prompts: upload/drop glue over
 //! [`session_view::composer::attachments`] and [`session_view::images`].
 
+mod handles;
 pub mod reply_image;
 pub mod toast;
 mod transfer;
@@ -28,6 +29,7 @@ pub use session_view::composer::attachments::{
 pub use session_view::images::{
     MediaStore, PreparedImage, identity, inline_images, prepare_images, view_image, viewer,
 };
+pub use handles::{PendingHandleEntry, PendingHandlePhase, PendingHandles};
 pub use transfer::{attach_path, cancel_upload, poll_uploads, stage_incompatible_audio, upload_clipboard};
 
 /// Active metadata for one in-flight remote upload, scoped to the [`ServerKey`] it started on so
@@ -40,7 +42,8 @@ pub(crate) struct UploadRun {
     pub(crate) draft: Option<String>,
 }
 
-/// Running remote upload tasks and channel bridge owned by [`Attach`].
+/// Running remote upload tasks, pending async file-handle reads, and channel bridge owned by
+/// [`Attach`].
 pub(crate) struct UploadRunner {
     pub(crate) seq: Seq,
     pub(crate) uploads_tx: Sender<Copied>,
@@ -48,6 +51,8 @@ pub(crate) struct UploadRunner {
     /// Each running upload's stop flag (Desktop's `runs`, its `AbortController`), owning server,
     /// and target draft key.
     pub(crate) runs: HashMap<Attempt, UploadRun>,
+    /// Explicit per-`(server, draft)` state machine for picked pathless file handles in flight.
+    pub(crate) pending_handles: PendingHandles,
 }
 
 impl Default for UploadRunner {
@@ -58,6 +63,7 @@ impl Default for UploadRunner {
             uploads_tx,
             uploads_rx,
             runs: HashMap::new(),
+            pending_handles: PendingHandles::default(),
         }
     }
 }
@@ -173,6 +179,26 @@ impl<C> Attach<C> {
         !self.files.is_empty() || !self.paths.is_empty()
     }
 
+    /// Whether any picked pathless file handles across all drafts are still in flight.
+    pub fn has_pending_reads(&self) -> bool {
+        self.runner.pending_handles.has_any()
+    }
+
+    /// Whether any picked pathless file handles are still in flight for `(server, draft)`.
+    pub fn has_pending_reads_for(&self, server: &ServerKey, draft: Option<&str>) -> bool {
+        self.runner.pending_handles.has_for(server, draft)
+    }
+
+    /// Whether any remote uploads are still in flight for `(server, draft)`.
+    pub fn has_pending_uploads_for(&self, server: &ServerKey, draft: Option<&str>) -> bool {
+        self.uploads.list().iter().any(|u| {
+            self.runner
+                .runs
+                .get(&u.attempt)
+                .is_none_or(|run| run.server == *server && run.draft.as_deref() == draft)
+        })
+    }
+
     pub fn add_path(&mut self, r: PathAttachment) -> bool {
         if self.paths.iter().any(|x| x.path == r.path) {
             return false;
@@ -249,11 +275,44 @@ impl<C> Attach<C> {
     }
 }
 
-/// What an upload's copy reports: how far its body has gone, then its answer (`Err(None)` when
-/// it was stopped).
+/// What an upload's copy or async file-handle batch reports to the window: upload progress/answer
+/// (`Err(None)` when stopped), inline read completion, dynamic upload registration, or read error.
 pub enum Copied {
-    Progress(Attempt, u64),
+    Progress(Attempt, u64, u64),
     Done(Attempt, Result<PathAttachment, Option<Failed>>),
+    /// Updates one pending handle's explicit lifecycle phase (`Queued` -> `Reading` / `Uploading`).
+    HandlePhase(Attempt, PendingHandlePhase),
+    /// An async pathless handle read finished with an inline attachment ready for `(server, draft)`.
+    InlineReady {
+        read_id: Attempt,
+        server: ServerKey,
+        draft: Option<String>,
+        attachment: Attachment,
+    },
+    /// Registers an upload entry started mid-batch (oversized unknown-size or mislabeled audio).
+    BeginUpload {
+        attempt: Attempt,
+        id: String,
+        name: String,
+        mime: String,
+        size: u64,
+        stop: Arc<AtomicBool>,
+        tag: String,
+        server: ServerKey,
+        draft: Option<String>,
+    },
+    /// An async pathless handle required server upload while no live server was connected.
+    UploadUnavailable {
+        read_id: Attempt,
+    },
+    /// An async pathless handle read failed before attaching.
+    ReadFailed {
+        read_id: Attempt,
+        name: String,
+        error: String,
+    },
+    /// Settles one or more queued pathless batch entries by ID (upload completion or worker unwind).
+    BatchSettled(Vec<Attempt>),
 }
 
 /// Structured classification for an upload failure so auth/SSO refusals trigger server recovery.
@@ -303,6 +362,8 @@ pub trait AttachmentsHost: opencode_kernel::AppFeedback {
     }
     /// Notifies the host that the draft changed (for example, ending prompt-history recall).
     fn on_draft_edited(&mut self) {}
+    /// Notifies the host that a new attachment was added (for example, invalidating mention caches).
+    fn on_attachment_added(&mut self) {}
     /// Retarget any mentions when the same attachment moves from inline bytes to a path.
     fn on_attachment_replaced(&mut self, _file: &Attachment, _path: &str) {}
     /// Ensures the persistent upload progress toast is visible in the toast stack.
@@ -319,6 +380,21 @@ pub trait AttachmentsHost: opencode_kernel::AppFeedback {
         if !self.attach_mut().add_path(attachment) {
             self.toast_say(opencode_i18n::t!("prompt.toast.attachmentDuplicate.title").into(), String::new());
         }
+    }
+    /// Lands a completed async inline attachment from `server` in `draft` (parking it for
+    /// restoration when another draft is currently shown). Returns `true` when landed directly
+    /// into the currently shown composer.
+    fn land_inline(&mut self, server: &ServerKey, draft: Option<&str>, attachment: Attachment) -> bool {
+        if self.active_server() != *server || self.draft_key().as_deref() != draft {
+            return false;
+        }
+        self.on_draft_edited();
+        if self.attach_mut().add(attachment) {
+            self.on_attachment_added();
+        } else {
+            self.toast_say(opencode_i18n::t!("prompt.toast.attachmentDuplicate.title").into(), String::new());
+        }
+        true
     }
 
     /// Whether picking a file from the dialog should focus the composer.
@@ -398,10 +474,35 @@ pub fn handle_picked_attachment(host: &mut dyn AttachmentsHost, result: Result<O
     handle_picked_attachments(host, result.map(|opt| opt.map(|p| vec![p])), tx);
 }
 
+/// Handles the multi-select handle result of the system file picker opened by [`pick_attachment`].
+pub fn handle_picked_file_handles(
+    host: &mut dyn AttachmentsHost,
+    result: Result<Option<Vec<rune::FileHandle>>, String>,
+    tx: &mut Tx,
+) {
+    match result {
+        Ok(Some(handles)) if !handles.is_empty() => {
+            tx.animated();
+            tx.follow_edge();
+            handles::attach_handles(host, handles);
+            if host.auto_focus_composer(tx) {
+                host.focus_composer();
+            }
+        }
+        Ok(Some(_) | None) => {
+            if host.auto_focus_composer(tx) {
+                tx.instant();
+                host.focus_composer();
+            }
+        }
+        Err(e) => host.toast_fail(opencode_i18n::t!("rune.status.filePickerFailed").into(), e),
+    }
+}
+
 /// ⌘U and the + menu's first item: the system's multi-select file picker, then the chosen files.
 pub fn pick_attachment<H: AttachmentsHost + 'static>(host: &mut H, tx: &mut Tx) {
     let options = pick_attachment_options(host);
-    tx.open_files(options, |s: &mut H, result, tx: &mut Tx| {
-        handle_picked_attachments(s, result.map_err(|e| e.to_string()), tx);
+    tx.pick_files(options, |s: &mut H, result, tx: &mut Tx| {
+        handle_picked_file_handles(s, result.map_err(|e| e.to_string()), tx);
     });
 }

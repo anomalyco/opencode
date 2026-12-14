@@ -532,6 +532,9 @@ Targets merge by local path; a later entry replaces an earlier one in its place.
 - a directory with `plugin.toml`: a script plugin (`init.js`, or `entry` in `plugin.toml`);
 - any other directory, and an npm package: the JS host.
 
+A `plugin.toml` with a 1.x `contract` is the desktop app's `./gui-experimental` manifest, not a script plugin's: its
+directory goes to the JS host, which loads its TUI module if it has one.
+
 An npm spec (`name`, `name@1.2.3`, a range, a tag, `@scope/name`, a git spec) resolves to the package the TypeScript
 client installed in its cache. The client installs nothing: a spec missing from the cache is skipped with a hint to
 run `opencode-native plugin add <spec>`.

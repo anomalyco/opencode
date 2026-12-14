@@ -317,9 +317,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
         .w_full()
         .child(timeline)
     });
-    // Mounted outside `session-body` and outside any transcript width hold as a full-width sibling
-    // overlay ahead of `timeline-width-frame` (preserving Tab order) with `paint_order(1)` so the
-    // header always fits live panel width without clipping and never invalidates the cold timeline.
+    // Keep the header first in Tab order and above the independently cached timeline.
     let header_overlay = with_header.then(|| {
         let t = rune::Tracked::untracked(&s.transcripts).get(header_target).filter(|_| !loading);
         // A session its server hasn't listed yet (a launch offline) is named by what its tab saved.
@@ -358,19 +356,9 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
         }
         wrap
     });
-    // Latch pre-toggle transcript width strictly on `timeline-width-frame` during a docked sidebar
-    // `SIDEBAR_SPRING` flight on narrower viewports so header and composer always fit live panel
-    // width while the transcript avoids Frame-0 reflow, committing one reflow on spring settle.
-    let held_w = s.sidebar_held_transcript_width(with_header, id);
-    let transcript_wrap = col()
-        .key("timeline-width-frame")
-        .grow(1.0)
-        .shrink()
-        .min_h(0.0);
-    let transcript_wrap = match held_w {
-        Some(w) => transcript_wrap.w(w),
-        None => transcript_wrap.w_full(),
-    };
+    // Let the transcript and composer share the toggle's animated layout. Holding the old
+    // column until settle sends the text past its destination, then snaps it back.
+    let transcript_wrap = col().key("timeline-width-frame").grow(1.0).shrink().min_h(0.0).w_full();
     let timeline_stack = col()
         .key("timeline-stack")
         .grow(1.0)
@@ -402,9 +390,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
             if nav.page.get() != Some(r) {
                 nav.page.set(Some(r));
             }
-            if !s.sync_sidebar_width_hold() {
-                tx.live_only();
-            }
+            tx.live_only();
         })
         .children(narrow_find)
         .child(timeline_stack)

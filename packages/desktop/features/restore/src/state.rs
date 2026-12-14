@@ -338,6 +338,8 @@ pub struct Restore {
     pub(crate) debounce: Cell<PersistDebounce>,
     /// Debounce phase coalescing active-composer draft journaling (`Cell`: zero slot bumps).
     pub(crate) draft_debounce: Cell<DraftPersistDebounce>,
+    /// Server owning the pending debounced active draft so cross-server flushes never miskey it.
+    pub(crate) pending_draft_server: RefCell<Option<ServerKey>>,
     /// Debounce phase coalescing route-driven draft stamps during rapid tab switching (`Cell`).
     pub(crate) route_draft_debounce: Cell<RouteDraftDebounce>,
     /// Last observed `route` version in `flush_drafts_immediate` (`Cell`), independent of
@@ -438,10 +440,17 @@ impl Restore {
         self.draft_debounce.get().is_pending()
     }
 
+    /// Whether a pending debounced draft belongs to a different server than `server`.
+    #[inline]
+    pub fn pending_draft_server_differs(&self, server: &ServerKey) -> bool {
+        self.pending_draft_server.borrow().as_ref().is_some_and(|s| s != server)
+    }
+
     /// Clears any pending active-composer draft debounce (used when discarding the shown draft).
     #[inline]
     pub fn reset_draft_debounce(&self) {
         DraftPersistDebounce::reset(&self.draft_debounce);
+        *self.pending_draft_server.borrow_mut() = None;
     }
 
     /// Replaces parked draft text for `key` (removing blank entries).
@@ -548,6 +557,7 @@ impl Restore {
         self.versions.set(None);
         self.debounce.set(PersistDebounce::Clean);
         self.draft_debounce.set(DraftPersistDebounce::Clean);
+        *self.pending_draft_server.borrow_mut() = None;
         self.route_draft_debounce.set(RouteDraftDebounce::Clean);
         self.last_seen_route.set(None);
         self.preview_debounce.set(PreviewRouteDebounce::Unseen);

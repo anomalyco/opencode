@@ -741,7 +741,7 @@ impl crate::App {
                 t.bump_structural_rev();
                 from
             } else if stale_cache {
-                t.merge_from(messages)
+                if messages.is_empty() { usize::MAX } else { t.merge_from(messages) }
             } else {
                 match stream_gap {
                     Some(gapped) => { t.merge_caught(messages, gapped); 0 }

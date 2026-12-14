@@ -3,11 +3,11 @@
 //! CSS cascade or app bridge: stylesheets, scripts, embedded media and form controls are
 //! skipped so agent-generated HTML reports remain readable inline even when the browser pane
 //! is unavailable. Find consumes the exact painted runs in reading order (including table
-//! cells). Native builds parse via `scraper`; `wasm32` builds use `dom_lite` so the browser
-//! bundle omits `html5ever`, `selectors`, `cssparser`, and `phf`.
+//! cells). All targets parse via `dom_lite` so builds omit `scraper`, `html5ever`,
+//! `selectors`, `cssparser`, and `phf`.
 
-#[cfg(target_arch = "wasm32")]
 mod dom_lite;
+mod entities;
 mod parse;
 mod style;
 

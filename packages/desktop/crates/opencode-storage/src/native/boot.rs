@@ -140,6 +140,7 @@ impl Opening {
         let join = std::thread::Builder::new()
             .name("opencode-storage-open".into())
             .spawn(move || {
+                super::tag_thread("desktop.storage");
                 priority(1);
                 run(
                     config,

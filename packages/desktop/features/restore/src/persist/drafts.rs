@@ -6,7 +6,7 @@ use opencode_kit::servers::TabKey;
 use opencode_runtime::composer_mode::Mode;
 
 use crate::draft_stamp::drafts_stamp;
-use crate::state::{ActiveDraftKey, DraftPersistDebounce, digest_str};
+use crate::state::{ActiveDraftKey, digest_str};
 use crate::{RestoreHost, RestoreRoute, doc, draft_doc, parked, undo};
 
 fn encode_shown_draft(host: &dyn RestoreHost, k: &str) -> Option<String> {
@@ -35,12 +35,17 @@ pub(super) fn drafts_now(host: &dyn RestoreHost) -> HashMap<String, String> {
         modes.insert(k, mode);
     }
     let shown = r.shown.as_deref();
+    let active_server = host.active_server();
+    let mut covered: Vec<(opencode_kit::servers::ServerKey, String)> = Vec::new();
     let mut out: HashMap<String, String> = modes
         .into_iter()
         .filter(|(k, _)| shown != Some(k.as_str()))
         .filter_map(|(k, mode)| {
             let text = r.drafts.get(&k).map_or(std::borrow::Cow::Borrowed(""), crate::DraftText::as_cow);
-            let parts = r.parked.get(&k).map(draft_doc::Parts::of);
+            let owner = parked::owner_server_for_draft(host, &k);
+            covered.push((owner.clone(), k.clone()));
+            let merged = parked::merged_inactive_parked(host, &owner, &k);
+            let parts = merged.as_ref().or_else(|| r.parked.get(&k)).map(draft_doc::Parts::of);
             let v = draft_doc::encode(
                 &text,
                 mode == Mode::Shell,
@@ -49,11 +54,24 @@ pub(super) fn drafts_now(host: &dyn RestoreHost) -> HashMap<String, String> {
                 r.blobs.pending_for(&k),
                 r.blobs.unhydrated_for(&k),
             )?;
-            Some((draft_tab_key(host, &k).encode(), v))
+            Some((tab_key_for_server(owner, &k).encode(), v))
         })
         .collect();
+    for (server, k) in parked::parked_attachment_keys(host.window_id()) {
+        if (shown == Some(k.as_str()) && server == active_server)
+            || covered.iter().any(|(cs, ck)| *cs == server && *ck == k)
+        {
+            continue;
+        }
+        let Some(p) = parked::parked_attachments_only(host.window_id(), &server, &k) else {
+            continue;
+        };
+        if let Some(v) = draft_doc::encode("", false, Some(draft_doc::Parts::of(&p)), &r.blobs, None, None) {
+            out.insert(tab_key_for_server(server, &k).encode(), v);
+        }
+    }
     if let Some(k) = shown && let Some(v) = encode_shown_draft(host, k) {
-        out.insert(draft_tab_key(host, k).encode(), v);
+        out.insert(tab_key_for_server(active_server, k).encode(), v);
     }
     out
 }
@@ -65,7 +83,15 @@ pub fn draft_documents(host: &dyn RestoreHost) -> HashMap<String, String> { draf
 /// no drafts): the outbox clears it in the same transaction as the prompt's first row.
 pub fn draft_document_of(host: &dyn RestoreHost, key: &str) -> Option<String> {
     let id = host.window_id();
-    (!id.is_empty()).then(|| opencode_storage::draft_document(id, &draft_tab_key(host, key).encode()))
+    if id.is_empty() {
+        return None;
+    }
+    let tab = if host.restore().shown.as_deref() == Some(key) {
+        tab_key_for_server(host.active_server(), key)
+    } else {
+        draft_tab_key(host, key)
+    };
+    Some(opencode_storage::draft_document(id, &tab.encode()))
 }
 
 /// The tab key draft `key` is kept under: a draft tab's, or its session's on its server.
@@ -77,6 +103,10 @@ pub fn draft_tab_key(host: &dyn RestoreHost, key: &str) -> TabKey {
         _ => host.current_server(),
     };
     TabKey::session(server, key)
+}
+
+fn tab_key_for_server(server: opencode_kit::servers::ServerKey, key: &str) -> TabKey {
+    if key.starts_with("draft_") { TabKey::draft(key) } else { TabKey::session(server, key) }
 }
 
 fn clear_persisted_draft(host: &mut dyn RestoreHost, tab: &TabKey) {
@@ -104,33 +134,51 @@ pub(super) fn sync_all_drafts(host: &mut dyn RestoreHost) {
 /// `(tabs, route, checkout)` and `shown` stay unchanged, avoiding O(tabs) scans and key formatting
 /// on every keystroke.
 pub(super) fn sync_active_draft(host: &mut dyn RestoreHost, key_ver: (u64, u64, u64)) {
-    let hit = {
-        let r = host.restore();
-        let Some(k) = r.shown.as_deref() else { return };
-        r.active_draft_key.borrow().as_ref().is_some_and(|c| c.ver == key_ver && c.shown == k)
-    };
-    if !hit {
+    sync_active_draft_for(host, key_ver, None);
+}
+
+fn sync_active_draft_for(
+    host: &mut dyn RestoreHost,
+    key_ver: (u64, u64, u64),
+    server_override: Option<&opencode_kit::servers::ServerKey>,
+) {
+    let target = if let Some(srv) = server_override {
         let Some(k) = host.restore().shown.clone() else { return };
-        let tab = draft_tab_key(host, &k);
+        let tab = tab_key_for_server(srv.clone(), &k);
         let encoded = tab.encode();
-        *host.restore().active_draft_key.borrow_mut() = Some(ActiveDraftKey { ver: key_ver, shown: k, tab, encoded });
-    }
-    let action = {
+        (k, tab, encoded)
+    } else {
+        let hit = {
+            let r = host.restore();
+            let Some(k) = r.shown.as_deref() else { return };
+            r.active_draft_key.borrow().as_ref().is_some_and(|c| c.ver == key_ver && c.shown == k)
+        };
+        if !hit {
+            let Some(k) = host.restore().shown.clone() else { return };
+            let tab = tab_key_for_server(host.active_server(), &k);
+            let encoded = tab.encode();
+            *host.restore().active_draft_key.borrow_mut() = Some(ActiveDraftKey { ver: key_ver, shown: k, tab, encoded });
+        }
         let r = host.restore();
         let cache = r.active_draft_key.borrow();
         let Some(entry) = cache.as_ref() else { return };
-        match encode_shown_draft(host, &entry.shown) {
+        (entry.shown.clone(), entry.tab.clone(), entry.encoded.clone())
+    };
+    let (shown_key, tab, encoded) = target;
+    let action = {
+        let r = host.restore();
+        match encode_shown_draft(host, &shown_key) {
             Some(draft) => {
                 let digest = digest_str(&draft);
-                (r.written.borrow().drafts.get(&entry.encoded) != Some(&digest))
-                    .then(|| (entry.tab.clone(), entry.encoded.clone(), Some((draft, digest))))
+                (r.written.borrow().drafts.get(&encoded) != Some(&digest))
+                    .then(|| (tab, encoded, Some((draft, digest))))
             }
             None => r
                 .written
                 .borrow()
                 .drafts
-                .contains_key(&entry.encoded)
-                .then(|| (entry.tab.clone(), entry.encoded.clone(), None)),
+                .contains_key(&encoded)
+                .then(|| (tab, encoded, None)),
         }
     };
     match action {
@@ -156,12 +204,13 @@ pub fn flush_pending_active_draft(host: &mut dyn RestoreHost) {
     if !host.restore().draft_debounce.get().is_pending() {
         return;
     }
-    DraftPersistDebounce::reset(&host.restore().draft_debounce);
+    let server = host.restore().pending_draft_server.borrow_mut().take();
+    host.restore().reset_draft_debounce();
     if !host.persists() {
         return;
     }
     let Some(v) = host.restore_versions() else { return };
-    sync_active_draft(host, (v.tabs, v.route, v.checkout));
+    sync_active_draft_for(host, (v.tabs, v.route, v.checkout), server.as_ref());
     let after = host.restore_versions().unwrap_or(v);
     let r = host.restore();
     if let Some(mut prev) = r.versions.get() {
@@ -180,13 +229,13 @@ pub fn flush_pending_active_draft(host: &mut dyn RestoreHost) {
 pub fn prepare_shown_draft_for_handoff(host: &dyn RestoreHost) -> Option<(String, String)> {
     let r = host.restore();
     let was_pending = r.draft_debounce.get().is_pending();
-    DraftPersistDebounce::reset(&r.draft_debounce);
+    r.reset_draft_debounce();
     let window_id = host.window_id();
     if window_id.is_empty() {
         return None;
     }
     let k = r.shown.as_deref()?;
-    let tab = draft_tab_key(host, k);
+    let tab = tab_key_for_server(host.active_server(), k);
     let encoded = tab.encode();
     let to_journal = if was_pending {
         encode_shown_draft(host, k).and_then(|draft| {

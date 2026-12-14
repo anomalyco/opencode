@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "שום דבר לא נשלח",
   "rune.send.nothingSentSentence": "שום דבר לא נשלח.",
   "rune.send.retry": "נסה שוב",
-  "rune.send.slow": "שולח · השרת עדיין לא ענה · ההודעה נשמרת ותיבדק אם לא תגיע תשובה",
+  "rune.send.slow": "עדיין שולח…",
   "rune.send.unconfirmed": "לא אושר",
   "rune.send.uploading.description": "שלחו שוב כשההעלאה תסתיים.",
   "rune.send.uploading.title": "הקבצים המצורפים עדיין בהעלאה",

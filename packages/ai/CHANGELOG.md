@@ -10,7 +10,10 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Added
 
+- **Bedrock Converse:** user messages and tool results now accept inline audio and `s3://` audio URLs.
+- **Cohere Chat:** tool results can include images alongside text, keeping each image with its tool call.
 - **Inline audio input:** Chat Completions, Mistral Chat and Meta Responses encode user and tool-result audio as native `input_audio` parts, including Alibaba Chat's data URL format.
+- **Bedrock Converse:** user messages and tool results now accept inline video and `s3://` video URLs.
 - **Promise and Effect entry points:** `@opencode/ai` returns Promises and `AsyncIterable`s with no Effect types in its public surface. `@opencode/ai/effect` exposes the same `ai` namespaces, method names, provider functions, model records, and error types using `Effect`, `Stream`, and `Duration.Input` time options. Extraction and realtime voice live in `@opencode/ai/experimental` (Effect-only).
 - **Client lifecycle:** `AI.make({ fetch, middleware, webSocket })` creates an isolated Promise client that can be closed with `dispose()` or `await using`.
 - **Providers and modalities:** `@opencode/ai/providers` exports 38 provider functions covering 31 language, 16 image, 13 embedding, 11 decision, 9 speech, 8 transcription, and 7 video providers. `openai`, `anthropic`, and `opencode` bundle their models.dev chat catalogs so `model(id)` uses catalog APIs, limits, costs, and capabilities.

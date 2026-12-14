@@ -27,9 +27,6 @@ pub(crate) use strip::safe_id;
 
 /// Shared panel spring matching `view/sidebar.rs::SIDEBAR_SPRING` and `panel-motion.ts`.
 pub const SIDE_SPRING: Spring = Spring::new(0.3, 0.0);
-/// How long the side region's contents glide with its edge while the sidebar flies: SIDE_SPRING
-/// within half a point of where it lands.
-pub const SIDE_FLIGHT: f64 = 0.6;
 /// How long a SIDE_SPRING flight takes to come wholly to rest, its last stretch far under a
 /// thousandth of a point, so what changes once it lands changes out of sight.
 pub const SIDE_REST: f64 = 1.0;
@@ -170,9 +167,9 @@ pub fn resize_handle<H: PanelsHost + 'static>(host: &H, _p: &Pal, zoomed_w: f32)
     }
     let side = host.side();
     let resizing_w = side.chat_resize.dragging() || host.sidebar_resizing();
-    // Capture the pre-drag timeline once, then read only the fixed marker across
-    // subsequent builds. Its removal on release or cancel restores live estimates.
-    let estimate = if resizing_w {
+    // Hold only the estimates during live layout. Mounted text wraps at the real
+    // width; removing the marker on release or landing refreshes cold row heights.
+    let estimate = if resizing_w || host.sidebar_flying() {
         let key = "timeline-estimate-width";
         rune::memo::layout_with(key, |r| r[2])
             .or_else(|| rune::memo::layout_with("timeline", |r| r[2]))
@@ -268,7 +265,6 @@ fn on_chat_resize_drag(host: &mut dyn PanelsHost, chat: f32, max: f32, d: &Drag,
     let mut mutated = false;
     match d.phase {
         Phase::Down => {
-            mutated |= host.clear_sidebar_width_hold();
             let active_compact = active_compact_in_pane(host, SessionPane::Side);
             if (active_compact.is_some() && d.clicks <= 1) || !matches!(host.side().compact.chat_drag, CompactDrag::Idle) {
                 mutated = true;
@@ -276,7 +272,6 @@ fn on_chat_resize_drag(host: &mut dyn PanelsHost, chat: f32, max: f32, d: &Drag,
             }
         }
         Phase::Move => {
-            mutated |= host.clear_sidebar_width_hold();
             if matches!(host.side().compact.chat_drag, CompactDrag::Armed { .. })
                 && let CompactDragEffect::Promote(ps, pk) = host.side_mut().compact.chat_drag.step(CompactDragEvent::Move)
             {

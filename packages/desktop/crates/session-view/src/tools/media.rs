@@ -587,7 +587,7 @@ fn finished_body<S: TimelineHost>(s: &S, p: &Pal, cx: &Ctx, c: &Call, kind: Medi
     let width = crate::genui::width(s).max(320.0);
     let gallery_key = format!("tool-media-{}", c.id);
     let folders = HashMap::new();
-    if let Some(gal) = crate::media::gallery::render_gallery(
+    let content = crate::media::gallery::render_gallery(
         s,
         p,
         cx.session,
@@ -600,15 +600,9 @@ fn finished_body<S: TimelineHost>(s: &S, p: &Pal, cx: &Ctx, c: &Call, kind: Medi
         width,
         false,
         None,
-    ) {
-        return Some(body(gal, true, 8.0));
-    }
-    let names: Vec<(String, bool)> = paths
-        .iter()
-        .map(|path| (opencode_kit::path::basename(path).to_owned(), false))
-        .collect();
-    Some(
-        super::lists::loaded_item(s, p, opencode_i18n::t!("rune.mediaTool.saved"), &names, None)
-            .w_full(),
-    )
+    ).unwrap_or_else(|| {
+        let names: Vec<_> = paths.iter().map(|path| (opencode_kit::path::basename(path).to_owned(), false)).collect();
+        super::lists::loaded_item(s, p, opencode_i18n::t!("rune.mediaTool.saved"), &names, None).w_full()
+    });
+    Some(body(content, true, 8.0))
 }

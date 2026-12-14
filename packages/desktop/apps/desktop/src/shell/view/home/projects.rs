@@ -300,9 +300,7 @@ impl App {
         self.close_settings();
         self.project_state.home_menu_open = false;
         *self.default_dir = dir.to_owned();
-        *self.opening = None;
-        let draft_id = self.open_draft_tab();
-        crate::shell::navigation::list::reveal_draft(self, &draft_id, tx);
+        self.new_draft_tab(tx);
         tx.settle();
     }
 

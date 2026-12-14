@@ -29,11 +29,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 sha2 = "0.10"
 
-[build-dependencies]
-# Precompiles static host JS chunks (`chunk::eval` / `chunk::eval_call`) to stripped `.psbc`
-# bytecode on wasm32 so runtime JS compilation is omitted from the Wasm module.
-rune-psychoscript = { workspace = true, default-features = false, features = ["compiler"] }
-
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 getrandom = "0.3"
 net-trust = { path = "../net-trust" }
@@ -42,7 +37,7 @@ notify = "8"
 qrcode = { version = "0.14", default-features = false }
 rune-psychoscript = { workspace = true, default-features = false, features = ["runtime", "compiler", "serde"] }
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "serde"] }
-tungstenite = { version = "0.28", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
+tungstenite = { version = "0.28", default-features = false, features = ["handshake", "__rustls-tls"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 getrandom = { version = "0.3", features = ["wasm_js"] }

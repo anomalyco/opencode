@@ -342,6 +342,7 @@ impl EngineManager {
             | M::Key { .. }
             | M::EditCmd { .. }
             | M::CopySelection { .. }
+            | M::ConfirmCut { .. }
             | M::PasteText { .. }
             | M::Ime { .. }
             | M::FrameRead { .. }

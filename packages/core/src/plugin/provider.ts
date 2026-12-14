@@ -9,6 +9,7 @@ import {
 import { AzurePlugin } from "./provider/azure.js"
 import { ChatGPTPlugin } from "./provider/chatgpt.js"
 import { ClaudeAgentPlugin } from "./provider/claude-agent/index.js"
+import { ClaudeContextCapsPlugin } from "./provider/claude-context-caps.js"
 import { CloudflareAIGatewayPlugin } from "./provider/cloudflare-ai-gateway.js"
 import { CloudflareWorkersAIPlugin } from "./provider/cloudflare-workers-ai.js"
 import { DatabricksPlugin } from "./provider/databricks.js"
@@ -23,7 +24,7 @@ import { LMStudioPlugin } from "./provider/lmstudio.js"
 import { ModalPlugin } from "./provider/modal.js"
 import { NeonPlugin } from "./provider/neon.js"
 import { OllamaPlugin } from "./provider/ollama.js"
-import { OpenAIPlugin } from "./provider/openai.js"
+import { OpenAIPersistentRemindersPlugin, OpenAIPlugin } from "./provider/openai.js"
 import { OpenAIContextCapsPlugin } from "./provider/openai-context-caps.js"
 import { OpenRouterPlugin } from "./provider/openrouter.js"
 import { SnowflakeCortexPlugin } from "./provider/snowflake-cortex.js"
@@ -61,6 +62,7 @@ export const ProviderPlugins: PluginInternal.InternalPlugin[] = [
   OpencodePlugin,
   SnowflakeCortexPlugin,
   OpenAIPlugin,
+  OpenAIPersistentRemindersPlugin,
   OpenAIContextCapsPlugin,
   OpenRouterPlugin,
   PoePlugin,
@@ -70,5 +72,6 @@ export const ProviderPlugins: PluginInternal.InternalPlugin[] = [
   VLLMPlugin,
   XAIPlugin,
   ZenmuxPlugin,
+  ClaudeContextCapsPlugin,
   ClaudeAgentPlugin,
 ]

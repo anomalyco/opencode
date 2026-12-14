@@ -5,6 +5,7 @@ import FastCheck from "fast-check"
 import { mkdir, readdir, utimes } from "node:fs/promises"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
+import { createEffect } from "solid-js"
 import { ClientProvider } from "../../src/context/client"
 import { TuiPathsProvider } from "../../src/context/runtime"
 import {
@@ -20,6 +21,66 @@ import { TestTuiContexts } from "../fixture/tui-environment"
 
 const prompt = (text: string) => ({ text, files: [], agents: [], pasted: [] })
 const earlier = { ...prompt("earlier"), sessionID: "ses_c" }
+
+async function renderStash(state: string) {
+  const ready = Promise.withResolvers<ReturnType<typeof usePromptStash>>()
+  const visible = Promise.withResolvers<void>()
+  function Consumer() {
+    const stash = usePromptStash()
+    ready.resolve(stash)
+    createEffect(() => {
+      if (stash.list().length) visible.resolve()
+    })
+    return <box />
+  }
+  const app = await testRender(
+    () => (
+      <TuiPathsProvider value={{ cwd: state, home: state, state, worktree: state }}>
+        <PromptStashProvider>
+          <Consumer />
+        </PromptStashProvider>
+      </TuiPathsProvider>
+    ),
+    { width: 80, height: 24 },
+  )
+  const stash = await ready.promise
+  await stash.loaded
+  return { ...stash, visible: visible.promise, [Symbol.asyncDispose]: async () => app.renderer.destroy() }
+}
+
+test("popping in one terminal keeps the other terminal's stashed prompt", async () => {
+  await using tmp = await tmpdir()
+  await using a = await renderStash(tmp.path)
+  await using b = await renderStash(tmp.path)
+  await a.push({ prompt: { ...entry(), text: "alpha" } })
+  await b.visible
+  expect(b.list()[0]?.prompt.text).toBe("alpha")
+  await b.push({ prompt: { ...entry(), text: "beta" } })
+  expect((await b.pop())?.prompt.text).toBe("beta")
+  expect(b.list().map((item) => item.prompt.text)).toEqual(["alpha"])
+  await using reopened = await renderStash(tmp.path)
+  expect(reopened.list().map((item) => item.prompt.text)).toEqual(["alpha"])
+})
+
+test("concurrent stash edits cannot remove another terminal's selection", async () => {
+  await using tmp = await tmpdir()
+  await using a = await renderStash(tmp.path)
+  await using b = await renderStash(tmp.path)
+  await Promise.all([a.push({ prompt: { ...entry(), text: "one" } }), b.push({ prompt: { ...entry(), text: "two" } })])
+
+  await using other = await renderStash(tmp.path)
+  const [first, second] = other.list()
+  expect(
+    other
+      .list()
+      .map((item) => item.prompt.text)
+      .sort(),
+  ).toEqual(["one", "two"])
+  if (!first) throw new Error("Expected a stashed prompt")
+  expect(await a.remove(first)).toEqual(first)
+  expect(await b.remove(first)).toBeUndefined()
+  expect(await b.pop()).toEqual(second)
+})
 
 test("down rejects at the newest history item with an empty prompt", async () => {
   await using tmp = await tmpdir()

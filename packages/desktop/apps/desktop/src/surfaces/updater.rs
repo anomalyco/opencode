@@ -7,8 +7,9 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use opencode_feature_updater::{
-    BuildInfo, Polled, StateView, Updater, UpdaterConfig, UpdaterHost, finish_quit, handoff_quit,
-    installs_on_quit, poll, poll_owed, shared_enabled, supports_install_on_quit,
+    BuildInfo, Polled, StateView, Updater, UpdaterConfig, UpdaterHost, arm_relaunch_on_quit,
+    finish_quit, handoff_quit, installs_on_quit, poll, poll_owed, shared_enabled,
+    supports_install_on_quit,
 };
 
 #[cfg(target_arch = "wasm32")]
@@ -325,6 +326,7 @@ pub fn start_if_packaged(s: &mut App) {
     #[cfg(not(target_arch = "wasm32"))]
     {
         sync_auto_check_pref();
+        sync_install_on_quit_pref();
         opencode_feature_updater::start_if_packaged(s);
     }
     #[cfg(target_arch = "wasm32")]
@@ -539,18 +541,21 @@ pub(crate) fn display_version(s: &App) -> String {
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub mod apply {
     pub fn run_if_asked() {
+        // Populate build provenance and updates_dir before early `--apply-update` / Linux CLI
+        // handlers build host `LinuxUpdateConfig` or `SupervisorOptions`.
+        super::init();
         #[cfg(windows)]
         {
             // The helper is the new version's own executable (a hard link to it): what it reads of
             // itself while it waits for the old version to exit is in memory when it starts the new one.
             if std::env::args().nth(1).as_deref() == Some("--apply-update") {
-                crate::launch::image_pages::warm();
+                rune::handoff::warm_image_pages();
             }
-            opencode_feature_updater::apply::run_if_asked(crate::launch::product);
+            opencode_feature_updater::apply::run_if_asked_with(crate::dirs::data, crate::launch::product);
         }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
-            opencode_feature_updater::apply::run_if_asked(crate::dirs::data);
+            opencode_feature_updater::apply::run_if_asked_with(crate::dirs::data);
         }
     }
 }
@@ -577,6 +582,15 @@ pub fn build_commit() -> Option<&'static str> {
     option_env!("OPENCODE_RUNE_COMMIT").filter(|c| !c.is_empty())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn request_update_quit(on_decision: Box<dyn FnOnce(bool) + Send>) -> bool {
+    let Some(handle) = crate::windows::any_app_handle() else {
+        return false;
+    };
+    handle.request_quit_then(rune::QuitReason::Update, on_decision);
+    true
+}
+
 /// Configures the extracted updater crate with desktop's provenance and updates path.
 pub fn init() {
     #[cfg(not(target_arch = "wasm32"))]
@@ -591,6 +605,9 @@ pub fn init() {
         plain_error: crate::status_toast::plain,
         rooted: crate::dirs::rooted,
         harness_writes: crate::harness_writes,
+        request_quit: request_update_quit,
+        #[cfg(windows)]
+        product: crate::launch::product,
     });
 }
 

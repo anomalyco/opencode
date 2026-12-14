@@ -305,6 +305,13 @@ impl Closed {
         Some(taken)
     }
 
+    /// Takes the closed session tab for `(server, id)` if it isn't open again.
+    pub fn take_on(&mut self, open: &[Tab], server: &ServerKey, id: &str) -> Option<ClosedTab> {
+        let at = self.0.iter().rposition(|e| e.tab.kind == TabKind::Session && e.tab.is(server, id))?;
+        let is_open = open.iter().any(|t| t.kind == TabKind::Session && t.is(server, id));
+        (!is_open).then(|| self.0.remove(at))
+    }
+
     fn take_entry(&mut self, open: &[Tab], target: Option<&str>, skip: impl Fn(&ClosedTab) -> bool) -> Option<ClosedTab> {
         let is_open = |e: &ClosedTab| open.iter().any(|t| t.kind == e.tab.kind && t.is(&e.tab.server, &e.tab.id));
         if let Some(id) = target {
@@ -331,11 +338,15 @@ impl Closed {
         self.0.iter().rev().filter(|e| !e.tab.is_draft()).filter(|e| !open.iter().any(|t| t.kind == TabKind::Session && t.is(&e.tab.server, &e.tab.id)))
     }
 
+    /// Sessions of `server` that are gone for good leave the list (`removeClosedTabs`).
+    pub fn remove_on(&mut self, server: &ServerKey, gone: impl Fn(&str) -> bool) {
+        self.0.retain(|e| e.tab.server != *server || !gone(&e.tab.id));
+    }
+
     /// Sessions of the server the window works against now that are gone for good leave the
     /// list (`removeClosedTabs`).
     pub fn remove(&mut self, gone: impl Fn(&str) -> bool) {
-        let server = crate::servers::runtime::current();
-        self.0.retain(|e| e.tab.server != server || !gone(&e.tab.id));
+        self.remove_on(&crate::servers::runtime::current(), gone);
     }
 
     /// `tabs.closed`, as the window's file keeps it.

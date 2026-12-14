@@ -2,8 +2,8 @@
 //! (`packages/app/src/runtime/server/machine.ts`, `runtime.tsx:62-138`): the app's own server
 //! (`"sidecar"`), the servers added by address (`servers.json`) and plugins' ready servers, each
 //! listed with a controller ([`opencode_kit::servers::controllers`]) and its one shared copy of
-//! the session data and event stream ([`ServerPeer`]), held for as long as it's listed, whatever
-//! windows come and go.
+//! the session data and event stream ([`ServerPeer`]), shared while listed and torn down when
+//! its last member window leaves.
 //!
 //! A window holds a half of its own for each server ([`Half`]: its reads' and writes' channels,
 //! page loads, jobs, model catalog and used projects), and works against one server at a time,
@@ -58,7 +58,7 @@ pub struct Listed {
 struct Runtime {
     controllers: controllers::State,
     listed: Vec<Listed>,
-    /// Each listed server's copy and stream, held while it's listed.
+    /// Each listed server's copy and stream while at least one window remains a member.
     peers: HashMap<ServerKey, Rc<ServerPeer>>,
     /// Whether live server management has started (local sidecar or remote-only mode).
     live: bool,
@@ -266,7 +266,7 @@ pub(crate) fn visit_other_peer_user_message_ids(active: &ServerKey, visit: &mut 
     });
 }
 
-/// A window started `key`'s copy and stream: the runtime holds them while `key` is listed.
+/// A window started `key`'s copy and stream: shared while `key` is listed and has members.
 pub(crate) fn keep_peer(key: &ServerKey, peer: &Rc<ServerPeer>) {
     RUNTIME.with_borrow_mut(|r| {
         if !r.listed.iter().any(|l| l.key == *key) { return; }
@@ -276,6 +276,12 @@ pub(crate) fn keep_peer(key: &ServerKey, peer: &Rc<ServerPeer>) {
         let store_key = key.clone();
         r.peers.insert(store_key, peer.clone());
     });
+}
+
+/// Drops `peer` when its last member window leaves, matching by pointer identity so a stale peer
+/// never evicts a replacement peer and `wasm32` alias keys always match.
+pub(crate) fn drop_peer(peer: &Rc<ServerPeer>) {
+    RUNTIME.with_borrow_mut(|r| r.peers.retain(|_, p| !Rc::ptr_eq(p, peer)));
 }
 
 /// What panels and lists call server `key` (`servers.label`, `registry.tsx:325-331`): its name;

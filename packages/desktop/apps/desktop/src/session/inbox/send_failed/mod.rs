@@ -264,7 +264,11 @@ impl SendFailedHost for App {
     }
 
     fn composer_has_context_or_uploads(&self) -> bool {
-        !self.composer_ext.attach.context.is_empty() || !self.composer_ext.attach.uploads.is_empty()
+        let draft = crate::restore::draft_key(&self.route);
+        let server = crate::servers::runtime::active(self);
+        !self.composer_ext.attach.context.is_empty()
+            || self.composer_ext.attach.has_pending_uploads_for(server, draft.as_deref())
+            || self.composer_ext.attach.has_pending_reads_for(server, draft.as_deref())
     }
 
     fn composer_quotes(&self) -> Vec<PromptComment> {

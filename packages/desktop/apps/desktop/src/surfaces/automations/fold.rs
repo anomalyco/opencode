@@ -55,8 +55,7 @@ impl Folds {
 /// its wrapped height when it could be long.
 pub fn lines(body: &str, style: TextStyle, width: f32) -> usize {
     let hard = body.trim_end().split('\n').count();
-    // At 12 pt a line holds 30 characters or more in any card; shorter text can't pass the limit.
-    if hard > OVER || body.len() <= 30 * OVER {
+    if hard > OVER || (hard <= 1 && body.len() as f32 * style.size <= width) {
         return hard;
     }
     let (_, h) = rune::text::measure_with(body, &[], style, Some(width.max(1.0)), rune::text::RichLayoutOptions::new().wrap_anywhere());

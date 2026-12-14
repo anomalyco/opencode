@@ -7,7 +7,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use rune::{El, GrowthSpec, ScrollSpec, TextHighlight, Tx, col, el, icon, row, text};
+use rune::{El, GrowthSpec, ScrollSpec, TextHighlight, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::ScrollBar;
 use rune_theme_opencode::icons as ic;
 use opencode_ui::palette::Pal;
@@ -16,9 +16,21 @@ use opencode_ui::style::{UI, UI_MED, UI_SMALL};
 use super::delimited::{Table, cell_key, row_key, scroll_key};
 
 const ROW_H: f32 = 28.0;
+const HEADER_FONT: TextStyle = UI_MED.features("\"tnum\"");
+const CELL_FONT: TextStyle = UI.features("\"tnum\"");
 
 fn column_width(chars: u8) -> f32 {
     48.0 + 7.5 * f32::from(chars)
+}
+
+/// Flatten embedded line breaks for single-line table cells while preserving 1:1 UTF-8 byte
+/// offsets so Find highlights stay exact and hover Copy still reads the untouched cell text.
+fn display_cell(value: &str) -> String {
+    if value.bytes().any(|b| b == b'\n' || b == b'\r') {
+        value.replace(['\n', '\r'], " ")
+    } else {
+        value.to_owned()
+    }
 }
 
 /// Search supplies marks in decoded cell bytes for this immutable table. Only mounted cells
@@ -89,6 +101,7 @@ pub(crate) fn view<H: 'static>(
                         .enumerate()
                         .fold(row().role("row").h(ROW_H).w_full(), |line, (i, chars)| {
                             let value = doc.cell(n, i).unwrap_or("");
+                            let col_w = column_width(*chars);
                             let src = Arc::clone(&doc);
                             let copy = el()
                                 .key("copy")
@@ -104,9 +117,9 @@ pub(crate) fn view<H: 'static>(
                                     tx.copy(src.cell(n, i).unwrap_or("").to_owned())
                                 })
                                 .child(icon(&ic::OUTLINE_COPY, 14.0).color(pal.icon_muted));
-                            let words = text(value.to_owned())
+                            let words = text(display_cell(value))
                                 .key("value")
-                                .font(if n == 0 { UI_MED } else { UI })
+                                .font(if n == 0 { HEADER_FONT } else { CELL_FONT })
                                 .color(pal.text)
                                 .grow(1.0)
                                 .min_w(0.0)
@@ -114,16 +127,23 @@ pub(crate) fn view<H: 'static>(
                                 .selectable(true)
                                 .truncate()
                                 .text_highlights(marks(&doc, (n, i)));
+                            // Keep each column on a deterministic flex track across rows:
+                            // `.flex_basis(col_w)` after `.grow(col_w)` sets `flex: col_w 1 col_w`
+                            // and `.min_w(col_w)` overrides `min-width: auto` so cell contents
+                            // never widen a column in one row past the others.
                             let cell = row()
                                 .key(cell_key(n, i))
                                 .role(if n == 0 { "columnheader" } else { "cell" })
-                                .w(column_width(*chars))
-                                .grow(1.0)
+                                .w(col_w)
+                                .min_w(col_w)
+                                .grow(col_w)
+                                .flex_basis(col_w)
                                 .h(ROW_H)
                                 .pl(12.0)
                                 .pr(6.0)
                                 .gap(6.0)
                                 .center_y()
+                                .clip_x()
                                 .hover_group_focus()
                                 .child(words)
                                 .child(copy)

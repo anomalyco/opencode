@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Heç nə göndərilmədi",
   "rune.send.nothingSentSentence": "Heç nə göndərilmədi.",
   "rune.send.retry": "Təkrar cəhd et",
-  "rune.send.slow": "Göndərilir · server hələ cavab verməyib · saxlanılıb və cavab gəlməsə yoxlanılacaq",
+  "rune.send.slow": "Hələ də göndərilir…",
   "rune.send.unconfirmed": "Təsdiqlənməyib",
   "rune.send.uploading.description": "Bitdikdən sonra yenidən göndərin.",
   "rune.send.uploading.title": "Əlavələr hələ yüklənir",

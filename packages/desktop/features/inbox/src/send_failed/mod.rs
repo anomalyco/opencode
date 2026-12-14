@@ -530,7 +530,7 @@ fn send_effect(host: &mut dyn SendFailedHost, id: &str, effect: Effect) {
                 opencode_platform::telemetry::send_receipt(&session, id, "accepted", 0);
                 host.unsent_mut().retry = Retry::Ready;
             }
-            if late { host.toast_say("Message already sent".into(), "The server received it before your change.".into()); }
+            if late { host.toast_say(opencode_i18n::t!("rune.sendFailed.alreadySent.title").into(), opencode_i18n::t!("rune.sendFailed.alreadySent.description").into()); }
         }
         Effect::Slow => {}
     }
@@ -769,7 +769,7 @@ fn fail_send(host: &mut dyn SendFailedHost, id: &str) {
     }
     host.retain_echoes_without(id);
     if !sent.journaled {
-        host.toast_fail(opencode_i18n::t!("prompt.toast.promptSendFailed.title").into(), sent.why().into());
+        host.toast_fail(opencode_i18n::t!("prompt.toast.promptSendFailed.title").into(), reason::localize(sent.why()).into());
     }
 }
 

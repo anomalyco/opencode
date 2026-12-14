@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Nic nebylo odesláno",
   "rune.send.nothingSentSentence": "Nic nebylo odesláno.",
   "rune.send.retry": "Zkusit znovu",
-  "rune.send.slow": "Odesílá se · server zatím neodpověděl · zpráva je uložena a ověří se, pokud odpověď nepřijde",
+  "rune.send.slow": "Stále se odesílá…",
   "rune.send.unconfirmed": "Nepotvrzeno",
   "rune.send.uploading.description": "Odešlete znovu, až se dokončí.",
   "rune.send.uploading.title": "Přílohy se stále nahrávají",

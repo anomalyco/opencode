@@ -404,19 +404,22 @@ dialog.controller = function controller(env) {
             return;
         }
         draining = true;
-        while (queue.length > 0) {
-            const item = queue.shift();
-            let effects;
-            if (item.machine === "dialog") {
-                [self.state, effects] = dialog.transition(self.state, item.event);
-            } else {
-                [self.probes, effects] = dialog.probeTransition(self.probes, item.event);
+        try {
+            while (queue.length > 0) {
+                const item = queue.shift();
+                let effects;
+                if (item.machine === "dialog") {
+                    [self.state, effects] = dialog.transition(self.state, item.event);
+                } else {
+                    [self.probes, effects] = dialog.probeTransition(self.probes, item.event);
+                }
+                for (const effect of effects) {
+                    runEffect(effect);
+                }
             }
-            for (const effect of effects) {
-                runEffect(effect);
-            }
+        } finally {
+            draining = false;
         }
-        draining = false;
         sync();
         env.changed();
     }

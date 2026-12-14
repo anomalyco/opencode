@@ -8,7 +8,7 @@ import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { ProjectTable } from "@opencode/core/project/sql"
 import { SessionProjector } from "@opencode/core/session/projector"
 import { SessionHistory } from "@opencode/core/session/history"
-import { SessionMessageTable, SessionPartTable } from "@opencode/core/session/sql"
+import { SessionMessageTable, SessionPartTable, SessionTable } from "@opencode/core/session/sql"
 import { SessionStore } from "@opencode/core/session/store"
 import { Agent } from "@opencode/schema/agent"
 import { Document, Info } from "@opencode/schema/config"
@@ -17,7 +17,7 @@ import { Event } from "@opencode/schema/event"
 import { Model } from "@opencode/schema/model"
 import { Project } from "@opencode/schema/project"
 import { Provider } from "@opencode/schema/provider"
-import { AbsolutePath } from "@opencode/schema/schema"
+import { AbsolutePath, RelativePath } from "@opencode/schema/schema"
 import { Session } from "@opencode/schema/session"
 import { SessionEvent } from "@opencode/schema/session-event"
 import { SessionMessage } from "@opencode/schema/session-message"
@@ -117,6 +117,29 @@ const insertAssistant = (input: {
   })
 
 describe("SessionStore", () => {
+  it.effect("includes migrated root sessions without treating every missing subpath as the root", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const store = yield* SessionStore.Service
+      const project = Project.ID.make("repo")
+      const worktree = AbsolutePath.make("/repo")
+      yield* database.db.insert(ProjectTable).values({ id: project, worktree, sandboxes: [] }).run()
+      const row = { project_id: project, directory: worktree, slug: "test", version: "test" }
+      yield* database.db
+        .insert(SessionTable)
+        .values([
+          { ...row, id: Session.ID.make("ses_legacy"), path: null },
+          { ...row, id: Session.ID.make("ses_root"), path: "" },
+          { ...row, id: Session.ID.make("ses_nested"), directory: "/repo/src", path: null },
+        ])
+        .run()
+
+      const sessions = yield* store.list({ project, subpath: RelativePath.make(""), parentID: null })
+      expect(sessions.map((item) => String(item.id)).sort()).toEqual(["ses_legacy", "ses_root"])
+      expect(yield* store.list({ project })).toHaveLength(3)
+    }),
+  )
+
   it.effect("lists by updated time and ID with exclusive two-item pages in either direction", () =>
     Effect.gen(function* () {
       yield* seedSessions([

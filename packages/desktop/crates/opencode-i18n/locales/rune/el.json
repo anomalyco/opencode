@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Δεν στάλθηκε τίποτα",
   "rune.send.nothingSentSentence": "Δεν στάλθηκε τίποτα.",
   "rune.send.retry": "Επανάληψη",
-  "rune.send.slow": "Αποστολή · ο διακομιστής δεν έχει απαντήσει ακόμα · το μήνυμα διατηρείται και θα ελεγχθεί αν δεν έρθει απάντηση",
+  "rune.send.slow": "Η αποστολή συνεχίζεται…",
   "rune.send.unconfirmed": "Δεν επιβεβαιώθηκε",
   "rune.send.uploading.description": "Στείλτε ξανά μόλις τελειώσουν.",
   "rune.send.uploading.title": "Τα συνημμένα μεταφορτώνονται ακόμη",

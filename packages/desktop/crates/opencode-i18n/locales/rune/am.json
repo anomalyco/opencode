@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "ምንም አልተላከም",
   "rune.send.nothingSentSentence": "ምንም አልተላከም።",
   "rune.send.retry": "እንደገና ሞክር",
-  "rune.send.slow": "በመላክ ላይ · አገልጋዩ እስካሁን አልመለሰም · ተቀምጧል፣ መልስ ካልመጣ ይረጋገጣል",
+  "rune.send.slow": "አሁንም በመላክ ላይ…",
   "rune.send.unconfirmed": "አልተረጋገጠም",
   "rune.send.uploading.description": "ሲጨርሱ እንደገና ላክ።",
   "rune.send.uploading.title": "አባሪዎቹ አሁንም እየተሰቀሉ ነው",

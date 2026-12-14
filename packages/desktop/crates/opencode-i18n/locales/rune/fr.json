@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Rien n’a été envoyé",
   "rune.send.nothingSentSentence": "Rien n’a été envoyé.",
   "rune.send.retry": "Réessayer",
-  "rune.send.slow": "Envoi en cours · le serveur n’a pas encore répondu · le message est conservé et sera vérifié si aucune réponse n’arrive",
+  "rune.send.slow": "Envoi toujours en cours…",
   "rune.send.unconfirmed": "Non confirmé",
   "rune.send.uploading.description": "Renvoyez une fois qu’ils sont terminés.",
   "rune.send.uploading.title": "Les pièces jointes sont encore en cours d’envoi",

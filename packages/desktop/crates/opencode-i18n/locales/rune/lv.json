@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Nekas netika nosūtīts",
   "rune.send.nothingSentSentence": "Nekas netika nosūtīts.",
   "rune.send.retry": "Mēģināt vēlreiz",
-  "rune.send.slow": "Sūta · serveris vēl nav atbildējis · ziņojums ir saglabāts un tiks pārbaudīts, ja atbilde nepienāks",
+  "rune.send.slow": "Joprojām sūta…",
   "rune.send.unconfirmed": "Nav apstiprināts",
   "rune.send.uploading.description": "Sūtiet vēlreiz, kad tie būs pabeigti.",
   "rune.send.uploading.title": "Pielikumi vēl tiek augšupielādēti",

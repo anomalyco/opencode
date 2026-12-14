@@ -11,7 +11,7 @@ use crate::{App, Route};
 
 use super::source;
 
-const VARIANTS: &[(&str, usize)] = &[("Default", 0), ("Empty", 1), ("Delete confirm", 2), ("Long prompt", 3), ("Long prompt open", 4), ("Failed", 5)];
+const VARIANTS: &[(&str, usize)] = &[("Default", 0), ("Empty", 1), ("Delete confirm", 2), ("Long prompt", 3), ("Long prompt open", 4), ("Failed", 5), ("Workbench", 6)];
 
 const KEYS: &[Trigger] = &[
     replay(open),
@@ -103,6 +103,26 @@ fn setup_default(s: &mut App) {
     source::seed_fixture(s, rows, &["/workspace/lumen/release", "/workspace/harbor"]);
 }
 
+fn setup_workbench(s: &mut App) {
+    setup_base(s);
+    let now = *s.now_ms;
+    let mut rows = sample_rows(now);
+    rows.push(sample_automation(
+        "aut_health", "Release health check", ("proj_lumen", "/workspace/lumen/release", Some("ses_fx0001aaaaaaaaaaaaaaaaaa")),
+        AutomationTrigger::Cron { cron: "30 */6 * * *".into(), tz: None },
+        AutomationAction::Code {
+            code: "const { branch, limit } = input.args\nconst runs = await listRuns(branch, limit)\nconst failed = runs.filter(run => !run.ok)\n\nconsole.log(summary(runs))\nif (failed.length) {\n  return { send: { prompt: report(failed) } }\n}".into(),
+            args: Some(serde_json::json!({ "branch": "dev", "limit": 12 })),
+        },
+        AutomationStatus::Active, Some(now + 15 * 60_000),
+        (12, Some(now - 345 * 60_000), Some(AutomationOutcome::Fired), Some("Branch: dev\n12 checks passed · 0 failed\n\nDesktop build     passed\nCLI smoke test    passed\nWeb preview       passed")),
+        (now - 3 * 86_400_000, now),
+    ));
+    source::seed_fixture(s, rows, &["/workspace/lumen/release", "/workspace/harbor"]);
+    let key = source::entry_key(crate::servers::runtime::active(s), "aut_health");
+    s.kernel.slots.get_mut(&super::AUTOMATIONS).selected = Some(key);
+}
+
 fn setup_empty(s: &mut App) {
     setup_base(s);
     source::seed_fixture(s, Vec::new(), &["/workspace/lumen/release"]);
@@ -138,6 +158,7 @@ fn open(s: &mut App, _play: &mut rune::Play<'_, App>) {
         3 => setup_long(s),
         4 => setup_long_open(s),
         5 => setup_failed(s),
+        6 => setup_workbench(s),
         _ => setup_default(s),
     }
 }
@@ -157,6 +178,7 @@ rune_register::register!(crate::stories::STORY_LIST: Story = [
 
 rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("automations", setup_default),
+    ("automations-workbench", setup_workbench),
     ("automations-empty", setup_empty),
     ("automations-long-prompt", setup_long),
     ("automations-long-prompt-open", setup_long_open),

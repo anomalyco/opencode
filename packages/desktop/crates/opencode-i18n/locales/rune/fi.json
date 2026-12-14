@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Mitään ei lähetetty",
   "rune.send.nothingSentSentence": "Mitään ei lähetetty.",
   "rune.send.retry": "Yritä uudelleen",
-  "rune.send.slow": "Lähetetään · palvelin ei ole vielä vastannut · viesti on tallessa ja se tarkistetaan, jos vastausta ei tule",
+  "rune.send.slow": "Lähetetään edelleen…",
   "rune.send.unconfirmed": "Ei vahvistettu",
   "rune.send.uploading.description": "Lähetä uudelleen, kun ne ovat valmiita.",
   "rune.send.uploading.title": "Liitteitä ladataan vielä",

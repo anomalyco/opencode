@@ -63,7 +63,7 @@ use rune::Tracked;
 use rune::time::Instant;
 use rune_psychoscript::{Data, Script};
 
-pub(super) use self::tool_outputs::ExportDiagnostics;
+pub(super) use self::tool_outputs::{AllocatorDiagnostics, ExportDiagnostics};
 use self::tool_outputs::TranscriptAccumulator;
 use crate::App;
 
@@ -141,7 +141,7 @@ pub(super) fn collect(app: &App, now: Instant, has_rune_rewind: bool) -> Breakdo
             push("app.browser.diagnostics", diagnostics);
         }
         let browser = Tracked::untracked(&app.workspace_panes.browser);
-        push("app.browser.host", browser_pane_bytes(browser));
+        push("app.browser.host", caches::browser_pane_bytes(browser));
         if let Ok(hist) = browser.history.try_borrow()
             && let Some(store) = hist.as_ref()
         {
@@ -168,7 +168,7 @@ pub(super) fn collect(app: &App, now: Instant, has_rune_rewind: bool) -> Breakdo
     push("app.project_icons", Tracked::untracked(&app.appearance_state.icons).estimated_bytes(&mut seen_bytes));
     push("app.diagrams", Tracked::untracked(&app.timeline_fx.diagram).estimated_bytes());
     push("app.turn_diffs", Tracked::untracked(&app.turn_diffs).estimated_bytes());
-    push("app.context_windows", Tracked::untracked(&app.context_windows).estimated_bytes());
+    push("app.context_windows", Tracked::untracked(&app.context_windows).estimated_bytes_dedup(&mut seen_bytes));
     push("app.find", slots.try_untracked(&crate::find::FIND).map_or(0, |f| f.estimated_bytes()));
     if let Some(nav) = slots.try_untracked(&crate::shell::navigation::NEW_NAV) {
         let nav_bytes = nav.session_cache.try_borrow().map_or(0, |cache| cache.estimated_bytes(&mut seen_bytes));
@@ -279,7 +279,9 @@ fn pages_bytes(
     transcript_acc: &mut TranscriptAccumulator,
     seen_bytes: &mut HashSet<usize>,
 ) -> usize {
-    let base = pages.estimated_bytes().saturating_add(pages.bridge_overhead_bytes());
+    let base = pages
+        .estimated_bytes(seen_bytes, tool_outputs::message_heap_bytes)
+        .saturating_add(pages.bridge_overhead_bytes());
     pages
         .bridge_messages()
         .fold(base, |acc, msg| acc.saturating_add(transcript_acc.bridge_message_bytes(msg, seen_bytes)))
@@ -314,7 +316,7 @@ fn shrink_vm_cache<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>) {
 }
 
 /// Returns the `app.plugins.*` rows in their stable export order.
-fn collect_plugins(app: &App, seen_bytes: &mut HashSet<usize>) -> [(&'static str, usize); 10] {
+fn collect_plugins(app: &App, seen_bytes: &mut HashSet<usize>) -> [(&'static str, usize); 15] {
     use crate::plugin_host::ui::panel_cache::{AnswerEntry, AnswerKey, Listed, ListedKey, ListedKeyRef};
     use opencode_plugin_spec::PanelTab;
 
@@ -325,6 +327,8 @@ fn collect_plugins(app: &App, seen_bytes: &mut HashSet<usize>) -> [(&'static str
     let mut completions = 0usize;
     let mut resources = 0usize;
     let mut host_caches = 0usize;
+    let mut half_tables = 0usize;
+    let mut half_events = 0usize;
 
     let mut add_half = |half: &Rc<crate::plugin_host::runtime::plugin::Half>| {
         if !seen_halves.insert(Rc::as_ptr(half) as usize) {
@@ -354,6 +358,9 @@ fn collect_plugins(app: &App, seen_bytes: &mut HashSet<usize>) -> [(&'static str
         if let Ok(seen) = half.seen.try_borrow() {
             host_caches = host_caches.saturating_add(string_map_bytes(&seen));
         }
+        let (ht, he) = caches::half_tables_bytes(half, seen_bytes);
+        half_tables = half_tables.saturating_add(ht);
+        half_events = half_events.saturating_add(he);
     };
 
     // One shared dedup set across all window and app VMs so shared `BootImage`, `Arc<ProtoMeta>`,
@@ -442,6 +449,7 @@ fn collect_plugins(app: &App, seen_bytes: &mut HashSet<usize>) -> [(&'static str
     });
 
     let boot_image = rune_psychoscript::boot_image_retained_bytes_dedup(&mut seen_vm_shared);
+    let compiled_chunks = opencode_plugin_runtime::chunk::estimated_bytes_dedup(&mut seen_vm_shared);
 
     if let Ok(listed) = plugins.panel_listed.try_borrow() {
         host_caches = host_caches.saturating_add(table_bytes::<ListedKey, Listed>(listed.capacity()));
@@ -508,6 +516,8 @@ fn collect_plugins(app: &App, seen_bytes: &mut HashSet<usize>) -> [(&'static str
         plugin_images = images.decoded_pixel_bytes();
     }
 
+    let editors_and_events = caches::plugin_editors_and_events_bytes(plugins).saturating_add(half_events);
+
     [
         ("app.plugins.vm_window", vm_window),
         ("app.plugins.vm_app", vm_app),
@@ -519,6 +529,11 @@ fn collect_plugins(app: &App, seen_bytes: &mut HashSet<usize>) -> [(&'static str
         ("app.plugins.images", plugin_images),
         ("app.plugins.completions", completions),
         ("app.plugins.dormant", plugins.dormant.estimated_bytes()),
+        ("app.plugins.console", opencode_plugin_runtime::console::estimated_bytes()),
+        ("app.plugins.compiled_chunks", compiled_chunks),
+        ("app.plugins.icon_pool", opencode_plugin_runtime::icons::estimated_bytes()),
+        ("app.plugins.editors_and_events", editors_and_events),
+        ("app.plugins.half_tables", half_tables),
     ]
 }
 
@@ -637,7 +652,7 @@ pub(super) fn table_bytes<K, V>(cap: usize) -> usize {
 }
 
 /// Table bytes plus owned key capacity for a `String`-keyed map.
-fn string_map_bytes<V, S>(map: &HashMap<String, V, S>) -> usize {
+pub(super) fn string_map_bytes<V, S>(map: &HashMap<String, V, S>) -> usize {
     table_bytes::<String, V>(map.capacity()).saturating_add(sat_sum(map.keys().map(String::capacity)))
 }
 
@@ -723,11 +738,11 @@ fn deps_bytes(deps: &Vec<crate::plugin_host::cx::Dep>) -> usize {
     })
 }
 
-fn data_bytes(root: &Data) -> usize {
+pub(super) fn data_bytes(root: &Data) -> usize {
     if matches!(root, Data::Nil | Data::Bool(_) | Data::Integer(_) | Data::Number(_)) {
         return 0;
     }
-    const MAX_NODES: usize = 256;
+    const MAX_NODES: usize = 16_384;
     let mut total = 0usize;
     let mut visited = 0usize;
     let mut stack = vec![root];
@@ -756,30 +771,3 @@ fn data_bytes(root: &Data) -> usize {
     }
     total
 }
-
-#[cfg(not(target_arch = "wasm32"))]
-fn browser_pane_bytes(browser: &crate::browser::BrowserPane) -> usize {
-    let mut total = browser
-        .host
-        .estimated_bytes()
-        .saturating_add(string_map_bytes(&browser.session_tabs))
-        .saturating_add(table_bytes::<u64, crate::browser::PendingDevtools>(browser.devtools.capacity()))
-        .saturating_add(table_bytes::<u64, crate::browser::preview::PreviewTabBinding>(browser.preview_bindings.capacity()))
-        .saturating_add(table_bytes::<u64, String>(browser.proxy_wake_tried.capacity()))
-        .saturating_add(table_bytes::<u64, ()>(browser.unseen_tabs.capacity()))
-        .saturating_add(table_bytes::<u64, ()>(browser.closing_tabs.capacity()))
-        .saturating_add(table_bytes::<u64, ()>(browser.page_opened_tabs.capacity()))
-        .saturating_add(sat_sum(browser.session_tabs.values().map(vec_bytes)))
-        .saturating_add(sat_sum(browser.proxy_wake_tried.values().map(String::capacity)));
-    if let Ok(ps) = browser.panel_surfaces.try_borrow() {
-        total = total.saturating_add(table_bytes::<(String, String), Vec<u64>>(ps.capacity()));
-        for ((sid, key), ids) in ps.iter() {
-            total = total
-                .saturating_add(sid.capacity())
-                .saturating_add(key.capacity())
-                .saturating_add(ids.capacity().saturating_mul(size_of::<u64>()));
-        }
-    }
-    total
-}
-

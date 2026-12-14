@@ -1,6 +1,10 @@
 //! Desktop host adapter for `opencode-feature-session-menu` (`features/session-menu`).
 
+mod delete_tabs;
+
 pub use opencode_feature_session_menu::*;
+pub(crate) use delete_tabs::{DeletedEntry, DeletedTab, tabs_with_pending_deletes};
+use delete_tabs::DELETED_TABS;
 
 use opencode_kernel::{CommandEntry, Feature, KernelBuilder, OverlayRegistration, Slot};
 use opencode_kit::client::Write;
@@ -13,7 +17,7 @@ use serde_json::Value;
 use session_view::palette::Pal;
 
 use crate::keymap::Bind;
-use crate::{App, Route};
+use crate::App;
 
 /// A right-click on `e` opens `t`'s menu (specialized to [`App`]).
 pub fn on(e: El, t: Target) -> El {
@@ -42,6 +46,7 @@ impl SessionMenuHost for App {
 
     fn session(&self, id: &str) -> Option<&SessionInfo> {
         App::session(self, id)
+            .or_else(|| self.inbox_archived().iter().find(|a| a.id == id))
             .or_else(|| self.kernel.slots.get(&crate::home_search::HOME_SEARCH).project_sessions.session(id))
     }
 
@@ -151,7 +156,8 @@ impl SessionMenuHost for App {
     }
 
     fn offer_delete_undo(&mut self, title: &str, server: ServerKey, session: String, hidden: Vec<SessionInfo>) {
-        crate::undo::offer(self, title, crate::undo::Undoable::Deleted { server, session, hidden });
+        let tabs = std::mem::take(&mut self.kernel.slots.get_mut(&DELETED_TABS).staged);
+        crate::undo::offer(self, title, crate::undo::Undoable::Deleted { server, session, hidden, tabs });
     }
 
     fn storage_ready(&self) -> bool {
@@ -261,14 +267,12 @@ impl SessionMenuHost for App {
         crate::servers::runtime::with_server(self, server, |s| App::unarchive_session(s, id));
     }
 
-    fn on_sessions_hidden(&mut self, server: &ServerKey, ids: &[String]) {
-        self.hide_home_project_sessions(server, ids);
-        self.session_search.invalidate();
+    fn on_sessions_hidden(&mut self, server: &ServerKey, ids: &[String], tx: &mut Tx) {
+        self.on_sessions_hidden_impl(server, ids, tx);
     }
 
-    fn on_sessions_unhidden(&mut self, server: &ServerKey) {
-        self.invalidate_home_project_sessions(server);
-        self.session_search.invalidate();
+    fn on_sessions_unhidden(&mut self, server: &ServerKey, session: &str, restored: &[SessionInfo], restore_focus: bool, tx: &mut Tx) {
+        self.on_sessions_unhidden_impl(server, session, restored, restore_focus, tx);
     }
 
     fn on_session_renamed(&mut self, server: &ServerKey, id: &str, title: &str) {
@@ -277,25 +281,7 @@ impl SessionMenuHost for App {
     }
 
     fn on_sessions_removed(&mut self, server: &ServerKey, gone: &[String], tx: &mut Tx) {
-        self.hide_home_project_sessions(server, gone);
-        self.invalidate_home_project_sessions(server);
-        self.session_search.invalidate();
-        for sid in gone {
-            self.close_browser_tabs_for_session(sid);
-        }
-        self.forget_history(|_, x| gone.iter().any(|g| g == x));
-        let open_gone = matches!(&*self.route, Route::Session { id: open, server: on } if on == server && (gone.contains(open) || gone.iter().any(|g| g == self.root_of(open))));
-        self.tabs.retain(|t| t.is_draft() || t.server != *server || !gone.contains(&t.id));
-        self.gestures.closed.remove(|id| gone.iter().any(|g| g == id));
-        crate::tabs::snooze::forget(self, server, gone);
-        if open_gone {
-            if let Some(next) = self.pick_inbox_successor(server, gone) {
-                self.open_inbox_session(&next, tx);
-            } else {
-                self.go_home(tx);
-            }
-        }
-        App::save_tabs(self);
+        self.on_sessions_removed_impl(server, gone, tx);
     }
 
     fn on_archive_replied(&mut self, session: String, ok: bool, tx: &mut Tx) {
@@ -355,14 +341,6 @@ impl App {
         cancel_delete(self, tx);
     }
 
-    pub(crate) fn send_delete(&mut self, server: ServerKey, session: String, hidden: Vec<SessionInfo>, tx: &mut Tx) {
-        send_delete(self, server, session, hidden, tx);
-    }
-
-    pub(crate) fn undelete(&mut self, server: &ServerKey, hidden: Vec<SessionInfo>) {
-        undelete(self, server, hidden);
-    }
-
     pub(crate) fn exporting(&self, server: &ServerKey, id: &str) -> bool {
         exporting(self, server, id)
     }
@@ -402,6 +380,7 @@ impl Feature<App> for SessionMenuFeature {
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_slot(&MENUS);
+        builder.register_slot(&DELETED_TABS);
         builder.add_command(
             CommandEntry::<App>::from_key(
                 "rename",

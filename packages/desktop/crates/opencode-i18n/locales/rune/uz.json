@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Hech narsa yuborilmadi",
   "rune.send.nothingSentSentence": "Hech narsa yuborilmadi.",
   "rune.send.retry": "Qayta urinish",
-  "rune.send.slow": "Yuborilmoqda · server hali javob bermadi · u saqlanadi va javob kelmasa tekshiriladi",
+  "rune.send.slow": "Hali ham yuborilmoqda…",
   "rune.send.unconfirmed": "Tasdiqlanmagan",
   "rune.send.uploading.description": "Tugagach, qayta yuboring.",
   "rune.send.uploading.title": "Biriktirmalar hali yuklanmoqda",

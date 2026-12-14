@@ -72,7 +72,7 @@ impl App {
         }
         if self.persists() {
             // The mixed list and what `tabs.info` keeps of each, as Desktop's window file has them.
-            let (mut list, info): (Vec<_>, serde_json::Map<String, Value>) = rune::Tracked::untracked(&self.tabs)
+            let (mut list, info): (Vec<_>, serde_json::Map<String, Value>) = crate::session_menu::tabs_with_pending_deletes(self)
                 .iter()
                 .map(Tab::to_doc)
                 .fold((Vec::new(), serde_json::Map::new()), |(mut list, mut info), (tab, i)| {
@@ -299,17 +299,7 @@ impl App {
         if !self.shows_sidebar() {
             return false;
         }
-        // The side region's contents glide with its edge while the sidebar's flight moves it
-        // (`panels::view::region_card`), and land at once again after.
-        if self.side_open()
-            && let Some(crate::panels::EdgeFlightEffect::WakeAfter(after)) = self
-                .kernel
-                .slots
-                .get_mut(&crate::panels::SIDE)
-                .step_edge_flight(crate::panels::EdgeFlightEvent::Started { now: *self.clock })
-        {
-            tx.wake_after(after);
-        }
+        crate::view::sidebar::toggle_dock(self, tx);
         *self.sidebar_open = !*self.sidebar_open;
         let event = if *self.sidebar_open { crate::layout_state::PeekEvent::DockOpened } else { crate::layout_state::PeekEvent::DockClosed };
         self.peek_event(event, *self.clock);
@@ -387,16 +377,22 @@ impl App {
         for id in stale { self.dispose_empty_draft_state(id); }
     }
 
+    pub(crate) fn new_draft_tab(&mut self, tx: &mut Tx) {
+        *self.opening = None;
+        self.open_draft_tab();
+        crate::view::sidebar::rows::start_at_top(self, tx);
+    }
+
     /// Adds a "New session" draft tab in the last folder picked and shows it (`newDraft`).
     ///
     /// In session-list layouts (`uses_drafts_section`), where inactive empty drafts are omitted
     /// from the sidebar, reuses an already-active empty draft on the active server and prunes stale
     /// empty drafts so repeated "New session" clicks never accumulate hidden empty tabs.
-    pub(crate) fn open_draft_tab(&mut self) -> String {
+    pub(crate) fn open_draft_tab(&mut self) {
         self.clear_header_launch();
         let dir = (*self.default_dir).clone();
         let here = crate::servers::runtime::active(self).clone();
-        let reused = self.uses_drafts_section().then(|| {
+        let reused = self.uses_drafts_section() && {
             let current_empty = match &*self.route {
                 Route::Draft(id) if !self.draft_has_content(id) => {
                     self.tabs.iter().find(|t| t.is_draft() && t.id == *id && t.server == here).map(|t| t.id.clone())
@@ -404,21 +400,20 @@ impl App {
                 _ => None,
             };
             self.prune_empty_drafts(current_empty.as_deref());
-            if let Some(id) = current_empty {
-                if let Some(tab) = self.tabs.iter_mut().find(|t| t.is_draft() && t.id == id) && tab.directory != dir {
-                    tab.directory.clone_from(&dir);
-                    self.forget_new_worktree();
-                }
-                return Some(id);
+            if let Some(id) = current_empty.as_deref()
+                && let Some(tab) = self.tabs.iter_mut().find(|t| t.is_draft() && t.id == id)
+                && tab.directory != dir
+            {
+                tab.directory.clone_from(&dir);
+                self.forget_new_worktree();
             }
-            None
-        }).flatten();
-        let id = reused.unwrap_or_else(|| {
+            current_empty.is_some()
+        };
+        if !reused {
             let id = tabs::draft_id();
             self.tabs.push(Tab::draft(id.clone(), dir.clone()));
-            *self.route = Route::Draft(id.clone());
-            id
-        });
+            *self.route = Route::Draft(id);
+        }
         let _ = self.show_draft();
         self.apply_default_destination();
         // Official's `LocationProvider` (`workspaces/location.tsx:63-64`) resolves the draft's
@@ -428,7 +423,6 @@ impl App {
         }
         self.composer.focused = self.fixture_run.stage.is_none() && !session_view::style::touch_controls();
         self.save_tabs();
-        id
     }
 
     /// Shows tab `key` (`tab_at`): a session tab opens its session, a draft tab its new-session
@@ -454,11 +448,8 @@ impl App {
         // below runs once on the incoming server instead of duplicating `on_tab_switched`.
         crate::servers::runtime::switch(self, &tab.server);
         if !tab.is_draft() {
-            self.open_mode(&tab.id, mode, tx);
-            let _ = self.sync_sidebar_width_hold();
-            return;
+            return self.open_mode(&tab.id, mode, tx);
         }
-        let _ = self.clear_sidebar_width_hold();
         self.close_settings();
         self.close_picker(false);
         *self.opening = None;
@@ -485,7 +476,7 @@ impl App {
 
     /// The draft the open page shows becomes session `id`'s tab, in its place (Desktop's
     /// `prepareSession`). The draft's id, or None when no draft is open.
-    pub(crate) fn promote_draft(&mut self, id: &str, directory: &str) -> Option<String> {
+    pub(crate) fn promote_draft(&mut self, id: &str, directory: &str, tx: &mut Tx) -> Option<String> {
         let Route::Draft(draft) = (*self.route).clone() else { return None };
         let idx = self.tabs.iter().position(|t| t.id == draft)?;
         if self.tab_layout() == crate::layout_state::TabLayout::Inbox {
@@ -494,6 +485,7 @@ impl App {
         } else {
             self.tabs[idx] = Tab::session(id, "", directory);
         }
+        crate::view::sidebar::rows::start_at_top(self, tx);
         self.promote_draft_blobs(&draft, id);
         self.forget_draft_history(&draft);
         self.save_tabs();
@@ -630,7 +622,7 @@ impl App {
         if !inbox { self.reopen_closed(None, false, tx); }
     }
 
-    fn insert_closed_entry(&mut self, entry: ClosedTab, append: bool, activate: bool, switch_server: bool) -> (Tab, String) {
+    pub(crate) fn insert_closed_entry(&mut self, entry: ClosedTab, append: bool, activate: bool, switch_server: bool) -> (Tab, String) {
         let at = self.reopen_insert_index(&entry, append);
         let (tab, group) = (entry.tab, entry.group);
         let uid = tab.uid();
@@ -655,8 +647,8 @@ impl App {
 
     /// Puts closed tab `target` back at its old index without showing it: the page stays where
     /// it is. Its uid, if it was kept.
-    pub(crate) fn put_back_closed(&mut self, target: &str) -> Option<String> {
-        let entry = self.gestures.closed.take(&self.tabs, Some(target))?;
+    pub(crate) fn put_back_closed(&mut self, server: &opencode_kit::servers::ServerKey, target: &str) -> Option<String> {
+        let entry = self.gestures.closed.take_on(&self.tabs, server, target)?;
         let (_, uid) = self.insert_closed_entry(entry, false, false, false);
         self.save_tabs();
         Some(uid)

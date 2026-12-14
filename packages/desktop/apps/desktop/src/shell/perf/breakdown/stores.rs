@@ -73,6 +73,7 @@ pub(super) fn collect(
     push("app.session.meta", session_meta_bytes(app));
     push("app.timeline.fx", timeline_fx_bytes(app));
     push("app.composer.attachments", composer_attachments_bytes(app, seen_bytes));
+    push("app.mcp.hub", mcp_hub_bytes(app, seen_bytes));
 }
 
 fn server_http_agents_bytes(app: &App, seen_bytes: &mut HashSet<usize>) -> usize {
@@ -185,6 +186,85 @@ fn composer_attachments_bytes(app: &App, seen_bytes: &mut HashSet<usize>) -> usi
                 .saturating_add(sat_sum(
                     removed.iter().map(|(p, id)| p.capacity().saturating_add(id.capacity())),
                 ));
+        }
+    }
+    total
+}
+
+/// Estimates heap bytes retained by the shared `rune_mcp` tool catalog (`Arc<[McpTool]>`,
+/// deduplicated against `seen_bytes`) and the window's `MCP` dialog/server-status cache.
+fn add_mcp_dir<'a>(
+    mcp: &crate::mcp::Mcp,
+    dir: &'a str,
+    seen_dirs: &mut HashSet<&'a str>,
+    total: &mut usize,
+) {
+    use opencode_kit::integration::{McpServer, McpStatus};
+    if !seen_dirs.insert(dir) {
+        return;
+    }
+    let Some(list) = mcp.servers(dir) else {
+        return;
+    };
+    *total = total
+        .saturating_add(dir.len())
+        .saturating_add(list.len().saturating_mul(size_of::<McpServer>()));
+    for s in list {
+        let status_bytes = match &s.status {
+            McpStatus::Failed(msg) | McpStatus::NeedsAuth(msg) => msg.capacity(),
+            McpStatus::Connected | McpStatus::Pending | McpStatus::Disabled => 0,
+        };
+        *total = total
+            .saturating_add(s.name.capacity())
+            .saturating_add(opt_cap(s.integration.as_ref()))
+            .saturating_add(status_bytes);
+    }
+}
+
+fn mcp_hub_bytes(app: &App, seen_bytes: &mut HashSet<usize>) -> usize {
+    use opencode_kit::client_mcp::McpTool;
+
+    let mut total = 0usize;
+    let catalog = crate::rune_mcp::tools::catalog();
+    if !catalog.is_empty() && seen_bytes.insert(std::sync::Arc::as_ptr(&catalog).cast::<()>().addr()) {
+        total = total.saturating_add(catalog.len().saturating_mul(size_of::<McpTool>()));
+        for tool in catalog.iter() {
+            total = total
+                .saturating_add(tool.name.capacity())
+                .saturating_add(tool.description.capacity())
+                .saturating_add(super::caches::json_value_bytes(&tool.input_schema));
+        }
+    }
+    if let Some(mcp) = app.kernel.slots.try_untracked(&crate::mcp::MCP) {
+        if let Some(open) = &mcp.open {
+            total = total
+                .saturating_add(open.dir.capacity())
+                .saturating_add(open.search.text.capacity())
+                .saturating_add(opt_cap(open.active.as_ref()))
+                .saturating_add(match &open.detail {
+                    crate::mcp::Detail::Closed => 0,
+                    crate::mcp::Detail::Opening { name, .. } => name.capacity(),
+                    crate::mcp::Detail::Open { name, error, copied, .. } => name
+                        .capacity()
+                        .saturating_add(error.capacity())
+                        .saturating_add(opt_cap(copied.as_ref())),
+                });
+        }
+        if let Some(sign_in) = &mcp.sign_in {
+            total = total
+                .saturating_add(sign_in.name().len())
+                .saturating_add(sign_in.attempt().len());
+        }
+        let mut seen_dirs: HashSet<&str> = HashSet::new();
+        add_mcp_dir(mcp, "", &mut seen_dirs, &mut total);
+        if let Some(open) = &mcp.open {
+            add_mcp_dir(mcp, &open.dir, &mut seen_dirs, &mut total);
+        }
+        for proj in Tracked::untracked(&app.projects) {
+            add_mcp_dir(mcp, &proj.directory, &mut seen_dirs, &mut total);
+        }
+        for sess in Tracked::untracked(&app.sessions) {
+            add_mcp_dir(mcp, sess.directory.as_str(), &mut seen_dirs, &mut total);
         }
     }
     total

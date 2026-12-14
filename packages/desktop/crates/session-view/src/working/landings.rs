@@ -36,7 +36,7 @@ enum Phase {
 impl Sealed {
     fn landed(&mut self, now: f64) {
         self.fades.footer.show(&self.key, true, now, false);
-        self.phase = Phase::Showing { until: now + f64::from(fade::HANDOFF_DELAY + fade::FADE_IN) };
+        self.phase = Phase::Showing { until: now + f64::from(self.fades.handoff_delay(now) + fade::FADE_IN) };
     }
 
     fn deadline(&self) -> f64 {
@@ -226,7 +226,7 @@ impl Working {
                 // Move the Live sources, leaving the opening gate on the new lane.
                 let fades = self.fades.take_tracks();
                 fades.working.show(&key, false, now, false);
-                let mut phase = Phase::Showing { until: now + f64::from(fade::HANDOFF_DELAY + fade::FADE_IN) };
+                let mut phase = Phase::Showing { until: now + f64::from(fades.handoff_delay(now) + fade::FADE_IN) };
                 if let Some(owner) = &turn.owner {
                     let marks = s.ends().recall.marks(&turn.session);
                     if !copy && (s.line_hold().is_draining(&turn.session, &owner.reply_id) || !marks.at_rest(&owner.row_key)) {

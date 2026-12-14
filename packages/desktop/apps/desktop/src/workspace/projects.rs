@@ -273,8 +273,7 @@ impl ProjectsHost for App {
         }
         crate::servers::runtime::switch(self, server);
         *self.default_dir = dir;
-        let draft_id = self.open_draft_tab();
-        crate::shell::navigation::list::reveal_draft(self, &draft_id, tx);
+        self.new_draft_tab(tx);
     }
 
     fn session_location_picked(&mut self, attempt: rune::machine::Attempt, directory: Option<String>, tx: &mut Tx) {

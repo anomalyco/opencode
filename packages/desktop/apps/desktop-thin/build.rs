@@ -11,7 +11,7 @@
 //! another checksum and another security directory paid the price of a seen file (25-48 ms).
 
 /// The thin exe's own version: raise it when `src/main.rs` changes what it does.
-const THIN_VERSION: &str = "1.1.0";
+const THIN_VERSION: &str = "1.1.1";
 
 fn main() {
     for name in ["OPENCODE_RUNE_BUILD_CHANNEL", "OPENCODE_RUNE_WINDOW_TITLE"] {
@@ -36,7 +36,7 @@ fn main() {
     let dir = std::path::PathBuf::from(env("CARGO_MANIFEST_DIR").unwrap_or_default());
     let icon = dir.join(if env("OPENCODE_RUNE_BUILD_CHANNEL").as_deref() == Some("stable") { "../desktop/assets/icon-prod/icon.ico" } else { "../desktop/assets/icon-dev/icon.ico" });
     let manifest = dir.join("../desktop/assets/windows/app.manifest");
-    let resources = win_install::resources::Resources::new(&icon, &manifest, win_install::EXE, THIN_VERSION).names(&title, &title);
+    let resources = win_install::resources::Resources::new(&icon, &manifest, win_install::EXE, THIN_VERSION).names(&title, &title, win_install::PUBLISHER);
     if let Err(e) = win_install::resources::embed(&resources) {
         panic!("{e}");
     }

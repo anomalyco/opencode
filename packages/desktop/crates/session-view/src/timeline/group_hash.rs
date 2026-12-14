@@ -562,6 +562,20 @@ fn has_indented_fence(body: &str) -> bool {
     })
 }
 
+/// Table widths affect wrapping, but changes smaller than a painted pixel
+/// near the end of a split animation need not rebuild the whole reply.
+pub(super) fn block_width<S: TimelineHost>(s: &S) -> f32 {
+    if rune::memo::layout_with("timeline-estimate-width", |_| ()).is_some() {
+        let scale = crate::scroller::device_scale();
+        let bits = rune::memo::layout_with("timeline-area", move |r| {
+            let w = (r[2] - crate::style::sides()).max(0.0);
+            ((w * scale).round() / scale).min(crate::style::content_w()).to_bits()
+        });
+        if let Some(bits) = bits { return f32::from_bits(bits); }
+    }
+    crate::genui::width(s)
+}
+
 /// Resolves the `MarkdownStyle` width for `body` without subscribing plain prose or top-level
 /// code/diff replies to 1 px `layout_with` drag updates. Returns `(style_width, bool_code_overflow)`:
 /// when the second flag is `true`, `code_card` evaluates narrow-pane Wrap button visibility via a
@@ -573,8 +587,10 @@ pub(crate) fn markdown_width<S: TimelineHost>(s: &S, body: &str) -> (f32, bool) 
         || body.contains("\\[")
         || (has_fence && rune_kit::math::may_have_math_fence(body))
         || (body.contains('\n') && body.lines().any(|l| strip_container_prefix(l).trim_end() == "$"));
-    if may_have_table(body) || may_display_math || (has_fence && has_indented_fence(body)) {
+    if may_display_math || (has_fence && has_indented_fence(body)) {
         (crate::genui::width(s), false)
+    } else if may_have_table(body) {
+        (block_width(s), false)
     } else if has_fence && has_mermaid_fence(body) {
         (crate::genui::diagram_width(s), false)
     } else {

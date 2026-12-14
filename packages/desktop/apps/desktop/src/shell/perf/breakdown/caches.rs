@@ -6,6 +6,14 @@
 //! rows disjoint from off-allocator rows (`native.storage.sqlite`, `app.office.shared_surfaces`)
 //! and `memory.residency`.
 
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::sync::atomic::AtomicU32;
+
+use opencode_plugin_runtime::contribs::{Contrib, Contribs};
+use serde_json::Value;
+
+use super::{data_bytes, table_bytes, vec_bytes};
 use crate::App;
 
 /// Appends disjoint, non-zero byte rows for remaining plugin, annotation, Files TLS, and
@@ -75,6 +83,214 @@ fn prompt_history_bytes(prompts: &crate::prompt_history::PromptHistory) -> usize
                         .iter()
                         .fold(0usize, |a, (_, id)| a.saturating_add(id.capacity())),
                 );
+        }
+    }
+    total
+}
+
+/// Bounded recursive heap byte estimator for `serde_json::Value` trees.
+pub(super) fn json_value_bytes(root: &Value) -> usize {
+    if matches!(root, Value::Null | Value::Bool(_) | Value::Number(_)) {
+        return 0;
+    }
+    const MAX_NODES: usize = 16_384;
+    let mut total = 0usize;
+    let mut visited = 0usize;
+    let mut stack = vec![root];
+    while let Some(v) = stack.pop() {
+        visited += 1;
+        if visited > MAX_NODES {
+            break;
+        }
+        let room = MAX_NODES.saturating_sub(visited.saturating_add(stack.len()));
+        match v {
+            Value::String(s) => total = total.saturating_add(s.capacity()),
+            Value::Array(items) => {
+                total = total.saturating_add(items.capacity().saturating_mul(size_of::<Value>()));
+                stack.extend(items.iter().take(room));
+            }
+            Value::Object(map) => {
+                total = total.saturating_add(map.len().saturating_mul(size_of::<(String, Value)>()));
+                for (k, val) in map.iter().take(room) {
+                    total = total.saturating_add(k.capacity());
+                    stack.push(val);
+                }
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) => {}
+        }
+    }
+    total
+}
+
+fn contrib_vec_bytes<S>(list: &Vec<Contrib<S>>) -> usize {
+    let base = list.capacity().saturating_mul(size_of::<Contrib<S>>());
+    list.iter().fold(base, |acc, c| {
+        acc.saturating_add(
+            c.fns
+                .len()
+                .saturating_mul(size_of::<(&'static str, rune_psychoscript::JsFn)>().saturating_mul(2)),
+        )
+    })
+}
+
+fn contribs_bytes(c: &Contribs) -> usize {
+    contrib_vec_bytes(&c.commands)
+        .saturating_add(contrib_vec_bytes(&c.panels))
+        .saturating_add(contrib_vec_bytes(&c.settings))
+        .saturating_add(contrib_vec_bytes(&c.settings_pages))
+        .saturating_add(contrib_vec_bytes(&c.menu_items))
+        .saturating_add(contrib_vec_bytes(&c.menubar_items))
+        .saturating_add(contrib_vec_bytes(&c.link_handlers))
+        .saturating_add(contrib_vec_bytes(&c.titlebar_items))
+        .saturating_add(contrib_vec_bytes(&c.composer_pills))
+        .saturating_add(contrib_vec_bytes(&c.code_blocks))
+        .saturating_add(contrib_vec_bytes(&c.code_block_actions))
+        .saturating_add(contrib_vec_bytes(&c.slots))
+        .saturating_add(contrib_vec_bytes(&c.themes))
+        .saturating_add(contrib_vec_bytes(&c.file_viewers))
+        .saturating_add(contrib_vec_bytes(&c.server_sources))
+        .saturating_add(contrib_vec_bytes(&c.dialogs))
+        .saturating_add(contrib_vec_bytes(&c.popovers))
+        .saturating_add(contrib_vec_bytes(&c.mcp_tools))
+        .saturating_add(contrib_vec_bytes(&c.windows))
+}
+
+/// Returns `(half_tables, half_events)` bytes for one unique plugin `Half`, disjoint from
+/// `app.plugins.resources` key/payload bytes and `app.plugins.host_caches`.
+pub(super) fn half_tables_bytes(
+    half: &crate::plugin_host::runtime::plugin::Half,
+    seen_bytes: &mut HashSet<usize>,
+) -> (usize, usize) {
+    let mut tables = 0usize;
+    let mut events = 0usize;
+    if let Ok(map) = half.resources.try_borrow() {
+        tables = tables.saturating_add(table_bytes::<String, opencode_plugin_runtime::js::Resource>(
+            map.capacity(),
+        ));
+    }
+    if let Ok(signals) = half.signals.try_borrow() {
+        tables = tables.saturating_add(
+            signals
+                .len()
+                .saturating_mul(size_of::<((u64, String), rune_psychoscript::JsVal)>().saturating_mul(2)),
+        );
+        for (_, name) in signals.keys() {
+            tables = tables.saturating_add(name.capacity());
+        }
+    }
+    if let Ok(fire) = half.fire.try_borrow() {
+        tables = tables.saturating_add(table_bytes::<u64, rune_psychoscript::JsFn>(fire.capacity()));
+    }
+    if let Ok(in_flight) = half.in_flight_async.try_borrow() {
+        tables = tables
+            .saturating_add(table_bytes::<u64, Arc<AtomicU32>>(in_flight.capacity()))
+            .saturating_add(in_flight.len().saturating_mul(size_of::<AtomicU32>()));
+    }
+    if let Ok(prov) = half.provenance.try_borrow()
+        && let Some(s) = prov.as_ref()
+    {
+        tables = tables.saturating_add(s.capacity());
+    }
+    if let Ok(opts) = half.options.try_borrow() {
+        let arc: &Arc<Value> = &opts;
+        if seen_bytes.insert(Arc::as_ptr(arc).addr()) {
+            tables = tables
+                .saturating_add(size_of::<Value>())
+                .saturating_add(json_value_bytes(arc.as_ref()));
+        }
+    }
+    if let Ok(contribs) = half.contribs.try_borrow() {
+        tables = tables.saturating_add(contribs_bytes(&contribs));
+    }
+    if let Ok(made) = half.made.try_borrow()
+        && let Some((_, c)) = made.as_ref()
+    {
+        tables = tables.saturating_add(contribs_bytes(c));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Ok(held) = half.held.try_borrow() {
+        tables = tables.saturating_add(vec_bytes(&held));
+    }
+    if let Ok(ev) = half.events.try_borrow() {
+        events = events.saturating_add(vec_bytes(&ev));
+        for (_, prefix, filter, _) in ev.iter() {
+            events = events
+                .saturating_add(prefix.capacity())
+                .saturating_add(filter.as_ref().map_or(0, String::capacity));
+        }
+    }
+    (tables, events)
+}
+
+/// Estimates heap bytes for window-level `PluginHost` editors, pending requests, in-flight MCP
+/// calls, open dialog payload, titlebar focus, and Go usage annotations.
+pub(super) fn plugin_editors_and_events_bytes(plugins: &crate::plugin_host::PluginHost) -> usize {
+    let mut total = plugins.titlebar_focus.as_ref().map_or(0, String::capacity);
+    if let Ok(editors) = plugins.editors.try_borrow() {
+        total = total.saturating_add(table_bytes::<(String, usize), rune::TextEdit>(editors.capacity()));
+        for ((plugin, _), ed) in editors.iter() {
+            total = total
+                .saturating_add(plugin.capacity())
+                .saturating_add(ed.text.capacity());
+        }
+    }
+    if let Ok(reqs) = plugins.pending_requests.try_borrow() {
+        total = total.saturating_add(vec_bytes(&reqs));
+    }
+    if let Ok(calls) = plugins.mcp_calls.try_borrow() {
+        total = total.saturating_add(table_bytes::<
+            u64,
+            (opencode_kit::client_mcp::McpCall, rune::time::Instant),
+        >(calls.capacity()));
+        for (call, _) in calls.values() {
+            total = total
+                .saturating_add(call.directory.capacity())
+                .saturating_add(call.name.capacity())
+                .saturating_add(call.session_id.as_ref().map_or(0, String::capacity))
+                .saturating_add(json_value_bytes(&call.arguments));
+        }
+    }
+    if let Some(dialog) = &plugins.dialog {
+        total = total
+            .saturating_add(dialog.id.capacity())
+            .saturating_add(data_bytes(&dialog.data));
+    }
+    total = total.saturating_add(
+        plugins
+            .go_usage
+            .len()
+            .saturating_mul(size_of::<(String, (u64, session_view::pickers::GoUsage))>().saturating_mul(2)),
+    );
+    for pid in plugins.go_usage.keys() {
+        total = total.saturating_add(pid.capacity());
+    }
+    total
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn browser_pane_bytes(browser: &crate::browser::BrowserPane) -> usize {
+    use super::{sat_sum, string_map_bytes};
+    let mut total = browser
+        .host
+        .estimated_bytes()
+        .saturating_add(string_map_bytes(&browser.session_tabs))
+        .saturating_add(table_bytes::<u64, crate::browser::PendingDevtools>(browser.devtools.capacity()))
+        .saturating_add(table_bytes::<u64, crate::browser::preview::PreviewTabBinding>(
+            browser.preview_bindings.capacity(),
+        ))
+        .saturating_add(table_bytes::<u64, String>(browser.proxy_wake_tried.capacity()))
+        .saturating_add(table_bytes::<u64, ()>(browser.unseen_tabs.capacity()))
+        .saturating_add(table_bytes::<u64, ()>(browser.closing_tabs.capacity()))
+        .saturating_add(table_bytes::<u64, ()>(browser.page_opened_tabs.capacity()))
+        .saturating_add(sat_sum(browser.session_tabs.values().map(vec_bytes)))
+        .saturating_add(sat_sum(browser.proxy_wake_tried.values().map(String::capacity)));
+    if let Ok(ps) = browser.panel_surfaces.try_borrow() {
+        total = total.saturating_add(table_bytes::<(String, String), Vec<u64>>(ps.capacity()));
+        for ((sid, key), ids) in ps.iter() {
+            total = total
+                .saturating_add(sid.capacity())
+                .saturating_add(key.capacity())
+                .saturating_add(ids.capacity().saturating_mul(size_of::<u64>()));
         }
     }
     total

@@ -15,9 +15,9 @@
 //! or opens mid-stream loses nothing: the events wait in the peer, not in a window. A window
 //! that changes the copy from what only it heard (its own reads' replies, a press of Stop)
 //! marks it ([`touch`]), and the others draw it when its turn ends. The app's server runtime
-//! (`servers::runtime`) holds each listed server's peer, so it lives as long as the server is
-//! listed, with or without windows; a window works against one server at a time, and its halves
-//! of the others keep what they read before joining (`stash`, `unstash`).
+//! (`servers::runtime`) shares each listed server's peer while at least one window remains a
+//! member and drops it when the last window leaves; a window works against one server at a time,
+//! and its halves of the others keep what they read before joining (`stash`, `unstash`).
 
 #![forbid(unsafe_code)]
 
@@ -33,7 +33,7 @@ use rune::Tracked;
 mod heard;
 mod vault;
 
-pub use heard::{StreamPendingStats, discard_member_backlog, discard_server_backlog, heard, pending_stream_stats, take_resync_owed};
+pub use heard::{discard_member_backlog, discard_server_backlog, heard, stream_gap_stats, take_resync_owed};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use vault::browser_rpc_ver;
@@ -56,6 +56,8 @@ struct Member {
     wake: Option<rune::Waker>,
     /// Stream events applied to the copy that it hasn't reacted to yet, in order.
     heard: VecDeque<Rc<Heard>>,
+    /// Sibling fan-out batches accumulated in `heard` since this member last drained empty.
+    unpolled_batches: u64,
     view: View,
     resync_owed: bool,
     /// Whether this window's plugins (or fixture recorder) currently listen for
@@ -73,6 +75,9 @@ struct Stream {
     events: EventReceiver,
     /// Events drained and coalesced from `events` awaiting `apply_shared` within frame budgets.
     pending: RefCell<VecDeque<Incoming>>,
+    /// Unpolled delivery batches transferred from `events` into `pending` that have not yet
+    /// finished applying (`0` once `pending` drains empty or is discarded).
+    pending_unpolled: Cell<u64>,
 }
 
 /// One server's shared data and stream, held by its windows.
@@ -435,6 +440,7 @@ fn push_member(
         token,
         wake,
         heard: VecDeque::new(),
+        unpolled_batches: 0,
         view: View::Current,
         resync_owed: false,
         wants_tool_progress_meta,
@@ -581,12 +587,12 @@ pub fn join(s: &mut App, wake: Option<rune::Waker>) {
             };
             let peer = Rc::new(ServerPeer {
                 vault: RefCell::new(vault),
-                stream: Stream { hub, events, pending: RefCell::default() },
+                stream: Stream { hub, events, pending: RefCell::default(), pending_unpolled: Cell::new(0) },
                 members: RefCell::default(),
                 wakers,
                 #[cfg(not(target_arch = "wasm32"))] browser_rpc_ver: Cell::new(0),
             });
-            // The runtime holds it while the server is listed, whatever windows come and go.
+            // The runtime shares it across windows while at least one window remains a member.
             crate::servers::runtime::keep_peer(&key, &peer);
             peer
         }
@@ -695,9 +701,22 @@ fn leave_server_inner(s: &mut App, touch: bool) {
             Tracked::untracked(&s.store).touch_server_data();
         }
         let _ = s.store.peer.take();
-        peer.members.borrow_mut().retain(|m| m.token != token);
+        let empty = {
+            let mut members = peer.members.borrow_mut();
+            members.retain(|m| m.token != token);
+            members.is_empty()
+        };
         peer.wakers.lock().unwrap_or_else(|e| e.into_inner()).retain(|(t, _)| *t != token);
         finish_dirty(s, &peer, token);
+        if empty {
+            {
+                let mut pending = peer.stream.pending.borrow_mut();
+                pending.clear();
+                pending.shrink_to_fit();
+            }
+            peer.stream.pending_unpolled.set(0);
+            crate::servers::runtime::drop_peer(&peer);
+        }
     } else {
         s.clear_inbox_list_reads();
         Tracked::untracked(&s.store).local.borrow_mut().clear_list_reads();

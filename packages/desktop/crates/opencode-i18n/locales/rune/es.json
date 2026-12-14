@@ -289,7 +289,7 @@
   "rune.send.nothingSent": "No se envió nada",
   "rune.send.nothingSentSentence": "No se envió nada.",
   "rune.send.retry": "Reintentar",
-  "rune.send.slow": "Enviando · el servidor aún no ha respondido · se conserva y se comprobará si no llega respuesta",
+  "rune.send.slow": "Aún enviando…",
   "rune.send.unconfirmed": "Sin confirmar",
   "rune.send.uploading.description": "Vuelve a enviar cuando terminen.",
   "rune.send.uploading.title": "Los adjuntos aún se están subiendo",

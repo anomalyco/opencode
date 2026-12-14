@@ -242,79 +242,181 @@ fn write_file(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn write_confined_atomic(
-    root: &str,
-    path: &str,
-    bytes: &[u8],
-    create_dirs: bool,
-) -> Result<(), String> {
-    use std::io::Write as _;
-    let (canon_root, target) = opencode_plugin_runtime::watcher::confine_path(root, path, true)?;
-    if target == canon_root {
+const MAX_SYMLINK_HOPS: usize = 16;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn resolve_symlink_hop(
+    canon_root: &Path,
+    canon_parent: &Path,
+    link: &Path,
+) -> Result<std::path::PathBuf, String> {
+    #[cfg(windows)]
+    let strip = |p: &Path| {
+        p.to_string_lossy().strip_prefix(r"\\?\").map(std::path::PathBuf::from).unwrap_or_else(|| p.to_path_buf())
+    };
+    #[cfg(not(windows))]
+    let strip = |p: &Path| p.to_path_buf();
+    let lex_root = opencode_plugin_runtime::watcher::normalize_lexical(&strip(canon_root))?;
+    let joined = if link.is_absolute() { link.to_path_buf() } else { strip(canon_parent).join(link) };
+    let norm = opencode_plugin_runtime::watcher::normalize_lexical(&joined)?;
+    #[cfg(windows)]
+    let inside = {
+        let mut pc = norm.components();
+        lex_root.components().all(|rc| {
+            pc.next().is_some_and(|p| p.as_os_str().to_string_lossy().eq_ignore_ascii_case(&rc.as_os_str().to_string_lossy()))
+        })
+    };
+    #[cfg(not(windows))]
+    let inside = norm.starts_with(&lex_root);
+    if !inside {
+        return Err("target symlink escapes the active workspace".into());
+    }
+    let rel: std::path::PathBuf = norm.components().skip(lex_root.components().count()).collect();
+    if rel.as_os_str().is_empty() {
         return Err("target path is a directory".into());
     }
-    let parent = target
-        .parent()
-        .filter(|p| p.starts_with(&canon_root))
-        .ok_or_else(|| "target parent escapes the active workspace".to_owned())?;
-    let canon_parent = match std::fs::canonicalize(parent) {
-        Ok(p) => p,
+    let next = canon_root.join(rel);
+    (next != canon_root && next.starts_with(canon_root))
+        .then_some(next)
+        .ok_or_else(|| "target symlink escapes the active workspace".into())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn ensure_confined_parent(canon_root: &Path, dir: &Path, create_dirs: bool) -> Result<std::path::PathBuf, String> {
+    if !dir.starts_with(canon_root) {
+        return Err("parent directory escapes the active workspace".into());
+    }
+    match std::fs::canonicalize(dir) {
+        Ok(canon) if !canon.starts_with(canon_root) => Err("parent directory escapes the active workspace".into()),
+        Ok(canon) if !std::fs::metadata(&canon).is_ok_and(|m| m.is_dir()) => Err("parent path is not a directory".into()),
+        Ok(canon) => Ok(canon),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             if !create_dirs {
                 return Err("parent directory does not exist".into());
             }
-            std::fs::create_dir_all(parent).map_err(|e| io_fail("failed to create directories", &e))?;
-            std::fs::canonicalize(parent).map_err(|e| io_fail("cannot resolve parent directory", &e))?
+            let (mut anc, mut missing) = (dir, Vec::new());
+            while std::fs::symlink_metadata(anc).is_err() {
+                missing.push(anc.file_name().ok_or("parent directory escapes the active workspace")?.to_os_string());
+                anc = anc.parent().ok_or("parent directory escapes the active workspace")?;
+            }
+            let mut to_create = std::fs::canonicalize(anc).map_err(|e| io_fail("cannot resolve parent directory", &e))?;
+            if !to_create.starts_with(canon_root) {
+                return Err("parent directory escapes the active workspace".into());
+            }
+            for part in missing.into_iter().rev() {
+                to_create.push(part);
+            }
+            if !to_create.starts_with(canon_root) {
+                return Err("parent directory escapes the active workspace".into());
+            }
+            std::fs::create_dir_all(&to_create).map_err(|e| io_fail("failed to create directories", &e))?;
+            let canon = std::fs::canonicalize(&to_create).map_err(|e| io_fail("cannot resolve parent directory", &e))?;
+            canon.starts_with(canon_root).then_some(canon).ok_or_else(|| "parent directory escapes the active workspace".into())
         }
-        Err(e) => return Err(io_fail("cannot resolve parent directory", &e)),
-    };
-    if !canon_parent.starts_with(&canon_root) {
-        return Err("parent directory escapes the active workspace".into());
+        Err(e) => Err(io_fail("cannot resolve parent directory", &e)),
     }
-    let file_name = target.file_name().ok_or_else(|| "invalid file path".to_owned())?;
-    let final_target = canon_parent.join(file_name);
-    let existing_perms = match std::fs::symlink_metadata(&final_target) {
-        Ok(meta) if meta.file_type().is_symlink() => {
-            let canon_link = std::fs::canonicalize(&final_target)
-                .map_err(|e| io_fail("cannot resolve symlink target", &e))?;
-            if !canon_link.starts_with(&canon_root) {
-                return Err("target symlink escapes the active workspace".into());
-            }
-            match std::fs::metadata(&canon_link) {
-                Ok(m) if m.is_dir() => return Err("target path is a directory".into()),
-                Ok(m) => Some(m.permissions()),
-                Err(_) => None,
-            }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn resolve_write_target(
+    canon_root: &Path,
+    mut current: std::path::PathBuf,
+    create_dirs: bool,
+) -> Result<(std::path::PathBuf, std::path::PathBuf, Option<std::fs::Permissions>), String> {
+    for hop in 0..=MAX_SYMLINK_HOPS {
+        if current == canon_root || !current.starts_with(canon_root) {
+            return Err("target path escapes the active workspace".into());
         }
-        Ok(meta) => {
-            if meta.is_dir() {
-                return Err("target path is a directory".into());
-            }
-            Some(meta.permissions())
+        let parent = current.parent().filter(|p| p.starts_with(canon_root)).ok_or("target parent escapes the active workspace")?;
+        let leaf = current.file_name().ok_or("invalid file path")?.to_os_string();
+        let canon_parent = ensure_confined_parent(canon_root, parent, create_dirs)?;
+        let candidate = canon_parent.join(&leaf);
+        if candidate == canon_root || !candidate.starts_with(canon_root) {
+            return Err("target path escapes the active workspace".into());
         }
-        Err(_) => None,
-    };
+        match std::fs::symlink_metadata(&candidate) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((canon_parent, candidate, None)),
+            Err(e) => return Err(io_fail("cannot inspect target path", &e)),
+            Ok(meta) if !meta.file_type().is_symlink() => {
+                if meta.is_dir() {
+                    return Err("target path is a directory".into());
+                }
+                return Ok((canon_parent, candidate, Some(meta.permissions())));
+            }
+            Ok(_) if hop == MAX_SYMLINK_HOPS => return Err("symlink resolution exceeded hop limit".into()),
+            Ok(_) => match std::fs::canonicalize(&candidate) {
+                Ok(canon_target) => {
+                    if !canon_target.starts_with(canon_root) || canon_target == canon_root {
+                        return Err("target symlink escapes the active workspace".into());
+                    }
+                    let meta = std::fs::metadata(&canon_target).map_err(|e| io_fail("cannot inspect symlink target", &e))?;
+                    if meta.is_dir() {
+                        return Err("target path is a directory".into());
+                    }
+                    let t_parent = canon_target.parent().ok_or("target symlink escapes the active workspace")?;
+                    let t_leaf = canon_target.file_name().ok_or("invalid symlink target path")?;
+                    let canon_write_parent = std::fs::canonicalize(t_parent).map_err(|e| io_fail("cannot resolve symlink target parent", &e))?;
+                    let resolved = canon_write_parent.join(t_leaf);
+                    if !canon_write_parent.starts_with(canon_root) || resolved == canon_root || !resolved.starts_with(canon_root) {
+                        return Err("target symlink escapes the active workspace".into());
+                    }
+                    return Ok((canon_write_parent, resolved, Some(meta.permissions())));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    let link_target = std::fs::read_link(&candidate).map_err(|e| io_fail("cannot read symlink target", &e))?;
+                    let link_str = link_target.to_str().ok_or("symlink target is not valid UTF-8")?;
+                    opencode_plugin_runtime::watcher::validate_raw_path(link_str, true)?;
+                    current = resolve_symlink_hop(canon_root, &canon_parent, &link_target)?;
+                }
+                Err(e) => return Err(io_fail("cannot resolve symlink target", &e)),
+            },
+        }
+    }
+    Err("symlink resolution exceeded hop limit".into())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_confined_atomic(root: &str, path: &str, bytes: &[u8], create_dirs: bool) -> Result<(), String> {
+    use std::io::Write as _;
+    opencode_plugin_runtime::watcher::validate_raw_path(path.trim(), true)?;
+    let (canon_root, initial_target) = opencode_plugin_runtime::watcher::confine_parent(root, path, true)
+        .or_else(|_| opencode_plugin_runtime::watcher::confine_path(root, path, true))?;
+    let (canon_write_parent, final_target, existing_perms) = resolve_write_target(&canon_root, initial_target, create_dirs)?;
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_path = canon_parent.join(format!(".opencode-tmp-{}-{seq}.tmp", std::process::id()));
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp_path)
-        .map_err(|e| io_fail("failed to create temp file", &e))?;
+    let tmp_path = canon_write_parent.join(format!(".opencode-tmp-{}-{seq}.tmp", std::process::id()));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    if existing_perms.is_some() {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(&tmp_path).map_err(|e| io_fail("failed to create temp file", &e))?;
     let write_res = (|| -> std::io::Result<()> {
+        #[cfg(unix)]
+        if let Some(perms) = existing_perms.as_ref() {
+            file.set_permissions(perms.clone()).ok();
+        }
         file.write_all(bytes)?;
-        file.sync_all()?;
-        Ok(())
+        file.sync_all()
     })();
     drop(file);
     if let Err(e) = write_res {
         std::fs::remove_file(&tmp_path).ok();
         return Err(format!("write failed: {e}"));
     }
+    #[cfg(not(unix))]
     if let Some(perms) = existing_perms {
         std::fs::set_permissions(&tmp_path, perms).ok();
     }
     if let Err(e) = rename_with_retry(&tmp_path, &final_target) {
+        #[cfg(windows)]
+        if let Ok(mut p) = std::fs::metadata(&tmp_path).map(|m| m.permissions())
+            && p.readonly()
+        {
+            p.set_readonly(false);
+            std::fs::set_permissions(&tmp_path, p).ok();
+        }
         std::fs::remove_file(&tmp_path).ok();
         return Err(format!("atomic rename failed: {e}"));
     }

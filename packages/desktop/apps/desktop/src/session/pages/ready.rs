@@ -572,23 +572,180 @@ impl super::State {
         }
     }
 
-    /// Non-blocking sum of un-adopted prefetched page bytes in `Pages::ready` (`0` if contended).
-    pub(crate) fn estimated_bytes(&self) -> usize {
+    /// Non-blocking approximate heap bytes retained by `Pages::pool`: `ReadyEntry::Cached` and
+    /// `PendingDelivery` `OwnedPage` + worker-prepared `Transcript` payloads, `ReadyEntry::Adopted`
+    /// and `AwaitingDelivery` metadata stubs, `peeked` delivered pages, and queue bookkeeping.
+    ///
+    /// Deduplicates shared `Arc<Page>`, `MessageStub::id`, and message payload pointers against
+    /// `seen_bytes` so nothing double-counts against `app.transcripts` or `app.media.*`.
+    pub(crate) fn estimated_bytes(
+        &self,
+        seen_bytes: &mut HashSet<usize>,
+        mut message_bytes: impl FnMut(&Message, &mut HashSet<usize>) -> usize,
+    ) -> usize {
         let Some(pool) = &self.pool else {
             return 0;
         };
+        let mut total = pool.server.capacity();
+        if let Ok(peeked) = pool.peeked.try_borrow()
+            && let Some(((_, outcome), _)) = peeked.as_ref()
+        {
+            total = total.saturating_add(match outcome {
+                DeliveredOutcome::Direct(owned) => size_of::<OwnedPage>()
+                    .saturating_add(owned_page_bytes(owned, seen_bytes, &mut message_bytes)),
+                DeliveredOutcome::Ready { key, read_of, .. }
+                | DeliveredOutcome::Err((key, read_of, _, _)) => {
+                    key.id.capacity().saturating_add(read_of_bytes(read_of))
+                }
+            });
+        }
         let Some(guard) = pool.shared.try_lock() else {
-            return 0;
+            return total;
         };
-        match &*guard {
-            super::QueueState::Running(q) => {
-                let cached = q.ready.entries.iter().fold(0usize, |acc, e| match e {
-                    ReadyEntry::Cached { entry, .. } => acc.saturating_add(entry.page.bytes),
-                    ReadyEntry::AwaitingDelivery { .. } | ReadyEntry::Adopted(_) => acc,
-                });
-                q.ready.deliveries.values().fold(cached, |acc, d| acc.saturating_add(d.entry.page.bytes))
+        if let super::QueueState::Running(q) = &*guard {
+            total = total
+                .saturating_add(q.active_session.as_ref().map_or(0, String::capacity))
+                .saturating_add(q.ready.entries.capacity().saturating_mul(size_of::<ReadyEntry>()))
+                .saturating_add(
+                    q.ready
+                        .deliveries
+                        .capacity()
+                        .saturating_mul(size_of::<u64>() + size_of::<PendingDelivery>() + 1),
+                )
+                .saturating_add(q.protected_tabs.capacity().saturating_mul(size_of::<String>() + 1))
+                .saturating_add(
+                    q.protected_tabs
+                        .iter()
+                        .fold(0usize, |acc, s| acc.saturating_add(s.capacity())),
+                )
+                .saturating_add(
+                    q.bridge_users
+                        .capacity()
+                        .saturating_mul(size_of::<String>() + size_of::<Vec<String>>() + 1),
+                )
+                .saturating_add(q.bridge_users.iter().fold(0usize, |acc, (k, ids)| {
+                    acc.saturating_add(k.capacity())
+                        .saturating_add(ids.capacity().saturating_mul(size_of::<String>()))
+                        .saturating_add(ids.iter().fold(0usize, |a, id| a.saturating_add(id.capacity())))
+                }))
+                .saturating_add(
+                    q.failed
+                        .capacity()
+                        .saturating_mul(size_of::<Key>() + size_of::<Instant>() + 1),
+                )
+                .saturating_add(q.failed.keys().fold(0usize, |acc, k| acc.saturating_add(k.id.capacity())))
+                .saturating_add(q.jobs.capacity().saturating_mul(size_of::<super::Job>()))
+                .saturating_add(
+                    q.active
+                        .capacity()
+                        .saturating_mul(size_of::<(u64, Key, Option<String>, bool)>() + 1),
+                );
+            for j in &q.jobs {
+                total = total
+                    .saturating_add(j.key.id.capacity())
+                    .saturating_add(j.cursor.as_ref().map_or(0, String::capacity));
+                if let Some((wire, _, _)) = &j.preloaded {
+                    total = total
+                        .saturating_add(wire.messages.capacity().saturating_mul(size_of::<Message>()))
+                        .saturating_add(
+                            wire.stubs
+                                .capacity()
+                                .saturating_mul(size_of::<crate::context_window::Stub>()),
+                        )
+                        .saturating_add(wire.next_cursor.as_ref().map_or(0, String::capacity));
+                    for msg in &wire.messages {
+                        total = total.saturating_add(message_bytes(msg, seen_bytes));
+                    }
+                    for stub in &wire.stubs {
+                        total = total.saturating_add(stub.id.heap_bytes(seen_bytes));
+                    }
+                }
             }
-            super::QueueState::Stopped => 0,
+            for e in &q.ready.entries {
+                total = total.saturating_add(match e {
+                    ReadyEntry::Cached { entry, .. } => size_of::<OwnedPage>()
+                        .saturating_add(owned_page_bytes(entry, seen_bytes, &mut message_bytes)),
+                    ReadyEntry::AwaitingDelivery { meta, .. } | ReadyEntry::Adopted(meta) => {
+                        arc_page_bytes(meta, seen_bytes, &mut message_bytes)
+                    }
+                });
+            }
+            for d in q.ready.deliveries.values() {
+                total = total
+                    .saturating_add(size_of::<OwnedPage>())
+                    .saturating_add(owned_page_bytes(&d.entry, seen_bytes, &mut message_bytes));
+            }
+        }
+        total
+    }
+}
+
+fn read_of_bytes(read_of: &ReadOf) -> usize {
+    match read_of {
+        ReadOf::Before(cursor) => cursor.capacity(),
+        ReadOf::Newest | ReadOf::One => 0,
+    }
+}
+
+fn arc_page_bytes(
+    page: &Arc<Page>,
+    seen_bytes: &mut HashSet<usize>,
+    message_bytes: &mut impl FnMut(&Message, &mut HashSet<usize>) -> usize,
+) -> usize {
+    if !seen_bytes.insert(Arc::as_ptr(page).addr()) {
+        return 0;
+    }
+    size_of::<Page>().saturating_add(page_bytes(page, seen_bytes, message_bytes))
+}
+
+fn page_bytes(
+    page: &Page,
+    seen_bytes: &mut HashSet<usize>,
+    message_bytes: &mut impl FnMut(&Message, &mut HashSet<usize>) -> usize,
+) -> usize {
+    let mut total = page
+        .key
+        .id
+        .capacity()
+        .saturating_add(page.cursor.as_ref().map_or(0, String::capacity))
+        .saturating_add(read_of_bytes(&page.read_of))
+        .saturating_add(page.messages.capacity().saturating_mul(size_of::<Message>()))
+        .saturating_add(page.stubs.capacity().saturating_mul(size_of::<crate::context_window::Stub>()))
+        .saturating_add(
+            page.images
+                .capacity()
+                .saturating_mul(size_of::<crate::attachments::PreparedImage>()),
+        )
+        .saturating_add(page.read.prepared.capacity().saturating_mul(size_of::<rune::Image>()))
+        .saturating_add(page.read.thread.capacity());
+    for msg in &page.messages {
+        total = total.saturating_add(message_bytes(msg, seen_bytes));
+    }
+    for stub in &page.stubs {
+        total = total.saturating_add(stub.id.heap_bytes(seen_bytes));
+    }
+    total
+}
+
+fn owned_page_bytes(
+    owned: &OwnedPage,
+    seen_bytes: &mut HashSet<usize>,
+    message_bytes: &mut impl FnMut(&Message, &mut HashSet<usize>) -> usize,
+) -> usize {
+    let mut total = page_bytes(&owned.page, seen_bytes, message_bytes);
+    if let Some(t) = &owned.prepared {
+        total = total
+            .saturating_add(t.session.capacity())
+            .saturating_add(t.messages.capacity().saturating_mul(size_of::<Message>()))
+            .saturating_add(t.index_bytes())
+            .saturating_add(t.cold_index_bytes())
+            .saturating_add(t.append_proof_bytes());
+        if t.has_cold() {
+            total = total.saturating_add(t.cold.heap_bytes().saturating_sub(t.cold_index_bytes()));
+        }
+        for msg in &t.messages {
+            total = total.saturating_add(message_bytes(msg, seen_bytes));
         }
     }
+    total
 }

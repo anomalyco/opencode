@@ -19,6 +19,7 @@ pub(crate) struct CommitBaseline {
     pub contexts_cleared: u64,
     pub frame_navigations: u64,
     pub is_new_tab: bool,
+    pub target_blank: bool,
 }
 
 /// Where a back/forward started: the tab's address and the frame tracker's counts of the main
@@ -81,11 +82,19 @@ pub(crate) enum LoadErrorDisposition {
 pub(crate) struct Waiting<'a> {
     pub history: Option<&'a HistoryFrom>,
     pub saw_loading: bool,
+    pub has_load_error: bool,
     pub elapsed: Duration,
     pub deadline: Duration,
 }
 
+fn is_blank_url(url: &str) -> bool {
+    url.is_empty() || url.eq_ignore_ascii_case("about:blank")
+}
+
 pub(crate) fn is_committed(base: &CommitBaseline, tab: TabNow<'_>, frames: Option<FramesNow>) -> bool {
+    if base.is_new_tab && !base.target_blank && is_blank_url(tab.url) {
+        return false;
+    }
     if tab.document > base.document {
         return true;
     }
@@ -97,7 +106,7 @@ pub(crate) fn is_committed(base: &CommitBaseline, tab: TabNow<'_>, frames: Optio
             return true;
         }
     }
-    if base.is_new_tab && !tab.url.is_empty() && tab.url != "about:blank" {
+    if base.is_new_tab && !is_blank_url(tab.url) {
         return tab.document > 0 || frames.is_some_and(|f| f.frame_navigations > 0);
     }
     false
@@ -140,12 +149,26 @@ pub(crate) fn classify_load_error(
     LoadErrorDisposition::AbortedNoCommit
 }
 
-pub(crate) fn settle(w: &Waiting, tab: Option<TabNow>, frames: Option<FramesNow>, extensions_active: bool, grace: Duration) -> Settle {
+pub(crate) fn settle(
+    w: &Waiting,
+    base: &CommitBaseline,
+    tab: Option<TabNow>,
+    frames: Option<FramesNow>,
+    extensions_active: bool,
+    grace: Duration,
+) -> Settle {
     let Some(tab) = tab else { return Settle::Closed };
     if w.elapsed >= w.deadline {
         return Settle::Done;
     }
     if tab.loading {
+        return Settle::Wait;
+    }
+    if base.is_new_tab
+        && !base.target_blank
+        && !w.has_load_error
+        && (is_blank_url(tab.url) || !is_committed(base, tab, frames))
+    {
         return Settle::Wait;
     }
     let ended = match w.history {

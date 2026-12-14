@@ -142,7 +142,7 @@ pub(super) fn take_mail(host: &mut dyn SendFailedHost) -> bool {
                     super::step_send(host, &id, Event::NotSaved { handoff });
                 }
                 Mail::NotSent { id, handoff } => {
-                    super::step_send(host, &id, Event::NotSent { why: "waiting for connection", handoff });
+                    super::step_send(host, &id, Event::NotSent { why: super::reason::WAITING_FOR_CONNECTION, handoff });
                 }
             }
         }
@@ -382,7 +382,7 @@ fn enqueue_prompt_as(host: &mut dyn SendFailedHost, mut sent: Sent, write: Write
     sent.phase = if preparing {
         Phase::Preparing
     } else {
-        Phase::Waiting { why: if offline { "waiting for connection".into() } else { String::new() } }
+        Phase::Waiting { why: if offline { super::reason::WAITING_FOR_CONNECTION.into() } else { String::new() } }
     };
     let (id, session) = (sent.id.clone(), sent.session.clone());
     host.unsent_mut().note(sent);
@@ -569,7 +569,7 @@ pub fn pump_outbox(host: &mut dyn SendFailedHost) -> bool {
         let write = operation.write(session, prompt);
         if host.unsent().store.is_memory() {
             if writer.send(write).is_err() {
-                super::step_send(host, &id, Event::NotSent { why: "waiting for connection", handoff });
+                super::step_send(host, &id, Event::NotSent { why: super::reason::WAITING_FOR_CONNECTION, handoff });
             }
             continue;
         }
@@ -580,7 +580,7 @@ pub fn pump_outbox(host: &mut dyn SendFailedHost) -> bool {
                 }
             }
             None => {
-                super::step_send(host, &id, Event::NotSent { why: "waiting for connection", handoff });
+                super::step_send(host, &id, Event::NotSent { why: super::reason::WAITING_FOR_CONNECTION, handoff });
             }
         }
     }

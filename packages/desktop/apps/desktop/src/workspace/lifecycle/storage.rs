@@ -234,6 +234,8 @@ impl Drop for JoinGuard {
 }
 
 fn joined(opening: Opening) {
+    #[cfg(not(target_arch = "wasm32"))]
+    procwatch::alloc::tag_thread("desktop.storage");
     let mut guard = JoinGuard { delivered: false };
     let (storage, report) = opening.storage();
     send(Event::Joined(storage, Opened::of(report)));

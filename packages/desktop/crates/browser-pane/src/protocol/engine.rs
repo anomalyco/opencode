@@ -177,7 +177,12 @@ pub enum EngineMsg {
         reason: String,
     },
     /// Selected text copied or cut by the user for the host app's clipboard (#1308).
-    CopiedText { tab_id: u64, text: String },
+    CopiedText {
+        tab_id: u64,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cut_token: Option<u64>,
+    },
     /// A tab whose first navigation became the person's download, now placed (or cancelled).
     DownloadOnlyTab { tab_id: u64 },
     FindResult { tab_id: u64, count: u32, active_match: u32, final_update: bool },
