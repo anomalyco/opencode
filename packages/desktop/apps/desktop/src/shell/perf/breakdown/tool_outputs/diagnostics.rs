@@ -181,7 +181,9 @@ impl AllocatorDiagnostics {
     fn write_json(&self, out: &mut impl Write) -> io::Result<()> {
         write!(
             out,
-            "{{ "liveBytes": {}, "peakBytes": {}, "liveAllocations": {},              "largestAllocationBytes": {}, "accountedBreakdownBytes": {},              "unattributedLiveBytes": {}, "tags": {{",
+            "{{ \"liveBytes\": {}, \"peakBytes\": {}, \"liveAllocations\": {}, \
+             \"largestAllocationBytes\": {}, \"accountedBreakdownBytes\": {}, \
+             \"unattributedLiveBytes\": {}, \"tags\": {{",
             self.live_bytes,
             self.peak_bytes,
             self.live_allocations,
@@ -201,7 +203,7 @@ impl AllocatorDiagnostics {
                 out.write_all(b", ")?;
             }
             write_json_static_str(out, tag)?;
-            write!(out, ": {{ "liveBytes": {live_bytes} }}")?;
+            write!(out, ": {{ \"liveBytes\": {live_bytes} }}")?;
         }
         if !first {
             out.write_all(b" ")?;
