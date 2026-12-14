@@ -321,6 +321,10 @@ fn inherited(name: &std::ffi::OsStr) -> bool {
         "GHOSTTY_RESOURCES_DIR",
         "GHOSTTY_BIN_DIR",
         "ALACRITTY_WINDOW_ID",
+        "HERDR_ENV",
+        "HERDR_SOCKET_PATH",
+        "HERDR_PANE_ID",
+        "REX_BLOCK",
         "CONEMUANSI",
         "WSL_DISTRO_NAME",
         "SSH_TTY",
@@ -3386,6 +3390,10 @@ mod tests {
         assert!(inherits("HOME") && inherits("XDG_CONFIG_HOME") && inherits("OPENCODE_CHANNEL"));
         // What names the terminal, which a plugin reads to detect it.
         for name in ["TERM", "TERM_PROGRAM", "COLORTERM", "TMUX", "WT_SESSION", "KITTY_WINDOW_ID", "LC_TERMINAL"] {
+            assert!(inherits(name), "{name}");
+        }
+        // What names the pane, which a multiplexer's plugin reads to find it.
+        for name in ["HERDR_ENV", "HERDR_SOCKET_PATH", "HERDR_PANE_ID", "REX_BLOCK"] {
             assert!(inherits(name), "{name}");
         }
         let be_bun = |config: &Config| {
