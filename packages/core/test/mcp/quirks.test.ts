@@ -133,6 +133,45 @@ const quirks: ReadonlyArray<{
       }),
   },
   {
+    // Servers such as Figma Dev Mode MCP answer unknown resource URIs with a tool-style error result on HTTP 200.
+    name: "surfaces server error responses returned by resources/read (#70965)",
+    server: { era: "legacy" },
+    config: {},
+    intercept: () => (_, body) =>
+      body?.method === "resources/read"
+        ? rpc(body.id, {
+            isError: true,
+            content: [{ type: "text", text: "Unknown resource URI" }],
+          })
+        : undefined,
+    check: (place) =>
+      Effect.gen(function* () {
+        const failure = yield* Effect.flip(
+          place.mcp.readResource({ server: "fixture", uri: "skill://figma/figma-design-to-code/SKILL.md" }),
+        )
+        expect(failure.message).toContain("Unknown resource URI")
+        expect(failure.message).not.toContain("Invalid input")
+        expect(failure.message).not.toContain("expected array")
+      }),
+  },
+  {
+    name: "surfaces non-standard error payloads missing contents on resources/read (#70965)",
+    server: { era: "legacy" },
+    config: {},
+    intercept: () => (_, body) =>
+      body?.method === "resources/read"
+        ? rpc(body.id, {
+            error: { message: "Resource not found" },
+          })
+        : undefined,
+    check: (place) =>
+      Effect.gen(function* () {
+        const failure = yield* Effect.flip(place.mcp.readResource({ server: "fixture", uri: "docs://missing" }))
+        expect(failure.message).toContain("Resource not found")
+        expect(failure.message).not.toContain("expected array")
+      }),
+  },
+  {
     // One unusable tool must not hide the others. Fields of the wrong type are dropped, not the tool.
     name: "unusable tools are skipped and malformed fields dropped",
     server: { era: "legacy" },
