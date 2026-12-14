@@ -137,6 +137,7 @@ impl ColdChunk {
     #[inline] pub fn raw_len(&self) -> usize { self.0.raw_len as usize }
     #[inline] pub fn raw_hash(&self) -> u64 { self.0.raw_hash }
     #[inline] pub fn stored_bytes(&self) -> usize { self.0.payload.len() }
+    #[inline] pub fn overhead_bytes(&self) -> usize { size_of::<ColdChunkInner>().saturating_add(self.0.ids_packed.len()) }
     #[inline] pub fn user_ids(&self) -> &[Box<str>] { &self.0.user_ids }
     /// Opaque allocation identity (`Arc::as_ptr`) for export-time deduplication of shared chunks.
     #[inline] pub fn ptr_id(&self) -> usize { Arc::as_ptr(&self.0) as usize }
@@ -384,24 +385,21 @@ impl Packing {
         }
     }
 
+    #[inline] pub fn vec_bytes(&self) -> usize { match self { Self::Hot => 0, Self::Tiered { cold, .. } => cold.capacity().saturating_mul(size_of::<ColdChunk>()) } }
+
     /// Total owned heap bytes retained by cold chunks plus the `id_index` directory (`0` when `Hot`).
     pub fn heap_bytes(&self) -> usize {
         match self {
             Self::Hot => 0,
             Self::Tiered { cold, .. } => {
-                let vec_bytes = cold.capacity().saturating_mul(size_of::<ColdChunk>());
                 let chunks: usize = cold.iter().fold(0usize, |acc, c| {
-                    acc.saturating_add(size_of::<ColdChunkInner>())
-                        .saturating_add(c.stored_bytes())
-                        .saturating_add(c.0.ids_packed.len())
-                        .saturating_add(c.0.first_id.len())
-                        .saturating_add(c.0.last_id.len())
-                        .saturating_add(c.0.min_id.len())
-                        .saturating_add(c.0.max_id.len())
+                    acc.saturating_add(c.overhead_bytes()).saturating_add(c.stored_bytes())
+                        .saturating_add(c.0.first_id.len()).saturating_add(c.0.last_id.len())
+                        .saturating_add(c.0.min_id.len()).saturating_add(c.0.max_id.len())
                         .saturating_add(c.0.user_ids.len().saturating_mul(size_of::<Box<str>>()))
                         .saturating_add(c.0.user_ids.iter().fold(0usize, |a, u| a.saturating_add(u.len())))
                 });
-                vec_bytes.saturating_add(chunks).saturating_add(self.id_index_bytes())
+                self.vec_bytes().saturating_add(chunks).saturating_add(self.id_index_bytes())
             }
         }
     }

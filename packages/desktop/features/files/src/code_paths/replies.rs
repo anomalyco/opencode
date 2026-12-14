@@ -3,6 +3,8 @@
 //! The same store holds a reply's media checks (`media.rs`), asked with their own resolver.
 
 use std::cell::{Cell, RefCell};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use rune::Waker;
@@ -62,6 +64,23 @@ struct Answer {
     sid: String,
     attempt: u64,
     entries: Vec<(String, Option<ReplyMatch>)>,
+    queued_bytes: usize,
+}
+
+fn reply_match_bytes(m: &Option<ReplyMatch>) -> usize {
+    match m {
+        Some(ReplyMatch::Substituted(s)) => s.capacity(),
+        Some(ReplyMatch::Exact { .. } | ReplyMatch::Picker) | None => 0,
+    }
+}
+
+fn answer_bytes(sid: &str, entries: &Vec<(String, Option<ReplyMatch>)>) -> usize {
+    let base = std::mem::size_of::<Answer>()
+        .saturating_add(sid.len())
+        .saturating_add(entries.capacity().saturating_mul(std::mem::size_of::<(String, Option<ReplyMatch>)>()));
+    entries.iter().fold(base, |acc, (code, res)| {
+        acc.saturating_add(code.capacity()).saturating_add(reply_match_bytes(res))
+    })
 }
 
 pub(crate) struct Replies {
@@ -69,12 +88,21 @@ pub(crate) struct Replies {
     attempt: Cell<u64>,
     out: Sender<Answer>,
     answers: Receiver<Answer>,
+    /// Exact byte count of worker `Answer` payloads currently queued in `answers`, allowing
+    /// `estimated_bytes` to remain strictly read-only without draining the channel.
+    queued_bytes: Arc<AtomicUsize>,
 }
 
 impl Default for Replies {
     fn default() -> Self {
         let (out, answers) = channel();
-        Self { sessions: Default::default(), attempt: Cell::new(0), out, answers }
+        Self {
+            sessions: Default::default(),
+            attempt: Cell::new(0),
+            out,
+            answers,
+            queued_bytes: Arc::new(AtomicUsize::new(0)),
+        }
     }
 }
 
@@ -163,19 +191,32 @@ impl Replies {
             }
         }
         if !ask.is_empty() {
-            let (out, wake, resolve, session) = (self.out.clone(), wake.cloned(), resolver(), sid.to_owned());
+            let (out, queued_bytes, wake, resolve, session) = (
+                self.out.clone(),
+                Arc::clone(&self.queued_bytes),
+                wake.cloned(),
+                resolver(),
+                sid.to_owned(),
+            );
             let started = rune::task::spawn("reply-code-links", move || {
-                let entries = ask
+                let entries: Vec<(String, Option<ReplyMatch>)> = ask
                     .into_iter()
                     .map(|code| {
                         let result = resolve(&code);
                         (code, result)
                     })
                     .collect();
-                if out.send(Answer { sid: session, attempt, entries }).is_ok()
-                    && let Some(wake) = wake
+                let bytes = answer_bytes(&session, &entries);
+                queued_bytes.fetch_add(bytes, Ordering::Release);
+                if out
+                    .send(Answer { sid: session, attempt, entries, queued_bytes: bytes })
+                    .is_ok()
                 {
-                    wake();
+                    if let Some(wake) = wake {
+                        wake();
+                    }
+                } else {
+                    queued_bytes.fetch_sub(bytes, Ordering::Relaxed);
                 }
             });
             if started.is_err() {
@@ -196,9 +237,44 @@ impl Replies {
         (!found.is_empty()).then_some(found)
     }
 
+    /// Approximate heap bytes retained by cached reply/media path checks and any queued worker
+    /// answers awaiting `land()`.
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        let mut total = 0usize;
+        if let Ok(sessions) = self.sessions.try_borrow() {
+            total = total.saturating_add(
+                sessions
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<(String, Paths)>() + 1),
+            );
+            for (sid, paths) in sessions.iter() {
+                total = total
+                    .saturating_add(sid.capacity())
+                    .saturating_add(paths.base.capacity())
+                    .saturating_add(paths.directory.capacity())
+                    .saturating_add(paths.home.capacity())
+                    .saturating_add(
+                        paths
+                            .entries
+                            .capacity()
+                            .saturating_mul(std::mem::size_of::<(String, Check)>() + 1),
+                    );
+                for (code, check) in &paths.entries {
+                    let match_bytes = match check {
+                        Check::Checking { prev, .. } => reply_match_bytes(prev),
+                        Check::Answer { result, .. } => reply_match_bytes(result),
+                    };
+                    total = total.saturating_add(code.capacity()).saturating_add(match_bytes);
+                }
+            }
+        }
+        total.saturating_add(self.queued_bytes.load(Ordering::Relaxed))
+    }
+
     pub(crate) fn land(&self, shown: Option<&str>) -> bool {
         let mut changed = false;
         for answer in self.answers.try_iter() {
+            self.queued_bytes.fetch_sub(answer.queued_bytes, Ordering::Relaxed);
             let mut sessions = self.sessions.borrow_mut();
             let Some(paths) = sessions.get_mut(&answer.sid) else { continue };
             let mut links = false;

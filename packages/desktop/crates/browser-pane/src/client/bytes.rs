@@ -258,6 +258,12 @@ impl BrowserHost {
                 total = total.saturating_add(engine_msg_heap_bytes(msg));
             }
         }
+        #[cfg(feature = "engine")]
+        if let Ok(guard) = self.cpu_slots.try_lock()
+            && let Some(slots) = guard.as_ref()
+        {
+            total = total.saturating_add(slots.estimated_bytes());
+        }
         total
     }
 }
