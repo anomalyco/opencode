@@ -434,6 +434,60 @@ it.effect("reopens after four healthy streams disconnect, each from its last com
   }),
 )
 
+it.effect("notifies the owning session when an event watch expires with onExpire: notify", () =>
+  Effect.gen(function* () {
+    const f = yield* setup()
+    const a = yield* f.create({ expires: "in 10 seconds", onExpire: "notify" })
+    yield* f.start
+    const stream = yield* f.opened
+    yield* TestClock.adjust("10 seconds")
+    const row = yield* f.settled(a.id, (item) => item.status !== "active")
+    expect(row).toMatchObject({ status: "done", lastOutcome: "expired", onExpire: "notify" })
+    expect(yield* f.cancelled).toBe(stream.id)
+    const sessions = yield* Session.Service
+    expect(yield* sessions.inbox(sessionID)).toMatchObject([
+      {
+        type: "synthetic",
+        payload: {
+          description: `Automation "${a.name}" expired`,
+          text: expect.stringContaining(`Automation "${a.name}" (${a.id}) expired`),
+          metadata: { automation: { id: a.id, name: a.name, reason: "expired" } },
+        },
+      },
+    ])
+  }),
+)
+
+it.effect("auto-pauses and notifies an event watch when consecutive code failures reach maxFailures", () =>
+  Effect.gen(function* () {
+    const f = yield* setup()
+    const a = yield* f.create({
+      maxFailures: 2,
+      action: { type: "code", code: 'throw new Error("watch boom")' },
+    })
+    yield* f.start
+    const stream = yield* f.opened
+    yield* f.event(stream.id, "e1", "pending")
+    yield* f.settled(a.id, (item) => item.lastOutcome === "failed")
+    expect((yield* f.automations.get(a.id)).status).toBe("active")
+
+    yield* f.event(stream.id, "e2", "pending")
+    const paused = yield* f.settled(a.id, (item) => item.status === "paused")
+    expect(paused).toMatchObject({ status: "paused", lastOutcome: "failed" })
+    const sessions = yield* Session.Service
+    expect(yield* sessions.inbox(sessionID)).toMatchObject([
+      {
+        type: "synthetic",
+        payload: {
+          description: `Automation "${a.name}" paused`,
+          text: expect.stringContaining("Reached maxFailures (2)"),
+          metadata: { automation: { id: a.id, name: a.name, reason: "maxFailures" } },
+        },
+      },
+    ])
+  }),
+)
+
 it.effect("pause, restart, resume, update and delete cancel and reacquire exactly one stream", () =>
   Effect.gen(function* () {
     const f = yield* setup()

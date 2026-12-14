@@ -36,6 +36,7 @@ import type { Agent } from "./agent.js"
 import { App } from "./app.js"
 import { Bus } from "./bus.js"
 import type { CodeModeAgents } from "./codemode/agents.js"
+import { CodeModeApi } from "./codemode/api.js"
 import { CodeModeCatalog } from "./codemode/catalog.js"
 import { ServerHandoff } from "./codemode/handoff-signal.js"
 import { CodeModeRepl } from "./codemode/repl.js"
@@ -44,7 +45,9 @@ import { CodeModeSnapshotFile } from "./codemode/snapshot-file.js"
 import { CodeModeSnapshots } from "./codemode/snapshots.js"
 import { Database } from "./database/database.js"
 import { CodeModeTool } from "./codemode/tool.js"
+import { Environment } from "./environment/index.js"
 import { Flag } from "./flag.js"
+import { Location } from "./location.js"
 import { waitOffered } from "./tool/wait-guidance.js"
 import { Image } from "./image.js"
 import { Mime } from "./mime.js"
@@ -141,6 +144,7 @@ export interface CheckInput {
   readonly policy: PermissionPolicy.Policy
   readonly limits: CodeMode.ExecutionLimits
   readonly services?: Context.Context<CodeModeTool.Services>
+  readonly api?: Context.Context<CodeModeTool.Api>
   readonly context: Omit<Tool.Context, "id" | "tool">
 }
 
@@ -200,6 +204,7 @@ const layer = Layer.effect(
     const snapshots = yield* CodeModeSnapshots.Service
     const handoff = yield* ServerHandoff.Service
     const repl = yield* CodeModeRepl.Service
+    const codeModeApi = yield* CodeModeApi.Service
     const database = Option.getOrUndefined(yield* Effect.serviceOption(Database.Service))
 
     type NormalizedItem = Tool.Content | "decode" | "size"
@@ -821,10 +826,22 @@ const layer = Layer.effect(
             .map(([, tool]) => [tool.id, tool] as const),
         )
         const callSeq = yield* Ref.make(0)
+        const api =
+          input.api ??
+          (input.services !== undefined &&
+          Option.match(Context.getOption(input.services, Environment.Service), {
+            onNone: () => true,
+            onSome: (environment) => environment.id === Environment.localID,
+          })
+            ? Context.make(CodeModeApi.Service, codeModeApi).pipe(
+                Context.add(Location.Service, Context.get(input.services, Location.Service)),
+              )
+            : undefined)
         return yield* CodeModeTool.check(
           { tools, namespaces: data.namespaces, definitions: data.definitions },
           {
             ...input,
+            api,
             mode: input.mode ?? CodeModeTool.plain,
             context: (() => {
               const call = { ...input.context, id: Tool.CallID.make(`call_${input.context.messageID}_execute`) }
@@ -1004,6 +1021,7 @@ export const node = makeLocationNode({
     Permission.node,
     Flag.node,
     Bus.node,
+    CodeModeApi.node,
     CodeModeSnapshotFile.node,
     ServerHandoff.node,
     CodeModeRepl.node,

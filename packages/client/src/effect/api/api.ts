@@ -2600,6 +2600,8 @@ export type ExperimentalAutomationCreateInput = {
   readonly trigger: Automation.Trigger
   readonly action: Automation.ActionInput
   readonly expires?: string | undefined
+  readonly onExpire?: Automation.OnExpire | undefined
+  readonly maxFailures?: Automation.MaxFailures | undefined
   readonly timeout?: string | undefined
   readonly state?: Schema.Json | undefined
 }
@@ -2629,6 +2631,8 @@ export type ExperimentalAutomationUpdateInput = {
   readonly trigger?: Automation.Trigger | undefined
   readonly action?: Automation.ActionInput | undefined
   readonly expires?: string | false | undefined
+  readonly onExpire?: Automation.OnExpire | undefined
+  readonly maxFailures?: Automation.MaxFailures | false | undefined
   readonly timeout?: string | false | undefined
   readonly state?: Schema.Json | undefined
 }

@@ -1761,6 +1761,12 @@ pub fn experimental_automation_create(
     if let Some(value) = &input.expires {
         call.field("expires", value);
     }
+    if let Some(value) = &input.on_expire {
+        call.field("onExpire", value);
+    }
+    if let Some(value) = &input.max_failures {
+        call.field("maxFailures", value);
+    }
     if let Some(value) = &input.timeout {
         call.field("timeout", value);
     }
@@ -1807,6 +1813,12 @@ pub fn experimental_automation_update(
     }
     if let Some(value) = &input.expires {
         call.field("expires", value);
+    }
+    if let Some(value) = &input.on_expire {
+        call.field("onExpire", value);
+    }
+    if let Some(value) = &input.max_failures {
+        call.field("maxFailures", value);
     }
     if let Some(value) = &input.timeout {
         call.field("timeout", value);
@@ -3439,6 +3451,8 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
                 trigger: field(input, "trigger")?,
                 action: field(input, "action")?,
                 expires: field(input, "expires")?,
+                on_expire: field(input, "onExpire")?,
+                max_failures: field(input, "maxFailures")?,
                 timeout: field(input, "timeout")?,
                 state: field(input, "state")?,
             })
@@ -3464,6 +3478,8 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
                 trigger: field(input, "trigger")?,
                 action: field(input, "action")?,
                 expires: field(input, "expires")?,
+                on_expire: field(input, "onExpire")?,
+                max_failures: field(input, "maxFailures")?,
                 timeout: field(input, "timeout")?,
                 state: field(input, "state")?,
             })

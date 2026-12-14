@@ -1134,6 +1134,7 @@ declare module "opencode:plugin" {
     type: "prompt"
     prompt: string
     to: AutomationTarget
+    delivery?: SessionInboxDelivery
   }
 
   export type AutomationActionShell = {
@@ -1162,12 +1163,15 @@ declare module "opencode:plugin" {
     tz: string
     action: AutomationAction
     expires?: number
+    onExpire?: AutomationOnExpire
+    maxFailures?: AutomationMaxFailures
     status: AutomationStatus
     nextDueAt?: number
     runCount: number
     lastRunAt?: number
     lastOutcome?: AutomationOutcome
     lastOutput?: string
+    recentRuns?: AutomationRunRecord[]
     timeout?: AutomationDuration
     running?: boolean
     state?: unknown
@@ -1177,12 +1181,26 @@ declare module "opencode:plugin" {
     }
   }
 
+  /** Pause the automation and notify the owning or target session after this many consecutive failed runs (1-100). */
+  export type AutomationMaxFailures = number
+
+  /** What happens when expires stops the automation: "silent" (default) ends quietly, "notify" wakes the owning or target session with a summary. */
+  export type AutomationOnExpire = "silent" | "notify"
+
   export type AutomationOutcome = "fired" | "late" | "skipped" | "disabled" | "failed" | "expired"
 
   export type AutomationPromptActionInput = {
     type: "prompt"
     prompt: string
     to?: AutomationTarget
+    delivery?: SessionInboxDelivery
+  }
+
+  export type AutomationRunRecord = {
+    at: number
+    outcome: AutomationOutcome
+    durationMs: number
+    output?: string
   }
 
   export type AutomationShellActionInput = {
@@ -4975,6 +4993,8 @@ declare module "opencode:plugin" {
           trigger: AutomationTrigger
           action: AutomationActionInput
           expires?: string
+          onExpire?: AutomationOnExpire
+          maxFailures?: AutomationMaxFailures
           timeout?: string
           state?: unknown
         }) => Promise<AutomationInfo>
@@ -5003,6 +5023,8 @@ declare module "opencode:plugin" {
           trigger?: AutomationTrigger
           action?: AutomationActionInput
           expires?: string | false
+          onExpire?: AutomationOnExpire
+          maxFailures?: AutomationMaxFailures | false
           timeout?: string | false
           state?: unknown
         }) => Promise<AutomationInfo>

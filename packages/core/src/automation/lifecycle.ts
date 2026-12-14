@@ -7,7 +7,7 @@ import { Automation } from "@opencode/schema/automation"
 import type { ProjectID } from "@opencode/schema/project-id"
 import type { SessionMessage } from "../session/message.js"
 import type { SessionSchema } from "../session/schema.js"
-import type { AutomationTable } from "./sql.js"
+import type { AutomationTable, StoredRunRecord } from "./sql.js"
 
 type Row = typeof AutomationTable.$inferSelect
 
@@ -15,6 +15,15 @@ const MINUTE = 60_000
 const HOUR = 60 * MINUTE
 /** A run this far past its due time is marked late. A slot this late after its automation expired never runs. */
 export const LATE_AFTER = MINUTE
+export const MAX_RECENT_RUNS = 20
+export const MAX_RUN_OUTPUT_BYTES = 4 * 1024
+
+export function boundedRunOutput(text: string | undefined) {
+  if (text === undefined) return undefined
+  if (Buffer.byteLength(text) <= MAX_RUN_OUTPUT_BYTES) return text
+  const { read } = new TextEncoder().encodeInto(text, new Uint8Array(MAX_RUN_OUTPUT_BYTES - Buffer.byteLength("…")))
+  return text.slice(0, read) + "…"
+}
 
 /** A watch's resume point. Null means from now, with no replay. */
 const Cursor = Schema.NullOr(Schema.String)
@@ -54,12 +63,13 @@ export type Schedule = typeof Schedule.Type
 export type History = {
   /** Runs recorded. Also each run's identity: `msg_<id>_<n>`, `ses_<id>_<n>`. */
   readonly runCount: number
-  /** Consecutive failed code runs. */
+  /** Consecutive failed runs. */
   readonly failures: number
   readonly lastRunAt?: number
   readonly lastOutcome?: Automation.Outcome
   readonly lastOutput?: string
   readonly lastMessageID?: SessionMessage.ID
+  readonly recentRuns: ReadonlyArray<StoredRunRecord>
 }
 
 /** What a run writes to `History`. A key given as undefined clears it. */
@@ -76,6 +86,8 @@ export type Record = {
   readonly action: Automation.Action
   readonly timeout?: string
   readonly expiresAt?: number
+  readonly onExpire?: Automation.OnExpire
+  readonly maxFailures?: Automation.MaxFailures
   readonly state: Schema.Json | null
   readonly history: History
   readonly created: number
@@ -128,6 +140,8 @@ export type Definition = {
   readonly action: Automation.Action
   readonly timeout?: string
   readonly expiresAt?: number
+  readonly onExpire?: Automation.OnExpire
+  readonly maxFailures?: Automation.MaxFailures
   readonly plan: Plan
 }
 
@@ -179,6 +193,15 @@ const finished = (expiresAt: number | undefined, next: number | undefined) =>
 
 const pastExpiry = (expiresAt: number | undefined, now: number) => expiresAt !== undefined && now > expiresAt
 
+const decodeStoredRun = Schema.decodeUnknownOption(
+  Schema.Struct({
+    at: Schema.Finite,
+    outcome: Automation.Outcome,
+    durationMs: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+    output: Schema.optionalKey(Schema.String),
+  }),
+)
+
 // The JSON columns are only typed by Drizzle, so they are checked here.
 const decodeColumns = Schema.decodeUnknownResult(
   Schema.Struct({
@@ -188,6 +211,9 @@ const decodeColumns = Schema.decodeUnknownResult(
     event_position: Schema.NullOr(Schema.Struct({ agent: Agent.ID, cursor: Schema.optionalKey(Cursor) })),
     status: Automation.Status,
     last_outcome: Schema.NullOr(Automation.Outcome),
+    on_expire: Schema.NullOr(Automation.OnExpire),
+    max_failures: Schema.NullOr(Automation.MaxFailures),
+    recent_runs: Schema.NullOr(Schema.Array(Schema.Unknown)),
   }),
 )
 
@@ -207,6 +233,8 @@ export const decode = (row: Row): Result.Result<Record, string> => {
     action: columns.success.action,
     ...(row.timeout !== null && { timeout: row.timeout }),
     ...(row.expires_at !== null && { expiresAt: row.expires_at }),
+    ...(columns.success.on_expire !== null && { onExpire: columns.success.on_expire }),
+    ...(columns.success.max_failures !== null && { maxFailures: columns.success.max_failures }),
     state: columns.success.state,
     history: {
       runCount: row.run_count,
@@ -215,6 +243,9 @@ export const decode = (row: Row): Result.Result<Record, string> => {
       ...(columns.success.last_outcome !== null && { lastOutcome: columns.success.last_outcome }),
       ...(row.last_output !== null && { lastOutput: row.last_output }),
       ...(row.last_message_id !== null && { lastMessageID: row.last_message_id }),
+      recentRuns: (columns.success.recent_runs ?? []).flatMap((entry) =>
+        Option.match(decodeStoredRun(entry), { onNone: () => [], onSome: (value) => [value] }),
+      ),
     },
     created: row.time_created,
     updated: row.time_updated,
@@ -265,6 +296,8 @@ export const encode = (record: Record) => {
     retry_at: schedule.lifecycle._tag === "Active" ? (schedule.lifecycle.retryAt ?? null) : null,
     event_position: schedule._tag === "Watch" ? { agent: schedule.agent, cursor: schedule.lifecycle.cursor } : null,
     expires_at: record.expiresAt ?? null,
+    on_expire: record.onExpire ?? null,
+    max_failures: record.maxFailures ?? null,
     timeout: record.timeout ?? null,
     state: record.state,
     run_count: record.history.runCount,
@@ -273,6 +306,7 @@ export const encode = (record: Record) => {
     last_outcome: record.history.lastOutcome ?? null,
     last_output: record.history.lastOutput ?? null,
     last_message_id: record.history.lastMessageID ?? null,
+    recent_runs: record.history.recentRuns.length > 0 ? record.history.recentRuns : null,
     time_created: record.created,
     time_updated: record.updated,
   } satisfies typeof AutomationTable.$inferInsert
@@ -300,7 +334,7 @@ export const create = (
   directory: input.directory,
   ...definition(input),
   state: input.state,
-  history: { runCount: 0, failures: 0 },
+  history: { runCount: 0, failures: 0, recentRuns: [] },
   created: now,
   updated: now,
   schedule: started(input.plan),
@@ -313,6 +347,8 @@ const definition = (input: Definition) => ({
   action: input.action,
   ...(input.timeout !== undefined && { timeout: input.timeout }),
   ...(input.expiresAt !== undefined && { expiresAt: input.expiresAt }),
+  ...(input.onExpire !== undefined && { onExpire: input.onExpire }),
+  ...(input.maxFailures !== undefined && { maxFailures: input.maxFailures }),
 })
 
 const started = (plan: Plan): Schedule =>
@@ -343,6 +379,8 @@ export const claim = (record: Record, claim: Claim): Run | undefined => {
 
 /** What came of a run. */
 export type Outcome = {
+  /** When the run started, used for recentRuns timestamp and durationMs when `ran` is absent (e.g. failed runs). */
+  readonly startedAt?: number
   /** When it ended: a timer's next slot is the first after it. */
   readonly ended: number
   /** When the automation last changed. Left as it was when undefined. */
@@ -360,6 +398,15 @@ export type Outcome = {
   readonly done?: boolean
 }
 
+/** Whether settling `previous` into `next` ended the automation strictly because its expiry was reached. */
+export const expiredBy = (previous: Record, next: Record, done: boolean) =>
+  previous.schedule.lifecycle._tag === "Active" &&
+  next.schedule.lifecycle._tag === "Done" &&
+  !done &&
+  previous.expiresAt !== undefined &&
+  previous.schedule._tag === "Timer" &&
+  previous.schedule.trigger.type !== "at"
+
 /**
  * Records `outcome` and moves the schedule past the slot or event `run` consumed. Nothing is written when another
  * process recorded a run since `run` started, when the automation is done, or when it was paused and the run never
@@ -369,15 +416,31 @@ export const settle = (current: Record, run: Run, outcome: Outcome): Record | un
   const status = current.schedule.lifecycle._tag
   if (current.history.runCount !== run.runCount || status === "Done") return undefined
   if (status === "Paused" && outcome.ran === undefined) return undefined
-  const history = noted(current.history, outcome.note, outcome.failures)
+  const startedAt = outcome.startedAt ?? outcome.ran ?? outcome.ended
+  const runRecord =
+    outcome.note?.lastOutcome === undefined
+      ? undefined
+      : {
+          at: startedAt,
+          outcome: outcome.note.lastOutcome,
+          durationMs: Math.max(0, outcome.ended - startedAt),
+          output: outcome.note.lastOutput,
+        }
+  const history = noted(current.history, outcome.note, outcome.failures, runRecord)
+  const hitMaxFailures =
+    status === "Active" &&
+    outcome.failures === "count" &&
+    current.maxFailures !== undefined &&
+    history.failures >= current.maxFailures
+  const nextStatus = hitMaxFailures ? "Paused" : status
   return {
     ...current,
     state: outcome.state !== undefined && isDeepStrictEqual(current.state, run.state) ? outcome.state : current.state,
     history: outcome.ran === undefined ? history : { ...history, runCount: run.runCount + 1, lastRunAt: outcome.ran },
     updated: outcome.updated ?? current.updated,
     schedule: isDeepStrictEqual(current.schedule.trigger, run.trigger)
-      ? advance(current, run, outcome.ended, outcome.done === true, status)
-      : held(current.schedule, status),
+      ? advance(current, run, outcome.ended, outcome.done === true, nextStatus)
+      : held(current.schedule, nextStatus),
   }
 }
 
@@ -412,10 +475,32 @@ const timerIn = (status: "Active" | "Paused", nextDue: number) =>
 const watchIn = (status: "Active" | "Paused", cursor: string | null) =>
   status === "Paused" ? WatchPaused.make({ cursor }) : WatchActive.make({ cursor })
 
-const noted = (history: History, note: Note | undefined, failures?: "reset" | "count"): History => ({
+const appendRun = (
+  existing: ReadonlyArray<StoredRunRecord>,
+  entry: StoredRunRecord | undefined,
+): ReadonlyArray<StoredRunRecord> => {
+  if (entry === undefined) return existing
+  const output = boundedRunOutput(entry.output)
+  const bounded: StoredRunRecord = {
+    at: entry.at,
+    outcome: entry.outcome,
+    durationMs: Math.max(0, Math.round(entry.durationMs)),
+    ...(output !== undefined && { output }),
+  }
+  const next = [...existing, bounded]
+  return next.length > MAX_RECENT_RUNS ? next.slice(next.length - MAX_RECENT_RUNS) : next
+}
+
+const noted = (
+  history: History,
+  note: Note | undefined,
+  failures?: "reset" | "count",
+  runRecord?: StoredRunRecord,
+): History => ({
   ...history,
   ...note,
   ...(failures !== undefined && { failures: failures === "reset" ? 0 : history.failures + 1 }),
+  recentRuns: appendRun(history.recentRuns, runRecord),
 })
 
 /**
@@ -433,7 +518,12 @@ export const pause = (
   if (current.history.runCount !== failed.runCount || status === "Done") return undefined
   return {
     ...current,
-    history: noted(current.history, { lastOutcome: "failed", lastOutput: failed.reason }),
+    history: noted(current.history, { lastOutcome: "failed", lastOutput: failed.reason }, undefined, {
+      at: now,
+      outcome: "failed",
+      durationMs: 0,
+      output: failed.reason,
+    }),
     updated: now,
     schedule: held(current.schedule, "Paused"),
   }
@@ -480,7 +570,15 @@ export const expire = (current: Record, now: number): Record | undefined => {
   const schedule = current.schedule
   const expiresAt = current.expiresAt
   if (schedule.lifecycle._tag !== "Active" || expiresAt === undefined) return undefined
-  const ended = { ...current, history: noted(current.history, { lastOutcome: "expired" }), updated: now }
+  const ended = {
+    ...current,
+    history: noted(current.history, { lastOutcome: "expired" }, undefined, {
+      at: now,
+      outcome: "expired",
+      durationMs: 0,
+    }),
+    updated: now,
+  }
   if (schedule._tag === "Watch") {
     if (now < expiresAt) return undefined
     return {
@@ -505,9 +603,23 @@ export const defer = (
 ): Record | undefined => {
   const schedule = current.schedule
   if (current.history.runCount !== runCount || schedule.lifecycle._tag !== "Active") return undefined
+  const failed = note.lastOutcome === "failed"
+  const runRecord =
+    note.lastOutcome === undefined
+      ? undefined
+      : { at: now, outcome: note.lastOutcome, durationMs: 0, output: note.lastOutput }
+  const history = noted(current.history, note, failed ? "count" : undefined, runRecord)
+  if (failed && current.maxFailures !== undefined && history.failures >= current.maxFailures) {
+    return {
+      ...current,
+      history,
+      updated: now,
+      schedule: held(schedule, "Paused"),
+    }
+  }
   return {
     ...current,
-    history: noted(current.history, note),
+    history,
     updated: now,
     schedule:
       schedule._tag === "Watch"
@@ -520,10 +632,37 @@ export const defer = (
 }
 
 /** Records what came of a run without touching its schedule, unless another run was recorded since it started. */
-export const note = (current: Record, runCount: number, note: Note, now: number): Record | undefined =>
-  current.history.runCount === runCount
-    ? { ...current, history: noted(current.history, note), updated: now }
-    : undefined
+export const note = (
+  current: Record,
+  runCount: number,
+  note: Note,
+  now: number,
+  options?: { readonly failures?: "reset" | "count"; readonly startedAt?: number },
+): Record | undefined => {
+  if (current.history.runCount !== runCount) return undefined
+  const startedAt = options?.startedAt ?? now
+  const runRecord =
+    note.lastOutcome === undefined
+      ? undefined
+      : {
+          at: startedAt,
+          outcome: note.lastOutcome,
+          durationMs: Math.max(0, now - startedAt),
+          output: note.lastOutput,
+        }
+  const history = noted(current.history, note, options?.failures, runRecord)
+  const hitMaxFailures =
+    current.schedule.lifecycle._tag === "Active" &&
+    options?.failures === "count" &&
+    current.maxFailures !== undefined &&
+    history.failures >= current.maxFailures
+  return {
+    ...current,
+    history,
+    updated: now,
+    ...(hitMaxFailures && { schedule: held(current.schedule, "Paused") }),
+  }
+}
 
 /**
  * Applies an edit. Replacing the trigger starts the new one's schedule, and a finished automation runs again. Otherwise the schedule is kept, and a new or removed expiry restarts a finished watch, from

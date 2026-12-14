@@ -492,6 +492,7 @@ pub(super) mod tests {
                 r#type: Default::default(),
                 prompt: "Summarize".into(),
                 to,
+                delivery: None,
             })
         };
         match rng.below(5) {
@@ -564,6 +565,8 @@ pub(super) mod tests {
             tz: "UTC".into(),
             action: action(rng),
             expires: None,
+            on_expire: None,
+            max_failures: None,
             status: pick(rng, &STATUSES).clone(),
             next_due_at: time(rng),
             run_count: rng.below(4) as i64,
@@ -572,6 +575,7 @@ pub(super) mod tests {
                 pick(rng, &[AutomationOutcome::Failed, AutomationOutcome::Fired, AutomationOutcome::Late]).clone()
             }),
             last_output: pick(rng, &[None, Some("Prompted ses_x"), Some("Exit code: 1\nboom")]).map(str::to_owned),
+            recent_runs: None,
             timeout: None,
             running: None,
             state: None,

@@ -62,7 +62,10 @@ export type Outcome =
       readonly unavailable?: boolean
     }
 
-type ProgramScan = { readonly tools: ReadonlyArray<string>; readonly actions: ReadonlySet<string> }
+type ProgramScan = {
+  readonly tools: ReadonlyArray<string>
+  readonly actions: ReadonlySet<string>
+}
 
 // Script text is immutable. Only cache the static scan, never tool registrations or permission decisions.
 const scans = new Map<string, Result.Result<ProgramScan, string>>()
@@ -85,7 +88,10 @@ function scanProgram(code: string): Result.Result<ProgramScan, string> {
   if (Result.isFailure(scanned)) return Result.fail(scanned.failure.message)
   const forbidden = scanned.success.tools.find((path) => FORBIDDEN_TOOLS.has(path))
   if (forbidden !== undefined) return Result.fail(`Tool ${forbidden} cannot be used inside an automation`)
-  return Result.succeed({ tools: scanned.success.tools, actions: extensionActions(scanned.success) })
+  const actions = extensionActions(scanned.success)
+  // Fail-closed: only request and grant unattended opencode_api_read when the script references opencode:// URLs.
+  if (scanned.success.globals.has("fetch") && code.includes("opencode:")) actions.add("opencode_api_read")
+  return Result.succeed({ tools: scanned.success.tools, actions })
 }
 
 /**

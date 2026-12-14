@@ -2,7 +2,7 @@ export * as CodeModeFetch from "./fetch.js"
 
 import { Extension, Host } from "@opencode/codemode"
 import { isRecord } from "@opencode/util/record"
-import { Effect, Option } from "effect"
+import { Effect, Option, Result } from "effect"
 import { Location } from "../location.js"
 import { Permission } from "../permission.js"
 import { CodeModeApi } from "./api.js"
@@ -106,6 +106,60 @@ const ask = (permission: Permission.Interface, url: string, request: Parameters<
 const MAX_REDIRECTS = 20
 const redirectStatuses = new Set([301, 302, 303, 307, 308])
 
+const isAutomationReadPath = (raw: string) => {
+  const parsed = new URL(raw, "http://opencode.local")
+  const pathname = parsed.pathname
+  const allowed =
+    pathname === "/api/session" ||
+    pathname.startsWith("/api/session/") ||
+    pathname === "/api/experimental/automation" ||
+    pathname.startsWith("/api/experimental/automation/")
+  if (!allowed) return false
+  // Prevent cross-project directory overrides via query parameters.
+  for (const key of parsed.searchParams.keys()) {
+    if (key === "directory" || key.startsWith("location[")) return false
+  }
+  return pathname.split("/").every((segment) => {
+    const decoded = Result.try(() => decodeURIComponent(segment))
+    if (Result.isFailure(decoded)) return false
+    const value = decoded.success
+    return value !== "." && value !== ".." && !value.includes("/") && !value.includes("\\")
+  })
+}
+
+const authorizeOpencode = (
+  permission: Permission.Interface,
+  execution: typeof CodeModeExecution.Service.Service,
+  url: string,
+  init: Init,
+  method: string,
+  path: string,
+) => {
+  if (execution.automation !== undefined) {
+    if ((method !== "GET" && method !== "HEAD") || !isAutomationReadPath(path))
+      return Effect.fail(
+        new Error(
+          `Automation opencode:// fetch only allows GET/HEAD to /api/session/* and /api/experimental/automation/* without directory overrides (got ${method} ${path})`,
+        ),
+      )
+    return ask(permission, url, {
+      action: "opencode_api_read",
+      resources: [path],
+      metadata: display([url, init]),
+      ...Permission.invocation(execution),
+    })
+  }
+  // The call is checked as the `opencode api` command that would make it, so shell rules for that command cover it
+  // too, and saving approval saves what the shell tool saves for it.
+  return ask(permission, url, {
+    action: "shell",
+    resources: [`opencode api ${method.toLowerCase()} ${path}`],
+    save: ["opencode *"],
+    metadata: display([url, init]),
+    ...Permission.invocation(execution),
+  })
+}
+
 // No timeout: the request runs in this process and ends with the execute call.
 const fetchOpencode = (url: string, init: Init) =>
   Effect.gen(function* () {
@@ -114,19 +168,17 @@ const fetchOpencode = (url: string, init: Init) =>
     const path = yield* CodeModeApi.path(url)
     const api = Option.getOrElse(yield* Effect.serviceOption(CodeModeApi.Service), () => CodeModeApi.unavailable)
     const method = (init.method ?? "GET").toUpperCase()
-    // The call is checked as the `opencode api` command that would make it, so shell rules for that command cover it
-    // too, and saving approval saves what the shell tool saves for it.
-    yield* ask(permission, url, {
-      action: "shell",
-      resources: [`opencode api ${method.toLowerCase()} ${path}`],
-      save: ["opencode *"],
-      metadata: display([url, init]),
-      ...Permission.invocation(execution),
-    })
+    yield* authorizeOpencode(permission, execution, url, init, method, path)
     const headers = new Headers(init.headers)
     // Without a directory the server would answer for its own default Location, not the session's.
+    // Automations always send their own Location header (ID-addressed session/automation reads and /api/session/active
+    // remain server-wide reads on this process, gated by opencode_api_read).
     const location = yield* Effect.serviceOption(Location.Service)
-    if (Option.isSome(location) && !headers.has("x-opencode-directory") && !path.includes("location[directory]="))
+    if (
+      Option.isSome(location) &&
+      (execution.automation !== undefined ||
+        (!headers.has("x-opencode-directory") && !path.includes("location[directory]=")))
+    )
       headers.set("x-opencode-directory", encodeURIComponent(location.value.directory))
     const response = yield* api.fetch(
       new Request(new URL(path, "http://opencode.local").href, {
