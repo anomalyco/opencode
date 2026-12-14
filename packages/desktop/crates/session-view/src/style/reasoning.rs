@@ -364,11 +364,12 @@ fn try_render_reasoning_split<S: TimelineHost>(
     stream_key: Option<rune_kit::markdown::StreamSourceKey>,
     style: &rune_kit::MarkdownStyle,
 ) -> Option<El> {
+    let link_help_ver = S::reply_link_help_version()?;
     if S::rewrite_markdown(src).is_some() {
         return None;
     }
     let info = crate::timeline::stream_prefix::find_split(src, stream_key)?;
-    if info.settled_hints.has_img && info.tail_hints.has_img {
+    if info.settled_hints.has_img || info.tail_hints.has_img {
         return None;
     }
     if info.settled_fences > 0
@@ -408,7 +409,8 @@ fn try_render_reasoning_split<S: TimelineHost>(
             rune::text::font_epoch(),
             (hover_none(), animate),
             content_w().to_bits(),
-            (part_scope, S::reply_link_help_version()),
+            style,
+            (part_scope, link_help_ver),
         )
             .hash(&mut h);
         match stream_key {
