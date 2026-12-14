@@ -134,7 +134,7 @@ fn render_draft_row(p: &Pal, d: &DraftRow, pos: usize, size: usize) -> El {
 
 const TOGGLE_SIZE: f32 = 20.0;
 
-fn subagent_toggle(p: &Pal, sr: &SessionRow, view: SubagentView, start: f32) -> El {
+fn subagent_toggle(p: &Pal, sr: &SessionRow, view: SubagentView) -> El {
     let key = sr.session.key.clone();
     let name = t!("navigation.setting.subagents.title");
     let label = if view.folded() { t!("navigation.section.expand", name = name) } else { t!("navigation.section.collapse", name = name) };
@@ -145,7 +145,7 @@ fn subagent_toggle(p: &Pal, sr: &SessionRow, view: SubagentView, start: f32) -> 
         .expanded(!view.folded())
         .focusable(true)
         .focus_inset(p)
-        .pin(Some(start), None, None, None)
+        .pin(None, None, Some(ROW_END_PAD), None)
         .size(TOGGLE_SIZE, TOGGLE_SIZE)
         .radius(4.0)
         .center()
@@ -277,9 +277,9 @@ fn render_session_row(
 
     let row_el = rune::memo(row_key.as_str(), row_ver, || {
         let title = crate::tabs::tab_title(&info.title);
-        // Center the disclosure on the children's guide and keep the avatar and status beside it.
-        let toggle_start = (guide_for(nesting, sr.depth + 1) + 0.5 - TOGGLE_SIZE / 2.0).max(0.0);
-        let start = if sr.subagents.is_some() { toggle_start + TOGGLE_SIZE + 4.0 } else { row_start(nesting, sr.depth) };
+        // Reserve the trailing slot beside the hover actions; the title stays at its
+        // usual depth when the last running subagent disappears.
+        let end_pad = ROW_END_PAD + if sr.subagents.is_some() { TOGGLE_SIZE + 4.0 } else { 0.0 };
         let (srv_open, id_open) = (info.server.clone(), info.id.clone());
         let (srv_hover, id_hover) = (info.server.clone(), info.id.clone());
         let (srv_menu, id_menu, archived, pinned, archive_action) = (
@@ -295,7 +295,7 @@ fn render_session_row(
         let end_clear = actions_clear(act_count);
         let always_show_actions = act_count > 0 && (marked || hover_none);
         let hover_actions = act_count > 0 && !always_show_actions;
-        let inline = inline_actions(p, sr, actions, always_show_actions);
+        let inline = inline_actions(p, sr, actions, always_show_actions, end_pad);
         let make_title = || {
             text(title.clone())
                 .font(if sr.selected { UI_MED } else { UI })
@@ -394,8 +394,8 @@ fn render_session_row(
             .position_in_set(pos, size)
             .w_full()
             .min_h(h)
-            .pl(start)
-            .pr(ROW_END_PAD + if always_show_actions { end_clear } else { 0.0 })
+            .pl(row_start(nesting, sr.depth))
+            .pr(end_pad + if always_show_actions { end_clear } else { 0.0 })
             .py(if detailed { 6.0 } else { 0.0 })
             .center_y()
             .radius(6.0)
@@ -424,8 +424,8 @@ fn render_session_row(
                 }
                 open_session_menu(s, &srv_menu, &id_menu, &uid_menu, act_menu, pinned, archived, archive_action, press, tx);
             })
-            .children(sr.subagents.map(|view| subagent_toggle(p, sr, view, toggle_start)))
             .child(body)
+            .children(sr.subagents.map(|view| subagent_toggle(p, sr, view)))
             .children(inline);
         if muted {
             let tab_status = match sr.status {
