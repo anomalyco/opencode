@@ -71,10 +71,6 @@ impl FitsCache {
         self.tick
     }
 
-    fn is_overflowing(&self, key: &str) -> bool {
-        self.entries.get(key).is_some_and(|&(fit, _)| overflowing(fit))
-    }
-
     fn is_overflowing_touch(&mut self, key: &str) -> bool {
         let tick = self.next_tick();
         if let Some((fit, last)) = self.entries.get_mut(key) {
@@ -96,13 +92,13 @@ impl FitsCache {
         let mut ticks: Vec<u64> = self.entries.values().map(|&(_, t)| t).collect();
         let cut = self.entries.len() - keep;
         let (_, &mut threshold, _) = ticks.select_nth_unstable(cut);
-        self.entries.retain(|_, &mut (_, t)| t >= threshold);
+        self.entries.retain(|_, (_, t)| *t >= threshold);
         if self.entries.len() > keep {
             let drop_n = self.entries.len() - keep;
             let drop_keys: Vec<Rc<str>> = self
                 .entries
                 .iter()
-                .filter(|(_, &(_, t))| t == threshold)
+                .filter(|&(_, &(_, t))| t == threshold)
                 .take(drop_n)
                 .map(|(k, _)| k.clone())
                 .collect();
@@ -200,14 +196,14 @@ pub fn native_bar(p: &Pal) -> ScrollBarStyle {
 /// The gutter [`Bar::Native`] container `key` takes from its content's width now ([`GUTTER`] while it
 /// overflows, as of its last layout), for content laid out at a set width.
 pub fn gutter(key: &str) -> f32 {
-    if FITS.with_borrow(|f| f.is_overflowing(key)) { GUTTER } else { 0.0 }
+    if FITS.with_borrow_mut(|f| f.is_overflowing_touch(key)) { GUTTER } else { 0.0 }
 }
 
 /// The [`Bar::Native`] containers whose content overflows now, by key, sorted: what a launch
 /// hands to [`expect_overflow`] next time.
 pub fn overflowing_keys() -> Vec<String> {
     let mut keys: Vec<String> = FITS.with_borrow(|f| {
-        f.entries.iter().filter(|(_, &(fit, _))| overflowing(fit)).map(|(key, _)| key.to_string()).collect()
+        f.entries.iter().filter(|&(_, &(fit, _))| overflowing(fit)).map(|(key, _)| key.to_string()).collect()
     });
     // Map keys are unique, so an unstable sort gives the same order without its scratch buffer.
     keys.sort_unstable();

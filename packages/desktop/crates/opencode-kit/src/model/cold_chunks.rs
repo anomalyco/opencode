@@ -33,8 +33,8 @@ pub(super) use self::codec::{
     read_assistant_core, read_compaction, read_notice_core, write_assistant_core, write_compaction,
     write_notice_core,
 };
-use self::codec::{compress_or_raw, decode_messages, decompress, encode_turns_prefix, hash_exact_prefix, strictly_after_cold_tail};
-use super::preview::{R, W, hash_raw_bytes};
+use self::codec::{decode_messages, encode_turns_prefix, hash_exact_prefix};
+use super::preview::{R, W, compress_smaller, hash_raw_bytes};
 use super::{Message, Transcript};
 
 /// Uncompressed payload target per cold chunk (`~38–79 µs` p50 `zstd -1` decompress on native).
@@ -580,7 +580,7 @@ impl Transcript {
             || chunk.last_id() != last_id
             || self.messages[0].id() != first_id
             || self.messages[count - 1].id() != last_id
-            || !self.messages[count..].iter().any(|m| matches!(m, Message::User { .. }))
+            || !matches!(self.messages[count], Message::User { .. })
             || self.has_unsettled_work(0..count)
             || self.prefix_exact_hash(count, chunk.raw_len()) != Some((chunk.raw_len(), chunk.raw_hash()))
         {
@@ -687,48 +687,36 @@ impl Transcript {
         })
     }
 
-    /// Unpacks only the cold suffix that intersects or precedes/overlaps any message in `fresh`.
-    /// Normal newest-page refreshes (zero cold-ID overlap and all unanchored messages strictly
-    /// after `last_cold` or `self.messages[0]`) do zero decompression.
+    /// Unpacks only the cold suffix that intersects or may precede/overlap any message in `fresh`.
+    /// Normal newest-page refreshes (zero cold-ID hits and every unanchored message strictly newer
+    /// than all timestamped cold chunks or anchored after a stamped hot head) do zero decompression.
     pub(super) fn unpack_for_merge(&mut self, fresh: &[Message]) -> usize {
         use super::transcript::order;
         let chunks = self.cold.chunks();
-        let Some(last_cold) = chunks.last() else { return 0 };
-        if fresh.is_empty() { return 0; }
+        if chunks.is_empty() || fresh.is_empty() { return 0; }
+        let cold_all_stamped = chunks.iter().all(|c| !c.0.has_untimestamped && c.0.max_created > 0);
+        let cold_max_ts = if cold_all_stamped { chunks.iter().map(ColdChunk::max_created).max().unwrap_or(0) } else { 0 };
         let hot_head_stamped = self.messages.first().and_then(order::own_created).is_some();
         let mut anchored_hot = false;
         let mut earliest: Option<usize> = None;
-        for (i, m) in fresh.iter().enumerate() {
+        for m in fresh {
             let id = m.id();
             if let Some(idx) = self.cold.chunk_index_of(id) {
                 earliest = Some(earliest.map_or(idx, |e| e.min(idx)));
-                continue;
+            } else if self.hot_index_of(id).is_some() {
+                anchored_hot |= hot_head_stamped;
+            } else if !anchored_hot {
+                let m_ts = order::own_created(m);
+                if cold_all_stamped && m_ts.is_some_and(|ts| ts > cold_max_ts) {
+                    anchored_hot |= hot_head_stamped || self.messages.is_empty();
+                } else {
+                    let idx = match m_ts {
+                        Some(ts) => chunks.iter().position(|c| c.0.has_untimestamped || c.0.max_created == 0 || ts <= c.0.max_created || (c.0.min_created > 0 && ts < c.0.min_created)).unwrap_or(chunks.len() - 1),
+                        None => 0,
+                    };
+                    earliest = Some(earliest.map_or(idx, |e| e.min(idx)));
+                }
             }
-            if self.hot_index_of(id).is_some() {
-                if hot_head_stamped { anchored_hot = true; }
-                continue;
-            }
-            if anchored_hot { continue; }
-            let m_ts = order::own_created(m);
-            if strictly_after_cold_tail(m, m_ts, last_cold) {
-                if hot_head_stamped || m_ts.is_some() { anchored_hot = true; }
-                continue;
-            }
-            if hot_head_stamped
-                && !order::precedes_at(m, &self.messages, 0)
-                && !fresh[i + 1..].iter().any(|n| n.id() == self.messages[0].id())
-            {
-                anchored_hot = true;
-                continue;
-            }
-            let idx = match m_ts {
-                Some(ts) => chunks
-                    .iter()
-                    .position(|c| c.0.has_untimestamped || c.0.max_created == 0 || ts <= c.0.max_created || (c.0.min_created > 0 && ts < c.0.min_created))
-                    .unwrap_or(chunks.len() - 1),
-                None => 0,
-            };
-            earliest = Some(earliest.map_or(idx, |e| e.min(idx)));
         }
         earliest.map_or(0, |idx| self.unpack_from(idx))
     }
@@ -785,4 +773,24 @@ fn build_prepared_chunk(slice: &[Message], raw: Vec<u8>) -> Option<PreparedColdP
         ids_packed: ids_w.into_inner().into_boxed_slice(), user_ids: user_ids.into_boxed_slice(),
         msg_count: count as u16, raw_len, raw_hash, raw,
     })
+}
+
+fn compress_or_raw(raw: Vec<u8>) -> ChunkPayload {
+    match compress_smaller(&raw) {
+        Some((_, c)) => ChunkPayload::Compressed(c.into_boxed_slice()),
+        None => ChunkPayload::Raw(raw.into_boxed_slice()),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn decompress(bytes: &[u8], raw_len: usize) -> Option<Vec<u8>> {
+    zstd::bulk::decompress(bytes, raw_len).ok().filter(|out| out.len() == raw_len)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn decompress(bytes: &[u8], raw_len: usize) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+    let mut out = Vec::with_capacity(raw_len);
+    flate2::read::DeflateDecoder::new(bytes).take(raw_len as u64 + 1).read_to_end(&mut out).ok()?;
+    (out.len() == raw_len).then_some(out)
 }

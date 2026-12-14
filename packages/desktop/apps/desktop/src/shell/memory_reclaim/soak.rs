@@ -360,15 +360,13 @@ pub(super) fn prune_side_tables(s: &mut App, kept_ids: &HashSet<String>) {
             .get_mut(&crate::line_comments::LINE_COMMENTS)
             .retain_sessions(|id| kept_ids.contains(id));
     }
+    let now_ms = *s.now_ms;
     if s.kernel
         .slots
         .try_untracked(&crate::agent_rows::AGENT_ROWS)
-        .is_some_and(|ar| ar.has_prunable_sessions(&|id| kept_ids.contains(id)))
+        .is_some_and(|ar| ar.has_prunable(now_ms))
     {
-        s.kernel
-            .slots
-            .get_mut(&crate::agent_rows::AGENT_ROWS)
-            .retain_sessions(&|id| kept_ids.contains(id));
+        let _ = s.kernel.slots.get_mut(&crate::agent_rows::AGENT_ROWS).prune_expired(now_ms);
     }
     let panel_sid = s.panel_session_id().map(str::to_owned);
     if s.kernel.slots.try_untracked(&crate::panels::SIDE).is_some_and(|side| {

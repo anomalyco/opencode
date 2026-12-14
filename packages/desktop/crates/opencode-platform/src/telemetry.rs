@@ -9,6 +9,7 @@
 //! (`history`) and image decodes (`images.decode`).
 use std::cell::RefCell;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use otlp_lite::{Ctx, Span, ms};
@@ -268,6 +269,7 @@ pub fn open_begin(id: &str, held: bool) {
 
 static LAUNCHED: OnceLock<Instant> = OnceLock::new();
 static FIRST_FRAME: OnceLock<(Instant, Option<String>, usize)> = OnceLock::new();
+static LAUNCH_CLOSED: AtomicBool = AtomicBool::new(false);
 static PHASES: std::sync::Mutex<Vec<(&'static str, Instant, Instant)>> = std::sync::Mutex::new(Vec::new());
 static LAUNCH_READS: std::sync::Mutex<Vec<(&'static str, Instant, Instant)>> = std::sync::Mutex::new(Vec::new());
 
@@ -283,13 +285,17 @@ pub fn launched() { LAUNCHED.get_or_init(Instant::now); }
 
 /// One of the first server reads at launch (any thread), for the restored session's trace.
 pub fn launch_read(path: &'static str, start: Instant) {
-    if FIRST_FRAME.get().is_none() && on() {
-        LAUNCH_READS.lock().unwrap_or_else(|e| e.into_inner()).push((path, start, Instant::now()));
+    if on() && !LAUNCH_CLOSED.load(Ordering::Relaxed) {
+        let mut reads = LAUNCH_READS.lock().unwrap_or_else(|e| e.into_inner());
+        if reads.len() < 64 {
+            reads.push((path, start, Instant::now()));
+        }
     }
 }
 
 /// Launch reconnected to the session open at last quit; `cached` messages painted from disk.
 pub fn open_restored(id: &str, cached: usize) {
+    LAUNCH_CLOSED.store(true, Ordering::Relaxed);
     if !on() {
         let mut reads = LAUNCH_READS.lock().unwrap_or_else(|e| e.into_inner());
         reads.clear();
@@ -380,11 +386,6 @@ pub fn drawn(shown: Option<(&str, usize)>, (at, update_ms, encode_ms): (Instant,
     if FIRST_FRAME.get().is_none() {
         let end = Instant::now();
         drop(FIRST_FRAME.set((end, shown.map(|(id, _)| id.to_owned()), shown.map_or(0, |(_, rows)| rows))));
-        if !on() {
-            let mut reads = LAUNCH_READS.lock().unwrap_or_else(|e| e.into_inner());
-            reads.clear();
-            reads.shrink_to_fit();
-        }
         if std::env::var_os("OPENCODE_RUNE_LAUNCH_REPORT").is_some() {
             for &(name, a, b) in PHASES.lock().unwrap_or_else(|e| e.into_inner()).iter() { eprintln!("{name} {:.2}", ms(b - a)); }
             let launched = LAUNCHED.get().copied().unwrap_or(end);

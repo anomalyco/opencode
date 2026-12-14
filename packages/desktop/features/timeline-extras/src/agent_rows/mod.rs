@@ -21,8 +21,12 @@ const KEEP: usize = 3;
 const LOG: usize = 64;
 /// Ends a subagent's log keeps.
 const ENDS: usize = 16;
+/// Expiry window for ended subagent records and tracked tool-call timestamps (1 hour).
+const EXPIRY_MS: i64 = 3_600_000;
 /// Max tracked `called` entries retained across long soaks.
 const CALLED_CAP: usize = 2_048;
+/// Max per-session entries retained across `runs`/`steps`/`began`/`ends`.
+const SESSIONS_CAP: usize = 512;
 
 /// Object-safe host boundary for live subagent row tracking, steered-call windowing, and
 /// shared whole-second run-clock ticking.
@@ -115,8 +119,6 @@ pub struct Live {
     pub(crate) ends: HashMap<String, VecDeque<(i64, bool)>>,
     /// When each subagent call began, by its tool part, for calls made while we watched.
     pub called: HashMap<String, i64>,
-    /// Insertion-ordered `(call_id, parent_sid)` ledger bounding `called` and enabling session prune.
-    called_order: VecDeque<(String, String)>,
     /// The last poll's clock while a running time is shown (`None` while hidden so idle sessions
     /// incur zero 1 Hz writes and fallback reads never see a stale timestamp).
     polled: Option<i64>,
@@ -158,9 +160,7 @@ impl Live {
 
     /// True when subagent `id` currently has a `LiveRun::Running` observation.
     #[inline]
-    pub fn is_child_running(&self, id: &str) -> bool {
-        matches!(self.runs.get(id), Some(LiveRun::Running { .. }))
-    }
+    pub fn is_child_running(&self, id: &str) -> bool { matches!(self.runs.get(id), Some(LiveRun::Running { .. })) }
 
     /// Narrow stamp of live subagent step logs, start/end records, and run state for `id`.
     pub fn child_stamp(&self, id: &str) -> u64 {
@@ -193,9 +193,7 @@ impl Live {
     }
 
     #[inline]
-    fn has_expired_ended(&self, now_ms: i64) -> bool {
-        self.earliest_ended_at.is_some_and(|at| now_ms - at >= 3_600_000)
-    }
+    fn has_expired_ended(&self, now_ms: i64) -> bool { self.earliest_ended_at.is_some_and(|at| now_ms.saturating_sub(at) >= EXPIRY_MS) }
 
     fn recompute_earliest_ended(&mut self) {
         let mut count = 0usize;
@@ -252,79 +250,104 @@ impl Live {
                 }
                 true
             }
-            LiveEvent::PruneExpired { now_ms } => {
-                let mut expired = Vec::new();
-                self.runs.retain(|sid, r| {
-                    let drop_it = matches!(r, LiveRun::Ended { ended_at, .. } if now_ms - *ended_at >= 3_600_000);
-                    if drop_it { expired.push(sid.clone()); }
-                    !drop_it
-                });
-                if expired.is_empty() { return false; }
-                for sid in &expired { self.steps.remove(sid); self.began.remove(sid); self.ends.remove(sid); }
-                self.shrink_tables();
-                self.recompute_earliest_ended();
-                true
-            }
+            LiveEvent::PruneExpired { now_ms } => self.prune_expired(now_ms),
         }
     }
 
-    fn record_called(&mut self, parent_sid: &str, call_id: String, now_ms: i64) {
-        self.called.insert(call_id.clone(), now_ms);
-        self.called_order.push_back((call_id, parent_sid.to_owned()));
-        self.cap_called();
+    fn session_last_at(&self, sid: &str) -> Option<i64> {
+        let ended = match self.runs.get(sid) { Some(LiveRun::Ended { ended_at, .. }) => Some(*ended_at), _ => None };
+        let step_at = self.steps.get(sid).and_then(|l| l.list.back().map(|(at, _)| *at).or((l.dropped > 0).then_some(l.dropped_at)));
+        [self.began.get(sid).copied(), ended, self.ends.get(sid).and_then(VecDeque::back).map(|(at, _)| *at), step_at].into_iter().flatten().max()
+    }
+
+    fn is_orphan_expired(&self, sid: &str, now_ms: i64) -> bool {
+        !self.runs.contains_key(sid) && self.session_last_at(sid).is_none_or(|at| now_ms.saturating_sub(at) >= EXPIRY_MS)
     }
 
     fn cap_called(&mut self) {
-        while self.called.len() > CALLED_CAP {
-            if let Some((old_id, _)) = self.called_order.pop_front() { self.called.remove(&old_id); }
-            else if let Some(oldest) = self.called.iter().min_by_key(|(_, at)| **at).map(|(k, _)| k.clone()) { self.called.remove(&oldest); }
-            else { break; }
+        if self.called.len() <= CALLED_CAP { return; }
+        let keep = CALLED_CAP - 256;
+        let mut times: Vec<i64> = self.called.values().copied().collect();
+        let cut = self.called.len() - keep;
+        let (_, &mut threshold, _) = times.select_nth_unstable(cut);
+        self.called.retain(|_, at| *at >= threshold);
+        if self.called.len() > keep {
+            let drop_n = self.called.len() - keep;
+            let keys: Vec<String> = self.called.iter().filter(|&(_, &t)| t == threshold).take(drop_n).map(|(k, _)| k.clone()).collect();
+            for k in keys { self.called.remove(&k); }
         }
+    }
+
+    fn cap_sessions(&mut self) -> bool {
+        if self.steps.len().max(self.began.len()).max(self.ends.len()).max(self.runs.len()) <= SESSIONS_CAP { return false; }
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut candidates: Vec<(i64, String)> = self.runs.keys().chain(self.steps.keys()).chain(self.began.keys()).chain(self.ends.keys())
+            .filter(|sid| seen.insert(sid.as_str()) && !self.is_child_running(sid.as_str()))
+            .map(|sid| (self.session_last_at(sid).unwrap_or(i64::MIN), sid.clone())).collect();
+        let keep = SESSIONS_CAP - 64;
+        if candidates.len() <= keep { return false; }
+        let drop_n = candidates.len() - keep;
+        candidates.select_nth_unstable_by_key(drop_n, |c| c.0);
+        for (_, sid) in candidates.into_iter().take(drop_n) {
+            self.runs.remove(&sid); self.steps.remove(&sid); self.began.remove(&sid); self.ends.remove(&sid);
+        }
+        true
     }
 
     fn shrink_tables(&mut self) {
         shrink_map(&mut self.steps); shrink_map(&mut self.began); shrink_map(&mut self.runs);
         shrink_map(&mut self.ends); shrink_map(&mut self.called);
-        if self.called_order.is_empty() && self.called_order.capacity() > 0 { self.called_order = VecDeque::new(); }
-        else if self.called_order.capacity() > self.called_order.len().saturating_mul(2).saturating_add(16) { self.called_order.shrink_to(self.called_order.len()); }
     }
 
-    /// True when any per-session subagent table holds entries outside `keep` or `called` exceeds cap.
-    pub fn has_prunable_sessions(&self, keep: &dyn Fn(&str) -> bool) -> bool {
-        self.steps.keys().any(|s| !keep(s)) || self.began.keys().any(|s| !keep(s))
-            || self.runs.keys().any(|s| !keep(s)) || self.ends.keys().any(|s| !keep(s))
-            || self.called_order.iter().any(|(_, p)| !p.is_empty() && !keep(p))
+    /// True when any expired record exists or a table exceeds its hard cap.
+    pub fn has_prunable(&self, now_ms: i64) -> bool {
+        self.has_expired_ended(now_ms)
             || self.called.len() > CALLED_CAP
+            || self.steps.len() > SESSIONS_CAP || self.began.len() > SESSIONS_CAP
+            || self.ends.len() > SESSIONS_CAP || self.runs.len() > SESSIONS_CAP
+            || self.called.values().any(|&at| now_ms.saturating_sub(at) >= EXPIRY_MS)
+            || self.steps.keys().chain(self.began.keys()).chain(self.ends.keys()).any(|s| self.is_orphan_expired(s, now_ms))
     }
 
-    /// Prunes subagent step/start/run/end/call records for sessions outside `keep` and caps `called`.
-    pub fn retain_sessions(&mut self, keep: &dyn Fn(&str) -> bool) {
-        let runs_before = self.runs.len();
-        self.runs.retain(|sid, _| keep(sid)); self.steps.retain(|sid, _| keep(sid));
-        self.began.retain(|sid, _| keep(sid)); self.ends.retain(|sid, _| keep(sid));
-        self.called_order.retain(|(cid, p)| if !p.is_empty() && !keep(p) { self.called.remove(cid); false } else { true });
+    /// Ages out expired runs, steps, starts, ends, and call timestamps, enforces table caps, and
+    /// shrinks excess map capacity without dropping recent finished subagents on open parent tabs.
+    pub fn prune_expired(&mut self, now_ms: i64) -> bool {
+        let (runs_before, called_before) = (self.runs.len(), self.called.len());
+        let mut expired = Vec::new();
+        self.runs.retain(|sid, r| {
+            let drop_it = matches!(r, LiveRun::Ended { ended_at, .. } if now_ms.saturating_sub(*ended_at) >= EXPIRY_MS);
+            if drop_it { expired.push(sid.clone()); }
+            !drop_it
+        });
+        for sid in &expired { self.steps.remove(sid); self.began.remove(sid); self.ends.remove(sid); }
+        let orphans: Vec<String> = self.steps.keys().chain(self.began.keys()).chain(self.ends.keys())
+            .filter(|sid| self.is_orphan_expired(sid.as_str(), now_ms)).cloned().collect();
+        let had_orphans = !orphans.is_empty();
+        for sid in &orphans { self.steps.remove(sid); self.began.remove(sid); self.ends.remove(sid); }
+        self.called.retain(|_, at| now_ms.saturating_sub(*at) < EXPIRY_MS);
         self.cap_called();
+        let capped = self.cap_sessions();
+        let changed = !expired.is_empty() || had_orphans || capped || self.called.len() != called_before;
         if self.runs.len() != runs_before { self.recompute_earliest_ended(); }
-        self.shrink_tables();
+        if changed { self.shrink_tables(); }
+        changed
     }
 
-    /// True when any live subagent table holds state for `sid`.
+    /// True when any per-session live subagent table holds state for `sid`.
     pub fn has_session_data(&self, sid: &str) -> bool {
-        self.steps.contains_key(sid) || self.began.contains_key(sid) || self.runs.contains_key(sid)
-            || self.ends.contains_key(sid) || self.called_order.iter().any(|(_, p)| p == sid)
+        self.steps.contains_key(sid) || self.began.contains_key(sid) || self.runs.contains_key(sid) || self.ends.contains_key(sid)
     }
 
-    /// Immediately drops all live subagent records belonging to closed session `sid`.
+    /// Immediately drops live subagent records belonging to closed session `sid`.
     pub fn forget_session(&mut self, sid: &str) {
         self.steps.remove(sid); self.began.remove(sid); self.ends.remove(sid);
         let removed_ended = matches!(self.runs.remove(sid), Some(LiveRun::Ended { .. }));
-        self.called_order.retain(|(cid, p)| if p == sid { self.called.remove(cid); false } else { true });
         if removed_ended { self.recompute_earliest_ended(); }
         self.shrink_tables();
     }
 }
 
-fn shrink_map<K, V>(m: &mut HashMap<K, V>) {
+fn shrink_map<K: Eq + Hash, V>(m: &mut HashMap<K, V>) {
     if m.is_empty() && m.capacity() > 0 { *m = HashMap::new(); }
     else if m.capacity() > m.len().saturating_mul(2).saturating_add(16) { m.shrink_to(m.len()); }
 }
@@ -393,7 +416,9 @@ pub fn note_agent(host: &mut dyn AgentRowsHost, ty: &str, data: &Value, sid: &st
         && let Some(id) = data["id"].as_str()
         && !host.agent_rows().called.contains_key(id)
     {
-        host.agent_rows_mut().record_called(sid, id.to_owned(), now_ms);
+        let rows = host.agent_rows_mut();
+        rows.called.insert(id.to_owned(), now_ms);
+        if rows.called.len() > CALLED_CAP { rows.cap_called(); }
     }
     // A session we don't know yet may be a subagent that started while the link was down.
     if sid.is_empty() || host.session_info(sid).is_some_and(|i| i.parent.is_none()) {
@@ -657,29 +682,14 @@ pub fn poll(host: &mut dyn AgentRowsHost, tx: &mut Tx) -> bool {
     }
     let next_due_ms = (second + 1) * 1000;
     let wake_cell = &host.agent_rows().wake;
-    if !matches!(
-        wake_cell.get(),
-        ClockWake::Armed { armed_sec, due_ms, due_clock, .. }
-            if armed_sec == second
-                && due_clock > now_clock + 1e-6
-                && due_clock - now_clock <= 1.5
-                && due_ms <= next_due_ms
-    ) {
-        let wait_ms = (next_due_ms - now).max(1) as u64;
-        let due_clock = now_clock + wait_ms as f64 / 1000.0;
-        wake_cell.set(ClockWake::Armed {
-            armed_at: now_clock,
-            armed_sec: second,
-            due_ms: next_due_ms,
-            due_clock,
-        });
+    if !matches!(wake_cell.get(), ClockWake::Armed { armed_sec, due_ms, due_clock, .. }
+        if armed_sec == second && due_clock > now_clock + 1e-6 && due_clock - now_clock <= 1.5 && due_ms <= next_due_ms)
+    {
+        let due_clock = now_clock + (next_due_ms - now).max(1) as f64 / 1000.0;
+        wake_cell.set(ClockWake::Armed { armed_at: now_clock, armed_sec: second, due_ms: next_due_ms, due_clock });
         tx.wake_at_key(AGENT_ROWS_WAKE_KEY, due_clock);
     }
-    *host.agent_rows().poll_cache.borrow_mut() = Some(PollFastState::Armed {
-        active_sid: active_owned,
-        witness: witness_owned,
-        bar_running,
-    });
+    *host.agent_rows().poll_cache.borrow_mut() = Some(PollFastState::Armed { active_sid: active_owned, witness: witness_owned, bar_running });
     ticked
 }
 
