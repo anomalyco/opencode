@@ -1,6 +1,6 @@
 //! How a timeline row wraps what it shows: the spring it glides on, whether it folds open and
 //! shut under its header, and the clip it keeps while it folds. A fold is the innermost row
-//! containing the body that toggled that moves on the fold's spring. A live tool group softens
+//! containing the body that toggled that moves on the fold's spring. An open tool group softens
 //! only its moving bottom inset, leaving the rail and the cards beside a fold clear (#1362).
 
 use rune::{El, col, el};
@@ -111,9 +111,10 @@ impl RowSpec {
 
     /// Only a group with its own disclosure has a rail and a virtual stack of steps.
     /// Thought-only and work-only groups fold by a different key.
-    fn live_tool_group(&self) -> bool {
+    /// The group can finish streaming before its last step has finished sliding in.
+    fn tool_group(&self) -> bool {
         let RowContent::Turn { detail, .. } = &self.content else { return false };
-        detail.live && match detail.kind {
+        match detail.kind {
             TurnRowKind::Group { fold: None, .. } => true,
             TurnRowKind::Fallback { fold: None } => self.key.starts_with("c-") && !self.key.starts_with("c-ev-"),
             _ => false,
@@ -415,7 +416,7 @@ impl RowSpec {
                 // Then only this clip crosses the ink. Stay inside the rail's bottom inset
                 // so neither the rail nor the preceding step dims as the edge starts moving.
                 FoldEdge::Open if matches!(disc_state, Some(crate::disclosure::Disclosure::Open))
-                    && self.live_tool_group() && !s.reduced_motion() => (row, crate::style::TRIGGER_INSET.min(fold_edge)),
+                    && self.tool_group() && !s.reduced_motion() => (row, crate::style::TRIGGER_INSET.min(fold_edge)),
                 FoldEdge::Open => (row, 0.0),
                 FoldEdge::Closed => (row, COMPACT_FEATHER.min(fold_edge)),
             };
