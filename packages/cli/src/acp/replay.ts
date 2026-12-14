@@ -83,7 +83,10 @@ export function updates(message: SessionMessage.Info, cwd: string, capabilities:
       ...pendingToolCall({
         toolCallId: part.id,
         toolName: part.name,
-        state: { input: part.state.status === "streaming" ? {} : part.state.input },
+        state: {
+          input: part.state.status === "streaming" ? {} : part.state.input,
+          ...(part.state.status !== "streaming" && part.state.metadata ? { metadata: part.state.metadata } : {}),
+        },
         cwd,
       }),
     }
@@ -108,7 +111,12 @@ export function updates(message: SessionMessage.Info, cwd: string, capabilities:
           call,
           {
             sessionUpdate: "tool_call_update",
-            ...runningToolUpdate({ toolCallId: part.id, toolName: part.name, state: { input: part.state.input }, cwd }),
+            ...runningToolUpdate({
+              toolCallId: part.id,
+              toolName: part.name,
+              state: { input: part.state.input, metadata: part.state.metadata },
+              cwd,
+            }),
           },
         ]
       case "error":
