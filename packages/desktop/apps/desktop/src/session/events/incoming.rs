@@ -107,6 +107,7 @@ fn react_heard(s: &mut App, h: &crate::events::Heard, motion_wanted: bool, need_
                 if let Some(archive) = s.sidebar_inbox.archives.get_mut(&server) {
                     archive.list.retain(|a| !ids.iter().any(|d| d == a.id));
                 }
+                s.gestures.closed.remove_on(&server, |cid| ids.iter().any(|d| d == cid));
                 s.close_browser_tabs_for_session(id);
                 crate::session_menu::unread::set(s, &server, id, false);
                 crate::notifications::seen(s, id);

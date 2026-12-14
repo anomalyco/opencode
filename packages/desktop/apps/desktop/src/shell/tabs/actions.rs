@@ -622,7 +622,7 @@ impl App {
         if !inbox { self.reopen_closed(None, false, tx); }
     }
 
-    fn insert_closed_entry(&mut self, entry: ClosedTab, append: bool, activate: bool, switch_server: bool) -> (Tab, String) {
+    pub(crate) fn insert_closed_entry(&mut self, entry: ClosedTab, append: bool, activate: bool, switch_server: bool) -> (Tab, String) {
         let at = self.reopen_insert_index(&entry, append);
         let (tab, group) = (entry.tab, entry.group);
         let uid = tab.uid();
@@ -647,8 +647,8 @@ impl App {
 
     /// Puts closed tab `target` back at its old index without showing it: the page stays where
     /// it is. Its uid, if it was kept.
-    pub(crate) fn put_back_closed(&mut self, target: &str) -> Option<String> {
-        let entry = self.gestures.closed.take(&self.tabs, Some(target))?;
+    pub(crate) fn put_back_closed(&mut self, server: &opencode_kit::servers::ServerKey, target: &str) -> Option<String> {
+        let entry = self.gestures.closed.take_on(&self.tabs, server, target)?;
         let (_, uid) = self.insert_closed_entry(entry, false, false, false);
         self.save_tabs();
         Some(uid)

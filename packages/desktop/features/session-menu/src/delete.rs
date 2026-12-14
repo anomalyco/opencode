@@ -101,7 +101,7 @@ pub enum SentEffect {
     /// `server` deleted them: their tabs and page go (`session.removed`).
     Removed(ServerKey, Vec<String>),
     /// Put hidden sessions back on `server`'s list, and say it failed.
-    Failed(ServerKey, Vec<SessionInfo>),
+    Failed(ServerKey, String, Vec<SessionInfo>),
     WakeAt(f64),
 }
 
@@ -121,14 +121,18 @@ impl Sent {
                 };
                 let s = self.0.remove(at);
                 if ok {
-                    return Effects::one(SentEffect::Removed(s.server, s.hidden.into_iter().map(|h| h.id.to_string()).collect()));
+                    let mut ids: Vec<String> = s.hidden.into_iter().map(|h| h.id.to_string()).collect();
+                    if !ids.iter().any(|id| id == &s.session) {
+                        ids.push(s.session);
+                    }
+                    return Effects::one(SentEffect::Removed(s.server, ids));
                 }
-                Effects::one(SentEffect::Failed(s.server, s.hidden))
+                Effects::one(SentEffect::Failed(s.server, s.session, s.hidden))
             }
             SentEvent::Tick { now } => {
                 let (late, waiting): (Vec<Sending>, Vec<Sending>) = std::mem::take(&mut self.0).into_iter().partition(|s| now + 1e-9 >= s.due);
                 self.0 = waiting;
-                let mut effects: Vec<SentEffect> = late.into_iter().map(|s| SentEffect::Failed(s.server, s.hidden)).collect();
+                let mut effects: Vec<SentEffect> = late.into_iter().map(|s| SentEffect::Failed(s.server, s.session, s.hidden)).collect();
                 effects.extend(self.next_due().map(SentEffect::WakeAt));
                 Effects::Many(effects)
             }
@@ -229,8 +233,8 @@ fn dispatch(host: &mut dyn SessionMenuHost, event: Event, tx: &mut Tx) {
                     if let Some(sessions) = h.sessions_mut() {
                         sessions.retain(|s| !ids.iter().any(|id| id == &s.id));
                     }
-                    h.on_sessions_hidden(&server, &ids);
                 });
+                host.on_sessions_hidden(&server, &ids, tx);
             }
             Effect::Defer { server, session, hidden } => {
                 host.offer_delete_undo(opencode_i18n::t!("rune.undo.sessionDeleted"), server, session, hidden);
@@ -251,21 +255,26 @@ pub fn send_delete(host: &mut dyn SessionMenuHost, server: ServerKey, session: S
 }
 
 /// Undo on a delete's toast: its sessions are listed again, nothing sent.
-pub fn undelete(host: &mut dyn SessionMenuHost, server: &ServerKey, hidden: Vec<SessionInfo>) {
-    let _ = on_server(host, server, |h| unhide(h, server, hidden));
+pub fn undelete(host: &mut dyn SessionMenuHost, server: &ServerKey, session: &str, hidden: Vec<SessionInfo>, tx: &mut Tx) {
+    unhide(host, server, session, hidden, tx);
 }
 
-fn unhide(host: &mut dyn SessionMenuHost, server: &ServerKey, hidden: Vec<SessionInfo>) {
-    if hidden.is_empty() {
-        return;
-    }
-    let missing: Vec<SessionInfo> = hidden.into_iter().filter(|h| host.session(&h.id).is_none()).collect();
-    if !missing.is_empty()
-        && let Some(sessions) = host.sessions_mut()
+fn unhide(host: &mut dyn SessionMenuHost, server: &ServerKey, session: &str, hidden: Vec<SessionInfo>, tx: &mut Tx) {
+    if on_server(host, server, |h| {
+        if hidden.is_empty() {
+            return;
+        }
+        let missing: Vec<SessionInfo> = hidden.iter().filter(|s| h.session(&s.id).is_none()).cloned().collect();
+        if !missing.is_empty()
+            && let Some(sessions) = h.sessions_mut()
+        {
+            sessions.extend(missing);
+        }
+    })
+    .is_some()
     {
-        sessions.extend(missing);
+        host.on_sessions_unhidden(server, session, &hidden, tx);
     }
-    host.on_sessions_unhidden(server);
 }
 
 /// Runs `event` through the deletes sent and carries out what it asks.
@@ -281,12 +290,12 @@ pub(crate) fn sent_event(host: &mut dyn SessionMenuHost, event: SentEvent, why: 
                     if let Some(sessions) = h.sessions_mut() {
                         sessions.retain(|s| !gone.iter().any(|id| id == &s.id));
                     }
-                    h.on_sessions_removed(&server, &gone, tx);
                 });
+                host.on_sessions_removed(&server, &gone, tx);
             }
-            SentEffect::Failed(server, hidden) => {
+            SentEffect::Failed(server, session, hidden) => {
                 tx.instant();
-                let _ = on_server(host, &server, |h| unhide(h, &server, hidden));
+                unhide(host, &server, &session, hidden, tx);
                 // A refusal with the server's words has its own toast (`from_server`, in
                 // `session_write_replied`).
                 if why.is_empty() {
