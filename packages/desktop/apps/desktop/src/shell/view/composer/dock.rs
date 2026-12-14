@@ -397,7 +397,7 @@ pub(in crate::shell::view) fn composer_dock_hash(
         _ => (None, false),
     };
     let missing = !is_child && crate::location_missing::replaces_composer(s);
-    let free_limited = !is_child && !missing && crate::free_limit::replaces_composer(s);
+    let free_limited = !is_child && !missing && crate::free_limit::shown(s);
     // Only child/subagent docks (`SubagentBar`) and missing-location cards depend on per-session
     // `session_chrome_stamp` (`id`/`title`/`dir`); normal root sessions feed their visible
     // composer dependencies via `composer_body_hash` so clean-to-clean tab switches hit cache.
@@ -419,7 +419,7 @@ pub(in crate::shell::view) fn composer_dock_hash(
         })
         .flatten();
     let pending_stamp = pending_requests_stamp(s);
-    let chrome_stamp = (!is_child && !missing && !free_limited)
+    let chrome_stamp = (!is_child && !missing)
         .then(|| composer_chrome_stamp_hash(s));
     let body_hash = chrome_stamp.map(|cs| composer_body_hash(s, p, pending_stamp, cs));
     // `composer_body_hash` already reads and hashes `selected.model`, `presets`, and
@@ -501,8 +501,6 @@ pub(in crate::shell::view) fn composer_dock_with(
             };
             let body = if missing {
                 crate::location_missing::panel(s, p)
-            } else if free_limited {
-                crate::free_limit::panel(s, p)
             } else if let Some(slot) = s.kernel.slots.try_untracked(&COMPOSER_EDITOR_REGION) {
                 col()
                     .key("composer-body")
@@ -542,6 +540,7 @@ pub(in crate::shell::view) fn composer_dock_with(
                 .pb(super::super::DOCK_SIDE)
                 .children(queue)
                 .children(go_tray)
+                .children(free_limited.then(|| crate::free_limit::panel(s, p).mb(8.0)))
                 .child(body)
         };
         col().transition(Transition::none()).w_full().child(inner)
