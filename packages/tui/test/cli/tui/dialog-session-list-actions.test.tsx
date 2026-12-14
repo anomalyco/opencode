@@ -40,7 +40,13 @@ function session(id: string, title: string, updated: number) {
 async function renderSessionList(
   sessions: ReturnType<typeof session>[],
   handler?: FetchHandler,
-  options: { current?: string; running?: string[]; newDesigns?: boolean } = {},
+  options: {
+    current?: string
+    running?: string[]
+    newDesigns?: boolean
+    pinned?: string[]
+    scope?: "cwd" | "global"
+  } = {},
 ) {
   const events = createEventStream()
   const calls = createFetch(async (url, request) => {
@@ -56,6 +62,8 @@ async function renderSessionList(
     return json({ data: sessions, cursor: {} })
   }, events)
   const temporary = await tmpdir()
+  if (options.pinned)
+    await Bun.write(path.join(temporary.path, "session.json"), JSON.stringify({ pinned: options.pinned }))
   let storage!: ReturnType<typeof useStorage>
   let local!: ReturnType<typeof useLocal>
   let theme!: ReturnType<typeof useTheme>
@@ -77,7 +85,7 @@ async function renderSessionList(
             <ArgsProvider>
               <ConfigProvider
                 config={createTuiResolvedConfig({
-                  tabs: { mode: "off" },
+                  tabs: { mode: "off", ...(options.scope ? { scope: options.scope } : {}) },
                   animations: false,
                   experimental: { "new-designs": options.newDesigns ?? false },
                 })}
@@ -163,6 +171,49 @@ test("pin toggle keeps the cursor on the toggled session", async () => {
     if (Date.now() > deadline) throw new Error("the unpin was never saved")
     await Bun.sleep(10)
   }
+})
+
+test("all projects lists pins outside the loaded page with their quick-switch slot", async () => {
+  const now = Date.now()
+  // An old pin from another directory: the list query never returns it, only a lookup by ID does.
+  const old = { ...session("ses_old", "pinned-elsewhere", now - 1e9), location: { directory: "/elsewhere" } }
+  await using setup = await renderSessionList(
+    [session("ses_new", "session-new", now)],
+    async (url, request) =>
+      url.pathname === "/api/session/ses_old" && request.method === "GET" ? json({ data: old }) : undefined,
+    { pinned: ["ses_old"], scope: "global" },
+  )
+  const frame = await setup.app.waitForFrame((frame) => frame.includes("pinned-elsewhere"))
+  expect(frame.indexOf("Pinned")).toBeLessThan(frame.indexOf("pinned-elsewhere"))
+  expect(frame.indexOf("pinned-elsewhere")).toBeLessThan(frame.indexOf("session-new"))
+  expect(setup.local.session.slots()).toEqual(["ses_old"])
+})
+
+test("current directory lists only its own pins, including ones outside the loaded page", async () => {
+  const now = Date.now()
+  const pin = (id: string, title: string, subpath: string) => ({
+    ...session(id, title, now - 1e9),
+    subpath,
+    location: { directory: `/repo/${subpath}` },
+  })
+  const pins = [pin("ses_here", "pinned-here", "packages/tui"), pin("ses_there", "pinned-there", "packages/app")]
+  await using setup = await renderSessionList(
+    [session("ses_new", "session-new", now)],
+    async (url, request) => {
+      const found = pins.find((item) => url.pathname === `/api/session/${item.id}`)
+      return found && request.method === "GET" ? json({ data: found }) : undefined
+    },
+    { pinned: ["ses_there", "ses_here"], scope: "cwd" },
+  )
+  await setup.app.waitForFrame((frame) => frame.includes("session-new"))
+  // Both pins must be loaded, or hiding pinned-there would prove nothing.
+  while (setup.local.session.slots().length < 2) await Bun.sleep(10)
+  const frame = await setup.app.waitForFrame((frame) => frame.includes("pinned-here"))
+  expect(frame.indexOf("Pinned")).toBeLessThan(frame.indexOf("pinned-here"))
+  expect(frame).not.toContain("pinned-there")
+  // Slots stay global: ctrl+a shows the other pin with its number.
+  setup.app.mockInput.pressKey("a", { ctrl: true })
+  await setup.app.waitForFrame((frame) => frame.includes("pinned-there") && frame.includes("pinned-here"))
 })
 
 test("rename after arming delete prefills the session title", async () => {

@@ -543,6 +543,14 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         })
       }
 
+      // Pins outlive a run, but the data store only holds sessions seen in this one. Load them so their slots
+      // and Pinned rows exist before they are opened.
+      function load(sessionIDs: readonly string[]) {
+        for (const sessionID of sessionIDs) {
+          if (!data.session.get(sessionID)) void data.session.sync(sessionID).catch(() => {})
+        }
+      }
+
       readJson<unknown>(filePath)
         .then((x) => {
           if (!x || typeof x !== "object") return
@@ -557,6 +565,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         .finally(() => {
           setSessionStore("ready", true)
           if (state.pending) save()
+          load(sessionStore.pinned)
         })
 
       const slots = createMemo(() => {
@@ -605,6 +614,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
             setSessionStore("pinned", next)
             save()
           })
+          load([sessionID])
         },
         quickSwitch(slot: number) {
           const target = slots()[slot - 1]

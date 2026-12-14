@@ -64,14 +64,7 @@ export function DialogSessionList() {
         const exactID = parseSessionID(query)
         const [listed, exact] = await Promise.all([
           client.api.session.list({
-            ...(allProjects
-              ? {}
-              : current.project.id === Project.ID.global
-                ? { directory: current.directory }
-                : {
-                    project: current.project.id,
-                    subpath: path.relative(current.project.directory, current.directory).replaceAll("\\", "/"),
-                  }),
+            ...(allProjects ? {} : scopeFilter(current)),
             ...(query ? { search: query } : {}),
             limit: 50,
             order: "desc",
@@ -114,11 +107,7 @@ export function DialogSessionList() {
             (session.projectID === current?.project.id && session.location.directory === current.directory)),
       )
     if (!query) return sessions
-    return sessions.filter(
-      (session) =>
-        !session.parentID &&
-        (withTimestampedFallback(session).toLowerCase().includes(query) || session.id.toLowerCase().includes(query)),
-    )
+    return sessions.filter((session) => !session.parentID && matches(session, query))
   })
   const sessions = createMemo(() => {
     const query = filter().trim()
@@ -169,8 +158,22 @@ export function DialogSessionList() {
         .filter(visible)
         .map((session) => [session.id, session]),
     )
-    const pinned = sessionTabs.enabled() ? [] : local.session.pinned().filter((sessionID) => sessionMap.has(sessionID))
-    const pinnedSet = new Set(pinned)
+    // Pins in scope are listed even when they fall outside the 50-session page. A pin the query did not return comes
+    // from the data store, which loads every pin, and goes through the same scope and search checks.
+    const query = filter().trim().toLowerCase()
+    const current = data.location.info(pickerLocation())
+    const scope = allProjects() || !current ? undefined : scopeFilter(current)
+    const pinned = sessionTabs.enabled()
+      ? []
+      : local.session.pinned().flatMap((sessionID) => {
+          const listed = sessionMap.get(sessionID)
+          if (listed) return [listed]
+          const session = data.session.get(sessionID)
+          if (!session || session.parentID || session.time.archived !== undefined) return []
+          if (scope && !inScope(session, scope)) return []
+          return !query || matches(session, query) ? [session] : []
+        })
+    const pinnedSet = new Set(pinned.map((session) => session.id))
     const slotByID = new Map(local.session.slots().map((sessionID, index) => [sessionID, index + 1]))
 
     const option = (session: SessionInfo, category: string) => {
@@ -212,7 +215,7 @@ export function DialogSessionList() {
         return option(session, date === today ? "Today" : date)
       })
 
-    return [...pinned.map((sessionID) => option(sessionMap.get(sessionID)!, "Pinned")), ...remaining]
+    return [...pinned.map((session) => option(session, "Pinned")), ...remaining]
   })
 
   onMount(() => dialog.setSize("large"))
@@ -326,6 +329,26 @@ export function DialogSessionList() {
       ]}
     />
   )
+}
+
+type Scope = { directory: string } | { project: string; subpath: string }
+
+// The "current directory" list filter, sent to the server and applied to pins the server did not return.
+function scopeFilter(current: { directory: string; project: { id: string; directory: string } }): Scope {
+  if (current.project.id === Project.ID.global) return { directory: current.directory }
+  return {
+    project: current.project.id,
+    subpath: path.relative(current.project.directory, current.directory).replaceAll("\\", "/"),
+  }
+}
+
+function inScope(session: SessionInfo, scope: Scope) {
+  if ("directory" in scope) return session.location.directory === scope.directory
+  return session.projectID === scope.project && (session.subpath ?? "") === scope.subpath
+}
+
+function matches(session: SessionInfo, query: string) {
+  return withTimestampedFallback(session).toLowerCase().includes(query) || session.id.toLowerCase().includes(query)
 }
 
 function quickSwitchRange(first: string, last: string) {
