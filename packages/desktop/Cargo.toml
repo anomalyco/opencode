@@ -95,7 +95,7 @@ rune-perf-monitor = { git = "https://github.com/anomalyco/rune", rev = "9117c909
 rune-register = { git = "https://github.com/anomalyco/rune", rev = "9117c909d0e3fbd93c59c6f8112271184a099ba5" }
 rune-psychoscript = { git = "https://github.com/anomalyco/rune", rev = "9117c909d0e3fbd93c59c6f8112271184a099ba5" }
 rune-update = { git = "https://github.com/anomalyco/rune", rev = "9117c909d0e3fbd93c59c6f8112271184a099ba5", default-features = false }
-base64 = "0.22"
+base64 = "0.23"
 polling = "3.11"
 rustc-hash = "2"
 # Objects keep their keys in the order they arrive, as JavaScript's do: a tool's arguments list as

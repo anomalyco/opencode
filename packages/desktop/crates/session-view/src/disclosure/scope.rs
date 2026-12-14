@@ -36,11 +36,24 @@ pub(super) struct SessionScope {
     owners: HashMap<String, Owner>,
     session_revs: HashMap<String, u64>,
     global_rev: u64,
+    all_rev: u64,
 }
 
 impl SessionScope {
     #[inline]
+    pub(super) fn note_mutation(&mut self) {
+        self.all_rev = self.all_rev.wrapping_add(1);
+    }
+
+    #[inline]
+    fn bump_global(&mut self) {
+        self.global_rev = self.global_rev.wrapping_add(1);
+        self.note_mutation();
+    }
+
+    #[inline]
     fn bump_session(&mut self, sid: &str) {
+        self.note_mutation();
         if let Some(rev) = self.session_revs.get_mut(sid) {
             *rev = rev.wrapping_add(1);
         } else {
@@ -55,16 +68,12 @@ impl SessionScope {
                 if removed {
                     match self.owners.remove(key) {
                         Some(Owner::Single(prev)) if prev != sid => self.bump_session(&prev),
-                        Some(Owner::Shared) => {
-                            self.global_rev = self.global_rev.wrapping_add(1);
-                        }
+                        Some(Owner::Shared) => self.bump_global(),
                         _ => {}
                     }
                 } else {
                     match self.owners.get_mut(key) {
-                        Some(Owner::Shared) => {
-                            self.global_rev = self.global_rev.wrapping_add(1);
-                        }
+                        Some(Owner::Shared) => self.bump_global(),
                         Some(owner) => {
                             if matches!(owner, Owner::Single(prev) if prev != sid)
                                 && let Owner::Single(old) = std::mem::replace(owner, Owner::Shared)
@@ -86,16 +95,14 @@ impl SessionScope {
                 };
                 match owner {
                     Some(Owner::Single(sid)) => self.bump_session(&sid),
-                    Some(Owner::Shared) | None => {
-                        self.global_rev = self.global_rev.wrapping_add(1);
-                    }
+                    Some(Owner::Shared) | None => self.bump_global(),
                 }
             }
         }
     }
 
     pub(super) fn note_global(&mut self) {
-        self.global_rev = self.global_rev.wrapping_add(1);
+        self.bump_global();
     }
 
     pub(super) fn retain_removed(&mut self, session: Option<&str>, removed: &[String]) {
@@ -107,12 +114,17 @@ impl SessionScope {
     pub(super) fn clear(&mut self) {
         self.owners.clear();
         self.session_revs.clear();
-        self.global_rev = self.global_rev.wrapping_add(1);
+        self.bump_global();
     }
 
     #[inline]
     pub(super) fn stamp(&self, session: &str) -> (u64, u64) {
         (self.global_rev, self.session_revs.get(session).copied().unwrap_or(0))
+    }
+
+    #[inline]
+    pub(super) fn mutation_rev(&self) -> u64 {
+        self.all_rev
     }
 
     #[inline]
@@ -181,7 +193,9 @@ impl SessionScope {
             return false;
         }
         if shared_changed {
-            self.global_rev = self.global_rev.wrapping_add(1);
+            self.bump_global();
+        } else {
+            self.note_mutation();
         }
         if !snapped_masks.is_empty() {
             let mut store = masks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
