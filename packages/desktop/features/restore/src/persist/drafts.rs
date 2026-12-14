@@ -54,7 +54,7 @@ pub(super) fn drafts_now(host: &dyn RestoreHost) -> HashMap<String, String> {
                 r.blobs.pending_for(&k),
                 r.blobs.unhydrated_for(&k),
             )?;
-            Some((draft_tab_key_for(host, &owner, &k).encode(), v))
+            Some((tab_key_for_server(owner, &k).encode(), v))
         })
         .collect();
     for (server, k) in parked::parked_attachment_keys(host.window_id()) {
@@ -86,23 +86,20 @@ pub fn draft_document_of(host: &dyn RestoreHost, key: &str) -> Option<String> {
     (!id.is_empty()).then(|| opencode_storage::draft_document(id, &draft_tab_key(host, key).encode()))
 }
 
-/// The tab key draft `key` is kept under: a draft tab's, or its session's on its server.
+/// The tab key draft `key` is kept under: a draft tab's, or its session's on the active server.
 pub fn draft_tab_key(host: &dyn RestoreHost, key: &str) -> TabKey {
-    draft_tab_key_for(host, &host.current_server(), key)
+    if key.starts_with("draft_") {
+        return TabKey::draft(key);
+    }
+    let server = match host.route() {
+        RestoreRoute::Session { server, id } if id == key => server,
+        _ => host.active_server(),
+    };
+    TabKey::session(server, key)
 }
 
 fn tab_key_for_server(server: opencode_kit::servers::ServerKey, key: &str) -> TabKey {
     if key.starts_with("draft_") { TabKey::draft(key) } else { TabKey::session(server, key) }
-}
-
-fn draft_tab_key_for(host: &dyn RestoreHost, fallback_server: &opencode_kit::servers::ServerKey, key: &str) -> TabKey {
-    if let Some(tab_key) = host.tab_key_by_id(key) { return tab_key; }
-    if key.starts_with("draft_") { return TabKey::draft(key); }
-    let server = match host.route() {
-        RestoreRoute::Session { server, id } if id == key => server,
-        _ => fallback_server.clone(),
-    };
-    TabKey::session(server, key)
 }
 
 fn clear_persisted_draft(host: &mut dyn RestoreHost, tab: &TabKey) {
