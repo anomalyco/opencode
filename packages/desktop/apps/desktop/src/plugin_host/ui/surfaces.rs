@@ -199,11 +199,7 @@ pub(crate) fn hash_dep_scoped(app: &App, plugins: &crate::plugin_host::PluginHos
 fn hash_dep_unprobed(app: &App, plugins: &crate::plugin_host::PluginHost, dep: &cx::Dep, h: &mut impl Hasher) {
     match dep {
         cx::Dep::Resource(plugin, path) => plugins.half(plugin).and_then(|half| half.resources.borrow().get(path).map(|r| r.ticket.generation())).hash(h),
-        cx::Dep::Editor(plugin, index) => {
-            let mut eh = std::hash::DefaultHasher::new();
-            plugins.editors.borrow().iter().find(|((p, idx), _)| p.as_str() == plugin.as_ref() && *idx == *index).map(|(_, e)| e).hash(&mut eh);
-            (eh.finish() >> 11).hash(h);
-        }
+        cx::Dep::Editor(plugin, index) => plugins.editors.borrow().version(plugin, *index).hash(h),
         cx::Dep::Popover(plugin, id) => plugins.overlay.popover_open(plugin, id).hash(h),
         cx::Dep::Flyout(plugin) => plugins.overlay.flyout_row(plugin).hash(h),
         cx::Dep::Dialog(plugin, id) => plugins.dialog.as_ref().is_some_and(|o| *o.plugin == **plugin && o.id == *id).hash(h),

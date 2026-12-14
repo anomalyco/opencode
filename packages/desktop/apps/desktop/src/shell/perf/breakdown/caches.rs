@@ -53,6 +53,12 @@ pub(super) fn collect(app: &App, push: &mut impl FnMut(&'static str, usize)) {
     );
     push("app.files.tree_tls", crate::files::tree_scroll_tls_bytes());
     push("app.sidebar.recent_cache", crate::view::sidebar::recent::cache_bytes());
+    push(
+        "app.sidebar.age_regions",
+        slots
+            .try_untracked(&crate::shell::view::inbox::AGE_REGIONS)
+            .map_or(0, |r| r.estimated_bytes()),
+    );
     push("app.code_view.band_keys", opencode_code_view::band_keys_bytes());
     push(
         "app.prompts.history",
@@ -170,13 +176,17 @@ pub(super) fn half_tables_bytes(
         ));
     }
     if let Ok(signals) = half.signals.try_borrow() {
-        tables = tables.saturating_add(
-            signals
-                .len()
-                .saturating_mul(size_of::<((u64, String), rune_psychoscript::JsVal)>().saturating_mul(2)),
-        );
-        for (_, name) in signals.keys() {
-            tables = tables.saturating_add(name.capacity());
+        tables = tables.saturating_add(table_bytes::<
+            u64,
+            rustc_hash::FxHashMap<String, rune_psychoscript::JsVal>,
+        >(signals.capacity()));
+        for vm_signals in signals.values() {
+            tables = tables.saturating_add(table_bytes::<String, rune_psychoscript::JsVal>(
+                vm_signals.capacity(),
+            ));
+            for name in vm_signals.keys() {
+                tables = tables.saturating_add(name.capacity());
+            }
         }
     }
     if let Ok(fire) = half.fire.try_borrow() {
@@ -228,12 +238,7 @@ pub(super) fn half_tables_bytes(
 pub(super) fn plugin_editors_and_events_bytes(plugins: &crate::plugin_host::PluginHost) -> usize {
     let mut total = plugins.titlebar_focus.as_ref().map_or(0, String::capacity);
     if let Ok(editors) = plugins.editors.try_borrow() {
-        total = total.saturating_add(table_bytes::<(String, usize), rune::TextEdit>(editors.capacity()));
-        for ((plugin, _), ed) in editors.iter() {
-            total = total
-                .saturating_add(plugin.capacity())
-                .saturating_add(ed.text.capacity());
-        }
+        total = total.saturating_add(editors.estimated_bytes());
     }
     if let Ok(reqs) = plugins.pending_requests.try_borrow() {
         total = total.saturating_add(vec_bytes(&reqs));

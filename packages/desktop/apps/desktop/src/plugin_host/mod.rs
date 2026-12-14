@@ -451,7 +451,7 @@ fn notify_picker_inner(app: &mut App, kind: crate::pickers::Kind, only_new: bool
         if only_new && already_running.contains(&app.plugins.list[i].manifest.id) {
             continue;
         }
-        let has_signal = app.plugins.list[i].half.signals.borrow().contains_key(&(vm, SIGNAL.to_owned()));
+        let has_signal = app.plugins.list[i].half.has_signal(vm, SIGNAL);
         if !has_signal {
             continue;
         }
@@ -548,9 +548,7 @@ pub fn server_event(app: &mut App, ty: &str, data: &std::sync::Arc<serde_json::V
 
 /// Every plugin field gives up the keyboard (the side region switched tabs).
 pub fn blur_fields(app: &mut App) {
-    for edit in app.plugins.editors.get_mut().values_mut() {
-        edit.focused = false;
-    }
+    app.plugins.editors.get_mut().blur_all();
 }
 
 /// Whether a plugin's field has the keyboard.

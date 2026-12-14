@@ -10,6 +10,10 @@ use crate::App;
 use crate::plugin_host::{cx, services};
 use crate::shell::perf::spans;
 
+const KEY_EVENT_TYPE: services::Key = services::Key::new("type");
+const KEY_EVENT_DATA: services::Key = services::Key::new("data");
+const KEY_EVENT_SERVER_ID: services::Key = services::Key::new("serverId");
+
 pub(super) fn fire_disposing(
     app: &App,
     half: &plugin::Half,
@@ -17,7 +21,7 @@ pub(super) fn fire_disposing(
     reason: opencode_plugin_spec::DisposeReason,
 ) {
     let Some(vm) = script.vm_id() else { return };
-    let Some(signal) = half.signals.borrow().get(&(vm, "ctx.Disposing".to_owned())).cloned() else {
+    let Some(signal) = half.signal(vm, "ctx.Disposing") else {
         return;
     };
     let reason_str = reason.as_str();
@@ -79,7 +83,7 @@ fn fire_value(app: &App, i: usize, signal: JsVal, args: Data) -> bool {
 pub fn fire_named(app: &App, i: usize, name: &str, payload: Data) -> bool {
     let p = &app.plugins.list[i];
     let Some(vm) = p.script().and_then(Script::vm_id) else { return false };
-    let Some(signal) = p.half.signals.borrow().get(&(vm, name.to_owned())).cloned() else {
+    let Some(signal) = p.half.signal(vm, name) else {
         return false;
     };
     fire_value(app, i, signal, payload)
@@ -164,12 +168,18 @@ pub(super) fn dispatch_vm_work(
                     .map(|(_, _, _, s)| s.clone())
                     .collect();
                 for signal in listeners {
-                    let event = services::map([
-                        ("type", Data::String(ty.clone())),
-                        ("data", services::json_to_data(data)),
-                        ("serverId", Data::String(srv.clone())),
-                    ]);
-                    ran |= fire_value(app, i, signal, Data::List(vec![event]));
+                    ran |= fire_with_args(app, i, signal, |hctx, vals| {
+                        let event = hctx.new_object(3);
+                        let ty_val = hctx.new_str(ty);
+                        hctx.obj_set(event, KEY_EVENT_TYPE, ty_val);
+                        if !data.is_null() {
+                            let data_val = services::json_to_val(hctx, data);
+                            hctx.obj_set(event, KEY_EVENT_DATA, data_val);
+                        }
+                        let srv_val = hctx.new_str(srv);
+                        hctx.obj_set(event, KEY_EVENT_SERVER_ID, srv_val);
+                        vals.push(event);
+                    });
                 }
             }
         }
@@ -201,7 +211,7 @@ pub(super) fn dispatch_vm_work(
                 );
             }
         }
-        if run_watches || (ran && !half.signals.borrow().is_empty()) {
+        if run_watches || (ran && half.signals.borrow().contains_key(&vm)) {
             ran |= services::fire_watched(app, i, vm);
         }
         ran

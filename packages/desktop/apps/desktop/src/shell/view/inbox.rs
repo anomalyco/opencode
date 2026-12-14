@@ -53,7 +53,7 @@ pub(crate) fn inbox(s: &App, p: &Pal, inset: (f32, f32)) -> El {
             row().key("inbox-loading").w_full().padding(8.0).justify_center().child(rune_kit::Loader::new().build(&crate::palette::kit(p))),
         );
     }
-    begin_age_region_pass();
+    begin_age_region_pass(s);
     let InboxSnapshot { order, ui, drafts, items, epoch } = InboxSnapshot::of(s);
     // Only the rows in sight are built (a virtual list), whatever Show more shows: each row is
     // its session, and its card reads the session as it stands. The rows' places stand as the
@@ -585,7 +585,7 @@ fn card(
         }
         if let Some(since) = e.since.filter(|_| live_age) {
             end = end.child(working_age_leaf(
-                rune::Tracked::id(&s.window),
+                s,
                 in_shelf,
                 &key,
                 since,
@@ -639,54 +639,117 @@ fn card(
     })
 }
 
+/// Hard upper bound on per-window working-age retained regions so large workspaces cannot grow
+/// the cache without limit.
+const MAX_AGE_REGIONS: usize = 128;
+
 #[derive(Default)]
-struct AgeRegions {
+struct AgeRegionsInner {
     pass: u64,
-    entries: std::collections::HashMap<(u64, bool, String), (rune::RetainedRegion, u64)>,
+    /// Per-placement (`0 = list`, `1 = shelf`) retained working-age leaves keyed by session id.
+    entries: [rustc_hash::FxHashMap<String, (rune::RetainedRegion, u64)>; 2],
 }
 
-thread_local! {
-    static WORKING_AGE_REGIONS: std::cell::RefCell<AgeRegions> =
-        std::cell::RefCell::new(AgeRegions::default());
-}
+impl AgeRegionsInner {
+    fn len(&self) -> usize {
+        self.entries[0].len() + self.entries[1].len()
+    }
 
-/// Advances the per-pass generation and sweeps unmounted `RetainedRegion` handles (including dead
-/// windows) once they have gone unseen for at least one full inbox pass.
-fn begin_age_region_pass() {
-    WORKING_AGE_REGIONS.with_borrow_mut(|state| {
-        state.pass = state.pass.wrapping_add(1);
-        let pass = state.pass;
-        if state.entries.len() > 32 {
-            state.entries.retain(|_, (region, last_seen)| {
-                region.is_mounted() || pass.wrapping_sub(*last_seen) <= 1
+    fn prune_unmounted(&mut self, max_age: u64) {
+        let pass = self.pass;
+        for map in &mut self.entries {
+            map.retain(|_, (region, last_seen)| {
+                region.is_mounted() || pass.wrapping_sub(*last_seen) <= max_age
             });
         }
-    });
+    }
+
+    fn enforce_cap(&mut self, max_len: usize) {
+        if self.len() <= max_len {
+            return;
+        }
+        self.prune_unmounted(0);
+        while self.len() > max_len {
+            let victim = self
+                .entries
+                .iter()
+                .enumerate()
+                .flat_map(|(slot, map)| {
+                    map.iter().map(move |(k, (region, last_seen))| {
+                        (region.is_mounted(), *last_seen, slot, k)
+                    })
+                })
+                .min_by_key(|&(mounted, last_seen, _, _)| (mounted, last_seen))
+                .map(|(_, _, slot, k)| (slot, k.clone()));
+            let Some((slot, key)) = victim else { break };
+            self.entries[slot].remove(&key);
+        }
+    }
+}
+
+/// Per-window working-age [`rune::RetainedRegion`] cache stored in [`opencode_kernel::StateSlots`]
+/// so closed windows release their entries automatically.
+#[derive(Default)]
+pub(crate) struct AgeRegions(std::cell::RefCell<AgeRegionsInner>);
+
+impl AgeRegions {
+    /// Sweeps unmounted working-age regions and shrinks slack table capacity during reclaim.
+    pub(crate) fn trim(&self) {
+        let Ok(mut state) = self.0.try_borrow_mut() else { return };
+        for map in &mut state.entries {
+            map.retain(|_, (region, _)| region.is_mounted());
+            map.shrink_to_fit();
+        }
+    }
+
+    /// Owned heap bytes retained by this window's working-age region cache.
+    #[cfg(feature = "perf-monitor")]
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        let Ok(state) = self.0.try_borrow() else { return 0 };
+        state.entries.iter().fold(0usize, |acc, map| {
+            let table = map
+                .capacity()
+                .saturating_mul(size_of::<String>() + size_of::<(rune::RetainedRegion, u64)>() + 1);
+            let keys = map.keys().fold(0usize, |kacc, k| kacc.saturating_add(k.capacity()));
+            acc.saturating_add(table).saturating_add(keys)
+        })
+    }
+}
+
+/// Static slot handle registering per-window [`AgeRegions`] in `kernel::build`.
+pub(crate) static AGE_REGIONS: opencode_kernel::Slot<AgeRegions> = opencode_kernel::Slot::new();
+
+/// Advances the per-pass generation, sweeps unmounted [`rune::RetainedRegion`] handles every pass,
+/// and enforces [`MAX_AGE_REGIONS`].
+fn begin_age_region_pass(s: &App) {
+    let Some(slot) = s.kernel.slots.try_untracked(&AGE_REGIONS) else { return };
+    let mut state = slot.0.borrow_mut();
+    state.pass = state.pass.wrapping_add(1);
+    state.prune_unmounted(1);
+    state.enforce_cap(MAX_AGE_REGIONS);
 }
 
 /// Isolated 1 Hz working-age leaf (`< 60 s`) backed by a per-window `RetainedRegion` so reading
 /// `NOW_SECOND` never propagates into `card`, `"sidebar-list"`, or `"sidebar-contents"`. Disarms
 /// its 1 Hz subscription right at the exact 60-second boundary without jumping backwards.
 fn working_age_leaf(
-    window_id: u64,
+    s: &App,
     in_shelf: bool,
     key: &str,
     since: i64,
     faint: Color,
     locale: &'static str,
 ) -> El {
-    WORKING_AGE_REGIONS.with_borrow_mut(|state| {
-        let pass = state.pass;
-        if state.entries.len() > 64 {
-            state.entries.retain(|_, (region, last_seen)| {
-                region.is_mounted() || pass.wrapping_sub(*last_seen) <= 1
-            });
-        }
-        let (region, last_seen) = state
-            .entries
-            .entry((window_id, in_shelf, key.to_owned()))
-            .or_insert_with(|| (rune::RetainedRegion::new(), pass));
-        *last_seen = pass;
+    let Some(slot) = s.kernel.slots.try_untracked(&AGE_REGIONS) else {
+        let now = s.now_second_ms();
+        return el()
+            .key(format!("age-{key}"))
+            .child(text(age(InboxStatus::Working, Some(since), now).unwrap_or_default()).font(AGE).color(faint));
+    };
+    let mut state = slot.0.borrow_mut();
+    let pass = state.pass;
+    let bucket = usize::from(in_shelf);
+    let build = |region: &rune::RetainedRegion| {
         el().key(format!("age-{key}")).retained(region, move |s: &App, _cx: &mut rune::Cx<App>| {
             let cur_ms = *rune::Tracked::untracked(&s.now_ms);
             let now = if cur_ms.saturating_sub(since) >= 60_000 {
@@ -700,7 +763,18 @@ fn working_age_leaf(
                     .color(faint)
             })
         })
-    })
+    };
+    if let Some((region, last_seen)) = state.entries[bucket].get_mut(key) {
+        *last_seen = pass;
+        return build(region);
+    }
+    if state.len() >= MAX_AGE_REGIONS {
+        state.enforce_cap(MAX_AGE_REGIONS - 1);
+    }
+    let (region, _) = state.entries[bucket]
+        .entry(key.to_owned())
+        .or_insert_with(|| (rune::RetainedRegion::new(), pass));
+    build(region)
 }
 
 /// Desktop's `pin` glyph (`packages/ui/src/icons/catalog.ts`).
