@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "runtime")]
 use rune_update::win_install::{ProductSpec, folder_of};
 
 /// The app's executable in the install root.
@@ -18,8 +19,10 @@ pub const STABLE_ID: &str = "ai.opencode.desktop";
 pub const DEV_ID: &str = "ai.opencode.desktop.dev";
 pub const LOCAL_ID: &str = "ai.opencode.desktop.local";
 /// Internal single-instance lock namespace shared across upgrades.
+#[cfg(feature = "runtime")]
 pub(crate) const FAMILY: &str = "anomaly.opencode-rune";
 /// Pre-consolidation Windows Rune dev uninstall/registration ID, retained for migration.
+#[cfg(feature = "runtime")]
 pub(crate) const LEGACY_RUNE_ID: &str = "anomaly.opencode-rune";
 
 /// The release channel `channel` names when it is an app of its own beside dev's: `stable` or
@@ -41,6 +44,7 @@ pub fn default_name(channel: Option<&str>) -> &'static str {
     }
 }
 
+#[cfg(feature = "runtime")]
 fn default_id(channel: Option<&str>) -> &'static str {
     match channel {
         Some("stable") => STABLE_ID,
@@ -50,6 +54,7 @@ fn default_id(channel: Option<&str>) -> &'static str {
     }
 }
 
+#[cfg(feature = "runtime")]
 fn default_linux_id(channel: Option<&str>) -> &'static str {
     match channel {
         Some("stable") => STABLE_ID,
@@ -59,6 +64,7 @@ fn default_linux_id(channel: Option<&str>) -> &'static str {
     }
 }
 
+#[cfg(feature = "runtime")]
 fn default_scheme(channel: Option<&str>) -> &'static str {
     match channel {
         Some("stable" | "dev") => OPENCODE_SCHEME,
@@ -68,6 +74,7 @@ fn default_scheme(channel: Option<&str>) -> &'static str {
 }
 
 /// One build's identity: its name, its AppUserModelID and its own URL scheme.
+#[cfg(feature = "runtime")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Product {
     name: String,
@@ -78,6 +85,7 @@ pub struct Product {
     version: String,
 }
 
+#[cfg(feature = "runtime")]
 impl Product {
     /// The build's identity from its compile-time environment.
     pub fn from_build(

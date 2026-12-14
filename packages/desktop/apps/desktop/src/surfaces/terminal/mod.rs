@@ -2,7 +2,7 @@
 
 pub use opencode_feature_terminal_surface::*;
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub mod story;
 
 use std::path::PathBuf;

@@ -292,7 +292,7 @@ impl Feature<App> for DictationFeature {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod stories {
     //! The storybook's "Composer › Dictation", on the fake Hex.
 

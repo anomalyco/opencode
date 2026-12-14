@@ -2,7 +2,7 @@
 
 pub use opencode_feature_inbox::queue::*;
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod story;
 
 use std::cell::{Cell, RefCell};

@@ -2,7 +2,7 @@
 
 pub use opencode_feature_inbox::send_failed::*;
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) mod stories;
 
 use std::collections::HashMap;

@@ -475,6 +475,7 @@ mod enabled {
         }
 
         /// [`stage`] for a story that only plays.
+        #[cfg(feature = "stories")]
         pub(crate) fn watch(s: &mut App, view: fn(&App, &Pal) -> El) {
             *s.fixture_run.stage = Some(Stage { view, watch: true });
         }
@@ -502,6 +503,7 @@ mod enabled {
             frame(p, "story-history").h_full().max_h(680.0).child(super::super::shell::history::view(s, p))
         }
 
+        #[cfg(feature = "stories")]
         pub(crate) fn scroll_key(s: &App) -> String { format!("scroll-{}", sid(s)) }
 
         /// Plays a server event in the next poll.
@@ -709,8 +711,7 @@ pub use enabled::native::STORY_LIST;
 #[allow(unused_imports)]
 pub(crate) use enabled::native::{
     ROW_KNOBS, add_picture_reply, deliver_queued, emit, header_view, last_tool_group_key,
-    opening_view, ordered, prompt, queue, scroll_key, serve_pictures, session_view, stream_open,
-    watch,
+    opening_view, ordered, prompt, queue, serve_pictures, session_view, stream_open,
 };
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
-pub(crate) use enabled::native::{history_view, ticking_view};
+pub(crate) use enabled::native::{history_view, scroll_key, ticking_view, watch};

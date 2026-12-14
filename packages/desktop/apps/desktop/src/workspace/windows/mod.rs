@@ -31,7 +31,7 @@ mod settings_sync;
 pub mod store;
 pub mod taskbar;
 pub mod tear;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) mod tear_stories;
 
 pub use open::{new_window, open_settings_window};

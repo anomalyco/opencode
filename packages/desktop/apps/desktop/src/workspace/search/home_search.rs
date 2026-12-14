@@ -251,7 +251,7 @@ impl App {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod story {
     use rune::{El, Key, KeyEvent, Play, TextEdit, col};
     use session_view::palette::Pal;

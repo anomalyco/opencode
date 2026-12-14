@@ -28,10 +28,13 @@ pub(crate) mod location_card;
 pub(crate) mod move_recovery;
 pub(crate) mod inbox;
 mod narrow;
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod narrow_story;
 mod palette_sync;
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod peek_story;
 mod regions;
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod rhythm_stories;
 mod safe_area;
 mod session;

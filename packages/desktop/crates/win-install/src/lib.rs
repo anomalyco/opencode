@@ -4,16 +4,18 @@
 #![deny(unsafe_code)]
 
 mod product;
-#[cfg(target_os = "windows")]
+#[cfg(feature = "resources")]
+pub mod resources;
+#[cfg(all(feature = "runtime", target_os = "windows"))]
 mod win;
 
+#[cfg(feature = "runtime")]
+pub use product::Product;
 pub use product::{
-    DEV_ID, DLL, EXE, HOMEPAGE, LOCAL_ID, OPENCODE_SCHEME, PUBLISHER, Product, STABLE_ID,
-    default_name, side_by_side,
+    DEV_ID, DLL, EXE, HOMEPAGE, LOCAL_ID, OPENCODE_SCHEME, PUBLISHER, STABLE_ID, default_name,
+    side_by_side,
 };
-#[cfg(feature = "resources")]
-pub use rune_update::win_install::resources;
-#[cfg(target_os = "windows")]
+#[cfg(all(feature = "runtime", target_os = "windows"))]
 pub use win::{
     Identity, InstallLocation, LEGACY_READY_GRACE, RECEIPT, ReadyOwner, ReadySweepContext,
     StageReceipt, bundle_version, clear_stage_receipt, close_running, default_root, documents,

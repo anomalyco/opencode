@@ -170,7 +170,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Network
 
 [build-dependencies]
 # The exe's icon, version and manifest resources on Windows.
-win-install = { path = "../../crates/win-install", features = ["resources"] }
+win-install = { path = "../../crates/win-install", default-features = false, features = ["resources"] }
 # Built-in plugin manifest types + TOML parser for emitting wasm32 JSON manifests at build time.
 opencode-plugin-spec = { path = "../../crates/opencode-plugin-spec" }
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "serde"] }
