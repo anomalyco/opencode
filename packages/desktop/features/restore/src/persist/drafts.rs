@@ -6,7 +6,7 @@ use opencode_kit::servers::TabKey;
 use opencode_runtime::composer_mode::Mode;
 
 use crate::draft_stamp::drafts_stamp;
-use crate::state::{ActiveDraftKey, DraftPersistDebounce, digest_str};
+use crate::state::{ActiveDraftKey, digest_str};
 use crate::{RestoreHost, RestoreRoute, doc, draft_doc, parked, undo};
 
 fn encode_shown_draft(host: &dyn RestoreHost, k: &str) -> Option<String> {
@@ -127,33 +127,51 @@ pub(super) fn sync_all_drafts(host: &mut dyn RestoreHost) {
 /// `(tabs, route, checkout)` and `shown` stay unchanged, avoiding O(tabs) scans and key formatting
 /// on every keystroke.
 pub(super) fn sync_active_draft(host: &mut dyn RestoreHost, key_ver: (u64, u64, u64)) {
-    let hit = {
-        let r = host.restore();
-        let Some(k) = r.shown.as_deref() else { return };
-        r.active_draft_key.borrow().as_ref().is_some_and(|c| c.ver == key_ver && c.shown == k)
-    };
-    if !hit {
+    sync_active_draft_for(host, key_ver, None);
+}
+
+fn sync_active_draft_for(
+    host: &mut dyn RestoreHost,
+    key_ver: (u64, u64, u64),
+    server_override: Option<&opencode_kit::servers::ServerKey>,
+) {
+    let target = if let Some(srv) = server_override {
         let Some(k) = host.restore().shown.clone() else { return };
-        let tab = draft_tab_key(host, &k);
+        let tab = tab_key_for_server(srv.clone(), &k);
         let encoded = tab.encode();
-        *host.restore().active_draft_key.borrow_mut() = Some(ActiveDraftKey { ver: key_ver, shown: k, tab, encoded });
-    }
-    let action = {
+        (k, tab, encoded)
+    } else {
+        let hit = {
+            let r = host.restore();
+            let Some(k) = r.shown.as_deref() else { return };
+            r.active_draft_key.borrow().as_ref().is_some_and(|c| c.ver == key_ver && c.shown == k)
+        };
+        if !hit {
+            let Some(k) = host.restore().shown.clone() else { return };
+            let tab = draft_tab_key(host, &k);
+            let encoded = tab.encode();
+            *host.restore().active_draft_key.borrow_mut() = Some(ActiveDraftKey { ver: key_ver, shown: k, tab, encoded });
+        }
         let r = host.restore();
         let cache = r.active_draft_key.borrow();
         let Some(entry) = cache.as_ref() else { return };
-        match encode_shown_draft(host, &entry.shown) {
+        (entry.shown.clone(), entry.tab.clone(), entry.encoded.clone())
+    };
+    let (shown_key, tab, encoded) = target;
+    let action = {
+        let r = host.restore();
+        match encode_shown_draft(host, &shown_key) {
             Some(draft) => {
                 let digest = digest_str(&draft);
-                (r.written.borrow().drafts.get(&entry.encoded) != Some(&digest))
-                    .then(|| (entry.tab.clone(), entry.encoded.clone(), Some((draft, digest))))
+                (r.written.borrow().drafts.get(&encoded) != Some(&digest))
+                    .then(|| (tab, encoded, Some((draft, digest))))
             }
             None => r
                 .written
                 .borrow()
                 .drafts
-                .contains_key(&entry.encoded)
-                .then(|| (entry.tab.clone(), entry.encoded.clone(), None)),
+                .contains_key(&encoded)
+                .then(|| (tab, encoded, None)),
         }
     };
     match action {
@@ -179,12 +197,13 @@ pub fn flush_pending_active_draft(host: &mut dyn RestoreHost) {
     if !host.restore().draft_debounce.get().is_pending() {
         return;
     }
-    DraftPersistDebounce::reset(&host.restore().draft_debounce);
+    let server = host.restore().pending_draft_server.borrow_mut().take();
+    host.restore().reset_draft_debounce();
     if !host.persists() {
         return;
     }
     let Some(v) = host.restore_versions() else { return };
-    sync_active_draft(host, (v.tabs, v.route, v.checkout));
+    sync_active_draft_for(host, (v.tabs, v.route, v.checkout), server.as_ref());
     let after = host.restore_versions().unwrap_or(v);
     let r = host.restore();
     if let Some(mut prev) = r.versions.get() {
@@ -203,7 +222,7 @@ pub fn flush_pending_active_draft(host: &mut dyn RestoreHost) {
 pub fn prepare_shown_draft_for_handoff(host: &dyn RestoreHost) -> Option<(String, String)> {
     let r = host.restore();
     let was_pending = r.draft_debounce.get().is_pending();
-    DraftPersistDebounce::reset(&r.draft_debounce);
+    r.reset_draft_debounce();
     let window_id = host.window_id();
     if window_id.is_empty() {
         return None;

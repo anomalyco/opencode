@@ -681,7 +681,7 @@ impl App {
     }
 
     pub(crate) fn show_draft(&mut self) -> bool {
-        let flush = !self.stage_active() && self.persists() && { let r = self.kernel.slots.untracked(&RESTORE); r.shown != draft_key(&self.route) && r.has_pending_draft_debounce() };
+        let flush = !self.stage_active() && self.persists() && { let r = self.kernel.slots.untracked(&RESTORE); r.has_pending_draft_debounce() && (r.shown != draft_key(&self.route) || r.pending_draft_server_differs(crate::servers::runtime::active(self))) };
         if flush { persist::flush_pending_active_draft(self); }
         let changed = show_draft(self);
         if changed { self.kernel.slots.untracked(&RESTORE).note_parked_drafts_changed(); }
