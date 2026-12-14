@@ -5,7 +5,7 @@ use rustc_hash::FxHashMap;
 
 use super::{
     FamilyRequest, HiddenMark, NavSession, Row, Section, SectionKind, SessionEntry,
-    Spec, SpecEntries, Status, SubagentMore, ViewInput,
+    Spec, SpecEntries, Status, SubagentView, ViewInput,
 };
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -64,7 +64,7 @@ pub(super) fn finish(
     settings: &NavigationSettings,
     requests: &FxHashMap<usize, FamilyRequest>,
     status_of: &dyn Fn(usize, &NavSession) -> Status,
-    make_session_row: &dyn Fn(&str, usize, usize, Vec<SubagentMore>) -> Row,
+    make_session_row: &dyn Fn(&str, SessionEntry) -> Row,
 ) -> (Section, bool) {
     let collapsible = item.heading.is_some();
     let collapsed = collapsible && input.collapsed.contains(&item.id);
@@ -111,12 +111,12 @@ pub(super) fn finish(
                         }
                     }
                 }
-                if !input.expanded_subagents.is_empty() {
+                if !input.subagents.is_empty() {
                     for (pos, e) in entries.iter().enumerate() {
                         if !keep[pos]
                             && let Some(ppos) = e.parent_pos
                             && keep[ppos]
-                            && input.expanded_subagents.contains(&*input.sessions[entries[ppos].idx].key)
+                            && entries[ppos].subagents == Some(SubagentView::All)
                         {
                             keep[pos] = true;
                         }
@@ -155,8 +155,14 @@ pub(super) fn finish(
                 !entries.is_empty()
             };
             let mut rows = Vec::with_capacity(kept_count);
-            for (pos, e) in entries.into_iter().enumerate() {
-                if keep[pos] { rows.push(make_session_row(&item.id, e.idx, e.depth, e.more)); }
+            for (pos, mut e) in entries.into_iter().enumerate() {
+                if keep[pos] {
+                    if collapsed {
+                        e.subagents = None;
+                        e.more.clear();
+                    }
+                    rows.push(make_session_row(&item.id, e));
+                }
             }
             (if collapsed { 0 } else { total - kept_count }, rows, hidden_mark, unread, read, running, in_window)
         }

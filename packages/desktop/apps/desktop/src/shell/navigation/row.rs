@@ -10,7 +10,7 @@ use rune::{Color, El, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
 use super::row_actions::{ArchiveAction, ROW_END_PAD, actions_clear, inline_actions, open_session_menu, visible_action_count};
-use super::view_model::{DraftRow, NavServer, Row, Section, SectionHeading, SessionRow, Status, SubagentMore};
+use super::view_model::{DraftRow, NavServer, Row, Section, SectionHeading, SessionRow, Status, SubagentAction, SubagentMore, SubagentView};
 use crate::App;
 use crate::session_menu::{Spot, Target};
 use crate::view::{INSTANT, UI, UI_MED};
@@ -132,6 +132,33 @@ fn render_draft_row(p: &Pal, d: &DraftRow, pos: usize, size: usize) -> El {
     })
 }
 
+const TOGGLE_SIZE: f32 = 20.0;
+
+fn subagent_toggle(p: &Pal, sr: &SessionRow, view: SubagentView, start: f32) -> El {
+    let key = sr.session.key.clone();
+    let name = t!("navigation.setting.subagents.title");
+    let label = if view.folded() { t!("navigation.section.expand", name = name) } else { t!("navigation.section.collapse", name = name) };
+    el().key(format!("nav-sub-toggle-{}", sr.uid()))
+        .role("button")
+        .label(label.clone())
+        .help(label)
+        .expanded(!view.folded())
+        .focusable(true)
+        .focus_inset(p)
+        .pin(Some(start), None, None, None)
+        .size(TOGGLE_SIZE, TOGGLE_SIZE)
+        .radius(4.0)
+        .center()
+        .hover(p.layer2)
+        .on_press(move |s: &mut App, tx: &mut Tx| {
+            tx.instant();
+            super::state_mut(s).change_subagents(&key, SubagentAction::ToggleBranch);
+        })
+        .child(icon(&ic::CHEVRON_DOWN, 14.0).color(p.icon_muted)
+            .icon_rotation(if view.folded() { -std::f32::consts::FRAC_PI_2 } else { 0.0 })
+            .mirror_in_rtl())
+}
+
 fn render_subagent_more(p: &Pal, nesting: Nesting, more: SubagentMore) -> El {
     let start = row_start(nesting, more.depth);
     let label = if more.expanded { t!("ui.common.showLess").to_owned() } else { t!("navigation.subagents.viewAll", count = more.count) };
@@ -145,8 +172,7 @@ fn render_subagent_more(p: &Pal, nesting: Nesting, more: SubagentMore) -> El {
                 .w_full().h(28.0).pl(start).pr(8.0).center_y().radius(6.0).hover(p.hover).focus_inset(p)
                 .on_press(move |s: &mut App, tx: &mut Tx| {
                     tx.instant();
-                    let expanded = &mut super::state_mut(s).expanded_subagents;
-                    if !expanded.remove(&parent_key) { expanded.insert(parent_key.clone()); }
+                    super::state_mut(s).change_subagents(&parent_key, SubagentAction::ToggleLimit);
                 })
                 .child(text(label).font(UI_MED).color(p.faint).truncate()),
         )
@@ -241,7 +267,7 @@ fn render_session_row(
             (&*info.key, &*info.uid, info.server.as_str(), info.id.as_str(), info.parent_id.as_deref(), &*info.title),
             (&*info.directory, info.project_id.as_deref(), &*info.project_name, project_key, info.branch.as_deref(), info.detached, info.worktree.as_deref()),
             (info.running_children, info.status, info.activity, info.archived, info.hidden),
-            (sr.status, sr.depth, sr.pinned, sr.selected, sr.archived, sr.hidden_until_reply, ArchiveAction::for_row(sr)),
+            (sr.status, sr.depth, sr.subagents, sr.pinned, sr.selected, sr.archived, sr.hidden_until_reply, ArchiveAction::for_row(sr)),
             (pos, size, under_project, under_server, marked, muted, multi_selected),
             (layout_key, actions, servers_multi, server_label.as_deref(), age_label.as_deref()),
         )
@@ -251,7 +277,9 @@ fn render_session_row(
 
     let row_el = rune::memo(row_key.as_str(), row_ver, || {
         let title = crate::tabs::tab_title(&info.title);
-        let start = row_start(nesting, sr.depth);
+        // Center the disclosure on the children's guide and keep the avatar and status beside it.
+        let toggle_start = (guide_for(nesting, sr.depth + 1) + 0.5 - TOGGLE_SIZE / 2.0).max(0.0);
+        let start = if sr.subagents.is_some() { toggle_start + TOGGLE_SIZE + 4.0 } else { row_start(nesting, sr.depth) };
         let (srv_open, id_open) = (info.server.clone(), info.id.clone());
         let (srv_hover, id_hover) = (info.server.clone(), info.id.clone());
         let (srv_menu, id_menu, archived, pinned, archive_action) = (
@@ -396,6 +424,7 @@ fn render_session_row(
                 }
                 open_session_menu(s, &srv_menu, &id_menu, &uid_menu, act_menu, pinned, archived, archive_action, press, tx);
             })
+            .children(sr.subagents.map(|view| subagent_toggle(p, sr, view, toggle_start)))
             .child(body)
             .children(inline);
         if muted {

@@ -81,6 +81,7 @@ fn lines_version(view: &ListView, lines: &[NavLine]) -> u64 {
             NavLine::Row { sec, row, .. } => {
                 1u8.hash(&mut h);
                 if let Row::Session(sr) = &view.sections[sec as usize].rows[row as usize] {
+                    sr.subagents.hash(&mut h);
                     sr.more.len().hash(&mut h);
                     for m in &sr.more {
                         m.expanded.hash(&mut h);
@@ -265,6 +266,9 @@ fn handle_panes_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 DeferredFocus::Idle => None,
             };
             let cur = pending.as_deref().or_else(|| tx.focused());
+            // The disclosure button shares its row's Up/Down position.
+            let parent = cur.and_then(|k| k.strip_prefix("nav-sub-toggle-")).map(|uid| format!("nav-row-{uid}"));
+            let cur = parent.as_deref().or(cur);
             if cur == Some("nav-sessions-panes") {
                 Some(if ev.key == Key::Down { 0 } else { stops.len() - 1 })
             } else {

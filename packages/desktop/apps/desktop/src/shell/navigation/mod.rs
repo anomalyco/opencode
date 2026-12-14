@@ -86,12 +86,23 @@ pub struct NavState {
     pub groups: groups::Store,
     pub collapsed: HashSet<String>,
     pub expanded: HashMap<String, usize>,
-    pub expanded_subagents: HashSet<String>,
+    pub subagents: HashMap<String, model::SubagentView>,
     pub layout_editor: Option<RowLayout>,
     pub last_auto_archive: f64,
     pub(crate) session_cache: std::cell::RefCell<source::SessionCache>,
     pub(crate) deferred_focus: std::cell::RefCell<DeferredFocus>,
     view_cache: std::cell::RefCell<Option<NavCached>>,
+}
+
+impl NavState {
+    fn change_subagents(&mut self, key: &str, action: model::SubagentAction) {
+        let next = self.subagents.get(key).copied().unwrap_or_default().step(action);
+        if next == model::SubagentView::Preview {
+            self.subagents.remove(key);
+        } else {
+            self.subagents.insert(key.to_owned(), next);
+        }
+    }
 }
 
 pub(crate) fn state(s: &App) -> &NavState {
@@ -110,6 +121,7 @@ fn focus_in_panes(tx: &rune::Tx) -> bool {
             || f.starts_with("nav-sec-hdr-")
             || f.starts_with("nav-more-")
             || f.starts_with("nav-sub-more-")
+            || f.starts_with("nav-sub-toggle-")
     })
 }
 
