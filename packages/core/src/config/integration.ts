@@ -1,8 +1,9 @@
 export * as ConfigIntegration from "./integration.js"
 
-import { Option, Schema, SchemaGetter } from "effect"
+import { Effect, Option, Schema, SchemaGetter } from "effect"
 import { Config, type Entry } from "@opencode/schema/config"
 import { ConfigMCP } from "@opencode/schema/config/mcp"
+import { ConfigModel } from "@opencode/schema/config/model"
 import { ConfigPolicy } from "@opencode/schema/config/policy"
 import { ConfigProvider } from "@opencode/schema/config/provider"
 import { Connection } from "@opencode/schema/connection"
@@ -31,6 +32,12 @@ export const Policies = Schema.Array(Schema.Unknown).pipe(
  */
 export const Remote = Schema.Struct({
   providers: Config.Info.fields.providers,
+  // The default model, named by a key of `providers` and of that provider's `models`. One this version can't parse
+  // is dropped rather than rejecting the document and the policies it carries.
+  model: ConfigModel.Selection.pipe(
+    Schema.catchDecoding(() => Effect.succeedNone),
+    Schema.optional,
+  ),
   mcp: Config.Info.fields.mcp,
   policies: Policies.pipe(Schema.optional),
   websearch: Config.Info.fields.websearch,
@@ -40,7 +47,7 @@ export type Remote = typeof Remote.Type
 /**
  * A config document delivered by an integration connection, such as the OpenCode Console's config. Config loads it
  * right after managed policies, so user and project config override its settings while its policies outrank theirs.
- * Its providers authenticate with, and only exist for, that connection.
+ * Its providers authenticate with, and only exist for, that connection, under the keys it gives them.
  */
 export class Document extends Config.Document.extend<Document>("Config.IntegrationDocument")({
   integrationID: IntegrationID,
@@ -81,9 +88,9 @@ export function suppliers(entries: readonly Entry[]) {
 }
 
 /**
- * Builds an integration document from the allow-listed keys of a remote config: providers, remote MCP servers,
- * policies, and the web search selection. A remote source can never load plugins, run commands, or change any
- * other local behavior through config.
+ * Builds an integration document from the allow-listed keys of a remote config: providers, the default model, remote
+ * MCP servers, policies, and the web search selection. A remote source can never load plugins, run commands, or change
+ * any other local behavior through config.
  */
 export function make(input: {
   readonly integrationID: IntegrationID
@@ -126,6 +133,7 @@ export function make(input: {
             }),
           ]),
         ),
+      model: input.info.model,
       // Local servers would run a command on this machine.
       mcp:
         servers &&

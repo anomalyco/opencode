@@ -661,6 +661,40 @@ describe("Config", () => {
     ),
   )
 
+  it.live("ranks an integration's model below user and project config", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) => {
+        const global = path.join(tmp.path, "global")
+        const project = path.join(tmp.path, "project")
+        return Effect.promise(() =>
+          fs
+            .mkdir(project, { recursive: true })
+            .then(() => fs.writeFile(path.join(project, "opencode.json"), JSON.stringify({ model: "remote/project" }))),
+        ).pipe(
+          Effect.andThen(
+            Effect.gen(function* () {
+              const config = yield* Config.Service
+              const integration = Integration.ID.make("opencode")
+              yield* config.integration!(
+                integration,
+                ConfigIntegration.make({
+                  integrationID: integration,
+                  connection: { type: "env", name: "OPENCODE_API_KEY" },
+                  info: Schema.decodeUnknownSync(ConfigIntegration.Remote)({ model: "remote/console" }),
+                }),
+              )
+              const entries = yield* config.entries()
+              expect(entries.find((entry) => entry instanceof ConfigIntegration.Document)?.info.model).toEqual(
+                selection("remote/console"),
+              )
+              expect(Config.latest(entries, "model")).toEqual(selection("remote/project"))
+            }).pipe(Effect.provide(testLayer(project, global, project))),
+          ),
+        )
+      }),
+    ),
+  )
+
   it.live("keeps only the policies of documents from integrations managed policy denies", () =>
     Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
       Effect.flatMap((tmp) => {
