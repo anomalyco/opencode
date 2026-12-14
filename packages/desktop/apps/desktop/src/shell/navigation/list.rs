@@ -16,7 +16,7 @@ use rune::{Color, El, Key, KeyEvent, Mods, TextStyle, Tx, col, el, icon, row, te
 use rune_theme_opencode::icons as ic;
 
 use super::groups;
-use super::row::{render_row, render_section_rows};
+use super::row::{ROW_GAP, render_row, render_section_rows};
 use super::view_model::{ListView, Row, Section, SectionHeading, SectionKind};
 use super::{DeferredFocus, customize};
 use crate::view::{INSTANT, UI, UI_MED, UI_SMALL};
@@ -56,7 +56,7 @@ fn line_vkey(view: &ListView, line: NavLine) -> &str {
 fn space_above(view: &ListView, lines: &[NavLine], i: usize) -> f32 {
     let Some(prev) = i.checked_sub(1).map(|j| lines[j]) else { return 0.0 };
     if prev.sec() == lines[i].sec() {
-        return 2.0;
+        return ROW_GAP;
     }
     // Groups folded down to their headings sit 6 pt apart (half the 12 pt section gap;
     // `navigation.css` `[data-kind="group"][data-collapsed] + [data-kind="group"]`, `opencode#68927`).
@@ -81,6 +81,7 @@ fn lines_version(view: &ListView, lines: &[NavLine]) -> u64 {
             NavLine::Row { sec, row, .. } => {
                 1u8.hash(&mut h);
                 if let Row::Session(sr) = &view.sections[sec as usize].rows[row as usize] {
+                    sr.subagents.hash(&mut h);
                     sr.more.len().hash(&mut h);
                     for m in &sr.more {
                         m.expanded.hash(&mut h);
@@ -265,6 +266,9 @@ fn handle_panes_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 DeferredFocus::Idle => None,
             };
             let cur = pending.as_deref().or_else(|| tx.focused());
+            // The disclosure button shares its row's Up/Down position.
+            let parent = cur.and_then(|k| k.strip_prefix("nav-sub-toggle-")).map(|uid| format!("nav-row-{uid}"));
+            let cur = parent.as_deref().or(cur);
             if cur == Some("nav-sessions-panes") {
                 Some(if ev.key == Key::Down { 0 } else { stops.len() - 1 })
             } else {

@@ -26,6 +26,7 @@ struct SessionEntry {
     idx: usize,
     depth: usize,
     parent_pos: Option<usize>,
+    subagents: Option<SubagentView>,
     more: Vec<SubagentMore>,
 }
 
@@ -62,22 +63,47 @@ struct FlattenCtx<'a> {
 }
 
 impl FlattenCtx<'_> {
-    fn push_node(&self, cur: usize, depth: usize, parent_pos: Option<usize>, out: &mut Vec<SessionEntry>) {
+    fn push_node(&self, cur: usize, depth: usize, parent_pos: Option<usize>, under_fold: bool, out: &mut Vec<SessionEntry>) {
         let pos = out.len();
-        out.push(SessionEntry { idx: cur, depth, parent_pos, more: Vec::new() });
-        let Some(kids) = self.children.get(&cur) else { return };
+        out.push(SessionEntry { idx: cur, depth, parent_pos, subagents: None, more: Vec::new() });
+        let parent = &self.input.sessions[cur];
+        let saved = self.input.subagents.get(&*parent.key);
+        let Some(kids) = self.children.get(&cur) else {
+            if !under_fold && saved.is_some() {
+                out[pos].subagents = Some(SubagentView::FoldedAll);
+            }
+            return;
+        };
+        let view = saved.copied().unwrap_or_default();
+        // A folded branch only lists paths to the selection and requests needing input.
+        // Sort only those paths, even for a parent with hundreds of children.
+        if under_fold || view.folded() {
+            if !under_fold {
+                out[pos].subagents = Some(if kids.iter().copied().any(self.listed_below) { view } else { SubagentView::FoldedAll });
+            }
+            let mut forced: Vec<_> = kids.iter().copied().filter(|&c| self.must_show[c]).collect();
+            forced.sort_unstable_by(self.cmp_recent);
+            for child in forced {
+                self.push_node(child, depth + 1, Some(pos), true, out);
+            }
+            return;
+        }
         let mut all = kids.clone();
         all.sort_unstable_by(self.cmp_recent);
-        let parent = &self.input.sessions[cur];
-        let expanded = self.input.expanded_subagents.contains(&*parent.key);
+        let expanded = view == SubagentView::All;
         let filtered: Vec<usize> = all.iter().copied().filter(|&c| (self.listed_below)(c)).collect();
-        let collapsed_kept = cap_children(&filtered, |c| self.must_show[c]);
-        let kept = if expanded { &all } else { &collapsed_kept };
-        let before_kids = out.len();
-        for &child in kept {
-            self.push_node(child, depth + 1, Some(pos), out);
+        let preview = cap_children(&filtered, |c| self.must_show[c]);
+        let kept = if expanded { &all } else { &preview };
+        if kept.is_empty() {
+            // Finished children leave the preview, but remain reachable from their parent.
+            out[pos].subagents = Some(SubagentView::FoldedAll);
+            return;
         }
-        if collapsed_kept.len() < all.len() && out.len() > before_kids && let Some(last) = out.last_mut() {
+        out[pos].subagents = Some(view);
+        for &child in kept {
+            self.push_node(child, depth + 1, Some(pos), false, out);
+        }
+        if !preview.is_empty() && preview.len() < all.len() && let Some(last) = out.last_mut() {
             last.more.push(SubagentMore {
                 parent_key: parent.key.to_string(),
                 parent_uid: parent.uid.to_string(),
@@ -89,11 +115,11 @@ impl FlattenCtx<'_> {
     }
 
     fn flatten_roots(&self, roots: Vec<usize>) -> Vec<SessionEntry> {
-        if self.children.is_empty() {
-            return roots.into_iter().map(|idx| SessionEntry { idx, depth: 0, parent_pos: None, more: Vec::new() }).collect();
+        if self.children.is_empty() && self.input.subagents.is_empty() {
+            return roots.into_iter().map(|idx| SessionEntry { idx, depth: 0, parent_pos: None, subagents: None, more: Vec::new() }).collect();
         }
         let mut out = Vec::with_capacity(roots.len());
-        for root in roots { self.push_node(root, 0, None, &mut out); }
+        for root in roots { self.push_node(root, 0, None, false, &mut out); }
         out
     }
 }
@@ -397,18 +423,20 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
     specs.push(Spec::sessions("archived", SectionKind::Archived, Some(SectionHeading::Archived), archived_entries));
     specs.push(Spec::sessions("working", SectionKind::Working, Some(SectionHeading::Running), shelf_entries));
 
-    let make_session_row = |sec_id: &str, idx: usize, depth: usize, more: Vec<SubagentMore>| -> Row {
+    let make_session_row = |sec_id: &str, entry: SessionEntry| -> Row {
+        let idx = entry.idx;
         let s = &input.sessions[idx];
         Row::Session(SessionRow {
             vkey: format!("nav-vrow-{sec_id}\0{}", s.uid).into_boxed_str(),
             session: Rc::clone(s),
             status: status_of(idx, s),
-            depth,
+            depth: entry.depth,
+            subagents: entry.subagents,
             pinned: pin_set.contains(&*s.key),
             selected: selected_key == Some(s.key.as_ref()),
             archived: zones[idx] == Some(Zone::Archived),
             hidden_until_reply: !eff_archived(idx, s) && super::hide::is_hidden_until_reply(s, s.hidden_at),
-            more,
+            more: entry.more,
         })
     };
 

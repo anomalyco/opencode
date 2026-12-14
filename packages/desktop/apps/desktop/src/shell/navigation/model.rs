@@ -93,7 +93,7 @@ pub struct ViewInput {
     pub projects: Rc<[NavProject]>,
     pub collapsed: HashSet<String>,
     pub expanded: HashMap<String, usize>,
-    pub expanded_subagents: HashSet<String>,
+    pub subagents: HashMap<String, SubagentView>,
 }
 
 impl ViewInput {
@@ -109,7 +109,7 @@ impl ViewInput {
             && self.servers == other.servers
             && self.collapsed == other.collapsed
             && self.expanded == other.expanded
-            && self.expanded_subagents == other.expanded_subagents
+            && self.subagents == other.subagents
             && self.groups == other.groups
             && self.sessions.iter().zip(&other.sessions).all(|(a, b)| Rc::ptr_eq(a, b))
     }
@@ -157,6 +157,40 @@ pub enum HiddenMark {
     Working,
 }
 
+/// Folding a branch remembers whether it was showing the preview or the full list.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum SubagentView {
+    #[default]
+    Preview,
+    All,
+    FoldedPreview,
+    FoldedAll,
+}
+
+pub enum SubagentAction {
+    ToggleBranch,
+    ToggleLimit,
+}
+
+impl SubagentView {
+    pub fn folded(self) -> bool {
+        matches!(self, Self::FoldedPreview | Self::FoldedAll)
+    }
+
+    pub fn step(self, action: SubagentAction) -> Self {
+        use SubagentAction::{ToggleBranch, ToggleLimit};
+        match (self, action) {
+            (Self::Preview, ToggleBranch) => Self::FoldedPreview,
+            (Self::All, ToggleBranch) => Self::FoldedAll,
+            (Self::FoldedPreview, ToggleBranch) => Self::Preview,
+            (Self::FoldedAll, ToggleBranch) => Self::All,
+            (Self::Preview, ToggleLimit) => Self::All,
+            (Self::All, ToggleLimit) => Self::Preview,
+            (folded, ToggleLimit) => folded,
+        }
+    }
+}
+
 /// Most subagents a parent shows directly in the list (`SUBAGENT_LIMIT`, `opencode#68891`).
 /// Ones that need you or are selected still show past the limit; `View all` expands every child
 /// inline (and toggles back via `Show less`).
@@ -185,6 +219,7 @@ pub struct SessionRow {
     pub session: Rc<NavSession>,
     pub status: Status,
     pub depth: usize,
+    pub subagents: Option<SubagentView>,
     pub pinned: bool,
     pub selected: bool,
     pub archived: bool,

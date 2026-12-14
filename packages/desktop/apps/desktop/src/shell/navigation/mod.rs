@@ -13,6 +13,7 @@ pub mod model;
 mod row;
 mod row_actions;
 pub mod source;
+pub(crate) mod subagents;
 pub mod tabs;
 pub mod view_model;
 
@@ -86,7 +87,7 @@ pub struct NavState {
     pub groups: groups::Store,
     pub collapsed: HashSet<String>,
     pub expanded: HashMap<String, usize>,
-    pub expanded_subagents: HashSet<String>,
+    pub subagents: Vec<(String, model::SubagentView)>,
     pub layout_editor: Option<RowLayout>,
     pub last_auto_archive: f64,
     pub(crate) session_cache: std::cell::RefCell<source::SessionCache>,
@@ -110,6 +111,7 @@ fn focus_in_panes(tx: &rune::Tx) -> bool {
             || f.starts_with("nav-sec-hdr-")
             || f.starts_with("nav-more-")
             || f.starts_with("nav-sub-more-")
+            || f.starts_with("nav-sub-toggle-")
     })
 }
 

@@ -545,6 +545,7 @@ impl App {
     fn apply_created(&mut self, ty: &str, data: &Value, sid: &str, now: i64) -> bool {
         if ty != "session.created" || sid.is_empty() { return false; }
         let Some(parent) = data["parentID"].as_str().filter(|p| !p.is_empty()) else { return false };
+        crate::shell::navigation::subagents::note(self, parent, true);
         if let Some(idx) = self.session_index(sid) {
             if rune::Tracked::untracked(&self.sessions)[idx].parent.is_none() {
                 self.sessions[idx].parent = opencode_kit::model::intern_parent(parent);

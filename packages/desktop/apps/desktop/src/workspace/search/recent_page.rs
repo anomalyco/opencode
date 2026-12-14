@@ -370,7 +370,7 @@ impl App {
         let mut h = rustc_hash::FxHasher::default();
         let cv = |id: u64, ver: u64| (id, ver);
         (
-            here.as_str(), parked_zero_tab, self.live(),
+            here.as_str(), parked_zero_tab, self.live(), crate::shell::navigation::subagents::enabled(self),
             cv(rune::Tracked::id(&self.route), rune::Tracked::version(&self.route)),
             cv(rune::Tracked::id(&self.opening), rune::Tracked::version(&self.opening)),
             cv(rune::Tracked::id(&self.running), rune::Tracked::version(&self.running)),
@@ -688,16 +688,18 @@ impl App {
             }
             for i in extra_roots { protected[i] = true; }
         }
-        // Fill any remaining capacity up to `policy.max_sessions` with archived roots beyond
-        // `ARCHIVED_LIMIT` (tier 1) and, during list refreshes only, unreferenced completed
-        // subagents (tier 2). Reclaim sweeps drop orphaned closed-tab subagents immediately.
+        // Fill remaining capacity with archived roots and completed children. Reclaim
+        // keeps children of explicitly expanded parents even without an open tab, but
+        // unlike open tabs these branches still count against the session budget.
         let protected_count = protected.iter().filter(|&&k| k).count();
         let extra_budget = policy.max_sessions.saturating_sub(protected_count);
         if extra_budget > 0 {
+            let expanded: HashSet<_> = crate::shell::navigation::subagents::expanded(self, here).collect();
             let mut unprotected: Vec<usize> = (0..len)
                 .filter(|&i| {
                     !protected[i]
                         && ((list[i].parent.is_none() && list[i].is_archived())
+                            || list[i].parent.as_deref().is_some_and(|p| expanded.contains(p))
                             || (!policy.prune_orphan_subagents
                                 && (list[i].parent.is_some() || list[i].is_archived())))
                 })
