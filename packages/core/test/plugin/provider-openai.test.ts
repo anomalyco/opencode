@@ -23,7 +23,7 @@ import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { GithubCopilotPlugin } from "@opencode/core/plugin/provider/github-copilot"
-import { OpenAIPlugin } from "@opencode/core/plugin/provider/openai"
+import { OpenAIPersistentRemindersPlugin, OpenAIPlugin } from "@opencode/core/plugin/provider/openai"
 import { Project } from "@opencode/core/project"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
@@ -41,6 +41,7 @@ const addPlugin = Effect.fn(function* () {
   const plugin = yield* Plugin.Service
   const host = yield* PluginHost.make(plugin, "test")
   yield* OpenAIPlugin.effect(host)
+  yield* OpenAIPersistentRemindersPlugin.effect(host)
 })
 
 // A catalog whose OpenAI entry carries the given subscription model lists; `lists.current` can be swapped before a refresh.
@@ -589,7 +590,7 @@ describe("OpenAIPlugin", () => {
         delivery: "steer",
       })
       // Records each step's reminders as the runner does: the plugin reads its state back from them.
-      const step = (reason: "turn" | "step" | "compaction") =>
+      const step = (reason: "turn" | "step") =>
         Effect.gen(function* () {
           const event = yield* hooks.trigger("session", "experimental.step", {
             sessionID: session.id,
@@ -601,7 +602,7 @@ describe("OpenAIPlugin", () => {
           )
           return event.synthetic
         })
-      const texts = (reason: "turn" | "step" | "compaction") =>
+      const texts = (reason: "turn" | "step") =>
         step(reason).pipe(Effect.map((items) => items.map((item) => item.text)))
       const budget = (deadline: string) =>
         expect.stringMatching(
@@ -626,7 +627,9 @@ describe("OpenAIPlugin", () => {
         clock("1970-01-01 12:00:01 UTC"),
       ])
       // A compacted window gets the full budget and the time again, even within the second.
-      expect(yield* texts("compaction")).toEqual([budget("1970-01-02 12:00:01 UTC"), clock("1970-01-01 12:00:01 UTC")])
+      yield* bus.publish(SessionEvent.Compaction.Started, { sessionID: session.id, reason: "manual" })
+      yield* bus.publish(SessionEvent.Compaction.Ended, { sessionID: session.id, reason: "manual", text: "summary" })
+      expect(yield* texts("step")).toEqual([budget("1970-01-02 12:00:01 UTC"), clock("1970-01-01 12:00:01 UTC")])
 
       const context = yield* hooks.trigger("session", "context", {
         sessionID: session.id,
@@ -667,17 +670,20 @@ describe("OpenAIPlugin", () => {
         prompt: { text: "start" },
         delivery: "steer",
       })
-      // A reminder an earlier process wrote, before a compaction.
+      // A reminder an earlier process wrote before a compaction, which another process finished.
       yield* bus.publish(SessionEvent.Synthetic, {
         sessionID: session.id,
         text: "<current_time_reminder>It is 1970-01-01 00:00:00 UTC.</current_time_reminder>",
         metadata: { "openai.persistent-reminder": { clock: 0, budget: { deadline: 3_600_000, renewed: 0 } } },
       })
+      yield* bus.publish(SessionEvent.Compaction.Started, { sessionID: session.id, reason: "manual" })
+      yield* bus.publish(SessionEvent.Compaction.Ended, { sessionID: session.id, reason: "manual", text: "summary" })
       yield* TestClock.adjust("1 second")
 
+      // Recovery resumes mid-turn, and the compacted window no longer shows the budget.
       const event = yield* hooks.trigger("session", "experimental.step", {
         sessionID: session.id,
-        reason: "compaction",
+        reason: "step",
         synthetic: [],
       })
       expect(event.synthetic.map((item) => item.text)).toEqual([

@@ -3033,6 +3033,28 @@ describe("SessionRunnerLLM", () => {
     expect(yield* s.inbox).toEqual([])
   })
 
+  scenario("runs the step hook again as a step, not a new turn, when a compaction takes over the boundary", function* (s) {
+    const hooks = yield* PluginHooks.Service
+    yield* s.runPrompt("Earlier work")
+    yield* s.admit("STEER_A")
+    const reasons: PluginHooks.Domains["session"]["experimental.step"]["reason"][] = []
+    yield* hooks.register("session", "experimental.step", (event) => Effect.sync(() => reasons.push(event.reason)))
+    const preparing = yield* Deferred.make<void>()
+    const release = yield* Deferred.make<void>()
+    s.systemLoadHook = Deferred.succeed(preparing, undefined).pipe(Effect.andThen(Deferred.await(release)))
+    yield* s.llm.push(
+      TestLLM.text("## Objective\n- Earlier work checkpoint", "summary"),
+      TestLLM.text("Steer complete", "steer"),
+    )
+    const run = yield* s.resume.pipe(Effect.forkChild)
+    yield* Deferred.await(preparing)
+    yield* s.session.compact({ sessionID })
+    yield* Deferred.succeed(release, undefined)
+    yield* Fiber.join(run)
+
+    expect(s.requests).toHaveLength(3)
+    expect(reasons).toEqual(["turn", "step"])
+  })
   for (const outcome of ["cancelled", "failed"] as const) {
     scenario(`preserves both earlier steers when prioritized compaction is ${outcome}`, function* (s) {
       yield* s.llm.push(TestLLM.text("Active complete", "active"))
@@ -4069,6 +4091,36 @@ describe("SessionRunnerLLM", () => {
     })
   })
 
+  scenario("records step hook messages after an automatic compaction, without compacting again", function* (s) {
+    const store = yield* SessionStore.Service
+    const hooks = yield* PluginHooks.Service
+    yield* s.llm.push(TestLLM.textWithUsage("Earlier answer", "text-first", 3_950))
+    yield* s.runPrompt("Earlier question ".repeat(180))
+
+    s.currentModel = compactModel
+    s.requests.length = 0
+    const reasons: PluginHooks.Domains["session"]["experimental.step"]["reason"][] = []
+    yield* hooks.register("session", "experimental.step", (event) =>
+      Effect.sync(() => {
+        reasons.push(event.reason)
+        event.synthetic.push({ text: `Reminder ${reasons.length}` })
+      }),
+    )
+    yield* s.llm.push(
+      TestLLM.text("## Objective\n- Preserve the task", "text-summary"),
+      TestLLM.textWithUsage("Continued", "text-final", 3_950),
+    )
+    yield* s.runPrompt("Recent exact request ".repeat(180))
+
+    expect(s.requests).toHaveLength(2)
+    expect(reasons).toEqual(["turn", "step"])
+    expect(JSON.stringify(s.requests[1].messages)).toContain("Reminder 2")
+    expect((yield* store.context(sessionID)).map((message) => message.type)).toEqual([
+      "compaction",
+      "synthetic",
+      "assistant",
+    ])
+  })
   scenario("automatically persists native windows, retains earlier users, and waits for fresh usage", function* (s) {
     s.currentModel = openai().model("native")
     modelLimits.set("native", { context: 11_000, output: 1_000 })

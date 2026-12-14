@@ -215,8 +215,8 @@ export interface SessionIdle {
  */
 export interface SessionStep {
   readonly sessionID: Session.ID
-  /** `turn` when new work starts, `compaction` right after a compaction, otherwise `step`. */
-  readonly reason: "turn" | "step" | "compaction"
+  /** `turn` when new work starts, otherwise `step`. */
+  readonly reason: "turn" | "step"
   /** Synthetic messages recorded before the step, bypassing the inbox. Hidden from transcripts. */
   readonly synthetic: Array<{ text: string; metadata?: Record<string, unknown> }>
 }

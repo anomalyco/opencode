@@ -14,6 +14,7 @@ import { OauthRedirect } from "../../oauth/redirect.js"
 import { Provider } from "../../provider.js"
 import { Session } from "../../session.js"
 import { SessionAffinity } from "../../session/affinity.js"
+import { SessionMessage } from "../../session/message.js"
 import type { PluginInternal } from "../internal.js"
 import { configuredSettings } from "./configured.js"
 import { storedCredential } from "./credential-settings.js"
@@ -277,6 +278,95 @@ const utc = (at: number) => `${new Date(at).toISOString().slice(0, 19).replace("
 const isPersistent = (model: Model.Ref | undefined) =>
   model?.providerID === Provider.ID.openai && model.variant === "persistent"
 
+export const OpenAIPersistentRemindersPlugin = define({
+  id: "opencode.provider.openai.persistent-reminders",
+  effect: Effect.fn(function* (ctx) {
+    // HACK: core's own session service, until plugins can read history (planned with this hack's replacement). Every
+    // reminder carries the state after it, so the newest one survives compaction, restarts and reloads.
+    const sessions = yield* Session.Service
+    const reminderOf = (message: SessionMessage.Info) =>
+      message.type === "synthetic" ? decodeReminder(message.metadata?.[PERSISTENT_REMINDER]) : Option.none()
+    const lastReminder = Effect.fn("OpenAIPersistentReminders.last")(function* (sessionID: Session.ID, pages: number) {
+      let cursor: SessionMessage.ID | undefined
+      for (let page = 0; page < pages; page++) {
+        const messages = yield* sessions.messages({
+          sessionID,
+          type: "synthetic",
+          order: "desc",
+          limit: 20,
+          cursor: cursor === undefined ? undefined : { id: cursor, direction: "next" },
+        })
+        const found = Option.firstSomeOf(messages.map(reminderOf))
+        if (Option.isSome(found) || messages.length < 20) return Option.getOrUndefined(found)
+        cursor = messages.at(-1)?.id
+      }
+      return undefined
+    })
+    yield* ctx.session.hook("experimental.step", (event) =>
+      Effect.gen(function* () {
+        const remind = (texts: ReadonlyArray<string>, state: typeof PersistentReminder.Type) =>
+          texts.forEach((text) => event.synthetic.push({ text, metadata: { [PERSISTENT_REMINDER]: state } }))
+        const entries = yield* ctx.session.instructions.entry.list({ sessionID: event.sessionID })
+        const active =
+          entries.some((entry) => entry.key === PERSISTENT_KEY) &&
+          !(yield* ctx.session.get({ sessionID: event.sessionID })).parentID
+        if (!active) {
+          // Persistent steps each leave a reminder, so a live budget is among the newest synthetic messages.
+          const last = yield* lastReminder(event.sessionID, 1)
+          if (last?.budget)
+            remind(["The previous reasoning budget and deadline no longer apply."], { clock: last.clock })
+          return
+        }
+        // The newest reminder in the window since the last compaction is the session's newest one.
+        const shown = Option.getOrUndefined(
+          Option.firstSomeOf((yield* sessions.context(event.sessionID)).toReversed().map(reminderOf)),
+        )
+        const last = shown ?? (yield* lastReminder(event.sessionID, Number.POSITIVE_INFINITY))
+        const now = yield* Clock.currentTimeMillis
+        const budget = event.reason === "turn" ? undefined : last?.budget
+        const renew = budget === undefined || now - budget.renewed >= PERSISTENT_RENEWAL_MS
+        const renewed = renew ? now : budget.renewed
+        const deadline = renew ? now + PERSISTENT_BUDGET_MS : budget.deadline
+        // A compacted window no longer shows the budget, even while its deadline carries on.
+        const full = budget === undefined || shown?.budget === undefined
+        const tick = full || shown === undefined || now - shown.clock >= PERSISTENT_CLOCK_MS
+        remind(
+          [
+            ...(full
+              ? [
+                  `<developer_instructions>${PERSISTENT_BUDGET}</developer_instructions>\n\nThe task deadline is ${utc(deadline)}.`,
+                ]
+              : renew
+                ? [
+                    `<developer_instructions>The task deadline is ${utc(deadline)}. This replaces the previous task deadline.</developer_instructions>`,
+                  ]
+                : []),
+            ...(tick ? [`<current_time_reminder>It is ${utc(now)}.</current_time_reminder>`] : []),
+          ],
+          { clock: tick ? now : (shown?.clock ?? now), budget: { deadline, renewed } },
+        )
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("failed to remind Persistent mode", { sessionID: event.sessionID, cause }),
+        ),
+      ),
+    )
+    const asDeveloper = (event: SessionRequest) =>
+      Effect.sync(() => {
+        if (!event.messages.some((message) => message.metadata?.[PERSISTENT_REMINDER] !== undefined)) return
+        event.messages = event.messages.map((message) =>
+          message.metadata?.[PERSISTENT_REMINDER] === undefined
+            ? message
+            : Message.make({
+                id: message.id,
+                role: "system",
+                content: message.content.flatMap((part) => (part.type === "text" ? [part] : [])),
+              }),
+        )
+      })
+    for (const name of ["context", "compaction", "generate"] as const) yield* ctx.session.hook(name, asDeveloper)
+  }),
+})
 export const OpenAIPlugin = define({
   id: "opencode.provider.openai",
   effect: Effect.fn(function* (ctx) {
@@ -412,62 +502,6 @@ export const OpenAIPlugin = define({
       Stream.runForEach((event) => syncPersistent(event.data.sessionID)),
       Effect.forkScoped({ startImmediately: true }),
     )
-    // HACK: core's own session service, until plugins can read history (planned with this hack's replacement). Every
-    // reminder carries the state after it, so the latest one, compacted or not, survives restarts and reloads.
-    const sessions = yield* Session.Service
-    const lastReminder = Effect.fn("OpenAIPlugin.lastReminder")(function* (sessionID: Session.ID) {
-      const messages = yield* sessions.messages({ sessionID, type: "synthetic", order: "desc", limit: 20 })
-      return Option.firstSomeOf(messages.map((message) => decodeReminder(message.metadata?.[PERSISTENT_REMINDER])))
-    })
-    yield* ctx.session.hook("experimental.step", (event) =>
-      Effect.gen(function* () {
-        const last = Option.getOrUndefined(yield* lastReminder(event.sessionID))
-        const remind = (texts: ReadonlyArray<string>, state: typeof PersistentReminder.Type) =>
-          texts.forEach((text) => event.synthetic.push({ text, metadata: { [PERSISTENT_REMINDER]: state } }))
-        const entries = yield* ctx.session.instructions.entry.list({ sessionID: event.sessionID })
-        const session = yield* ctx.session.get({ sessionID: event.sessionID })
-        if (!entries.some((entry) => entry.key === PERSISTENT_KEY) || session.parentID) {
-          if (last?.budget)
-            remind(["The previous reasoning budget and deadline no longer apply."], { clock: last.clock })
-          return
-        }
-        const now = yield* Clock.currentTimeMillis
-        const budget = event.reason === "turn" ? undefined : last?.budget
-        const renew = budget === undefined || now - budget.renewed >= PERSISTENT_RENEWAL_MS
-        const renewed = renew ? now : budget.renewed
-        const deadline = renew ? now + PERSISTENT_BUDGET_MS : budget.deadline
-        const full = budget === undefined || event.reason === "compaction"
-        const tick = full || last === undefined || now - last.clock >= PERSISTENT_CLOCK_MS
-        remind(
-          [
-            ...(full
-              ? [
-                  `<developer_instructions>${PERSISTENT_BUDGET}</developer_instructions>\n\nThe task deadline is ${utc(deadline)}.`,
-                ]
-              : renew
-                ? [
-                    `<developer_instructions>The task deadline is ${utc(deadline)}. This replaces the previous task deadline.</developer_instructions>`,
-                  ]
-                : []),
-            ...(tick ? [`<current_time_reminder>It is ${utc(now)}.</current_time_reminder>`] : []),
-          ],
-          { clock: tick ? now : (last?.clock ?? now), budget: { deadline, renewed } },
-        )
-      }).pipe(
-        Effect.catchCause((cause) =>
-          Effect.logWarning("failed to remind Persistent mode", { sessionID: event.sessionID, cause }),
-        ),
-      ),
-    )
-    const asDeveloper = (event: SessionRequest) =>
-      Effect.sync(() => {
-        event.messages = event.messages.map((message) =>
-          message.metadata?.[PERSISTENT_REMINDER] !== undefined
-            ? Message.system(message.content.flatMap((part) => (part.type === "text" ? [part] : [])))
-            : message,
-        )
-      })
-    for (const name of ["context", "compaction"] as const) yield* ctx.session.hook(name, asDeveloper)
     // The ChatGPT backend rejects a requested output limit, and OpenAI counts one against rate limits.
     const omitOutputLimit = (evt: SessionRequest) =>
       Effect.sync(() => {

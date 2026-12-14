@@ -23,7 +23,7 @@ import { LMStudioPlugin } from "./provider/lmstudio.js"
 import { ModalPlugin } from "./provider/modal.js"
 import { NeonPlugin } from "./provider/neon.js"
 import { OllamaPlugin } from "./provider/ollama.js"
-import { OpenAIPlugin } from "./provider/openai.js"
+import { OpenAIPersistentRemindersPlugin, OpenAIPlugin } from "./provider/openai.js"
 import { OpenAIContextCapsPlugin } from "./provider/openai-context-caps.js"
 import { OpenRouterPlugin } from "./provider/openrouter.js"
 import { SnowflakeCortexPlugin } from "./provider/snowflake-cortex.js"
@@ -61,6 +61,7 @@ export const ProviderPlugins: PluginInternal.InternalPlugin[] = [
   OpencodePlugin,
   SnowflakeCortexPlugin,
   OpenAIPlugin,
+  OpenAIPersistentRemindersPlugin,
   OpenAIContextCapsPlugin,
   OpenRouterPlugin,
   PoePlugin,
