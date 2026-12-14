@@ -137,6 +137,17 @@ naga = { git = "https://github.com/anomalyco/rune", rev = "2a2d12bd74b1782bc7f0a
 # `TableCell` interface that patched `accesskit_atspi_common` advertises on Linux, so Orca reads
 # merged table cells instead of seeing an unserved interface). Keep the rev equal to the `rune` rev.
 
+# Keep workspace dev debuginfo to line tables: preserves file:line backtraces while cutting
+# DWARF/CodeView size and linker RAM across all workspace crates.
+[profile.dev]
+debug = "line-tables-only"
+
+# Optimize build scripts and proc-macros (such as opencode-i18n JSON tables and desktop `.psbc`
+# JS compilation) at -O1 without debuginfo so they execute quickly without -O2 compile overhead.
+[profile.dev.build-override]
+opt-level = 1
+debug = false
+
 # Keep dependencies lean in dev with opt-level = 2, not 1: rustc 1.99.1 on aarch64 miscompiles
 # a safe `#[derive(PartialEq)]` comparison at opt-level 1 (rune-media's `video::phases::tests`
 # fail on identical values; 0 and 2 pass; matches upstream anomalyco/rune). Full -O3 stays on
@@ -177,6 +188,10 @@ opt-level = 3
 lto = "fat"
 codegen-units = 1
 incremental = false
+
+[profile.release.build-override]
+opt-level = 1
+debug = false
 
 
 # A release build in minutes, for iterating on something you then time with `release`: 16 codegen units,
