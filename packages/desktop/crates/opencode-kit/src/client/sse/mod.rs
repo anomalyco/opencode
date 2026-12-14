@@ -233,6 +233,27 @@ impl FrameAccumulator {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn estimated_bytes(&self) -> usize {
+        let buf_cap = match &self.state {
+            AccumulatorState::Idle { buf } => buf.capacity(),
+            AccumulatorState::Collecting { data } => data.capacity(),
+        };
+        let tool_bytes = self.tool_names.entries.iter().fold(
+            self.tool_names
+                .entries
+                .capacity()
+                .saturating_mul(size_of::<(String, String, String, String)>()),
+            |acc, (s, m, k, v)| {
+                acc.saturating_add(s.capacity())
+                    .saturating_add(m.capacity())
+                    .saturating_add(k.capacity())
+                    .saturating_add(v.capacity())
+            },
+        );
+        buf_cap.saturating_add(tool_bytes)
+    }
+
     /// Steps the accumulator with one complete SSE line. When a blank line terminates a buffered
     /// `data:` block, passes the borrowed [`ParsedFrame`] to `on_frame` before clearing and
     /// reusing the internal payload buffer so consecutive deltas can coalesce with zero DOM work.

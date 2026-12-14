@@ -252,9 +252,8 @@ pub(crate) fn rest_all(s: &mut App, tx: &mut rune::Tx) -> bool {
     let mode = SweepMode::FullRest;
     sweep_all(s, mode, tx.clock(), false);
     crate::view::sidebar::recent::rest_trim();
+    trim_view_tls_and_web_fetch();
     opencode_storage::trim_cold();
-    #[cfg(target_arch = "wasm32")]
-    opencode_platform::web_fetch::clear();
     #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
     {
         crate::purge_free_pages();
@@ -596,6 +595,15 @@ pub(crate) fn on_tab_closed(
         // auto-scavenging. On Linux this runs `mi_collect(true)` on explicit tab close.
         reclaim_heap_on_close();
     }
+}
+
+/// Drops UI-thread shell view/sidebar stamp TLS caches and trims `web_fetch::CACHE` on idle
+/// rest and 5-minute periodic maintenance.
+pub(super) fn trim_view_tls_and_web_fetch() {
+    crate::view::sidebar::list_stamp::rest_trim();
+    crate::view::tab_strip::cache::rest_trim();
+    crate::view::session::stamps::rest_trim();
+    opencode_platform::web_fetch::trim_expired_or_rest();
 }
 
 pub(super) fn forget_files_session_all(s: &mut App, sid: &str) {

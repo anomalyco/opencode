@@ -1,6 +1,6 @@
 mod host;
 pub(crate) mod pose;
-mod stamps;
+pub(crate) mod stamps;
 
 pub(crate) use host::CodeWrapState;
 

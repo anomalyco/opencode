@@ -67,15 +67,66 @@ impl Drop for ReadingGuard<'_> {
 pub fn clear() {
     let Some((lock, _)) = CACHE.get() else { return };
     let mut cache = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if cache.done.is_empty() && cache.done.capacity() == 0 && cache.order.capacity() == 0 {
+    let shrink_reading = cache.reading.is_empty() && cache.reading.capacity() > 0;
+    if cache.done.is_empty()
+        && cache.done.capacity() == 0
+        && cache.order.capacity() == 0
+        && !shrink_reading
+    {
         return;
     }
     let dropped_done = std::mem::take(&mut cache.done);
     let dropped_order = std::mem::take(&mut cache.order);
+    if shrink_reading {
+        cache.reading.shrink_to_fit();
+    }
     cache.bytes = 0;
     drop(cache);
     drop(dropped_done);
     drop(dropped_order);
+}
+
+/// Trims cached web-fetch payloads and releases backing map/deque capacity on idle rest or
+/// periodic maintenance (native and `wasm32`) without disturbing in-flight reads.
+pub fn trim_expired_or_rest() {
+    clear();
+}
+
+/// Non-blocking approximate heap bytes retained by the process-wide web-fetch cache.
+pub fn estimated_bytes() -> usize {
+    let Some((lock, _)) = CACHE.get() else { return 0 };
+    let Ok(cache) = lock.try_lock() else { return 0 };
+    let done_table = hashbrown_table_bytes::<String, Arc<[u8]>>(cache.done.capacity());
+    let done_keys = cache.done.keys().fold(0usize, |acc, k| acc.saturating_add(k.capacity()));
+    let order_bytes = cache
+        .order
+        .iter()
+        .fold(cache.order.capacity().saturating_mul(size_of::<String>()), |acc, k| {
+            acc.saturating_add(k.capacity())
+        });
+    let reading_bytes = cache
+        .reading
+        .iter()
+        .fold(cache.reading.capacity().saturating_mul(size_of::<String>()), |acc, k| {
+            acc.saturating_add(k.capacity())
+        });
+    done_table
+        .saturating_add(done_keys)
+        .saturating_add(cache.bytes)
+        .saturating_add(order_bytes)
+        .saturating_add(reading_bytes)
+}
+
+#[inline]
+fn hashbrown_table_bytes<K, V>(cap: usize) -> usize {
+    if cap == 0 {
+        return 0;
+    }
+    let raw = cap.saturating_mul(8).saturating_add(6).saturating_div(7).max(4);
+    let buckets = raw.checked_next_power_of_two().unwrap_or(raw);
+    buckets
+        .saturating_mul(size_of::<(K, V)>().saturating_add(1))
+        .saturating_add(16)
 }
 
 pub fn get(url: &str) -> Result<Vec<u8>, String> {

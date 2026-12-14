@@ -66,7 +66,13 @@ pub(super) fn collect(
     }
     push("app.net_trust.pools", net_trust::estimated_pool_bytes());
     push("app.servers.http_agents", server_http_agents_bytes(app, seen_bytes));
+    push("app.servers.sse_reactor", opencode_kit::client::sse_reactor_estimated_bytes());
     push("app.servers.snaps", checkout_snaps_bytes(app, seen_bytes));
+    #[cfg(not(target_arch = "wasm32"))]
+    push(
+        "app.browser.session_links",
+        crate::plugin_host::native::browser::session_links::estimated_bytes(),
+    );
     if let Some(flags) = app.kernel.slots.try_untracked(&crate::session::meta::flags::FLAGS) {
         push("app.session.flags", flags.estimated_bytes());
     }
@@ -78,6 +84,7 @@ pub(super) fn collect(
     push("app.media.overhead", media_overhead);
     push("app.workspace.projects_state", projects_state);
     push("app.mcp.hub", mcp_hub_bytes(app, seen_bytes));
+    push("app.shell.kernel_and_tabs", kernel_and_tabs_bytes(app, seen_bytes));
 }
 
 fn string_slice_bytes(items: &[String], cap: usize) -> usize {
@@ -336,6 +343,33 @@ fn mcp_hub_bytes(app: &App, seen_bytes: &mut HashSet<usize>) -> usize {
         }
     }
     total
+}
+
+/// Estimates disjoint heap bytes retained by `app.services.session_states`, `app.tabs`,
+/// `app.location`, and `app.kernel` (table/registry overhead only, excluding slot payloads).
+fn kernel_and_tabs_bytes(app: &App, seen_bytes: &mut HashSet<usize>) -> usize {
+    let tabs = Tracked::untracked(&app.tabs);
+    let mut tabs_bytes = vec_bytes(tabs);
+    for tab in tabs {
+        tabs_bytes = tabs_bytes
+            .saturating_add(tab.id.capacity())
+            .saturating_add(tab.title.capacity())
+            .saturating_add(tab.directory.capacity());
+        if !tab.server.0.is_empty()
+            && seen_bytes.insert(std::sync::Arc::as_ptr(&tab.server.0).cast::<()>().addr())
+        {
+            tabs_bytes = tabs_bytes.saturating_add(tab.server.0.len());
+        }
+        let uid = tab.uid_str();
+        if !uid.is_empty() && seen_bytes.insert(uid.as_ptr().addr()) {
+            tabs_bytes = tabs_bytes.saturating_add(uid.len());
+        }
+    }
+    Tracked::untracked(&app.services.session_states)
+        .estimated_bytes()
+        .saturating_add(tabs_bytes)
+        .saturating_add(Tracked::untracked(&app.location).estimated_bytes(seen_bytes))
+        .saturating_add(app.kernel.estimated_bytes(seen_bytes))
 }
 
 fn opt_cap(s: Option<&String>) -> usize {

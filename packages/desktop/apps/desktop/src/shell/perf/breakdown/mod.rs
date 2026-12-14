@@ -258,11 +258,13 @@ fn collect_servers(app: &App, now: Instant, seen_bytes: &mut HashSet<usize>) -> 
         let peer_unique = link.peer_id().is_none_or(|id| seen_peers.insert(id));
         if peer_unique {
             stream_backlog = stream_backlog.saturating_add(link.stream_backlog_bytes(seen_bytes));
+            let (p_proj_cap, p_sess_cap) = link.parked_vec_capacities().unwrap_or((0, 0));
             let _ = link.with_home_data(
                 |parked_projects, parked_sessions, parked_transcripts, parked_inboxes, parked_search| {
-                    projects = projects.saturating_add(projects_bytes(parked_projects, parked_projects.len(), seen_bytes));
-                    let parked = sessions_bytes(parked_sessions, parked_sessions.len(), seen_bytes);
-                    sessions = sessions.saturating_add(parked);
+                    let proj_slots = p_proj_cap.max(parked_projects.len());
+                    let sess_slots = p_sess_cap.max(parked_sessions.len());
+                    projects = projects.saturating_add(projects_bytes(parked_projects, proj_slots, seen_bytes));
+                    sessions = sessions.saturating_add(sessions_bytes(parked_sessions, sess_slots, seen_bytes));
                     transcript_acc.walk_parked_transcripts(parked_transcripts, seen_bytes);
                     inboxes = inboxes.saturating_add(inboxes_bytes(parked_inboxes, seen_bytes));
                     search = search.saturating_add(parked_search.estimated_bytes());
@@ -656,9 +658,13 @@ pub(super) fn sat_sum(bytes: impl Iterator<Item = usize>) -> usize {
     bytes.fold(0, usize::saturating_add)
 }
 
-/// Hash-table bytes for `cap` buckets of `(K, V)` plus one control byte each.
+/// Approximate heap allocation of a `hashbrown` table with `cap` usable entries
+/// (`buckets = ceil(cap * 8 / 7)` power-of-two slots of `(K, V)` + 1 control byte + 16 B SIMD tail).
+#[inline]
 pub(super) fn table_bytes<K, V>(cap: usize) -> usize {
-    cap.saturating_mul(size_of::<K>() + size_of::<V>() + 1)
+    if cap == 0 { return 0; }
+    let raw = cap.saturating_mul(8).saturating_add(6).saturating_div(7).max(4);
+    raw.checked_next_power_of_two().unwrap_or(raw).saturating_mul(size_of::<(K, V)>().saturating_add(1)).saturating_add(16)
 }
 
 /// Table bytes plus owned key capacity for a `String`-keyed map.

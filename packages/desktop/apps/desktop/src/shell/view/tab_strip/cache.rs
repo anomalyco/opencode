@@ -308,3 +308,60 @@ pub(super) fn subscribe_hit(s: &App, tabs_len: usize) {
         let _ = &*s.sidebar_inbox;
     }
 }
+
+/// Drops cached tab-strip UID and memoization entries on idle rest or periodic maintenance;
+/// rebuilt lazily on the next tab-strip commit.
+pub(crate) fn rest_trim() {
+    STRIP_CACHE.with(|cell| {
+        if let Ok(mut entries) = cell.try_borrow_mut() {
+            entries.clear();
+            entries.shrink_to_fit();
+        }
+    });
+}
+
+/// Owned heap bytes retained by the tab-strip TLS UID/memo cache, deduplicating shared
+/// `Rc<[String]>` nav-id slices.
+#[cfg(feature = "perf-monitor")]
+pub(crate) fn estimated_bytes() -> usize {
+    STRIP_CACHE.with(|cell| {
+        let Ok(entries) = cell.try_borrow() else { return 0 };
+        let mut seen_nav = std::collections::HashSet::new();
+        entries.iter().fold(
+            entries.capacity().saturating_mul(size_of::<StripCacheEntry>()),
+            |acc, e| {
+                let mut total = acc
+                    .saturating_add(e.key.capacity())
+                    .saturating_add(e.indices.capacity().saturating_mul(size_of::<usize>()));
+                if !e.nav_ids.is_empty()
+                    && seen_nav.insert(Rc::as_ptr(&e.nav_ids).cast::<()>().addr())
+                {
+                    total = total
+                        .saturating_add(e.nav_ids.len().saturating_mul(size_of::<String>()))
+                        .saturating_add(
+                            e.nav_ids
+                                .iter()
+                                .fold(0usize, |a, s| a.saturating_add(s.capacity())),
+                        );
+                }
+                if let Some(m) = &e.memo {
+                    total = total
+                        .saturating_add(m.bare.capacity().saturating_mul(size_of::<bool>()))
+                        .saturating_add(
+                            m.labels
+                                .capacity()
+                                .saturating_mul(size_of::<Option<String>>()),
+                        )
+                        .saturating_add(m.labels.iter().fold(0usize, |a, l| {
+                            a.saturating_add(l.as_ref().map_or(0, String::capacity))
+                        }))
+                        .saturating_add(m.previewed.as_ref().map_or(0, String::capacity))
+                        .saturating_add(m.shortcuts.as_ref().map_or(0, |v| {
+                            v.capacity().saturating_mul(size_of::<Option<usize>>())
+                        }));
+                }
+                total
+            },
+        )
+    })
+}

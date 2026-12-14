@@ -584,3 +584,48 @@ pub(crate) fn stamp(s: &App, surface: NavSurface) -> (u8, u64, u64) {
     });
     (3, lineage.0, digest)
 }
+
+/// Drops cached sidebar list-stamp ordering vectors and parked nav bounds on idle rest or
+/// periodic maintenance; rebuilt lazily on the next sidebar commit.
+pub(crate) fn rest_trim() {
+    CACHE.with(|cell| {
+        if let Ok(mut entries) = cell.try_borrow_mut() {
+            entries.clear();
+            entries.shrink_to_fit();
+        }
+    });
+}
+
+/// Owned heap bytes retained by the sidebar list-stamp TLS cache (`order`, `settled_order`,
+/// and `parked_bounds` vectors).
+#[cfg(feature = "perf-monitor")]
+pub(crate) fn estimated_bytes() -> usize {
+    CACHE.with(|cell| {
+        let Ok(entries) = cell.try_borrow() else { return 0 };
+        entries.iter().fold(
+            entries.capacity().saturating_mul(size_of::<StampCache>()),
+            |acc, c| {
+                acc.saturating_add(c.order.capacity().saturating_mul(size_of::<usize>()))
+                    .saturating_add(c.settled_order.capacity().saturating_mul(size_of::<usize>()))
+                    .saturating_add(
+                        c.parked_bounds
+                            .activity
+                            .capacity()
+                            .saturating_mul(size_of::<i64>()),
+                    )
+                    .saturating_add(
+                        c.parked_bounds
+                            .working_updated
+                            .capacity()
+                            .saturating_mul(size_of::<i64>()),
+                    )
+                    .saturating_add(
+                        c.parked_bounds
+                            .request_updated
+                            .capacity()
+                            .saturating_mul(size_of::<i64>()),
+                    )
+            },
+        )
+    })
+}

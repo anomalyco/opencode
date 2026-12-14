@@ -566,6 +566,12 @@ impl StateSlots {
             Tracked::touch(&self.presence);
         }
     }
+
+    /// Approximate heap bytes owned by the slot table itself (excluding boxed feature state
+    /// payloads, which each feature attributes separately).
+    pub fn estimated_bytes(&self) -> usize {
+        self.entries.capacity().saturating_mul(size_of::<Option<SlotEntry>>())
+    }
 }
 
 impl<T: 'static> Index<&'static Slot<T>> for StateSlots {
