@@ -3992,7 +3992,7 @@ describe("SessionRunnerLLM", () => {
     const streamed = yield* Deferred.make<void>()
     yield* s.llm.push(
       Stream.concat(
-        Stream.make(LLMEvent.textDelta({ id: "partial", text: "## Objective\n- Interrupted draft" })),
+        Stream.make(StreamEvent.textDelta({ id: "partial", text: "## Objective\n- Interrupted draft" })),
         Stream.fromEffect(Deferred.succeed(streamed, undefined)).pipe(Stream.flatMap(() => Stream.never)),
       ),
     )
