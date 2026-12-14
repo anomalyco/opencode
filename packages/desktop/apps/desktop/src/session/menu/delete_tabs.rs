@@ -274,25 +274,32 @@ impl App {
     }
 
     pub(crate) fn send_delete(&mut self, server: ServerKey, session: String, hidden: Vec<SessionInfo>, tabs: Vec<DeletedTab>, tx: &mut Tx) {
-        if !tabs.is_empty() {
+        let had_tabs = !tabs.is_empty();
+        if had_tabs {
             let in_flight = &mut self.kernel.slots.get_mut(&DELETED_TABS).in_flight;
             in_flight.retain(|(srv, sid, _)| !(*srv == server && *sid == session));
             in_flight.push((server.clone(), session.clone(), tabs));
+            App::save_tabs(self);
         }
         send_delete(self, server, session, hidden, tx);
     }
 
     pub(crate) fn send_deletes_bulk(&mut self, all: Vec<DeletedEntry>, tx: &mut Tx) {
         let mut batch = Vec::with_capacity(all.len());
+        let mut had_tabs = false;
         {
             let in_flight = &mut self.kernel.slots.get_mut(&DELETED_TABS).in_flight;
             for entry in all {
                 if !entry.tabs.is_empty() {
+                    had_tabs = true;
                     in_flight.retain(|(srv, sid, _)| !(*srv == entry.server && *sid == entry.session));
                     in_flight.push((entry.server.clone(), entry.session.clone(), entry.tabs));
                 }
                 batch.push((entry.server, entry.session, entry.hidden));
             }
+        }
+        if had_tabs {
+            App::save_tabs(self);
         }
         send_deletes(self, batch, tx);
     }
