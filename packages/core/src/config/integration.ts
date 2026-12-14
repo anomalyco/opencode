@@ -2,7 +2,6 @@ export * as ConfigIntegration from "./integration.js"
 
 import { Effect, Option, Schema, SchemaGetter } from "effect"
 import { Config, type Entry } from "@opencode/schema/config"
-import { ConfigAgent } from "@opencode/schema/config/agent"
 import { ConfigCompaction } from "@opencode/schema/config/compaction"
 import { ConfigMCP } from "@opencode/schema/config/mcp"
 import { ConfigMedia } from "@opencode/schema/config/media"
@@ -47,8 +46,6 @@ export const Remote = Schema.Struct({
   // The default model, named by a key of `providers` and of that provider's `models`.
   model: lenient(ConfigModel.Selection),
   default_agent: lenient(Schema.String),
-  // Only each agent's model; its other fields, such as its system prompt and permissions, are dropped.
-  agents: lenient(Schema.Record(Schema.String, Schema.Struct({ model: lenient(ConfigModel.Selection) }))),
   compaction: lenient(ConfigCompaction.Info),
   tool_output: lenient(ConfigToolOutput.Info),
   media: lenient(ConfigMedia.Info),
@@ -103,8 +100,8 @@ export function suppliers(entries: readonly Entry[]) {
 
 /**
  * Builds an integration document from the allow-listed keys of a remote config: providers, the default model and agent,
- * agents' models, compaction, tool output and media limits, remote MCP servers, policies, and the web search
- * selection. A remote source can never load plugins, run commands, or change any other local behavior through config.
+ * compaction, tool output and media limits, remote MCP servers, policies, and the web search selection. A remote source
+ * can never load plugins, run commands, or change any other local behavior through config.
  */
 export function make(input: {
   readonly integrationID: IntegrationID
@@ -147,9 +144,12 @@ export function make(input: {
             }),
           ]),
         ),
-      model: input.info.model,
+      // Only a model of the document's own providers, so it can't pick one of the person's own providers.
+      model:
+        input.info.model && input.info.providers?.[input.info.model.providerID] !== undefined
+          ? input.info.model
+          : undefined,
       default_agent: input.info.default_agent,
-      agents: agentModels(input.info.agents),
       compaction: input.info.compaction,
       tool_output: input.info.tool_output,
       media: input.info.media,
@@ -163,14 +163,6 @@ export function make(input: {
       websearch: input.info.websearch,
     }),
   })
-}
-
-// An agent entry without a model would change nothing, so it is left out with the rest of its fields.
-function agentModels(agents: Remote["agents"]) {
-  const models = Object.entries(agents ?? {}).flatMap(([id, agent]) =>
-    agent.model ? [[id, new ConfigAgent.Info({ model: agent.model })] as const] : [],
-  )
-  return models.length > 0 ? Object.fromEntries(models) : undefined
 }
 
 function withoutCredentials<Value>(settings: Readonly<Record<string, Value>> | undefined) {

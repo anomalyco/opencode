@@ -8,9 +8,6 @@ import { Config } from "@opencode/core/config"
 import { Directory, Document, Event, Info } from "@opencode/schema/config"
 import { Model } from "@opencode/schema/model"
 import { ConfigAgentPlugin } from "@opencode/core/config/plugin/agent"
-import { ConfigIntegration } from "@opencode/core/config/integration"
-import { ConfigModel } from "@opencode/schema/config/model"
-import { Integration } from "@opencode/schema/integration"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { FSUtil } from "@opencode/util/fs-util"
@@ -434,69 +431,6 @@ permissions: [{ action: edit, resource: "*", effect: deny }]`,
         body: { enabled: true, profile: "review", retries: 2, effort: "high" },
       })
     }),
-  )
-
-  it.effect(
-    "sets only existing subagents' and hidden agents' models from an integration's config, below user config",
-    () =>
-      Effect.gen(function* () {
-        const agents = yield* Agent.Service
-        const id = Agent.ID.make
-        yield* agents.transform((editor) => {
-          editor.update(id("build"), (agent) => {
-            agent.system = "Build."
-          })
-          editor.update(id("plan"), () => {})
-          editor.update(id("reviewer"), (agent) => {
-            agent.mode = "all"
-          })
-          editor.update(id("explore"), (agent) => {
-            agent.mode = "subagent"
-          })
-          editor.update(id("general"), (agent) => {
-            agent.mode = "subagent"
-          })
-          editor.update(id("title"), (agent) => {
-            agent.hidden = true
-          })
-        })
-        const integration = Integration.ID.make("opencode")
-        const entries = [
-          ConfigIntegration.make({
-            integrationID: integration,
-            connection: { type: "env", name: "OPENCODE_API_KEY" },
-            info: Schema.decodeUnknownSync(ConfigIntegration.Remote)({
-              model: "console/default",
-              agents: Object.fromEntries(
-                ["build", "plan", "reviewer", "explore", "general", "title", "ghost"].map((name) => [
-                  name,
-                  { model: `console/${name}`, system: "Console." },
-                ]),
-              ),
-            }),
-          }),
-          // The member names only their own default model, and their own model for one subagent.
-          new Document({
-            type: "document",
-            info: decode({ model: "user/default", agents: { general: { model: "user/general" } } }),
-          }),
-        ]
-
-        yield* ConfigAgentPlugin.Plugin.effect(host({ agent: agentHost(agents) })).pipe(
-          Effect.provide(Config.testLayer(entries)),
-        )
-
-        // Agents people pick start on the default model, which is the member's own here, not on Console's agent model.
-        expect(yield* agents.get(id("build"))).toMatchObject({ system: "Build.", model: undefined })
-        expect((yield* agents.get(id("plan")))?.model).toBeUndefined()
-        expect((yield* agents.get(id("reviewer")))?.model).toBeUndefined()
-        expect(Config.latest(entries, "model")).toEqual(Schema.decodeUnknownSync(ConfigModel.Selection)("user/default"))
-        expect(yield* agents.get(id("explore"))).toMatchObject({ model: Model.Ref.parse("console/explore") })
-        expect((yield* agents.get(id("explore")))?.system).toBeUndefined()
-        expect((yield* agents.get(id("title")))?.model).toEqual(Model.Ref.parse("console/title"))
-        expect((yield* agents.get(id("general")))?.model).toEqual(Model.Ref.parse("user/general"))
-        expect(yield* agents.get(id("ghost"))).toBeUndefined()
-      }),
   )
 
   it.effect("removes a built-in agent disabled by configuration", () =>
