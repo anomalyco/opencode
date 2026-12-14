@@ -589,7 +589,7 @@ impl Pickers {
     }
 }
 
-pub(super) use parse_stream::{parse_agents_parts, parse_config_value, parse_providers_parts};
+use parse_stream::{parse_agents_parts, parse_config_value, parse_providers_parts};
 
 pub(super) fn tight_string(s: &str) -> String {
     let mut out = String::with_capacity(s.len());

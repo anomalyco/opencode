@@ -21,7 +21,7 @@
 
 use std::borrow::Cow;
 
-use opencode_kit::json::lenient::{KeyStr, LenientStr, LenientU64, drain_seq, lenient_arms};
+use opencode_kit::json::lenient::{KeyStr, LenientStr, LenientU64, drain_seq, lenient_arms, map_visitor, seq_visitor};
 use opencode_kit::model::ModelRef;
 use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::{Value, json, value::RawValue};
@@ -85,6 +85,84 @@ fn parse_saved_catalog(raw: &str) -> Option<SavedCatalog<'_>> {
     Some(payload)
 }
 
+/// Streams a saved `/api/config` slice without building a `Value` DOM to detect decoded plugin
+/// option keys (`plugin_options`, `pluginOptions`, `plugin`, `plugins`), including `\uXXXX`-escaped
+/// keys, matching `app_meta::update_from_config`.
+fn config_has_plugin_options(raw: &str) -> bool {
+    fn is_plugin_key(k: &str) -> bool {
+        matches!(k, "plugin_options" | "pluginOptions" | "plugin" | "plugins")
+    }
+
+    struct DocScan(bool);
+    map_visitor!('de, DocScan, DocScan(false), |map| {
+        let mut found = false;
+        while let Some(KeyStr(key)) = map.next_key::<KeyStr<'de>>()? {
+            if is_plugin_key(&key) {
+                found = true;
+            }
+            map.next_value::<IgnoredAny>()?;
+        }
+        Ok(DocScan(found))
+    });
+
+    struct EntryScan(bool);
+    map_visitor!('de, EntryScan, EntryScan(false), |map| {
+        let (mut is_document, mut top_has, mut info_has) = (false, false, false);
+        while let Some(KeyStr(key)) = map.next_key::<KeyStr<'de>>()? {
+            match &*key {
+                "type" => is_document = map.next_value::<LenientStr<'de>>()?.0.as_deref() == Some("document"),
+                "info" => info_has = map.next_value::<DocScan>()?.0,
+                k if is_plugin_key(k) => {
+                    top_has = true;
+                    map.next_value::<IgnoredAny>()?;
+                }
+                _ => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+        Ok(EntryScan(if is_document { info_has } else { top_has }))
+    });
+
+    fn scan_seq<'de, A: SeqAccess<'de>>(seq: &mut A) -> Result<bool, A::Error> {
+        let mut found = false;
+        while let Some(EntryScan(hit)) = seq.next_element::<EntryScan>()? {
+            found |= hit;
+        }
+        Ok(found)
+    }
+
+    struct DataSeq(bool);
+    seq_visitor!('de, DataSeq, DataSeq(false), |seq| {
+        Ok(DataSeq(scan_seq(&mut seq)?))
+    });
+
+    struct RootV;
+    impl<'de> Visitor<'de> for RootV {
+        lenient_arms!(bool, false);
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            scan_seq(&mut seq)
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut found = false;
+            while let Some(KeyStr(key)) = map.next_key::<KeyStr<'de>>()? {
+                if &*key == "data" {
+                    found = map.next_value::<DataSeq>()?.0;
+                } else {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+            Ok(found)
+        }
+    }
+
+    let mut de = serde_json::Deserializer::from_str(raw);
+    match de.deserialize_any(RootV) {
+        Ok(found) if de.end().is_ok() => found,
+        _ => false,
+    }
+}
+
 /// Before the first frame of a window whose server answers after it: the saved catalog.
 pub(crate) fn restore(s: &mut App) {
     if !s.persists() || !crate::servers::runtime::active(s).is_sidecar() || !s.composer_ext.pickers.catalog.models.is_empty() {
@@ -106,8 +184,8 @@ pub(crate) fn restore(s: &mut App) {
     let config_raw = saved.config.map_or("null", RawValue::get);
     pickers.load_config_str(config_raw);
     // `save` only stores `{ type: "document", info: { model } }` (never plugin options), so only
-    // materialize a `Value` for `app_meta` if a saved document mentions plugin keys.
-    if config_raw.contains("\"plugin") {
+    // materialize a `Value` for `app_meta` if a saved document carries decoded plugin option keys.
+    if config_has_plugin_options(config_raw) {
         let config = serde_json::from_str(config_raw).unwrap_or(Value::Null);
         crate::plugin_host::services::app_meta::update_from_config(&config);
     } else {

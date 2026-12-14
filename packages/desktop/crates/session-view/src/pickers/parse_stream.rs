@@ -6,16 +6,40 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
-use opencode_kit::json::lenient::{
-    Atom, KeyStr, drain_map, drain_seq, lenient_arms, map_visitor, seq_visitor,
-};
+use opencode_kit::json::lenient::{Atom, KeyStr, lenient_arms, map_visitor, seq_visitor};
 use opencode_kit::model::{Model, ModelGroupName, ModelInputs, ModelPromotion, ModelRef, ModelSpeed};
-use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 
 use super::order;
 use super::shared::{ParsedAgents, ParsedModels, StreamedMetaTarget, StreamedModelMeta};
 use super::{Pickers, intern_group, normalized_variant, tight_string, wall_ms};
+
+/// Zero-alloc strict ignorer using `deserialize_any` so overflowed numbers (e.g. `1e999`) are
+/// rejected identically to `serde_json::Value`, unlike `serde::de::IgnoredAny`.
+struct StrictIgnored;
+
+fn strict_drain_seq<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<(), A::Error> {
+    while seq.next_element::<StrictIgnored>()?.is_some() {}
+    Ok(())
+}
+
+fn strict_drain_map<'de, A: MapAccess<'de>>(mut map: A) -> Result<(), A::Error> {
+    while map.next_entry::<KeyStr<'de>, StrictIgnored>()?.is_some() {}
+    Ok(())
+}
+
+impl<'de> de::Deserialize<'de> for StrictIgnored {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            lenient_arms!(StrictIgnored, StrictIgnored);
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> { strict_drain_seq(seq)?; Ok(StrictIgnored) }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> { strict_drain_map(map)?; Ok(StrictIgnored) }
+        }
+        d.deserialize_any(V)
+    }
+}
 
 fn decode_str<'de, V: Visitor<'de>>(raw: &'de str, visitor: V, fallback: impl FnOnce() -> V::Value) -> V::Value {
     let mut de = serde_json::Deserializer::from_str(raw);
@@ -35,7 +59,7 @@ fn decode_model_ref_map<'de, A: MapAccess<'de>>(map: &mut A, id_key: &str) -> Re
         } else if &*k == "variant" {
             variant = map.next_value::<Atom<'de>>()?.as_str().map_or("", normalized_variant).to_owned();
         } else {
-            map.next_value::<IgnoredAny>()?;
+            map.next_value::<StrictIgnored>()?;
         }
     }
     Ok(ModelRef { id, provider, variant })
@@ -46,7 +70,7 @@ macro_rules! map_fields {
         map_visitor!($lt, $name, $name::default(), |$m| {
             let mut $out = $name::default();
             while let Some(k) = $m.next_key::<KeyStr<$lt>>()? {
-                match &*k { $($k => $arm,)+ _ => { $m.next_value::<IgnoredAny>()?; } }
+                match &*k { $($k => $arm,)+ _ => { $m.next_value::<StrictIgnored>()?; } }
             }
             Ok($out)
         });
@@ -150,7 +174,7 @@ fn parse_providers_str(raw: &str) -> (HashMap<String, String>, Box<[String]>, Ha
             (HashMap::new(), Box::new([]), HashMap::new())
         );
         fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
-            drain_map(map)?;
+            strict_drain_map(map)?;
             Ok((HashMap::new(), Box::new([]), HashMap::new()))
         }
         fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
@@ -193,7 +217,7 @@ fn parse_agents_str(raw: &str) -> (Box<[String]>, HashMap<String, ModelRef>) {
     impl<'de> Visitor<'de> for V {
         lenient_arms!((Box<[String]>, HashMap<String, ModelRef>), (Box::new([]), HashMap::new()));
         fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
-            drain_map(map)?;
+            strict_drain_map(map)?;
             Ok((Box::new([]), HashMap::new()))
         }
         fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
@@ -234,7 +258,7 @@ impl<'de> de::Deserialize<'de> for WireConfigModel {
                 })))
             }
             fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
-                drain_seq(seq)?;
+                strict_drain_seq(seq)?;
                 Ok(WireConfigModel::Present(Some(ModelRef::default())))
             }
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
@@ -275,7 +299,7 @@ fn parse_config_str(raw: &str) -> Option<ModelRef> {
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
             let mut last = None;
             while let Some(k) = map.next_key::<KeyStr<'de>>()? {
-                if &*k == "data" { last = map.next_value::<WireConfigSeq>()?.0; } else { map.next_value::<IgnoredAny>()?; }
+                if &*k == "data" { last = map.next_value::<WireConfigSeq>()?.0; } else { map.next_value::<StrictIgnored>()?; }
             }
             Ok(last)
         }
@@ -301,11 +325,11 @@ impl<'de> de::Deserialize<'de> for WireVariant {
             fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(WireVariant(None)) }
             fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> { Ok(WireVariant(Some(tight_string(v)))) }
             fn visit_string<E: de::Error>(self, mut v: String) -> Result<Self::Value, E> { v.shrink_to_fit(); Ok(WireVariant(Some(v))) }
-            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> { drain_seq(seq)?; Ok(WireVariant(None)) }
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> { strict_drain_seq(seq)?; Ok(WireVariant(None)) }
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                 let mut id = None;
                 while let Some(k) = map.next_key::<KeyStr<'de>>()? {
-                    if &*k == "id" { id = map.next_value::<Atom<'de>>()?.as_str().map(tight_string); } else { map.next_value::<IgnoredAny>()?; }
+                    if &*k == "id" { id = map.next_value::<Atom<'de>>()?.as_str().map(tight_string); } else { map.next_value::<StrictIgnored>()?; }
                 }
                 Ok(WireVariant(id))
             }
@@ -377,11 +401,11 @@ fn decode_cost_map<'de, A: MapAccess<'de>>(map: &mut A) -> Result<WireCostEntry,
     let (mut has_tier, mut input, mut output, mut cache) = (false, None, None, WireCostCache::default());
     while let Some(k) = map.next_key::<KeyStr<'de>>()? {
         match &*k {
-            "tier" => { has_tier = true; map.next_value::<IgnoredAny>()?; }
+            "tier" => { has_tier = true; map.next_value::<StrictIgnored>()?; }
             "input" => input = map.next_value::<Atom<'de>>()?.as_f64(),
             "output" => output = map.next_value::<Atom<'de>>()?.as_f64(),
             "cache" => cache = map.next_value::<WireCostCache>()?,
-            _ => { map.next_value::<IgnoredAny>()?; }
+            _ => { map.next_value::<StrictIgnored>()?; }
         }
     }
     let paid = [input, output, cache.read, cache.write].into_iter().any(|v| v.is_some_and(|x| x > 0.0));
@@ -429,7 +453,7 @@ map_visitor!('de, WireSpeedObj, WireSpeedObj(None), |map| {
             "base" => base = map.next_value::<Atom<'de>>()?.into_string().filter(|s| !s.is_empty()),
             "id" => id = map.next_value::<Atom<'de>>()?.into_string().filter(|s| !s.is_empty()),
             "faster" => faster = map.next_value::<Atom<'de>>()?.as_bool().unwrap_or(false),
-            _ => { map.next_value::<IgnoredAny>()?; }
+            _ => { map.next_value::<StrictIgnored>()?; }
         }
     }
     Ok(WireSpeedObj(Some(base.zip(id).map(|(base, id)| ModelSpeed { base, id, faster }))))
@@ -442,7 +466,7 @@ map_visitor!('de, WirePromotionObj, WirePromotionObj(None), |map| {
         match &*k {
             "factor" => factor = map.next_value::<Atom<'de>>()?.as_f64(),
             "until" => until = map.next_value::<Atom<'de>>()?.into_string().filter(|s| !s.is_empty()),
-            _ => { map.next_value::<IgnoredAny>()?; }
+            _ => { map.next_value::<StrictIgnored>()?; }
         }
     }
     Ok(WirePromotionObj(Some(factor.zip(until).map(|(factor, until)| ModelPromotion { factor, until }))))
@@ -539,7 +563,7 @@ fn parse_models_stream(
         lenient_arms!(Option<ParsedModels>, None);
 
         fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
-            drain_map(map)?;
+            strict_drain_map(map)?;
             Ok(None)
         }
 
@@ -555,13 +579,11 @@ fn parse_models_stream(
                 let speed = entry.exp_speed.or(entry.top_speed).flatten();
                 let promotion = entry.exp_promotion.or(entry.top_promotion).flatten();
                 let family_arc = entry.family.as_deref().map(|fam| {
-                    if let Some(existing) = family_pool.get(fam) {
-                        Arc::clone(existing)
-                    } else {
+                    family_pool.get(fam).cloned().unwrap_or_else(|| {
                         let shared: Arc<str> = Arc::from(fam);
                         family_pool.insert(Arc::clone(&shared));
                         shared
-                    }
+                    })
                 });
 
                 let listed_idx = if !entry.disabled && !entry.deprecated {
@@ -569,11 +591,7 @@ fn parse_models_stream(
                     let provider = entry.provider_id.as_deref().unwrap_or("");
                     let raw_name = entry.name.as_deref().unwrap_or("");
                     let latest = raw_name.contains("(latest)");
-                    let name: Box<str> = if latest {
-                        raw_name.replace("(latest)", "").trim().into()
-                    } else {
-                        raw_name.trim().into()
-                    };
+                    let name: Box<str> = if latest { raw_name.replace("(latest)", "").trim().into() } else { raw_name.trim().into() };
                     let group = intern_group(&mut groups, self.names.get(provider).map_or(provider, String::as_str));
                     let variants = Model::intern_variants(&mut variant_pool, entry.variants);
                     let model = Model::new(provider, id, group, name)
@@ -600,17 +618,10 @@ fn parse_models_stream(
                     let meta_provider = entry.provider_id.as_deref().or(entry.provider_fallback.as_deref()).unwrap_or("");
                     if entry.context_limit.is_some() || entry.cost.input.is_some() || entry.cost.paid {
                         let target = match listed_idx {
-                            Some(idx) if entry.provider_id.is_some() || entry.provider_fallback.is_none() => {
-                                StreamedMetaTarget::Listed(idx)
-                            }
+                            Some(idx) if entry.provider_id.is_some() || entry.provider_fallback.is_none() => StreamedMetaTarget::Listed(idx),
                             _ => StreamedMetaTarget::Extra(format!("{meta_provider}:{id}").into_boxed_str()),
                         };
-                        meta_updates.push(StreamedModelMeta {
-                            target,
-                            limit: entry.context_limit,
-                            input_cost: entry.cost.input,
-                            is_paid: entry.cost.paid,
-                        });
+                        meta_updates.push(StreamedModelMeta { target, limit: entry.context_limit, input_cost: entry.cost.input, is_paid: entry.cost.paid });
                     }
                     if speed.is_some() || promotion.is_some() || family_arc.is_some() {
                         let key: Box<str> = format!("{meta_provider}:{id}").into_boxed_str();
