@@ -271,7 +271,7 @@ pub enum FallbackUploadSource {
 /// What an upload's copy or async file-handle read reports to the window: upload progress/answer
 /// (`Err(None)` when stopped), inline read completion, upload fallback, or read failure.
 pub enum Copied {
-    Progress(Attempt, u64),
+    Progress(Attempt, u64, u64),
     Done(Attempt, Result<PathAttachment, Option<Failed>>),
     /// An async pathless handle read finished with an inline attachment ready for the draft.
     InlineReady {
@@ -279,12 +279,13 @@ pub enum Copied {
         draft: Option<String>,
         attachment: Attachment,
     },
-    /// An async pathless handle inline candidate must fall back to remote server upload.
+    /// An async pathless handle must be uploaded to the remote server in selection order.
     FallbackUpload {
         server: ServerKey,
         draft: Option<String>,
         name: String,
         mime: String,
+        known_mime: Option<String>,
         source: FallbackUploadSource,
     },
     /// An async pathless handle read failed before attaching.

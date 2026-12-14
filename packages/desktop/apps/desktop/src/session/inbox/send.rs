@@ -47,6 +47,14 @@ impl App {
             crate::status_toast::say(self, opencode_i18n::t!("rune.send.uploading.title"), opencode_i18n::t!("rune.send.uploading.description"));
             return;
         }
+        if !self.kernel.slots.get(&crate::add_menu::ADD_MENU).shell() && self.composer_ext.attach.has_pending_reads() {
+            crate::status_toast::say(
+                self,
+                opencode_i18n::t!("rune.send.loadingAttachments.title"),
+                opencode_i18n::t!("rune.send.loadingAttachments.description"),
+            );
+            return;
+        }
         // An undo of a queued prompt holds the submit; a queued prompt open in the composer goes
         // back to the queue (Return / Alt+Return) or steers (Mod+Return) instead of a new send
         // (`composer/model.ts:540-560`).
@@ -136,6 +144,14 @@ impl App {
             }
             return self.submit_shell(alternate, tx);
         }
+        if clear_draft && self.composer_ext.attach.has_pending_reads() {
+            crate::status_toast::say(
+                self,
+                opencode_i18n::t!("rune.send.loadingAttachments.title"),
+                opencode_i18n::t!("rune.send.loadingAttachments.description"),
+            );
+            return;
+        }
         if matches!(mode, SubmitMode::Default | SubmitMode::InPlace) && self.retry_restored() {
             if session_view::TimelineHost::smooth_timeline(self)
                 && !session_view::TimelineHost::reduced_motion(self)
@@ -153,7 +169,6 @@ impl App {
         let prev_key = crate::restore::draft_key(&self.route);
         if clear_draft
             && (self.has_pending_draft_blobs()
-                || self.composer_ext.attach.has_pending_reads()
                 || prev_key.as_deref().is_some_and(|k| self.retry_unhydrated_draft_blobs(k, true)))
         {
             crate::status_toast::say(

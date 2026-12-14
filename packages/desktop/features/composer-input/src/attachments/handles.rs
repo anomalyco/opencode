@@ -2,8 +2,9 @@
 //!
 //! Path-backed handles (desktop native pickers and headless path fixtures) delegate synchronously to
 //! [`attach_path`]. Pathless handles (browser `<input type="file">` and Android SAF `content://`
-//! documents) perform all blocking [`rune::FileHandle`] I/O inside [`rune::task::spawn`] so the UI
-//! thread never blocks on `File.arrayBuffer()` or document provider streams.
+//! documents) perform all blocking [`rune::FileHandle`] I/O inside [`rune::task::spawn`] in exact
+//! selection order so the UI thread never blocks on `File.arrayBuffer()` or document provider
+//! streams.
 
 use std::path::Path;
 use std::sync::mpsc::Sender;
@@ -12,7 +13,7 @@ use opencode_kit::model::Attachment;
 use rune::Waker;
 use session_view::composer::attachments::audio;
 
-use super::transfer::{UploadSource, attach_path, upload};
+use super::transfer::attach_path;
 use super::{AttachmentsHost, Copied, FallbackUploadSource, MAX_BYTES, mime_for, native_mime, native_mime_for};
 
 /// Normalizes a picked handle's display name to a safe basename, falling back to `"file"`.
@@ -102,10 +103,17 @@ pub(crate) fn known_upload_mime(name: &str, handle: &rune::FileHandle) -> Option
     })
 }
 
-struct InlineJob {
-    handle: rune::FileHandle,
-    name: String,
-    mime: &'static str,
+enum PickedJob {
+    InlineCandidate {
+        handle: rune::FileHandle,
+        name: String,
+        mime: &'static str,
+    },
+    Upload {
+        handle: rune::FileHandle,
+        name: String,
+        known_mime: Option<String>,
+    },
 }
 
 /// Drop guard ensuring `UploadRunner::pending_reads` never leaks `> 0` if the worker unwinds
@@ -142,10 +150,11 @@ impl Drop for PendingReadGuard {
 }
 
 /// Attaches a multi-select batch of picked [`rune::FileHandle`]s, preserving desktop fast paths
-/// for path-backed handles and reading pathless handles off the UI thread in selection order.
+/// for path-backed handles and routing all pathless handles (inline and upload candidates alike)
+/// through one ordered worker so mixed selections settle in strict selection order.
 pub(crate) fn attach_handles(host: &mut dyn AttachmentsHost, handles: Vec<rune::FileHandle>) {
     let input = host.attachment_input();
-    let mut inline_jobs = Vec::new();
+    let mut jobs = Vec::new();
     for handle in handles {
         if let Some(path) = handle.path() {
             attach_path(host, path);
@@ -155,37 +164,18 @@ pub(crate) fn attach_handles(host: &mut dyn AttachmentsHost, handles: Vec<rune::
         if let Some(mime) = native_mime_for_handle(&name, &handle, input)
             && handle.size().is_none_or(|n| n <= MAX_BYTES as u64)
         {
-            inline_jobs.push(InlineJob { handle, name, mime });
-            continue;
+            jobs.push(PickedJob::InlineCandidate { handle, name, mime });
+        } else {
+            let known_mime = known_upload_mime(&name, &handle);
+            jobs.push(PickedJob::Upload { handle, name, known_mime });
         }
-        let Some(server) = host.live_server() else {
-            host.toast_fail(
-                opencode_i18n::t!("rune.attach.failed").into(),
-                opencode_i18n::t!("common.requestFailed").into(),
-            );
-            continue;
-        };
-        host.on_draft_edited();
-        let known_mime = known_upload_mime(&name, &handle);
-        let initial_mime = known_mime
-            .clone()
-            .unwrap_or_else(|| "application/octet-stream".to_owned());
-        let size = handle.size().unwrap_or(0);
-        upload(
-            host,
-            server,
-            name,
-            initial_mime,
-            size,
-            UploadSource::Handle { handle, known_mime },
-        );
     }
-    if !inline_jobs.is_empty() {
-        spawn_inline_reads(host, inline_jobs);
+    if !jobs.is_empty() {
+        spawn_handle_reads(host, jobs);
     }
 }
 
-fn spawn_inline_reads(host: &mut dyn AttachmentsHost, jobs: Vec<InlineJob>) {
+fn spawn_handle_reads(host: &mut dyn AttachmentsHost, jobs: Vec<PickedJob>) {
     let count = jobs.len();
     let server = host.active_server();
     let draft = host.draft_key();
@@ -197,50 +187,68 @@ fn spawn_inline_reads(host: &mut dyn AttachmentsHost, jobs: Vec<InlineJob>) {
     let spawned = rune::task::spawn("attachment-read", move || {
         let mut guard = PendingReadGuard::new(count, out, wake);
         for job in jobs {
-            let InlineJob { handle, name, mime } = job;
-            match handle.read_range_bytes(0, MAX_BYTES + 1) {
-                Ok(bytes) => {
-                    let inline_ok = bytes.len() <= MAX_BYTES
-                        && (!mime.starts_with("audio/") || audio::has_magic(mime, &bytes));
-                    if inline_ok {
-                        guard.settle_one(Copied::InlineReady {
-                            server: server.clone(),
-                            draft: draft.clone(),
-                            attachment: Attachment {
-                                mime: mime.to_owned(),
+            match job {
+                PickedJob::InlineCandidate { handle, name, mime } => {
+                    match handle.read_range_bytes(0, MAX_BYTES + 1) {
+                        Ok(bytes) => {
+                            let inline_ok = bytes.len() <= MAX_BYTES
+                                && (!mime.starts_with("audio/") || audio::has_magic(mime, &bytes));
+                            if inline_ok {
+                                guard.settle_one(Copied::InlineReady {
+                                    server: server.clone(),
+                                    draft: draft.clone(),
+                                    attachment: Attachment {
+                                        mime: mime.to_owned(),
+                                        name,
+                                        bytes: bytes.into(),
+                                        media: None,
+                                    },
+                                });
+                            } else if bytes.len() <= MAX_BYTES {
+                                let fallback_mime = known_upload_mime(&name, &handle).unwrap_or_else(|| {
+                                    let head_len = bytes.len().min(4096);
+                                    mime_for(Path::new(&name), &bytes[..head_len]).to_owned()
+                                });
+                                guard.settle_one(Copied::FallbackUpload {
+                                    server: server.clone(),
+                                    draft: draft.clone(),
+                                    name,
+                                    mime: fallback_mime.clone(),
+                                    known_mime: Some(fallback_mime),
+                                    source: FallbackUploadSource::Bytes(bytes),
+                                });
+                            } else {
+                                let fallback_mime = known_upload_mime(&name, &handle)
+                                    .unwrap_or_else(|| mime.to_owned());
+                                guard.settle_one(Copied::FallbackUpload {
+                                    server: server.clone(),
+                                    draft: draft.clone(),
+                                    name,
+                                    mime: fallback_mime.clone(),
+                                    known_mime: Some(fallback_mime),
+                                    source: FallbackUploadSource::Handle(handle),
+                                });
+                            }
+                        }
+                        Err(err) => {
+                            guard.settle_one(Copied::ReadFailed {
                                 name,
-                                bytes: bytes.into(),
-                                media: None,
-                            },
-                        });
-                    } else if bytes.len() <= MAX_BYTES {
-                        let fallback_mime = known_upload_mime(&name, &handle).unwrap_or_else(|| {
-                            let head_len = bytes.len().min(4096);
-                            mime_for(Path::new(&name), &bytes[..head_len]).to_owned()
-                        });
-                        guard.settle_one(Copied::FallbackUpload {
-                            server: server.clone(),
-                            draft: draft.clone(),
-                            name,
-                            mime: fallback_mime,
-                            source: FallbackUploadSource::Bytes(bytes),
-                        });
-                    } else {
-                        let fallback_mime = known_upload_mime(&name, &handle)
-                            .unwrap_or_else(|| mime.to_owned());
-                        guard.settle_one(Copied::FallbackUpload {
-                            server: server.clone(),
-                            draft: draft.clone(),
-                            name,
-                            mime: fallback_mime,
-                            source: FallbackUploadSource::Handle(handle),
-                        });
+                                error: err.to_string(),
+                            });
+                        }
                     }
                 }
-                Err(err) => {
-                    guard.settle_one(Copied::ReadFailed {
+                PickedJob::Upload { handle, name, known_mime } => {
+                    let initial_mime = known_mime
+                        .clone()
+                        .unwrap_or_else(|| "application/octet-stream".to_owned());
+                    guard.settle_one(Copied::FallbackUpload {
+                        server: server.clone(),
+                        draft: draft.clone(),
                         name,
-                        error: err.to_string(),
+                        mime: initial_mime,
+                        known_mime,
+                        source: FallbackUploadSource::Handle(handle),
                     });
                 }
             }

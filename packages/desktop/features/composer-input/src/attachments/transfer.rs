@@ -159,7 +159,7 @@ pub(super) enum UploadSource {
     },
 }
 
-pub(super) fn upload(host: &mut dyn AttachmentsHost, server: Server, name: String, mime: String, size: u64, source: UploadSource) {
+fn upload(host: &mut dyn AttachmentsHost, server: Server, name: String, mime: String, size: u64, source: UploadSource) {
     // Each upload is its own (`attachments.ts:132`, a fresh id), so the same file twice
     // copies twice and lands once (`add_path` keeps one per path).
     let id = opencode_kit::client::message_id();
@@ -206,7 +206,7 @@ pub(super) fn upload(host: &mut dyn AttachmentsHost, server: Server, name: Strin
             let mut sent = |n: u64| {
                 if last.is_none_or(|t| t.elapsed() >= PROGRESS_EVERY) || n >= total {
                     last = Some(rune::time::Instant::now());
-                    out.send(Copied::Progress(attempt, n)).ok();
+                    out.send(Copied::Progress(attempt, n, total)).ok();
                     woke();
                 }
                 !stop.load(Ordering::Relaxed)
@@ -261,6 +261,10 @@ pub(super) fn upload(host: &mut dyn AttachmentsHost, server: Server, name: Strin
                                 Err(UploadError::Aborted)
                             } else {
                                 let actual_size = bytes.len() as u64;
+                                if actual_size > 0 {
+                                    out.send(Copied::Progress(attempt, 0, actual_size)).ok();
+                                    woke();
+                                }
                                 send_with(&mut bytes.as_slice(), actual_size)
                             }
                         }
@@ -335,7 +339,7 @@ pub fn poll_uploads(host: &mut dyn AttachmentsHost, tx: &mut Tx) -> bool {
                 }
                 changed = true;
             }
-            Copied::FallbackUpload { server, draft, name, mime, source } => {
+            Copied::FallbackUpload { server, draft, name, mime, known_mime, source } => {
                 finish_pending_reads(host, 1);
                 if host.active_server() == server && host.draft_key() == draft {
                     if let Some(live_server) = host.live_server() {
@@ -346,7 +350,7 @@ pub fn poll_uploads(host: &mut dyn AttachmentsHost, tx: &mut Tx) -> bool {
                             }
                             FallbackUploadSource::Handle(handle) => {
                                 let size = handle.size().unwrap_or(0);
-                                (size, UploadSource::Handle { handle, known_mime: Some(mime.clone()) })
+                                (size, UploadSource::Handle { handle, known_mime })
                             }
                         };
                         upload(host, live_server, name, mime, size, upload_source);
@@ -373,8 +377,8 @@ pub fn poll_uploads(host: &mut dyn AttachmentsHost, tx: &mut Tx) -> bool {
                 finish_pending_reads(host, count);
                 changed = true;
             }
-            Copied::Progress(attempt, loaded) => {
-                let event = uploads::Event::Progress { attempt, loaded, now };
+            Copied::Progress(attempt, loaded, total) => {
+                let event = uploads::Event::Progress { attempt, loaded, total, now };
                 let (effects, step_changed) = {
                     let a = host.attach_mut();
                     let before = a.uploads.clone();
