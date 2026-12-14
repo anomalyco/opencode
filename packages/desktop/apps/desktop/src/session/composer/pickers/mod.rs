@@ -102,6 +102,7 @@ impl PickerHost for App {
         self.shortcut(ev, tx)
     }
     fn picker_model_opening(&mut self, tx: &mut Tx) {
+        crate::model_prefs::ensure_loaded(self);
         crate::plugin_host::notify_picker_opening(self, Kind::Model, tx);
         let dir = match &*self.route {
             Route::Session { id, .. } => self.session(id).map(|s| s.directory.clone()).filter(|d| !d.is_empty()),
