@@ -228,35 +228,6 @@ fn step_viewport(session: &mut SyntaxSession, start: usize, target_end: usize, b
     }
 }
 
-pub(crate) trait SourceText {
-    fn as_str(&self) -> &str;
-    fn into_arc_str(self) -> Arc<str>;
-}
-
-impl SourceText for Arc<str> {
-    #[inline]
-    fn as_str(&self) -> &str {
-        self
-    }
-
-    #[inline]
-    fn into_arc_str(self) -> Arc<str> {
-        self
-    }
-}
-
-impl SourceText for Arc<String> {
-    #[inline]
-    fn as_str(&self) -> &str {
-        String::as_str(self)
-    }
-
-    #[inline]
-    fn into_arc_str(self) -> Arc<str> {
-        Arc::from(self.as_str())
-    }
-}
-
 fn step_request(
     key: SessionKey,
     lang: &'static str,
@@ -436,7 +407,7 @@ impl ChunkQuery<'_> {
 }
 
 /// Non-blocking UI-thread chunk acquisition backed by the shared `SyntaxSessionPool`.
-pub(crate) fn ui_chunk<S: SourceText>(query: ChunkQuery<'_>, build_source: impl FnOnce() -> S) -> Arc<HighlightChunk> {
+pub(crate) fn ui_chunk(query: ChunkQuery<'_>, build_source: impl FnOnce() -> Arc<str>) -> Arc<HighlightChunk> {
     ensure_thread_rest_hook();
     if query.last < query.first {
         return HighlightChunk::empty(0, false);
@@ -462,7 +433,7 @@ pub(crate) fn ui_chunk<S: SourceText>(query: ChunkQuery<'_>, build_source: impl 
                 .unwrap_or_else(|| (HighlightChunk::empty(count, false), None))
         })
     }) else {
-        enqueue_step(query.step(Some(build_source().into_arc_str())));
+        enqueue_step(query.step(Some(build_source())));
         return fallback();
     };
 
@@ -475,7 +446,7 @@ pub(crate) fn ui_chunk<S: SourceText>(query: ChunkQuery<'_>, build_source: impl 
         return chunk;
     }
 
-    let src = build_source().into_arc_str();
+    let src = build_source();
     if query.source_bytes_hint > UI_SYNC_OPEN_MAX_BYTES || src.len() > UI_SYNC_OPEN_MAX_BYTES {
         enqueue_step(query.step(Some(src)));
         return fallback();
@@ -538,15 +509,15 @@ pub(crate) fn request_settle(
 }
 
 /// Non-evicting, lowest-priority (`seq = 0`) recovery enqueue for orphaned `Pending` chunks.
-pub(crate) fn request_recovery<S: SourceText>(
+pub(crate) fn request_recovery(
     key: SessionKey,
     lang: &'static str,
     content_id: u64,
     base_line: u32,
-    source: Option<S>,
+    source: Option<Arc<str>>,
     last_line: u32,
 ) {
-    if enqueue_recovery_raw(step_request(key, lang, content_id, base_line, source.map(SourceText::into_arc_str), last_line)) {
+    if enqueue_recovery_raw(step_request(key, lang, content_id, base_line, source, last_line)) {
         dispatch_kick();
     }
 }
@@ -645,14 +616,14 @@ fn extract_chunks(
 
 /// Prewarms one diff side chunk off the UI thread with session creation and stepping executed
 /// outside the `POOL` lock.
-pub(crate) fn prewarm_diff_chunk<S: SourceText>(
+pub(crate) fn prewarm_diff_chunk(
     key: SessionKey,
     lang: &'static str,
     content_id: u64,
     base_line: u32,
     first: u32,
     last: u32,
-    build_source: impl FnOnce() -> S,
+    build_source: impl FnOnce() -> Arc<str>,
 ) -> Arc<HighlightChunk> {
     if last < first {
         return HighlightChunk::empty(0, false);
@@ -672,7 +643,7 @@ pub(crate) fn prewarm_diff_chunk<S: SourceText>(
 
     let mut session = taken.unwrap_or_else(|| {
         let src = build_source();
-        SyntaxSession::new(Some(lang), &sanitize_bare_cr(src.as_str()))
+        SyntaxSession::new(Some(lang), &sanitize_bare_cr(&src))
     });
     step_viewport(&mut session, first.saturating_sub(base_line) as usize, target_end, PREWARM_STEP_BUDGET);
     let chunk = HighlightChunk::from_session_offset(&mut session, base_line, first, last);

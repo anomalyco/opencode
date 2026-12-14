@@ -347,6 +347,33 @@ pub fn prepare_narrow_paths(paths: &[String], files: &[FileDiff]) -> Vec<(String
         .collect()
 }
 
+/// Prepares one single-file inline narrow diff reusing an already-extracted `Side::New` `Arc<str>`
+/// from the main review `DiffSyntaxData` when available, preserving expandable context (`Sources`
+/// / `attached_texts`) and exact `sole_side` metrics without duplicating the full-file string body.
+fn inline_prepared_sharing_text(file: FileDiff, shared: Option<Arc<str>>) -> PreparedDiffDoc {
+    let Some(shared) = shared else {
+        return DiffDocState::inline_prepared(file);
+    };
+    let mut syntax = crate::diff::highlight::DiffSyntaxData::empty();
+    syntax.attach_prepared_single(Arc::clone(&shared));
+    let mut prepared = rune_kit::diff::PreparedDiff::with_options(
+        vec![file],
+        DiffMode::Unified,
+        true,
+        None,
+    )
+    .with_attached_texts(std::iter::once((0, shared)));
+    prepared.strip_sources();
+    syntax.prewarm(prepared.files(), None);
+    PreparedDiffDoc {
+        prepared,
+        expand_mode: ExpandMode::Collapse,
+        hide_file_headers: true,
+        syntax,
+        find_query: None,
+    }
+}
+
 /// Reads branch metadata and provider presence for `directory` (`/api/vcs`), independent of
 /// `/api/vcs/diff` so review diffs never wait on VCS metadata (`packages/client/src/solid/data.ts:1596`,
 /// `packages/gui-plugins/src/review/model.ts:183, 241-253`).
@@ -462,7 +489,22 @@ fn fetch_live_review(server: &Server, spec: ReviewFetchSpec, scope: ReviewFetchS
         let payloads = match scope {
             ReviewFetchScope::SummaryOnly => PreparedDiffPayloads::SummaryOnly,
             ReviewFetchScope::Full => {
-                let narrow = prepare_narrow_paths(&spec.narrow_open, &parsed.files);
+                // Clone only the open narrow `FileDiff`s before `diffs` strips `Sources` (cloning
+                // `Sources::Both` bumps `Arc<Source>` refcounts without copying file bodies), then
+                // share `diffs.syntax`'s extracted `Side::New` `Arc<str>` so narrow accordions
+                // preserve expandable context and exact `sole_side` metrics at 1x text RAM.
+                let narrow_files: Vec<(String, usize, FileDiff)> = spec
+                    .narrow_open
+                    .iter()
+                    .filter_map(|path| {
+                        parsed
+                            .files
+                            .iter()
+                            .enumerate()
+                            .find(|(_, f)| f.path() == path)
+                            .map(|(idx, f)| (path.clone(), idx, f.clone()))
+                    })
+                    .collect();
                 let deferred_cap = match spec.mode {
                     ChangeMode::Git => crate::diff::highlight::MAX_DEFERRED_FULL_TEXT_BYTES,
                     ChangeMode::Branch | ChangeMode::Turn => crate::diff::highlight::MAX_FULL_TEXT_BYTES,
@@ -475,6 +517,13 @@ fn fetch_live_review(server: &Server, spec: ReviewFetchSpec, scope: ReviewFetchS
                     spec.find_query,
                     deferred_cap,
                 );
+                let narrow = narrow_files
+                    .into_iter()
+                    .map(|(path, idx, file)| {
+                        let shared = diffs.syntax.source_text(idx).cloned();
+                        (path, inline_prepared_sharing_text(file, shared))
+                    })
+                    .collect();
                 PreparedDiffPayloads::Full(Box::new(PreparedFullPayloads { diffs, narrow }))
             }
         };

@@ -105,14 +105,24 @@ impl DiffDocState {
     }
 
     pub fn step_find(&mut self, forward: bool, tx: &mut Tx) {
+        let prev = self.find.state.active();
         if !self.find.state.step(DocFindEvent::Step { forward, count: self.find.hits.len() }) { return; }
-        self.light();
-        let ((f, side, line), _) = self.find.hits[self.find.state.active()].0;
+        let next = self.find.state.active();
+        if prev != next {
+            self.set_hit_active(prev, false);
+            self.set_hit_active(next, true);
+            self.find.rev = self.find.rev.wrapping_add(1);
+            self.state.invalidate_highlights();
+        }
+        let ((f, side, line), _) = self.find.hits[next].0;
         tx.instant();
         self.state.scroll_to_line(f as usize, LineRef::new(side, line), tx);
     }
 
     pub(crate) fn find_marks(&self, f: usize, at: LineRef) -> Vec<(Range<usize>, Mark)> {
+        if self.find.by_line.is_empty() {
+            return Vec::new();
+        }
         self.find.by_line.get(&(f as u32, at.side, at.line))
             .map(|h| h.iter().map(|(r, a)| (r.clone(), if *a { Mark::Active } else { Mark::Match })).collect())
             .unwrap_or_default()
@@ -158,6 +168,27 @@ impl DiffDocState {
             self.find.state.step(DocFindEvent::Query(&query));
         }
         self.light();
+    }
+
+    fn set_hit_active(&mut self, idx: usize, active: bool) {
+        let Some(((line, split_old), range)) = self.find.hits.get(idx) else {
+            return;
+        };
+        let (line, split_old, start, end) = (*line, *split_old, range.start, range.end);
+        let flip = |by_line: &mut HashMap<LineId, Vec<(Range<usize>, bool)>>, key: LineId| {
+            if let Some(entries) = by_line.get_mut(&key) {
+                for (r, is_active) in entries.iter_mut() {
+                    if r.start == start && r.end == end && *is_active != active {
+                        *is_active = active;
+                        break;
+                    }
+                }
+            }
+        };
+        flip(&mut self.find.by_line, line);
+        if let Some(old) = split_old {
+            flip(&mut self.find.by_line, (line.0, Side::Old, old));
+        }
     }
 
     fn light(&mut self) {
