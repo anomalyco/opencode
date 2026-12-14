@@ -10,53 +10,26 @@ use rune::{Color, El, GrowthSpec, TextStyle, col, text};
 
 use crate::{TimelineHost, palette::Pal, style::readable};
 
-const ROW_KEY_COUNT: usize = 2048;
-/// Concatenated decimal digits for `"0"`..`"2047"` (10×1 + 90×2 + 900×3 + 1048×4 = 7082 B).
-const ROW_KEY_BUF_LEN: usize = 10 + 90 * 2 + 900 * 3 + (ROW_KEY_COUNT - 1000) * 4;
-
-const fn build_row_key_table() -> ([u8; ROW_KEY_BUF_LEN], [(u16, u8); ROW_KEY_COUNT]) {
-    let mut bytes = [0u8; ROW_KEY_BUF_LEN];
-    let mut ranges = [(0u16, 0u8); ROW_KEY_COUNT];
-    let mut pos = 0usize;
-    let mut i = 0usize;
-    while i < ROW_KEY_COUNT {
-        let start = pos;
-        if i >= 1000 {
-            bytes[pos] = b'0' + (i / 1000) as u8;
-            pos += 1;
-        }
-        if i >= 100 {
-            bytes[pos] = b'0' + ((i / 100) % 10) as u8;
-            pos += 1;
-        }
-        if i >= 10 {
-            bytes[pos] = b'0' + ((i / 10) % 10) as u8;
-            pos += 1;
-        }
-        bytes[pos] = b'0' + (i % 10) as u8;
-        pos += 1;
-        ranges[i] = (start as u16, (pos - start) as u8);
-        i += 1;
-    }
-    (bytes, ranges)
-}
-
-static ROW_KEY_RANGES: [(u16, u8); ROW_KEY_COUNT] = build_row_key_table().1;
-static ROW_KEY_STR: &str = {
-    const BYTES: [u8; ROW_KEY_BUF_LEN] = build_row_key_table().0;
-    match std::str::from_utf8(&BYTES) {
-        Ok(s) => s,
-        Err(_) => panic!("ASCII row keys"),
-    }
-};
-
+/// Formats an ASCII `"{prefix}{n}"` virtual-row key on the stack (zero heap allocation for any
+/// `usize`, `prefix.len() <= 3`) and passes the short-lived `&str` directly to Rune's
+/// `virtual_rows_key_with`.
 #[inline]
-fn row_key(i: usize) -> Cow<'static, str> {
-    if let Some(&(off, len)) = ROW_KEY_RANGES.get(i) {
-        let off = off as usize;
-        Cow::Borrowed(&ROW_KEY_STR[off..off + len as usize])
-    } else {
-        Cow::Owned(i.to_string())
+pub(super) fn emit_index_key(prefix: &str, mut n: usize, emit: &mut dyn FnMut(&str)) {
+    let mut buf = [0u8; 24];
+    let mut pos = buf.len();
+    loop {
+        pos -= 1;
+        buf[pos] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    let p = prefix.as_bytes();
+    pos -= p.len();
+    buf[pos..pos + p.len()].copy_from_slice(p);
+    if let Ok(s) = std::str::from_utf8(&buf[pos..]) {
+        emit(s);
     }
 }
 
@@ -337,10 +310,10 @@ pub(super) fn rows<S: TimelineHost>(p: &Pal, raw: &str, font: TextStyle, ink: Co
     col()
         .key("log-rows")
         .growth(GrowthSpec::default())
-        .virtual_rows(
+        .virtual_rows_key_with(
             row_count,
             height * 4.0,
-            |_: &S, i| row_key(i),
+            |_: &S, i, emit| emit_index_key("", i, emit),
             move |_: &S, i| {
                 let begin = if i == 0 { 0 } else { chunks.ends[i - 1] as usize };
                 let slice = &chunks.text[begin..chunks.ends[i] as usize];
@@ -348,5 +321,6 @@ pub(super) fn rows<S: TimelineHost>(p: &Pal, raw: &str, font: TextStyle, ink: Co
             },
         )
         .virtual_rows_version(0)
+        .virtual_rows_append_only()
         .virtual_overscan(0.5, 0.25)
 }

@@ -35,6 +35,7 @@ mod os;
 #[cfg(windows)]
 mod place;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use codec::{decode_record, encode_record};
 pub use codec::hash_session;
 #[cfg(not(target_arch = "wasm32"))]

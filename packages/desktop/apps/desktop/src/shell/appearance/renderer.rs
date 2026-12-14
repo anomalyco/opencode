@@ -178,8 +178,8 @@ pub fn poll_renderer_recovery() {
 /// Clears an armed GPU startup probe marker on orderly shutdown so quitting cleanly while
 /// background GPU init is still pending is not misclassified as a crash on the next launch.
 /// Retains any recovery marker until its `Auto` settings reset is confirmed flushed on disk.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn disarm_gpu_probe_on_quit() {
-    #[cfg(not(target_arch = "wasm32"))]
     gpu_probe::disarm_on_quit();
 }
 

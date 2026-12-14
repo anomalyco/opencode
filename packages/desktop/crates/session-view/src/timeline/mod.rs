@@ -511,6 +511,7 @@ fn timeline_inner<S: TimelineHost>(
                 },
             )
             .virtual_rows_version(version)
+            .virtual_rows_append_only()
             .virtual_overscan(BOTTOM_OVERSCAN, 0.25)
             .virtual_row_heights(move |s: &S, i| {
                 if i >= env_h.specs.stable_rows {
