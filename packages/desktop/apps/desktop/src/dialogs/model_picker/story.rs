@@ -24,7 +24,7 @@ const KEYS: &[Trigger] = &[
 ];
 
 const VARIANTS: &[(&str, usize)] = &[
-    ("List", 0), ("Efforts", 1), ("Favorite", 2), ("Keyboard budget", 3), ("Manage", 4),
+    ("List", 0), ("Usage", 8), ("Efforts", 1), ("Favorite", 2), ("Keyboard budget", 3), ("Manage", 4),
     ("Starred", 5), ("Starred, searched", 6), ("Starred, ⌘F searching", 7),
 ];
 
@@ -43,7 +43,7 @@ fn open(s: &mut App, _: &mut Play<App>) {
     let model = |id: &str, provider: &str, name: &str| serde_json::json!({"id": id, "providerID": provider, "name": name, "variants": efforts, "cost": [{"input": 3.0}]});
     let free = |id: &str, provider: &str, name: &str| serde_json::json!({"id": id, "providerID": provider, "name": name, "variants": efforts, "cost": [{"input": 0.0}]});
     let variant = *s.fixture_run.variant;
-    let starred = variant >= 5;
+    let starred = (5..=7).contains(&variant);
     let mut models = serde_json::json!([
         model("claude-opus-4-1", "opencode", "Claude Opus 4.1"),
         model("claude-sonnet-4-5", "opencode", "Claude Sonnet 4.5"),
@@ -95,7 +95,13 @@ fn open(s: &mut App, _: &mut Play<App>) {
         for id in ["opencode:claude-opus-4-1", "opencode:claude-sonnet-4-5"] {
             badges.insert(id.to_owned(), (label.clone(), false, Some(72.0)));
         }
-        s.plugins.set_model_badges("story", 0, badges);
+        s.plugins.set_model_badges("story", 0, crate::plugin_host::ModelBadges { models: badges, ..Default::default() });
+    } else if variant == 8 {
+        let meters = [
+            ("openai".into(), ("Weekly · 28% used".into(), false, 28.0)),
+            ("github-copilot".into(), ("185 requests left".into(), false, 38.0)),
+        ].into();
+        s.plugins.set_model_badges("story", 0, crate::plugin_host::ModelBadges { meters, ..Default::default() });
     } else {
         s.plugins.clear_model_badges("story", None);
     }
@@ -111,7 +117,7 @@ fn open(s: &mut App, _: &mut Play<App>) {
         s.close_picker(false);
         s.composer_ext.pickers.open_manage();
     }
-    if variant >= 6 {
+    if (6..=7).contains(&variant) {
         s.composer_ext.pickers.search = rune::TextEdit::new("nimbus");
         s.composer_ext.pickers.search.focused = true;
         s.composer_ext.pickers.query_changed();

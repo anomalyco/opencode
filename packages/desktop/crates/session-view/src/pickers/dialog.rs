@@ -13,6 +13,7 @@ use std::any::TypeId;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
+use opencode_ui::focus::FocusExt as _;
 use opencode_kit::model::{effort_label, is_default_effort};
 use rune::{El, Icon, Span, Spring, Transition, Tx, col, el, icon, rich, row, text};
 use rune_theme_opencode::icons as ic;
@@ -144,6 +145,33 @@ fn exact_list_height(items: &[Item], has_ws_header: bool) -> f32 {
     h
 }
 
+/// Provider headers have room for the window name; preset rows keep it in the tooltip.
+pub(super) fn usage_meter<S: PickerHost>(
+    p: &Pal,
+    name: &str,
+    (label, critical, percent): (&str, bool, f64),
+    compact: bool,
+) -> El {
+    let ink = if critical { p.v2.danger.fg } else { p.muted };
+    let caption = if compact { opencode_i18n::percent(percent / 100.0) } else { label.to_owned() };
+    let meter = row()
+        .key("usage-meter")
+        .role("button")
+        .label(format!("{name}: {label}"))
+        .help(label)
+        .h(20.0).px(4.0).gap(6.0).center_y().radius(4.0)
+        .hover(p.hover).press(p.pressed)
+        .on_press(|s: &mut S, tx: &mut Tx| s.picker_view_usage(tx))
+        .child(el().key("track").size(30.0, 4.0).radius(2.0).fill(p.border).clip_soft(0.0)
+            .child(el().key("fill").w((percent * 0.3) as f32).h(4.0).fill(ink)))
+        .child(text(caption).font(pop::HEADER).color(ink).shrink().truncate());
+    if compact {
+        meter.tab_index(-1).preserve_focus_on_press(true)
+    } else {
+        meter.focusable(true).focus_inset(p)
+    }
+}
+
 /// The results under its search, as tall as their rows up to the dialog's height.
 fn list<S: PickerHost>(s: &S, p: &Pal) -> El {
     let pk = s.pickers();
@@ -168,6 +196,12 @@ fn list<S: PickerHost>(s: &S, p: &Pal) -> El {
                 let first_row_key = Some(format!("option-{}", item.key));
                 let h = workspace::lead_header_height(item);
                 list.custom_header(p, key, workspace::lead_header(s, p, info, item, first_row_key), h);
+            } else if let Some(value) = s.provider_meter(&item.group) {
+                let meter = usage_meter::<S>(p, heading, value, false);
+                let content = row().w_full().center_y().gap(6.0)
+                    .child(text(heading.to_owned()).font(pop::HEADER).color(p.faint).shrink().truncate())
+                    .child(meter);
+                list.custom_header(p, key, content, pop::HEADER_H);
             } else {
                 list.header(p, key, heading);
             }

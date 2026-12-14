@@ -641,7 +641,7 @@ fn usage_should_wake_on_execution(app: &App) -> bool {
     plugins
         .model_badges
         .get("usage")
-        .is_some_and(|(_, m)| m.values().any(|(_, _, left)| left.is_some()))
+        .is_some_and(|(_, m)| m.models.values().any(|(_, _, left)| left.is_some()))
         || plugins.go_usage.contains_key("usage")
 }
 

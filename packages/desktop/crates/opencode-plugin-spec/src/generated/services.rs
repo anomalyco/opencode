@@ -25,7 +25,7 @@ pub static MODELS_SERVICE: ServiceSpec = ServiceSpec {
     methods: &[
         MethodSpec { name: "Get", yields: false, halves: &[], params: &[ParamSpec { name: "providerId", ty: "string", optional: false }, ParamSpec { name: "modelId", ty: "string", optional: false }], ret: "ModelInfo" },
         MethodSpec { name: "List", yields: false, halves: &[], params: &[], ret: "{ ModelEntry }" },
-        MethodSpec { name: "SetBadges", yields: false, halves: &[], params: &[ParamSpec { name: "badges", ty: "{ ModelBadge }", optional: false }], ret: "()" },
+        MethodSpec { name: "SetBadges", yields: false, halves: &[], params: &[ParamSpec { name: "badges", ty: "{ ModelBadge }", optional: false }, ParamSpec { name: "meters", ty: "{ ProviderMeter }", optional: true }], ret: "()" },
         MethodSpec { name: "SetGoUsage", yields: false, halves: &[], params: &[ParamSpec { name: "go", ty: "GoUsage", optional: true }], ret: "()" },
     ],
     signals: &[SignalSpec { name: "Changed", halves: &[] }],

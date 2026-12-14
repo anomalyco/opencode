@@ -21,6 +21,8 @@ pub(super) use models::{cmp_provider_rank, provider_rank};
 pub trait PickerHost: ComposerHost {
     /// The host's localized budget label and whether the model has reached its cap.
     fn model_budget(&self, _key: &str) -> Option<(String, bool)> { None }
+    /// The provider's most restrictive account-wide limit: label, blocked state and percent used.
+    fn provider_meter(&self, _provider: &str) -> Option<(&str, bool, f64)> { None }
     /// Remaining budget in US dollars for `key` (`provider:id`), for the composer model trigger badge (`opencode#66845`).
     fn model_budget_left(&self, _key: &str) -> Option<f64> { None }
     /// OpenCode workspace header data (active sign-in accounts, Go badge, Go usage meter) for the

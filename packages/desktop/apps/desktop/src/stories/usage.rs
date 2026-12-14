@@ -21,6 +21,7 @@ const VARIANTS: &[(&str, usize)] = &[
     ("Out of credits", 4),
     ("No budgets", 5),
     ("Signed out", 6),
+    ("Subscriptions", 7),
 ];
 
 const KEYS: &[Trigger] = &[replay(|s, _| setup(s))];
@@ -73,6 +74,18 @@ fn setup(s: &mut App) {
         4 => ready(vec![anthropic(80.0), pool(394.57)], false, false, true),
         5 => ready(Vec::new(), false, false, false),
         6 => json!({ "key": variant, "load": "signed-out", "credits": false }),
+        7 => json!({ "key": variant, "load": "ready", "accounts": [
+            { "name": "ChatGPT Pro", "providers": ["openai"], "limits": [
+                { "name": "Weekly", "amount": {"kind":"percent","percent":28}, "resetsAt": now + 42 * HOUR, "limited": false }
+            ] },
+            { "name": "Claude", "providers": ["claude-agent"], "limits": [
+                { "name": "5-hour", "amount": {"kind":"percent","percent":67}, "resetsAt": now + 2 * HOUR, "limited": false },
+                { "name": "Weekly", "amount": {"kind":"percent","percent":19}, "resetsAt": now + 78 * HOUR, "limited": false }
+            ] },
+            { "name": "LiteLLM", "providers": ["litellm"], "label": "Payments", "limits": [
+                { "name": "Team Payments", "amount": {"kind":"money","spent":430,"limit":500}, "limited": false }
+            ] }
+        ] }),
         _ => ready(vec![anthropic(123.14), pool(394.57)], true, false, false),
     };
 

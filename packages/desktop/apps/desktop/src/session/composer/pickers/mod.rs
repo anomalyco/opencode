@@ -167,6 +167,9 @@ impl PickerHost for App {
     fn model_budget(&self, key: &str) -> Option<(String, bool)> {
         rune::Tracked::untracked(&self.plugins).model_badge(key)
     }
+    fn provider_meter(&self, provider: &str) -> Option<(&str, bool, f64)> {
+        rune::Tracked::untracked(&self.plugins).provider_meter(provider)
+    }
     fn model_budget_left(&self, key: &str) -> Option<f64> {
         rune::Tracked::untracked(&self.plugins).model_budget_left(key)
     }

@@ -160,7 +160,7 @@ The server's model catalog. Halves: window, app.
 |---|---|---|
 | `.Get` | `(providerId: string, modelId: string) => ModelInfo` | How the catalog names a model. |
 | `.List` | `() => ModelEntry[]` | Every model currently in the host's catalog. Since 1.5. |
-| `.SetBadges` | `(badges: ModelBadge[]) => void` | Replaces this plugin's inline model-picker badges. Pass an empty list to clear them. Window halves only. Since 1.5. |
+| `.SetBadges` | `(badges: ModelBadge[], meters?: ProviderMeter[]) => void` | Replaces this plugin's inline model-picker badges and provider header meters. Pass an empty list to clear them. Window halves only. Since 1.5. |
 | `.SetGoUsage` | `(go?: GoUsage) => void` | Replaces this plugin's OpenCode Go usage meter in the model picker header. Pass `null \| undefined` to clear it. Window halves only. Since 1.15. |
 | `.Changed` | `Signal<[]>` | Fires when the catalog changes. |
 
@@ -3062,6 +3062,17 @@ A short inline annotation a plugin attaches to a model row in the model picker (
 | `label` | `string` | Short text shown beside the model name and in its effort flyout. |
 | `critical` | `boolean \| undefined` | Emphasizes the annotation in danger ink (for example, a reached limit or blocked model). |
 | `left` | `number \| undefined` | Remaining budget in US dollars when the annotation represents a spending cap; used by the composer model trigger when low. |
+
+### ProviderMeter
+
+An account usage meter in a provider's model picker header.
+
+| Field | Type | Description |
+|---|---|---|
+| `providerId` | `string` | The provider id. |
+| `label` | `string` | Short text describing the tightest limit. |
+| `percent` | `number` | Percentage of the allowance used (0..100). |
+| `critical` | `boolean \| undefined` | Whether the provider is limiting requests. |
 
 ### GoUsageWindow
 
