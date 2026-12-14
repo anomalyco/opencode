@@ -84,30 +84,7 @@ readonly JQ_VER_LIB='
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# Retries transient network errors, HTTP 429, and HTTP 5xx (e.g. services/update D1 overload 503).
-fetch_index() {
-  local url=$1 out=$2 attempt status rc delay
-  for attempt in 1 2 3; do
-    rc=0
-    status=$(curl -sS --connect-timeout 15 --max-time 30 -w '%{http_code}' "$url" -o "$out") || rc=$?
-    if [ "$rc" = 0 ] && { [ "$status" = 200 ] || [ "$status" = 404 ]; }; then
-      printf '%s' "$status"
-      return 0
-    fi
-    if [ "$rc" = 0 ] && [ "$status" -ge 400 ] && [ "$status" -lt 500 ] && [ "$status" != 429 ]; then
-      printf '%s' "$status"
-      return 0
-    fi
-    echo "::warning::Engine index fetch attempt $attempt failed ($url: rc=$rc status=${status:-none})" >&2
-    if [ "$attempt" = 3 ]; then
-      [ "$rc" = 0 ] || die "Could not fetch engine index $url"
-      printf '%s' "$status"
-      return 0
-    fi
-    delay=${OPENCODE_FEED_RETRY_DELAY:-$((attempt * 2))}
-    [ "$delay" = 0 ] || sleep "$delay"
-  done
-}
+
 
 check_not_revoked() {
   local kind=$1 want=$2 idx=$3
@@ -153,7 +130,7 @@ cmd_plan() {
   esac
   local artifact_name
   [ "$kind" = browser ] && artifact_name=browser-engine || artifact_name=office-engine
-  status=$(fetch_index "$url" "$idx")
+  status=$(fetch_url "$url" "$idx")
   if [ "$status" = 404 ]; then
     echo "build=true"
     [ "$kind" != browser ] || { echo "build_cef=true"; echo "cef_version=$cef_version"; }
@@ -209,11 +186,11 @@ cmd_resolve_cef() {
   printf '%s-cef\n' "${ARCH_TARGETS[@]}" | grep -Fxq "$target" || die "Invalid CEF target '$target'"
   [[ "$cef_ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "Invalid --cef-version '$cef_ver'"
 
-  status=$(fetch_index "$BROWSER_INDEX_URL" "$idx")
+  status=$(fetch_url "$BROWSER_INDEX_URL" "$idx")
   [ "$status" = 200 ] || die "Could not resolve CEF $cef_ver: $BROWSER_INDEX_URL returned HTTP $status"
+  assert_authoritative_envelope browser-engine "$BROWSER_INDEX_URL" "$idx"
   entry=$(jq -e --arg t "$target" --arg cef "$cef_ver" "$JQ_VER_LIB"'
-    (if valid_envelope then . else error("invalid envelope") end)
-    | select_cef_entry($cef) as $e
+    select_cef_entry($cef) as $e
     | if $e == null then error("no non-revoked CEF entry") else $e.targets[$t] end
     | select(.url | test("^(https://opencode\\.ai/files/|http://127\\.0\\.0\\.1:)"))
   ' "$idx") || die "No trusted non-revoked '$target' entry for CEF $cef_ver in $BROWSER_INDEX_URL"
@@ -260,14 +237,37 @@ cmd_publish() {
     *) die "Usage: engine-feed.sh --publish <browser|office> <artifacts-dir>" ;;
   esac
 
-  status=$(fetch_index "$url" "$idx")
+  status=$(fetch_url "$url" "$idx")
   if [ "$status" = 200 ]; then
     assert_authoritative_envelope "$artifact_name" "$url" "$idx"
     check_not_revoked "$kind" "$release_ver" "$idx"
-    # Skip cleanly if this exact version is already complete on the live feed (never overwrite immutable R2 bytes).
+    # Skip re-upload if this exact version is already complete on the live feed, ONLY after proving
+    # the live Linux x64/arm64 hashes match BOTH this run's built archives AND the compiled desktop pins (incl. reused CEF).
     if { [ "$kind" = browser ] && jq -e --arg want "$release_ver" --arg cef "$CEF_VERSION" "$JQ_VER_LIB browser_complete(\$want; \$cef)" "$idx" > /dev/null; } ||
        { [ "$kind" = office ] && jq -e --arg want "$release_ver" "$JQ_VER_LIB office_complete(\$want)" "$idx" > /dev/null; }; then
-      echo "$artifact_name $release_ver is already complete in $url; skipping re-upload." >&2
+      local a live_sha local_sha pin_tri pin_w pin_c pin_o
+      for a in x64 arm64; do
+        pin_tri=$([ "$a" = x64 ] && printf '%s' "${LINUX_PINS_X64:-}" || printf '%s' "${LINUX_PINS_ARM64:-}")
+        IFS=: read -r pin_w pin_c pin_o <<< "$pin_tri"
+        if [ "$kind" = browser ]; then
+          local_sha=$(sha256 "$(find_archive "$in_dir" "OpenCode-Browser-Engine-Wrapper-$BROWSER_VERSION-linux-$a.tar.zst")" | cut -c1-64)
+          live_sha=$(jq -er --arg want "$release_ver" --arg k "linux-$a-wrapper" "$JQ_VER_LIB"'($want | norm_ver) as $wn | [live_entries[] | select((.version | norm_ver) == $wn)] | first | .targets[$k].sha256' "$idx" | tr -d '\r')
+          [ "$local_sha" = "$live_sha" ] || die "Live $artifact_name $release_ver linux-$a-wrapper sha256 ($live_sha) != built archive ($local_sha); refusing to ship mismatched Linux desktop pins"
+          [ -z "$pin_w" ] || [ "$pin_w" = "$live_sha" ] || die "Live $artifact_name $release_ver linux-$a-wrapper sha256 ($live_sha) != desktop pin ($pin_w)"
+          live_sha=$(jq -er --arg want "$release_ver" --arg k "linux-$a-cef" "$JQ_VER_LIB"'($want | norm_ver) as $wn | [live_entries[] | select((.version | norm_ver) == $wn)] | first | .targets[$k].sha256' "$idx" | tr -d '\r')
+          if [ "${BUILD_CEF:-false}" = true ]; then
+            local_sha=$(sha256 "$(find_archive "$in_dir" "OpenCode-Browser-CEF-$CEF_VERSION-linux-$a.tar.zst")" | cut -c1-64)
+            [ "$local_sha" = "$live_sha" ] || die "Live $artifact_name $release_ver linux-$a-cef sha256 ($live_sha) != built archive ($local_sha); refusing to ship mismatched Linux desktop pins"
+          fi
+          [ -z "$pin_c" ] || [ "$pin_c" = "$live_sha" ] || die "Live $artifact_name $release_ver linux-$a-cef sha256 ($live_sha) != desktop pin ($pin_c)"
+        else
+          local_sha=$(sha256 "$(find_archive "$in_dir" "OpenCode-Office-Engine-$OFFICE_VERSION-linux-$a.tar.zst")" | cut -c1-64)
+          live_sha=$(jq -er --arg want "$release_ver" --arg k "linux-$a" "$JQ_VER_LIB"'($want | norm_ver) as $wn | [live_entries[] | select((.version | norm_ver) == $wn)] | first | .targets[$k].sha256' "$idx" | tr -d '\r')
+          [ "$local_sha" = "$live_sha" ] || die "Live $artifact_name $release_ver linux-$a sha256 ($live_sha) != built archive ($local_sha); refusing to ship mismatched Linux desktop pins"
+          [ -z "$pin_o" ] || [ "$pin_o" = "$live_sha" ] || die "Live $artifact_name $release_ver linux-$a sha256 ($live_sha) != desktop pin ($pin_o)"
+        fi
+      done
+      echo "$artifact_name $release_ver is already complete in $url with matching Linux hashes; skipping re-upload." >&2
       return 0
     fi
     # Reject downgrading a newer live active version (guards overlapping serialized dev/latest publishes).
@@ -316,14 +316,32 @@ cmd_publish() {
 
   if [ "$kind" = browser ] && [ "${BUILD_CEF:-false}" != true ]; then
     [ "$status" = 200 ] || die "BUILD_CEF=false requires a live HTTP 200 browser-engine index"
-    cef_targets=$(jq -e --arg cef "$CEF_VERSION" "$JQ_VER_LIB"'
-      select_cef_entry($cef) as $e
-      | if $e == null then error("missing non-revoked CEF") else $e.targets end
+    local px_c="" pa_c="" _unused
+    IFS=: read -r _unused px_c _unused <<< "${LINUX_PINS_X64:-}"
+    IFS=: read -r _unused pa_c _unused <<< "${LINUX_PINS_ARM64:-}"
+    cef_targets=$(jq -e --arg cef "$CEF_VERSION" --arg px "$px_c" --arg pa "$pa_c" "$JQ_VER_LIB"'
+      ($cef | norm_cef) as $cn
+      | [live_entries[] | select((.version | ver_prefix) == $cn and valid_cef_targets(.targets; $cef)
+          and ($px == "" or .targets["linux-x64-cef"].sha256 == $px)
+          and ($pa == "" or .targets["linux-arm64-cef"].sha256 == $pa))] | first as $e
+      | if $e == null then error("missing matching non-revoked CEF") else $e.targets end
       | with_entries(select(.key | endswith("-cef")))
       | select(all(.[]; .url | test("^(https://opencode\\.ai/files/|http://127\\.0\\.0\\.1:)")))
-    ' "$idx") || die "Could not reuse non-revoked CEF $CEF_VERSION targets from $url"
+    ' "$idx") || die "Could not reuse non-revoked CEF $CEF_VERSION targets matching compiled Linux desktop pins from $url"
     targets=$(jq -n --argjson a "$targets" --argjson b "$cef_targets" '$a + $b')
   fi
+  local a pin_tri pin_w pin_c pin_o
+  for a in x64 arm64; do
+    pin_tri=$([ "$a" = x64 ] && printf '%s' "${LINUX_PINS_X64:-}" || printf '%s' "${LINUX_PINS_ARM64:-}")
+    [ -n "$pin_tri" ] || continue
+    IFS=: read -r pin_w pin_c pin_o <<< "$pin_tri"
+    if [ "$kind" = browser ]; then
+      [ "$(jq -r --arg k "linux-$a-wrapper" '.[$k].sha256' <<< "$targets" | tr -d '\r')" = "$pin_w" ] || die "Assembled linux-$a-wrapper sha256 != desktop pin ($pin_w)"
+      [ "$(jq -r --arg k "linux-$a-cef" '.[$k].sha256' <<< "$targets" | tr -d '\r')" = "$pin_c" ] || die "Assembled linux-$a-cef sha256 != desktop pin ($pin_c)"
+    else
+      [ "$(jq -r --arg k "linux-$a" '.[$k].sha256' <<< "$targets" | tr -d '\r')" = "$pin_o" ] || die "Assembled linux-$a office sha256 != desktop pin ($pin_o)"
+    fi
+  done
 
   if [ "$kind" = browser ]; then
     jq -e --arg cef "$CEF_VERSION" "$JQ_VER_LIB"'
@@ -338,6 +356,118 @@ cmd_publish() {
     --argjson targets "$targets" --argjson history "$history" --argjson revoked "$revoked" \
     '{notes_url: $notes_url, targets: $targets, history: $history, revoked_versions: $revoked}')
   OPENCODE_CHANNEL="$ENGINE_CHANNEL" OPENCODE_VERSION="$release_ver" publish_update "$artifact_name" opencode "$metadata"
+}
+
+cmd_resolve_linux_pins() {
+  local arch=${1:-} repo cef_ver browser_rel office_rel status b_idx="$work/b.json" o_idx="$work/o.json" sha
+  [[ "$arch" = x64 || "$arch" = arm64 ]] || die "Usage: engine-feed.sh --resolve-linux-pins <x64|arm64>"
+  repo=$(cd "$release_dir/../.." && pwd)
+  cef_ver=${CEF_VERSION:-$(awk '{sub(/\r$/,"")} /^name = "cef-dll-sys"$/{f=1;next} f && /^version = /{sub(/^version = "[^+]*\+/, ""); sub(/"$/, ""); print; exit}' "$repo/packages/desktop/apps/browser-engine/Cargo.lock")}
+  browser_rel=${BROWSER_RELEASE_VERSION:-$cef_ver-$(awk '{sub(/\r$/,"")} /^pub const ENGINE_REVISION: u32 = [0-9]+;$/{sub(/^pub const ENGINE_REVISION: u32 = /, ""); sub(/;$/, ""); print; exit}' "$repo/packages/desktop/crates/browser-pane/src/installer.rs")}
+  office_rel=${OFFICE_RELEASE_VERSION:-$(awk '{sub(/\r$/,"")} /^name = "betteroffice-opc"$/{f=1;next} f && /^version = /{sub(/^version = "/, ""); sub(/"$/, ""); print; exit}' "$repo/packages/desktop/apps/office-engine/Cargo.lock")-$(awk '{sub(/\r$/,"")} /^pub const OFFICE_ENGINE_REVISION: u32 = [0-9]+;$/{sub(/^pub const OFFICE_ENGINE_REVISION: u32 = /, ""); sub(/;$/, ""); print; exit}' "$repo/packages/desktop/features/office/src/engine/installer.rs")}
+  if [ "${RESOLVE_BROWSER:-true}" = true ] || [ "${RESOLVE_CEF:-true}" = true ]; then
+    status=$(fetch_url "$BROWSER_INDEX_URL" "$b_idx")
+    [ "$status" = 200 ] || die "Could not resolve Linux browser pins: $BROWSER_INDEX_URL returned HTTP $status"
+    assert_authoritative_envelope browser-engine "$BROWSER_INDEX_URL" "$b_idx"
+    if [ "${RESOLVE_BROWSER:-true}" = true ] && [ "${RESOLVE_CEF:-true}" = true ]; then
+      check_not_revoked browser "$browser_rel" "$b_idx"
+      jq -er --arg want "$browser_rel" --arg cef "$cef_ver" --arg wk "linux-$arch-wrapper" --arg ck "linux-$arch-cef" "$JQ_VER_LIB"'
+        ($want | norm_ver) as $wn
+        | [live_entries[] | select((.version | norm_ver) == $wn and valid_target(.targets; $wk) and valid_target(.targets; $ck) and (.targets[$ck].url | contains("OpenCode-Browser-CEF-\($cef)-")))] | first as $e
+        | if $e == null then error("missing paired browser/cef entry") else "browser_wrapper_sha256=\($e.targets[$wk].sha256)", "browser_cef_sha256=\($e.targets[$ck].sha256)" end
+      ' "$b_idx" | tr -d '\r' || die "No single non-revoked entry with paired linux-$arch wrapper+cef for $browser_rel in $BROWSER_INDEX_URL"
+    elif [ "${RESOLVE_BROWSER:-true}" = true ]; then
+      check_not_revoked browser "$browser_rel" "$b_idx"
+      sha=$(jq -er --arg want "$browser_rel" --arg k "linux-$arch-wrapper" "$JQ_VER_LIB"'
+        ($want | norm_ver) as $wn | [live_entries[] | select((.version | norm_ver) == $wn and valid_target(.targets; $k))] | first | .targets[$k].sha256
+      ' "$b_idx" | tr -d '\r') || die "No non-revoked linux-$arch-wrapper for $browser_rel in $BROWSER_INDEX_URL"
+      echo "browser_wrapper_sha256=$sha"
+    elif [ "${RESOLVE_CEF:-true}" = true ]; then
+      sha=$(jq -er --arg cef "$cef_ver" --arg k "linux-$arch-cef" "$JQ_VER_LIB"'
+        select_cef_entry($cef) as $e | if $e == null then error("missing cef") else $e.targets[$k].sha256 end
+      ' "$b_idx" | tr -d '\r') || die "No non-revoked linux-$arch-cef for CEF $cef_ver in $BROWSER_INDEX_URL"
+      echo "browser_cef_sha256=$sha"
+    fi
+  fi
+  if [ "${RESOLVE_OFFICE:-true}" = true ]; then
+    status=$(fetch_url "$OFFICE_INDEX_URL" "$o_idx")
+    [ "$status" = 200 ] || die "Could not resolve Linux office pin: $OFFICE_INDEX_URL returned HTTP $status"
+    assert_authoritative_envelope office-engine "$OFFICE_INDEX_URL" "$o_idx"
+    check_not_revoked office "$office_rel" "$o_idx"
+    sha=$(jq -er --arg want "$office_rel" --arg k "linux-$arch" "$JQ_VER_LIB"'
+      ($want | norm_ver) as $wn | [live_entries[] | select((.version | norm_ver) == $wn and valid_target(.targets; $k))] | first | .targets[$k].sha256
+    ' "$o_idx" | tr -d '\r') || die "No non-revoked linux-$arch for $office_rel in $OFFICE_INDEX_URL"
+    echo "office_sha256=$sha"
+  fi
+}
+
+cmd_verify_linux_pins() {
+  local x64_json=$(posix "${1:?}") arm64_json=$(posix "${2:?}") status b_idx="$work/vb.json" o_idx="$work/vo.json" h
+  local px_w px_c px_o pa_w pa_c pa_o
+  px_w=$(jq -er '.browser_wrapper_sha256' "$x64_json" | tr -d '\r')
+  px_c=$(jq -er '.browser_cef_sha256' "$x64_json" | tr -d '\r')
+  px_o=$(jq -er '.office_sha256' "$x64_json" | tr -d '\r')
+  pa_w=$(jq -er '.browser_wrapper_sha256' "$arm64_json" | tr -d '\r')
+  pa_c=$(jq -er '.browser_cef_sha256' "$arm64_json" | tr -d '\r')
+  pa_o=$(jq -er '.office_sha256' "$arm64_json" | tr -d '\r')
+  for h in "$px_w" "$px_c" "$px_o" "$pa_w" "$pa_c" "$pa_o"; do
+    [[ "$h" =~ ^[0-9a-f]{64}$ ]] || die "Pre-publish Linux pin check: invalid pin sha256 '$h'"
+  done
+
+  # Always verify browser-engine live feed (coordinates, active state, revocations, non-downgrade, and pin hash consistency).
+  status=$(fetch_url "$BROWSER_INDEX_URL" "$b_idx")
+  if [ "${BUILD_BROWSER:-false}" != true ] || [ "${BUILD_CEF:-false}" != true ]; then
+    [ "$status" = 200 ] || die "Pre-publish Linux pin check: $BROWSER_INDEX_URL returned HTTP $status"
+  elif [ "$status" != 200 ] && [ "$status" != 404 ]; then
+    die "Pre-publish Linux pin check: $BROWSER_INDEX_URL returned HTTP $status"
+  fi
+  if [ "$status" = 200 ]; then
+    assert_authoritative_envelope browser-engine "$BROWSER_INDEX_URL" "$b_idx"
+    check_not_revoked browser "$BROWSER_RELEASE_VERSION" "$b_idx"
+    if [ "${BUILD_BROWSER:-false}" != true ] || jq -e --arg want "$BROWSER_RELEASE_VERSION" --arg cef "$CEF_VERSION" "$JQ_VER_LIB browser_complete(\$want; \$cef)" "$b_idx" > /dev/null; then
+      jq -e --arg want "$BROWSER_RELEASE_VERSION" --arg cef "$CEF_VERSION" --arg xw "$px_w" --arg xc "$px_c" --arg aw "$pa_w" --arg ac "$pa_c" "$JQ_VER_LIB"'
+        ($want | norm_ver) as $wn
+        | any(live_entries[]; (.version | norm_ver) == $wn and valid_cef_targets(.targets; $cef)
+            and .targets["linux-x64-wrapper"].sha256 == $xw and .targets["linux-x64-cef"].sha256 == $xc
+            and .targets["linux-arm64-wrapper"].sha256 == $aw and .targets["linux-arm64-cef"].sha256 == $ac)
+      ' "$b_idx" > /dev/null || die "Pre-publish Linux pin check: live browser-engine $BROWSER_RELEASE_VERSION does not match compiled desktop pins"
+    else
+      if jq -e --arg cur "$BROWSER_RELEASE_VERSION" "$JQ_VER_LIB"'(.version | parse_ver) as $lv | ($cur | parse_ver) as $cv | $lv != null and $cv != null and $lv > $cv' "$b_idx" > /dev/null; then
+        die "Pre-publish Linux pin check: live browser-engine version $(jq -r '.version' "$b_idx") is newer than $BROWSER_RELEASE_VERSION; refusing to downgrade"
+      fi
+      if [ "${BUILD_CEF:-false}" != true ]; then
+        jq -e --arg cef "$CEF_VERSION" --arg xc "$px_c" --arg ac "$pa_c" "$JQ_VER_LIB"'
+          ($cef | norm_cef) as $cn
+          | any(live_entries[]; (.version | ver_prefix) == $cn and valid_cef_targets(.targets; $cef)
+              and .targets["linux-x64-cef"].sha256 == $xc and .targets["linux-arm64-cef"].sha256 == $ac)
+        ' "$b_idx" > /dev/null || die "Pre-publish Linux pin check: live CEF $CEF_VERSION does not match compiled desktop pins"
+      fi
+    fi
+  fi
+
+  # Always verify office-engine live feed (coordinates, active state, revocations, non-downgrade, and pin hash consistency).
+  status=$(fetch_url "$OFFICE_INDEX_URL" "$o_idx")
+  if [ "${BUILD_OFFICE:-false}" != true ]; then
+    [ "$status" = 200 ] || die "Pre-publish Linux pin check: $OFFICE_INDEX_URL returned HTTP $status"
+  elif [ "$status" != 200 ] && [ "$status" != 404 ]; then
+    die "Pre-publish Linux pin check: $OFFICE_INDEX_URL returned HTTP $status"
+  fi
+  if [ "$status" = 200 ]; then
+    assert_authoritative_envelope office-engine "$OFFICE_INDEX_URL" "$o_idx"
+    check_not_revoked office "$OFFICE_RELEASE_VERSION" "$o_idx"
+    if [ "${BUILD_OFFICE:-false}" != true ] || jq -e --arg want "$OFFICE_RELEASE_VERSION" "$JQ_VER_LIB office_complete(\$want)" "$o_idx" > /dev/null; then
+      jq -e --arg want "$OFFICE_RELEASE_VERSION" --arg xo "$px_o" --arg ao "$pa_o" "$JQ_VER_LIB"'
+        ($want | norm_ver) as $wn
+        | any(live_entries[]; (.version | norm_ver) == $wn
+            and .targets["linux-x64"].sha256 == $xo and .targets["linux-arm64"].sha256 == $ao)
+      ' "$o_idx" > /dev/null || die "Pre-publish Linux pin check: live office-engine $OFFICE_RELEASE_VERSION does not match compiled desktop pins"
+    else
+      if jq -e --arg cur "$OFFICE_RELEASE_VERSION" "$JQ_VER_LIB"'(.version | parse_ver) as $lv | ($cur | parse_ver) as $cv | $lv != null and $cv != null and $lv > $cv' "$o_idx" > /dev/null; then
+        die "Pre-publish Linux pin check: live office-engine version $(jq -r '.version' "$o_idx") is newer than $OFFICE_RELEASE_VERSION; refusing to downgrade"
+      fi
+    fi
+  fi
+  echo "ok - pre-publish Linux engine pins verified against live feeds" >&2
 }
 
 cmd_revoke() {
@@ -358,7 +488,7 @@ cmd_revoke() {
   done
   rev_json=$(printf '%s\n' "${revoke_vers[@]}" | jq -R . | jq -cs 'unique')
 
-  status=$(fetch_index "$url" "$idx")
+  status=$(fetch_url "$url" "$idx")
   [ "$status" = 200 ] || die "Could not fetch live $artifact_name feed $url for revoke (HTTP $status)"
   assert_authoritative_envelope "$artifact_name" "$url" "$idx"
 
@@ -412,13 +542,16 @@ cmd_revoke() {
   target_ver=$(jq -er '.version' <<< "$payload" | tr -d '\r')
   metadata=$(jq -c '.metadata' <<< "$payload")
   OPENCODE_CHANNEL="$ENGINE_CHANNEL" OPENCODE_VERSION="$target_ver" publish_update "$artifact_name" opencode "$metadata"
+
 }
 
 case "${1:-}" in
   --plan) shift; cmd_plan "$@" ;;
   --plan-all) shift; cmd_plan_all "$@" ;;
   --resolve-cef) shift; cmd_resolve_cef "$@" ;;
+  --resolve-linux-pins) shift; cmd_resolve_linux_pins "$@" ;;
+  --verify-linux-pins) shift; cmd_verify_linux_pins "$@" ;;
   --publish) shift; cmd_publish "$@" ;;
   --revoke) shift; cmd_revoke "$@" ;;
-  *) die "Usage: engine-feed.sh --plan <browser|office> | --plan-all | --resolve-cef <target> --cef-version <X.Y.Z> [--download <path>] | --publish <browser|office> <dir> | --revoke <browser|office> <version> [version...]" ;;
+  *) die "Usage: engine-feed.sh --plan <browser|office> | --plan-all | --resolve-cef <target> --cef-version <X.Y.Z> [--download <path>] | --resolve-linux-pins <x64|arm64> | --verify-linux-pins <x64.json> <arm64.json> | --publish <browser|office> <dir> | --revoke <browser|office> <version> [version...]" ;;
 esac

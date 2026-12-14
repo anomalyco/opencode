@@ -32,7 +32,78 @@ stage_account() {
 }
 
 sha256() {
-  if command -v sha256sum > /dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi
+  if [ "$(uname -s)" = Darwin ] && [ -x /usr/bin/shasum ]; then
+    /usr/bin/shasum -a 256 "$@"
+  elif command -v sha256sum > /dev/null; then
+    sha256sum "$@"
+  else
+    shasum -a 256 "$@"
+  fi
+}
+
+# Fetches a URL to a file and prints the HTTP status code, retrying transient network, 429, and 5xx errors.
+fetch_url() {
+  local url=$1 out=$2 attempt rc status delay
+  for attempt in 1 2 3; do
+    rc=0
+    status=$(curl -sS --connect-timeout 15 --max-time 30 -w '%{http_code}' "$url" -o "$out") || rc=$?
+    if [ "$rc" = 0 ] && { [ "$status" = 200 ] || [ "$status" = 404 ] || { [ "$status" -ge 400 ] && [ "$status" -lt 500 ] && [ "$status" != 429 ]; }; }; then
+      printf '%s' "$status"; return 0
+    fi
+    echo "::warning::Fetch attempt $attempt failed ($url: rc=$rc status=${status:-none})" >&2
+    if [ "$attempt" = 3 ]; then
+      [ "$rc" = 0 ] || die "Could not fetch $url"
+      printf '%s' "$status"; return 0
+    fi
+    delay=${OPENCODE_FEED_RETRY_DELAY:-$((attempt * 2))}
+    [ "$delay" = 0 ] || sleep "$delay"
+  done
+}
+
+# Validates the live desktop feed at <url> for <channel> and <target-version>, writes the body to <out>,
+# and prints 'empty', 'electron', or 'rune'. Fails closed on rollout-hidden 404 (unless explicitly opted in
+# for first-ever channel bootstrap), non-200 status, malformed JSON, wrong row identity, inactive rollout
+# fallback (.active == false), malformed revoked_versions, revoked target version, or malformed targets/history.
+read_desktop_feed() {
+  local url=$1 out=$2 expected_ch=$3 target_ver=$4 status
+  status=$(fetch_url "$url" "$out")
+  if [ "$status" = 404 ]; then
+    if [ "${OPENCODE_ALLOW_EMPTY_DESKTOP_FEED:-false}" = true ] || dry_run; then
+      printf 'empty'; return 0
+    fi
+    die "Live desktop feed $url returned HTTP 404 (may be rollout-hidden; set OPENCODE_ALLOW_EMPTY_DESKTOP_FEED=true only for first-ever channel bootstrap)"
+  fi
+  [ "$status" = 200 ] || die "Live desktop feed $url returned HTTP $status"
+  jq -e --arg ch "$expected_ch" '
+    type == "object" and (.version | type == "string") and (.metadata | type == "object")
+    and .channel == $ch and .name == "desktop" and .distribution == "opencode"
+  ' "$out" > /dev/null 2>&1 || die "Malformed or mismatched HTTP 200 JSON from live desktop feed $url (expected channel=$expected_ch, name=desktop, distribution=opencode)"
+  if jq -e '.active == false' "$out" > /dev/null 2>&1; then
+    die "Live desktop feed $url returned an inactive rollout fallback (.active == false, version=$(jq -r '.version // "unknown"' "$out")) on channel '$expected_ch'. Set the '$expected_ch' rollout duration to 0 hours (duration_hours=0) in https://opencode.ai/update/admin and retry."
+  fi
+  jq -e '.active == true' "$out" > /dev/null 2>&1 ||
+    die "Live desktop feed $url is missing authoritative .active == true state; refusing to proceed"
+  jq -e '
+    def slot_ok($o; $k): ($o | has($k) | not) or (($o[$k] | type == "array") and ($o[$k] | all(type == "string")));
+    slot_ok(.metadata; "revoked_versions") and slot_ok(.metadata; "revokedVersions") and slot_ok(.; "revoked_versions") and slot_ok(.; "revokedVersions")
+  ' "$out" > /dev/null || die "Malformed revoked_versions in live desktop feed $url"
+  if jq -e --arg v "$target_ver" '[(.metadata.revoked_versions // []), (.metadata.revokedVersions // []), (.revoked_versions // []), (.revokedVersions // [])] | add | index($v) != null' "$out" > /dev/null; then
+    die "Refusing to build/publish revoked desktop version $target_ver"
+  fi
+  if jq -e '.metadata | has("targets")' "$out" > /dev/null; then
+    jq -e '
+      def obj_map: type == "object" and all(.[]; type == "object");
+      (.metadata.targets | obj_map)
+      and ((.metadata | has("history") | not)
+           or ((.metadata.history | type == "array")
+               and all(.metadata.history[]; type == "object" and (.version | type == "string") and (.targets | obj_map))))
+    ' "$out" > /dev/null || die "Malformed metadata.targets or metadata.history in live desktop feed $url"
+    printf 'rune'
+  else
+    jq -e '(.metadata.files | type == "object") and (.metadata.manifests | type == "object")' "$out" > /dev/null ||
+      die "Unexpected HTTP 200 envelope from live desktop feed $url (missing metadata.targets and not a valid legacy Electron feed)"
+    printf 'electron'
+  fi
 }
 
 # Windows runners pass D:\a\_temp style paths; Git Bash tools want /d/a/_temp.
@@ -162,22 +233,29 @@ r2_credentials() {
   export AWS_DEFAULT_REGION=auto AWS_REQUEST_CHECKSUM_CALCULATION=when_required AWS_RESPONSE_CHECKSUM_VALIDATION=when_required
 }
 
-# Registers one artifact with the update server: publish_update <name> <distribution> <metadata json>.
+# Registers one artifact with the update server: publish_update <name> <distribution> <metadata json | @metadata-file>.
+# Uses temp files + curl --data-binary @file so large desktop manifests (>128 KiB with history) never hit Linux MAX_ARG_STRLEN.
 publish_update() {
-  local body status token attempt
-  body=$(jq -n --arg channel "$OPENCODE_CHANNEL" --arg version "$OPENCODE_VERSION" --arg name "$1" --arg distribution "$2" \
-    --argjson metadata "$3" '{channel: $channel, name: $name, distribution: $distribution, version: $version, metadata: $metadata}')
-  echo "$body" | jq .
-  if dry_run; then return; fi
+  local body_file status token attempt
+  body_file=$(mktemp)
+  if [[ "$3" == @* ]]; then
+    jq -n --arg channel "$OPENCODE_CHANNEL" --arg version "$OPENCODE_VERSION" --arg name "$1" --arg distribution "$2" \
+      --slurpfile metadata "${3#@}" '{channel: $channel, name: $name, distribution: $distribution, version: $version, metadata: $metadata[0]}' > "$body_file"
+  else
+    printf '%s' "$3" | jq --arg channel "$OPENCODE_CHANNEL" --arg version "$OPENCODE_VERSION" --arg name "$1" --arg distribution "$2" \
+      '{channel: $channel, name: $name, distribution: $distribution, version: $version, metadata: .}' > "$body_file"
+  fi
+  jq . "$body_file"
+  if dry_run; then rm -f "$body_file"; return; fi
   token=$(curl -fsS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
     "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://update.opencode.ai" | jq -er .value)
   for attempt in 1 2 3; do
     status=$(curl -sS -o "$RUNNER_TEMP/update-response" -w '%{http_code}' -X POST https://opencode.ai/update/api/publish \
-      -H "Authorization: Bearer $token" -H "Content-Type: application/json" --data "$body")
-    if [ "$status" -lt 300 ]; then return; fi
+      -H "Authorization: Bearer $token" -H "Content-Type: application/json" --data-binary "@$body_file")
+    if [ "$status" -lt 300 ]; then rm -f "$body_file"; return; fi
     cat "$RUNNER_TEMP/update-response"
     # D1 can commit the upsert and still time out. Replaying the same artifact is safe.
-    if [ "$status" -lt 500 ] || [ "$attempt" = 3 ]; then die "Update server returned $status"; fi
+    if [ "$status" -lt 500 ] || [ "$attempt" = 3 ]; then rm -f "$body_file"; die "Update server returned $status"; fi
     sleep "$attempt"
   done
 }
