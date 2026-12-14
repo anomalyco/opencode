@@ -76,9 +76,10 @@ license = "MIT"
 # Explicit cross-target Rune features (omitting `embedded-fonts` since the app registers its own faces;
 # `cpu-boot` keeps CPU-first startup, GPU-less/VM fallback, `RUNE_CPU_FIRST=only` / `--renderer cpu`,
 # Windows CPU overlays, and `opencode-web`'s 2D CPU canvas fallback intact across all targets after
-# anomalyco/rune#7217; `devtools` keeps `rune::playground`, `rune::rewind`, `rune::motion_gate`,
-# and stack-sample demangling compiled across targets including `opencode-web` release builds that omit
-# `tooling`; `json` explicitly keeps `Theme::from_value` and `TextEdit::{history_json,restore_history_json}`
+# anomalyco/rune#7217; `devtools` keeps `rune::playground`, `rune::rewind`, and `rune::motion_gate`
+# compiled across targets (including `opencode-web` release builds that omit `tooling`) and enables
+# macOS Apple Silicon stack-sample demangling (`rustc-demangle`); `json` explicitly keeps
+# `Theme::from_value` and `TextEdit::{history_json,restore_history_json}`
 # enabled after anomalyco/rune#7238; desktop-only features `accessibility`, `dbus`, `metal-backend`,
 # `svg`, `x11`, Linux `gles`, macOS `ogg-audio`/`wgpu-metal-fallback`, and Windows `windows-media`
 # are enabled in `apps/desktop/Cargo.toml`, while browser wasm32 features `jspi`, `web-browser`, and
