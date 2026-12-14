@@ -9,6 +9,9 @@ export interface Data extends Schema.Schema.Type<typeof Data> {}
 export const Data = Schema.Struct({
   info: Session.Info,
   messages: Schema.Array(SessionMessage.Info),
+  next: SessionMessage.ID.pipe(optional).annotateKey({
+    description: "Pass as after to continue a paged export, even if this page contained no settled messages.",
+  }),
   systemPrompts: Schema.Array(
     Schema.Struct({
       messageID: SessionMessage.ID,

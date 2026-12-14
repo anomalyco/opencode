@@ -137,7 +137,11 @@ fn export(context: &Context, args: &SessionExportArgs) -> error::Result<()> {
                 None => return Ok::<_, error::Error>(None),
             },
         };
-        let input = ExperimentalSessionExportInput { session_id: session.into(), sanitize: Some(args.sanitize) };
+        let input = ExperimentalSessionExportInput {
+            session_id: session.into(),
+            sanitize: Some(args.sanitize),
+            ..Default::default()
+        };
         let mut response: Value = server.client.json(Client::experimental_session_export_call(&input)?).await?;
         Ok::<_, error::Error>(Some(response["data"].take()))
     })??;

@@ -554,6 +554,12 @@ pub fn experimental_session_import(input: &ExperimentalSessionImportInput) -> Ca
 pub fn experimental_session_export(input: &ExperimentalSessionExportInput) -> Call<ExperimentalSessionExportOutput> {
     let mut call = Call::new("GET", String::new(), Reply::Data, 200, &[400, 401, 404, 500]);
     call.path = format!("/api/experimental/session/{}/export", call.param(&input.session_id));
+    if let Some(value) = &input.limit {
+        call.query("limit", value);
+    }
+    if let Some(value) = &input.after {
+        call.query("after", value);
+    }
     if let Some(value) = &input.sanitize {
         call.query("sanitize", value);
     }
@@ -2844,6 +2850,8 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
         "experimental.session.export" => Some((|| {
             Ok(experimental_session_export(&ExperimentalSessionExportInput {
                 session_id: field(input, "sessionID")?,
+                limit: field(input, "limit")?,
+                after: field(input, "after")?,
                 sanitize: field(input, "sanitize")?,
             })
             .cast())

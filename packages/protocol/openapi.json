@@ -1398,6 +1398,28 @@
             "required": true
           },
           {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            "required": false,
+            "description": "Maximum rows to scan per page (1–200). Omit to export the entire transcript."
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/Session.Message.ID"
+            },
+            "required": false,
+            "description": "Continue after the message ID in the previous export page's next field."
+          },
+          {
             "name": "sanitize",
             "in": "query",
             "schema": {
@@ -1468,7 +1490,7 @@
             }
           }
         },
-        "description": "Export a complete projected session transcript.",
+        "description": "Export a projected session transcript, optionally in oldest-first pages.",
         "summary": "Export session"
       }
     },
@@ -21612,6 +21634,9 @@
               "todo": {
                 "type": "boolean"
               },
+              "export_system_prompt": {
+                "type": "boolean"
+              },
               "media_blob": {
                 "type": "boolean"
               },
@@ -31279,6 +31304,28 @@
             "items": {
               "$ref": "#/components/schemas/Session.Message.Info"
             }
+          },
+          "systemPrompts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "messageID": {
+                  "$ref": "#/components/schemas/Session.Message.ID"
+                },
+                "parts": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": ["messageID", "parts"],
+              "additionalProperties": false
+            }
+          },
+          "next": {
+            "$ref": "#/components/schemas/Session.Message.ID"
           }
         },
         "required": ["info", "messages"],

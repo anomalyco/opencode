@@ -566,13 +566,19 @@ export type ExperimentalSessionImportOperation<E = never> = (
   input: ExperimentalSessionImportInput,
 ) => Effect.Effect<ExperimentalSessionImportOutput, E>
 
-export type ExperimentalSessionExportInput = { readonly sessionID: Session.ID; readonly sanitize?: boolean | undefined }
+export type ExperimentalSessionExportInput = {
+  readonly sessionID: Session.ID
+  readonly limit?: number | undefined
+  readonly after?: SessionMessage.ID | undefined
+  readonly sanitize?: boolean | undefined
+}
 export type ExperimentalSessionExportOutput = {
   readonly info: Session.Info
   readonly messages: ReadonlyArray<SessionMessage.Info>
   readonly systemPrompts?:
     | ReadonlyArray<{ readonly messageID: SessionMessage.ID; readonly parts: ReadonlyArray<string> }>
     | undefined
+  readonly next?: SessionMessage.ID | undefined
 }
 export type ExperimentalSessionExportOperation<E = never> = (
   input: ExperimentalSessionExportInput,

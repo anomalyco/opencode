@@ -3108,6 +3108,8 @@ pub type ExperimentalSessionImportOutput = SessionInfo;
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExperimentalSessionExportInput {
     pub session_id: SessionID,
+    pub limit: Option<i64>,
+    pub after: Option<SessionMessageID>,
     pub sanitize: Option<bool>,
 }
 
@@ -3124,6 +3126,8 @@ pub struct SessionTransferData {
     pub messages: Vec<SessionMessageInfo>,
     #[serde(rename = "systemPrompts", default, skip_serializing_if = "Option::is_none")]
     pub system_prompts: Option<Vec<SessionTransferDataSystemPromptsItem>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<SessionMessageID>,
 }
 
 /// Output of `Client::experimental_session_export`.

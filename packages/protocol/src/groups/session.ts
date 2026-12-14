@@ -41,7 +41,7 @@ import { SessionEvent } from "@opencode/schema/session-event"
 import { EventLog } from "@opencode/schema/event-log"
 import { FileDiff } from "@opencode/schema/file-diff"
 import { Form } from "@opencode/schema/form"
-import { PublicSessionMessage } from "./message.js"
+import { PublicSessionMessage, SessionMessagesQuery } from "./message.js"
 
 const SessionActive = Schema.Struct({
   type: Schema.Literal("running"),
@@ -56,6 +56,7 @@ const PublicSessionTransfer = Schema.Struct({
   info: PublicSessionInfo,
   messages: Schema.Array(PublicSessionMessage),
   systemPrompts: SessionTransfer.Data.fields.systemPrompts,
+  next: SessionTransfer.Data.fields.next,
 }).annotate({ identifier: "SessionTransfer.Data" })
 
 const PublicMovePayload = Schema.Struct({
@@ -250,6 +251,12 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
       HttpApiEndpoint.get("session.export", "/api/experimental/session/:sessionID/export", {
         params: { sessionID: Session.ID },
         query: Schema.Struct({
+          limit: SessionMessagesQuery.fields.limit.annotateKey({
+            description: "Maximum rows to scan per page (1–200). Omit to export the entire transcript.",
+          }),
+          after: SessionMessage.ID.pipe(Schema.optional).annotateKey({
+            description: "Continue after the message ID in the previous export page's next field.",
+          }),
           sanitize: BooleanFromString.pipe(Schema.optional).annotateKey({
             description: "Set to true to redact titles, message text, file data, paths and metadata from the export.",
           }),
@@ -260,7 +267,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
         OpenApi.annotations({
           identifier: "experimental.session.export",
           summary: "Export session",
-          description: "Export a complete projected session transcript.",
+          description: "Export a projected session transcript, optionally in oldest-first pages.",
         }),
       ),
     )

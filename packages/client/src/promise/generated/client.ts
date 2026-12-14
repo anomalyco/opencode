@@ -1173,7 +1173,7 @@ export function make(options: ClientOptions) {
             {
               method: "GET",
               path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/export`,
-              query: { sanitize: input["sanitize"] },
+              query: { limit: input["limit"], after: input["after"], sanitize: input["sanitize"] },
               successStatus: 200,
               declaredStatuses: [400, 401, 404, 500],
               empty: false,

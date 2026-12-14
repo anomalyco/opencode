@@ -3424,6 +3424,7 @@ export type SessionTransferData = {
   info: SessionInfo
   messages: Array<SessionMessageInfo>
   systemPrompts?: Array<{ messageID: SessionMessageID; parts: Array<string> }>
+  next?: SessionMessageID
 }
 
 export type SessionMessagesResponse = {
@@ -4547,7 +4548,12 @@ export type ExperimentalSessionImportInput = {
 
 export type ExperimentalSessionImportOutput = { data: SessionInfo }["data"]
 
-export type ExperimentalSessionExportInput = { readonly sessionID: string; readonly sanitize?: boolean | undefined }
+export type ExperimentalSessionExportInput = {
+  readonly sessionID: string
+  readonly limit?: number | undefined
+  readonly after?: string | undefined
+  readonly sanitize?: boolean | undefined
+}
 
 export type ExperimentalSessionExportOutput = { data: SessionTransferData }["data"]
 

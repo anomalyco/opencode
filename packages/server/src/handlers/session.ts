@@ -186,7 +186,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
         Effect.fnUntraced(function* (ctx) {
           return {
             data: yield* transfer
-              .export({ sessionID: ctx.params.sessionID, sanitize: ctx.query.sanitize })
+              .export({ sessionID: ctx.params.sessionID, ...ctx.query })
               .pipe(
                 Effect.catchTag("Session.NotFoundError", missingSession),
                 Effect.catchTag("Session.MessageDecodeError", failedMessageDecode),

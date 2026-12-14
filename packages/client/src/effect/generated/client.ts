@@ -904,7 +904,10 @@ const EndpointExperimentalSessionImport =
 const EndpointExperimentalSessionExport =
   (raw: RawClient["server.session"]) => (input: ExperimentalSessionExportInput) =>
     preserveEffect<ExperimentalSessionExportOutput>()(
-      raw["session.export"]({ params: { sessionID: input["sessionID"] }, query: { sanitize: input["sanitize"] } }).pipe(
+      raw["session.export"]({
+        params: { sessionID: input["sessionID"] },
+        query: { limit: input["limit"], after: input["after"], sanitize: input["sanitize"] },
+      }).pipe(
         Effect.mapError(mapClientError),
         Effect.map((value) => value.data),
       ),

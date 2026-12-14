@@ -1,6 +1,6 @@
 export * as SystemPromptHistory from "./system-prompt-history.js"
 
-import { asc, desc, eq } from "drizzle-orm"
+import { and, asc, desc, eq, inArray } from "drizzle-orm"
 import { Effect } from "effect"
 import { Hash } from "@opencode/util/hash"
 import type { Database } from "../database/database.js"
@@ -34,12 +34,27 @@ export function capture(
   })
 }
 
-export const list = Effect.fnUntraced(function* (db: Database.Interface["db"], sessionID: SessionSchema.ID) {
-  return yield* db
+export const list = Effect.fnUntraced(function* (
+  db: Database.Interface["db"],
+  sessionID: SessionSchema.ID,
+  ids: readonly SessionMessage.ID[],
+) {
+  if (!ids.length) return []
+  // Bound SQL parameters for full exports; paged exports only read this page's prompts.
+  const page = ids.length <= 500
+  const recorded = yield* db
     .select({ messageID: SessionSystemPromptTable.message_id, parts: SessionSystemPromptTable.parts })
     .from(SessionSystemPromptTable)
-    .where(eq(SessionSystemPromptTable.session_id, sessionID))
+    .where(
+      and(
+        eq(SessionSystemPromptTable.session_id, sessionID),
+        page ? inArray(SessionSystemPromptTable.message_id, ids) : undefined,
+      ),
+    )
     .orderBy(asc(SessionSystemPromptTable.seq))
     .all()
     .pipe(Effect.orDie)
+  if (page) return recorded
+  const included = new Set(ids)
+  return recorded.filter((prompt) => included.has(prompt.messageID))
 })

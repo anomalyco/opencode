@@ -1238,6 +1238,14 @@ describe("SessionRunnerLLM", () => {
       { messageID: assistants[1]?.id, parts: ["project instructions", "first prompt"] },
       { messageID: assistants[3]?.id, parts: ["project instructions", "changed prompt"] },
     ])
+    const limit = raw.messages.findIndex((message) => message.id === assistants[1]?.id) + 1
+    const first = yield* transfer.export({ sessionID, limit })
+    expect(first.next).toBe(assistants[1]?.id)
+    expect(first.systemPrompts).toEqual(raw.systemPrompts?.slice(0, 1))
+    const rest = yield* transfer.export({ sessionID, after: first.next, limit: 200 })
+    expect(rest.next).toBeUndefined()
+    expect(rest.systemPrompts).toEqual(raw.systemPrompts?.slice(1))
+    expect([...first.messages, ...rest.messages]).toEqual([...raw.messages])
     expect(JSON.stringify(raw.messages)).not.toContain("project instructions")
     const sanitized = yield* transfer.export({ sessionID, sanitize: true })
     expect(sanitized).not.toHaveProperty("systemPrompts")
