@@ -243,7 +243,10 @@ impl ScrollFacts {
                 | Self::CERTIFIED_STICK_BOTTOM
                 | flag(header && !sticky_header, Self::IDENTITY_HEADER)
                 | flag(sticky_header, Self::STICKY_HEADER)
-                | flag(list.is_some(), Self::ROWS_OBSERVER | Self::CERTIFIED_ROWS_OBSERVER)
+                | flag(
+                    list.is_some(),
+                    Self::ROWS_OBSERVER | Self::CERTIFIED_ROWS_OBSERVER,
+                )
                 | flag(list == Some(true), Self::EAGER_LIST)
                 | flag(list.is_none(), Self::NO_LIST)
                 | flag(nested, Self::NESTED_SCROLLER)
@@ -300,31 +303,39 @@ impl Recall {
 
     /// Clears transient sticky-contact tracks and staged `tail_sight` on `session` if retained.
     pub fn clear_contacts(&self, session: &str) {
-        if let Some(m) = self.get(session) { m.clear_contacts(); }
+        if let Some(m) = self.get(session) {
+            m.clear_contacts();
+        }
     }
 
     pub(crate) fn clear_closed_contacts(&self, keep: &dyn Fn(&str) -> bool) {
         for (id, m) in self.marks.borrow().iter() {
-            if !keep(id) { m.clear_contacts(); }
+            if !keep(id) {
+                m.clear_contacts();
+            }
         }
     }
 
     /// Row `key` and where its top stood below the viewport's top (negative when above it):
     /// the first row showing on `session`'s last drawn frame.
     pub fn place(&self, session: &str) -> Option<(String, f32)> {
-        self.drawn_place(session).map(|(key, row_y, view_y)| (key, row_y - view_y))
+        self.drawn_place(session)
+            .map(|(key, row_y, view_y)| (key, row_y - view_y))
     }
 
     /// The same reading place in window coordinates. When the viewport itself moves, a new
     /// viewport can put the row back at that y, not merely the same distance below its new top.
     pub fn screen_place(&self, session: &str) -> Option<(String, f32)> {
-        self.drawn_place(session).map(|(key, row_y, _)| (key, row_y))
+        self.drawn_place(session)
+            .map(|(key, row_y, _)| (key, row_y))
     }
 
     fn drawn_place(&self, session: &str) -> Option<(String, f32, f32)> {
         let marks = self.marks.borrow().get(session)?.clone();
         let [_, top, _, h] = marks.view.get();
-        if h <= 0.0 { return None; }
+        if h <= 0.0 {
+            return None;
+        }
         let rows = marks.rows.borrow();
         marks.visible.borrow().as_slice().iter().find_map(|key| {
             let [_, y, _, h] = rows.get(key)?.drawn.get();
@@ -466,12 +477,21 @@ impl Marks {
 
     /// Records that staged tall-group `group` is rising over `keys`, keeping an existing
     /// selection for the same rise. The first key is a fallback until the frame reports what shows.
-    pub fn set_tail_group(&self, session: &str, group: &str, skip: usize, rise: u64, keys: &[String]) {
+    pub fn set_tail_group(
+        &self,
+        session: &str,
+        group: &str,
+        skip: usize,
+        rise: u64,
+        keys: &[String],
+    ) {
         if session.is_empty() || group.is_empty() || keys.is_empty() {
             return;
         }
         let mut sight = self.tail_sight.borrow_mut();
-        let same = sight.as_ref().is_some_and(|s| s.session == session && s.group == group && s.skip == skip && s.rise == rise);
+        let same = sight.as_ref().is_some_and(|s| {
+            s.session == session && s.group == group && s.skip == skip && s.rise == rise
+        });
         if same {
             return;
         }
@@ -489,9 +509,18 @@ impl Marks {
 
     /// Records the step the last frame actually showed inside the sticky viewport (preferring the
     /// first wholly visible row below the header), clearing `step` whenever none overlap.
-    pub fn set_tail_visible(&self, session: &str, group: &str, keys: &[String], visible: &rune::VisibleRows) {
+    pub fn set_tail_visible(
+        &self,
+        session: &str,
+        group: &str,
+        keys: &[String],
+        visible: &rune::VisibleRows,
+    ) {
         let mut sight = self.tail_sight.borrow_mut();
-        let Some(sight) = sight.as_mut().filter(|s| s.session == session && s.group == group) else {
+        let Some(sight) = sight
+            .as_mut()
+            .filter(|s| s.session == session && s.group == group)
+        else {
             return;
         };
         if keys.is_empty() || visible.overlapping.is_empty() {
@@ -511,7 +540,14 @@ impl Marks {
     pub fn take_tail_anchor(&self, session: &str, group: &str, rise: u64) -> Option<String> {
         let current = self.tail_generation.get();
         let sight = self.tail_sight.borrow_mut().take();
-        sight.filter(|s| s.session == session && s.group == group && s.rise == rise && s.generation == current)?.step
+        sight
+            .filter(|s| {
+                s.session == session
+                    && s.group == group
+                    && s.rise == rise
+                    && s.generation == current
+            })?
+            .step
     }
 
     /// Drops a staged rise's saved sight (a reversal, refold, forget, or settle).
@@ -530,7 +566,9 @@ impl Marks {
             return false;
         }
         let rows = self.rows.borrow();
-        let Some(mark) = rows.get(group) else { return false };
+        let Some(mark) = rows.get(group) else {
+            return false;
+        };
         let [_, gy, _, gh] = mark.drawn.get();
         let sticky_y = vy + self.header_h.get();
         gh > 28.0 && gy <= sticky_y + 0.5 && gy + gh > sticky_y + 28.0 && sticky_y < vy + vh
@@ -539,7 +577,10 @@ impl Marks {
     /// Drawn and laid-out target `Live` handles for `key`, so a settling row can write its target
     /// and check whether `drawn` already rests there even while unshaped.
     pub fn drawn_and_target(&self, key: &str) -> Option<[Live<[f32; 4]>; 2]> {
-        self.rows.borrow().get(key).map(|mark| [mark.drawn.clone(), mark.target.clone()])
+        self.rows
+            .borrow()
+            .get(key)
+            .map(|mark| [mark.drawn.clone(), mark.target.clone()])
     }
 
     /// Whether `key`'s drawn rect has reached its laid-out target: a growth track still in flight
@@ -577,7 +618,8 @@ impl Marks {
 
     fn clear_contacts(&self) {
         *self.tail_sight.borrow_mut() = None;
-        self.tail_generation.set(self.tail_generation.get().wrapping_add(1));
+        self.tail_generation
+            .set(self.tail_generation.get().wrapping_add(1));
         for mark in self.sticky.borrow_mut().values_mut() {
             mark.contact = None;
         }
@@ -595,7 +637,9 @@ impl Marks {
         let stamp = mark.shape?;
         let [_, _, w, h] = mark.drawn.get();
         let [_, _, tw, th] = mark.target.get();
-        if h <= 0.0 || (h - th).abs() >= 0.001 || (w - tw).abs() >= 0.001 { return None; }
+        if h <= 0.0 || (h - th).abs() >= 0.001 || (w - tw).abs() >= 0.001 {
+            return None;
+        }
         // A long transcript asks about every row. Fingerprint only the bounded set
         // that actually has a resting measurement, never all its unseen prose.
         (stamp == shape()?).then_some(h)
@@ -620,13 +664,16 @@ impl Marks {
             return mark.id;
         }
         let id = NEXT_MARK_ID.fetch_add(1, Ordering::Relaxed);
-        rows.insert(key.to_owned(), RowMark {
-            id,
-            drawn: Live::new([0.0; 4]),
-            target: Live::new([0.0; 4]),
-            touched: at,
-            shape,
-        });
+        rows.insert(
+            key.to_owned(),
+            RowMark {
+                id,
+                drawn: Live::new([0.0; 4]),
+                target: Live::new([0.0; 4]),
+                touched: at,
+                shape,
+            },
+        );
         id
     }
 
@@ -648,7 +695,9 @@ impl Marks {
         let rows = self.rows.borrow();
         let Some(mark) = rows.get(key) else { return el };
         let el = el.drawn_rect_into(&mark.drawn);
-        if !shaped { return el; }
+        if !shaped {
+            return el;
+        }
         let target = mark.target.clone();
         el.on_layout_any(move |rect, tx| {
             target.set(rect);

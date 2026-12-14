@@ -148,7 +148,10 @@ fn item_text_and_highlights<'a>(
     match item {
         Item::Line(hi, li) => {
             let h = &fd.hunks[hi];
-            Some((h.lines[li].text.as_str(), prepared.hunk_line_highlights(hi, h, li)))
+            Some((
+                h.lines[li].text.as_str(),
+                prepared.hunk_line_highlights(hi, h, li),
+            ))
         }
         Item::GapLine(gi, off) => {
             let gap = prepared.gaps()[gi];
@@ -321,7 +324,11 @@ pub(super) fn band_memo_hash(items: &[Item], fd: &FileDiff, prepared: &PreparedD
         match item {
             Item::Line(hi, li) => {
                 let l = &fd.hunks[hi].lines[li];
-                let num = if l.kind == LineKind::Removed { l.old } else { l.new };
+                let num = if l.kind == LineKind::Removed {
+                    l.old
+                } else {
+                    l.new
+                };
                 (0u8, hi, li, num, l.changes.as_slice()).hash(&mut h);
             }
             Item::GapLine(gi, off) => {
@@ -393,7 +400,9 @@ pub(super) fn band_el(
         };
         tones[j] = tone;
         code_cap += raw.len();
-        if use_color_spans && (has_word_changes || !is_color_span_eligible(&look.theme, raw.len(), highlights)) {
+        if use_color_spans
+            && (has_word_changes || !is_color_span_eligible(&look.theme, raw.len(), highlights))
+        {
             use_color_spans = false;
         }
         match number {
@@ -439,8 +448,8 @@ pub(super) fn band_el(
             if j > 0 {
                 code_buf.push('\n');
             }
-            let (raw, highlights) =
-                item_text_and_highlights(item, fd, prepared).unwrap_or(("", DiffLineHighlights::EMPTY));
+            let (raw, highlights) = item_text_and_highlights(item, fd, prepared)
+                .unwrap_or(("", DiffLineHighlights::EMPTY));
             push_expanded_color_spans(raw, highlights, &look.theme, &mut code_buf, &mut cspans);
         }
         let trailing_nl = code_buf.bytes().rev().take_while(|&b| b == b'\n').count();
@@ -457,41 +466,51 @@ pub(super) fn band_el(
                 code_buf.push('\n');
             }
             let base = code_buf.len() as u32;
-            let (raw, highlights, changes, word): (&str, DiffLineHighlights<'_>, &[Range<usize>], Option<(Color, Color)>) =
-                match item {
-                    Item::Line(hi, li) => {
-                        let h = &fd.hunks[hi];
-                        let l = &h.lines[li];
-                        let word = match l.kind {
-                            LineKind::Added if !look.plain_add => Some((p.diff.add_word, p.diff.add_word_text)),
-                            LineKind::Removed => Some((p.diff.del_word, p.diff.del_word_text)),
-                            _ => None,
-                        };
-                        (
-                            l.text.as_str(),
-                            prepared.hunk_line_highlights(hi, h, li),
-                            l.changes.as_slice(),
-                            word,
-                        )
-                    }
-                    Item::GapLine(gi, off) => {
-                        let gap = prepared.gaps()[gi];
-                        let (old_no, new_no) = (
-                            gap.old_start.saturating_add(off as u32),
-                            gap.new_start.saturating_add(off as u32),
-                        );
-                        (
-                            fd.context_line(old_no, new_no).unwrap_or(""),
-                            prepared.gap_line_highlights(gi, fd, off),
-                            &[],
-                            None,
-                        )
-                    }
-                    _ => ("", DiffLineHighlights::EMPTY, &[], None),
-                };
+            let (raw, highlights, changes, word): (
+                &str,
+                DiffLineHighlights<'_>,
+                &[Range<usize>],
+                Option<(Color, Color)>,
+            ) = match item {
+                Item::Line(hi, li) => {
+                    let h = &fd.hunks[hi];
+                    let l = &h.lines[li];
+                    let word = match l.kind {
+                        LineKind::Added if !look.plain_add => {
+                            Some((p.diff.add_word, p.diff.add_word_text))
+                        }
+                        LineKind::Removed => Some((p.diff.del_word, p.diff.del_word_text)),
+                        _ => None,
+                    };
+                    (
+                        l.text.as_str(),
+                        prepared.hunk_line_highlights(hi, h, li),
+                        l.changes.as_slice(),
+                        word,
+                    )
+                }
+                Item::GapLine(gi, off) => {
+                    let gap = prepared.gaps()[gi];
+                    let (old_no, new_no) = (
+                        gap.old_start.saturating_add(off as u32),
+                        gap.new_start.saturating_add(off as u32),
+                    );
+                    (
+                        fd.context_line(old_no, new_no).unwrap_or(""),
+                        prepared.gap_line_highlights(gi, fd, off),
+                        &[],
+                        None,
+                    )
+                }
+                _ => ("", DiffLineHighlights::EMPTY, &[], None),
+            };
             let mut line_spans = highlights.to_spans(&look.theme);
             if let Some(word) = word {
-                line_spans.extend(changes.iter().map(|r| Span::new(r.start, r.end).bg(word.0, 0.0).color(word.1)));
+                line_spans.extend(
+                    changes
+                        .iter()
+                        .map(|r| Span::new(r.start, r.end).bg(word.0, 0.0).color(word.1)),
+                );
             }
             let (shown, shifted) = expand_tabs(raw, line_spans);
             code_buf.push_str(&shown);
@@ -570,7 +589,12 @@ pub(super) fn band_el(
         let run_y = run_start as f32 * ROW;
         let run_h = (run_end - run_start) as f32 * ROW;
         let round_here = run_end == len && bottom_r > 0.0;
-        let mut bg = el().absolute(0.0, run_y).w_full().h(run_h).fill(fill).inert();
+        let mut bg = el()
+            .absolute(0.0, run_y)
+            .w_full()
+            .h(run_h)
+            .fill(fill)
+            .inert();
         if round_here {
             bg = bg.corners([0.0, 0.0, bottom_r, bottom_r]);
         }

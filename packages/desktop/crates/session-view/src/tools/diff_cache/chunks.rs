@@ -134,21 +134,21 @@ struct WideChunk {
 /// Borrowed view of one diff line's syntax highlights from a [`PreparedChunk`], iterating directly
 /// over compact 8-byte [`PackedDiffSpan`]s without allocating an intermediate `Vec<Highlight>`.
 #[derive(Clone, Copy)]
-pub(super) struct DiffLineHighlights<'a> {
+pub(in super::super) struct DiffLineHighlights<'a> {
     spans: &'a [PackedDiffSpan],
     extra: &'a [Paint],
     wide: &'a [Highlight],
 }
 
 impl<'a> DiffLineHighlights<'a> {
-    pub(super) const EMPTY: Self = Self {
+    pub(in super::super) const EMPTY: Self = Self {
         spans: &[],
         extra: &[],
         wide: &[],
     };
 
     #[inline]
-    pub(super) fn len(self) -> usize {
+    pub(in super::super) fn len(self) -> usize {
         if self.wide.is_empty() {
             self.spans.len()
         } else {
@@ -157,12 +157,12 @@ impl<'a> DiffLineHighlights<'a> {
     }
 
     #[inline]
-    pub(super) fn is_empty(self) -> bool {
+    pub(in super::super) fn is_empty(self) -> bool {
         self.spans.is_empty() && self.wide.is_empty()
     }
 
     #[inline]
-    pub(super) fn iter(self) -> impl Iterator<Item = (usize, usize, Paint)> + 'a {
+    pub(in super::super) fn iter(self) -> impl Iterator<Item = (usize, usize, Paint)> + 'a {
         let extra = self.extra;
         let packed = self.spans.iter().map(move |s| {
             let start = s.start as usize;
@@ -176,7 +176,8 @@ impl<'a> DiffLineHighlights<'a> {
     /// Converts this line's highlights directly into themed [`rune::Span`]s without allocating an
     /// intermediate `Vec<Highlight>`, matching `SyntaxTheme::spans(highlights, 0)` (color plus
     /// per-kind font weight overrides).
-    pub(super) fn to_spans(self, theme: &SyntaxTheme) -> Vec<rune::Span> {
+    pub(in super::super) fn to_spans(self, theme: &SyntaxTheme) -> Vec<rune::Span> {
+        rune::text::record_spans_converted(self.len());
         let mut out = Vec::with_capacity(self.len());
         for (start, end, paint) in self.iter() {
             if u32::try_from(start).is_err() || u32::try_from(end).is_err() {

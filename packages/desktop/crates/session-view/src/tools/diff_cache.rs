@@ -28,8 +28,8 @@ use rune_kit::syntax::{LEXER_DIGEST, web_ready_generation};
 
 pub(super) use chunks::DiffLineHighlights;
 use chunks::{PreparedChunk, PreparedHunk};
-pub(super) use key::{GapSpan, Item, file_gaps, static_virtual_row_key};
 use key::{BUILTIN_HIGHLIGHTER_ID, DiffKey};
+pub(super) use key::{GapSpan, Item, file_gaps, static_virtual_row_key};
 
 /// Active cache limits: up to 32 diff cards or 4 MiB of prepared items and token slices.
 const DIFF_PREP_CAP: usize = 32;
