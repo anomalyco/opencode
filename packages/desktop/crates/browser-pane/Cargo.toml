@@ -23,7 +23,6 @@ browser-policy = { path = "../browser-policy" }
 net-trust = { path = "../net-trust", optional = true }
 opencode-i18n = { path = "../opencode-i18n" }
 rune.workspace = true
-rusqlite = { version = "0.41", default-features = false, features = ["bundled", "limits"] }
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 sha2 = { version = "0.10", optional = true }
@@ -35,7 +34,8 @@ tar-zst = { path = "../tar-zst", optional = true }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 ring = { version = "0.17", optional = true }
 rusqlite = { version = "0.41", default-features = false, features = ["bundled", "limits"], optional = true }
-# Reads a private copy of the engine profile's `Local Storage` LevelDB (Clear browsing data's check).
+# Reads a private copy of the engine profile's `Local Storage` LevelDB (Clear browsing data's check);
+# keeps default `fs` feature so `local_storage.rs` opens on-disk snapshots via `PosixDiskEnv`.
 rusty-leveldb = { version = "4.0.2", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]

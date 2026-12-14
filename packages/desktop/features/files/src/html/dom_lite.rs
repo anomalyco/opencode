@@ -1,8 +1,9 @@
-//! Bounded, zero-dependency HTML tokenizer and lightweight DOM arena for `wasm32`.
+//! Bounded, zero-dependency HTML tokenizer and lightweight DOM arena.
 //!
-//! Replaces `scraper` (`html5ever` + `selectors` + `cssparser` + `phf`) on `wasm32` for the
-//! inert static HTML preview (`parse.rs`), keeping headings, inline styles, lists, quotes,
-//! code blocks, entities, and tables intact with linear-time parsing and strict node/depth caps.
+//! Replaces `scraper` (`html5ever` + `selectors` + `cssparser` + `phf`) for the inert
+//! static HTML preview (`parse.rs`) across all targets, keeping headings, inline styles,
+//! lists, quotes, code blocks, entities, and tables intact with linear-time parsing and
+//! strict node/depth caps.
 
 const MAX_NODES: usize = 65_536;
 const MAX_STACK: usize = 128;

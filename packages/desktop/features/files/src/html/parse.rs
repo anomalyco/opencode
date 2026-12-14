@@ -1,10 +1,7 @@
 //! Bounded, linear-time HTML DOM walker for the static inline preview.
 
 use rune::TextStyle;
-#[cfg(not(target_arch = "wasm32"))]
-use scraper::{ElementRef, Html};
 
-#[cfg(target_arch = "wasm32")]
 use super::dom_lite::{ElementRef, Html};
 
 use super::style::{
