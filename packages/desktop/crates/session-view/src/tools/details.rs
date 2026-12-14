@@ -109,7 +109,7 @@ enum Shown {
     Text(String),
     Json { text: String, limit: usize },
     /// A top-level array's item indices number the gutter.
-    Tree { raw: String, lines: Vec<TreeLine> },
+    Tree { raw: String, lines: Rc<[TreeLine]> },
     Oversized { raw: String, first: String, last: String, bytes: usize },
 }
 
@@ -165,7 +165,7 @@ impl PreparedDetails {
                     Some(v) if rest.is_none() && has_text(&v) => {
                         let items = v.as_array().map_or(0, Vec::len);
                         let gutter_w = if items > 0 { gutter_for(items - 1, gutter_ch) } else { 0.0 };
-                        let lines = build_tree(&v, cols_at(text_w, gutter_w, ch));
+                        let lines = Rc::<[TreeLine]>::from(build_tree(&v, cols_at(text_w, gutter_w, ch)));
                         let rows = lines.len();
                         (Shown::Tree { raw: output, lines }, rows, gutter_w)
                     }
@@ -504,10 +504,10 @@ fn build_header<S: TimelineHost>(p: &Pal, sp: &SheetPal, d: &Details, close: imp
 
 /// Splits `execute` output into the returned value and its trailing `Warnings:` / `Logs:`
 /// sections (`packages/util/src/execute-output.ts`). A script that only logs has nothing before
-/// `Logs:`, so a leading header counts too.
+/// `Logs:`, so a leading one counts too; leading `Warnings:` keep their label, being diagnostics
+/// rather than output.
 fn sections(output: &str) -> (&str, Option<&str>) {
-    if output.starts_with("Logs:\n") || output.starts_with("Warnings:\n") {
-        let body = output.split_once('\n').map_or("", |(_, rest)| rest);
+    if let Some(body) = output.strip_prefix("Logs:\n") {
         return ("", Some(body.trim()));
     }
     let split_at = output.find("\n\nWarnings:\n").into_iter().chain(output.find("\n\nLogs:\n")).min();

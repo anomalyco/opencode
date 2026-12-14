@@ -14,7 +14,7 @@ use crate::focus::FocusExt;
 use crate::palette::Pal;
 use crate::style::{UI, UI_MED, align_baseline, readable};
 
-const VIRTUAL_LINES: usize = 120;
+pub(super) const VIRTUAL_LINES: usize = 120;
 
 /// Monospace display columns for `s` (`\t` = 2 spaces, East Asian Wide / Emoji = 2 cols,
 /// combining / variation selectors = 0 cols, other chars = 1 col) so UTF-8 text never inflates

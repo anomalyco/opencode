@@ -2,11 +2,14 @@
 //! breaks kept, long strings as wrapped prose blocks, and each item of a top-level array as its
 //! own block numbered in the gutter.
 
-use rune::{Color, Direction, El, Span, col, row, text};
+use std::rc::Rc;
+
+use rune::{Color, Direction, El, GrowthSpec, Span, col, row, text};
 use serde_json::Value;
 
-use super::lines::{GutterMark, LineLayout, display_cols, gutter_cell, wrap_line};
+use super::lines::{GutterMark, LineLayout, VIRTUAL_LINES, display_cols, gutter_cell, wrap_line};
 use super::{CODE_FONT, CODE_PL, CODE_PR, LINE_H, PAD_Y};
+use crate::TimelineHost;
 use crate::palette::Pal;
 use crate::style::readable;
 
@@ -163,27 +166,46 @@ fn ink(p: &Pal, i: Ink) -> Color {
     }
 }
 
-pub(super) fn build_tree_lines(p: &Pal, lines: &[TreeLine], layout: LineLayout) -> (El, f32) {
-    let mut list = col().key("rows").dir(Direction::Ltr).w_full().min_w(layout.dialog_w).py(PAD_Y).selection_group(true);
-    for (idx, l) in lines.iter().enumerate() {
-        let spans: Vec<Span> = l
-            .segs
-            .iter()
-            .map(|(a, b, i)| {
-                let mut sp = Span::new(*a as usize, *b as usize);
-                sp.color = Some(ink(p, *i));
-                sp
-            })
-            .collect();
-        list = list.child(
-            row()
-                .key(format!("t-{idx}")).w_full().h(LINE_H).items_start()
-                .children(gutter_cell(layout, l.mark))
-                .child(
-                    row().key("c").h(LINE_H).pl(CODE_PL + layout.ch * f32::from(l.indent)).pr(CODE_PR).center_y()
-                        .child(readable(p, text(l.text.clone()).font(CODE_FONT).color(p.text).spans(spans).nowrap())),
-                ),
-        );
+pub(super) fn build_tree_lines<S: TimelineHost>(p: &Pal, lines: &Rc<[TreeLine]>, layout: LineLayout) -> (El, f32) {
+    let list = col().key("rows").dir(Direction::Ltr).w_full().min_w(layout.dialog_w).py(PAD_Y).selection_group(true);
+    if lines.len() <= VIRTUAL_LINES {
+        let mut list = list;
+        for (idx, l) in lines.iter().enumerate() {
+            list = list.child(tree_row(p, l, layout).key(format!("l-{idx}")));
+        }
+        return (list, layout.dialog_w);
     }
-    (list, layout.dialog_w)
+    let (lines, pal) = (Rc::clone(lines), *p);
+    // The lines are rebuilt with the prepared details, so their address tells one build from the next.
+    let version = (Rc::as_ptr(&lines).addr(), lines.len(), pal.theme, pal.generation, pal.dark, layout.gutter_w.to_bits());
+    let el = list
+        .growth(GrowthSpec::default())
+        .virtual_rows_key_with(
+            lines.len(),
+            LINE_H,
+            |_: &S, idx, emit| opencode_ui::virtual_key::emit_index_key("l-", idx, emit),
+            move |_: &S, idx| tree_row(&pal, &lines[idx], layout),
+        )
+        .virtual_rows_version(version)
+        .virtual_overscan(0.5, 0.25);
+    (el, layout.dialog_w)
+}
+
+fn tree_row(p: &Pal, l: &TreeLine, layout: LineLayout) -> El {
+    let spans: Vec<Span> = l
+        .segs
+        .iter()
+        .map(|(a, b, i)| {
+            let mut sp = Span::new(*a as usize, *b as usize);
+            sp.color = Some(ink(p, *i));
+            sp
+        })
+        .collect();
+    row()
+        .w_full().h(LINE_H).items_start()
+        .children(gutter_cell(layout, l.mark))
+        .child(
+            row().key("c").h(LINE_H).pl(CODE_PL + layout.ch * f32::from(l.indent)).pr(CODE_PR).center_y()
+                .child(readable(p, text(l.text.clone()).font(CODE_FONT).color(p.text).spans(spans).nowrap())),
+        )
 }

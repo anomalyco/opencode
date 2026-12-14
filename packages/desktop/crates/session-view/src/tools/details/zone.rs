@@ -1,6 +1,8 @@
 //! The sheet's zones: a scrolling band of rows with an optional gutter rail, a hover-reveal copy
 //! button and passive triple-click-to-copy, plus the surface tokens every zone paints with.
 
+use std::rc::Rc;
+
 use rune::{Color, Direction, El, Shadow, col, el};
 
 use super::lines::{LineLayout, build_lines, build_oversized_preview, oversized_banner};
@@ -92,7 +94,7 @@ pub(super) enum ZoneContent<'a> {
     Syntax { raw: &'a str, lang: &'static str, limit: usize },
     Ink { raw: &'a str, color: Color },
     Oversized(Box<OversizedZone>),
-    Tree(&'a [TreeLine]),
+    Tree(&'a Rc<[TreeLine]>),
 }
 
 #[cfg(target_pointer_width = "64")]
@@ -134,7 +136,7 @@ pub(super) fn zone<S: TimelineHost>(s: &S, p: &Pal, sp: &SheetPal, spec: ZoneSpe
             (None, rows, spec.max_h, min_w - spec.dialog_w > 0.5, true)
         }
         ZoneContent::Tree(lines) => {
-            let (rows, min_w) = build_tree_lines(p, lines, layout);
+            let (rows, min_w) = build_tree_lines::<S>(p, lines, layout);
             (None, rows, spec.max_h, min_w - spec.dialog_w > 0.5, true)
         }
         ZoneContent::Oversized(ov) => {
