@@ -1,5 +1,5 @@
-//! Low verbosity's transcript: all the prose, one live line while the newest reply works, and a closing line once it
-//! rests, when it did work.
+//! Quiet, Low verbosity's transcript with the `quiet-transcript` experiment on: all the prose, one live line while the
+//! newest reply works, and a closing line once it rests, when it did work.
 //!
 //! A reply is everything shown for one request, up to the next real input, with the continuations its agents and
 //! background jobs wake. Its thoughts, calls, agent receipts and per-message footers are hidden. Past replies read as

@@ -34,7 +34,7 @@ struct State {
     done: bool,
     duration: Option<String>,
     hide: bool,
-    /// Low's revealed thought, which does not spin: the live line alone does.
+    /// Quiet's revealed thought, which does not spin: the live line alone does.
     still: bool,
     header: Option<Header>,
 }

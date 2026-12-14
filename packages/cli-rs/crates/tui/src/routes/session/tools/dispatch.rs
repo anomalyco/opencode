@@ -386,7 +386,7 @@ struct InlineInner {
     painted: RefCell<Painted>,
     click: RefCell<Option<Rc<dyn Fn()>>>,
     groups: Rc<grouping::Settings>,
-    /// Painted at Low, where the live line alone spins.
+    /// Painted in Quiet, where the live line alone spins.
     still: Cell<bool>,
 }
 
@@ -631,7 +631,7 @@ struct BlockInner {
     hover: Cell<bool>,
     click: RefCell<Option<Rc<dyn Fn()>>>,
     groups: Rc<grouping::Settings>,
-    /// Painted at Low, where the live line alone spins.
+    /// Painted in Quiet, where the live line alone spins.
     still: Cell<bool>,
 }
 
@@ -715,7 +715,7 @@ impl BlockTool {
         self.0.colors.set(colors);
     }
 
-    /// The block paints at Low, where only the live line spins: its view's own spinners stay still too.
+    /// The block paints in Quiet, where only the live line spins: its view's own spinners stay still too.
     pub fn still(&self) -> bool {
         self.0.groups.quiet()
     }

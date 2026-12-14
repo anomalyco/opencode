@@ -1103,8 +1103,7 @@ impl abi::Read for Reader<'_> {
             let color = theme.decrease(&theme.background.raised.base, 1);
             return Some(Value::from(format!("#{:02x}{:02x}{:02x}{:02x}", color.r, color.g, color.b, color.a)));
         }
-        // Low verbosity, whose live line counts the background work the footer then leaves out; a constant for the
-        // same scan.
+        // Quiet, whose live line counts the background work the footer then leaves out; a constant for the same scan.
         const QUIET: &str = super::prompt_footer::QUIET;
         if name == QUIET {
             return Some(Value::Bool(quiet(self.tui)));
@@ -1278,11 +1277,9 @@ pub fn scrolled_away(tui: &Tui, session: &SessionID, away: bool) {
     }
 }
 
-/// Low verbosity, whose live line counts the background work the prompt footer then leaves out.
+/// Quiet, whose live line counts the background work the prompt footer then leaves out.
 fn quiet(tui: &Tui) -> bool {
-    let verbosity = tui.settings.info().session.and_then(|session| session.verbosity);
-    verbosity.unwrap_or(crate::routes::session::grouping::DEFAULT_VERBOSITY)
-        == opencode_local::cli_config::Verbosity::Low
+    crate::routes::session::grouping::quiet(&tui.settings.info())
 }
 
 fn status(status: opencode_store::SessionStatus) -> abi::SessionStatus {

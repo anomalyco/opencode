@@ -59,7 +59,7 @@ struct Paint {
     output: String,
     background: bool,
     permission: bool,
-    /// At Low, where the live line alone spins.
+    /// In Quiet, where the live line alone spins.
     still: bool,
 }
 

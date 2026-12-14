@@ -140,15 +140,28 @@ fn first_ref(nodes: &[Node]) -> Option<(MessageKey, Option<Part>)> {
 
 pub const DEFAULT_VERBOSITY: Verbosity = Verbosity::Low;
 
+/// The experiment, an `experimental` key in `cli.json`, that makes Low Quiet ([`super::quiet`]), shows Medium and High
+/// as Low and Medium fold, and lets `session.details` open what each folds.
+pub const QUIET_TRANSCRIPT: &str = "quiet-transcript";
+
+/// Whether `info` makes the transcript Quiet: Low verbosity with [`QUIET_TRANSCRIPT`] on.
+pub fn quiet(info: &Info) -> bool {
+    let verbosity = info.session.as_ref().and_then(|session| session.verbosity).unwrap_or(DEFAULT_VERBOSITY);
+    info.experiment(QUIET_TRANSCRIPT) && verbosity == Verbosity::Low
+}
+
 pub struct Settings {
     pub grouping: Cell<bool>,
+    /// The verbosity the reader chose.
     pub verbosity: Cell<Verbosity>,
+    /// [`QUIET_TRANSCRIPT`] is on.
+    pub experiment: Cell<bool>,
     /// What the reader opened or closed: groups by name, compactions by message ID.
     pub expanded: RefCell<HashMap<String, bool>>,
     /// The message that holds Find's current match. A compaction stays open while it does.
     pub found: RefCell<Option<String>>,
-    /// Low folds the work it hides into groups, in this view only, until the reader hides it again or the verbosity
-    /// changes.
+    /// `session.details` shows the work Quiet hides, or opens the groups the other verbosities fold, in this view only,
+    /// until the reader folds it again or the verbosity or the experiment changes.
     pub revealed: Cell<bool>,
 }
 
@@ -157,6 +170,7 @@ impl Settings {
         let settings = Rc::new(Self {
             grouping: Cell::new(true),
             verbosity: Cell::new(DEFAULT_VERBOSITY),
+            experiment: Cell::new(false),
             expanded: RefCell::default(),
             found: RefCell::default(),
             revealed: Cell::new(false),
@@ -169,46 +183,69 @@ impl Settings {
         let session = info.session.as_ref();
         let grouping = session.and_then(|session| session.grouping) != Some(Grouping::None);
         let verbosity = session.and_then(|session| session.verbosity).unwrap_or(DEFAULT_VERBOSITY);
+        let experiment = info.experiment(QUIET_TRANSCRIPT);
         let grouping = self.grouping.replace(grouping) != grouping;
         let verbosity = self.verbosity.replace(verbosity) != verbosity;
-        if verbosity {
+        let experiment = self.experiment.replace(experiment) != experiment;
+        if verbosity || experiment {
             self.revealed.set(false);
         }
-        grouping || verbosity
+        grouping || verbosity || experiment
     }
 
-    /// Low shows the prose and hides the work between it ([`super::quiet`]), or with it revealed folds it.
+    /// Quiet: Low with [`QUIET_TRANSCRIPT`] on shows the prose and hides the work between it ([`super::quiet`]), or
+    /// with it revealed shows it open.
     pub fn quiet(&self) -> bool {
-        self.verbosity.get() == Verbosity::Low
+        self.experiment.get() && self.verbosity.get() == Verbosity::Low
+    }
+
+    /// `session.details` shows or folds the work at every verbosity while [`QUIET_TRANSCRIPT`] is on.
+    pub fn details(&self) -> bool {
+        self.experiment.get()
+    }
+
+    /// The verbosity whose groups fold the rows: with [`QUIET_TRANSCRIPT`] on, Medium folds as Low and High as Medium.
+    pub fn folds(&self) -> Verbosity {
+        match (self.experiment.get(), self.verbosity.get()) {
+            (true, Verbosity::Medium) => Verbosity::Low,
+            (true, Verbosity::High) => Verbosity::Medium,
+            (_, verbosity) => verbosity,
+        }
     }
 
     pub fn expanded(&self, id: &str, kind: Kind) -> bool {
         self.expanded.borrow().get(id).copied().unwrap_or_else(|| self.opens(kind))
     }
 
-    /// A group of `kind` is open until the reader closes it: High's reads and instructions, and all of Low's revealed
+    /// A group of `kind` is open until the reader closes it: High's reads and instructions, and all of the revealed
     /// work but its thoughts, which fold unless thinking shows.
     fn opens(&self, kind: Kind) -> bool {
-        match self.verbosity.get() {
-            Verbosity::High => matches!(kind, Kind::Exploration | Kind::Instructions),
-            Verbosity::Low => self.revealed.get() && kind != Kind::Reasoning,
-            _ => false,
+        if self.revealed.get() {
+            return kind != Kind::Reasoning;
         }
+        self.folds() == Verbosity::High && matches!(kind, Kind::Exploration | Kind::Instructions)
     }
 
-    /// Shows or hides Low's hidden work. Shown again, it opens afresh: the folds the reader made in it go.
+    /// Shows or folds the work the verbosity hides or folds. Each time it opens or folds afresh: the folds the reader
+    /// made in it go, but their thoughts' and the compactions', which are kept by message ID alone.
     pub fn reveal(&self) {
         let revealed = !self.revealed.get();
         self.revealed.set(revealed);
-        if revealed {
-            // Low's groups alone are activity groups or nest below one; the other verbosities' folds stay, and so do
-            // the compactions, kept by message ID alone.
-            self.expanded.borrow_mut().retain(|name, _| {
-                let mut fields = name.rsplit('\u{1f}');
-                let (level, kind) = (fields.next(), fields.next());
-                kind.is_none() || level == Some("0") && kind != Some(Kind::Activity.name())
-            });
+        let quiet = self.quiet();
+        // Hidden again, Quiet's work shows no group.
+        if quiet && !revealed {
+            return;
         }
+        self.expanded.borrow_mut().retain(|name, _| {
+            let mut fields = name.rsplit('\u{1f}');
+            let (level, kind) = (fields.next(), fields.next());
+            match kind {
+                None => true,
+                // Quiet's groups alone are activity groups or nest below one; the other verbosities' folds stay.
+                Some(kind) if quiet => level == Some("0") && kind != Kind::Activity.name(),
+                Some(kind) => kind == Kind::Reasoning.name(),
+            }
+        });
     }
 
     pub fn compaction_expanded(&self, id: &str) -> bool {
@@ -316,7 +353,7 @@ pub fn project(rows: Vec<Spec>, index: Messages<'_>, verbosity: Verbosity) -> Ve
     out
 }
 
-/// Low's revealed work as the rows of one activity group: thoughts, reads and instructions in groups of their kind,
+/// Quiet's revealed work as the rows of one activity group: thoughts, reads and instructions in groups of their kind,
 /// the other calls as rows of their own.
 pub fn nest(specs: Vec<Spec>, index: Messages<'_>) -> Vec<Node> {
     let mut nodes = Vec::new();
@@ -1078,7 +1115,7 @@ fn instruction_files(cx: &Context<'_>, entries: &[&Spec]) -> usize {
 }
 
 impl Inner {
-    /// A running group's header spins, except at Low, where the live line alone does.
+    /// A running group's header spins, except in Quiet, where the live line alone does.
     fn spins(&self) -> bool {
         !self.settings.quiet()
     }

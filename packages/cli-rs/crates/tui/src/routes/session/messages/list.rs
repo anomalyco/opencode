@@ -18,7 +18,7 @@ use opencode_api::generated::{
     SessionMessageAssistantContentItem, SessionMessageAssistantFinish, SessionMessageCompaction,
     SessionStructuredError,
 };
-use opencode_local::cli_config::{Markdown as MarkdownMode, Resolved, TurnTokens, Verbosity, Visibility};
+use opencode_local::cli_config::{Markdown as MarkdownMode, Resolved, TurnTokens, Visibility};
 use opencode_plugin::claim::ToolClaims;
 use opencode_store::location::{Catalog, Location};
 use opencode_store::{Keep, LoadMore, MAX_MESSAGES, MessageKey, PAGE_SIZE, Parts, State, Window};
@@ -36,7 +36,7 @@ use super::{assistant, background, compaction, errors, footer, reasoning, revert
 use crate::prelude::*;
 use crate::routes::session::{grouping, quiet};
 
-/// Shows or hides the work Low verbosity hides, in this view.
+/// Shows the work the verbosity hides or folds, in this view, or folds it again ([`grouping::QUIET_TRANSCRIPT`]).
 const ACTIVITY: &str = "session.details";
 pub const TAIL_ROWS: usize = 40;
 pub const BACKFILL_CHUNK: usize = 60;
@@ -117,7 +117,7 @@ struct Inner {
     find: RefCell<FindHandle>,
     /// The line held in place through the frames that lay a change out.
     line: RefCell<Option<LinePin>>,
-    /// What Low's live line reads beside its reply, until the session's family, asks or background work change.
+    /// What Quiet's live line reads beside its reply, until the session's family, asks or background work change.
     around: Cell<Option<quiet::Around>>,
 }
 
@@ -217,7 +217,7 @@ struct Model {
     slack: f32,
     /// The oldest loaded message at the last group-boundary page request, while a turn is cut.
     boundary: Option<String>,
-    /// Message count at the last page read for Low's rows that stop short of the view.
+    /// Message count at the last page read for Quiet's rows that stop short of the view.
     filled: Option<usize>,
     /// The loaded messages at the last render, while older pages remain.
     older: Option<usize>,
@@ -402,7 +402,7 @@ impl ResizePin {
     }
 }
 
-/// A row kept on its line of the view while the rows around it change, as Low's hidden work shows or hides.
+/// A row kept on its line of the view while the rows around it change, as the hidden work shows or folds.
 #[derive(Clone, Copy)]
 struct LinePin {
     row: RowKey,
@@ -515,16 +515,16 @@ impl Transcript {
             self.clear_find_pinned(tui);
         }
         self.0.locate(tui, session);
-        // Low shows the prose and its live line; with the hidden work revealed, its rows read what the others' do.
+        // Quiet shows the prose and its live line; with the hidden work revealed, its rows read what the others' do.
         let low = self.0.groups.quiet();
         let tail = low && !self.0.groups.revealed.get();
         // The rows read the location's agents and models, what the local selection reads, and, a shell's rows, its
-        // shells, which Low's live line counts too.
+        // shells, which Quiet's live line counts too.
         let (catalogs, shells) = self.0.model.borrow().location.as_ref().map_or((false, false), |location| {
             let shells = changes.location_parts(location, Parts::catalogs(&[Catalog::Shell]));
             (changes.location_parts(location, crate::local::READS), shells)
         });
-        // Low's rows show the user's own commands alone.
+        // Quiet's rows show the user's own commands alone.
         let shell_rows = shells
             && tui.data.read(|state| {
                 let messages = state.messages(session);
@@ -539,7 +539,7 @@ impl Transcript {
         let permissions = changes.has(session, Touched::PERMISSIONS);
         // A subagent row spins while its child session runs, and the last reply's footer waits for the family's work:
         // a member's status or jobs, or the family changing (a member that registers or goes touches the root's info).
-        // Low's live line also counts the session's own work and gives way to a member's permission request or
+        // Quiet's live line also counts the session's own work and gives way to a member's permission request or
         // question, which the prompt's dock shows.
         let family = Touched::INFO | Touched::STATUS | Touched::JOBS;
         let member = match low {
@@ -551,12 +551,12 @@ impl Transcript {
                 changes.has(state.root(session), family)
                     || state.family(session).iter().any(|id| (low || id != session) && changes.has(id, member))
             });
-        // Low's live line also says whether the session runs or waits for an answer.
+        // Quiet's live line also says whether the session runs or waits for an answer.
         let own = low && changes.has(session, Touched::STATUS | Touched::FORMS);
         if children || own || permissions || low && shells {
             self.0.around.set(None);
         }
-        // Without its hidden work, only Low's live line and the error footers read the family's work.
+        // Without its hidden work, only Quiet's live line and the error footers read the family's work.
         let live = children || own || low && shells && !shell_rows;
         let rows = changes.has(session, Touched::SHAPE | Touched::INFO)
             || catalogs
@@ -574,7 +574,7 @@ impl Transcript {
         self.0.render(tui, |message| force || changed.contains(&message));
     }
 
-    /// Low verbosity, whose live line counts the background work in the transcript.
+    /// Quiet, whose live line counts the background work in the transcript.
     pub fn quiet(&self) -> bool {
         self.0.groups.quiet()
     }
@@ -620,7 +620,7 @@ impl Transcript {
         self.0.hooks.borrow_mut().placed = Some(Rc::new(placed));
     }
 
-    /// Calls `regroup` before Low's hidden work shows or hides, which lays every row out anew.
+    /// Calls `regroup` before the hidden work shows or folds, which lays every row out anew.
     pub fn on_regroup(&self, regroup: impl Fn() + 'static) {
         self.0.hooks.borrow_mut().regroup = Some(Rc::new(regroup));
     }
@@ -1129,15 +1129,15 @@ impl Transcript {
     }
 }
 
-/// Low's hidden work, which `session.details` shows and hides again in this view.
+/// The work the verbosity hides or folds, which `session.details` shows and folds again in this view.
 impl Transcript {
-    /// Shows or hides the work Low verbosity hides. A view at the bottom stays there; otherwise the prose the reader is
-    /// on keeps its line.
+    /// Shows or folds the work the verbosity hides or folds. A view at the bottom stays there; otherwise, in Quiet the
+    /// prose the reader is on keeps its line, and at the others the row at the view's top does.
     fn toggle_activity(&self, tui: &Tui) {
         let inner = &self.0;
         let groups = &inner.groups;
-        if groups.verbosity.get() != Verbosity::Low {
-            return tui.toasts.show(ToastOptions::new(Variant::Info, "This verbosity shows all activity already"));
+        if !groups.details() {
+            return;
         }
         // Message navigation's slack was laid out for the rows as they were.
         let regroup = inner.hooks.borrow().regroup.clone();
@@ -1148,37 +1148,37 @@ impl Transcript {
             let model = inner.model.borrow();
             model.at_end() && !model.navigating
         } && inner.scroll.scroll_position().1 >= inner.bottom().floor();
-        let prose = inner.prose_line().filter(|_| !following);
+        let quiet = groups.quiet();
+        let line = if quiet { inner.prose_line() } else { inner.anchor() };
+        let line = line.filter(|_| !following);
         groups.reveal();
         if let Some(session) = self.session() {
             tui.tabs.set_expanded_groups(tui, &session.0, groups.expanded.borrow().clone());
         }
-        // The rows that stay show what they showed; only the groups that come are new.
-        match prose {
-            Some((row, y)) => self.mount_row(tui, row, y),
-            None => inner.render(tui, |_| false),
+        // In Quiet the rows that stay show what they showed; only the groups that come are new. At the others the
+        // groups stay and open or fold.
+        let changed = move |_| !quiet;
+        match line {
+            Some((row, y)) => self.mount_row(tui, row, y, changed),
+            None => inner.render(tui, changed),
         }
     }
 
-    /// Mounts the rows around `row` as they are now, and keeps its top `y` rows below the view's top while they are
-    /// laid out.
-    fn mount_row(&self, tui: &Tui, row: RowKey, y: f64) {
+    /// Mounts the rows around `row` as they are now, updating those of the messages `changed` names, and keeps its top
+    /// `y` rows below the view's top while they are laid out.
+    fn mount_row(&self, tui: &Tui, row: RowKey, y: f64, changed: impl Fn(MessageKey) -> bool) {
         let inner = &self.0;
         self.clear_resize_pin();
         inner.scroll.sticky(false);
         *inner.line.borrow_mut() = Some(LinePin { row, y, frame: tui.app.frame_number() });
-        inner.render_with(
-            tui,
-            |_| false,
-            |model, plan, layout| {
-                let Some(index) = plan.specs.iter().position(|spec| spec.key() == row) else { return };
-                let start = grouping::rows_before(&plan.weights, index, BACKFILL_CHUNK);
-                let end = grouping::rows_after(&plan.weights, index, BACKFILL_CHUNK);
-                model.start = if start == 0 { Start::Top } else { Start::Row(plan.specs[start].key()) };
-                model.end = (end < plan.specs.len()).then_some(End::Index(end));
-                model.place(plan, layout);
-            },
-        );
+        inner.render_with(tui, changed, |model, plan, layout| {
+            let Some(index) = plan.specs.iter().position(|spec| spec.key() == row) else { return };
+            let start = grouping::rows_before(&plan.weights, index, BACKFILL_CHUNK);
+            let end = grouping::rows_after(&plan.weights, index, BACKFILL_CHUNK);
+            model.start = if start == 0 { Start::Top } else { Start::Row(plan.specs[start].key()) };
+            model.end = (end < plan.specs.len()).then_some(End::Index(end));
+            model.place(plan, layout);
+        });
     }
 }
 
@@ -1284,7 +1284,7 @@ impl Model {
     }
 
     /// The rows of the visible messages, and the window over them. `layout` is the content's height and the frame
-    /// number, for the pin rows mounting above the window set; `around` is what Low's live line reads.
+    /// number, for the pin rows mounting above the window set; `around` is what Quiet's live line reads.
     fn plan(
         &self,
         state: &State,
@@ -1309,7 +1309,7 @@ impl Model {
             let working = !self.detached && quiet::working(state, visible.session, around);
             quiet::project(rows, lookup, &blocked, working, !self.detached, groups.revealed.get())
         } else {
-            let mut specs = grouping::project(rows, lookup, groups.verbosity.get());
+            let mut specs = grouping::project(rows, lookup, groups.folds());
             grouping::partition_pending(&mut specs, &blocked, lookup);
             specs
         };
@@ -1687,8 +1687,10 @@ impl Inner {
         let settings = tui.settings.subscribe(bind!(weak, |inner, tui| {
             let view = RowSettings::read(&tui.config(), tui.rich_media());
             let before = std::mem::replace(&mut inner.model.borrow_mut().settings, view);
+            let details = inner.groups.details();
             let groups = inner.groups.read(&tui.settings.info());
-            if before.hide_thinking != view.hide_thinking {
+            // `session.details` and its key come and go with the experiment.
+            if before.hide_thinking != view.hide_thinking || details != inner.groups.details() {
                 let layer = inner.hooks.borrow_mut().layer.take();
                 dispose(tui, layer);
                 inner.register(tui);
@@ -1762,7 +1764,7 @@ impl Inner {
         // The pinned header follows what the view shows: after a frame's layout changed (rows mounted, opened, closed or
         // grown, the view followed new rows, the terminal resized), on a scroll below, and when a group's body is laid
         // out (`RowEvent::Placed`). The first two can run in a layout round before a group that grew has its new place,
-        // and the round may end without another layout change, so the group's own resize places it too. Low's rows that
+        // and the round may end without another layout change, so the group's own resize places it too. Quiet's rows that
         // stop short of the view, once a render, a page or a resize is laid out, read older pages.
         let layout = tui.app.on_layout_changed(bind!(self.this, |inner, _, _, _| {
             inner.settle_line();
@@ -1926,21 +1928,25 @@ impl Inner {
         )
         .title(if hidden { "Expand thinking" } else { "Collapse thinking" })
         .group("Session");
-        let groups = self.groups.clone();
-        let activity = TuiCommand::new(
-            ACTIVITY,
-            bind!(self.this, |inner, _, _| {
-                let Some(tui) = inner.tui.upgrade() else { return };
-                tui.dialogs.clear();
-                Transcript(inner).toggle_activity(&tui);
-            }),
-        )
-        .title("Toggle activity")
-        .description("Fold the thoughts, calls and agent work Low verbosity hides between the prose, or hide it")
-        .group("Session")
-        .bind(Bind::Off)
-        .palette_when(Condition::when(move || groups.verbosity.get() == Verbosity::Low));
-        let layer = KeymapLayer::new(vec![toggle, activity]).keys(vec![("<leader>d".to_owned(), ACTIVITY.to_owned())]);
+        // Only with the experiment on: without it, nothing is registered under `<leader>d`.
+        let layer = if self.groups.details() {
+            let activity = TuiCommand::new(
+                ACTIVITY,
+                bind!(self.this, |inner, _, _| {
+                    let Some(tui) = inner.tui.upgrade() else { return };
+                    tui.dialogs.clear();
+                    Transcript(inner).toggle_activity(&tui);
+                }),
+            )
+            .title("Toggle details")
+            .description("Show the work this verbosity hides or folds, open, or fold it again")
+            .group("Session")
+            .bind(Bind::Off)
+            .palette();
+            KeymapLayer::new(vec![toggle, activity]).keys(vec![("<leader>d".to_owned(), ACTIVITY.to_owned())])
+        } else {
+            KeymapLayer::new(vec![toggle])
+        };
         match tui.keymap.layer(layer) {
             Ok(disposer) => self.hooks.borrow_mut().layer = Some(disposer),
             Err(error) => log::error!("transcript keymap layer: {error}"),
@@ -2146,7 +2152,7 @@ impl Inner {
         }
     }
 
-    /// Updates Low's live line, and the error footers that wait for the family's work, in place after the session's
+    /// Updates Quiet's live line, and the error footers that wait for the family's work, in place after the session's
     /// status, asks or background work changed; false when the reply's work began or ended, which moves its rows.
     fn update_tail(&self, tui: &Tui, session: &SessionID) -> bool {
         let (paint, keys) = self.look(tui);
@@ -2344,7 +2350,7 @@ impl Inner {
         );
     }
 
-    /// Low hides the work between the prose, so the newest pages of a session that mostly ran tools can leave its rows
+    /// Quiet hides the work between the prose, so the newest pages of a session that mostly ran tools can leave its rows
     /// shorter than the view. While they are, all mounted at the tail, older pages load until the rows fill the view,
     /// the history ends, a page adds nothing, or another page would pass [`opencode_store::MAX_MESSAGES`].
     fn fill(&self, tui: &Tui) {
@@ -2933,7 +2939,7 @@ pub struct Context<'a> {
     pub legacy: bool,
     /// Active Find state when Find is open with a query; `None` while closed.
     pub find: Option<&'a FindSnapshot>,
-    /// What Low's live line reads beside its reply, read once until it changes ([`quiet::Around::get`]).
+    /// What Quiet's live line reads beside its reply, read once until it changes ([`quiet::Around::get`]).
     pub around: &'a Cell<Option<quiet::Around>>,
 }
 
@@ -3018,7 +3024,7 @@ pub enum Spec {
         previous: Option<footer::CacheUsage>,
     },
     Group(grouping::Group),
-    /// The row that ends the newest reply at Low verbosity.
+    /// The row that ends the newest reply in Quiet.
     Reply(quiet::Reply),
     /// A compaction waiting in the inbox, by inbox ID.
     CompactionQueued(String),

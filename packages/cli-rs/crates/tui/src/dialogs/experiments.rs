@@ -31,6 +31,12 @@ pub const EXPERIMENTS: &[Experiment] = &[
         flag: None,
     },
     Experiment {
+        id: crate::routes::session::grouping::QUIET_TRANSCRIPT,
+        title: "Quiet transcript",
+        description: "Prose-first Low view, shifted Medium/High levels, and <leader>d to expand work",
+        flag: None,
+    },
+    Experiment {
         id: "terminal-results",
         title: "Terminal result badges",
         description: "Report unread completions and errors to terminals that support OSC 7501",
