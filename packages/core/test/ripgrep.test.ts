@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
-import { Effect } from "effect"
+import { Effect, Layer } from "effect"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Environment } from "@opencode/core/environment/index"
@@ -18,7 +18,38 @@ const it = testEffect(
   AppNodeBuilder.build(LayerNode.group([Ripgrep.node, Environment.node]), [Location.node.replace(tempLocationLayer)]),
 )
 
+const failingBinary = testEffect(
+  AppNodeBuilder.build(LayerNode.group([Ripgrep.node, Environment.node]), [
+    Location.node.replace(tempLocationLayer),
+    RipgrepBinary.node.replace(
+      Layer.succeed(
+        RipgrepBinary.Service,
+        RipgrepBinary.Service.of({
+          filepath: Effect.fail(new Error("download failed")),
+          installed: Effect.succeed(undefined),
+        }),
+      ),
+    ),
+  ]),
+)
+
 describe("Ripgrep", () => {
+  failingBinary.live("reports errors resolving the ripgrep binary", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        const environment = yield* Environment.Service
+        const ripgrep = yield* Ripgrep.Service
+        for (const search of [
+          Effect.flip(ripgrep.glob({ environment, cwd: tmp.path, pattern: "*", limit: 10 })),
+          Effect.flip(ripgrep.grep({ environment, cwd: tmp.path, pattern: "needle", limit: 10 })),
+        ]) {
+          const error = yield* search
+          expect(error.message).toBe("ripgrep execution failed: download failed")
+        }
+      }),
+    ),
+  )
+
   it.live("reports the underlying process error when the search directory is missing", () =>
     withTempDir((tmp) =>
       Effect.gen(function* () {

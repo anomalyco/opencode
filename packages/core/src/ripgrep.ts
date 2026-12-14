@@ -125,6 +125,7 @@ export interface Interface {
 export class Service extends Context.Service<Service, Interface>()("@opencode/Ripgrep") {}
 
 const failure = (message: string, cause?: unknown) => new Error({ message, cause })
+const hasMessage = Schema.is(Schema.Struct({ message: Schema.String }))
 
 const normalizePath = (value: string) =>
   value
@@ -206,7 +207,9 @@ const layer = Layer.effect(
             : failure(
                 PlatformError.isPlatformError(cause)
                   ? `ripgrep execution failed: ${cause.reason.message}`
-                  : "ripgrep execution failed",
+                  : hasMessage(cause) && cause.message
+                    ? `ripgrep execution failed: ${cause.message}`
+                    : "ripgrep execution failed",
                 cause,
               ),
         ),
