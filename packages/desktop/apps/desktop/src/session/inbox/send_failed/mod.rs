@@ -2,7 +2,7 @@
 
 pub use opencode_feature_inbox::send_failed::*;
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) mod stories;
 
 use std::collections::HashMap;
@@ -338,7 +338,7 @@ impl SendFailedHost for App {
 }
 
 impl App {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
     pub(crate) fn step_send(&mut self, id: &str, event: machine::Event) -> bool {
         step_send(self, id, event)
     }

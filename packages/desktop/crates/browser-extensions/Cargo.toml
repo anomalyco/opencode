@@ -22,7 +22,7 @@ flate2 = { version = "1", optional = true }
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"], optional = true }
 net-trust = { path = "../net-trust", optional = true }
 ring = { version = "0.17", optional = true }
-ureq = { workspace = true, features = ["rustls", "platform-verifier"], optional = true }
+ureq = { workspace = true, features = ["rustls"], optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

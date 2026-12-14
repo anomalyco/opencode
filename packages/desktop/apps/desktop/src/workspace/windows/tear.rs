@@ -269,6 +269,7 @@ mod native {
         /// A tab dropped onto this window from another: on the strip at `at` (window points), into
         /// the gap the strip opened for it, found from its own tabs, or where `at` falls when the strip
         /// never opened one (a drop with no window following the pointer); anywhere else, at the end.
+        #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
         pub(crate) fn receive_tab(&mut self, tab: Tab, draft: (Option<String>, Option<crate::restore::Parked>), at: Option<[f32; 2]>, tx: &mut Tx) {
             self.receive_tab_with_mode(tab, (draft.0, draft.1, ComposerMode::Normal), at, tx);
         }

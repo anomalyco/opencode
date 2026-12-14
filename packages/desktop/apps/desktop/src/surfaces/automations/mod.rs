@@ -11,10 +11,10 @@ mod fold;
 pub mod format;
 mod list;
 mod parts;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod samples;
 pub mod source;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod story;
 pub mod view;
 
