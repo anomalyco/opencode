@@ -163,7 +163,11 @@ pub fn lit(p: &Pal, on: bool) -> Color {
 /// empty space, so they don't reach the dismiss layer under it.
 #[inline]
 pub fn surface<S: 'static>(p: &Pal, look: Look, key: impl Into<String>, label: impl Into<String>) -> El {
-    surface_shell(p, look, key.into(), label.into()).on_press(|_: &mut S| {})
+    surface_inner::<S>(p, look, key.into(), label.into())
+}
+
+fn surface_inner<S: 'static>(p: &Pal, look: Look, key: String, label: String) -> El {
+    surface_shell(p, look, key, label).on_press(|_: &mut S| {})
 }
 
 fn surface_shell(p: &Pal, look: Look, key: String, label: String) -> El {
@@ -191,40 +195,38 @@ pub fn place(k: &Knobs, surface: El, anchor: &str, side: Side, align: Align, gap
 
 /// A window-sized layer under the popover (mount it just before): a press outside closes it
 /// (`close`), in the same frame unless the popover has an exit to play.
+#[inline]
 pub fn scrim<S: 'static>(k: &Knobs, key: impl Into<String>, close: impl Fn(&mut S, &mut Tx) + 'static) -> El {
     let closes = motion::closes(k);
-    let key: String = key.into();
-    el().key(key)
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
-        .focusable(false)
-        .on_press(move |s: &mut S, tx: &mut Tx| {
-            if closes {
-                tx.color_motion(rune::Spring::NONE);
-            } else {
-                tx.instant();
-            }
-            close(s, tx);
-        })
+    scrim_base(key.into()).on_press(move |s: &mut S, tx: &mut Tx| {
+        if closes {
+            tx.color_motion(rune::Spring::NONE);
+        } else {
+            tx.instant();
+        }
+        close(s, tx);
+    })
 }
 
 /// [`scrim`] reading the popover's knobs from host state `S` on press.
+#[inline]
 pub fn scrim_with<S: 'static>(
     key: impl Into<String>,
     knobs: impl Fn(&S) -> &Knobs + 'static,
     close: impl Fn(&mut S, &mut Tx) + 'static,
 ) -> El {
-    let key: String = key.into();
+    scrim_base(key.into()).on_press(move |s: &mut S, tx: &mut Tx| {
+        motion::closing(knobs(s), tx);
+        close(s, tx);
+    })
+}
+
+fn scrim_base(key: String) -> El {
     el().key(key)
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
         .focusable(false)
-        .on_press(move |s: &mut S, tx: &mut Tx| {
-            motion::closing(knobs(s), tx);
-            close(s, tx);
-        })
 }
 
 /// The search field's text input, bare (the row around it is [`search_row`]); add `.on_edit`
@@ -317,8 +319,13 @@ pub struct Opt {
 }
 
 impl Opt {
+    #[inline]
     pub fn new(key: impl Into<String>, label: impl Into<String>) -> Opt {
-        Opt { key: key.into(), label: label.into(), role: "menuitemradio", active: false, checked: false, lead: None, after: vec![], trailing: vec![], slides: false, danger: false, disabled: false, mark: None, medium: false, middle_split: None }
+        Self::new_inner(key.into(), label.into())
+    }
+
+    fn new_inner(key: String, label: String) -> Opt {
+        Opt { key, label, role: "menuitemradio", active: false, checked: false, lead: None, after: vec![], trailing: vec![], slides: false, danger: false, disabled: false, mark: None, medium: false, middle_split: None }
     }
     pub fn mark(mut self, r: Option<Range<usize>>) -> Opt { self.mark = r; self }
     pub fn medium(mut self, on: bool) -> Opt { self.medium = on; self }
@@ -436,8 +443,12 @@ fn finish_option_row(p: &Pal, look: Look, r: El, o: Opt) -> El {
 pub const HEADER_H: f32 = 20.0;
 
 /// A group's title, faint, on the row labels' edge, `top` below what's above it.
+#[inline]
 pub fn group_header(p: &Pal, look: Look, key: impl Into<String>, label: &str, top: f32) -> El {
-    let key: String = key.into();
+    group_header_inner(p, look, key.into(), label, top)
+}
+
+fn group_header_inner(p: &Pal, look: Look, key: String, label: &str, top: f32) -> El {
     row().key(key).transition(Transition::none()).h(top + HEADER_H).w_full().pl(look.label_x()).pr(look.pad_r).pt(top).pb(2.0)
         .child(text(label.to_owned()).font(HEADER).color(p.faint).shrink().truncate_fade())
 }

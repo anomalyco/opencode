@@ -245,16 +245,9 @@ pub trait TimelineHost: Sized + 'static {
                 Ok(Some(path)) => {
                     let report = s.output_save_reporter();
                     if let Err(e) = rune::task::spawn("save-tool-output", move || {
-                        use std::io::Write;
-                        let write = || -> std::io::Result<()> {
-                            let dir = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
-                            let mut temp = tempfile::NamedTempFile::new_in(dir)?;
-                            temp.write_all(raw.as_bytes())?;
-                            temp.as_file().sync_all()?;
-                            temp.persist(path)?;
-                            Ok(())
-                        };
-                        if let Err(e) = write() { report(e.to_string()); }
+                        if let Err(e) = tools::save::write_atomic(&path, raw.as_bytes()) {
+                            report(e.to_string());
+                        }
                     }) { s.output_save_failed(e.to_string()); }
                 }
                 Err(e) => s.output_save_failed(e.to_string()),

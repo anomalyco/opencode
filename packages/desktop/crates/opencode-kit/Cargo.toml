@@ -18,7 +18,6 @@ serde = { version = "1", features = ["derive", "rc"] }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 polling.workspace = true
 socket2 = "0.6"
-tempfile = "3"
 tungstenite = { version = "0.28", default-features = false, features = ["handshake", "__rustls-tls"] }
 ureq.workspace = true
 zstd = { version = "0.13", default-features = false }
