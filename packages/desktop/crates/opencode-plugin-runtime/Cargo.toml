@@ -55,7 +55,7 @@ zbus = { version = "5.19", default-features = false, features = ["async-io"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # WASAPI audio input (`rune::AudioInputStream` / `rune::list_audio_input_devices`).
-rune-media.workspace = true
+rune = { workspace = true, features = ["windows-media"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_System_JobObjects", "Win32_System_Power", "Win32_System_Registry", "Win32_System_Threading"] }
 
 [lints]
