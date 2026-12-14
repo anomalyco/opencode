@@ -41,19 +41,26 @@ if [ "${1:-}" = --sign-desktop ]; then
   mkdir -p "$out"
   if [ "${OPENCODE_CHANNEL:-dev}" = latest ]; then
     app_name="OpenCode" bundle_id="ai.opencode.desktop"
+    desktop_macho_allowlist=$(printf '%s\n' \
+      "Contents/MacOS/$app_name" \
+      'Contents/Resources/opencode-cli' \
+      'Contents/Frameworks/Squirrel.framework/Versions/A/Squirrel' \
+      'Contents/Frameworks/Squirrel.framework/Versions/A/Resources/ShipIt')
   else
     app_name="OpenCode Dev" bundle_id="ai.opencode.desktop.dev"
+    desktop_macho_allowlist=$(printf '%s\n' \
+      "Contents/MacOS/$app_name" \
+      'Contents/MacOS/opencode-desktop' \
+      'Contents/Resources/opencode-cli' \
+      'Contents/Frameworks/Squirrel.framework/Versions/A/Squirrel' \
+      'Contents/Frameworks/Squirrel.framework/Versions/A/Resources/ShipIt')
   fi
   command -v zstd > /dev/null || brew install zstd
   bash "$0" --input "$in/unsigned-desktop-macos-$arch.zip" --bundle "$app_name.app" \
     --arch "$arch" --bundle-id "$bundle_id" --executable "$app_name" --version "$OPENCODE_VERSION" \
     --entitlements "$release_dir/entitlements/desktop.plist" \
     --cli-entitlements "$release_dir/entitlements/desktop-cli.plist" \
-    --macho-allowlist "$(printf '%s\n' \
-      "Contents/MacOS/$app_name" \
-      'Contents/Resources/opencode-cli' \
-      'Contents/Frameworks/Squirrel.framework/Versions/A/Squirrel' \
-      'Contents/Frameworks/Squirrel.framework/Versions/A/Resources/ShipIt')" \
+    --macho-allowlist "$desktop_macho_allowlist" \
     --out "$out/opencode-desktop-mac-$arch.zip" \
     --tar-zst-out "$out/opencode-desktop-mac-$arch.tar.zst" \
     --dmg-out "$out/opencode-desktop-mac-$arch.dmg"
@@ -279,11 +286,17 @@ fi
 # Sign .app deepest-first while leaving an already-signed embedded framework untouched.
 # Defined as a function so macOS /bin/bash 3.2 does not misparse `case ...)` inside `< <(...)`.
 list_sign_items() {
-  local prune_path="${embedded_dest:-/__none__}" f fw_parent fw_ver_dir fw_bundle
+  local prune_path="${embedded_dest:-/__none__}" f app_dir app_exe fw_parent fw_ver_dir fw_bundle
   {
     find "$target/Contents" \( -path "$prune_path" -prune \) -o -type f -print0 | while IFS= read -r -d '' f; do
       case "$f" in
-        *.app/Contents/MacOS/*) continue ;;
+        *.app/Contents/MacOS/*)
+          app_dir=${f%/Contents/MacOS/*}
+          app_exe=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app_dir/Contents/Info.plist" 2>/dev/null || true)
+          if [ -n "$app_exe" ] && [ "$f" = "$app_dir/Contents/MacOS/$app_exe" ]; then
+            continue
+          fi
+          ;;
         *.framework/Versions/*/*)
           fw_parent=${f%/*}; fw_ver_dir=${fw_parent%/*}; fw_bundle=${fw_ver_dir%/*}
           if [ "${fw_ver_dir##*/}" = Versions ] && [ "${fw_bundle##*/}" = "${f##*/}.framework" ]; then

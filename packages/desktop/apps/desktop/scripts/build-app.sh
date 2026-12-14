@@ -12,6 +12,10 @@
 #   OPENCODE_RUNE_EXECUTABLE     (default: "OpenCode" on stable, "OpenCode Dev" on dev, "opencode-desktop" on other)
 #   OPENCODE_RUNE_SQUIRREL_BRIDGE (1 bundles the minimal Squirrel.framework ShipIt relaunch shim for
 #                                 Electron -> Rune cutover; default: 1 on stable/dev, 0 on beta/other)
+#   OPENCODE_RUNE_LEGACY_MACOS_TRAMPOLINE (1 bundles a signed Mach-O exec trampoline at
+#                                 Contents/MacOS/opencode-desktop when CFBundleExecutable differs so
+#                                 live dev Rune builds such as 0.0.0-dev-1450 can stage and apply
+#                                 in-place updates; default: 1 on dev, 0 on stable/beta/other)
 #   OPENCODE_RUNE_BUNDLE_ID      (default: "ai.opencode.desktop" on stable, "ai.opencode.desktop.dev" on dev,
 #                                 "ai.opencode.desktop.local" on other)
 #   OPENCODE_RUNE_ICON           (default: "$ROOT/apps/desktop/assets/icon-prod/icon.icns" on stable, plus its
@@ -65,6 +69,7 @@ case "$OPENCODE_RUNE_BUILD_CHANNEL" in
     DEFAULT_URL_SCHEME=opencode
     ICON_DIR=$ROOT/apps/desktop/assets/icon-prod
     DEFAULT_SQUIRREL_BRIDGE=1
+    DEFAULT_LEGACY_MACOS_TRAMPOLINE=0
     ;;
   dev)
     PRODUCT_NAME="OpenCode Dev"
@@ -73,6 +78,7 @@ case "$OPENCODE_RUNE_BUILD_CHANNEL" in
     DEFAULT_URL_SCHEME=opencode
     ICON_DIR=$ROOT/apps/desktop/assets/icon-dev
     DEFAULT_SQUIRREL_BRIDGE=1
+    DEFAULT_LEGACY_MACOS_TRAMPOLINE=1
     ;;
   beta)
     PRODUCT_NAME="OpenCode (Rune) Beta"
@@ -81,6 +87,7 @@ case "$OPENCODE_RUNE_BUILD_CHANNEL" in
     DEFAULT_URL_SCHEME=opencode-rune-beta
     ICON_DIR=$ROOT/apps/desktop/assets
     DEFAULT_SQUIRREL_BRIDGE=0
+    DEFAULT_LEGACY_MACOS_TRAMPOLINE=0
     ;;
   *)
     PRODUCT_NAME="OpenCode Dev"
@@ -89,6 +96,7 @@ case "$OPENCODE_RUNE_BUILD_CHANNEL" in
     DEFAULT_URL_SCHEME=opencode-local
     ICON_DIR=$ROOT/apps/desktop/assets/icon-dev
     DEFAULT_SQUIRREL_BRIDGE=0
+    DEFAULT_LEGACY_MACOS_TRAMPOLINE=0
     ;;
 esac
 DEFAULT_ICON=$ICON_DIR/icon.icns
@@ -98,8 +106,9 @@ BUNDLE_ID=${OPENCODE_RUNE_BUNDLE_ID:-$DEFAULT_BUNDLE_ID}
 ICON_PATH=${OPENCODE_RUNE_ICON:-$DEFAULT_ICON}
 URL_SCHEME=${OPENCODE_RUNE_URL_SCHEME:-$DEFAULT_URL_SCHEME}
 SQUIRREL_BRIDGE=${OPENCODE_RUNE_SQUIRREL_BRIDGE:-$DEFAULT_SQUIRREL_BRIDGE}
+LEGACY_MACOS_TRAMPOLINE=${OPENCODE_RUNE_LEGACY_MACOS_TRAMPOLINE:-$DEFAULT_LEGACY_MACOS_TRAMPOLINE}
 case "$EXE_NAME" in
-  ""|*/*) echo "Invalid OPENCODE_RUNE_EXECUTABLE: '$EXE_NAME'" >&2; exit 1 ;;
+  ""|*/*|*\"*|*\\*) echo "Invalid OPENCODE_RUNE_EXECUTABLE: '$EXE_NAME'" >&2; exit 1 ;;
 esac
 PROFILE=${OPENCODE_RUNE_PROFILE:-release}
 # A pull request from a branch with "thin-build" in its name is built as the dev channel builds
@@ -634,6 +643,32 @@ FW_PLIST
   ln -s Versions/Current/Squirrel "$fw/Squirrel"
   codesign --force --sign - "$fw_ver/Resources/ShipIt"
   codesign --force --sign - "$fw"
+fi
+if [ "$LEGACY_MACOS_TRAMPOLINE" = 1 ] && [ "$EXE_NAME" != opencode-desktop ]; then
+  [ -n "$expected_arch" ] || {
+    echo "Legacy opencode-desktop trampoline requires a macOS target triple, got '$target_triple'" >&2
+    exit 1
+  }
+  shim_src="$ROOT/apps/desktop/scripts/squirrel-shipit-shim.c"
+  [ -f "$shim_src" ] || { echo "missing $shim_src" >&2; exit 1; }
+  legacy_exe="$APP/Contents/MacOS/opencode-desktop"
+  "${CC:-clang}" -arch "$expected_arch" -mmacosx-version-min=12.0 -O2 -Wall -Wextra -Wwrite-strings -Werror \
+    -Wl,-dead_strip \
+    -DLEGACY_MACOS_EXE_TRAMPOLINE \
+    "-DOPENCODE_LEGACY_TRAMPOLINE_TARGET=\"$EXE_NAME\"" \
+    "$shim_src" -o "$legacy_exe"
+  if [ "${OPENCODE_RUNE_KEEP_SYMBOLS:-0}" != "1" ]; then
+    strip "$legacy_exe" 2>&1 | grep -v 'will invalidate the code signature' >&2 || true
+  fi
+  chmod 0755 "$legacy_exe"
+  if command -v lipo >/dev/null 2>&1; then
+    legacy_arch=$(lipo -archs "$legacy_exe")
+    [ "$legacy_arch" = "$expected_arch" ] || {
+      echo "$legacy_exe arch reported '$legacy_arch', expected '$expected_arch'" >&2
+      exit 1
+    }
+  fi
+  codesign --force --sign - "$legacy_exe"
 fi
 cp "$ICON_PATH" "$APP/Contents/Resources/icon.icns"
 # The stable app's Liquid Glass icon (macOS 26): Icon Composer's icon.icon compiled to Assets.car, which

@@ -16,6 +16,7 @@ case "$channel" in
     default_id=ai.opencode.desktop
     default_scheme=opencode
     default_squirrel=1
+    default_legacy_trampoline=0
     ;;
   dev)
     default_name="OpenCode Dev"
@@ -23,6 +24,7 @@ case "$channel" in
     default_id=ai.opencode.desktop.dev
     default_scheme=opencode
     default_squirrel=1
+    default_legacy_trampoline=1
     ;;
   beta)
     default_name="OpenCode (Rune) Beta"
@@ -30,6 +32,7 @@ case "$channel" in
     default_id=anomaly.opencode-rune.beta
     default_scheme=opencode-rune-beta
     default_squirrel=0
+    default_legacy_trampoline=0
     ;;
   *)
     default_name="OpenCode Dev"
@@ -37,6 +40,7 @@ case "$channel" in
     default_id=ai.opencode.desktop.local
     default_scheme=opencode-local
     default_squirrel=0
+    default_legacy_trampoline=0
     ;;
 esac
 expected_name=${OPENCODE_RUNE_APP_NAME:-$default_name}
@@ -44,6 +48,7 @@ expected_exe=${OPENCODE_RUNE_EXECUTABLE:-$default_exe}
 expected_id=${OPENCODE_RUNE_BUNDLE_ID:-$default_id}
 expected_scheme=${OPENCODE_RUNE_URL_SCHEME:-$default_scheme}
 expect_squirrel=${OPENCODE_RUNE_SQUIRREL_BRIDGE:-$default_squirrel}
+expect_legacy_trampoline=${OPENCODE_RUNE_LEGACY_MACOS_TRAMPOLINE:-$default_legacy_trampoline}
 team_id=${SEER_TEAM_ID:?Set SEER_TEAM_ID to the Apple Developer signing team}
 plist="$bundle/Contents/Info.plist"
 
@@ -104,6 +109,24 @@ if [ -d "$squirrel_fw" ]; then
     printf '%s\n' "$mach_sig" | grep -Eq 'flags=.*runtime' || fail "${mach##*/} is not signed with the hardened runtime"
   done
   "$squirrel_fw/Resources/ShipIt" || fail "Squirrel.framework ShipIt no-op probe failed"
+  "$squirrel_fw/Resources/ShipIt" not-launch || fail "Squirrel.framework ShipIt non-launch arg probe failed"
+  shipit_probe_dir=$(mktemp -d "${TMPDIR:-/tmp}/opencode-shipit-probe.XXXXXX")
+  cp "$shipit_bin" "$shipit_probe_dir/ShipIt"
+  chmod 0755 "$shipit_probe_dir/ShipIt"
+  probe_rc=0
+  "$shipit_probe_dir/ShipIt" "___launch___" "file:///System/Applications/Calculator.app" || probe_rc=$?
+  rm -rf "$shipit_probe_dir"
+  [ "$probe_rc" -eq 1 ] || fail "Squirrel.framework ShipIt untrusted-path probe exited $probe_rc (expected 1)"
+fi
+legacy_exe="$bundle/Contents/MacOS/opencode-desktop"
+if [ "$expect_legacy_trampoline" = 1 ] && [ "$expected_exe" != opencode-desktop ]; then
+  [ -f "$legacy_exe" ] && [ ! -L "$legacy_exe" ] && [ -x "$legacy_exe" ] || fail "legacy opencode-desktop trampoline is missing or a symlink"
+  [ "$(lipo -archs "$legacy_exe")" = "$(uname -m)" ] || fail "legacy opencode-desktop trampoline does not match the native verify runner"
+  legacy_sig=$(codesign -d --verbose=4 "$legacy_exe" 2>&1)
+  printf '%s\n' "$legacy_sig" | grep -Fq "TeamIdentifier=$team_id" || fail "legacy opencode-desktop trampoline is not signed by the app's team"
+  printf '%s\n' "$legacy_sig" | grep -Fq 'Authority=Developer ID Application:' || fail "legacy opencode-desktop trampoline is not signed for Developer ID distribution"
+  printf '%s\n' "$legacy_sig" | grep -Eq 'flags=.*runtime' || fail "legacy opencode-desktop trampoline is not signed with the hardened runtime"
+  [ "$("$legacy_exe" --version)" = "opencode-rune $version ($channel)" ] || fail "legacy opencode-desktop trampoline --version did not forward to $expected_exe"
 fi
 # Bundled opencode-cli, when this build ships one: arch matches and signed by the app's team.
 cli="$bundle/Contents/Resources/opencode-cli"
