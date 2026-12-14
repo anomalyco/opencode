@@ -312,7 +312,9 @@ impl Pickers {
         }
         // A fixture may name its providers too, as the server's `/api/provider` does.
         self.load_providers(&fixture["providers"]);
-        self.load_agents(&fixture["agents"]);
+        let (agents, agent_models) = parse_stream::parse_fixture_agents_value(&fixture["agents"]);
+        let cat = &mut *self.catalog;
+        cat.set_agents_arc(Arc::new(shared::ParsedAgents { agents, agent_models }));
     }
 
     /// The server's `/api/provider`: the name a model's group header says, where `/api/model`

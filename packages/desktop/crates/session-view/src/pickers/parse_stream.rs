@@ -172,50 +172,18 @@ map_visitor!('de, WireAgentModel, WireAgentModel(None), |map| {
 
 #[derive(Default)]
 struct WireAgent { id: Option<String>, name: Option<String>, subagent: bool, hidden: bool, model: Option<ModelRef> }
+map_fields!('de, WireAgent, |map, out| {
+    "id" => out.id = map.next_value::<Atom<'de>>()?.into_string(),
+    "name" => out.name = map.next_value::<Atom<'de>>()?.into_string(),
+    "mode" => out.subagent = map.next_value::<Atom<'de>>()?.as_str() == Some("subagent"),
+    "hidden" => out.hidden = map.next_value::<Atom<'de>>()?.as_bool().unwrap_or(false),
+    "model" => out.model = map.next_value::<WireAgentModel>()?.0,
+});
 
-impl<'de> de::Deserialize<'de> for WireAgent {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct V;
-        impl<'de> Visitor<'de> for V {
-            type Value = WireAgent;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("any JSON value") }
-            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> { Ok(WireAgent::default()) }
-            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> { Ok(WireAgent::default()) }
-            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(WireAgent::default()) }
-            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(WireAgent::default()) }
-            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(WireAgent::default()) }
-            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(WireAgent::default()) }
-            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
-                Ok(WireAgent { id: Some(tight_string(v)), ..WireAgent::default() })
-            }
-            fn visit_string<E: de::Error>(self, mut v: String) -> Result<Self::Value, E> {
-                v.shrink_to_fit();
-                Ok(WireAgent { id: Some(v), ..WireAgent::default() })
-            }
-            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
-                strict_drain_seq(seq)?;
-                Ok(WireAgent::default())
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                let mut out = WireAgent::default();
-                while let Some(k) = map.next_key::<KeyStr<'de>>()? {
-                    match &*k {
-                        "id" => out.id = map.next_value::<Atom<'de>>()?.into_string(),
-                        "name" => out.name = map.next_value::<Atom<'de>>()?.into_string(),
-                        "mode" => out.subagent = map.next_value::<Atom<'de>>()?.as_str() == Some("subagent"),
-                        "hidden" => out.hidden = map.next_value::<Atom<'de>>()?.as_bool().unwrap_or(false),
-                        "model" => out.model = map.next_value::<WireAgentModel>()?.0,
-                        _ => { map.next_value::<StrictIgnored>()?; }
-                    }
-                }
-                Ok(out)
-            }
-        }
-        d.deserialize_any(V)
-    }
-}
+#[derive(Clone, Copy)]
+enum AgentParseMode { Live, Fixture }
 
-struct AgentsVisitor;
+struct AgentsVisitor(AgentParseMode);
 impl<'de> Visitor<'de> for AgentsVisitor {
     lenient_arms!((Box<[String]>, HashMap<String, ModelRef>), (Box::new([]), HashMap::new()));
     fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
@@ -225,22 +193,35 @@ impl<'de> Visitor<'de> for AgentsVisitor {
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
         let mut list = Vec::with_capacity(seq.size_hint().unwrap_or(0));
         let mut agent_models = HashMap::new();
-        while let Some(a) = seq.next_element::<WireAgent>()? {
-            if a.subagent || a.hidden { continue; }
-            let Some(id) = a.id.or(a.name) else { continue };
-            if let Some(model) = a.model { agent_models.insert(id.clone(), model); }
-            list.push(id);
+        match self.0 {
+            AgentParseMode::Live => {
+                while let Some(a) = seq.next_element::<WireAgent>()? {
+                    if a.subagent || a.hidden { continue; }
+                    let Some(id) = a.id.or(a.name) else { continue };
+                    if let Some(model) = a.model { agent_models.insert(id.clone(), model); }
+                    list.push(id);
+                }
+            }
+            AgentParseMode::Fixture => {
+                while let Some(atom) = seq.next_element::<Atom<'de>>()? {
+                    if let Some(id) = atom.as_str() { list.push(tight_string(id)); }
+                }
+            }
         }
         Ok((list.into_boxed_slice(), agent_models))
     }
 }
 
 fn parse_agents_str(raw: &str) -> (Box<[String]>, HashMap<String, ModelRef>) {
-    decode_str(raw, AgentsVisitor, || (Box::new([]), HashMap::new()))
+    decode_str(raw, AgentsVisitor(AgentParseMode::Live), || (Box::new([]), HashMap::new()))
 }
 
 pub(super) fn parse_agents_value(agents: &Value) -> (Box<[String]>, HashMap<String, ModelRef>) {
-    decode_val(agents, AgentsVisitor, || (Box::new([]), HashMap::new()))
+    decode_val(agents, AgentsVisitor(AgentParseMode::Live), || (Box::new([]), HashMap::new()))
+}
+
+pub(super) fn parse_fixture_agents_value(agents: &Value) -> (Box<[String]>, HashMap<String, ModelRef>) {
+    decode_val(agents, AgentsVisitor(AgentParseMode::Fixture), || (Box::new([]), HashMap::new()))
 }
 
 // ── `/api/config` ────────────────────────────────────────────────────────────────────────────────
@@ -322,43 +303,63 @@ pub(super) fn parse_config_value(config: &Value) -> Option<ModelRef> {
 
 // ── `/api/model` ─────────────────────────────────────────────────────────────────────────────────
 
-struct WireVariant(Option<String>);
+struct WireVariantSeed(bool);
 
-impl<'de> de::Deserialize<'de> for WireVariant {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct V;
+impl<'de> de::DeserializeSeed<'de> for WireVariantSeed {
+    type Value = Option<String>;
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        struct V(bool);
         impl<'de> Visitor<'de> for V {
-            type Value = WireVariant;
+            type Value = Option<String>;
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("any JSON value") }
-            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> { Ok(WireVariant(None)) }
-            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> { Ok(WireVariant(None)) }
-            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(WireVariant(None)) }
-            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(WireVariant(None)) }
-            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(WireVariant(None)) }
-            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(WireVariant(None)) }
-            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> { Ok(WireVariant(Some(tight_string(v)))) }
-            fn visit_string<E: de::Error>(self, mut v: String) -> Result<Self::Value, E> { v.shrink_to_fit(); Ok(WireVariant(Some(v))) }
-            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> { strict_drain_seq(seq)?; Ok(WireVariant(None)) }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> { Ok(None) }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> { Ok(None) }
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(None) }
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(None) }
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(None) }
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(None) }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> { Ok(Some(tight_string(v))) }
+            fn visit_string<E: de::Error>(self, mut v: String) -> Result<Self::Value, E> { v.shrink_to_fit(); Ok(Some(v)) }
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> { strict_drain_seq(seq)?; Ok(None) }
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                if self.0 {
+                    strict_drain_map(map)?;
+                    return Ok(None);
+                }
                 let mut id = None;
                 while let Some(k) = map.next_key::<KeyStr<'de>>()? {
                     if &*k == "id" { id = map.next_value::<Atom<'de>>()?.as_str().map(tight_string); } else { map.next_value::<StrictIgnored>()?; }
                 }
-                Ok(WireVariant(id))
+                Ok(id)
             }
         }
-        d.deserialize_any(V)
+        d.deserialize_any(V(self.0))
     }
 }
 
-struct WireVariants(Vec<String>);
-seq_visitor!('de, WireVariants, WireVariants(Vec::new()), |seq| {
-    let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0));
-    while let Some(WireVariant(v)) = seq.next_element::<WireVariant>()? {
-        if let Some(s) = v { out.push(s); }
+struct WireVariantsSeed(bool);
+
+impl<'de> de::DeserializeSeed<'de> for WireVariantsSeed {
+    type Value = Vec<String>;
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        struct V(bool);
+        impl<'de> Visitor<'de> for V {
+            lenient_arms!(Vec<String>, Vec::new());
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                strict_drain_map(map)?;
+                Ok(Vec::new())
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+                while let Some(v) = seq.next_element_seed(WireVariantSeed(self.0))? {
+                    if let Some(s) = v { out.push(s); }
+                }
+                Ok(out)
+            }
+        }
+        d.deserialize_any(V(self.0))
     }
-    Ok(WireVariants(out))
-});
+}
 
 #[derive(Default)]
 struct WireTime(Option<f64>);
@@ -514,29 +515,52 @@ struct WireModel {
     family: Option<String>,
 }
 
-map_fields!('de, WireModel, |map, m| {
-    "id" => m.id = map.next_value::<Atom<'de>>()?.into_string(),
-    "providerID" => m.provider_id = map.next_value::<Atom<'de>>()?.into_string(),
-    "provider" => m.provider_fallback = map.next_value::<Atom<'de>>()?.into_string(),
-    "group" => m.group = map.next_value::<Atom<'de>>()?.into_string(),
-    "name" => m.name = map.next_value::<Atom<'de>>()?.into_string(),
-    "enabled" => m.disabled = map.next_value::<Atom<'de>>()?.as_bool() == Some(false),
-    "status" => m.deprecated = map.next_value::<Atom<'de>>()?.as_str() == Some("deprecated"),
-    "variants" => m.variants = map.next_value::<WireVariants>()?.0,
-    "time" => m.released = map.next_value::<WireTime>()?.0,
-    "capabilities" => m.capabilities = map.next_value::<WireCapabilities>()?,
-    "package" => m.package = map.next_value::<Atom<'de>>()?.into_string(),
-    "cost" => m.cost = map.next_value::<WireCost>()?,
-    "limit" => m.context_limit = map.next_value::<WireLimit>()?.0,
-    "experimental" => {
-        let exp = map.next_value::<WireExperimental>()?;
-        m.exp_speed = exp.speed;
-        m.exp_promotion = exp.promotion;
-    },
-    "speed" => m.top_speed = map.next_value::<WireSpeedObj>()?.0,
-    "promotion" => m.top_promotion = map.next_value::<WirePromotionObj>()?.0,
-    "family" => m.family = map.next_value::<Atom<'de>>()?.into_string().filter(|s| !s.is_empty()),
-});
+struct WireModelSeed(bool);
+
+impl<'de> de::DeserializeSeed<'de> for WireModelSeed {
+    type Value = WireModel;
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        struct V(bool);
+        impl<'de> Visitor<'de> for V {
+            lenient_arms!(WireModel, WireModel::default());
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                strict_drain_seq(seq)?;
+                Ok(WireModel::default())
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut m = WireModel::default();
+                while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+                    match &*k {
+                        "id" => m.id = map.next_value::<Atom<'de>>()?.into_string(),
+                        "providerID" => m.provider_id = map.next_value::<Atom<'de>>()?.into_string(),
+                        "provider" => m.provider_fallback = map.next_value::<Atom<'de>>()?.into_string(),
+                        "group" if self.0 => m.group = map.next_value::<Atom<'de>>()?.into_string(),
+                        "name" => m.name = map.next_value::<Atom<'de>>()?.into_string(),
+                        "enabled" => m.disabled = map.next_value::<Atom<'de>>()?.as_bool() == Some(false),
+                        "status" => m.deprecated = map.next_value::<Atom<'de>>()?.as_str() == Some("deprecated"),
+                        "variants" => m.variants = map.next_value_seed(WireVariantsSeed(self.0))?,
+                        "time" => m.released = map.next_value::<WireTime>()?.0,
+                        "capabilities" => m.capabilities = map.next_value::<WireCapabilities>()?,
+                        "package" => m.package = map.next_value::<Atom<'de>>()?.into_string(),
+                        "cost" => m.cost = map.next_value::<WireCost>()?,
+                        "limit" => m.context_limit = map.next_value::<WireLimit>()?.0,
+                        "experimental" => {
+                            let exp = map.next_value::<WireExperimental>()?;
+                            m.exp_speed = exp.speed;
+                            m.exp_promotion = exp.promotion;
+                        }
+                        "speed" => m.top_speed = map.next_value::<WireSpeedObj>()?.0,
+                        "promotion" => m.top_promotion = map.next_value::<WirePromotionObj>()?.0,
+                        "family" => m.family = map.next_value::<Atom<'de>>()?.into_string().filter(|s| !s.is_empty()),
+                        _ => { map.next_value::<StrictIgnored>()?; }
+                    }
+                }
+                Ok(m)
+            }
+        }
+        d.deserialize_any(V(self.0))
+    }
+}
 
 struct ListedAux { released: Option<f64>, family: Option<Arc<str>>, speed_base_id: Option<(String, String)> }
 
@@ -588,9 +612,10 @@ impl<'de> Visitor<'de> for ModelsVisitor<'_> {
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let fixture = matches!(self.mode, ModelParseMode::Fixture);
         let cap = seq.size_hint().unwrap_or(0);
         let mut models = Vec::with_capacity(cap);
-        let mut listed_aux = Vec::with_capacity(if matches!(self.mode, ModelParseMode::Live { .. }) { cap } else { 0 });
+        let mut listed_aux = Vec::with_capacity(if fixture { 0 } else { cap });
         let (mut meta_updates, mut variant_pool) = (Vec::new(), Vec::new());
         let (mut speeds, mut promotions, mut families) = (HashMap::new(), HashMap::new(), HashMap::new());
         let mut family_pool: HashSet<Arc<str>> = HashSet::new();
@@ -599,7 +624,7 @@ impl<'de> Visitor<'de> for ModelsVisitor<'_> {
             ModelParseMode::Fixture => HashMap::new(),
         };
 
-        while let Some(entry) = seq.next_element::<WireModel>()? {
+        while let Some(entry) = seq.next_element_seed(WireModelSeed(fixture))? {
             let speed = entry.exp_speed.or(entry.top_speed).flatten();
             let promotion = entry.exp_promotion.or(entry.top_promotion).flatten();
             let family_arc = entry.family.as_deref().map(|fam| {
