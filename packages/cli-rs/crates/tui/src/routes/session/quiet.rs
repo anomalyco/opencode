@@ -438,8 +438,23 @@ fn join(clauses: Vec<(String, Color, bool)>, separator: Color, room: usize) -> R
         if index > 0 {
             out.push((" · ".to_owned(), separator));
         }
-        out.push((if width(&text) <= room { text } else { cut(&text, room) }, color));
+        out.push((if width(&text) <= room { text } else { fit(&text, room) }, color));
     }
+    out
+}
+
+/// `text` cut to `room` cells with an ellipsis, as wide as the terminal draws it: unlike [`cut`], an emoji that a
+/// variation selector makes wide takes its two cells.
+fn fit(text: &str, room: usize) -> String {
+    let mut out = String::new();
+    for character in text.chars() {
+        out.push(character);
+        if width(&out) + 1 > room {
+            out.pop();
+            break;
+        }
+    }
+    out.push('…');
     out
 }
 
@@ -1089,12 +1104,16 @@ mod tests {
                 ("1 failed".to_owned(), shade, true),
             ]
         };
+        // An emoji that a variation selector makes wide takes two cells.
+        let wide = || vec![("☺\u{fe0f}".repeat(6), shade, true)];
         for room in 1..60 {
             let text: String = join(clauses(), shade, room).into_iter().map(|(text, _)| text).collect();
             assert!(width(&text) <= room, "{room}: {text}");
             if room >= width("Worked 3m 05s · 1 failed") {
                 assert!(text.starts_with("Worked 3m 05s") && text.ends_with("1 failed"), "{room}: {text}");
             }
+            let text: String = join(wide(), shade, room).into_iter().map(|(text, _)| text).collect();
+            assert!(width(&text) <= room, "{room}: {text}");
         }
     }
 

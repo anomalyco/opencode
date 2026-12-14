@@ -10,20 +10,23 @@ use opencode_api::generated::{SessionID, V2Event};
 use opencode_api::memory::{Memory, Route as MemoryRoute};
 use opencode_store::SessionStatus;
 use opencode_tui::Deps;
+use opencode_tui::dialogs::settings;
 use opentui::keymap::RunResult;
 use serde_json::json;
 
 const SESSION: &str = "ses_a";
 
-/// A reply that wrote, read a file and runs a command.
+/// A reply that wrote more than a screen, read a file and runs a command.
 fn routes() -> Vec<MemoryRoute> {
+    let text: Vec<String> =
+        (1..=40).map(|n| format!("Paragraph {n}.")).chain(["Checking the parser.".into()]).collect();
     // Newest first, as the server pages them.
     let messages = json!([
         {
             "id": "msg_2", "type": "assistant", "agent": "build",
             "model": { "providerID": "provider", "id": "model" }, "time": { "created": 1500 },
             "content": [
-                { "type": "text", "text": "Checking the parser." },
+                { "type": "text", "text": text.join("\n\n") },
                 { "type": "tool", "id": "c1", "name": "read", "time": { "created": 1500, "ran": 1500 },
                   "state": { "status": "completed", "input": { "path": "/project/src/a.rs" }, "content": [] } },
                 { "type": "tool", "id": "c2", "name": "shell", "time": { "created": 1500, "ran": 1500 },
@@ -63,6 +66,25 @@ fn mount(quiet: bool, verbosity: &str) -> support::Harness {
     h.tui.navigate(support::session_route(SESSION));
     h.wait_for("Checking the parser.");
     h
+}
+
+/// A background shell of the session starts where it ran before it moved.
+fn shell_started(h: &support::Harness) {
+    let shell = json!({
+        "id": "sh_1", "status": "running", "command": "make watch", "cwd": "/elsewhere", "shell": "/bin/sh",
+        "file": "/tmp/sh_1.log", "pid": 7, "metadata": { "sessionID": SESSION }, "time": { "started": 1 },
+    });
+    let started = json!({
+        "id": "evt_shell", "created": 1, "type": "shell.created", "location": support::location("/elsewhere"),
+        "data": { "info": shell },
+    });
+    h.tui.data.apply(vec![serde_json::from_value::<V2Event>(started).unwrap()]);
+}
+
+fn verbosity(h: &support::Harness, verbosity: &str) {
+    let value = json!(verbosity);
+    settings::update(&h.tui, move |draft| settings::set_path(draft, &["session", "verbosity"], value.clone()));
+    h.app.advance(Duration::from_millis(1));
 }
 
 fn status(h: &support::Harness, status: SessionStatus) {
@@ -126,4 +148,39 @@ fn details_shows_and_folds_the_work_and_is_bound_only_with_the_experiment() {
 fn medium_and_high_fold_as_the_level_below_them() {
     assert_eq!(screen(true, "medium"), screen(false, "low"));
     assert_eq!(screen(true, "high"), screen(false, "medium"));
+}
+
+/// While the reader has Quiet's live line in view, it counts the background work and the footer's pill does not; once
+/// they scroll it away, the pill counts it alone. The hint below the rows keeps the line in view a line up. The shell
+/// runs where the session ran before it moved.
+#[test]
+fn the_live_line_and_the_pill_never_count_the_work_together() {
+    let h = mount(true, "low");
+    shell_started(&h);
+    // A change to the live line shows once it held 400 ms.
+    h.app.advance(Duration::from_millis(1));
+    h.app.advance(Duration::from_millis(400));
+    let counted = |h: &support::Harness| h.app.text().matches("1 shell").count();
+    h.wait_for("Running command · 1 shell");
+    h.wait_for("to move running work to the background");
+    assert_eq!(counted(&h), 1, "{}", h.app.text());
+    h.dispatch("session.line.up");
+    assert!(h.app.text().contains("Running command · 1 shell") && counted(&h) == 1, "{}", h.app.text());
+    h.dispatch("session.page.up");
+    h.wait_for("1 shell");
+    assert!(!h.app.text().contains("Running command") && counted(&h) == 1, "{}", h.app.text());
+    h.dispatch("session.last");
+    h.wait_for("Running command · 1 shell");
+    assert_eq!(counted(&h), 1, "{}", h.app.text());
+}
+
+/// Work that began while another verbosity showed is on Quiet's live line as soon as Quiet comes back.
+#[test]
+fn quiet_reads_the_work_again_as_it_comes_back() {
+    let h = mount(true, "low");
+    h.wait_for("Running command");
+    verbosity(&h, "medium");
+    shell_started(&h);
+    verbosity(&h, "low");
+    h.wait_for("Running command · 1 shell");
 }

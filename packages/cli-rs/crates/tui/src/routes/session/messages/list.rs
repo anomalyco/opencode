@@ -519,7 +519,7 @@ impl Transcript {
         let low = self.0.groups.quiet();
         let tail = low && !self.0.groups.revealed.get();
         // The rows read the location's agents and models, what the local selection reads, and, a shell's rows, its
-        // shells, which Quiet's live line counts too.
+        // shells.
         let (catalogs, shells) = self.0.model.borrow().location.as_ref().map_or((false, false), |location| {
             let shells = changes.location_parts(location, Parts::catalogs(&[Catalog::Shell]));
             (changes.location_parts(location, crate::local::READS), shells)
@@ -551,13 +551,15 @@ impl Transcript {
                 changes.has(state.root(session), family)
                     || state.family(session).iter().any(|id| (low || id != session) && changes.has(id, member))
             });
-        // Quiet's live line also says whether the session runs or waits for an answer.
+        // Quiet's live line also says whether the session runs or waits for an answer, and counts its shells in every
+        // location, also one it left.
         let own = low && changes.has(session, Touched::STATUS | Touched::FORMS);
-        if children || own || permissions || low && shells {
+        let counted = low && changes.any_location_parts(Parts::catalogs(&[Catalog::Shell]));
+        if children || own || permissions || counted {
             self.0.around.set(None);
         }
         // Without its hidden work, only Quiet's live line and the error footers read the family's work.
-        let live = children || own || low && shells && !shell_rows;
+        let live = children || own || counted && !shell_rows;
         let rows = changes.has(session, Touched::SHAPE | Touched::INFO)
             || catalogs
             || shell_rows
@@ -953,6 +955,17 @@ impl Transcript {
         self.0.model.borrow().at_end()
     }
 
+    /// The rows the background hint and the revert banner take after the transcript's rows, each with the blank row
+    /// above it.
+    pub fn trailing_height(&self) -> f64 {
+        [self.0.background.root(), self.0.revert.root()]
+            .into_iter()
+            .map(|view| f64::from(view.rect().height))
+            .filter(|height| *height > 0.0)
+            .map(|height| height + 1.0)
+            .sum()
+    }
+
     /// Fades Quiet's live line in, as the reader scrolls back down to it.
     pub fn fade_in_line(&self) {
         for row in self.0.rows.borrow().values() {
@@ -1132,7 +1145,8 @@ impl Transcript {
 /// The work the verbosity hides or folds, which `session.details` shows and folds again in this view.
 impl Transcript {
     /// Shows or folds the work the verbosity hides or folds. A view at the bottom stays there; otherwise, in Quiet the
-    /// prose the reader is on keeps its line, and at the others the row at the view's top does.
+    /// prose the reader is on keeps its line, and at the others, or with no prose in view, the row at the view's top
+    /// does.
     fn toggle_activity(&self, tui: &Tui) {
         let inner = &self.0;
         let groups = &inner.groups;
@@ -1149,7 +1163,7 @@ impl Transcript {
             model.at_end() && !model.navigating
         } && inner.scroll.scroll_position().1 >= inner.bottom().floor();
         let quiet = groups.quiet();
-        let line = if quiet { inner.prose_line() } else { inner.anchor() };
+        let line = if quiet { inner.prose_line().or_else(|| inner.anchor()) } else { inner.anchor() };
         let line = line.filter(|_| !following);
         groups.reveal();
         if let Some(session) = self.session() {
@@ -1183,27 +1197,17 @@ impl Transcript {
 }
 
 impl Inner {
-    /// The prose the reader is on, and its top below the view's: the first paragraph or prompt in view, else the
-    /// nearest above it, else the first mounted.
+    /// The prose the reader is on, and its top below the view's: the first paragraph or prompt in view.
     fn prose_line(&self) -> Option<(RowKey, f64)> {
         let (_, top) = self.scroll.scroll_position();
-        let height = f64::from(self.scroll.rect().height);
+        let (origin, height) = (self.scroll.content_view().rect().screen_y, f64::from(self.scroll.rect().height));
         let rows = self.rows.borrow();
-        let prose: Vec<(RowKey, f64, f64)> = self
-            .model
-            .borrow()
-            .mounted
-            .iter()
-            .filter_map(|key| {
-                let row = rows.get(key).filter(|row| matches!(row.body, Body::User(_) | Body::Text(_)))?;
-                let rect = row.wrapper.rect();
-                let y = rect.screen_y - self.scroll.content_view().rect().screen_y - top;
-                (rect.height > 0.0).then_some((*key, y, f64::from(rect.height)))
-            })
-            .collect();
-        let found = prose.iter().find(|(_, y, rows)| y + rows > 0.0 && *y < height);
-        let found = found.or_else(|| prose.iter().rfind(|(_, y, _)| *y <= 0.0)).or(prose.first());
-        found.map(|(key, y, _)| (*key, *y))
+        self.model.borrow().mounted.iter().find_map(|key| {
+            let row = rows.get(key).filter(|row| matches!(row.body, Body::User(_) | Body::Text(_)))?;
+            let rect = row.wrapper.rect();
+            let y = rect.screen_y - origin - top;
+            (rect.height > 0.0 && y + f64::from(rect.height) > 0.0 && y < height).then_some((*key, y))
+        })
     }
 
     /// Puts the held line back where it was during the layout of what moved it.
@@ -1696,6 +1700,10 @@ impl Inner {
                 dispose(tui, layer);
                 inner.register(tui);
             }
+            // What Quiet's live line kept went stale while another verbosity or the experiment's absence showed.
+            if groups {
+                inner.around.set(None);
+            }
             if groups || before != view {
                 // A view at the bottom stays there, whatever its first line shows.
                 let anchor = inner.anchor().filter(|_| !inner.at_bottom());
@@ -1786,8 +1794,16 @@ impl Inner {
         }));
         // Explicit user moves via scrollbar or box keys release any active resize anchor.
         let weak = self.this.clone();
-        self.scroll.on_scroll(bind!(weak, |inner, _, event| {
+        self.scroll.on_scroll(bind!(weak, |inner, cx, event| {
             inner.update_stuck();
+            // The scrollbar and the box's keys move Quiet's live line out of view or back too, which the footer's pill
+            // follows.
+            let placed = inner.hooks.borrow().placed.clone();
+            if let Some(placed) = placed.filter(|_| inner.groups.quiet())
+                && matches!(event.cause, ScrollCause::Key | ScrollCause::Pointer)
+            {
+                cx.defer(move |_| placed());
+            }
             if matches!(event.cause, ScrollCause::Wheel | ScrollCause::Key | ScrollCause::Pointer) {
                 Transcript(inner).clear_resize_pin();
             }

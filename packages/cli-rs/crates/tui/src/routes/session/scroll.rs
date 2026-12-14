@@ -726,12 +726,14 @@ impl Inner {
     }
 
     /// Whether the transcript's last row, where Quiet's live line is, is out of the view: the reader scrolled up from
-    /// it, or the window stops short of it. Message navigation's slack below the rows leaves it in view. The rows end
-    /// where the content does but for that slack: the content view's resize, which runs this, comes before its rows
-    /// are laid out in that round, so a row's place, the slack's too, is still the last frame's.
+    /// it, or the window stops short of it. Message navigation's slack, the background hint and the revert banner below
+    /// the rows leave it in view. The rows end where the content does but for those: the content view's resize, which
+    /// runs this, comes before its rows are laid out in that round, so a row's place, the slack's too, is still the last
+    /// frame's.
     fn line_away(&self) -> bool {
         let scroll = self.transcript.scroll();
-        let rows = f64::from(scroll.content_view().rect().height) - self.slack_height.get();
+        let below = self.slack_height.get() + self.transcript.trailing_height();
+        let rows = f64::from(scroll.content_view().rect().height) - below;
         !self.transcript.at_end() || scroll.scroll_position().1 < (rows - self.height()).max(0.0).floor()
     }
 

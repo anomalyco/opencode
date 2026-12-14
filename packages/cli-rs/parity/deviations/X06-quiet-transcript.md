@@ -37,9 +37,9 @@ default), each level moves one step (`crates/tui/src/routes/session/grouping.rs`
   hidden work: each run is one open activity group, with its reads and instructions open and its thoughts folded
   unless thinking shows. At Medium and High it opens every fold except the thoughts. Pressed again, it folds them.
   Each press drops the reader's own folds, except those of thoughts and compactions. A view at the bottom stays
-  there. Otherwise Quiet keeps the paragraph that is read on its line, and the other levels keep the row at the
-  top of the view. Another verbosity, or turning the experiment off, folds the work again. Without the experiment,
-  nothing is bound to `<leader>d`.
+  there. Otherwise Quiet keeps the first paragraph in view on its line, and the other levels, or Quiet with no
+  paragraph in view, keep the row at the top of the view. Another verbosity, or turning the experiment off, folds the
+  work again. Without the experiment, nothing is bound to `<leader>d`.
 
 `parity/component/E.18a-settings.tsx` records TypeScript's Experiments dialog with the `quiet-transcript` entry
 added after `session-find`, as the Rust registry lists it (`crates/tui/src/dialogs/experiments.rs`).
