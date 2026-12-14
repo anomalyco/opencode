@@ -9,7 +9,12 @@ import {
 import { createTestRenderer } from "@opentui/core/testing"
 import { render } from "@opentui/solid"
 import { createRoot, createSignal } from "solid-js"
-import { createMarkdownPreprocessor, createMarkdownRenderer, type MarkdownPreprocessorSource } from "../src/plugin/markdown"
+import {
+  createMarkdownPreprocessor,
+  createMarkdownRenderer,
+  preprocessMarkdownForMode,
+  type MarkdownPreprocessorSource,
+} from "../src/plugin/markdown"
 import type { MarkdownPreprocessor } from "@opencode/plugin/tui/context"
 
 test("unrelated plugin toggles preserve mounted Markdown blocks", async () => {
@@ -177,6 +182,22 @@ test("a throwing markdown preprocessor is reported once and skipped", () => {
       expect(reported).toHaveLength(1)
       expect(reported[0]?.[0]).toBe("broken")
       expect((reported[0]?.[1] as Error).message).toBe("boom")
+    } finally {
+      dispose()
+    }
+  })
+})
+
+test("preprocessors are skipped in source mode", () => {
+  createRoot((dispose) => {
+    try {
+      const math: MarkdownPreprocessor = (text) =>
+        text.replace(/\\\((.*?)\\\)/g, (_, inner) => inner.trim().replace(/\\pi/g, "π"))
+      const preprocess = createMarkdownPreprocessor(() => [[{ id: "math", preprocess: math }]])
+      const input = { streaming: false, sessionID: "ses_1" }
+
+      expect(preprocessMarkdownForMode("rendered", "Value is \\( \\pi \\)", input, preprocess)).toBe("Value is π")
+      expect(preprocessMarkdownForMode("source", "Value is \\( \\pi \\)", input, preprocess)).toBe("Value is \\( \\pi \\)")
     } finally {
       dispose()
     }

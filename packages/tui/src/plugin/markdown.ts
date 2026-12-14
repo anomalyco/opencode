@@ -47,3 +47,16 @@ export function createMarkdownPreprocessor(
     return current
   }
 }
+
+/**
+ * Preprocessors are display-only transforms for rendered Markdown. Source mode
+ * exists to show the text the model wrote, so it must keep the raw text.
+ */
+export function preprocessMarkdownForMode(
+  mode: "source" | "rendered",
+  text: string,
+  input: MarkdownPreprocessorInput,
+  preprocess: (text: string, input: MarkdownPreprocessorInput) => string,
+): string {
+  return mode === "rendered" ? preprocess(text, input) : text
+}

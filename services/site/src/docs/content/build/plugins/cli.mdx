@@ -294,7 +294,8 @@ return unregister
 ```
 
 Preprocessors run in registration order, and each one sees the text its predecessor returned. Returning
-`undefined` leaves the text unchanged, and a preprocessor that throws is logged and skipped.
+`undefined` leaves the text unchanged, and a preprocessor that throws is logged and skipped. They run only
+in rendered mode. In source mode the Markdown the model wrote is shown unchanged.
 
 They reach assistant text parts, compaction summaries, and the `/btw` answer. Reasoning parts and the
 mini-mode scrollback still render raw text.
