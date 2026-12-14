@@ -27,7 +27,7 @@ static THREAD_TAG: OnceLock<fn(&'static str)> = OnceLock::new();
 /// Registers the host allocator thread-tagging hook (e.g. `procwatch::alloc::tag_thread`)
 /// applied when storage opener and writer threads start.
 pub fn configure_thread_tag(tag: fn(&'static str)) {
-    let _ = THREAD_TAG.set(tag);
+    THREAD_TAG.set(tag).ok();
 }
 
 pub(crate) fn tag_thread(name: &'static str) {

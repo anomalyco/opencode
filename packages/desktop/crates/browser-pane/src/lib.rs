@@ -114,7 +114,7 @@ static THREAD_TAG: std::sync::OnceLock<fn(&'static str)> = std::sync::OnceLock::
 #[cfg(not(target_arch = "wasm32"))]
 pub fn configure_thread_tag(tag: fn(&'static str)) {
     #[cfg(feature = "engine")]
-    let _ = THREAD_TAG.set(tag);
+    THREAD_TAG.set(tag).ok();
     #[cfg(not(feature = "engine"))]
     let _ = tag;
 }

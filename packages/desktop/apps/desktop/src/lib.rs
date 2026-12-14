@@ -463,10 +463,11 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
             // 2.2.7 Tabs through Home, Search sessions, New session, a reply's buttons and the
             // prompt, where AppKit's rule left only the prompt and the tab strip.
             .tab_visits_controls(true)
-            // Prewarm `BACKDROP_BLUR | ISOLATION | LAYER_BLUR` off the UI thread at rest for
-            // hardware windows, while skipping speculative effect prewarming on explicit CPU-only
-            // launches; on `Auto` Rune only compiles them once a window commits a GPU renderer, so
-            // `SoftwareDeferred` windows do zero speculative prewarming while hardware windows warm.
+            // On macOS, `launch_prewarm_effects()` returns `PrewarmEffects::NONE` so unused blur
+            // and isolation Metal PSOs compile lazily on first use. Elsewhere, prewarm
+            // `BACKDROP_BLUR | ISOLATION | LAYER_BLUR` off the UI thread at rest for hardware
+            // windows while skipping speculative effect prewarming on explicit CPU-only launches
+            // (under `Auto`, `SoftwareDeferred` windows do zero speculative prewarming).
             // On Linux/glibc, C libraries (Mesa/Vulkan, GLib/GIO, fontconfig) still allocate via
             // glibc while Rust uses mimalloc; opt in to Rune's off-UI-thread malloc_trim, which
             // runs both on `App::on_rest` and every 30 s of sustained active drawing via
@@ -506,7 +507,8 @@ pub fn run_native() {
     // initial small pages commit in 16 KiB steps on demand (no-op on Windows/macOS system heaps).
     commit_pages_on_demand();
     // Tag the UI thread and register the allocator tagger for workspace worker crates before any
-    // long-lived background threads start so `diagnostics.allocator.tags` breaks down live heap.
+    // long-lived background threads start so `diagnostics.allocator.tags` reports signed net bytes
+    // per thread tag (cross-thread frees can produce negative balances, not strict live ownership).
     procwatch::alloc::tag_thread("desktop.ui");
     opencode_storage::native::configure_thread_tag(procwatch::alloc::tag_thread);
     opencode_kit::configure_thread_tag(procwatch::alloc::tag_thread);
