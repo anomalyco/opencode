@@ -2,12 +2,12 @@
 //! `Scripts` (while the session runs one) and `Terminals` (while the server offers them) share one dialog, which
 //! replaces the old bottom drawer.
 //!
-//! `Subagents` shows the whole family as one indented tree (2 cells a level, `▾`/`▸` folds only where a branch
-//! shows). Keys: `↑`/`↓` move, `Enter` opens any row, `←`/`→` and `Tab`/`Shift+Tab` switch tabs on every tab, `space`
-//! folds and unfolds a branch (or a click on its `▾`/`▸`), typing filters across every level, `ctrl+f` lists failed
-//! rows and `ctrl+a` every row (each again goes back to active rows), `ctrl+d` twice stops the row and everything
-//! below it, `esc` clears a filter and then closes. Shells kill and scripts cancel on `ctrl+d`; `Enter` shows a
-//! shell's output or a terminal, and folds a script.
+//! `Subagents` shows the whole family as one indented tree, 2 cells a level, its tab counting the agents at work. Each
+//! row keeps its own clock or state; a branch folded with `space` counts the agents working in it (`21 agents`).
+//! Keys: `↑`/`↓` move, `Enter` opens any row, `←`/`→` and `Tab`/`Shift+Tab` switch tabs on every tab, `space` folds
+//! and unfolds a branch, typing filters across every level, `ctrl+f` lists failed rows and `ctrl+a` every row (each
+//! again goes back to active rows), `ctrl+d` twice stops the row and everything below it, `esc` clears a filter and
+//! then closes. Shells kill and scripts cancel on `ctrl+d`; `Enter` shows a shell's output or a terminal.
 //!
 //! At most [`CAP`] rows mount, whatever the family's size. Spinners and clocks tick only while the popup shows a
 //! running row; closing it ends every timer, handler and store follow it started.
@@ -160,13 +160,14 @@ struct State {
     selected: Option<Key>,
     offset: usize,
     folded: HashSet<Key>,
-    unfolded: HashSet<Key>,
     /// `Some` while the filter input shows.
     filter: Option<String>,
     armed: Option<Key>,
     show: Show,
     /// The family's failed sessions.
     failed: usize,
+    /// The agents working in the family, which the `Subagents` tab counts.
+    agents: usize,
 }
 
 impl State {
@@ -203,6 +204,8 @@ struct Widgets {
     cx: Rc<DialogCx>,
     tab_bar: View,
     tab_labels: RefCell<Vec<(Tab, Text)>>,
+    /// The open tab and the agents count the labels last said.
+    tabs_said: Cell<Option<(Tab, usize)>>,
     /// The rows and the empty state.
     body: View,
     slots: Vec<Slot>,
@@ -357,7 +360,7 @@ impl Popup {
                 view.mouse_pointer(MousePointer::POINTER);
                 view.on_mouse(bind!(self, |popup, _, event: &MouseEvent| match event.kind {
                     MouseEventKind::Moved => popup.hover(index),
-                    MouseEventKind::Up(_) => popup.click(index, event.x),
+                    MouseEventKind::Up(_) => popup.click(index),
                     _ => {}
                 }));
                 body.add(&view);
@@ -371,6 +374,7 @@ impl Popup {
             cx: cx.clone(),
             tab_bar,
             tab_labels: RefCell::default(),
+            tabs_said: Cell::new(None),
             body,
             slots,
             empty,
@@ -456,9 +460,11 @@ impl Popup {
     fn rebuild(self: &Rc<Self>, tui: &Tui) {
         let names = super::names(tui);
         let session = &self.session;
-        let (tabs, rows, failed, working) = {
+        let (tabs, rows, failed, working, agents) = {
             let state = self.state.borrow();
             tui.data.read(|store| {
+                let root = SessionID(store.root(session).to_owned());
+                let agents = super::Family::read(store, &root).agents_below(store, root.as_str());
                 let scripts = scripts(store, session);
                 let mut tabs = vec![Tab::Subagents, Tab::Shell];
                 tabs.extend((!scripts.is_empty()).then_some(Tab::Scripts));
@@ -468,7 +474,6 @@ impl Popup {
                     Tab::Subagents => {
                         let tree = Tree {
                             folded: &state.folded,
-                            unfolded: &state.unfolded,
                             show: state.show,
                             filter: state.filter.as_deref(),
                             names: &names,
@@ -480,7 +485,7 @@ impl Popup {
                     Tab::Scripts => (script_rows(store, session, &scripts), state.failed, Vec::new()),
                     Tab::Terminals => (terminal_rows(tui, session), state.failed, Vec::new()),
                 };
-                (tabs, rows, failed, working)
+                (tabs, rows, failed, working, agents)
             })
         };
         // The root, the working sessions, then the first leaf rows shown (a settled family's newest), so their children
@@ -512,6 +517,7 @@ impl Popup {
         state.tabs = tabs;
         state.rows = rows;
         state.failed = failed;
+        state.agents = agents;
         if listed {
             state.selected = None;
         }
@@ -599,7 +605,6 @@ impl Popup {
                 tui.dialogs.clear();
                 tui.navigate(Route::Session { id: id.clone() });
             })),
-            Some(Key::Script { .. }) => self.fold(),
             Some(Key::Shell(id)) => {
                 let shell = tui.data.read(|state| {
                     state.session_shells(&self.session).into_iter().find(|shell| shell.info.id.0 == id).cloned()
@@ -629,12 +634,10 @@ impl Popup {
         let Some(key) = row.key else { return };
         match row.fold {
             Some(true) => {
-                state.unfolded.remove(&key);
                 state.folded.insert(key);
             }
             Some(false) => {
                 state.folded.remove(&key);
-                state.unfolded.insert(key);
             }
             None => {
                 drop(state);
@@ -718,7 +721,7 @@ impl Popup {
                 });
                 return;
             }
-            Some(Key::Session(_) | Key::Script { .. }) if row.stoppable() => {}
+            Some(Key::Session(_)) if row.stoppable() => {}
             _ => return,
         }
         if let Some(timer) = self.disarm.take() {
@@ -738,7 +741,8 @@ impl Popup {
             return self.draw();
         }
         self.state.borrow_mut().armed = None;
-        let below: usize = row.stops.iter().map(|id| super::stop_tree(&tui, id)).sum();
+        let Some(Key::Session(id)) = &row.key else { return };
+        let below = super::stop_tree(&tui, id);
         let extra = if below > 0 { format!(" + {below} below") } else { String::new() };
         tui.toasts.show(ToastOptions::new(Variant::Info, format!("Stopping {}{extra}", cut(&row.title, 40))));
         self.draw();
@@ -760,19 +764,12 @@ impl Popup {
         }
     }
 
-    fn click(self: &Rc<Self>, slot: usize, x: u16) {
-        let left = self.view.borrow().as_ref().map_or(0.0, |view| view.slots[slot].view.rect().left);
-        let (row, tree) = {
+    /// A click opens the row; the footer's `space` item folds it.
+    fn click(self: &Rc<Self>, slot: usize) {
+        {
             let mut state = self.state.borrow_mut();
-            let Some(row) = state.rows.get(state.offset + slot).cloned() else { return };
-            state.selected = row.key.clone();
-            (row, tree_shape(&state))
-        };
-        // In a tree the disclosure cell folds; the rest of the row opens. Text starts past the bar and the padding.
-        let cell = f32::from(x) - left - DIALOG_LIST_INSET as f32;
-        let disclosure = (row.depth * 2) as f32;
-        if tree && row.fold.is_some() && (disclosure..disclosure + 2.0).contains(&cell) {
-            return self.fold();
+            let Some(key) = state.rows.get(state.offset + slot).map(|row| row.key.clone()) else { return };
+            state.selected = key;
         }
         self.later(Popup::enter);
     }
@@ -800,7 +797,7 @@ impl Popup {
         }
         state.offset = state.offset.min(state.rows.len().saturating_sub(cap));
         let tab = state.tab();
-        self.draw_tabs(view, theme, &state.tabs, tab);
+        self.draw_tabs(view, theme, &state.tabs, tab, state.agents);
         // The dialog's width; the footer band's text inside its padding; a row's text past the bar and its padding.
         let dialog = DialogSize::Large.width().min(u32::from(tui.app.size().0).saturating_sub(2)) as usize;
         let band = dialog.saturating_sub(2 * DIALOG_INSET as usize);
@@ -816,11 +813,10 @@ impl Popup {
         view.empty_text.set_text(message);
         view.empty.visible(state.rows.is_empty());
         view.body.min_height(usize::from(tui.app.size().1).saturating_sub(14).min(MIN_ROWS).min(cap) as u32);
-        let tree = tree_shape(&state);
         let status_of = |row: &Row, armed: bool| match (row.clock, armed) {
             (_, true) => "ctrl+d again to stop".to_owned(),
             (Some(start), _) => super::clock((now - start) / 1000.0),
-            (None, _) => row.badge.replace('⠋', spinner),
+            (None, _) => row.badge.clone(),
         };
         let badge_len = |cost: Option<&str>, status: &str| match (cost, width(status)) {
             (Some(cost), 0) => width(cost),
@@ -849,7 +845,7 @@ impl Popup {
                 (Color::TRANSPARENT, theme.text.base)
             };
             let dim = if focused { theme.text.action.secondary.focused } else { theme.text.muted };
-            live |= row.glyph == Some(Glyph::Working) || row.badge.contains('⠋');
+            live |= row.glyph == Some(Glyph::Working);
             clocks |= row.clock.is_some();
             // Right: the model, muted, where the row is wide; then optional spend and the live status/clock badge.
             let cost = (!armed).then_some(row.cost.as_deref()).flatten();
@@ -864,10 +860,12 @@ impl Popup {
                 (_, Tone::Error) => theme.text.feedback.error.base,
                 (_, Tone::Muted) => theme.text.muted,
             };
-            let prefix = if tree { 2 * row.depth + 2 } else { 0 } + if row.glyph.is_some() { 2 } else { 0 };
+            let prefix = 2 * row.depth + if row.glyph.is_some() { 2 } else { 0 };
             let parent = row.parent.as_ref().map(|parent| format!("  in {}", cut(parent, 24))).unwrap_or_default();
             let room = |right: usize| inner.saturating_sub(right + 2 + prefix + width(&parent));
-            let model = row.model.as_ref().filter(|model| inner >= 76 && room(total_badge_w + width(model) + 2) >= 32);
+            // The model shows wherever the title keeps its room beside it: all of a short one, 24 cells of a long one.
+            let title = width(&row.title).min(24);
+            let model = row.model.as_ref().filter(|model| room(total_badge_w + width(model) + 2) >= title);
             let right_width = total_badge_w + model.map_or(0, |model| width(model) + 2);
             let mut right = Vec::new();
             if let Some(model) = model {
@@ -891,16 +889,7 @@ impl Popup {
                 let marker = if focused { foreground } else { theme.text.formfield.selected };
                 spans.push(Span::styled("▪ ", Style::new().fg(marker)));
             }
-            let disclosure = match (tree, row.fold) {
-                (false, _) => "",
-                (true, Some(true)) => "▾ ",
-                (true, Some(false)) => "▸ ",
-                (true, None) => "  ",
-            };
-            spans.push(Span::styled(
-                format!("{}{disclosure}", "  ".repeat(if tree { row.depth } else { 0 })),
-                Style::new().fg(dim),
-            ));
+            spans.push(Span::raw("  ".repeat(row.depth)));
             if let Some(glyph) = row.glyph {
                 let symbol = if glyph == Glyph::Working { spinner } else { glyph.symbol() };
                 spans.push(Span::styled(
@@ -946,9 +935,14 @@ impl Popup {
         }
     }
 
-    /// The tab labels, built again only when the tabs change, and lit for the open one. They never wrap.
-    fn draw_tabs(self: &Rc<Self>, view: &Widgets, theme: &Theme, tabs: &[Tab], open: Tab) {
+    /// The tab labels, built again only when the tabs change, and lit for the open one; `Subagents` counts the
+    /// agents at work, muted. They never wrap.
+    fn draw_tabs(self: &Rc<Self>, view: &Widgets, theme: &Theme, tabs: &[Tab], open: Tab, agents: usize) {
         let same = view.tab_labels.borrow().iter().map(|(tab, _)| *tab).eq(tabs.iter().copied());
+        if same && view.tabs_said.get() == Some((open, agents)) {
+            return;
+        }
+        view.tabs_said.set(Some((open, agents)));
         if !same {
             view.tab_bar.clear();
             let labels: Vec<(Tab, Text)> = tabs
@@ -974,12 +968,15 @@ impl Popup {
             *view.tab_labels.borrow_mut() = labels;
         }
         for (tab, label) in view.tab_labels.borrow().iter() {
-            let lit = *tab == open;
-            label.fg(if lit { theme.text.base } else { theme.text.muted }).attributes(if lit {
-                Attributes::BOLD
-            } else {
-                Attributes::NONE
-            });
+            let name = match *tab == open {
+                true => Style::new().fg(theme.text.base).bold(),
+                false => Style::new().fg(theme.text.muted),
+            };
+            let mut spans = vec![Span::styled(tab.label(), name)];
+            if *tab == Tab::Subagents && agents > 0 {
+                spans.push(Span::styled(format!(" {agents}"), Style::new().fg(theme.text.muted)));
+            }
+            label.set_text(spans);
         }
     }
 
@@ -1059,11 +1056,6 @@ fn query(state: &State) -> Option<&str> {
     state.filter.as_deref().map(str::trim).filter(|query| !query.is_empty())
 }
 
-/// Whether the Subagents rows branch: only then do rows keep a fold column.
-fn tree_shape(state: &State) -> bool {
-    state.tab() == Tab::Subagents && state.rows.iter().any(|row| row.fold.is_some() || row.depth > 0)
-}
-
 /// One footer item: its key, bright, then its label, muted, or lit while its view shows; a click runs it.
 struct Item {
     key: &'static str,
@@ -1091,7 +1083,8 @@ impl FooterParts {
     }
 }
 
-/// What the footer says: `ctrl+f failed  ctrl+a all` on Subagents, and the selected row's `space fold  ctrl+d stop`.
+/// What the footer says: `ctrl+f failed  ctrl+a all` on Subagents, and the selected row's `space fold` (or
+/// `space expand`) and `ctrl+d stop`.
 fn footer_parts(state: &State, tab: Tab, width: usize) -> FooterParts {
     let row = state.selected_row();
     let filtering = tab == Tab::Subagents && query(state).is_some();
@@ -1114,7 +1107,8 @@ fn footer_parts(state: &State, tab: Tab, width: usize) -> FooterParts {
     });
     let right = match (tab, row) {
         (Tab::Subagents, Some(row)) => {
-            let fold = (row.fold.is_some() && width >= 70).then(|| item("space", "fold", Popup::fold));
+            let label = if row.fold == Some(true) { "fold" } else { "expand" };
+            let fold = (row.fold.is_some() && width >= 70).then(|| item("space", label, Popup::fold));
             let stop = row.stoppable().then(|| item("ctrl+d", "stop", Popup::stop));
             fold.into_iter().chain(stop).collect()
         }

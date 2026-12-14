@@ -5,7 +5,7 @@
 //! prompt body's surface behind the session's `┃` spine, with the prompt box's half-cell caps above and below it, in
 //! the neutral border color so it never reads as an editable prompt: progress and identity (model and provider first,
 //! the agent last on a very wide row) on the left, and on the right the root's own footer surface (the context ring,
-//! tokens, cost and `⠖ N working`) mounted for this session, then the few keys that fit.
+//! tokens, cost and `⠖ N agents`) mounted for this session, then the few keys that fit.
 
 use opencode_plugin::slot;
 use opencode_tui_ui::motion::{ScannerOptions, ScannerStyle, Spinner, SpinnerColor, scanner_colors, scanner_frames};
@@ -44,7 +44,7 @@ struct Inner {
     status_text: Text,
     spinner: RefCell<Option<Spinner>>,
     identity: Text,
-    /// The root's footer surface, mounted for this session: the context ring and `⠖ N working`.
+    /// The root's footer surface, mounted for this session: the context ring and `⠖ N agents`.
     usage: View,
     footer: RefCell<Option<opencode_plugin::SlotMount>>,
     stop: Text,
@@ -614,8 +614,8 @@ impl Inner {
         };
         let spans_width = |spans: &[Span]| spans.iter().map(|span| width(&span.content)).sum::<usize>();
         // Left identity: model and variant, then the provider, then (very wide) the agent, while it fits beside the
-        // status and the right side (the footer surface takes about a ring, tokens and `⠖ N working`).
-        // The footer surface: about 10 cells of ring and tokens, and `⠖ N working` (13 with its gap) while any work.
+        // status and the right side (the footer surface takes about a ring, tokens and `⠖ N agents`).
+        // The footer surface: about 10 cells of ring and tokens, and `⠖ N agents` (13 with its gap) while any work.
         let right = 10 + if model.below > 0 { 13 } else { 0 } + spans_width(&stop) + spans_width(&back) + 6;
         let status = if working { 5 } else { width(model.glyph.symbol()) + 14 };
         let room = cols.saturating_sub(right + status + 4);

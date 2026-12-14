@@ -64,8 +64,6 @@ impl Glyph {
 /// The marker Code Mode's `agent()` and `agent.start()` write on the child they start.
 pub struct Marker {
     pub worker: bool,
-    /// The run that started it; `agent.start()` workers and older `agent()` children have none.
-    pub run: Option<String>,
     pub closed: bool,
 }
 
@@ -76,7 +74,6 @@ pub fn marker(info: &SessionInfo) -> Option<Marker> {
     }
     Some(Marker {
         worker: entry.get("kind").and_then(Value::as_str) != Some("agent"),
-        run: entry.get("runID").and_then(Value::as_str).filter(|run| !run.is_empty()).map(str::to_owned),
         closed: entry.get("closed").and_then(Value::as_bool).unwrap_or(false),
     })
 }
@@ -86,17 +83,13 @@ pub struct Family<'a> {
     pub root: &'a str,
     pub children: HashMap<&'a str, Vec<&'a SessionInfo>>,
     owners: HashSet<&'a str>,
+    /// The subagents running whose sessions no loaded info places yet, each with the session that started it.
+    unplaced: Vec<(&'a str, &'a str)>,
 }
 
 impl<'a> Family<'a> {
     pub fn read(state: &'a State, id: &'a SessionID) -> Self {
         let root = state.root(id);
-        Self::of(state, id, root, &state.jobs(&SessionID(root.to_owned())), false)
-    }
-
-    /// [`Self::read`] of the family of `id`, whose root is `root`, with `jobs`, the root's. With `starters`, a
-    /// subagent job whose child no loaded info places is its starter's work, as `State::owned_jobs` counts it.
-    fn of(state: &'a State, id: &'a SessionID, root: &'a str, jobs: &[&'a JobInfo], starters: bool) -> Self {
         let mut children: HashMap<&str, Vec<&SessionInfo>> = HashMap::new();
         for info in state.family(id).iter().filter_map(|member| state.session(member)) {
             if let Some(parent) = &info.parent_id {
@@ -109,20 +102,26 @@ impl<'a> Family<'a> {
         }
         // The root's job tree, once: a subagent job is its child's work, any other job its owner's. A background shell
         // is nobody's: a finished subagent that leaves one running is done, not working forever.
+        let jobs = state.jobs(&SessionID(root.to_owned()));
         let owners = jobs
             .iter()
             .copied()
             .filter_map(|job| match job {
-                JobInfo::Subagent(job) => {
-                    let placed =
-                        !starters || state.session(&job.child_session_id).is_some_and(|info| info.parent_id.is_some());
-                    Some(if placed { job.child_session_id.as_str() } else { job.session_id.as_str() })
-                }
+                JobInfo::Subagent(job) => Some(job.child_session_id.as_str()),
                 JobInfo::Shell(_) => None,
                 _ => Some(job.session_id()),
             })
             .collect();
-        Self { root, children, owners }
+        let unplaced = jobs
+            .iter()
+            .copied()
+            .filter_map(|job| match job {
+                JobInfo::Subagent(job) => Some((job.child_session_id.as_str(), job.session_id.as_str())),
+                _ => None,
+            })
+            .filter(|(child, _)| state.session(child).is_none_or(|info| info.parent_id.is_none()))
+            .collect();
+        Self { root, children, owners, unplaced }
     }
 
     pub fn children(&self, id: &str) -> &[&'a SessionInfo] {
@@ -176,30 +175,19 @@ impl<'a> Family<'a> {
         self.subtree(id).into_iter().filter(|member| self.working(state, member)).count()
     }
 
-    /// Whether a session below `id` works, from the first one found; a `parentID` cycle ends the walk.
-    fn works_below(&self, state: &State, id: &str) -> bool {
-        let children = self.children(id);
-        if children.is_empty() {
-            return false;
+    /// Every agent working below `id`, at any depth (`N agents`): [`Self::working_below`], and once each the subagents
+    /// started there whose sessions are not loaded yet, which no loaded session counts.
+    pub fn agents_below(&self, state: &State, id: &str) -> usize {
+        let subtree = self.subtree(id);
+        let working = subtree.iter().filter(|member| self.working(state, member)).count();
+        let mut inside: HashSet<&str> = subtree.into_iter().chain([id]).collect();
+        let known = inside.len();
+        // A subagent an unloaded one started is inside too, so each one placed may place another.
+        let mut unplaced = self.unplaced.clone();
+        while let Some(at) = unplaced.iter().position(|(_, starter)| inside.contains(starter)) {
+            inside.insert(unplaced.swap_remove(at).0);
         }
-        let mut seen: HashSet<&str> = HashSet::from([id]);
-        let mut stack: Vec<&str> = children.iter().map(|child| child.id.as_str()).collect();
-        while let Some(current) = stack.pop() {
-            if !seen.insert(current) {
-                continue;
-            }
-            if self.working(state, current) {
-                return true;
-            }
-            stack.extend(self.children(current).iter().map(|child| child.id.as_str()));
-        }
-        false
-    }
-
-    /// The direct children of `id` active themselves or below (the footer's `N working`).
-    pub fn active_children(&self, state: &State, id: &str) -> usize {
-        let active = |child: &str| self.working(state, child) || self.works_below(state, child);
-        self.children(id).iter().filter(|child| active(child.id.as_str())).count()
+        working + inside.len() - known
     }
 
     /// The siblings of a child, oldest first, and its position among them.
@@ -211,8 +199,8 @@ impl<'a> Family<'a> {
     }
 }
 
-/// The work running in the background of a session, as its prompt footer and Quiet's live line count it: its direct
-/// children at work themselves or below (`N working`), the Code Mode scripts it runs, and its running shells.
+/// The work running in the background of a session, as its prompt footer and Quiet's live line count it: every agent
+/// working below it (`N agents`), the Code Mode scripts it runs, and its running shells.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Busy {
     pub agents: usize,
@@ -223,21 +211,8 @@ pub struct Busy {
 impl Busy {
     pub fn read(state: &State, id: &SessionID) -> Self {
         let jobs = state.jobs(id);
-        // A session alone in its family has no children to count; a root's jobs are its family's. An agent its
-        // children started counts while its own session is not loaded, as the footer's `N working` counts it.
-        let agents = match state.family(id).len() {
-            0 | 1 => 0,
-            _ => {
-                let root = state.root(id);
-                let family = match root == id.as_str() {
-                    true => Family::of(state, id, root, &jobs, true),
-                    false => Family::of(state, id, root, &state.jobs(&SessionID(root.to_owned())), true),
-                };
-                family.active_children(state, id.as_str())
-            }
-        };
         Self {
-            agents,
+            agents: Family::read(state, id).agents_below(state, id.as_str()),
             scripts: jobs.iter().filter(|job| crate::plugins::host::is_script(job, id)).count(),
             shells: state
                 .session_shells(id)
@@ -440,6 +415,23 @@ pub fn stop_tree(tui: &Tui, id: &SessionID) -> usize {
         }
     });
     below
+}
+
+/// `1 agent`, `21 agents`, as the prompt footer and Quiet's line word them too.
+pub fn agents(count: usize) -> String {
+    format!("{count} agent{}", if count == 1 { "" } else { "s" })
+}
+
+/// Lists once the children of each direct child of `id` that works, as the session opens and as each starts, so the
+/// agents a coordinator or its script starts count in the footer and Quiet's line before the popup opens. Metadata
+/// only, as [`discover`]; the children's own new children arrive as they are created.
+pub fn discover_working(tui: &Tui, id: &SessionID, done: &RefCell<HashSet<SessionID>>) {
+    let working: Vec<SessionID> = tui.data.read(|state| {
+        let family = Family::read(state, id);
+        let children = family.children(id.as_str()).iter().filter(|child| !done.borrow().contains(&child.id));
+        children.filter(|child| family.working(state, child.id.as_str())).map(|child| child.id.clone()).collect()
+    });
+    discover(tui, working, done);
 }
 
 /// Lists the children of each session in `ids` once per popup, so a grandchild shows before its parent was opened.

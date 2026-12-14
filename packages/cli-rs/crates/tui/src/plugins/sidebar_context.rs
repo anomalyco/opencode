@@ -58,7 +58,7 @@ pub type Model = Option<Snapshot>;
 #[derive(Default)]
 pub struct Last {
     session: String,
-    /// It counts the work as Quiet's live line does, for Quiet's own prompt, rather than as the footer's `N working`.
+    /// Quiet's own prompt, which counts the scripts and shells as Quiet's live line does too.
     pub quiet: bool,
     location: Option<abi::LocationRef>,
     boundary: Option<String>,
@@ -73,7 +73,7 @@ pub struct Last {
     cost: f64,
     /// The IDs of the session's family at the last cost read.
     family: Vec<String>,
-    /// Subagents that run or own running background jobs.
+    /// Every agent working below the session, at any depth (`N agents`), as the host counts it for the built-in footer.
     pub running: usize,
     pub shells: usize,
     /// Code Mode scripts the session runs in the background.
@@ -116,40 +116,14 @@ impl Last {
             })
         {
             let family = read.family(&self.session);
-            // A subagent with background jobs running in its tree still has work running (TS `busyCounts`).
-            let running = |member: &&abi::Member| {
-                member.id != self.session && (member.status == abi::SessionStatus::Running || member.jobs > 0)
-            };
-            // The direct children that are active, themselves or below, so a chain counts once.
-            let parents: std::collections::HashMap<&str, &str> = family
-                .members
-                .iter()
-                .filter_map(|member| Some((member.id.as_str(), member.parent.as_deref()?)))
-                .collect();
-            let mut direct: std::collections::HashSet<&str> = std::collections::HashSet::new();
-            for member in family.members.iter().filter(running) {
-                let mut current = member.id.as_str();
-                for _ in 0..64 {
-                    match parents.get(current) {
-                        Some(parent) if *parent == self.session => {
-                            direct.insert(current);
-                            break;
-                        }
-                        Some(parent) => current = parent,
-                        None => break,
-                    }
-                }
-            }
-            self.running = direct.len();
-            self.shells = family.shells;
-            self.scripts = family.scripts;
-            // Quiet's own prompt counts them as Quiet's live line and the session popup count them.
-            if self.quiet {
-                let busy = read.setting(&format!("{BUSY}{}", self.session));
-                let count =
-                    |at: usize| busy.as_ref().and_then(|busy| busy.get(at)?.as_u64()).map_or(0, |count| count as usize);
-                (self.running, self.scripts, self.shells) = (count(0), count(1), count(2));
-            }
+            // The agents count as Quiet's live line and the session popup count them: every one working below, not a
+            // background shell a finished one left. Only the built-in footer is answered.
+            let busy = read.setting(&format!("{BUSY}{}", self.session));
+            let count =
+                |at: usize| busy.as_ref().and_then(|busy| busy.get(at)?.as_u64()).map_or(0, |count| count as usize);
+            self.running = count(0);
+            (self.scripts, self.shells) =
+                if self.quiet { (count(1), count(2)) } else { (family.scripts, family.shells) };
             self.family = family.members.into_iter().map(|member| member.id).collect();
             self.cost = family.cost;
         }

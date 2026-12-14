@@ -203,8 +203,6 @@ struct Model {
     keys: Keys,
     /// `prompt.hints`: whether the agent and command shortcuts show.
     hints: bool,
-    /// Quiet's own prompt, whose pill counts agents as Quiet's live line does: `3 agents`, not `3 working`.
-    quiet: bool,
     /// Quiet's live line counts the background work above the prompt, so the footer leaves out its pill.
     hidden: bool,
     /// The pill fades in or out in Quiet as the reader scrolls Quiet's line out of view and back.
@@ -367,7 +365,6 @@ impl Footer {
             keys: Keys { agents: read.shortcut("agent.cycle"), commands: read.shortcut("command.palette.show") },
             // A read-only child's strip keeps only its numbers; its keys sit beside them.
             hints: self.hints && !child,
-            quiet,
             // In Quiet the pill shows as far as its fade came. A child's strip keeps it beside its own status and stop
             // key.
             hidden: level <= 0.0 && fading.is_none(),
@@ -419,13 +416,11 @@ fn view(model: &Model, session: &str) -> Node {
     }
     let plural = |count: usize, what: &str| format!("{count} {what}{}", if count == 1 { "" } else { "s" });
     // One pill for the most pressing live work, which opens the session popup on its tab:
-    // subagents (`⠋ 3 working`), else scripts, else shells. The popup's tabs count the rest. In Quiet the live line
-    // above the prompt counts them instead, while the reader has it in view, and the pill words them as it does
-    // (`3 agents`).
+    // subagents (`⠋ 3 agents`, every one working below), else scripts, else shells. The popup's tabs count the rest.
+    // In Quiet the live line above the prompt counts them instead, while the reader has it in view.
     let pill = match (model.subagents, model.scripts, model.shells) {
         _ if model.hidden => None,
-        (1.., _, _) if model.quiet => Some((plural(model.subagents, "agent"), "subagents")),
-        (1.., _, _) => Some((format!("{} working", model.subagents), "subagents")),
+        (1.., _, _) => Some((plural(model.subagents, "agent"), "subagents")),
         (0, 1.., _) => Some((plural(model.scripts, "script"), "scripts")),
         (0, 0, 1..) => Some((plural(model.shells, "shell"), "shell")),
         _ => None,
@@ -468,7 +463,7 @@ fn view(model: &Model, session: &str) -> Node {
             // The glyph is the host's spinner, in the low frames the host gives this footer (`Host::spinner_frames`). It
             // turns on the standard cadence while it shows, holds still with the thread's animations switch, and goes
             // once nothing runs, so an idle footer keeps no timer. Its empty label keeps exactly one cell after the
-            // glyph, the gap before `3 working`. A click opens the popup on the pill's tab; `↓` opens it too. While it
+            // glyph, the gap before `3 agents`. A click opens the popup on the pill's tab; `↓` opens it too. While it
             // fades in Quiet, a glyph of the spinner's in the same two cells turns with each render.
             let label = text(vec![Span::new(label.clone())]);
             let (spinner, label) = match &model.fading {
