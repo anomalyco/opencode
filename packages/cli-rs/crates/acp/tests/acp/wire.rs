@@ -324,9 +324,16 @@ pub struct PromptCall {
     pub aborted: CancellationToken,
 }
 
+pub struct CommandCall {
+    pub session_id: String,
+    pub name: String,
+    pub text: String,
+}
+
 #[derive(Clone, Default)]
 pub struct WireOptions {
     pub on_prompt: Option<Hook<PromptCall>>,
+    pub on_command: Option<Hook<CommandCall>>,
     pub on_interrupt: Option<Hook<String>>,
     pub on_form_cancel: Option<Hook<(String, String)>>,
     pub on_form_reply: Option<Hook<Value>>,
@@ -603,9 +610,29 @@ impl Server {
                 enqueued(&session_id, &inbox, "user", json!({ "text": body["text"] }))
             }
             ("POST", ["api", "session", id, "command"]) => {
-                let mut submission = json!({ "kind": "command", "sessionID": id });
+                let session_id = (*id).to_owned();
+                let mut submission = json!({ "kind": "command", "sessionID": session_id });
                 merge(&mut submission, &body);
-                self.state().submissions.push(submission);
+                {
+                    let mut state = self.state();
+                    state.submissions.push(submission);
+                }
+                self.changed();
+                let events = match &self.options.on_command {
+                    Some(hook) => {
+                        hook(CommandCall {
+                            session_id: session_id.clone(),
+                            name: body["name"].as_str().unwrap_or_default().to_owned(),
+                            text: body["text"].as_str().unwrap_or_default().to_owned(),
+                        })
+                        .await
+                    }
+                    // The server expands the command into a prompt under its own inbox id.
+                    // No hook: the command is only recorded, like the dev harness; a test that needs the
+                    // command's response turn supplies it through on_command.
+                    None => Vec::new(),
+                };
+                self.send(&events);
                 no_content()
             }
             ("POST", ["api", "session", id, "compact"]) => {
@@ -1087,6 +1114,14 @@ pub fn assert_matches(actual: &Value, expected: &Value) {
 
 /// A hook that answers with fixed events.
 pub fn events(build: impl Fn(&PromptCall) -> Vec<Value> + Send + Sync + 'static) -> Hook<PromptCall> {
+    Arc::new(move |call| {
+        let events = build(&call);
+        Box::pin(async move { events })
+    })
+}
+
+/// A hook that answers with fixed events, for `on_command`.
+pub fn command_events(build: impl Fn(&CommandCall) -> Vec<Value> + Send + Sync + 'static) -> Hook<CommandCall> {
     Arc::new(move |call| {
         let events = build(&call);
         Box::pin(async move { events })
