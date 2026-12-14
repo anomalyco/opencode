@@ -1,8 +1,9 @@
 # Gateway model discovery
 
-Status: **Draft proposal, for review.** Nothing is implemented. It adds a new config field,
-`providers.<id>.discovery`, which needs maintainer approval before any code lands; the field's shape is still open (see
-[Config](#config)).
+Status: **Draft proposal, for review. Not ready to build.** Nothing is implemented. It adds a new config field,
+`providers.<id>.discovery`, which needs maintainer approval before any code lands. The first review asked for an
+explicit shape instead of `discovery: true` and raised questions that need answers first, collected in
+[Open questions](#open-questions).
 
 Companion to [Identities](./identities.md). Related: #40524, #55354, #57161, #68132, #48938, #58122.
 
@@ -13,11 +14,11 @@ still has to list every model the gateway serves, by hand, with its limits and c
 what they serve: almost all of them answer an OpenAI-style `GET /v1/models`, and some (LiteLLM, OpenRouter, vLLM) add
 limits, modalities and prices to it.
 
-Today only dedicated plugins discover models: LiteLLM, Kong and Portkey (`packages/core/src/plugin/provider/`). Each
-reimplements the same 150 to 250 lines: folding the provider's config into the auth chat would send, resolving an
-identity's token and `{identity:<id>}` headers, dropping models when the identity is signed out, fingerprinting a
-cache key, refreshing on config, credential and identity changes, and matching IDs against models.dev. An in-house
-gateway gets none of it.
+Today only dedicated plugins discover models: LiteLLM, Kong, Portkey and Bifrost
+(`packages/core/src/plugin/provider/`). Each reimplements the same 150 to 250 lines: folding the provider's config
+into the auth chat would send, resolving an identity's token and `{identity:<id>}` headers, dropping models when the
+identity is signed out, fingerprinting a cache key, refreshing on config, credential and identity changes, and matching
+IDs against models.dev. An in-house gateway gets none of it.
 
 ## Goals
 
@@ -38,7 +39,7 @@ gateway gets none of it.
 ## Example
 
 Acme runs an in-house OpenAI-compatible gateway at `https://ai.acme.com/v1` that accepts Okta access tokens. This
-uses Option B below, the recommended shape.
+uses the shape proposed under [Config](#config).
 
 ### Config
 
@@ -61,8 +62,8 @@ IT ships this in managed config or `/.well-known/opencode`:
       "package": "@opencode/ai/providers/openai-compatible",
       "settings": { "baseURL": "https://ai.acme.com/v1" },
       "identity": "acme",
-      // New: read the model list from GET https://ai.acme.com/v1/models.
-      "discovery": true,
+      // New: read the model list from GET https://ai.acme.com/v1/models, an OpenAI-style list.
+      "discovery": { "format": "openai", "path": "/v1/models" },
       // Only what discovery can't know: Acme's own fine-tune isn't on models.dev.
       "models": {
         "acme-coder": { "name": "Acme Coder", "limit": { "context": 131072, "output": 16384 } },
@@ -133,95 +134,85 @@ Plain OpenAI format: IDs only, no limits or capabilities.
 1. **Discovery source** on a provider: where its model list comes from and in which format. The main proposal below.
 2. **Provider request auth**: one Core function returning the URL root and headers a request to a provider carries,
    factored out of `ModelResolver.prepare` (`packages/core/src/model-resolver.ts`). Discovery, chat and gateway plugins
-   all call it, instead of the three copies of `requestAuth` that exist now. `gateway.ts` (#70161) already shares their
+   all call it, instead of the four copies of `requestAuth` that exist now. `gateway.ts` (#70161) already shares their
    URL and fingerprint helpers.
 3. **Catalog matching**: look up a gateway's model ID (`gpt-5.2`, `openai/gpt-5.2`, `@team-openai/gpt-5.2`) in
-   models.dev, so metadata the gateway doesn't send still arrives. Today Kong and Portkey each have their own.
+   models.dev, so metadata the gateway doesn't send still arrives. Today Kong, Portkey and Bifrost each have their own.
 4. Smaller, listed for completeness, not designed here: a saved key in a header other than `Authorization` (Kong's
-   `apikey`, Portkey's `x-portkey-api-key`) without a plugin, for example a `{key}` placeholder in `headers`; showing a
+   `apikey`, Portkey's `x-portkey-api-key`, Bifrost's `x-bf-vk`) without a plugin, for example a `{key}` placeholder in `headers`; showing a
    gateway's own refusal message (`error.message` / `message`) instead of a bare 401/403; retrying once after a 401
    with a renewed identity token (already "not yet" in Identities).
 
 ## Config
 
-All options live on `providers.<id>`, because the provider is the unit that owns auth, `baseURL` and package.
-Discovered models merge under the configured `models`, which still win field by field.
-
-### Option A: boolean (#68132)
-
-```jsonc
-{ "providers": { "acme-ai": { "discovery": true, "settings": { "baseURL": "https://ai.acme.com/v1" } } } }
-```
-
-`GET {baseURL}/models`, OpenAI format only.
-
-- Simplest to document and to deliver through managed config.
-- No way to name another path (`/v1/model/info`, a route that serves the list elsewhere) or format, so LiteLLM-style
-  metadata needs a plugin again. Growing it later means widening `boolean` to a union anyway.
-
-### Option B: `true` or a typed object (recommended)
+### Proposed shape
 
 ```jsonc
 {
   "providers": {
     "acme-ai": {
-      "name": "Acme AI",
-      "package": "@opencode/ai/providers/openai-compatible",
       "settings": { "baseURL": "https://ai.acme.com/v1" },
-      "identity": "acme",
       "discovery": {
-        "type": "openai", // "openai" | "litellm"; later "anthropic"
-        "url": "https://ai.acme.com/v1/models", // default: {baseURL}/models, or {root}/v1/model/info for litellm
-        "match": "models.dev", // "models.dev" (default) | false | ["openai", "anthropic"]: catalogs to look IDs up in, in order
+        // Required. How to read the response; see Formats.
+        "format": "openai",
+        // Optional. Path on the baseURL's host. Defaults to the format's usual path.
+        "path": "/v1/models",
+        // Optional. "models.dev" (default) fills what the gateway doesn't say; false turns that off.
+        "match": "models.dev",
       },
     },
   },
 }
 ```
 
-`"discovery": true` means `{ "type": "openai" }`. `type` mirrors `identities` entries.
+- `format` is required and has no default. The config says what it expects the gateway to answer, so a wrong format
+  fails visibly (no models, an error in `/connect`) instead of quietly reading the wrong fields.
+- `path` starts with `/` and is joined to the origin of `settings.baseURL`: `https://ai.acme.com/v1` plus `/v1/models` is
+  `https://ai.acme.com/v1/models`. It may carry a query (`/v1/models?team=coding`). Discovery can't reach another host
+  by construction, so it never sends the provider's credential anywhere chat doesn't.
+- Without `path`, `openai` and `openrouter` use the baseURL's path plus `/models` (where OpenAI clients look), and
+  `litellm` uses `/v1/model/info`.
+- Nothing else in the first version: auth and headers are chat's, the refresh interval is fixed, and filtering is
+  per-model `disabled: true`. The alternatives below say why.
+- `format` is the discriminator of a schema union, so a later format can add its own fields without touching the
+  others.
+- No `discovery` means no discovery, unless a gateway plugin discovers by default (open question 8).
 
-- One field covers both formats in the wild and names an endpoint that isn't next to `baseURL`.
-- `url` is resolved against `baseURL` when relative (`"/model/info"`), and must be on the same origin as `baseURL` unless
-  the config that sets it is trusted: discovery sends the same credential as chat, so it must not be a way to send a
-  token elsewhere (the same trust question Identities lists for `.well-known`).
-- `match` only chooses a metadata source; it never adds a model the gateway didn't list.
-- Deliberately absent: `interval` (the shared cache's interval applies), `headers` (chat's apply), `only`/`authoritative`
-  (see Open questions).
+### Alternatives
 
-### Option C: top-level `catalogs`, referenced by providers
+| Shape                                                | For                                                                       | Against                                                                                                                     | Verdict                                            |
+| ---------------------------------------------------- | ------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| `discovery: true` only (#68132)                      | Simplest to write and document                                            | Says neither format nor path; can't express LiteLLM, a Kong route or a non-default path; must widen to a union later anyway | No                                                 |
+| `true` as shorthand for `{ "format": "openai" }`     | One line for the commonest gateway                                        | Hides the format, which is the ambiguity the review raised. Adding a shorthand later is compatible; removing one isn't      | Not now; revisit once formats settle               |
+| Explicit object, `format` required                   | Every choice visible in config; grows by adding fields per format         | Slightly longer                                                                                                             | **Proposed**                                       |
+| Per-format keys: `discovery: { "litellm": { ... } }` | Per-format options; several formats at once                               | Two ways to say which format; a union on `format` already gives per-format fields                                           | No                                                 |
+| `url` instead of `path`                              | Can name a separate catalog service                                       | Can send the credential to another host; repeats the host, so it breaks when `baseURL` differs per environment              | `path`; see open question 3                        |
+| Own auth: `discovery.headers`, `discovery.identity`  | Admin-only endpoints, such as LiteLLM `/model/info` with a master key     | Lists models the person can't call; a second secret in config; breaks "authenticates like chat"                             | No                                                 |
+| `discovery.interval`                                 | Gateways whose list changes often                                         | More load from every client; the shared cache already dedups, and `opencode models --refresh` exists                        | Fixed 10 minutes; add if asked                     |
+| `include` / `exclude` globs                          | Hide embeddings or another team's aliases without listing each            | Another matching language; a gateway can already scope the list per key                                                     | Per-model `disabled: true` first; open question 10 |
+| Top-level `catalogs` map that providers reference    | One fetch feeds several providers (OpenAI and Anthropic routes, one list) | Discovery needs its own credential, separate from chat's; more config and failure states for a rare case                    | No                                                 |
 
-```jsonc
-{
-  "catalogs": { "acme": { "type": "litellm", "url": "https://ai.acme.com/v1/model/info", "identity": "acme" } },
-  "providers": {
-    "acme-openai": { "catalog": { "id": "acme", "filter": { "owned_by": "openai" } } },
-    "acme-anthropic": { "catalog": { "id": "acme", "filter": { "owned_by": "anthropic" } } },
-  },
-}
-```
+## Formats
 
-- One fetch can feed several providers, for a gateway that exposes OpenAI and Anthropic routes behind one list.
-- Auth becomes ambiguous: a catalog needs its own identity or key, separate from the providers it feeds, so the
-  "authenticates exactly as chat" rule no longer holds by construction. More config, more failure states, and the
-  split-by-route case is rare. Rejected for now; Option B can grow a `filter` if it comes up.
+A format is how OpenCode reads one gateway's answer: the request, the fields it trusts, and how it pages. Names are
+fixed in Core; see open questions 1 and 4.
 
-## Protocols
+| `format`     | Default path                                              | Reads                                                                                                                                                                                 | Paging                 | Gateways                                                  |
+| ------------ | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- | --------------------------------------------------------- |
+| `openai`     | `{baseURL path}/models`                                   | `data[].id` only. Everything else comes from models.dev or defaults.                                                                                                                  | `has_more` + `last_id` | In-house proxies, Kong routes, Portkey, vLLM, most others |
+| `openrouter` | `{baseURL path}/models`                                   | `id`, `context_length`, `max_input_tokens`, `max_output_tokens`, `architecture.input_modalities` / `output_modalities`, `supported_parameters`, `pricing` (USD per token, as strings) | `next_page_token`      | OpenRouter-shaped lists: Bifrost, OpenRouter              |
+| `litellm`    | `/v1/model/info`, falling back to `{baseURL path}/models` | `model_name`, `model_info.mode`, limits, `supports_function_calling` / `_vision` / `_pdf_input` / `_reasoning`, per-token prices. Deployments sharing a name are grouped.             | None                   | LiteLLM                                                   |
 
-| `type`      | Request                                   | Reads                                                                                                                                                                                                                                                                   |
-| ----------- | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `openai`    | `GET {url}`                               | `data[].id` (required). Optional, when present: LiteLLM's `mode`, `max_input_tokens`, `max_output_tokens`; vLLM's `max_model_len`; OpenRouter's `context_length`, `architecture.input_modalities` / `output_modalities`, `supported_parameters` (`tools`, `reasoning`). |
-| `litellm`   | `GET {root}/v1/model/info`, else `openai` | `model_name`, `model_info.mode`, limits, `supports_function_calling` / `_vision` / `_pdf_input` / `_reasoning`, per-token prices. Deployments sharing a name are grouped: smallest limits, only capabilities all report.                                                |
-| `anthropic` | later (#58122)                            | `data[].id`, `display_name`; `has_more` / `last_id`.                                                                                                                                                                                                                    |
-
-- Paging: follow `has_more` + `last_id` (as `after`), or `total` + `offset` (Portkey), up to 50 pages; stop when a page
-  adds nothing.
 - A response is accepted when `data` is an array. Entries without a non-empty string `id` are skipped, duplicates
   collapsed. A body that isn't a list fails the load (Kong's catch-all routes answer some paths with HTML).
-- `litellm` falls back to `/v1/models` on a non-transient failure, as the LiteLLM plugin does: keys limited to inference
-  routes can't read model info.
-- The parsers are the existing ones moved into the primitive: LiteLLM's `group`, Portkey's paging, #57161's modality
-  reading.
+- Decoders ignore fields they don't know and treat a missing field as unknown, never as `false`.
+- Paging stops after 50 pages or a page that adds nothing.
+- `litellm` falls back to the plain list on a non-transient failure, as the LiteLLM plugin does: keys limited to
+  inference routes can't read model info.
+- The decoders are the existing ones moved into Core: LiteLLM's `group`, Bifrost's `Listed` and paging, #57161's
+  modality reading.
+- Candidates for later: `anthropic` (`display_name`, `has_more`; #58122), `portkey` (`total` + `offset` paging, `slug`
+  and `canonical_slug` for matching). Until then Portkey reads as `openai`, with its paging and slugs in its plugin.
 
 ## Auth
 
@@ -234,8 +225,9 @@ provider would:
   variables, then `settings.apiKey`.
 - Provider `headers` with `{identity:...}` filled, plus the opencode User-Agent.
 - Provider-scoped `http.request` hooks run on the discovery request too, so a plugin that moves the key into another
-  header (Kong, Portkey) doesn't repeat it for discovery. Today those hooks are session hooks; running them without a
-  session is the one plugin API change this needs (open question).
+  header (Kong's `apikey`, Portkey's `x-portkey-api-key`, Bifrost's `x-bf-vk`) doesn't repeat it for discovery. Today
+  those hooks are session hooks; running them without a session is the one plugin API change this needs (open
+  question 13).
 
 #68132 reads a connection key or `settings.apiKey` and the raw provider `headers`, so a provider using an identity
 sends no token, and a `{identity:acme}` header goes out as the literal text.
@@ -261,20 +253,21 @@ Precedence for each field: configured model > gateway-reported > models.dev matc
 - **Defaults** for a model nothing describes: `tools: true`, `input: ["text"]`, `output: ["text"]`, name = ID, limits
   unknown. Not the schema's custom-model default (`text` + `image`): an image in history sent to a text-only model fails
   every later request (#55309, raised on #57161). #68132 uses that default.
-- **Gateway-reported**: as in the protocol table. `input_modalities` `file` maps to `pdf`. Prices only from `litellm`
-  (USD per token, converted per million). No OpenRouter `pricing` yet: currencies vary (raised on #57161).
+- **Gateway-reported**: as in the [Formats](#formats) table. `input_modalities` `file` maps to `pdf`. Prices only from
+  `litellm` and `openrouter`, which both define USD per token (converted per million). Bifrost bills budgets by them, so
+  they win over models.dev's.
 - **models.dev match**: exact ID, then the part after a `provider/` or `@slug/` prefix, looked up in the listed catalogs,
   a named prefix's catalog first, then model makers (`openai`, `anthropic`, `google`, ...). A match supplies name,
   family, limits, capabilities, reasoning variants and release time. Its price is not copied: a gateway may mark up or
-  discount (open question). Capabilities are narrowed to what the provider's package carries: for
+  discount (open question 6). Capabilities are narrowed to what the provider's package carries: for
   `openai-compatible`, text and image in, text out, no freeform tools (as Kong does); PDF only when the gateway
   itself reports it.
 - **Non-chat**: dropped when the gateway's `mode` or the match's `type` says so. With neither, kept: LiteLLM omits `mode`
   for real chat models, and a name heuristic (Portkey's `embed|rerank|tts|...`) is a wrapper's call. Users hide the
   rest with `disabled: true`.
 - **Reasoning** from `supports_reasoning` / `supported_parameters` / a match becomes variants through `Variant.resolve`.
-- Gateway-specific compatibility (Claude's `cacheFormat: "anthropic"` through LiteLLM and Portkey) stays in wrappers or
-  provider-level `compatibility` config.
+- Gateway-specific compatibility (Claude's `cacheFormat: "anthropic"` through LiteLLM, Portkey and Bifrost) stays in
+  wrappers or provider-level `compatibility` config.
 
 ## Availability and failure
 
@@ -288,55 +281,58 @@ Precedence for each field: configured model > gateway-reported > models.dev matc
 | Identity signed out, or not defined           | Dropped until sign-in (chat would ask for it)          | Stay              |
 | Identity or header resolution fails otherwise | Last success kept                                      | Stay              |
 | Endpoint, account or identity changes         | Cleared, then the new key's list                       | Stay              |
-| No `baseURL` / invalid `url`                  | None, no request                                       | Stay              |
+| No `baseURL` / invalid `path`                 | None, no request                                       | Stay              |
 
 - A 401 still refused after one renewal shows "sign in to <identity> again" under the provider in `/connect`, but doesn't
   sign the identity out: its MCP servers and other providers may still accept the token. A 403 asks for nothing, since
   a new token for the same person wouldn't help. The retry is the 401 retry Identities lists as not yet done. While the
   prompt shows, refreshes retry without renewing again; the prompt clears at the next successful discovery or the
   identity's next sign-in, which refreshes at once.
-- A configured model the gateway doesn't list stays: it was asked for explicitly. Hiding it is `only` (open question).
+- A configured model the gateway doesn't list stays: it was asked for explicitly. Hiding it is open question 10.
 - Each failure logs one warning with the provider ID and HTTP status, never the URL's query or headers. The provider's
   entry in `/connect` shows the last discovery error.
 
 ## Gateway plugins
 
 The primitive is a Core module, `ProviderDiscovery`, with a generic internal plugin reading `providers.<id>.discovery`
-and an API plugins call:
+and an API plugins call with their own defaults:
 
 ```ts
 ProviderDiscovery.start(ctx, {
   providerID,
   integrationID,
-  source: { type: "openai", url },
+  discovery: { format: "openrouter", path: "/v1/models" },
   match: { catalogs },
   // Optional: per-model adjustments after the shared mapping.
   model: (item, model) => {},
 })
 ```
 
-| Plugin  | Keeps                                                                                                        | Moves to the primitive                                           |
-| ------- | ------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------- |
-| Kong    | Integration, URL form, `apikey` hook, refusal messages                                                       | Auth fold, refresh, cache key, `/models` fetch, catalog `lookup` |
-| Portkey | Integration, cloud default URL, `x-portkey-api-key` hook, slug `names`, non-chat regex, Claude `cacheFormat` | Auth fold, refresh, paging, `needs_auth` status, catalog match   |
-| LiteLLM | Browser sign-in (OAuth), team names, Claude `cacheFormat`                                                    | Auth fold, refresh, `/v1/model/info` parsing (`type: "litellm"`) |
+| Plugin  | Discovery it would declare                                                                           | What stays in the plugin                                                                                                                                | Config only, without the plugin?                                                      |
+| ------- | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| LiteLLM | `{ "format": "litellm" }`                                                                            | Browser sign-in (OAuth with PKCE), team names, Claude `cacheFormat`                                                                                     | No, for the sign-in. An in-house LiteLLM behind an identity needs only config.        |
+| Kong    | None by default. `{ "format": "openai", "path": "/<route>/models" }` when the operator routes a list | `/connect` entry and URL form, the `apikey` header, refusal messages and the body-size hint                                                             | Nearly: with a `{key}` header placeholder (primitive 4) and generic refusal messages. |
+| Portkey | `{ "format": "openai", "path": "/v1/models" }`, later `"portkey"`                                    | Cloud default URL, `x-portkey-api-key`, offset paging and slug matching until a `portkey` format exists, the non-chat name filter, Claude `cacheFormat` | No: its matching rules are Portkey's.                                                 |
+| Bifrost | `{ "format": "openrouter", "path": "/v1/models" }`                                                   | `x-bf-vk` header, provider-name aliases (`gemini` is `google`, `bedrock` is `amazon-bedrock`), the non-chat name filter, Claude `cacheFormat`           | Partly: aliases could move to `match` (open question 12).                             |
 
-Kong and Portkey become thin wrappers: what remains is what makes them a named integration in `/connect` and their
-header placement. Kong's discovery is already plain `openai` with catalog matching; if primitive 4's `{key}` placeholder
-lands, an in-house Kong route needs no plugin at all. LiteLLM keeps more, for its sign-in. Each migration is its own PR,
-checked against its plugin's existing tests.
+- A `discovery` object in config overrides the plugin's default field by field; `false` turns it off (open question 8).
+- What every plugin loses is the same block: folding config into chat's auth, identity handling, cache keys, refresh
+  triggers, the fetch and catalog lookup. Each migration is its own PR, checked against the plugin's existing tests.
 
 ## Rollout
 
-1. Shared provider request auth, used by `ModelResolver.prepare` and the three plugins. No behavior change.
-2. `ProviderDiscovery` with `type: "openai"`, the `discovery` config field (`true` or object), safe defaults, the
-   modality/limit fields and models.dev matching, behind a `gateway_models` flag (#68132's name).
-3. `type: "litellm"`; migrate Kong, then Portkey, then LiteLLM's discovery.
+0. Settle open questions 1 to 5 and 8; they change the config shape.
+1. Shared provider request auth, used by `ModelResolver.prepare` and the four gateway plugins. No behavior change.
+2. `ProviderDiscovery` with the `openai` and `openrouter` formats, the `discovery` object, safe defaults and models.dev
+   matching, behind a `gateway_models` flag (#68132's name).
+3. The `litellm` format; migrate Bifrost and Kong, then Portkey, then LiteLLM's discovery.
 4. Ship: delete the flag. Document in `providers.mdx` ("Gateway model discovery") and `enterprise.mdx` next to identities,
    and drop "Model discovery" from the Identities spec's non-goals.
 
 ## Prior work
 
+- **#70178** (merged): the Bifrost plugin, a fourth copy of the same discovery block, reading an OpenRouter-shaped
+  list with `next_page_token` paging.
 - **#68132** (Kerry Lu, LiteLLM, open): opt-in `discovery: true`, `SharedCache`, stale-response guard, good tests. IDs
   only; custom-model defaults (`text` + `image`); no identity token or `{identity:}` headers; no sign-out handling; not
   reusable by plugins.
@@ -348,9 +344,47 @@ checked against its plugin's existing tests.
 
 ## Open questions
 
-- `only: true`: should a successful list hide configured models it doesn't name (#53713's authoritative catalog)?
-  Useful when IT ships a model list in managed config that outlives the gateway's.
-- Running provider-scoped `http.request` hooks outside a session, or a separate `discovery.request` hook.
-- Copy models.dev prices for matched models? Pass-through gateways would get correct costs; marked-up ones wrong costs.
-- Should `.well-known/opencode`-delivered config be allowed to set a cross-origin `url`?
-- Is `discovery` the right name next to `identity`, or `models: { from: ... }`?
+1. **Future formats.** Portkey, Bifrost, Anthropic, Gemini and others each answer differently. Options: a closed list
+   in Core, one decoder per format, added by PR; formats registered by plugins
+   (`ctx.provider.discovery.format(name, decode)`) and named from config; a declarative field mapping in config
+   (`fields: { context: "context_length" }`). Recommendation: a closed list now, with plugin-registered formats as the
+   way to extend it. A mapping language is a lot of surface to support for gateways that can already emit one of three
+   shapes.
+2. **Custom endpoints.** A Kong route serves its list under the route, LiteLLM under its root, an in-house gateway
+   wherever it likes. Options: `path` from the baseURL's origin; `path` relative to the baseURL; a full `url`.
+   Recommendation: `path` from the origin. It reads the same as the URL a person would curl, and it can't point
+   elsewhere.
+3. **Absolute vs relative URLs.** Options: relative only; absolute on the same origin, normalized to a path; any
+   origin from trusted (managed) config only; any origin. Recommendation: relative only at first. Accept a same-origin
+   absolute URL if people keep writing one. A cross-origin catalog only from managed config, never from a repository
+   or `.well-known/opencode`, since it would carry the person's token.
+4. **Versioning format names.** Options: unversioned names with tolerant decoders, a new name only on an incompatible
+   change (`litellm-v2`); a version suffix (`openai@1`); a separate `version` field. Recommendation: unversioned.
+   Gateways add fields far more often than they break them, and tolerant decoders absorb additions.
+5. **Multiple endpoints.** IDs from one path and metadata from another, or two gateways' lists merged. Options: one
+   source per provider, a format may make several requests (as `litellm` does); an array of sources merged in order.
+   Recommendation: one source. The schema can widen from an object to object-or-array later without breaking configs.
+6. **How capabilities are filled.** Order: config, then the gateway, then models.dev, then safe defaults (tools on,
+   text-only). Options for models nobody describes: those defaults; a provider-wide `discovery.defaults` for discovered
+   models; the schema's custom-model default (text and image). Recommendation: safe defaults, and `discovery.defaults`
+   if in-house gateways ask for it ("all our models take images"). Related: whether to copy models.dev prices for
+   matched models. Portkey and Bifrost do today; this draft doesn't, because a gateway may mark up or discount.
+7. **Boolean shorthand.** Should `discovery: true` come back later as `{ "format": "openai" }`? Recommendation: decide
+   after the first release, from how configs in the wild look.
+8. **Turning discovery off, and plugin defaults.** LiteLLM, Portkey and Bifrost discover without being asked. Options:
+   `discovery: false` turns it off and an object overrides the plugin's defaults field by field; plugins ignore
+   `discovery`. Recommendation: the first, so one field means the same thing on every provider.
+9. **Paging.** Options: each format names its paging (proposed); follow whatever paging fields a response carries.
+   Recommendation: per format. Detecting paging from the response is the implicit behavior this revision removes.
+10. **Filtering.** Options: per-model `disabled: true` (exists); `exclude` / `include` globs; `only: true`, where a
+    successful list also hides configured models it doesn't name (#53713's authoritative catalog). Recommendation:
+    `disabled` now, `exclude` next if asked. `only` stays undecided: useful when managed config outlives the
+    gateway's list, surprising otherwise.
+11. **What `/connect` shows.** Options: nothing new; a status line on the provider ("12 models, updated 3 minutes ago",
+    or the last error) with a "Refresh models" action; a list of discovered models to hide from there.
+    Recommendation: the status line and refresh action. Hiding models stays in the model picker.
+12. **Matching aliases.** Bifrost's `gemini/...` is models.dev's `google`. Options: a shared alias table in Core; a
+    `match: { aliases }` field; aliases stay in plugins. Recommendation: a shared table, seeded from Bifrost's.
+13. **Hooks outside a session.** Running provider-scoped `http.request` hooks on discovery requests, or a separate
+    `discovery.request` hook.
+14. **Naming.** `discovery`, `catalog`, or `models: { from: ... }`. Recommendation: `discovery`, next to `identity`.
