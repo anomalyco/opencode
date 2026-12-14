@@ -55,7 +55,101 @@ impl Seed {
     }
 }
 
+/// Pure-`Send` pre-Frame-0 boot-packet decode bundle staged ahead of `App::new_window`.
+///
+/// Decodes `Settings`, `WindowDoc`, and `SavedList` using only pure `Send` state (with zero
+/// global/shared mutations until `App::load_live` confirms eligibility) so `window()` and `lib.rs`
+/// can switch `.init(...)` to `.init_send(...)` in ~6 lines once Rune's `App::init_send` lands,
+/// without adding any fields to `struct App`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct PrewarmedWindowBoot {
+    window_id: String,
+    window_doc: Option<opencode_servers::tabs::WindowDoc>,
+    settings: crate::settings::Settings,
+    saved_list: Option<crate::launch::saved_list::PrewarmedSavedList>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+const _: fn() = || {
+    fn assert_send<T: Send>() {}
+    assert_send::<PrewarmedWindowBoot>();
+};
+
+#[cfg(not(target_arch = "wasm32"))]
+impl PrewarmedWindowBoot {
+    /// Decodes the pure-`Send` pre-Frame-0 boot bundle for `window_id` from storage/boot-packet
+    /// rows. Returns `None` on fixture, demo, or non-live headless runs.
+    pub(crate) fn load(window_id: &str, is_settings: bool) -> Option<Self> {
+        let fixture_path = crate::arg("--fixture");
+        let deferred = fixture_path.is_none() && crate::launch::deferred();
+        let want_live = fixture_path.is_none()
+            && !crate::demo::requested()
+            && (deferred || crate::flag("--live") || !crate::headless());
+        if !want_live {
+            return None;
+        }
+        let settings = crate::appearance::load_cached_settings();
+        let window_doc = (!is_settings && !window_id.is_empty()).then(|| {
+            let rows = crate::storage::window_rows(window_id);
+            opencode_feature_restore::doc::read_window_from_rows(window_id, rows, crate::storage::doc)
+        });
+        let local_disabled =
+            settings.disable_local_server || crate::servers::local_server_disabled();
+        let want_saved_list = deferred
+            && !local_disabled
+            && crate::attended()
+            && crate::storage::boot_packet().is_some();
+        let saved_list = want_saved_list.then(|| {
+            let server_base = crate::launch::initial_server().base;
+            crate::launch::saved_list::prewarm(&server_base)
+        }).flatten();
+        Some(Self {
+            window_id: window_id.to_owned(),
+            window_doc,
+            settings,
+            saved_list,
+        })
+    }
+
+    /// Installs the pre-decoded bundle into one-shot staging slots consumed by `App::new_window`.
+    fn install(self) {
+        // `settings` already populated `SETTINGS_CACHE` during `load`.
+        let _ = self.settings;
+        if let Some(doc) = self.window_doc {
+            opencode_feature_restore::doc::stage_prewarmed_window_doc(self.window_id, doc);
+        }
+        if let Some(list) = self.saved_list {
+            crate::launch::saved_list::stage_prewarmed(list);
+        }
+    }
+
+    /// Drops any unconsumed staging entries once `App::new_window` finishes.
+    fn clear_staged() {
+        opencode_feature_restore::doc::clear_prewarmed_window_doc();
+        crate::launch::saved_list::clear_prewarmed();
+    }
+}
 impl App {
+    /// Builds a window `App` after staging an optional pure-`Send` [`PrewarmedWindowBoot`] bundle.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn new_in_prewarmed(w: Window, boot: Option<PrewarmedWindowBoot>) -> App {
+        if let Some(boot) = boot {
+            boot.install();
+        }
+        let app = Self::new_in(w);
+        PrewarmedWindowBoot::clear_staged();
+        app
+    }
+
+    /// Prewarms and initializes the default initial window (used by headless native launches so
+    /// `lib.rs` shares the exact [`PrewarmedWindowBoot`] staging path as multi-window launches).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn new_prewarmed() -> App {
+        let w = super::initial_window();
+        let boot = PrewarmedWindowBoot::load(&w.id, w.is_settings());
+        Self::new_in_prewarmed(w, boot)
+    }
+
     /// The window's first state: its saved tabs and page, then what its opener gave it.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn new_in(mut w: Window) -> App {
@@ -300,8 +394,11 @@ fn window(mut w: Window, frame: Option<Frame>) -> WindowSpec<App> {
     if is_settings {
         app_spec.size = (980.0, 720.0);
     }
+    // Ready to switch to `.init_send(move || PrewarmedWindowBoot::load(&boot_id, is_settings), move |boot| ...)`
+    // in ~6 lines once Rune's `App::init_send` lands (zero new fields on `struct App`).
     let app = crate::rune_app(app_spec).init(move || {
-        let mut app = App::new_in(w);
+        let boot = PrewarmedWindowBoot::load(&w.id, w.is_settings());
+        let mut app = App::new_in_prewarmed(w, boot);
         crate::shell::perf::install(&mut app, perf_init);
         crate::view::tab_preview::install(&mut app, preview_init);
         app

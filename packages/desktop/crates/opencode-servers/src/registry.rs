@@ -2,6 +2,8 @@
 //! each [`ServerConn`]'s key, endpoint and credentials, which of them is this computer's, the
 //! names lists show, and how saved HTTP servers serialize.
 
+use opencode_kit::json::__serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+use opencode_kit::json::lenient::{KeyStr, lenient_arms};
 use opencode_kit::servers::key::{ServerKey, normalize_server_url};
 pub use opencode_kit::servers::{HttpBase, loopback_origin};
 use serde_json::{Value, json};
@@ -189,4 +191,243 @@ pub fn saved_http_json(url: &str, username: Option<&str>, password: Option<&str>
         v["label"] = json!(l);
     }
     v
+}
+
+/// Zero-allocation strict JSON drain rejecting lone surrogates and out-of-range numbers.
+struct StrictIgnored;
+
+impl<'de> Deserialize<'de> for StrictIgnored {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            lenient_arms!(StrictIgnored, StrictIgnored);
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<StrictIgnored>()?.is_some() {}
+                Ok(StrictIgnored)
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<StrictIgnored, StrictIgnored>()?.is_some() {}
+                Ok(StrictIgnored)
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+struct StrictLenientString(Option<String>);
+
+impl<'de> Deserialize<'de> for StrictLenientString {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = StrictLenientString;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("any JSON") }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> { Ok(StrictLenientString(None)) }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> { Ok(StrictLenientString(None)) }
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(StrictLenientString(None)) }
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(StrictLenientString(None)) }
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(StrictLenientString(None)) }
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(StrictLenientString(None)) }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> { Ok(StrictLenientString(Some(v.to_owned()))) }
+            fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> { Ok(StrictLenientString(Some(v))) }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<StrictIgnored>()?.is_some() {}
+                Ok(StrictLenientString(None))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<StrictIgnored, StrictIgnored>()?.is_some() {}
+                Ok(StrictLenientString(None))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+struct StrictLenientBool(Option<bool>);
+
+impl<'de> Deserialize<'de> for StrictLenientBool {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = StrictLenientBool;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("any JSON") }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> { Ok(StrictLenientBool(None)) }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> { Ok(StrictLenientBool(None)) }
+            fn visit_bool<E: de::Error>(self, v: bool) -> Result<Self::Value, E> { Ok(StrictLenientBool(Some(v))) }
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(StrictLenientBool(None)) }
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(StrictLenientBool(None)) }
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(StrictLenientBool(None)) }
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> { Ok(StrictLenientBool(None)) }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<StrictIgnored>()?.is_some() {}
+                Ok(StrictLenientBool(None))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<StrictIgnored, StrictIgnored>()?.is_some() {}
+                Ok(StrictLenientBool(None))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+#[derive(Default)]
+struct WireHttpBase {
+    url: Option<String>,
+    username: Option<String>,
+    password: Option<String>,
+}
+
+struct StrictOptHttpBase(Option<WireHttpBase>);
+
+impl<'de> Deserialize<'de> for StrictOptHttpBase {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            lenient_arms!(StrictOptHttpBase, StrictOptHttpBase(None));
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<StrictIgnored>()?.is_some() {}
+                Ok(StrictOptHttpBase(None))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut base = WireHttpBase::default();
+                while let Some(KeyStr(key)) = map.next_key::<KeyStr<'de>>()? {
+                    match &*key {
+                        "url" => base.url = map.next_value::<StrictLenientString>()?.0,
+                        "username" => base.username = map.next_value::<StrictLenientString>()?.0,
+                        "password" => base.password = map.next_value::<StrictLenientString>()?.0,
+                        _ => {
+                            map.next_value::<StrictIgnored>()?;
+                        }
+                    }
+                }
+                Ok(StrictOptHttpBase(Some(base)))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+struct WireHttpServer(Option<ServerConn>);
+
+impl<'de> Deserialize<'de> for WireHttpServer {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = WireHttpServer;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("any JSON") }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> { Ok(WireHttpServer(None)) }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> { Ok(WireHttpServer(None)) }
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(WireHttpServer(None)) }
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(WireHttpServer(None)) }
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(WireHttpServer(None)) }
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(WireHttpServer(None)) }
+            fn visit_str<E: de::Error>(self, url: &str) -> Result<Self::Value, E> {
+                Ok(WireHttpServer(ServerConn::http_server(url)))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<StrictIgnored>()?.is_some() {}
+                Ok(WireHttpServer(None))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut has_http_key = false;
+                let mut nested_http = None;
+                let mut top_base = WireHttpBase::default();
+                let mut auth_token = None;
+                let mut display_name = None;
+                let mut label = None;
+                while let Some(KeyStr(key)) = map.next_key::<KeyStr<'de>>()? {
+                    match &*key {
+                        "http" => {
+                            has_http_key = true;
+                            nested_http = map.next_value::<StrictOptHttpBase>()?.0;
+                        }
+                        "url" => top_base.url = map.next_value::<StrictLenientString>()?.0,
+                        "username" => top_base.username = map.next_value::<StrictLenientString>()?.0,
+                        "password" => top_base.password = map.next_value::<StrictLenientString>()?.0,
+                        "authToken" => auth_token = map.next_value::<StrictLenientBool>()?.0,
+                        "displayName" => display_name = map.next_value::<StrictLenientString>()?.0,
+                        "label" => label = map.next_value::<StrictLenientString>()?.0,
+                        _ => {
+                            map.next_value::<StrictIgnored>()?;
+                        }
+                    }
+                }
+                let base = if has_http_key {
+                    let Some(nested) = nested_http else {
+                        return Ok(WireHttpServer(None));
+                    };
+                    nested
+                } else {
+                    top_base
+                };
+                let Some(url) = base.url.as_deref().and_then(normalize_server_url) else {
+                    return Ok(WireHttpServer(None));
+                };
+                let username = base
+                    .username
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .map(str::to_owned);
+                let http = HttpBase { url, username, password: base.password };
+                Ok(WireHttpServer(Some(ServerConn::Http { http, auth_token, display_name, label })))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+struct WireServerList(Vec<ServerConn>);
+
+impl<'de> Deserialize<'de> for WireServerList {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            lenient_arms!(WireServerList, WireServerList(Vec::new()));
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<StrictIgnored, StrictIgnored>()?.is_some() {}
+                Ok(WireServerList(Vec::new()))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+                while let Some(WireHttpServer(conn)) = seq.next_element::<WireHttpServer>()? {
+                    if let Some(conn) = conn {
+                        out.push(conn);
+                    }
+                }
+                Ok(WireServerList(out))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+/// Streams `opencode.global.dat`'s `"server"` row directly into saved HTTP [`ServerConn`] entries
+/// from its `"list"` array without building an intermediate `serde_json::Value` DOM.
+pub fn parse_server_list_str(raw: &str) -> Vec<ServerConn> {
+    struct V;
+    impl<'de> Visitor<'de> for V {
+        lenient_arms!(Vec<ServerConn>, Vec::new());
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            while seq.next_element::<StrictIgnored>()?.is_some() {}
+            Ok(Vec::new())
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut list = Vec::new();
+            while let Some(KeyStr(key)) = map.next_key::<KeyStr<'de>>()? {
+                if &*key == "list" {
+                    list = map.next_value::<WireServerList>()?.0;
+                } else {
+                    map.next_value::<StrictIgnored>()?;
+                }
+            }
+            Ok(list)
+        }
+    }
+
+    let mut de = serde_json::Deserializer::from_str(raw);
+    match de.deserialize_any(V) {
+        Ok(list) if de.end().is_ok() => list,
+        _ => Vec::new(),
+    }
 }

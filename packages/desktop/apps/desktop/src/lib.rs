@@ -703,7 +703,7 @@ pub fn run_native() {
     let (preview_init, preview_win, preview_rel) = (preview_popup.clone(), preview_popup.clone(), preview_popup);
     let app = rune_app(AppSpec { families: appearance::launch_families(), ..spec(App::new) })
         .init(move || {
-            let mut s = App::new();
+            let mut s = App::new_prewarmed();
             crate::shell::perf::install(&mut s, perf_init);
             crate::view::tab_preview::install(&mut s, preview_init);
             s
