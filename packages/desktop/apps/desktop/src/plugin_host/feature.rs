@@ -97,7 +97,7 @@ pub(crate) fn notify_updater_state_changed(app: &mut App, tx: &mut Tx) {
         if already_running.contains(&app.plugins.list[i].manifest.id) {
             continue;
         }
-        if !app.plugins.list[i].half.signals.borrow().contains_key(&(vm, SIGNAL.to_owned())) {
+        if !app.plugins.list[i].half.has_signal(vm, SIGNAL) {
             continue;
         }
         app.plugins.list[i].half.seen.borrow_mut().insert(SIGNAL.to_owned(), rev);

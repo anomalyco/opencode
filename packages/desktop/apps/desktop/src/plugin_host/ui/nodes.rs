@@ -189,7 +189,7 @@ fn field(a: &mut NodeArgs) -> Result<El, String> {
     cx::read(cx::Dep::Editor(plugin.as_str().into(), index));
     cx::with_app(|app| {
         let editors = app.plugins.editors.borrow();
-        let Some(edit) = editors.get(&(plugin.clone(), index)) else { return Ok(el()) };
+        let Some(edit) = editors.get(&plugin, index) else { return Ok(el()) };
         if a.string("variant") == Some("filter") {
             return Ok(filter_field(a, edit, plugin, index, in_aux));
         }

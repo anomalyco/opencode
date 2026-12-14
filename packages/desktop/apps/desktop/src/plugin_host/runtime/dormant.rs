@@ -162,14 +162,13 @@ pub fn note_started(app: &mut App, i: usize) {
     let id = p.manifest.id.clone();
     let app_half = super::app_half::each(|a| (*a.half.id == *id).then(|| record_kinds(&a.half.contribs.borrow(), &["menubar_items", "mcp_tools"]))).into_iter().next().unwrap_or_default();
     let vm = p.script().and_then(rune_psychoscript::Script::vm_id);
-    let mut signals: Vec<String> = p
-        .half
-        .signals
-        .borrow()
-        .keys()
-        .filter(|(v, name)| Some(*v) == vm && !name.starts_with("ctx.") && !name.starts_with("editor."))
-        .map(|(_, name)| name.clone())
-        .collect();
+    let mut signals: Vec<String> = vm
+        .and_then(|v| {
+            p.half.signals.borrow().get(&v).map(|m| {
+                m.keys().filter(|n| !n.starts_with("ctx.") && !n.starts_with("editor.")).cloned().collect()
+            })
+        })
+        .unwrap_or_default();
     signals.sort();
     signals.dedup();
     let record = Record {
