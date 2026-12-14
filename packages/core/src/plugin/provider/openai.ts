@@ -3,6 +3,7 @@ import type { IntegrationOAuthMethodRegistration } from "@opencode/plugin/effect
 import { define } from "@opencode/plugin/effect/plugin"
 import type { SessionRequest } from "@opencode/plugin/effect/session"
 import { Clock, Context, Deferred, Effect, Exit, Option, Schema, Semaphore, Stream } from "effect"
+import { HttpClient } from "effect/http"
 import type { Server } from "node:http"
 import { App } from "../../app.js"
 import { Credential } from "../../credential.js"
@@ -15,10 +16,12 @@ import { Provider } from "../../provider.js"
 import { Session } from "../../session.js"
 import { SessionAffinity } from "../../session/affinity.js"
 import { SessionMessage } from "../../session/message.js"
+import { UsageAccounts } from "../../usage-accounts.js"
 import type { PluginInternal } from "../internal.js"
 import { configuredSettings } from "./configured.js"
-import { storedCredential } from "./credential-settings.js"
+import { activeCredential, storedCredential } from "./credential-settings.js"
 import { OpenAISubscriptionModels } from "./openai-subscription-models.js"
+import { OpenAIUsage } from "./openai-usage.js"
 import { ProviderRefresh } from "./refresh.js"
 
 const clientID = "app_EMoamEEZ73f0CkXaXp7hrann"
@@ -393,6 +396,20 @@ export const OpenAIPlugin = define({
       editor.method.update(headless(ctx.app))
     })
     yield* load()
+    const client = yield* HttpClient.HttpClient
+    yield* UsageAccounts.subscription(
+      "openai",
+      Effect.gen(function* () {
+        if (!chatgpt) return []
+        const { credential } = yield* activeCredential(ctx, "openai")
+        if (
+          credential?.type !== "oauth" ||
+          (credential.methodID !== browserMethodID && credential.methodID !== headlessMethodID)
+        )
+          return []
+        return yield* OpenAIUsage.read(client, credential)
+      }),
+    )
     // Temporary: the Codex list from models.dev, see openai-subscription-models.ts.
     const plan = yield* OpenAISubscriptionModels.track("openai-codex", ctx.provider.reload())
     // Config applies after provider plugins, so read it here: a custom baseURL may not decode zstd.

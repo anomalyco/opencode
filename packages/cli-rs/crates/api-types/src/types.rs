@@ -13711,6 +13711,144 @@ pub struct ExperimentalUsageLimitsOutput {
     pub data: Option<UsageLimitsInfo>,
 }
 
+/// Input of `Client::experimental_usage_accounts`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalUsageAccountsInput {
+    pub location: Option<LocationQueryInput>,
+}
+
+literal_enum! {
+UsageLimitsLimitScope {
+    You => "you",
+    Shared => "shared",
+}
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct UsageLimitsAmountPercent {
+    pub kind: tag::Percent,
+    #[serde(serialize_with = "crate::ser::number")]
+    pub percent: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct UsageLimitsAmountMoney {
+    pub kind: tag::Money,
+    #[serde(serialize_with = "crate::ser::number")]
+    pub spent: MoneyUSD,
+    #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
+    pub limit: Option<MoneyUSD>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct UsageLimitsAmountCount {
+    pub kind: tag::Count,
+    #[serde(serialize_with = "crate::ser::number")]
+    pub used: f64,
+    #[serde(serialize_with = "crate::ser::number")]
+    pub limit: f64,
+    pub unit: String,
+}
+
+/// `UsageLimits.Amount`, tagged by `kind`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum UsageLimitsAmount {
+    Percent(UsageLimitsAmountPercent),
+    Money(UsageLimitsAmountMoney),
+    Count(UsageLimitsAmountCount),
+    /// A member this client does not know, kept as it arrived.
+    Unknown(serde_json::Value),
+}
+
+impl<'de> Deserialize<'de> for UsageLimitsAmount {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::de::union(deserializer, Self::from_raw)
+    }
+}
+
+impl UsageLimitsAmount {
+    pub fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
+        match raw.field("kind").as_str() {
+            Some("percent") => raw.variant().map(Self::Percent),
+            Some("money") => raw.variant().map(Self::Money),
+            Some("count") => raw.variant().map(Self::Count),
+            _ => raw.unknown().map(Self::Unknown),
+        }
+    }
+}
+
+impl UsageLimitsAmount {
+    /// The `kind` tag, also of an unknown member.
+    pub fn tag(&self) -> &str {
+        match self {
+            Self::Percent(value) => value.kind.as_str(),
+            Self::Money(value) => value.kind.as_str(),
+            Self::Count(value) => value.kind.as_str(),
+            Self::Unknown(value) => value.get("kind").and_then(serde_json::Value::as_str).unwrap_or_default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct UsageLimitsLimitModelsItem {
+    #[serde(rename = "providerID")]
+    pub provider_id: ProviderID,
+    #[serde(rename = "modelID")]
+    pub model_id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UsageLimitsLimit {
+    pub id: String,
+    pub name: String,
+    pub scope: UsageLimitsLimitScope,
+    #[serde(rename = "sharedWith", default, skip_serializing_if = "Option::is_none")]
+    pub shared_with: Option<String>,
+    pub amount: UsageLimitsAmount,
+    pub limited: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<bool>,
+    #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
+    pub window: Option<f64>,
+    #[serde(
+        rename = "resetsAt",
+        default,
+        serialize_with = "crate::ser::option_number",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub resets_at: Option<f64>,
+    #[serde(rename = "setBy", default, skip_serializing_if = "Option::is_none")]
+    pub set_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub providers: Option<Vec<ProviderID>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<Vec<UsageLimitsLimitModelsItem>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct UsageLimitsAccount {
+    pub id: String,
+    pub providers: Vec<ProviderID>,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
+    pub balance: Option<MoneyUSD>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    pub limits: Vec<UsageLimitsLimit>,
+    #[serde(rename = "checkedAt", serialize_with = "crate::ser::number")]
+    pub checked_at: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExperimentalUsageAccountsOutput {
+    pub location: LocationPublicRef,
+    pub data: Vec<UsageLimitsAccount>,
+}
+
 /// Input of `Client::experimental_flag_get`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExperimentalFlagGetInput {
@@ -14718,6 +14856,8 @@ pub struct ConfigEntryDocumentInfoExperimental {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sidebar_multi_select: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_accounts: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env_secrets: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_generate: Option<ConfigEntryDocumentInfoExperimentalVideoGenerate>,
@@ -15693,7 +15833,7 @@ pub mod tag {
         Blob = "blob", Boolean = "boolean", Builtin = "builtin", Busy = "busy", Cancelled = "cancelled",
         Choice = "choice", Code = "code", Codemode = "codemode", Command = "command",
         CommandUpdated = "command.updated", Compaction = "compaction", Complete = "complete", Completed = "completed",
-        ConfigUpdated = "config.updated", Connected = "connected", Credential = "credential",
+        ConfigUpdated = "config.updated", Connected = "connected", Count = "count", Credential = "credential",
         CredentialSwitched = "credential.switched", CredentialUpdated = "credential.updated", Cron = "cron",
         Delta = "delta", Detail = "detail", Directory = "directory", Disabled = "disabled", Document = "document",
         Env = "env", EnvSecretUpdated = "env_secret.updated", Error = "error", Event = "event", Every = "every",
@@ -15708,15 +15848,15 @@ pub mod tag {
         Iroh = "iroh", Json = "json", Key = "key", Local = "local", LocationShutdown = "location.shutdown",
         LocationSwitched = "location-switched", LogSynced = "log.synced", McpResourcesChanged = "mcp.resources.changed",
         McpStatusChanged = "mcp.status.changed", ModelSwitched = "model-switched", ModelUpdated = "model.updated",
-        ModelsDevRefreshed = "models-dev.refreshed", Move = "move", Multiselect = "multiselect", Native = "native",
-        NeedsAuth = "needs_auth", None = "none", Number = "number", Oauth = "oauth", Offline = "offline", Oidc = "oidc",
-        Online = "online", Package = "package", Pending = "pending", PermissionAsked = "permission.asked",
-        PermissionReplied = "permission.replied", PersistentPtyAdded = "persistent-pty.added",
-        PersistentPtyRemoved = "persistent-pty.removed", PersistentPtyUpdated = "persistent-pty.updated",
-        PluginUpdated = "plugin.updated", Predicate = "predicate", ProjectUpdated = "project.updated",
-        Prompt = "prompt", ProtocolError = "protocol-error", ProtocolMismatch = "protocol-mismatch",
-        ProviderUpdated = "provider.updated", PtyCreated = "pty.created", PtyDeleted = "pty.deleted",
-        PtyExited = "pty.exited", PtyUpdated = "pty.updated", Reasoning = "reasoning",
+        ModelsDevRefreshed = "models-dev.refreshed", Money = "money", Move = "move", Multiselect = "multiselect",
+        Native = "native", NeedsAuth = "needs_auth", None = "none", Number = "number", Oauth = "oauth",
+        Offline = "offline", Oidc = "oidc", Online = "online", Package = "package", Pending = "pending",
+        Percent = "percent", PermissionAsked = "permission.asked", PermissionReplied = "permission.replied",
+        PersistentPtyAdded = "persistent-pty.added", PersistentPtyRemoved = "persistent-pty.removed",
+        PersistentPtyUpdated = "persistent-pty.updated", PluginUpdated = "plugin.updated", Predicate = "predicate",
+        ProjectUpdated = "project.updated", Prompt = "prompt", ProtocolError = "protocol-error",
+        ProtocolMismatch = "protocol-mismatch", ProviderUpdated = "provider.updated", PtyCreated = "pty.created",
+        PtyDeleted = "pty.deleted", PtyExited = "pty.exited", PtyUpdated = "pty.updated", Reasoning = "reasoning",
         ReferenceUpdated = "reference.updated", Remote = "remote", Retry = "retry", Running = "running",
         Score = "score", Sdk = "sdk", ServerConnected = "server.connected",
         SessionAgentSelected = "session.agent.selected", SessionArchived = "session.archived",

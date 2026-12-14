@@ -22,6 +22,7 @@ import { FileSystem } from "./filesystem.js"
 import { FileSystemSearch } from "./filesystem/search.js"
 import { Generate } from "./generate.js"
 import { Voice } from "./voice.js"
+import { UsageAccounts } from "./usage-accounts.js"
 import { UsageLimits } from "./usage-limits.js"
 import { Form } from "./form.js"
 import { Image } from "./image.js"
@@ -119,6 +120,7 @@ const nodes = [
   Generate.node,
   Voice.node,
   UsageLimits.node,
+  UsageAccounts.node,
   McpTool.node,
   SessionInstructions.node,
   SessionRunnerModel.node,

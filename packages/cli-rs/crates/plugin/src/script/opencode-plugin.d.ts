@@ -1496,6 +1496,7 @@ declare module "opencode:plugin" {
       rich_media?: boolean
       mcp_apps?: boolean
       sidebar_multi_select?: boolean
+      usage_accounts?: boolean
       env_secrets?: boolean
       video_generate?: boolean | {
         model?: ConfigModelShort | {
@@ -4401,6 +4402,31 @@ declare module "opencode:plugin" {
     duration?: number | null
   }>
 
+  export type UsageLimitsAccount = {
+    id: string
+    providers: ProviderID[]
+    name: string
+    label?: string
+    balance?: MoneyUSD
+    url?: string
+    limits: UsageLimitsLimit[]
+    checkedAt: number
+  }
+
+  export type UsageLimitsAmount = {
+    kind: "percent"
+    percent: number
+  } | {
+    kind: "money"
+    spent: MoneyUSD
+    limit?: MoneyUSD
+  } | {
+    kind: "count"
+    used: number
+    limit: number
+    unit: string
+  }
+
   export type UsageLimitsBudget = {
     id: string
     limit: MoneyUSD
@@ -4437,6 +4463,25 @@ declare module "opencode:plugin" {
     }
     go?: UsageLimitsGo
     budgets: UsageLimitsBudget[]
+  }
+
+  export type UsageLimitsLimit = {
+    id: string
+    name: string
+    scope: "you" | "shared"
+    sharedWith?: string
+    amount: UsageLimitsAmount
+    limited: boolean
+    warning?: boolean
+    window?: number
+    resetsAt?: number
+    setBy?: string
+    providers?: ProviderID[]
+    models?: Array<{
+      providerID: ProviderID
+      modelID: string
+      name: string
+    }>
   }
 
   export type UsageLimitsMeter = {
@@ -5450,6 +5495,12 @@ declare module "opencode:plugin" {
         }>
       }
       usage: {
+        accounts: (input?: {
+          location?: { directory?: string }
+        }) => Promise<{
+          location: LocationPublicRef
+          data: UsageLimitsAccount[]
+        }>
         limits: (input?: {
           location?: { directory?: string }
         }) => Promise<{

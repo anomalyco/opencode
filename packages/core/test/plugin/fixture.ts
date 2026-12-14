@@ -52,6 +52,7 @@ import { Skill } from "@opencode/core/skill"
 import { SkillDiscovery } from "@opencode/core/skill/discovery"
 import { Watcher } from "@opencode/core/filesystem/watcher"
 import { Tool } from "@opencode/core/tool"
+import { UsageAccounts } from "@opencode/core/usage-accounts"
 import { Vcs } from "@opencode/core/vcs"
 import { VideoGeneration } from "@opencode/core/video-generation"
 import { WebSearch } from "@opencode/core/websearch"
@@ -168,6 +169,7 @@ export const makePluginTestLayer = (
       Skill.node,
       SkillDiscovery.node,
       Tool.node,
+      UsageAccounts.node,
       Vcs.node,
       VideoGeneration.node,
       Watcher.node,
