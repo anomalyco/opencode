@@ -37,22 +37,45 @@ pub fn parse_session_id(text: &str) -> Option<&str> {
 /// order (score, then newest); a session in both shows its newer copy. `listed`: which of them,
 /// archived or not.
 pub(crate) fn session_matches(host: &dyn SwitcherHost, q: &str, group: &'static str, listed: Listed) -> Vec<Entry> {
-    let limit = if q.trim().is_empty() { RECENT_SESSIONS.max(RECENT) } else { MATCHES };
     let sw = host.switcher();
+    let filter = sw.filter.as_deref();
+    if filter.is_some_and(|f| f.server != host.active_server()) { return Vec::new(); }
+    let within = |s: &SessionInfo| filter.is_none_or(|f| host.project_for_session(s).is_some_and(|p| p.id == f.id));
+    let entry = |s: &SessionInfo| Entry {
+        key: format!("session:{}", s.id),
+        action: Action::Session(s.id.to_string()),
+        title: title_of(s),
+        project: s.project.as_str().to_owned(),
+        description: project_label(host, s),
+        hint: None,
+        chord: None,
+        group,
+        updated: Some(host.session_active_ms(s)),
+        open: host.is_tab_open(None, &s.id),
+        archived: s.is_archived(),
+    };
+    if sw.mode == SwitcherMode::Sessions && q.is_empty() && host.project_filter_enabled() {
+        return crate::merged_roots_for(host, &sw.loaded).into_iter()
+            .filter(|s| s.parent.is_none() && !s.is_archived() && !is_automation(&s.title) && within(s))
+            .map(entry)
+            .collect();
+    }
+    let limit = if q.is_empty() { RECENT_SESSIONS.max(RECENT) } else { MATCHES };
     let fulltext = crate::fulltext_rows_cached(host, q);
     let mut hits: Vec<(i32, i64, &SessionInfo)> = Vec::new();
     let titles = sw.mode == SwitcherMode::All;
-    let scope = match listed {
+    let scope = match (listed, filter) {
+        (_, Some(f)) => Scope::Project(f.id.clone()),
         _ if titles => Scope::CommandTitles,
-        Listed::Active => Scope::Palette { archived: false },
-        Listed::Archived => Scope::Palette { archived: true },
-        Listed::Both => Scope::Sessions,
+        (Listed::Active, _) => Scope::Palette { archived: false },
+        (Listed::Archived, _) => Scope::Palette { archived: true },
+        (Listed::Both, _) => Scope::Sessions,
     };
     for (score, updated, id) in search_index::find_sessions(host, scope, q, limit) {
         let Some(s) = search_index::search_session(host, &id) else { continue };
         let s = sw.loaded.iter().find(|x| x.id == s.id && x.updated >= s.updated).unwrap_or(s);
         // The newer copy may be listed otherwise now (unarchived from its row, or archived).
-        if !titles && !listed.has(s.is_archived()) {
+        if !within(s) || (!titles && !listed.has(s.is_archived())) {
             continue;
         }
         hits.push((score, updated, s));
@@ -67,7 +90,7 @@ pub(crate) fn session_matches(host: &dyn SwitcherHost, q: &str, group: &'static 
             if !(exact || (s.parent.is_none() && listed.has(s.is_archived()) && contains_fold(&s.id, &needle))) {
                 continue;
             }
-            if !hits.iter().any(|(_, _, h)| h.id == s.id) {
+            if within(s) && !hits.iter().any(|(_, _, h)| h.id == s.id) {
                 let score = if exact { i32::MAX } else { 0 };
                 hits.push((score, host.session_active_ms(s), s));
             }
@@ -77,7 +100,7 @@ pub(crate) fn session_matches(host: &dyn SwitcherHost, q: &str, group: &'static 
     let found: Vec<&SessionInfo> = sw
         .loaded
         .iter()
-        .filter(|s| listed.has(s.is_archived()) && search_index::search_session(host, &s.id).is_none() && !hits.iter().any(|(_, _, h)| h.id == s.id))
+        .filter(|s| listed.has(s.is_archived()) && within(s) && search_index::search_session(host, &s.id).is_none() && !hits.iter().any(|(_, _, h)| h.id == s.id))
         .collect();
     if !found.is_empty() {
         if needle.is_empty() {
@@ -106,23 +129,10 @@ pub(crate) fn session_matches(host: &dyn SwitcherHost, q: &str, group: &'static 
     for r in fulltext.iter() {
         if !hits.iter().any(|(_, _, s)| s.id == r.session)
             && let Some(s) = search_index::search_session(host, &r.session).or(r.fallback.as_ref())
+            && within(s)
         {
             hits.push((0, host.session_active_ms(s), s));
         }
     }
-    hits.into_iter()
-        .map(|(_, _, s)| Entry {
-            key: format!("session:{}", s.id),
-            action: Action::Session(s.id.to_string()),
-            title: title_of(s),
-            project: s.project.as_str().to_owned(),
-            description: project_label(host, s),
-            hint: None,
-            chord: None,
-            group,
-            updated: Some(host.session_active_ms(s)),
-            open: host.is_tab_open(None, &s.id),
-            archived: s.is_archived(),
-        })
-        .collect()
+    hits.into_iter().map(|(_, _, s)| entry(s)).collect()
 }

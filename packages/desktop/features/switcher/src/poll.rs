@@ -35,7 +35,7 @@ pub fn poll(host: &mut dyn SwitcherHost, tx: &mut Tx, local_answers: bool) -> bo
     let now = tx.clock();
     // The list scrolled past the rows built: build the ones it shows now.
     let band_moved = host.switcher().band.moved();
-    let mut changed = local_answers;
+    let mut changed = crate::history::poll(host) || local_answers;
     // Read-only take via `Latest::take(&self)` so idle polls never bump `Tracked::version(&SWITCHER)`.
     if let Some(reply) = host.switcher().fetch.take() {
         let current = host.switcher().sessions.loading_attempt() == Some(reply.attempt);
@@ -71,7 +71,7 @@ pub fn poll(host: &mut dyn SwitcherHost, tx: &mut Tx, local_answers: bool) -> bo
         files_step(host, event, tx);
         changed |= current;
     }
-    if !host.switcher().is_open() {
+    if !host.switcher().is_open() || host.switcher().session_editor.is_some() {
         return changed || band_moved;
     }
     let restoring = match &host.switcher().restore {
@@ -115,7 +115,7 @@ pub fn poll(host: &mut dyn SwitcherHost, tx: &mut Tx, local_answers: bool) -> bo
         // They bring a row the keys chose back into view (`SearchList`), but leave the list
         // where the wheel put it while the first row is the highlight or the pointer took it.
         if let Some(key) = lit.filter(|k| entries.first().is_some_and(|e| &e.key != k) && !host.switcher().active.pointed(k)) {
-            tx.scroll_into_view_in("switcher-scroll", format!("sw-{key}"));
+            tx.scroll_into_view_in("switcher-scroll", format!("palette-row-{key}"));
         }
     }
     changed |= step_shown(host, has_rows, tx);
@@ -141,7 +141,7 @@ fn query_step(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -> bool {
     }
     // A new query starts from the top.
     tx.scroll_to_y("switcher-scroll", 0.0);
-    let ask = asks_sessions(host, &q);
+    let ask = asks_sessions(host, &q) && host.switcher().filter.as_ref().is_none_or(|f| f.server == host.active_server());
     // Typed searches wait for a pause; empty queries and exact session IDs resolve right away (`palette.ts:374-378`).
     let wait = !q.is_empty() && crate::parse_session_id(&q).is_none();
     sessions_step(host, search::Event::Query { query: q.clone(), ask, wait, now }, tx);
@@ -163,7 +163,8 @@ fn sessions_step(host: &mut dyn SwitcherHost, event: search::Event<()>, tx: &mut
             search::Effect::Fetch { attempt, query } => {
                 let Some(server) = host.live_server() else { continue };
                 let asked = Listed::asked(host.switcher().mode);
-                host.switcher_mut().fetch.request(query, move |q| Reply { attempt, items: servers::found(&server, &q, asked) });
+                let project = host.switcher().filter.as_ref().map(|f| f.id.clone());
+                host.switcher_mut().fetch.request(query, move |q| Reply { attempt, items: servers::found(&server, &q, asked, project.as_deref()) });
             }
         }
     }

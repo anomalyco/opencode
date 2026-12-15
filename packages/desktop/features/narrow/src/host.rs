@@ -58,6 +58,7 @@ pub trait NarrowHost: opencode_kernel::AppEnv {
     fn settings_open(&self) -> bool {
         false
     }
+    fn session_start(&self) -> bool { false }
     /// Whether the Home route is currently shown (and Settings is not open).
     fn is_home_route(&self) -> bool {
         false

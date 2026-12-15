@@ -350,8 +350,9 @@ fn contents(s: &App, p: &Pal, top: f32, peek_shown: bool, inputs: impl std::hash
         let route = rune::Tracked::untracked(&s.route);
         let home = *route == Route::Home && !settings_open;
         let automations_open = *route == Route::Automations && !settings_open;
-        let nav_proto = s.settings.navigation_prototype();
-        let proj_nav = s.project_navigation();
+        let sessions = s.session_start();
+        let nav_proto = s.settings.navigation_prototype() && !sessions;
+        let proj_nav = s.project_navigation() || sessions;
         let actions_inputs = (
             (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
             opencode_i18n::locale().id(),

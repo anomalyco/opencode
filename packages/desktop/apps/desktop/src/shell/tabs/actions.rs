@@ -271,6 +271,10 @@ impl App {
 
     /// Home's button and ⌘B: Home, or back to the tab that opened Home if it's still here.
     pub(crate) fn toggle_home(&mut self, tx: &mut Tx) -> bool {
+        if self.session_start() {
+            self.open_session_search(tx);
+            return false;
+        }
         if self.project_navigation() {
             crate::view::home::browse::open(self, tx);
             return true;

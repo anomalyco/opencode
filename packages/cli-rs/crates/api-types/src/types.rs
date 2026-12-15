@@ -14947,6 +14947,8 @@ pub struct ConfigEntryDocumentInfoExperimental {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp_apps: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_start: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub no_project: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sidebar_multi_select: Option<bool>,

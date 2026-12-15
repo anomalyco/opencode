@@ -26,6 +26,12 @@ pub fn open_session_search(host: &mut dyn SwitcherHost, tx: &mut Tx) {
     open_with_tx(host, SwitcherMode::Sessions, tx);
 }
 
+pub fn open_project_history(host: &mut dyn SwitcherHost, server: ServerKey, project: &opencode_kit::model::Project, tx: &mut Tx) {
+    tx.instant();
+    let filter = quick_open::ProjectFilter::new(server, project);
+    open_filtered(host, SwitcherMode::Sessions, tx.focused().map(str::to_owned), Some(Box::new(filter)));
+}
+
 /// Search commands: the palette on commands alone.
 pub fn open_command_search(host: &mut dyn SwitcherHost, tx: &mut Tx) {
     tx.instant();
@@ -49,6 +55,10 @@ pub fn open_archived_search(host: &mut dyn SwitcherHost, tx: &mut Tx) {
 
 /// Opens or switches the palette to `mode`, notifying `OverlayStack` when opening from closed.
 pub fn open_mode(host: &mut dyn SwitcherHost, mode: SwitcherMode, return_focus: Option<String>) {
+    open_filtered(host, mode, return_focus, None);
+}
+
+fn open_filtered(host: &mut dyn SwitcherHost, mode: SwitcherMode, return_focus: Option<String>, filter: Option<Box<quick_open::ProjectFilter>>) {
     let (was_open, carried_restore) = match host.switcher().phase {
         SwitcherPhase::Open { restore_composer, .. } => {
             if host.switcher().mode == mode {
@@ -75,6 +85,7 @@ pub fn open_mode(host: &mut dyn SwitcherHost, mode: SwitcherMode, return_focus: 
         sw.active.clear();
         sw.loaded.clear();
         sw.reset_searches();
+        sw.filter = filter;
         *sw.prefetched.get_mut() = None;
     }
     let remotes = servers::open(host);
@@ -83,6 +94,7 @@ pub fn open_mode(host: &mut dyn SwitcherHost, mode: SwitcherMode, return_focus: 
         sw.remotes = remotes;
         sw.shown.step(shown::Event::Opened { now });
     }
+    crate::history::start(host);
     if !was_open {
         host.on_overlay_opened(OVERLAY_ID, return_focus);
     }
@@ -122,6 +134,21 @@ pub fn run_action(host: &mut dyn SwitcherHost, action: Action, tx: &mut Tx) {
     // One pick at a time: Enter or a click while a session restores does nothing.
     if matches!(host.switcher().restore, Restore::Restoring { .. }) {
         return;
+    }
+    if let Action::More = action {
+        tx.instant();
+        return crate::history::more(host);
+    }
+    if let Action::Filter(project) = action {
+        let sw = host.switcher_mut();
+        sw.filter = project;
+        sw.fetch.cancel();
+        sw.sessions = Default::default();
+        for remote in &mut sw.remotes {
+            remote.reset_query();
+        }
+        crate::history::start(host);
+        return quick_open::toggle_filter(host, tx);
     }
     // Another server's session: the window works against its server from here on, and it
     // opens (or restores) there as one of its own.
@@ -172,7 +199,7 @@ pub fn run_action(host: &mut dyn SwitcherHost, action: Action, tx: &mut Tx) {
         Action::Session(id) => {
             host.open_session(&id, find.as_deref().map(|m| (q.as_str(), m)), tx);
         }
-        Action::RemoteSession { .. } => {}
+        Action::RemoteSession { .. } | Action::Filter(_) | Action::More => {}
         Action::Project { server, directory } => host.open_project(&server, &directory, tx),
         Action::Command(id) => {
             host.switcher_mut().phase = SwitcherPhase::Dispatching { restore_composer: back };
@@ -248,7 +275,7 @@ pub fn nav(host: &mut dyn SwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if let Some(mv) = move_for(ev) {
         let rows = entries(host);
         let lit = active(host, &rows);
-        if let Some((i, key)) = step_list_nav(&rows, lit.as_deref(), mv, "switcher-scroll", "sw-", |e| &e.key, |e| e.group, tx) {
+        if let Some((i, key)) = step_list_nav(&rows, lit.as_deref(), mv, "switcher-scroll", "palette-row-", |e| &e.key, |e| e.group, tx) {
             host.switcher_mut().activate(key);
             if let Action::Session(id) = &rows[i].action {
                 prefetch(host, id);
@@ -264,6 +291,14 @@ pub fn nav(host: &mut dyn SwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
             {
                 run_action(host, entry.action, tx);
             }
+            true
+        }
+        Key::Tab if host.switcher().mode == SwitcherMode::Sessions && host.project_filter_enabled() => {
+            quick_open::toggle_filter(host, tx);
+            true
+        }
+        Key::Escape if host.switcher().session_editor.is_some() => {
+            quick_open::toggle_filter(host, tx);
             true
         }
         Key::Escape => {

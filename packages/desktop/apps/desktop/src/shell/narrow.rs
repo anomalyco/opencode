@@ -36,6 +36,8 @@ impl NarrowHost for App {
         App::settings_open(self)
     }
 
+    fn session_start(&self) -> bool { App::session_start(self) }
+
     fn is_home_route(&self) -> bool {
         self.route == Route::Home && !App::settings_open(self)
     }

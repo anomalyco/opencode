@@ -86,11 +86,11 @@ pub(crate) struct Remote {
     pub server: ServerKey,
     /// What a row calls its server (`servers.tag`): None for the app's own.
     pub tag: Option<String>,
-    conn: Server,
+    pub(crate) conn: Server,
     /// Shared root sessions snapshot from when the search opened (`O(1)` `Arc::clone`).
-    base_known: Arc<[SessionInfo]>,
+    pub(crate) base_known: Arc<[SessionInfo]>,
     /// Delta sessions received from live remote search replies or local `set_archived` edits.
-    extra_known: Vec<SessionInfo>,
+    pub(crate) extra_known: Vec<SessionInfo>,
     /// Shared clamped recency `(active_ms, idle)` indexed per session id (`mergeRootSessionIndex`).
     base_indexed: Arc<HashMap<SharedStr, (i64, i64)>>,
     /// Delta recency entries merged from live remote search replies.
@@ -200,6 +200,11 @@ impl Remote {
         }
     }
 
+    pub(crate) fn reset_query(&mut self) {
+        self.fetch.cancel();
+        self.source = Default::default();
+    }
+
     pub fn loading(&self, q: &str) -> bool {
         self.source.query() != Some(q) || self.source.loading()
     }
@@ -231,7 +236,7 @@ pub(crate) fn open(host: &mut dyn SwitcherHost) -> Vec<Remote> {
     }
     let asked = Listed::asked(mode);
     let waker = host.waker();
-    let include_used = mode == SwitcherMode::QuickOpen;
+    let include_used = mode == SwitcherMode::QuickOpen || (mode == SwitcherMode::Sessions && host.project_filter_enabled());
     host.shared_remote_server_seeds(mode == SwitcherMode::Archived, include_used)
         .into_iter()
         .map(|seed| remote(seed, asked, waker.clone()))
@@ -287,7 +292,10 @@ pub(crate) fn remote_matches(host: &dyn SwitcherHost, q: &str, group: &'static s
     let exact_id = crate::parse_session_id(q);
     let remotes = &host.switcher().remotes;
     let mut out = Vec::new();
+    let browsing = needle.is_empty() && host.switcher().mode == SwitcherMode::Sessions && host.project_filter_enabled();
     for r in remotes {
+        let filter = host.switcher().filter.as_deref();
+        if filter.is_some_and(|f| f.server != r.server) { continue; }
         let keep = |i: &&SessionInfo| {
             let exact = exact_id == Some(i.id.as_str());
             (listed.has(i.is_archived()) || exact) && !(needle.is_empty() && is_automation(&i.title))
@@ -307,6 +315,7 @@ pub(crate) fn remote_matches(host: &dyn SwitcherHost, q: &str, group: &'static s
         rows.sort_unstable_by_key(|&a| (Reverse(r.active_ms(a)), a.id.as_str()));
         for ses in rows {
             let (project_id, project) = project_of(r, ses);
+            if filter.is_some_and(|f| f.id != project_id) { continue; }
             let title = title_of(ses);
             // Match title or session ID (`shell/commands/palette.ts:412-416`, `opencode#67779`).
             let exact = exact_id == Some(ses.id.as_str());
@@ -330,7 +339,7 @@ pub(crate) fn remote_matches(host: &dyn SwitcherHost, q: &str, group: &'static s
                 open: host.is_tab_open(Some(&r.server), &ses.id),
                 archived: ses.is_archived(),
             });
-            if out.len() >= if needle.is_empty() { RECENT_SESSIONS } else { MATCHES } * remotes.len() {
+            if !browsing && out.len() >= if needle.is_empty() { RECENT_SESSIONS } else { MATCHES } * remotes.len() {
                 break;
             }
         }
@@ -398,16 +407,16 @@ pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -
                 Err(()) => search::Event::Failed { attempt: reply.attempt },
             };
             let fx = search::step(&mut seq, &mut r.source, event);
-            run(r, fx, tx);
+            run(r, fx, sw.filter.as_ref().map(|f| f.id.as_str()), tx);
             changed = true;
         }
         let fx = search::step(&mut seq, &mut r.source, search::Event::Tick { now });
-        run(r, fx, tx);
-        let ask = ask_base && ok;
+        run(r, fx, sw.filter.as_ref().map(|f| f.id.as_str()), tx);
+        let ask = ask_base && ok && sw.filter.as_ref().is_none_or(|f| f.server == r.server);
         if r.source.query() != Some(q.as_str()) || (!ask && r.source.loading()) {
             let wait = !q.is_empty() && crate::parse_session_id(&q).is_none();
             let fx = search::step(&mut seq, &mut r.source, search::Event::Query { query: q.clone(), ask, wait, now });
-            run(r, fx, tx);
+            run(r, fx, sw.filter.as_ref().map(|f| f.id.as_str()), tx);
         }
         changed |= before != r.source.status();
     }
@@ -415,7 +424,7 @@ pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -
     changed
 }
 
-fn run(r: &mut Remote, fx: rune::machine::Effects<search::Effect>, tx: &mut Tx) {
+fn run(r: &mut Remote, fx: rune::machine::Effects<search::Effect>, project: Option<&str>, tx: &mut Tx) {
     for effect in fx {
         match effect {
             search::Effect::WakeAt(due) => tx.wake_at(due),
@@ -423,7 +432,8 @@ fn run(r: &mut Remote, fx: rune::machine::Effects<search::Effect>, tx: &mut Tx) 
             search::Effect::Fetch { attempt, query } => {
                 let server = r.conn.clone();
                 let asked = r.asked;
-                r.fetch.request(query, move |q| Reply { attempt, items: found(&server, &q, asked) });
+                let project = project.map(str::to_owned);
+                r.fetch.request(query, move |q| Reply { attempt, items: found(&server, &q, asked, project.as_deref()) });
             }
         }
     }
@@ -436,10 +446,11 @@ fn run(r: &mut Remote, fx: rune::machine::Effects<search::Effect>, tx: &mut Tx) 
 /// others out of its 50; and that page failing drops only the archived rows
 /// (`session-search.tsx:34-42`). Err when the list failed and no id was found
 /// (`palette.ts:344-347`).
-pub(crate) fn found(server: &Server, q: &str, asked: Listed) -> Result<Vec<SessionInfo>, ()> {
+pub(crate) fn found(server: &Server, q: &str, asked: Listed, project: Option<&str>) -> Result<Vec<SessionInfo>, ()> {
+    let scope = project.map(|id| format!("&project={}", encode(id))).unwrap_or_default();
     let page = |archived: bool| {
         server
-            .fetch_sessions(&format!("/api/session?parentID=null&archived={archived}&limit=50&search={}", encode(q)))
+            .fetch_sessions(&format!("/api/session?parentID=null&archived={archived}&limit=50&search={}{scope}", encode(q)))
             .map_err(|_| ())
     };
     let exact = || crate::parse_session_id(q).and_then(|id| server.fetch_session(id).ok());

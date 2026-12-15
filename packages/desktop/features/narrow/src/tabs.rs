@@ -39,7 +39,7 @@ fn press_new_session(host: &mut dyn NarrowHost, tx: &mut Tx) {
 }
 
 fn press_home(host: &mut dyn NarrowHost, tx: &mut Tx) {
-    if !host.is_home_route() {
+    if host.session_start() || !host.is_home_route() {
         host.toggle_home(tx);
     }
     crate::tabs_drawer(host, TabsEvent::Close, tx);
@@ -83,6 +83,7 @@ pub fn trigger<H: NarrowHost + 'static>(s: &H, p: &Pal) -> El {
         (Some(t), None) => s.tab_avatar(p, &t.uid),
     };
     let title = match &tab {
+        None if s.session_start() => t!("command.session.new").to_owned(),
         None => t!("home.title").to_owned(),
         Some(t) => t.title.clone(),
     };
@@ -130,9 +131,9 @@ pub fn drawer<H: NarrowHost + 'static>(s: &H, p: &Pal) -> El {
     let mut home_row = button(
         "narrow-tabs-home",
         home.then_some(p.pressed),
-        &SESSIONS_STACK,
+        if s.session_start() { &ic::MAGNIFYING_GLASS } else { &SESSIONS_STACK },
         16.0,
-        t!("home.title"),
+        if s.session_start() { t!("command.session.search") } else { t!("home.title") },
         if home { p.text } else { p.faint },
         if home { p.icon } else { p.icon_faint },
     )

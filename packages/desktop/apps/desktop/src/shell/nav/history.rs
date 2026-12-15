@@ -40,7 +40,7 @@ enum Cursor { Idle(usize), Traversing { source: usize, target: usize } }
 
 impl Default for Cursor { fn default() -> Self { Self::Idle(0) } }
 
-enum Event { Location(Place), Back(Option<Place>), Forward }
+enum Event { Location(Place, bool), Back(Option<Place>), Forward }
 
 impl History {
     /// Approximate heap bytes owned by the navigation history stack, deduplicating shared
@@ -78,14 +78,14 @@ impl History {
         matches!(self.cursor, Cursor::Idle(i) if self.stack.get(i).is_some_and(|cur| cur.route == *route && cur.settings == *settings))
     }
 
-    /// Where the app is now. The first call starts the stack with Home behind it.
-    fn observe(&mut self, now: Place) {
+    /// Where the app is now. Legacy navigation starts the stack with Home behind it.
+    fn observe(&mut self, now: Place, include_home: bool) {
         if let Cursor::Traversing { source, target } = self.cursor {
             self.cursor = Cursor::Idle(if self.stack[target].same(&now) { target } else { source });
         }
         if self.stack.is_empty() {
             let home = Place { route: Route::Home, settings: None };
-            if now != home {
+            if include_home && now != home {
                 self.stack.push(home);
             }
             self.stack.push(now);
@@ -108,7 +108,7 @@ impl History {
     fn step(&mut self, event: Event) -> Option<Place> {
         let mut source = match self.cursor { Cursor::Idle(i) | Cursor::Traversing { source: i, .. } => i };
         let target = match event {
-            Event::Location(now) => { self.observe(now); return None; }
+            Event::Location(now, include_home) => { self.observe(now, include_home); return None; }
             Event::Forward => self.index() + 1,
             Event::Back(None) => self.index().checked_sub(1)?,
             Event::Back(Some(to)) => match self.index().checked_sub(1) {
@@ -159,11 +159,18 @@ pub fn bracket(ev: &KeyEvent, tx: &Tx) -> Option<bool> {
 impl App {
     /// Notes where the app is, so a move made since the last look joins the history.
     pub fn sync_history(&mut self) {
+        let sessions = self.session_start();
+        if sessions {
+            if *self.route == Route::Home { return; }
+            if self.nav.stack.first().is_some_and(|p| p.route == Route::Home) {
+                self.nav.forget(|p| p.route == Route::Home);
+            }
+        }
         let page = self.settings_open().then(|| self.kernel.slots.get(&crate::settings::SETTINGS_PAGES).page.clone());
         // Every poll comes here: the history is written only when the app moved.
         if !self.nav.holds(&self.route, &page) && (self.opening.is_none() || matches!(self.nav.cursor, Cursor::Idle(_))) {
             let now = Place { route: (*self.route).clone(), settings: page };
-            self.nav.step(Event::Location(now));
+            self.nav.step(Event::Location(now, !sessions));
         }
     }
 

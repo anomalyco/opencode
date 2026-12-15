@@ -263,7 +263,11 @@ pub fn view(s: &App, p: &Pal) -> El {
     let (_, home_glyph) = crate::view::sidebar::pinned_area::home_label(s);
     let new_btn = action_btn(p, "nav-new", &ic::EDIT, t!("command.session.new"), false);
     // Under New navigation Sessions mode, Home hosts inline search (`homeSearch`, `opencode#67795`).
-    let home = action_btn(p, "nav-home", home_glyph, t!("navigation.allSessions"), home_active);
+    let home = if s.session_start() {
+        action_btn(p, "nav-search", &ic::MAGNIFYING_GLASS, t!("command.session.search"), false)
+    } else {
+        action_btn(p, "nav-home", home_glyph, t!("navigation.allSessions"), home_active)
+    };
     let automations = action_btn(p, "nav-automations", &crate::automations::CLOCK, t!("automations.title"), auto_active);
     let settings_btn = action_btn(p, "nav-settings", &ic::SETTINGS_GEAR, t!("sidebar.settings"), s.settings_open());
     let actions = col()

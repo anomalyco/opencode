@@ -41,6 +41,9 @@ pub enum Action {
     RemoteSession { server: ServerKey, id: String },
     /// A project's folder on a server, where Quick Open starts a new session.
     Project { server: ServerKey, directory: String },
+    /// A scope for Search sessions; None returns to all projects.
+    Filter(Option<Box<quick_open::ProjectFilter>>),
+    More,
     /// A command's id in the host command catalog.
     Command(&'static str),
     /// A workspace file's path, from the session's folder.
@@ -232,7 +235,7 @@ fn matches_lower(e: &Entry, q: &str) -> bool {
         Action::Session(id) | Action::RemoteSession { id, .. } => (id.as_str(), ""),
         Action::Command(_) | Action::Setting(_) => ("", e.group),
         Action::File(path) => (path.as_str(), e.group),
-        Action::Project { .. } => ("", ""),
+        Action::Project { .. } | Action::Filter(_) | Action::More => ("", ""),
     };
     if let Some(exact) = crate::parse_session_id(q)
         && id == exact
@@ -255,7 +258,7 @@ pub fn matches(e: &Entry, q: &str) -> bool {
 pub fn rank(entries: Vec<Entry>) -> Vec<Entry> {
     let kind = |e: &Entry| match e.action {
         Action::Command(_) => 0u8,
-        Action::Project { .. } => 1,
+        Action::Project { .. } | Action::Filter(_) | Action::More => 1,
         Action::Session(_) | Action::RemoteSession { .. } => 2,
         Action::Setting(_) => 3,
         Action::File(_) => 4,
@@ -430,6 +433,7 @@ pub(crate) fn empty(host: &dyn SwitcherHost) -> shown::Empty {
 /// or the folder's files.
 pub(crate) fn searching(host: &dyn SwitcherHost) -> bool {
     let sw = host.switcher();
+    if sw.session_editor.is_some() { return false; }
     let q = sw.query();
     // A source that hasn't heard the typed query yet is about to search it.
     let sessions = asks_sessions(host, q) && (sw.sessions.query() != Some(q) || sw.sessions.loading());
@@ -453,6 +457,10 @@ pub(crate) fn asks_sessions(host: &dyn SwitcherHost, q: &str) -> bool {
 /// Everything matching `q`: commands, sessions, settings and files.
 pub(crate) fn matches_for(host: &dyn SwitcherHost, q: &str) -> Vec<Entry> {
     let sw = host.switcher();
+    if sw.session_editor.is_some() {
+        let all = row("all-projects".into(), Action::Filter(None), opencode_i18n::t!("home.projects.all").into(), String::new(), opencode_i18n::t!("palette.group.projects"));
+        return std::iter::once(all).filter(|e| matches(e, q)).chain(quick_open::projects(host, q)).collect();
+    }
     let all = host.palette_commands_arc();
     let command = |c: &PaletteCommand| Entry {
         hint: c.hint,
@@ -475,6 +483,14 @@ pub(crate) fn matches_for(host: &dyn SwitcherHost, q: &str) -> Vec<Entry> {
     match sw.mode {
         // Beyond Desktop, where archived sessions show only once something is typed
         // (`palette.ts:435-441`): the recent rows end with the way to the archived ones.
+        SwitcherMode::Sessions if q.is_empty() && host.project_filter_enabled() => {
+            let mut rows = if sw.remotes.is_empty() { sessions } else { every_server(host, q, group, listed, sessions, usize::MAX) };
+            if let Some(label) = crate::history::label(&sw.history) {
+                rows.push(row("load-more".into(), Action::More, label.into(), String::new(), group));
+            }
+            if sw.filter.is_none() { rows.extend(archived_entry(host)); }
+            return rows;
+        }
         SwitcherMode::Sessions if q.is_empty() => {
             return searched_sessions(host, q, group, listed, sessions).into_iter().chain(archived_entry(host)).collect();
         }

@@ -37,16 +37,51 @@ pub(crate) fn key(host: &mut dyn SwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bo
     true
 }
 
+/// In Search sessions the same project list edits the scope in place. Keep the
+/// complete session editor (selection included) while the project field is active.
+pub(crate) fn toggle_filter(host: &mut dyn SwitcherHost, tx: &mut Tx) {
+    let sw = host.switcher_mut();
+    if let Some(editor) = sw.session_editor.take() {
+        sw.search = *editor;
+    } else {
+        sw.session_editor = Some(Box::new(std::mem::replace(&mut sw.search, rune::TextEdit::new(""))));
+    }
+    sw.search.focused = true;
+    sw.active.clear();
+    *sw.order.get_mut() = Default::default();
+    sw.matches_cache.get_mut().clear();
+    sw.shown = Default::default();
+    sw.shown.step(crate::shown::Event::Opened { now: tx.clock() });
+    tx.scroll_to_instant("switcher-scroll", 0.0, 0.0);
+    tx.focus("switcher-input", false);
+    tx.instant();
+}
+
+#[derive(Clone, Debug, PartialEq, Hash)]
+pub struct ProjectFilter {
+    pub server: ServerKey,
+    pub id: String,
+    pub title: String,
+}
+
+impl ProjectFilter {
+    pub(crate) fn new(server: ServerKey, project: &Project) -> Self {
+        let title = if project.name.is_empty() { folder_name(&project.directory) } else { project.name.clone() };
+        Self { server, id: project.id.clone(), title }
+    }
+}
+
 /// The project rows for `q`, every server's: the first few used ones, or each one that matches.
 pub(crate) fn projects(host: &dyn SwitcherHost, q: &str) -> Vec<Entry> {
-    let typed = !q.is_empty();
+    let picking = host.switcher().session_editor.is_some();
+    let typed = picking || !q.is_empty();
     let own = host.active_server();
     let own_tag = servers::own_tag(host);
     let (used, other) = host.listed_projects();
-    let mut out: Vec<Entry> = used.into_iter().chain(other.into_iter().filter(|_| typed)).map(|p| entry(&own, own_tag.as_deref(), p)).collect();
+    let mut out: Vec<Entry> = used.into_iter().chain(other.into_iter().filter(|_| typed)).map(|p| entry(picking, &own, own_tag.as_deref(), p)).collect();
     for r in &host.switcher().remotes {
         let listed = r.used.iter().chain(r.other.iter().filter(|_| typed));
-        out.extend(listed.map(|p| entry(&r.server, r.tag.as_deref(), p)));
+        out.extend(listed.map(|p| entry(picking, &r.server, r.tag.as_deref(), p)));
     }
     if typed {
         out.retain(|e| matches(e, q));
@@ -58,12 +93,16 @@ pub(crate) fn projects(host: &dyn SwitcherHost, q: &str) -> Vec<Entry> {
 
 /// A project's row: its name and avatar, and its folder, with its server's name once two or more
 /// are searched.
-fn entry(server: &ServerKey, tag: Option<&str>, p: &Project) -> Entry {
-    let title = if p.name.is_empty() { folder_name(&p.directory) } else { p.name.clone() };
+fn entry(picking: bool, server: &ServerKey, tag: Option<&str>, p: &Project) -> Entry {
+    let filter = ProjectFilter::new(server.clone(), p);
     Entry {
+        title: filter.title.clone(),
         key: format!("project:{server}:{}", p.directory),
-        action: Action::Project { server: server.clone(), directory: p.directory.clone() },
-        title,
+        action: if picking {
+            Action::Filter(Some(Box::new(filter)))
+        } else {
+            Action::Project { server: server.clone(), directory: p.directory.clone() }
+        },
         project: p.id.clone(),
         description: servers::located(&p.directory, tag),
         hint: None,

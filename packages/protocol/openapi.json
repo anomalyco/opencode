@@ -21951,6 +21951,9 @@
               "mcp_apps": {
                 "type": "boolean"
               },
+              "session_start": {
+                "type": "boolean"
+              },
               "no_project": {
                 "type": "boolean"
               },

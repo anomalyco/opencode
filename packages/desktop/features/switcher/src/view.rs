@@ -4,6 +4,7 @@
 
 use opencode_i18n::t;
 use opencode_ui::dialog as dlg;
+use opencode_ui::focus::FocusExt as _;
 use opencode_ui::palette::Pal;
 use opencode_ui::style::{UI, UI_SMALL, touch_controls};
 use opencode_ui::widgets::DialogSize;
@@ -89,14 +90,29 @@ pub fn dialog<H: SwitcherPalette>(s: &H, p: &Pal, w: f32, max_h: f32) -> El {
     // The highlighted row is the field's active descendant (`SearchList`'s `aria-activedescendant`).
     let input = dlg::compact_search_field(&host.switcher().search, p, "switcher-input", placeholder).label(placeholder);
     let input = match lit_key.as_deref() {
-        Some(k) => input.active_descendant(format!("sw-{k}")),
+        Some(k) => input.active_descendant(format!("palette-row-{k}")),
         None => input,
     }
     .on_edit(|s: &mut H| &mut s.switcher_mut().search)
     .on_input_change(|s: &mut H, _: &mut Tx| s.switcher_mut().query_changed())
     .on_input_key(|s: &mut H, ev, tx| crate::nav_or_shortcut(s, ev, tx));
     let search_metrics = dlg::SearchRowMetrics { h: entry_height(false) - 4.0, ..dlg::COMPACT_SEARCH_ROW };
-    let search = dlg::compact_search_row("switcher-field", search_metrics, dlg::compact_search_icon(p), input, None);
+    let filter = (host.switcher().mode == SwitcherMode::Sessions && host.project_filter_enabled()).then(|| {
+        let sw = host.switcher();
+        let label = if sw.session_editor.is_some() {
+            t!("command.session.search")
+        } else {
+            sw.filter.as_ref().map_or(t!("home.projects.all"), |f| f.title.as_str())
+        };
+        row().key("switcher-project").role("button").label(label.to_owned()).center_y().gap(4.0)
+            .h(entry_height(false) - 4.0).px(7.0).max_w(w * 0.42).radius(5.0).fill(p.layer2).hover(p.hover)
+            .preserve_focus_on_press(true).focus_inset(p).expanded(sw.session_editor.is_some())
+            .child(text(label.to_owned()).font(UI_SMALL).color(p.text).truncate().dir(Direction::Auto))
+            .child(rune::icon(&rune_theme_opencode::icons::CHEVRON_DOWN, 12.0).color(p.icon_muted)
+                .icon_rotation(if sw.session_editor.is_some() { std::f32::consts::PI } else { 0.0 }))
+            .on_press(|s: &mut H, tx: &mut Tx| crate::quick_open::toggle_filter(s, tx))
+    });
+    let search = dlg::compact_search_row("switcher-field", search_metrics, dlg::compact_search_icon(p), input, filter);
 
     let mut results = col().key("switcher-results").w_full().px(6.0).pb(6.0);
     let mut content_h = 0.0_f32;
@@ -216,6 +232,7 @@ fn build_section_rows<H: SwitcherHost + 'static>(s: &H, p: &Pal, target_group: &
 }
 
 fn dialog_placeholder(s: &dyn SwitcherHost) -> &'static str {
+    if s.switcher().session_editor.is_some() { return t!("session.new.project.search"); }
     match s.switcher().mode {
         SwitcherMode::Sessions | SwitcherMode::Archived => t!("home.sessions.search.placeholder"),
         SwitcherMode::QuickOpen => t!("palette.quickOpen.placeholder"),
