@@ -1,5 +1,5 @@
 import { BorderChars, type BorderCharacters, type BorderStyle } from "@opentui/core"
-import { DiagramCanvas, DiagramCanvasSizeError, type DiagramCanvasCell } from "../core/canvas.js"
+import { DiagramCanvas, type DiagramCanvasCell } from "../core/canvas.js"
 import { directionBetween, orthogonalPathPoints, type DiagramDirection } from "../core/geometry.js"
 import {
   diagramArrowHead,
@@ -9,6 +9,7 @@ import {
   mergeDiagramLineGlyph,
 } from "../core/drawing.js"
 import { DIAGRAM_LABEL_PADDING_X, diagramTextWidth } from "../core/text.js"
+import { DiagramLayoutError } from "../diagnostics.js"
 import {
   createStateDiagramLayout,
   expandCompositeBoundsForFeedback,
@@ -215,19 +216,21 @@ export function createStateDiagramDrawing(sourceDiagram: StateDiagram, options: 
   }
   const fallbackDirection = direction === "RL" ? "BT" : "TB"
   const maxWidth = Math.max(1, Math.trunc(options.layoutMaxWidth))
-  const drawing = (() => {
+  const tryDraw = (direction: StateDiagram["direction"]) => {
     try {
       return createStateDiagramDrawingWithDirection(sourceDiagram, options, direction)
     } catch (error) {
-      if (error instanceof DiagramCanvasSizeError) return undefined
+      if (error instanceof DiagramLayoutError) return undefined
       throw error
     }
-  })()
+  }
+  const drawing = tryDraw(direction)
   if (!drawing) return createStateDiagramDrawingWithDirection(sourceDiagram, options, fallbackDirection)
   if (drawing.grid.getTextSize({ trimTop: true, trimBottom: true }).width <= maxWidth) {
     return drawing
   }
-  const fallback = createStateDiagramDrawingWithDirection(sourceDiagram, options, fallbackDirection)
+  const fallback = tryDraw(fallbackDirection)
+  if (!fallback) return drawing
   if (
     fallback.grid.getTextSize({ trimTop: true, trimBottom: true }).width >=
     drawing.grid.getTextSize({ trimTop: true, trimBottom: true }).width
@@ -269,7 +272,7 @@ function createStateDiagramDrawingWithDirection(
     })
     expandCompositeBoundsForInternalTransitions(diagram, compositeBounds, transitionPlans)
     if (!separateExternalBoundsFromComposites(diagram, layout)) break
-    if (attempt === separationAttempts - 1) throw new Error("State composite separation did not converge")
+    if (attempt === separationAttempts - 1) throw new DiagramLayoutError("State composite separation did not converge")
   }
   const connectorPoints = noteBounds.flatMap((bound) => bound.connector?.points ?? [])
   const contentLeft = Math.min(
