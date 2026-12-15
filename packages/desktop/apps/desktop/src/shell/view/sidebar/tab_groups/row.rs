@@ -256,6 +256,7 @@ fn build_tab_row(
     let sel_press = d.sel_key.to_owned();
     let sel_ctx = d.sel_key.to_owned();
     let focus_uid = d.uid.to_owned();
+    let focus_anchor = d.anchor_key.to_owned();
 
     let mut slot = row()
         .key(d.anchor_key.to_owned())
@@ -277,13 +278,7 @@ fn build_tab_row(
         .transition(tab_transition(ctx.reduced_motion))
         .matched(format!("{}-{}", crate::view::tab_strip::MATCHED, d.uid))
         .on_focus_within_change(move |s: &mut App, focused, tx: &mut Tx| {
-            tx.live_only();
-            let mut slot = s.kernel.slots.untracked(&tg::LAYOUT).focused_uid.borrow_mut();
-            if focused {
-                *slot = Some(focus_uid.clone());
-            } else if slot.as_deref() == Some(focus_uid.as_str()) {
-                *slot = None;
-            }
+            tg::on_band_focus(s, &focus_uid, &focus_anchor, focused, tx);
         })
         .on_layout_tx(move |s: &mut App, r: [f32; 4], tx: &mut Tx| record_rect(s, &layout_key, r, tx))
         .on_press(move |s: &mut App, tx: &mut Tx| {

@@ -10,9 +10,11 @@ use crate::popup::{self, Item, Menu, MenuButton as _};
 use crate::tabs::groups::{self as tg, Color as Hue, Group, Kind, Mode, RenameEvent, drag};
 use opencode_i18n::t;
 
+mod band;
 pub(crate) mod look;
 pub(crate) mod preview;
 mod row;
+use band::{BandCtx, GROUP_MT, HEAD_H, PITCH, ROW_GAP, ROW_H, band_spacer};
 use look::{color_label, tint};
 use row::{RowCtx, tab_row};
 
@@ -22,11 +24,6 @@ const MENU_TRIGGER: &str = "tab-groups-menu";
 /// The list's edge feather and scroll padding (`titlebar.css`: `--vertical-tabs-fade-*`, `scroll-padding-block: 16px`).
 const FADE: f32 = 16.0;
 const GLIDE: Spring = Spring::new(0.22, 0.0);
-const HEAD_H: f32 = 26.0;
-const ROW_H: f32 = 28.0;
-const ROW_GAP: f32 = 2.0;
-const PITCH: f32 = ROW_H + ROW_GAP;
-const GROUP_MT: f32 = 4.0;
 
 fn clear_filter(s: &mut App) {
     let filter = &mut s.kernel.slots.get_mut(&tg::TAB_GROUPS).filter;
@@ -136,28 +133,7 @@ pub(super) fn list(s: &App, p: &Pal) -> El {
                     record_rect(s, "list", r, tx);
                     s.strip_laid_out(r);
                 });
-            let total_visible_tabs: usize = groups.iter().map(|g| g.visible.len()).sum();
-            let band = (!st.drag.active() && total_visible_tabs > rune_kit::shell::BAND_PAST)
-                .then(visible_band);
-            let menus = s.kernel.slots.get(&crate::session_menu::MENUS);
-            let previewed = band.and_then(|_| s.previewed_tab());
-            let focused_uid = band.and_then(|_| s.kernel.slots.untracked(&tg::LAYOUT).focused_uid.borrow().clone());
-            let (first_tab, last_tab) = if band.is_some() {
-                let mut vis = groups.iter().flat_map(|g| g.visible.iter().copied());
-                let first = vis.next();
-                let last = vis.last().or(first);
-                (first, last)
-            } else {
-                (None, None)
-            };
-            let band_ctx = BandCtx {
-                band,
-                first_tab,
-                last_tab,
-                focused_uid: focused_uid.as_deref(),
-                previewed,
-                menus,
-            };
+            let band_ctx = BandCtx::new(s, &groups, st, row_ctx.current_tab);
             let mut y = 0.0_f32;
             for (n, g) in groups.iter().enumerate() {
                 let first = n == 0;
@@ -250,53 +226,6 @@ pub(super) fn list(s: &App, p: &Pal) -> El {
     }
 }
 
-struct BandCtx<'a> {
-    band: Option<(f32, f32)>,
-    first_tab: Option<usize>,
-    last_tab: Option<usize>,
-    focused_uid: Option<&'a str>,
-    previewed: Option<&'a str>,
-    menus: &'a crate::session_menu::Menus,
-}
-
-impl BandCtx<'_> {
-    fn keep_tab(&self, tab: &crate::tabs::Tab, idx: usize, current_tab: Option<&str>) -> bool {
-        let uid = tab.uid_str();
-        Some(idx) == self.first_tab
-            || Some(idx) == self.last_tab
-            || current_tab == Some(uid)
-            || self.focused_uid == Some(uid)
-            || self.previewed == Some(uid)
-            || self.menus.on.as_ref().is_some_and(|m| m.id == tab.id && m.server == tab.server)
-            || self.menus.renaming().is_some_and(|r| r.id == tab.id && r.server == tab.server)
-    }
-}
-
-/// Quantized visible Y span `[lo, hi)` in `"tab-groups"` points (`6 * PITCH` step and overscan),
-/// subscribed via `window_layout_with` so scrolling inside a step skips view rebuilds.
-fn visible_band() -> (f32, f32) {
-    const STEP: f32 = PITCH * 6.0;
-    const OVERSCAN: f32 = PITCH * 6.0;
-    const FALLBACK_VP: f32 = 1200.0;
-    let vp_top = rune::memo::window_layout_with("tab-groups-scroll", |r| r[1].round() as i32);
-    let band = match vp_top {
-        Some(top) => {
-            let top_f = top as f32;
-            rune::memo::window_layout_with("tab-groups", move |r| {
-                let scroll_y = (top_f - r[1]).max(0.0);
-                (scroll_y / STEP).floor() as i32
-            })
-            .unwrap_or(0)
-        }
-        None => 0,
-    };
-    let vp_h = rune::memo::layout_with("tab-groups-scroll", |r| (r[3] / STEP).ceil() as i32)
-        .map(|steps| steps.max(1) as f32 * STEP)
-        .unwrap_or(FALLBACK_VP);
-    let band_start = (band.max(0) as f32) * STEP;
-    ((band_start - OVERSCAN).max(0.0), band_start + STEP + vp_h + OVERSCAN)
-}
-
 #[allow(clippy::too_many_arguments)]
 fn section(
     s: &App,
@@ -339,15 +268,7 @@ fn section(
         let flush_run = |rows: El, run: &mut Option<(usize, usize)>| -> El {
             let Some((from, count)) = run.take() else { return rows };
             let spacer_h = count as f32 * ROW_H + count.saturating_sub(1) as f32 * ROW_GAP;
-            rows.child(
-                el().key(format!("tg-gap-{key}-{from}"))
-                    .w_full()
-                    .h(spacer_h)
-                    .motion(Spring::NONE)
-                    .transition(rune::Transition::none())
-                    .motion_intent(rune::MotionIntent::CUT)
-                    .a11y_hidden(),
-            )
+            rows.child(band_spacer(format!("tg-gap-{key}-{from}"), spacer_h))
         };
         let mut row_pos = 0usize;
         for &idx in &g.visible {
@@ -452,15 +373,20 @@ fn header(s: &App, p: &Pal, g: &Group) -> El {
     let dots = super::super::home::projects::icon_button(p, &menu_key, t!("common.moreOptions"), &ic::OUTLINE_DOTS, open)
         .menu_button(menu_key.clone(), move |s: &mut App, tx: &mut Tx| open_group_menu(s, &group_key, trigger_key.clone().into(), tx));
     let joining = st.drag.join_group_key() == Some(g.key.as_str());
+    let focus_head = format!("head:{}", g.key);
+    let head_anchor = format!("tg-head-{}", g.key);
     let mut head = row()
-        .key(format!("tg-head-{}", g.key))
+        .key(head_anchor.clone())
         .w_full()
-        .h(26.0)
+        .h(HEAD_H)
         .pr(4.0)
         .gap(6.0)
         .center_y()
         .radius(6.0)
         .hover_group()
+        .on_focus_within_change(move |s: &mut App, focused, tx: &mut Tx| {
+            tg::on_band_focus(s, &focus_head, &head_anchor, focused, tx);
+        })
         .on_layout_tx(move |s: &mut App, r: [f32; 4], tx: &mut Tx| record_rect(s, &layout_key, r, tx))
         .on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| open_group_menu(s, &ctx_key, press.into(), tx))
         .child(toggle)

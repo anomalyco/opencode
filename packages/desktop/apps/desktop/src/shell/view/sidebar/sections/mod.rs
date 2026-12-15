@@ -94,21 +94,21 @@ pub(super) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
         && (laid.entries.len() > rune_kit::shell::BAND_PAST
             || total_visible_tabs > rune_kit::shell::BAND_PAST))
         .then(|| visible_band(live));
+    live.banded.set(band.is_some());
+    if band.is_some() {
+        let _ = s.kernel.slots.get(&sec::BAND_FOCUS);
+    }
     let menus = s.kernel.slots.get(&crate::session_menu::MENUS);
     let previewed = band.and_then(|_| s.previewed_tab());
     let focused_key = band.and_then(|_| live.focused_key.borrow().clone());
-    let (first_tab, last_tab) = if band.is_some() {
-        let mut vis = laid.visible();
-        let first = vis.next();
-        let last = vis.last().or(first);
-        (first, last)
+    let (kept_tabs, kept_headers) = if band.is_some() {
+        compute_kept_focus_neighbors(s, &laid.entries, st, row_ctx.current_tab, focused_key.as_deref(), menus)
     } else {
-        (None, None)
+        (Vec::new(), Vec::new())
     };
     let keep_tab = |t: &crate::tabs::Tab, idx: usize| -> bool {
         let uid = t.uid_str();
-        Some(idx) == first_tab
-            || Some(idx) == last_tab
+        kept_tabs.contains(&idx)
             || row_ctx.current_tab == Some(uid)
             || focused_key.as_deref() == Some(uid)
             || previewed == Some(uid)
@@ -177,7 +177,7 @@ pub(super) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
                 let has_kept_tab = !section.collapsed
                     && band.is_some()
                     && tabs.iter().any(|&i| s.tabs.get(i).is_some_and(|t| keep_tab(t, i)));
-                if !in_band && n != 0 && n + 1 != entry_count && !hidden_sec && !created && !renaming_sec && !focused_sec && !has_kept_tab {
+                if !in_band && n != 0 && n + 1 != entry_count && !kept_headers.contains(&n) && !hidden_sec && !created && !renaming_sec && !focused_sec && !has_kept_tab {
                     let (from, h) = top_run.unwrap_or((n, 0.0));
                     top_run = Some((from, h + total_entry_h));
                     y += total_entry_h;
@@ -332,6 +332,81 @@ pub(super) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
         .child(top_scrim)
         .child(bot_scrim);
     col().key("sidebar-sections-list").w_full().grow(1.0).shrink().min_h(0.0).child(frame).children(picked.then(|| bar::bar(s, p)))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FocusSlot {
+    Tab(usize),
+    Header(usize),
+}
+
+/// Computes the tab and section-header indices that must stay mounted across band boundaries so
+/// keyboard navigation (`Tab`, `Shift+Tab`, arrows) from any focused, active, first, last, or
+/// renaming logical entry never skips an intervening logical row.
+fn compute_kept_focus_neighbors(
+    s: &App,
+    entries: &[Entry],
+    st: &sec::SectionsState,
+    current_tab: Option<&str>,
+    focused_key: Option<&str>,
+    menus: &crate::session_menu::Menus,
+) -> (Vec<usize>, Vec<usize>) {
+    let mut order = Vec::with_capacity(entries.len());
+    for (n, entry) in entries.iter().enumerate() {
+        match entry {
+            Entry::Tab(i) if s.tabs.get(*i).is_some() => order.push(FocusSlot::Tab(*i)),
+            Entry::Tab(_) => {}
+            Entry::Section(sec, tabs) => {
+                order.push(FocusSlot::Header(n));
+                if !sec.collapsed {
+                    for &i in tabs {
+                        if s.tabs.get(i).is_some() {
+                            order.push(FocusSlot::Tab(i));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if order.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let last = order.len() - 1;
+    let (mut kept_tabs, mut kept_headers) = (Vec::new(), Vec::new());
+    let mut keep_neighbors = |pos: usize| {
+        for p in [pos.saturating_sub(1), pos, (pos + 1).min(last)] {
+            match order[p] {
+                FocusSlot::Tab(idx) if !kept_tabs.contains(&idx) => kept_tabs.push(idx),
+                FocusSlot::Header(n) if !kept_headers.contains(&n) => kept_headers.push(n),
+                _ => {}
+            }
+        }
+    };
+    keep_neighbors(0);
+    keep_neighbors(last);
+    let focused_head = focused_key.and_then(|k| k.strip_prefix("head:"));
+    for (pos, slot) in order.iter().enumerate() {
+        let anchor = match *slot {
+            FocusSlot::Header(n) => matches!(
+                &entries[n],
+                Entry::Section(sec, _)
+                    if focused_head == Some(sec.id.as_str())
+                        || st.naming.editing().is_some_and(|(id, _)| id == sec.id)
+                        || st.naming.is_created(&sec.id)
+            ),
+            FocusSlot::Tab(idx) => s.tabs.get(idx).is_some_and(|t| {
+                let uid = t.uid_str();
+                focused_key == Some(uid)
+                    || current_tab == Some(uid)
+                    || menus.on.as_ref().is_some_and(|m| m.id == t.id && m.server == t.server)
+                    || menus.renaming().is_some_and(|r| r.id == t.id && r.server == t.server)
+            }),
+        };
+        if anchor {
+            keep_neighbors(pos);
+        }
+    }
+    (kept_tabs, kept_headers)
 }
 
 /// Quantized visible Y span `[lo, hi)` in `sec::ITEMS_KEY` points (`6 * SLOT_H` step and

@@ -350,6 +350,7 @@ fn build_tab_row(
             .on_secondary_press(move |s: &mut App, press: PointerPress, tx: &mut Tx| super::menu::tab(s, &menu_uid, press, tx));
     }
     let focus_uid = m.uid.to_owned();
+    let focus_anchor = format!("sec-tab-{}", m.uid);
     let mut slot = el()
         .key(slot_key.to_owned())
         .w_full()
@@ -359,13 +360,7 @@ fn build_tab_row(
         .transition(super::tab_transition(ctx.reduced_motion))
         .matched(format!("{}-{}", crate::view::tab_strip::MATCHED, m.uid))
         .on_focus_within_change(move |s: &mut App, focused, tx: &mut Tx| {
-            tx.live_only();
-            let mut slot = s.kernel.slots.untracked(&LIVE).focused_key.borrow_mut();
-            if focused {
-                *slot = Some(focus_uid.clone());
-            } else if slot.as_deref() == Some(focus_uid.as_str()) {
-                *slot = None;
-            }
+            sec::on_band_focus(s, &focus_uid, &focus_anchor, focused, tx);
         })
         .child(r);
     if m.muted {
