@@ -955,9 +955,13 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
           : Effect.succeed([]),
       readResource: (input) => {
         if (!advertised("resources")) return Effect.succeed(undefined)
-        return request("read MCP resource", (signal) =>
-          client.readResource({ uri: input.uri }, { signal: claim(signal, input), timeout: execution }),
-        )
+        return request("read MCP resource", async (signal) => {
+          const result = await client.request({ method: "resources/read", params: { uri: input.uri } }, AnyValue, {
+            signal: claim(signal, input),
+            timeout: execution,
+          })
+          return decodeReadResourceResult(result)
+        })
       },
       prompt: (input) =>
         request("get MCP prompt", (signal) =>
@@ -1191,6 +1195,63 @@ function toCallToolResult(result: SdkCallToolResult): CallToolResult {
       return []
     }),
   }
+}
+
+function extractResourceError(raw: Record<string, unknown>): string | undefined {
+  if (Array.isArray(raw.content)) {
+    const texts = raw.content
+      .flatMap((part) =>
+        isRecord(part) && part.type === "text" && typeof part.text === "string" && part.text.trim()
+          ? [part.text.trim()]
+          : [],
+      )
+      .join("\n")
+    if (texts) return texts
+  }
+  if (typeof raw.message === "string" && raw.message.trim()) return raw.message.trim()
+  if (typeof raw.error === "string" && raw.error.trim()) return raw.error.trim()
+  if (isRecord(raw.error) && typeof raw.error.message === "string" && raw.error.message.trim()) {
+    return raw.error.message.trim()
+  }
+  return undefined
+}
+
+function decodeReadResourceResult(raw: unknown): ReadResourceResult {
+  if (!isRecord(raw)) throw new Error("MCP server returned an invalid result for resources/read")
+  if (
+    raw.isError === true ||
+    ("error" in raw && raw.error !== undefined && raw.error !== null && raw.error !== false)
+  ) {
+    const detail = extractResourceError(raw)
+    throw new Error(
+      detail
+        ? `Server returned an error result for resources/read: ${detail}`
+        : "Server returned an error result for resources/read",
+    )
+  }
+  if (!Array.isArray(raw.contents)) {
+    const detail = extractResourceError(raw)
+    throw new Error(
+      detail
+        ? `Server returned an error result for resources/read: ${detail}`
+        : 'Invalid result for resources/read: missing "contents" array',
+    )
+  }
+  const contents: ReadResourceResult["contents"] = []
+  for (const part of raw.contents) {
+    if (!isRecord(part) || typeof part.uri !== "string") {
+      throw new Error("Invalid result for resources/read: malformed content entry")
+    }
+    const base = {
+      uri: part.uri,
+      ...(typeof part.mimeType === "string" ? { mimeType: part.mimeType } : {}),
+      ...(isRecord(part._meta) ? { _meta: part._meta } : {}),
+    }
+    if (typeof part.text === "string") contents.push({ ...base, text: part.text })
+    else if (typeof part.blob === "string") contents.push({ ...base, blob: part.blob })
+    else throw new Error("Invalid result for resources/read: content entry is missing text or blob")
+  }
+  return isRecord(raw._meta) ? { _meta: raw._meta, contents } : { contents }
 }
 
 // SEP-2243 `x-mcp-header` mirroring, which the SDK applies to tool calls but does not export for other requests.
