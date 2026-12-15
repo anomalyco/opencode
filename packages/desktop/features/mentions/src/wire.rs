@@ -10,6 +10,7 @@ use opencode_kit::json::lenient::{
 };
 use opencode_kit::mention::{MentionKind, UserMention};
 pub use opencode_kit::path::{absolute, encode_path};
+use opencode_search::query::percent_encode;
 
 /// `parseSessionMention`: an id the server turns back into a session.
 pub fn session_id_ok(id: &str) -> bool {
@@ -21,12 +22,81 @@ pub fn filename(path: &str) -> &str {
     opencode_kit::path::basename(path)
 }
 
+/// Resolves `path` against `directory` using the server's path flavor so POSIX names containing
+/// `\` or `C:` stay inside `directory` rather than being misread as Windows paths.
+fn server_absolute(directory: &str, path: &str) -> String {
+    if opencode_kit::path::windows(directory) || (directory.is_empty() && opencode_kit::path::windows(path)) {
+        return absolute(directory, path);
+    }
+    if path.starts_with('/') {
+        return path.to_owned();
+    }
+    let root = directory.trim_end_matches('/');
+    if root.is_empty() { format!("/{path}") } else { format!("{root}/{path}") }
+}
+
+/// Server-flavor-aware `file://` URI encoder: handles POSIX (keeping literal `\` percent-encoded
+/// as `%5C`), Windows drive paths (`file:///C:/...`), and Windows UNC shares (`file://host/share/...`).
+fn file_uri(path: &str) -> String {
+    let bytes = path.as_bytes();
+    let is_unc = path.starts_with("\\\\") || (path.starts_with("//") && !path.starts_with("///"));
+    if is_unc {
+        let normalized = path.replace('\\', "/");
+        let rest = &normalized[2..];
+        let (host, tail) = rest.split_once('/').unwrap_or((rest, ""));
+        let mut out = format!("file://{host}");
+        if tail.is_empty() {
+            out.push('/');
+            return out;
+        }
+        for seg in tail.split('/') {
+            out.push('/');
+            out.push_str(&percent_encode(seg));
+        }
+        return out;
+    }
+    let is_drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    if is_drive {
+        let mut out = String::with_capacity(path.len() + 8);
+        out.push_str("file:///");
+        for (i, seg) in path.split(['/', '\\']).enumerate() {
+            if i > 0 {
+                out.push('/');
+            }
+            if i == 0 {
+                out.push_str(seg);
+            } else {
+                out.push_str(&percent_encode(seg));
+            }
+        }
+        return out;
+    }
+    let mut out = String::with_capacity(path.len() + 7);
+    out.push_str("file://");
+    for (i, seg) in path.split('/').enumerate() {
+        if i > 0 {
+            out.push('/');
+        }
+        out.push_str(&percent_encode(seg));
+    }
+    out
+}
+
+fn server_filename(path: &str) -> &str {
+    if opencode_kit::path::windows(path) {
+        return filename(path);
+    }
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() { "/" } else { trimmed.rsplit('/').next().unwrap_or(trimmed) }
+}
+
 /// A file's lines sent as context without a mention (`request.ts:187-196`):
 /// `file://<path>?start=<a>&end=<b>`.
 pub fn context_input(directory: &str, path: &str, start: u32, end: u32) -> FileInput {
+    let abs = server_absolute(directory, path);
     FileInput {
-        uri: format!("file://{}?start={start}&end={end}", encode_path(&absolute(directory, path))),
-        name: filename(path).to_owned(),
+        uri: format!("{}?start={start}&end={end}", file_uri(&abs)),
+        name: server_filename(&abs).to_owned(),
         mime: Some("text/plain".into()),
         ..Default::default()
     }
@@ -131,16 +201,19 @@ fn wire_resolved_inner(
         match kind {
             "agent" => out.agents.push(AgentInput { name: value.to_owned(), mention }),
             "skill" => out.skills.push(SkillInput { id: value.to_owned(), name: skill_name(value), mention }),
-            "file" => out.files.push(FileInput {
-                uri: format!("file://{}", encode_path(&absolute(directory, value))),
-                name: filename(value).to_owned(),
-                mime: Some("text/plain".into()),
-                mention,
-                ..Default::default()
-            }),
+            "file" => {
+                let abs = server_absolute(directory, value);
+                out.files.push(FileInput {
+                    uri: file_uri(&abs),
+                    name: server_filename(&abs).to_owned(),
+                    mime: Some("text/plain".into()),
+                    mention,
+                    ..Default::default()
+                });
+            }
             // A reference is its folder, named as it was picked (`composer/model.ts:190-198`).
             "reference" => out.files.push(FileInput {
-                uri: format!("file://{}", encode_path(&absolute(directory, value))),
+                uri: file_uri(&server_absolute(directory, value)),
                 name: shown.trim_start_matches('@').to_owned(),
                 mime: Some("application/x-directory".into()),
                 mention,
