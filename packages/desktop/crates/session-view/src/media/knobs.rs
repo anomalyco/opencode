@@ -27,12 +27,8 @@ pub enum Strip {
 }
 
 pub const PLACEMENT: Knob = Knob::choice("Placement", &["Under its line", "End of the reply"], 0)
-    .about("Images, video and audio a reply names. Switched on in Settings > Experimental")
+    .about("Referenced images, video and audio a reply names. Switched on in Settings > Experimental")
     .hints(&["Under the line that names each file", "All at the end of the reply"]);
-
-pub const TURN: Knob = Knob::choice("Gallery at the end of the turn", &["Off", "On"], 1)
-    .about("Show a gallery of all files the turn named above its footer")
-    .hints(&["Off", "On"]);
 
 pub const LIMIT: Knob = Knob::choice("Files shown", &["2", "3", "4", "6", "All"], 2)
     .about("Maximum files a gallery shows before folding the rest behind +N")
@@ -55,7 +51,7 @@ pub const GAP: f32 = 4.0;
 /// Tallest height a single-file gallery stands in points.
 pub const LONE_HEIGHT: f32 = 360.0;
 
-pub const GROUP: Group = Group::new("Media", "timeline", &[PLACEMENT, TURN, LIMIT, DEDUPE])
+pub const GROUP: Group = Group::new("Media", "timeline", &[PLACEMENT, LIMIT, DEDUPE])
     .under("Experimental");
 
 /// Effective runtime configuration for the media experiment.
@@ -63,7 +59,6 @@ pub const GROUP: Group = Group::new("Media", "timeline", &[PLACEMENT, TURN, LIMI
 pub struct Config {
     pub enabled: bool,
     pub placement: Placement,
-    pub turn: bool,
     pub limit: Option<usize>,
     pub dedupe: Dedupe,
     pub strip: Strip,
@@ -79,7 +74,6 @@ impl Config {
         } else {
             Placement::Line
         };
-        let turn = k.get(&TURN) > 0.5;
         let limit = match k.get(&LIMIT).round() as usize {
             0 => Some(2),
             1 => Some(3),
@@ -95,7 +89,6 @@ impl Config {
         Self {
             enabled,
             placement,
-            turn,
             limit,
             dedupe,
             strip: STRIP,
@@ -111,7 +104,6 @@ impl Config {
         if self.enabled {
             (
                 self.placement,
-                self.turn,
                 self.limit,
                 self.dedupe,
                 self.strip,

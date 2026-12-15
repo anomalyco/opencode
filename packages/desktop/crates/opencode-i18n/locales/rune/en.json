@@ -320,6 +320,8 @@
   "rune.jobs.readOnly": "This window is read-only. Relaunch without --read-only to act.",
   "rune.location.moveTo": "Move to {{name}}",
   "rune.location.noReply": "No answer from the server. The move may still finish.",
+  "rune.markdownMedia.referencedFile": "Referenced file",
+  "rune.markdownMedia.referencedFiles": "Referenced files",
   "rune.mediaTool.image": "Generate image",
   "rune.mediaTool.render.eta": "ETA ~{{seconds}}s",
   "rune.mediaTool.render.preview": "Preview window",

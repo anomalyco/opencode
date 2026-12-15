@@ -1,5 +1,5 @@
-//! Reply and turn media gallery views (`markdown-image.ts`, `turn-gallery.tsx`,
-//! `media-gallery.css`, `opencode#68464`): aspect-aware bento for images and video, audio
+//! Reply referenced-media gallery views (`markdown-image.ts`, `media-gallery.css`,
+//! `opencode#68464`): a provenance label, aspect-aware bento for images and video, audio
 //! players below it, `+N` overflow scrim button, and per-line fold toggle.
 
 use std::collections::HashMap;
@@ -14,7 +14,6 @@ use super::parse::{
     MediaTag, reply_groups, has_visible_markdown, inline_media_tag, reference_definitions,
     split_ranges,
 };
-use super::turn::TurnMediaFiles;
 use crate::TimelineHost;
 use crate::focus::FocusExt as _;
 use crate::images::markdown::MdStore;
@@ -224,6 +223,8 @@ fn toggle_button_face(p: &Pal, paths: &[String], folded: bool) -> El {
     row()
         .key("toggle")
         .self_start()
+        .shrink()
+        .min_w(0.0)
         .h(24.0)
         .px(4.0)
         .gap(4.0)
@@ -245,6 +246,27 @@ fn toggle_button_face(p: &Pal, paths: &[String], folded: bool) -> El {
                 .min_w(0.0)
                 .truncate_fade(),
         )
+}
+
+/// Files named in assistant prose are references, not generated artifacts; label the gallery
+/// so a mentioned path is never mistaken for media the assistant produced.
+#[inline(never)]
+fn gallery_header(p: &Pal, paths: &[String], toggle: El) -> El {
+    let label = if paths.len() == 1 {
+        opencode_i18n::t!("rune.markdownMedia.referencedFile")
+    } else {
+        opencode_i18n::t!("rune.markdownMedia.referencedFiles")
+    };
+    row()
+        .key("header")
+        .self_start()
+        .shrink()
+        .min_w(0.0)
+        .h(24.0)
+        .gap(6.0)
+        .center_y()
+        .child(text(label).font(UI_SMALL).color(p.muted).shrink())
+        .child(toggle)
 }
 
 #[inline(never)]
@@ -382,7 +404,7 @@ fn render_gallery_inner(
             gallery_key.to_owned(),
             sid.map(str::to_owned),
         );
-        out = out.child(toggle_btn);
+        out = out.child(gallery_header(p, paths, toggle_btn));
     }
 
     if folded {
@@ -477,7 +499,8 @@ fn render_gallery_inner(
 }
 
 /// Renders one media gallery (images + video in a bento, audio players under it), with optional
-/// fold toggle button (`show_toggle`) and `+N` overflow scrim when `cfg.limit` is exceeded.
+/// fold toggle and provenance label (`show_toggle`, for referenced files in a reply) and `+N`
+/// overflow scrim when `cfg.limit` is exceeded.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_gallery<S: TimelineHost>(
     s: &S,
@@ -721,34 +744,4 @@ pub(crate) fn reply_markdown<S: TimelineHost>(
             )
         };
     reply_markdown_inner(row_key, src, cfg, skip, indexed, &render_gal, &render_slice)
-}
-
-/// Renders the finished turn's summary media gallery above the turn footer
-/// (`TurnMediaGallery`, `packages/session-ui/src/media/turn-gallery.tsx`).
-pub(crate) fn turn_gallery<S: TimelineHost>(
-    s: &S,
-    p: &Pal,
-    session: &str,
-    media: &TurnMediaFiles,
-    cfg: &Config,
-    width: f32,
-) -> Option<El> {
-    let cfg = &Config { lookup: s.reply_index(session).is_none() && cfg.lookup, ..*cfg };
-    let scope = format!("turn:{}", media.id);
-    let gkey = format!("turn-media-{}", media.id);
-    render_gallery(
-        s,
-        p,
-        session,
-        &gkey,
-        &scope,
-        &media.paths,
-        &media.paths,
-        &media.folders,
-        cfg,
-        width,
-        false,
-        None,
-    )
-    .map(|el| el.mt(4.0).mb(12.0))
 }

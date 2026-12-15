@@ -4,7 +4,7 @@ use opencode_kit::model::{Message, Part, Transcript};
 use rune::{El, Tx, row, text};
 
 use super::super::parts::{META, reply_meta, settled_hover, sources_of};
-use super::{render_turn_media, turn_footer_info};
+use super::turn_footer_info;
 use crate::TimelineHost;
 use crate::focus::FocusExt as _;
 use crate::palette::Pal;
@@ -82,15 +82,14 @@ pub(in crate::timeline) fn sealed_row<S: TimelineHost>(
             lane = lane.child(super::status_row(s, p, &t.session, row_key, &activity, false, drawn, false, hint, false, Some(f)));
         }
     }
-    if reply.is_none() && !interrupted { return super::wrap_tail(lane, None, Vec::new()); }
+    if reply.is_none() && !interrupted { return super::wrap_tail(lane, Vec::new()); }
     let lane = lane.child(footer(s, p, t, reply, sources.as_ref(), interrupted, shown, keep_copy, tracks, mask, y));
     let plugin_footer = if s.message_footer_version() != 0 {
         turn_footer_info(t, reply.unwrap_or(anchor), true).map_or_else(Vec::new, |info| s.message_footer(p, &info))
     } else {
         Vec::new()
     };
-    let turn_media = if !interrupted { reply.and_then(|i| render_turn_media(s, p, t, i)) } else { None };
-    super::wrap_tail(lane, turn_media, plugin_footer)
+    super::wrap_tail(lane, plugin_footer)
 }
 
 /// The 20 pt Copy icon button: wired for press when `enabled`, inert placeholder while hidden so

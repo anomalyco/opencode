@@ -1,7 +1,8 @@
 //! Experimental media galleries for files named in assistant inline code
-//! (`packages/session-ui/src/media/*`, `opencode#68464`): images and video in an aspect-aware
-//! bento layout and audio as compact players, under each line or at the end of a reply, plus a
-//! turn-level summary gallery above the footer and tool-result deduplication.
+//! (`packages/session-ui/src/media/*`, `opencode#68464`): labels referenced files separately from
+//! generated artifacts, with images and video in an aspect-aware bento layout and audio as
+//! compact players, under each line or at the end of the reply that names them, plus tool-result
+//! deduplication.
 
 pub mod audio;
 pub mod bento;

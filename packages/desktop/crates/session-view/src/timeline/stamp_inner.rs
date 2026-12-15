@@ -435,7 +435,6 @@ pub(super) struct TurnTailHashInputs<'a> {
     pub(super) meta: Option<u64>,
     pub(super) hint: u64,
     pub(super) footer_ver: u64,
-    pub(super) turn_media_ver: Option<u64>,
     pub(super) working: &'a crate::working::Working,
     pub(super) knobs: &'a rune_knobs::Knobs,
 }
@@ -495,7 +494,7 @@ pub(super) fn hash_turn_tail_ver(t: &Transcript, inp: TurnTailHashInputs<'_>) ->
         (inp.lane, working_ver, inp.fade_ver, frozen.as_deref()),
         tail_geom,
         (inp.sources, inp.favicons, inp.meta),
-        (inp.hint, inp.footer_ver, footer_info, inp.turn_media_ver),
+        (inp.hint, inp.footer_ver, footer_info),
     );
     hash_content_ver(TAG_TURN_TAIL, ver)
 }

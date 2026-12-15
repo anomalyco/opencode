@@ -1,22 +1,13 @@
-//! Turn-level media aggregation and tool-result image deduplication/sizing
-//! (`packages/session-ui/src/media/turn-media.ts`, `tool-images.ts`, `opencode#68464`).
+//! Turn-level media lookup for tool-result deduplication (`packages/session-ui/src/media/turn-media.ts`,
+//! `tool-images.ts`, `opencode#68464`).
 
-use std::collections::HashMap;
 use std::ops::Range;
 
 use opencode_kit::model::{Attachment, Message, Part, Transcript};
 
 use crate::detail::{self, Detail, Placement as DetailPlacement};
 use crate::media::knobs::{Config, Dedupe};
-use crate::media::parse::{media_mention_folders, media_mentions, same_media_file};
-
-/// The media a finished turn named, for its gallery above the footer.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TurnMediaFiles {
-    pub id: String,
-    pub paths: Vec<String>,
-    pub folders: HashMap<String, String>,
-}
+use crate::media::parse::{media_mentions, same_media_file};
 
 /// Finds the assistant message slice belonging to the turn that contains message index `idx`.
 pub fn turn_range(t: &Transcript, idx: usize) -> Range<usize> {
@@ -32,19 +23,6 @@ pub fn turn_range(t: &Transcript, idx: usize) -> Range<usize> {
         .position(|m| matches!(m, Message::User { .. } | Message::Note { .. }))
         .map_or(t.messages.len(), |n| idx + n);
     from..end
-}
-
-/// Stable turn identifier (the user prompt message id, or first assistant message id).
-pub fn turn_id(t: &Transcript, idx: usize) -> &str {
-    if idx >= t.messages.len() {
-        return "";
-    }
-    t.messages[..=idx]
-        .iter()
-        .rev()
-        .find(|m| matches!(m, Message::User { .. } | Message::Note { .. }))
-        .or_else(|| t.messages.get(idx))
-        .map_or("", Message::id)
 }
 
 fn assistant_texts(messages: &[Message]) -> impl Iterator<Item = &opencode_kit::model::ProseText> {
@@ -74,18 +52,6 @@ pub fn turn_media(messages: &[Message], shown: &str, skip: &[String]) -> Vec<Str
                 continue;
             }
             out.push(path);
-        }
-    }
-    out
-}
-
-/// Where each relative file named by a turn's replies is looked for first: in the folder its
-/// first naming reply mentioned before it.
-pub fn turn_media_folders(messages: &[Message]) -> HashMap<String, String> {
-    let mut out = HashMap::new();
-    for text in assistant_texts(messages) {
-        for (file, folder_path) in text.with_str(media_mention_folders) {
-            out.entry(file).or_insert(folder_path);
         }
     }
     out
@@ -122,63 +88,6 @@ pub fn turn_tool_media(messages: &[Message], detail: Detail) -> Vec<String> {
         }
     }
     out
-}
-
-/// What a finished turn's gallery gathers: files named by the turn's replies that aren't already
-/// shown by the last reply or by visible tool calls (as `cfg.dedupe` decides).
-pub fn turn_gallery_media(
-    id: &str,
-    messages: &[Message],
-    last_text: &str,
-    cfg: &Config,
-    detail: Detail,
-) -> Option<TurnMediaFiles> {
-    gallery_for_turn(id, messages, last_text, cfg, detail, None)
-}
-
-pub(crate) fn gallery_for_turn(
-    id: &str,
-    messages: &[Message],
-    last_text: &str,
-    cfg: &Config,
-    detail: Detail,
-    index: Option<&super::index::ReplyIndex>,
-) -> Option<TurnMediaFiles> {
-    if !cfg.enabled || !cfg.turn {
-        return None;
-    }
-    let shown = if cfg.dedupe == Dedupe::Off { "" } else { last_text };
-    let skip = if cfg.dedupe == Dedupe::Tools {
-        turn_tool_media(messages, detail)
-    } else {
-        Vec::new()
-    };
-    if let Some(index) = index {
-        let mut paths: Vec<String> = Vec::new();
-        for message in messages {
-            for row in index.message(message.id()) {
-                if !shown.is_empty() && row.occurs_in(shown)
-                    || skip.iter().any(|p| same_media_file(p, &row.path))
-                    || paths.iter().any(|p| p == row.path.as_ref())
-                {
-                    continue;
-                }
-                paths.push(row.path.to_string());
-            }
-        }
-        return (!paths.is_empty()).then(|| TurnMediaFiles {
-            id: id.to_owned(), paths, folders: HashMap::new(),
-        });
-    }
-    let paths = turn_media(messages, shown, &skip);
-    if paths.is_empty() {
-        return None;
-    }
-    Some(TurnMediaFiles {
-        id: id.to_owned(),
-        paths,
-        folders: turn_media_folders(messages),
-    })
 }
 
 /// Tool call images without those already claimed by a reply of the turn (`named`).
@@ -231,21 +140,6 @@ pub(crate) fn text_media_stamp<S: crate::TimelineHost>(
         0
     };
     hash_media_stamp(s, &t.session, media_cfg, skip_len)
-}
-
-/// Memo stamp for turn-end media galleries on `RowContent::TurnFooter` / `TurnTail`.
-pub(crate) fn turn_media_stamp<S: crate::TimelineHost>(
-    s: &S,
-    t: &Transcript,
-    idx: usize,
-    media_cfg: u64,
-    detail: Detail,
-) -> u64 {
-    let last_text = crate::timeline::parts::last_reply_text(&t.messages[idx]).filter(|p| p.may_have_tick() || s.reply_index(&t.session).is_some()).map_or(std::borrow::Cow::Borrowed(""), opencode_kit::model::ProseText::as_cow);
-    let cfg = Config::read(true, s.knobs());
-    let paths = gallery_for_turn(turn_id(t, idx), &t.messages[turn_range(t, idx)], &last_text, &cfg, detail, s.reply_index(&t.session))
-        .map(|g| g.paths);
-    hash_media_stamp(s, &t.session, media_cfg, paths)
 }
 
 /// Memo stamp for tool-image deduplication on `TurnRowKind::Calls`.
