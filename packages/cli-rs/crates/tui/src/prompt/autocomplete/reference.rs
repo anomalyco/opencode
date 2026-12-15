@@ -51,17 +51,34 @@ pub fn server_file_url(path: &str) -> String {
     };
     let (host, pathname) = rest.find('/').map_or((rest, "/"), |slash| rest.split_at(slash));
     url.set_path(&escape(pathname));
-    // A file URL's `localhost` is no host.
-    if host.eq_ignore_ascii_case("localhost") {
-        return url.into();
+    let bare = url.to_string();
+    // As a file URL's `hostname` setter: the host ends at `?` or `#`, and is none where it does not parse, as with a
+    // `:` outside an IPv6 address (which `url` would take as a port), or where it is `localhost`.
+    let host = host.split(['?', '#']).next().unwrap_or_default();
+    if host.contains(':') && !(host.starts_with('[') && host.ends_with(']')) {
+        return bare;
     }
     match js::set_host(&mut url, Some(host)) {
-        // Without IDNA (deviation A10-ascii-hosts) the host stays percent-encoded, which a URL parser reads as the
-        // same name.
-        Err(js::UrlError::NonAsciiHost(_)) => format!("file://{}{}", js::encode_component(host), url.path()),
-        // A host the URL refuses, such as the `?` of `\\?\C:\…`, leaves none, as the setter does.
-        _ => url.into(),
+        Ok(()) if url.host_str() != Some("localhost") => url.into(),
+        Err(js::UrlError::NonAsciiHost(_)) => {
+            unicode_host(host).map_or(bare, |host| format!("file://{}{}", js::encode_component(&host), url.path()))
+        }
+        _ => bare,
     }
+}
+
+/// A host that is not ASCII, decoded, unless Bun's URL refuses it. Without IDNA (deviation A10-ascii-hosts) it is
+/// sent percent-encoded rather than in punycode, and a URL parser reads it as the same name.
+fn unicode_host(host: &str) -> Option<String> {
+    // Bun decodes `%` escapes only in a host that is ASCII.
+    let host = match host.is_ascii() {
+        true => js::decode_component(host)?,
+        false if host.contains('%') => return None,
+        false => host.to_owned(),
+    };
+    // WHATWG's forbidden domain code points.
+    let forbidden = |c: char| c <= ' ' || c == '\u{7f}' || "#%/:<>?@[\\]^|".contains(c);
+    (!host.contains(forbidden)).then_some(host)
 }
 
 /// The search for an `@` query: without a complete `#start(-end)` suffix, or a bare `#` while a range is typed.
@@ -350,11 +367,24 @@ mod tests {
             ("\\\\1.2.3.4\\s\\a", "file://1.2.3.4/s/a"),
             ("\\\\[::1]\\share\\a", "file://[::1]/share/a"),
             ("//host", "file://host/"),
+            // A host the setter refuses, `:` included, is none; `?` and `#` end it.
+            ("\\\\host:80\\share\\a", "file:///share/a"),
+            ("\\\\localhost:80\\share\\a", "file:///share/a"),
+            ("\\\\[::1]:80\\share\\a", "file:///share/a"),
+            ("\\\\%6Cocalhost\\share\\a", "file:///share/a"),
+            ("\\\\a#b\\share\\a", "file://a/share/a"),
+            ("\\\\höst name\\share\\a", "file:///share/a"),
+            ("\\\\bücher:80\\share\\a", "file:///share/a"),
+            ("\\\\höst@b\\share\\a", "file:///share/a"),
+            ("\\\\a%C3\\share\\a", "file:///share/a"),
+            ("\\\\ü%C3%BC\\share\\a", "file:///share/a"),
         ] {
             assert_eq!(server_file_url(path), url, "{path:?}");
         }
-        // Bun gives `xn--srvr-dpa`; without IDNA the name stays percent-encoded.
+        // Bun gives `xn--srvr-dpa` and `xn--a-eha`, and reads these as the same hosts; without IDNA the names stay
+        // percent-encoded.
         assert_eq!(server_file_url("\\\\Srvér\\share\\a.md"), "file://Srv%C3%A9r/share/a.md");
+        assert_eq!(server_file_url("\\\\a%C3%BC\\share\\a"), "file://a%C3%BC/share/a");
     }
 
     /// A server whose listing of a path `answer` gives, else `FileNotFoundError`, logging each path in `calls`.
