@@ -77,6 +77,10 @@ pub trait FindHost: opencode_kernel::AppEnv {
     fn user_markdown_enabled(&self) -> bool {
         session_view::user_markdown::enabled()
     }
+    /// Whether fenced code blocks soft-wrap in the timeline (matches `fold::view` height checks).
+    fn wrap_code_blocks(&self) -> bool {
+        false
+    }
 
     /// Mutable access to the composer's focused flag (cleared when Find opens and focuses its input).
     fn composer_focused_mut(&mut self) -> &mut bool;
