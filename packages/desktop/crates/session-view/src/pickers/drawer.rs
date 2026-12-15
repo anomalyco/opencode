@@ -1,5 +1,5 @@
-//! The pickers in a narrow window: drawers from the window's foot ([`crate::sheet`]) in place of
-//! the model dialog and the agent and effort menus.
+//! The pickers in a narrow window (and the agent picker on touch composers): drawers from the
+//! window's foot ([`crate::sheet`]) in place of the model dialog and the agent and effort menus.
 //!
 //! - **Models** (`ModelSelectorDrawer`, `select-dialog.tsx:309-471`, the narrow `ModelList`):
 //!   Search models on the base surface, each provider's models as Settings › Models draws a
