@@ -378,8 +378,9 @@ pub fn settle<S: TimelineHost>(s: &S, tx: &mut Tx) {
 /// The open timeline's place a settle must keep: its session, its first row showing and where.
 /// A place read again within a point of the one kept last is that one, so holding it twice puts
 /// it on the same pixel (the drawn rect it's read from is snapped to pixels; the offset isn't).
+/// It reads the timeline on screen, which while a cold session opens is still the outgoing one.
 pub fn held<S: TimelineHost>(s: &S) -> Option<(String, String, f32)> {
-    let id = s.active_session_id()?;
+    let id = s.displayed_session_id()?;
     let (row, at) = s.ends().place(id)?;
     let mut last = s.ends().held.borrow_mut();
     let at = match last.get(id) {
