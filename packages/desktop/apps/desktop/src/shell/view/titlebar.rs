@@ -119,6 +119,7 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
             // the routed session; memoizing it pauses tracked reads so `toggle_button`'s
             // `current_tab()` never poisons `"titlebar"` with `&*s.route` on Side Tabs / Inbox switches.
             let toggle_ver = (
+                sidebar::at_end(s),
                 (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
                 opencode_i18n::locale().id(),
                 crate::keymap::overrides::version(),

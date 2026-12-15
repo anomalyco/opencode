@@ -52,6 +52,7 @@ pub enum Bind {
     SettingsWindow,
     Home,
     Sidebar,
+    SidebarMove,
     SideToggle,
     OpenProject,
     SelectProject,
@@ -195,6 +196,7 @@ fn table() -> Vec<Binding> {
         // `titlebar.tsx`: Windows and Linux keep Ctrl+B for Move to background.
         row(Home, "home.toggle", key!("home.title"), General, on("mod+b").on(Windows, "alt+home").on(Linux, "alt+home")),
         row(Sidebar, "sidebar.toggle", key!("command.sidebar.toggle"), General, on("mod+shift+b")),
+        row(SidebarMove, "sidebar.move", key!("ui.sessionReviewV2.sidebarPosition"), General, on("mod+alt+shift+b")),
         // ⌥⌘B is Ctrl+Alt+B off macOS, the Browser's launcher; there only `review.toggle`'s chord.
         row(SideToggle, "review.toggle", key!("command.review.toggle"), Session, on("mod+alt+b, mod+shift+r").on(Windows, "mod+shift+r").on(Linux, "mod+shift+r")),
         // ⌘O opens Quick Open; Open project keeps it inside the project dialog and picker, where

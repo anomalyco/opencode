@@ -50,7 +50,7 @@ mod window_slots;
 pub(crate) use chrome::*;
 pub(crate) use palette_sync::{WindowPalette, sync_window_palette};
 use regions::{
-    automations_region, draft_region, home_region, pin_to_main, project_servers_stamp,
+    automations_region, draft_region, home_region, project_servers_stamp,
     settings_region, shell_region_stamp, sidebar_region,
 };
 pub(crate) use settings_window::window_title as settings_window_title;
@@ -493,6 +493,7 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     // its content sits on the pixel below where its own position would round. What Desktop puts
     // in `<main>` snaps against it here too.
     let main_x = match sidebar_drag {
+        _ if sidebar::at_end(s) => 0.0,
         sidebar::Resize::Dragging(from) if open => from,
         _ => s.sidebar_shown_w(),
     };
@@ -566,20 +567,16 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     } else {
         surface(page)
     };
-    // Ground comes from `zoom`, leaving `root` transparent at `0..chrome().row_h` so the
+    // Ground comes from `zoom`, leaving the window transparent at `0..chrome().row_h` so the
     // full-width `titlebar-band` and `drag-inset` pinned on `window-body` stay visible above both
     // `window-main` and `plugin-window-right` (keeping native caption buttons on the true top-right
     // edge without reserving dead space mid-window).
-    let root = row().key("window").role("window").w_full().h_full();
-    let mut root = root
-        // The hover peek's zones only listen for the pointer, which reaches them under anything:
-        // under the sidebar and the page, a right-click lands on the row under the pointer
-        // rather than on them, and its menu opens.
-        .children(sidebar::peek(s))
-        .child(sidebar_region(s, p))
+    // The workspace owns all panel-relative pins, so the split, review toggle and bottom
+    // dock follow its live bounds on either side of the sessions list.
+    let mut workspace = row().key("workspace").grow(1.0).shrink().min_w(0.0).h_full()
         // Toggle review comes next, before the page (`screen.tsx`: its `z-30` row ahead of the
         // chat panel), and paints over the page and the panels after it.
-        // It is drawn at the window's level over the session header's slot, and Desktop's is inside the
+        // It is drawn at the workspace level over the session header's slot, and Desktop's is inside the
         // header (`message-timeline.tsx:644`), inside the timeline's scroll bar hover target: the
         // pointer on it shows the timeline's thumb, as the pointer on the header does.
         .children(crate::panels::view::side_toggle(s, p).map(|toggle| {
@@ -604,25 +601,26 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
             col().key("main-content").grow(1.0).min_w(0.0).h_full().paint_contained(main).child(panel).child(bottom_spacer)
         })
         .child(crate::panels::view::side_region(s, p, win_w, bottom_reserve, main, cx));
-    let live_main_w = open && sidebar_dragging && measured_w > 0.0;
     if let Some(dock) = dock {
         // Keep pin/motion/paint_contained on a thin wrapper so `bottom-dock`'s `region_with`
         // placeholder stays unmodified for Rune's `same_root_el` flattened-node reuse.
         let wrap = col().key("bottom-dock-wrap").motion(crate::panels::view::SIDE_SPRING).paint_contained(main).child(dock);
-        root = root.child(pin_to_main(s, wrap, live_main_w, measured_w, w, None, 0.0));
+        workspace = workspace.child(wrap.pin(Some(0.0), None, Some(0.0), Some(0.0)));
     }
     // A plugin's cover over a tab whose server isn't ready (`PluginServerCover`): the whole main
     // area from under the titlebar row (`<main>`, not the panels' inset in it), the page and its
     // panels mounted under it.
     if let Some(cover) = cover {
-        let cover = pin_to_main(s, cover, live_main_w, measured_w, w, Some(chrome().main_top()), chrome().foot());
-        root = root.child(cover.paint_contained(main));
-    }
-    if open {
-        root = root.child(resize_handle(s, w));
+        let cover = cover.pin(Some(0.0), Some(chrome().main_top()), Some(0.0), Some(chrome().foot()));
+        workspace = workspace.child(cover.paint_contained(main));
     }
     if let Some(handle) = crate::panels::view::resize_handle(s, p, win_w) {
-        root = root.child(handle);
+        workspace = workspace.child(handle);
+    }
+    let root = row().key("window").role("window").w_full().h_full();
+    let mut root = sidebar::with_workspace(s, p, root, workspace);
+    if open {
+        root = root.child(resize_handle(s, w));
     }
     // Without a titlebar row, the toggle rides the sidebar header's line (`sidebar-toggle.tsx`).
     if side_tabs && chrome().sidebar_header() {

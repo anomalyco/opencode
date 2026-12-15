@@ -10,7 +10,7 @@ use opencode_i18n::t;
 const EDGE_TOP: f32 = 56.0;
 pub(super) const CORRIDOR: f32 = 15.0;
 
-/// How far in from the window's start the pointer must be for the sidebar to peek. Desktop's
+/// How far in from the sidebar edge the pointer must be for the sidebar to peek. Desktop's
 /// 24 (its 8pt gutter and 16 more) caught passes to the panel's first column.
 const PEEK_EDGE: f32 = 6.0;
 /// How long the pointer rests there first (Desktop's 40 ms).
@@ -22,7 +22,7 @@ pub const PEEK_OUT: f32 = 0.13;
 pub const PEEK_SHADOW: f32 = 1.8;
 pub const PEEK_SHADOW_BLUR: f32 = 28.0;
 
-/// The hover peek's two zones (`sidebar-peek.ts`): resting at the window's start edge slides
+/// The hover peek's two zones (`sidebar-peek.ts`): resting at the sidebar edge slides
 /// the closed sidebar out over the panel (see `sidebar`), and straying past the corridor over
 /// it and the toggle sends it back. They only read where the pointer is, never taking a press,
 /// and stay mounted with the sidebar, open or closed, so neither misses an enter or a leave. The
@@ -33,9 +33,10 @@ pub(crate) fn peek(s: &App) -> Vec<El> {
         return vec![];
     }
     let chrome = chrome();
-    let edge = el()
+    let end = at_end(s);
+    let zone = |top| el().pin((!end).then_some(0.0), Some(top), end.then_some(0.0), Some(0.0));
+    let edge = zone(chrome.top() + EDGE_TOP)
         .key("peek-edge")
-        .pin(Some(0.0), Some(chrome.top() + EDGE_TOP), None, Some(0.0))
         .w(PEEK_EDGE)
         .on_hover_change(|s: &mut App, inside, tx: &mut Tx| {
             tx.live_only();
@@ -43,9 +44,8 @@ pub(crate) fn peek(s: &App) -> Vec<El> {
             s.queue_peek(PeekEvent::Edge { inside, can_peek, held: held(s) }, tx);
         });
     let corridor_w = surface_width(s) + CORRIDOR;
-    let mut corridor = el()
+    let mut corridor = zone(chrome.row_h)
         .key("peek-corridor")
-        .pin(Some(0.0), Some(chrome.row_h), None, Some(0.0))
         .w(corridor_w)
         .on_hover_change(|s: &mut App, inside, tx: &mut Tx| {
             tx.live_only();
@@ -112,9 +112,15 @@ pub(crate) fn toggle_button(s: &App, p: &Pal, open: bool, handoff: bool) -> El {
         .hover(p.hover)
         .press(p.pressed)
         .hover_motion(INSTANT, INSTANT)
+        .on_secondary_press(menu::position)
         .on_press(|s: &mut App, tx: &mut Tx| {
             s.toggle_sidebar(tx);
         });
+    let (outline_icon, full_icon) = if at_end(s) {
+        (&ic::LAYOUT_RIGHT, &ic::LAYOUT_RIGHT_FULL)
+    } else {
+        (&ic::LAYOUT_LEFT, &ic::LAYOUT_LEFT_FULL)
+    };
     if handoff {
         let outline = el()
             .key("outline")
@@ -122,10 +128,10 @@ pub(crate) fn toggle_button(s: &App, p: &Pal, open: bool, handoff: bool) -> El {
             .size(16.0, 16.0)
             .opacity(if open { 0.0 } else { 1.0 })
             .opacity_motion(SIDEBAR_SPRING)
-            .child(icon(&ic::LAYOUT_LEFT, 16.0).color(p.icon_muted).mirror_in_rtl())
+            .child(icon(outline_icon, 16.0).color(p.icon_muted).mirror_in_rtl())
             .children(unread.then(|| badge(16.0 - ring / 2.0 - 1.0, -ring / 2.0 + 1.0, p.bg_base)));
         b.child(
-            icon(&ic::LAYOUT_LEFT_FULL, 16.0)
+            icon(full_icon, 16.0)
                 .color(p.icon_muted)
                 .mirror_in_rtl()
                 .absolute(6.0, 6.0)
@@ -135,7 +141,7 @@ pub(crate) fn toggle_button(s: &App, p: &Pal, open: bool, handoff: bool) -> El {
         .child(outline)
     } else {
         b.child(
-            icon(if open { &ic::LAYOUT_LEFT_FULL } else { &ic::LAYOUT_LEFT }, 16.0)
+            icon(if open { full_icon } else { outline_icon }, 16.0)
                 .color(p.icon_muted)
                 .mirror_in_rtl()
                 .absolute(6.0, 6.0),
@@ -152,6 +158,12 @@ pub(crate) fn toggle_button(s: &App, p: &Pal, open: bool, handoff: bool) -> El {
 /// One toggle that reads as the header's and the collapsed one: it rides the sidebar's edge
 /// to the collapsed spot past the traffic lights while its glyph turns (`sidebar-toggle.tsx`).
 pub(crate) fn sidebar_toggle(s: &App, p: &Pal, open: bool, w: f32) -> El {
+    // On the opposite edge keep the toggle by the window controls rather than flying
+    // across the whole workspace or colliding with the review toggle.
+    if at_end(s) {
+        let (x, y) = chrome().toggle_at(false, w);
+        return toggle_button(s, p, open, true).absolute(x, y).frame_motion(INSTANT);
+    }
     let drag = *s.gestures.sidebar_drag;
     let mut toggle = if docked_flight(s) {
         // Keep the layout anchor fixed across reversals. The offset and aside width
@@ -162,7 +174,7 @@ pub(crate) fn sidebar_toggle(s: &App, p: &Pal, open: bool, w: f32) -> El {
             .live_offset(lv.toggle_offset.smooth(SIDEBAR_SPRING))
     } else if open && let Resize::Dragging(from) = drag {
         let (x, y) = chrome().toggle_at(open, from);
-        let dx = sidebar_direction().apply(w - from);
+        let dx = sidebar_direction(s).apply(w - from);
         let lv = s.kernel.slots.untracked(&SIDEBAR_LIVE);
         lv.toggle_offset.snap([dx, 0.0]);
         toggle_button(s, p, open, true).absolute(x, y).live_offset(&lv.toggle_offset).motion(SIDEBAR_SPRING)
@@ -186,14 +198,14 @@ pub(crate) fn collapsed_width(s: &App) -> f32 {
     if chrome().collapsed_slot() == 0.0 {
         0.0
     } else {
-        let open = *s.sidebar_open || !s.shows_sidebar();
+        let open = !s.shows_sidebar() || (!at_end(s) && *s.sidebar_open);
         chrome().toggle_space(open)
     }
 }
 
 pub(crate) fn collapsed_slot(s: &App) -> El {
     let slot = el().key("toggle-space").w(collapsed_width(s)).h(28.0).motion(SIDEBAR_SPRING);
-    if chrome().sidebar_header() && docked_flight(s) {
+    if chrome().sidebar_header() && !at_end(s) && docked_flight(s) {
         let lv = s.kernel.slots.untracked(&SIDEBAR_LIVE);
         slot.live_width(lv.space_w.smooth(SIDEBAR_SPRING))
     } else {

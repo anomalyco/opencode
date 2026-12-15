@@ -13,7 +13,7 @@ use rune::{El, Family, Link, LinkPaint, Span, TextEdit, TextStyle, Tx, col, el, 
 use super::{BODY, header, page, select, select_some, text_field, text_field_with_commit};
 use crate::host::SettingsHost;
 use crate::preferences::{self, ChoiceCurrent, ChoiceWrite, PreferenceKey, PreferencePage, PreferenceRow, RowDescription, map_options};
-use crate::types::{CODE_FONTS, Font, ReduceMotion, Renderer, RendererOverride, Scheme, TERMINAL_FONTS, TextRenderer, UI_FONTS, ZOOM_LEVELS};
+use crate::types::{CODE_FONTS, Font, ReduceMotion, Renderer, RendererOverride, Scheme, SidebarSide, TERMINAL_FONTS, TextRenderer, UI_FONTS, ZOOM_LEVELS};
 use crate::{Settings, list, setting, setting_with};
 
 /// Desktop's defaults, shown as each field's placeholder (`sansDefault`, `monoDefault`,
@@ -211,6 +211,17 @@ const COLOR_SCHEME: PreferenceRow = PreferenceRow::select(
 .keywords("dark mode light mode system")
 .omit_search_description();
 
+const SIDEBAR_SIDE: PreferenceRow = PreferenceRow::select(
+    PreferencePage::Appearance,
+    PreferenceKey::new("settings-sidebar-side", "settings-sidebar-side-select"),
+    key!("ui.sessionReviewV2.sidebarPosition"),
+    RowDescription::None,
+    |_| map_options(&SidebarSide::ALL, SidebarSide::name, |side| side.physical().label()),
+    ChoiceCurrent::Static(|s| s.sidebar_side.name()),
+    ChoiceWrite::Setting(|s, id| s.sidebar_side = SidebarSide::parse(Some(id))),
+)
+.keywords("sessions navigation sidebar position left right side tabs inbox");
+
 const REDUCE_MOTION: PreferenceRow = PreferenceRow::select(
     PreferencePage::Appearance,
     PreferenceKey::new("settings-reduce-motion", "settings-reduce-motion-select"),
@@ -234,7 +245,7 @@ const SMOOTH_TIMELINE: PreferenceRow = PreferenceRow::switch(
 .read_host(|host| host.settings().effective_smooth_timeline(host.is_settled_software()))
 .keywords("motion animation pending working queue steer tray delivery");
 
-pub(crate) const PREFERENCES: &[PreferenceRow] = &[COLOR_SCHEME, REDUCE_MOTION, SMOOTH_TIMELINE];
+pub(crate) const PREFERENCES: &[PreferenceRow] = &[COLOR_SCHEME, SIDEBAR_SIDE, REDUCE_MOTION, SMOOTH_TIMELINE];
 
 fn pick_text_renderer(s: &mut dyn SettingsHost, id: &str, _tx: &mut Tx) {
     s.set_text_renderer(TextRenderer::parse(Some(id)));
@@ -296,6 +307,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
                 true,
             ),
         ),
+        preferences::render_row(s, p, &SIDEBAR_SIDE),
         (
             "settings-ui-font",
             setting(

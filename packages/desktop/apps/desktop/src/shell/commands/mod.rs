@@ -296,6 +296,12 @@ pub fn register_shell_commands(b: &mut KernelBuilder<App>) {
             .when(has_sidebar),
     );
     b.add_command(
+        CommandEntry::<App>::from_key("sidebar.move", opencode_i18n::key!("ui.sessionReviewV2.sidebarPosition"), order::SIDEBAR_MOVE, App::move_sidebar)
+            .titled(|s| s.move_sidebar_label().into())
+            .bind_id(Bind::SidebarMove.id())
+            .when(has_sidebar),
+    );
+    b.add_command(
         CommandEntry::<App>::from_key("config.reload", opencode_i18n::key!("command.config.reload"), order::RELOAD, reload)
             .describe(opencode_i18n::key!("command.config.reload.description"))
             .slash("reload")

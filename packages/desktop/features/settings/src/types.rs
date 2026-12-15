@@ -54,6 +54,24 @@ named_enum! {
     } default Horizontal
 }
 
+named_enum! {
+    /// Store a logical edge like the review tree; show its physical side in Appearance.
+    SidebarSide {
+        Start => "start", "ui.sessionReviewV2.sidebarPosition.left",
+        End => "end", "ui.sessionReviewV2.sidebarPosition.right",
+    } default Start
+}
+
+impl SidebarSide {
+    pub fn opposite(self) -> Self {
+        match self { Self::Start => Self::End, Self::End => Self::Start }
+    }
+
+    pub fn physical(self) -> Self {
+        if opencode_i18n::direction() == opencode_i18n::Direction::Rtl { self.opposite() } else { self }
+    }
+}
+
 impl TabLayout {
     /// Side tabs and Inbox have a sidebar; top tabs have none, so ⇧⌘B does nothing there.
     pub fn has_sidebar(self) -> bool {

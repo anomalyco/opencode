@@ -38,7 +38,7 @@ pub use jobs::{SettingsJob, SettingsReply, SettingsRequest, apply_reply, execute
 pub use preferences::{PreferenceKey, PreferenceRow};
 pub use prefs::{BackgroundActivity, Choice, FileLinks, FollowUp, Navigation, Organize, QuestionSubmitKey, SOUNDS, Sounds, StartIn, TabGrouping, TimelineWidth, TitlebarPosition, Worktree};
 pub use types::{
-    CODE_FONTS, DockPlacement, FONT_SIZE_DEFAULT, FONT_SIZE_MAX, FONT_SIZE_MIN, Font, NotifyKind, NotifyKinds, ReduceMotion, Renderer, RendererOverride, Scheme, TERMINAL_FONTS, TabLayout,
+    CODE_FONTS, DockPlacement, FONT_SIZE_DEFAULT, FONT_SIZE_MAX, FONT_SIZE_MIN, Font, NotifyKind, NotifyKinds, ReduceMotion, Renderer, RendererOverride, Scheme, SidebarSide, TERMINAL_FONTS, TabLayout,
     TerminalMarkShell, TextRenderer, UI_FONTS, ZOOM_LEVELS, ZOOM_MAX, ZOOM_MIN, clamp_font_size, css_family, custom_name, font_index, step_zoom,
 };
 
@@ -97,6 +97,7 @@ pub struct Settings {
     /// Desktop's Interface layout (`appearance.tabLayout`): top tabs unless changed. The shell
     /// renders [`Settings::effective_tab_layout`].
     pub tab_layout: TabLayout,
+    pub sidebar_side: SidebarSide,
     /// The navigation prototype's Tabs or List (`appearance.navigation`, #64668).
     pub navigation: Navigation,
     /// The navigation prototype's Group tabs (`appearance.tabGrouping`, anomalyco/opencode#66350).
@@ -230,6 +231,7 @@ impl Default for Settings {
             font_size: FONT_SIZE_DEFAULT,
             record_glitches: true,
             tab_layout: TabLayout::default(),
+            sidebar_side: SidebarSide::default(),
             navigation: Navigation::default(),
             tab_grouping: TabGrouping::default(),
             shared_side_panel: false,
@@ -336,6 +338,7 @@ impl Settings {
         m.insert("fontSize".into(), json!(self.font_size.clamp(FONT_SIZE_MIN, FONT_SIZE_MAX)));
         m.insert("developer".into(), json!({ "rewind": self.record_glitches }));
         m.insert("tabLayout".into(), json!(self.tab_layout.name()));
+        m.insert("sessionSidebarSide".into(), json!(self.sidebar_side.name()));
         m.insert("navigation".into(), json!(self.navigation.name()));
         m.insert("tabGrouping".into(), json!(self.tab_grouping.name()));
         m.insert("sharedSidePanel".into(), json!(self.shared_side_panel));
@@ -400,6 +403,7 @@ impl Settings {
                 .map_or(FONT_SIZE_DEFAULT, clamp_font_size),
             record_glitches: v["developer"]["rewind"].as_bool().unwrap_or(true),
             tab_layout: TabLayout::parse(appearance_or("tabLayout")),
+            sidebar_side: SidebarSide::parse(v["sessionSidebarSide"].as_str()),
             navigation: Navigation::parse(appearance_or("navigation")),
             tab_grouping: TabGrouping::parse(appearance_or("tabGrouping")),
             shared_side_panel: v["sharedSidePanel"].as_bool().unwrap_or(false),

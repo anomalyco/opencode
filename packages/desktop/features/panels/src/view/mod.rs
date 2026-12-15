@@ -185,7 +185,8 @@ pub fn resize_handle<H: PanelsHost + 'static>(host: &H, _p: &Pal, zoomed_w: f32)
     if side_w <= 0.0 {
         return estimate;
     }
-    let exact_x = (zoomed_w - side_w - 16.0).max(0.0);
+    // The grip is pinned inside the workspace, which excludes the session sidebar on either edge.
+    let exact_x = (zoomed_w - host.sidebar_shown_w() - side_w - 16.0).max(0.0);
     // Hold the invisible captured handle's laid-out `x` steady while a horizontal drag runs via
     // `El::live_width` + `Tx::live_only()` so debug `live_only` verification sees matching rects;
     // lands on the exact new edge on `Phase::Up`.
