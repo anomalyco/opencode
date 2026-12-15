@@ -14,6 +14,12 @@ use rune_theme_opencode::icons as ic;
 
 use super::{ProjectSwitcherHost, RowKind, StepMode, SwitcherRow, active, branches, rows, servers};
 
+static DASHED_SQUARE: rune::Icon = rune::Icon {
+    name: "dashed-square",
+    view: 16.0,
+    body: r#"<path d="M4 2.5H2.5V4 M6.5 2.5H9.5 M12 2.5H13.5V4 M13.5 6.5V9.5 M13.5 12V13.5H12 M9.5 13.5H6.5 M4 13.5H2.5V12 M2.5 9.5V6.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
 /// The dialog (`<Dialog size="large" fit>`, `new-session/location/dialog.tsx`): large, on bg-base
 /// with `--v2-elevation-overlay` and 12 pt corners, as tall as it needs up to the size's height,
 /// growing down from the size's top edge. The search field (28 tall, transparent, the placeholder
@@ -213,7 +219,7 @@ fn row_main(s: &dyn ProjectSwitcherHost, p: &Pal, r: &SwitcherRow, q: &str, w: f
             .child(icon(&ic::MENU, 16.0).color(p.icon_muted))
             .child(title.shrink().min_w(0.0))
             .child(text(count.to_string()).font(UI.features("\"tnum\"")).color(p.faint)),
-        RowKind::NoProject => main.child(icon(&ic::CLOSE, 16.0).color(p.icon_muted)).child(title.shrink().min_w(0.0)),
+        RowKind::NoProject => main.child(icon(&DASHED_SQUARE, 16.0).color(p.icon_muted)).child(title.shrink().min_w(0.0)),
         RowKind::Add => main.child(icon(&ic::PLUS, 16.0).color(p.icon_muted)).child(title.shrink().min_w(0.0)),
     }
 }
