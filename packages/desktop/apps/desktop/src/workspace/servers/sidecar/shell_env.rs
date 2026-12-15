@@ -217,13 +217,6 @@ fn resolve_user_shell(env_shell: Option<&str>, login_shell: Option<&str>) -> Str
 }
 
 #[cfg(unix)]
-fn is_nushell(shell: &str) -> bool {
-    let name = Path::new(shell).file_name().and_then(|n| n.to_str()).unwrap_or("").to_ascii_lowercase();
-    let raw = shell.to_ascii_lowercase();
-    name == "nu" || name == "nu.exe" || raw.ends_with("\\nu.exe")
-}
-
-#[cfg(unix)]
 fn parse_shell_env(out: &[u8]) -> BTreeMap<String, String> {
     let mut env = BTreeMap::new();
     for entry in String::from_utf8_lossy(out).split('\0') {
@@ -315,9 +308,6 @@ fn load_unix_shell_env() -> Option<BTreeMap<String, String>> {
     let env_shell = std::env::var_os("SHELL").and_then(|s| s.into_string().ok());
     let login = super::process::login_shell();
     let shell = resolve_user_shell(env_shell.as_deref(), login.as_deref());
-    if is_nushell(&shell) {
-        return None;
-    }
     match probe_shell(&shell, "-il") {
         Probe::Loaded(env) => Some(env),
         Probe::Timeout => None,
