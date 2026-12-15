@@ -4,11 +4,12 @@
 //! each shows and does itself: its view, plugins, notifications and sounds (each claimed
 //! once per event, [`Claim`]), its own sends and stops.
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use opencode_kit::client::{Incoming, Request};
+use opencode_kit::client::{Incoming, Request, StreamDelta, StreamStep};
 use opencode_kit::model::Transcript;
 use rune::Tx;
 use serde_json::Value;
@@ -24,7 +25,7 @@ pub mod stream;
 mod tool_progress;
 
 pub(crate) use edits::TranscriptEdits;
-pub(crate) use tool_progress::{RawPreparedTool, RawToolProgress};
+pub(crate) use tool_progress::{EventDataWants, RawPreparedTool, RawToolProgress};
 #[cfg(feature = "perf-monitor")]
 pub(crate) use tool_progress::rc_heard_bytes;
 
@@ -50,13 +51,21 @@ pub(crate) enum TailChange {
 pub(crate) static TAIL_CHANGE: opencode_kernel::Slot<TailChange> = opencode_kernel::Slot::new();
 
 pub struct StreamEvent {
-    pub ty: String,
+    pub ty: Cow<'static, str>,
+    pub session_id: Box<str>,
+    pub hub_at: Option<rune::time::Instant>,
     pub data: Arc<Value>,
     /// Deferred raw `session.tool.progress` payload materialized lazily only on windows that listen.
     pub raw_progress: Option<Box<RawToolProgress>>,
     /// Deferred lossless `session.tool.{called,success,failed}` wire payload materialized lazily
     /// only on windows where a running/dormant plugin or fixture recorder listens.
     pub prepared_tool: Option<Box<RawPreparedTool>>,
+    /// Deferred zero-DOM `session.text.delta` / `session.reasoning.delta` payload materialized
+    /// lazily only on windows where a running/dormant plugin or fixture recorder listens.
+    pub raw_delta: Option<Box<StreamDelta>>,
+    /// Deferred zero-DOM `session.step.streamed` payload materialized lazily only on windows where
+    /// a running/dormant plugin or fixture recorder listens.
+    pub raw_step: Option<Box<StreamStep>>,
     pub done: Done,
     /// The notification and the sound the event calls for, which one window posts or plays.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -168,21 +177,16 @@ fn reply_request_id<'a>(ty: &str, data: &'a Value) -> &'a str {
 impl App {
     /// A stream message into the server's copy for this window alone (fixtures, direct replies).
     pub(crate) fn apply_shared(&mut self, m: Incoming) -> Heard {
-        let keep_meta = self.wants_tool_progress_meta();
-        let keep_tool_data = self.wants_tool_event_data();
-        self.apply_shared_for_peer(m, keep_meta, keep_tool_data)
+        let keep = self.event_data_wants_cached();
+        self.apply_shared_for_peer(m, keep)
     }
 
-    /// A stream message into the server's copy, once (`windows::peer::heard`), keeping raw
-    /// `session.tool.progress` metadata when `keep_tool_progress_meta` is true and lossless tool
-    /// event wire data when `keep_tool_event_data` is true for any peer window.
-    pub(crate) fn apply_shared_for_peer(
-        &mut self,
-        m: Incoming,
-        keep_tool_progress_meta: bool,
-        keep_tool_event_data: bool,
-    ) -> Heard {
+    /// A stream message into the server's copy, once (`windows::peer::heard`), retaining compact
+    /// deferred payloads for zero-DOM events only when at least one peer window listens.
+    pub(crate) fn apply_shared_for_peer(&mut self, m: Incoming, keep: EventDataWants) -> Heard {
         match m {
+            Incoming::Delta(delta) => self.apply_delta_shared(delta, keep.delta_data),
+            Incoming::StepStreamed(step) => self.apply_step_streamed_shared(step, keep.step_data),
             Incoming::ToolProgress {
                 session_id,
                 assistant_message_id,
@@ -197,19 +201,27 @@ impl App {
                 location,
                 raw_metadata,
                 prepared,
-                keep_tool_progress_meta,
+                keep.tool_progress_meta,
             ),
-            Incoming::ToolEvent(ev) => self.apply_tool_event_shared(ev, keep_tool_event_data),
+            Incoming::ToolEvent(ev) => self.apply_tool_event_shared(ev, keep.tool_event_data),
             Incoming::Event { ty, mut data } => {
                 let done = self.apply_event_shared(&ty, &data);
                 if ty == "session.tool.progress" {
-                    tool_progress::strip_tool_progress_metadata(&mut data, keep_tool_progress_meta);
+                    tool_progress::strip_tool_progress_metadata(&mut data, keep.tool_progress_meta);
                 }
+                let session_id = Box::from(data["sessionID"].as_str().unwrap_or(""));
+                let hub_at = (ty == "session.text.delta")
+                    .then(|| opencode_kit::client::heard_at(&data))
+                    .flatten();
                 Heard::Event(StreamEvent {
-                    ty,
+                    ty: Cow::Owned(ty),
+                    session_id,
+                    hub_at,
                     data: Arc::new(data),
                     raw_progress: None,
                     prepared_tool: None,
+                    raw_delta: None,
+                    raw_step: None,
                     done,
                     notice: Cell::default(),
                     sound: Cell::default(),
@@ -258,7 +270,13 @@ impl App {
     fn apply_event_shared(&mut self, ty: &str, data: &Value) -> Done {
         let sid = data["sessionID"].as_str().unwrap_or("");
         let now = *self.now_ms;
-        if matches!(ty, "session.text.delta" | "session.reasoning.delta" | "session.tool.progress") {
+        if matches!(
+            ty,
+            "session.text.delta"
+                | "session.reasoning.delta"
+                | "session.step.streamed"
+                | "session.tool.progress"
+        ) {
             let (transcript, child_summary) = self.apply_transcript_event(ty, data, sid, now);
             return Done { transcript, child_summary, ..Done::default() };
         }

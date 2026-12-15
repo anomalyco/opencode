@@ -305,21 +305,7 @@ impl SseLineBuffer {
     }
 }
 
-/// Hot SSE delta stream kind decoded without a `serde_json::Value` DOM.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::client) enum DeltaKind {
-    Text,
-    Reasoning,
-}
-
-impl DeltaKind {
-    pub(in crate::client) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Text => "session.text.delta",
-            Self::Reasoning => "session.reasoning.delta",
-        }
-    }
-}
+pub(in crate::client) use crate::client::DeltaKind;
 
 /// Zero-DOM borrowed representation of top-level `"location"` (`packages/schema/src/location.ts`).
 pub(in crate::client) struct BorrowedLocation<'a> {

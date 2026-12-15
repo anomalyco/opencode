@@ -14,20 +14,18 @@ use crate::{App, Route, Source, servers};
 
 impl App {
     pub(crate) fn react_live(&mut self, e: &StreamEvent, tx: &mut Tx) -> bool {
-        let ty = e.ty.as_str();
+        let ty = e.ty.as_ref();
+        let id = e.session_id.as_ref();
         // Promote a pending start as soon as the server emits any event for its session ID
         // (or roll it back quietly if the server deleted it).
         let mut promoted = false;
-        if ty.starts_with("session.")
-            && let Some(id) = e.data["sessionID"].as_str()
-            && !id.is_empty()
-        {
+        if ty.starts_with("session.") && !id.is_empty() {
             promoted = self.note_start_event(ty, id, tx);
         }
         if tx.window_visible()
             && !crate::incoming::alerts_held(self)
             && !matches!(self.kernel.slots.untracked(&TAIL_CHANGE), TailChange::Page)
-            && let Some(id) = e.data["sessionID"].as_str()
+            && !id.is_empty()
             && self.showing_here(id)
         {
             // Opt Smooth timeline commits into motion when they open the queued-prompt tray, start
@@ -177,8 +175,8 @@ impl App {
         e: &StreamEvent,
         #[cfg_attr(target_arch = "wasm32", allow(unused_mut))] mut tx: Option<&mut Tx>,
     ) -> bool {
-        let (ty, data, done) = (e.ty.as_str(), e.data.as_ref(), &e.done);
-        let sid = data["sessionID"].as_str().unwrap_or("");
+        let (ty, data, done) = (e.ty.as_ref(), e.data.as_ref(), &e.done);
+        let sid = e.session_id.as_ref();
         if let Some(raw) = e.raw_progress.as_deref() {
             if self.wants_tool_progress_meta()
                 && let Some(full) = raw.materialize_data(sid)
@@ -192,7 +190,9 @@ impl App {
             }
         } else if let Some(prepared) = e.prepared_tool.as_deref() {
             let is_fixture = matches!(rune::Tracked::untracked(&self.source), Source::Fixture);
-            if (is_fixture || crate::plugin_host::wants_event_for_active_server(self, ty))
+            if (is_fixture
+                || (self.wants_tool_event_data()
+                    && crate::plugin_host::wants_event_for_active_server(self, ty)))
                 && let Some(full) = prepared.materialize_full_data()
             {
                 let full_arc = Arc::new(full);
@@ -202,7 +202,30 @@ impl App {
                 crate::plugin_host::server_event(self, ty, &full_arc);
                 crate::plugin_host::drop_arc_value_off_ui(full_arc);
             }
-        } else {
+        } else if let Some(raw) = e.raw_delta.as_deref() {
+            let is_fixture = matches!(rune::Tracked::untracked(&self.source), Source::Fixture);
+            if is_fixture
+                || (self.wants_delta_data()
+                    && crate::plugin_host::wants_event_for_active_server(self, ty))
+            {
+                let full_arc = Arc::new(raw.to_value());
+                if is_fixture {
+                    self.fixture_run.served.record(ty, &full_arc);
+                }
+                crate::plugin_host::server_event(self, ty, &full_arc);
+                crate::plugin_host::drop_arc_value_off_ui(full_arc);
+            }
+        } else if let Some(raw) = e.raw_step.as_deref() {
+            let is_fixture = matches!(rune::Tracked::untracked(&self.source), Source::Fixture);
+            if is_fixture || self.wants_step_data() {
+                let full_arc = Arc::new(raw.to_value());
+                if is_fixture {
+                    self.fixture_run.served.record(ty, &full_arc);
+                }
+                crate::plugin_host::server_event(self, ty, &full_arc);
+                crate::plugin_host::drop_arc_value_off_ui(full_arc);
+            }
+        } else if !super::tool_progress::is_null_event_data(&e.data) {
             if matches!(*self.source, Source::Fixture) {
                 self.fixture_run.served.record(ty, data);
             }
@@ -210,13 +233,16 @@ impl App {
         }
         if matches!(
             ty,
-            "session.text.delta" | "session.reasoning.delta" | "session.tool.progress"
+            "session.text.delta"
+                | "session.reasoning.delta"
+                | "session.step.streamed"
+                | "session.tool.progress"
         ) {
             crate::speech::event(self, ty, data, sid);
             let shows_family = (ty == "session.text.delta").then(|| {
                 let shows = self.shows_transcript(sid);
                 if shows {
-                    crate::telemetry::streamed(&self.window.id, sid, data);
+                    crate::telemetry::streamed_at(&self.window.id, sid, e.hub_at);
                 }
                 shows
             });

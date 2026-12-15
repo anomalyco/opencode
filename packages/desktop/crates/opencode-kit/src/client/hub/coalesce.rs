@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use super::HUB_AT;
-use crate::client::Incoming;
+use crate::client::{Incoming, StreamDelta};
 
 /// Maximum number of newest queued entries scanned when coalescing an incoming event, keeping
 /// every push O(1) even under large bursts of distinct tool calls or sessions.
@@ -14,7 +14,7 @@ const MAX_COALESCE_SCAN: usize = 64;
 /// single-type subscription (`Sub::only.is_some()`).
 pub(super) fn is_coalesce_barrier(m: &Incoming) -> bool {
     match m {
-        Incoming::ToolProgress { .. } => false,
+        Incoming::Delta(_) | Incoming::ToolProgress { .. } => false,
         Incoming::Event { ty, .. } => !matches!(
             ty.as_str(),
             "session.tool.progress" | "session.text.delta" | "session.reasoning.delta"
@@ -23,43 +23,56 @@ pub(super) fn is_coalesce_barrier(m: &Incoming) -> bool {
     }
 }
 
+fn deltas_match(p: &StreamDelta, n: &StreamDelta) -> bool {
+    p.kind == n.kind
+        && !p.session_id.is_empty()
+        && !p.assistant_message_id.is_empty()
+        && p.session_id == n.session_id
+        && p.assistant_message_id == n.assistant_message_id
+        && p.ordinal == n.ordinal
+        && p.part_id == n.part_id
+        && p.location == n.location
+}
+
 fn can_coalesce_delta(prev: &Incoming, next: &Incoming) -> bool {
-    let (
-        Incoming::Event {
-            ty: prev_ty,
-            data: prev_data,
-        },
-        Incoming::Event {
-            ty: next_ty,
-            data: next_data,
-        },
-    ) = (prev, next)
-    else {
-        return false;
-    };
-    if prev_ty != next_ty
-        || !matches!(
-            prev_ty.as_str(),
-            "session.text.delta" | "session.reasoning.delta"
-        )
-    {
-        return false;
+    match (prev, next) {
+        (Incoming::Delta(p), Incoming::Delta(n)) => deltas_match(p, n),
+        (
+            Incoming::Event {
+                ty: prev_ty,
+                data: prev_data,
+            },
+            Incoming::Event {
+                ty: next_ty,
+                data: next_data,
+            },
+        ) => {
+            if prev_ty != next_ty
+                || !matches!(
+                    prev_ty.as_str(),
+                    "session.text.delta" | "session.reasoning.delta"
+                )
+            {
+                return false;
+            }
+            let (Some(pm), Some(nm)) = (prev_data.as_object(), next_data.as_object()) else {
+                return false;
+            };
+            let same_id = |k: &str| {
+                pm.get(k)
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|s| !s.is_empty())
+                    && pm.get(k) == nm.get(k)
+            };
+            same_id("sessionID")
+                && same_id("assistantMessageID")
+                && pm.get("ordinal") == nm.get("ordinal")
+                && pm.get("partID") == nm.get("partID")
+                && pm.get("delta").is_some_and(serde_json::Value::is_string)
+                && nm.get("delta").is_some_and(serde_json::Value::is_string)
+        }
+        _ => false,
     }
-    let (Some(pm), Some(nm)) = (prev_data.as_object(), next_data.as_object()) else {
-        return false;
-    };
-    let same_id = |k: &str| {
-        pm.get(k)
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|s| !s.is_empty())
-            && pm.get(k) == nm.get(k)
-    };
-    same_id("sessionID")
-        && same_id("assistantMessageID")
-        && pm.get("ordinal") == nm.get("ordinal")
-        && pm.get("partID") == nm.get("partID")
-        && pm.get("delta").is_some_and(serde_json::Value::is_string)
-        && nm.get("delta").is_some_and(serde_json::Value::is_string)
 }
 
 /// Non-empty `(sessionID, assistantMessageID, id)` key for a coalescable `session.tool.progress`
@@ -100,10 +113,17 @@ fn tool_progress_key(m: &Incoming) -> Option<(&str, &str, &str)> {
     }
 }
 
-/// Merges adjacent `session.text.delta`, `session.reasoning.delta`, or matching
-/// `Incoming::ToolProgress` events in place, keeping `prev`'s `hubAt` timestamp so `stream.paint`
-/// latency reflects the oldest unshown delta.
+/// Merges adjacent `Incoming::Delta`, fallback `session.text.delta` / `session.reasoning.delta`,
+/// or matching `Incoming::ToolProgress` events in place, keeping `prev`'s `hubAt` timestamp so
+/// `stream.paint` latency reflects the oldest unshown delta.
 pub fn try_coalesce_delta(prev: &mut Incoming, next: &Incoming) -> bool {
+    if let (Incoming::Delta(p), Incoming::Delta(n)) = (&mut *prev, next) {
+        if deltas_match(p, n) {
+            p.delta.push_str(&n.delta);
+            return true;
+        }
+        return false;
+    }
     if let (
         Incoming::ToolProgress {
             session_id: psid,
@@ -187,6 +207,12 @@ fn find_coalesce_target(
                         return Some(CoalesceMatch::Replace(idx));
                     }
                 }
+                Incoming::Delta(_) => {}
+                Incoming::StepStreamed(step) => {
+                    if step.session_id == sid {
+                        return None;
+                    }
+                }
                 Incoming::Event {
                     ty: pty,
                     data: pdata,
@@ -221,23 +247,39 @@ fn find_coalesce_target(
         return None;
     }
 
-    let Incoming::Event { ty, data } = next else {
-        return None;
+    let sid = match next {
+        Incoming::Delta(delta) if !delta.session_id.is_empty() => delta.session_id.as_str(),
+        Incoming::Event { ty, data }
+            if matches!(
+                ty.as_str(),
+                "session.text.delta" | "session.reasoning.delta"
+            ) =>
+        {
+            data.get("sessionID")
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| !s.is_empty())?
+        }
+        _ => return None,
     };
-    if !matches!(
-        ty.as_str(),
-        "session.text.delta" | "session.reasoning.delta"
-    ) {
-        return None;
-    }
-    let sid = data
-        .get("sessionID")
-        .and_then(serde_json::Value::as_str)
-        .filter(|s| !s.is_empty())?;
     for idx in (start..len).rev() {
         let prev = &queue[idx];
         match prev {
-            Incoming::ToolProgress { .. } => {}
+            Incoming::ToolProgress { session_id, .. } => {
+                if session_id == sid {
+                    return None;
+                }
+            }
+            Incoming::Delta(p) => {
+                if p.session_id == sid {
+                    return can_coalesce_delta(prev, next)
+                        .then_some(CoalesceMatch::MergeDelta(idx));
+                }
+            }
+            Incoming::StepStreamed(step) => {
+                if step.session_id == sid {
+                    return None;
+                }
+            }
             Incoming::Event {
                 ty: pty,
                 data: pdata,
@@ -246,9 +288,6 @@ fn find_coalesce_target(
                     return None;
                 }
                 if pdata.get("sessionID").and_then(serde_json::Value::as_str) == Some(sid) {
-                    if pty == "session.tool.progress" {
-                        continue;
-                    }
                     return can_coalesce_delta(prev, next)
                         .then_some(CoalesceMatch::MergeDelta(idx));
                 }
