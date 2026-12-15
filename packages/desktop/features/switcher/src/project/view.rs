@@ -84,7 +84,8 @@ pub fn view<H: ProjectSwitcherHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El
             list = list.child(rune::hairline(p.border).key(format!("psw-divider-{idx}")).my(2.0).mx(-6.0));
             content_h += 7.0;
         }
-        let checked = current.is_some_and(|dir| matches!(&r.kind, RowKind::Worktree { directory, .. } if same_dir(directory, dir)));
+        let checked = (r.kind == RowKind::NoProject && host.draft_dir().is_some_and(opencode_kit::path::is_scratch))
+            || current.is_some_and(|dir| matches!(&r.kind, RowKind::Worktree { directory, .. } if same_dir(directory, dir)));
         list = list.child(draw_row(s, p, r, lit.as_deref() == Some(r.key.as_str()), q, w).children(checked.then(|| icon(&ic::CHECK, 16.0).color(p.icon_muted))));
         content_h += 34.0;
     }
@@ -212,6 +213,7 @@ fn row_main(s: &dyn ProjectSwitcherHost, p: &Pal, r: &SwitcherRow, q: &str, w: f
             .child(icon(&ic::MENU, 16.0).color(p.icon_muted))
             .child(title.shrink().min_w(0.0))
             .child(text(count.to_string()).font(UI.features("\"tnum\"")).color(p.faint)),
+        RowKind::NoProject => main.child(icon(&ic::CLOSE, 16.0).color(p.icon_muted)).child(title.shrink().min_w(0.0)),
         RowKind::Add => main.child(icon(&ic::PLUS, 16.0).color(p.icon_muted)).child(title.shrink().min_w(0.0)),
     }
 }

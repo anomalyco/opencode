@@ -75,7 +75,8 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
         (rune::Tracked::id(&s.appearance_state.icons), rune::Tracked::version(&s.appearance_state.icons))
     });
     let has_marks = !sec.unread.is_empty() || !sec.read.is_empty();
-    let has_context = matches!(heading, SectionHeading::Group(_) | SectionHeading::Project { project_id: Some(_), .. }) || has_marks;
+    let projectless = matches!(heading, SectionHeading::Project { project_id: None, .. }) && crate::start_location::no_project(s);
+    let has_context = projectless || matches!(heading, SectionHeading::Group(_) | SectionHeading::Project { project_id: Some(_), .. }) || has_marks;
     let menu_server = has_context.then(|| match heading {
         SectionHeading::Project { server: Some(srv), project_id: Some(_), .. } => srv.clone(),
         _ => crate::servers::runtime::active(s).clone(),
@@ -92,7 +93,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
             opencode_ui::scroller::device_scale().to_bits(),
             icons_ver,
             (sec.id.as_str(), sec.collapsible, sec.collapsed, sec.running, sec.hidden_mark.map(|m| m as u8)),
-            proj_key,
+            (proj_key, projectless),
             menu_server.as_ref().map(ServerKey::as_str),
         )
             .hash(&mut h);
@@ -132,6 +133,9 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
             SectionHeading::Group(g) => Some(crate::view::sidebar::pinned_area::group_square(g.color, p.dark)),
             SectionHeading::Project { project_id: Some(_), name, .. } => {
                 Some(el().key("avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, proj.as_ref(), name)))
+            }
+            SectionHeading::Project { project_id: None, .. } if projectless => {
+                Some(el().key("no-project-icon").size(16.0, 16.0).center().child(icon(&ic::FOLDER, 14.0).color(p.icon_muted)))
             }
             SectionHeading::Server { .. } => Some(el().key("server-icon").size(16.0, 16.0).center().child(icon(&ic::SERVER, 12.0).color(p.icon_muted))),
             _ => None,
@@ -229,6 +233,9 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
                 let mut menu = if let Some(gid) = &group_id {
                     has_base = true;
                     groups::group_options_menu(s, gid).unwrap_or_else(|| Menu::new(t!("navigation.group.options")))
+                } else if projectless {
+                    has_base = true;
+                    Menu::new(t!("navigation.section.noProject")).item(Item::new("new", t!("command.session.new")))
                 } else if project_id.is_some() {
                     has_base = true;
                     Menu::new(t!("common.moreOptions"))
@@ -259,6 +266,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
                         return;
                     }
                     match picked {
+                        "new" => s.start_scratch(crate::start_location::Scratch::New, tx),
                         "edit" => {
                             if let Some(id) = &pid {
                                 s.open_project_settings(&srv, id, tx);

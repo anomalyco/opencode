@@ -40,6 +40,8 @@ pub trait ProjectSwitcherHost: opencode_kernel::AppEnv + opencode_kernel::AppOve
 
     // Route & draft state
     fn is_draft_route(&self) -> bool;
+    fn offers_scratch(&self) -> bool;
+    fn choose_scratch(&mut self, tx: &mut Tx);
     fn is_stage(&self) -> bool { false }
     fn open_draft_tab(&mut self, tx: &mut Tx);
     fn set_composer_focused(&mut self, focused: bool);
@@ -220,6 +222,7 @@ pub enum RowKind {
     Branch,
     Other { count: usize },
     Add,
+    NoProject,
     /// A server Add project adds to (the Servers step).
     Server { key: ServerKey },
 }
@@ -293,7 +296,17 @@ pub fn rows(host: &dyn ProjectSwitcherHost) -> Vec<SwitcherRow> {
         rows.retain(|r| !matches!(&r.kind, RowKind::Worktree { directory, .. } if same_directory(directory, omit)));
         return rows;
     }
-    step_rows(host, open, q)
+    let mut rows = step_rows(host, open, q);
+    if open.mode == StepMode::Projects && host.is_draft_route() && host.offers_scratch() {
+        let title = t!("navigation.section.noProject");
+        if matches_query(q, &[title]) {
+            rows.push(SwitcherRow {
+                key: "no-project".into(), title: title.into(), subtitle: String::new(),
+                section: "Actions", kind: RowKind::NoProject,
+            });
+        }
+    }
+    rows
 }
 
 /// `sameDirectory`: one folder however its separators and trailing slash are written.
@@ -554,6 +567,7 @@ fn choose_here(host: &mut dyn ProjectSwitcherHost, row: SwitcherRow, worktree: b
             location_event(host, location::Event::Others { active: lit }, tx);
         }
         RowKind::Add => add_project(host, tx),
+        RowKind::NoProject => host.choose_scratch(tx),
         RowKind::Server { key } => {
             tx.instant();
             close(host, false);

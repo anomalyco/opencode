@@ -134,7 +134,7 @@ impl NarrowHost for App {
             .hash(&mut h);
         if let Some(info) = self.session_untracked(session_id) {
             let project = self.project_for_session(info);
-            let name = crate::view::project_or_dir(project, &info.directory);
+            let name = (!opencode_kit::path::is_scratch(&info.directory)).then(|| crate::view::project_or_dir(project, &info.directory));
             let worktree = info
                 .parent
                 .is_none()
@@ -155,7 +155,7 @@ impl NarrowHost for App {
                         pr.icon.color.as_str(),
                     )
                 }),
-                name.as_str(),
+                name.as_deref(),
                 worktree.as_deref(),
             )
                 .hash(&mut h);
@@ -168,14 +168,14 @@ impl NarrowHost for App {
     fn location_trigger(&self, p: &Pal, session_id: &str) -> Option<El> {
         let info = self.session_untracked(session_id)?;
         let project = self.project_for_session(info);
-        let name = crate::view::project_or_dir(project, &info.directory);
+        let name = (!opencode_kit::path::is_scratch(&info.directory)).then(|| crate::view::project_or_dir(project, &info.directory));
         let worktree = info
             .parent
             .is_none()
             .then(|| crate::view::location::worktree_name(self, project, &info.directory))
             .flatten();
         let collapse = if info.parent.is_some() { 2 } else { 0 };
-        Some(crate::view::location::trigger(self, p, project, &name, worktree.as_deref(), collapse, false))
+        Some(crate::view::location::trigger(self, p, project, name.as_deref(), worktree.as_deref(), collapse, false))
     }
 
     fn render_narrow_panel(
