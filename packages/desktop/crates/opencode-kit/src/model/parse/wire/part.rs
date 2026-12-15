@@ -2,13 +2,13 @@ use std::borrow::Cow;
 use std::fmt;
 
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
-use serde_json::{Value, value::RawValue};
+use serde_json::value::RawValue;
 
 use super::super::lenient::{Atom, KeyStr, WirePartNative, drain_seq, map_visitor, seq_visitor};
 use super::{atom_i64_lossy, atom_into_cow};
+use crate::model::attachment::{WireOptFileFields, parse_attachment_fields};
 use crate::model::{
     Attachment, OptTimestamp, Part, ProseText, ReasoningText, TextPhase, ToolPayload, ToolStatus,
-    parse_attachment,
 };
 
 #[derive(Default)]
@@ -20,15 +20,18 @@ struct WireToolContent {
 seq_visitor!('de, WireToolContent, WireToolContent::default(), |seq| {
     let mut texts: Vec<String> = Vec::new();
     let mut files: Vec<Attachment> = Vec::new();
-    while let Some(mut v) = seq.next_element::<Value>()? {
-        match v["type"].as_str() {
+    while let Some(WireOptFileFields(item)) = seq.next_element()? {
+        let Some(f) = item else { continue };
+        match f.ty.as_deref() {
             Some("text") => {
-                if let Some(Value::String(t)) = v.as_object_mut().and_then(|m| m.remove("text")) {
+                if let Some(t) = f.text {
                     texts.push(t);
                 }
             }
             None | Some("file") => {
-                if let Some(f) = parse_attachment(&v) { files.push(f); }
+                if let Some(att) = parse_attachment_fields(&f) {
+                    files.push(att);
+                }
             }
             _ => {}
         }

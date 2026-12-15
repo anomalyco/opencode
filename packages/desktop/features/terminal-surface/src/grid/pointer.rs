@@ -1,9 +1,6 @@
 //! Non-generic viewport pointer, drag, wheel, scrollbar, and quote handlers with thin `El`
 //! callback adapters.
 
-use std::cell::RefCell;
-use std::sync::{Arc, Weak};
-
 use opencode_ui::keymap::{logo_held, modifier_label};
 use rune::{
     Anim, Cursor, Drag, El, KeyEvent, Phase, PointerButton, PointerEvent, RegionToken, Spring,
@@ -14,10 +11,10 @@ use opencode_ui::palette::Pal;
 use opencode_ui::style::OUTLINE_QUOTE;
 use terminal::{
     GhosttyKey, GridPoint, KeyInput, MouseBtn, MouseInput, MouseKind, ScrollOp, ScrollbarSnapshot,
-    SelectionOp, TerminalSnapshot,
+    SelectionOp,
 };
 
-use super::{PAD_X, PAD_Y, SCROLLBAR_W, edge};
+use super::{PAD_X, PAD_Y, SCROLLBAR_W, edge, hover_cache};
 use crate::mount::{EdgeScroll, TextDrag};
 use crate::{HoverLink, TerminalSurfaceHost, links, menu, ops, side_ops};
 
@@ -388,108 +385,6 @@ fn handle_secondary_press(host: &mut dyn TerminalSurfaceHost, input: &ViewportIn
     }
 }
 
-#[derive(Clone, Copy)]
-struct HoverKey<'a> {
-    ws_key: &'a str,
-    tab_id: &'a str,
-    content_gen: u64,
-    snap: &'a Arc<TerminalSnapshot>,
-    col: u16,
-    row: u16,
-}
-
-#[derive(Default)]
-struct HoverSpanEntry {
-    ws_key: String,
-    tab_id: String,
-    content_gen: u64,
-    snap: Weak<TerminalSnapshot>,
-    col: u16,
-    row: u16,
-    is_url: Option<bool>,
-    span: Option<Vec<(u16, u16, u16)>>,
-}
-
-impl HoverSpanEntry {
-    #[inline]
-    fn matches(&self, key: HoverKey<'_>) -> bool {
-        self.col == key.col
-            && self.row == key.row
-            && self.content_gen == key.content_gen
-            && std::ptr::eq(self.snap.as_ptr(), Arc::as_ptr(key.snap))
-            && self.snap.strong_count() > 0
-            && self.tab_id == key.tab_id
-            && self.ws_key == key.ws_key
-    }
-
-    fn reset(&mut self, key: HoverKey<'_>) {
-        self.ws_key.clear();
-        self.ws_key.push_str(key.ws_key);
-        if self.ws_key.capacity() > 128 && self.ws_key.len() <= 64 {
-            self.ws_key.shrink_to(64);
-        }
-        self.tab_id.clear();
-        self.tab_id.push_str(key.tab_id);
-        if self.tab_id.capacity() > 64 && self.tab_id.len() <= 32 {
-            self.tab_id.shrink_to(32);
-        }
-        self.content_gen = key.content_gen;
-        self.snap = Arc::downgrade(key.snap);
-        self.col = key.col;
-        self.row = key.row;
-        self.is_url = None;
-        self.span = None;
-    }
-}
-
-/// Bounded 2-slot LRU cache keyed by `(ws_key, tab_id, content_gen, snap, col, row)` so pointer
-/// motion within the same cell or across adjacent cells never re-scans unchanged link spans.
-#[derive(Default)]
-struct HoverSpanCache {
-    slots: [HoverSpanEntry; 2],
-    next_evict: usize,
-}
-
-impl HoverSpanCache {
-    fn find_or_alloc(&mut self, key: HoverKey<'_>, avoid_slot: Option<usize>) -> usize {
-        for (i, slot) in self.slots.iter().enumerate() {
-            if slot.matches(key) {
-                self.next_evict = i ^ 1;
-                return i;
-            }
-        }
-        let idx = match avoid_slot {
-            Some(avoid) => avoid ^ 1,
-            None => self.next_evict & 1,
-        };
-        self.next_evict = idx ^ 1;
-        self.slots[idx].reset(key);
-        idx
-    }
-
-    fn is_url_at(&mut self, key: HoverKey<'_>) -> bool {
-        let idx = self.find_or_alloc(key, None);
-        *self.slots[idx].is_url.get_or_insert_with(|| links::is_url_at(key.snap, key.col, key.row))
-    }
-
-    fn ensure_span(&mut self, key: HoverKey<'_>, avoid_slot: Option<usize>) -> usize {
-        let idx = self.find_or_alloc(key, avoid_slot);
-        let slot = &mut self.slots[idx];
-        if slot.span.is_none() {
-            let mut computed = links::span(key.snap, key.col, key.row);
-            if computed.capacity() > 8 && computed.len() <= 2 {
-                computed.shrink_to(4);
-            }
-            slot.span = Some(computed);
-        }
-        idx
-    }
-}
-
-thread_local! {
-    static HOVER_SPAN_CACHE: RefCell<HoverSpanCache> = RefCell::new(HoverSpanCache::default());
-}
-
 fn handle_pointer_move(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, p: PointerEvent, tx: &mut Tx) {
     let (lx, ly, col, row) = input.cell(p.x, p.y);
     let mods = tx.mods();
@@ -523,18 +418,9 @@ fn handle_pointer_move(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput
                 return;
             }
         }
-        let content_gen = t.session.generation();
         let snap = t.session.peek();
-        let now_key = HoverKey {
-            ws_key: &input.ws_key,
-            tab_id: &input.tab_id,
-            content_gen,
-            snap: &snap,
-            col,
-            row,
-        };
         let follow = !mods.alt
-            && (primary || (mods.shift && HOVER_SPAN_CACHE.with_borrow_mut(|cache| cache.is_url_at(now_key))));
+            && (primary || (mods.shift && hover_cache::is_url_at(&input.ws_key, &input.tab_id, &snap, col, row)));
         let next = HoverLink::at(col, row, follow);
         if next == prev_hover {
             tx.live_only();
@@ -545,26 +431,21 @@ fn handle_pointer_move(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput
             HoverLink::Plain { col: c, row: r } => (Some((c, r)), Some(false)),
             HoverLink::Followable { col: c, row: r } => (Some((c, r)), Some(true)),
         };
-        let drawn_same = HOVER_SPAN_CACHE.with_borrow_mut(|cache| match prev_cell {
+        let drawn_same = match prev_cell {
             Some((pc, pr)) if pc == col && pr == row => {
-                let idx = cache.ensure_span(now_key, None);
-                let empty = cache.slots[idx].span.as_deref().is_none_or(<[_]>::is_empty);
-                empty || was_follow == Some(follow)
+                hover_cache::span(&input.ws_key, &input.tab_id, &snap, col, row).is_empty()
+                    || was_follow == Some(follow)
             }
-            Some((pc, pr)) => {
-                // Probe previous cell first so it hits its existing cache slot before `now` fills the other.
-                let was_key = HoverKey { col: pc, row: pr, ..now_key };
-                let was_idx = cache.ensure_span(was_key, None);
-                let now_idx = cache.ensure_span(now_key, Some(was_idx));
-                let was = cache.slots[was_idx].span.as_deref().unwrap_or(&[]);
-                let now = cache.slots[now_idx].span.as_deref().unwrap_or(&[]);
-                now == was && (now.is_empty() || was_follow == Some(follow))
-            }
-            None => {
-                let now_idx = cache.ensure_span(now_key, None);
-                cache.slots[now_idx].span.as_deref().is_none_or(<[_]>::is_empty)
-            }
-        });
+            Some((pc, pr)) => hover_cache::spans_match_for_hover(
+                &input.ws_key,
+                &input.tab_id,
+                &snap,
+                (pc, pr),
+                (col, row),
+                was_follow == Some(follow),
+            ),
+            None => hover_cache::span(&input.ws_key, &input.tab_id, &snap, col, row).is_empty(),
+        };
         t.hover.set(next);
         if drawn_same {
             tx.live_only();
@@ -602,15 +483,9 @@ fn handle_hover_change(
             }
             HoverLink::Plain { col, row } | HoverLink::Followable { col, row } => (col, row),
         };
-        let content_gen = t.session.generation();
         let snap = t.session.peek();
-        let had_link = !snap.mouse_tracking && {
-            let key = HoverKey { ws_key, tab_id, content_gen, snap: &snap, col: pc, row: pr };
-            HOVER_SPAN_CACHE.with_borrow_mut(|cache| {
-                let idx = cache.ensure_span(key, None);
-                cache.slots[idx].span.as_deref().is_some_and(|s| !s.is_empty())
-            })
-        };
+        let had_link = !snap.mouse_tracking
+            && !hover_cache::span(ws_key, tab_id, &snap, pc, pr).is_empty();
         t.hover.set(HoverLink::None);
         if !had_link {
             tx.live_only();

@@ -250,7 +250,7 @@ impl App {
         for i in removed_indices.into_iter().rev() {
             let tab = self.tabs.remove(i);
             self.notify_tab_closed_groups(&tab);
-            closed_sessions.push((tab.server, tab.id));
+            closed_sessions.push(tab.into_server_id());
         }
         self.gestures.closed.remove_on(server, |id| gone.iter().any(|g| g == id));
         crate::tabs::snooze::forget(self, server, gone);

@@ -155,7 +155,7 @@ pub fn dialog(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
     if !is_override && !declared.is_empty() {
         caps_header = caps_header
             .child(spacer())
-            .child(text(format!("{}", declared.len())).font(CAP_TOKEN).color(p.faint));
+            .child(rune::el::text_fmt(format_args!("{}", declared.len())).font(CAP_TOKEN).color(p.faint));
     }
 
     let mut caps_box = col()

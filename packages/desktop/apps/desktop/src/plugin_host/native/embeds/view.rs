@@ -57,7 +57,7 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
                     }
                     aux_embed_surface(app, &embed_id, tab_id, parent_handle)
                 } else {
-                    let panel_sc = app.plugins.panel_scale.get();
+                    let panel_sc = rune::Tracked::untracked(&app.plugins).panel_scale.get();
                     let scale = if panel_sc > 1.001 { panel_sc } else { crate::windows::view_scale(app) };
                     let focus = |s: &mut App, tid: u64| {
                         s.kernel.slots.get_mut(&EMBEDS).focused_embed_tab = Some(tid);

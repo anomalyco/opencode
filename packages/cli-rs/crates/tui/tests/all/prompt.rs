@@ -683,7 +683,7 @@ fn a_home_clear_drops_a_carried_session() {
     setup.ready();
     setup.wait("the stash", || !setup.tui.prompt.stash.is_empty());
     setup.tui.keymap.dispatch("prompt.stash.pop", None);
-    assert_eq!(setup.textarea().text(), text);
+    setup.wait("the popped prompt", || setup.textarea().text() == text);
     setup.app.press("ctrl+c");
     assert_eq!(setup.wait_history(1), format!("{}\n", json!({ "text": text, "pasted": [], "mode": "normal" })));
 }

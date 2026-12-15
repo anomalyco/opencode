@@ -11,6 +11,7 @@ use crate::TimelineHost;
 use crate::activity::label as activity;
 use crate::timeline::GroupLocs;
 use crate::timeline::group_hash::plan::Dependencies;
+use crate::tools::script::ScriptOutputMeta;
 
 pub(super) enum Heading {
     Activity(activity::Activity),
@@ -50,7 +51,7 @@ pub(crate) struct GroupPlan {
     pub(super) keys: Box<[String]>,
     pub(super) edges: Box<[(f32, f32)]>,
     pub(super) after: HashSet<String>,
-    pub(super) output: HashMap<String, (String, String)>,
+    pub(super) output: HashMap<String, ScriptOutputMeta>,
     pub(super) files: bool,
     pub(super) open_thought: bool,
     pub(crate) deps: Rc<Dependencies>,
@@ -76,7 +77,7 @@ impl GroupPlan {
         Self {
             heading, at, runs, keys, edges, files, open_thought: has_open_thought(s, steps),
             after: placement.after_changes.into_iter().map(str::to_owned).collect(),
-            output: placement.output_after.into_iter().map(|(k, (id, text))| (k, (id.to_owned(), text))).collect(),
+            output: placement.output_after.into_iter().map(|(k, m)| (k, m.into_owned())).collect(),
             deps: Rc::new(Dependencies::new(s, session, steps)),
         }
     }
@@ -86,7 +87,7 @@ impl GroupPlan {
             + size_of_val(&*self.runs) + size_of_val(&*self.edges) + size_of_val(&*self.keys)
             + self.keys.iter().map(String::capacity).sum::<usize>()
             + self.after.capacity() * (size_of::<String>() + 1) + self.after.iter().map(String::capacity).sum::<usize>()
-            + self.output.capacity() * (size_of::<[String; 3]>() + 1)
-            + self.output.iter().map(|(k, (id, text))| k.capacity() + id.capacity() + text.capacity()).sum::<usize>()
+            + self.output.capacity() * (size_of::<(String, ScriptOutputMeta)>() + 1)
+            + self.output.iter().map(|(k, m)| k.capacity() + m.script_id.capacity()).sum::<usize>()
     }
 }

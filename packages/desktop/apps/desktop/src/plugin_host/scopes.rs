@@ -265,7 +265,16 @@ fn surfaces_version_for(app: &App, scope: SurfaceScope, include_titlebar_hover: 
     let mut h = std::hash::DefaultHasher::new();
     (scope_epoch(scope), opencode_i18n::locale().id(), *app.appearance_state.reduced_motion).hash(&mut h);
     if scope == SurfaceScope::Panels {
-        crate::files::view::tree_width_generation().hash(&mut h);
+        (
+            crate::files::view::tree_width_generation(),
+            plugins.panel_scale.get().to_bits(),
+            plugins.panel_width.get().to_bits(),
+            plugins.last_sidebar_panel_w.get().to_bits(),
+            plugins.dialog_open(),
+            plugins.plugin_available(crate::surfaces::browser::PLUGIN),
+            plugins.is_builtin_plugin("file"),
+        )
+            .hash(&mut h);
     }
     if include_titlebar_hover {
         (&plugins.titlebar_hover, &plugins.titlebar_focus, &plugins.titlebar_popovers, ui::titlebar_pill::overlay_owner(plugins), ui::titlebar_pill::attention_version(app)).hash(&mut h);
@@ -287,8 +296,20 @@ fn surfaces_version_for(app: &App, scope: SurfaceScope, include_titlebar_hover: 
             continue;
         }
         has_titlebar |= !c.titlebar_items.is_empty();
-        (p.half.id.as_ref(), p.life.listed(), p.running(), p.half.adopted_vm.get(), p.half.surface_version(p.script())).hash(&mut h);
-        for (key, deps) in p.half.reads.borrow().iter() {
+        let has_titlebar_here = matches!(scope, SurfaceScope::Titlebar | SurfaceScope::Sidebar)
+            && !c.titlebar_items.is_empty();
+        let has_dynamic_panel_meta = scope == SurfaceScope::Panels
+            && (c.panels.iter().any(|panel| {
+                panel.f("list").is_some()
+                    || panel.f("tabTitle").is_some()
+                    || panel.f("enabled").is_some()
+                    || panel.f("closedTab").is_some()
+                    || panel.f("label").is_some()
+                    || panel.f("isWide").is_some()
+            }) || c.menu_items.iter().any(|m| m.spec.menu == MenuName::SessionPanel));
+        let reads = p.half.reads.borrow();
+        let mut matched_scoped_read = false;
+        for (key, deps) in reads.iter() {
             if !surface_key_in_scope(key, scope) {
                 continue;
             }
@@ -301,10 +322,21 @@ fn surfaces_version_for(app: &App, scope: SurfaceScope, include_titlebar_hover: 
             {
                 continue;
             }
+            matched_scoped_read = true;
             for dep in deps {
                 dedup.hash_dep(app, plugins, dep, &mut h);
             }
         }
+        let hash_surface_ver =
+            has_titlebar_here || has_dynamic_panel_meta || reads.is_empty() || matched_scoped_read;
+        (
+            p.half.id.as_ref(),
+            p.life.listed(),
+            p.running(),
+            p.half.adopted_vm.get(),
+            hash_surface_ver.then(|| p.half.surface_version(p.script())),
+        )
+            .hash(&mut h);
     }
     if scope == SurfaceScope::Panels {
         panels::hash_cached_deps(app, plugins, &mut dedup, &mut h);

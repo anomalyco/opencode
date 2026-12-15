@@ -154,6 +154,11 @@ impl EngineManager {
             HostMsg::EditCmd { tab_id, cmd } => if let Some(t) = self.tabs.get(&tab_id) { crate::menu_extras::run_edit_cmd(t, &cmd); }
             HostMsg::CopySelection { tab_id, cut } => if let Some(t) = self.tabs.get(&tab_id) { crate::selection::start_copy_selection(tab_id, t, cut, &self.out_tx); }
             HostMsg::ConfirmCut { tab_id, token } => if let Some(t) = self.tabs.get(&tab_id) { crate::selection::confirm_cut(tab_id, t, token, &self.out_tx); }
+            HostMsg::ConfirmClipboardWrite { tab_id, token, ok } => {
+                if let Some(t) = self.tabs.get(&tab_id) {
+                    crate::host_clipboard::confirm_write(&t.browser, &t.host_clipboard_writes, token, ok);
+                }
+            }
             HostMsg::PasteText { tab_id, text } => if let Some(t) = self.tabs.get(&tab_id) { crate::menu_extras::paste_host_text(t, &text); }
             HostMsg::Ime { tab_id, commit, preedit } => {
                 if let Some(t) = self.tabs.get(&tab_id) {

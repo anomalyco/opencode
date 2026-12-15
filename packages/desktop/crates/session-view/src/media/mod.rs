@@ -131,6 +131,25 @@ impl<C> ClipSlots<C> {
         self.version.set(self.version.get().wrapping_add(1));
     }
 
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        let Ok(slots) = self.slots.try_borrow() else { return 0 };
+        let mut total = slots
+            .capacity()
+            .saturating_mul(size_of::<ClipKey>() + size_of::<ClipSlot<C>>() + 1);
+        for ((a, b, _), slot) in slots.iter() {
+            total = total.saturating_add(a.capacity()).saturating_add(b.capacity());
+            match slot {
+                ClipSlot::Loading { href, .. } | ClipSlot::Active { href, .. } => {
+                    total = total.saturating_add(href.capacity());
+                }
+                ClipSlot::Starting { href, source } => {
+                    total = total.saturating_add(href.capacity()).saturating_add(source.capacity());
+                }
+            }
+        }
+        total
+    }
+
     /// Marks `key` as loading and returns its monotonic generation token, or `None` if the same
     /// `href` is already loading in `key`.
     pub(crate) fn begin_loading(&self, key: ClipKey, href: String) -> Option<u64> {
@@ -350,7 +369,7 @@ pub(crate) fn inline_play_pill(
         .child(lead)
         .child(text(title).font(UI).color(p.text))
         .child(
-            text(format!("\u{b7} {shown_path}"))
+            rune::el::text_fmt(format_args!("\u{b7} {shown_path}"))
                 .font(UI_SMALL)
                 .color(p.muted)
                 .dir(Direction::Ltr)
@@ -408,5 +427,22 @@ impl UiState {
         set.insert(key.to_owned());
         drop(set);
         self.version.set(self.version.get().wrapping_add(1));
+    }
+
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        let mut total = 0usize;
+        if let Ok(folded) = self.folded.try_borrow() {
+            total = total.saturating_add(folded.capacity().saturating_mul(size_of::<String>() + 1));
+            for k in folded.iter() {
+                total = total.saturating_add(k.capacity());
+            }
+        }
+        if let Ok(expanded) = self.expanded.try_borrow() {
+            total = total.saturating_add(expanded.capacity().saturating_mul(size_of::<String>() + 1));
+            for k in expanded.iter() {
+                total = total.saturating_add(k.capacity());
+            }
+        }
+        total
     }
 }

@@ -5,7 +5,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use rune::Tx;
-use serde_json::Value;
 
 use crate::data::{ChangeList, FULL_DIFF_CONTEXT, insert_folder_nodes};
 use crate::{ChangeMode, ReviewHost, ReviewJob, SessionReview};
@@ -64,6 +63,7 @@ pub fn expand_folder(host: &mut dyn ReviewHost, sid: &str, path: &str, open: boo
     let request = {
         let Some(sr) = host.review_mut().sessions.get_mut(sid) else { return };
         sr.tree.set_expanded(path, open);
+        sr.bump_tree_rev();
         sr.stamp += 1;
         sr.folders
             .get_mut(path)
@@ -89,13 +89,21 @@ pub fn expand_folder(host: &mut dyn ReviewHost, sid: &str, path: &str, open: boo
     });
 }
 
+fn discard_loaded(result: Result<ChangeList, String>) {
+    if let Ok(rows) = result
+        && !rows.files.is_empty()
+    {
+        opencode_code_view::prepared::drop_off_ui(rows.files);
+    }
+}
+
 pub(crate) fn apply_loaded(
     host: &mut dyn ReviewHost,
     sid: &str,
     path: &str,
     mode: ChangeMode,
     generation: u64,
-    result: Result<Value, String>,
+    result: Result<ChangeList, String>,
     tx: &mut Tx,
 ) {
     let wrap = host.wrap_lines();
@@ -103,12 +111,19 @@ pub(crate) fn apply_loaded(
     {
         let review = host.review_mut();
         let (preferred_mode, expand_mode) = (review.diff_mode, review.expand_mode);
-        let Some(sr) = review.sessions.get_mut(sid) else { return };
+        let Some(sr) = review.sessions.get_mut(sid) else {
+            discard_loaded(result);
+            return;
+        };
         let diff_mode = sr.effective_diff_mode(preferred_mode);
         if sr.mode != mode || sr.generation != generation {
+            discard_loaded(result);
             return;
         }
-        let Some(state) = sr.folders.get_mut(path) else { return };
+        let Some(state) = sr.folders.get_mut(path) else {
+            discard_loaded(result);
+            return;
+        };
         match result {
             Err(_) => {
                 state.step(Event::Failed);
@@ -117,7 +132,6 @@ pub(crate) fn apply_loaded(
                 }
             }
             Ok(rows) => {
-                let rows = ChangeList::read(rows);
                 state.step(Event::Loaded(rows.count, rows.more));
                 let mut opened: HashMap<_, _> = sr.folders.keys().map(|f| (f.clone(), sr.tree.is_expanded(f))).collect();
                 for folder in rows.folders {
@@ -146,6 +160,7 @@ pub(crate) fn apply_loaded(
                 for (folder, open) in opened {
                     sr.tree.set_expanded(&folder, open);
                 }
+                sr.bump_tree_rev();
             }
         }
         sr.stamp += 1;

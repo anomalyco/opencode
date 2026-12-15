@@ -15,7 +15,9 @@ use super::machine::{
     RetryWake, StagedState, build_spec, popup_card_view, step_floating,
 };
 
+#[cfg(feature = "perf-monitor")]
 const LIVE_POPUP_RUNTIME_ESTIMATE_BYTES: usize = 16 * 1024;
+#[cfg(feature = "perf-monitor")]
 const IDLE_POPUP_HOST_ESTIMATE_BYTES: usize = 512;
 
 /// Explicit latch guaranteeing `on_window_released` / `on_close` teardown cannot be lost if
@@ -255,6 +257,7 @@ impl PopupInner {
         self.parent = None;
     }
 
+    #[cfg(feature = "perf-monitor")]
     pub(super) fn estimated_bytes(&self) -> usize {
         let host_bytes = match &self.host {
             None => 0,

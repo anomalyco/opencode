@@ -6,7 +6,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 use std::io::Write;
 #[cfg(not(target_arch = "wasm32"))]
-use std::path::Path;
+use std::path::{Path, PathBuf};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -70,22 +70,131 @@ const ALLOWED_AUDIO_EXTS: &[&str] = &[
     "mp3", "wav", "m4a", "aac", "flac", "opus", "aiff", "weba", "webm", "ogg",
 ];
 
+#[cfg(not(target_arch = "wasm32"))]
+fn random_hex_128() -> std::io::Result<String> {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut raw = [0u8; 16];
+    getrandom::fill(&mut raw).map_err(|e| std::io::Error::other(e.to_string()))?;
+    let mut out = String::with_capacity(32);
+    for b in raw {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    Ok(out)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug)]
+struct OwnedTempDir {
+    path: PathBuf,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl OwnedTempDir {
+    fn create(prefix: &str) -> std::io::Result<Self> {
+        let mut base = std::env::temp_dir();
+        if base.is_relative()
+            && let Ok(cwd) = std::env::current_dir()
+        {
+            base = cwd.join(base);
+        }
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt as _;
+            builder.mode(0o700);
+        }
+        for _ in 0..64 {
+            let suffix = random_hex_128()?;
+            let path = base.join(format!("{prefix}{suffix}"));
+            match builder.create(&path) {
+                Ok(()) => return Ok(Self { path }),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "failed to allocate unique media cache directory",
+        ))
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for OwnedTempDir {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.path).ok();
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug)]
+struct OwnedTempPath {
+    path: PathBuf,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl OwnedTempPath {
+    fn create_file_in(
+        dir: &Path,
+        prefix: &str,
+        suffix: &str,
+    ) -> std::io::Result<(Self, std::fs::File)> {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            opts.mode(0o600);
+        }
+        for _ in 0..64 {
+            let token = random_hex_128()?;
+            let path = dir.join(format!("{prefix}{token}{suffix}"));
+            match opts.open(&path) {
+                Ok(file) => return Ok((Self { path }, file)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "failed to allocate unique media cache file",
+        ))
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for OwnedTempPath {
+    fn drop(&mut self) {
+        std::fs::remove_file(&self.path).ok();
+    }
+}
+
 /// A downloaded remote media file stored in a private per-process directory with `0o600`
 /// permissions (on Unix). The OS file handle is closed before returning so native players
 /// (including Windows Media Foundation's `FILE_SHARE_READ`) can open it immediately; dropping the
 /// last clone removes the file from disk automatically.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug)]
-pub struct TempMediaFile(Arc<tempfile::TempPath>);
+pub struct TempMediaFile(Arc<OwnedTempPath>);
 
 #[cfg(not(target_arch = "wasm32"))]
 impl TempMediaFile {
     pub fn path(&self) -> &Path {
-        self.0.as_ref()
+        self.0.path()
     }
 
     pub fn path_str(&self) -> Option<&str> {
-        self.0.as_ref().to_str()
+        self.0.path().to_str()
     }
 
     /// Writes in-memory audio bytes (up to [`MAX_MEDIA_BYTES`]) into a private owner-only
@@ -103,23 +212,24 @@ impl TempMediaFile {
 
     pub(crate) fn write(bytes: &[u8], safe_ext: &str) -> Result<Self, String> {
         let dir = private_media_dir()?;
-        let mut file = tempfile::Builder::new()
-            .prefix("opencode-media-")
-            .suffix(&format!(".{safe_ext}"))
-            .tempfile_in(&dir)
-            .map_err(|e| format!("media cache temp file: {e}"))?;
+        // Bind `temp_path` before `file` so an early error drops (closes) `file` before
+        // `temp_path` unlinks it, avoiding Windows `ERROR_SHARING_VIOLATION`.
+        let (temp_path, mut file) =
+            OwnedTempPath::create_file_in(&dir, "opencode-media-", &format!(".{safe_ext}"))
+                .map_err(|e| format!("media cache temp file: {e}"))?;
         file.write_all(bytes)
             .and_then(|()| file.flush())
             .map_err(|e| format!("media cache write: {e}"))?;
-        // Close the write handle immediately (`into_temp_path`) so Windows Media Foundation can
-        // open the file with `FILE_SHARE_READ` without `ERROR_SHARING_VIOLATION`.
-        Ok(Self(Arc::new(file.into_temp_path())))
+        // Close the write handle immediately so Windows Media Foundation can open the file with
+        // `FILE_SHARE_READ` without `ERROR_SHARING_VIOLATION`.
+        drop(file);
+        Ok(Self(Arc::new(temp_path)))
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn private_media_dir() -> Result<std::path::PathBuf, String> {
-    static DIR: OnceLock<Mutex<Option<tempfile::TempDir>>> = OnceLock::new();
+fn private_media_dir() -> Result<PathBuf, String> {
+    static DIR: OnceLock<Mutex<Option<OwnedTempDir>>> = OnceLock::new();
     let lock = DIR.get_or_init(|| Mutex::new(None));
     let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(d) = guard.as_ref()
@@ -127,16 +237,8 @@ fn private_media_dir() -> Result<std::path::PathBuf, String> {
     {
         return Ok(d.path().to_path_buf());
     }
-    let dir = tempfile::Builder::new()
-        .prefix("opencode-media-cache-")
-        .tempdir()
+    let dir = OwnedTempDir::create("opencode-media-cache-")
         .map_err(|e| format!("media cache dir: {e}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
-            .map_err(|e| format!("media cache chmod: {e}"))?;
-    }
     let path = dir.path().to_path_buf();
     *guard = Some(dir);
     Ok(path)
@@ -279,11 +381,11 @@ impl Server {
             }
         };
         let dir = private_media_dir()?;
-        let mut file = tempfile::Builder::new()
-            .prefix("opencode-media-")
-            .suffix(&format!(".{safe_ext}"))
-            .tempfile_in(&dir)
-            .map_err(|e| format!("media cache temp file: {e}"))?;
+        // Bind `temp_path` before `file` so an early error drops (closes) `file` before
+        // `temp_path` unlinks it, avoiding Windows `ERROR_SHARING_VIOLATION`.
+        let (temp_path, mut file) =
+            OwnedTempPath::create_file_in(&dir, "opencode-media-", &format!(".{safe_ext}"))
+                .map_err(|e| format!("media cache temp file: {e}"))?;
         let mut reader = resp.body_mut().as_reader();
         let mut buf = vec![0u8; MEDIA_STREAM_CHUNK_BYTES];
         let mut total = 0u64;
@@ -320,9 +422,10 @@ impl Server {
             return Err(format!("GET {path}: truncated media response ({total} of {len} bytes)"));
         }
         file.flush().map_err(|e| format!("media cache write: {e}"))?;
-        // Close the write handle immediately (`into_temp_path`) so Windows Media Foundation can
-        // open the file with `FILE_SHARE_READ` without `ERROR_SHARING_VIOLATION`.
-        Ok(TempMediaFile(Arc::new(file.into_temp_path())))
+        // Close the write handle immediately so Windows Media Foundation can open the file with
+        // `FILE_SHARE_READ` without `ERROR_SHARING_VIOLATION`.
+        drop(file);
+        Ok(TempMediaFile(Arc::new(temp_path)))
     }
 
     /// Streams authenticated video from `path` via `Authorization` header (never `auth_token`

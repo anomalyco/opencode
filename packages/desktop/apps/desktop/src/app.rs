@@ -17,11 +17,11 @@ use crate::shell::app_state::{
 };
 use crate::tabs::Tab;
 use crate::{
-    Route, appearance, background, commands, context_window, demo, dictation, dirs, events, files,
-    find, history, inbox_model, jobs, keymap, knobs, launch, layout_state, model_prefs,
-    plugin_host, popup, projects, prompt_history, recent_page, restore, send_failed, servers,
-    session_catalog, session_pages, session_status, settings, shortcuts, start_location, status_toast, stop,
-    switcher, tabs, telemetry, turn_diffs, view, wall_ms, windows,
+    Route, appearance, background, commands, context_window, demo, dictation, dirs, events, find,
+    history, inbox_model, jobs, keymap, knobs, launch, layout_state, model_prefs, plugin_host,
+    popup, projects, recent_page, restore, send_failed, servers, session_catalog, session_pages,
+    session_status, settings, shortcuts, start_location, status_toast, stop, switcher, tabs,
+    telemetry, turn_diffs, view, wall_ms, windows,
 };
 
 // A static, not a const: a const's bytes are copied into every codegen unit that names it.
@@ -469,22 +469,8 @@ impl App {
             *self.zoom = clamp_zoom(z);
         }
         *self.layout = layout_state::Shell::at_rest(self.settings.effective_tab_layout());
-        tabs::pins::restore(self);
-        tabs::snooze::restore(self);
-        crate::shell::navigation::groups::restore(self);
-        tabs::navigation_switch::restore(self);
-        view::sidebar::recent_view::restore(self);
-        self.load_open_in();
-        // Not `persists()`: the source goes live below, so that reads false here in every launch.
-        if attended() {
-            let wrap = files::markdown::WrapPrefs::load(self);
-            self.kernel.slots.get_mut(&files::FILES).wrap = wrap;
-            *self.workspace_panes.panel_sidebar = plugin_host::native::sidebar::PanelSidebar::load();
-        }
-        *self.kernel.slots.get_mut(&prompt_history::PROMPTS) = prompt_history::PromptHistory::load(attended());
-        self.composer_ext.pickers.prefs = model_prefs::load();
-        self.composer_ext.pickers.presets_store = model_prefs::load_presets();
         crate::pickers::saved::restore(self);
+        let boot_previews_deferred = !is_settings && deferred && !local_disabled;
         if !is_settings {
             telemetry::startup("launch.restore_ui", || self.restore_ui(&doc, &server.base));
             if let Some(id) = explicit_session.as_deref().and_then(crate::switcher::parse_session_id) {
@@ -501,9 +487,6 @@ impl App {
                 }
             }
             launch::saved::page_tab::note(self);
-            tabs::groups::restore(self);
-            tabs::auto_groups::restore(self);
-            tabs::sections::restore(self);
         }
         *self.fixture_run.base_ms = wall_ms();
         *self.now_ms = *self.fixture_run.base_ms;
@@ -517,9 +500,7 @@ impl App {
             launch::saved_catalog::restore(self);
             launch::saved_gutters::restore(self);
         }
-        if !is_settings {
-            tabs::navigation_switch::sync(self, &mut Tx::default());
-        }
+        model_prefs::hydrate_or_defer_launch(self, deferred, is_settings, boot_previews_deferred);
         if let Route::Session { server: ref srv, ref id } = *self.route
             && !srv.is_sidecar()
             && Tracked::untracked(&self.launch).cold_transcripts.contains_key(id)
@@ -618,6 +599,11 @@ impl App {
     pub fn live(&self) -> bool { matches!(*self.source, Source::Live { .. }) }
     /// Saves tabs, zoom, the open session and drafts: live, with a person at it.
     pub fn persists(&self) -> bool { self.live() && attended() }
+
+    /// Hydrates any launch stores and background boot previews deferred past Frame 0.
+    pub(crate) fn hydrate_deferred_launch(&mut self, tx: &mut Tx) {
+        model_prefs::hydrate_all(self, tx);
+    }
 
     /// Asks the server for one session's info (live only).
     pub fn fetch_info(&self, id: &str) {

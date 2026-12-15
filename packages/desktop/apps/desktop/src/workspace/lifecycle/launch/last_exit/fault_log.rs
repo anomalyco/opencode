@@ -6,7 +6,7 @@
 //! without ever writing runtime panic payload strings, session text, or local user paths.
 #![forbid(unsafe_code)]
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::AtomicU32;
 
 const MAX_LINE_BYTES: usize = 256;
 const MAX_FILE_BYTES: usize = 160;
@@ -108,10 +108,7 @@ fn sanitize_location_file(raw: &str) -> &str {
 }
 
 pub(super) fn write_panic(info: &std::panic::PanicHookInfo<'_>) {
-    let ok = PANIC_LOGS.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-        (n < MAX_PANIC_LOGS).then_some(n + 1)
-    });
-    if ok.is_err() {
+    if !super::fetch_increment_below(&PANIC_LOGS, MAX_PANIC_LOGS) {
         return;
     }
     let payload_kind = if info.payload().is::<&str>() {

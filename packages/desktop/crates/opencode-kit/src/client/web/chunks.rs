@@ -37,7 +37,7 @@ pub(super) enum ChunkOutcome {
 }
 
 /// Per-chunk SSE frame sink for the browser stream: coalesces consecutive same-key text/reasoning
-/// deltas in place before materializing `Incoming::Event` and waking the UI.
+/// deltas in place before emitting a single zero-DOM `Incoming::Delta` and waking the UI.
 struct WebChunkSink<'a> {
     state: &'a mut StreamState,
     inbox: &'a Sender<Incoming>,

@@ -138,9 +138,12 @@ pub struct TerminalRow {
     pub id: u128,
     pub content_hash: u64,
     pub wrapped: bool,
-    pub cells: Vec<RenderedCell>,
-    pub bg_spans: Vec<BgSpan>,
-    pub text: String,
+    /// True iff `text.is_ascii()` and every cell in `cells` maps 1:1 to a single ASCII byte in
+    /// `text` (`text.len() == cells.len()`, width 1, no wide/spacer/multi-codepoint clusters).
+    pub ascii_1to1: bool,
+    pub cells: Box<[RenderedCell]>,
+    pub bg_spans: Box<[BgSpan]>,
+    pub text: Box<str>,
 }
 
 impl TerminalRow {
@@ -175,9 +178,9 @@ impl TerminalRow {
     /// Approximate heap + struct bytes retained by this extracted row.
     pub fn estimated_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
-            .saturating_add(self.cells.capacity().saturating_mul(std::mem::size_of::<RenderedCell>()))
-            .saturating_add(self.bg_spans.capacity().saturating_mul(std::mem::size_of::<BgSpan>()))
-            .saturating_add(self.text.capacity())
+            .saturating_add(self.cells.len().saturating_mul(std::mem::size_of::<RenderedCell>()))
+            .saturating_add(self.bg_spans.len().saturating_mul(std::mem::size_of::<BgSpan>()))
+            .saturating_add(self.text.len())
     }
 }
 
@@ -391,6 +394,7 @@ const _: () = {
     assert!(std::mem::size_of::<CursorSnapshot>() <= 12);
     assert!(std::mem::size_of::<ScrollbarSnapshot>() <= 32);
     assert!(std::mem::size_of::<BgSpan>() <= 10);
+    assert!(std::mem::size_of::<TerminalRow>() <= 80);
     assert!(std::mem::size_of::<FindHit>() <= 8);
     assert!(std::mem::size_of::<KeyInput>() <= 48);
     assert!(std::mem::size_of::<MouseInput>() <= 16);

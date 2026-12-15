@@ -14,7 +14,7 @@ mod gutter;
 
 use gutter::{StackKey, band_gutter_overlay, gutter_base, gutter_hitbox, line_may_break_vertically};
 use super::pose::PoseRoute;
-use super::state::{CodeDocState, Content, FileLineSelection};
+use super::state::{CodeDocState, Content, FileLineSelection, FileMatch};
 use crate::notes::{Handoff, LineNotes, LineRange};
 use crate::{CodeLook, EDGE_FADE, LINE_H, TraceHooks, expand_tabs};
 
@@ -151,14 +151,14 @@ impl<S: 'static> CodeViewer<S> {
         let bands = count.div_ceil(crate::prepared::BAND_LINES as usize);
         let build_inner = inner.clone();
         let list = list
-            .virtual_rows(
+            .virtual_rows_key_with(
                 bands,
                 LINE_H * crate::prepared::BAND_LINES as f32,
-                move |s: &S, b| key_get(s).band_key(b),
+                move |s: &S, b, emit| key_get(s).emit_band_key(b, emit),
                 move |s: &S, b| build_inner.band(s, b),
             )
             .virtual_overscan(0.5, 0.25)
-            .virtual_rows_version((sticky_x, a11y_active, st.web_syntax_version()));
+            .virtual_rows_version((st.keys_rev, sticky_x, a11y_active, st.web_syntax_version()));
 
         let gutter_w = if wrap { 0.0 } else { inner.look.number_w(st.digits()) };
         let view_get = inner.v.get.clone();
@@ -239,15 +239,15 @@ fn non_text_view(st: &CodeDocState, look: &CodeLook, p: &Pal, root_key: &str) ->
 
 /// UTF-8 byte window `start..end` (at most `MAX_SHAPED_LINE_BYTES`) shaped for line `raw`,
 /// centered around the active Find match (or first match) when a match lies past byte 4,096.
-fn shaped_line_window(raw: &str, line_matches: &[(Range<usize>, bool)]) -> (usize, usize) {
+fn shaped_line_window(raw: &str, line_matches: (&[FileMatch], Option<usize>)) -> (usize, usize) {
     if raw.len() <= MAX_SHAPED_LINE_BYTES {
         return (0, raw.len());
     }
-    let anchor = line_matches
-        .iter()
-        .find(|(_, active)| *active)
-        .or_else(|| line_matches.first())
-        .map(|(r, _)| r.start.min(raw.len()));
+    let (matches, active) = line_matches;
+    let anchor = active
+        .and_then(|idx| matches.get(idx))
+        .or_else(|| matches.first())
+        .map(|m| (m.start as usize).min(raw.len()));
     let half = MAX_SHAPED_LINE_BYTES / 2;
     let raw_start = match anchor {
         Some(at) if at >= half => at.saturating_sub(half).min(raw.len().saturating_sub(MAX_SHAPED_LINE_BYTES)),
@@ -337,10 +337,15 @@ fn wrap_scroll<S: 'static>(
 }
 
 fn row_matches_hash(st: &CodeDocState, n: u32) -> u64 {
+    let (matches, active) = st.line_matches(n);
+    if matches.is_empty() {
+        return 0;
+    }
     use std::hash::{Hash, Hasher};
     let mut h = std::hash::DefaultHasher::new();
-    st.line_matches(n).hash(&mut h);
-    h.finish()
+    (matches, active).hash(&mut h);
+    let out = h.finish();
+    if out == 0 { 1 } else { out }
 }
 
 const PREINTERNED_LINE_KEYS: usize = 1024;
@@ -383,73 +388,70 @@ fn wrap_ellipses<T>(
 
 fn code_col_base(l: &CodeLook, st: &CodeDocState, n: u32) -> El {
     let raw = st.line(n).unwrap_or("");
-    let line_matches = st.line_matches(n);
-    let (win_start, win_end) = shaped_line_window(raw, line_matches);
+    let (line_matches, active_match) = st.line_matches(n);
+    let (win_start, win_end) = shaped_line_window(raw, (line_matches, active_match));
     let lead_ell = win_start > 0;
     let trail_ell = win_end < raw.len();
     let truncated = lead_ell || trail_ell;
     let shaped = &raw[win_start..win_end];
     let cap = shaped.len();
-    let mut hl = st.highlights(n);
-    if truncated {
-        hl.retain_mut(|(r, _)| {
-            let a = r.start.max(win_start);
-            let b = r.end.min(win_end);
-            if a < b {
-                *r = (a - win_start)..(b - win_start);
-                true
-            } else {
-                false
-            }
-        });
-    }
     let src_key = StackKey::source_file(n);
     let has_visible_matches = if truncated {
-        line_matches.iter().any(|(r, _)| r.start.max(win_start) < r.end.min(win_end))
+        line_matches
+            .iter()
+            .any(|m| (m.start as usize).max(win_start) < (m.end as usize).min(win_end))
     } else {
         !line_matches.is_empty()
     };
-    let mut code_txt = if !has_visible_matches
-        && let Some(cspans) = l.color_spans(cap, &hl, &[], None)
-    {
-        let (shown, mut cspans) = crate::expand_tabs_color_cow(shaped, cspans);
-        if truncated {
-            let buf = wrap_ellipses(&shown, lead_ell, trail_ell, &mut cspans, |out, shift| {
-                for sp in out.iter_mut() {
-                    sp.start = sp.start.saturating_add(shift);
-                    sp.end = sp.end.saturating_add(shift);
-                }
-                out.insert(0, rune::ColorSpan::new(0, shift, l.faint));
-            }, |out, a, b| out.push(rune::ColorSpan::new(a as u32, b as u32, l.faint)));
-            text(buf).color_spans_shared(Rc::from(cspans))
-        } else if cspans.is_empty() {
-            text(shown)
-        } else {
-            text(shown).color_spans_shared(Rc::from(cspans))
-        }
+    let fast_spans = (!truncated && !has_visible_matches && !shaped.contains('\t')).then(|| {
+        let chunk = st.chunk_of_pooled(n);
+        let off = (n.saturating_sub(1) % crate::CHUNK_LINES) as usize;
+        l.chunk_color_spans(chunk.as_deref(), off, cap)
+    }).flatten();
+    let mut code_txt = if let Some(cspans) = fast_spans {
+        if cspans.is_empty() { text(shaped) } else { text(shaped).color_spans_shared(cspans) }
     } else {
-        let match_bgs: Vec<(Range<usize>, Color)> = line_matches
-            .iter()
-            .filter_map(|(r, active)| {
-                let a = if truncated { r.start.max(win_start) } else { r.start };
-                let b = if truncated { r.end.min(win_end) } else { r.end };
-                (a < b).then(|| ((a - win_start)..(b - win_start), if *active { l.active_match_bg } else { l.match_bg }))
-            })
-            .collect();
-        let spans = l.spans(cap, &hl, &match_bgs, None);
-        let (shown, mut spans) = expand_tabs(shaped, spans);
-        let buf = if truncated {
-            wrap_ellipses(&shown, lead_ell, trail_ell, &mut spans, |out, shift| {
-                for sp in out.iter_mut() {
-                    sp.start = sp.start.saturating_add(shift);
-                    sp.end = sp.end.saturating_add(shift);
-                }
-                out.insert(0, rune::Span { color: Some(l.faint), ..rune::Span::new(0, shift as usize) });
-            }, |out, a, b| out.push(rune::Span { color: Some(l.faint), ..rune::Span::new(a, b) }))
+        let mut hl = st.highlights(n);
+        if truncated {
+            hl.retain_mut(|(r, _)| {
+                let (a, b) = (r.start.max(win_start), r.end.min(win_end));
+                if a < b { *r = (a - win_start)..(b - win_start); true } else { false }
+            });
+        }
+        if !has_visible_matches && let Some(cspans) = l.color_spans(cap, &hl, &[], None) {
+            let (shown, mut cspans) = crate::expand_tabs_color_cow(shaped, cspans);
+            if truncated {
+                let buf = wrap_ellipses(&shown, lead_ell, trail_ell, &mut cspans, |out, shift| {
+                    for sp in out.iter_mut() { sp.start = sp.start.saturating_add(shift); sp.end = sp.end.saturating_add(shift); }
+                    out.insert(0, rune::ColorSpan::new(0, shift, l.faint));
+                }, |out, a, b| out.push(rune::ColorSpan::new(a as u32, b as u32, l.faint)));
+                text(buf).color_spans_shared(Rc::from(cspans))
+            } else if cspans.is_empty() { text(shown) } else { text(shown).color_spans_shared(Rc::from(cspans)) }
         } else {
-            shown
-        };
-        rich(buf, spans)
+            let match_bgs: Vec<(Range<usize>, Color)> = line_matches
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, m)| {
+                    let (ms, me) = (m.start as usize, m.end as usize);
+                    let a = if truncated { ms.max(win_start) } else { ms };
+                    let b = if truncated { me.min(win_end) } else { me };
+                    let bg = if active_match == Some(idx) {
+                        l.active_match_bg
+                    } else {
+                        l.match_bg
+                    };
+                    (a < b).then(|| ((a - win_start)..(b - win_start), bg))
+                })
+                .collect();
+            let (shown, mut spans) = expand_tabs(shaped, l.spans(cap, &hl, &match_bgs, None));
+            let buf = if truncated {
+                wrap_ellipses(&shown, lead_ell, trail_ell, &mut spans, |out, shift| {
+                    for sp in out.iter_mut() { sp.start = sp.start.saturating_add(shift); sp.end = sp.end.saturating_add(shift); }
+                    out.insert(0, rune::Span { color: Some(l.faint), ..rune::Span::new(0, shift as usize) });
+                }, |out, a, b| out.push(rune::Span { color: Some(l.faint), ..rune::Span::new(a, b) }))
+            } else { shown };
+            rich(buf, spans)
+        }
     };
     code_txt = code_txt
         .font(l.mono)
@@ -623,24 +625,35 @@ impl<S: 'static> Inner<S> {
             ),
             || {
                 let line_key = line_key_rc(n);
-                let height_key = StackKey::line(n);
-                let get_mut = self.v.get_mut.clone();
                 let items = self.v.notes.as_ref().map_or_else(Vec::new, |notes| notes.annotations(s, &self.pal, &self.path, Side::New, n));
                 let show_plus = hovered || cursor || commented || !items.is_empty();
                 let line = self.line_row(st, n, hl_hash, matches, selected, quiet, show_plus, omit_gutter_text);
                 let line = self.line_stop(st, n, cursor, line).key(line_key);
                 let wrap_row = col().w_full().child(line);
+                let needs_height = !omit_gutter_text
+                    && (st.wrap()
+                        || !items.is_empty()
+                        || line_may_break_vertically(
+                            st.line(n).unwrap_or(""),
+                            MAX_SHAPED_LINE_BYTES,
+                        ));
                 let wrap_row = if items.is_empty() {
                     wrap_row
                 } else {
                     wrap_row.child(crate::notes::annotation_row(&self.pal, self.look.number_w(st.digits()), items))
                 };
-                // `CodeDocState::heights` is only read by line-number drag gestures (`drag_to_offset`),
-                // never during `view()`, so keep height updates `live_only`.
-                crate::report_height(wrap_row, move |s: &mut S, h| {
-                    let _ = get_mut(s).heights.record(height_key.as_str(), h);
-                    false
-                })
+                if needs_height {
+                    let get_mut = self.v.get_mut.clone();
+                    // `CodeDocState::heights` is only read by line-number drag gestures (`drag_to_offset`),
+                    // never during `view()`, so keep height updates `live_only`.
+                    crate::report_height(wrap_row, move |s: &mut S, h| {
+                        let _ = get_mut(s).heights.record(n, h);
+                        false
+                    })
+                } else {
+                    st.heights.remove(n);
+                    wrap_row
+                }
             },
         )
     }

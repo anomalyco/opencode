@@ -51,6 +51,13 @@ fn inline_limit(path: &str) -> u64 {
 /// a reused connection is never one the server has already closed.
 const IDLE_REUSE: Duration = Duration::from_secs(4);
 
+/// Maximum idle kept-alive connections retained per [`Server`] agent (vs `ureq`'s `10` total /
+/// `3` per host defaults). Each server targets a single host and streams events over a separate
+/// SSE socket, so 2 idle sockets keep concurrent RPCs warm while bounding idle `~60 KiB` rustls
+/// pools across multi-server workspaces.
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_IDLE_CONNECTIONS_PER_SERVER: usize = 2;
+
 /// Whether `base` names this machine, where no proxy belongs: a `HTTP_PROXY` set for the web
 /// would otherwise send the local server's (and a tunnel's) requests away.
 pub(crate) fn loopback(base: &str) -> bool {
@@ -67,7 +74,14 @@ pub(crate) fn loopback(base: &str) -> bool {
 /// The agent a server's requests share (connections kept alive between them). A plain `http://`
 /// base (the local server) reads no certificate store (`net_trust::agent_config_for`).
 pub(crate) fn agent_for(base: &str) -> ureq::Agent {
-    let config = net_trust::agent_config_for(base).http_status_as_error(false).max_redirects(0).max_idle_age(IDLE_REUSE);
+    let config = net_trust::agent_config_for(base)
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .max_idle_age(IDLE_REUSE);
+    #[cfg(not(target_arch = "wasm32"))]
+    let config = config
+        .max_idle_connections(MAX_IDLE_CONNECTIONS_PER_SERVER)
+        .max_idle_connections_per_host(MAX_IDLE_CONNECTIONS_PER_SERVER);
     let config = if loopback(base) { config.proxy(None) } else { config };
     net_trust::build_agent(config.build())
 }
@@ -301,6 +315,28 @@ impl Server {
     ) -> Result<T, WireError> {
         let answer = self.exchange("GET", path, None, Some(timeout), &[])?;
         answer.decode_json_with("GET", path, decode).map(|(v, _, _)| v)
+    }
+
+    /// `GET path` of OpenCode's JSON with the default 15 s timeout, streaming raw response bytes
+    /// directly into `decode` without building an intermediate `serde_json::Value` DOM.
+    pub fn get_json_with<T: Default>(
+        &self,
+        path: &str,
+        decode: impl FnOnce(&[u8]) -> Result<T, String>,
+    ) -> Result<T, WireError> {
+        self.get_json_within_with(path, Duration::from_secs(15), decode)
+    }
+
+    /// `GET path` of OpenCode's JSON, waiting out startup `503` responses with [`Self::get_ready`]'s
+    /// backoff (0.25, 0.5, 1, 2, and 4 s; 15 s timeout per attempt) and streaming raw response
+    /// bytes directly into `decode` without building an intermediate `serde_json::Value` DOM.
+    /// Off the app's thread only.
+    pub fn get_ready_json_with<T: Default>(
+        &self,
+        path: &str,
+        mut decode: impl FnMut(&[u8]) -> Result<T, String>,
+    ) -> Result<T, WireError> {
+        self.ready(|| self.get_json_within_with(path, Duration::from_secs(15), &mut decode))
     }
 
     /// Non-speculative message/inbox read for an explicitly opened session: always attaches

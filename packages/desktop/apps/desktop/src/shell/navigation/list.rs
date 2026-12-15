@@ -4,7 +4,6 @@
 
 mod section;
 
-use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -16,8 +15,8 @@ use rune::{Color, El, Key, KeyEvent, Mods, TextStyle, Tx, col, el, icon, row, te
 use rune_theme_opencode::icons as ic;
 
 use super::groups;
-use super::row::{render_row, render_section_rows};
-use super::view_model::{ListView, Row, Section, SectionHeading, SectionKind};
+use super::row::{ROW_GAP, render_row, render_section_rows};
+use super::view_model::{ListView, NavLine, Row, Section, SectionHeading, SectionKind};
 use super::{DeferredFocus, customize};
 use crate::view::{INSTANT, UI, UI_MED, UI_SMALL};
 use crate::{App, Route};
@@ -30,33 +29,10 @@ const SECTION_HEAD: TextStyle = TextStyle::new(12.0, 500.0).lh(16.0);
 const COMPACT_EST: f32 = 30.0;
 const DETAILED_EST: f32 = 46.0;
 
-#[derive(Clone, Copy)]
-enum NavLine {
-    Header { sec: u32 },
-    Row { sec: u32, row: u32, pos: u32, size: u32 },
-    More { sec: u32 },
-}
-
-impl NavLine {
-    fn sec(self) -> u32 {
-        match self {
-            Self::Header { sec } | Self::Row { sec, .. } | Self::More { sec } => sec,
-        }
-    }
-}
-
-fn line_vkey(view: &ListView, line: NavLine) -> &str {
-    match line {
-        NavLine::Header { sec } => &view.sections[sec as usize].vhdr_key,
-        NavLine::Row { sec, row, .. } => view.sections[sec as usize].rows[row as usize].vkey(),
-        NavLine::More { sec } => &view.sections[sec as usize].vmore_key,
-    }
-}
-
 fn space_above(view: &ListView, lines: &[NavLine], i: usize) -> f32 {
     let Some(prev) = i.checked_sub(1).map(|j| lines[j]) else { return 0.0 };
     if prev.sec() == lines[i].sec() {
-        return 2.0;
+        return ROW_GAP;
     }
     // Groups folded down to their headings sit 6 pt apart (half the 12 pt section gap;
     // `navigation.css` `[data-kind="group"][data-collapsed] + [data-kind="group"]`, `opencode#68927`).
@@ -69,36 +45,9 @@ fn space_above(view: &ListView, lines: &[NavLine], i: usize) -> f32 {
     }
 }
 
-fn lines_version(view: &ListView, lines: &[NavLine]) -> u64 {
-    let mut h = std::hash::DefaultHasher::new();
-    lines.len().hash(&mut h);
-    for &line in lines {
-        match line {
-            NavLine::Header { sec } => {
-                0u8.hash(&mut h);
-                view.sections[sec as usize].collapsed.hash(&mut h);
-            }
-            NavLine::Row { sec, row, .. } => {
-                1u8.hash(&mut h);
-                if let Row::Session(sr) = &view.sections[sec as usize].rows[row as usize] {
-                    sr.more.len().hash(&mut h);
-                    for m in &sr.more {
-                        m.expanded.hash(&mut h);
-                        m.count.hash(&mut h);
-                        m.depth.hash(&mut h);
-                    }
-                }
-            }
-            NavLine::More { .. } => 2u8.hash(&mut h),
-        }
-        line_vkey(view, line).hash(&mut h);
-    }
-    h.finish()
-}
-
 /// Visible row UIDs in exact rendered top-to-bottom order (for `App::nav_order`).
 pub fn visible_uids(s: &App) -> Vec<String> {
-    super::cached_view(s).1.order.clone()
+    super::cached_view(s).1.order.to_vec()
 }
 
 /// Scrolls `nav-sessions-scroll` to reveal newly created/activated draft `draft_id` when New
@@ -168,7 +117,7 @@ fn scroll_to_key(s: &App, key: &str, group_sec_id: &str, tx: &mut Tx) -> bool {
                 if sec.id.as_str() != group_sec_id && sec.heading.is_some() {
                     tx.scroll_into_view_in(SCROLL_KEY, sec.vhdr_key.clone());
                 }
-                tx.scroll_into_view_in(SCROLL_KEY, r.vkey().to_owned());
+                tx.scroll_into_view_in(SCROLL_KEY, r.vkey(&sec.id));
             }
             return true;
         }
@@ -186,7 +135,7 @@ pub fn reveal(s: &App, uid: &str, tx: &mut Tx) {
             if sec.kind == SectionKind::Working && running_at_bottom {
                 tx.scroll_into_view_in(SHELF_SCROLL_KEY, r.element_key());
             } else {
-                tx.scroll_into_view_in(SCROLL_KEY, r.vkey().to_owned());
+                tx.scroll_into_view_in(SCROLL_KEY, r.vkey(&sec.id));
             }
             return;
         }
@@ -226,14 +175,14 @@ fn push_section_stops(out: &mut Vec<FocusStop>, sec: &Section, shelf: bool) {
         push(&|| sec.vhdr_key.clone(), format!("nav-sec-hdr-{}", sec.id), false);
     }
     for r in &sec.rows {
-        push(&|| r.vkey().to_owned(), r.element_key(), true);
+        push(&|| r.vkey(&sec.id), r.element_key(), true);
         if let Row::Session(sr) = r
             && !sr.more.is_empty()
         {
             let mut mores = sr.more.clone();
             mores.sort_unstable_by(|a, b| b.depth.cmp(&a.depth));
             for m in mores {
-                push(&|| r.vkey().to_owned(), m.element_key(), false);
+                push(&|| r.vkey(&sec.id), m.element_key(), false);
             }
         }
     }
@@ -265,6 +214,9 @@ fn handle_panes_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 DeferredFocus::Idle => None,
             };
             let cur = pending.as_deref().or_else(|| tx.focused());
+            // The disclosure button shares its row's Up/Down position.
+            let parent = cur.and_then(|k| k.strip_prefix("nav-sub-toggle-")).map(|uid| format!("nav-row-{uid}"));
+            let cur = parent.as_deref().or(cur);
             if cur == Some("nav-sessions-panes") {
                 Some(if ev.key == Key::Down { 0 } else { stops.len() - 1 })
             } else {
@@ -328,24 +280,12 @@ pub fn view(s: &App, p: &Pal) -> El {
     let bar = row().key("nav-sessions-bar").w_full().h(28.0).mt(10.0).mb(4.0).px(8.0).center_y().justify_between();
     let bar = bar.child(text(t!("navigation.setting.mode.sessions")).font(SECTION_HEAD).color(p.faint)).child(customize::button(s, p));
 
-    let mut shelf_idx: Option<usize> = None;
-    let mut lines: Vec<NavLine> = Vec::new();
-    if !list_view.empty {
-        for (sec_idx, sec) in list_view.sections.iter().enumerate() {
-            if sec.kind == SectionKind::Working && settings.running_at_bottom {
-                shelf_idx = Some(sec_idx);
-                continue;
-            }
-            if sec.heading.is_some() {
-                lines.push(NavLine::Header { sec: sec_idx as u32 });
-            }
-            let size = sec.rows.len() as u32;
-            lines.extend((0..size).map(|row| NavLine::Row { sec: sec_idx as u32, row, pos: row + 1, size }));
-            if sec.more > 0 {
-                lines.push(NavLine::More { sec: sec_idx as u32 });
-            }
-        }
-    }
+    let shelf_idx = settings.running_at_bottom.then_some(list_view.shelf_idx).flatten();
+    let (lines, version) = if settings.running_at_bottom {
+        (&list_view.lines_shelf.0, list_view.lines_shelf.1)
+    } else {
+        (&list_view.lines_inline.0, list_view.lines_inline.1)
+    };
 
     let body = if list_view.empty && s.live() && crate::launch::waiting(s) {
         let loading = row().key("nav-loading").w_full().padding(8.0).justify_center().child(rune_kit::Loader::new().build(&crate::palette::kit(p)));
@@ -360,11 +300,9 @@ pub fn view(s: &App, p: &Pal) -> El {
         col().key("nav-sessions-body").w_full().pb(8.0)
     } else {
         let n = lines.len();
-        let version = lines_version(&list_view, &lines);
         let estimate = if layout.is_some() { DETAILED_EST } else { COMPACT_EST };
-        let lines = Rc::new(lines);
-        let (keys_view, keys_lines) = (Rc::clone(&list_view), Rc::clone(&lines));
-        let (built_input, built_view, built_lines) = (Rc::clone(&input), Rc::clone(&list_view), lines);
+        let (keys_view, keys_lines) = (Rc::clone(&list_view), Rc::clone(lines));
+        let (built_input, built_view, built_lines) = (Rc::clone(&input), Rc::clone(&list_view), Rc::clone(lines));
         let built_layout = layout.clone();
         let built_actions: Rc<[RowAction]> = settings.row_actions.as_slice().into();
         let pal = *p;
@@ -373,10 +311,10 @@ pub fn view(s: &App, p: &Pal) -> El {
             .w_full()
             .pb(8.0)
             .growth(rune::GrowthSpec::default())
-            .virtual_rows(
+            .virtual_rows_key_with(
                 n,
                 estimate,
-                move |_: &App, i| line_vkey(&keys_view, keys_lines[i]).to_owned().into(),
+                move |_: &App, i, emit| keys_view.emit_line_vkey(keys_lines[i], emit),
                 move |s: &App, i| {
                     let line = built_lines[i];
                     let above = space_above(&built_view, &built_lines, i);

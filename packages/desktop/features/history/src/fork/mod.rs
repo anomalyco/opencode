@@ -75,7 +75,7 @@ pub struct ForkState {
     pub modal: ForkModal,
     pub search: TextEdit,
     /// The fork on its way (`machine.rs`, `session/fork-machine.ts`).
-    machine: machine::Fork,
+    pub(crate) machine: machine::Fork,
     /// Fixture forks made so far, for their ids.
     made: u32,
 }

@@ -339,6 +339,7 @@ pub(crate) fn make_platform() -> Option<Arc<dyn Platform>> {
                     preferred_targets: Vec::new(),
                     external_target_suffix: rune_update::macos::DEFAULT_EXTERNAL_TARGET_SUFFIX
                         .to_owned(),
+                    version_key: rune_update::macos::DEFAULT_VERSION_KEY.to_owned(),
                 };
                 rune_update::macos::MacPlatform::with_engine(&exe, cfg, mac_cfg, engine, hooks)
                     .map(|p| Arc::new(p) as Arc<dyn Platform>)

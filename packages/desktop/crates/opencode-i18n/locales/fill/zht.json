@@ -1868,7 +1868,6 @@
   "ui.sessionTurn.budgetLimit.useFreeModel": "使用免費模型",
   "ui.sessionTurn.diffs.failed": "無法使用差異",
   "ui.sessionTurn.diffs.retry": "重試",
-  "ui.sessionTurn.freeLimit.lineReset": "你已用完今天的免費訊息。它們將於 {{time}} 重設。",
   "ui.sessionTurn.freeLimit.title": "你已用完今天的免費訊息。",
   "ui.sessionTurn.goAccess.ended": "{{product}} 已結束。",
   "ui.sessionTurn.goAccess.lapsed": "{{product}} 正在等待續訂。",

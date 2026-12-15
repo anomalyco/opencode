@@ -62,7 +62,6 @@ fn claim(draft: &mut Value, now: f64) -> Claim {
 /// restored prompt is still the one to resend.
 #[derive(Clone)]
 pub struct Offer {
-    pub reset: Option<String>,
     pub can_continue: Rc<dyn Fn() -> bool>,
     pub on_subscribe: Rc<dyn Fn()>,
 }
@@ -264,11 +263,8 @@ fn build(cx: &Rc<DialogCx>, local: &Rc<Local>, offer: Offer) -> View {
             .child(&Text::new(app, "Free limit reached").bold().fg(theme.text.base).bg(text_bg))
             .child(&close),
     );
-    let reset = offer.reset.as_ref().map_or(String::new(), |reset| format!(" Resets at {reset}."));
-    let used = Text::new(app, format!("You've used today's free messages.{reset}"))
-        .fg(theme.text.muted)
-        .bg(text_bg)
-        .wrap(WrapMode::Word);
+    let used =
+        Text::new(app, "You've used today's free messages.").fg(theme.text.muted).bg(text_bg).wrap(WrapMode::Word);
     let pitch = Text::new(app, "OpenCode Go gives you reliable access to the best open-source models for $10/month.")
         .fg(theme.text.muted)
         .bg(text_bg)

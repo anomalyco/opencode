@@ -335,7 +335,8 @@ mkdir -p "$(dirname "$out")"; rm -f "$out"
 
 if [ -n "$tar_zst_out" ]; then
   mkdir -p "$(dirname "$tar_zst_out")"; rm -f "$tar_zst_out"
-  COPYFILE_DISABLE=1 /usr/bin/tar --format paxr --no-xattrs --no-mac-metadata -C "$work/in" -cf - "$bundle" | zstd -T0 -19 -q -o "$tar_zst_out"
+  zstd_level=$([ "${OPENCODE_CHANNEL:-dev}" = latest ] && echo 19 || echo 3)
+  COPYFILE_DISABLE=1 /usr/bin/tar --format paxr --no-xattrs --no-mac-metadata -C "$work/in" -cf - "$bundle" | zstd -T0 -"$zstd_level" -q -o "$tar_zst_out"
 fi
 
 if [ -n "$dmg_out" ]; then

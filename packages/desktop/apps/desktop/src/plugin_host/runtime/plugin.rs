@@ -3,7 +3,7 @@
 //! The bindings hold it as `Rc<Half>`; the host holds the same `Rc` beside the script.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -13,6 +13,7 @@ use opencode_plugin_runtime::capabilities::{
 };
 use opencode_plugin_spec::{Capability, Manifest};
 use rune_psychoscript::{JsError, JsFn, JsVal, Script};
+use rustc_hash::FxHashMap;
 
 pub use opencode_plugin_runtime::contribs::{Contrib, Contribs, Kind};
 pub use opencode_plugin_runtime::js::Resource;
@@ -45,7 +46,7 @@ pub struct Half {
     /// What the running VM contributed.
     pub contribs: RefCell<Contribs>,
     /// Host signals by VM and name (`Sessions.Changed`), made as a field is first read.
-    pub signals: RefCell<BTreeMap<(u64, String), JsVal>>,
+    pub signals: RefCell<FxHashMap<u64, FxHashMap<String, JsVal>>>,
     /// Bitmask of hot watched signal categories present in `signals` (avoids per-frame lookups).
     pub signal_mask: Cell<u8>,
     /// `Server.OnEvent(prefix, options?)` signals, by VM: `(vm_id, prefix, server_filter, signal)`.
@@ -127,11 +128,59 @@ impl Half {
         }
     }
 
+    /// Looks up a pinned host signal for `vm` and `name` without allocating.
+    #[inline]
+    pub fn signal(&self, vm: u64, name: &str) -> Option<JsVal> {
+        self.signals.borrow().get(&vm).and_then(|m| m.get(name)).cloned()
+    }
+
+    /// True when `vm` has created host signal `name` without allocating.
+    #[inline]
+    pub fn has_signal(&self, vm: u64, name: &str) -> bool {
+        self.signals.borrow().get(&vm).is_some_and(|m| m.contains_key(name))
+    }
+
+    /// Removes `name` from `vm`'s signal map, pruning empty VM entries.
+    pub fn remove_signal(&self, vm: u64, name: &str) -> bool {
+        let mut signals = self.signals.borrow_mut();
+        let (removed, empty) = match signals.get_mut(&vm) {
+            Some(map) => (map.remove(name).is_some(), map.is_empty()),
+            None => return false,
+        };
+        if empty {
+            signals.remove(&vm);
+        }
+        removed
+    }
+
+    /// Removes `name` across all VMs, pruning empty VM entries.
+    pub fn remove_signal_all_vms(&self, name: &str) -> bool {
+        let mut signals = self.signals.borrow_mut();
+        let mut removed = false;
+        signals.retain(|_, map| {
+            removed |= map.remove(name).is_some();
+            !map.is_empty()
+        });
+        removed
+    }
+
     pub fn recompute_signal_mask(&self, vm: Option<u64>) {
         let mut mask = 0u8;
-        for (v, n) in self.signals.borrow().keys() {
-            if vm.is_none_or(|want| *v == want) {
-                mask |= Self::signal_bit(n);
+        let signals = self.signals.borrow();
+        match vm {
+            Some(want) => {
+                if let Some(map) = signals.get(&want) {
+                    for n in map.keys() {
+                        mask |= Self::signal_bit(n);
+                    }
+                }
+            }
+            None => {
+                for map in signals.values() {
+                    for n in map.keys() {
+                        mask |= Self::signal_bit(n);
+                    }
+                }
             }
         }
         self.signal_mask.set(mask);
@@ -270,7 +319,7 @@ impl Half {
             (Some((made_by, contribs)), Some(vm)) if made_by == vm => {
                 self.adopted_vm.set(Some(vm));
                 *self.contribs.borrow_mut() = contribs;
-                self.signals.borrow_mut().retain(|(v, _), _| *v == vm);
+                self.signals.borrow_mut().retain(|v, map| *v == vm && !map.is_empty());
                 self.recompute_signal_mask(Some(vm));
                 self.events.borrow_mut().retain(|(v, _, _, _)| *v == vm);
                 self.fire.borrow_mut().retain(|v, _| *v == vm);
@@ -300,7 +349,11 @@ impl Half {
         self.adopted_vm.set(None);
         self.made.borrow_mut().take();
         *self.contribs.borrow_mut() = Contribs::default();
-        self.signals.borrow_mut().clear();
+        {
+            let mut signals = self.signals.borrow_mut();
+            signals.clear();
+            signals.shrink_to_fit();
+        }
         self.signal_mask.set(0);
         {
             let mut events = self.events.borrow_mut();

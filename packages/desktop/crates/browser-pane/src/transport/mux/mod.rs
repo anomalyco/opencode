@@ -619,12 +619,12 @@ impl MuxSession {
         self.detach_client(client_id, DetachMode::Unprepare);
     }
 
-    pub(super) fn detach_client(self: &Arc<Self>, client_id: u64, mode: DetachMode) {
+    fn detach_client(self: &Arc<Self>, client_id: u64, mode: DetachMode) {
         let fx = self.transition(MuxEvent::DetachClient { client_id, mode });
         self.apply_effects(fx, None);
     }
 
-    pub(super) fn detach_client_locked(
+    fn detach_client_locked(
         self: &Arc<Self>,
         client_id: u64,
         mode: DetachMode,

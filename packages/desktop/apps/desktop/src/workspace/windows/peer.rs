@@ -60,12 +60,6 @@ struct Member {
     unpolled_batches: u64,
     view: View,
     resync_owed: bool,
-    /// Whether this window's plugins (or fixture recorder) currently listen for
-    /// `session.tool.progress` metadata; updated on `join`, `leave`, and `heard`.
-    wants_tool_progress_meta: bool,
-    /// Whether this window's plugins (or fixture recorder) currently listen for lossless
-    /// `session.tool.{called,success,failed}` wire payloads; updated on `join`, `leave`, and `heard`.
-    wants_tool_event_data: bool,
 }
 
 /// The server's event stream, while windows hold it (`ServerPeer`'s lifecycle: it opens with
@@ -131,7 +125,7 @@ impl ServerPeer {
     /// Approximate heap bytes retained by queued SSE events (`stream.events`, `stream.pending`)
     /// and member `heard` queues on this peer, deduplicating shared `Rc<Heard>` / `Arc<str>`
     /// pointers against `seen`.
-    pub(crate) fn stream_backlog_bytes(&self, seen: &mut HashSet<usize>) -> usize {
+    #[cfg(feature = "perf-monitor")] pub(crate) fn stream_backlog_bytes(&self, seen: &mut HashSet<usize>) -> usize {
         let mut total = self.stream.events.estimated_bytes_dedup(seen);
         if let Ok(pending) = self.stream.pending.try_borrow() {
             total = total
@@ -240,10 +234,10 @@ impl Link {
     }
 
     /// Shared [`ServerPeer`] pointer identity for deduplicating memory accounting across servers.
-    pub(crate) fn peer_id(&self) -> Option<usize> { self.peer.as_ref().map(|p| Rc::as_ptr(p) as usize) }
+    #[cfg(feature = "perf-monitor")] pub(crate) fn peer_id(&self) -> Option<usize> { self.peer.as_ref().map(|p| Rc::as_ptr(p) as usize) }
 
     /// Approximate heap bytes retained by this link's shared peer stream queues (`0` before join).
-    pub(crate) fn stream_backlog_bytes(&self, seen: &mut HashSet<usize>) -> usize {
+    #[cfg(feature = "perf-monitor")] pub(crate) fn stream_backlog_bytes(&self, seen: &mut HashSet<usize>) -> usize {
         self.peer.as_ref().map_or(0, |p| p.stream_backlog_bytes(seen))
     }
 
@@ -315,6 +309,16 @@ impl Link {
             Some(peer) => { let vault = peer.vault.try_borrow().ok()?; (vault.at == At::Home).then(|| read(&vault.data)) }
             None => { let local = self.local.try_borrow().ok()?; Some(read(&local)) }
         }
+    }
+
+    /// Reads parked `ServerData` auxiliary stores without swapping or subscribing.
+    #[cfg(feature = "perf-monitor")]
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn with_breakdown_extra<R>(
+        &self,
+        f: impl FnOnce(&crate::recent_page::Page, &crate::events::TranscriptEdits, &HashSet<String>, &crate::stop::Stops, &HashSet<(String, String)>, (&[Pending], usize), &crate::send_failed::Log) -> R,
+    ) -> Option<R> {
+        self.with_vault_data(|d| { let p = Tracked::untracked(&d.pending); f(Tracked::untracked(&d.recent_page), &d.transcript_edits, Tracked::untracked(&d.running), Tracked::untracked(&d.stops), Tracked::untracked(&d.requests), (p.as_slice(), p.capacity()), Tracked::untracked(&d.unsent)) })
     }
 
     /// Reads this parked server's navigation session-list cells without swapping or subscribing
@@ -428,13 +432,7 @@ fn sync_rpc_home(vault: &mut Vault, peer: &ServerPeer) {
     let _ = (vault, peer);
 }
 
-fn push_member(
-    peer: &ServerPeer,
-    token: u64,
-    wake: Option<rune::Waker>,
-    wants_tool_progress_meta: bool,
-    wants_tool_event_data: bool,
-) {
+fn push_member(peer: &ServerPeer, token: u64, wake: Option<rune::Waker>) {
     if let Some(w) = &wake { peer.wakers.lock().unwrap_or_else(|e| e.into_inner()).push((token, w.clone())); }
     peer.members.borrow_mut().push(Member {
         token,
@@ -443,8 +441,6 @@ fn push_member(
         unpolled_batches: 0,
         view: View::Current,
         resync_owed: false,
-        wants_tool_progress_meta,
-        wants_tool_event_data,
     });
 }
 
@@ -485,7 +481,7 @@ pub fn unstash(s: &mut App) { swap_local(s); }
 /// its from the start (a torn-out tab's window, a server the window gets a half of).
 pub fn member(peer: Rc<ServerPeer>, wake: Option<rune::Waker>) -> Link {
     let token = next_token();
-    push_member(&peer, token, wake, true, true);
+    push_member(&peer, token, wake);
     Link { peer: Some(peer), token, edit: Edit::Clean, ..Default::default() }
 }
 
@@ -514,11 +510,6 @@ pub fn leave(s: &mut App) {
         let Some(peer) = link.peer.clone() else { return };
         (peer, link.token)
     };
-    let (wants_meta, wants_tool_data) = s.tool_wants_cached();
-    if let Some(m) = peer.members.borrow_mut().iter_mut().find(|m| m.token == token) {
-        m.wants_tool_progress_meta = wants_meta;
-        m.wants_tool_event_data = wants_tool_data;
-    }
     let mut vault = peer.vault.borrow_mut();
     match vault.at {
         At::Out { token: t } if t == token => {
@@ -597,8 +588,7 @@ pub fn join(s: &mut App, wake: Option<rune::Waker>) {
             peer
         }
     };
-    let (wants_meta, wants_tool_data) = s.tool_wants_cached();
-    push_member(&peer, token, wake, wants_meta, wants_tool_data);
+    push_member(&peer, token, wake);
     **s.store = Link { peer: Some(peer), token, edit: Edit::Dirty, ..Default::default() };
 }
 
