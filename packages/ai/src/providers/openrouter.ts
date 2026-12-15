@@ -124,7 +124,12 @@ const protocol = Protocol.extend(OpenAIChat.protocol, {
           ...message,
           reasoning_content: undefined,
           reasoning_text: undefined,
-          reasoning: reasoning && reasoningDetails && reasoningDetails.length > 0 ? reasoning : undefined,
+          reasoning:
+            reasoning && reasoningDetails && reasoningDetails.length > 0
+              ? reasoning
+              : request.model.compatibility?.reasoningField === "reasoning_content"
+                ? message.reasoning_content || undefined
+                : undefined,
           reasoning_details: reasoningDetails,
         }
       },
