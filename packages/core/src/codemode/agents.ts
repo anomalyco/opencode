@@ -497,7 +497,10 @@ const recordLimit =
     )
 
 const toError = <A>(effect: Effect.Effect<A, CallError>) =>
-  effect.pipe(Effect.mapError((error) => new Error(error.message)))
+  effect.pipe(
+    CodeModeExecution.hostCall,
+    Effect.mapError((error) => new Error(error.message)),
+  )
 
 // Runs the call unless the run already hit a limit, and retries failures that are not limits. A usage or rate limit
 // stops the run from starting more calls of either kind: they would fail the same way.
