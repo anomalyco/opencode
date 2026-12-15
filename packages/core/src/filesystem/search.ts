@@ -37,12 +37,21 @@ function search(index: ReturnType<typeof emptyIndex>, input: FileSystem.FindInpu
       : input.type === "directory"
         ? Array.from(index.directories.values())
         : [...index.files.values(), ...index.directories.values()]
-  const result = fuzzysort.go(input.query, items, { limit: input.limit ?? 50 })
-  // Targets are owned by the current location index. The only global fuzzysort
-  // state left is its query cache, which must not retain every query forever.
-  fuzzysort.cleanup()
-  return result.map((item) => {
-    const relative = item.target
+  const query = input.query.trim()
+  const limit = input.limit ?? 50
+  const targets = query
+    ? (() => {
+        const result = fuzzysort.go(query, items, { limit })
+        // Targets are owned by the current location index. The only global fuzzysort
+        // state left is its query cache, which must not retain every query forever.
+        fuzzysort.cleanup()
+        return result.map((item) => item.target)
+      })()
+    : items
+        .map((item) => item.target)
+        .toSorted((left, right) => left.length - right.length || left.localeCompare(right))
+        .slice(0, limit)
+  return targets.map((relative) => {
     const type = relative.endsWith(sep) ? ("directory" as const) : ("file" as const)
     return FileSystem.Entry.make({
       path: RelativePath.make(relative),
