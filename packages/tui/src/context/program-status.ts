@@ -5,6 +5,8 @@ import { createEffect, onCleanup } from "solid-js"
 export type PendingSession = { id: string; title?: string } & (
   | { state: "blocked"; kind: ProgramStatusKind; message?: string }
   | { state: "working" }
+  | { state: "done"; message?: string }
+  | { state: "error"; message?: string }
 )
 
 const APP = "opencode"
@@ -12,8 +14,8 @@ const ROOT = ""
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 
-// Mirrors pending session state into OSC 7501 records: one root summary plus one child record per
-// pending session. Terminals drop working and blocked records when the process exits.
+// Mirrors session state into OSC 7501 records: one root summary plus one child record per
+// active or unread session. Terminals drop working and blocked records when the process exits.
 export function createProgramStatus(input: {
   renderer: { setProgramStatus(status: ProgramStatus): boolean }
   sessions: () => PendingSession[]
@@ -55,6 +57,8 @@ export function programStatusReports(sessions: PendingSession[]) {
 function root(sessions: PendingSession[]): ProgramStatus {
   const blocked = sessions.filter((session) => session.state === "blocked")
   const working = sessions.filter((session) => session.state === "working")
+  const errored = sessions.filter((session) => session.state === "error")
+  const done = sessions.filter((session) => session.state === "done")
   if (blocked.length === 1) return record(blocked[0])
   if (blocked.length > 1)
     return {
@@ -65,13 +69,19 @@ function root(sessions: PendingSession[]): ProgramStatus {
     }
   if (working.length === 1) return record(working[0])
   if (working.length > 1) return { state: "working", app: APP, message: `${working.length} sessions working` }
+  if (errored.length === 1) return record(errored[0])
+  if (errored.length > 1) return { state: "error", app: APP, message: `${errored.length} sessions failed` }
+  if (done.length === 1) return record(done[0])
+  if (done.length > 1) return { state: "done", app: APP, message: `${done.length} sessions done` }
   return { state: "idle", app: APP }
 }
 
 function record(session: PendingSession, id?: string): ProgramStatus {
   const title = clip(session.title, 192)
   if (session.state === "working") return { state: "working", id, app: APP, title }
-  return { state: "blocked", kind: session.kind, id, app: APP, title, message: clip(session.message, 2048) }
+  if (session.state === "blocked")
+    return { state: "blocked", kind: session.kind, id, app: APP, title, message: clip(session.message, 2048) }
+  return { state: session.state, id, app: APP, title, message: clip(session.message, 2048) }
 }
 
 // Record IDs must be 1-32 bytes of [A-Za-z0-9_.+-], but Session IDs only need a "ses" prefix.

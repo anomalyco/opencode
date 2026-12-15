@@ -1,6 +1,7 @@
 /** @jsxImportSource @opentui/solid */
 import { expect, test } from "bun:test"
 import type { OpenCodeEvent } from "@opencode/client"
+import type { ProgramStatus } from "@opentui/core"
 import { testRender } from "@opentui/solid"
 import { mkdirSync, watch } from "fs"
 import path from "path"
@@ -208,6 +209,14 @@ async function renderSessionTabs(
     emit: (event: OpenCodeEvent) => events.emit({ ...event, location: { directory } }),
     focus: () => app.renderer.emit("focus"),
     blur: () => app.renderer.emit("blur"),
+    captureProgramStatus() {
+      const reports: ProgramStatus[] = []
+      app.renderer.setProgramStatus = (status: ProgramStatus) => {
+        reports.push(status)
+        return true
+      }
+      return reports
+    },
     flush: () => storage.flush(),
     setTabsEnabled: (enabled: boolean) =>
       config.update((draft) => {
@@ -673,6 +682,77 @@ test("distinguishes family questions and permissions without clearing them on se
       data: { sessionID: "child", id: "frm_question", answer: {} },
     })
     await wait(() => setup.tabs.status("root").attention === false)
+  } finally {
+    await setup.destroy()
+  }
+})
+
+test("reports done and error program status for unread sessions and clears on focus", async () => {
+  const setup = await renderSessionTabs("first", {
+    tabsEnabled: false,
+    title: "Fix build",
+    sessionOutcomes: { first: "succeeded" },
+  })
+  try {
+    await setup.data.session.sync("first")
+    const reports = setup.captureProgramStatus()
+
+    // While blurred, an unread completion reports done on both root and session records.
+    setup.blur()
+    setup.setSessionTime("first", { idle: 2 })
+    setup.emit({
+      id: "evt_done_first",
+      created: 2,
+      type: "session.execution.succeeded",
+      durable: { aggregateID: "first", seq: 1, version: 1 },
+      data: { sessionID: "first" },
+    })
+    await wait(() => reports.some((report) => report.state === "done" && !report.id))
+    expect(reports).toContainEqual({
+      state: "done",
+      id: "first",
+      app: "opencode",
+      title: "Fix build",
+      message: "Session done",
+    })
+
+    // Focusing the viewed session clears done back to idle immediately.
+    reports.length = 0
+    setup.focus()
+    await wait(() => reports.some((report) => report.state === "idle" && !report.id))
+    expect(reports).toContainEqual({ state: "clear", id: "first" })
+  } finally {
+    await setup.destroy()
+  }
+})
+
+test("reports error program status for unread failed sessions while blurred", async () => {
+  const setup = await renderSessionTabs("first", {
+    tabsEnabled: false,
+    title: "Deploy",
+    sessionOutcomes: { first: "failed" },
+  })
+  try {
+    await setup.data.session.sync("first")
+    const reports = setup.captureProgramStatus()
+
+    setup.blur()
+    setup.setSessionTime("first", { idle: 2 })
+    setup.emit({
+      id: "evt_fail_first",
+      created: 2,
+      type: "session.execution.failed",
+      durable: { aggregateID: "first", seq: 1, version: 1 },
+      data: { sessionID: "first", error: { type: "unknown", message: "boom" } },
+    })
+    await wait(() => reports.some((report) => report.state === "error" && !report.id))
+    expect(reports).toContainEqual({
+      state: "error",
+      id: "first",
+      app: "opencode",
+      title: "Deploy",
+      message: "Session failed",
+    })
   } finally {
     await setup.destroy()
   }

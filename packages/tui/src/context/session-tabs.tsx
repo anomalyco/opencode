@@ -206,6 +206,12 @@ export const { use: useSessionTabs, provider: SessionTabsProvider } = createSimp
               },
             ]
           if (session.busy) return [{ id: sessionID, title: title(sessionID), state: "working" }]
+          // Skip done/error for the session currently focused on screen so it does not flash before session.view settles.
+          if (focused() === true && sessionID === viewed) return []
+          if (session.unread === "error")
+            return [{ id: sessionID, title: title(sessionID), state: "error", message: "Session failed" }]
+          if (session.unread === "activity")
+            return [{ id: sessionID, title: title(sessionID), state: "done", message: "Session done" }]
           return []
         })
       },
