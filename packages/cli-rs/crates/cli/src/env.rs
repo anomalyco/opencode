@@ -43,6 +43,10 @@ pub fn no_proxy(upper: Option<&str>, lower: Option<&str>) -> String {
     entries.join(",")
 }
 
+pub fn caller_session_id() -> Option<String> {
+    std::env::var("OPENCODE_SESSION_ID").ok().filter(|id| !id.is_empty())
+}
+
 /// `OPENCODE_CLIENT` defaults to `opencode-native`. An explicitly empty value is retained.
 pub fn client() -> String {
     std::env::var("OPENCODE_CLIENT").unwrap_or_else(|_| "opencode-native".to_owned())

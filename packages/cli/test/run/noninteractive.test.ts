@@ -264,16 +264,24 @@ async function run(input: {
   renderTool?: (part: SessionMessageAssistantTool) => Promise<void>
   renderToolError?: (part: SessionMessageAssistantTool) => Promise<void>
   messages?: (inboxID: string) => SessionMessageInfo[]
-  wait?: () => Promise<void>
-  jobs?: () => ExperimentalJobListOutput
+  callerSessionID?: string
+  parent?: (sessionID: string) => string | undefined
+  before?: { active?: SessionActiveOutput; jobs?: ExperimentalJobListOutput }
+  wait?: (sessionID: string) => Promise<void>
+  jobs?: (emit: (...events: V2Event[]) => void) => ExperimentalJobListOutput
   inbox?: (sessionID: string) => SessionInboxListOutput
   active?: () => SessionActiveOutput
-  terminalDelay?: number
+  terminal?: Promise<void>
   signal?: AbortSignal
 }) {
   const sdk = OpenCode.make({ baseUrl: "https://opencode.test" })
   const values: V2Event[] = [{ id: "evt_connected", type: "server.connected", data: {} }]
   let wake: (() => void) | undefined
+  const emit = (...events: V2Event[]) => {
+    values.push(...events)
+    wake?.()
+    wake = undefined
+  }
   const wait = Promise.withResolvers<void>()
   const stream = (async function* (): AsyncGenerator<V2Event, void, unknown> {
     while (true) {
@@ -284,11 +292,10 @@ async function run(input: {
         })
         continue
       }
-      if (value.type.startsWith("session.execution.")) {
-        if (input.terminalDelay) await Bun.sleep(input.terminalDelay)
-        setTimeout(wait.resolve, 0)
-      }
+      const terminal = value.type.startsWith("session.execution.")
+      if (terminal && input.terminal) await input.terminal
       yield value
+      if (terminal) wait.resolve()
     }
   })()
   spyOn(sdk.event, "subscribe").mockImplementation((() => stream) as typeof sdk.event.subscribe)
@@ -305,18 +312,34 @@ async function run(input: {
       }) as never,
   )
   spyOn(sdk.session.form, "cancel").mockImplementation((request) => (input.cancel?.(request) ?? ok(undefined)) as never)
-  let promptID = "msg_prompt"
-  spyOn(sdk.experimental.session, "wait").mockImplementation(() => input.wait?.() ?? wait.promise)
-  spyOn(sdk.experimental.job, "list").mockImplementation((async () => input.jobs?.() ?? []) as never)
-  spyOn(sdk.session, "active").mockImplementation((async () => input.active?.() ?? {}) as never)
+  let promptID = ""
+  spyOn(sdk.experimental.session, "wait").mockImplementation(({ sessionID }) => {
+    if (input.wait) return input.wait(sessionID)
+    if (sessionID !== "ses_1") throw new Error(`Unexpected wait for ${sessionID}`)
+    return wait.promise
+  })
+  spyOn(sdk.experimental.job, "list").mockImplementation(
+    (async () => (promptID ? input.jobs?.(emit) : input.before?.jobs) ?? []) as never,
+  )
+  spyOn(sdk.session, "active").mockImplementation(
+    (async () => (promptID ? input.active?.() : input.before?.active) ?? {}) as never,
+  )
   spyOn(sdk.session.inbox, "list").mockImplementation(
     (async (request: { sessionID: string }) => input.inbox?.(request.sessionID) ?? []) as never,
   )
   spyOn(sdk.session.inbox, "cancel").mockImplementation(() => ok(undefined))
   spyOn(sdk.session, "interrupt").mockImplementation(() => ok({ interrupted: true }) as never)
   spyOn(sdk.shell, "remove").mockImplementation(() => ok(undefined) as never)
+  const parents = new Map([
+    ["ses_grandchild", "ses_child"],
+    ["ses_child", "ses_1"],
+    ["ses_caller", "ses_1"],
+    ["ses_old", "ses_1"],
+    ["ses_new", "ses_1"],
+  ])
   spyOn(sdk.session, "get").mockImplementation(
-    ({ sessionID }) => ok({ id: sessionID, parentID: sessionID === "ses_child" ? "ses_1" : undefined }) as never,
+    async ({ sessionID }) =>
+      ({ id: sessionID, parentID: input.parent ? input.parent(sessionID) : parents.get(sessionID) }) as never,
   )
   spyOn(sdk.message, "list").mockImplementation(() =>
     ok({
@@ -327,13 +350,13 @@ async function run(input: {
   spyOn(sdk.session, "prompt").mockImplementation((request) => {
     const messageID = request.id ?? "msg_prompt"
     promptID = messageID
-    values.push(...input.turn(messageID))
-    wake?.()
-    wake = undefined
+    emit(...input.turn(messageID))
     return ok({ id: messageID, sessionID: "ses_1", time: { created: 1 } }) as never
   })
   await runNonInteractivePrompt({
     client: sdk,
+    resume: true,
+    callerSessionID: input.callerSessionID,
     sessionID: "ses_1",
     location,
     message: "hello",
@@ -420,11 +443,15 @@ describe("runNonInteractivePrompt", () => {
 
   test("uses session.wait then reconciles projected output without a terminal event", async () => {
     const idle = Promise.withResolvers<void>()
+    const waiting = Promise.withResolvers<void>()
     let done = false
     const task = capture({
       format: "json",
       turn: (messageID) => [prompted(messageID)],
-      wait: () => idle.promise,
+      wait: () => {
+        waiting.resolve()
+        return idle.promise
+      },
       messages: (messageID) => [
         idleMessage("succeeded"),
         {
@@ -443,8 +470,7 @@ describe("runNonInteractivePrompt", () => {
       return output
     })
 
-    await Bun.sleep(0)
-    await Bun.sleep(0)
+    await waiting.promise
     expect(done).toBe(false)
     idle.resolve()
     const output = await task
@@ -524,16 +550,19 @@ describe("runNonInteractivePrompt", () => {
 
   test("waits for a terminal failure when idle wins before projection", async () => {
     for (const promotedBeforeFailure of [true, false]) {
+      const projected = Promise.withResolvers<void>()
       const output = await capture({
         format: "json",
         turn: (messageID) => [
           ...(promotedBeforeFailure ? [prompted(messageID)] : []),
           executionFailed("selection unavailable"),
         ],
-        messages: (messageID) =>
-          promotedBeforeFailure ? [{ id: messageID, type: "user", text: "hello", time: { created: 1 } }] : [],
+        messages: (messageID) => {
+          projected.resolve()
+          return promotedBeforeFailure ? [{ id: messageID, type: "user", text: "hello", time: { created: 1 } }] : []
+        },
         wait: () => Promise.resolve(),
-        terminalDelay: 10,
+        terminal: projected.promise,
       })
 
       expect(output.exitCode).toBe(1)
@@ -866,22 +895,273 @@ describe("runNonInteractivePrompt", () => {
     expect(output.stderr).not.toContain("waiting for")
   })
 
-  test("cancelling while waiting on background work stops the Session and this prompt's jobs", async () => {
+  test("a child can prompt its parent while its foreground shell keeps it active", async () => {
+    const child = { ...subagentJob, time: { started: 0 } }
+    const active = { ses_child: { type: "running" as const } }
+    const sdk = await run({
+      callerSessionID: "ses_child",
+      before: { active, jobs: [child] },
+      turn: (id) => [prompted(id), settled()],
+      jobs: () => [child],
+      active: () => active,
+    })
+    expect(sdk.session.prompt).toHaveBeenCalledWith(expect.objectContaining({ sessionID: "ses_1", text: "hello" }))
+    expect(sdk.experimental.session.wait).toHaveBeenCalledTimes(1)
+    expect(sdk.experimental.session.wait).toHaveBeenCalledWith({ sessionID: "ses_1" })
+    expect(process.exitCode).toBe(0)
+  })
+
+  test("a grandchild and its parent stay excluded when they wake and start jobs after admission", async () => {
+    const sdk = await run({
+      callerSessionID: "ses_grandchild",
+      turn: (id) => [prompted(id), settled()],
+      jobs: () => [
+        subagentJob,
+        { ...shellJob("sh_parent", "build"), sessionID: "ses_child" },
+        { ...shellJob("sh_caller", "build"), sessionID: "ses_grandchild" },
+      ],
+      active: () => ({ ses_child: { type: "running" }, ses_grandchild: { type: "running" } }),
+    })
+    expect(sdk.session.get).toHaveBeenCalledWith({ sessionID: "ses_grandchild" })
+    expect(sdk.session.get).toHaveBeenCalledWith({ sessionID: "ses_child" })
+    expect(sdk.session.get).not.toHaveBeenCalledWith({ sessionID: "ses_1" })
+    expect(sdk.session.inbox.list).toHaveBeenCalledTimes(1)
+    expect(sdk.session.inbox.list).toHaveBeenCalledWith({ sessionID: "ses_1" })
+    expect(process.exitCode).toBe(0)
+  })
+
+  test("an external caller waits for a newly active child even without a job or parent wake", async () => {
+    const active = { ses_child: { type: "running" as const } }
+    const waited: string[] = []
+    await run({
+      before: { active: { ...active, ses_1: { type: "running" } } },
+      turn: (id) => [prompted(id), settled()],
+      messages: (id) => [idleMessage("succeeded"), { id, type: "user", text: "hello", time: { created: 1 } }],
+      active: () => (waited.includes("ses_new") ? {} : { ...active, ses_new: { type: "running" } }),
+      wait: async (id) => {
+        waited.push(id)
+      },
+    })
+    expect(waited).toContain("ses_new")
+    expect(waited).not.toContain("ses_child")
+    expect(process.exitCode).toBe(0)
+  })
+
+  test("a nested run waits for its new sibling's report while the caller remains active", async () => {
+    const active = { ses_child: { type: "running" as const } }
+    const sibling = { ...subagentJob, id: "ses_new", childSessionID: "ses_new" }
+    const code = {
+      kind: "codemode",
+      id: "job_code",
+      sessionID: "ses_1",
+      status: "running",
+      time: { started: 2 },
+    } as const
+    const jobs = [[sibling, code, { ...shellJob("sh_caller", "build"), sessionID: "ses_child" }], []]
+    const output = await capture({
+      callerSessionID: "ses_child",
+      before: { active },
+      format: "json",
+      turn: (id) => [prompted(id), settled()],
+      jobs: (emit) => {
+        const running = jobs.shift() ?? []
+        if (running.length) emit(settled())
+        return running
+      },
+      active: () => active,
+    })
+    expect(output.exitCode).toBe(0)
+    expect(jsonLines(output.stdout)).toEqual([
+      expect.objectContaining({
+        type: "background_wait",
+        jobs: [
+          { id: "ses_new", kind: "subagent" },
+          { id: "job_code", kind: "codemode" },
+        ],
+      }),
+    ])
+    expect(jobs).toEqual([])
+  })
+
+  test("waits for a pre-existing child re-tasked after admission", async () => {
+    const lists = [[{ ...subagentJob, time: { started: 2 } }], []]
+    const output = await capture({
+      before: { active: { ses_child: { type: "running" } }, jobs: [subagentJob] },
+      format: "json",
+      turn: (id) => [prompted(id), settled()],
+      jobs: (emit) => {
+        const jobs = lists.shift() ?? []
+        if (jobs.length) emit(settled())
+        return jobs
+      },
+    })
+    expect(jsonLines(output.stdout)).toContainEqual(
+      expect.objectContaining({
+        type: "background_wait",
+        jobs: [{ id: "ses_child", kind: "subagent" }],
+      }),
+    )
+    expect(lists).toEqual([])
+  })
+
+  test("answers asks from pre-existing children but leaves the caller alone", async () => {
+    const question = (id: string) => formCreated({ ...form("form_" + id, id), metadata: { kind: "question" } })
+    const sdk = await run({
+      auto: true,
+      callerSessionID: "ses_caller",
+      before: { active: { ses_child: { type: "running" } } },
+      turn: (id) => [
+        prompted(id),
+        question("ses_caller"),
+        question("ses_child"),
+        {
+          id: "evt_ask",
+          created: 1,
+          type: "permission.asked",
+          location,
+          data: { id: "per_read", sessionID: "ses_child", action: "read", resources: ["file"] },
+        },
+        settled(),
+      ],
+    })
+    expect(sdk.session.form.cancel).toHaveBeenCalledTimes(1)
+    expect(sdk.session.form.cancel).toHaveBeenCalledWith(expect.objectContaining({ sessionID: "ses_child" }))
+    expect(sdk.permission.reply).toHaveBeenCalledWith({
+      sessionID: "ses_child",
+      requestID: "per_read",
+      decision: "once",
+    })
+  })
+
+  test("a child deleted before its idle wait does not fail the run", async () => {
+    const missing = { _tag: "SessionNotFoundError", sessionID: "ses_child", message: "deleted" }
+    let deleted = false
+    await run({
+      turn: (id) => [prompted(id), settled()],
+      messages: (id) => [idleMessage("succeeded"), { id, type: "user", text: "hello", time: { created: 1 } }],
+      active: (): SessionActiveOutput => (deleted ? {} : { ses_child: { type: "running" } }),
+      wait: async (id) => {
+        if (id !== "ses_child") return
+        deleted = true
+        throw missing
+      },
+      inbox: (id) => {
+        if (deleted && id === "ses_child") throw missing
+        return []
+      },
+    })
+    expect(deleted).toBe(true)
+    expect(process.exitCode).toBe(0)
+  })
+
+  test("a failed caller lookup stops before admission", async () => {
+    const turn = mock(() => [])
+    await expect(
+      run({
+        callerSessionID: "ses_grandchild",
+        turn,
+        parent: () => {
+          throw new Error("lookup failed")
+        },
+      }),
+    ).rejects.toThrow("lookup failed")
+    expect(turn).not.toHaveBeenCalled()
+  })
+
+  test("an idle session can be resumed with an inherited caller ID", async () => {
+    const sdk = await run({ callerSessionID: "ses_1", turn: (id) => [prompted(id), settled()] })
+    expect(sdk.session.prompt).toHaveBeenCalled()
+  })
+
+  test("rejects an active self-call before admitting a prompt or waiting for idle", async () => {
+    const turn = mock(() => [])
+    const wait = mock(async () => {})
+    await expect(
+      run({ callerSessionID: "ses_1", before: { active: { ses_1: { type: "running" } } }, turn, wait }),
+    ).rejects.toThrow("Cannot run a prompt in the active calling session")
+    expect(turn).not.toHaveBeenCalled()
+    expect(wait).not.toHaveBeenCalled()
+  })
+
+  test("aborting an unpromoted prompt leaves a busy target running", async () => {
     const controller = new AbortController()
-    const old = { ...shellJob("sh_dev", "bun dev"), time: { started: 0 } }
-    const all = [old, shellJob("sh_train", "python train.py"), subagentJob]
-    // After the cancel reads and stops this prompt's jobs, only the older dev server is left.
-    let reads = 0
+    const waiting = Promise.withResolvers<void>()
+    const idle = Promise.withResolvers<void>()
+    const running = run({
+      signal: controller.signal,
+      before: { active: { ses_1: { type: "running" } } },
+      turn: () => [],
+      wait: () => {
+        waiting.resolve()
+        return idle.promise
+      },
+    })
+    await waiting.promise
+    controller.abort()
+    const sdk = await running
+    idle.resolve()
+    expect(sdk.session.inbox.cancel).toHaveBeenCalledWith({ sessionID: "ses_1", inboxID: expect.any(String) })
+    expect(sdk.session.interrupt).not.toHaveBeenCalled()
+  })
+
+  test("cancelling interrupts an already active child without a job before waiting", async () => {
+    const controller = new AbortController()
+    const waiting = Promise.withResolvers<void>()
+    const idle = Promise.withResolvers<void>()
+    let done = false
     const running = run({
       signal: controller.signal,
       turn: (id) => [prompted(id), settled()],
-      jobs: () => (controller.signal.aborted && reads++ > 0 ? [old] : all),
+      messages: (id) => [idleMessage("succeeded"), { id, type: "user", text: "hello", time: { created: 1 } }],
+      active: (): SessionActiveOutput => (controller.signal.aborted && done ? {} : { ses_child: { type: "running" } }),
+      wait: async (id) => {
+        if (id !== "ses_child") return
+        if (controller.signal.aborted) {
+          done = true
+          return
+        }
+        waiting.resolve()
+        return idle.promise
+      },
     })
-    expect(await Promise.race([running.then(() => "exited"), Bun.sleep(20).then(() => "waiting")])).toBe("waiting")
+    await waiting.promise
     controller.abort()
     const sdk = await running
+    idle.resolve()
+    expect(sdk.session.interrupt).toHaveBeenCalledWith({ sessionID: "ses_child" })
+  })
+
+  test("interrupt stops only this run's jobs and leaves the caller and pre-existing work alone", async () => {
+    const controller = new AbortController()
+    const waiting = Promise.withResolvers<void>()
+    const old = shellJob("sh_dev", "bun dev")
+    const active = { ses_caller: { type: "running" as const }, ses_old: { type: "running" as const } }
+    const unrelated = [
+      old,
+      { ...subagentJob, id: "ses_caller", childSessionID: "ses_caller" },
+      { ...shellJob("sh_caller", "build"), sessionID: "ses_caller" },
+      { ...shellJob("sh_other", "build"), sessionID: "ses_old" },
+    ]
+    const all = [...unrelated, shellJob("sh_train", "python train.py"), subagentJob]
+    let reads = 0
+    const running = run({
+      signal: controller.signal,
+      callerSessionID: "ses_caller",
+      before: { active, jobs: [old] },
+      active: () => active,
+      turn: (id) => [prompted(id), settled()],
+      jobs: () => {
+        waiting.resolve()
+        return controller.signal.aborted && reads++ > 0 ? unrelated : all
+      },
+    })
+    await waiting.promise
+    controller.abort()
+    const sdk = await running
+    expect(sdk.session.interrupt).toHaveBeenCalledTimes(2)
     expect(sdk.session.interrupt).toHaveBeenCalledWith({ sessionID: "ses_1" })
     expect(sdk.session.interrupt).toHaveBeenCalledWith({ sessionID: "ses_child" })
+    expect(sdk.shell.remove).toHaveBeenCalledTimes(1)
     expect(sdk.shell.remove).toHaveBeenCalledWith({ id: "sh_train", location: { directory: "/work tree" } })
     expect(sdk.shell.remove).not.toHaveBeenCalledWith(expect.objectContaining({ id: "sh_dev" }))
   })
@@ -889,13 +1169,17 @@ describe("runNonInteractivePrompt", () => {
   test("cancelling mid-turn interrupts the Session and ignores the transport errors that follow", async () => {
     const controller = new AbortController()
     const closed = Promise.withResolvers<void>()
+    const waiting = Promise.withResolvers<void>()
     const output = capture({
       signal: controller.signal,
       turn: (id) => [prompted(id)],
       // The private server shuts down while the idle wait is open.
-      wait: () => closed.promise,
+      wait: () => {
+        waiting.resolve()
+        return closed.promise
+      },
     })
-    await Bun.sleep(10)
+    await waiting.promise
     controller.abort()
     closed.reject(new ClientError("Transport", { detail: "ECONNRESET" }))
     expect(await output).toMatchObject({ stdout: "", stderr: "", exitCode: 0 })

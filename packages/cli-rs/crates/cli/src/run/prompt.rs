@@ -2,7 +2,7 @@
 //! message fields.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::IsTerminal;
 use std::rc::Rc;
 
@@ -32,6 +32,8 @@ const PERMISSION_REJECTED_FEEDBACK: &str = "This non-interactive run cannot ask 
 pub struct Input {
     pub client: Client,
     pub session_id: String,
+    pub resume: bool,
+    pub caller_session_id: Option<String>,
     /// The target location's directory.
     pub directory: String,
     pub message: String,
@@ -81,6 +83,12 @@ struct Settled {
     background: bool,
 }
 
+enum Background {
+    Done,
+    Jobs(Vec<Value>),
+    Active(String),
+}
+
 struct Run {
     input: Input,
     message_id: String,
@@ -94,45 +102,32 @@ struct Run {
     // Counts the executions that ended in a job session; an error once the event stream failed, since no
     // further end could be seen.
     ended: watch::Sender<Result<u64, String>>,
-    // Subagents' asks belong to this run too; other sessions on a shared server must be left alone.
-    owned: RefCell<HashMap<String, bool>>,
+    parents: RefCell<HashMap<String, Option<String>>>,
+    callers: HashSet<String>,
+    existing: RefCell<HashSet<String>>,
+    previous: HashMap<String, f64>,
     consumer: RefCell<Option<AbortHandle>>,
     render: Renderer,
 }
 
 pub async fn run(input: Input) -> Result<(), String> {
-    let response =
-        input.client.event_subscribe(&EventSubscribeInput::default()).await.map_err(|error| error.error_message())?;
+    let mut run = Run::new(input);
+    run.baseline().await?;
+    if *run.input.signal.borrow() {
+        return Ok(());
+    }
+    let response = run
+        .input
+        .client
+        .event_subscribe(&EventSubscribeInput::default())
+        .await
+        .map_err(|error| error.error_message())?;
     let mut events = Box::pin(SseResponse::<Box<RawValue>>::new(response.response).events(|| {}));
     if !matches!(events.next().await, Some(Ok(_))) {
         return Err("Event stream disconnected before prompt admission".into());
     }
     let stream: Events = Box::pin(events.filter_map(|event| std::future::ready(parse(event))));
-    let session_id = input.session_id.clone();
-    let render = Renderer {
-        session_id: session_id.clone(),
-        directory: input.directory.clone(),
-        json: input.json,
-        thinking: input.thinking,
-        starts: RefCell::default(),
-        tools: RefCell::default(),
-        steps: RefCell::default(),
-        printed: RefCell::default(),
-    };
-    let run = Rc::new(Run {
-        input,
-        message_id: opencode_api::id::message(),
-        phase: Cell::new(Phase::Running),
-        promoted: Cell::new(false),
-        admission: watch::channel(Admission::NotSent).0,
-        failure: RefCell::default(),
-        outcomes: RefCell::default(),
-        job_sessions: RefCell::new(vec![session_id.clone()]),
-        ended: watch::channel(Ok(0)).0,
-        owned: RefCell::new(HashMap::from([(session_id, true)])),
-        consumer: RefCell::default(),
-        render,
-    });
+    let run = Rc::new(run);
     let result = run.clone().settle(stream).await;
     if let Some(consumer) = run.consumer.borrow_mut().take() {
         consumer.abort();
@@ -160,6 +155,69 @@ fn parse(event: Result<Box<RawValue>, ApiError>) -> Option<Result<Value, ApiErro
 }
 
 impl Run {
+    fn new(input: Input) -> Self {
+        let session_id = input.session_id.clone();
+        let render = Renderer {
+            session_id: session_id.clone(),
+            directory: input.directory.clone(),
+            json: input.json,
+            thinking: input.thinking,
+            starts: RefCell::default(),
+            tools: RefCell::default(),
+            steps: RefCell::default(),
+            printed: RefCell::default(),
+        };
+        Self {
+            input,
+            message_id: opencode_api::id::message(),
+            phase: Cell::new(Phase::Running),
+            promoted: Cell::new(false),
+            admission: watch::channel(Admission::NotSent).0,
+            failure: RefCell::default(),
+            outcomes: RefCell::default(),
+            job_sessions: RefCell::new(vec![session_id]),
+            ended: watch::channel(Ok(0)).0,
+            parents: RefCell::default(),
+            callers: HashSet::new(),
+            existing: RefCell::default(),
+            previous: HashMap::new(),
+            consumer: RefCell::default(),
+            render,
+        }
+    }
+
+    async fn baseline(&mut self) -> Result<(), String> {
+        if !self.input.resume {
+            return Ok(());
+        }
+        let target = &self.input.session_id;
+        // The caller and its parents can be blocked on this process, even across new busy periods.
+        let mut caller = self.input.caller_session_id.clone();
+        while let Some(id) = caller.filter(|id| id != target) {
+            if !self.callers.insert(id.clone()) {
+                break;
+            }
+            caller = self.parent(&id).await?;
+        }
+
+        let (active, jobs) = tokio::join!(self.input.client.session_active(), self.list_jobs());
+        let active = active.map_err(|error| error.error_message())?;
+        if self.input.caller_session_id.as_ref() == Some(target) && active.contains_key(target) {
+            return Err("Cannot run a prompt in the active calling session".into());
+        }
+        self.existing.get_mut().extend(active.into_keys());
+        for job in array(&jobs?) {
+            // A resumed subagent reuses its child ID. Only exclude the generation we observed.
+            if let Some(started) = job["time"]["started"].as_f64() {
+                self.previous.insert(text(&job["id"]).to_owned(), started);
+            }
+            if job["kind"] == "subagent" {
+                self.existing.get_mut().insert(text(&job["childSessionID"]).to_owned());
+            }
+        }
+        Ok(())
+    }
+
     async fn settle(self: Rc<Self>, stream: Events) -> Result<(), String> {
         // The lifecycle keeps running after an abort, as the TS promise does, so an admission in flight
         // still completes and cancellation can see it.
@@ -256,15 +314,23 @@ impl Run {
         let mut shown = 0;
         loop {
             let mark = self.ended_mark();
-            self.session_wait().await?;
+            self.session_wait(&self.input.session_id).await?;
             if *self.input.signal.borrow() {
                 return Ok(None);
             }
             let (found, messages) = self.projected_messages().await?;
             let failed = self.failure.borrow().is_some();
             if failed || !self.outcomes.borrow().is_empty() || messages.iter().any(|item| item["type"] == "idle") {
-                let pending = if failed { None } else { self.background().await? };
-                let Some(pending) = pending else { return Ok(Some(Settled { found, messages, background: waited })) };
+                let background = if failed { Background::Done } else { self.background().await? };
+                let pending = match background {
+                    Background::Done => return Ok(Some(Settled { found, messages, background: waited })),
+                    Background::Active(id) => {
+                        waited = true;
+                        self.session_wait(&id).await?;
+                        continue;
+                    }
+                    Background::Jobs(jobs) => jobs,
+                };
                 if !pending.is_empty() && pending.len() != shown {
                     self.render.waiting(&pending);
                 }
@@ -312,7 +378,6 @@ impl Run {
     // cancelling: a wake can still start after the interrupt (the notice each cancelled job queues), so the
     // consumer interrupts every execution that starts until the tree is quiet.
     async fn cancel(&self) -> Result<(), String> {
-        self.phase.set(Phase::Cancelling);
         let admission =
             self.admission.subscribe().wait_for(|state| *state != Admission::Pending).await.map(|state| state.clone());
         if !matches!(admission, Ok(Admission::Admitted(_))) {
@@ -326,8 +391,13 @@ impl Run {
                 inbox_id: SessionMessageID(self.message_id.clone()),
             };
             let _ = client.session_inbox_cancel(&input).await;
+            // The target may still be running the turn that launched us.
+            if !self.promoted.get() && self.existing.borrow().contains(&session.0) {
+                return Ok(());
+            }
         }
-        let running = self.background().await.ok().flatten().unwrap_or_default();
+        self.phase.set(Phase::Cancelling);
+        let running = self.running_jobs().await.unwrap_or_default();
         let directory = self.input.directory.clone();
         tokio::join!(
             interrupt(client, &session.0),
@@ -354,18 +424,23 @@ impl Run {
         );
         loop {
             let mark = self.ended_mark();
-            self.session_wait().await?;
+            self.session_wait(&self.input.session_id).await?;
             let pending = self.background().await?;
             // Image and video jobs can't be cancelled through the API, so waiting on them would only hold the exit.
             match pending {
-                None => return Ok(()),
-                Some(pending)
+                Background::Done => return Ok(()),
+                Background::Active(id) => {
+                    interrupt(client, &id).await;
+                    self.session_wait(&id).await?;
+                    continue;
+                }
+                Background::Jobs(pending)
                     if !pending.is_empty()
                         && pending.iter().all(|job| matches!(text(&job["kind"]), "image" | "video")) =>
                 {
                     return Ok(());
                 }
-                Some(_) => {}
+                Background::Jobs(_) => {}
             }
             self.ended_since(mark).await?;
         }
@@ -381,13 +456,13 @@ impl Run {
             let kind = text(&event["type"]);
             let data = &event["data"];
             if kind == "permission.asked" {
-                if self.owns(text(&data["sessionID"])).await {
+                if self.owns(text(&data["sessionID"]), false).await? {
                     self.reply_permission(data).await;
                 }
                 continue;
             }
             if kind == "form.created" {
-                if self.owns_form(&data["form"], event.get("location")).await {
+                if self.owns_form(&data["form"], event.get("location")).await? {
                     self.cancel_form(&data["form"]).await?;
                 }
                 continue;
@@ -444,62 +519,85 @@ impl Run {
         }
     }
 
-    async fn session_wait(&self) -> Result<(), String> {
-        self.input
-            .client
-            .experimental_session_wait(&ExperimentalSessionWaitInput {
-                session_id: SessionID(self.input.session_id.clone()),
-            })
-            .await
-            .map_err(|error| error.error_message())
+    async fn session_wait(&self, id: &str) -> Result<(), String> {
+        let input = ExperimentalSessionWaitInput { session_id: id.into() };
+        match self.input.client.experimental_session_wait(&input).await {
+            Err(error) if id != self.input.session_id && error.reason() == "SessionNotFoundError" => Ok(()),
+            result => result.map_err(|error| error.error_message()),
+        }
     }
 
-    /// The jobs this prompt started (older ones belong to someone else), or `[]` while one of their wakes is
-    /// queued or running. Work moves job → inbox → active, so reading in that order can't miss it.
-    async fn background(&self) -> Result<Option<Vec<Value>>, String> {
-        let Admission::Admitted(since) = *self.admission.borrow() else { return Ok(None) };
+    async fn list_jobs(&self) -> Result<Value, String> {
         let input = ExperimentalJobListInput {
             session_id: Some(SessionID(self.input.session_id.clone())),
             descendants: Some(true),
             ..Default::default()
         };
-        let jobs = match self.data(Client::experimental_job_list_call(&input)).await {
-            Ok(jobs) => jobs,
+        match self.data(Client::experimental_job_list_call(&input)).await {
+            Ok(jobs) => Ok(jobs),
             // Servers older than the job list endpoint answer 404 with no JSON body; they have no jobs to report.
-            Err(ApiError::UnsupportedContentType(_)) => json!([]),
-            Err(error) => return Err(error.error_message()),
-        };
-        let running: Vec<Value> = array(&jobs)
-            .iter()
-            .filter(|job| job["time"]["started"].as_f64().is_some_and(|started| started >= since))
-            .cloned()
-            .collect();
-        for job in &running {
-            self.add_job_session(text(&job["sessionID"]));
-            if job["kind"] == "subagent" {
-                self.add_job_session(text(&job["childSessionID"]));
-            }
+            Err(ApiError::UnsupportedContentType(_)) => Ok(json!([])),
+            Err(error) => Err(error.error_message()),
         }
+    }
+
+    async fn running_jobs(&self) -> Result<Vec<Value>, String> {
+        let Admission::Admitted(since) = *self.admission.borrow() else { return Ok(Vec::new()) };
+        let mut running = Vec::new();
+        for job in array(&self.list_jobs().await?) {
+            let Some(started) = job["time"]["started"].as_f64().filter(|started| *started >= since) else { continue };
+            if self.previous.get(text(&job["id"])) == Some(&started) {
+                continue;
+            }
+            let session = text(&job["sessionID"]);
+            if !self.owns(session, true).await? {
+                continue;
+            }
+            if job["kind"] == "subagent" {
+                let child = text(&job["childSessionID"]);
+                if self.callers.contains(child) {
+                    continue;
+                }
+                self.existing.borrow_mut().remove(child);
+                self.parents.borrow_mut().insert(child.to_owned(), Some(session.to_owned()));
+                self.add_job_session(child);
+            }
+            self.add_job_session(session);
+            running.push(job.clone());
+        }
+        Ok(running)
+    }
+
+    /// Work moves job → inbox → active, so reading in that order can't miss a wake.
+    async fn background(&self) -> Result<Background, String> {
+        let running = self.running_jobs().await?;
         if !running.is_empty() {
-            return Ok(Some(running));
+            return Ok(Background::Jobs(running));
         }
         let sessions = self.job_sessions.borrow().clone();
         let inboxes = join_all(sessions.iter().map(|session| {
             self.data(Client::session_inbox_list_call(&SessionInboxListInput { session_id: session.as_str().into() }))
         }))
         .await;
-        for inbox in inboxes {
+        for (id, inbox) in sessions.iter().zip(inboxes) {
+            if id != &self.input.session_id
+                && inbox.as_ref().is_err_and(|error| error.reason() == "SessionNotFoundError")
+            {
+                continue;
+            }
             if !array(&inbox.map_err(|error| error.error_message())?).is_empty() {
-                return Ok(Some(running));
+                return Ok(Background::Jobs(running));
             }
         }
-        let active = self.data(Client::session_active_call()).await.map_err(|error| error.error_message())?;
-        for session in active.as_object().into_iter().flat_map(|active| active.keys()) {
-            if self.owns(session).await {
-                return Ok(Some(running));
+        let active = self.input.client.session_active().await.map_err(|error| error.error_message())?;
+        for session in active.into_keys() {
+            if self.owns(&session, true).await? {
+                // An unlisted child may already have emitted its last terminal event. Wait for idle directly.
+                self.add_job_session(&session);
+                return Ok(Background::Active(session));
             }
         }
-        Ok(None)
+        Ok(Background::Done)
     }
 
     fn add_job_session(&self, session: &str) {
@@ -509,31 +607,40 @@ impl Run {
         }
     }
 
-    fn owns<'a>(&'a self, session: &'a str) -> std::pin::Pin<Box<dyn Future<Output = bool> + 'a>> {
-        Box::pin(async move {
-            if let Some(known) = self.owned.borrow().get(session) {
-                return *known;
+    async fn parent(&self, session: &str) -> Result<Option<String>, String> {
+        if let Some(parent) = self.parents.borrow().get(session) {
+            return Ok(parent.clone());
+        }
+        let input = SessionGetInput { session_id: session.into() };
+        let parent = match self.data(Client::session_get_call(&input)).await {
+            Ok(info) => info["parentID"].as_str().filter(|id| !id.is_empty()).map(str::to_owned),
+            Err(error) if error.reason() == "SessionNotFoundError" => None,
+            Err(error) => return Err(error.error_message()),
+        };
+        self.parents.borrow_mut().insert(session.to_owned(), parent.clone());
+        Ok(parent)
+    }
+
+    // Existing descendants can still ask for input. Only exclude them from waits and cancellation.
+    async fn owns(&self, session: &str, background: bool) -> Result<bool, String> {
+        let mut id = session.to_owned();
+        while id != self.input.session_id {
+            if self.callers.contains(&id) || (background && self.existing.borrow().contains(&id)) {
+                return Ok(false);
             }
-            let result =
-                match self.data(Client::session_get_call(&SessionGetInput { session_id: session.into() })).await {
-                    Ok(info) => match info["parentID"].as_str() {
-                        Some(parent) if !parent.is_empty() => self.owns(parent).await,
-                        _ => false,
-                    },
-                    Err(_) => false,
-                };
-            self.owned.borrow_mut().insert(session.to_owned(), result);
-            result
-        })
+            let Some(parent) = self.parent(&id).await? else { return Ok(false) };
+            id = parent;
+        }
+        Ok(true)
     }
 
     // MCP elicitations belong to the "global" sentinel rather than a session; on a shared server they may
     // belong to another client.
-    async fn owns_form(&self, form: &Value, location: Option<&Value>) -> bool {
+    async fn owns_form(&self, form: &Value, location: Option<&Value>) -> Result<bool, String> {
         if form["sessionID"] == "global" {
-            return self.owns_global_form(form, location);
+            return Ok(self.owns_global_form(form, location));
         }
-        self.owns(text(&form["sessionID"])).await
+        self.owns(text(&form["sessionID"]), false).await
     }
 
     fn owns_global_form(&self, form: &Value, location: Option<&Value>) -> bool {
@@ -1128,6 +1235,8 @@ fn part_id(event_id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use opencode_api::memory::{Memory, Route};
+    use std::sync::Arc;
 
     fn idle(id: &str, outcome: &str, error: Option<Value>) -> Value {
         json_object! { "id": id, "type": "idle", "outcome": outcome, "error"?: error }
@@ -1190,54 +1299,212 @@ mod tests {
         assert!(terminal_outcome(&json!({ "id": "evt_2", "type": "session.step.ended", "data": {} })).is_none());
     }
 
+    fn input(memory: &Memory, caller: Option<&str>) -> Input {
+        Input {
+            client: client(memory),
+            session_id: "ses_1".into(),
+            resume: true,
+            caller_session_id: caller.map(str::to_owned),
+            directory: "/project".into(),
+            message: "hello".into(),
+            files: Vec::new(),
+            agent: None,
+            model: None,
+            thinking: false,
+            json: false,
+            auto: true,
+            standalone: false,
+            signal: watch::channel(false).1,
+            exit: Rc::new(Cell::new(0)),
+        }
+    }
+
+    fn client(memory: &Memory) -> Client {
+        Client::with_transport("http://opencode.local", Arc::new(memory.clone())).unwrap()
+    }
+
+    fn server(active: &[&str], jobs: Value) -> Memory {
+        let mut sessions = json!({});
+        for id in active {
+            sessions[id] = json!({"type": "running"});
+        }
+        Memory::new(vec![
+            Route::json("GET", "/api/session/active", 200, &json!({"data": sessions})),
+            Route::json("GET", "/api/experimental/job", 200, &json!({"data": jobs})),
+            Route::json("GET", "/api/session/ses_grandchild", 200, &json!({"data": {"parentID": "ses_child"}})),
+            Route::json("GET", "/api/session/:id", 200, &json!({"data": {"parentID": "ses_1"}})),
+            Route::json("GET", "/api/session/:id/inbox", 200, &json!({"data": []})),
+            Route::json("POST", "/api/session/ses_1/prompt", 200, &json!({"data": {"time": {"created": 1}}})),
+            Route::body("POST", "/api/experimental/session/ses_1/wait", 204, None, ""),
+            Route::body("DELETE", "/api/session/ses_1/inbox/:id", 204, None, ""),
+            Route::json("POST", "/api/session/:id/interrupt", 200, &json!({"interrupted": true})),
+            Route::body("POST", "/api/experimental/session/ses_child/wait", 204, None, "").held(),
+        ])
+    }
+
+    async fn admitted(memory: &Memory, caller: Option<&str>) -> Run {
+        let mut run = Run::new(input(memory, caller));
+        run.baseline().await.unwrap();
+        run.admission.send_replace(Admission::Admitted(run.admit().await.unwrap()));
+        run.promoted.set(true);
+        run
+    }
+
+    fn child(id: &str, started: u64) -> Value {
+        json!({"kind": "subagent", "sessionID": "ses_1", "id": id, "childSessionID": id, "time": {"started": started}})
+    }
+
+    #[tokio::test]
+    async fn a_child_can_prompt_its_parent_while_its_shell_is_active() {
+        let memory = server(&["ses_child"], json!([child("ses_child", 0)]));
+        let run = admitted(&memory, Some("ses_child")).await;
+        run.session_wait("ses_1").await.unwrap();
+        assert!(matches!(run.background().await.unwrap(), Background::Done));
+        let writes: Vec<_> = memory.requests().into_iter().filter(|r| r.method == "POST").map(|r| r.path).collect();
+        assert_eq!(writes, ["/api/session/ses_1/prompt", "/api/experimental/session/ses_1/wait"]);
+    }
+
+    #[tokio::test]
+    async fn an_idle_ancestor_and_the_caller_remain_excluded_after_they_wake() {
+        let mut run = admitted(&server(&[], json!([])), Some("ses_grandchild")).await;
+        let jobs = json!([
+            child("ses_child", 1),
+            {"id":"sh_parent","kind":"shell","sessionID":"ses_child","time":{"started":2}},
+            {"id":"code","kind":"codemode","sessionID":"ses_grandchild","time":{"started":2}}
+        ]);
+        run.input.client = client(&server(&["ses_child", "ses_grandchild"], jobs));
+        assert!(matches!(run.background().await.unwrap(), Background::Done));
+        assert_eq!(*run.job_sessions.borrow(), ["ses_1"]);
+    }
+
+    #[tokio::test]
+    async fn only_the_new_active_child_needs_an_idle_wait() {
+        let mut run = admitted(&server(&["ses_child"], json!([])), None).await;
+        run.input.client = client(&server(&["ses_child", "ses_new"], json!([])));
+        assert!(matches!(run.background().await.unwrap(), Background::Active(id) if id == "ses_new"));
+        run.input.client = client(&server(&["ses_child"], json!([])));
+        assert!(matches!(run.background().await.unwrap(), Background::Done));
+    }
+
+    #[tokio::test]
+    async fn new_sibling_and_its_jobs_hold_the_run_open_until_they_finish() {
+        let before = server(&["ses_child"], json!([]));
+        let mut run = admitted(&before, Some("ses_child")).await;
+        let jobs = json!([
+            child("ses_new", 1),
+            {"id":"code","kind":"codemode","sessionID":"ses_new","time":{"started":2}}
+        ]);
+        run.input.client = client(&server(&["ses_child", "ses_new"], jobs.clone()));
+        assert!(matches!(run.background().await.unwrap(), Background::Jobs(found) if found == array(&jobs)));
+        run.input.client = client(&before);
+        assert!(matches!(run.background().await.unwrap(), Background::Done));
+        assert_eq!(*run.job_sessions.borrow(), ["ses_1", "ses_new"]);
+    }
+
+    #[tokio::test]
+    async fn a_new_generation_of_an_existing_child_is_waited_for() {
+        let before = server(&["ses_child"], json!([child("ses_child", 1)]));
+        let mut run = admitted(&before, None).await;
+        assert!(matches!(run.background().await.unwrap(), Background::Done));
+        let jobs = json!([child("ses_child", 2)]);
+        run.input.client = client(&server(&["ses_child"], jobs.clone()));
+        assert!(matches!(run.background().await.unwrap(), Background::Jobs(found) if found == array(&jobs)));
+        run.input.client = client(&server(&["ses_child"], json!([])));
+        assert!(matches!(run.background().await.unwrap(), Background::Active(id) if id == "ses_child"));
+    }
+
+    #[tokio::test]
+    async fn existing_children_can_ask_for_input_but_the_caller_is_excluded() {
+        let run = admitted(&server(&["ses_old"], json!([])), Some("ses_child")).await;
+        assert!(run.owns_form(&json!({"sessionID":"ses_old"}), None).await.unwrap());
+        assert!(!run.owns_form(&json!({"sessionID":"ses_child"}), None).await.unwrap());
+        assert!(!run.owns("ses_old", true).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_missing_child_is_idle_but_a_missing_target_is_an_error() {
+        let missing = json!({"_tag":"SessionNotFoundError", "message":"deleted"});
+        let memory = Memory::new(vec![
+            Route::json("POST", "/api/experimental/session/:id/wait", 404, &missing),
+            Route::json("GET", "/api/session/:id", 404, &missing),
+        ]);
+        let run = Run::new(input(&memory, None));
+        run.session_wait("ses_child").await.unwrap();
+        assert_eq!(run.session_wait("ses_1").await.unwrap_err(), "deleted");
+        assert_eq!(run.parent("ses_child").await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn a_failed_caller_lookup_stops_before_admission() {
+        let memory =
+            Memory::new(vec![Route::json("GET", "/api/session/:id", 401, &json!({"message":"lookup failed"}))]);
+        assert_eq!(run(input(&memory, Some("ses_grandchild"))).await.unwrap_err(), "lookup failed");
+        assert!(memory.requests().iter().all(|r| r.method == "GET"));
+    }
+
+    #[tokio::test]
+    async fn only_an_active_self_call_fails_before_admission() {
+        let memory = server(&["ses_1"], json!([]));
+        assert_eq!(
+            run(input(&memory, Some("ses_1"))).await.unwrap_err(),
+            "Cannot run a prompt in the active calling session"
+        );
+        assert!(memory.requests().iter().all(|r| r.method == "GET"));
+        admitted(&server(&[], json!([])), Some("ses_1")).await;
+    }
+
+    #[tokio::test]
+    async fn abort_before_promotion_only_cancels_the_inbox_item_on_a_busy_target() {
+        let memory = server(&["ses_1"], json!([]));
+        let run = admitted(&memory, None).await;
+        run.promoted.set(false);
+        run.cancel().await.unwrap();
+        let writes: Vec<_> = memory.requests().into_iter().filter(|r| r.method != "GET").map(|r| r.path).collect();
+        assert_eq!(
+            writes,
+            ["/api/session/ses_1/prompt".to_owned(), format!("/api/session/ses_1/inbox/{}", run.message_id)]
+        );
+    }
+
+    #[tokio::test]
+    async fn cancellation_interrupts_an_active_child_before_waiting() {
+        let mut run = admitted(&server(&[], json!([])), None).await;
+        let memory = server(&["ses_child"], json!([]));
+        run.input.client = client(&memory);
+        // Hold the child wait open to inspect the order of requests.
+        use futures_util::FutureExt;
+        assert!(run.cancel().now_or_never().is_none());
+        let writes: Vec<_> = memory.requests().into_iter().filter(|r| r.method != "GET").map(|r| r.path).collect();
+        assert!(writes.ends_with(&[
+            "/api/session/ses_child/interrupt".into(),
+            "/api/experimental/session/ses_child/wait".into()
+        ]));
+    }
+
+    #[tokio::test]
+    async fn cancellation_leaves_the_caller_and_preexisting_jobs_alone() {
+        let old = json!({"kind":"shell","id":"sh_old","shellID":"sh_old","sessionID":"ses_1","time":{"started":1}});
+        let mut run = admitted(&server(&["ses_old"], json!([old])), Some("ses_child")).await;
+        let memory = server(
+            &["ses_old", "ses_child"],
+            json!([
+                old, child("ses_child", 2),
+                {"kind":"shell","id":"sh_new","shellID":"sh_new","sessionID":"ses_child","time":{"started":2}}
+            ]),
+        );
+        run.input.client = client(&memory);
+        // Every response is ready. Parking on a terminal event here would block forever.
+        use futures_util::FutureExt;
+        run.cancel().now_or_never().expect("cancel must not wait for the caller").unwrap();
+        let writes: Vec<_> = memory.requests().into_iter().filter(|r| r.method != "GET").map(|r| r.path).collect();
+        assert_eq!(writes, ["/api/session/ses_1/interrupt", "/api/experimental/session/ses_1/wait"]);
+    }
+
     #[test]
     fn auto_approves_ordinary_permissions_and_rejects_required_ones() {
-        use std::sync::Arc;
-
-        use opencode_api::memory::{Memory, Route};
-
         let memory =
             Memory::new(vec![Route::body("POST", "/api/session/:session/permission/:request/reply", 204, None, "")]);
-        let client = Client::with_transport("http://opencode.local", Arc::new(memory.clone())).unwrap();
-        let session_id = "ses_1".to_owned();
-        let (_tx, signal) = watch::channel(false);
-        let run = Run {
-            input: Input {
-                client,
-                session_id: session_id.clone(),
-                directory: "/project".into(),
-                message: String::new(),
-                files: Vec::new(),
-                agent: None,
-                model: None,
-                thinking: false,
-                json: false,
-                auto: true,
-                standalone: false,
-                signal,
-                exit: Rc::new(Cell::new(0)),
-            },
-            message_id: "msg_1".into(),
-            phase: Cell::new(Phase::Running),
-            promoted: Cell::new(false),
-            admission: watch::channel(Admission::NotSent).0,
-            failure: RefCell::default(),
-            outcomes: RefCell::default(),
-            job_sessions: RefCell::new(vec![session_id.clone()]),
-            ended: watch::channel(Ok(0)).0,
-            owned: RefCell::new(HashMap::from([(session_id.clone(), true)])),
-            consumer: RefCell::default(),
-            render: Renderer {
-                session_id,
-                directory: "/project".into(),
-                json: false,
-                thinking: false,
-                starts: RefCell::default(),
-                tools: RefCell::default(),
-                steps: RefCell::default(),
-                printed: RefCell::default(),
-            },
-        };
+        let run = Run::new(input(&memory, None));
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         runtime.block_on(async {
             run.reply_permission(&json!({

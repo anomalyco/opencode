@@ -149,6 +149,8 @@ async fn execute(
     prompt::run(prompt::Input {
         client: client.clone(),
         session_id: session.clone(),
+        resume: target.resume,
+        caller_session_id: crate::env::caller_session_id(),
         directory: target.location.directory.0.clone(),
         message,
         files,

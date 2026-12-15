@@ -1,5 +1,6 @@
 import {
   ClientError,
+  isSessionNotFoundError,
   type EventSubscribeOutput,
   type ExperimentalJobListOutput,
   type FormInfo,
@@ -20,6 +21,8 @@ import { UI } from "./ui"
 type Input = {
   client: OpenCodeClient
   sessionID: string
+  resume: boolean
+  callerSessionID?: string
   location: LocationRef
   message: string
   files: { uri: string; name: string }[]
@@ -64,6 +67,36 @@ const PERMISSION_REJECTED_FEEDBACK =
  *   any state + abort (SIGINT/SIGTERM) → cancelling → done
  */
 export async function runNonInteractivePrompt(input: Input) {
+  const listJobs = () =>
+    input.client.experimental.job.list({ sessionID: input.sessionID, descendants: true }).catch((error) => {
+      // Servers older than the job list endpoint answer 404 with no JSON body; they have no jobs to report.
+      if (error instanceof ClientError && error.reason === "UnsupportedContentType") return []
+      throw error
+    })
+
+  const callers = new Set<string>()
+  const existing = new Set<string>()
+  const previous = new Map<string, number>()
+  if (input.resume) {
+    // The caller and its parents can be blocked on this process, even across new busy periods.
+    let caller = input.callerSessionID
+    while (caller && caller !== input.sessionID && !callers.has(caller)) {
+      callers.add(caller)
+      caller = (await input.client.session.get({ sessionID: caller }).catch(ignoreMissingSession))?.parentID
+    }
+
+    const [active, jobs] = await Promise.all([input.client.session.active(), listJobs()])
+    if (input.callerSessionID === input.sessionID && active[input.sessionID])
+      throw new Error("Cannot run a prompt in the active calling session")
+    for (const id of Object.keys(active)) existing.add(id)
+    for (const job of jobs) {
+      // A resumed subagent reuses its child ID. Only exclude the generation we observed.
+      previous.set(job.id, job.time.started)
+      if (job.kind === "subagent") existing.add(job.childSessionID)
+    }
+  }
+  if (input.signal.aborted) return
+
   const controller = new AbortController()
   const stream = input.client.event.subscribe({ signal: controller.signal })[Symbol.asyncIterator]()
   if ((await stream.next()).done) throw new Error("Event stream disconnected before prompt admission")
@@ -81,17 +114,19 @@ export async function runNonInteractivePrompt(input: Input) {
     ended: deferred(),
   }
 
-  // Subagents' asks belong to this run too; other sessions on a shared server must be left alone.
-  const owned = new Map([[input.sessionID, Promise.resolve(true)]])
-  const ownsSession = (sessionID: string): Promise<boolean> => {
-    const known = owned.get(sessionID)
-    if (known) return known
-    const result = input.client.session.get({ sessionID }).then(
-      (session) => (session.parentID ? ownsSession(session.parentID) : false),
-      () => false,
-    )
-    owned.set(sessionID, result)
-    return result
+  // Existing descendants can still ask for input. Only exclude them from waits and cancellation.
+  const parents = new Map<string, Promise<string | undefined>>()
+  const ownsSession = async (sessionID: string, background = false) => {
+    let id: string | undefined = sessionID
+    while (id && id !== input.sessionID) {
+      if (callers.has(id) || (background && existing.has(id))) return false
+      const parent: Promise<string | undefined> =
+        parents.get(id) ??
+        input.client.session.get({ sessionID: id }).then((session) => session.parentID, ignoreMissingSession)
+      parents.set(id, parent)
+      id = await parent
+    }
+    return id === input.sessionID
   }
 
   const replyPermission = async (request: PermissionRequest) => {
@@ -179,33 +214,50 @@ export async function runNonInteractivePrompt(input: Input) {
     }
   }
 
-  // The jobs this prompt started (older ones belong to someone else), or `[]` while one of their wakes
-  // is queued or running. Work moves job → inbox → active, so reading in that order can't miss it.
-  const background = async () => {
+  const runningJobs = async () => {
     const since = (await state.admission)?.time.created
-    if (since === undefined) return undefined
-    const jobs = await input.client.experimental.job
-      .list({ sessionID: input.sessionID, descendants: true })
-      .catch((error) => {
-        // Servers older than the job list endpoint answer 404 with no JSON body; they have no jobs to report.
-        if (error instanceof ClientError && error.reason === "UnsupportedContentType") return []
-        throw error
-      })
-    const running = jobs.filter((job) => job.time.started >= since)
-    running.forEach((job) => {
+    const running: Job[] = []
+    if (since === undefined) return running
+    for (const job of await listJobs()) {
+      if (job.time.started < since || previous.get(job.id) === job.time.started) continue
+      if (!(await ownsSession(job.sessionID, true))) continue
+      if (job.kind === "subagent") {
+        if (callers.has(job.childSessionID)) continue
+        existing.delete(job.childSessionID)
+        parents.set(job.childSessionID, Promise.resolve(job.sessionID))
+        state.jobSessions.add(job.childSessionID)
+      }
       state.jobSessions.add(job.sessionID)
-      if (job.kind === "subagent") state.jobSessions.add(job.childSessionID)
-    })
+      running.push(job)
+    }
+    return running
+  }
+
+  // Work moves job → inbox → active, so reading in that order can't miss a wake.
+  const background = async () => {
+    const running = await runningJobs()
     if (running.length > 0) return running
     const inboxes = await Promise.all(
-      [...state.jobSessions].map((sessionID) => input.client.session.inbox.list({ sessionID })),
+      [...state.jobSessions].map((sessionID) => {
+        const inbox = input.client.session.inbox.list({ sessionID })
+        return sessionID === input.sessionID ? inbox : inbox.catch(ignoreMissingSession)
+      }),
     )
-    if (inboxes.some((inbox) => inbox.length > 0)) return running
+    if (inboxes.some((inbox) => inbox?.length)) return running
     const active = await input.client.session.active()
     for (const sessionID of Object.keys(active)) {
-      if (await ownsSession(sessionID)) return running
+      // A child without a listed job may already have emitted its last terminal event.
+      // Wait for idle directly, then recheck the tree for any work it left behind.
+      if (!(await ownsSession(sessionID, true))) continue
+      state.jobSessions.add(sessionID)
+      return sessionID
     }
     return undefined
+  }
+
+  const waitForIdle = (sessionID: string) => {
+    const idle = input.client.experimental.session.wait({ sessionID })
+    return sessionID === input.sessionID ? idle : idle.catch(ignoreMissingSession)
   }
 
   const lifecycle = async () => {
@@ -241,15 +293,19 @@ export async function runNonInteractivePrompt(input: Input) {
     let shown = 0
     while (true) {
       const ended = state.ended.promise
-      await input.client.experimental.session.wait({ sessionID: input.sessionID })
+      await waitForIdle(input.sessionID)
       if (input.signal.aborted) return
       const projected = await projectedMessages(input.client, input.sessionID, messageID)
       if (state.failure || state.outcomes.length > 0 || projected.messages.some((item) => item.type === "idle")) {
         const pending = state.failure ? undefined : await background()
         if (!pending) return { ...projected, background: waited }
+        waited = true
+        if (typeof pending === "string") {
+          await waitForIdle(pending)
+          continue
+        }
         if (pending.length > 0 && pending.length !== shown) render.waiting(pending)
         shown = pending.length || shown
-        waited = true
       }
       await ended
     }
@@ -258,11 +314,14 @@ export async function runNonInteractivePrompt(input: Input) {
   // cancelling: a wake can still start after the interrupt (the notice each cancelled job queues),
   // so the consumer interrupts every execution that starts until the tree is quiet.
   const cancel = async () => {
-    state.phase = "cancelling"
     if (!(await state.admission?.catch(() => undefined))) return
-    if (!state.promoted)
+    if (!state.promoted) {
       await input.client.session.inbox.cancel({ sessionID: input.sessionID, inboxID: messageID }).catch(() => {})
-    const running = (await background().catch(() => undefined)) ?? []
+      // The target may still be running the turn that launched us.
+      if (!state.promoted && existing.has(input.sessionID)) return
+    }
+    state.phase = "cancelling"
+    const running = await runningJobs().catch(() => [])
     await Promise.all([
       input.client.session.interrupt({ sessionID: input.sessionID }).catch(() => {}),
       ...running.map((job) =>
@@ -278,8 +337,13 @@ export async function runNonInteractivePrompt(input: Input) {
     ])
     while (true) {
       const ended = state.ended.promise
-      await input.client.experimental.session.wait({ sessionID: input.sessionID })
+      await waitForIdle(input.sessionID)
       const pending = await background()
+      if (typeof pending === "string") {
+        await input.client.session.interrupt({ sessionID: pending }).catch(() => {})
+        await waitForIdle(pending)
+        continue
+      }
       // Image and video jobs can't be cancelled through the API, so waiting on them would only hold the exit.
       if (!pending || (pending.length > 0 && pending.every((job) => job.kind === "image" || job.kind === "video")))
         return
@@ -647,6 +711,11 @@ function deferred() {
   const result = Promise.withResolvers<void>()
   result.promise.catch(() => {})
   return result
+}
+
+function ignoreMissingSession(error: unknown) {
+  if (!isSessionNotFoundError(error)) throw error
+  return undefined
 }
 
 function formAlreadySettled(error: unknown) {

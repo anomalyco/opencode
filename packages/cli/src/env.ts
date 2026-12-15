@@ -12,6 +12,10 @@ export const password = Config.Redacted("OPENCODE_PASSWORD").pipe(
   Config.withDefault(undefined),
 )
 
+export function callerSessionID() {
+  return process.env.OPENCODE_SESSION_ID
+}
+
 export function session() {
   return Object.fromEntries(
     Object.entries(process.env).filter(

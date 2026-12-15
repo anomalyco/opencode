@@ -130,6 +130,8 @@ async function execute(input: RunCommandInput, prepared: Prepared, endpoint: End
   await runNonInteractivePrompt({
     client,
     sessionID: target.session.id,
+    resume: target.resume,
+    callerSessionID: Env.callerSessionID(),
     location: target.location,
     message: [prepared.message, ...prepared.files.flatMap((file) => ("text" in file ? [file.text] : []))].join("\n\n"),
     files: prepared.files.flatMap((file) => ("attachment" in file ? [file.attachment] : [])),
