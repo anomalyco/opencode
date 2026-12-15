@@ -1251,6 +1251,8 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
         if state.grouped.is_empty() {
             body.clear();
             scroll.clear();
+            // TS unmounts the scroll box with the list, so options that land later show from the top.
+            scroll.scroll_to(0.0, 0.0);
             self.0.window.set(None);
             self.0.rows.borrow_mut().clear();
             self.0.headers.borrow_mut().clear();

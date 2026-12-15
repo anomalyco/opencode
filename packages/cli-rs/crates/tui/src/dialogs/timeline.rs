@@ -39,9 +39,14 @@ struct Timeline {
 pub fn show(tui: &Tui, session: SessionID, on_move: OnMove) {
     let (loaded, cursor) = loaded_prompts(tui, &session);
     next_listing();
-    // Short of the tail, the window's prompts show until the listing from the newest replaces them.
+    // Short of the tail, the window's prompts show until the listing from the newest replaces them. A prompt admitted
+    // while `End` reads the newest page is in the inbox and loaded both.
     let shown = match cursor {
-        Some(None) => tui.data.read(|state| [prompts(state.messages(&session)), loaded.clone()].concat()),
+        Some(None) => tui.data.read(|state| {
+            let window = prompts(state.messages(&session));
+            let pending = loaded.iter().filter(|(id, ..)| !window.iter().any(|(seen, ..)| seen == id)).cloned();
+            window.iter().cloned().chain(pending).collect()
+        }),
         _ => loaded.clone(),
     };
     let timeline = Rc::new(Timeline {
@@ -163,8 +168,8 @@ fn options(tui: &Tui, session: &SessionID, on_move: &OnMove, prompts: Vec<Prompt
 }
 
 /// Shows the actions of prompt `message` once the store holds it. A prompt outside the loaded messages loads the page
-/// that holds it in their place first, and the transcript then jumps to it (`jump`), as moving onto it would have,
-/// unless the Timeline closed meanwhile.
+/// that holds it in their place first, unless the Timeline closed meanwhile. The transcript jumps to it either way
+/// (TS `onSelect` calls `onMove`).
 fn open(tui: &Tui, session: SessionID, message: String, on_move: OnMove, jump: bool) {
     if !jump && tui.data.read(|state| state.message(&session, &message).is_none()) {
         tui.app.spawn(
@@ -177,9 +182,7 @@ fn open(tui: &Tui, session: SessionID, message: String, on_move: OnMove, jump: b
         );
         return;
     }
-    if jump {
-        on_move(tui, message.clone());
-    }
+    on_move(tui, message.clone());
     crate::dialogs::message::show(tui, session, message);
 }
 

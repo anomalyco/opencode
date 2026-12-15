@@ -327,6 +327,47 @@ fn a_failed_timeline_listing_keeps_the_loaded_prompts() {
     assert!(!screen.contains("Loading session history…"), "{screen}");
 }
 
+/// A prompt admitted while `End` reads the newest page (the window is `reattaching`) is in the inbox and the loaded
+/// messages both, and the Timeline lists it once.
+#[test]
+fn a_prompt_admitted_while_reattaching_shows_once_in_the_timeline() {
+    let h = open_until(turns(150), Info::default(), "Answer 150 three.", 25);
+    let session = opencode_api::generated::SessionID::from("ses_n");
+    h.dispatch("session.first");
+    h.wait_for("Question 1\n");
+    // Every read fails, so the Timeline keeps the prompts it opened with.
+    h.failing.store(true, Ordering::SeqCst);
+    drop(h.tui.data.message_latest(&session));
+    let ids = json!({ "sessionID": "ses_n", "inboxID": "msg_fresh" });
+    let item = json!({ "item": { "type": "user", "delivery": "steer", "payload": { "text": "Fresh prompt" } } });
+    h.tui.data.apply(vec![support::event("ses_n", "session.inbox.enqueued", 1, support::merge(ids, item))]);
+    let both = h.tui.data.read(|state| {
+        state.has_newer_messages(&session)
+            && state.pending(&session).len() == 1
+            && state.message(&session, "msg_fresh").is_some()
+    });
+    assert!(both, "the prompt is not in the inbox and the loaded messages both");
+    h.tui.keymap.dispatch("session.timeline", None);
+    h.app.advance(Duration::from_millis(1));
+    let screen = h.wait_for_all(&["Search timeline", "the read failed"]);
+    assert_eq!(screen.matches("Fresh prompt").count(), 1, "{screen}");
+    assert!(screen.contains("Question 30"), "{screen}");
+}
+
+/// Choosing a prompt in the Timeline without moving onto it first jumps the transcript to it (TS #71385).
+#[test]
+fn choosing_a_timeline_prompt_jumps_to_it() {
+    let h = open(turns(30), Info::default());
+    h.dispatch("session.timeline");
+    h.wait_for("Search timeline");
+    h.press("return");
+    h.wait_for("Search actions");
+    h.press("escape");
+    let screen = settle(&h, h.idle());
+    assert_eq!(Nav::row(&screen, "Question 30"), Some(TOP + 1), "{screen}");
+    assert!(screen.contains("Jump to latest ↓"), "{screen}");
+}
+
 #[test]
 fn message_navigation_aligns_messages_with_the_top() {
     let mut messages = turns(30);
