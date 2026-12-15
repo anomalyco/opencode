@@ -1,6 +1,7 @@
 import { describe, expect } from "bun:test"
 import path from "node:path"
 import { Document, Info } from "@opencode/schema/config"
+import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
 import { ConfigIdentityPlugin } from "@opencode/core/config/plugin/identity"
 import { ConfigProviderPlugin } from "@opencode/core/config/plugin/provider"
@@ -273,9 +274,10 @@ describe("Identity", () => {
             value: Credential.Key.make({ type: "key", key: "sk", metadata: { resourceName: "key-resource" } }),
           })
         // Nothing listens here, so the saved key lists no deployments.
-        yield* makeAzurePlugin({ resource: () => "http://127.0.0.1:1/openai", management: "http://127.0.0.1:1" }).effect(
-          yield* PluginHost.make(yield* Plugin.Service, "test"),
-        )
+        yield* makeAzurePlugin({
+          resource: () => "http://127.0.0.1:1/openai",
+          management: "http://127.0.0.1:1",
+        }).effect(yield* PluginHost.make(yield* Plugin.Service, "test"))
         yield* configure({
           identities: oidc(idp.issuer).identities,
           providers: { azure: { identity: "acme", settings: { resourceName: "contoso-ai" } } },
@@ -539,13 +541,69 @@ describe("Identity", () => {
       yield* configure(oidc(idp.issuer, { token: "id" }))
       const identities = yield* Identity.Service
 
+      const bus = yield* Bus.Service
+      const updates = new Array<unknown>()
+      yield* bus.listen((event) =>
+        Effect.sync(() => (event.type === Credential.Event.Updated.type ? updates.push(event.data) : undefined)),
+      )
+
       idp.state.idExpiresIn = -10
       idp.state.idOnRefresh = false
       yield* signIn()
+      const selected = yield* saved()
+      updates.length = 0
       expect(yield* failure(identities.token("acme"))).toContain(
-        "The identity provider returned no ID token. Sign in to Acme SSO in /connect.",
+        "The sign-in expired. Sign in to Acme SSO in /connect.",
       )
       expect(idp.state.tokens.at(-1)?.get("grant_type")).toBe("refresh_token")
+      // Open clients learn that the connection now needs a new sign-in, and the refresh token is not tried again.
+      expect(updates).toEqual([{ integrationID: acme, credentialID: selected.id }])
+      expect(yield* connections(acmeAI)).toMatchObject([
+        { id: selected.id, status: { status: "needs_auth", message: "The sign-in expired" } },
+      ])
+      const tokens = idp.state.tokens.length
+      expect(yield* failure(identities.token("acme"))).toContain("The sign-in expired")
+      expect(idp.state.tokens).toHaveLength(tokens)
+    }),
+  )
+
+  it.live("renews an ID token that expires before its credential", () =>
+    Effect.gen(function* () {
+      const idp = identityProvider()
+      yield* Effect.addFinalizer(() => Effect.promise(() => idp.server.stop(true)))
+      yield* configure(oidc(idp.issuer, { token: "id" }))
+      const identities = yield* Identity.Service
+      const credentials = yield* Credential.Service
+      const claims = (token: string) => JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString())
+
+      // Saved while the identity sent the access token, the credential outlives its ID token.
+      idp.state.idExpiresIn = -10
+      yield* signIn()
+      const selected = yield* saved()
+      yield* credentials.update(selected.id, { value: { ...selected.value, expires: Date.now() + 60 * 60 * 1000 } })
+
+      idp.state.idExpiresIn = 3600
+      expect(claims(yield* identities.token("acme"))).toMatchObject({ n: 2 })
+      expect(idp.state.tokens.at(-1)?.get("grant_type")).toBe("refresh_token")
+    }),
+  )
+
+  it.live("shows a sign-in without an ID token as needing a new one", () =>
+    Effect.gen(function* () {
+      const idp = identityProvider()
+      yield* Effect.addFinalizer(() => Effect.promise(() => idp.server.stop(true)))
+      yield* configure(oidc(idp.issuer, { token: "id" }))
+      const credentials = yield* Credential.Service
+
+      // As an earlier release saved a refresh that brought no ID token.
+      yield* signIn()
+      const selected = yield* saved()
+      const { idToken: _, ...metadata } = selected.value.metadata ?? {}
+      yield* credentials.update(selected.id, { value: { ...selected.value, metadata } })
+
+      expect(yield* connections(acmeAI)).toMatchObject([
+        { id: selected.id, status: { status: "needs_auth", message: "The identity provider returned no ID token" } },
+      ])
     }),
   )
 
