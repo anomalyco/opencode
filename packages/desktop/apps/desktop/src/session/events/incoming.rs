@@ -202,6 +202,7 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                 crate::connect::picker_reads::ensure_active(s, &RECONNECT_LISTS, true, tx);
             }
             s.windows_forgotten();
+            crate::session::media::invalidate(s, None);
             crate::location_missing::reconnected(s, tx);
             s.sidebar_inbox.branches.reconnected(&active_server);
             // Re-fetch slash commands and mention catalogs after reconnect (`packages/client/src/solid/data.ts:2541-2544`).
