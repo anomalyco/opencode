@@ -294,8 +294,10 @@ fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Ti
             let query = s.search.text.trim();
             list = list.child(text(t!("home.sessions.search.noResults", query = query)).key("home-search-empty").font(UI).color(p.muted).px(8.0).pt(24.0));
         }
-    } else if count == 0 && !waiting && !project_loading {
-        list = list.child(empty(p, can_create));
+    } else if count == 0 && !waiting {
+        // A scoped history read shouldn't unmount New session or flash a blank column
+        // between two empty projects. Don't claim a populated server has no results yet.
+        list = list.child(empty(p, can_create, project_loading && !s.sessions.is_empty()));
     }
     // The focused server's list phase (`load-machine.ts`): placeholder rows while it connects, a
     // notice while it can't be reached, signs us out or is too old, or its list failed.
@@ -361,10 +363,11 @@ fn new_session_button(p: &Pal) -> El {
 /// and, when a session can start, a neutral New session button. Official's `home-sessions-list`
 /// carries `-mr-3` while `HomeSessionsEmpty` uses `px-6` without the non-empty list's `pr-3`,
 /// shifting its centre +6 pt (`pl(36.0).pr(24.0)`).
-fn empty(p: &Pal, can_create: bool) -> El {
+fn empty(p: &Pal, can_create: bool, loading: bool) -> El {
+    let caption = |el: El| if loading { el.opacity(0.0).a11y_hidden() } else { el };
     let mut e = col().key("home-empty").w_full().pl(36.0).pr(24.0).pt(52.0).gap(16.0).items_center()
-        .child(text(t!("home.sessions.empty")).font(UI_MED).color(p.text))
-        .child(text(t!("home.sessions.empty.description")).font(UI.lh(20.0)).color(p.muted).mb(4.0));
+        .child(caption(text(t!("home.sessions.empty")).font(UI_MED).color(p.text)))
+        .child(caption(text(t!("home.sessions.empty.description")).font(UI.lh(20.0)).color(p.muted).mb(4.0)));
     if can_create {
         e = e.child(
             new_session_row(p, "home-empty-new", 11.0, p.text, p.text, UI_MED.lh(20.0))

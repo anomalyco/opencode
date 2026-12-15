@@ -660,13 +660,13 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
         Incoming::ProjectOpened { requested, location, projects, session } => {
             let pid = location.project_id.clone();
             s.apply_project_opened(&requested, location, projects, session, tx);
-            if opencode_kit::model::project_git(&pid)
-                && !s.kernel.slots.untracked(&crate::new_worktree::NEW_WORKTREE).is_listed(&pid)
-            {
-                s.list_worktrees(&pid);
+            // Home already lists worktrees when its selection settles.
+            if !matches!(*s.route, Route::Home) {
+                s.ensure_project_worktrees(&pid);
             }
         }
         Incoming::ProjectOpenFailed { directory, error } => {
+            crate::projects::registration_finished(s, &directory);
             crate::projects::home::note_project_open_failed(s, &directory, tx);
             failed(s, error, tx);
         }

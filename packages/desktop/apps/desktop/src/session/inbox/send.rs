@@ -271,6 +271,22 @@ impl App {
         // prompts when no available model is selected so the composer stays intact and no empty
         // session starts.
         if command.is_none() && matches!(*self.source, Source::Live { .. }) && self.fixture_run.stage.is_none() {
+            if matches!(*self.route, Route::Draft(_)) && !self.draft_dir().is_empty() {
+                use crate::connect::picker_reads::{DraftChoices, ensure_active};
+                use crate::connect::{ConnectHost, PickerList};
+                // A deliberate send can recover a failed cold read. A held send only
+                // re-enters here once both lists are ready, never on another failure.
+                ensure_active(self, &[PickerList::Models, PickerList::Agents], true, tx);
+                match self.picker_reads().draft_choices(self.draft_dir()) {
+                    DraftChoices::Ready => {}
+                    DraftChoices::Loading if clear_draft => return self.hold_for_catalog(mode, tx),
+                    DraftChoices::Unavailable => return crate::submit::choices_failed(self),
+                    DraftChoices::Loading => {
+                        crate::status_toast::say(self, opencode_i18n::t!("common.loading"), opencode_i18n::t!("provider.connect.console.modelsLoading"));
+                        return;
+                    }
+                }
+            }
             let resolved = self.picked_choice().1.unwrap_or_else(|| self.selection().model);
             let loaded = self.composer_ext.pickers.models_loaded();
             if resolved.id.is_empty() || (loaded && !self.composer_ext.pickers.is_model_available(&resolved)) {

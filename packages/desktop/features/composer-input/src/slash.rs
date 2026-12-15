@@ -219,7 +219,22 @@ pub struct Slash {
     projection: RefCell<Option<(u64, Rc<[Item]>, opencode_search::SearchArena)>>,
 }
 
+/// The server command list for a consumer sharing the composer's prefetch.
+pub enum CommandRead<'a> {
+    Pending,
+    Loaded(&'a [Command]),
+    Failed,
+}
+
 impl Slash {
+    pub fn command_read(&self, server: &ServerKey, dir: &str) -> CommandRead<'_> {
+        match self.slots.get(&(server, dir) as &dyn SlotKeyRef).map(|entry| &entry.state) {
+            Some(SlotState::Loaded { commands }) => CommandRead::Loaded(commands),
+            Some(SlotState::Failed { .. }) => CommandRead::Failed,
+            _ => CommandRead::Pending,
+        }
+    }
+
     fn step_gate(&self, event: FetchGateEvent) {
         let mut gate = self.fetch_gate.get();
         step_fetch_gate(&mut gate, event);

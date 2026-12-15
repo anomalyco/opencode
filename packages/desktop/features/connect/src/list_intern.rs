@@ -92,6 +92,11 @@ pub(crate) struct StoredList {
 }
 
 impl StoredList {
+    /// Projected lists are compact arrays. Check the uncompressed length without inflating them.
+    pub(crate) fn is_empty(&self) -> bool {
+        matches!(&self.payload, StoredPayload::Compact(entry) if entry.payload.len() == b"[]".len())
+    }
+
     /// Empty content-addressed marker for `PickerList::Integrations`, which is never projected
     /// onto `Pickers` and retains zero JSON bytes.
     pub(crate) fn unprojected() -> Self {
