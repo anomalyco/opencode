@@ -437,24 +437,6 @@ impl Marks {
         self.header_h.set(h);
     }
 
-    /// Top inset (`HEADER_H` or `0.0` in narrow mode) covered by the session header over `scroll-{id}`.
-    pub fn header_inset(&self) -> f32 {
-        self.header_h.get()
-    }
-
-    /// Last drawn viewport rect `[x, y, w, h]` in window points, once drawn.
-    pub fn view_drawn_rect(&self) -> Option<[f32; 4]> {
-        let r = self.view.get();
-        (r[3] > 0.0).then_some(r)
-    }
-
-    /// Last drawn rect `[x, y, w, h]` in window points for row `key`, once drawn.
-    pub fn row_drawn_rect(&self, key: &str) -> Option<[f32; 4]> {
-        let rows = self.rows.borrow();
-        let r = rows.get(key)?.drawn.get();
-        (r[3] > 0.0).then_some(r)
-    }
-
     /// Records whether row 0 is in the visible range (guaranteeing virtualized `before == 0`).
     pub fn set_at_top(&self, at_top: bool) {
         self.at_top.set(at_top);
