@@ -1,6 +1,6 @@
 export * as SessionExecution from "./execution.js"
 
-import { Cause, Context, Effect, Exit, Layer } from "effect"
+import { Cause, Clock, Context, Effect, Exit, Layer } from "effect"
 import { Bus } from "../bus.js"
 import { CodeModeJob } from "../codemode/job.js"
 import { Database } from "../database/database.js"
@@ -10,6 +10,7 @@ import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { SessionEvent } from "./event.js"
 import { SessionInbox } from "./inbox.js"
 import { SubagentReport } from "./execution/subagent-report.js"
+import { SessionProjector } from "./projector.js"
 import { SessionRunCoordinator } from "./run-coordinator.js"
 import { SessionRunner } from "./runner/index.js"
 import { SessionSchema } from "./schema.js"
@@ -182,7 +183,28 @@ export const layer = Layer.effect(
             // Claim the Job generation before cancelling it so the settlement commit owns its outbox row.
             const settlement = yield* subagentReport.prepare(sessionID, outcome)
             if (outcome.type === "interrupted") yield* jobs.cancel(sessionID)
-            yield* publishTerminal(bus, sessionID, outcome, settlement.commit)
+            const publish: Effect.Effect<unknown> = publishTerminal(bus, sessionID, outcome, settlement.commit)
+            // A claimed Job skips its own persistence. If both publications roll back, save
+            // the idle summary, claim release and outbox together without the event.
+            const fallback = Effect.fnUntraced(function* (error: unknown) {
+              yield* Effect.logError("Failed to publish subagent terminal event", { sessionID, error })
+              const time = yield* Clock.currentTimeMillis
+              yield* db
+                .transaction(
+                  () =>
+                    SessionProjector.setIdle(db, sessionID, { outcome: outcome.type, time }).pipe(
+                      Effect.andThen(settlement.commit),
+                    ),
+                  { behavior: "immediate" },
+                )
+                .pipe(Effect.orDie)
+            })
+            yield* settlement.mode === "background"
+              ? publish.pipe(
+                  Effect.catchDefect(() => publish.pipe(Effect.delay("100 millis"))),
+                  Effect.catchDefect(fallback),
+                )
+              : publish
             // Post-commit delivery is best effort: a retained outbox marker is recovered on the
             // next restart, and a delivery defect must not fail the settled hook.
             yield* settlement.deliver.pipe(
