@@ -636,11 +636,14 @@ fn probe(s: &App, key: &ServerKey, attempt: Attempt) -> Option<ProbeResult> {
         }
         if ask_home && healthy {
             crate::plugin_host::tasks::run(move || {
-                let Ok(v) = server.get("/api/location") else { return };
-                let dir = |v: &serde_json::Value| v["directory"].as_str().unwrap_or_default().to_owned();
-                let home = Some(opencode_kit::path::infer_home(&dir(&v)))
-                    .filter(|h| !h.is_empty())
-                    .unwrap_or_else(|| opencode_kit::path::infer_home(&dir(&v["project"])));
+                let Ok(loc) = server.get_json_with("/api/location", opencode_kit::project::LocationInfo::parse_json_bytes) else { return };
+                let home = loc
+                    .as_ref()
+                    .map(|l| {
+                        let from_dir = opencode_kit::path::infer_home(&l.directory);
+                        if !from_dir.is_empty() { from_dir } else { opencode_kit::path::infer_home(&l.project_directory) }
+                    })
+                    .unwrap_or_default();
                 if send.send(Answer::Home { key, home }).is_ok() {
                     has_answers.store(true, Ordering::Release);
                 }
@@ -721,9 +724,17 @@ fn probe(s: &App, key: &ServerKey, attempt: Attempt) -> Option<ProbeResult> {
         if let Some(w) = &wake {
             w();
         }
-        let Some(v) = (ask_home && healthy).then(|| server.get("/api/location").ok()).flatten() else { return };
-        let dir = |v: &serde_json::Value| v["directory"].as_str().unwrap_or_default().to_owned();
-        let home = Some(opencode_kit::path::infer_home(&dir(&v))).filter(|h| !h.is_empty()).unwrap_or_else(|| opencode_kit::path::infer_home(&dir(&v["project"])));
+        let Some(loc) = (ask_home && healthy)
+            .then(|| server.get_json_with("/api/location", opencode_kit::project::LocationInfo::parse_json_bytes).ok())
+            .flatten()
+        else { return };
+        let home = loc
+            .as_ref()
+            .map(|l| {
+                let from_dir = opencode_kit::path::infer_home(&l.directory);
+                if !from_dir.is_empty() { from_dir } else { opencode_kit::path::infer_home(&l.project_directory) }
+            })
+            .unwrap_or_default();
         if send.send(Answer::Home { key, home }).is_ok() {
             has_answers.store(true, Ordering::Release);
         }

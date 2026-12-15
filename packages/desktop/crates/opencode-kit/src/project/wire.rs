@@ -6,17 +6,20 @@
 //! duplicate-key last-wins semantics, and lone-surrogate sanitization identically to
 //! [`crate::json::from_slice`].
 
-use std::marker::PhantomData;
+use std::time::Duration;
 
 use rustc_hash::FxHashSet;
 use serde::de::{self, Deserialize, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 
 use super::{LocationInfo, LocationVcsInfo, ProjectMeta, VcsHeadInfo};
 use crate::json::lenient::{
-    KeyStr, StrictIgnored, StrictLenientStr, StrictLenientString, lenient_arms, strict_drain_map,
-    strict_drain_seq,
+    DataList, KeyStr, SeqItem, StrictIgnored, StrictLenientStr, StrictLenientString, StrictOptSeq,
+    StrictStringItem, lenient_arms, strict_drain_map, strict_drain_seq, strict_map,
 };
 use crate::model::{OptSharedStr, Project, ProjectIcon};
+
+/// Matches `Server::get`'s default 15-second read timeout (`opencode-kit/src/client.rs`).
+pub const VCS_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Decoded `/api/project` row carrying sidecar store metadata before batched commit in
 /// [`super::commit_projects`].
@@ -26,103 +29,6 @@ pub struct WireProject {
     pub(super) is_git: bool,
     pub(super) meta: ProjectMeta,
     pub(super) sandboxes: Vec<String>,
-}
-
-macro_rules! strict_map {
-    ($lt:lifetime, $ty:ty, $default:expr, |$map:ident| $body:block) => {
-        impl<$lt> Deserialize<$lt> for $ty {
-            fn deserialize<D: Deserializer<$lt>>(d: D) -> Result<Self, D::Error> {
-                struct V;
-                impl<$lt> Visitor<$lt> for V {
-                    lenient_arms!($ty, $default);
-                    fn visit_seq<A: SeqAccess<$lt>>(self, seq: A) -> Result<$ty, A::Error> {
-                        strict_drain_seq(seq)?;
-                        Ok($default)
-                    }
-                    fn visit_map<A: MapAccess<$lt>>(self, mut $map: A) -> Result<$ty, A::Error> $body
-                }
-                d.deserialize_any(V)
-            }
-        }
-    };
-}
-
-trait SeqItem: Sized {
-    type Out;
-    fn into_out(self) -> Option<Self::Out>;
-}
-
-struct StrictSeq<I: SeqItem>(Option<Vec<I::Out>>, PhantomData<fn() -> I>);
-
-impl<'de, I: SeqItem + Deserialize<'de>> Deserialize<'de> for StrictSeq<I> {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct V<I>(PhantomData<fn() -> I>);
-        impl<'de, I: SeqItem + Deserialize<'de>> Visitor<'de> for V<I> {
-            lenient_arms!(StrictSeq<I>, StrictSeq(None, PhantomData));
-            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<StrictSeq<I>, A::Error> {
-                strict_drain_map(map)?;
-                Ok(StrictSeq(None, PhantomData))
-            }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<StrictSeq<I>, A::Error> {
-                let mut out = Vec::new();
-                while let Some(item) = seq.next_element::<I>()? {
-                    if let Some(v) = item.into_out() {
-                        out.push(v);
-                    }
-                }
-                Ok(StrictSeq(Some(out), PhantomData))
-            }
-        }
-        d.deserialize_any(V::<I>(PhantomData))
-    }
-}
-
-/// Decodes either a top-level JSON array (`[...]`) or an object envelope (`{"data": [...]}`).
-struct DataList<I: SeqItem>(Vec<I::Out>, PhantomData<fn() -> I>);
-
-impl<'de, I: SeqItem + Deserialize<'de>> Deserialize<'de> for DataList<I> {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct V<I>(PhantomData<fn() -> I>);
-        impl<'de, I: SeqItem + Deserialize<'de>> Visitor<'de> for V<I> {
-            lenient_arms!(DataList<I>, DataList(Vec::new(), PhantomData));
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<DataList<I>, A::Error> {
-                let mut out = Vec::new();
-                while let Some(item) = seq.next_element::<I>()? {
-                    if let Some(v) = item.into_out() {
-                        out.push(v);
-                    }
-                }
-                Ok(DataList(out, PhantomData))
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<DataList<I>, A::Error> {
-                let mut out = Vec::new();
-                while let Some(k) = map.next_key::<KeyStr<'de>>()? {
-                    if &*k == "data" {
-                        out = map.next_value::<StrictSeq<I>>()?.0.unwrap_or_default();
-                    } else {
-                        map.next_value::<StrictIgnored>()?;
-                    }
-                }
-                Ok(DataList(out, PhantomData))
-            }
-        }
-        d.deserialize_any(V::<I>(PhantomData))
-    }
-}
-
-struct StrictStringItem(Option<String>);
-
-impl SeqItem for StrictStringItem {
-    type Out = String;
-    fn into_out(self) -> Option<Self::Out> {
-        self.0
-    }
-}
-
-impl<'de> Deserialize<'de> for StrictStringItem {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Ok(Self(StrictLenientString::deserialize(d)?.0))
-    }
 }
 
 /// Matches `int_of(v: &Value)`: `v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)).unwrap_or(0)`.
@@ -392,7 +298,7 @@ strict_map!('de, WireProjectItem, WireProjectItem(None), |map| {
             "id" => id = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
             "name" => raw_name = map.next_value::<StrictLenientString>()?.0,
             "commands" => start = map.next_value::<WireCommands>()?.start,
-            "sandboxes" => raw_sandboxes = map.next_value::<StrictSeq<StrictStringItem>>()?.0,
+            "sandboxes" => raw_sandboxes = map.next_value::<StrictOptSeq<StrictStringItem>>()?.0,
             "time" => time = map.next_value::<WireProjectTime>()?,
             "icon" => icon = map.next_value::<WireProjectIcon>()?.0,
             _ => {
@@ -689,11 +595,11 @@ strict_map!('de, WireVcsFields, WireVcsFields::default(), |map| {
 struct WireVcsRoot(VcsHeadInfo);
 
 strict_map!('de, WireVcsRoot, WireVcsRoot::default(), |map| {
-    let mut data = WireVcsFields::default();
+    let mut data: Option<WireVcsFields> = None;
     let mut flat = WireVcsFields::default();
     while let Some(k) = map.next_key::<KeyStr<'de>>()? {
         match &*k {
-            "data" => data = map.next_value::<WireVcsFields>()?,
+            "data" => data = Some(map.next_value::<WireVcsFields>()?),
             "branch" => flat.branch = map.next_value::<WireVcsBranch>()?,
             "provider" => flat.provider = map.next_value::<StrictLenientString>()?.0,
             _ => {
@@ -701,10 +607,11 @@ strict_map!('de, WireVcsRoot, WireVcsRoot::default(), |map| {
             }
         }
     }
+    let body = data.unwrap_or(flat);
     Ok(WireVcsRoot(VcsHeadInfo {
-        branch_current: data.branch.current.or(flat.branch.current),
-        branch_default: data.branch.default.or(flat.branch.default),
-        provider: data.provider.or(flat.provider),
+        branch_current: body.branch.current,
+        branch_default: body.branch.default,
+        provider: body.provider,
     }))
 });
 
@@ -712,4 +619,15 @@ pub(super) fn parse_vcs_head_bytes(bytes: &[u8]) -> Result<VcsHeadInfo, String> 
     crate::json::from_slice::<WireVcsRoot>(bytes)
         .map(|r| r.0)
         .map_err(|e| e.to_string())
+}
+
+/// Streams `(branch_current, is_git_detached)` from `/api/vcs` response bytes without building a
+/// `serde_json::Value` DOM while preserving `v.get("data").unwrap_or(&v)`, last-duplicate-wins,
+/// and strict RFC 8259 / lone-surrogate parity.
+pub fn parse_vcs_bytes(bytes: &[u8]) -> Result<(Option<String>, bool), String> {
+    parse_vcs_head_bytes(bytes).map(|vcs| {
+        let branch = vcs.branch_current.filter(|b| !b.is_empty());
+        let detached = branch.is_none() && vcs.provider.as_deref() == Some("git");
+        (branch, detached)
+    })
 }

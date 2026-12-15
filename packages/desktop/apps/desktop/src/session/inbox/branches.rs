@@ -676,8 +676,8 @@ impl Branches {
                 let result = server
                     .get_json_within_with(
                         &path,
-                        crate::view::location_card::VCS_TIMEOUT,
-                        crate::view::location_card::parse_vcs_bytes,
+                        opencode_kit::project::VCS_TIMEOUT,
+                        opencode_kit::project::parse_vcs_bytes,
                     )
                     .map_err(|_| ())
                     .map(|(branch, detached)| GitHead::from_vcs(branch, detached));

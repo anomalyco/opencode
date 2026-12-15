@@ -5,9 +5,6 @@
 //! so speculative rows never flash. Only the current query's failure is `Failed`; a request
 //! that doesn't answer in 15 s fails (`TYPEAHEAD_REQUEST_TIMEOUT_MS`).
 
-use std::cell::RefCell;
-use std::collections::VecDeque;
-
 use rune::machine::Effects;
 use rustc_hash::FxHashMap;
 
@@ -15,7 +12,6 @@ use rustc_hash::FxHashMap;
 pub(crate) const DEBOUNCE: f64 = 0.1;
 /// `TYPEAHEAD_REQUEST_TIMEOUT_MS`.
 pub(crate) const TIMEOUT: f64 = 15.0;
-const MAX_IN_FLIGHT: usize = 64;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Phase {
@@ -40,8 +36,6 @@ pub(crate) struct Typeahead {
     request_gen: u64,
     /// Generation of the active open session; replies with older generations are rejected.
     session_gen: u64,
-    /// Bounded FIFO stamping outgoing `(directory, query)` reads with their dispatch generation.
-    in_flight: RefCell<VecDeque<(String, String, u64)>>,
 }
 
 impl Default for Typeahead {
@@ -54,7 +48,6 @@ impl Default for Typeahead {
             input: String::new(),
             request_gen: 0,
             session_gen: 0,
-            in_flight: RefCell::new(VecDeque::new()),
         }
     }
 }
@@ -113,34 +106,6 @@ impl Typeahead {
         self.input = String::new();
     }
 
-    pub(crate) fn next_revalidation_gen(&mut self) -> u64 {
-        self.bump_gen()
-    }
-
-    pub(crate) fn record_request(&self, directory: String, query: String, generation: u64) {
-        let mut q = self.in_flight.borrow_mut();
-        while q.len() >= MAX_IN_FLIGHT {
-            q.pop_front();
-        }
-        q.push_back((directory, query, generation));
-    }
-
-    pub(crate) fn take_reply_gen(&self, directory: &str, query: &str) -> u64 {
-        let mut q = self.in_flight.borrow_mut();
-        let popped = q
-            .iter()
-            .position(|(d, s, _)| d == directory && s == query)
-            .and_then(|pos| q.remove(pos))
-            .map(|(_, _, g)| g);
-        if q.is_empty() && q.capacity() > 0 {
-            *q = VecDeque::new();
-        }
-        popped.unwrap_or_else(|| match self.phase {
-            Phase::Loading { generation, .. } => generation,
-            _ => self.request_gen,
-        })
-    }
-
     pub(crate) fn accepts_reply(&self, query: &str, generation: u64, has_items: bool) -> bool {
         if generation < self.session_gen {
             return false;
@@ -164,7 +129,10 @@ impl Typeahead {
                     Some(items) => {
                         items.clone_into(&mut self.shown);
                         self.cache.insert(String::new(), items.to_vec());
-                        Effects::none()
+                        // Every open revalidates the list, keeping the last on screen meanwhile
+                        // (`branch-machine.ts:159-172`).
+                        let generation = self.bump_gen();
+                        Effects::one(Effect::Request { query: String::new(), generation })
                     }
                     None => self.load(String::new(), now),
                 }
@@ -277,12 +245,6 @@ impl Typeahead {
         }
         for item in &self.shown {
             total = total.saturating_add(item.capacity());
-        }
-        if let Ok(q) = self.in_flight.try_borrow() {
-            total = total.saturating_add(q.capacity().saturating_mul(size_of::<(String, String, u64)>()));
-            for (d, s, _) in q.iter() {
-                total = total.saturating_add(d.capacity()).saturating_add(s.capacity());
-            }
         }
         total
     }
