@@ -63,7 +63,7 @@ Claude Code reads none of the user's Claude settings. The plugin passes every se
 - The non-streaming fallback. When a stream fails partway, Claude Code retries without streaming, and opencode would hang waiting for the step to end.
 - The refusal fallback. When a safety classifier flags a request, Claude Code switches the session to another model, so the model running would no longer match the one picked in opencode.
 
-We also clear three variables a user might have set in their shell. `CLAUDE_CODE_SIMPLE` would skip the subscription login. `CLAUDE_CODE_EFFORT_LEVEL` would override the effort chosen in opencode. `MCP_TOOL_TIMEOUT` would cap every opencode tool call, failing subagents and permission prompts that run longer.
+We also clear these shell variables. `CLAUDE_CODE_AUTO_COMPACT_WINDOW` would cap the context size Claude reports even with auto-compaction turned off. `CLAUDE_CODE_SIMPLE` would skip the subscription login. `CLAUDE_CODE_EFFORT_LEVEL` would override the effort chosen in opencode. `MCP_TOOL_TIMEOUT` would cap every opencode tool call, failing subagents and permission prompts that run longer.
 
 ### Set by opencode
 
@@ -139,7 +139,7 @@ Users can configure the `claude-agent` provider and its models in opencode confi
 - Claude Code reports usage for one model response several times while it streams, and again as a total for the turn. Adding these up would count the same response several times and make opencode compact too early. We keep the highest count for each response, and use the last response's input as the context size.
 - Each model's context size comes from Claude. Without it, opencode's 200k default applies.
 - Claude Code does not name a model the same way every time: it lists Fable under the name the chat was started with (`fable`, `claude-fable-5-2`, `claude-fable-5-2[1m]`), and each account keeps its own list. A chat or the config may hold any ID that was ever listed, so no ID is removed. A model is told apart by what Claude says its name resolves to (`resolvedModel`): an ID already offered stays the one offered, and another name for it, or an ID Claude stops listing, still runs but is marked deprecated, which keeps it out of the model pickers. Each report builds on the saved list, so one project folder cannot drop an ID another saved.
-- The model list is refreshed whenever Claude reports it: on `/connect`, when the login changes, and each time a new Claude process starts. A new process doesn't report context sizes, so a model it lists without a saved size triggers one full check. The list is saved, with where the login's prices come from, so opencode can show models and costs at startup without running `claude`.
+- The model list is refreshed whenever Claude reports it: on `/connect`, when the login changes, and each time a new Claude process starts. On chat startup and model switches, opencode checks the selected model's capacity in the background using the running process, ignoring Claude's own compaction window. Other models listed without a saved size trigger one full check. The list is saved, with where the login's prices come from, so opencode can show models and costs at startup without running `claude`.
 
 ### Titles, Summaries and Compaction
 

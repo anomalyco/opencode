@@ -324,6 +324,73 @@ describe("ClaudeAgentPlugin models", () => {
     }),
   )
 
+  it.live("refreshes stale context windows on chat start and model switch without another process", () =>
+    Effect.gen(function* () {
+      const store = yield* storage
+      const fable = { name: "Fable", efforts: [], resolvedModel: "claude-fable-5-1", contextWindow: 200_000 }
+      const sonnet = { id: "sonnet", name: "Sonnet", efforts: [], contextWindow: 200_000 }
+      const models = [{ ...fable, id: fable.resolvedModel }, { ...fable, id: "fable", hidden: true }, sonnet]
+      yield* store.set("models", { models })
+      yield* connect
+      const startup = FakeClaude.expectStartup()
+      startup.reply.models = startup.reply.models.filter((model) => model.value === "fable" || model.value === "sonnet")
+      const change = FakeClaude.replay("controls").find(
+        (step) => step.type === "exchange" && step.input.request?.subtype === "set_model",
+      )
+      if (!change) throw new Error("Missing model switch")
+      const summary = FakeClaude.replay("startup").find(
+        (step) => step.type === "exchange" && step.replies[0]?.response?.response?.model === "claude-sonnet-5-5",
+      )
+      if (!summary) throw new Error("Missing context summary")
+      const followup = FakeClaude.expectTurn({ index: 1 })
+      const claude = FakeClaude.make([
+        startup,
+        FakeClaude.expectTurn(),
+        change,
+        // The prompt must reach Claude before we release the context summary.
+        { ...summary, hold: followup.started.promise },
+        followup,
+        FakeClaude.expectInterrupt(),
+      ])
+      const registry = yield* addPlugin(FakeIO.make({ claude, env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "400000" } }))
+      const aisdk = yield* AISDK.Service
+      const sdk = yield* aisdk.runSDK({
+        model: find(yield* claudeModels, "fable"),
+        package: ClaudeProvider.PACKAGE,
+        options: {},
+      })
+      const headers = { [RequestKind.SESSION_HEADER]: "session-a", [RequestKind.HEADER]: "primary" }
+      const send = Effect.fn(function* (id: string, prompt: LanguageModelV3Prompt) {
+        const model: LanguageModelV3 = sdk.sdk.languageModel(id)
+        const result = yield* Effect.promise(() => model.doStream({ prompt, headers }))
+        yield* Effect.promise(() => TestSessions.collect(result.stream))
+      })
+      yield* send("fable", TestSessions.prompt("Remember the marker COPPER-OTTER. Reply only with that marker."))
+      const started = yield* eventually(claudeModels, (all) => find(all, "fable").limit.context === 1_000_000)
+
+      // Another project refreshed the saved list while this process was running.
+      yield* store.set("models", {
+        models: models.map((model) =>
+          model.id === "sonnet" ? { ...model, name: "Sonnet updated" } : { ...model, contextWindow: 1_000_000 },
+        ),
+      })
+      yield* send("sonnet", TestSessions.followup())
+      yield* registry.close()
+      claude.check()
+      expect(find(started, fable.resolvedModel).limit.context).toBe(1_000_000)
+      yield* eventually(claudeModels, (all) => find(all, "sonnet").limit.context === 1_000_000)
+      expect(yield* store.get("models")).toMatchObject({
+        models: [
+          { contextWindow: 1_000_000 },
+          { contextWindow: 1_000_000 },
+          { name: "Sonnet updated", contextWindow: 1_000_000 },
+        ],
+      })
+      expect(claude.runs).toHaveLength(1)
+      expect(claude.runs[0]!.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBeUndefined()
+    }),
+  )
+
   it.live("binds chats to plugin storage, and checks context sizes for models a chat reports without one", () =>
     Effect.gen(function* () {
       const store = yield* storage
