@@ -995,8 +995,8 @@ differently. A model nobody describes keeps tool calling on and takes text only.
 discovered values.
 
 The list refreshes every 10 minutes and when the config, key or sign-in changes, and stays as it was while the gateway is
-down. A key the gateway refuses shows as needing a new one in `/connect`. While the identity is signed out, the
-discovered models are hidden and configured ones stay. The `litellm`, `kong`, `portkey` and `bifrost` providers
+down. A key the gateway refuses shows as needing a new one in `/connect`, and its discovered models are hidden until a
+new key works. While the identity is signed out, the discovered models are hidden and configured ones stay. The `litellm`, `kong`, `portkey` and `bifrost` providers
 discover their models themselves and ignore `discovery`.
 
 ## LiteLLM

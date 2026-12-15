@@ -229,8 +229,15 @@ export const GatewayDiscoveryPlugin = define({
           const previous = states.current.get(item.target.providerID)
           const auth = item.auth
           if (!item.key || !auth) return item.keep && previous ? [[item.target.providerID, previous] as const] : []
+          // A refused key isn't hidden behind its last list. An identity's token can't be renewed on demand yet, so its
+          // refusal keeps the list, as any other failure does.
+          const named = Boolean(item.target.identity)
           const result = yield* cache
-            .get({ key: item.key, load: fetchModels(http, item.target, auth.headers, ctx.app) })
+            .get({
+              key: item.key,
+              load: fetchModels(http, item.target, auth.headers, ctx.app),
+              keep: (error) => named || !(error instanceof Rejected),
+            })
             .pipe(Effect.result)
           const refused = Result.isFailure(result) && result.failure instanceof Rejected ? result.failure : undefined
           // A refused key asks for a new one in /connect; an unreachable gateway leaves the connection as it was.
@@ -242,6 +249,8 @@ export const GatewayDiscoveryPlugin = define({
             })
           if (Result.isSuccess(result))
             return [[item.target.providerID, { key: item.key, models: result.success }] as const]
+          // A refused key's models go until a new one works.
+          if (refused && !named) return []
           return previous?.key === item.key ? [[item.target.providerID, previous] as const] : []
         }),
         { concurrency: "unbounded" },

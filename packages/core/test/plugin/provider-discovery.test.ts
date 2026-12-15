@@ -455,6 +455,39 @@ describe("GatewayDiscoveryPlugin", () => {
     }),
   )
 
+  it.effect("asks for a new key when the gateway refuses one that worked", () =>
+    Effect.gen(function* () {
+      const acmeGateway = yield* gateway
+      const credentials = yield* Credential.Service
+      const integrations = yield* Integration.Service
+      const connect = (key: string) =>
+        credentials.create({
+          integrationID: Integration.ID.make("acme-ai"),
+          value: Credential.Key.make({ type: "key", key }),
+        })
+      yield* configure({ providers: { "acme-ai": acme(acmeGateway.origin, { models: { pinned: {} } }) } })
+      yield* connect("sk-key")
+      yield* install()
+      yield* discovered("openai/gpt-6-astra")
+
+      acmeGateway.state.replies.set("/v1/models", { status: 401, body: { error: { message: "invalid key" } } })
+      yield* TestClock.adjust("10 minutes")
+      const connection = yield* eventually(
+        integrations.get(Integration.ID.make("acme-ai")).pipe(Effect.map((integration) => integration?.connections[0])),
+        (value) => value !== undefined && "status" in value && value.status !== undefined,
+      )
+      expect(connection).toMatchObject({
+        status: { status: "needs_auth", message: "The gateway refused to list models (HTTP 401)" },
+      })
+      // The last list isn't kept for a refused key, as the gateway would refuse its chat too.
+      expect(yield* eventually(modelIDs, (ids) => ids.length === 1)).toEqual(["pinned"])
+
+      acmeGateway.state.replies.delete("/v1/models")
+      yield* connect("sk-new")
+      yield* discovered("openai/gpt-6-astra")
+    }),
+  )
+
   it.effect("clears another gateway's list when the base URL changes", () =>
     Effect.gen(function* () {
       const first = yield* gateway

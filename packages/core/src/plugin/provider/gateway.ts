@@ -36,8 +36,7 @@ export function fingerprint(secret: string | undefined) {
 
 /**
  * What a chat request to a provider authenticates with, for the gateway's other requests such as its model list. A
- * provider that names an identity sends its token, as `Authorization: Bearer` unless a header names the identity, and
- * never a key. Otherwise the active connection's key or sign-in, else `apiKey`, goes in `Authorization: Bearer`.
+ * provider that names an identity sends what `Identity.requestHeaders` gives chat, and never a key. Otherwise the active connection's key or sign-in, else `apiKey`, goes in `Authorization: Bearer`.
  * `{identity:<id>}` in header values is filled in either way. `secret` stands for the credential in cache keys: an
  * identity's token changes on every renewal, but the person it names stays the same.
  */
@@ -61,10 +60,10 @@ export const chatAuth = Effect.fnUntraced(function* (
   const named = input.identity
   if (named) {
     const token = yield* identities.token(named)
-    const headers = (yield* identities.headers(input.headers)) ?? {}
+    const filled = yield* identities.headers(input.headers)
     return {
       connection: undefined,
-      headers: Identity.referenced(input.headers).has(named) ? headers : Identity.bearer(headers, token),
+      headers: Identity.requestHeaders({ identity: named, token, headers: input.headers, filled }) ?? {},
       secret: `identity:${named}`,
     }
   }

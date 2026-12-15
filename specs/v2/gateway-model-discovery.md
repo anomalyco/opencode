@@ -242,7 +242,9 @@ sends no token, and a `{identity:acme}` header goes out as the literal text.
 - Built on `ProviderRefresh.start`, which already gives: one load at a time, a switch replacing a waiting load, the
   cached list applied at once after a switch while a forced load runs, and results for a no-longer-active connection
   dropped. Providers reload only when the list changed.
-- 15-second timeout per request; `SharedCache` retries transient failures three times.
+- 15-second timeout per request; `SharedCache` retries transient failures three times. Its `keep` option keeps the last
+  list through any failure except a refused saved key, so a key revoked after an earlier success still asks for a new
+  one, as the four gateway plugins do.
 
 ## Metadata mapping
 
@@ -273,7 +275,7 @@ Precedence for each field: configured model > gateway-reported > models.dev matc
 | --------------------------------------------- | ------------------------------------------------------ | ----------------- |
 | Success, including an empty list              | Replaced by the response                               | Stay              |
 | Unreachable, timeout, 5xx, malformed body     | Last success for the same cache key, else none         | Stay              |
-| 401 / 403 on a saved credential               | Last success kept; connection marked `needs_auth`      | Stay              |
+| 401 / 403 on a saved credential               | Dropped until a new key works; connection `needs_auth` | Stay              |
 | 401 on an identity's token                    | Token renewed and retried once; then last success kept | Stay              |
 | 403 on an identity's token                    | Last success kept                                      | Stay              |
 | Identity signed out, or not defined           | Dropped until sign-in (chat would ask for it)          | Stay              |
@@ -321,9 +323,12 @@ ProviderDiscovery.start(ctx, {
 1. Done: the generic plugin (`packages/core/src/plugin/provider/discovery.ts`) with the `openai`, `openrouter` and
    `litellm` formats, the `discovery` object, safe defaults and models.dev matching, behind the `gateway_discovery`
    flag. Chat's auth for discovery is the shared `chatAuth` in `gateway.ts`, next to the shared models.dev lookup.
+   For an identity it sends `Identity.requestHeaders`, the rule chat (`ModelResolver.prepare`) and the four gateway
+   plugins already follow (#71244). A refused saved key asks for a new one even after an earlier success (#71237).
    Not yet: renewing an identity's token after a 401 (Identity has no forced renewal), the `/connect` status line, and
    running provider `http.request` hooks on discovery requests.
-2. Move `ModelResolver.prepare` and the four gateway plugins onto `chatAuth`. No behavior change.
+2. Move the rest of chat's and the four gateway plugins' auth (the active connection, `env`, `settings.apiKey`) onto
+   `chatAuth`, so each has one `requestAuth` instead of its own. No behavior change.
 3. Migrate Bifrost and Kong's discovery onto the generic plugin, then Portkey, then LiteLLM's.
 4. Ship: delete the flag. Document in `providers.mdx` ("Gateway model discovery") and `enterprise.mdx` next to identities,
    and drop "Model discovery" from the Identities spec's non-goals.
