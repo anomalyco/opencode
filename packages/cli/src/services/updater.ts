@@ -398,12 +398,15 @@ const make = Effect.gen(function* () {
     return version
   })
 
-  const latest = (selected?: Method) =>
-    (selected ? Effect.succeed(selected) : method()).pipe(
-      Effect.flatMap((method) =>
-        method === "winget" ? wingetVersion() : release(method).pipe(Effect.map((data) => data.version)),
-      ),
-    )
+  // A normal Core upgrade has already looked up its target. An explicit version skips latest().
+  const checkedCore = yield* Ref.make<string | undefined>(undefined)
+  const latest = Effect.fnUntraced(function* (selected?: Method) {
+    const source = selected ?? (yield* method())
+    if (source === "winget") return yield* wingetVersion()
+    const data = yield* release(source)
+    if (source === "brew" && installedFormula === "opencode") yield* Ref.set(checkedCore, data.version)
+    return data.version
+  })
 
   const managedError = (owner: { name: string; command: string }, target: string) =>
     new UpgradeError({
@@ -483,16 +486,16 @@ const make = Effect.gen(function* () {
   const upgrade = Effect.fnUntraced(function* (method: Method, input: string) {
     if (!parseReleaseVersion(input)) return yield* Effect.fail(new Error(`Invalid version: ${input}`))
     const version = input.trim().replace(/^v/, "")
-    const core = method === "brew" && installedFormula === "opencode"
-    const published = method === "winget" || core ? undefined : yield* release(method)
-    const packageName = published?.package ?? (core ? "opencode" : wingetPackage)
+    const checked = method === "brew" && (yield* Ref.getAndSet(checkedCore, undefined)) === version
+    const published = method === "winget" || checked ? undefined : yield* release(method)
+    const packageName = published?.package ?? (checked ? "opencode" : wingetPackage)
     // brew upgrade always selects the formula's current version.
     if (method === "brew" && published && published.version.trim().replace(/^v/, "") !== version)
       return yield* Effect.fail(
         new UpgradeError({
           title: "Homebrew cannot install the requested version",
-          detail: `The tap publishes ${packageName} ${published.version}. You requested ${version}.`,
-          retry: "Run opencode upgrade --method brew to install the current tap version.",
+          detail: `Homebrew provides ${packageName} ${published.version}. You requested ${version}.`,
+          retry: "Run opencode upgrade --method brew to install the current formula version.",
         }),
       )
     const target = `${packageName}@${version}`

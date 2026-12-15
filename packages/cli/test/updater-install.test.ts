@@ -526,15 +526,29 @@ it.live("Homebrew Core installs check and upgrade the Core formula", () =>
     }),
   )
 })
+;[
+  { formula: "opencode", published: "2.0.21" },
+  { formula: "opencode-v2", published: "2.3.4" },
+].forEach(({ formula, published }) => {
+  it.live(`Homebrew rejects an unavailable ${formula} version before running brew upgrade`, () =>
+    Effect.gen(function* () {
+      const test = yield* brewInstall(formula, published)
+      const error = yield* test.updater.upgrade("brew", "v2.0.19").pipe(Effect.flip)
+      expect(test.commands).toEqual([])
+      expect(test.requests).toHaveLength(1)
+      expect(error.message).toContain("2.0.19")
+      expect(error.message).toContain(published)
+    }),
+  )
+})
 
-it.live("rejects an unavailable tap version before running brew upgrade", () =>
+it.live("Homebrew Core cannot reuse a version check for a different target", () =>
   Effect.gen(function* () {
-    const test = yield* brewInstall("opencode-v2", "2.3.4")
-    const error = yield* test.updater.upgrade("brew", "v2.2.5").pipe(Effect.flip)
+    const test = yield* brewInstall("opencode", "2.0.21")
+    expect(yield* test.updater.latest()).toBe("2.0.21")
+    const error = yield* test.updater.upgrade("brew", "2.0.19").pipe(Effect.flip)
+    expect(error.message).toContain("2.0.21")
     expect(test.commands).toEqual([])
-    expect(test.requests).toHaveLength(1)
-    expect(error.message).toContain("2.2.5")
-    expect(error.message).toContain("2.3.4")
   }),
 )
 
