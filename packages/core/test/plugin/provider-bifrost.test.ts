@@ -38,7 +38,7 @@ const listed = [
     id: "openai/gpt-4o",
     normalized_name: "Gpt 4O",
     context_length: 128_000,
-    max_input_tokens: 128_000,
+    max_input_tokens: 96_000,
     max_output_tokens: 16_384,
     pricing: { prompt: "0.0000025000", completion: "0.0000100000", input_cache_read: "0.0000012500" },
   },
@@ -303,7 +303,7 @@ describe("BifrostPlugin", () => {
           name: "GPT-4o (openai)",
           family: "gpt",
           capabilities: { tools: true, input: ["text", "image"], output: ["text"], temperature: true },
-          limit: { context: 128_000, output: 16_384 },
+          limit: { context: 128_000, input: 96_000, output: 16_384 },
           // Bifrost's prices, which its budgets use; no cache write price, so it is the input price.
           cost: [{ input: 2.5, output: 10, cache: { read: 1.25, write: 2.5 } }],
           time: { released: 1_715_558_400_000 },
