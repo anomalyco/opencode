@@ -392,7 +392,7 @@ fn with_optional_app<R>(app: Option<&App>, f: impl FnOnce() -> R) -> R {
 
 fn fire_half_signal(a: &AppHalf, app: Option<&App>, name: &str, payload: Option<Data>) -> bool {
     let Some(vm) = a.script.vm_id() else { return false };
-    let Some(signal) = a.half.signals.borrow().get(&(vm, name.to_owned())).cloned() else {
+    let Some(signal) = a.half.signal(vm, name) else {
         return false;
     };
     let Some(fire) = a.half.fire.borrow().get(&vm).cloned() else { return false };
@@ -522,7 +522,7 @@ pub fn poll(app: &App, window_now: f64, tx: &mut Tx) -> bool {
             #[cfg(not(target_arch = "wasm32"))]
             if any_askpass {
                 for (name, args) in services::askpass::drain(&a.half, vm) {
-                    if let Some(sig) = a.half.signals.borrow().get(&(vm, name)).cloned() {
+                    if let Some(sig) = a.half.signal(vm, &name) {
                         fired.push((sig, args));
                     }
                 }
@@ -530,7 +530,7 @@ pub fn poll(app: &App, window_now: f64, tx: &mut Tx) -> bool {
             #[cfg(not(target_arch = "wasm32"))]
             if a.updater_rev.get() != updater_rev {
                 a.updater_rev.set(updater_rev);
-                if let Some(sig) = a.half.signals.borrow().get(&(vm, "Updater.StateChanged".to_owned())).cloned() {
+                if let Some(sig) = a.half.signal(vm, "Updater.StateChanged") {
                     fired.push((sig, crate::updater::state_data(app)));
                 }
             }
@@ -538,7 +538,7 @@ pub fn poll(app: &App, window_now: f64, tx: &mut Tx) -> bool {
                 let (closed_seq, closed_counts) = services::app_meta::host_window_closed_since(a.half.host_window_closed_seq.get());
                 a.half.host_window_closed_seq.set(closed_seq);
                 if !closed_counts.is_empty()
-                    && let Some(sig) = a.half.signals.borrow().get(&(vm, "App.HostWindowClosed".to_owned())).cloned()
+                    && let Some(sig) = a.half.signal(vm, "App.HostWindowClosed")
                 {
                     for remaining in closed_counts {
                         fired.push((sig.clone(), Data::Integer(remaining as i64)));
@@ -549,7 +549,7 @@ pub fn poll(app: &App, window_now: f64, tx: &mut Tx) -> bool {
                 let (rem_seq, removed_ws) = services::app_meta::workspace_removed_since(a.half.workspace_removed_seq.get());
                 a.half.workspace_removed_seq.set(rem_seq);
                 if !removed_ws.is_empty()
-                    && let Some(sig) = a.half.signals.borrow().get(&(vm, "Workspace.Removed".to_owned())).cloned()
+                    && let Some(sig) = a.half.signal(vm, "Workspace.Removed")
                 {
                     for (server, directory) in removed_ws {
                         fired.push((

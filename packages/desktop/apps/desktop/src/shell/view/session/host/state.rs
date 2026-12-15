@@ -121,6 +121,7 @@ impl CodeWrapState {
     }
 
     /// Approximate heap bytes retained by `CodeWrapState` maps and keys.
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn estimated_bytes(&self) -> usize {
         let mut total = self
             .overrides

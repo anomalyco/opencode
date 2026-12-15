@@ -34,6 +34,8 @@ const MAX_STAGED_REPLIES: usize = 256;
 /// Retry schedule for one picker catalog read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PickerRead {
+    /// First directory read, while this location's plugins may still be registering.
+    Initial,
     Fresh,
     Retry(u8),
 }
@@ -41,14 +43,14 @@ pub enum PickerRead {
 impl PickerRead {
     pub(super) fn delay(self) -> Duration {
         match self {
-            Self::Fresh => Duration::ZERO,
+            Self::Initial | Self::Fresh => Duration::ZERO,
             Self::Retry(n) => Duration::from_millis(FIRST_RETRY_MS.saturating_mul(1u64 << n.min(4)).min(MAX_RETRY_MS)),
         }
     }
 
     pub(super) fn failed(self) -> Self {
         match self {
-            Self::Fresh => Self::Retry(0),
+            Self::Initial | Self::Fresh => Self::Retry(0),
             Self::Retry(n) => Self::Retry(n.saturating_add(1).min(4)),
         }
     }

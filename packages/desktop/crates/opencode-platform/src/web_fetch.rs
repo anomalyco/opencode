@@ -5,10 +5,13 @@
 //! private addresses, and DNS rebinding), and only a successful reply counts.
 //!
 //! As the browser's cache does for Desktop, a picture read once is kept for the process (up to
-//! 256 of them and 32 MB), so the timeline's sources chip and the Sources panel, each with its own
-//! image store, read a favicon off the network once; a second reader of a URL still being read
-//! waits for that read rather than starting its own. One agent serves every read, so its TLS
-//! setup and connections are shared.
+//! 256 of them and 32 MB on native; trimmed to a warm 64-entry / 4 MiB ceiling on idle rest and
+//! periodic maintenance while evicting oversized `> 512 KiB` payloads so small favicons stay
+//! cached without retaining large transient images, and cleared on `wasm32` rest), so the
+//! timeline's sources chip and the Sources panel, each with its own image store, read a favicon
+//! off the network once; a second reader of a URL still being read waits for that read rather
+//! than starting its own. One agent serves every read, so its TLS setup and connections are
+//! shared.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
@@ -23,6 +26,12 @@ const MAX_ENTRIES: usize = 256;
 const MAX_ENTRIES: usize = 64;
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_BYTES: usize = 32 << 20;
+#[cfg(not(target_arch = "wasm32"))]
+const REST_MAX_ENTRIES: usize = 64;
+#[cfg(not(target_arch = "wasm32"))]
+const REST_MAX_BYTES: usize = 4 << 20;
+#[cfg(not(target_arch = "wasm32"))]
+const REST_MAX_ITEM_BYTES: usize = 512 << 10;
 #[cfg(target_arch = "wasm32")]
 const MAX_BYTES: usize = 4 << 20;
 const MAX_REDIRECTS: usize = 5;
@@ -67,15 +76,125 @@ impl Drop for ReadingGuard<'_> {
 pub fn clear() {
     let Some((lock, _)) = CACHE.get() else { return };
     let mut cache = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if cache.done.is_empty() && cache.done.capacity() == 0 && cache.order.capacity() == 0 {
+    let shrink_reading = cache.reading.is_empty() && cache.reading.capacity() > 0;
+    if cache.done.is_empty()
+        && cache.done.capacity() == 0
+        && cache.order.capacity() == 0
+        && !shrink_reading
+    {
         return;
     }
     let dropped_done = std::mem::take(&mut cache.done);
     let dropped_order = std::mem::take(&mut cache.order);
+    if shrink_reading {
+        cache.reading.shrink_to_fit();
+    }
     cache.bytes = 0;
     drop(cache);
     drop(dropped_done);
     drop(dropped_order);
+}
+
+/// Trims cached web-fetch payloads and releases slack backing capacity on idle rest or periodic
+/// maintenance without disturbing in-flight reads (`Cache::reading`).
+///
+/// On native targets, keeps up to `REST_MAX_ENTRIES` (`64`) / `REST_MAX_BYTES` (`4 MiB`) of
+/// small payloads (`<= 512 KiB`, such as favicons) warm while evicting oversized images and
+/// shrinking excess map/deque capacity; on `wasm32`, clears all completed entries.
+pub fn trim_expired_or_rest() {
+    #[cfg(target_arch = "wasm32")]
+    {
+        clear();
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let Some((lock, _)) = CACHE.get() else { return };
+        let mut cache = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut dropped: Vec<Arc<[u8]>> = Vec::new();
+        {
+            let Cache { done, order, bytes, reading } = &mut *cache;
+            if !done.is_empty() {
+                let mut removed_any = false;
+                order.retain(|url| {
+                    let drop_large = done
+                        .get(url)
+                        .is_some_and(|b| b.len() > REST_MAX_ITEM_BYTES);
+                    if drop_large {
+                        if let Some(prev) = done.remove(url) {
+                            *bytes = bytes.saturating_sub(prev.len());
+                            dropped.push(prev);
+                            removed_any = true;
+                        }
+                        return false;
+                    }
+                    true
+                });
+                while done.len() > REST_MAX_ENTRIES || *bytes > REST_MAX_BYTES {
+                    let Some(old) = order.pop_front() else { break };
+                    if let Some(prev) = done.remove(&old) {
+                        *bytes = bytes.saturating_sub(prev.len());
+                        dropped.push(prev);
+                        removed_any = true;
+                    }
+                }
+                if removed_any || done.capacity() > done.len().saturating_mul(2).saturating_add(8) {
+                    done.shrink_to_fit();
+                }
+                if removed_any || order.capacity() > order.len().saturating_mul(2).saturating_add(8) {
+                    order.shrink_to_fit();
+                }
+            } else {
+                if done.capacity() > 0 {
+                    done.shrink_to_fit();
+                }
+                if order.capacity() > 0 {
+                    order.shrink_to_fit();
+                }
+            }
+            if reading.is_empty() && reading.capacity() > 0 {
+                reading.shrink_to_fit();
+            }
+        }
+        drop(cache);
+        drop(dropped);
+    }
+}
+
+/// Non-blocking approximate heap bytes retained by the process-wide web-fetch cache.
+pub fn estimated_bytes() -> usize {
+    let Some((lock, _)) = CACHE.get() else { return 0 };
+    let Ok(cache) = lock.try_lock() else { return 0 };
+    let done_table = hashbrown_table_bytes::<String, Arc<[u8]>>(cache.done.capacity());
+    let done_keys = cache.done.keys().fold(0usize, |acc, k| acc.saturating_add(k.capacity()));
+    let order_bytes = cache
+        .order
+        .iter()
+        .fold(cache.order.capacity().saturating_mul(size_of::<String>()), |acc, k| {
+            acc.saturating_add(k.capacity())
+        });
+    let reading_bytes = cache
+        .reading
+        .iter()
+        .fold(cache.reading.capacity().saturating_mul(size_of::<String>()), |acc, k| {
+            acc.saturating_add(k.capacity())
+        });
+    done_table
+        .saturating_add(done_keys)
+        .saturating_add(cache.bytes)
+        .saturating_add(order_bytes)
+        .saturating_add(reading_bytes)
+}
+
+#[inline]
+fn hashbrown_table_bytes<K, V>(cap: usize) -> usize {
+    if cap == 0 {
+        return 0;
+    }
+    let raw = cap.saturating_mul(8).saturating_add(6).saturating_div(7).max(4);
+    let buckets = raw.checked_next_power_of_two().unwrap_or(raw);
+    buckets
+        .saturating_mul(size_of::<(K, V)>().saturating_add(1))
+        .saturating_add(16)
 }
 
 pub fn get(url: &str) -> Result<Vec<u8>, String> {

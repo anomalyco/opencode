@@ -74,27 +74,32 @@ license = "MIT"
 
 [workspace.dependencies]
 # Explicit cross-target Rune features (omitting `embedded-fonts` since the app registers its own faces;
-# `devtools` keeps `rune::playground`, `rune::rewind`, and `rune::motion_gate` compiled across targets
-# including `opencode-web` release builds that omit `tooling`; desktop-only features `accessibility`,
-# `dbus`, `metal-backend`, `svg`, `x11`, Linux `gles`, macOS `ogg-audio`/`wgpu-metal-fallback`,
-# and Windows `windows-media` are enabled in `apps/desktop/Cargo.toml` so `opencode-web` uses browser-native SVG/Canvas 2D icons without
-# linking `resvg`/`usvg`).
-rune = { git = "https://github.com/anomalyco/rune", rev = "65c9baeb81d4ebeca4173288a9ca0015f838e3e5", default-features = false, features = ["devtools", "hunspell", "media"] }
-rune-core = { git = "https://github.com/anomalyco/rune", rev = "65c9baeb81d4ebeca4173288a9ca0015f838e3e5", default-features = false }
-rune-text = { git = "https://github.com/anomalyco/rune", rev = "65c9baeb81d4ebeca4173288a9ca0015f838e3e5", default-features = false }
-rune-kit = { package = "rune-kit-core", git = "https://github.com/anomalyco/rune", rev = "65c9baeb81d4ebeca4173288a9ca0015f838e3e5" }
-rune-mermaid = { git = "https://github.com/anomalyco/rune", rev = "65c9baeb81d4ebeca4173288a9ca0015f838e3e5" }
-rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "65c9baeb81d4ebeca4173288a9ca0015f838e3e5" }
-rune-fx = { git = "https://github.com/anomalyco/rune", rev = "65c9baeb81d4ebeca4173288a9ca0015f838e3e5" }
-rune-i18n = { git = "https://github.com/anomalyco/rune", rev = "65c9baeb81d4ebeca4173288a9ca0015f838e3e5" }
-procwatch = { git = "https://github.com/anomalyco/rune", rev = "65c9baeb81d4ebeca4173288a9ca0015f838e3e5" }
-rune-knobs = { git = "https://github.com/anomalyco/rune", rev = "65c9baeb81d4ebeca4173288a9ca0015f838e3e5" }
-rune-mac = { git = "https://github.com/anomalyco/rune", rev = "65c9baeb81d4ebeca4173288a9ca0015f838e3e5" }
-rune-notify = { git = "https://github.com/anomalyco/rune", rev = "65c9baeb81d4ebeca4173288a9ca0015f838e3e5" }
-rune-perf-monitor = { git = "https://github.com/anomalyco/rune", rev = "65c9baeb81d4ebeca4173288a9ca0015f838e3e5", features = ["ui"] }
-rune-register = { git = "https://github.com/anomalyco/rune", rev = "65c9baeb81d4ebeca4173288a9ca0015f838e3e5" }
-rune-psychoscript = { git = "https://github.com/anomalyco/rune", rev = "65c9baeb81d4ebeca4173288a9ca0015f838e3e5" }
-rune-update = { git = "https://github.com/anomalyco/rune", rev = "65c9baeb81d4ebeca4173288a9ca0015f838e3e5", default-features = false }
+# `cpu-boot` keeps CPU-first startup, GPU-less/VM fallback, `RUNE_CPU_FIRST=only` / `--renderer cpu`,
+# Windows CPU overlays, and `opencode-web`'s 2D CPU canvas fallback intact across all targets after
+# anomalyco/rune#7217; `devtools` keeps `rune::playground`, `rune::rewind`, and `rune::motion_gate`
+# compiled across targets (including `opencode-web` release builds that omit `tooling`) and enables
+# macOS Apple Silicon stack-sample demangling (`rustc-demangle`); `json` explicitly keeps
+# `Theme::from_value` and `TextEdit::{history_json,restore_history_json}`
+# enabled after anomalyco/rune#7238; desktop-only features `accessibility`, `dbus`, `metal-backend`,
+# `svg`, `x11`, Linux `gles`, macOS `ogg-audio`/`wgpu-metal-fallback`, and Windows `windows-media`
+# are enabled in `apps/desktop/Cargo.toml`, while browser wasm32 features `jspi`, `web-browser`, and
+# `web-video` are enabled in `apps/web/Cargo.toml` so `opencode-web` uses browser-native SVG/Canvas 2D
+# rasterization (with `rune-text`'s `web-browser` feature driving Canvas 2D icons via `rune-svg/svg`
+# without enabling `rune-image`'s native CPU `svg` rasterizer).
+rune = { git = "https://github.com/anomalyco/rune", rev = "c0f4d22069df87f353af217700b42f5b294a790a", default-features = false, features = ["cpu-boot", "devtools", "hunspell", "json", "media"] }
+rune-core = { git = "https://github.com/anomalyco/rune", rev = "c0f4d22069df87f353af217700b42f5b294a790a", default-features = false }
+rune-text = { git = "https://github.com/anomalyco/rune", rev = "c0f4d22069df87f353af217700b42f5b294a790a", default-features = false }
+rune-kit = { package = "rune-kit-core", git = "https://github.com/anomalyco/rune", rev = "c0f4d22069df87f353af217700b42f5b294a790a" }
+rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "c0f4d22069df87f353af217700b42f5b294a790a" }
+rune-i18n = { git = "https://github.com/anomalyco/rune", rev = "c0f4d22069df87f353af217700b42f5b294a790a" }
+procwatch = { git = "https://github.com/anomalyco/rune", rev = "c0f4d22069df87f353af217700b42f5b294a790a" }
+rune-knobs = { git = "https://github.com/anomalyco/rune", rev = "c0f4d22069df87f353af217700b42f5b294a790a" }
+rune-mac = { git = "https://github.com/anomalyco/rune", rev = "c0f4d22069df87f353af217700b42f5b294a790a" }
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "c0f4d22069df87f353af217700b42f5b294a790a" }
+rune-perf-monitor = { git = "https://github.com/anomalyco/rune", rev = "c0f4d22069df87f353af217700b42f5b294a790a", features = ["ui"] }
+rune-register = { git = "https://github.com/anomalyco/rune", rev = "c0f4d22069df87f353af217700b42f5b294a790a" }
+rune-psychoscript = { git = "https://github.com/anomalyco/rune", rev = "c0f4d22069df87f353af217700b42f5b294a790a" }
+rune-update = { git = "https://github.com/anomalyco/rune", rev = "c0f4d22069df87f353af217700b42f5b294a790a", default-features = false }
 base64 = "0.23"
 polling = "3.11"
 rustc-hash = "2"
@@ -110,34 +115,22 @@ url = "2"
 # distros (Fedora, Debian) without inheriting PR_SET_THP_DISABLE into child shells. Keep the version equal
 # to what `mimalloc` asks for.
 libmimalloc-sys = { path = "vendor/libmimalloc-sys" }
+# Rune's wgpu (wgpu 30.0.1 as published plus `vendor/wgpu.patch`: on Apple targets, `wgpu-core`,
+# `wgpu-hal`, and `smallvec` are optional so `custom`-only Apple Metal builds can omit them while
+# keeping non-Apple native, WebGPU/WebGL, and Apple `wgpu-metal-fallback` builds unchanged).
+# Keep the rev equal to the `rune` rev.
+wgpu = { git = "https://github.com/anomalyco/rune", rev = "c0f4d22069df87f353af217700b42f5b294a790a" }
 # Rune's wgpu-hal (wgpu-hal as published plus `dx12::Instance::expose_adapter`, partial presents, and
 # removed-device fence handling, `vendor/wgpu-hal` in the Rune repo), at the Rune rev pinned above.
 # Keep the rev equal to the `rune` rev.
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "65c9baeb81d4ebeca4173288a9ca0015f838e3e5" }
-# Rune's winit (winit 0.30 as published plus `vendor/winit.patch`: a new Windows window isn't added again
-# to the taskbar it's already on, which cost CoInitializeEx and a TaskbarList COM object on the UI
-# thread before the first frame, and Wayland `content_corner_radius`). Keep the rev equal to the `rune` rev.
-winit = { git = "https://github.com/anomalyco/rune", rev = "65c9baeb81d4ebeca4173288a9ca0015f838e3e5" }
-# Rune's sctk-adwaita (as published plus `vendor/sctk-adwaita.patch`: rounded bottom corners on Wayland
-# client-side frames and `AdwaitaFrame::content_corner_radius`). Keep the rev equal to the `rune` rev.
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "65c9baeb81d4ebeca4173288a9ca0015f838e3e5" }
-# Rune's accesskit_windows (0.35.2 as published plus `vendor/accesskit_windows.patch`: headings and
-# landmarks reach UI Automation; a field past 64 KiB keeps its text pattern). At the same rev as `rune`.
-# Rune's accesskit_macos (0.27.2 as published plus `vendor/accesskit_macos.patch`: headings reach
-# VoiceOver as AppKit's AXHeading with their level; a field past 64 KiB keeps its line ranges). At the same
-# rev as `rune`.
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "c0f4d22069df87f353af217700b42f5b294a790a" }
 # Rune's parley_engine (0.12.0 as published plus `vendor/parley_engine.patch`: UAX #9 rule L1 at a
 # paragraph's end, so Unicode's BidiTest.txt passes whole; segmenters and font metrics made once,
 # not for every text and run). Keep the rev equal to the `rune` rev.
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "65c9baeb81d4ebeca4173288a9ca0015f838e3e5" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "c0f4d22069df87f353af217700b42f5b294a790a" }
 # Rune's naga (30.0.1 as published plus `vendor/naga.patch`: constant-folding an expression to an earlier
 # handle neither stretches nor inverts an `Emit` range, gfx-rs/wgpu#7793; rune#1815). Keep the rev equal to the `rune` rev.
-naga = { git = "https://github.com/anomalyco/rune", rev = "65c9baeb81d4ebeca4173288a9ca0015f838e3e5" }
-# Rune's accesskit_atspi_common (0.21.1 as published plus `vendor/accesskit_atspi_common.patch`: item roles read their
-# own `size_of_set`; rune#1819). Keep the rev equal to the `rune` rev.
-# Rune's accesskit_unix (0.24.1 as published plus `vendor/accesskit_unix.patch`: serves AT-SPI's
-# `TableCell` interface that patched `accesskit_atspi_common` advertises on Linux, so Orca reads
-# merged table cells instead of seeing an unserved interface). Keep the rev equal to the `rune` rev.
+naga = { git = "https://github.com/anomalyco/rune", rev = "c0f4d22069df87f353af217700b42f5b294a790a" }
 
 # Keep workspace dev debuginfo to line tables: preserves file:line backtraces while cutting
 # DWARF/CodeView size and linker RAM across all workspace crates.
@@ -171,8 +164,6 @@ opt-level = 3
 [profile.dev.package.rune-image]
 opt-level = 3
 [profile.dev.package.parley_engine]
-opt-level = 3
-[profile.dev.package.image]
 opt-level = 3
 [profile.dev.package.flate2]
 opt-level = 3

@@ -5,7 +5,9 @@ import { Effect, Fiber, Schema, Stream } from "effect"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
+import { ConfigIntegration } from "@opencode/core/config/integration"
 import { Directory, Document, Event, Info } from "@opencode/schema/config"
+import { Integration } from "@opencode/schema/integration"
 import { Model } from "@opencode/schema/model"
 import { ConfigAgentPlugin } from "@opencode/core/config/plugin/agent"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -430,6 +432,64 @@ permissions: [{ action: edit, resource: "*", effect: deny }]`,
         headers: { first: "one", shared: "last", second: "two" },
         body: { enabled: true, profile: "review", retries: 2, effort: "high" },
       })
+    }),
+  )
+
+  it.effect("applies an integration's agents below user and project config", () =>
+    Effect.gen(function* () {
+      const agents = yield* Agent.Service
+      const build = Agent.ID.make("build")
+      yield* agents.transform((editor) => editor.update(build, (agent) => (agent.system = "Built-in.")))
+
+      const entries = [
+        ConfigIntegration.make({
+          integrationID: Integration.ID.make("opencode"),
+          connection: { type: "env", name: "OPENCODE_API_KEY" },
+          info: Schema.decodeUnknownSync(ConfigIntegration.Remote)({
+            providers: { console: { models: { chat: {} } } },
+            agents: {
+              build: { model: "console/chat", system: "Console build." },
+              reviewer: {
+                model: "console/chat",
+                description: "Console reviewer",
+                mode: "subagent",
+                request: { headers: { "x-console": "1" } },
+                permissions: [
+                  { action: "edit", resource: "*", effect: "allow" },
+                  { action: "shell", resource: "*", effect: "deny" },
+                  { action: "webfetch", resource: "*", effect: "ask" },
+                ],
+              },
+            },
+          }),
+        }),
+        new Document({
+          type: "document",
+          info: decode({
+            agents: { build: { model: "anthropic/claude-sonnet" }, reviewer: { description: "My reviewer" } },
+          }),
+        }),
+      ]
+
+      yield* ConfigAgentPlugin.Plugin.effect(host({ agent: agentHost(agents) })).pipe(
+        Effect.provide(Config.testLayer(entries)),
+      )
+
+      expect(yield* agents.get(build)).toMatchObject({
+        system: "Console build.",
+        model: { providerID: "anthropic", id: "claude-sonnet" },
+      })
+      const reviewer = yield* agents.get(Agent.ID.make("reviewer"))
+      if (!reviewer) throw new Error("expected Console's reviewer agent")
+      expect(reviewer).toMatchObject({
+        description: "My reviewer",
+        mode: "subagent",
+        model: { providerID: "console", id: "chat" },
+      })
+      expect(reviewer.request.headers).toEqual({})
+      expect(reviewer.permissions).not.toContainEqual({ action: "edit", resource: "*", effect: "allow" })
+      expect(Permission.evaluate("shell", "ls", reviewer.permissions).effect).toBe("deny")
+      expect(Permission.evaluate("webfetch", "*", reviewer.permissions).effect).toBe("ask")
     }),
   )
 

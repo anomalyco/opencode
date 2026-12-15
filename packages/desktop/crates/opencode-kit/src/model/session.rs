@@ -104,19 +104,18 @@ pub struct SessionInfo {
     pub updated: i64,
     pub model: Option<Arc<ModelRef>>,
     pub cost: f64,
-    /// When the session last went idle and when someone last viewed it (`time.idle`,
-    /// `time.viewed`): unread while it went idle after the last view.
-    pub idle: OptTimestamp,
-    pub viewed: OptTimestamp,
-    /// When its latest run started (`time.busy`).
-    pub busy: OptTimestamp,
-    /// The session's agent, when it was created (`time.created`), and how its last run ended
-    /// (`outcome`: "succeeded", "failed", "interrupted").
+    /// The session's agent and when it was created (`time.created`).
     pub agent: OptInternedStr,
     pub created: i64,
     /// Rarely populated fields (`archived` plus boxed `rare` revert/custom outcome),
     /// boxed out of inline layout.
     pub cold: Option<Box<SessionCold>>,
+    /// 1-byte-aligned trailing pack (`3 * 6 B + 1 B + 1 B = 20 B`): when the session last went
+    /// idle (`time.idle`), when someone last viewed it (`time.viewed`), when its latest run
+    /// started (`time.busy`), how its last run ended (`outcome`), and browser ownership.
+    pub idle: OptTimestamp,
+    pub viewed: OptTimestamp,
+    pub busy: OptTimestamp,
     pub outcome: SessionOutcome,
     /// Whether a desktop holds the session's browser.
     pub browser: BrowserGrant,
@@ -145,11 +144,22 @@ impl Clone for SessionInfo {
     }
 }
 
+// 64-bit inline layout: 120 B align-8 fields (32 B inline-SSO `id` + 16 B `title` + 9 * 8 B)
+// + 20 B align-1 pack (`3 * 6 B` OptTimestamp + `outcome` + `browser`) = 140 B -> 144 B inline
+// with 0 B heap for `<= 30 B` session IDs (vs 136 B inline + 48–64 B heap `Arc<str>` previously;
+// 6 B `OptTimestamp` avoids growing inline size to 152 B).
 #[cfg(target_pointer_width = "64")]
 const _: () = {
     assert!(size_of::<SessionRare>() == 32);
     assert!(size_of::<SessionCold>() == 16);
-    assert!(size_of::<SessionInfo>() == 136);
+    assert!(size_of::<SessionInfo>() == 144);
+};
+
+#[cfg(target_pointer_width = "32")]
+const _: () = {
+    assert!(size_of::<SessionRare>() == 16);
+    assert!(size_of::<SessionCold>() == 12);
+    assert!(size_of::<SessionInfo>() <= 112);
 };
 
 /// Whether a desktop holds a session's browser: the server writes a grant into the session's

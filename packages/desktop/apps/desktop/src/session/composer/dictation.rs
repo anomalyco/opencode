@@ -52,6 +52,11 @@ pub fn toolbar(_: &App, _: &crate::palette::Pal) -> Option<rune::El> {
 }
 
 #[cfg(target_arch = "wasm32")]
+pub fn preview(_: &App, _: &crate::palette::Pal) -> Option<rune::El> {
+    None
+}
+
+#[cfg(target_arch = "wasm32")]
 pub fn status(_: &App, _: &crate::palette::Pal) -> Option<rune::El> {
     None
 }
@@ -222,7 +227,7 @@ impl DictationHost for App {
         // The browser's device toolbar takes the chord in the channels its plugin offers it in
         // (`App.Channel` dev or local, which every unnamed channel such as `pr-625` maps to).
         if !active && !matches!(crate::updater::build_channel(), "stable" | "prod" | "latest" | "beta") {
-            let field = self.plugins.editors.borrow().iter().any(|((p, _), e)| p == "browser" && e.focused);
+            let field = self.plugins.editors.borrow().plugin_focused("browser");
             if self.focused_browser_pane(field).is_some() {
                 return None;
             }

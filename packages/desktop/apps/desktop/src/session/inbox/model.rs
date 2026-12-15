@@ -113,11 +113,12 @@ impl App {
             Vec::new()
         } else {
             let mut resolver = super::snap::ProjectResolver::new(self);
+            let marks = self.marks_snapshot();
             rune::Tracked::untracked(&self.sessions)
                 .iter()
                 .filter(|s| s.parent.is_none())
                 .chain(self.inbox_archived().iter().filter(|a| self.session_untracked(&a.id).is_none()))
-                .map(|s| self.inbox_entry_with(here, s, resolver.resolve(self, s)))
+                .map(|s| self.inbox_entry_with(here, s, resolver.resolve(self, s), Some(&marks)))
                 .collect()
         };
         let listed = crate::servers::runtime::listed();
@@ -142,14 +143,20 @@ impl App {
         if server == here {
             return self.session_untracked(id)
                 .or_else(|| self.inbox_archived().iter().find(|a| a.id == id))
-                .map(|s| self.inbox_entry_with(here, s, self.project_for_session(s)));
+                .map(|s| self.inbox_entry_with(here, s, self.project_for_session(s), None));
         }
         let (server, rows) = self.sidebar_inbox.servers.iter().find(|(key, _)| key == server)?;
         rows.iter().find(|r| r.session.id == id).map(|r| r.entry(server))
     }
 
-    fn inbox_entry_with<'a>(&'a self, server: &'a ServerKey, session: &'a SessionInfo, project: Option<&'a Project>) -> Entry<'a> {
-        let (status, since) = self.inbox_status(session);
+    fn inbox_entry_with<'a>(
+        &'a self,
+        server: &'a ServerKey,
+        session: &'a SessionInfo,
+        project: Option<&'a Project>,
+        marks: Option<&crate::session::meta::status::MarksSnapshot<'_>>,
+    ) -> Entry<'a> {
+        let (status, since) = self.inbox_status_with(session, marks);
         Entry {
             server,
             session,
@@ -165,17 +172,27 @@ impl App {
     /// A root session's state and when its age counts from, on the server the window works
     /// against.
     pub(super) fn inbox_status(&self, session: &SessionInfo) -> (InboxStatus, Option<i64>) {
+        self.inbox_status_with(session, None)
+    }
+
+    fn inbox_status_with(
+        &self,
+        session: &SessionInfo,
+        marks: Option<&crate::session::meta::status::MarksSnapshot<'_>>,
+    ) -> (InboxStatus, Option<i64>) {
         let root = session.id.as_str();
-        let (permission, form) = self.family_requests(root);
+        let (permission, form) = marks.map_or_else(|| self.family_requests(root), |m| m.family_requests(root));
+        let busy = || marks.map_or_else(|| self.family_busy(root), |m| m.family_busy(root));
+        let queued = || marks.map_or_else(|| self.family_queued(root), |m| m.family_queued(root));
         let status = if permission.is_some() {
             InboxStatus::Approval
         } else if form.is_some() {
             InboxStatus::Input
-        } else if self.family_busy(root) {
+        } else if busy() {
             InboxStatus::Working
         } else if session.unread() || crate::session_menu::unread::manual(self, crate::servers::runtime::active(self), root) {
             if session.outcome_str() == Some("failed") { InboxStatus::Failed } else { InboxStatus::Done }
-        } else if let count @ 1.. = self.family_queued(root) {
+        } else if let count @ 1.. = queued() {
             InboxStatus::Queued(count)
         } else {
             InboxStatus::Ready
@@ -276,8 +293,9 @@ pub struct SidebarInboxState {
     pub asked: HashMap<String, i64>,
     /// The inbox's laid-out height: the Working shelf takes at most 40% of it.
     pub height: f32,
-    /// The age labels' last tick: seconds while something works, minutes otherwise.
-    tick: i64,
+    /// Last minute bucket drawn by the inbox; kept untracked so 1 Hz working-age ticks stay inside
+    /// `view::inbox`'s isolated `RetainedRegion` without invalidating `"sidebar-contents"`.
+    tick_minute: std::cell::Cell<i64>,
     tick_wake: std::cell::Cell<TickWake>,
     /// Each server's newest archived root sessions (its session list leaves them out), read
     /// while the window works against it.
@@ -455,7 +473,13 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     changed |= load_archived(s, now, tx);
     let order = s.inbox_order();
     s.record_inbox_shown_with(&order);
-    let working = order.rows.iter().any(|r| r.working);
+    let now_ms = *s.now_ms;
+    let working_sub_minute = order.rows.iter().any(|r| {
+        r.working
+            && s.inbox_entry_of(&r.server, &r.id)
+                .and_then(|e| e.since)
+                .is_some_and(|since| now_ms.saturating_sub(since) < 60_000)
+    });
     // The rows' folders go to the branch reads once per reading of the rows, not every poll.
     // Check untracked so idle polls never bump `Tracked`, and write through `DerefMut` when
     // `order.generation` advances so visible row-order changes always invalidate `sidebar-contents`.
@@ -465,16 +489,17 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     } else {
         Vec::new()
     };
-    let step = if working { 1000 } else { 60_000 };
-    let tick = s.now_ms.div_euclid(step);
-    if s.sidebar_inbox.tick != tick {
-        s.sidebar_inbox.tick = tick;
+    let minute = now_ms.div_euclid(60_000);
+    let inbox_untracked = s.sidebar_inbox.state_untracked();
+    if inbox_untracked.tick_minute.get() != minute {
+        inbox_untracked.tick_minute.set(minute);
         changed = true;
     }
-    let next_due_ms = (tick + 1) * step;
-    let wake_cell = &s.sidebar_inbox.state_untracked().tick_wake;
+    let step = if working_sub_minute { 1000 } else { 60_000 };
+    let next_due_ms = (now_ms.div_euclid(step) + 1) * step;
+    let wake_cell = &inbox_untracked.tick_wake;
     if !matches!(wake_cell.get(), TickWake::Armed { due_ms, due_clock } if due_clock > now + 1e-6 && due_ms <= next_due_ms) {
-        let wait_ms = (next_due_ms - *s.now_ms).max(1) as u64;
+        let wait_ms = (next_due_ms - now_ms).max(1) as u64;
         wake_cell.set(TickWake::Armed { due_ms: next_due_ms, due_clock: now + wait_ms as f64 / 1000.0 });
         tx.wake_after(Duration::from_millis(wait_ms));
     }
@@ -505,6 +530,7 @@ fn sync_branches(
     s.sidebar_inbox.branches.poll(&server, &s.source, waker.as_ref(), now, tx)
 }
 
+#[cfg(feature = "perf-monitor")]
 pub(crate) use super::snap::project_heap_bytes;
 pub use super::snap::snap;
 

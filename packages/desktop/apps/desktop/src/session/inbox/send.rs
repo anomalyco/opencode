@@ -22,6 +22,12 @@ pub enum SubmitMode {
 }
 
 impl App {
+    fn launch_queue_ink(&mut self, session: &str, id: &str, from: &str, tx: &mut Tx) {
+        if let Some((ink, landed)) = crate::queue::view::enqueue_target(self, session, id, tx) {
+            session_view::composer::launch_queued(from, ink, landed, tx);
+        }
+    }
+
     pub fn send(&mut self, tx: &mut Tx) {
         self.submit_mode(SubmitMode::Default, tx);
     }
@@ -110,8 +116,8 @@ impl App {
                             tx.animated();
                             tx.motion(opencode_ui::roll::SLIDE);
                             tx.follow_edge();
-                            if let crate::queue::ConfirmedEdit::Queued { target } = other {
-                                session_view::composer::launch_queued(&from, target, tx);
+                            if let crate::queue::ConfirmedEdit::Queued { id: prompt } = other {
+                                self.launch_queue_ink(&id, &prompt, &from, tx);
                             }
                         } else {
                             tx.instant();
@@ -171,6 +177,7 @@ impl App {
         let alternate = mode == SubmitMode::Alternate;
         // Held, not dropped, while the session still opens (`submit.rs`).
         if self.hold_submit(mode) { return; }
+        crate::free_limit::on_send(self);
         if self.kernel.slots.get(&crate::add_menu::ADD_MENU).shell() {
             if clear_draft {
                 self.flush_pending_draft();
@@ -264,6 +271,22 @@ impl App {
         // prompts when no available model is selected so the composer stays intact and no empty
         // session starts.
         if command.is_none() && matches!(*self.source, Source::Live { .. }) && self.fixture_run.stage.is_none() {
+            if matches!(*self.route, Route::Draft(_)) && !self.draft_dir().is_empty() {
+                use crate::connect::picker_reads::{DraftChoices, ensure_active};
+                use crate::connect::{ConnectHost, PickerList};
+                // A deliberate send can recover a failed cold read. A held send only
+                // re-enters here once both lists are ready, never on another failure.
+                ensure_active(self, &[PickerList::Models, PickerList::Agents], true, tx);
+                match self.picker_reads().draft_choices(self.draft_dir()) {
+                    DraftChoices::Ready => {}
+                    DraftChoices::Loading if clear_draft => return self.hold_for_catalog(mode, tx),
+                    DraftChoices::Unavailable => return crate::submit::choices_failed(self),
+                    DraftChoices::Loading => {
+                        crate::status_toast::say(self, opencode_i18n::t!("common.loading"), opencode_i18n::t!("provider.connect.console.modelsLoading"));
+                        return;
+                    }
+                }
+            }
             let resolved = self.picked_choice().1.unwrap_or_else(|| self.selection().model);
             let loaded = self.composer_ext.pickers.models_loaded();
             if resolved.id.is_empty() || (loaded && !self.composer_ext.pickers.is_model_available(&resolved)) {
@@ -388,15 +411,13 @@ impl App {
                     if let Some((file, name, folder)) = queue_card {
                         // The empty editor has no outgoing text. Carry the file surface
                         // out of its scroll clip into the localized queue summary instead.
-                        if admitted && crate::queue::QueueHost::tray_flights(self, &id)
-                            && !crate::free_limit::replaces_composer(self)
-                        {
+                        if admitted && crate::queue::QueueHost::tray_flights(self, &id) {
                             crate::queue::transfer::enqueue_card(self, &id, &local, &file, move |p| {
                                 session_view::composer::attachments::file_caption(p, &name, folder)
                             }, tx);
                         }
-                    } else {
-                        session_view::composer::launch_queued(&from, format!("queued-{local}"), tx);
+                    } else if admitted {
+                        self.launch_queue_ink(&id, &local, &from, tx);
                     }
                 } else {
                     tx.instant();

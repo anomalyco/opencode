@@ -111,7 +111,6 @@ fn request_paste(s: &App, require_focused: bool, tx: &mut Tx) {
 pub(crate) fn can_paste_in(s: &App, draft: &Option<String>, require_focused: bool) -> bool {
     s.has_composer()
         && !s.settings_open()
-        && !crate::free_limit::replaces_composer(s)
         && !crate::location_missing::replaces_composer(s)
         && !crate::plugin_host::services::ui::any_dialog_open(s)
         && crate::restore::draft_key(&s.route) == *draft
@@ -286,7 +285,6 @@ impl App {
     pub(crate) fn composer_uncovered(&self) -> bool {
         let menus = self.kernel.slots.get(&crate::session_menu::MENUS);
         self.has_composer()
-            && !crate::free_limit::replaces_composer(self)
             && !crate::location_missing::replaces_composer(self)
             && !self.settings_open()
             && !self.kernel.slots.get(&crate::switcher::SWITCHER).is_open()
@@ -299,8 +297,7 @@ impl App {
             && self.kernel.slots.get(&crate::rewind::REWIND).menu.is_none()
             && !self.popup.is_open()
             && !self.project_state.home_menu_open
-            && !self.kernel.slots.get(&crate::subagents::SHELLS).activity.is_open()
-            && !*self.kernel.slots.get(&crate::todos::TODO_OPEN)
+            && crate::pill_menu::current(self) == crate::pill_menu::PillMenu::Closed
             && !self.kernel.slots.get(&crate::connect::CONNECT).is_modal_open()
             && self.kernel.slots.get(&crate::mcp::MCP).open.is_none()
             && !self.plugins.dialog_open()

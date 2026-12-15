@@ -1,5 +1,6 @@
 export * as Mcp from "./index.js"
 
+import type { ConfigIdentity } from "@opencode/schema/config/identity"
 import { Mcp } from "@opencode/schema/mcp"
 import { McpEvent } from "@opencode/schema/mcp-event"
 import { ephemeral } from "@opencode/schema/event"
@@ -121,6 +122,8 @@ type ServerEntry = {
   integrationID?: Integration.ID
   // The identity whose token this server is sent instead of its own OAuth.
   readonly identity?: string
+  // That identity's definition when the server's sign-in was registered, to register it again when it changes.
+  definition?: ConfigIdentity.Info
   // The credential that authenticated this connection (null for anonymous, undefined before first selection).
   credentialID?: string | null
   registration?: State.Registration
@@ -588,9 +591,10 @@ export const layer = (options?: Options) =>
       // Register every remote server as an OAuth integration so credentials live in the global store
       // rather than in committed config. Servers that connect anonymously simply never use the method.
       const register = Effect.fnUntraced(function* (name: ServerName, entry: ServerEntry) {
+        const identity = entry.identity ? yield* identities.get(entry.identity) : undefined
+        entry.definition = identity
         const target = remoteTarget(entry)
         if (!target) return
-        const identity = entry.identity ? yield* identities.get(entry.identity) : undefined
         // A server that uses an identity signs in only through it: an `oidc` identity's shared sign-in, or none for a
         // command identity, which needs no sign-in.
         if (entry.identity && identity?.type !== "oidc") return
@@ -1103,6 +1107,19 @@ export const layer = (options?: Options) =>
         if (entry.registration) yield* entry.registration.dispose
       })
 
+      // An identity's definition isn't part of the server's config. When it changes, the sign-in the server offers is
+      // registered again. A connection reads the identity's token as it goes, so it stays up; only a server waiting for
+      // sign-in tries again, as the changed identity may now give it a token.
+      const reregister = Effect.fnUntraced(function* (name: ServerName, entry: ServerEntry) {
+        const previous = entry.integrationID
+        if (entry.registration) yield* entry.registration.dispose
+        entry.registration = undefined
+        entry.integrationID = undefined
+        yield* register(name, entry)
+        if (McpLifecycle.needsAuth(entry.phase)) return yield* restart(entry)
+        if (entry.integrationID !== previous) yield* bus.publish(McpEvent.StatusChanged, { server: name })
+      })
+
       const replaceServer = Effect.fnUntraced(function* (name: ServerName, serverConfig: Mcp.ServerConfig) {
         const previous = entries.get(name)
         if (previous) yield* disposeServer(name, previous)
@@ -1270,7 +1287,11 @@ export const layer = (options?: Options) =>
 
         for (const [name, entry] of entries) {
           const updated = servers.get(name)
-          if (isDeepStrictEqual(entry.config, updated)) continue
+          if (isDeepStrictEqual(entry.config, updated)) {
+            if (entry.identity && !isDeepStrictEqual(entry.definition, yield* identities.get(entry.identity)))
+              yield* reregister(name, entry).pipe(locks.withLock(name))
+            continue
+          }
           yield* (updated ? replaceServer(name, updated) : removeServer(name, entry)).pipe(locks.withLock(name))
         }
         for (const [name, updated] of servers) {

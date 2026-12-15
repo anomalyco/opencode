@@ -534,9 +534,6 @@ pub(super) fn try_certify(
             return;
         }
     }
-    if let Some(due) = sl.try_untracked(&crate::layout_state::SIDEBAR_A11Y_DEFER).and_then(|d| d.due()) {
-        next_due = next_due.min(due);
-    }
     if !*Tracked::untracked(&s.sidebar_open)
         && let Some(due) = sl.try_untracked(&crate::layout_state::PEEK).and_then(|p| p.due())
     {

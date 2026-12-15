@@ -20,7 +20,7 @@ fn crc32(bytes: &[u8]) -> u32 {
     !crc
 }
 
-pub fn hash_session(id: &str) -> u64 {
+pub(super) fn hash_session(id: &str) -> u64 {
     if id.is_empty() {
         return 0;
     }

@@ -95,10 +95,15 @@ impl PartialEq for Glyph {
 }
 
 impl Item {
+    #[inline]
     pub fn new(id: impl Into<String>, title: impl Into<String>) -> Item {
+        Self::new_inner(id.into(), title.into())
+    }
+
+    fn new_inner(id: String, title: String) -> Item {
         Item {
-            id: id.into(),
-            title: title.into(),
+            id,
+            title,
             enabled: true,
             checked: false,
             radio: false,
@@ -352,9 +357,14 @@ pub struct Menu {
 
 impl Menu {
     /// `label` names the menu for assistive technology ("Session", "Theme").
+    #[inline]
     pub fn new(label: impl Into<String>) -> Menu {
+        Self::new_inner(label.into())
+    }
+
+    fn new_inner(label: String) -> Menu {
         Menu {
-            label: label.into(),
+            label,
             entries: Vec::new(),
             selected: None,
             align: Align::Start,
@@ -419,18 +429,43 @@ impl Menu {
 
     /// A picker: one checked-when-current row per `(id, title)`, lined up with the end of the
     /// select that opens it.
+    #[inline]
     pub fn picker<I: Into<String>, T: Into<String>>(label: impl Into<String>, options: impl IntoIterator<Item = (I, T)>, selected: &str) -> Menu {
-        Menu::picker_some(label, options.into_iter().map(|(id, title)| (id, title, true)), selected)
+        let mut iter = options.into_iter();
+        Self::picker_inner(label.into(), selected, iter.size_hint().0, &mut || {
+            iter.next().map(|(id, title)| (id.into(), title.into(), true))
+        })
     }
 
     /// [`Menu::picker`] whose rows can be disabled (`(id, title, enabled)`).
+    #[inline]
     pub fn picker_some<I: Into<String>, T: Into<String>>(label: impl Into<String>, options: impl IntoIterator<Item = (I, T, bool)>, selected: &str) -> Menu {
-        let items = options.into_iter().map(|(id, title, enabled)| {
-            let id = id.into();
+        let mut iter = options.into_iter();
+        Self::picker_inner(label.into(), selected, iter.size_hint().0, &mut || {
+            iter.next().map(|(id, title, enabled)| (id.into(), title.into(), enabled))
+        })
+    }
+
+    fn picker_inner(
+        label: String,
+        selected: &str,
+        reserve: usize,
+        next: &mut dyn FnMut() -> Option<(String, String, bool)>,
+    ) -> Menu {
+        let mut menu = Menu {
+            selected: Some(selected.to_owned()),
+            min_w: SELECT_MIN_W,
+            max_h: MaxHeight::Fixed(SELECT_MAX_H),
+            select: true,
+            align: Align::End,
+            ..Menu::new_inner(label)
+        };
+        menu.entries.reserve(reserve);
+        while let Some((id, title, enabled)) = next() {
             let on = id == selected;
-            Item::new(id, title).checked(on).enabled(enabled)
-        });
-        Menu { selected: Some(selected.to_owned()), min_w: SELECT_MIN_W, max_h: MaxHeight::Fixed(SELECT_MAX_H), select: true, align: Align::End, ..Menu::new(label) }.items(items)
+            menu.entries.push(Entry::Item(Item::new_inner(id, title).checked(on).enabled(enabled)));
+        }
+        menu
     }
 
     pub fn item(mut self, item: Item) -> Menu {

@@ -85,7 +85,14 @@ pub fn sync(host: &mut dyn MentionsHost, query: Option<&str>, tx: &mut Tx) {
             Some(query) => search::step(
                 &mut d.seq,
                 &mut d.search,
-                search::Event::Changed { query, files: live, sessions: false, literal: true, now },
+                search::Event::Changed {
+                    query,
+                    root: search::FileRoot::Workspace,
+                    files: live,
+                    sessions: false,
+                    literal: true,
+                    now,
+                },
             ),
             None => search::step(&mut d.seq, &mut d.search, search::Event::Closed),
         }
@@ -108,7 +115,7 @@ fn run(host: &mut dyn MentionsHost, effects: impl IntoIterator<Item = search::Ef
     for effect in effects {
         match effect {
             search::Effect::WakeAt(due) => tx.wake_at(due),
-            search::Effect::SearchFiles { attempt, query } => {
+            search::Effect::SearchFiles { attempt, query, .. } => {
                 let (server, server_key, directory, home) = (server.clone(), server_key.clone(), directory.clone(), home.clone());
                 host.mentions_mut().directory.fetch.request(query, move |query| {
                     (server_key, attempt, rows(&server, &directory, &home, &query))

@@ -113,6 +113,22 @@ fn step(stop: &mut Option<Stop>, seq: &mut Seq, event: Event) -> Effects<Effect>
 }
 
 impl Stops {
+    /// Approximate heap bytes owned by pending/confirmed stop entries.
+    #[cfg(feature = "perf-monitor")]
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        let mut total = self.by.capacity().saturating_mul(size_of::<String>() + size_of::<Stop>() + 1);
+        for (sid, stop) in &self.by {
+            total = total.saturating_add(sid.capacity());
+            let prompt = match stop {
+                Stop::Asked { prompt, .. } | Stop::Confirmed { prompt } => prompt.as_ref(),
+            };
+            if let Some(p) = prompt {
+                total = total.saturating_add(p.capacity());
+            }
+        }
+        total
+    }
+
     /// Stopped, and its last step may still be open: it doesn't count as busy.
     pub fn has(&self, sid: &str) -> bool {
         self.by.contains_key(sid)

@@ -57,6 +57,11 @@ pub trait RestoreHost: opencode_kernel::AppEnv {
 
     /// Current window route.
     fn route(&self) -> RestoreRoute;
+    /// Hashes the active window route into `state` without cloning route strings.
+    fn hash_route(&self, state: &mut dyn std::hash::Hasher) {
+        let mut state = state;
+        std::hash::Hash::hash(&self.route(), &mut state);
+    }
     /// Sets the active window route during restoration.
     fn set_route(&mut self, route: RestoreRoute);
 

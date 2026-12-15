@@ -34,7 +34,7 @@ pub(crate) mod transcript;
 pub mod turn;
 
 pub use assistant::{Assistant, AssistantCold};
-pub use attachment::{Attachment, base64_decode, has_user_files, media_hash, parse_attachment, parse_user_attachments, prompt_extras_generation, retain_user_files_grace_detached, set_user_files, user_files, user_files_bytes};
+pub use attachment::{Attachment, base64_decode, has_user_files, media_hash, parse_attachment, prompt_extras_generation, retain_user_files_grace_detached, set_user_files, user_file_mentions, user_files, user_files_bytes};
 pub use automation::{AutomationAction, AutomationInfo, AutomationOutcome, AutomationStatus, AutomationTarget, AutomationTime, AutomationTrigger, parse_automation, parse_automations};
 pub use background_result::{BackgroundResult, BackgroundResultKind, parse_background_result};
 pub use catalog::{AttachmentInput, FREE_GROUP_KEY, FreeSplit, Model, ModelGroup, ModelGroupName, ModelInputs, ModelPromotion, ModelSpeed, split_free_models};
@@ -75,6 +75,21 @@ pub struct Project {
     pub directory: String,
     pub active: i64,
     pub icon: ProjectIcon,
+}
+
+impl Project {
+    /// Trims excess doubling slack on the project's immutable identifier and folder strings.
+    pub fn shrink_to_fit(&mut self) {
+        if self.id.capacity() > self.id.len() {
+            self.id.shrink_to_fit();
+        }
+        if self.name.capacity() > self.name.len() {
+            self.name.shrink_to_fit();
+        }
+        if self.directory.capacity() > self.directory.len() {
+            self.directory.shrink_to_fit();
+        }
+    }
 }
 
 /// The project's `icon`: a discovered image (`url`, usually a data URL), a chosen one
@@ -391,11 +406,11 @@ impl Message {
 
 pub(super) fn s(v: &Value) -> String { v.as_str().unwrap_or("").to_owned() }
 
-/// Shrinks a settled `String` only when excess doubling capacity is significant
-/// (`cap >= len * 2` with `>= 256 B` slack, or `>= 4096 B` slack). Never called while streaming.
+/// Shrinks a settled `String` when excess doubling capacity is significant
+/// (`>= 64 B` slack, or `cap >= len * 2` with `>= 16 B` slack). Never called while streaming.
 pub(super) fn shrink_string_slack(s: &mut String) {
     let slack = s.capacity().saturating_sub(s.len());
-    if slack >= 4096 || (slack >= 256 && s.capacity() >= s.len().saturating_mul(2)) {
+    if slack >= 64 || (slack >= 16 && s.capacity() >= s.len().saturating_mul(2)) {
         s.shrink_to_fit();
     }
 }

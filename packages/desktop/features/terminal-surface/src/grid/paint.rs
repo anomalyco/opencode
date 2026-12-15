@@ -6,8 +6,9 @@ use opencode_ui::palette::Pal;
 use terminal::{CursorShape, TerminalSnapshot};
 
 use super::PAD_X;
+use super::hover_cache::{self, HoverSpans};
 use super::rows::cell_fg_color;
-use crate::{HoverLink, input, links};
+use crate::{HoverLink, input};
 
 /// Finished commands (the shell's OSC 133 marks): a dot in the margin beside each one's prompt,
 /// the success colour for exit 0 and the danger colour for any other, saying how it ended.
@@ -135,20 +136,23 @@ pub(super) fn render_preedit(
         .children(caret.map(|cx| el().key("terminal-preedit-caret").absolute(cx, 0.0).size(1.0, cell_h).fill(snap.cursor_color.to_rune())))
 }
 
-/// Resolves the hovered link spans and whether the viewport should show `Cursor::Pointer`,
-/// keeping both link underline painting and follow-cursor updates inside the retained screen island.
+/// Resolves the hovered link spans (via the row-identity `HoverSpanCache`) and whether the
+/// viewport should show `Cursor::Pointer`, keeping both link underline painting and follow-cursor
+/// updates inside the retained screen island with zero link scans or heap allocations on hits.
 pub(super) fn hovered_link_state(
+    ws_key: &str,
+    tab_id: &str,
     snap: &TerminalSnapshot,
     hover: HoverLink,
-) -> (Vec<(u16, u16, u16)>, bool) {
+) -> (HoverSpans, bool) {
     if snap.mouse_tracking {
-        return (Vec::new(), false);
+        return (HoverSpans::Empty, false);
     }
     match hover {
-        HoverLink::None => (Vec::new(), false),
-        HoverLink::Plain { col, row } => (links::span(snap, col, row), false),
+        HoverLink::None => (HoverSpans::Empty, false),
+        HoverLink::Plain { col, row } => (hover_cache::span(ws_key, tab_id, snap, col, row), false),
         HoverLink::Followable { col, row } => {
-            let spans = links::span(snap, col, row);
+            let spans = hover_cache::span(ws_key, tab_id, snap, col, row);
             let follows = !spans.is_empty();
             (spans, follows)
         }

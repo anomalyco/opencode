@@ -397,9 +397,10 @@ pub(super) fn trim_session_view_tls_active(s: &App, kept_ids: &HashSet<String>) 
 }
 
 /// Runs bounded post-sweep trims for `Restore` (`Copies::deferred` + stale `boot_previews`),
-/// parked `session_catalog::CATALOG` snapshots (`Maintenance` / `FullRest`), and off-Home stale
-/// `HomeProjectSessions` (`Maintenance` / `FullRest` while online) — each gated by an untracked
-/// pre-check so clean windows never bump tracked slots.
+/// parked `session_catalog::CATALOG` snapshots (all 0-tab parked servers on `Maintenance` /
+/// `FullRest`, and cold 0-tab parked servers below `session_catalog::THRESHOLD` on 30 s
+/// `SweepMode::Active`), and off-Home stale `HomeProjectSessions` (`Maintenance` / `FullRest`
+/// while online) — each gated by an untracked pre-check so clean windows never bump tracked slots.
 pub(super) fn trim_caches_post_sweep(s: &mut App, mode: SweepMode) {
     trim_restore(s, mode);
     trim_catalog(s, mode);
@@ -447,9 +448,6 @@ fn trim_restore(s: &mut App, mode: SweepMode) {
 }
 
 fn trim_catalog(s: &App, mode: SweepMode) {
-    if !mode.is_rest_or_maintenance() {
-        return;
-    }
     let Some(catalog) = s.kernel.slots.try_untracked(&crate::session_catalog::CATALOG) else {
         return;
     };
@@ -464,11 +462,34 @@ fn trim_catalog(s: &App, mode: SweepMode) {
     };
     let mut keep = vec![active_cell];
     s.checkout.collect_parked_session_cell_ids(
-        |key| route_srv == Some(key) || tabs.iter().any(|t| t.server == *key),
+        |key| {
+            route_srv.is_some_and(|r| crate::servers::runtime::same_peer_key(r, key))
+                || tabs.iter().any(|t| crate::servers::runtime::same_peer_key(&t.server, key))
+        },
         &mut keep,
     );
+    if !mode.is_rest_or_maintenance() {
+        // On 30 s `SweepMode::Active`, retain 0-tab parked snapshots only while their session
+        // count still reaches `session_catalog::THRESHOLD`; drop cold/shrunk parked snapshots
+        // immediately instead of waiting for 5-minute `Maintenance`.
+        s.checkout.for_each_parked(|store, _, _, _| {
+            if let Some(cell_id) = store.sessions_cell_id()
+                && !keep.contains(&cell_id)
+                && store
+                    .with_home_data(|_, sessions, _, _, _| {
+                        sessions.len() >= crate::session_catalog::THRESHOLD
+                    })
+                    .unwrap_or(true)
+            {
+                keep.push(cell_id);
+            }
+        });
+    }
     if catalog.has_inactive(&keep) {
         let _ = catalog.prune_inactive(&keep);
+    }
+    if catalog.has_parked_costs(active_cell) {
+        let _ = catalog.trim_parked_costs(active_cell);
     }
 }
 

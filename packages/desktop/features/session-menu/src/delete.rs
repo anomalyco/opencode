@@ -106,6 +106,24 @@ pub enum SentEffect {
 }
 
 impl Sent {
+    pub(crate) fn estimated_bytes(
+        &self,
+        seen_bytes: &mut std::collections::HashSet<usize>,
+        session_bytes: fn(&SessionInfo, &mut std::collections::HashSet<usize>) -> usize,
+    ) -> usize {
+        let mut total = self.0.capacity().saturating_mul(size_of::<Sending>());
+        for s in &self.0 {
+            total = total
+                .saturating_add(crate::bytes::server_key_bytes(&s.server, seen_bytes))
+                .saturating_add(s.session.capacity())
+                .saturating_add(s.hidden.capacity().saturating_mul(size_of::<SessionInfo>()));
+            for info in &s.hidden {
+                total = total.saturating_add(session_bytes(info, seen_bytes));
+            }
+        }
+        total
+    }
+
     pub fn step(&mut self, event: SentEvent) -> Effects<SentEffect> {
         match event {
             SentEvent::Sent { server, session, hidden, now } => {

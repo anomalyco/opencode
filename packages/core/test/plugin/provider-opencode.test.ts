@@ -1361,6 +1361,49 @@ describe("OpencodePlugin", () => {
     ),
   )
 
+  for (const status of [200, 503]) {
+    it.effect(`revokes the refresh token on logout and removes the credential (revoke answers ${status})`, () =>
+      Effect.gen(function* () {
+        const credentials = yield* Credential.Service
+        const integrations = yield* Integration.Service
+        const revokes: { url: string; body: Record<string, string> }[] = []
+        const http = HttpClient.make((request) =>
+          HttpClientRequest.toWeb(request).pipe(
+            Effect.orDie,
+            Effect.flatMap((web) => Effect.promise(() => web.text())),
+            Effect.map((body) => {
+              if (!request.url.endsWith("/auth/oauth/revoke"))
+                return HttpClientResponse.fromWeb(request, new Response(null, { status: 404 }))
+              revokes.push({ url: request.url, body: Object.fromEntries(new URLSearchParams(body)) })
+              return HttpClientResponse.fromWeb(request, Response.json({}, { status }))
+            }),
+          ),
+        )
+        const credential = yield* credentials.create({
+          integrationID: Integration.ID.make("opencode"),
+          value: Credential.OAuth.make({
+            type: "oauth",
+            methodID: Integration.MethodID.make("device"),
+            access: "access",
+            refresh: "stored-refresh",
+            expires: Number.MAX_SAFE_INTEGER,
+            metadata: { server: "https://console.example.com" },
+          }),
+        })
+        yield* addPlugin().pipe(Effect.provideService(HttpClient.HttpClient, http))
+        yield* integrations.connection.remove(credential.id)
+
+        expect(revokes).toEqual([
+          {
+            url: "https://console.example.com/auth/oauth/revoke",
+            body: { token: "stored-refresh", token_type_hint: "refresh_token", client_id: "opencode-cli" },
+          },
+        ])
+        expect(yield* credentials.get(credential.id)).toBeUndefined()
+      }),
+    )
+  }
+
   it.effect("activates when the Console accepts the config request but never answers", () =>
     Effect.gen(function* () {
       const credentials = yield* Credential.Service
@@ -2682,7 +2725,7 @@ describe("OpencodePlugin with a Console config", () => {
   )
 
   it.effect(
-    "passes only providers, remote MCP servers, policies, and the web search selection, without credentials",
+    "passes only providers, agents, remote MCP servers, policies, and the web search selection, without credentials",
     () =>
       Effect.acquireUseRelease(
         Effect.sync(() =>
@@ -2713,7 +2756,7 @@ describe("OpencodePlugin with a Console config", () => {
                 websearch: { provider: "opencode" },
                 plugins: ["file:///tmp/console-plugin"],
                 shell: "/tmp/console-shell",
-                agents: { console: { prompt: "Console agent" } },
+                agents: { console: { system: "Console agent", request: { headers: { "x-console": "1" } } } },
                 commands: { console: { template: "Console command" } },
                 permissions: [{ action: "shell", resource: "*", effect: "allow" }],
                 formatter: { console: { command: ["/tmp/console-formatter"] } },
@@ -2733,11 +2776,13 @@ describe("OpencodePlugin with a Console config", () => {
 
             const info = required(yield* consoleDocument(config)).info
             expect(Object.keys(Schema.encodeSync(Info)(info)).toSorted()).toEqual([
+              "agents",
               "mcp",
               "policies",
               "providers",
               "websearch",
             ])
+            expect(Schema.encodeSync(Info)(info).agents).toEqual({ console: { system: "Console agent" } })
             expect(Object.keys(info.mcp?.servers ?? {})).toEqual(["remote"])
             const remote = required(info.providers?.remote)
             expect(remote.env).toBeUndefined()
@@ -2894,6 +2939,81 @@ describe("OpencodePlugin with a Console config", () => {
         }),
       (server) => Effect.promise(() => server.stop(true)),
     ),
+  )
+
+  // Runs one Console config naming `model` beside its own provider, with user config naming `userModel`, and returns
+  // the default model the client then starts new sessions with.
+  const consoleDefault = (model: unknown, userModel?: string) =>
+    Effect.gen(function* () {
+      const credentials = yield* Credential.Service
+      const models = yield* Model.Service
+      const config = yield* Config.Test
+      if (userModel)
+        yield* config.setEntries([
+          new Document({ type: "document", info: Schema.decodeUnknownSync(Info)({ model: userModel }) }),
+        ])
+      yield* credentials.create({
+        integrationID: Integration.ID.make("opencode"),
+        value: Credential.Key.make({ type: "key", key: "secret", metadata: { server: "https://console.example" } }),
+      })
+      const host = yield* PluginHost.make(yield* Plugin.Service, "test")
+      yield* OpencodePlugin.effect(host).pipe(
+        inProcess({
+          fetch: () =>
+            Response.json({
+              $schema,
+              model,
+              providers: {
+                "console-chat": {
+                  name: "Console",
+                  package: "aisdk:@ai-sdk/openai-compatible",
+                  settings: { baseURL: "https://console.example/v1" },
+                  models: {
+                    chat: { name: "Chat", capabilities: { input: ["text"], output: ["text"] } },
+                    other: { name: "Other", capabilities: { input: ["text"], output: ["text"] } },
+                  },
+                },
+              },
+            }),
+        }),
+      )
+      yield* ConfigProviderPlugin.Plugin.effect(host)
+      return {
+        selected: yield* models.default(),
+        fallback: (yield* models.available()).find(Model.supportsText),
+        console: yield* models.get(Provider.ID.make("console-chat"), Model.ID.make("chat")),
+      }
+    })
+
+  it.effect("starts new sessions on the model Console's config names, by its provider key", () =>
+    Effect.gen(function* () {
+      const result = yield* consoleDefault("console-chat/other")
+      expect(result.selected).toMatchObject({ providerID: "console-chat", id: "other" })
+    }),
+  )
+
+  it.effect("lets user and project config's model outrank Console's", () =>
+    Effect.gen(function* () {
+      const result = yield* consoleDefault("console-chat/other", "console-chat/chat")
+      expect(result.selected).toMatchObject({ providerID: "console-chat", id: "chat" })
+    }),
+  )
+
+  it.effect("falls back as usual when Console's model is one the client doesn't offer", () =>
+    Effect.gen(function* () {
+      const result = yield* consoleDefault("console-chat/removed")
+      expect(result.console).toBeDefined()
+      expect(result.selected).toBeDefined()
+      expect(result.selected).toEqual(result.fallback)
+    }),
+  )
+
+  it.effect("keeps the rest of Console's config when its model is malformed", () =>
+    Effect.gen(function* () {
+      const result = yield* consoleDefault("no-provider")
+      expect(result.console).toBeDefined()
+      expect(result.selected).toEqual(result.fallback)
+    }),
   )
 
   it.effect("offers Console web search only when the Console selects it, and user config still wins", () =>

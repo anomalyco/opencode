@@ -125,6 +125,15 @@ pub fn options(local: &Local, query: &str) -> Vec<SelectOption<Model>> {
     Catalog::new(local, None, &local.favorite(), Color::TRANSPARENT).options(query)
 }
 
+/// Whether a provider serves `integration`'s models.
+fn serves(local: &Local, integration: &str) -> bool {
+    local.providers(|providers| {
+        providers.iter().any(|provider| {
+            provider.integration_id.as_ref().is_some_and(|id| id.0 == integration) || provider.id.0 == integration
+        })
+    })
+}
+
 /// `discovering` is when the list stops saying its models are loading; it holds when the dialog opens again.
 fn open(local: &Rc<Local>, integration: Option<String>, filter: String, discovering: Option<Instant>) {
     local.dialogs.replace(
@@ -144,6 +153,10 @@ fn build(
     filter: &str,
     discovering: Option<Instant>,
 ) -> View {
+    // A gateway such as LiteLLM adds its provider only once it has discovered its models, so an integration still
+    // without one when the discovery window ends, such as a web search key, lists every model instead (#71258).
+    let integration =
+        integration.filter(|id| discovering.is_some_and(|until| cx.app.now() < until) || serves(local, id));
     // Favoriting does not reorder the list until the dialog is reopened, which a build in a new theme is not.
     let favorites = Rc::new(local.favorite());
     let saved = favorites.clone();
@@ -238,8 +251,13 @@ fn build(
     select.replace(Some(handle.clone()));
     if let Some(left) = discovering.and_then(|until| until.checked_duration_since(cx.app.now())) {
         let timer = cx.app.set_timeout(left, {
-            let handle = handle.clone();
-            move |_| handle.reload()
+            let (handle, integration) = (handle.clone(), integration.clone());
+            bind!(local, |local, _| {
+                if integration.as_deref().is_some_and(|id| !serves(&local, id)) {
+                    return open(&local, None, handle.filter(), None);
+                }
+                handle.reload()
+            })
         });
         let app = cx.app.clone();
         cx.on_close(Disposer::new(move || {

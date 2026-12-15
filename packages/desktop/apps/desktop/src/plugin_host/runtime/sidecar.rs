@@ -52,9 +52,6 @@ mod imp {
 
     #[inline]
     pub(crate) fn note_remote_gui_server(_server: &ServerKey) {}
-
-    #[inline]
-    pub(crate) fn on_package_teardown_completed() {}
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -670,8 +667,7 @@ mod imp {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use imp::{on_plugins_updated, retry_if_failed};
+pub(crate) use imp::{on_package_teardown_completed, on_plugins_updated, retry_if_failed};
 pub(crate) use imp::{
-    SIDECAR_GUI_SYNC, has_pending_work, note_remote_gui_server, on_package_teardown_completed,
-    poll_window, request_package_reload,
+    SIDECAR_GUI_SYNC, has_pending_work, note_remote_gui_server, poll_window, request_package_reload,
 };

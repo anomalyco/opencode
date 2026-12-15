@@ -30,7 +30,10 @@ pub fn job_result<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
         ..Default::default()
     };
     let line = trigger(s, p, cx, c, d, t, Press::Toggle(super::key(c.id)), None);
-    disclosure(s, line, d, || body(console(s, p, cx.session, c.id, None, &output(c)), false, GAP))
+    disclosure(s, line, d, || {
+        let stack = col().key("bash-body").w_full();
+        body(output_console(s, p, cx.session, c.id, &output(c), stack, ConsoleFold::Job(d)), false, GAP)
+    })
 }
 
 /// A shell call: "Shell" and its command on one line; open, the console. It opens while it
@@ -92,7 +95,7 @@ fn large_output_action_face(p: &Pal, partial: bool) -> El {
 fn large_output_excerpt(p: &Pal, knobs: &rune_knobs::Knobs, out: &str, shutting: bool) -> Option<El> {
     let Excerpt::Ends { first, last, .. } = Excerpt::new(out) else { return None };
     let (head, tail) = (super::plain::clean(first), super::plain::clean(last));
-    let excerpt = readable(p, text(format!("{head}\n…\n{tail}")).font(TOOL_CODE).color(p.muted).wrap_anywhere()).key("excerpt").w_full().pt(4.0);
+    let excerpt = readable(p, rune::el::text_fmt(format_args!("{head}\n…\n{tail}")).font(TOOL_CODE).color(p.muted).wrap_anywhere()).key("excerpt").w_full().pt(4.0);
     // The size and its action stay; only the excerpt folds away, with top padding inside
     // the slot so a zero-height closing wrapper leaves no flex gap behind.
     Some(crate::disclosure::body_slot(crate::disclosure::reveal(knobs, excerpt), shutting))
@@ -278,8 +281,15 @@ const VIRTUAL_CONSOLE_LINES: usize = 120;
 const VIRTUAL_CHUNK_BYTES: usize = 1024;
 const VIRTUAL_CHUNK_LINES: usize = 4;
 
+#[derive(Clone, Copy)]
+enum ConsoleFold {
+    Static,
+    Command(CommandFold),
+    Job(Display),
+}
+
 #[inline(never)]
-fn console_shell(p: &Pal, mut stack: El, fold: Option<CommandFold>) -> El {
+fn console_shell(p: &Pal, mut stack: El, fold: ConsoleFold) -> El {
     // A terminal reads left to right in any window; its Copy buttons stay at its right.
     // `border: 0.5px solid border-base` (`message-part.css:806`) takes its device pixel in layout, as
     // Chromium's does, so the sections' fills never round onto it at a fractional offset.
@@ -290,7 +300,7 @@ fn console_shell(p: &Pal, mut stack: El, fold: Option<CommandFold>) -> El {
     // click-focusable for keyboard scrolling (`tab_index(-1)`), not a Tab stop, and draws no ring.
     let mut viewport = col().key("scroll").w_full().max_h(MAX_H).shrink().min_h(0.0);
     let mut shell = col().key("console").dir(rune::Direction::Ltr).w_full();
-    if let Some(f) = fold {
+    if let ConsoleFold::Command(f) = fold {
         // Fold the viewport and its border to the padded first line while the
         // output is still mounted. Releasing it at rest must change neither height.
         if !f.display.open() {
@@ -299,12 +309,23 @@ fn console_shell(p: &Pal, mut stack: El, fold: Option<CommandFold>) -> El {
         viewport = f.shift(viewport.reflow_motion(f.motion), 0.0, f.dy);
         shell = shell.reflow_motion(f.motion);
         stack = f.shift(stack, 0.0, -f.dy);
-    }
-    if fold.is_some_and(|f| !f.display.mounted()) {
-        return shell.padding(ring).inert().child(viewport.child(stack));
+        if !f.display.mounted() {
+            return shell.padding(ring).inert().child(viewport.child(stack));
+        }
+    } else if let ConsoleFold::Job(d) = fold {
+        // Only standalone results end at calls_row's trigger inset. Keep both
+        // arcs on that edge, fading the ink inside the stationary surface.
+        let inset = crate::style::TRIGGER_INSET;
+        shell = shell.growth_card(inset, 0.0);
+        viewport = viewport.growth_card(inset + ring, 0.0).fill(p.layer1)
+            .clip_fade(0.0, 0.0, 0.0, PAD_Y).clip_fade_while_moving();
+        if d.shutting {
+            // Keep the scroller mounted for a reversal without accepting input.
+            shell = shell.inert();
+        }
     }
     let viewport = viewport.corners([inner; 4]).clip_corners([inner; 4]);
-    let viewport = if fold.is_some_and(|f| f.display.shutting) {
+    let viewport = if matches!(fold, ConsoleFold::Command(f) if f.display.shutting) {
         // Return the first line, even if the reader scrolled down into the output.
         viewport.inert().child(stack)
     } else {
@@ -414,7 +435,7 @@ fn syntax_theme_key(p: &Pal) -> u64 {
     h.finish()
 }
 
-fn cached_highlight_spans(p: &Pal, prefix: &str, lang: &'static str) -> (Rc<[Span]>, u64, u64) {
+fn cached_highlight_spans(p: &Pal, prefix: &str, lang: &'static str) -> Rc<[Span]> {
     ensure_highlight_rest_hook();
     let key = HighlightKey {
         lang,
@@ -442,7 +463,7 @@ fn cached_highlight_spans(p: &Pal, prefix: &str, lang: &'static str) -> (Rc<[Spa
         Some(Rc::clone(&cache[last].spans))
     });
     if let Some(spans) = hit {
-        return (spans, key.hash_fx, key.theme_key);
+        return spans;
     }
     let theme = super::diff::syntax(p);
     let hl = rune_kit::syntax::Highlighter::builtin().highlight(Some(lang), prefix);
@@ -462,12 +483,7 @@ fn cached_highlight_spans(p: &Pal, prefix: &str, lang: &'static str) -> (Rc<[Spa
             }
         });
     }
-    (spans, key.hash_fx, key.theme_key)
-}
-
-#[inline]
-fn chunk_key(i: usize) -> Cow<'static, str> {
-    Cow::Owned(i.to_string())
+    spans
 }
 
 fn exceeds_inline_console(raw: &str) -> bool {
@@ -540,7 +556,7 @@ fn highlighted_code<S: TimelineHost>(p: &Pal, raw: &str, lang: &'static str, lim
     }
     let trimmed = raw.strip_suffix('\n').unwrap_or(raw);
     let prefix = &trimmed[..trimmed.floor_char_boundary(limit.min(trimmed.len()))];
-    let (spans, hash_fx, theme_key) = cached_highlight_spans(p, prefix, lang);
+    let spans = cached_highlight_spans(p, prefix, lang);
     if !exceeds_inline_console(trimmed) {
         return text(trimmed.to_owned()).font(TOOL_CODE).color(p.text).spans_shared(spans).wrap_anywhere();
     }
@@ -552,13 +568,14 @@ fn highlighted_code<S: TimelineHost>(p: &Pal, raw: &str, lang: &'static str, lim
         .w_full()
         .key("code-rows")
         .growth(GrowthSpec::default())
-        .virtual_rows(
+        .virtual_rows_key_with(
             row_count,
             20.0 * VIRTUAL_CHUNK_LINES as f32,
-            |_: &S, i| chunk_key(i),
+            |_: &S, i, emit| opencode_ui::virtual_key::emit_index_key("", i, emit),
             move |_: &S, i| highlighted_chunk_row(&pal, &text_rc, &ends, &spans, i),
         )
-        .virtual_rows_version((trimmed.len(), row_count, hash_fx, theme_key))
+        .virtual_rows_version(())
+        .virtual_rows_append_only()
         .virtual_overscan(0.5, 0.25)
 }
 
@@ -580,12 +597,19 @@ pub fn console<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, command
         };
         stack = stack.child(section);
     }
+    let fold = fold.map_or(ConsoleFold::Static, ConsoleFold::Command);
+    output_console(s, p, session, id, out, stack, fold)
+}
+
+fn output_console<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, out: &str, mut stack: El, fold: ConsoleFold) -> El {
     if !out.is_empty() {
         // A line break that ends the output opens no empty line, as in a `pre`.
         let words = output_view::<S>(p, session, id, out, true);
         let (sess, cid) = (session.to_owned(), id.to_owned());
         let copy = move |s: &mut S| with_call(s, &sess, &cid, |c| super::plain::clean(&current_output(s, &c)).into_owned());
-        stack = stack.child(section(s, p, id, Part { name: "result", fill: p.layer1, label: opencode_i18n::t!("ui.message.copyOutput"), rule: command.is_some() }, words, copy));
+        let rule = matches!(fold, ConsoleFold::Command(_));
+        let result = section(s, p, id, Part { name: "result", fill: p.layer1, label: opencode_i18n::t!("ui.message.copyOutput"), rule }, words, copy);
+        stack = stack.child(if matches!(fold, ConsoleFold::Job(_)) { result.fill(Color::TRANSPARENT) } else { result });
     }
     console_shell(p, stack, fold)
 }
@@ -630,7 +654,7 @@ pub(crate) fn script_console<S: TimelineHost>(
         };
         stack = stack.child(section(s, p, notice_id, Part { name: "result", fill, label, rule: code.is_some() }, words, copy_result));
     }
-    console_shell(p, stack, None)
+    console_shell(p, stack, ConsoleFold::Static)
 }
 
 /// Resolve by identity on a user action; mounting the card never clones a whole raw output.

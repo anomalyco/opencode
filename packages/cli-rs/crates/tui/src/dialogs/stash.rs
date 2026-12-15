@@ -8,39 +8,46 @@ use crate::prelude::*;
 pub type OnSelect = Rc<dyn Fn(&Value)>;
 
 pub fn show(tui: &Tui, on_select: OnSelect) {
-    let list = Rc::new(List { tui: tui.weak(), select: RefCell::new(None), to_delete: Cell::new(None) });
+    let list = Rc::new(List { tui: tui.weak(), select: RefCell::new(None), to_delete: RefCell::new(None) });
     let built = list.clone();
     tui.dialogs.replace(
         move |cx| {
             let list = built.clone();
             let weak = Rc::downgrade(&list);
             let mut props = SelectProps::new("Stash", list.options());
-            props.on_move = Some(Rc::new(bind!(weak, |list, _: &SelectOption<usize>| {
+            props.on_move = Some(Rc::new(bind!(weak, |list, _: &SelectOption<Value>| {
                 if list.to_delete.take().is_some() {
                     list.refresh_later();
                 }
             })));
             props.on_select = Some(Rc::new({
                 let on_select = on_select.clone();
-                bind!(weak, |list, option: &SelectOption<usize>| {
+                // The entry, not its row: another terminal may have moved or taken it since the list opened.
+                bind!(weak, |list, option: &SelectOption<Value>| {
                     let Some(tui) = list.tui.upgrade() else { return };
-                    let (index, on_select) = (option.value, on_select.clone());
-                    tui.app.defer(bind!(tui, |tui, _| {
-                        if let Some(entry) = tui.prompt.stash.list().get(index) {
-                            tui.prompt.stash.remove(&tui.app, index);
-                            on_select(entry);
+                    let on_select = on_select.clone();
+                    let taken = bind!(tui, |tui, taken: Result<Option<Value>, String>| {
+                        match taken {
+                            Ok(Some(entry)) => on_select(&entry),
+                            Err(message) => tui.toasts.error(message),
+                            Ok(None) => {}
                         }
                         tui.dialogs.clear();
-                    }));
+                    });
+                    tui.prompt.stash.remove(&tui.app, option.value.clone(), taken);
                 })
             }));
             props.actions = vec![SelectAction::new(
                 "stash.delete",
                 "delete",
-                bind!(weak, |list, option: &SelectOption<usize>| list.delete(option.value)),
+                bind!(weak, |list, option: &SelectOption<Value>| list.delete(&option.value)),
             )];
             let (view, select) = select::select(cx, props);
             *list.select.borrow_mut() = Some(select);
+            // Left in place on close: it does nothing once the select is gone, and the next list replaces it.
+            if let Some(tui) = list.tui.upgrade() {
+                tui.prompt.stash.on_change(Rc::new(bind!(weak, |list| list.refresh_later())));
+            }
             cx.on_close(opentui::keymap::Disposer::new(move || {
                 list.select.borrow_mut().take();
             }));
@@ -53,35 +60,34 @@ pub fn show(tui: &Tui, on_select: OnSelect) {
 
 struct List {
     tui: Weak<Tui>,
-    select: RefCell<Option<Select<usize>>>,
+    select: RefCell<Option<Select<Value>>>,
     /// The entry the first delete press marked.
-    to_delete: Cell<Option<usize>>,
+    to_delete: RefCell<Option<Value>>,
 }
 
 impl List {
-    fn options(&self) -> Vec<SelectOption<usize>> {
+    fn options(&self) -> Vec<SelectOption<Value>> {
         let Some(tui) = self.tui.upgrade() else { return Vec::new() };
         let theme = tui.page().surface(opencode_tui_ui::theme::Surface::Dialog);
         let key = tui.keymap.shortcut("stash.delete").unwrap_or_default();
         let now = crate::dialogs::session_list::now_ms();
-        let deleting = self.to_delete.get();
-        let mut options: Vec<SelectOption<usize>> = tui
+        let deleting = self.to_delete.borrow();
+        let mut options: Vec<SelectOption<Value>> = tui
             .prompt
             .stash
             .list()
-            .iter()
-            .enumerate()
-            .map(|(index, entry)| {
+            .into_iter()
+            .map(|entry| {
                 let text = entry["prompt"]["text"].as_str().unwrap_or_default();
                 let lines = text.matches('\n').count() + 1;
-                let title =
-                    if deleting == Some(index) { format!("Press {key} again to confirm") } else { preview(text) };
-                let mut option = SelectOption::new(title, index)
-                    .description(relative_time(entry["timestamp"].as_f64().unwrap_or(0.0), now));
+                let marked = deleting.as_ref() == Some(&entry);
+                let title = if marked { format!("Press {key} again to confirm") } else { preview(text) };
+                let description = relative_time(entry["timestamp"].as_f64().unwrap_or(0.0), now);
+                let mut option = SelectOption::new(title, entry).description(description);
                 if lines > 1 {
                     option.footer = Some(format!("~{lines} lines"));
                 }
-                if deleting == Some(index) {
+                if marked {
                     option.bg = Some(theme.background.action.destructive.focused);
                     option.fg = Some(theme.text.action.destructive.focused);
                 }
@@ -92,13 +98,18 @@ impl List {
         options
     }
 
-    fn delete(self: &Rc<Self>, index: usize) {
+    fn delete(self: &Rc<Self>, entry: &Value) {
         let Some(tui) = self.tui.upgrade() else { return };
-        if self.to_delete.get() == Some(index) {
-            tui.prompt.stash.remove(&tui.app, index);
-            self.to_delete.set(None);
+        if self.to_delete.borrow().as_ref() == Some(entry) {
+            let failed = bind!(tui, |tui, taken: Result<Option<Value>, String>| {
+                if let Err(message) = taken {
+                    tui.toasts.error(message);
+                }
+            });
+            tui.prompt.stash.remove(&tui.app, entry.clone(), failed);
+            self.to_delete.replace(None);
         } else {
-            self.to_delete.set(Some(index));
+            self.to_delete.replace(Some(entry.clone()));
         }
         self.refresh_later();
     }

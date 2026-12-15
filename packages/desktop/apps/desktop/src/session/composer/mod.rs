@@ -8,6 +8,7 @@ pub mod line_comments;
 pub mod location_missing;
 pub mod mentions;
 pub mod pickers;
+pub mod pill_menu;
 pub mod prompt_history;
 pub mod quote;
 pub mod secrets;

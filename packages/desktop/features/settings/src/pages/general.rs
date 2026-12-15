@@ -219,59 +219,97 @@ pub(crate) const TAIL_PREFERENCES: &[PreferenceRow] = &[
         .omit_search_description(),
 ];
 
+#[inline(never)]
+fn interface_mode_row(p: &Pal, control: El) -> (&'static str, El) {
+    ("settings-tab-layout", setting_at(p, "settings-tab-layout", t!("settings.general.row.interfaceMode.title"), t!("settings.general.row.interfaceMode.description"), control, false))
+}
+
+#[inline(never)]
+fn navigation_mode_row(p: &Pal, control: El) -> (&'static str, El) {
+    ("settings-navigation", setting_at(p, "settings-navigation", t!("settings.general.row.navigation.title"), t!("settings.general.row.navigation.description"), control, false))
+}
+
+#[inline(never)]
 fn interface_rows<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> Vec<(&'static str, El)> {
     let st = s.settings();
     if st.new_navigation_enabled() {
         return super::sidebar_nav::rows(s, p);
     }
     if !st.navigation_prototype() {
-        let control = crate::mode_card::interface_control(s, p);
-        let row = setting_at(p, "settings-tab-layout", t!("settings.general.row.interfaceMode.title"), t!("settings.general.row.interfaceMode.description"), control, false);
-        return vec![("settings-tab-layout", row)];
+        return vec![interface_mode_row(p, crate::mode_card::interface_control(s, p))];
     }
-    let control = crate::mode_card::navigation_control(s, p);
-    let mut rows = vec![(
-        "settings-navigation",
-        setting_at(p, "settings-navigation", t!("settings.general.row.navigation.title"), t!("settings.general.row.navigation.description"), control, false),
-    )];
+    let mut rows = vec![navigation_mode_row(p, crate::mode_card::navigation_control(s, p))];
     preferences::push_rows(s, p, PROTO_PREFERENCES, &mut rows);
     rows
 }
 
-fn build_general_section<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
-    let mut rows = interface_rows(s, p);
-    preferences::push_rows(s, p, MAIN_PREFERENCES, &mut rows);
+#[inline(never)]
+fn terminal_placement_row(p: &Pal, control: El) -> (&'static str, El) {
     let placement_help = t!("rune.settings.general.row.terminalPlacement.description");
     let placement_help = if cfg!(windows) {
         format!("{placement_help} {}", t!("rune.settings.general.row.terminalPlacement.wslFolder"))
     } else {
         placement_help.to_owned()
     };
-    rows.push(("terminal-placement", setting(p, "terminal-placement", t!("rune.settings.general.row.terminalPlacement.title"), &placement_help, placement(s, p))));
+    ("terminal-placement", setting(p, "terminal-placement", t!("rune.settings.general.row.terminalPlacement.title"), &placement_help, control))
+}
+
+#[inline(never)]
+fn terminal_mark_switch_face(p: &Pal, shell: TerminalMarkShell, on: bool) -> El {
+    switch(p, &format!("{}-switch", shell.setting_key()), on)
+}
+
+#[inline(never)]
+fn terminal_mark_row(p: &Pal, shell: TerminalMarkShell, control: El) -> (&'static str, El) {
+    let description = match shell {
+        TerminalMarkShell::Cmd => t!("rune.settings.general.row.terminalMarks.descriptionCmd").to_owned(),
+        TerminalMarkShell::GitBash | TerminalMarkShell::Wsl => t!("rune.settings.general.row.terminalMarks.descriptionBash", shell = shell.label()),
+        TerminalMarkShell::Pwsh | TerminalMarkShell::PowerShell => t!("rune.settings.general.row.terminalMarks.description", shell = shell.label()),
+    };
+    let title = t!("rune.settings.general.row.terminalMarks.title", shell = shell.label());
+    (shell.setting_key(), setting(p, shell.setting_key(), &title, &description, control))
+}
+
+#[inline(never)]
+fn general_section_frame(s: &dyn SettingsHost, p: &Pal, rows: Vec<(&str, El)>) -> El {
+    let rows = super::rows(s, p, 20.0, rows);
+    super::section(p, "settings-general-section", Some(t!("settings.general.section.general")), list(p, "settings-list", rows))
+}
+
+#[inline(never)]
+fn build_general_section<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
+    let mut rows = interface_rows(s, p);
+    preferences::push_rows(s, p, MAIN_PREFERENCES, &mut rows);
+    rows.push(terminal_placement_row(p, placement(s, p)));
     preferences::push_rows(s, p, TAIL_PREFERENCES, &mut rows);
     if cfg!(windows) {
         let st = s.settings();
         for shell in TerminalMarkShell::ALL {
             let id = shell.id();
             let on = st.terminal_marks.iter().any(|m| m == id);
-            let control = switch(p, &format!("{}-switch", shell.setting_key()), on).on_press(move |s: &mut H| toggle_terminal_mark(s, id));
-            let description = match shell {
-                TerminalMarkShell::Cmd => t!("rune.settings.general.row.terminalMarks.descriptionCmd").to_owned(),
-                TerminalMarkShell::GitBash | TerminalMarkShell::Wsl => t!("rune.settings.general.row.terminalMarks.descriptionBash", shell = shell.label()),
-                TerminalMarkShell::Pwsh | TerminalMarkShell::PowerShell => t!("rune.settings.general.row.terminalMarks.description", shell = shell.label()),
-            };
-            let title = t!("rune.settings.general.row.terminalMarks.title", shell = shell.label());
-            rows.push((shell.setting_key(), setting(p, shell.setting_key(), &title, &description, control)));
+            let control = terminal_mark_switch_face(p, shell, on).on_press(move |s: &mut H| toggle_terminal_mark(s, id));
+            rows.push(terminal_mark_row(p, shell, control));
         }
     }
-    let rows = super::rows(s, p, 20.0, rows);
-    super::section(p, "settings-general-section", Some(t!("settings.general.section.general")), list(p, "settings-list", rows))
+    general_section_frame(s, p, rows)
 }
 
+#[inline(never)]
+fn general_page_frame(p: &Pal, general: El, timeline: El, plugins: Vec<El>, help_link: El) -> El {
+    let body = col().w_full().gap(32.0).child(general).child(timeline).children(plugins);
+    page_with(
+        p,
+        "settings-general-page",
+        header_with(p, t!("settings.tab.preferences"), t!("settings.preferences.description"), Some(help_link)),
+        body,
+        true,
+    )
+}
+
+#[inline(never)]
 pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
-    let pal_key = (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp());
     let shared_inputs = (
-        pal_key,
+        super::pal_key(p),
         (crate::rows_wrap(), crate::compact()),
         opencode_i18n::locale().id(),
         opencode_ui::scroller::device_scale().to_bits(),
@@ -289,26 +327,11 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     // background plugin updates (e.g. `plugin:updater`) rebuild only their own small card.
     let general = rune::region_with("settings-general-section", general_inputs, || build_general_section(s, p));
     let timeline = rune::region_with("settings-timeline-section", shared_inputs, || super::timeline::section(s, p));
-    let body = col()
-        .w_full()
-        .gap(32.0)
-        .child(general)
-        .child(timeline)
-        .children(s.plugin_sections_for_page(p, "general"));
-    page_with(
-        p,
-        "settings-general-page",
-        header_with(p, t!("settings.tab.preferences"), t!("settings.preferences.description"), Some(help_feedback_link::<H>(p))),
-        body,
-        true,
-    )
+    general_page_frame(p, general, timeline, s.plugin_sections_for_page(p, "general"), help_feedback_link::<H>(p))
 }
 
-/// Official Preferences header link (`general.tsx:335-343`, `external-link.tsx:13`):
-/// `ExternalLink` adds `underline` which wins over `no-underline` in Tailwind v4 cascade, so the
-/// link rests underlined in `text-muted` and shifts to `text-base` on hover/focus.
-fn help_feedback_link<H: SettingsHost + 'static>(p: &Pal) -> El {
-    const URL: &str = "https://opencode.ai/desktop-feedback";
+#[inline(never)]
+fn help_feedback_link_face(p: &Pal) -> El {
     let words = t!("settings.helpFeedback");
     row()
         .key("settings-help-feedback")
@@ -319,7 +342,6 @@ fn help_feedback_link<H: SettingsHost + 'static>(p: &Pal) -> El {
         .radius(4.0)
         .focus_default(p)
         .hover_group_focus()
-        .on_press(|s: &mut H, tx: &mut Tx| crate::open_external(s, URL, tx))
         .child(
             col()
                 .key("help-label")
@@ -336,9 +358,18 @@ fn help_feedback_link<H: SettingsHost + 'static>(p: &Pal) -> El {
         .child(rune::icon(&super::console_link::ARROW_UP_RIGHT, 14.0).color(p.muted).group_color(p.text))
 }
 
-/// Side or Bottom: where the terminal opens.
-fn placement<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
-    let mut r = row()
+/// Official Preferences header link (`general.tsx:335-343`, `external-link.tsx:13`):
+/// `ExternalLink` adds `underline` which wins over `no-underline` in Tailwind v4 cascade, so the
+/// link rests underlined in `text-muted` and shifts to `text-base` on hover/focus.
+#[inline(never)]
+fn help_feedback_link<H: SettingsHost + 'static>(p: &Pal) -> El {
+    const URL: &str = "https://opencode.ai/desktop-feedback";
+    help_feedback_link_face(p).on_press(|s: &mut H, tx: &mut Tx| crate::open_external(s, URL, tx))
+}
+
+#[inline(never)]
+fn placement_group_frame(p: &Pal, items: [El; 2]) -> El {
+    row()
         .key("terminal-placement-control")
         .role("radiogroup")
         .labelled_by("title")
@@ -346,27 +377,37 @@ fn placement<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
         .gap(2.0)
         .padding(2.0)
         .radius(6.0)
-        .fill(p.layer2);
-    for (pl, label) in [
+        .fill(p.layer2)
+        .children(items)
+}
+
+#[inline(never)]
+fn placement_radio_face(p: &Pal, pl: DockPlacement, label: &'static str, on: bool) -> El {
+    row()
+        .key(format!("placement-{}", pl.name()))
+        .role("radio")
+        .focus_selected(on)
+        .focus_default(p)
+        .h(24.0)
+        .px(10.0)
+        .center()
+        .radius(4.0)
+        .fill(if on { p.bg_base } else { Color::TRANSPARENT })
+        .hover(if on { p.bg_base } else { p.hover })
+        .child(text(label).font(UI).color(if on { p.text } else { p.muted }))
+}
+
+/// Side or Bottom: where the terminal opens.
+#[inline(never)]
+fn placement<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
+    let current = s.settings().terminal_placement;
+    let items = [
         (DockPlacement::Side, t!("rune.settings.general.row.terminalPlacement.side")),
         (DockPlacement::Bottom, t!("rune.settings.general.row.terminalPlacement.bottom")),
-    ] {
-        let on = s.settings().terminal_placement == pl;
-        r = r.child(
-            row()
-                .key(format!("placement-{}", pl.name()))
-                .role("radio")
-                .focus_selected(on)
-                .focus_default(p)
-                .h(24.0)
-                .px(10.0)
-                .center()
-                .radius(4.0)
-                .fill(if on { p.bg_base } else { Color::TRANSPARENT })
-                .hover(if on { p.bg_base } else { p.hover })
-                .on_press(move |s: &mut H, tx: &mut Tx| set_terminal_placement(s, pl, tx))
-                .child(text(label).font(UI).color(if on { p.text } else { p.muted })),
-        );
-    }
-    r
+    ]
+    .map(|(pl, label)| {
+        placement_radio_face(p, pl, label, current == pl)
+            .on_press(move |s: &mut H, tx: &mut Tx| set_terminal_placement(s, pl, tx))
+    });
+    placement_group_frame(p, items)
 }

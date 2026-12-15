@@ -28,7 +28,11 @@ impl PickerHost for App {
         &self.composer_ext.pickers
     }
     fn pickers_mut(&mut self) -> &mut Pickers {
+        crate::model_prefs::ensure_loaded(self);
         &mut self.composer_ext.pickers
+    }
+    fn picker_prepare_prefs(&mut self) {
+        crate::model_prefs::ensure_loaded(self);
     }
     fn picker_provider_mark(&self, p: &crate::palette::Pal, provider: &str) -> Option<rune::El> {
         Some(crate::widgets::provider_mark(provider, p.icon))
@@ -83,11 +87,21 @@ impl PickerHost for App {
         }
     }
     fn picker_agent_enabled(&self) -> bool {
-        self.settings.show_agent
-            || matches!(
-                rune::Tracked::untracked(&self.route),
-                Route::Session { id, .. } if self.session_untracked(id).is_some_and(|i| i.parent.is_some())
-            )
+        if self.settings.show_agent {
+            return true;
+        }
+        let (is_subagent, current_agent) = match rune::Tracked::untracked(&self.route) {
+            Route::Session { id, .. } => match self.session_untracked(id) {
+                Some(info) => (info.parent.is_some(), Some(info.agent.as_str())),
+                None => (false, None),
+            },
+            _ => (false, None),
+        };
+        self.agent_enabled_for(is_subagent, current_agent)
+    }
+    fn picker_uses_drawer(&self, kind: Kind) -> bool {
+        kind != Kind::Project
+            && (session_view::style::narrow() || (kind == Kind::Agent && self.web_touch_composer()))
     }
     fn picker_model_presets(&self) -> bool {
         self.settings.model_presets()
@@ -102,6 +116,7 @@ impl PickerHost for App {
         self.shortcut(ev, tx)
     }
     fn picker_model_opening(&mut self, tx: &mut Tx) {
+        crate::model_prefs::ensure_loaded(self);
         crate::plugin_host::notify_picker_opening(self, Kind::Model, tx);
         let dir = match &*self.route {
             Route::Session { id, .. } => self.session(id).map(|s| s.directory.clone()).filter(|d| !d.is_empty()),
@@ -274,6 +289,33 @@ impl SentPicks {
 }
 
 impl App {
+    /// Device-level eligibility for the Rune Web touch composer (wasm32 + touch pointer + no
+    /// story stage, without subscribing to `s.route`; route/view/dock mount checks stay in
+    /// `composer::touch::mounted`).
+    fn web_touch_composer(&self) -> bool {
+        cfg!(target_arch = "wasm32")
+            && session_view::style::touch_controls()
+            && rune::Tracked::untracked(&self.fixture_run.stage).is_none()
+    }
+
+    /// Whether agent switching is enabled for a session or draft: `settings.show_agent`, a
+    /// subagent session, or on Rune Web touch when another selectable primary agent is available
+    /// (`opencode#62332`: multiple primary agents exist, or the current agent differs from a
+    /// listed primary agent so the session can switch back).
+    fn agent_enabled_for(&self, is_subagent: bool, current_agent: Option<&str>) -> bool {
+        if self.settings.show_agent || is_subagent {
+            return true;
+        }
+        if !self.web_touch_composer() {
+            return false;
+        }
+        let agents = &self.composer_ext.pickers.catalog.agents;
+        agents.len() > 1
+            || current_agent
+                .filter(|a| !a.is_empty())
+                .is_some_and(|cur| agents.iter().any(|a| a != cur))
+    }
+
     /// `session.agent.selected` and `session.model.selected`: what the session runs with now,
     /// in the server's copy (`App::apply_shared`).
     pub fn apply_selected(&mut self, ty: &str, data: &Value, sid: &str) -> Option<Box<SelectedEvent>> {
@@ -336,7 +378,8 @@ impl App {
         if event.kind == SelectedKind::Model && event.has_durable {
             self.composer_ext.pickers.clear_switched(sid);
         }
-        let agent_enabled = self.settings.show_agent || self.session(sid).is_some_and(|s| s.parent.is_some());
+        let is_subagent = !self.settings.show_agent && self.session(sid).is_some_and(|s| s.parent.is_some());
+        let agent_enabled = self.agent_enabled_for(is_subagent, Some(event.durable.agent.as_str()));
         let visible = matches!(&*self.route, Route::Session { id, .. } if id == sid)
             || self.subagent_page().is_some_and(|i| i.id == sid);
         let durable_agent = self.composer_ext.pickers.effective_agent(&event.durable.agent, agent_enabled).to_owned();
@@ -400,7 +443,7 @@ impl App {
             && matches!(*self.route, Route::Session { .. })
         {
             let resolved = self.composer_ext.pickers.resolve_selection((**held).clone());
-            let agent_enabled = self.settings.show_agent || self.subagent_page().is_some();
+            let agent_enabled = self.picker_agent_enabled() || self.subagent_page().is_some();
             let agent = match prompt.agent.as_deref().filter(|a| !a.is_empty()) {
                 Some(a) => a.to_owned(),
                 None => self.composer_ext.pickers.effective_agent(&resolved.agent, agent_enabled).to_owned(),

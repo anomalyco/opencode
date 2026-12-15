@@ -59,14 +59,16 @@ pub(crate) fn group_square(c: PinColor, dark: bool) -> El {
         .a11y_hidden()
 }
 
-fn hidden_dot(p: &Pal, mark: HiddenMark, vertical: bool) -> El {
+fn hidden_dot(p: &Pal, mark: HiddenMark) -> El {
     let dot = match mark {
         HiddenMark::Attention => Dot::Attention,
         HiddenMark::Failed => Dot::Failed,
         HiddenMark::Unread => Dot::Unread,
     };
-    let end = if vertical { 0.0 } else { -3.0 };
-    el().key("group-mark").pin(None, Some(-3.0), Some(end), None).child(status_dot(p, dot, DOT_BADGE))
+    // Centered on the 10×10 marker's top-end corner (auto-mirrored in RTL by `El::pin`).
+    // Vertical rows apply `.mx(3.0)` on the marker itself, so `-3.0` lands on the square's corner
+    // in both orientations.
+    el().key("group-mark").pin(None, Some(-3.0), Some(-3.0), None).child(status_dot(p, dot, DOT_BADGE))
 }
 
 /// Consolidated side tabs: pinned area above, divider, then unpinned open tabs, in their groups
@@ -110,8 +112,20 @@ pub(crate) fn side_tabs(s: &App, p: &Pal) -> El {
     col().key("consolidated").w_full().grow(1.0).shrink().min_h(0.0).child(scroll)
 }
 
+/// Allocation-free check matching [`pins::visible_items`]: whether any pinned item belongs to a
+/// non-hidden server (subscribes to `PINS` and server visibility identically).
+fn has_visible_items(s: &App) -> bool {
+    pins::state(s).doc.items.iter().any(|item| match item {
+        PinItem::Session(r) => !crate::servers::registry::is_hidden(s, &r.server),
+        PinItem::Group(g) => g.sessions.iter().any(|r| !crate::servers::registry::is_hidden(s, &r.server)),
+    })
+}
+
 /// Vertical `PinnedArea` for side tabs (`divider = true`) and Consolidated List (`divider = false`).
 pub(crate) fn vertical(s: &App, p: &Pal, divider: bool) -> Option<El> {
+    if !has_visible_items(s) {
+        return None;
+    }
     let nav_order = s.nav_order();
     vertical_with_nav(s, p, divider, &nav_order)
 }
@@ -122,6 +136,7 @@ struct VerticalPinCtx<'a> {
     icons_ver: (u64, u64),
     scale_bits: u32,
     locale_id: &'static str,
+    rtl: bool,
     hover_none: bool,
     show_hints: bool,
     menu_on: Option<&'a Target>,
@@ -129,10 +144,10 @@ struct VerticalPinCtx<'a> {
 
 /// Vertical `PinnedArea` using a caller-supplied `nav_order` (shared with `recent_consolidated`).
 pub(crate) fn vertical_with_nav(s: &App, p: &Pal, divider: bool, nav_order: &[String]) -> Option<El> {
-    let items = pins::visible_items(s);
-    if items.is_empty() {
+    if !has_visible_items(s) {
         return None;
     }
+    let items = pins::visible_items(s);
     // Keep enclosing `sidebar-list` subscribed to async project-icon loads even on per-row hits.
     let _ = &*s.appearance_state.icons;
     let menus = s.kernel.slots.get(&crate::session_menu::MENUS);
@@ -144,6 +159,7 @@ pub(crate) fn vertical_with_nav(s: &App, p: &Pal, divider: bool, nav_order: &[St
         ),
         scale_bits: session_view::scroller::device_scale().to_bits(),
         locale_id: opencode_i18n::locale().id(),
+        rtl: opencode_i18n::direction() == opencode_i18n::Direction::Rtl,
         hover_none: session_view::style::hover_none(),
         show_hints: crate::tab_hints::shown(s),
         menu_on: menus.on.as_ref(),
@@ -174,13 +190,10 @@ pub(crate) fn vertical_with_nav(s: &App, p: &Pal, divider: bool, nav_order: &[St
 /// Horizontal `PinnedArea` for top tabs (`pinned-area.tsx`, `orientation="horizontal"`):
 /// leading divider, icon-only pinned sessions and outlined groups, trailing divider.
 pub(crate) fn horizontal(s: &App, p: &Pal) -> Option<El> {
-    if !(s.settings.navigation_prototype() || s.settings.new_navigation_enabled()) {
+    if !(s.settings.navigation_prototype() || s.settings.new_navigation_enabled()) || !has_visible_items(s) {
         return None;
     }
     let items = pins::visible_items(s);
-    if items.is_empty() {
-        return None;
-    }
     let nav_order = s.nav_order();
     let show_hints = crate::tab_hints::shown(s);
     let sep = |key: &'static str| el().key(key).mx(4.0).w(1.0).h(16.0).fill(p.border_muted).a11y_hidden();
@@ -333,10 +346,17 @@ fn horizontal_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[String], show_h
         Some(TabItemStatus::Failed) if !d.active && !d.muted => Some(Dot::Failed),
         _ => None,
     };
-    let mut lead = el().size(16.0, 16.0).center().child(avatar);
-    if let Some(dot) = dot {
-        lead = lead.child(el().key("dot").pin(None, Some(-2.0), Some(-2.0), None).size(DOT_BADGE, DOT_BADGE).radius(DOT_BADGE / 2.0).fill(dot_color(p, dot)).a11y_hidden());
-    }
+    let lead = if let Some(dot) = dot {
+        // `El::cutout_circle` is physical (not mirrored in RTL), while `.pin(..., Some(-3.0), ...)`
+        // mirrors to the start edge in RTL, so place the hole at physical `[0.0, 0.0]` in RTL.
+        let cut_x = if opencode_i18n::direction() == opencode_i18n::Direction::Rtl { 0.0 } else { 16.0 };
+        let mark = el().key("mark").size(16.0, 16.0).center().cutout_circle([cut_x, 0.0], 4.0, 5.0).child(avatar);
+        el().size(16.0, 16.0).center().child(mark).child(
+            el().key("dot").pin(None, Some(-3.0), Some(-3.0), None).size(DOT_BADGE, DOT_BADGE).radius(DOT_BADGE / 2.0).fill(dot_color(p, dot)).a11y_hidden(),
+        )
+    } else {
+        el().size(16.0, 16.0).center().child(avatar)
+    };
     let pin_click = r.clone();
     let pin_ctx = r.clone();
     let pin_close = r.clone();
@@ -380,12 +400,16 @@ pub(super) fn group_chevron(p: &Pal, open: bool, toggle: &str) -> El {
     chevron.group_opacity(0.0, 1.0).group_focus_within(toggle.to_owned()).group_motion(INSTANT, INSTANT)
 }
 
-fn group_marker(s: &App, p: &Pal, g: &PinGroup, vertical: bool) -> (bool, El) {
-    let open = !pins::state(s).doc.collapsed.get(&g.id).copied().unwrap_or(false);
-    let mut marker = el().key("marker").size(10.0, 10.0).center().child(group_square(g.color, p.dark))
-        .children(pins::hidden_mark(s, g).map(|m| hidden_dot(p, m, vertical)));
+fn group_marker(p: &Pal, color: PinColor, hidden: Option<HiddenMark>, vertical: bool, rtl: bool) -> El {
+    let mut sq = group_square(color, p.dark);
+    if hidden.is_some() {
+        // `El::cutout_circle` is physical (not mirrored in RTL), matching `hidden_dot`'s corner.
+        let cut_x = if rtl { 0.0 } else { 10.0 };
+        sq = sq.cutout_circle([cut_x, 0.0], 4.0, 5.0);
+    }
+    let mut marker = el().key("marker").size(10.0, 10.0).center().child(sq).children(hidden.map(|m| hidden_dot(p, m)));
     if vertical { marker = marker.mx(3.0); }
-    (open, marker)
+    marker
 }
 
 fn vertical_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[String], ctx: VerticalPinCtx<'_>) -> El {
@@ -401,18 +425,12 @@ fn vertical_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[String], ctx: Ver
     });
     let mut h = DefaultHasher::new();
     (
-        (ctx.pal_key, ctx.scale_bits, ctx.locale_id, ctx.hover_none),
+        (ctx.pal_key, ctx.scale_bits, ctx.locale_id, ctx.rtl, ctx.hover_none),
         (g.id.as_str(), g.name.as_str(), g.color, open, hidden_tag, menu_open),
     )
         .hash(&mut h);
     let header_row = rune::memo(hdr_key.as_str(), h.finish(), || {
-        let marker = el()
-            .key("marker")
-            .size(10.0, 10.0)
-            .mx(3.0)
-            .center()
-            .child(group_square(g.color, p.dark))
-            .children(hidden.map(|m| hidden_dot(p, m, true)));
+        let marker = group_marker(p, g.color, hidden, true, ctx.rtl);
         let label_el = text(g.name.clone()).font(UI_MED).color(p.text).shrink().min_w(0.0).truncate().dir(rune::Direction::Auto);
         let (toggle_id, ctx_id, trigger_id) = (g.id.clone(), g.id.clone(), g.id.clone());
         let (trigger_key, ctx_key) = (menu_key.clone(), menu_key.clone());
@@ -471,7 +489,9 @@ fn vertical_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[String], ctx: Ver
 }
 
 fn horizontal_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[String], show_hints: bool) -> El {
-    let (open, marker) = group_marker(s, p, g, false);
+    let open = !pins::state(s).doc.collapsed.get(&g.id).copied().unwrap_or(false);
+    let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
+    let marker = group_marker(p, g.color, pins::hidden_mark(s, g), false, rtl);
     let (_, _, outline) = group_colors(g.color, p.dark);
     let toggle_id = g.id.clone();
     let ctx_id = g.id.clone();

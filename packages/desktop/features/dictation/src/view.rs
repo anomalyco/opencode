@@ -1,4 +1,4 @@
-//! Composer toolbar mic/stop control and below-toolbar dictation status line.
+//! Composer mic, live transcript above the editor and toolbar notices.
 //!
 //! Element construction stays non-generic (`&dyn DictationHost`); only [`toolbar`] and [`status`]
 //! are generic over `H: DictationHost + 'static` to bind 1-line `rune::El` press callbacks.
@@ -116,9 +116,6 @@ fn status_view(host: &dyn DictationHost, p: &Pal) -> Option<StatusView> {
             fix: None,
             dismiss: None,
         }),
-        Phase::Listening { rec, heard: Some(w), .. } | Phase::Finishing { rec, heard: Some(w), .. } => {
-            Some(StatusView { line: heard_line(line, p, w, &rec.preview), fix: None, dismiss: None })
-        }
         Phase::Failed { problem: why, .. } => {
             // In a narrow composer the reason gives way, so its fix and dismiss button stay whole.
             let line = line.child(text(why.says.clone()).font(UI_SMALL).color(p.danger).truncate());
@@ -132,8 +129,25 @@ fn status_view(host: &dyn DictationHost, p: &Pal) -> Option<StatusView> {
     }
 }
 
-/// Under the toolbar, as in iOS: "Preparing dictation…" while Hex is slow to start, the words so
-/// far while it listens, or what went wrong with what to do about it.
+/// Heard words rise out of the top of the composer. The editor and toolbar
+/// stay put below them, clear of the sent bubble's path.
+pub fn preview(host: &dyn DictationHost, p: &Pal) -> Option<El> {
+    let (rec, words) = match &host.dictation().phase {
+        Phase::Listening { rec, heard: Some(w), .. } | Phase::Finishing { rec, heard: Some(w), .. } => (rec, w),
+        _ => return None,
+    };
+    let line = row()
+        .key("dictation-preview")
+        .transition(Transition::none())
+        .instant_entrances()
+        .px(16.0)
+        .pt(8.0)
+        .pb(4.0)
+        .center_y();
+    Some(heard_line(line, p, words, &rec.preview))
+}
+
+/// Preparation and actionable errors stay next to the microphone.
 pub fn status<H: DictationHost + 'static>(host: &H, p: &Pal) -> Option<El> {
     let view = status_view(host, p)?;
     let mut line = view.line;
@@ -161,7 +175,9 @@ fn heard_line(line: El, p: &Pal, w: &Words, preview: &rune::Live<[f32; 4]>) -> E
     let surface = opencode_ui::style::composer_fill(p);
     let words = row()
         .key(HEARD_KEY)
-        // The transcript crosses the toolbar and the placeholder on its way up.
+        // A partial promotes words between the two labels in one paint.
+        .instant_changes()
+        // Take the composer's surface with the words until the bubble clears its edge.
         .launch_fill(if surface.a >= 1.0 { surface } else { opencode_ui::palette::flat(surface, p.bg_base) })
         .drawn_rect_into(preview)
         .shrink()
