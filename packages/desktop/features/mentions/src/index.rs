@@ -219,12 +219,14 @@ fn searched_files(host: &dyn MentionsHost, query: &str) -> Vec<String> {
     host.mentions().local_paths(query, FILE_LIMIT)
 }
 
-fn reference_files(host: &dyn MentionsHost, reference: &Reference) -> Vec<Item> {
+fn reference_files(host: &dyn MentionsHost, reference: &Reference, query: &str) -> Vec<Item> {
     if !host.is_live() {
         return Vec::new();
     }
     let search = &host.mentions().search;
-    if !search.files_root().is_some_and(|root| root.matches_reference(&reference.name, &reference.path)) {
+    if search.files_query() != query
+        || !search.files_root().is_some_and(|root| root.matches_reference(&reference.name, &reference.path))
+    {
         return Vec::new();
     }
     search
@@ -388,7 +390,7 @@ fn context_items(host: &dyn MentionsHost, key: &ItemsKey, sessions: Vec<Item>) -
     let server = &key.sessions.server;
     let refs = if host.is_live() { m.references_for(server, &key.sessions.directory) } else { m.references(server) };
     if let Some((reference, _)) = crate::nested_reference(&key.query, refs) {
-        return reference_files(host, reference);
+        return reference_files(host, reference, &key.query);
     }
     let references = refs.iter().map(|r| Item {
         key: format!("reference:{}", r.path),

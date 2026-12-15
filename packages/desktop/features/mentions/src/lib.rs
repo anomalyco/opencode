@@ -487,7 +487,7 @@ pub(crate) fn nested_reference<'a>(query: &'a str, references: &'a [Reference]) 
         .max_by_key(|(reference, _)| reference.name.len())
 }
 
-/// Resolves a path returned by `/api/fs/find` inside `reference.path` to `(absolute, label)`,
+/// Resolves a path returned by `/api/fs/list` inside `reference.path` to `(absolute, label)`,
 /// retaining `alias/` in the display label and rejecting paths that escape `reference.path`.
 pub(crate) fn resolve_reference_path(reference: &Reference, raw: &str) -> Option<(String, String)> {
     let windows = opencode_kit::path::windows(&reference.path);

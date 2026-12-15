@@ -1,5 +1,6 @@
 //! Drive mention searches and apply the replies from the active server.
 
+use opencode_kit::client::Server;
 use opencode_search::query::percent_encode;
 use rune::Tx;
 
@@ -125,21 +126,26 @@ fn run_search(host: &mut dyn MentionsHost, effects: impl IntoIterator<Item = sea
         match effect {
             search::Effect::WakeAt(due) => tx.wake_at(due),
             search::Effect::SearchFiles { attempt, query, root } => {
-                let (search_dir, search_query) = match &root {
+                let (server, server_key, directory) = (server.clone(), server_key.clone(), directory.clone());
+                match root {
                     search::FileRoot::Reference(r) => {
                         let sub = query
                             .strip_prefix(&r.alias)
                             .and_then(|rest| rest.strip_prefix('/'))
-                            .unwrap_or(&query);
-                        (r.path.clone(), sub.to_owned())
+                            .unwrap_or(&query)
+                            .to_owned();
+                        host.mentions_mut().files_fetch.request(sub, move |sub| {
+                            let found = list_reference_entries(&server, &directory, &r.path, &sub);
+                            (server_key, attempt, found)
+                        });
                     }
-                    search::FileRoot::Workspace => (directory.clone(), query),
-                };
-                let (server, server_key) = (server.clone(), server_key.clone());
-                host.mentions_mut().files_fetch.request(search_query, move |search_query| {
-                    let found = opencode_kit::servers::fs::find_paths(&server, &search_dir, &search_query, false, None).ok();
-                    (server_key, attempt, found)
-                });
+                    search::FileRoot::Workspace => {
+                        host.mentions_mut().files_fetch.request(query, move |query| {
+                            let found = opencode_kit::servers::fs::find_paths(&server, &directory, &query, false, None).ok();
+                            (server_key, attempt, found)
+                        });
+                    }
+                }
             }
             search::Effect::SearchSessions { attempt, word } => {
                 let (server, server_key) = (server.clone(), server_key.clone());
@@ -272,6 +278,146 @@ pub fn poll(host: &mut dyn MentionsHost, tx: &mut Tx) -> bool {
         tx.animated();
     }
     changed
+}
+
+/// Resolves a raw `/api/fs/list` entry path against `base` using the server's path flavor so
+/// POSIX filenames containing `\` are never split or collapsed as path separators.
+fn resolve_listed_path(base: &str, raw: &str, windows: bool) -> String {
+    if windows {
+        return opencode_kit::servers::fs::absolute_path(raw, base);
+    }
+    let mut stack: Vec<&str> = Vec::new();
+    if !raw.starts_with('/') {
+        for seg in base.split('/').filter(|s| !s.is_empty()) {
+            match seg {
+                "." => {}
+                ".." => {
+                    stack.pop();
+                }
+                s => stack.push(s),
+            }
+        }
+    }
+    for seg in raw.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                stack.pop();
+            }
+            s => stack.push(s),
+        }
+    }
+    format!("/{}", stack.join("/"))
+}
+
+/// Strips a POSIX directory prefix strictly on `/` boundaries, preserving literal `\` in names.
+fn strip_posix_dir<'a>(path: &'a str, dir: &str) -> Option<&'a str> {
+    let dir = dir.trim_end_matches('/');
+    if dir.is_empty() {
+        return path.strip_prefix('/').filter(|rest| !rest.is_empty());
+    }
+    path.strip_prefix(dir)?.strip_prefix('/').filter(|rest| !rest.is_empty())
+}
+
+/// Validates that a resolved entry path is a direct child of `current_dir` and stays strictly
+/// inside `reference_path`, returning `(direct_name, relative_to_reference)`.
+fn direct_reference_child<'a>(
+    absolute: &'a str,
+    current_dir: &str,
+    reference_path: &str,
+    windows: bool,
+) -> Option<(&'a str, &'a str)> {
+    let (direct, rel) = if windows {
+        (
+            opencode_kit::path::strip_dir(absolute, current_dir)?,
+            opencode_kit::path::strip_dir(absolute, reference_path)?,
+        )
+    } else {
+        (strip_posix_dir(absolute, current_dir)?, strip_posix_dir(absolute, reference_path)?)
+    };
+    let nested = if windows { direct.contains(['/', '\\']) } else { direct.contains('/') };
+    if direct.is_empty() || direct == "." || direct == ".." || nested {
+        return None;
+    }
+    let escaped = if windows {
+        rel.split(['/', '\\']).any(|seg| seg == "..")
+    } else {
+        rel.split('/').any(|seg| seg == "..")
+    };
+    if rel.is_empty() || escaped {
+        return None;
+    }
+    Some((direct, rel))
+}
+
+/// Lists entries inside a referenced directory by walking actual directory entries via raw
+/// `/api/fs/list` in the active location—never activating a separate location, following symlinks,
+/// corrupting POSIX backslashes, or leaking workspace files.
+fn list_reference_entries(
+    server: &Server,
+    directory: &str,
+    reference_path: &str,
+    sub: &str,
+) -> Option<Vec<String>> {
+    let (raw_subdir, leaf) = sub.rsplit_once('/').unwrap_or(("", sub));
+    let windows = opencode_kit::path::windows(reference_path);
+    let is_abs = if windows { opencode_kit::path::is_absolute(raw_subdir) } else { raw_subdir.starts_with('/') };
+    let escaped = if windows {
+        raw_subdir.split(['/', '\\']).any(|seg| seg == "..")
+    } else {
+        raw_subdir.split('/').any(|seg| seg == "..")
+    };
+    if is_abs || escaped {
+        return Some(Vec::new());
+    }
+    let segments: Vec<&str> = if windows {
+        raw_subdir.split(['/', '\\']).filter(|seg| !seg.is_empty() && *seg != ".").collect()
+    } else {
+        raw_subdir.split('/').filter(|seg| !seg.is_empty() && *seg != ".").collect()
+    };
+
+    let mut current_dir = reference_path.to_owned();
+    let mut entries = opencode_kit::servers::fs::list_entries(server, directory, &current_dir).ok()??;
+
+    for segment in &segments {
+        let next = entries.iter().find_map(|(raw, is_dir)| {
+            if !*is_dir {
+                return None;
+            }
+            let abs = resolve_listed_path(directory, raw, windows);
+            let (name, _) = direct_reference_child(&abs, &current_dir, reference_path, windows)?;
+            (name == *segment).then_some(abs)
+        });
+        let Some(next_dir) = next else {
+            return Some(Vec::new());
+        };
+        current_dir = next_dir;
+        entries = match opencode_kit::servers::fs::list_entries(server, directory, &current_dir) {
+            Ok(Some(listed)) => listed,
+            _ => return Some(Vec::new()),
+        };
+    }
+
+    let needle = leaf.to_lowercase();
+    let mut paths = Vec::new();
+    for (raw, is_dir) in entries {
+        let abs = resolve_listed_path(directory, &raw, windows);
+        let Some((name, rel)) = direct_reference_child(&abs, &current_dir, reference_path, windows) else {
+            continue;
+        };
+        if !needle.is_empty() && !name.to_lowercase().contains(&needle) {
+            continue;
+        }
+        let mut path = rel.to_owned();
+        if is_dir {
+            path.push(if windows { '\\' } else { '/' });
+        }
+        paths.push(path);
+        if paths.len() >= crate::FILE_LIMIT {
+            break;
+        }
+    }
+    Some(paths)
 }
 
 fn step_mention_reply(m: &mut Mentions, ev: search::Event<'_>, effects: &mut Vec<search::Effect>) -> bool {
