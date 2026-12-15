@@ -37,6 +37,7 @@ const FORBIDDEN_TOOLS = new Set([
   "automation.update",
   "automation.pause",
   "automation.resume",
+  "automation.run",
   "automation.delete",
   "opencode.session.move",
 ])

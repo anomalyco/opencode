@@ -31,6 +31,7 @@ const names = [
   "automation_list",
   "automation_pause",
   "automation_resume",
+  "automation_run",
   "automation_delete",
 ].map((name) => name.replace("automation_", "automation."))
 
@@ -232,7 +233,7 @@ describe("AutomationTools", () => {
     }),
   )
 
-  it.effect("creates, lists, pauses, resumes and deletes this project's automations", () =>
+  it.effect("creates, lists, runs, pauses, resumes and deletes this project's automations", () =>
     Effect.gen(function* () {
       const { registry, rows, service } = yield* setup()
 
@@ -268,6 +269,13 @@ describe("AutomationTools", () => {
         { id: "aut_1", trigger: { type: "every", every: "2 hours" }, state: 3, expires: false },
         expect.objectContaining({ sessionID, agent: toolIdentity.agent }),
       )
+      const runNow = spyOn(service, "runNow")
+      expect(yield* run(registry, "automation_run", { id: "aut_1" })).toMatchObject({
+        id: "aut_1",
+        name: "build",
+        status: "active",
+      })
+      expect(runNow).toHaveBeenCalledWith("aut_1")
       expect(yield* run(registry, "automation_pause", { id: "aut_1" })).toMatchObject({ status: "paused" })
       expect(yield* run(registry, "automation_resume", { id: "aut_1" })).toMatchObject({ status: "active" })
       expect(yield* run(registry, "automation_delete", { id: "aut_1" })).toEqual({ id: "aut_1", removed: true })
@@ -285,6 +293,7 @@ describe("AutomationTools", () => {
       expect(prompts[0]).toMatchObject({ sessionID, delivery: "steer" })
       const text = (prompts[0] as { text: string }).text
       expect(text).toContain("every morning at 9 check CI")
+      expect(text).toContain("`run` runs an active timer automation now")
       expect(text).not.toContain("$ARGUMENTS")
     }),
   )
@@ -305,6 +314,7 @@ describe("AutomationTools", () => {
         ["automation_update", { id: "aut_1", name: "pong" }],
         ["automation_pause", { id: "aut_1" }],
         ["automation_resume", { id: "aut_1" }],
+        ["automation_run", { id: "aut_1" }],
         ["automation_delete", { id: "aut_1" }],
       ] as const) {
         expect(yield* call(registry, name, input)).toMatchObject({
@@ -375,6 +385,9 @@ describe("AutomationTools", () => {
         trigger: { type: "cron", cron: "0 9 * * 1-5" },
         action: { type: "code", code: `\n  const t = await tools.slack.read_thread({})\n  return { state: t }` },
       })
+      expect(yield* direct(registry, "automation_run", { id: "aut_1" })).toBe(
+        `Ran: aut_1 "ci": every 1 hour (America/New_York), active, next 2026-10-27T09:20:00.000-04:00, prompt ${sessionID}: "check CI"`,
+      )
       yield* direct(registry, "automation_pause", { id: "aut_2" })
       const list = yield* direct(registry, "automation_list", {})
       expect(list?.split("\n").slice(1)).toEqual([
@@ -498,7 +511,13 @@ describe("AutomationTools", () => {
       )
 
       expect(yield* run(registry, "automation_list", {})).toMatchObject({ automations: [] })
-      for (const name of ["automation_update", "automation_pause", "automation_resume", "automation_delete"]) {
+      for (const name of [
+        "automation_update",
+        "automation_pause",
+        "automation_resume",
+        "automation_run",
+        "automation_delete",
+      ]) {
         expect(yield* call(registry, name, { id: "aut_1" })).toMatchObject({
           content: [{ type: "text", text: expect.stringContaining("Automation not found: aut_1") }],
           metadata: { error: true },
