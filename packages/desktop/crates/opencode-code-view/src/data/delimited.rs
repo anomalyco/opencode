@@ -116,6 +116,7 @@ impl Table {
         let mut chars = src.chars().peekable();
         let mut quoted = false;
         let mut field_has_text = false;
+        let mut quoted_field = false;
         let mut separated = false;
         let mut row_start = 0;
         while let Some(ch) = chars.next() {
@@ -126,6 +127,7 @@ impl Table {
                 }
             } else if ch == '"' && !field_has_text {
                 quoted = true;
+                quoted_field = true;
                 continue;
             } else if ch == delimiter {
                 if total_rows < ROW_LIMIT {
@@ -136,11 +138,13 @@ impl Table {
                 }
                 separated = true;
                 field_has_text = false;
+                quoted_field = false;
                 continue;
-            } else if ch == '\r' {
-                continue;
-            } else if ch == '\n' {
-                if separated || field_has_text {
+            } else if ch == '\r' || ch == '\n' {
+                if ch == '\r' {
+                    chars.next_if_eq(&'\n');
+                }
+                if separated || field_has_text || quoted_field {
                     finish_row(
                         text.len(),
                         row_start,
@@ -153,6 +157,7 @@ impl Table {
                 row_start = cell_ends.len();
                 separated = false;
                 field_has_text = false;
+                quoted_field = false;
                 continue;
             }
             // Past the display limit keep just the parser state and count, not the cell text.
@@ -161,7 +166,7 @@ impl Table {
             }
             field_has_text = true;
         }
-        if separated || field_has_text {
+        if separated || field_has_text || quoted_field {
             finish_row(
                 text.len(),
                 row_start,
