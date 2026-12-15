@@ -5,7 +5,7 @@ mod state;
 pub(crate) use state::CodeWrapState;
 
 use opencode_kit::client::Request;
-use opencode_kit::model::{Inbox, Transcript};
+use opencode_kit::model::{Inbox, Message, ModelRef, Transcript};
 use rune::Tx;
 
 use crate::app::{AGENT_HOVER, CODE_WRAP};
@@ -111,6 +111,7 @@ impl session_view::TimelineHost for App {
         self.settings.turn_diffs
     }
     fn full_codemode(&self, session: &str) -> bool {
+        let _paused = rune::tracked::Paused::new();
         crate::session::meta::flags::full_codemode(self, session)
     }
     fn flatten_code_mode(&self) -> bool {
@@ -200,6 +201,7 @@ impl session_view::TimelineHost for App {
         self.session_untracked(session).map(|i| i.directory.as_str())
     }
     fn session_title(&self, session: &str) -> Option<String> {
+        let _paused = rune::tracked::Paused::new();
         self.mention_title(session)
     }
     fn is_session_live(&self, session: &str) -> bool {
@@ -408,6 +410,7 @@ impl session_view::TimelineHost for App {
         App::focus_composer(self, tx);
     }
     fn model_name(&self, model: &opencode_kit::model::ModelRef) -> String {
+        let _paused = rune::tracked::Paused::new();
         self.composer_ext.pickers.model_name(model)
     }
     fn model_speed_switch(
@@ -418,11 +421,13 @@ impl session_view::TimelineHost for App {
         if previous.provider != model.provider || previous.id == model.id {
             return None;
         }
+        let _paused = rune::tracked::Paused::new();
         let pk = &self.composer_ext.pickers;
+        let cat = pk.catalog_untracked();
         let cur_key = model.key();
         let prev_key = previous.key();
-        pk.catalog.models.find_key(&cur_key)?;
-        pk.catalog.models.find_key(&prev_key)?;
+        cat.models.find_key(&cur_key)?;
+        cat.models.find_key(&prev_key)?;
         (pk.standard_key(&prev_key) == pk.standard_key(&cur_key))
             .then(|| pk.speed_of(&cur_key).map(str::to_owned))
     }
@@ -442,6 +447,17 @@ impl session_view::TimelineHost for App {
         target: session_view::activity::events::SubagentTarget<'a>,
     ) -> Option<&'a str> {
         state::resolve_subagent(self, parent, target)
+    }
+    fn subagent_model_ref(&self, child: &str) -> Option<&ModelRef> {
+        let info = self.session_untracked(child)?;
+        info.model.as_deref().filter(|m| !m.id.is_empty()).or_else(|| {
+            // Fall back to the last assistant message's model (region.tsx:565-568).
+            let t = rune::Tracked::untracked(&self.transcripts).get(child)?;
+            t.messages.iter().rev().find_map(|msg| match msg {
+                Message::Assistant(a) => a.model.as_deref().filter(|m| !m.id.is_empty()),
+                _ => None,
+            })
+        })
     }
     fn subagent_run(
         &self,

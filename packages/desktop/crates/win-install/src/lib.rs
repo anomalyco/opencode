@@ -4,7 +4,7 @@
 #![deny(unsafe_code)]
 
 mod product;
-#[cfg(target_os = "windows")]
+#[cfg(all(target_os = "windows", feature = "runtime"))]
 mod win;
 
 pub use product::{
@@ -13,7 +13,7 @@ pub use product::{
 };
 #[cfg(feature = "resources")]
 pub use rune_update::win_install::resources;
-#[cfg(target_os = "windows")]
+#[cfg(all(target_os = "windows", feature = "runtime"))]
 pub use win::{
     Identity, InstallLocation, LEGACY_READY_GRACE, RECEIPT, ReadyOwner, ReadySweepContext,
     StageReceipt, bundle_version, clear_stage_receipt, close_running, default_root, documents,

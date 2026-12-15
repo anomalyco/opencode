@@ -10,7 +10,7 @@ pub(crate) mod look;
 mod menu;
 pub(crate) mod preview;
 mod row;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod story;
 
 /// A status's mark in a side row's slot, shared by every sidebar row.
@@ -52,6 +52,7 @@ pub(super) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
     let st = sec::state(s);
     let nav_order = s.nav_order();
     let show_hints = crate::tab_hints::shown(s);
+    let row_ctx = row::RowCtx::new(s, p, show_hints);
     let style = look::section_style(s);
     let preview_on = st.drag.shows_preview() && preview::surface_open(s);
     let settling = st.drag.settling().is_some();
@@ -90,8 +91,8 @@ pub(super) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
         match entry {
             Entry::Tab(i) => {
                 if let Some(t) = s.tabs.get(*i) {
-                    let uid = t.uid();
-                    items = items.child(row::tab_row(s, p, t, *i, &nav_order, show_hints, place(&uid, false)));
+                    let uid = t.uid_str();
+                    items = items.child(row::tab_row(s, p, t, *i, &nav_order, row_ctx, place(uid, false)));
                 }
                 below = Some(REACH);
             }
@@ -110,8 +111,8 @@ pub(super) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
                 if !section.collapsed {
                     let rows = tabs.iter().filter_map(|&i| {
                         let t = s.tabs.get(i)?;
-                        let uid = t.uid();
-                        Some(row::tab_row(s, p, t, i, &nav_order, show_hints, place(&uid, created)))
+                        let uid = t.uid_str();
+                        Some(row::tab_row(s, p, t, i, &nav_order, row_ctx, place(uid, created)))
                     });
                     let group = col()
                         .key(format!("sec-rows-{}", section.id))

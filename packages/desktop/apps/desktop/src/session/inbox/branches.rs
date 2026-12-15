@@ -116,7 +116,43 @@ enum Branch {
     Failed,
 }
 
+impl Branch {
+    fn is_in_flight(&self) -> bool {
+        matches!(self, Self::LocalReading | Self::Queued { .. } | Self::Loading { .. } | Self::Retrying { .. })
+    }
+}
+
 type BranchResult = (ServerKey, String, Result<GitHead, ()>);
+
+fn has_slack(len: usize, cap: usize) -> bool {
+    (len == 0 && cap > 0) || cap > len.max(16).saturating_mul(2)
+}
+
+fn shrink_vec<T>(v: &mut Vec<T>) -> bool {
+    if v.is_empty() {
+        if v.capacity() > 0 { v.shrink_to_fit(); return true; }
+        return false;
+    }
+    if v.capacity() > v.len().max(16).saturating_mul(2) {
+        let len = v.len();
+        v.shrink_to(len);
+        return true;
+    }
+    false
+}
+
+fn shrink_map<K: Eq + std::hash::Hash, V>(m: &mut FxHashMap<K, V>) -> bool {
+    if m.is_empty() {
+        if m.capacity() > 0 { m.shrink_to_fit(); return true; }
+        return false;
+    }
+    if m.capacity() > m.len().max(16).saturating_mul(2) {
+        let len = m.len();
+        m.shrink_to(len);
+        return true;
+    }
+    false
+}
 
 /// The rows' branches by `(server, folder)`: passive local Inbox/Home rows read `.git/HEAD`
 /// off-thread without booting server project locations (preserving Home project recency order),
@@ -165,6 +201,7 @@ impl Default for Branches {
     }
 }
 
+#[cfg(feature = "perf-monitor")]
 fn branch_server_key_bytes(k: &ServerKey, seen: &mut std::collections::HashSet<usize>) -> usize {
     if seen.insert(Arc::as_ptr(&k.0).cast::<()>().addr()) { k.0.len() } else { 0 }
 }
@@ -176,6 +213,7 @@ impl Branches {
     }
 
     /// Approximate heap bytes retained by branch lookup tables, pending queues, and landed results.
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn estimated_bytes(&self, seen_bytes: &mut std::collections::HashSet<usize>) -> usize {
         let mut total = self
             .by_dir
@@ -399,6 +437,82 @@ impl Branches {
         }
     }
 
+    pub(crate) fn has_server(&self, server: &ServerKey) -> bool {
+        self.by_dir.keys().any(|(srv, _)| srv == server)
+            || self.queue.iter().any(|((srv, _), _)| srv == server)
+            || self.local_observed.iter().any(|((srv, _), _)| srv == server)
+            || self.landed.try_lock().is_ok_and(|l| l.iter().any(|(srv, _, _)| srv == server))
+    }
+
+    /// Drops every cached/queued branch entry belonging to removed server `server`.
+    pub(crate) fn forget_server(&mut self, server: &ServerKey) {
+        let mut dropped_ok = false;
+        self.by_dir.retain(|(srv, _), b| {
+            let keep = srv != server;
+            if !keep && matches!(b, Branch::Ok(_)) { dropped_ok = true; }
+            keep
+        });
+        self.queue.retain(|((srv, _), _)| srv != server);
+        self.local_observed.retain(|((srv, _), _)| srv != server);
+        {
+            let mut landed = self.landed.lock().unwrap_or_else(|e| e.into_inner());
+            landed.retain(|(srv, _, _)| srv != server);
+            let _ = shrink_vec(&mut *landed);
+        }
+        if !self.by_dir.values().any(|b| matches!(b, Branch::Queued { .. } | Branch::Loading { .. } | Branch::Retrying { .. })) {
+            self.wake = BranchWake::Idle;
+        }
+        let _ = shrink_map(&mut self.by_dir);
+        let _ = shrink_vec(&mut self.queue);
+        let _ = shrink_vec(&mut self.local_observed);
+        if dropped_ok { self.version = self.version.wrapping_add(1); }
+    }
+
+    /// Untracked pre-check whether maintenance pruning would drop dead server/directory entries or slack.
+    pub(crate) fn has_prunable(
+        &self,
+        keep_server: &dyn Fn(&ServerKey) -> bool,
+        keep_dir: &dyn Fn(&ServerKey, &str) -> bool,
+    ) -> bool {
+        has_slack(self.by_dir.len(), self.by_dir.capacity())
+            || has_slack(self.queue.len(), self.queue.capacity())
+            || has_slack(self.local_observed.len(), self.local_observed.capacity())
+            || self.by_dir.iter().any(|((srv, norm), b)| !keep_server(srv) || (!b.is_in_flight() && !keep_dir(srv, norm)))
+            || self.queue.iter().any(|(k, _)| !keep_server(&k.0) || !self.by_dir.contains_key(k))
+            || self.local_observed.iter().any(|(k, _)| !keep_server(&k.0) || !self.by_dir.contains_key(k))
+            || self.landed.try_lock().is_ok_and(|l| has_slack(l.len(), l.capacity()) || l.iter().any(|(srv, _, _)| !keep_server(srv)))
+    }
+
+    /// Prunes settled branch entries for removed servers and inactive directories while retaining
+    /// all live/visible/in-flight lookups, then shrinks oversized buffers.
+    pub(crate) fn prune_maintenance(
+        &mut self,
+        keep_server: &dyn Fn(&ServerKey) -> bool,
+        keep_dir: &dyn Fn(&ServerKey, &str) -> bool,
+    ) -> bool {
+        let before = self.by_dir.len() + self.queue.len() + self.local_observed.len();
+        let mut dropped_ok = false;
+        self.by_dir.retain(|(srv, norm), b| {
+            let keep = keep_server(srv) && (b.is_in_flight() || keep_dir(srv, norm));
+            if !keep && matches!(b, Branch::Ok(_)) { dropped_ok = true; }
+            keep
+        });
+        self.queue.retain(|(k, _)| keep_server(&k.0) && self.by_dir.contains_key(k));
+        self.local_observed.retain(|(k, _)| keep_server(&k.0) && self.by_dir.contains_key(k));
+        let landed_changed = {
+            let mut landed = self.landed.lock().unwrap_or_else(|e| e.into_inner());
+            let prev = landed.len();
+            landed.retain(|(srv, _, _)| keep_server(srv));
+            (landed.len() != prev) | shrink_vec(&mut *landed)
+        };
+        if !self.by_dir.values().any(|b| matches!(b, Branch::Queued { .. } | Branch::Loading { .. } | Branch::Retrying { .. })) {
+            self.wake = BranchWake::Idle;
+        }
+        let shrunk = shrink_map(&mut self.by_dir) | shrink_vec(&mut self.queue) | shrink_vec(&mut self.local_observed);
+        if dropped_ok { self.version = self.version.wrapping_add(1); }
+        (self.by_dir.len() + self.queue.len() + self.local_observed.len() != before) || landed_changed || shrunk
+    }
+
     fn loading(&self) -> usize {
         self.by_dir.values().filter(|b| matches!(b, Branch::Loading { .. })).count()
     }
@@ -559,12 +673,14 @@ impl Branches {
                 // immediately as `Ok(None)` instead of retrying 3× (and 3× again on reconnect).
                 // If a newly created git worktree's VCS provider loads later, `vcs.branch.updated`
                 // SSE populates it via `Branches::updated` (`packages/client/src/solid/data.ts:1475-1478`).
-                let result = server.get(&path).map_err(|_| ()).map(|v| {
-                    let data = v.get("data").unwrap_or(&v);
-                    let branch = data["branch"]["current"].as_str().map(str::to_owned);
-                    let detached = branch.as_deref().is_none_or(str::is_empty) && data["provider"].as_str() == Some("git");
-                    GitHead::from_vcs(branch, detached)
-                });
+                let result = server
+                    .get_json_within_with(
+                        &path,
+                        opencode_kit::project::VCS_TIMEOUT,
+                        opencode_kit::project::parse_vcs_bytes,
+                    )
+                    .map_err(|_| ())
+                    .map(|(branch, detached)| GitHead::from_vcs(branch, detached));
                 landed.lock().unwrap_or_else(|e| e.into_inner()).push((srv_spawn, dir_spawn, result));
                 if let Some(w) = wake {
                     w();

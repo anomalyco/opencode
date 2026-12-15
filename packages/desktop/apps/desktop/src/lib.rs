@@ -229,6 +229,7 @@ pub use session_view::{
     subagent_card as agent_rows_view, themes, turns,
 };
 
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod compaction { pub use session_view::compaction::*; }
 mod copied { pub use session_view::copied::*; }
 mod turn_errors { pub use session_view::turn_errors::*; }
@@ -421,19 +422,24 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
     // Office pages draw their Vello scenes into effect slots, and the new-session Easter egg its
     // pins and lodger; a window without one draws as Rune's default frame does.
     let app = app.compositor(compositor::AppCompositor::default());
+    let app = app
+        .gpu_backend(rune::GpuBackend::Metal)
+        .ambient_fps(AMBIENT_FPS)
+        .reveal_fps(REVEAL_FPS)
+        .unfocused_fps(UNFOCUSED_FPS)
+        // Windows: opt into Rune's drag-only synchronized resize path so top/left-edge drags
+        // keep text anchored instead of lurching and right/bottom expansion stays in step with
+        // the border instead of exposing a black gap (`RUNE_RESIZE_SYNC=0` stays an
+        // unconditional runtime kill switch; ignored on macOS, Linux, web, headless, overlays,
+        // and non-eligible Windows adapters).
+        .resize_sync(rune::ResizeSync::On);
+    let app = if stories::playground_enabled() {
+        app.playground(stories::playground())
+    } else {
+        app
+    };
     let app = menubar::install(
         app
-            .gpu_backend(rune::GpuBackend::Metal)
-            .ambient_fps(AMBIENT_FPS)
-            .reveal_fps(REVEAL_FPS)
-            .unfocused_fps(UNFOCUSED_FPS)
-            // Windows: opt into Rune's drag-only synchronized resize path so top/left-edge drags
-            // keep text anchored instead of lurching and right/bottom expansion stays in step with
-            // the border instead of exposing a black gap (`RUNE_RESIZE_SYNC=0` stays an
-            // unconditional runtime kill switch; ignored on macOS, Linux, web, headless, overlays,
-            // and non-eligible Windows adapters).
-            .resize_sync(rune::ResizeSync::On)
-            .playground(stories::playground())
             .on_ime(|s, ime, _| s.panels_ime(ime))
             // On platforms where native OS pop-up menus are unsupported (Linux and Web/wasm32),
             // render Rune's text-field context menus and fallback pop-up menus with the app's
@@ -463,10 +469,11 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
             // 2.2.7 Tabs through Home, Search sessions, New session, a reply's buttons and the
             // prompt, where AppKit's rule left only the prompt and the tab strip.
             .tab_visits_controls(true)
-            // Prewarm `BACKDROP_BLUR | ISOLATION | LAYER_BLUR` off the UI thread at rest for
-            // hardware windows, while skipping speculative effect prewarming on explicit CPU-only
-            // launches; on `Auto` Rune only compiles them once a window commits a GPU renderer, so
-            // `SoftwareDeferred` windows do zero speculative prewarming while hardware windows warm.
+            // On macOS, `launch_prewarm_effects()` returns `PrewarmEffects::NONE` so unused blur
+            // and isolation Metal PSOs compile lazily on first use. Elsewhere, prewarm
+            // `BACKDROP_BLUR | ISOLATION | LAYER_BLUR` off the UI thread at rest for hardware
+            // windows while skipping speculative effect prewarming on explicit CPU-only launches
+            // (under `Auto`, `SoftwareDeferred` windows do zero speculative prewarming).
             // On Linux/glibc, C libraries (Mesa/Vulkan, GLib/GIO, fontconfig) still allocate via
             // glibc while Rust uses mimalloc; opt in to Rune's off-UI-thread malloc_trim, which
             // runs both on `App::on_rest` and every 30 s of sustained active drawing via
@@ -505,6 +512,14 @@ pub fn run_native() {
     // Configure mimalloc on Linux before any `run_native` helper allocates on the main thread so
     // initial small pages commit in 16 KiB steps on demand (no-op on Windows/macOS system heaps).
     commit_pages_on_demand();
+    // Tag the UI thread and register the allocator tagger for workspace worker crates before any
+    // long-lived background threads start so `diagnostics.allocator.tags` reports signed net bytes
+    // per thread tag (cross-thread frees can produce negative balances, not strict live ownership).
+    procwatch::alloc::tag_thread("desktop.ui");
+    opencode_storage::native::configure_thread_tag(procwatch::alloc::tag_thread);
+    opencode_kit::configure_thread_tag(procwatch::alloc::tag_thread);
+    browser_pane::configure_thread_tag(procwatch::alloc::tag_thread);
+    opencode_plugin_runtime::tasks::configure_thread_tag(procwatch::alloc::tag_thread);
     // Release idle TLS libzstd contexts on all native platforms (and collect Linux mimalloc heaps)
     // before shared task-pool workers (`opencode-fetch`, `opencode-write`, `bg-drop`, plugin/restore
     // workers, retiring burst workers) and `rune::task::idle()` loops park idle.
@@ -687,8 +702,8 @@ pub fn run_native() {
     let preview_popup = crate::view::tab_preview::PopupBridge::new();
     let (preview_init, preview_win, preview_rel) = (preview_popup.clone(), preview_popup.clone(), preview_popup);
     let app = rune_app(AppSpec { families: appearance::launch_families(), ..spec(App::new) })
-        .init(move || {
-            let mut s = App::new();
+        .init_send(App::prewarm_initial, move |(w, boot)| {
+            let mut s = App::new_in_prewarmed(w, boot);
             crate::shell::perf::install(&mut s, perf_init);
             crate::view::tab_preview::install(&mut s, preview_init);
             s
@@ -701,10 +716,11 @@ pub fn run_native() {
     let display_hz_enc = display_hz.clone();
     let app = app
         .on_ready(move |_| {
-            storage::presented();
             let wake = launch::inbox_waker(handle.clone());
             let browser = launch::browser_waker(handle.clone());
             handle.update_if(move |s, tx| {
+                s.hydrate_deferred_launch(tx);
+                storage::presented();
                 s.launch.inbox_wake = Some(wake);
                 s.workspace_panes.browser.host.set_message_waker(browser);
                 launch::ready(s, tx)

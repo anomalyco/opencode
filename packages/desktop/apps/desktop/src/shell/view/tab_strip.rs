@@ -3,14 +3,16 @@
 //! over one tab store, so a tab is the same element in either place and flies between them
 //! when the layout changes (`El::matched`, `shell-tab-{id}`).
 
+pub(crate) mod cache;
 mod slot;
 
 use std::borrow::Cow;
 
 use rune_kit::shell::{
-    TabBreak, TabDragPhase, TabDragState, TabGroupDragPhase, TabItemStatus, TabOrientation,
-    TabSlot, TabStrip, TearOutSpec,
+    TabDragPhase, TabDragState, TabGroupDragPhase, TabItemStatus, TabOrientation, TabSlot,
+    TabStrip, TearOutSpec,
 };
+pub(crate) use slot::TabBreaks;
 
 use super::*;
 use crate::session_menu::{Spot, Target};
@@ -49,13 +51,21 @@ pub(crate) static DRAFT_PENCIL: Icon = Icon {
 pub(crate) struct Sections {
     /// A group's header down the sidebar, a divider between two groups: each before a tab, by
     /// its place in the strip. A drag stays between two of them (`tab-strip.tsx:1205-1206`).
-    pub breaks: Vec<TabBreak>,
+    pub breaks: TabBreaks,
     /// For each tab of the strip, whether its group's header names its project, so the tab
     /// leaves out its avatar (`hideAvatars`).
     pub bare: Vec<bool>,
     /// Vertical only: optional faint trailing label per tab (e.g. its server name in Customize,
     /// `packages/app/src/shell/titlebar/tab-strip.tsx:1027`).
     pub labels: Vec<Option<String>>,
+}
+
+impl Sections {
+    /// Appends a break before tab `before` and records its boundary/length metadata so per-tab
+    /// `slot::item` memoization remains valid while group breaks are present.
+    pub(crate) fn push_break(&mut self, key: impl Into<String>, before: usize, el: El, length: f32) {
+        self.breaks.push(key, before, el, length);
+    }
 }
 
 /// Narrow stamp of untracked `SessionInfo` display metadata for open tabs (and optionally pinned
@@ -143,7 +153,6 @@ pub(super) struct StripCtx<'a> {
     pub locale_id: &'static str,
     pub vertical: bool,
     pub count: usize,
-    pub breaks_len: usize,
     pub viewport_bits: Option<u32>,
     pub width_lock_bits: Option<u32>,
     pub nav_ids_ver: u64,
@@ -152,9 +161,11 @@ pub(super) struct StripCtx<'a> {
     pub menu_on: Option<&'a Target>,
     pub dragging_idx: Option<usize>,
     pub drag_active: bool,
+    pub drag_pressed: bool,
     pub switching: bool,
     pub spring: Option<Spring>,
     pub routed_session: Option<(&'a opencode_kit::servers::ServerKey, &'a str)>,
+    pub routed_on_shelf: bool,
     pub show_hints: bool,
     pub sel_on: bool,
     pub sel_mod: bool,
@@ -209,6 +220,7 @@ pub(super) struct TabMeta<'a> {
     pub mark: Option<TabItemStatus>,
     pub muted: bool,
     pub marked: bool,
+    pub menu_open: bool,
     pub routed: bool,
     pub on_shelf: bool,
 }
@@ -218,20 +230,25 @@ fn compute_tab_meta<'a>(
     t: &'a crate::tabs::Tab,
     uid: &str,
     ctx: StripCtx<'a>,
+    marks_snap: Option<&crate::session::meta::status::MarksSnapshot<'_>>,
 ) -> TabMeta<'a> {
     let draft = t.is_draft();
     let face = tab_face(s, t);
     let tgt = target(s, t);
     let multi = ctx.sel_on && super::sidebar::selection::is_selected(s, &format!("tab:{uid}"));
-    let marked = ctx.menu_on == Some(&tgt) || multi;
-    let mark = status(s, t);
+    let menu_open = ctx.menu_on == Some(&tgt);
+    let marked = menu_open || multi;
+    let mark = match marks_snap {
+        Some(snap) => status_with(s, t, snap),
+        None => status(s, t),
+    };
     let muted = !draft
         && crate::session_menu::preferences::muted(&t.server, &t.id)
         && mark != Some(TabItemStatus::Busy);
     let routed =
         !draft && ctx.routed_session.is_some_and(|(server, root)| *server == t.server && root == t.id);
-    let on_shelf = routed && s.inbox_on_shelf(&t.server, &t.id);
-    TabMeta { face, target: tgt, mark, muted, marked, routed, on_shelf }
+    let on_shelf = routed && ctx.routed_on_shelf;
+    TabMeta { face, target: tgt, mark, muted, marked, menu_open, routed, on_shelf }
 }
 
 /// Checks whether a cross-window drag is hovering over `tab_drag` without cloning an idle
@@ -260,9 +277,7 @@ fn tab_drag_incoming_active(s: &App, tab_drag: &TabDragState) -> bool {
         if let Some(pos) = entries.iter().position(|(cid, _, _)| *cid == id) {
             entries[pos] = (id, ver, active);
         } else {
-            if entries.len() >= CAP {
-                entries.pop_front();
-            }
+            if entries.len() >= CAP { entries.pop_front(); }
             entries.push_back((id, ver, active));
         }
         active
@@ -271,15 +286,15 @@ fn tab_drag_incoming_active(s: &App, tab_drag: &TabDragState) -> bool {
 
 #[allow(clippy::too_many_arguments)]
 fn strip_memo_ver(
-    s: &App,
     key: &str,
     vertical: bool,
     track_layout: bool,
     viewport: Option<f32>,
     has_trailing: bool,
+    keymap_ver: Option<u64>,
+    sidebar_w_bits: Option<u32>,
     indices: &[usize],
     tabs: &[&crate::tabs::Tab],
-    nav_ids: &[String],
     metas: &[TabMeta<'_>],
     shortcuts: Option<&[Option<usize>]>,
     bare: &[bool],
@@ -291,44 +306,15 @@ fn strip_memo_ver(
 ) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::hash::DefaultHasher::new();
-    let has_labels = vertical && labels.iter().any(|l| l.as_deref().is_some_and(|x| !x.is_empty()));
-    let sidebar_w_bits = has_labels.then(|| {
-        match *s.gestures.sidebar_drag {
-            super::sidebar::Resize::Dragging(from) => from,
-            _ => *s.sidebar_w,
-        }
-        .to_bits()
-    });
     (
-        (
-            key,
-            vertical,
-            track_layout,
-            viewport.map(f32::to_bits),
-            has_trailing,
-            has_trailing.then(crate::keymap::overrides::version),
-            tabs.len(),
-        ),
+        (key, vertical, track_layout, viewport.map(f32::to_bits), has_trailing, keymap_ver, tabs.len()),
         (ctx.pal_key, ctx.icons_ver, ctx.scale_bits, ctx.locale_id),
-        (
-            ctx.active_index,
-            ctx.switching,
-            ctx.spring.map(|sp| (sp.duration.to_bits(), sp.bounce.to_bits())),
-        ),
+        (ctx.active_index, ctx.switching, ctx.spring.map(|sp| (sp.duration.to_bits(), sp.bounce.to_bits()))),
         (ctx.show_hints, ctx.sel_on, ctx.sel_mod, sel_active, hide_avatars),
-        (
-            ctx.can_tear,
-            ctx.touch_controls,
-            ctx.hover_none,
-            ctx.width_lock_bits,
-            previewed,
-            sidebar_w_bits,
-        ),
+        (ctx.can_tear, ctx.touch_controls, ctx.hover_none, ctx.width_lock_bits, previewed, sidebar_w_bits),
     )
         .hash(&mut h);
     for (idx, ((&tab_i, t), m)) in indices.iter().zip(tabs.iter()).zip(metas.iter()).enumerate() {
-        let uid = nav_ids[idx].as_str();
-        let draft = t.is_draft();
         let hide_av = hide_avatars || bare.get(idx).copied().unwrap_or(false);
         let lbl = vertical.then(|| labels.get(idx).and_then(Option::as_deref).filter(|l| !l.is_empty())).flatten();
         let project_key = m.face.project.map(|pr| {
@@ -337,15 +323,16 @@ fn strip_memo_ver(
         let shortcut = shortcuts.and_then(|v| v[idx]);
         (
             tab_i,
-            uid,
-            draft,
+            t.uid_str(),
+            t.is_draft(),
+            t.server.as_str(),
             shortcut,
             hide_av,
             lbl,
             m.face.title.as_ref(),
             m.face.dir,
             project_key,
-            (m.mark, m.muted, m.marked, m.routed, m.routed.then_some(m.on_shelf)),
+            (m.mark, m.muted, m.marked, m.menu_open, m.routed, m.routed.then_some(m.on_shelf)),
         )
             .hash(&mut h);
     }
@@ -362,31 +349,41 @@ fn strip(
     trailing: Option<El>,
     indices: &[usize],
     hide_avatars: bool,
-    sections: Sections,
+    mut sections: Sections,
     track_layout: bool,
 ) -> El {
     // Every server's tabs mix in one strip, each named by its `Tab::uid`.
-    let current = if s.settings_open() { None } else { s.current_tab() };
+    let settings_open = s.settings_open();
+    let current = if settings_open { None } else { s.current_tab_str() };
     let vertical = orientation == TabOrientation::Vertical;
-    let tabs: Vec<&crate::tabs::Tab> = indices.iter().filter_map(|&i| s.tabs.get(i)).collect();
-    let nav_ids: std::rc::Rc<[String]> = tabs.iter().map(|t| t.uid()).collect();
+    let tabs_ref: &[crate::tabs::Tab] = &*s.tabs;
+    let tabs_cell = rune::Tracked::id(&s.tabs);
+    let tabs_ver = rune::Tracked::version(&s.tabs);
+    let tabs_len = if indices.iter().all(|&i| i < tabs_ref.len()) {
+        indices.len()
+    } else {
+        indices.iter().filter(|&&i| i < tabs_ref.len()).count()
+    };
     // Keep the enclosing region subscribed to async project-icon loads even when every tab's
     // per-tab avatar memo hits.
     let _ = &*s.appearance_state.icons;
     // `TabSlot::keep` is only consulted when `tabs.len() > BAND_PAST`; skipping `previewed_tab()`
     // below the band threshold avoids subscribing `titlebar`/`sidebar` to `tab_preview` on hover.
-    let banded = tabs.len() > rune_kit::shell::BAND_PAST;
+    let banded = tabs_len > rune_kit::shell::BAND_PAST;
     let menus = s.kernel.slots.get(&crate::session_menu::MENUS);
     let previewed = banded.then(|| s.previewed_tab()).flatten();
-    let active_index = current.as_deref().and_then(|cur| nav_ids.iter().position(|u| u == cur));
+    let active_index = current.and_then(|cur| {
+        indices.iter().filter_map(|&i| tabs_ref.get(i)).position(|t| t.uid_str() == cur)
+    });
     let show_hints = crate::tab_hints::shown(s);
     // Shortcut numbers (1..=9) are only visible while Mod hints are active; skip `s.nav_order()`
     // and its `Vec` allocations whenever `!show_hints`.
     let shortcuts: Option<Vec<Option<usize>>> = show_hints.then(|| {
         let nav_order = s.nav_order();
-        nav_ids
+        indices
             .iter()
-            .map(|uid| nav_order.iter().take(9).position(|u| u == uid).map(|i| i + 1))
+            .filter_map(|&i| tabs_ref.get(i))
+            .map(|t| nav_order.iter().take(9).position(|u| u.as_str() == t.uid_str()).map(|i| i + 1))
             .collect()
     });
     let sel_on = vertical && super::sidebar::selection::enabled(s);
@@ -396,6 +393,17 @@ fn strip(
         Route::Session { id: r, server } => Some((server, s.root_of(r))),
         _ => None,
     };
+    let routed_tab_present = routed_session.is_some_and(|(srv, root)| {
+        active_index
+            .and_then(|pos| indices.get(pos).and_then(|&ti| tabs_ref.get(ti)))
+            .is_some_and(|t| !t.is_draft() && t.server == *srv && t.id.as_str() == root)
+            || indices
+                .iter()
+                .filter_map(|&i| tabs_ref.get(i))
+                .any(|t| !t.is_draft() && t.server == *srv && t.id.as_str() == root)
+    });
+    let routed_on_shelf = routed_tab_present
+        && routed_session.is_some_and(|(srv, root)| s.inbox_on_shelf(srv, root));
     let tab_drag = &*s.gestures.tab_drag;
     let incoming_active = tab_drag_incoming_active(s, tab_drag);
     let drag_moving = matches!(
@@ -408,93 +416,115 @@ fn strip(
     let drag_pressed = matches!(tab_drag.phase(), TabDragPhase::Pressed { .. })
         || matches!(tab_drag.group_phase(), TabGroupDragPhase::Pressed { .. });
     let dragging_any = drag_moving || drag_pressed;
-    let (nav_ids_ver, order_ver) = {
-        use std::hash::{Hash, Hasher};
-        let mut h_ids = std::hash::DefaultHasher::new();
-        nav_ids.hash(&mut h_ids);
-        let mut h_ord = std::hash::DefaultHasher::new();
-        indices.hash(&mut h_ord);
-        (h_ids.finish(), h_ord.finish())
-    };
-    let ctx = StripCtx {
-        pal_key: (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
-        icons_ver: (
-            rune::Tracked::id(&s.appearance_state.icons),
-            rune::Tracked::version(&s.appearance_state.icons),
-        ),
-        scale_bits: session_view::scroller::device_scale().to_bits(),
-        locale_id: opencode_i18n::locale().id(),
-        vertical,
-        count: tabs.len(),
-        breaks_len: sections.breaks.len(),
-        viewport_bits: viewport.map(f32::to_bits),
-        width_lock_bits: tab_drag.width_lock.map(f32::to_bits),
-        nav_ids_ver,
-        order_ver,
-        active_index,
-        menu_on: menus.on.as_ref(),
-        dragging_idx: tab_drag.dragging(),
-        // Treat `drag_active` as true only once dragging actually moves (`Dragging`/`Dropping` or
-        // incoming cross-window drag), not during initial `Pressed` on an ordinary mouse click.
-        drag_active: drag_moving,
-        switching: s.switching_layout(),
-        spring: s.switch_spring(),
-        routed_session,
-        show_hints,
-        sel_on,
-        sel_mod,
-        sel_active,
-        can_tear: s.can_tear(),
-        touch_controls: session_view::style::touch_controls(),
-        hover_none: session_view::style::hover_none(),
-    };
-    let can_memo_strip = !dragging_any
-        && sections.breaks.is_empty()
-        && !tabs.iter().any(|t| menus.renames(&target(s, t)));
-    // Only precompute `TabMeta` across all tabs when strip memoization runs (where `strip_memo_ver`
-    // already visits every tab); when dragging, renaming, or grouped, keep offscreen metadata lazy
-    // per visible tab inside `lazy_tabs`.
-    let metas: Option<Vec<TabMeta<'_>>> = can_memo_strip.then(|| {
-        tabs.iter()
-            .zip(nav_ids.iter())
-            .map(|(t, uid)| compute_tab_meta(s, t, uid, ctx))
-            .collect()
+    let renaming_any = menus.renaming().is_some_and(|ren| {
+        ren.spot == Spot::Tab
+            && indices.iter().filter_map(|&i| tabs_ref.get(i)).any(|t| t.id == ren.id && t.server == ren.server)
     });
-    let strip_ver = metas.as_deref().map(|all| {
-        strip_memo_ver(
-            s,
-            key,
-            vertical,
-            track_layout,
-            viewport,
-            trailing.is_some(),
-            indices,
-            &tabs,
-            &nav_ids,
-            all,
-            shortcuts.as_deref(),
-            &sections.bare,
-            &sections.labels,
-            hide_avatars,
-            sel_active,
-            previewed,
-            ctx,
+    let can_memo_strip = !dragging_any && sections.breaks.is_empty() && !renaming_any;
+    let pal_key = (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp());
+    let icons_ver = cache::cell_ver(&s.appearance_state.icons);
+    let scale_bits = session_view::scroller::device_scale().to_bits();
+    let locale_id = opencode_i18n::locale().id();
+    let viewport_bits = viewport.map(f32::to_bits);
+    let width_lock_bits = tab_drag.width_lock.map(f32::to_bits);
+    let switching = s.switching_layout();
+    let spring = s.switch_spring();
+    let can_tear = s.can_tear();
+    let touch_controls = session_view::style::touch_controls();
+    let hover_none = session_view::style::hover_none();
+    let has_trailing = trailing.is_some();
+    let keymap_ver = has_trailing.then(crate::keymap::overrides::version);
+    let has_labels = vertical && sections.labels.iter().any(|l| l.as_deref().is_some_and(|x| !x.is_empty()));
+    let sidebar_w_bits = has_labels.then(|| {
+        match *s.gestures.sidebar_drag {
+            super::sidebar::Resize::Dragging(from) => from,
+            _ => *s.sidebar_w,
+        }
+        .to_bits()
+    });
+    let menu_owner_idx = menus.on.as_ref().filter(|m| m.spot == Spot::Tab).and_then(|on| {
+        indices.iter().filter_map(|&i| tabs_ref.get(i)).position(|t| t.id == on.id && t.server == on.server)
+    });
+    let gate = can_memo_strip.then(|| {
+        cache::gate_key(
+            s, tabs_ver, menu_owner_idx, routed_on_shelf, settings_open, vertical, track_layout,
+            viewport_bits, has_trailing, keymap_ver, width_lock_bits, sidebar_w_bits, pal_key,
+            icons_ver, scale_bits, locale_id, active_index, switching, spring, show_hints, sel_on,
+            sel_mod, sel_active, hide_avatars, can_tear, touch_controls, hover_none,
         )
     });
+    let cached = cache::lookup(
+        tabs_cell, key, tabs_ver, indices, gate, &sections.bare, &sections.labels, previewed, shortcuts.as_deref(),
+    );
+    let mut tabs_opt: Option<Vec<&crate::tabs::Tab>> = None;
+    let (nav_ids, nav_ids_ver, order_ver, cached_strip_ver, ids_from_cache) = match cached {
+        Some(hit) => (hit.nav_ids, hit.nav_ids_ver, hit.order_ver, hit.strip_ver, true),
+        None => {
+            use std::hash::{Hash, Hasher};
+            let tabs: Vec<&crate::tabs::Tab> = indices.iter().filter_map(|&i| tabs_ref.get(i)).collect();
+            let ids: std::rc::Rc<[String]> = tabs.iter().map(|t| t.uid()).collect();
+            let mut h_ids = std::hash::DefaultHasher::new();
+            ids.hash(&mut h_ids);
+            let mut h_ord = std::hash::DefaultHasher::new();
+            indices.hash(&mut h_ord);
+            tabs_opt = Some(tabs);
+            (ids, h_ids.finish(), h_ord.finish(), None, false)
+        }
+    };
+    let break_plan = sections.breaks.take_meta().map(|meta| slot::BreakPlan::new(tabs_len, vertical, meta));
+    let ctx = StripCtx {
+        pal_key, icons_ver, scale_bits, locale_id, vertical, count: tabs_len,
+        viewport_bits, width_lock_bits, nav_ids_ver,
+        order_ver, active_index, menu_on: menus.on.as_ref(), dragging_idx: tab_drag.dragging(),
+        // Treat `drag_active` as true only once dragging actually moves (`Dragging`/`Dropping` or
+        // incoming cross-window drag), while passing `drag_pressed` separately so `slot_ver`
+        // invalidates when Rune's `tab_strip` switches motion springs between `REFLOW` and `SNAP`.
+        drag_active: drag_moving, drag_pressed, switching, spring, routed_session, routed_on_shelf, show_hints,
+        sel_on, sel_mod, sel_active, can_tear, touch_controls, hover_none,
+    };
+    let (metas, strip_ver) = if let Some(ver) = cached_strip_ver {
+        cache::subscribe_hit(s, tabs_len);
+        (None, Some(ver))
+    } else {
+        // Only precompute `TabMeta` across all tabs when strip memoization runs (where
+        // `strip_memo_ver` already visits every tab); when dragging, renaming, or grouped, keep
+        // offscreen metadata lazy per visible tab inside `lazy_tabs`.
+        let metas = can_memo_strip.then(|| {
+            let tabs = tabs_opt.get_or_insert_with(|| indices.iter().filter_map(|&i| tabs_ref.get(i)).collect());
+            let marks_snap = s.marks_snapshot();
+            tabs.iter().map(|&t| compute_tab_meta(s, t, t.uid_str(), ctx, Some(&marks_snap))).collect::<Vec<_>>()
+        });
+        let ver = metas.as_deref().map(|all| {
+            let tabs = tabs_opt.as_deref().expect("tabs populated with metas");
+            strip_memo_ver(
+                key, vertical, track_layout, viewport, has_trailing, keymap_ver, sidebar_w_bits,
+                indices, tabs, all, shortcuts.as_deref(), &sections.bare, &sections.labels,
+                hide_avatars, sel_active, previewed, ctx,
+            )
+        });
+        if !ids_from_cache || ver.is_some() {
+            cache::store(
+                tabs_cell, key, tabs_ver, indices, &nav_ids, nav_ids_ver, order_ver,
+                ids_from_cache, gate, ver, &sections.bare, &sections.labels, previewed, shortcuts.as_deref(),
+            );
+        }
+        (metas, ver)
+    };
     let build = move || {
+        let tabs = tabs_opt.unwrap_or_else(|| indices.iter().filter_map(|&i| tabs_ref.get(i)).collect());
         let slots = tabs
             .iter()
-            .zip(nav_ids.iter())
             .enumerate()
-            .map(|(idx, (t, uid))| {
+            .map(|(idx, t)| {
+                let uid = t.uid_str();
                 let keep = banded && match metas.as_deref() {
-                    Some(all) => menus.on.as_ref() == Some(&all[idx].target) || previewed == Some(uid.as_str()),
+                    Some(all) => all[idx].menu_open || previewed == Some(uid),
                     None => {
-                        let tgt = target(s, t);
-                        menus.on.as_ref() == Some(&tgt) || menus.renames(&tgt) || previewed == Some(uid.as_str())
+                        let on = menus.on.as_ref().is_some_and(|m| m.spot == Spot::Tab && m.id == t.id && m.server == t.server);
+                        on || (renaming_any && menus.renames(&target(s, t))) || previewed == Some(uid)
                     }
                 };
-                TabSlot { id: uid.as_str().into(), pinned: false, two_line: false, keep }
+                TabSlot { id: uid.into(), pinned: false, two_line: false, keep }
             })
             .collect();
         let order: std::rc::Rc<[usize]> = indices.into();
@@ -502,6 +532,7 @@ fn strip(
         let bare = sections.bare;
         let labels = sections.labels;
         let nav_ids_for_tabs = std::rc::Rc::clone(&nav_ids);
+        let lazy_marks = metas.is_none().then(|| s.marks_snapshot());
         let mut strip = TabStrip::new(key, orientation)
             .words(tab_words())
             .lazy_tabs(slots, move |index| {
@@ -512,7 +543,7 @@ fn strip(
                 let meta = match metas.as_deref() {
                     Some(all) => &all[index],
                     None => {
-                        computed = compute_tab_meta(s, tabs[index], &nav_ids_for_tabs[index], ctx);
+                        computed = compute_tab_meta(s, tabs[index], &nav_ids_for_tabs[index], ctx, lazy_marks.as_ref());
                         &computed
                     }
                 };
@@ -529,10 +560,11 @@ fn strip(
                     hide_avatars || bare.get(index).copied().unwrap_or(false),
                     label,
                     shortcuts.as_deref().and_then(|v| v[index]),
+                    break_plan.as_ref().map(|bp| bp.for_tab(index)),
                     ctx,
                 )
             })
-            .active(current.as_deref())
+            .active(current)
             .viewport_width(viewport)
             .fill(p.bg_deep)
             .close_icon(&ic::XMARK_SMALL)
@@ -714,15 +746,28 @@ pub(crate) fn tab_words() -> rune_kit::shell::TabWords {
     }
 }
 
-/// Desktop's tab mark (`tab-nav.tsx`'s `status`): busy while the family runs, then nothing on
-/// the open tab, then attention, then the unread dot, red when the run failed.
-pub(crate) fn status(s: &App, t: &crate::tabs::Tab) -> Option<TabItemStatus> {
-    let mark = if t.is_draft() { s.tab_status(&t.id) } else { s.tab_status_of(t) };
-    Some(match mark? {
+fn map_tab_status(mark: TabStatus) -> TabItemStatus {
+    match mark {
         TabStatus::Busy => TabItemStatus::Busy,
         TabStatus::Attention => TabItemStatus::Attention,
         TabStatus::Unread => TabItemStatus::Unread,
         TabStatus::Failed => TabItemStatus::Failed,
-    })
+    }
+}
+
+fn status_with(
+    s: &App,
+    t: &crate::tabs::Tab,
+    snap: &crate::session::meta::status::MarksSnapshot<'_>,
+) -> Option<TabItemStatus> {
+    let mark = if t.is_draft() { s.tab_status_with(&t.id, snap) } else { s.tab_status_of_with(t, snap) };
+    mark.map(map_tab_status)
+}
+
+/// Desktop's tab mark (`tab-nav.tsx`'s `status`): busy while the family runs, then nothing on
+/// the open tab, then attention, then the unread dot, red when the run failed.
+pub(crate) fn status(s: &App, t: &crate::tabs::Tab) -> Option<TabItemStatus> {
+    let mark = if t.is_draft() { s.tab_status(&t.id) } else { s.tab_status_of(t) };
+    mark.map(map_tab_status)
 }
 

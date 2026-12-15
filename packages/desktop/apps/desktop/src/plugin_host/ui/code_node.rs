@@ -79,6 +79,7 @@ impl SnippetCache {
         self.map.len() != before
     }
 
+    #[cfg(feature = "perf-monitor")]
     fn estimated_bytes(&self) -> usize {
         if self.map.is_empty() && self.map.capacity() == 0 && self.order.capacity() == 0 {
             return 0;
@@ -144,6 +145,7 @@ pub(crate) fn trim_cache(clear_all: bool) -> bool {
 }
 
 /// Approximate UI-thread heap bytes retained by the `ui.code` highlight cache.
+#[cfg(feature = "perf-monitor")]
 pub(crate) fn estimated_bytes() -> usize {
     CACHE
         .try_with(|c| c.try_borrow().map_or(0, |cache| cache.estimated_bytes()))

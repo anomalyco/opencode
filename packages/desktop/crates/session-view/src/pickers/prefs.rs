@@ -186,4 +186,39 @@ impl ModelPrefs {
         }
         write(obj.to_string());
     }
+
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        let mut total = self
+            .favorites
+            .capacity()
+            .saturating_mul(size_of::<String>())
+            .saturating_add(self.recent.capacity().saturating_mul(size_of::<String>()))
+            .saturating_add(self.user.capacity().saturating_mul(size_of::<(String, bool)>()))
+            .saturating_add(
+                self.variants
+                    .len()
+                    .saturating_mul(size_of::<(String, String)>().saturating_mul(2)),
+            )
+            .saturating_add(
+                self.speeds
+                    .len()
+                    .saturating_mul(size_of::<(String, String)>().saturating_mul(2)),
+            );
+        for s in &self.favorites {
+            total = total.saturating_add(s.capacity());
+        }
+        for s in &self.recent {
+            total = total.saturating_add(s.capacity());
+        }
+        for (k, _) in &self.user {
+            total = total.saturating_add(k.capacity());
+        }
+        for (k, v) in &self.variants {
+            total = total.saturating_add(k.capacity()).saturating_add(v.capacity());
+        }
+        for (k, v) in &self.speeds {
+            total = total.saturating_add(k.capacity()).saturating_add(v.capacity());
+        }
+        total
+    }
 }

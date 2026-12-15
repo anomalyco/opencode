@@ -143,7 +143,7 @@ fn view_inner(
             if let Some(tid) = entry.and_then(PdfPreviewEntry::tab_id)
                 && app.workspace_panes.browser.host.tab(tid).is_some()
             {
-                let panel_sc = app.plugins.panel_scale.get();
+                let panel_sc = rune::Tracked::untracked(&app.plugins).panel_scale.get();
                 let scale = if panel_sc > 1.001 { panel_sc } else { crate::windows::view_scale(app) };
                 let zoom = app.effective_zoom();
                 return app

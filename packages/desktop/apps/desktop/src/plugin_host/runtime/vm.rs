@@ -161,7 +161,7 @@ fn start(ctx: &mut HostCtx<'_>, module: Val, vm: u64, kind: Kind) -> JsResult<()
 /// `rune_psychoscript::Inner::swap`.
 fn fire_reload_disposing(old_vm: u64, half: &Rc<Half>) {
     let old_fire = half.fire.borrow().get(&old_vm).cloned();
-    let old_sig = half.signals.borrow().get(&(old_vm, "ctx.Disposing".to_owned())).cloned();
+    let old_sig = half.signal(old_vm, "ctx.Disposing");
     let (Some(old_fire), Some(old_sig)) = (old_fire, old_sig) else { return };
     let reason = opencode_plugin_spec::DisposeReason::Reload.as_str();
     let fired_window = cx::with_app(|app| {

@@ -4,8 +4,14 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
+use serde::de::MapAccess;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use crate::json::lenient::{
+    DataList, KeyStr, SeqItem, StrictIgnored, StrictLenientStr, StrictLenientString,
+    StrictLenientU64, strict_map,
+};
 
 /// Storage scope of an environment secret (`EnvSecret.Scope`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -121,6 +127,110 @@ pub fn parse_secret_summaries(v: &Value) -> Vec<EnvSecretSummary> {
     let list = v.get("data").and_then(Value::as_array).or_else(|| v.as_array());
     list.into_iter().flatten().filter_map(parse_secret_summary).collect()
 }
+
+impl EnvSecretSummary {
+    /// Streams `GET /api/experimental/secret` JSON bytes (`{ "data": [...] }` or `[...]`)
+    /// directly into [`EnvSecretSummary`] entries without building a `serde_json::Value` DOM.
+    pub fn parse_summaries_bytes(bytes: &[u8]) -> Result<Vec<Self>, String> {
+        crate::json::from_slice::<DataList<WireSecret>>(bytes)
+            .map(|r| r.0)
+            .map_err(|e| e.to_string())
+    }
+}
+
+#[derive(Default)]
+struct WireSecretFields {
+    id: Option<String>,
+    name: Option<String>,
+    scope: Option<EnvSecretScope>,
+    project_id: Option<String>,
+    time_created: Option<u64>,
+    time_updated: Option<u64>,
+}
+
+impl WireSecretFields {
+    fn into_summary(self) -> Option<EnvSecretSummary> {
+        let id = self.id.as_deref().unwrap_or("").trim();
+        let name = self.name.as_deref().unwrap_or("").trim();
+        let scope = self.scope?;
+        if id.is_empty() || name.is_empty() {
+            return None;
+        }
+        let project_id = self
+            .project_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let time_created = self.time_created.unwrap_or(0);
+        let time_updated = self.time_updated.unwrap_or(time_created);
+        Some(EnvSecretSummary {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            scope,
+            project_id,
+            time_created,
+            time_updated,
+        })
+    }
+}
+
+fn fill_secret_field<'de, A: MapAccess<'de>>(
+    key: &str,
+    map: &mut A,
+    out: &mut WireSecretFields,
+) -> Result<(), A::Error> {
+    match key {
+        "id" => out.id = map.next_value::<StrictLenientString>()?.0,
+        "name" => out.name = map.next_value::<StrictLenientString>()?.0,
+        "scope" => {
+            out.scope = map
+                .next_value::<StrictLenientStr<'de>>()?
+                .0
+                .as_deref()
+                .and_then(EnvSecretScope::parse);
+        }
+        "projectID" => out.project_id = map.next_value::<StrictLenientString>()?.0,
+        "timeCreated" => out.time_created = map.next_value::<StrictLenientU64>()?.0,
+        "timeUpdated" => out.time_updated = map.next_value::<StrictLenientU64>()?.0,
+        _ => {
+            map.next_value::<StrictIgnored>()?;
+        }
+    }
+    Ok(())
+}
+
+struct WireSecretObj(Option<WireSecretFields>);
+
+strict_map!('de, WireSecretObj, WireSecretObj(None), |map| {
+    let mut out = WireSecretFields::default();
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        fill_secret_field(&k, &mut map, &mut out)?;
+    }
+    Ok(WireSecretObj(Some(out)))
+});
+
+struct WireSecret(Option<EnvSecretSummary>);
+
+impl SeqItem for WireSecret {
+    type Out = EnvSecretSummary;
+    fn into_out(self) -> Option<Self::Out> {
+        self.0
+    }
+}
+
+strict_map!('de, WireSecret, WireSecret(None), |map| {
+    let mut data: Option<WireSecretFields> = None;
+    let mut flat = WireSecretFields::default();
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        if &*k == "data" {
+            data = map.next_value::<WireSecretObj>()?.0;
+        } else {
+            fill_secret_field(&k, &mut map, &mut flat)?;
+        }
+    }
+    Ok(WireSecret(data.unwrap_or(flat).into_summary()))
+});
 
 /// Parses `metadata.secrets` (`[{ name, scope }]`) from a user message or inbox payload.
 pub fn parse_attached_secrets(metadata: &Value) -> Vec<AttachedSecret> {

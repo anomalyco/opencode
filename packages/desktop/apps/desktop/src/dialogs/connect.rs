@@ -15,11 +15,13 @@ pub(crate) static CONNECT: Slot<Connect> = Slot::new();
 static CATALOGS: Slot<Catalogs> = Slot::new();
 
 /// Approximate heap bytes cached in this window's Connect `Catalogs` slot (untracked).
+#[cfg(feature = "perf-monitor")]
 pub(crate) fn catalogs_estimated_bytes(app: &App) -> usize {
     app.kernel.slots.try_untracked(&CATALOGS).map_or(0, Catalogs::estimated_bytes)
 }
 
 fn pick_model(s: &mut App, scope: String, key: &str, provider: String, id: String, variant: String) {
+    crate::model_prefs::ensure_loaded(s);
     let mut selection = s.selection();
     selection.model = opencode_kit::model::ModelRef { id, provider, variant };
     s.composer_ext.pickers.prefs.picked(key);
@@ -68,6 +70,7 @@ fn open_connected_draft(s: &mut App, dir: Option<String>, key: &str, model: open
         // broken empty-directory draft or clobber a local session's model; ask for the server
         // directory, stay on Home, and remember the picked model for the next draft.
         crate::start_location::ask(s);
+        crate::model_prefs::ensure_loaded(s);
         s.composer_ext.pickers.prefs.picked(key);
         if s.kernel.slots.get(&crate::projects::HOME_STATE).last_project.as_ref().is_some_and(|(k, _)| *k != server) {
             s.kernel.slots.get_mut(&crate::projects::HOME_STATE).last_project = None;
@@ -190,10 +193,13 @@ impl ConnectHost for App {
     fn try_apply_cached_picker_list(&mut self, list: PickerList, content_id: u64) -> bool {
         match list {
             PickerList::Providers => self.composer_ext.pickers.try_apply_cached_providers(content_id),
+            PickerList::Config => {
+                crate::plugin_host::services::app_meta::has_config_content_id(content_id)
+                    && self.composer_ext.pickers.try_apply_cached_config(content_id)
+            }
             PickerList::Models => self.composer_ext.pickers.try_apply_cached_models(content_id),
             PickerList::Agents => self.composer_ext.pickers.try_apply_cached_agents(content_id),
-            // Config always feeds `app_meta::update_from_config(value)`.
-            PickerList::Config | PickerList::Integrations => false,
+            PickerList::Integrations => false,
         }
     }
 
@@ -202,7 +208,7 @@ impl ConnectHost for App {
             PickerList::Providers => self.composer_ext.pickers.apply_cached_providers(content_id, value),
             PickerList::Config => {
                 self.composer_ext.pickers.apply_cached_config(content_id, value);
-                crate::plugin_host::services::app_meta::update_from_config(value);
+                crate::plugin_host::services::app_meta::update_from_config_cached(content_id, value);
             }
             PickerList::Models => self.composer_ext.pickers.apply_cached_models(content_id, value),
             PickerList::Agents => self.composer_ext.pickers.apply_cached_agents(content_id, value),
@@ -210,8 +216,32 @@ impl ConnectHost for App {
         }
     }
 
+    fn apply_picker_list_str(&mut self, list: PickerList, content_id: u64, raw: &str) {
+        match list {
+            PickerList::Providers => self.composer_ext.pickers.apply_cached_providers_str(content_id, raw),
+            PickerList::Config => {
+                self.composer_ext.pickers.apply_cached_config_str(content_id, raw);
+                crate::plugin_host::services::app_meta::update_from_config_str(content_id, raw);
+            }
+            PickerList::Models => self.composer_ext.pickers.apply_cached_models_str(content_id, raw),
+            PickerList::Agents => self.composer_ext.pickers.apply_cached_agents_str(content_id, raw),
+            PickerList::Integrations => {}
+        }
+    }
+
+    fn has_config_content_id(&self, content_id: u64) -> bool {
+        crate::plugin_host::services::app_meta::has_config_content_id(content_id)
+    }
+
+    fn sync_config_options_str(&mut self, content_id: u64, raw: &str) {
+        crate::plugin_host::services::app_meta::update_from_config_str(content_id, raw);
+    }
+
     fn finish_picker_batch(&mut self) { self.composer_ext.pickers.sync_model_groups(); }
-    fn reveal_models(&mut self, keys: &[String]) { self.composer_ext.pickers.prefs.set_visibility(keys.iter().map(String::as_str), true); }
+    fn reveal_models(&mut self, keys: &[String]) {
+        crate::model_prefs::ensure_loaded(self);
+        self.composer_ext.pickers.prefs.set_visibility(keys.iter().map(String::as_str), true);
+    }
 
     fn apply_connected_model(&mut self, key: &str, variant: Option<&str>, scope: Option<&str>, tx: &mut Tx) {
         let Some(m) = self.composer_ext.pickers.catalog.models.iter().find(|m| m.key.as_ref() == key).cloned() else { return };
@@ -287,7 +317,7 @@ impl App {
     }
 
     /// Puts a scene's integrations and providers in the server's default slot, as a sync would.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
     pub(crate) fn seed_catalogs(&mut self, integrations: Vec<Integration>, providers: Vec<ProviderInfo>) { seed_catalogs(self, integrations, providers); }
     /// Reads `dir`'s integrations, providers, and model list again.
     pub(crate) fn sync_catalogs(&mut self, dir: Option<String>) { sync_catalogs(self, dir); }

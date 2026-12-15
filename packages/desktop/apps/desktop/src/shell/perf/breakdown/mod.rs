@@ -106,6 +106,8 @@ pub(super) fn collect(app: &App, now: Instant, has_rune_rewind: bool) -> Breakdo
     push("app.servers.search", srv.search);
     push("app.servers.inboxes", srv.inboxes);
     push("app.servers.stream_backlog", srv.stream_backlog);
+    push("app.servers.recent_page", srv.recent_page);
+    push("app.servers.runtime_state", srv.runtime_state);
     let picker_catalogs = srv.pickers;
 
     // Rune already charges the shared decoded mip chains to rune.image.caches.
@@ -171,8 +173,7 @@ pub(super) fn collect(app: &App, now: Instant, has_rune_rewind: bool) -> Breakdo
     push("app.context_windows", Tracked::untracked(&app.context_windows).estimated_bytes_dedup(&mut seen_bytes));
     push("app.find", slots.try_untracked(&crate::find::FIND).map_or(0, |f| f.estimated_bytes()));
     if let Some(nav) = slots.try_untracked(&crate::shell::navigation::NEW_NAV) {
-        let nav_bytes = nav.session_cache.try_borrow().map_or(0, |cache| cache.estimated_bytes(&mut seen_bytes));
-        push("app.navigation", nav_bytes);
+        push("app.navigation", nav.estimated_bytes(&mut seen_bytes));
     }
 
     let connect_catalogs = picker_catalogs
@@ -202,6 +203,8 @@ struct ServerBreakdown {
     search: usize,
     inboxes: usize,
     stream_backlog: usize,
+    recent_page: usize,
+    runtime_state: usize,
     diagnostics: ExportDiagnostics,
 }
 
@@ -238,6 +241,16 @@ fn collect_servers(app: &App, now: Instant, seen_bytes: &mut HashSet<usize>) -> 
     let mut stream_backlog = active_link
         .stream_backlog_bytes(seen_bytes)
         .saturating_add(crate::incoming::backlog_bytes(app, seen_bytes));
+    let mut recent_page = Tracked::untracked(&app.recent_page).estimated_bytes(seen_bytes);
+    let live_pending = Tracked::untracked(&app.pending);
+    let mut runtime_state = caches::server_runtime_state_bytes(
+        Tracked::untracked(&app.running),
+        Tracked::untracked(&app.stops),
+        Tracked::untracked(&app.requests),
+        (live_pending.as_slice(), live_pending.capacity()),
+        Tracked::untracked(&app.unsent),
+        seen_bytes,
+    );
 
     app.checkout.for_each_parked(|link, parked_pages, parked_pickers, branches| {
         pickers = pickers.saturating_add(parked_pickers.estimated_bytes(&mut seen_pickers));
@@ -245,32 +258,31 @@ fn collect_servers(app: &App, now: Instant, seen_bytes: &mut HashSet<usize>) -> 
         let peer_unique = link.peer_id().is_none_or(|id| seen_peers.insert(id));
         if peer_unique {
             stream_backlog = stream_backlog.saturating_add(link.stream_backlog_bytes(seen_bytes));
+            let (p_proj_cap, p_sess_cap) = link.parked_vec_capacities().unwrap_or((0, 0));
             let _ = link.with_home_data(
                 |parked_projects, parked_sessions, parked_transcripts, parked_inboxes, parked_search| {
-                    projects = projects.saturating_add(projects_bytes(parked_projects, parked_projects.len(), seen_bytes));
-                    let parked = sessions_bytes(parked_sessions, parked_sessions.len(), seen_bytes);
-                    sessions = sessions.saturating_add(parked);
+                    let proj_slots = p_proj_cap.max(parked_projects.len());
+                    let sess_slots = p_sess_cap.max(parked_sessions.len());
+                    projects = projects.saturating_add(projects_bytes(parked_projects, proj_slots, seen_bytes));
+                    sessions = sessions.saturating_add(sessions_bytes(parked_sessions, sess_slots, seen_bytes));
                     transcript_acc.walk_parked_transcripts(parked_transcripts, seen_bytes);
                     inboxes = inboxes.saturating_add(inboxes_bytes(parked_inboxes, seen_bytes));
                     search = search.saturating_add(parked_search.estimated_bytes());
                 },
             );
+            let _ = link.with_breakdown_extra(|p_recent, p_edits, p_run, p_stops, p_req, p_pend, p_unsent| {
+                transcript_acc.add_overhead(p_edits.estimated_bytes());
+                recent_page = recent_page.saturating_add(p_recent.estimated_bytes(seen_bytes));
+                runtime_state = runtime_state.saturating_add(caches::server_runtime_state_bytes(p_run, p_stops, p_req, p_pend, p_unsent, seen_bytes));
+            });
         }
         pages = pages.saturating_add(pages_bytes(parked_pages, &mut transcript_acc, seen_bytes));
     });
 
     let (transcripts, diagnostics) = transcript_acc.finish(timing);
     ServerBreakdown {
-        transcripts,
-        pages,
-        sessions,
-        projects,
-        parked_branches,
-        pickers,
-        search,
-        inboxes,
-        stream_backlog,
-        diagnostics,
+        transcripts, pages, sessions, projects, parked_branches, pickers, search, inboxes,
+        stream_backlog, recent_page, runtime_state, diagnostics,
     }
 }
 
@@ -646,9 +658,13 @@ pub(super) fn sat_sum(bytes: impl Iterator<Item = usize>) -> usize {
     bytes.fold(0, usize::saturating_add)
 }
 
-/// Hash-table bytes for `cap` buckets of `(K, V)` plus one control byte each.
+/// Approximate heap allocation of a `hashbrown` table with `cap` usable entries
+/// (`buckets = ceil(cap * 8 / 7)` power-of-two slots of `(K, V)` + 1 control byte + 16 B SIMD tail).
+#[inline]
 pub(super) fn table_bytes<K, V>(cap: usize) -> usize {
-    cap.saturating_mul(size_of::<K>() + size_of::<V>() + 1)
+    if cap == 0 { return 0; }
+    let raw = cap.saturating_mul(8).saturating_add(6).saturating_div(7).max(4);
+    raw.checked_next_power_of_two().unwrap_or(raw).saturating_mul(size_of::<(K, V)>().saturating_add(1)).saturating_add(16)
 }
 
 /// Table bytes plus owned key capacity for a `String`-keyed map.

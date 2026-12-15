@@ -146,6 +146,14 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
         "".into()
     }
 
+    /// The store a reply's Markdown images get their pictures from, lent to rendered Markdown
+    /// files so their images show as a reply's do; `None` shows each image's alt text. Reading
+    /// it subscribes the caller to the store, so a view that draws images builds again as
+    /// pictures land and decode.
+    fn markdown_pictures(&self) -> Option<crate::markdown::Pictures> {
+        None
+    }
+
     /// Live OpenCode server handle when connected, or `None` in fixture mode.
     fn live_server(&self) -> Option<&Server>;
     /// Fixture JSON root used when [`Self::live_server`] is `None`.

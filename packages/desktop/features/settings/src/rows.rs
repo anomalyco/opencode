@@ -35,6 +35,7 @@ pub fn settings_card<'a, K: AsRef<str>, D: AsRef<str>>(p: &Pal, key: &str, items
 /// `[data-component="settings-list"]`: a `layer-01` card with 8 pt corners, 20 pt in from each
 /// side and a 0.5 pt `border-muted` ring inside; its rows split by `settings-row`'s 0.5 px
 /// `border-base` bottom border, which takes a device pixel.
+#[inline(never)]
 pub fn list(p: &Pal, key: &str, rows: Vec<El>) -> El {
     let n = rows.len();
     rows.into_iter().enumerate().fold(
@@ -85,6 +86,7 @@ pub fn setting_with(p: &Pal, key: &str, title: &str, about: El, control: El, cen
     setting_row(p, key, title, Some(about), control, centred)
 }
 
+#[inline(never)]
 fn setting_row(p: &Pal, key: &str, title: &str, about: Option<El>, control: El, centred: bool) -> El {
     let heading = text(title.to_owned()).key("title").font(ROW_TITLE).color(p.text).wrap();
     let copy = col().grow(1.0).shrink().min_w(0.0).gap(4.0).child(heading).children(about.map(|a| a.key("about")));
@@ -104,14 +106,18 @@ pub fn about(p: &Pal, words: &str) -> El {
     text(words.to_owned()).font(BODY).color(p.muted)
 }
 
-/// `a.settings-link`: accent, its hover ink under the pointer, opening `url`.
-pub fn link<H: SettingsHost + 'static>(p: &Pal, key: &str, words: &str, url: &'static str) -> El {
+#[inline(never)]
+fn link_face(p: &Pal, key: &str, words: &str, url: &'static str) -> El {
     text(words.to_owned())
         .key(key.to_owned())
         .font(BODY)
         .color(p.accent)
         .link(rune::Link::new(0..words.len(), url).role("link").label(words.to_owned()).hover(rune::LinkPaint::new().color(p.accent_hover)))
-        .on_link(|s: &mut H, href: &str, tx: &mut Tx| open_external(s, href, tx))
+}
+
+/// `a.settings-link`: accent, its hover ink under the pointer, opening `url`.
+pub fn link<H: SettingsHost + 'static>(p: &Pal, key: &str, words: &str, url: &'static str) -> El {
+    link_face(p, key, words, url).on_link(|s: &mut H, href: &str, tx: &mut Tx| open_external(s, href, tx))
 }
 
 pub(crate) fn open_external(host: &mut dyn SettingsHost, url: &str, tx: &mut Tx) {
@@ -153,8 +159,8 @@ pub(crate) fn ui_direction() -> Direction {
     }
 }
 
-/// Top-end 20×20 dialog close button shared by Settings modal dialogs.
-pub(crate) fn dialog_close_button<H: SettingsHost + 'static>(p: &Pal, key: &'static str, press: impl Fn(&mut H, &mut Tx) + 'static) -> El {
+#[inline(never)]
+fn dialog_close_button_face(p: &Pal, key: &'static str) -> El {
     el().key(key)
         .role("button")
         .label_static(t!("common.close"))
@@ -166,15 +172,16 @@ pub(crate) fn dialog_close_button<H: SettingsHost + 'static>(p: &Pal, key: &'sta
         .focus_default(p)
         .hover(p.hover)
         .press(p.pressed)
-        .on_press(press)
         .child(icon(&widgets::DIALOG_CLOSE, 16.0).color(p.icon_muted))
 }
 
-/// Collapsible section trigger with leading filled triangle, title, and count pill
-/// (used by Projects' "Other projects" and Project Extensions' "Shared with all projects").
-pub(crate) fn count_fold_trigger<H: SettingsHost + 'static>(
-    p: &Pal, key: &'static str, title: &'static str, count: usize, open: bool, press: fn(&mut dyn SettingsHost, &mut Tx),
-) -> El {
+/// Top-end 20×20 dialog close button shared by Settings modal dialogs.
+pub(crate) fn dialog_close_button<H: SettingsHost + 'static>(p: &Pal, key: &'static str, press: impl Fn(&mut H, &mut Tx) + 'static) -> El {
+    dialog_close_button_face(p, key).on_press(press)
+}
+
+#[inline(never)]
+fn count_fold_trigger_face(p: &Pal, key: &'static str, title: &'static str, count: usize, open: bool) -> El {
     const COUNT: TextStyle = TextStyle::new(11.0, 530.0).lh(16.0);
     let turn = if open { 0.0 } else { -std::f32::consts::FRAC_PI_2 };
     let triangle = el().size(20.0, 20.0).center().child(opencode_ui::style::turn_icon(icon(&ic::FILL_TRIANGLE_DOWN, 16.0).color(p.icon_muted), turn).mirror_in_rtl());
@@ -194,17 +201,22 @@ pub(crate) fn count_fold_trigger<H: SettingsHost + 'static>(
         .self_start()
         .focus_default(p)
         .hover(p.layer2)
-        .on_press(move |s: &mut H, tx: &mut Tx| press(s, tx))
         .child(triangle)
         .child(name)
 }
 
-/// Square `⋯` ("More options") popup menu trigger button (`size × size`).
-pub(crate) fn dots_menu_button<H: SettingsHost + PopupHost + 'static>(
-    p: &Pal, anchor: String, size: f32, open: bool, on_open: impl Fn(&mut H, &mut Tx) + 'static,
+/// Collapsible section trigger with leading filled triangle, title, and count pill
+/// (used by Projects' "Other projects" and Project Extensions' "Shared with all projects").
+pub(crate) fn count_fold_trigger<H: SettingsHost + 'static>(
+    p: &Pal, key: &'static str, title: &'static str, count: usize, open: bool, press: fn(&mut dyn SettingsHost, &mut Tx),
 ) -> El {
+    count_fold_trigger_face(p, key, title, count, open).on_press(move |s: &mut H, tx: &mut Tx| press(s, tx))
+}
+
+#[inline(never)]
+fn dots_menu_button_face(p: &Pal, anchor: &str, size: f32, open: bool) -> El {
     row()
-        .key(anchor.clone())
+        .key(anchor.to_owned())
         .role("button")
         .label_static(t!("common.moreOptions"))
         .expanded(open)
@@ -215,11 +227,22 @@ pub(crate) fn dots_menu_button<H: SettingsHost + PopupHost + 'static>(
         .fill(if open { p.pressed } else { Color::TRANSPARENT })
         .hover(if open { p.pressed } else { p.hover })
         .press(p.pressed)
-        .menu_button(anchor, on_open)
         .child(icon(&ic::OUTLINE_DOTS, 16.0).color(p.icon_muted))
+}
+
+/// Square `⋯` ("More options") popup menu trigger button (`size × size`).
+pub(crate) fn dots_menu_button<H: SettingsHost + PopupHost + 'static>(
+    p: &Pal, anchor: String, size: f32, open: bool, on_open: impl Fn(&mut H, &mut Tx) + 'static,
+) -> El {
+    dots_menu_button_face(p, &anchor, size, open).menu_button(anchor, on_open)
+}
+
+#[inline(never)]
+fn dismiss_scrim_face(key: &'static str) -> El {
+    el().key(key).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).focusable(false).a11y_hidden()
 }
 
 /// Full-viewport invisible dismiss scrim portaled behind Settings floating popovers.
 pub(crate) fn dismiss_scrim<H: SettingsHost + 'static>(key: &'static str, on_press: impl Fn(&mut H, &mut Tx) + 'static) -> El {
-    el().key(key).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).focusable(false).a11y_hidden().on_press(on_press)
+    dismiss_scrim_face(key).on_press(on_press)
 }

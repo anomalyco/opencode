@@ -10,6 +10,7 @@
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use opencode_kit::model::SessionInfo;
 use opencode_kit::servers::ServerKey;
@@ -35,7 +36,7 @@ pub struct SessionsStamp {
 #[derive(Default)]
 pub(crate) struct Cache {
     sessions: Option<Sessions>,
-    items: Option<(ItemsKey, Vec<Item>)>,
+    items: Option<(ItemsKey, Rc<[Item]>)>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -64,12 +65,36 @@ struct Sessions {
 }
 
 #[derive(Clone, PartialEq, Eq)]
+enum FilesKey {
+    Live { query: String, len: usize },
+    Fixture { version: u64, len: usize },
+}
+
+impl FilesKey {
+    fn matches_live(&self, query: &str, len: usize) -> bool {
+        matches!(self, Self::Live { query: q, len: l } if q == query && *l == len)
+    }
+
+    fn matches_fixture(&self, version: u64, len: usize) -> bool {
+        matches!(self, Self::Fixture { version: v, len: l } if *v == version && *l == len)
+    }
+
+    fn estimated_bytes(&self) -> usize {
+        match self {
+            Self::Live { query, .. } => query.capacity(),
+            Self::Fixture { .. } => 0,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
 struct ItemsKey {
     query: String,
     sessions: SessionsKey,
-    /// The file search's answer (its query and length), or the fixture's file count.
-    files: (String, usize),
+    /// The file search's answer (its query and length), or the fixture's version and file count.
+    files: FilesKey,
     catalog: (usize, usize, usize),
+    context_stamp: (u64, u64, u64),
     recent: Vec<String>,
     /// Current prompt attachments `(id, label, detail)` for `@` attachment mentions (`opencode#68157`).
     attachments: Vec<(String, String, String)>,
@@ -136,16 +161,19 @@ pub fn recent_files_from_tabs(strip: &[String], active: Option<&str>) -> Vec<Str
     }
 }
 
-fn sessions_key(host: &dyn MentionsHost) -> SessionsKey {
-    let stamp = host.sessions_stamp();
-    let server = host.server_key();
-    SessionsKey {
-        route: host.active_session_id().map(str::to_owned),
-        directory: host.active_directory(),
-        counts: (host.sessions().len(), host.mentions().found_sessions(&server).len(), stamp.tabs_len),
-        stamp: (stamp.sessions, stamp.projects, stamp.tabs_version),
-        server,
-    }
+fn sessions_key_matches(
+    key: &SessionsKey,
+    server: &ServerKey,
+    route: Option<&str>,
+    directory: &str,
+    counts: (usize, usize, usize),
+    stamp: ((u64, u64), (u64, u64), u64),
+) -> bool {
+    key.server == *server
+        && key.route.as_deref() == route
+        && key.directory == directory
+        && key.counts == counts
+        && key.stamp == stamp
 }
 
 fn build_sessions(host: &dyn MentionsHost, key: SessionsKey) -> Sessions {
@@ -190,24 +218,90 @@ pub fn shown_mention(host: &dyn MentionsHost, key: &str) -> Option<Item> {
     host.mentions().cache.borrow().items.as_ref()?.1.iter().find(|i| i.key == key).cloned()
 }
 
-/// The popover's rows (`contextList`).
-pub fn mention_items(host: &dyn MentionsHost) -> Vec<Item> {
-    let Some(query) = host.mention_query() else { return Vec::new() };
-    let sessions_key = sessions_key(host);
-    let recent = recent_files(host);
+/// The popover's rows (`contextList`) shared via `Rc<[Item]>`, short-circuiting before
+/// `side_tab_keys()` or `mention_attachments()` whenever `context_stamp()` and upstream keys match.
+pub fn mention_items_shared(host: &dyn MentionsHost) -> Rc<[Item]> {
+    let Some(query) = host.mention_query() else { return Rc::<[Item]>::from([]) };
     let m = host.mentions();
-    let files = if host.is_live() {
-        (m.search.files_query().to_owned(), m.search.files().len())
+    let stamp = host.sessions_stamp();
+    let server = host.server_key();
+    let route = host.active_session_id();
+    let directory = host.active_directory();
+    let counts = (host.sessions().len(), m.found_sessions(&server).len(), stamp.tabs_len);
+    let sessions_stamp = (stamp.sessions, stamp.projects, stamp.tabs_version);
+    let (live_files, fixture_files) = if host.is_live() {
+        (Some((m.search.files_query(), m.search.files().len())), None)
     } else {
-        (m.paths_version().to_string(), m.file_index.len())
+        (None, Some((m.paths_version(), m.file_index.len())))
     };
-    let server = &sessions_key.server;
-    let attachments = attached_entries(host);
+    let catalog = (m.references(&server).len(), m.skills(&server).len(), m.agents(&server).len());
+    let context_stamp = host.context_stamp();
+    let stamped = context_stamp != (0, 0, 0);
+
+    let (reused_recent, reused_attachments) = {
+        let cache = m.cache.borrow();
+        let files_match = |files: &FilesKey| {
+            if let Some((fq, len)) = live_files {
+                files.matches_live(fq, len)
+            } else if let Some((ver, len)) = fixture_files {
+                files.matches_fixture(ver, len)
+            } else {
+                false
+            }
+        };
+        if stamped
+            && let Some((k, items)) = &cache.items
+            && k.query == query
+            && k.context_stamp == context_stamp
+            && k.catalog == catalog
+            && files_match(&k.files)
+            && sessions_key_matches(&k.sessions, &server, route, &directory, counts, sessions_stamp)
+        {
+            return Rc::clone(items);
+        }
+        let reused_recent = if stamped
+            && let Some((k, _)) = &cache.items
+            && k.context_stamp.0 == context_stamp.0
+            && k.sessions.server == server
+            && k.sessions.route.as_deref() == route
+        {
+            Some(k.recent.clone())
+        } else {
+            None
+        };
+        let reused_attachments = if stamped
+            && let Some((k, _)) = &cache.items
+            && k.context_stamp.1 == context_stamp.1
+            && (k.attachments.is_empty() || k.context_stamp.2 == context_stamp.2)
+        {
+            Some(k.attachments.clone())
+        } else {
+            None
+        };
+        (reused_recent, reused_attachments)
+    };
+
+    let recent = reused_recent.unwrap_or_else(|| recent_files(host));
+    let attachments = reused_attachments.unwrap_or_else(|| attached_entries(host));
+    let sessions_key = SessionsKey {
+        server,
+        route: route.map(str::to_owned),
+        directory,
+        counts,
+        stamp: sessions_stamp,
+    };
+    let files = if let Some((fq, len)) = live_files {
+        FilesKey::Live { query: fq.to_owned(), len }
+    } else {
+        let (version, len) = fixture_files.unwrap_or((0, 0));
+        FilesKey::Fixture { version, len }
+    };
     let key = ItemsKey {
         query: query.to_owned(),
         sessions: sessions_key.clone(),
         files,
-        catalog: (m.references(server).len(), m.skills(server).len(), m.agents(server).len()),
+        catalog,
+        context_stamp,
         recent,
         attachments,
     };
@@ -220,7 +314,7 @@ pub fn mention_items(host: &dyn MentionsHost) -> Vec<Item> {
     if let Some((k, items)) = &cache.items
         && *k == key
     {
-        return items.clone();
+        return Rc::clone(items);
     }
     let rows = cache.sessions.as_ref().map_or(&[][..], |s| &s.rows[..]);
     let sessions = search_sessions(rows, &key.query);
@@ -246,8 +340,14 @@ pub fn mention_items(host: &dyn MentionsHost) -> Vec<Item> {
     } else {
         context_items(host, &key, sessions)
     };
-    cache.items = Some((key, items.clone()));
-    items
+    let shared: Rc<[Item]> = Rc::from(items);
+    cache.items = Some((key, Rc::clone(&shared)));
+    shared
+}
+
+/// The popover's rows (`contextList`).
+pub fn mention_items(host: &dyn MentionsHost) -> Vec<Item> {
+    mention_items_shared(host).to_vec()
 }
 
 /// Everything but the sessions, filtered and grouped (`useFilteredList`'s `filterItems`).
@@ -406,14 +506,14 @@ impl Cache {
             total = total
                 .saturating_add(key.query.capacity())
                 .saturating_add(sessions_key_bytes(&key.sessions))
-                .saturating_add(key.files.0.capacity())
+                .saturating_add(key.files.estimated_bytes())
                 .saturating_add(key.recent.capacity().saturating_mul(size_of::<String>()))
                 .saturating_add(
                     key.attachments
                         .capacity()
                         .saturating_mul(size_of::<(String, String, String)>()),
                 )
-                .saturating_add(items.capacity().saturating_mul(size_of::<Item>()));
+                .saturating_add(items.len().saturating_mul(size_of::<Item>()));
             for r in &key.recent {
                 total = total.saturating_add(r.capacity());
             }
@@ -423,7 +523,7 @@ impl Cache {
                     .saturating_add(b.capacity())
                     .saturating_add(c.capacity());
             }
-            for item in items {
+            for item in items.iter() {
                 total = total
                     .saturating_add(item.key.capacity())
                     .saturating_add(item.label.capacity())

@@ -2,9 +2,9 @@
 
 pub use opencode_feature_annotations::quote::*;
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod card_stories;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod stories;
 
 use opencode_kit::client::Server;
@@ -25,6 +25,7 @@ pub(crate) struct QuoteMore {
     fallback: u64,
 }
 
+#[cfg(feature = "perf-monitor")]
 impl QuoteMore {
     pub(crate) fn estimated_bytes(&self) -> usize {
         let open_b = self

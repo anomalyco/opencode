@@ -5,7 +5,7 @@
 
 pub use session_view::title::title;
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod story {
     use rune::Play;
 

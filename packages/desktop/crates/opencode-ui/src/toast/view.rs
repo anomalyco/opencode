@@ -1,13 +1,19 @@
 //! Rendering for the toast notification stack (`Toast.Region` / `.toast-v2`), composer/dock
 //! clearance placement, card chrome, and action buttons.
 
-use rune::{Anim, Color, Edge, El, Icon, Shadow, Spring, SpringPair, TextStyle, Transition, Tx, col, el, icon, row, spacer, text};
-use rune_kit::{ToastEntry, ToastEvent};
 use crate::focus::FocusExt as _;
 use crate::palette::{Elevate as _, Pal};
+use rune::{
+    Anim, Color, Edge, El, Icon, Shadow, Spring, SpringPair, TextStyle, Transition, Tx, col, el,
+    icon, row, spacer, text,
+};
+use rune_kit::{ToastEntry, ToastEvent};
 
 use super::state::{dismiss_id, stack_key, step};
-use super::{CONTENT_FADE, ComposerClearance, Entry, FADE, MOVE, STACK, Shown, ToastAction, ToastButton, ToastHost};
+use super::{
+    CONTENT_FADE, ComposerClearance, Entry, FADE, MOVE, STACK, Shown, ToastAction, ToastButton,
+    ToastHost,
+};
 
 const INSTANT: Anim = Anim::INSTANT;
 const TITLE: TextStyle = TextStyle::new(13.0, 530.0).lh(20.0).tracking(-0.04);
@@ -17,8 +23,12 @@ const PROGRESS_DESC: TextStyle = DESC.features("\"tnum\"");
 // `packages/ui/src/feedback/toast/toast.css` keeps removal and stack movement animated.
 // Enter and leave from the lower edge; Rune reduces travel to a fade under Reduce Motion.
 fn presence_transition() -> Transition {
-    Transition::move_edge(Edge::Bottom).combined(Transition::opacity())
-        .springs(SpringPair { enter: Spring::new(0.3, 0.0), exit: Spring::new(0.25, 0.0) })
+    Transition::move_edge(Edge::Bottom)
+        .combined(Transition::opacity())
+        .springs(SpringPair {
+            enter: Spring::new(0.3, 0.0),
+            exit: Spring::new(0.25, 0.0),
+        })
 }
 
 /// Sonner's close glyph, which `toast.css` draws at 16 px: two strokes 6 to 18 across 24, 1.5
@@ -28,6 +38,73 @@ static CLOSE: Icon = Icon {
     view: 24.0,
     body: r#"<path d="M18 6L6 18M6 6L18 18" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
 };
+
+#[inline(never)]
+fn stack_shell(w: f32) -> El {
+    // Focusable outside the Tab order, so the hotkey can focus it and Escape there reaches it;
+    // a press on a toast focuses it as one on a toast's `li` does.
+    el().key(STACK)
+        // When the last toast leaves, its parent carries the exit instead of the card.
+        .transition(presence_transition())
+        .role("region")
+        .label("Notifications alt+T")
+        .w(w)
+        .focusable(true)
+        .tab_index(-1)
+}
+
+#[inline(never)]
+fn place_toast_card(
+    card: El,
+    key: String,
+    w: f32,
+    order: i16,
+    (lift, height, scale, visible, content): (f32, f32, f32, bool, bool),
+    pulse: Option<(f32, Anim)>,
+) -> El {
+    let mut card = card
+        .key(key)
+        .w(w)
+        .pin(Some(0.0), None, None, Some(0.0))
+        .paint_order(order);
+    if !content {
+        // Behind the front one, as tall as it (`--front-toast-height`).
+        card = card.h(height).clip_soft(0.0);
+    }
+    let (pulse_scale, scale_motion) = pulse.unwrap_or((1.0, MOVE));
+    card.offset(0.0, -lift)
+        .transition(presence_transition())
+        .offset_motion(MOVE)
+        .scale(scale * pulse_scale)
+        .scale_motion(scale_motion)
+        .opacity(if visible { 1.0 } else { 0.0 })
+        .opacity_motion(FADE)
+}
+
+#[inline(never)]
+fn finish_toast_stack(
+    stack: El,
+    narrow: bool,
+    w: f32,
+    reach: f32,
+    clearance: ComposerClearance,
+) -> El {
+    let bottom = if narrow {
+        narrow_bottom(clearance, w, reach)
+    } else {
+        48.0
+    };
+    let stack = stack.h(reach.max(1.0));
+    let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
+    let pinned = if narrow {
+        stack.pin(Some(16.0), None, None, Some(bottom))
+    } else if rtl {
+        stack.pin(Some(32.0), None, None, Some(bottom))
+    } else {
+        stack.pin(None, None, Some(32.0), Some(bottom))
+    };
+    pinned.unmirrored().raise()
+}
 
 /// Match Electron's fixed bottom corner on desktop (`packages/ui/src/feedback/toast/toast.tsx`).
 /// At 600 pt or narrower the stack spans the window with 16 pt margins. Only there do we
@@ -42,56 +119,60 @@ pub fn view<S: ToastHost>(s: &S, p: &Pal) -> Option<El> {
         Shown::Uploads => "upload-toast".to_owned(),
     };
     let height = |id: u64| {
-        entries.iter().find(|e| e.id == id).and_then(|e| rune::memo::layout_size(&key_of(e))).map_or(0.0, |[_, h]| h)
+        entries
+            .iter()
+            .find(|e| e.id == id)
+            .and_then(|e| rune::memo::layout_size(&key_of(e)))
+            .map_or(0.0, |[_, h]| h)
     };
     let width = s.viewport_width();
     let narrow = width > 0.0 && width <= 600.0;
-    let w = if narrow { (width - 32.0).max(0.0) } else { 320.0 };
+    let w = if narrow {
+        (width - 32.0).max(0.0)
+    } else {
+        320.0
+    };
     let mut reach = 0.0f32;
-    // Focusable outside the Tab order, so the hotkey can focus it and Escape there reaches it;
-    // a press on a toast focuses it as one on a toast's `li` does.
-    let mut stack = el()
-        .key(STACK)
-        // When the last toast leaves, its parent carries the exit instead of the card.
-        .transition(presence_transition())
-        .role("region")
-        .label("Notifications alt+T")
-        .w(w)
-        .focusable(true)
-        .tab_index(-1)
-        .on_key(stack_key::<S>);
+    let mut stack = stack_shell(w).on_key(stack_key::<S>);
     for (order, e) in entries.iter().enumerate() {
-        let Some(at) = s.toast().stack.place(e.id, height) else { continue };
+        let Some(at) = s.toast().stack.place(e.id, height) else {
+            continue;
+        };
         let card = match &e.options {
             Shown::Status(entry) => card(s, p, entry, at.content),
             Shown::Uploads => {
-                let Some(card) = s.uploads_card(p, at.content) else { continue };
+                let Some(card) = s.uploads_card(p, at.content) else {
+                    continue;
+                };
                 card
             }
         };
         if at.visible {
-            reach = reach.max(at.lift + if at.content { at.height } else { at.height * at.scale + (1.0 - at.scale) * at.height * 0.5 });
+            reach = reach.max(
+                at.lift
+                    + if at.content {
+                        at.height
+                    } else {
+                        at.height * at.scale + (1.0 - at.scale) * at.height * 0.5
+                    },
+            );
         }
-        let mut card = card.key(key_of(e)).w(w).pin(Some(0.0), None, None, Some(0.0)).paint_order(order as i16);
-        if !at.content {
-            // Behind the front one, as tall as it (`--front-toast-height`).
-            card = card.h(at.height).clip_soft(0.0);
-        }
-        let (pulse, scale_motion) = s.toast().pulse.of(e.id).unwrap_or((1.0, MOVE));
-        stack = stack.child(
-            card.offset(0.0, -at.lift)
-                .transition(presence_transition())
-                .offset_motion(MOVE)
-                .scale(at.scale * pulse)
-                .scale_motion(scale_motion)
-                .opacity(if at.visible { 1.0 } else { 0.0 })
-                .opacity_motion(FADE),
-        );
+        stack = stack.child(place_toast_card(
+            card,
+            key_of(e),
+            w,
+            order as i16,
+            (at.lift, at.height, at.scale, at.visible, at.content),
+            s.toast().pulse.of(e.id),
+        ));
     }
-    let bottom = if narrow { narrow_bottom(s, w, reach) } else { 48.0 };
-    let stack = stack.h(reach.max(1.0)).on_hover_change(|s: &mut S, inside, tx: &mut Tx| {
+    let stack = stack.on_hover_change(|s: &mut S, inside, tx: &mut Tx| {
         let now = s.clock();
-        let event = if inside { ToastEvent::PointerOver { now } } else { ToastEvent::PointerLeft { now } };
+        let event = if inside {
+            ToastEvent::PointerOver { now }
+        } else {
+            ToastEvent::PointerLeft { now }
+        };
         let was = s.toast().stack.stack();
         step(s, event, Some(tx));
         if s.toast().stack.stack() != was {
@@ -99,15 +180,13 @@ pub fn view<S: ToastHost>(s: &S, p: &Pal) -> Option<El> {
             tx.motion_curve(MOVE);
         }
     });
-    let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
-    let pinned = if narrow {
-        stack.pin(Some(16.0), None, None, Some(bottom))
-    } else if rtl {
-        stack.pin(Some(32.0), None, None, Some(bottom))
-    } else {
-        stack.pin(None, None, Some(32.0), Some(bottom))
-    };
-    Some(pinned.unmirrored().raise())
+    Some(finish_toast_stack(
+        stack,
+        narrow,
+        w,
+        reach,
+        s.composer_clearance(),
+    ))
 }
 
 fn rect_identity(r: [f32; 4]) -> [f32; 4] {
@@ -118,9 +197,9 @@ fn rect_top(r: [f32; 4]) -> f32 {
     r[1]
 }
 
-fn narrow_bottom<S: ToastHost>(s: &S, w: f32, reach: f32) -> f32 {
+#[inline(never)]
+fn narrow_bottom(clearance: ComposerClearance, w: f32, reach: f32) -> f32 {
     let base = 16.0;
-    let clearance = s.composer_clearance();
     if clearance == ComposerClearance::None {
         return base;
     }
@@ -150,13 +229,9 @@ fn narrow_bottom<S: ToastHost>(s: &S, w: f32, reach: f32) -> f32 {
     base.max(wy + wh - top_y + 8.0)
 }
 
-/// The card (`.toast-v2`): 12 in, its icon's, content's and close button's columns 12 apart,
-/// the actions 12 under the content in its column; a title with one action is a single 40 pt
-/// line instead, the action beside the words. Behind the front toast of a collapsed stack
-/// its contents hide (`[data-expanded="false"][data-front="false"] > *`).
-fn card<S: ToastHost>(s: &S, p: &Pal, entry: &Entry<S::CustomAction>, content_shows: bool) -> El {
-    let id = entry.id;
-    let close = row()
+#[inline(never)]
+fn close_button_face(p: &Pal) -> El {
+    row()
         .key("toast-dismiss")
         .role("button")
         .label_static(opencode_i18n::t!("ui.common.dismiss"))
@@ -169,72 +244,147 @@ fn card<S: ToastHost>(s: &S, p: &Pal, entry: &Entry<S::CustomAction>, content_sh
         .focus_inset(p)
         .hover_group()
         .hover_motion(INSTANT, INSTANT)
-        .on_press(move |s: &mut S, tx: &mut Tx| {
-            dismiss_id(s, id);
-            // `ToastOptions.onDismiss`: the person closed it.
-            s.on_dismissed(id, tx);
-            tx.animated();
-        })
         // `icon-muted` at rest, `icon-base` under the pointer.
         .child(icon(&CLOSE, 16.0).color(p.icon_muted))
-        .child(icon(&CLOSE, 16.0).color(p.icon).absolute(2.0, 2.0).group_opacity(0.0, 1.0));
+        .child(
+            icon(&CLOSE, 16.0)
+                .color(p.icon)
+                .absolute(2.0, 2.0)
+                .group_opacity(0.0, 1.0),
+        )
+}
 
-    let action_btn = entry.action.as_ref().map(|action| action_button(s, p, id, action));
+#[inline(never)]
+fn card_lead_el(p: &Pal, loading: bool, glyph: Option<&'static Icon>) -> Option<El> {
     // Work under way shows the app's loader where a glyph goes.
-    let lead = if entry.loading {
-        Some(el().key("toast-icon").w(16.0).h(20.0).center().child(rune_kit::Loader::new().size(14.0).build(&crate::palette::kit(p))))
+    if loading {
+        Some(
+            el().key("toast-icon").w(16.0).h(20.0).center().child(
+                rune_kit::Loader::new()
+                    .size(14.0)
+                    .build(&crate::palette::kit(p)),
+            ),
+        )
     } else {
-        entry.icon.map(|glyph| el().key("toast-icon").w(16.0).h(20.0).center().child(icon(glyph, 16.0).color(p.icon)))
-    };
-
-    // A title and one action ("Removed from queue", Undo) is one line: the button beside the
-    // words rather than under them, so the toast is as short as what it says (deliberate
-    // difference: official stacks every action under the content).
-    let one_line = entry.description.is_none() && entry.quote.is_none() && entry.next.is_none() && entry.buttons.is_empty();
-    if one_line && action_btn.is_some() {
-        let title = text(entry.title.clone()).key("toast-title").font(TITLE).color(p.text).help_when_truncated(entry.title.clone()).truncate().grow(1.0).shrink().min_w(0.0);
-        let body = row()
-            .key("toast-head")
-            .w_full()
-            .center_y()
-            .gap(8.0)
-            .opacity(if content_shows { 1.0 } else { 0.0 })
-            .opacity_motion(CONTENT_FADE)
-            .children(lead.map(|l| l.mr(4.0)))
-            .child(title)
-            .children(action_btn)
-            .child(close);
-        return frame::<S>(p, entry, body).py(8.0).pl(14.0).pr(8.0);
+        glyph.map(|g| {
+            el().key("toast-icon")
+                .w(16.0)
+                .h(20.0)
+                .center()
+                .child(icon(g, 16.0).color(p.icon))
+        })
     }
+}
 
+#[inline(never)]
+fn assemble_one_line_body(
+    p: &Pal,
+    title: &str,
+    content_shows: bool,
+    lead: Option<El>,
+    action_btn: El,
+    close: El,
+) -> El {
+    let title = text(title.to_owned())
+        .key("toast-title")
+        .font(TITLE)
+        .color(p.text)
+        .help_when_truncated(title.to_owned())
+        .truncate()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0);
+    row()
+        .key("toast-head")
+        .w_full()
+        .center_y()
+        .gap(8.0)
+        .opacity(if content_shows { 1.0 } else { 0.0 })
+        .opacity_motion(CONTENT_FADE)
+        .children(lead.map(|l| l.mr(4.0)))
+        .child(title)
+        .child(action_btn)
+        .child(close)
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn assemble_card_body(
+    p: &Pal,
+    title: &str,
+    description: Option<&str>,
+    quote: Option<&str>,
+    next: Option<&str>,
+    has_progress: bool,
+    content_shows: bool,
+    lead: Option<El>,
+    action_btn: Option<El>,
+    extra_btns: Vec<El>,
+    close: El,
+) -> El {
     // Unlike toast.css's single-line title, a warning must keep its complete explanation.
-    let desc_font = if entry.progress.is_some() { PROGRESS_DESC } else { DESC };
+    let desc_font = if has_progress { PROGRESS_DESC } else { DESC };
     let mut content = col()
         .key("toast-content")
         .grow(1.0)
         .shrink()
         .min_w(0.0)
         .gap(4.0)
-        .child(text(entry.title.clone()).key("toast-title").font(TITLE).color(p.text).wrap().w_full())
-        .children(entry.description.as_ref().map(|desc| text(desc.clone()).key("toast-description").font(desc_font).color(p.muted).wrap().w_full()))
+        .child(
+            text(title.to_owned())
+                .key("toast-title")
+                .font(TITLE)
+                .color(p.text)
+                .wrap()
+                .w_full(),
+        )
+        .children(description.map(|desc| {
+            text(desc.to_owned())
+                .key("toast-description")
+                .font(desc_font)
+                .color(p.muted)
+                .wrap()
+                .w_full()
+        }))
         // The server's words, set apart by a rule as a quotation is, in the text colour: theirs.
-        .children(entry.quote.as_ref().map(|q| {
+        .children(quote.map(|q| {
             el().key("toast-quote")
                 .role("note")
                 .w_full()
                 .pl(9.0)
                 .py(1.0)
                 .border_sides([0.0, 0.0, 0.0, 2.0], p.border)
-                .child(text(q.clone()).font(DESC).color(p.text).wrap().w_full())
+                .child(text(q.to_owned()).font(DESC).color(p.text).wrap().w_full())
         }))
-        .children(entry.next.as_ref().map(|next| text(next.clone()).key("toast-next").font(DESC).color(p.muted).wrap().w_full().mt(4.0)));
+        .children(next.map(|n| {
+            text(n.to_owned())
+                .key("toast-next")
+                .font(DESC)
+                .color(p.muted)
+                .wrap()
+                .w_full()
+                .mt(4.0)
+        }));
     if let Some(btn) = action_btn {
-        content = content.child(row().key("toast-actions").mt(8.0).gap(8.0).child(btn).child(spacer().fill(Color::TRANSPARENT)));
-    } else if !entry.buttons.is_empty() {
-        let buttons = entry.buttons.iter().enumerate().map(|(i, b)| extra_button::<S>(p, id, i, b));
-        content = content.child(row().key("toast-actions").mt(8.0).gap(8.0).wrap().children(buttons));
+        content = content.child(
+            row()
+                .key("toast-actions")
+                .mt(8.0)
+                .gap(8.0)
+                .child(btn)
+                .child(spacer().fill(Color::TRANSPARENT)),
+        );
+    } else if !extra_btns.is_empty() {
+        content = content.child(
+            row()
+                .key("toast-actions")
+                .mt(8.0)
+                .gap(8.0)
+                .wrap()
+                .children(extra_btns),
+        );
     }
-    let body = row()
+    row()
         .key("toast-head")
         .w_full()
         .gap(12.0)
@@ -242,62 +392,158 @@ fn card<S: ToastHost>(s: &S, p: &Pal, entry: &Entry<S::CustomAction>, content_sh
         .opacity_motion(CONTENT_FADE)
         .children(lead)
         .child(content)
-        .child(close);
+        .child(close)
+}
+
+/// The card (`.toast-v2`): 12 in, its icon's, content's and close button's columns 12 apart,
+/// the actions 12 under the content in its column; a title with one action is a single 40 pt
+/// line instead, the action beside the words. Behind the front toast of a collapsed stack
+/// its contents hide (`[data-expanded="false"][data-front="false"] > *`).
+fn card<S: ToastHost>(s: &S, p: &Pal, entry: &Entry<S::CustomAction>, content_shows: bool) -> El {
+    let id = entry.id;
+    let close = close_button_face(p).on_press(move |s: &mut S, tx: &mut Tx| {
+        dismiss_id(s, id);
+        // `ToastOptions.onDismiss`: the person closed it.
+        s.on_dismissed(id, tx);
+        tx.animated();
+    });
+    let action_btn = entry
+        .action
+        .as_ref()
+        .map(|action| action_button(s, p, id, action));
+    let lead = card_lead_el(p, entry.loading, entry.icon);
+
+    // A title and one action ("Removed from queue", Undo) is one line: the button beside the
+    // words rather than under them, so the toast is as short as what it says (deliberate
+    // difference: official stacks every action under the content).
+    let one_line = entry.description.is_none()
+        && entry.quote.is_none()
+        && entry.next.is_none()
+        && entry.buttons.is_empty();
+    let action_btn = match (one_line, action_btn) {
+        (true, Some(btn)) => {
+            let body = assemble_one_line_body(p, &entry.title, content_shows, lead, btn, close);
+            return frame::<S>(p, entry, body).py(8.0).pl(14.0).pr(8.0);
+        }
+        (_, action_btn) => action_btn,
+    };
+
+    let extra_btns = if action_btn.is_none() && !entry.buttons.is_empty() {
+        entry
+            .buttons
+            .iter()
+            .enumerate()
+            .map(|(i, b)| extra_button::<S>(p, id, i, b))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let body = assemble_card_body(
+        p,
+        &entry.title,
+        entry.description.as_deref(),
+        entry.quote.as_deref(),
+        entry.next.as_deref(),
+        entry.progress.is_some(),
+        content_shows,
+        lead,
+        action_btn,
+        extra_btns,
+        close,
+    );
     frame::<S>(p, entry, body).padding(12.0)
 }
 
-/// The card's surface around `body`; each layout sets its own padding.
-fn frame<S: ToastHost>(p: &Pal, entry: &Entry<S::CustomAction>, body: El) -> El {
+#[inline(never)]
+fn frame_base(p: &Pal, title: &str, body: El, progress: Option<f32>) -> El {
     // A group named by its title: what it says reaches a reader once, through the announcement
     // `show` makes, not as a live region that also reads its buttons as part of the message.
     col()
         .role("group")
-        .label(entry.title.clone())
+        .label(title.to_owned())
         .radius(8.0)
         .fill(p.layer1)
         .elevate(p.floating)
         .transition(Transition::none())
         .motion(Spring::NONE)
-        .on_press(|_: &mut S| {})
         .child(body)
-        .children(entry.progress.map(|fraction| progress_bar(p, fraction)))
+        .children(progress.map(|fraction| progress_bar(p, fraction)))
+}
+
+/// The card's surface around `body`; each layout sets its own padding.
+fn frame<S: ToastHost>(p: &Pal, entry: &Entry<S::CustomAction>, body: El) -> El {
+    frame_base(p, &entry.title, body, entry.progress).on_press(|_: &mut S| {})
 }
 
 /// `rune_kit::Toast::progress`'s bar: 3 pt along the card's bottom edge, inside its rounded
 /// corners, on the kit's track. Filled in `icon-base`, the progress ring's ink
 /// (`ui.progressCircle`): the kit's active border barely shows on the dark toast.
+#[inline(never)]
 fn progress_bar(p: &Pal, fraction: f32) -> El {
     let k = crate::palette::kit(p);
-    let fill = el().key("toast-progress-fill").h_full().w_frac(fraction.clamp(0.0, 1.0)).fill(p.icon).a11y_hidden();
-    let track = row().key("toast-progress").pin(Some(0.0), None, Some(0.0), Some(0.0)).h(3.0).fill(k.c.surface_base).a11y_hidden().child(fill);
-    el().key("toast-progress-clip").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).clip_rounded(8.0).a11y_hidden().child(track)
+    let fill = el()
+        .key("toast-progress-fill")
+        .h_full()
+        .w_frac(fraction.clamp(0.0, 1.0))
+        .fill(p.icon)
+        .a11y_hidden();
+    let track = row()
+        .key("toast-progress")
+        .pin(Some(0.0), None, Some(0.0), Some(0.0))
+        .h(3.0)
+        .fill(k.c.surface_base)
+        .a11y_hidden()
+        .child(fill);
+    el().key("toast-progress-clip")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .clip_rounded(8.0)
+        .a11y_hidden()
+        .child(track)
 }
 
-fn action_button<S: ToastHost>(s: &S, p: &Pal, id: u64, action: &ToastAction<S::CustomAction>) -> El {
-    let (key, label) = match action {
-        ToastAction::Reveal(label, _) => ("toast-reveal", label.clone()),
-        ToastAction::CopyDetails(_) => ("toast-copy-details", opencode_i18n::t!("rune.error.copyDetails").to_owned()),
-        ToastAction::Custom(custom) => {
-            let meta = s.custom_action_meta(custom);
-            (meta.key, meta.label)
-        }
-    };
-    let action = action.clone();
-    row()
+#[inline(never)]
+fn toast_button_face(p: &Pal, key: String, label: String, secondary: bool) -> El {
+    let base = row()
         .key(key)
         .role("button")
         .label(label.clone())
         .h(24.0)
         .px(9.0)
         .radius(4.0)
-        .center()
-        .fill(neutral_fill(p))
-        .elevate(neutral_lift(p))
+        .center();
+    let styled = if secondary {
+        base
+    } else {
+        base.fill(neutral_fill(p)).elevate(neutral_lift(p))
+    };
+    styled
         .hover(p.hover)
         .press(p.pressed)
         .focus_inset(p)
         .hover_motion(INSTANT, INSTANT)
-        .on_press(move |s: &mut S, tx: &mut Tx| match action.clone() {
+        .child(text(label).font(TITLE).color(p.text))
+}
+
+fn action_button<S: ToastHost>(
+    s: &S,
+    p: &Pal,
+    id: u64,
+    action: &ToastAction<S::CustomAction>,
+) -> El {
+    let (key, label) = match action {
+        ToastAction::Reveal(label, _) => ("toast-reveal", label.clone()),
+        ToastAction::CopyDetails(_) => (
+            "toast-copy-details",
+            opencode_i18n::t!("rune.error.copyDetails").to_owned(),
+        ),
+        ToastAction::Custom(custom) => {
+            let meta = s.custom_action_meta(custom);
+            (meta.key, meta.label)
+        }
+    };
+    let action = action.clone();
+    toast_button_face(p, key.to_owned(), label, false).on_press(move |s: &mut S, tx: &mut Tx| {
+        match action.clone() {
             ToastAction::Reveal(_, path) => {
                 dismiss_id(s, id);
                 s.reveal_path(&path);
@@ -307,42 +553,65 @@ fn action_button<S: ToastHost>(s: &S, p: &Pal, id: u64, action: &ToastAction<S::
                 tx.copy_rich(rune::ClipboardContent::new(details));
             }
             ToastAction::Custom(custom) => s.on_custom_action(id, custom, tx),
-        })
-        .child(text(label).font(TITLE).color(p.text))
+        }
+    })
 }
 
 /// A button in a multi-button toast's action row (`button-v2` small, neutral or ghost, 13/530).
-fn extra_button<S: ToastHost>(p: &Pal, id: u64, i: usize, button: &ToastButton<S::CustomAction>) -> El {
-    let key = button.key.map(str::to_owned).unwrap_or_else(|| format!("toast-action-{i}"));
-    let label = button.label.clone();
+fn extra_button<S: ToastHost>(
+    p: &Pal,
+    id: u64,
+    i: usize,
+    button: &ToastButton<S::CustomAction>,
+) -> El {
+    let key = button
+        .key
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("toast-action-{i}"));
     let action = button.action.clone();
-    let base = row().key(key).role("button").label(label.clone()).h(24.0).px(9.0).radius(4.0).center();
-    let styled = if button.secondary { base } else { base.fill(neutral_fill(p)).elevate(neutral_lift(p)) };
-    styled
-        .hover(p.hover)
-        .press(p.pressed)
-        .focus_inset(p)
-        .hover_motion(INSTANT, INSTANT)
-        .on_press(move |s: &mut S, tx: &mut Tx| {
+    toast_button_face(p, key, button.label.clone(), button.secondary).on_press(
+        move |s: &mut S, tx: &mut Tx| {
             let was = s.toast().stack.stack();
             s.on_custom_action(id, action.clone(), tx);
             if s.toast().stack.stack() != was {
                 tx.motion_curve(MOVE);
             }
-        })
-        .child(text(label).font(TITLE).color(p.text))
+        },
+    )
 }
 
 /// `button-v2` neutral at size small (`button.css`). Dark's fill is `alpha-light-6` over the
 /// toast, which the theme's token flattened over `bg-base` isn't.
 fn neutral_fill(p: &Pal) -> Color {
-    if p.dark && p.theme == 0 { Color::WHITE.alpha(0.06) } else { p.q.neutral }
+    if p.dark && p.theme == 0 {
+        Color::WHITE.alpha(0.06)
+    } else {
+        p.q.neutral
+    }
 }
 
 /// `--v2-elevation-button-neutral`: a drop and the 0.5px ring outside the button, and in dark the
 /// 0.5px lit top edge (`theme.css`).
 pub fn neutral_lift(p: &Pal) -> [Shadow; 4] {
     let (y, blur) = if p.dark { (1.0, 2.0) } else { (1.0, 1.5) };
-    let top = if p.dark { Shadow { y: -0.5, color: Color::WHITE.alpha(0.1), ..Shadow::default() } } else { Shadow::default() };
-    [Shadow { y, blur, color: p.q.neutral_shadow, ..Shadow::default() }, Pal::ring_out(p.q.neutral_ring), top, Shadow::default()]
+    let top = if p.dark {
+        Shadow {
+            y: -0.5,
+            color: Color::WHITE.alpha(0.1),
+            ..Shadow::default()
+        }
+    } else {
+        Shadow::default()
+    };
+    [
+        Shadow {
+            y,
+            blur,
+            color: p.q.neutral_shadow,
+            ..Shadow::default()
+        },
+        Pal::ring_out(p.q.neutral_ring),
+        top,
+        Shadow::default(),
+    ]
 }

@@ -6,6 +6,7 @@
 //! row showing under the viewport's top and how far above that top it starts, so what lands
 //! below it while you're away doesn't move what you were reading.
 mod bytes;
+mod sticky;
 mod viewport;
 
 use std::cell::{Cell, RefCell};
@@ -18,6 +19,7 @@ static NEXT_MARK_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_MARKS_ID: AtomicU64 = AtomicU64::new(1);
 
 use rune::{El, Live};
+use sticky::StickyMark;
 
 /// Each session's last drawn timeline.
 #[derive(Default)]
@@ -29,9 +31,9 @@ pub struct Recall {
 const ROWS_KEPT: usize = 256;
 /// The row handles a timeline holds before it lets the oldest go.
 const ROWS_MAX: usize = 2 * ROWS_KEPT;
-/// Bounded sticky-header mark cache per session (only open sticky disclosures insert).
-const STICKY_KEPT: usize = 128;
-const STICKY_MAX: usize = 2 * STICKY_KEPT;
+/// Cap on retained recycled `String` slots in `VisibleKeys` so temporary tall-viewport spikes
+/// never leak heap memory while steady scroll slides reuse buffers with zero allocations.
+const VISIBLE_SPARE_CAP: usize = 64;
 
 thread_local! {
     static CURRENT_MARKS: RefCell<Option<Rc<Marks>>> = const { RefCell::new(None) };
@@ -66,45 +68,66 @@ pub(crate) fn track_sticky_header(header_key: &str, inset: f32, header: El) -> (
     }
 }
 
-/// Drawn rects of a sticky disclosure header and its non-sticky in-flow anchor (at the header's
-/// natural top), plus its `sticky_top` inset.
-const GROUP_CAP_MAX: f32 = 64.0;
-
-struct StickyMark {
-    id: u64,
-    contact: Option<Rc<GroupContact>>,
-    anchor: Live<[f32; 4]>,
-    header: Live<[f32; 4]>,
-    inset: Cell<f32>,
-    touched: u64,
+/// Reusable list of visible row keys whose `String` slots are overwritten in place on scroll
+/// slides instead of freed and reallocated inside Rune's 120 Hz `on_visible_rows` callback.
+#[derive(Default)]
+struct VisibleKeys {
+    slots: Vec<String>,
+    len: usize,
 }
 
-/// Only the sticky trigger rounds the corner; its list rides the original fold.
-pub(super) struct GroupContact {
-    id: u64,
-    rising: Cell<Option<f32>>,
-    shift: Live<[f32; 2]>,
-    cap: Live<f32>,
-}
-
-impl GroupContact {
-    fn sample(&self, y: f32, top: f32) {
-        let Some(prev) = self.rising.get() else { return };
-        // We see the previous presentation. Round the hard sticky
-        // corner over two strides either side of contact.
-        let stride = (prev - y).clamp(0.0, 40.0);
-        let distance = (y - top - stride).abs();
-        let radius = 2.0 * stride;
-        let lift = if distance < radius {
-            let d = radius - distance;
-            (d * d / (4.0 * radius)).min(GROUP_CAP_MAX)
-        } else {
-            0.0
-        };
-        self.rising.set(Some(y));
-        let _ = self.shift.snap([0.0, lift]);
-        let _ = self.cap.snap(lift / GROUP_CAP_MAX);
+impl VisibleKeys {
+    #[inline]
+    fn as_slice(&self) -> &[String] {
+        &self.slots[..self.len]
     }
+
+    /// Replaces the visible keys in place, returning `false` without mutating if identical.
+    fn replace<'a>(&mut self, keys: impl Iterator<Item = &'a str> + Clone) -> bool {
+        if self.as_slice().iter().map(String::as_str).eq(keys.clone()) {
+            return false;
+        }
+        let mut count = 0usize;
+        for key in keys {
+            if let Some(slot) = self.slots.get_mut(count) {
+                slot.clear();
+                slot.push_str(key);
+            } else {
+                self.slots.push(key.to_owned());
+            }
+            count += 1;
+        }
+        let keep = count.saturating_add(VISIBLE_SPARE_CAP);
+        if self.slots.len() > keep {
+            self.slots.truncate(keep);
+            if self.slots.capacity() > keep.saturating_mul(2) {
+                self.slots.shrink_to(keep);
+            }
+        }
+        for slot in &mut self.slots[count..] {
+            slot.clear();
+            if slot.capacity() > 128 {
+                slot.shrink_to(128);
+            }
+        }
+        self.len = count;
+        true
+    }
+
+    fn estimated_bytes(&self) -> usize {
+        let mut total = self.slots.capacity().saturating_mul(size_of::<String>());
+        for s in &self.slots {
+            total = total.saturating_add(s.capacity());
+        }
+        total
+    }
+}
+
+fn make_scroll_keys(session: &str) -> (Rc<str>, Rc<str>) {
+    let mut sk = String::with_capacity("scroll-".len() + session.len());
+    sk.push_str("scroll-");
+    sk.push_str(session);
+    (Rc::from(session), Rc::from(sk))
 }
 
 /// Each row's drawn rect, and when it was last built or shown (`touched`).
@@ -155,7 +178,9 @@ pub struct Marks {
     /// so scrolling never triggers `VirtualList::invalidate_generation()` storms; cold/restored
     /// lists still seed from `Marks::height_for` on mount.
     resting_gen: Cell<u64>,
-    visible: RefCell<Vec<String>>,
+    visible: RefCell<VisibleKeys>,
+    /// Cached `(session_id, "scroll-{session_id}")` keys cloned in O(1) on every timeline build.
+    scroll_keys: RefCell<(Rc<str>, Rc<str>)>,
     /// The scrollport's direct root facts from its last build ([`ScrollFacts`]).
     facts: Cell<ScrollFacts>,
     /// Opt-in perf probe baseline: `stack` top under `view` top on the last probed frame (`NaN`
@@ -218,7 +243,10 @@ impl ScrollFacts {
                 | Self::CERTIFIED_STICK_BOTTOM
                 | flag(header && !sticky_header, Self::IDENTITY_HEADER)
                 | flag(sticky_header, Self::STICKY_HEADER)
-                | flag(list.is_some(), Self::ROWS_OBSERVER | Self::CERTIFIED_ROWS_OBSERVER)
+                | flag(
+                    list.is_some(),
+                    Self::ROWS_OBSERVER | Self::CERTIFIED_ROWS_OBSERVER,
+                )
                 | flag(list == Some(true), Self::EAGER_LIST)
                 | flag(list.is_none(), Self::NO_LIST)
                 | flag(nested, Self::NESTED_SCROLLER)
@@ -261,6 +289,7 @@ impl Recall {
             touched: Cell::new(0),
             resting_gen: Cell::new(0),
             visible: RefCell::default(),
+            scroll_keys: RefCell::new(make_scroll_keys(session)),
             facts: Cell::new(ScrollFacts::default()),
             probe_top: Cell::new(f32::NAN),
         });
@@ -274,33 +303,41 @@ impl Recall {
 
     /// Clears transient sticky-contact tracks and staged `tail_sight` on `session` if retained.
     pub fn clear_contacts(&self, session: &str) {
-        if let Some(m) = self.get(session) { m.clear_contacts(); }
+        if let Some(m) = self.get(session) {
+            m.clear_contacts();
+        }
     }
 
     pub(crate) fn clear_closed_contacts(&self, keep: &dyn Fn(&str) -> bool) {
         for (id, m) in self.marks.borrow().iter() {
-            if !keep(id) { m.clear_contacts(); }
+            if !keep(id) {
+                m.clear_contacts();
+            }
         }
     }
 
     /// Row `key` and where its top stood below the viewport's top (negative when above it):
     /// the first row showing on `session`'s last drawn frame.
     pub fn place(&self, session: &str) -> Option<(String, f32)> {
-        self.drawn_place(session).map(|(key, row_y, view_y)| (key, row_y - view_y))
+        self.drawn_place(session)
+            .map(|(key, row_y, view_y)| (key, row_y - view_y))
     }
 
     /// The same reading place in window coordinates. When the viewport itself moves, a new
     /// viewport can put the row back at that y, not merely the same distance below its new top.
     pub fn screen_place(&self, session: &str) -> Option<(String, f32)> {
-        self.drawn_place(session).map(|(key, row_y, _)| (key, row_y))
+        self.drawn_place(session)
+            .map(|(key, row_y, _)| (key, row_y))
     }
 
     fn drawn_place(&self, session: &str) -> Option<(String, f32, f32)> {
         let marks = self.marks.borrow().get(session)?.clone();
         let [_, top, _, h] = marks.view.get();
-        if h <= 0.0 { return None; }
+        if h <= 0.0 {
+            return None;
+        }
         let rows = marks.rows.borrow();
-        marks.visible.borrow().iter().find_map(|key| {
+        marks.visible.borrow().as_slice().iter().find_map(|key| {
             let [_, y, _, h] = rows.get(key)?.drawn.get();
             (h > 0.0 && y + h > top + 0.5).then(|| (key.clone(), y, top))
         })
@@ -368,7 +405,8 @@ impl Marks {
     }
 
     /// How far the rows moved inside the viewport since the last probe (at least a quarter
-    /// point), updating the baseline. `None` before both rects draw and on the first probe.
+    /// point), advancing the baseline only on the first probe or once movement reaches 0.25 pt
+    /// so sub-0.25 pt ease-tail steps accumulate instead of being discarded.
     fn probe_scroll(&self) -> Option<ScrollProbe> {
         let [_, vy, _, vh] = self.view.get();
         let [_, sy, _, sh] = self.stack.get();
@@ -377,11 +415,16 @@ impl Marks {
             return None;
         }
         let top = sy - vy;
-        let prev = self.probe_top.replace(top);
+        let prev = self.probe_top.get();
+        if prev.is_nan() {
+            self.probe_top.set(top);
+            return None;
+        }
         let moved = top - prev;
         if moved.is_nan() || moved.abs() < 0.25 {
             return None;
         }
+        self.probe_top.set(top);
         Some(ScrollProbe {
             facts: self.facts.get(),
             moved,
@@ -434,12 +477,21 @@ impl Marks {
 
     /// Records that staged tall-group `group` is rising over `keys`, keeping an existing
     /// selection for the same rise. The first key is a fallback until the frame reports what shows.
-    pub fn set_tail_group(&self, session: &str, group: &str, skip: usize, rise: u64, keys: &[String]) {
+    pub fn set_tail_group(
+        &self,
+        session: &str,
+        group: &str,
+        skip: usize,
+        rise: u64,
+        keys: &[String],
+    ) {
         if session.is_empty() || group.is_empty() || keys.is_empty() {
             return;
         }
         let mut sight = self.tail_sight.borrow_mut();
-        let same = sight.as_ref().is_some_and(|s| s.session == session && s.group == group && s.skip == skip && s.rise == rise);
+        let same = sight.as_ref().is_some_and(|s| {
+            s.session == session && s.group == group && s.skip == skip && s.rise == rise
+        });
         if same {
             return;
         }
@@ -457,9 +509,18 @@ impl Marks {
 
     /// Records the step the last frame actually showed inside the sticky viewport (preferring the
     /// first wholly visible row below the header), clearing `step` whenever none overlap.
-    pub fn set_tail_visible(&self, session: &str, group: &str, keys: &[String], visible: &rune::VisibleRows) {
+    pub fn set_tail_visible(
+        &self,
+        session: &str,
+        group: &str,
+        keys: &[String],
+        visible: &rune::VisibleRows,
+    ) {
         let mut sight = self.tail_sight.borrow_mut();
-        let Some(sight) = sight.as_mut().filter(|s| s.session == session && s.group == group) else {
+        let Some(sight) = sight
+            .as_mut()
+            .filter(|s| s.session == session && s.group == group)
+        else {
             return;
         };
         if keys.is_empty() || visible.overlapping.is_empty() {
@@ -479,7 +540,14 @@ impl Marks {
     pub fn take_tail_anchor(&self, session: &str, group: &str, rise: u64) -> Option<String> {
         let current = self.tail_generation.get();
         let sight = self.tail_sight.borrow_mut().take();
-        sight.filter(|s| s.session == session && s.group == group && s.rise == rise && s.generation == current)?.step
+        sight
+            .filter(|s| {
+                s.session == session
+                    && s.group == group
+                    && s.rise == rise
+                    && s.generation == current
+            })?
+            .step
     }
 
     /// Drops a staged rise's saved sight (a reversal, refold, forget, or settle).
@@ -494,11 +562,13 @@ impl Marks {
     /// reached or passed `sticky_top` while its body still extends below that 28 pt stuck header).
     pub fn group_spans_sticky_top(&self, group: &str) -> bool {
         let [_, vy, _, vh] = self.view.get();
-        if vh <= 0.0 || !self.visible.borrow().iter().any(|k| k == group) {
+        if vh <= 0.0 || !self.visible.borrow().as_slice().iter().any(|k| k == group) {
             return false;
         }
         let rows = self.rows.borrow();
-        let Some(mark) = rows.get(group) else { return false };
+        let Some(mark) = rows.get(group) else {
+            return false;
+        };
         let [_, gy, _, gh] = mark.drawn.get();
         let sticky_y = vy + self.header_h.get();
         gh > 28.0 && gy <= sticky_y + 0.5 && gy + gh > sticky_y + 28.0 && sticky_y < vy + vh
@@ -507,7 +577,10 @@ impl Marks {
     /// Drawn and laid-out target `Live` handles for `key`, so a settling row can write its target
     /// and check whether `drawn` already rests there even while unshaped.
     pub fn drawn_and_target(&self, key: &str) -> Option<[Live<[f32; 4]>; 2]> {
-        self.rows.borrow().get(key).map(|mark| [mark.drawn.clone(), mark.target.clone()])
+        self.rows
+            .borrow()
+            .get(key)
+            .map(|mark| [mark.drawn.clone(), mark.target.clone()])
     }
 
     /// Whether `key`'s drawn rect has reached its laid-out target: a growth track still in flight
@@ -529,147 +602,27 @@ impl Marks {
         (h > 0.0).then_some(h)
     }
 
-    /// The height sticky header `header_key` drew last frame, once it has drawn.
-    pub fn header_height(&self, header_key: &str) -> Option<f32> {
-        let [_, _, _, h] = self.sticky.borrow().get(header_key)?.header.get();
-        (h > 0.0).then_some(h)
-    }
-
-    /// Tracks a sticky disclosure header (`header_key`, e.g. `r-*/head`, `c-*/trigger`,
-    /// `tail-*/lane`, `cm-*/bar`) together with a zero-height in-flow anchor at its natural top
-    /// and its exact `sticky_top(inset)` value.
-    fn with_sticky_mut<R>(&self, header_key: &str, inset: Option<f32>, f: impl FnOnce(&mut StickyMark) -> R) -> R {
-        let at = self.touch();
-        let mut map = self.sticky.borrow_mut();
-        let out = {
-            let mark = map.entry(header_key.to_owned()).or_insert_with(|| StickyMark {
-                id: NEXT_MARK_ID.fetch_add(1, Ordering::Relaxed),
-                contact: None,
-                anchor: Live::new([0.0; 4]),
-                header: Live::new([0.0; 4]),
-                inset: Cell::new(inset.unwrap_or(0.0)),
-                touched: at,
-            });
-            if let Some(ins) = inset { mark.inset.set(ins); }
-            mark.touched = at;
-            f(mark)
-        };
-        if map.len() > STICKY_MAX {
-            let mut whens: Vec<u64> = map.values().map(|m| m.touched).collect();
-            let cut = whens.len() - STICKY_KEPT;
-            let (_, oldest_kept, _) = whens.select_nth_unstable(cut);
-            let oldest_kept = *oldest_kept;
-            map.retain(|_, m| m.touched >= oldest_kept);
+    /// Returns cached `(id, "scroll-{id}")` keys in O(1) with zero heap allocation on steady
+    /// timeline builds, rebuilding cleanly if `id` ever changes.
+    pub fn session_and_scroll_keys(&self, id: &str) -> (Rc<str>, Rc<str>) {
+        {
+            let cached = self.scroll_keys.borrow();
+            if &*cached.0 == id {
+                return (Rc::clone(&cached.0), Rc::clone(&cached.1));
+            }
         }
-        out
-    }
-
-    pub fn sticky_header(&self, header_key: &str, inset: f32, header: El) -> (El, El) {
-        let (anchor_live, header_live) = self.with_sticky_mut(header_key, Some(inset), |m| (m.anchor.clone(), m.header.clone()));
-        (
-            rune::el().key("sticky-anchor").w_full().h(0.0).drawn_rect_into(&anchor_live),
-            header.drawn_rect_into(&header_live),
-        )
-    }
-
-    pub(crate) fn start_group_contact(&self, group: &str) {
-        let hk = format!("{group}/trigger");
-        self.with_sticky_mut(&hk, None, |m| {
-            m.contact = Some(Rc::new(GroupContact {
-                id: NEXT_MARK_ID.fetch_add(1, Ordering::Relaxed),
-                rising: Cell::new(Some(f32::NEG_INFINITY)),
-                shift: Live::new([0.0; 2]),
-                cap: Live::new(0.0),
-            }));
-        });
-    }
-
-    pub(crate) fn sample_group_trigger(&self, group: &str) {
-        let sticky = self.sticky.borrow();
-        let Some(mark) = sticky.get(&format!("{group}/trigger")) else { return };
-        if let Some(c) = &mark.contact {
-            c.sample(mark.anchor.get()[1], self.view.get()[1] + mark.inset.get());
-        }
-    }
-
-    pub(crate) fn hold_group_trigger(&self, group: &str) {
-        let sticky = self.sticky.borrow();
-        let Some(mark) = sticky.get(&format!("{group}/trigger")) else { return };
-        let Some(c) = &mark.contact else { return };
-        let top = self.view.get()[1] + mark.inset.get();
-        let dy = (mark.header.get()[1] - top).clamp(0.0, GROUP_CAP_MAX);
-        c.rising.set(None);
-        let _ = c.shift.snap([0.0, dy]);
-        let _ = c.cap.snap(dy / GROUP_CAP_MAX);
-    }
-
-    pub(crate) fn release_group_trigger(&self, group: &str) {
-        let sticky = self.sticky.borrow();
-        let Some(mark) = sticky.get(&format!("{group}/trigger")) else { return };
-        let Some(c) = &mark.contact else { return };
-        c.rising.set(None);
-        let _ = c.shift.set([0.0, 0.0]);
-        let _ = c.cap.set(0.0);
-    }
-
-    pub(crate) fn clear_group_contact(&self, group: &str) {
-        if let Some(mark) = self.sticky.borrow_mut().get_mut(&format!("{group}/trigger")) {
-            mark.contact = None;
-        }
+        let fresh = make_scroll_keys(id);
+        *self.scroll_keys.borrow_mut() = (Rc::clone(&fresh.0), Rc::clone(&fresh.1));
+        fresh
     }
 
     fn clear_contacts(&self) {
         *self.tail_sight.borrow_mut() = None;
-        self.tail_generation.set(self.tail_generation.get().wrapping_add(1));
+        self.tail_generation
+            .set(self.tail_generation.get().wrapping_add(1));
         for mark in self.sticky.borrow_mut().values_mut() {
             mark.contact = None;
         }
-    }
-
-    pub(crate) fn group_header_stamp(&self, group: &str, mounted: bool) -> (u64, u64) {
-        if !mounted { return (0, 0); }
-        let hk = format!("{group}/trigger");
-        self.with_sticky_mut(&hk, None, |m| (m.id, m.contact.as_ref().map_or(0, |c| c.id)))
-    }
-
-    pub(crate) fn group_header(&self, key: &str, inset: f32, header: El, bg: rune::Color, spring: Option<rune::Spring>) -> (El, El) {
-        let (anchor, header) = self.sticky_header(key, inset, header);
-        let Some(c) = self.sticky.borrow().get(key).and_then(|m| m.contact.clone()) else {
-            return (anchor, header);
-        };
-        let cap = rune::el()
-            .key("top-cap")
-            .inert()
-            .a11y_hidden()
-            .pin(Some(0.0), Some(-GROUP_CAP_MAX), Some(0.0), None)
-            .h(GROUP_CAP_MAX)
-            .origin(0.5, 1.0)
-            .fill(bg);
-        let (cap, header) = match spring {
-            Some(sp) => (cap.live_h_frac(c.cap.smooth(sp)), header.live_offset(c.shift.smooth(sp))),
-            None => (cap.live_h_frac(&c.cap), header.live_offset(&c.shift)),
-        };
-        (anchor, header.child(cap))
-    }
-
-    /// Only a header pushed down from above its inset is stuck. An easing
-    /// offset below the line alone doesn't warrant a scroll keep.
-    pub fn is_header_stuck(&self, header_key: &str) -> bool {
-        let [_, vy, _, vh] = self.view.get();
-        if vh <= 0.0 {
-            return false;
-        }
-        let sticky = self.sticky.borrow();
-        let Some(mark) = sticky.get(header_key) else {
-            return false;
-        };
-        let [_, ay, aw, _] = mark.anchor.get();
-        let [_, hy, _, hh] = mark.header.get();
-        if aw <= 0.0 || hh <= 0.0 {
-            return false;
-        }
-        let clamp_top = vy + mark.inset.get();
-        ay < clamp_top - 0.5 && hy - ay > 0.5
     }
 
     pub fn row(&self, key: &str, el: El) -> El {
@@ -684,7 +637,9 @@ impl Marks {
         let stamp = mark.shape?;
         let [_, _, w, h] = mark.drawn.get();
         let [_, _, tw, th] = mark.target.get();
-        if h <= 0.0 || (h - th).abs() >= 0.001 || (w - tw).abs() >= 0.001 { return None; }
+        if h <= 0.0 || (h - th).abs() >= 0.001 || (w - tw).abs() >= 0.001 {
+            return None;
+        }
         // A long transcript asks about every row. Fingerprint only the bounded set
         // that actually has a resting measurement, never all its unseen prose.
         (stamp == shape()?).then_some(h)
@@ -709,13 +664,16 @@ impl Marks {
             return mark.id;
         }
         let id = NEXT_MARK_ID.fetch_add(1, Ordering::Relaxed);
-        rows.insert(key.to_owned(), RowMark {
-            id,
-            drawn: Live::new([0.0; 4]),
-            target: Live::new([0.0; 4]),
-            touched: at,
-            shape,
-        });
+        rows.insert(
+            key.to_owned(),
+            RowMark {
+                id,
+                drawn: Live::new([0.0; 4]),
+                target: Live::new([0.0; 4]),
+                touched: at,
+                shape,
+            },
+        );
         id
     }
 
@@ -737,7 +695,9 @@ impl Marks {
         let rows = self.rows.borrow();
         let Some(mark) = rows.get(key) else { return el };
         let el = el.drawn_rect_into(&mark.drawn);
-        if !shaped { return el; }
+        if !shaped {
+            return el;
+        }
         let target = mark.target.clone();
         el.on_layout_any(move |rect, tx| {
             target.set(rect);
@@ -760,21 +720,22 @@ impl Marks {
 
     /// The keys of the rows the last drawn frame showed.
     pub fn visible(&self) -> Vec<String> {
-        self.visible.borrow().clone()
+        self.visible.borrow().as_slice().to_vec()
     }
 
-    /// The rows the frame shows, `keys`, in order. The same rows as last time copy nothing.
+    /// The rows the frame shows, `keys`, in order. The same rows as last time copy nothing, and
+    /// steady scroll slides overwrite existing `String` slots in place with zero heap allocation.
     pub fn shown<'a>(&self, keys: impl Iterator<Item = &'a str> + Clone) {
         let mut visible = self.visible.borrow_mut();
-        if visible.iter().map(String::as_str).eq(keys.clone()) {
+        if !visible.replace(keys) {
             return;
         }
-        visible.clear();
-        visible.extend(keys.map(str::to_owned));
         let at = self.touch();
         let mut rows = self.rows.borrow_mut();
-        for key in visible.iter() {
-            if let Some(mark) = rows.get_mut(key) { mark.touched = at; }
+        for key in visible.as_slice() {
+            if let Some(mark) = rows.get_mut(key) {
+                mark.touched = at;
+            }
         }
         // A long session lets go of the rows it drew longest ago, never one showing or one
         // mounted since: the newest `ROWS_KEPT` stay, so scrolling into overscan still reads them.

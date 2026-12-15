@@ -415,11 +415,12 @@ team-ID og de modeller, gruppen må bruge:
 curl https://ai.company.example/team/new \
   -H "Authorization: Bearer $LITELLM_MASTER_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"team_id": "platform", "models": ["platform-coder", "platform-vision"]}'
+  -d '{"team_id": "platform", "models": ["claude-sonnet-5-5", "gpt-6-astra"]}'
 ```
 
-- Efter login viser OpenCode kun modellerne for personens teams. En anmodning om en anden model mislykkes med
-  LiteLLMs `team_model_access_denied`.
+- Efter login viser OpenCode modellerne for personens team. For en person i flere teams viser LiteLLM ét teams modeller,
+  men anmodninger kan bruge modellerne fra alle personens teams. En anmodning om en model, som ingen af personens teams
+  har, mislykkes med LiteLLMs `team_model_access_denied`.
 - LiteLLM opretter brugeren ved første brug og registrerer forbruget for brugeren og teamet.
 - Giv alle grupper, der logger ind, et team. Når ingen af en persons grupper matcher et team, viser LiteLLM alle modeller,
   men afviser anmodninger til dem alle.

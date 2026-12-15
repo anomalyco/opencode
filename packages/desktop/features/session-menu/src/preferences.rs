@@ -261,6 +261,42 @@ pub fn update(host: &mut dyn SessionMenuHost, kind: Kind, server: &ServerKey, id
     }
 }
 
+/// Approximate heap bytes retained by the UI-thread per-session preferences cache.
+pub fn estimated_bytes() -> usize {
+    PREFS.with(|cell| {
+        let Ok(state) = cell.try_borrow() else {
+            return 0;
+        };
+        let prefs = match &*state {
+            State::Waiting => return 0,
+            State::Booted { prefs, .. }
+            | State::BootedDirty { prefs, .. }
+            | State::Ready { prefs, .. } => prefs,
+        };
+        let mut total = prefs
+            .hidden
+            .capacity()
+            .saturating_mul(size_of::<String>())
+            .saturating_add(prefs.muted.capacity().saturating_mul(size_of::<String>()))
+            .saturating_add(
+                prefs
+                    .hidden_until_reply
+                    .len()
+                    .saturating_mul(size_of::<(String, i64)>().saturating_mul(2)),
+            );
+        for k in &prefs.hidden {
+            total = total.saturating_add(k.capacity());
+        }
+        for k in &prefs.muted {
+            total = total.saturating_add(k.capacity());
+        }
+        for k in prefs.hidden_until_reply.keys() {
+            total = total.saturating_add(k.capacity());
+        }
+        total
+    })
+}
+
 /// Monotonic preference generation for in-process view caches.
 pub fn current_generation() -> u64 {
     PREFS.with_borrow(|state| state.generation().unwrap_or(0))

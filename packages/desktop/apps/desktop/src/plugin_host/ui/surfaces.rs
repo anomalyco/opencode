@@ -80,11 +80,14 @@ pub(super) fn render_opt_lazy(
             crate::settings::search::reveal_stamp(app),
         )
     });
+    let panel_scale = (surface.starts_with("panel:") || surface.starts_with("file:"))
+        .then(|| plugins.panel_scale.get().to_bits());
     (
         (half.surface_version(Some(script)), f.vm_id(), surface_epoch_for_key(surface)),
         (p.theme, p.generation, p.dark, reduced_motion),
         (
             opencode_ui::scroller::device_scale().to_bits(),
+            panel_scale,
             opencode_ui::style::touch_controls(),
             opencode_ui::style::hover_none(),
             settings_layout,
@@ -199,11 +202,7 @@ pub(crate) fn hash_dep_scoped(app: &App, plugins: &crate::plugin_host::PluginHos
 fn hash_dep_unprobed(app: &App, plugins: &crate::plugin_host::PluginHost, dep: &cx::Dep, h: &mut impl Hasher) {
     match dep {
         cx::Dep::Resource(plugin, path) => plugins.half(plugin).and_then(|half| half.resources.borrow().get(path).map(|r| r.ticket.generation())).hash(h),
-        cx::Dep::Editor(plugin, index) => {
-            let mut eh = std::hash::DefaultHasher::new();
-            plugins.editors.borrow().iter().find(|((p, idx), _)| p.as_str() == plugin.as_ref() && *idx == *index).map(|(_, e)| e).hash(&mut eh);
-            (eh.finish() >> 11).hash(h);
-        }
+        cx::Dep::Editor(plugin, index) => plugins.editors.borrow().version(plugin, *index).hash(h),
         cx::Dep::Popover(plugin, id) => plugins.overlay.popover_open(plugin, id).hash(h),
         cx::Dep::Flyout(plugin) => plugins.overlay.flyout_row(plugin).hash(h),
         cx::Dep::Dialog(plugin, id) => plugins.dialog.as_ref().is_some_and(|o| *o.plugin == **plugin && o.id == *id).hash(h),
@@ -424,13 +423,15 @@ fn with_join3<R>(a: &str, b: &str, c: &str, f: impl FnOnce(&str) -> R) -> R {
 
 // ---- Popovers and dialogs ----------------------------------------------------------------------
 
-pub use super::overlays::{dialog_card, dialog_view_in, popover_view};
+#[cfg(not(target_arch = "wasm32"))]
+pub use super::overlays::dialog_card;
+pub use super::overlays::{dialog_view_in, popover_view};
 
 /// A server source's entry `rec` (key `key`), as its window half's `row` draws it in
 /// Settings › Servers, with its latest health check.
 pub fn server_row(app: &App, p: &Pal, key: &str, rec: &crate::plugin_host::ServerRec) -> Option<El> {
     let plugin = key.split_once(':')?.0;
-    let Some((i, f)) = app.plugins.running().find_map(|(i, pl)| {
+    let Some((i, f)) = rune::Tracked::untracked(&app.plugins).running().find_map(|(i, pl)| {
         (pl.manifest.id == plugin).then(|| pl.half.contribs.borrow().server_sources.iter().find(|c| c.spec.id == rec.source).and_then(|c| c.f("row").cloned())).flatten().map(|f| (i, f))
     }) else {
         if with_join3(plugin, ".", &rec.source, |k| crate::plugin_host::dormant::recorded_fn(app, plugin, "server_sources", k, "row")) {
@@ -461,7 +462,8 @@ pub fn health_data(health: Option<&opencode_servers::health::Health>) -> Data {
 /// source draws none.
 pub fn server_cover(app: &App, p: &Pal, key: &str, rec: &crate::plugin_host::ServerRec, tab: &str) -> Option<El> {
     let plugin = key.split_once(':')?.0;
-    let Some((i, f)) = app.plugins.running().find_map(|(i, pl)| {
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    let Some((i, f)) = plugins.running().find_map(|(i, pl)| {
         (pl.manifest.id == plugin).then(|| pl.half.contribs.borrow().server_sources.iter().find(|c| c.spec.id == rec.source).and_then(|c| c.f("cover").cloned())).flatten().map(|f| (i, f))
     }) else {
         if with_join3(plugin, ".", &rec.source, |k| crate::plugin_host::dormant::recorded_fn(app, plugin, "server_sources", k, "cover")) {
@@ -476,7 +478,7 @@ pub fn server_cover(app: &App, p: &Pal, key: &str, rec: &crate::plugin_host::Ser
         ("id", Data::String(rec.id.clone())),
         ("key", Data::String(key.to_owned())),
         ("tab", Data::String(tab.to_owned())),
-        ("visit", Data::Integer(app.plugins.cover_visit.visit())),
+        ("visit", Data::Integer(plugins.cover_visit.visit())),
         ("dialog", Data::Bool(crate::plugin_host::servers::dialog_shows(app))),
     ]);
     let body = with_join2("cover:", key, |surf| render(app, p, i, surf, &f, props));
@@ -488,7 +490,7 @@ pub fn server_cover(app: &App, p: &Pal, key: &str, rec: &crate::plugin_host::Ser
 
 /// Settings › Plugins rows a plugin added (`AddSetting`), as `(key, title, description, control)`.
 pub fn setting_rows(app: &App, p: &Pal, i: usize) -> Vec<(String, String, String, El)> {
-    let plugin = &app.plugins.list[i];
+    let plugin = &rune::Tracked::untracked(&app.plugins).list[i];
     let rows: Vec<_> = plugin.half.contribs.borrow().settings.iter().map(|c| (c.spec.clone(), c.f("render").cloned())).collect();
     rows.into_iter()
         .map(|(spec, f)| {
@@ -515,7 +517,7 @@ fn page_specs(app: &App, page: Option<&str>) -> Vec<(usize, &'static str, openco
 
 /// What page `spec` of plugin `i` draws at the end of its header, when it draws anything.
 fn page_actions(app: &App, p: &Pal, i: usize, spec: &opencode_plugin_spec::SettingsPageSpec) -> Option<El> {
-    let f = app.plugins.list[i].half.contribs.borrow().settings_pages.iter().find(|c| c.spec.id == spec.id).and_then(|c| c.f("renderActions").cloned())?;
+    let f = rune::Tracked::untracked(&app.plugins).list[i].half.contribs.borrow().settings_pages.iter().find(|c| c.spec.id == spec.id).and_then(|c| c.f("renderActions").cloned())?;
     Some(with_join2("page-actions:", &spec.id, |surf| render(app, p, i, surf, &f, Data::Nil)))
 }
 
@@ -529,7 +531,7 @@ fn page_body(app: &App, p: &Pal, i: usize, spec: &opencode_plugin_spec::Settings
 /// Whether plugin `plugin_id` is currently running and contributing a live `SettingsPage` on host
 /// page `page` (such as `"updater"` on `"general"`).
 pub fn has_live_settings_section(app: &App, plugin_id: &str, page: &str) -> bool {
-    app.plugins.running().any(|(_, p)| {
+    rune::Tracked::untracked(&app.plugins).running().any(|(_, p)| {
         p.manifest.id == plugin_id
             && p.half.contribs.borrow().settings_pages.iter().any(|s| {
                 s.spec.page.map(|hp| hp.as_str()) == Some(page) && s.f("render").is_some()
@@ -610,7 +612,7 @@ pub fn settings_page_actions(app: &App, p: &Pal, key: &str) -> Option<El> {
 
 /// A plugin page's rail icon: one of the plugin's own (`icons/<name>.svg`) or a host icon by name.
 pub fn settings_page_icon(app: &App, key: &str) -> Option<rune::IconSource> {
-    own_page(app, key).and_then(|(i, _, spec, _)| Some(icons::resolve(&app.plugins.list[i].manifest.id, &spec.icon?)))
+    own_page(app, key).and_then(|(i, _, spec, _)| Some(icons::resolve(&rune::Tracked::untracked(&app.plugins).list[i].manifest.id, &spec.icon?)))
 }
 
 /// Error card with Reload shown when a plugin Settings page fails to render or its plugin errored.
@@ -656,7 +658,7 @@ pub fn settings_page(app: &App, p: &Pal, key: &str) -> Option<(String, String, E
     let body = match f.as_ref() {
         Some(f) => page_body(app, p, i, &spec, f),
         None => {
-            let plugin = &app.plugins.list[i];
+            let plugin = &rune::Tracked::untracked(&app.plugins).list[i];
             if matches!(plugin.life, Life::Errored { .. }) {
                 page_error_card(p, &plugin.manifest.id, &plugin.manifest.name, plugin.life.why())
             } else {

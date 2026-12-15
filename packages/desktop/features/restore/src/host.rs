@@ -57,6 +57,11 @@ pub trait RestoreHost: opencode_kernel::AppEnv {
 
     /// Current window route.
     fn route(&self) -> RestoreRoute;
+    /// Hashes the active window route into `state` without cloning route strings.
+    fn hash_route(&self, state: &mut dyn std::hash::Hasher) {
+        let mut state = state;
+        std::hash::Hash::hash(&self.route(), &mut state);
+    }
     /// Sets the active window route during restoration.
     fn set_route(&mut self, route: RestoreRoute);
 
@@ -132,6 +137,11 @@ pub trait RestoreHost: opencode_kernel::AppEnv {
     /// Inserts a restored inline attachment at its original slot index (clamped to length).
     fn insert_attach_file_at(&mut self, _index: usize, file: Attachment) {
         self.push_attach_file(file);
+    }
+    /// Adds a finished inline attachment to the active composer (deduplicated by bytes/media).
+    fn add_attach_file(&mut self, file: Attachment) -> bool {
+        self.push_attach_file(file);
+        true
     }
     /// Adds a finished upload path to the active composer (deduplicated by path).
     fn add_attach_path(&mut self, _path: PathAttachment) {}

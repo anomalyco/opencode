@@ -88,6 +88,8 @@ export interface OAuthImplementation {
     readonly name: string
     /** A problem with a saved sign-in, such as one the identity provider refused, shown on its connection. */
     readonly status?: (credential: Credential.Value) => IntegrationConnection.Status | undefined
+    /** Reported on each integration that offers this sign-in while it has none, before the first and after a sign-out. */
+    readonly required?: IntegrationConnection.Status
   }
   readonly authorize: (answer: Form.Answer) => Effect.Effect<OAuthAuthorization, unknown, Scope.Scope>
   readonly refresh?: (credential: Credential.OAuth) => Effect.Effect<Credential.OAuth, unknown>
@@ -453,8 +455,16 @@ const layer = Layer.effect(
       return [...credentials, ...env]
     }
 
-    const project = (entry: Entry, connections: IntegrationConnection.Info[]): Info =>
-      Info.make({
+    const project = (entry: Entry, connections: IntegrationConnection.Info[]): Info => {
+      // A shared sign-in's credentials are listed with the identity's name, so none listed means nobody signed in.
+      const required = sharedSignIns(entry).find(
+        (identity) =>
+          identity.required !== undefined &&
+          !connections.some(
+            (connection) => connection.type === "credential" && connection.experimental?.identity === identity.name,
+          ),
+      )?.required
+      return Info.make({
         id: entry.ref.id,
         name: entry.ref.name,
         ...(entry.ref.metadata === undefined ? {} : { metadata: entry.ref.metadata }),
@@ -463,7 +473,9 @@ const layer = Layer.effect(
           const status = statuses.get(statusKey(entry.ref.id, connection))
           return status ? { ...connection, status } : connection
         }),
+        ...(required ? { experimental: { status: required } } : {}),
       })
+    }
 
     // An integration that offers a shared sign-in, such as a company identity, offers only that: the identity's token
     // is what its provider sends. Connections made with its other methods stay listed.

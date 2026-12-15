@@ -290,7 +290,7 @@ pub(crate) fn save_first_screen(s: &mut App) {
 
 /// A story's window whose server didn't answer; `checking` while a Retry the person pressed is
 /// on its way (its answer never comes).
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) fn story_offline(s: &mut App, checking: bool) {
     let Some(server) = window_server(s) else { return };
     let phase = if checking {
@@ -414,6 +414,7 @@ pub fn browser_waker(handle: rune::AppHandle<App>) -> rune::Waker {
 
 /// `on_ready`, after the first frame: starts the probe, Beta tab read and first server reads once.
 pub fn ready(s: &mut App, tx: &mut Tx) -> bool {
+    s.hydrate_deferred_launch(tx);
     crate::view::splash::on_ready(s, tx);
     if s.live() {
         s.launch.network_change = (*s.waker).clone().and_then(network::subscribe);
@@ -424,6 +425,7 @@ pub fn ready(s: &mut App, tx: &mut Tx) -> bool {
     crate::plugin_host::doze_owed(s);
     // The menu bar was built before the saved shortcuts loaded.
     crate::menubar::refresh();
+    #[cfg(not(target_arch = "wasm32"))]
     crate::updater::start_if_packaged(s);
     // The browser engine, when this build's isn't installed, downloads in the background, and
     // the working copies an import's read left behind are swept: not from here, but once the

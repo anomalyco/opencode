@@ -552,33 +552,12 @@ pub fn archive(s: &mut App, uids: &[String], tx: &mut Tx) {
     }
 }
 
-/// Delete each session, once confirmed: they and their subagents leave the list at once and one
-/// toast offers them all back; the deletes go only when it does (`session_menu::delete`).
-pub fn delete(s: &mut App, uids: &[String]) {
+/// Delete each session, once confirmed: they and their subagents leave the list and open tabs at
+/// once and one toast offers them all back; the deletes go only when it does (`session_menu::delete`).
+pub fn delete(s: &mut App, uids: &[String], tx: &mut Tx) {
     clear_selection(s);
-    let mut gone = Vec::new();
-    for (server, id) in sessions_of(s, uids) {
-        let hidden = crate::servers::runtime::with_server(s, &server, |s| {
-            let mut tree = vec![id.clone()];
-            let mut at = 0;
-            while at < tree.len() {
-                let parent = tree[at].clone();
-                tree.extend(s.sessions.iter().filter(|x| x.parent.as_deref() == Some(parent.as_str())).map(|x| x.id.to_string()));
-                at += 1;
-            }
-            let hidden: Vec<_> = s.sessions.iter().filter(|x| tree.iter().any(|id| id.as_str() == &*x.id)).cloned().collect();
-            s.sessions.retain(|x| !tree.iter().any(|id| id.as_str() == &*x.id));
-            s.hide_home_project_sessions(&server, &tree);
-            s.session_search.invalidate();
-            hidden
-        });
-        gone.push((server, id, hidden.unwrap_or_default()));
-    }
-    if gone.is_empty() {
-        return;
-    }
-    let n = gone.len();
-    crate::undo::offer(s, &t!("rune.undo.sessionsDeleted", count = n), crate::undo::Undoable::DeletedMany(gone));
+    let targets = sessions_of(s, uids);
+    s.delete_sessions_bulk(targets, tx);
 }
 
 /// Opens `uid` when it isn't already the active visible page (including leaving Settings when

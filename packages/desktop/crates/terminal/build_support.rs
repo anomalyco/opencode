@@ -8,8 +8,7 @@ mod command;
 pub use cache::{CacheLock, archive_present, ensure_cached_archive, resolve_lib_override, sha256_file, verify_file_sha256};
 pub use command::run_command_with_timeout;
 
-use std::fs::{self, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -118,7 +117,6 @@ pub struct FetchPolicy {
     pub max_attempts: usize,
     pub total_budget: Duration,
     pub connect_timeout: Duration,
-    pub recv_response_timeout: Duration,
     pub per_read_timeout: Duration,
     pub per_attempt_timeout: Duration,
     pub base_backoff: Duration,
@@ -132,7 +130,6 @@ impl FetchPolicy {
             max_attempts: 5,
             total_budget: Duration::from_secs(480),
             connect_timeout: Duration::from_secs(10),
-            recv_response_timeout: Duration::from_secs(20),
             per_read_timeout: Duration::from_secs(20),
             per_attempt_timeout: Duration::from_secs(150),
             base_backoff: Duration::from_secs(1),
@@ -156,16 +153,30 @@ fn is_retryable_status(code: u16) -> bool {
     matches!(code, 408 | 429 | 500..=599)
 }
 
-fn parse_content_range_start(header: &str) -> Option<u64> {
-    let rest = header.trim().strip_prefix("bytes ")?;
-    let (start, _) = rest.split_once('-')?;
-    start.trim().parse::<u64>().ok()
+#[derive(Clone, Copy)]
+enum IpFamily {
+    Any,
+    Ipv4Only,
 }
 
 enum AttemptOutcome {
     Done,
     Retry(String),
     Fail(String),
+}
+
+/// Windows 10 1803+ ships `System32\curl.exe` (Schannel, native cert store and drive-letter paths).
+/// Prefer it over a Git-for-Windows/MSYS `curl` earlier on `PATH`.
+fn curl_program() -> PathBuf {
+    if cfg!(windows)
+        && let Some(root) = std::env::var_os("SystemRoot").filter(|s| !s.is_empty())
+    {
+        let curl = PathBuf::from(root).join("System32").join("curl.exe");
+        if curl.is_file() {
+            return curl;
+        }
+    }
+    PathBuf::from("curl")
 }
 
 fn run_single_attempt(
@@ -175,143 +186,138 @@ fn run_single_attempt(
     expected_sha256: Option<&str>,
     policy: &FetchPolicy,
     remaining: Duration,
-    ip_family: ureq::config::IpFamily,
+    ip_family: IpFamily,
 ) -> AttemptOutcome {
-    let mut file = match OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .truncate(false)
-        .open(part_path)
-    {
-        Ok(f) => f,
-        Err(e) => return AttemptOutcome::Fail(format!("open part file failed ({e})")),
-    };
-    let mut have = file.metadata().map_or(0, |m| m.len());
+    if !url.starts_with("https://") {
+        return AttemptOutcome::Fail(format!("refused non-HTTPS URL ({url})"));
+    }
+    let mut have = fs::metadata(part_path).map_or(0, |m| m.len());
     if have > policy.max_bytes {
-        file.set_len(0).ok();
+        fs::remove_file(part_path).ok();
         have = 0;
     }
 
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .https_only(true)
-        .ip_family(ip_family)
-        .timeout_connect(Some(policy.connect_timeout.min(remaining)))
-        .timeout_recv_response(Some(policy.recv_response_timeout.min(remaining)))
-        .timeout_per_read(Some(policy.per_read_timeout.min(remaining)))
-        .timeout_global(Some(policy.per_attempt_timeout.min(remaining)))
-        .http_status_as_error(true)
-        .build()
-        .into();
+    let attempt_timeout = policy.per_attempt_timeout.min(remaining);
+    let connect_secs = policy.connect_timeout.min(attempt_timeout).as_secs().max(1);
+    let speed_secs = policy.per_read_timeout.min(attempt_timeout).as_secs().max(1);
+    let max_secs = attempt_timeout.as_secs().max(1);
 
-    let mut req = agent.get(url);
-    if have > 0 {
-        req = req.header("Range", &format!("bytes={have}-"));
+    let mut cmd = Command::new(curl_program());
+    cmd.args([
+        "-q",
+        "--globoff",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--tlsv1.2",
+        "-fLsS",
+    ])
+    .args(["--connect-timeout", &connect_secs.to_string()])
+    .args(["--speed-limit", "1", "--speed-time", &speed_secs.to_string()])
+    .args(["--max-time", &max_secs.to_string()])
+    .args(["--max-filesize", &policy.max_bytes.to_string()])
+    .args(["-w", "%{http_code}"]);
+    if matches!(ip_family, IpFamily::Ipv4Only) {
+        cmd.arg("-4");
     }
+    cmd.args(["-C", "-"])
+        .arg("-o")
+        .arg(part_path)
+        .arg("--")
+        .arg(url);
 
-    let mut resp = match req.call() {
-        Ok(r) => r,
-        Err(ureq::Error::RequireHttpsOnly(uri)) => {
-            return AttemptOutcome::Fail(format!("refused non-HTTPS URL or redirect ({uri})"));
-        }
-        Err(ureq::Error::StatusCode(416)) if have > 0 => {
-            file.set_len(0).ok();
-            return AttemptOutcome::Retry(
-                "HTTP 416 on Range resume; restarting from byte 0".to_owned(),
-            );
-        }
-        Err(ureq::Error::StatusCode(code)) if !is_retryable_status(code) => {
-            return AttemptOutcome::Fail(format!("HTTP {code}"));
-        }
-        Err(e) => return AttemptOutcome::Retry(e.to_string()),
-    };
-
-    let status = resp.status().as_u16();
-    let resumed_from = if have > 0 && status == 206 {
-        let range_ok = resp
-            .headers()
-            .get("content-range")
-            .and_then(|v| v.to_str().ok())
-            .and_then(parse_content_range_start)
-            == Some(have);
-        if !range_ok {
-            file.set_len(0).ok();
-            return AttemptOutcome::Retry(
-                "unexpected Content-Range on HTTP 206; restarting from byte 0".to_owned(),
-            );
-        }
-        if let Err(e) = file.seek(SeekFrom::Start(have)) {
-            return AttemptOutcome::Fail(format!("seek part file failed ({e})"));
-        }
-        have
-    } else {
-        if have > 0 {
-            if let Err(e) = file.set_len(0) {
-                return AttemptOutcome::Fail(format!("truncate part file failed ({e})"));
-            }
-            if let Err(e) = file.seek(SeekFrom::Start(0)) {
-                return AttemptOutcome::Fail(format!("seek part file failed ({e})"));
-            }
-        }
-        0
-    };
-
-    let expected_body_len = resp
-        .headers()
-        .get("content-length")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.trim().parse::<u64>().ok());
-
-    let mut written_this_attempt: u64 = 0;
-    let mut total_written = resumed_from;
-    let mut reader = resp
-        .body_mut()
-        .with_config()
-        .limit(policy.max_bytes.saturating_add(1))
-        .reader();
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        match reader.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => {
-                written_this_attempt = written_this_attempt.saturating_add(n as u64);
-                total_written = total_written.saturating_add(n as u64);
-                if total_written > policy.max_bytes {
-                    file.set_len(0).ok();
-                    return AttemptOutcome::Fail(format!(
-                        "body exceeded {} byte limit",
-                        policy.max_bytes
-                    ));
-                }
-                if let Err(e) = file.write_all(&buf[..n]) {
-                    return AttemptOutcome::Fail(format!("write part file failed ({e})"));
-                }
-            }
-            Err(e) => {
-                file.flush().ok();
-                return AttemptOutcome::Retry(format!(
-                    "read body failed after {total_written} bytes ({e})"
+    let cmd_label = format!("`curl` for {label}");
+    let output = match run_command_with_timeout(
+        &mut cmd,
+        attempt_timeout.saturating_add(Duration::from_secs(5)),
+        &cmd_label,
+    ) {
+        Ok(out) => out,
+        Err(e) => {
+            if e.contains("failed to spawn") {
+                return AttemptOutcome::Fail(format!(
+                    "{e}; install `curl` or set GHOSTTY_VT_LIB for offline builds"
                 ));
             }
+            return AttemptOutcome::Retry(e);
         }
+    };
+
+    if !output.status.success() {
+        let exit_code = output.status.code();
+        let http_code = String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .parse::<u16>()
+            .ok()
+            .filter(|&c| c > 0);
+        let stderr_line = String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("")
+            .trim()
+            .to_owned();
+
+        // CURLE_UNSUPPORTED_PROTOCOL (1): non-HTTPS URL or redirect blocked by --proto/--proto-redir.
+        if exit_code == Some(1) {
+            return AttemptOutcome::Fail(format!(
+                "refused non-HTTPS URL or redirect ({stderr_line})"
+            ));
+        }
+        // CURLE_FILESIZE_EXCEEDED (63): Content-Length exceeded max_bytes.
+        if exit_code == Some(63) {
+            fs::remove_file(part_path).ok();
+            return AttemptOutcome::Fail(format!("body exceeded {} byte limit", policy.max_bytes));
+        }
+        // CURLE_RANGE_ERROR (33): server refused Range resume.
+        if exit_code == Some(33) && have > 0 {
+            fs::remove_file(part_path).ok();
+            return AttemptOutcome::Retry(
+                "server rejected Range resume; restarting from byte 0".to_owned(),
+            );
+        }
+        // CURLE_HTTP_RETURNED_ERROR (22): HTTP >= 400 with -f.
+        if exit_code == Some(22)
+            && let Some(code) = http_code
+        {
+            if code == 416 && have > 0 {
+                fs::remove_file(part_path).ok();
+                return AttemptOutcome::Retry(
+                    "HTTP 416 on Range resume; restarting from byte 0".to_owned(),
+                );
+            }
+            if !is_retryable_status(code) {
+                return AttemptOutcome::Fail(format!("HTTP {code}"));
+            }
+            return AttemptOutcome::Retry(format!("HTTP {code}"));
+        }
+
+        let detail = if !stderr_line.is_empty() {
+            stderr_line
+        } else if let Some(code) = http_code {
+            format!("HTTP {code}")
+        } else {
+            format!("curl exited with {}", output.status)
+        };
+        return AttemptOutcome::Retry(detail);
     }
-    if let Err(e) = file.flush() {
-        return AttemptOutcome::Fail(format!("flush part file failed ({e})"));
+
+    let total_written = fs::metadata(part_path).map_or(0, |m| m.len());
+    if total_written == 0 {
+        fs::remove_file(part_path).ok();
+        return AttemptOutcome::Retry("empty response body".to_owned());
     }
-    if let Some(expected_len) = expected_body_len
-        && written_this_attempt < expected_len
-    {
-        return AttemptOutcome::Retry(format!(
-            "truncated response: received {written_this_attempt} of {expected_len} bytes (total {total_written})"
-        ));
+    if total_written > policy.max_bytes {
+        fs::remove_file(part_path).ok();
+        return AttemptOutcome::Fail(format!("body exceeded {} byte limit", policy.max_bytes));
     }
-    drop(file);
 
     if let Some(expected) = expected_sha256
         && let Err(err) = verify_file_sha256(label, url, expected, part_path)
     {
         fs::remove_file(part_path).ok();
-        if resumed_from > 0 {
+        if have > 0 {
             return AttemptOutcome::Retry(format!(
                 "{err} after Range resume; restarting from byte 0"
             ));
@@ -322,7 +328,7 @@ fn run_single_attempt(
 }
 
 /// Downloads one archive over HTTPS-only with per-stage timeouts, retries with exponential backoff,
-/// Range 206 resume on truncated/dropped transfers, whole-file SHA-256 verification before
+/// Range resume on truncated/dropped transfers, whole-file SHA-256 verification before
 /// atomic rename into `dest_path`, and a strict total wall-clock budget. Each attempt uses the next
 /// of `urls` (all serve the same bytes); a source that fails for good is dropped from the rotation.
 pub fn fetch_verified_archive(
@@ -335,7 +341,7 @@ pub fn fetch_verified_archive(
     fetch_archive_inner(label, urls, Some(expected_sha256), dest_path, policy)
 }
 
-/// Downloads an archive over HTTPS-only using rustls/ureq when the caller performs its own
+/// Downloads an archive over HTTPS-only using `curl` when the caller performs its own
 /// cryptographic hash verification (for example, Zig's pinned build.zig.zon multihash check).
 pub fn fetch_https_archive(
     label: &str,
@@ -384,9 +390,9 @@ fn fetch_archive_inner(
         let url = live[index];
         next = index + 1;
         let ip_family = if attempt == 1 {
-            ureq::config::IpFamily::Any
+            IpFamily::Any
         } else {
-            ureq::config::IpFamily::Ipv4Only
+            IpFamily::Ipv4Only
         };
         match run_single_attempt(
             label,

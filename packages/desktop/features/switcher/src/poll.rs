@@ -12,27 +12,17 @@ use rune::Tx;
 
 use crate::entries::{Listed, MATCHES, active, asks_sessions, cached_matches_for, files_session, searching};
 use crate::shown::{Effect, Event, Shown};
-use crate::{Reply, Restore, SwitcherHost, encode, restore_replied, search, servers};
+use crate::{Reply, Restore, SwitcherHost, restore_replied, search, servers};
 
 /// Searches workspace files via `/api/fs/find`, at most `limit` of them.
 pub fn fetch_live_find(server: &Server, directory: &str, query: &str, limit: usize) -> Vec<String> {
-    let url = format!("/api/fs/find?location%5Bdirectory%5D={}&query={}&type=file&limit={limit}", encode(directory), encode(query));
-    let Ok(v) = server.get(&url) else {
-        return Vec::new();
-    };
-    let Some(arr) = v["data"].as_array().or_else(|| v.as_array()) else {
+    let Ok(raw) = opencode_kit::servers::fs::find_paths(server, directory, query, true, Some(limit)) else {
         return Vec::new();
     };
     let mut seen = BTreeSet::new();
-    let mut out = Vec::new();
-    for item in arr {
-        if item["type"].as_str() == Some("directory") {
-            continue;
-        }
-        let Some(raw) = item["path"].as_str().or_else(|| item.as_str()) else {
-            continue;
-        };
-        let norm = normalize_path(raw);
+    let mut out = Vec::with_capacity(raw.len());
+    for path in raw {
+        let norm = normalize_path(&path);
         if !norm.is_empty() && seen.insert(norm.clone()) {
             out.push(norm);
         }

@@ -14,7 +14,7 @@ pub(crate) mod look;
 pub(crate) mod preview;
 mod row;
 use look::{color_label, tint};
-use row::tab_row;
+use row::{RowCtx, tab_row};
 
 pub(super) const CHIP: TextStyle = TextStyle::new(12.0, 500.0).lh(16.0).tracking(-0.04);
 pub(super) const COUNT: TextStyle = TextStyle::new(11.0, 400.0).lh(16.0);
@@ -120,6 +120,8 @@ pub(super) fn list(s: &App, p: &Pal) -> El {
             // and `groups` a second time.
             let shortcuts = crate::tabs::strip_motion::without_closing(s, tg::visible_uids_from(s, &groups));
             let show_hints = crate::tab_hints::shown(s);
+            let gutter = opencode_ui::scroller::gutter("tab-groups-scroll");
+            let row_ctx = RowCtx::new(s, p, show_hints, gutter);
             let st = tg::state(s);
             let mut sections = col()
                 .key("tab-groups")
@@ -130,7 +132,7 @@ pub(super) fn list(s: &App, p: &Pal) -> El {
                     s.strip_laid_out(r);
                 });
             for (n, g) in groups.iter().enumerate() {
-                sections = sections.child(section(s, p, g, n == 0, &shortcuts, show_hints));
+                sections = sections.child(section(s, p, g, n == 0, &shortcuts, row_ctx));
             }
             if let Some(drag::Indicator::Line { visual_y, indented, color, .. }) = st.drag.indicator() {
                 let line_color = color.map_or(p.interactive, |c| tint(c, p.dark).rail);
@@ -172,7 +174,6 @@ pub(super) fn list(s: &App, p: &Pal) -> El {
                 .chain_scroll_offset(crate::view::tab_preview::watch_scroll(s, crate::view::tab_preview::ScrollSurface::TabGroups));
             let scroll = session_view::scroller::scroller("tab-groups-scroll").build::<App>(p, viewport, sections);
             let clear = p.bg_deep.alpha(0.0);
-            let gutter = opencode_ui::scroller::gutter("tab-groups-scroll");
             let top_scrim = el()
                 .key("tab-groups-fade-top")
                 .pin(Some(0.0), Some(0.0), Some(gutter), None)
@@ -204,7 +205,7 @@ pub(super) fn list(s: &App, p: &Pal) -> El {
     }
 }
 
-fn section(s: &App, p: &Pal, g: &Group, first: bool, nav_order: &[String], show_hints: bool) -> El {
+fn section(s: &App, p: &Pal, g: &Group, first: bool, nav_order: &[String], row_ctx: RowCtx<'_>) -> El {
     let key = g.key.clone();
     let layout_key = format!("section:{key}");
     let grouped = g.kind != Kind::Ungrouped;
@@ -234,7 +235,7 @@ fn section(s: &App, p: &Pal, g: &Group, first: bool, nav_order: &[String], show_
             .motion(GLIDE);
         for &idx in &g.visible {
             if let Some(tab) = s.tabs.get(idx) {
-                rows = rows.child(tab_row(s, p, g, tab, idx, nav_order, show_hints));
+                rows = rows.child(tab_row(s, p, g, tab, idx, nav_order, row_ctx));
             }
         }
         c = if grouped {

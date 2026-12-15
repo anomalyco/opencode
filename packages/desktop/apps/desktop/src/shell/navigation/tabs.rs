@@ -91,14 +91,15 @@ pub fn vertical(s: &App, p: &Pal) -> El {
         }
         let sec_id = format!("tabgroup:{}", g.id);
         let collapsed = nav.collapsed.contains(&sec_id);
-        let chevron = icon(&ic::CHEVRON_DOWN, 12.0)
-            .color(p.icon_muted)
-            .icon_rotation(if collapsed { -std::f32::consts::FRAC_PI_2 } else { 0.0 })
-            .mirror_in_rtl();
-        let dot = el().size(8.0, 8.0).radius(4.0).fill(groups::swatch_color(p, g.color));
+        let hdr_key = ["nav-tabgrp-hdr-", g.id.as_str()].concat();
         let hdr = if let Some(field) = groups::editing(s, &g.id) {
+            let chevron = icon(&ic::CHEVRON_DOWN, 12.0)
+                .color(p.icon_muted)
+                .icon_rotation(if collapsed { -std::f32::consts::FRAC_PI_2 } else { 0.0 })
+                .mirror_in_rtl();
+            let dot = el().size(8.0, 8.0).radius(4.0).fill(groups::swatch_color(p, g.color));
             row()
-                .key(["nav-tabgrp-hdr-", g.id.as_str()].concat())
+                .key(hdr_key)
                 .w_full()
                 .h(24.0)
                 .px(8.0)
@@ -109,38 +110,57 @@ pub fn vertical(s: &App, p: &Pal) -> El {
                 .child(dot)
                 .child(groups::rename_field(p, field, GROUP_HEAD))
         } else {
-            let gid = g.id.clone();
-            let rename_id = g.id.clone();
-            row()
-                .key(["nav-tabgrp-hdr-", g.id.as_str()].concat())
-                .role("button")
-                .label(g.name.clone())
-                .expanded(!collapsed)
-                .w_full()
-                .h(24.0)
-                .px(8.0)
-                .gap(6.0)
-                .center_y()
-                .radius(4.0)
-                .hover(p.hover)
-                .focus_inset(p)
-                .on_press(move |s: &mut App, tx: &mut Tx| {
-                    tx.instant();
-                    let c = &mut super::state_mut(s).collapsed;
-                    if !c.remove(&sec_id) {
-                        c.insert(sec_id.clone());
-                    }
-                })
-                .on_double_press(move |s: &mut App, tx: &mut Tx| {
-                    groups::start_rename(s, &rename_id, tx);
-                })
-                .on_secondary_press(move |s: &mut App, press, tx| {
-                    groups::open_group_options(s, &gid, press.into(), tx);
-                })
-                .child(chevron)
-                .child(dot)
-                .child(text(g.name.clone()).font(GROUP_HEAD).color(p.muted).truncate())
-                .child(spacer())
+            let hdr_ver = {
+                use std::hash::{DefaultHasher, Hash, Hasher};
+                let mut h = DefaultHasher::new();
+                (
+                    (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
+                    opencode_i18n::locale().id(),
+                    opencode_ui::scroller::device_scale().to_bits(),
+                    (g.id.as_str(), g.name.as_str(), g.color, collapsed),
+                )
+                    .hash(&mut h);
+                h.finish()
+            };
+            rune::memo(hdr_key.as_str(), hdr_ver, || {
+                let chevron = icon(&ic::CHEVRON_DOWN, 12.0)
+                    .color(p.icon_muted)
+                    .icon_rotation(if collapsed { -std::f32::consts::FRAC_PI_2 } else { 0.0 })
+                    .mirror_in_rtl();
+                let dot = el().size(8.0, 8.0).radius(4.0).fill(groups::swatch_color(p, g.color));
+                let gid = g.id.clone();
+                let rename_id = g.id.clone();
+                row()
+                    .key(hdr_key.clone())
+                    .role("button")
+                    .label(g.name.clone())
+                    .expanded(!collapsed)
+                    .w_full()
+                    .h(24.0)
+                    .px(8.0)
+                    .gap(6.0)
+                    .center_y()
+                    .radius(4.0)
+                    .hover(p.hover)
+                    .focus_inset(p)
+                    .on_press(move |s: &mut App, tx: &mut Tx| {
+                        tx.instant();
+                        let c = &mut super::state_mut(s).collapsed;
+                        if !c.remove(&sec_id) {
+                            c.insert(sec_id.clone());
+                        }
+                    })
+                    .on_double_press(move |s: &mut App, tx: &mut Tx| {
+                        groups::start_rename(s, &rename_id, tx);
+                    })
+                    .on_secondary_press(move |s: &mut App, press, tx| {
+                        groups::open_group_options(s, &gid, press.into(), tx);
+                    })
+                    .child(chevron)
+                    .child(dot)
+                    .child(text(g.name.clone()).font(GROUP_HEAD).color(p.muted).truncate())
+                    .child(spacer())
+            })
         };
         let mut block = col().key(["nav-tabgrp-", g.id.as_str()].concat()).w_full().gap(2.0).child(hdr);
         if !collapsed {
@@ -232,7 +252,7 @@ pub fn horizontal_strip_indices(s: &App, p: &Pal) -> (Vec<usize>, tab_strip::Sec
         }
         if !shown.is_empty() {
             let dot = el().key("nav-top-group-dot").size(6.0, 6.0).radius(3.0).fill(groups::swatch_color(p, g.color));
-            sections.breaks.push(rune_kit::shell::TabBreak::new(format!("nav-top-grp-{}", g.id), shown.len(), dot, 10.0));
+            sections.push_break(format!("nav-top-grp-{}", g.id), shown.len(), dot, 10.0);
         }
         shown.extend(members);
     }
@@ -244,7 +264,7 @@ pub fn horizontal_strip_indices(s: &App, p: &Pal) -> (Vec<usize>, tab_strip::Sec
         .collect();
     if !shown.is_empty() && !rest.is_empty() {
         let line = el().key("nav-top-rest-divider").size(1.0, 16.0).fill(p.border_muted).a11y_hidden();
-        sections.breaks.push(rune_kit::shell::TabBreak::new("nav-top-rest".to_owned(), shown.len(), line, 1.0));
+        sections.push_break("nav-top-rest", shown.len(), line, 1.0);
     }
     shown.extend(rest);
     (shown, sections)

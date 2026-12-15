@@ -102,6 +102,7 @@ pub(super) fn step_warmth(state: Option<Warmth>, event: WarmthEvent) -> (Warmth,
     }
 }
 
+#[cfg(feature = "perf-monitor")]
 pub(super) fn btree_key_bytes<V>(map: &BTreeMap<String, V>) -> usize {
     map.keys().fold(
         map.len().saturating_mul(std::mem::size_of::<(String, V)>()),
@@ -168,6 +169,7 @@ impl ActiveSleep {
         self.sweep.set(phase);
     }
 
+    #[cfg(feature = "perf-monitor")]
     pub(in super::super) fn estimated_bytes(&self) -> usize {
         let mut total = 0usize;
         if let Ok(w) = self.warmth.try_borrow() {

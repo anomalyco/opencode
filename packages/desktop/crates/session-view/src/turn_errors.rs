@@ -39,10 +39,13 @@ pub fn limit(a: &Assistant) -> Option<(Limit, Option<i64>)> {
     let e = a.failure()?;
     Some(match e.kind.as_str() {
         "provider.free-limit" | "provider.go-limit" => {
-            let kind = if e.kind == "provider.go-limit" { Limit::Go } else { Limit::Free };
+            // OpenCode Console jitters a free-tier refusal's retry-after on purpose, so it is no reset time.
+            if e.kind == "provider.free-limit" {
+                return Some((Limit::Free, None));
+            }
             let base = a.completed.unwrap_or(a.created);
             let at = e.retry_after_ms.filter(|d| (0..=MAX_RETRY_AFTER_MS).contains(d)).filter(|_| base > 0).map(|d| base + d);
-            (kind, at)
+            (Limit::Go, at)
         }
         "provider.budget-limit" | "provider.model-budget-limit" => {
             let kind = if e.kind == "provider.budget-limit" { Limit::Budget } else { Limit::ModelBudget };
@@ -123,9 +126,8 @@ pub fn limit_copy(kind: Limit, at: Option<i64>, now: i64) -> (String, Option<&'s
         Limit::Free | Limit::Go => {
             let go = kind == Limit::Go;
             let title = if go { t!("ui.sessionTurn.goLimit.title") } else { t!("ui.sessionTurn.freeLimit.title") };
-            let Some(at) = at else { return (title.to_owned(), None) };
-            let time = reset_time(at, now);
-            (if go { t!("ui.sessionTurn.goLimit.lineReset", time = time) } else { t!("ui.sessionTurn.freeLimit.lineReset", time = time) }, None)
+            let Some(at) = at.filter(|_| go) else { return (title.to_owned(), None) };
+            (t!("ui.sessionTurn.goLimit.lineReset", time = reset_time(at, now)), None)
         }
         Limit::Budget => (
             match at {

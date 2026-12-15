@@ -9,11 +9,15 @@ mod activity;
 mod settings;
 mod warmth;
 
-use opencode_plugin_runtime::dormant::{Entry, Record, Wait};
+use opencode_plugin_runtime::dormant::Record;
+#[cfg(feature = "perf-monitor")]
+use opencode_plugin_runtime::dormant::Wait;
 use rune::Tx;
 
-use super::dormant::{code_block_languages, doze, is_new_tab_slot, launcher_needs, shows_launchers};
-use super::first_screen::{CODE_BLOCK_SCAN_BUDGET_BYTES, messages_have_code_block, needs_file_viewer};
+use super::dormant::{code_block_languages, doze, launcher_needs, shows_launchers};
+use super::first_screen::{
+    CODE_BLOCK_SCAN_BUDGET_BYTES, messages_have_code_block, needs_file_viewer, record_slot_shown,
+};
 use crate::App;
 use crate::plugin_host::{Life, LifeEvent, Tier, drive};
 use activity::{app_half_busy, busy, evict_idle_app_half_compiled, reclaim_orphaned_app_halves};
@@ -21,13 +25,16 @@ pub(super) use activity::{route_on_non_ready_server_cover, source_active};
 pub use settings::wake_settings;
 pub(super) use settings::{has_shown_dormant_settings, record_matches_active_settings_page};
 pub(super) use warmth::ActiveSleep;
+#[cfg(feature = "perf-monitor")]
+use warmth::btree_key_bytes;
 use warmth::{
-    SweepEffect, SweepEvent, WarmthEffect, WarmthEvent, btree_key_bytes, step_sweep, step_warmth,
+    SweepEffect, SweepEvent, WarmthEffect, WarmthEvent, step_sweep, step_warmth,
 };
 
 /// Maximum cold idle window-half VMs put to sleep per active sweep (keeps teardown jitter bounded).
 const MAX_SLEEP_PER_SWEEP: usize = 1;
 
+#[cfg(feature = "perf-monitor")]
 impl super::dormant::Dormant {
     /// Approximate heap bytes retained by dormant contribution records, sleeping plugin buffers,
     /// catch-up event queues, warmth tables, and precompile metadata.
@@ -241,15 +248,20 @@ pub(crate) fn poll_active_sleep(app: &mut App, tx: &Tx) -> bool {
     slept || reclaimed
 }
 
-fn slot_at(e: &Entry) -> Option<&str> {
-    e.spec.get("at").and_then(serde_json::Value::as_str)
-}
-
-fn has_mobile_panel(record: &Record) -> bool {
-    record
-        .window
-        .get("panels")
-        .is_some_and(|es| es.iter().any(|e| e.spec.get("mobile").is_some_and(|v| !v.is_null())))
+/// Whether `record` declares a mobile panel currently shown on narrow chrome: top-bar `tab`
+/// entries always show, while `menu` / `drawer` entries only show while the More drawer is open
+/// (matching `ui::panels::narrow_views`; an active narrow/more tab is pinned separately below).
+pub(super) fn has_shown_mobile_panel(app: &App, record: &Record) -> bool {
+    let more_open = app.layout.narrow.more.is_open();
+    record.window.get("panels").is_some_and(|es| {
+        es.iter().any(|e| {
+            e.spec.get("mobile").is_some_and(|v| {
+                !v.is_null()
+                    && (more_open
+                        || v.get("kind").and_then(serde_json::Value::as_str) == Some("tab"))
+            })
+        })
+    })
 }
 
 /// Whether `session`'s loaded transcript (or still-displayed cold boot preview) contains a fenced
@@ -325,49 +337,29 @@ fn shown_in_window(app: &App, i: usize, id: &str, record: &Record) -> bool {
     {
         return true;
     }
-    let slots = record.window.get("slots").map(Vec::as_slice).unwrap_or(&[]);
-    let own_slot = id != "debug";
+    // Window, sidebar, and active-route slots (shared with `first_screen::plan`; excludes
+    // `session.panel.new*`, `home.main` / `new-session.composer.after` on other routes, and
+    // `session.panel.end` while no desktop pane is open).
+    if record_slot_shown(app, id, record) {
+        return true;
+    }
     if app.settings_open() {
-        // While Settings covers the main region, keep window-level slots, sidebar slots still
-        // drawn beside inline Settings (`!app.window.is_settings()`), and plugins drawn on the
-        // active Settings page pinned; hidden session panels and inactive Settings pages can sleep.
-        if own_slot
-            && slots.iter().any(|e| match slot_at(e) {
-                Some("window.bottom" | "window.right" | "window.overlay") => true,
-                Some("sidebar.section" | "sidebar.header" | "sidebar.footer") => !app.window.is_settings(),
-                _ => false,
-            })
-        {
-            return true;
-        }
         return settings::shown_on_active_settings_page(app, i, id);
     }
     let more_tab = app.layout.narrow.more.drawn_view().and_then(crate::panels::tabs::split_panel_key);
     if more_tab.is_some_and(|(owner, _)| owner == id) {
         return true;
     }
-    if own_slot
-        && slots.iter().any(|e| {
-            matches!(
-                slot_at(e),
-                Some("window.bottom" | "window.right" | "window.overlay" | "sidebar.section" | "sidebar.header" | "sidebar.footer")
-            )
-        })
-    {
-        return true;
-    }
     match rune::Tracked::untracked(&app.route) {
-        crate::Route::Home | crate::Route::Automations => slots.iter().any(|e| slot_at(e) == Some("home.main")),
-        crate::Route::Draft(_) => slots.iter().any(|e| slot_at(e) == Some("new-session.composer.after")),
+        crate::Route::Home | crate::Route::Automations | crate::Route::Draft(_) => false,
         crate::Route::Session { id: session, .. } => {
             // `code_block_actions` buttons render statically from recorded contributions
             // (`bridge/contrib.rs`) and wake their owner on click, so only matching `code_blocks`
             // need a live VM while idle.
-            if (own_slot && slots.iter().any(|e| !is_new_tab_slot(e)))
-                || super::event_wakes::has_visible_composer_pill(app, i, id, session, record)
+            if super::event_wakes::has_visible_composer_pill(app, i, id, session, record)
                 || session_has_code_block(app, id, session, record)
-                || (shows_launchers(app, session) && launcher_needs(record))
-                || (app.narrow() && has_mobile_panel(record))
+                || (!app.narrow() && shows_launchers(app, session) && launcher_needs(record))
+                || (app.narrow() && has_shown_mobile_panel(app, record))
             {
                 return true;
             }

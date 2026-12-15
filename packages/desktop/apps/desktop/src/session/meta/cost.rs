@@ -7,7 +7,7 @@
 use std::collections::VecDeque;
 
 use opencode_kit::client::Request;
-use opencode_kit::model::SessionInfo;
+use opencode_kit::model::{SessionInfo, SharedStr};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{App, Source};
@@ -313,11 +313,16 @@ impl App {
             .collect();
         let cell_id = rune::Tracked::id(&self.sessions);
         let before = rune::Tracked::version(&self.sessions);
+        let missing = usize::from(first_idx.is_none())
+            + rest.iter().filter(|(_, idx)| idx.is_none()).count();
         let mut lineage_changed = first_idx.is_none();
         let mut cost_changed = first_idx.is_none();
-        let mut pushed: FxHashMap<String, usize> = FxHashMap::default();
+        let mut pushed: FxHashMap<SharedStr, usize> = FxHashMap::default();
         let track_pushed = !rest.is_empty();
         let rows = &mut *self.sessions;
+        if missing > 0 && rows.capacity().saturating_sub(rows.len()) < missing {
+            rows.reserve_exact(missing.saturating_add(crate::recent_page::SHRINK_HEADROOM));
+        }
         match first_idx {
             Some(idx) => {
                 let old = &rows[idx];
@@ -328,7 +333,7 @@ impl App {
             }
             None => {
                 if track_pushed {
-                    pushed.insert(first_info.id.to_string(), rows.len());
+                    pushed.insert(first_info.id.clone(), rows.len());
                 }
                 rows.push(first_info);
             }
@@ -351,11 +356,12 @@ impl App {
                 None => {
                     lineage_changed = true;
                     cost_changed = true;
-                    pushed.insert(info.id.to_string(), rows.len());
+                    pushed.insert(info.id.clone(), rows.len());
                     rows.push(info);
                 }
             }
         }
+        crate::recent_page::shrink_sessions_vec(rows, false);
         let after = rune::Tracked::version(&self.sessions);
         if !lineage_changed {
             if !cost_changed {

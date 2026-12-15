@@ -29,6 +29,8 @@ pub(crate) const LEGACY_ENV_PREFIX: &str = "OPENCODE_UPDATE";
 const HELPER_PREFIX: &str = "opencode-update-helper-";
 
 pub(crate) const GUI_EXE_NAMES: &[&str] = &[
+    "OpenCode",
+    "OpenCode Dev",
     "opencode-desktop",
     "opencode-dev",
     "opencode-dev-local",

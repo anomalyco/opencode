@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 
 use opencode_kit::client::Server;
-use opencode_kit::model::{self, SessionInfo};
+use opencode_kit::model::SessionInfo;
 use opencode_kit::servers::ServerKey;
 use opencode_search::query::percent_encode;
 use rune::machine::{Attempt, Seq};
@@ -312,9 +312,9 @@ fn fetch_search_page(server: &Server, query: &str, dir: Option<&str>, archived: 
         path.push_str(&percent_encode(d));
     }
     server
-        .get(&path)
+        .fetch_sessions(&path)
         .ok()
-        .map(|v| model::parse_sessions(&v).into_iter().filter(|s| s.parent.is_none()).collect())
+        .map(|sessions| sessions.into_iter().filter(|s| s.parent.is_none()).collect())
 }
 
 /// Fetches server title matches across selected project directories (or the whole server) and

@@ -39,7 +39,7 @@ pub use highlight::{
     sweep_syntax_pool, syntax_pool_overhead_bytes,
 };
 pub use notes::{Handoff, LineNotes, LineRange, diff_range};
-pub use prepared::{BAND_LINES, Prepared, Prior, band_keys, band_keys_bytes, drop_off_ui, ensure_band_keys, fresh_line_ids};
+pub use prepared::{BAND_LINES, LineIds, Prepared, Prior, drop_off_ui, fresh_line_ids};
 pub use look::{CodeLook, DiffTints};
 pub(crate) use scroll::ScrollMetrics;
 pub use scroll::{scroll_bar, scroll_gutter};
@@ -299,7 +299,80 @@ impl RowHeights {
     }
 }
 
-/// Reports a row's height to `record` (`RowHeights::record`), running no view unless a height
+/// Sparse laid-out row heights for [`CodeDocState`], keyed directly by 1-based line number so
+/// recording, line-number drag lookups, and prefix retention across edits allocate zero `"cl{n}"`
+/// `String`s.
+#[derive(Debug, Default)]
+pub struct LineHeights(std::cell::RefCell<HashMap<u32, f32>>);
+
+impl LineHeights {
+    pub fn is_empty(&self) -> bool {
+        self.0.borrow().is_empty()
+    }
+
+    /// Approximate heap bytes retained by sparse laid-out line height overrides.
+    pub fn estimated_bytes(&self) -> usize {
+        let Ok(map) = self.0.try_borrow() else {
+            return 0;
+        };
+        map.capacity()
+            .saturating_mul(std::mem::size_of::<(u32, f32)>() + 1)
+    }
+
+    pub fn get(&self, line: u32) -> Option<f32> {
+        self.0.borrow().get(&line).copied()
+    }
+
+    /// Records `line`'s height sparsely: rows matching the default [`LINE_H`] are omitted (or
+    /// removed when reverting to default), preserving all wrapped and annotated row heights
+    /// without allocating entries for plain single-line rows.
+    pub fn record(&self, line: u32, h: f32) -> bool {
+        let mut map = self.0.borrow_mut();
+        if (h - LINE_H).abs() < 0.25 {
+            let changed = map.remove(&line).is_some_and(|old| (old - h).abs() >= 0.25);
+            if changed {
+                shrink_map_slack(&mut map, 64);
+            }
+            return changed;
+        }
+        match map.get_mut(&line) {
+            Some(old) => {
+                let changed = (*old - h).abs() >= 0.25;
+                *old = h;
+                changed
+            }
+            None => {
+                map.insert(line, h);
+                false
+            }
+        }
+    }
+
+    /// Removes any stale height override for `line` when its row is guaranteed to be [`LINE_H`].
+    #[inline]
+    pub fn remove(&self, line: u32) {
+        if self.0.borrow().is_empty() {
+            return;
+        }
+        let mut map = self.0.borrow_mut();
+        if map.remove(&line).is_some() {
+            shrink_map_slack(&mut map, 64);
+        }
+    }
+
+    pub fn clear(&self) {
+        clear_shrink_map(&mut self.0.borrow_mut(), 64);
+    }
+
+    /// Keeps laid-out heights for lines `1..=prefix` across an edit below `prefix`.
+    pub fn retain_prefix(&self, prefix: u32) {
+        let mut map = self.0.borrow_mut();
+        map.retain(|&n, _| n <= prefix);
+        shrink_map_slack(&mut map, 64);
+    }
+}
+
+/// Reports a row's height to `record` (`RowHeights::record` / `LineHeights::record`), running no view unless a height
 /// changed (so scrolling, which moves every row and mounts new ones, costs no commit).
 pub fn report_height<S: 'static>(row: rune::El, record: impl Fn(&mut S, f32) -> bool + 'static) -> rune::El {
     row.on_layout_tx(move |s: &mut S, r: [f32; 4], tx: &mut Tx| {

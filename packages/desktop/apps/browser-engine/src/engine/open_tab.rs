@@ -303,6 +303,17 @@ impl EngineManager {
             preview_grant.clone(), ext_menus, menu_state.clone(), self.out_tx.clone(),
         );
         let passkeys = Arc::new(crate::passkeys::TabPasskeyGate::new(tab_id, agent_driven));
+        let ext_cw = is_allowed_ext_url.as_deref().is_some_and(|id| self.ext_clipboard_write_ids.lock().unwrap().contains(id));
+        #[cfg(target_os = "linux")]
+        let host_clipboard = crate::linux_gpu::uses_host_clipboard();
+        #[cfg(not(target_os = "linux"))]
+        let host_clipboard = false;
+        let native_host_clipboard = host_clipboard && !is_preview;
+        let clipboard_gate = Arc::new(crate::clipboard_gate::TabClipboardGate::new(
+            is_popup, is_preview, agent_driven, ext_cw, host_clipboard, self.ext_clipboard_write_ids.clone(), first_load_url,
+        ));
+        let host_clipboard_writes =
+            Arc::new(Mutex::new(crate::host_clipboard::TabHostClipboardState::default()));
         let mut client = SidecarTabClient::new(
             render,
             display,
@@ -325,10 +336,13 @@ impl EngineManager {
             Some(TabNativeBridge {
                 tab_id,
                 is_preview,
+                host_clipboard: native_host_clipboard,
                 context_ready: context_ready.clone(),
                 snap: snap.clone(),
                 passkeys: passkeys.clone(),
                 notification_gate: notification_gate.clone(),
+                clipboard_gate: clipboard_gate.clone(),
+                host_clipboard_writes: host_clipboard_writes.clone(),
                 selection: selection.clone(),
                 permissions: self.permissions.clone(),
                 scope_id,
@@ -357,7 +371,7 @@ impl EngineManager {
             Some(&mut client),
             Some(&CefString::from(initial_url.as_str())),
             Some(&browser_settings),
-            crate::tab_client::print_gate_info(agent_driven || is_preview).as_mut(),
+            crate::tab_client::browser_extra_info(agent_driven || is_preview, native_host_clipboard).as_mut(),
             req_ctx.as_mut(),
         ) else {
             if let Some(req_id) = ext_open_request_id
@@ -378,14 +392,6 @@ impl EngineManager {
 
         let cdp_id_map = Arc::new(Mutex::new(HashMap::new()));
         let cdp_ledger = Arc::new(Mutex::new(crate::cdp_ledger::EngineCdpLedger::with_registered_exts(self.registered_ext_ids.clone())));
-        let ext_cw = is_allowed_ext_url.as_deref().is_some_and(|id| self.ext_clipboard_write_ids.lock().unwrap().contains(id));
-        #[cfg(target_os = "linux")]
-        let host_clipboard = crate::linux_gpu::uses_host_clipboard();
-        #[cfg(not(target_os = "linux"))]
-        let host_clipboard = false;
-        let clipboard_gate = Arc::new(crate::clipboard_gate::TabClipboardGate::new(
-            is_popup, is_preview, agent_driven, ext_cw, host_clipboard, self.ext_clipboard_write_ids.clone(), first_load_url,
-        ));
         let internal_picked = Arc::new(Mutex::new(Vec::new()));
         let pending_clears = Arc::new(Mutex::new(Vec::new()));
         let ext_deferred = is_popup || is_allowed_ext_url.is_some();
@@ -399,7 +405,7 @@ impl EngineManager {
                 preview: preview_grant,
                 preview_spec,
                 view_state, snap, cdp_id_map, cdp_ledger, passkeys, media_gate, notification_gate,
-                selection, clipboard_gate, input_guard, emulation_scale, internal_picked, pending_clears,
+                selection, clipboard_gate, host_clipboard_writes, input_guard, emulation_scale, internal_picked, pending_clears,
                 prompts, menu: menu_state, download_gen, prior_download_gens, download_alive,
                 context: effective_context, last_loading: false, generation: tab_generation,
                 context_ready, deferred_initial, _cdp_reg: None, cdp_armed: false, held_buttons: 0,
@@ -460,6 +466,7 @@ impl EngineManager {
             t.passkeys.clone(),
             t.media_gate.clone(),
             t.clipboard_gate.clone(),
+            t.host_clipboard_writes.clone(),
             t.allowed_ext_ids.clone(),
             t.context_ready.clone(),
             t.deferred_initial.clone(),

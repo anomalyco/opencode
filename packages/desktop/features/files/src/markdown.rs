@@ -6,6 +6,7 @@ mod actions;
 mod blocks;
 mod cache;
 mod index;
+mod pictures;
 mod tables;
 mod virtualize;
 
@@ -27,6 +28,8 @@ pub use actions::{file_find_step, scroll_to_heading, set_file_wrap, sync_rendere
 pub(crate) use cache::{has_pending_fence_syntax, install_prebuilt_plan, step_pending_fence_syntax};
 pub use cache::{evict_doc, evict_session, has_trimmable_cache, rest_trim_cache};
 pub use index::MIN_VIRTUAL_BLOCKS;
+pub use pictures::{Pictures, ReadPicture};
+pub(crate) use pictures::FilePictures;
 pub(crate) use index::{PrebuiltPlan, precompute_plan};
 
 use crate::{FilesHost, FilesPane, SessionFiles};
@@ -327,6 +330,8 @@ pub(super) struct MdSliceOpts<M> {
     pub block_keys: Vec<(usize, String)>,
     pub inherited_dir: Option<Direction>,
     pub join_outer_selection: bool,
+    /// Where its images get their pictures; without it, each shows its alt text.
+    pub pictures: Option<FilePictures>,
 }
 
 /// Shared `Markdown` configuration used by both [`build_markdown_slice`] and
@@ -403,6 +408,13 @@ pub(super) fn build_markdown_slice<H: FilesHost + 'static>(
         opts.block_keys,
         opts.inherited_dir,
     );
+    let md = match opts.pictures {
+        Some(pictures) => {
+            let base = Rc::clone(base);
+            md.images(move |src| pictures.read(&base, src))
+        }
+        None => md,
+    };
     let built = md.build_str(&kit(p), src);
     if opts.join_outer_selection {
         built.selection_group(false)
@@ -417,7 +429,10 @@ pub(super) fn build_markdown_slice<H: FilesHost + 'static>(
 /// `border-base` ring and 8 pt corners, the text 64 from its top and 12.5% in, between 24 and
 /// 134 (32 and 24 in a narrow view), at most 768 wide. The sheet stays put and its text scrolls
 /// inside it, so the text fades under the sheet's top edge while the edge itself stays sharp.
+/// Its images show pictures from `s`'s Markdown picture store, as a reply's do.
+#[allow(clippy::too_many_arguments)]
 pub fn rendered<H: FilesHost + 'static>(
+    s: &H,
     p: &Pal,
     sid: &str,
     path: &str,
@@ -445,6 +460,8 @@ pub fn rendered<H: FilesHost + 'static>(
             let active = find.map(|v| v.active);
             let find_ver = find.map(|v| (v.applied.clone(), v.matches.len(), v.active));
             let pal_ver = (p.theme, p.generation, p.dark, p.forced, p.readable);
+            let pictures = if eager.images { FilePictures::new(s, sid) } else { None };
+            let pictures_ver = pictures.as_ref().map(FilePictures::version);
             let body = memo(
                 format!("md-body-{sid}-{path}"),
                 (
@@ -458,6 +475,7 @@ pub fn rendered<H: FilesHost + 'static>(
                     find_ver,
                     paths.map(|c| c.rev),
                     shown,
+                    pictures_ver,
                 ),
                 || {
                     let split = crate::frontmatter::split(doc.text());
@@ -495,6 +513,7 @@ pub fn rendered<H: FilesHost + 'static>(
                             block_keys: hkeys,
                             inherited_dir: None,
                             join_outer_selection: false,
+                            pictures,
                         },
                     )
                     .key(flat_scope_key(sid, path));

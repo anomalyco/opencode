@@ -234,7 +234,9 @@ fn document(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, sid: &str) -> JsResult<Val> {
             tx.instant();
             with_review_mut(s, &id, |sr| {
                 sr.show(&path);
-                sr.tree.reveal(&path, tx);
+                if sr.tree.reveal(&path, tx) {
+                    sr.bump_tree_rev();
+                }
             });
             crate::review::request_missing_file_texts(s, &id);
         })?;
