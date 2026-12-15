@@ -114,11 +114,7 @@ export function DialogSessionList() {
             (session.projectID === current?.project.id && session.location.directory === current.directory)),
       )
     if (!query) return sessions
-    return sessions.filter(
-      (session) =>
-        !session.parentID &&
-        (withTimestampedFallback(session).toLowerCase().includes(query) || session.id.toLowerCase().includes(query)),
-    )
+    return sessions.filter((session) => !session.parentID && matches(session, query))
   })
   const sessions = createMemo(() => {
     const query = filter().trim()
@@ -160,17 +156,32 @@ export function DialogSessionList() {
     return projectName(project) ?? ""
   })
 
-  const options = createMemo(() => {
-    const today = new Date().toDateString()
-    const exactID = parseSessionID(filter().trim())
-    const visible = (session: SessionInfo) => !session.parentID || session.id === exactID
-    const sessionMap = new Map(
+  const sessionMap = createMemo(() => {
+    const query = filter().trim()
+    const exactID = parseSessionID(query)
+    const result = new Map(
       sessions()
-        .filter(visible)
+        .filter((session) => !session.parentID || session.id === exactID)
         .map((session) => [session.id, session]),
     )
-    const pinned = sessionTabs.enabled() ? [] : local.session.pinned().filter((sessionID) => sessionMap.has(sessionID))
-    const pinnedSet = new Set(pinned)
+    if (sessionTabs.enabled()) return result
+
+    // Pins are global, even when the current directory or page excludes them.
+    const search = query.toLowerCase()
+    for (const id of local.session.pinned()) {
+      if (result.has(id)) continue
+      const session = data.session.get(id)
+      if (!session || session.parentID || session.time.archived !== undefined) continue
+      if (search && !matches(session, search)) continue
+      result.set(id, session)
+    }
+    return result
+  })
+
+  const options = createMemo(() => {
+    const today = new Date().toDateString()
+    const pinned = sessionTabs.enabled() ? [] : local.session.pinned().flatMap((id) => sessionMap().get(id) ?? [])
+    const pinnedSet = new Set(pinned.map((session) => session.id))
     const slotByID = new Map(local.session.slots().map((sessionID, index) => [sessionID, index + 1]))
 
     const option = (session: SessionInfo, category: string) => {
@@ -205,14 +216,14 @@ export function DialogSessionList() {
       }
     }
 
-    const remaining = sessions()
-      .filter((session) => visible(session) && !pinnedSet.has(session.id))
+    const remaining = Array.from(sessionMap().values())
+      .filter((session) => !pinnedSet.has(session.id))
       .map((session) => {
         const date = new Date(session.time.updated).toDateString()
         return option(session, date === today ? "Today" : date)
       })
 
-    return [...pinned.map((sessionID) => option(sessionMap.get(sessionID)!, "Pinned")), ...remaining]
+    return [...pinned.map((session) => option(session, "Pinned")), ...remaining]
   })
 
   onMount(() => dialog.setSize("large"))
@@ -271,7 +282,7 @@ export function DialogSessionList() {
       }
       onMove={() => setToDelete(undefined)}
       onSelect={(option) => {
-        const selected = sessions().find((session) => session.id === option.value)
+        const selected = sessionMap().get(option.value)
         if (selected) activeLocation.set(selected.location)
         route.navigate({ type: "session", sessionID: option.value })
         dialog.clear()
@@ -315,7 +326,7 @@ export function DialogSessionList() {
           title: "rename",
           onTrigger: (option: { value: string }) => {
             // The row title may be the delete confirmation prompt, so prefill from the session itself.
-            const session = sessions().find((session) => session.id === option.value)
+            const session = sessionMap().get(option.value)
             DialogSessionRename.show(dialog, option.value, session && withTimestampedFallback(session))
           },
         },
@@ -326,6 +337,10 @@ export function DialogSessionList() {
       ]}
     />
   )
+}
+
+function matches(session: SessionInfo, query: string) {
+  return withTimestampedFallback(session).toLowerCase().includes(query) || session.id.toLowerCase().includes(query)
 }
 
 function quickSwitchRange(first: string, last: string) {
