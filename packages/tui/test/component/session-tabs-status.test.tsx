@@ -118,7 +118,7 @@ for (const orientation of ["horizontal", "vertical"] as const) {
           </TuiAppProvider>
         </TestTuiContexts>
       ),
-      { width: 60, height: 10 },
+      { width: 60, height: 10, targetFps: 60 },
     )
 
     try {

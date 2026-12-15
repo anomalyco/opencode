@@ -77,6 +77,14 @@ export const Info = Schema.Struct({
   metadata: optional(Schema.Record(Schema.String, Schema.Any)),
   methods: Schema.Array(Method),
   connections: Schema.Array(Connection.Info),
+  experimental: optional(
+    Schema.Struct({
+      status: optional(Connection.Status).annotate({
+        description:
+          "Experimental: may change without compatibility guarantees. A problem with the integration itself rather than one of its connections, such as a company identity it signs in through that nobody has signed in to yet.",
+      }),
+    }),
+  ),
 }).annotate({ identifier: "Integration.Info" })
 export interface Info extends Schema.Schema.Type<typeof Info> {}
 
@@ -99,6 +107,8 @@ export class Attempt extends Schema.Class<Attempt>("Integration.Attempt")({
   mode: Schema.Literals(["auto", "code"]),
   /** An `auto` attempt also accepts the redirect URL pasted from the browser as its `code`. */
   paste: Schema.optionalKey(Schema.Literal(true)),
+  /** A note the provider wants shown while the user signs in, such as terms that apply. */
+  notice: Schema.optionalKey(Schema.String),
   time: AttemptTime,
 }) {}
 

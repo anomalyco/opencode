@@ -2,10 +2,13 @@ import { $ } from "bun"
 import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
-import { Effect } from "effect"
+import { Deferred, Effect, Fiber, Schema } from "effect"
+import { CodeMode, Tool } from "@opencode/codemode"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
+import { CodeModeRepl } from "@opencode/core/codemode/repl"
 import { Database } from "@opencode/core/database/database"
+import { Job } from "@opencode/core/job"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Model } from "@opencode/core/model"
@@ -29,7 +32,16 @@ import { testEffect } from "./lib/effect"
 
 const it = testEffect(
   AppNodeBuilder.build(
-    LayerNode.group([Database.node, Bus.node, SessionProjector.node, SessionInbox.node, Session.node, LocationServiceMap.node]),
+    LayerNode.group([
+      Database.node,
+      Bus.node,
+      CodeModeRepl.node,
+      Job.node,
+      SessionProjector.node,
+      SessionInbox.node,
+      Session.node,
+      LocationServiceMap.node,
+    ]),
     [
       Bus.node.replace(Bus.configured({ persist: true })),
       Global.node.replace(tempGlobalLayer),
@@ -117,5 +129,117 @@ describe("Session.revert files", () => {
       }),
     // Real Location/plugin startup and Git snapshots can exceed five seconds under CI load.
     { timeout: 15_000 },
+  )
+
+  it.live(
+    "cancels user-backgrounded and directly backgrounded REPL jobs on revert without touching non-REPL jobs",
+    () =>
+      Effect.gen(function* () {
+        const tmp = yield* tmpdirScoped()
+        const session = yield* Session.Service
+        const database = yield* Database.Service
+        const bus = yield* Bus.Service
+        const jobs = yield* Job.Service
+        const repl = yield* CodeModeRepl.Service
+        const created = yield* session.create({ location: { directory: AbsolutePath.make(tmp.path) } })
+        const prompt = yield* session.prompt({ sessionID: created.id, text: "seed", resume: false })
+        yield* SessionInbox.promote(database.db, bus, created.id, "steer")
+
+        const userStarted = yield* Deferred.make<void>()
+        const directStarted = yield* Deferred.make<void>()
+        const runtime = CodeMode.make({
+          tools: {
+            waitUser: Tool.make({
+              description: "wait",
+              input: Schema.Struct({}),
+              execute: () => Deferred.succeed(userStarted, undefined).pipe(Effect.andThen(Effect.never)),
+            }),
+            waitDirect: Tool.make({
+              description: "wait",
+              input: Schema.Struct({}),
+              execute: () => Deferred.succeed(directStarted, undefined).pipe(Effect.andThen(Effect.never)),
+            }),
+          },
+        })
+
+        const userRunID = "cm_user_bg"
+        const directRunID = "cm_direct_bg"
+        const plainRunID = "cm_plain_bg"
+        try {
+          yield* jobs.start({
+            id: userRunID,
+            type: "codemode",
+            title: "user bg repl",
+            recovery: { kind: "codemode", sessionID: created.id, jobID: userRunID },
+            run: repl
+              .program({
+                db: database.db,
+                sessionID: created.id,
+                messageID: prompt.id,
+                runID: userRunID,
+                runtime,
+                extensions: [],
+                modeKey: "full:plain",
+                code: "await tools.waitUser({})",
+                bindings: undefined,
+              })
+              .run()
+              .pipe(Effect.as("")),
+          })
+          const blocker = yield* jobs
+            .block({ id: userRunID, sessionID: created.id })
+            .pipe(Effect.forkScoped({ startImmediately: true }))
+          yield* Deferred.await(userStarted)
+          // Ensure Session.background marks active REPL runs immediately before any waiter handles the wake.
+          yield* session.background(created.id)
+          expect(repl.backgroundRuns(created.id)).toContain(userRunID)
+          expect(yield* Fiber.join(blocker)).toMatchObject({ type: "backgrounded" })
+
+          yield* jobs.start({
+            id: directRunID,
+            type: "codemode",
+            title: "direct bg repl",
+            recovery: { kind: "codemode", sessionID: created.id, jobID: directRunID },
+            run: repl
+              .program({
+                db: database.db,
+                sessionID: created.id,
+                messageID: prompt.id,
+                runID: directRunID,
+                runtime,
+                extensions: [],
+                modeKey: "full:plain",
+                code: "await tools.waitDirect({})",
+                bindings: undefined,
+              })
+              .run()
+              .pipe(Effect.as("")),
+          })
+          yield* Deferred.await(directStarted)
+          // Background directly without calling repl.markBackground.
+          yield* jobs.background(directRunID)
+          expect(repl.backgroundRuns(created.id)).not.toContain(directRunID)
+
+          yield* jobs.start({
+            id: plainRunID,
+            type: "codemode",
+            title: "non-repl bg",
+            recovery: { kind: "codemode", sessionID: created.id, jobID: plainRunID },
+            background: true,
+            run: Effect.never,
+          })
+
+          yield* session.revert.stage({ sessionID: created.id, messageID: prompt.id, files: false })
+
+          expect((yield* jobs.get(userRunID))?.status).toBe("cancelled")
+          expect((yield* jobs.get(directRunID))?.status).toBe("cancelled")
+          expect((yield* jobs.get(plainRunID))?.status).toBe("running")
+        } finally {
+          yield* jobs.cancel(userRunID, { quiet: true })
+          yield* jobs.cancel(directRunID, { quiet: true })
+          yield* jobs.cancel(plainRunID, { quiet: true })
+          repl.forget(created.id)
+        }
+      }).pipe(Effect.scoped),
   )
 })

@@ -24,7 +24,7 @@
  "steps": [
   {"checkpoint":"session","until":"Done.","masks":[{"x":39,"y":28,"width":22,"height":1,"reason":"TS plugin loading notice (F16)"}],"fixture":"P.1/composer-top/session"},
   {"keys":["down"]},
-  {"checkpoint":"composer","until":"Subagents","masks":[{"x":39,"y":28,"width":22,"height":1,"reason":"TS plugin loading notice (F16)"}],"fixture":"P.1/composer-top/composer"}
+  {"checkpoint":"composer","until":"Subagents","masks":[{"x":39,"y":28,"width":22,"height":1,"reason":"TS plugin loading notice (F16)"}],"deviation":[{"file":"X04-subagents-view","cells":2712}],"fixture":"P.1/composer-top/composer"}
  ],
  "requests": {
   "writes": [],

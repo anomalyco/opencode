@@ -86,7 +86,8 @@ impl State {
         if item.delivery() == Some(&SessionInboxDelivery::Queue) {
             return Some(PendingStatus::Queued);
         }
-        let messages = self.messages(session);
+        // Short of the tail, the loaded messages say nothing of the current execution.
+        let messages = if self.has_newer_messages(session) { &[] } else { self.messages(session) };
         let boundary = messages.iter().rposition(|item| matches!(item, SessionMessageInfo::Idle(_)));
         if self.status(session) == SessionStatus::Idle {
             let stranded = boundary.is_some_and(|at| item.created() <= messages[at].created());
@@ -120,30 +121,38 @@ impl State {
 
     /// The transcript row of a user or synthetic inbox item (`materializeInboxMessage`).
     pub(crate) fn materialize(&mut self, item: &SessionInboxInfo) {
-        let row = match item {
-            SessionInboxInfo::User(item) => SessionMessageInfo::User(SessionMessageUser {
-                id: item.id.clone(),
-                r#type: tag::User,
-                text: item.payload.text.clone(),
-                files: item.payload.files.clone(),
-                agents: item.payload.agents.clone(),
-                skills: item.payload.skills.clone(),
-                metadata: item.payload.metadata.clone(),
-                time: item.time.clone(),
-            }),
-            SessionInboxInfo::Synthetic(item) => SessionMessageInfo::Synthetic(SessionMessageSynthetic {
-                id: item.id.clone(),
-                r#type: tag::Synthetic,
-                text: item.payload.text.clone(),
-                description: item.payload.description.clone(),
-                metadata: item.payload.metadata.clone(),
-                time: item.time.clone(),
-            }),
-            _ => return,
-        };
+        let Some(row) = row(item) else { return };
         self.upsert_message(&SessionID::from(item.session_id()), row);
     }
+}
 
+/// The transcript row a user or synthetic inbox item shows as once delivered, and shows as before then while the loaded
+/// messages reach the tail.
+pub fn row(item: &SessionInboxInfo) -> Option<SessionMessageInfo> {
+    Some(match item {
+        SessionInboxInfo::User(item) => SessionMessageInfo::User(SessionMessageUser {
+            id: item.id.clone(),
+            r#type: tag::User,
+            text: item.payload.text.clone(),
+            files: item.payload.files.clone(),
+            agents: item.payload.agents.clone(),
+            skills: item.payload.skills.clone(),
+            metadata: item.payload.metadata.clone(),
+            time: item.time.clone(),
+        }),
+        SessionInboxInfo::Synthetic(item) => SessionMessageInfo::Synthetic(SessionMessageSynthetic {
+            id: item.id.clone(),
+            r#type: tag::Synthetic,
+            text: item.payload.text.clone(),
+            description: item.payload.description.clone(),
+            metadata: item.payload.metadata.clone(),
+            time: item.time.clone(),
+        }),
+        _ => return None,
+    })
+}
+
+impl State {
     /// Removes an item from pending and the transcript (`retractLocal`).
     pub(crate) fn retract_local(&mut self, session: &SessionID, inbox: &str) {
         self.remove_pending(session, inbox);
@@ -226,6 +235,14 @@ impl State {
         let admitted = self.has_input(session, inbox);
         let known = self.pending(session).iter().any(|item| item.id() == inbox)
             || self.transcript(session).is_some_and(|transcript| transcript.contains(inbox));
+        // An admitted row a window short of the tail dropped shows again once delivered, at the tail. An evicted
+        // transcript reads it with the rest.
+        let row = self.pending(session).iter().find(|item| item.id() == inbox).and_then(row);
+        if let Some(row) = row.filter(|_| admitted && self.follows(session) && !self.beyond_tail(session))
+            && !self.transcript(session).is_some_and(|transcript| transcript.contains(inbox))
+        {
+            self.transcript_mut(session).append(row);
+        }
         self.remove_pending(session, inbox);
         self.observe(session, inbox);
         if admitted

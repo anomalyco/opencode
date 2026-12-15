@@ -1,8 +1,17 @@
 diff --git a/dist/index-BCNZS4Ap.d.mts b/dist/index-BCNZS4Ap.d.mts
-index 9dd0f80cfae3db66f0ad7762858d5e1fb217259f..3b19251c82368739993554ae37880e015b7e28a0 100644
+index 9dd0f80cfae3db66f0ad7762858d5e1fb217259f..23e39ec6294f70c86ba32a23657fa10b77cbe9b2 100644
 --- a/dist/index-BCNZS4Ap.d.mts
 +++ b/dist/index-BCNZS4Ap.d.mts
-@@ -1861,6 +1861,11 @@ type RequestOptions = {
+@@ -143,6 +143,8 @@ declare enum SdkErrorCode {
+   RequestTimeout = "REQUEST_TIMEOUT",
+   /** Connection was closed */
+   ConnectionClosed = "CONNECTION_CLOSED",
++  /** The request's response stream ended, and could not be resumed, before its response arrived */
++  ResponseStreamEnded = "RESPONSE_STREAM_ENDED",
+   /** Failed to send message */
+   SendFailed = "SEND_FAILED",
+   /** Response result failed local schema validation */
+@@ -1861,6 +1863,11 @@ type RequestOptions = {
     * Default: `false`.
     */
    allowInputRequired?: boolean;
@@ -15,10 +24,19 @@ index 9dd0f80cfae3db66f0ad7762858d5e1fb217259f..3b19251c82368739993554ae37880e01
  /**
   * Flow context handed to {@linkcode Protocol._resolveNonCompleteResult}: the
 diff --git a/dist/index-eUeYt8-s.d.cts b/dist/index-eUeYt8-s.d.cts
-index 2050a30454739e753f91f627e23f52bb0dd7aaa8..ec97b3525b55e2bb6139aaf741003360a6155b2d 100644
+index 2050a30454739e753f91f627e23f52bb0dd7aaa8..54adc794beac07f65d817dd185b47ec20240a2fe 100644
 --- a/dist/index-eUeYt8-s.d.cts
 +++ b/dist/index-eUeYt8-s.d.cts
-@@ -1864,6 +1864,11 @@ type RequestOptions = {
+@@ -146,6 +146,8 @@ declare enum SdkErrorCode {
+   RequestTimeout = "REQUEST_TIMEOUT",
+   /** Connection was closed */
+   ConnectionClosed = "CONNECTION_CLOSED",
++  /** The request's response stream ended, and could not be resumed, before its response arrived */
++  ResponseStreamEnded = "RESPONSE_STREAM_ENDED",
+   /** Failed to send message */
+   SendFailed = "SEND_FAILED",
+   /** Response result failed local schema validation */
+@@ -1864,6 +1866,11 @@ type RequestOptions = {
     * Default: `false`.
     */
    allowInputRequired?: boolean;
@@ -125,10 +143,19 @@ index fdb69ef9ee42ad4e1019cb4c9c727617286fe916..dee9ecf8c451aa2e400efd8239655652
  				console.warn(`[mcp-sdk] excluding tool '${tool.name}' from tools/list: invalid x-mcp-header declaration — ${scan.reason}`);
  				return false;
 diff --git a/dist/src-CeKsbNLO.mjs b/dist/src-CeKsbNLO.mjs
-index 4d390185ad2167d0e256fbf3aba1367a7e343bc0..ffae6fcf51807e0684e442a49bb6d601bd246be2 100644
+index 4d390185ad2167d0e256fbf3aba1367a7e343bc0..d59b2870c8a8002246d8583e223c57a5d22662b1 100644
 --- a/dist/src-CeKsbNLO.mjs
 +++ b/dist/src-CeKsbNLO.mjs
-@@ -1092,11 +1092,7 @@ function build$1() {
+@@ -260,6 +260,8 @@ let SdkErrorCode = /* @__PURE__ */ function(SdkErrorCode$1) {
+ 	SdkErrorCode$1["RequestTimeout"] = "REQUEST_TIMEOUT";
+ 	/** Connection was closed */
+ 	SdkErrorCode$1["ConnectionClosed"] = "CONNECTION_CLOSED";
++	/** The request's response stream ended, and could not be resumed, before its response arrived */
++	SdkErrorCode$1["ResponseStreamEnded"] = "RESPONSE_STREAM_ENDED";
+ 	/** Failed to send message */
+ 	SdkErrorCode$1["SendFailed"] = "SEND_FAILED";
+ 	/** Response result failed local schema validation */
+@@ -1092,11 +1094,7 @@ function build$1() {
  			properties: z.record(z.string(), JSONValueSchema$1).optional(),
  			required: z.array(z.string()).optional()
  		}).catchall(z.unknown()),
@@ -141,7 +168,7 @@ index 4d390185ad2167d0e256fbf3aba1367a7e343bc0..ffae6fcf51807e0684e442a49bb6d601
  		annotations: ToolAnnotationsSchema$1.optional(),
  		execution: ToolExecutionSchema$1.optional(),
  		_meta: z.record(z.string(), z.unknown()).optional()
-@@ -1108,7 +1104,7 @@ function build$1() {
+@@ -1108,7 +1106,7 @@ function build$1() {
  	/**
  	* The server's response to a {@linkcode ListToolsRequest | tools/list} request from the client.
  	*/
@@ -150,7 +177,7 @@ index 4d390185ad2167d0e256fbf3aba1367a7e343bc0..ffae6fcf51807e0684e442a49bb6d601
  	/**
  	* The server's response to a tool call.
  	*/
-@@ -2858,7 +2854,7 @@ function build() {
+@@ -2858,7 +2856,7 @@ function build() {
  	const ListToolsResultSchema$1 = wireResult({
  		ttlMs: z.number().int().min(0),
  		cacheScope: z.enum(["public", "private"]),
@@ -159,7 +186,7 @@ index 4d390185ad2167d0e256fbf3aba1367a7e343bc0..ffae6fcf51807e0684e442a49bb6d601
  		nextCursor: CursorSchema$1.optional()
  	});
  	const ListPromptsResultSchema$1 = wireResult({
-@@ -3119,7 +3115,7 @@ function build() {
+@@ -3119,7 +3117,7 @@ function build() {
  		"tools/list": liftedResult({
  			ttlMs: z.number().int().min(0),
  			cacheScope: z.enum(["public", "private"]),
@@ -168,7 +195,7 @@ index 4d390185ad2167d0e256fbf3aba1367a7e343bc0..ffae6fcf51807e0684e442a49bb6d601
  			nextCursor: CursorSchema$1.optional()
  		}),
  		"prompts/get": liftedResult({
-@@ -4713,7 +4709,11 @@ const MCP_NAME_HEADER_SOURCE = {
+@@ -4713,7 +4711,11 @@ const MCP_NAME_HEADER_SOURCE = {
  	"resources/read": "uri",
  	"tasks/get": "taskId",
  	"tasks/update": "taskId",
@@ -181,7 +208,7 @@ index 4d390185ad2167d0e256fbf3aba1367a7e343bc0..ffae6fcf51807e0684e442a49bb6d601
  };
  /**
  * Resolve the `Mcp-Name` source for one request against
-@@ -5802,6 +5802,7 @@ var Protocol = class {
+@@ -5802,6 +5804,7 @@ var Protocol = class {
  		this._requestHandlerAbortControllers.get(notification.params.requestId)?.abort(notification.params.reason);
  	}
  	_setupTimeout(messageId, timeout, maxTotalTimeout, onTimeout, resetTimeoutOnProgress = false) {
@@ -189,7 +216,7 @@ index 4d390185ad2167d0e256fbf3aba1367a7e343bc0..ffae6fcf51807e0684e442a49bb6d601
  		this._timeoutInfo.set(messageId, {
  			timeoutId: setTimeout(onTimeout, timeout),
  			startTime: Date.now(),
-@@ -6179,6 +6180,7 @@ var Protocol = class {
+@@ -6179,6 +6182,7 @@ var Protocol = class {
  			}
  			const requestAbort = codec.era === MODERN_WIRE_REVISION && this._transport.hasPerRequestStream === true ? new AbortController() : void 0;
  			const messageId = this._requestMessageId++;
@@ -197,11 +224,32 @@ index 4d390185ad2167d0e256fbf3aba1367a7e343bc0..ffae6fcf51807e0684e442a49bb6d601
  			cleanupMessageId = messageId;
  			const jsonrpcRequest = {
  				...request,
+@@ -6258,7 +6262,10 @@ var Protocol = class {
+ 				resumptionToken,
+ 				onresumptiontoken,
+ 				headers,
+-				requestSignal: requestAbort?.signal
++				requestSignal: requestAbort?.signal,
++				onRequestStreamEnd: () => {
++					if (this._responseHandlers.has(messageId)) cancel(new SdkError(SdkErrorCode.ResponseStreamEnded, "Response stream ended before the response arrived"));
++				}
+ 			}).catch((error) => {
+ 				this._progressHandlers.delete(messageId);
+ 				reject(error);
 diff --git a/dist/src-ohtppAR3.cjs b/dist/src-ohtppAR3.cjs
-index 7d9314447f98b6aea72649b4fed009fd306b8919..c7d8f6415c9279853169172e3a80983242c84ad4 100644
+index 7d9314447f98b6aea72649b4fed009fd306b8919..cea87dfea8f2a2fce1684c7bfe93115e18f4b95a 100644
 --- a/dist/src-ohtppAR3.cjs
 +++ b/dist/src-ohtppAR3.cjs
-@@ -1093,11 +1093,7 @@ function build$1() {
+@@ -261,6 +261,8 @@ let SdkErrorCode = /* @__PURE__ */ function(SdkErrorCode$1) {
+ 	SdkErrorCode$1["RequestTimeout"] = "REQUEST_TIMEOUT";
+ 	/** Connection was closed */
+ 	SdkErrorCode$1["ConnectionClosed"] = "CONNECTION_CLOSED";
++	/** The request's response stream ended, and could not be resumed, before its response arrived */
++	SdkErrorCode$1["ResponseStreamEnded"] = "RESPONSE_STREAM_ENDED";
+ 	/** Failed to send message */
+ 	SdkErrorCode$1["SendFailed"] = "SEND_FAILED";
+ 	/** Response result failed local schema validation */
+@@ -1093,11 +1095,7 @@ function build$1() {
  			properties: zod_v4.record(zod_v4.string(), JSONValueSchema$1).optional(),
  			required: zod_v4.array(zod_v4.string()).optional()
  		}).catchall(zod_v4.unknown()),
@@ -214,7 +262,7 @@ index 7d9314447f98b6aea72649b4fed009fd306b8919..c7d8f6415c9279853169172e3a809832
  		annotations: ToolAnnotationsSchema$1.optional(),
  		execution: ToolExecutionSchema$1.optional(),
  		_meta: zod_v4.record(zod_v4.string(), zod_v4.unknown()).optional()
-@@ -1109,7 +1105,7 @@ function build$1() {
+@@ -1109,7 +1107,7 @@ function build$1() {
  	/**
  	* The server's response to a {@linkcode ListToolsRequest | tools/list} request from the client.
  	*/
@@ -223,7 +271,7 @@ index 7d9314447f98b6aea72649b4fed009fd306b8919..c7d8f6415c9279853169172e3a809832
  	/**
  	* The server's response to a tool call.
  	*/
-@@ -2859,7 +2855,7 @@ function build() {
+@@ -2859,7 +2857,7 @@ function build() {
  	const ListToolsResultSchema$1 = wireResult({
  		ttlMs: zod_v4.number().int().min(0),
  		cacheScope: zod_v4.enum(["public", "private"]),
@@ -232,7 +280,7 @@ index 7d9314447f98b6aea72649b4fed009fd306b8919..c7d8f6415c9279853169172e3a809832
  		nextCursor: CursorSchema$1.optional()
  	});
  	const ListPromptsResultSchema$1 = wireResult({
-@@ -3120,7 +3116,7 @@ function build() {
+@@ -3120,7 +3118,7 @@ function build() {
  		"tools/list": liftedResult({
  			ttlMs: zod_v4.number().int().min(0),
  			cacheScope: zod_v4.enum(["public", "private"]),
@@ -241,7 +289,7 @@ index 7d9314447f98b6aea72649b4fed009fd306b8919..c7d8f6415c9279853169172e3a809832
  			nextCursor: CursorSchema$1.optional()
  		}),
  		"prompts/get": liftedResult({
-@@ -4714,7 +4710,11 @@ const MCP_NAME_HEADER_SOURCE = {
+@@ -4714,7 +4712,11 @@ const MCP_NAME_HEADER_SOURCE = {
  	"resources/read": "uri",
  	"tasks/get": "taskId",
  	"tasks/update": "taskId",
@@ -254,7 +302,7 @@ index 7d9314447f98b6aea72649b4fed009fd306b8919..c7d8f6415c9279853169172e3a809832
  };
  /**
  * Resolve the `Mcp-Name` source for one request against
-@@ -5803,6 +5803,7 @@ var Protocol = class {
+@@ -5803,6 +5805,7 @@ var Protocol = class {
  		this._requestHandlerAbortControllers.get(notification.params.requestId)?.abort(notification.params.reason);
  	}
  	_setupTimeout(messageId, timeout, maxTotalTimeout, onTimeout, resetTimeoutOnProgress = false) {
@@ -262,7 +310,7 @@ index 7d9314447f98b6aea72649b4fed009fd306b8919..c7d8f6415c9279853169172e3a809832
  		this._timeoutInfo.set(messageId, {
  			timeoutId: setTimeout(onTimeout, timeout),
  			startTime: Date.now(),
-@@ -6180,6 +6181,7 @@ var Protocol = class {
+@@ -6180,6 +6183,7 @@ var Protocol = class {
  			}
  			const requestAbort = codec.era === MODERN_WIRE_REVISION && this._transport.hasPerRequestStream === true ? new AbortController() : void 0;
  			const messageId = this._requestMessageId++;
@@ -270,3 +318,15 @@ index 7d9314447f98b6aea72649b4fed009fd306b8919..c7d8f6415c9279853169172e3a809832
  			cleanupMessageId = messageId;
  			const jsonrpcRequest = {
  				...request,
+@@ -6259,7 +6263,10 @@ var Protocol = class {
+ 				resumptionToken,
+ 				onresumptiontoken,
+ 				headers,
+-				requestSignal: requestAbort?.signal
++				requestSignal: requestAbort?.signal,
++				onRequestStreamEnd: () => {
++					if (this._responseHandlers.has(messageId)) cancel(new SdkError(SdkErrorCode.ResponseStreamEnded, "Response stream ended before the response arrived"));
++				}
+ 			}).catch((error) => {
+ 				this._progressHandlers.delete(messageId);
+ 				reject(error);

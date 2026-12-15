@@ -389,12 +389,14 @@ function windows(from: number, to: number) {
   }))
 }
 
+// Stored rows can predate the non-negative clamp in SessionUsage (e.g. migrated from v1), so clamp them here too.
 function rowTokens(row: MessageRow): Tokens {
+  const count = (value: number | null) => Math.max(0, value ?? 0)
   return {
-    input: row.input ?? 0,
-    output: row.output ?? 0,
-    reasoning: row.reasoning ?? 0,
-    cache: { read: row.cacheRead ?? 0, write: row.cacheWrite ?? 0 },
+    input: count(row.input),
+    output: count(row.output),
+    reasoning: count(row.reasoning),
+    cache: { read: count(row.cacheRead), write: count(row.cacheWrite) },
   }
 }
 

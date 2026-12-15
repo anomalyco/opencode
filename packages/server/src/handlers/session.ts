@@ -1,5 +1,7 @@
+import { FileSystem } from "@opencode/core/filesystem"
 import { Instance } from "@opencode/core/instance/service"
 import { Session } from "@opencode/core/session"
+import { SessionContextUsage } from "@opencode/core/session/context-usage"
 import { SessionStats } from "@opencode/core/session/stats"
 import { SessionTitle } from "@opencode/core/session/title"
 import { SessionTransfer } from "@opencode/core/session/transfer"
@@ -30,6 +32,14 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { locationErrors } from "../location"
 import { failedMessageDecode, failedSnapshot, missingMessage, missingSession, skillLoadFailed } from "./session-error"
 
+const promptErrors = {
+  "Session.AttachmentError": (error: Session.AttachmentError) =>
+    new InvalidRequestError({ message: error.message, field: "files" }),
+  "Session.SkillNotFoundError": (error: Session.SkillNotFoundError) =>
+    new InvalidRequestError({ message: `Skill not found: ${error.skill}`, field: "skills" }),
+  "Skill.LoadError": skillLoadFailed,
+}
+
 function missingForm(id: Form.ID) {
   return new FormNotFoundError({ id, message: `Form not found: ${id}` })
 }
@@ -42,6 +52,24 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
     const instances = yield* Instance.Service
     const requireSession = (sessionID: Session.ID) =>
       session.get(sessionID).pipe(Effect.catchTag("Session.NotFoundError", missingSession))
+    const withLiveLocation = <A, R>(
+      info: Session.Info,
+      effect: Effect.Effect<A, Session.NotFoundError | Session.MessageDecodeError, R>,
+    ) =>
+      Effect.gen(function* () {
+        const read = effect.pipe(
+          Effect.catchTag("Session.NotFoundError", missingSession),
+          Effect.catchTag("Session.MessageDecodeError", failedMessageDecode),
+        )
+        if (instances.live && !(yield* instances.live(info))) return yield* read
+        return yield* read.pipe(
+          instances.provide(info),
+          Effect.catchIf(
+            (error): error is FileSystem.DirectoryNotFoundError => error instanceof FileSystem.DirectoryNotFoundError,
+            () => read,
+          ),
+        )
+      })
     const requireOwnedForm = Effect.fnUntraced(function* (sessionID: Form.Info["sessionID"], formID: Form.ID) {
       const form = yield* Form.Service
       const info = yield* form.get(formID).pipe(Effect.catchTag("Form.NotFoundError", () => missingForm(formID)))
@@ -119,7 +147,13 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
                   ? { location: ctx.payload.location ?? { directory: AbsolutePath.make(process.cwd()) } }
                   : { parentID: ctx.payload.parentID }),
               })
-              .pipe(Effect.catchTag("Session.NotFoundError", missingSession)),
+              .pipe(
+                Effect.catchTag("Session.NotFoundError", missingSession),
+                Effect.catchTag(
+                  "Session.FolderNotFoundError",
+                  (error) => new InvalidRequestError({ message: error.message }),
+                ),
+              ),
           }
         }),
       )
@@ -139,6 +173,15 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
                   (error) =>
                     new ConflictError({
                       message: `Session already exists: ${error.sessionID}`,
+                      resource: error.sessionID,
+                    }),
+                ),
+                Effect.catchTag(
+                  "SessionTransfer.MessageConflictError",
+                  // Only the message IDs conflict; the destination session row was never created.
+                  (error) =>
+                    new ConflictError({
+                      message: `Session messages already exist: ${error.sessionID}`,
                       resource: error.sessionID,
                     }),
                 ),
@@ -318,13 +361,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
                     }),
                   ),
                 ),
-                Effect.catchTag("Session.AttachmentError", (error) =>
-                  Effect.fail(new InvalidRequestError({ message: error.message, field: "files" })),
-                ),
-                Effect.catchTag("Session.SkillNotFoundError", (error) =>
-                  Effect.fail(new InvalidRequestError({ message: `Skill not found: ${error.skill}`, field: "skills" })),
-                ),
-                Effect.catchTag("Skill.LoadError", skillLoadFailed),
+                Effect.catchTags(promptErrors),
                 locationErrors,
               ),
           }
@@ -507,6 +544,34 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
         }),
       )
       .handle(
+        "session.contextUsage",
+        Effect.fnUntraced(function* (ctx) {
+          const info = yield* requireSession(ctx.params.sessionID)
+          return {
+            data: yield* withLiveLocation(
+              info,
+              SessionContextUsage.get({
+                sessionID: ctx.params.sessionID,
+                topItems: ctx.query.topItems,
+                includeText: ctx.query.includeText,
+              }),
+            ),
+          }
+        }),
+      )
+      .handle(
+        "session.contextRaw",
+        Effect.fnUntraced(function* (ctx) {
+          const info = yield* requireSession(ctx.params.sessionID)
+          return {
+            data: yield* withLiveLocation(
+              info,
+              SessionContextUsage.raw({ sessionID: ctx.params.sessionID, includePrompt: ctx.query.includePrompt }),
+            ),
+          }
+        }),
+      )
+      .handle(
         "session.context",
         Effect.fnUntraced(function* (ctx) {
           return {
@@ -599,15 +664,11 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
       .handle(
         "session.generate",
         Effect.fnUntraced(function* (ctx) {
-          const result = yield* session
-            .generate({ sessionID: ctx.params.sessionID, prompt: ctx.payload.prompt })
-            .pipe(
-              Effect.mapError((error) =>
-                error._tag === "Session.NotFoundError"
-                  ? missingSession(error)
-                  : new ServiceUnavailableError({ message: error.message, service: "session generation" }),
-              ),
-            )
+          const result = yield* Effect.catchTags(
+            session.generate({ sessionID: ctx.params.sessionID, ...ctx.payload }),
+            { "Session.NotFoundError": missingSession, ...promptErrors },
+            (error) => new ServiceUnavailableError({ message: error.message, service: "session generation" }),
+          )
           return { data: result }
         }),
       )

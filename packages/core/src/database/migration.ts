@@ -128,8 +128,16 @@ export function applyOnly(db: Database, input: Migration[]) {
       if (completed.has(migration.id)) continue
       const started = Date.now()
       yield* Effect.logInfo("database migration started", { migration: migration.id })
+      const nativeTransactions = db.$client !== undefined && EffectDrizzleSqlite.managesTransactionsNatively(db.$client)
       const apply = db.transaction((tx) =>
         Effect.gen(function* () {
+          // Durable Object SQLite rejects the foreign_keys toggle and commits any implicit turn transaction when
+          // opening storage.transaction(...), so defer_foreign_keys must be enabled inside the transaction itself.
+          // Note that defer_foreign_keys does not suppress ON DELETE CASCADE or SET NULL, so foreignKeys: false must
+          // not be used to DROP TABLE a parent referenced by cascading foreign keys.
+          if (migration.foreignKeys === false && nativeTransactions) {
+            yield* tx.run(sql`PRAGMA defer_foreign_keys = ON`)
+          }
           yield* execute(migration, tx)
           yield* tx.run(
             sql`INSERT INTO ${sql.identifier("migration")} (id, time_completed) VALUES (${migration.id}, ${Date.now()})`,
@@ -137,21 +145,13 @@ export function applyOnly(db: Database, input: Migration[]) {
         }),
       )
       const run =
-        migration.foreignKeys !== false
+        migration.foreignKeys !== false || nativeTransactions
           ? apply
           : Effect.gen(function* () {
-              // Durable Object SQLite rejects the foreign_keys toggle; the closest
-              // allowlisted relaxation is deferring enforcement to transaction commit.
-              const nativeTransactions =
-                db.$client !== undefined && EffectDrizzleSqlite.managesTransactionsNatively(db.$client)
-              const relaxForeignKeys = nativeTransactions
-                ? db.run(sql`PRAGMA defer_foreign_keys = ON`)
-                : db.run(sql`PRAGMA foreign_keys = OFF`)
-              const restoreForeignKeys = nativeTransactions
-                ? Effect.void
-                : Effect.asVoid(db.run(sql`PRAGMA foreign_keys = ON`))
-              yield* relaxForeignKeys
-              yield* apply.pipe(Effect.ensuring(restoreForeignKeys.pipe(Effect.orDie)))
+              yield* db.run(sql`PRAGMA foreign_keys = OFF`)
+              yield* apply.pipe(
+                Effect.ensuring(Effect.asVoid(db.run(sql`PRAGMA foreign_keys = ON`)).pipe(Effect.orDie)),
+              )
             })
       yield* run.pipe(
         Effect.tapError((error) =>

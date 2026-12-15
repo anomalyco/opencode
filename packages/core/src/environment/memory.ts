@@ -2,7 +2,15 @@ import path from "node:path"
 import { Effect, PlatformError } from "effect"
 import { make } from "effect/process/ChildProcessSpawner"
 import type { Driver } from "./driver.js"
-import { Failed, NotFound, WrongKind, type FileInfo, type FilesImpl, type FileType } from "./files.js"
+import {
+  Failed,
+  isValidReadRange,
+  NotFound,
+  WrongKind,
+  type FileInfo,
+  type FilesImpl,
+  type FileType,
+} from "./files.js"
 
 const utf8 = new TextEncoder()
 
@@ -65,6 +73,9 @@ export const makeMemoryDriver = (): MemoryDriver => {
       }),
     read: (value, range) =>
       Effect.gen(function* () {
+        if (range !== undefined && !isValidReadRange(range)) {
+          return yield* new Failed({ path: value, cause: new Error("Invalid read range") })
+        }
         const resolved = resolveKey(value, true)
         const node = resolved === undefined ? undefined : nodes.get(resolved)
         if (!node) return yield* new NotFound({ path: value })
@@ -98,6 +109,11 @@ export const makeMemoryDriver = (): MemoryDriver => {
     remove: (value) =>
       Effect.sync(() => {
         const target = resolveKey(value, false) ?? key(value)
+        if (target === "/") {
+          nodes.clear()
+          nodes.set("/", { type: "directory", mtimeMs: Date.now() })
+          return
+        }
         for (const entry of nodes.keys()) {
           if (entry === target || entry.startsWith(`${target}/`)) nodes.delete(entry)
         }
@@ -109,6 +125,7 @@ export const makeMemoryDriver = (): MemoryDriver => {
         if (!node) return yield* new NotFound({ path: from })
         yield* Effect.try({
           try: () => {
+            if (source === "/") throw new Error("Cannot move root directory")
             const requested = resolveKey(to, false) ?? key(to)
             const destination =
               nodes.get(requested)?.type === "directory"

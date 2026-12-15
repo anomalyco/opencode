@@ -25,14 +25,18 @@ import { loadSpectrum, type Spectrum } from "./spectrum"
 import { ShareCalendar, shareDayLabel, shareRangeLabel } from "./calendar"
 
 // `view` is the range the section showed, so an embed of it can show the same. `variant` makes the card again for a
-// focus, for the editor's Date and Lead rows (share/sections.ts).
+// focus, for the editor's Date, Lead and Highlight rows (share/sections.ts). `models` are the ones Highlight offers.
 export type ShareDraft = Omit<ShareCard, "updatedAt" | "url"> & {
   view?: ShareView
   variant?: (focus: ShareFocus) => ShareDraft | undefined
+  models?: { value: string; label: string; detail?: string }[]
 }
 
-/** One column of a bar chart (`day`) instead of the whole range, and whether to lead with the top series or the total. */
-export type ShareFocus = { day?: number; lead?: "top" | "total" }
+/**
+ * One column of a bar chart (`day`) instead of the whole range, whether to lead with the top series or the total, and
+ * a model to highlight (its ID) on a ranked card.
+ */
+export type ShareFocus = { day?: number; lead?: "top" | "total"; model?: string }
 
 const [request, setRequest] = createSignal<ShareDraft>()
 let opener: HTMLElement | undefined
@@ -203,11 +207,14 @@ export function ShareDialog(props: { updatedAt: string | null; url: string }) {
   const [day, setDay] = createSignal<number>()
   // Lead with the top model or the total: the sections that can say a total (Top Models).
   const [lead, setLead] = createSignal<"top" | "total">("top")
+  // The model a ranked card highlights, such as a new one to show where it lands; "" for none.
+  const [model, setModel] = createSignal("")
   const section = createMemo(() => request()?.id)
   createEffect(() => {
     section()
     setDay(undefined)
     setLead("top")
+    setModel("")
   })
   // A bar chart over its range drawn as bars, or as a race of the leaders overtaking each other (card.ts drawRace).
   // Over a range: bars or a race; for one day: bars, a ranked list or a dot matrix. A style that doesn't
@@ -235,8 +242,9 @@ export function ShareDialog(props: { updatedAt: string | null; url: string }) {
   const card = createMemo(() => {
     const value = request()
     if (!value) return undefined
-    const focus = { day: day(), lead: lead() }
-    const chosen = focus.day === undefined && focus.lead === "top" ? value : (value.variant?.(focus) ?? value)
+    const focus = { day: day(), lead: lead(), model: model() || undefined }
+    const chosen =
+      focus.day === undefined && focus.lead === "top" && !focus.model ? value : (value.variant?.(focus) ?? value)
     const chart =
       style() !== "bars" && chosen.chart.kind === "stacked"
         ? { ...chosen.chart, style: style() as "race" | "list" | "dots" }
@@ -393,6 +401,7 @@ export function ShareDialog(props: { updatedAt: string | null; url: string }) {
       opts.size,
       opts.theme,
       lead(),
+      model(),
       style(),
       day() ?? "",
       rolls(),
@@ -474,6 +483,7 @@ export function ShareDialog(props: { updatedAt: string | null; url: string }) {
       format: format(),
       day: day(),
       lead: lead(),
+      model: model(),
       chart: chartStyle(),
       layout: options().layout,
       size: options().size,
@@ -501,10 +511,10 @@ export function ShareDialog(props: { updatedAt: string | null; url: string }) {
     restoring = false
     last = now
   })
-  // The remembered settings, in this browser: all but the date, which belongs to its section.
+  // The remembered settings, in this browser: all but the date and the highlighted model, which belong to their section.
   const settingsKey = "opencode-data-share-settings"
   const saveSettings = (value: ReturnType<typeof settings>) => {
-    const { section, day, ...kept } = value
+    const { section, day, model, ...kept } = value
     try {
       localStorage.setItem(settingsKey, JSON.stringify(kept))
     } catch {
@@ -536,6 +546,7 @@ export function ShareDialog(props: { updatedAt: string | null; url: string }) {
       setFormat(target.format)
       setDay(target.day)
       setLead(target.lead)
+      setModel(target.model)
       setChartStyle(target.chart)
       setShareOption("layout", target.layout)
       setShareOption("size", target.size)
@@ -770,6 +781,19 @@ export function ShareDialog(props: { updatedAt: string | null; url: string }) {
                       { value: "total" as const, label: i18n.t("share.lead.total"), icon: <LeadGlyph lead="total" /> },
                     ]}
                     onSelect={setLead}
+                  />
+                </Show>
+                <Show when={(request()?.models?.length ?? 0) > 1}>
+                  <Dropdown
+                    id="highlight"
+                    label={i18n.t("share.highlight")}
+                    open={menu()}
+                    onOpen={setMenu}
+                    value={model()}
+                    options={[{ value: "", label: i18n.t("share.highlight.leader") }, ...(request()?.models ?? [])].map(
+                      (item) => ({ ...item, icon: <HighlightGlyph /> }),
+                    )}
+                    onSelect={setModel}
                   />
                 </Show>
                 <Show when={raceable()}>
@@ -1524,6 +1548,16 @@ function LeadGlyph(props: { lead: "top" | "total" }) {
           <path d="M4.75 2.75h6.5v3a3.25 3.25 0 0 1-6.5 0zM4.75 4H2.75v.75a2.25 2.25 0 0 0 2.25 2.25M11.25 4h2v.75A2.25 2.25 0 0 1 11 7M8 9v4.25M5.25 13.25h5.5" />
         </Show>
       </g>
+    </svg>
+  )
+}
+
+// Three rows of a ranking, the middle one marked.
+function HighlightGlyph() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M6 3.75h7.25M6 8h7.25M6 12.25h7.25" fill="none" stroke="currentColor" stroke-width="1.5" />
+      <path d="M2 6.5h3v3H2z" fill="currentColor" />
     </svg>
   )
 }

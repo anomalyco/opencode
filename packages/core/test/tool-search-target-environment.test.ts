@@ -55,6 +55,7 @@ describe("search tools", () => {
           id: Environment.ID.make("elsewhere"),
           files: recorded.files,
           spawner: recorded.spawner,
+          spawnToFile: recorded.spawnToFile,
           ...machineOptions,
         })
         const execute = (registry: Tool.Interface, name: string, input: unknown) =>
@@ -89,6 +90,7 @@ describe("search tools", () => {
                     path,
                     files: Environment.makeFiles(Environment.makeMemoryDriver()),
                     spawner: Context.get(session, Environment.Service).spawner,
+                    spawnToFile: Context.get(session, Environment.Service).spawnToFile,
                   }),
                 ),
               ),

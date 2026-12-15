@@ -20,6 +20,7 @@ const server = Bun.serve({
       return Response.json({ version: "fake", pid: process.pid, urls: [...urls, server.url.origin], paths: { tmp: "/tmp" } })
     if (path === "/api/experimental/persistent-pty/shutdown") return new Response(null, { status: 204 })
     if (path === "/api/pair") return Response.json({ code: "CODE7", expires_in: 300 })
+    if (path === "/api/config") return Response.json([])
     return new Response(null, { status: 404 })
   },
 })

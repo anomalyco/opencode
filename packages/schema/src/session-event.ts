@@ -339,6 +339,7 @@ export namespace Step {
       assistantMessageID: SessionMessage.ID,
       agent: Agent.ID,
       model: Model.Ref,
+      credentialID: SessionMessage.Assistant.fields.credentialID,
       snapshot: Snapshot.ID.pipe(optional),
       /** Request dispatch time, before waiting for provider output. */
       started: NonNegativeInt,
@@ -379,7 +380,6 @@ export namespace Step {
       native: SessionMessage.Native.pipe(optional),
       cost: Money.USD,
       tokens: TokenUsage.Info,
-      contextTokens: Schema.Finite.pipe(optional),
       snapshot: Snapshot.ID.pipe(optional),
       files: Schema.Array(RelativePath).pipe(optional),
     },
@@ -398,7 +398,6 @@ export namespace Step {
       native: SessionMessage.Native.pipe(optional),
       cost: Money.USD.pipe(optional),
       tokens: TokenUsage.Info.pipe(optional),
-      contextTokens: Schema.Finite.pipe(optional),
       snapshot: Snapshot.ID.pipe(optional),
       files: Schema.Array(RelativePath).pipe(optional),
     },
@@ -534,6 +533,20 @@ export namespace Tool {
   })
   export type Called = typeof Called.Type
 
+  /**
+   * A durable execute's data, saved as soon as its start returns. A restarted server waits on it and takes the call
+   * over as a background job.
+   */
+  export const Durable = Event.durable({
+    type: "session.tool.durable",
+    ...options,
+    schema: {
+      ...ToolBase,
+      data: Schema.Json,
+    },
+  })
+  export type Durable = typeof Durable.Type
+
   /** Live replacement metadata for a running tool. */
   export const Progress = Event.ephemeral({
     type: "session.tool.progress",
@@ -625,6 +638,7 @@ export namespace Compaction {
       ...Base,
       reason: Started.data.fields.reason,
       model: SessionMessage.CompactionCompleted.fields.model,
+      credentialID: SessionMessage.CompactionCompleted.fields.credentialID,
       native: SessionMessage.CompactionCompleted.fields.native,
       text: Schema.String,
       // Repeats the internal `session.usage.recorded` figures: that event never reaches clients, and it
@@ -706,6 +720,7 @@ export const Definitions = Event.inventory(
   Tool.Input.Delta,
   Tool.Input.Ended,
   Tool.Called,
+  Tool.Durable,
   Tool.Progress,
   Tool.Success,
   Tool.Failed,

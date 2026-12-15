@@ -32,16 +32,15 @@ struct Fixture {
 fn fake(fixture: Fixture, sent: Arc<Mutex<Vec<Sent>>>) -> Fake {
     let settled = AtomicBool::new(false);
     Fake::new(move |seen| {
-        let list = |forms: &Vec<Value>| if settled.load(Ordering::SeqCst) { Vec::new() } else { forms.clone() };
+        let forms =
+            if settled.load(Ordering::SeqCst) { Vec::new() } else { [&fixture.forms[..], &fixture.global].concat() };
         match (seen.method.as_str(), seen.path.as_str()) {
             ("GET", "/api/session/ses_root") => {
                 (200, json!({ "data": support::session("ses_root", "Fix the parser") }))
             }
             ("GET", "/api/session") => (200, json!({ "data": [], "cursor": {} })),
             ("GET", "/api/session/ses_root/message") => (200, json!({ "data": [], "cursor": {} })),
-            ("GET", "/api/session/ses_root/permission") => (200, json!({ "data": [] })),
-            ("GET", "/api/session/ses_root/form") => (200, json!({ "data": list(&fixture.forms) })),
-            ("GET", "/api/form") => (200, support::list("/project", json!(list(&fixture.global)))),
+            ("GET", "/api/form") => (200, support::list("/project", json!(forms))),
             ("POST", path) if path.starts_with("/api/rpc/") => (200, json!({ "output": null })),
             (method @ ("POST" | "DELETE"), path) => {
                 let method = if method == "POST" { "POST" } else { "DELETE" };

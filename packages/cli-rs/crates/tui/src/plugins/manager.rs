@@ -516,7 +516,7 @@ fn slow_summary(report: &str) -> String {
 fn source(plugin: &PluginInfo, directory: &str) -> String {
     match &plugin.source {
         PluginSource::Package(package) => package.target.clone(),
-        PluginSource::Local(local) => opencode_ui::path::format(
+        PluginSource::Local(local) => opencode_tui_ui::path::format(
             &local.path,
             Some(directory),
             &std::env::current_dir().unwrap_or_default(),

@@ -71,7 +71,7 @@ fn ticks_without_frames(carrier: Carrier) {
         Carrier::Script => {
             let sources = opencode_plugin::script::Sources::from_files([
                 ("plugin.toml", "id = \"test.tick\""),
-                ("init.ts", SCRIPT_TICKING),
+                ("init.js", SCRIPT_TICKING),
             ]);
             opencode_plugin::script::define(&sources, None).unwrap().0
         }
@@ -198,7 +198,7 @@ fn an_every_a_mount_started_ends_with_that_mount() {
         let definition = match carrier {
             #[cfg(script)]
             Carrier::Script => {
-                let files = [("plugin.toml", "id = \"test.tick\""), ("init.ts", SCRIPT_EVERY_OF_A_MOUNT)];
+                let files = [("plugin.toml", "id = \"test.tick\""), ("init.js", SCRIPT_EVERY_OF_A_MOUNT)];
                 opencode_plugin::script::define(&opencode_plugin::script::Sources::from_files(files), None).unwrap().0
             }
             Carrier::InProcess => abi::Plugin { id: "test.tick", setup: every_of_a_mount }.into(),

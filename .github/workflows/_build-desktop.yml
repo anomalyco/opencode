@@ -1,0 +1,524 @@
+name: build-desktop
+
+on:
+  workflow_call:
+    inputs:
+      phase:
+        required: true
+        type: string
+      os:
+        required: false
+        type: string
+        default: ""
+      sha:
+        required: true
+        type: string
+      version:
+        required: true
+        type: string
+      channel:
+        required: true
+        type: string
+      dry_run:
+        required: false
+        type: boolean
+        default: false
+      cli_x64_digest:
+        required: false
+        type: string
+        default: ""
+      cli_arm64_digest:
+        required: false
+        type: string
+        default: ""
+      browser_engine:
+        required: false
+        type: boolean
+        default: false
+      browser_cef:
+        required: false
+        type: boolean
+        default: false
+      office_engine:
+        required: false
+        type: boolean
+        default: false
+      cef_version:
+        required: false
+        type: string
+        default: ""
+      browser_version:
+        required: false
+        type: string
+        default: ""
+      browser_release_version:
+        required: false
+        type: string
+        default: ""
+      office_version:
+        required: false
+        type: string
+        default: ""
+      office_release_version:
+        required: false
+        type: string
+        default: ""
+      engine_digest_linux_x64:
+        required: false
+        type: string
+        default: ""
+      engine_digest_linux_arm64:
+        required: false
+        type: string
+        default: ""
+      sign_macos_arm64_digest:
+        required: false
+        type: string
+        default: ""
+      sign_macos_x64_digest:
+        required: false
+        type: string
+        default: ""
+      sign_windows_app_digest:
+        required: false
+        type: string
+        default: ""
+      linux_x64_digest:
+        required: false
+        type: string
+        default: ""
+      linux_arm64_digest:
+        required: false
+        type: string
+        default: ""
+      update_delta_digest:
+        required: false
+        type: string
+        default: ""
+    outputs:
+      digest_x64:
+        value: ${{ jobs.build.outputs.digest_x64 }}
+      digest_arm64:
+        value: ${{ jobs.build.outputs.digest_arm64 }}
+      digest_update_delta:
+        value: ${{ jobs.build.outputs.digest_update_delta }}
+      linux_pins_x64:
+        value: ${{ jobs.build.outputs.linux_pins_x64 }}
+      linux_pins_arm64:
+        value: ${{ jobs.build.outputs.linux_pins_arm64 }}
+      digest_pack_windows_x64:
+        value: ${{ jobs.pack-windows.outputs.digest_x64 }}
+      digest_pack_windows_arm64:
+        value: ${{ jobs.pack-windows.outputs.digest_arm64 }}
+      digest_deltas:
+        value: ${{ jobs.deltas.outputs.digest }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  OPENCODE_VERSION: ${{ inputs.version }}
+  OPENCODE_CHANNEL: ${{ inputs.channel }}
+  OPENCODE_RUNE_VERSION: ${{ inputs.version }}
+  OPENCODE_RUNE_BUILD_CHANNEL: ${{ inputs.channel == 'latest' && 'stable' || 'dev' }}
+
+jobs:
+  build:
+    if: inputs.phase == 'build'
+    strategy:
+      matrix:
+        arch: [x64, arm64]
+    runs-on: ${{ inputs.os == 'linux' && (matrix.arch == 'x64' && 'blacksmith-16vcpu-ubuntu-2404' || 'blacksmith-8vcpu-ubuntu-2404-arm') || (inputs.os == 'macos' && 'blacksmith-6vcpu-macos-26' || 'blacksmith-8vcpu-windows-2025') }}
+    timeout-minutes: 120
+    outputs:
+      digest_x64: ${{ steps.digest.outputs.digest_x64 }}
+      digest_arm64: ${{ steps.digest.outputs.digest_arm64 }}
+      digest_update_delta: ${{ steps.digest.outputs.digest_update_delta }}
+      linux_pins_x64: ${{ steps.digest.outputs.linux_pins_x64 }}
+      linux_pins_arm64: ${{ steps.digest.outputs.linux_pins_arm64 }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+
+      - name: Download CLI and same-run Linux engines
+        if: inputs.os == 'linux' && (inputs.browser_engine || inputs.office_engine)
+        uses: ./.github/release/download
+        with:
+          pattern: "{build-cli-linux-${{ matrix.arch }},build-engines-linux-${{ matrix.arch }}}"
+          digests: build-cli-linux-${{ matrix.arch }}=${{ matrix.arch == 'x64' && inputs.cli_x64_digest || inputs.cli_arm64_digest }} build-engines-linux-${{ matrix.arch }}=${{ matrix.arch == 'x64' && inputs.engine_digest_linux_x64 || inputs.engine_digest_linux_arm64 }}
+          require-digests: "true"
+
+      - name: Download CLI
+        if: "!(inputs.os == 'linux' && (inputs.browser_engine || inputs.office_engine))"
+        uses: ./.github/release/download
+        with:
+          pattern: build-cli-${{ inputs.os }}-${{ matrix.arch }}
+          digests: build-cli-${{ inputs.os }}-${{ matrix.arch }}=${{ matrix.arch == 'x64' && inputs.cli_x64_digest || inputs.cli_arm64_digest }}
+          require-digests: "true"
+
+      - name: Install Rust toolchain
+        working-directory: packages/desktop
+        shell: bash
+        env:
+          OS: ${{ inputs.os }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          rustup toolchain install
+          if [ "$OS-$ARCH" = macos-x64 ]; then rustup target add x86_64-apple-darwin; fi
+          if [ "$OS-$ARCH" = windows-arm64 ]; then rustup target add aarch64-pc-windows-msvc; fi
+
+      - name: Install Linux build dependencies
+        if: inputs.os == 'linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang cmake pkg-config nasm binutils zstd jq \
+            libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libdbus-1-dev libudev-dev libssl-dev rpm squashfs-tools
+          bash packages/desktop/scripts/setup-linux-zig-cc.sh --glibc 2.31 --mode desktop
+
+      - name: Build and package Linux desktop
+        if: inputs.os == 'linux'
+        working-directory: packages/desktop
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+          PROFILE: ${{ inputs.channel == 'latest' && 'release-thin' || 'release-quick' }}
+          BUILD_BROWSER: ${{ inputs.browser_engine }}
+          BUILD_CEF: ${{ inputs.browser_cef }}
+          BUILD_OFFICE: ${{ inputs.office_engine }}
+          CEF_VERSION: ${{ inputs.cef_version }}
+          BROWSER_VERSION: ${{ inputs.browser_version }}
+          BROWSER_RELEASE_VERSION: ${{ inputs.browser_release_version }}
+          OFFICE_VERSION: ${{ inputs.office_version }}
+          OFFICE_RELEASE_VERSION: ${{ inputs.office_release_version }}
+        run: |
+          eng_dir="$RUNNER_TEMP/in/build-engines-linux-$ARCH"
+          b_sha="" c_sha="" o_sha=""
+          [ "$BUILD_BROWSER" != true ] || b_sha=$(sha256sum "$eng_dir/OpenCode-Browser-Engine-Wrapper-$BROWSER_VERSION-linux-$ARCH.tar.zst" | cut -c1-64)
+          [ "$BUILD_CEF" != true ] || c_sha=$(sha256sum "$eng_dir/OpenCode-Browser-CEF-$CEF_VERSION-linux-$ARCH.tar.zst" | cut -c1-64)
+          [ "$BUILD_OFFICE" != true ] || o_sha=$(sha256sum "$eng_dir/OpenCode-Office-Engine-$OFFICE_VERSION-linux-$ARCH.tar.zst" | cut -c1-64)
+          res_b=$([ "$BUILD_BROWSER" = true ] && echo false || echo true)
+          res_c=$([ "$BUILD_CEF" = true ] && echo false || echo true)
+          res_o=$([ "$BUILD_OFFICE" = true ] && echo false || echo true)
+          if [ "$res_b" = true ] || [ "$res_c" = true ] || [ "$res_o" = true ]; then
+            pins=$(RESOLVE_BROWSER="$res_b" RESOLVE_CEF="$res_c" RESOLVE_OFFICE="$res_o" bash ../../.github/release/engine-feed.sh --resolve-linux-pins "$ARCH")
+            [ -n "$b_sha" ] || b_sha=$(sed -n 's/^browser_wrapper_sha256=//p' <<< "$pins")
+            [ -n "$c_sha" ] || c_sha=$(sed -n 's/^browser_cef_sha256=//p' <<< "$pins")
+            [ -n "$o_sha" ] || o_sha=$(sed -n 's/^office_sha256=//p' <<< "$pins")
+          fi
+          for h in "$b_sha" "$c_sha" "$o_sha"; do [[ "$h" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::Invalid Linux engine pin: $h" >&2; exit 1; }; done
+          export OPENCODE_BROWSER_ENGINE_TRUST="sha256:$b_sha"
+          export OPENCODE_BROWSER_CEF_TRUST="sha256:$c_sha"
+          export OPENCODE_OFFICE_ENGINE_TRUST="sha256:$o_sha"
+          apps/desktop/scripts/set-crate-version.sh "$PWD" "$OPENCODE_RUNE_VERSION"
+          cargo build --locked -p opencode-desktop --profile "$PROFILE"
+          mkdir -p "$RUNNER_TEMP/raw" "$RUNNER_TEMP/out"
+          jq -n --arg w "$b_sha" --arg c "$c_sha" --arg o "$o_sha" '{browser_wrapper_sha256: $w, browser_cef_sha256: $c, office_sha256: $o}' > "$RUNNER_TEMP/out/linux-engine-pins.json"
+          OPENCODE_RUNE_MAX_GLIBC=2.31 OPENCODE_LINUX_REQUIRE_ZST=1 \
+            OPENCODE_RUNE_CLI_BIN="$RUNNER_TEMP/in/build-cli-linux-$ARCH/opencode" \
+            bash apps/desktop/scripts/package-linux.sh "target/$PROFILE/opencode-desktop" "$RUNNER_TEMP/raw"
+          stem="$RUNNER_TEMP/raw/OpenCode-Rune-$OPENCODE_RUNE_VERSION-linux-$ARCH"
+          if [ "$ARCH" = x64 ]; then
+            mv "$stem.AppImage" "$RUNNER_TEMP/out/opencode-desktop-linux-x86_64.AppImage"
+            mv "$stem.deb" "$RUNNER_TEMP/out/opencode-desktop-linux-amd64.deb"
+            mv "$stem.rpm" "$RUNNER_TEMP/out/opencode-desktop-linux-x86_64.rpm"
+            mv "$stem.tar.zst" "$RUNNER_TEMP/out/opencode-desktop-linux-x86_64.tar.zst"
+            cargo build --locked --profile release-thin -p update-delta --features cli
+            mkdir -p "$RUNNER_TEMP/delta-bin"
+            cp target/release-thin/update-delta "$RUNNER_TEMP/delta-bin/update-delta"
+          else
+            mv "$stem.AppImage" "$RUNNER_TEMP/out/opencode-desktop-linux-arm64.AppImage"
+            mv "$stem.deb" "$RUNNER_TEMP/out/opencode-desktop-linux-arm64.deb"
+            mv "$stem.rpm" "$RUNNER_TEMP/out/opencode-desktop-linux-aarch64.rpm"
+            mv "$stem.tar.zst" "$RUNNER_TEMP/out/opencode-desktop-linux-arm64.tar.zst"
+          fi
+
+      - name: Build unsigned macOS desktop
+        if: inputs.os == 'macos'
+        working-directory: packages/desktop
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+          OPENCODE_RUNE_TARGET: ${{ matrix.arch == 'x64' && 'x86_64-apple-darwin' || 'aarch64-apple-darwin' }}
+          OPENCODE_RUNE_PROFILE: ${{ inputs.channel == 'latest' && 'release' || 'release-thin' }}
+        run: |
+          if [ "$ARCH" = x64 ]; then command -v nasm > /dev/null || brew install nasm; fi
+          apps/desktop/scripts/set-crate-version.sh "$PWD" "$OPENCODE_RUNE_VERSION"
+          mkdir -p "$RUNNER_TEMP/app" "$RUNNER_TEMP/out"
+          OPENCODE_RUNE_CLI_BIN="$RUNNER_TEMP/in/build-cli-macos-$ARCH/opencode" \
+            apps/desktop/scripts/build-app.sh "$RUNNER_TEMP/app"
+          app_name=$([ "$OPENCODE_RUNE_BUILD_CHANNEL" = stable ] && echo "OpenCode" || echo "OpenCode Dev")
+          if [ "$ARCH" = arm64 ]; then
+            OPENCODE_RUNE_SMOKE_HEADLESS=1 apps/desktop/scripts/smoke-app.sh "$RUNNER_TEMP/app/$app_name.app"
+          fi
+          /usr/bin/ditto -c -k --norsrc --keepParent "$RUNNER_TEMP/app/$app_name.app" "$RUNNER_TEMP/out/unsigned-desktop-macos-$ARCH.zip"
+
+      - name: Stamp Windows crate version
+        if: inputs.os == 'windows'
+        working-directory: packages/desktop
+        shell: bash
+        run: apps/desktop/scripts/set-crate-version.sh "$PWD" "$OPENCODE_RUNE_VERSION"
+
+      - name: Build unsigned Windows desktop stage
+        if: inputs.os == 'windows'
+        working-directory: packages/desktop
+        shell: pwsh
+        env:
+          ARCH: ${{ matrix.arch }}
+          WIN_PROFILE: ${{ inputs.channel == 'latest' && 'release' || 'release-thin' }}
+        run: |
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $env:OPENCODE_RUNE_CLI_BIN = "$env:RUNNER_TEMP\in\build-cli-windows-$env:ARCH\opencode.exe"
+          apps/installer/scripts/package.ps1 -Out "$env:RUNNER_TEMP/stage" -Arch $env:ARCH -Profile $env:WIN_PROFILE -StageOnly
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP/out" | Out-Null
+          [IO.Compression.ZipFile]::CreateFromDirectory("$env:RUNNER_TEMP\stage\stage", "$env:RUNNER_TEMP\out\unsigned-desktop-windows-$env:ARCH.zip", [IO.Compression.CompressionLevel]::Fastest, $false)
+
+      - id: upload
+        uses: ./.github/release/upload
+        with:
+          name: build-desktop-${{ inputs.os }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/out
+          retention-days: "7"
+
+      - id: upload-delta
+        if: inputs.os == 'linux' && matrix.arch == 'x64'
+        uses: ./.github/release/upload
+        with:
+          name: build-update-delta
+          path: ${{ runner.temp }}/delta-bin
+          retention-days: "7"
+
+      - id: digest
+        shell: bash
+        env:
+          OS: ${{ inputs.os }}
+          ARCH: ${{ matrix.arch }}
+          UPLOAD_DIGEST: ${{ steps.upload.outputs.digest }}
+          DELTA_DIGEST: ${{ steps.upload-delta.outputs.digest }}
+        run: |
+          echo "digest_${ARCH}=${UPLOAD_DIGEST}" >> "$GITHUB_OUTPUT"
+          if [ "$OS" = linux ]; then
+            pins=$(jq -r '[.browser_wrapper_sha256, .browser_cef_sha256, .office_sha256] | join(":")' "$RUNNER_TEMP/out/linux-engine-pins.json")
+            echo "linux_pins_${ARCH}=$pins" >> "$GITHUB_OUTPUT"
+          fi
+          if [ "$OS-$ARCH" = linux-x64 ]; then
+            echo "digest_update_delta=${DELTA_DIGEST}" >> "$GITHUB_OUTPUT"
+          fi
+
+  pack-windows:
+    if: inputs.phase == 'post-sign'
+    strategy:
+      matrix: { arch: [x64, arm64] }
+    runs-on: blacksmith-8vcpu-windows-2025
+    timeout-minutes: 45
+    outputs:
+      digest_x64: ${{ steps.digest.outputs.digest_x64 }}
+      digest_arm64: ${{ steps.digest.outputs.digest_arm64 }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - uses: ./.github/release/download
+        with:
+          pattern: sign-desktop-windows-app
+          digests: sign-desktop-windows-app=${{ inputs.sign_windows_app_digest }}
+          require-digests: "true"
+      - name: Install Rust toolchain
+        working-directory: packages/desktop
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          rustup toolchain install
+          if [ "$ARCH" = arm64 ]; then rustup target add aarch64-pc-windows-msvc; fi
+      - name: Build Windows setup around signed payload
+        working-directory: packages/desktop
+        shell: pwsh
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          apps/installer/scripts/package.ps1 -Out "$env:RUNNER_TEMP/raw" -Arch $env:ARCH -Payload "$env:RUNNER_TEMP/in/sign-desktop-windows-app/opencode-desktop-win-$env:ARCH.tar.zst"
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP/out" | Out-Null
+          Copy-Item -LiteralPath "$env:RUNNER_TEMP/raw/OpenCode-Rune-$env:OPENCODE_RUNE_VERSION-windows-$env:ARCH-setup.exe" -Destination "$env:RUNNER_TEMP/out/opencode-desktop-win-$env:ARCH.exe" -Force
+      - id: upload
+        uses: ./.github/release/upload
+        with:
+          name: pack-desktop-windows-${{ matrix.arch }}
+          path: ${{ runner.temp }}/out
+          retention-days: "7"
+      - id: digest
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+          UPLOAD_DIGEST: ${{ steps.upload.outputs.digest }}
+        run: echo "digest_${ARCH}=${UPLOAD_DIGEST}" >> "$GITHUB_OUTPUT"
+
+  verify-signed:
+    if: inputs.phase == 'post-sign' && !inputs.dry_run
+    strategy:
+      matrix:
+        include:
+          - { target: macos-arm64, os: macos, arch: arm64, host: blacksmith-6vcpu-macos-26, art: sign-desktop-macos-arm64 }
+          - { target: macos-x64, os: macos, arch: x64, host: macos-26-intel, art: sign-desktop-macos-x64 }
+          - { target: windows-x64, os: windows, arch: x64, host: blacksmith-4vcpu-windows-2025, art: sign-desktop-windows-app }
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - uses: ./.github/release/download
+        with:
+          pattern: ${{ matrix.art }}
+          digests: ${{ matrix.art }}=${{ matrix.target == 'macos-arm64' && inputs.sign_macos_arm64_digest || (matrix.target == 'macos-x64' && inputs.sign_macos_x64_digest || inputs.sign_windows_app_digest) }}
+          require-digests: "true"
+      - name: Verify signed macOS bundle, archives, and DMG
+        if: matrix.os == 'macos'
+        working-directory: packages/desktop
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+          SEER_TEAM_ID: 5NZ4Q7NXJ4
+        run: |
+          command -v zstd > /dev/null || brew install zstd
+          app_name=$([ "$OPENCODE_RUNE_BUILD_CHANNEL" = stable ] && echo "OpenCode" || echo "OpenCode Dev")
+          stem="$RUNNER_TEMP/in/sign-desktop-macos-$ARCH/opencode-desktop-mac-$ARCH"
+          xcrun stapler validate "$stem.dmg"
+          spctl --assess --type open --context context:primary-signature --verbose=2 "$stem.dmg"
+          check=$(mktemp -d)
+          trap 'hdiutil detach -quiet "$check/dmg" 2>/dev/null || hdiutil detach -force -quiet "$check/dmg" 2>/dev/null || true; rm -rf "$check"' EXIT
+          hdiutil attach -quiet -nobrowse -readonly -mountpoint "$check/dmg" "$stem.dmg"
+          /usr/bin/ditto -x -k --norsrc "$stem.zip" "$check/zip"
+          zstd -dc "$stem.tar.zst" > "$check/archive.tar"
+          tar_types=$(/usr/bin/tar -tvf "$check/archive.tar" | awk '{print substr($1,1,1)}' | sort -u)
+          [ -n "$tar_types" ] && ! printf '%s\n' "$tar_types" | grep -qvE '^[-dl]$' || { echo "::error::Disallowed tar entry types: $tar_types" >&2; exit 1; }
+          mkdir -p "$check/zst"
+          /usr/bin/tar -xf "$check/archive.tar" -C "$check/zst"
+          rm -f "$check/archive.tar"
+          for d in dmg zip zst; do
+            apps/desktop/scripts/validate-app.sh "$check/$d/$app_name.app" "$OPENCODE_RUNE_VERSION" "$OPENCODE_RUNE_BUILD_CHANNEL"
+          done
+          xcrun stapler validate "$check/zip/$app_name.app"
+          xcrun stapler validate "$check/zst/$app_name.app"
+          req=$(cat apps/desktop/update-requirement.txt)
+          codesign --verify --deep --strict -R="$req" "$check/zip/$app_name.app"
+          codesign --verify --deep --strict -R="$req" "$check/zst/$app_name.app"
+          spctl --assess --type execute --verbose=2 "$check/dmg/$app_name.app"
+          spctl --assess --type execute --verbose=2 "$check/zst/$app_name.app"
+          if diff --no-dereference /dev/null /dev/null >/dev/null 2>&1; then
+            diff_flags=(-qr --no-dereference)
+          else
+            diff_flags=(-qr)
+          fi
+          diff "${diff_flags[@]}" "$check/dmg/$app_name.app" "$check/zip/$app_name.app"
+          diff "${diff_flags[@]}" "$check/dmg/$app_name.app" "$check/zst/$app_name.app"
+          OPENCODE_RUNE_SMOKE_HEADLESS=1 apps/desktop/scripts/smoke-app.sh "$check/dmg/$app_name.app"
+
+      - name: Verify signed Windows archives and version
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: |
+          $in = "$env:RUNNER_TEMP/in/sign-desktop-windows-app"
+          $pub = [regex]::Match((Get-Content -Raw packages/desktop/features/updater/src/windows.rs), 'pub const EXPECTED_PUBLISHER: &str = "([^"]+)";').Groups[1].Value
+          if (-not $pub) { throw 'Could not read EXPECTED_PUBLISHER' }
+          $tar = Join-Path $env:SystemRoot 'System32\tar.exe'
+          foreach ($a in 'x64', 'arm64') {
+            $zst = "$in/opencode-desktop-win-$a.tar.zst"; $zip = "$in/opencode-desktop-win-$a.zip"
+            $list = @(& $tar -tvf $zst)
+            if ($LASTEXITCODE -ne 0 -or $list.Count -eq 0) { throw "Could not inspect $zst" }
+            foreach ($l in $list) { if ($l.Length -gt 0 -and $l[0] -notin '-', 'd') { throw "Disallowed tar entry in ${zst}: $l" } }
+            $dZip = "$env:RUNNER_TEMP/v-zip-$a"; $dZst = "$env:RUNNER_TEMP/v-zst-$a"
+            New-Item -ItemType Directory -Force -Path $dZip, $dZst | Out-Null
+            Expand-Archive -LiteralPath $zip -DestinationPath $dZip
+            & $tar -xf $zst -C $dZst
+            if ($LASTEXITCODE -ne 0) { throw "Failed to unpack $zst" }
+            $hZip = @(Get-ChildItem -LiteralPath $dZip -Recurse -File | ForEach-Object { "$($_.FullName.Substring($dZip.Length+1).Replace('\','/')):$((Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash)" } | Sort-Object)
+            $hZst = @(Get-ChildItem -LiteralPath $dZst -Recurse -File | ForEach-Object { "$($_.FullName.Substring($dZst.Length+1).Replace('\','/')):$((Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash)" } | Sort-Object)
+            if (($hZip -join "`n") -ne ($hZst -join "`n")) { throw "windows-$a .tar.zst differs from .zip" }
+            foreach ($pe in @(Get-ChildItem -LiteralPath $dZst -Recurse -File | Where-Object Extension -in '.exe', '.dll')) {
+              $sig = Get-AuthenticodeSignature -LiteralPath $pe.FullName
+              if ($sig.Status -ne 'Valid' -or $null -eq $sig.TimeStamperCertificate) { throw "Invalid/unstamped signature on $($pe.FullName): $($sig.Status)" }
+              $cn = $sig.SignerCertificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
+              if ($cn -notin @($pub, 'Anomaly Innovations, Inc')) { throw "Unexpected signer '$cn' on $($pe.FullName)" }
+            }
+          }
+          $ver = (& "$env:RUNNER_TEMP/v-zst-x64/opencode-desktop.exe" --version | Out-String).Trim()
+          if ($ver -ne "opencode-rune $env:OPENCODE_RUNE_VERSION ($env:OPENCODE_RUNE_BUILD_CHANNEL)") { throw "Unexpected --version: $ver" }
+
+  deltas:
+    if: inputs.phase == 'post-sign'
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 25
+    outputs:
+      digest: ${{ steps.upload.outputs.digest }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ inputs.sha }}
+          sparse-checkout: /.github/release/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: ./.github/release/download
+        with:
+          pattern: "{build-update-delta,sign-desktop-macos-*,sign-desktop-windows-app,build-desktop-linux-*}"
+          digests: >-
+            build-update-delta=${{ inputs.update_delta_digest }}
+            sign-desktop-macos-arm64=${{ inputs.sign_macos_arm64_digest }}
+            sign-desktop-macos-x64=${{ inputs.sign_macos_x64_digest }}
+            sign-desktop-windows-app=${{ inputs.sign_windows_app_digest }}
+            build-desktop-linux-x64=${{ inputs.linux_x64_digest }}
+            build-desktop-linux-arm64=${{ inputs.linux_arm64_digest }}
+          require-digests: "true"
+      - name: Verify live desktop feed and Linux engine pins
+        shell: bash
+        env:
+          IN_DIR: ${{ runner.temp }}/in
+          OPENCODE_DRY_RUN: ${{ inputs.dry_run }}
+          OPENCODE_ALLOW_EMPTY_DESKTOP_FEED: ${{ vars.OPENCODE_ALLOW_EMPTY_DESKTOP_FEED }}
+          BUILD_BROWSER: ${{ inputs.browser_engine }}
+          BUILD_CEF: ${{ inputs.browser_cef }}
+          BUILD_OFFICE: ${{ inputs.office_engine }}
+          CEF_VERSION: ${{ inputs.cef_version }}
+          BROWSER_RELEASE_VERSION: ${{ inputs.browser_release_version }}
+          OFFICE_RELEASE_VERSION: ${{ inputs.office_release_version }}
+        run: |
+          bash .github/release/generate-desktop-deltas.sh --preflight
+          bash .github/release/engine-feed.sh --verify-linux-pins "$IN_DIR/build-desktop-linux-x64/linux-engine-pins.json" "$IN_DIR/build-desktop-linux-arm64/linux-engine-pins.json"
+      - name: Generate self-verified ocpatch-v1 deltas
+        shell: bash
+        env:
+          IN_DIR: ${{ runner.temp }}/in
+          OUT_DIR: ${{ runner.temp }}/out
+          UPDATE_DELTA_BIN: ${{ runner.temp }}/in/build-update-delta/update-delta
+          OPENCODE_DRY_RUN: ${{ inputs.dry_run }}
+          OPENCODE_ALLOW_EMPTY_DESKTOP_FEED: ${{ vars.OPENCODE_ALLOW_EMPTY_DESKTOP_FEED }}
+        run: |
+          chmod +x "$UPDATE_DELTA_BIN"
+          mkdir -p "$OUT_DIR"
+          printf '[]\n' > "$OUT_DIR/patches.json"
+          rc=0
+          if command -v zstd > /dev/null || timeout --kill-after=15s 120 bash -c 'sudo apt-get update && sudo apt-get install -y --no-install-recommends zstd'; then
+            timeout --kill-after=30s 900 bash .github/release/generate-desktop-deltas.sh || rc=$?
+            if [ "$rc" = 124 ] || [ "$rc" = 137 ]; then
+              echo "::warning::Delta generation hit 15m wall-clock timeout (rc=$rc); keeping completed verified patches" >&2
+            elif [ "$rc" != 0 ]; then
+              echo "::warning::Optional delta generation exited $rc; keeping completed verified patches" >&2
+            fi
+          else
+            echo "::warning::Optional zstd install failed or timed out; shipping full updates without deltas" >&2
+          fi
+          rm -f "$OUT_DIR"/*.tmp
+          if ! jq -e 'type == "array"' "$OUT_DIR/patches.json" > /dev/null 2>&1; then
+            printf '[]\n' > "$OUT_DIR/patches.json"
+          fi
+      - id: upload
+        uses: ./.github/release/upload
+        with:
+          name: desktop-deltas
+          path: ${{ runner.temp }}/out
+          retention-days: "7"

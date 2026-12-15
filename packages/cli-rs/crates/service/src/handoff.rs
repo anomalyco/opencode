@@ -13,6 +13,9 @@ use crate::probe::Endpoint;
 /// How long a sidecar without terminals stays valid.
 const EMPTY_TTL_MS: f64 = 30_000.0;
 
+/// The handoff saves running Code Mode scripts before it answers, so allow a little longer than a regular request.
+const HANDOFF_TIMEOUT: Duration = Duration::from_secs(3);
+
 /// The sidecar of a registration file.
 pub fn sidecar(file: &Path) -> PathBuf {
     let mut name = file.as_os_str().to_owned();
@@ -26,7 +29,8 @@ pub async fn prepare(transport: Arc<dyn Transport>, file: &Path, info: &Registra
         return;
     }
     let Ok(client) = Endpoint::new(&info.url, info.password.clone()).client(transport) else { return };
-    let handoff = match tokio::time::timeout(timeout, client.experimental_persistent_pty_handoff()).await {
+    let handoff_timeout = HANDOFF_TIMEOUT.max(timeout);
+    let handoff = match tokio::time::timeout(handoff_timeout, client.experimental_persistent_pty_handoff()).await {
         Ok(Ok(output)) => match output.handoff {
             None => Ok(Value::Null),
             Some(handoff) if handoff.expires_at > now_ms() => Ok(json!({

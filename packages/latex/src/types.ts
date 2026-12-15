@@ -93,5 +93,7 @@ export interface MathLayout {
 export interface RenderLatexOptions extends ParseOptions {
   displayMode?: boolean
   compactScripts?: boolean
+  /** Also use the Unicode script letters that only read well at text size, as inline math does. */
+  inline?: boolean
   color?: string
 }
