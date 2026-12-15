@@ -52,7 +52,8 @@ export interface Interface {
    * refreshes a credential one at a time, and concurrent callers share the running refresh, including its
    * failure. The row is read again under the lock: if `stale` is false, another caller already refreshed it and
    * that row is returned. If the row changes while `refresh` runs, the stored row wins. Resolves undefined when
-   * the credential is gone.
+   * the credential is gone. A caller fails after 30 seconds, while `refresh` runs on for up to two minutes and
+   * still saves its result.
    */
   readonly refresh: (
     id: ID,
@@ -139,11 +140,16 @@ const layer = Layer.effect(
           Effect.orDie,
         )
 
+    // Callers stop waiting after 30 seconds, but the refresh keeps running: the issuer may already have rotated the
+    // refresh token, and only the running request can save the new one.
+    const join = (fiber: Fiber.Fiber<OAuth | undefined, unknown>) =>
+      Fiber.join(fiber).pipe(Effect.timeout("30 seconds"))
+
     const lock = (id: ID, operation: Effect.Effect<OAuth | undefined, unknown>) =>
       Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
           const current = pending.get(id)
-          if (current) return yield* restore(Fiber.join(current))
+          if (current) return yield* restore(join(current))
           // The global scope owns the operation, not the first Session or Location waiting for it.
           // The file lock extends this to other processes sharing the database.
           const fiber = yield* operation.pipe(
@@ -152,7 +158,7 @@ const layer = Layer.effect(
             Effect.forkIn(scope),
           )
           pending.set(id, fiber)
-          return yield* restore(Fiber.join(fiber))
+          return yield* restore(join(fiber))
         }),
       )
 
@@ -167,7 +173,8 @@ const layer = Layer.effect(
               yield* Effect.logInfo("credential refresh skipped", { credentialID: id, reason: "already_refreshed" })
               return current.value
             }
-            const value = yield* input.refresh(current.value).pipe(Effect.timeout("30 seconds"))
+            // Still bounded, so a hung request releases the lock that every process sharing the database waits on.
+            const value = yield* input.refresh(current.value).pipe(Effect.timeout("2 minutes"))
             const latest = yield* service.get(id)
             if (latest?.value.type !== "oauth") return undefined
             if (latest.value.access !== current.value.access || latest.value.refresh !== current.value.refresh) {
