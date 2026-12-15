@@ -1015,7 +1015,7 @@ fn is_no_padding(value: &(u16, u16)) -> bool {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(not(feature = "host"), non_exhaustive)]
 pub struct SlotInput {
-    /// `prompt.footer*`, `session.composer.top` and `sidebar.*`.
+    /// `prompt.footer*`, `session.composer.top`, `session.panel` and `sidebar.*`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     /// `prompt.footer*`: the prompt's mode and whether its details show.

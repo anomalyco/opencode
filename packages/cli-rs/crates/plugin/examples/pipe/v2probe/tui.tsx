@@ -321,7 +321,7 @@ export default Plugin.define({
         context.keymap.layer(() => ({ commands: [{ id: "v2probe.panel-key", run() {} }] }))
         return (
           <box>
-            <text>{`probe panel ${panel.name}`}</text>
+            <text>{`probe panel ${panel.name} ${panel.sessionID}`}</text>
             <input placeholder="probe field" />
           </box>
         )
