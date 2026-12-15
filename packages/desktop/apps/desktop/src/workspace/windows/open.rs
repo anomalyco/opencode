@@ -69,10 +69,20 @@ pub(crate) struct PrewarmedWindowBoot {
     saved_list: Option<crate::launch::saved_list::PrewarmedSavedList>,
 }
 
+/// Whether a window's pure-`Send` [`PrewarmedWindowBoot`] bundle has already been evaluated.
+#[cfg(not(target_arch = "wasm32"))]
+enum BootHandoff {
+    /// Not yet evaluated (`open_rest`, `new_window`, `open_settings_window`, or torn windows).
+    Unloaded,
+    /// Already evaluated during window-0 launch prewarm (`None` on fixture/demo/non-live runs).
+    Loaded(Option<PrewarmedWindowBoot>),
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 const _: fn() = || {
     fn assert_send<T: Send>() {}
     assert_send::<PrewarmedWindowBoot>();
+    assert_send::<BootHandoff>();
     assert_send::<(Window, Option<PrewarmedWindowBoot>)>();
 };
 
@@ -304,12 +314,71 @@ impl LaunchPrewarm {
 /// Explicit lifecycle state machine for window-0's background launch prewarm worker.
 #[cfg(not(target_arch = "wasm32"))]
 enum LaunchPrewarmState {
-    /// Worker has not been spawned yet (or thread spawn failed, so `take` runs synchronously).
+    /// Worker has not been spawned yet (or thread spawn failed, so `Take` runs synchronously).
     Cold,
     /// `"desktop-boot-prewarm"` is decoding window-0 state in parallel with `EventLoop::build()`.
     Running(std::thread::JoinHandle<LaunchPrewarm>),
-    /// Prewarm result has been taken or reaped on drop.
+    /// Prewarm result has been consumed or reaped on drop.
     Taken,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+enum LaunchPrewarmEvent {
+    Start,
+    Spawned(std::thread::JoinHandle<LaunchPrewarm>),
+    Take,
+    Drop,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+enum LaunchPrewarmEffect {
+    Spawn,
+    RunSync,
+    Join(std::thread::JoinHandle<LaunchPrewarm>),
+    Reap(std::thread::JoinHandle<LaunchPrewarm>),
+    Noop,
+}
+
+/// Pure transition function for [`LaunchPrewarmState`]: callers execute the returned effect so
+/// `Taken` never re-runs launch initialization and drop always reaps any in-flight worker.
+#[cfg(not(target_arch = "wasm32"))]
+fn step_launch_prewarm(
+    state: &mut LaunchPrewarmState,
+    event: LaunchPrewarmEvent,
+) -> LaunchPrewarmEffect {
+    match (std::mem::replace(state, LaunchPrewarmState::Taken), event) {
+        (LaunchPrewarmState::Cold, LaunchPrewarmEvent::Start) => {
+            *state = LaunchPrewarmState::Cold;
+            LaunchPrewarmEffect::Spawn
+        }
+        (LaunchPrewarmState::Cold, LaunchPrewarmEvent::Spawned(handle)) => {
+            *state = LaunchPrewarmState::Running(handle);
+            LaunchPrewarmEffect::Noop
+        }
+        (LaunchPrewarmState::Cold, LaunchPrewarmEvent::Take) => LaunchPrewarmEffect::RunSync,
+        (LaunchPrewarmState::Running(handle), LaunchPrewarmEvent::Take) => {
+            LaunchPrewarmEffect::Join(handle)
+        }
+        (LaunchPrewarmState::Running(handle), LaunchPrewarmEvent::Drop) => {
+            LaunchPrewarmEffect::Reap(handle)
+        }
+        (LaunchPrewarmState::Running(handle), LaunchPrewarmEvent::Start) => {
+            *state = LaunchPrewarmState::Running(handle);
+            LaunchPrewarmEffect::Noop
+        }
+        (LaunchPrewarmState::Running(prev), LaunchPrewarmEvent::Spawned(extra)) => {
+            *state = LaunchPrewarmState::Running(prev);
+            LaunchPrewarmEffect::Reap(extra)
+        }
+        (LaunchPrewarmState::Cold, LaunchPrewarmEvent::Drop)
+        | (
+            LaunchPrewarmState::Taken,
+            LaunchPrewarmEvent::Start | LaunchPrewarmEvent::Take | LaunchPrewarmEvent::Drop,
+        ) => LaunchPrewarmEffect::Noop,
+        (LaunchPrewarmState::Taken, LaunchPrewarmEvent::Spawned(extra)) => {
+            LaunchPrewarmEffect::Reap(extra)
+        }
+    }
 }
 
 /// RAII slot wrapping [`LaunchPrewarmState`] so an in-flight `"desktop-boot-prewarm"` worker is
@@ -320,23 +389,28 @@ struct LaunchPrewarmSlot(LaunchPrewarmState);
 #[cfg(not(target_arch = "wasm32"))]
 impl LaunchPrewarmSlot {
     fn start(&mut self) {
-        if !matches!(self.0, LaunchPrewarmState::Cold) {
-            return;
-        }
-        if let Ok(handle) =
-            std::thread::Builder::new().name("desktop-boot-prewarm".into()).spawn(LaunchPrewarm::run)
+        if let LaunchPrewarmEffect::Spawn =
+            step_launch_prewarm(&mut self.0, LaunchPrewarmEvent::Start)
+            && let Ok(handle) = std::thread::Builder::new()
+                .name("desktop-boot-prewarm".into())
+                .spawn(LaunchPrewarm::run)
+            && let LaunchPrewarmEffect::Reap(extra) =
+                step_launch_prewarm(&mut self.0, LaunchPrewarmEvent::Spawned(handle))
         {
-            self.0 = LaunchPrewarmState::Running(handle);
+            let _reaped = extra.join().is_ok();
         }
     }
 
-    fn take(&mut self) -> LaunchPrewarm {
-        match std::mem::replace(&mut self.0, LaunchPrewarmState::Taken) {
-            LaunchPrewarmState::Cold | LaunchPrewarmState::Taken => LaunchPrewarm::run(),
-            LaunchPrewarmState::Running(handle) => match handle.join() {
-                Ok(prewarm) => prewarm,
+    fn take(mut self) -> Option<LaunchPrewarm> {
+        match step_launch_prewarm(&mut self.0, LaunchPrewarmEvent::Take) {
+            LaunchPrewarmEffect::RunSync => Some(LaunchPrewarm::run()),
+            LaunchPrewarmEffect::Join(handle) => match handle.join() {
+                Ok(prewarm) => Some(prewarm),
                 Err(payload) => std::panic::resume_unwind(payload),
             },
+            LaunchPrewarmEffect::Spawn
+            | LaunchPrewarmEffect::Reap(_)
+            | LaunchPrewarmEffect::Noop => None,
         }
     }
 }
@@ -344,8 +418,8 @@ impl LaunchPrewarmSlot {
 #[cfg(not(target_arch = "wasm32"))]
 impl Drop for LaunchPrewarmSlot {
     fn drop(&mut self) {
-        if let LaunchPrewarmState::Running(handle) =
-            std::mem::replace(&mut self.0, LaunchPrewarmState::Taken)
+        if let LaunchPrewarmEffect::Reap(handle) =
+            step_launch_prewarm(&mut self.0, LaunchPrewarmEvent::Drop)
         {
             let _reaped = handle.join().is_ok();
         }
@@ -369,12 +443,14 @@ pub fn launch() {
         crate::appearance::launch_cpu_first(),
         move |displays: &[Display]| {
             *DISPLAYS.lock().unwrap_or_else(|e| e.into_inner()) = displays.to_vec();
-            let LaunchPrewarm { ids, fresh, boot } = prewarm.take();
+            let Some(LaunchPrewarm { ids, fresh, boot }) = prewarm.take() else {
+                return Vec::new();
+            };
             OPENED.store(ids.len(), std::sync::atomic::Ordering::Relaxed);
             // Nothing saved (a new profile): where Desktop's first window opens.
             let frame = |id: &str| store::load_frame(id).and_then(|f| super::placement::fit(f, displays)).or_else(|| super::placement::first(displays));
             *REST.lock().unwrap_or_else(|e| e.into_inner()) = ids.iter().skip(1).map(|id| (id.clone(), frame(id))).collect();
-            vec![window_with_boot(Window::new(ids[0].clone(), fresh), frame(&ids[0]), boot).boxed()]
+            vec![window_with_boot(Window::new(ids[0].clone(), fresh), frame(&ids[0]), BootHandoff::Loaded(boot)).boxed()]
         },
     );
 }
@@ -449,12 +525,12 @@ pub(super) fn open(s: &App, w: Window, frame: Option<Frame>, inactive: bool) -> 
 /// Window `w`'s spec: the app, at `frame` when it has one.
 #[cfg(not(target_arch = "wasm32"))]
 fn window(w: Window, frame: Option<Frame>) -> WindowSpec<App> {
-    window_with_boot(w, frame, None)
+    window_with_boot(w, frame, BootHandoff::Unloaded)
 }
 
-/// Window `w`'s spec with an optional pre-decoded [`PrewarmedWindowBoot`] from [`launch`].
+/// Window `w`'s spec with a [`BootHandoff`] from [`launch`] (or `Unloaded` for later windows).
 #[cfg(not(target_arch = "wasm32"))]
-fn window_with_boot(mut w: Window, frame: Option<Frame>, mut boot: Option<PrewarmedWindowBoot>) -> WindowSpec<App> {
+fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> WindowSpec<App> {
     w.placement.set(super::placement::Placement::opening(frame.as_ref()));
     w.scale = display_scale(frame.as_ref()).unwrap_or(0.0);
     let (id, life, is_settings) = (w.id.clone(), w.life, w.is_settings());
@@ -474,7 +550,10 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, mut boot: Option<Prewar
     }
     let boot_id = id.clone();
     let app = crate::rune_app(app_spec).init_send(
-        move || boot.take().or_else(|| PrewarmedWindowBoot::load(&boot_id, is_settings)),
+        move || match boot {
+            BootHandoff::Loaded(prewarmed) => prewarmed,
+            BootHandoff::Unloaded => PrewarmedWindowBoot::load(&boot_id, is_settings),
+        },
         move |boot| {
             let mut app = App::new_in_prewarmed(w, boot);
             crate::shell::perf::install(&mut app, perf_init);
