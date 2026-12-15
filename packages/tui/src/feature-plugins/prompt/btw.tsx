@@ -11,6 +11,7 @@ import { useTheme, useThemes } from "../../context/theme"
 import { usePlugin } from "../../plugin/context"
 import { DIALOG_INSET, DialogBleed, DialogFooter, DialogHeader, DialogLayout } from "../../ui/dialog"
 import { useSessionLinks } from "../../ui/session-link"
+import { useWikiLinks } from "../../ui/wiki-link"
 import { useToast } from "../../ui/toast"
 import { getScrollAcceleration } from "../../util/scroll"
 
@@ -97,6 +98,8 @@ export function Answer(props: {
   const theme = useTheme().surface("dialog")
   const overlay = useTheme()
   const syntax = useThemes().currentSyntax
+  const links = useSessionLinks()
+  const vault = useWikiLinks()
   const config = useConfig().data
   const dimensions = useTerminalDimensions()
   const maxHeight = createMemo(() => Math.max(8, Math.floor(dimensions().height * 0.6)))
@@ -174,7 +177,10 @@ export function Answer(props: {
         >
           <box paddingLeft={DIALOG_INSET} paddingRight={DIALOG_INSET} paddingTop={1} paddingBottom={1}>
             <markdown
-              ref={useSessionLinks()}
+              ref={(renderable) => {
+                links(renderable)
+                vault(renderable)
+              }}
               syntaxStyle={syntax()}
               renderBlock={props.markdown()}
               content={props.answer}
