@@ -439,6 +439,144 @@ describe("SessionStats", () => {
       expect(stats.models.map((model) => model.tokens)).toEqual([expected])
     }),
   )
+
+  it.effect("treats an empty projectID like an omitted project while preserving valid project filtering", () =>
+    Effect.gen(function* () {
+      const db = (yield* Database.Service).db
+      const bus = yield* Bus.Service
+      yield* db
+        .insert(ProjectTable)
+        .values([
+          { id: projectID, worktree: AbsolutePath.make("/stats"), name: "stats", sandboxes: [] },
+          { id: otherProjectID, worktree: AbsolutePath.make("/other"), name: "other", sandboxes: [] },
+        ])
+        .run()
+        .pipe(Effect.orDie)
+      yield* db
+        .insert(SessionTable)
+        .values([
+          { id: sessionID, project_id: projectID, slug: "root", directory: "/stats", version: "test" },
+          { id: otherSessionID, project_id: otherProjectID, slug: "other", directory: "/other", version: "test" },
+        ])
+        .run()
+        .pipe(Effect.orDie)
+
+      const otherCreated = Date.UTC(2025, 5, 1, 10)
+      const projectCreated = Date.UTC(2026, 0, 2, 10)
+      const to = Date.UTC(2026, 1, 1)
+      yield* db
+        .insert(SessionMessageTable)
+        .values([
+          messageRow(
+            sessionID,
+            1,
+            assistant("msg_stats_proj_only", projectCreated, [
+              SessionMessage.AssistantTool.make({
+                type: "tool",
+                id: "call_proj_read",
+                name: "read",
+                state: SessionMessage.ToolStateCompleted.make({
+                  status: "completed",
+                  input: {},
+                  content: [{ type: "text", text: "ok" }],
+                }),
+                time: {
+                  created: DateTime.makeUnsafe(projectCreated),
+                  completed: DateTime.makeUnsafe(projectCreated + 100),
+                },
+              }),
+            ]),
+          ),
+          messageRow(
+            otherSessionID,
+            1,
+            assistant(
+              "msg_stats_other_only",
+              otherCreated,
+              [
+                SessionMessage.AssistantTool.make({
+                  type: "tool",
+                  id: "call_other_edit",
+                  name: "edit",
+                  state: SessionMessage.ToolStateError.make({
+                    status: "error",
+                    input: {},
+                    error: { type: "tool", message: "failed" },
+                  }),
+                  time: {
+                    created: DateTime.makeUnsafe(otherCreated),
+                    completed: DateTime.makeUnsafe(otherCreated + 200),
+                  },
+                }),
+              ],
+              "other-model",
+              2,
+            ),
+          ),
+        ])
+        .run()
+        .pipe(Effect.orDie)
+
+      yield* TestClock.setTime(projectCreated + 5_000)
+      yield* bus.publish(SessionEvent.UsageRecorded, {
+        sessionID,
+        source: "compaction",
+        cost: Money.USD.make(0.25),
+        tokens: { input: 3, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+      })
+      yield* bus.publish(SessionEvent.UsageRecorded, {
+        sessionID: otherSessionID,
+        source: "compaction",
+        cost: Money.USD.make(0.75),
+        tokens: { input: 7, output: 2, reasoning: 0, cache: { read: 0, write: 0 } },
+      })
+
+      const omittedAll = yield* SessionStats.get({ to, timezone: "UTC", tools: "detail" })
+      const emptyAll = yield* SessionStats.get({
+        projectID: Project.ID.make(""),
+        to,
+        timezone: "UTC",
+        tools: "detail",
+      })
+      expect(emptyAll).toEqual(omittedAll)
+      expect(DateTime.toEpochMillis(emptyAll.range.from)).toBe(otherCreated)
+      expect(emptyAll.sessions).toBe(2)
+      expect(emptyAll.steps).toBe(2)
+      expect(emptyAll.cost).toBe(Money.USD.make(5.5))
+      expect(emptyAll.tokens).toEqual({ input: 40, output: 18, reasoning: 6, cache: { read: 12, write: 3 } })
+      expect(emptyAll.tools).toMatchObject({
+        mode: "detail",
+        totals: { calls: 2, succeeded: 1, failed: 1, unfinished: 0 },
+      })
+
+      const omittedBounded = yield* SessionStats.get({
+        from: otherCreated,
+        to,
+        timezone: "UTC",
+        tools: "summary",
+      })
+      const emptyBounded = yield* SessionStats.get({
+        from: otherCreated,
+        to,
+        projectID: Project.ID.make(""),
+        timezone: "UTC",
+        tools: "summary",
+      })
+      expect(emptyBounded).toEqual(omittedBounded)
+
+      const filtered = yield* SessionStats.get({ projectID, to, timezone: "UTC", tools: "detail" })
+      expect(DateTime.toEpochMillis(filtered.range.from)).toBe(projectCreated)
+      expect(filtered.sessions).toBe(1)
+      expect(filtered.steps).toBe(1)
+      expect(filtered.cost).toBe(Money.USD.make(1.75))
+      expect(filtered.tokens).toEqual({ input: 13, output: 6, reasoning: 2, cache: { read: 4, write: 1 } })
+      expect(filtered.tools).toMatchObject({
+        mode: "detail",
+        totals: { calls: 1, succeeded: 1, failed: 0, unfinished: 0 },
+      })
+      expect(filtered.models.map((model) => String(model.model.id))).toEqual(["sonnet"])
+    }),
+  )
 })
 
 function assistant(

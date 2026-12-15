@@ -1,7 +1,11 @@
 import { describe, expect, test } from "bun:test"
+import path from "node:path"
 import { ClientError, type SessionStatsInfo } from "@opencode/client"
 import { Effect } from "effect"
 import { renderStats, request } from "../src/commands/handlers/stats"
+import { OPENCODE_VERSION } from "../src/version"
+import { isolatedEnv } from "./fixture/environment"
+import { tmpdir } from "./fixture/tmpdir"
 
 const tools = {
   mode: "detail",
@@ -155,6 +159,65 @@ describe("stats requests", () => {
     expect(error).toBe(cause)
   })
 })
+
+describe("stats command", () => {
+  test("treats --project '' identically to omitting --project while preserving valid project filtering", async () => {
+    await using root = await tmpdir()
+    const queries: Array<{ hasProject: boolean; project: string | null }> = []
+    using server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: (req) => {
+        const url = new URL(req.url)
+        if (url.pathname === "/api/info")
+          return Response.json({ version: OPENCODE_VERSION, pid: process.pid, urls: [] })
+        if (url.pathname === "/api/experimental/session/stats") {
+          const project = url.searchParams.get("project")
+          queries.push({ hasProject: url.searchParams.has("project"), project })
+          return Response.json({
+            data: project === "proj_selected" ? { ...stats, sessions: 1, subagents: 0, prompts: 2, steps: 3 } : stats,
+          })
+        }
+        return new Response(null, { status: 404 })
+      },
+    })
+
+    const run = (args: string[]) => cli(root.path, ["stats", "--server", server.url.href, ...args], { TZ: "UTC" })
+    const [omitted, empty, selected] = await Promise.all([
+      run(["--year", "2025"]),
+      run(["--year", "2025", "--project", ""]),
+      run(["--year", "2025", "--project", "proj_selected"]),
+    ])
+
+    expect({ code: omitted.code, stderr: omitted.stderr }).toEqual({ code: 0, stderr: "" })
+    expect({ code: empty.code, stderr: empty.stderr }).toEqual({ code: 0, stderr: "" })
+    expect({ code: selected.code, stderr: selected.stderr }).toEqual({ code: 0, stderr: "" })
+
+    expect(empty.stdout).toBe(omitted.stdout)
+    expect(empty.stdout).toContain("opencode stats · 2025 · all projects")
+    expect(empty.stdout).toContain("2 sessions · 1 subagent")
+    expect(selected.stdout).toContain("opencode stats · 2025 · selected project")
+    expect(selected.stdout).toContain("1 session")
+
+    expect(queries.filter((query) => !query.hasProject)).toHaveLength(2)
+    expect(queries.filter((query) => query.hasProject)).toEqual([{ hasProject: true, project: "proj_selected" }])
+  })
+})
+
+async function cli(root: string, args: string[], env: Record<string, string> = {}) {
+  const child = Bun.spawn([process.execPath, "run", path.join(import.meta.dir, "../src/index.ts"), ...args], {
+    cwd: path.join(import.meta.dir, ".."),
+    env: isolatedEnv(root, env),
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ])
+  return { stdout, stderr, code }
+}
 
 function options(input: Partial<Parameters<typeof renderStats>[1]> = {}): Parameters<typeof renderStats>[1] {
   return {
