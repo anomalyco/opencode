@@ -91,6 +91,15 @@ export const tabKey = (tab: Tab) =>
 export const sessionRegionKey = (server: ServerConnection.Key, sessionID: string) =>
   tabKey({ type: "session", server, sessionId: sessionID })
 
+/** The region key for a session key (`${server}\n${sessionId}`). Splits at the last separator so a server key that itself contains a newline stays whole. */
+export const regionKeyFromSessionKey = (sessionKey: string) => {
+  const index = sessionKey.lastIndexOf("\n")
+
+  if (index === -1) return
+
+  return sessionRegionKey(ServerConnection.Key.make(sessionKey.slice(0, index)), sessionKey.slice(index + 1))
+}
+
 export function sessionHasOpenTab(tabs: Tab[], server: ServerConnection.Key, session: SessionInfo) {
   return sessionIDHasOpenTab(tabs, server, session.id)
 }

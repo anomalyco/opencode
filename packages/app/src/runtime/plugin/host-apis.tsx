@@ -45,7 +45,7 @@ import { ServerConnection, useServers } from "@/runtime/server/registry"
 import { isServerIncompatible } from "@/runtime/server/health-machine"
 import { useDirectoryPicker } from "@/workspaces/selection/picker"
 import { SessionRouteKey, SessionStateKey, type ServerScope } from "@/runtime/server/scope"
-import { findSessionTab, sessionRegionKey, tabKey, useTabs, type Tab } from "@/shell/tabs/tabs"
+import { findSessionTab, regionKeyFromSessionKey, sessionRegionKey, tabKey, useTabs, type Tab } from "@/shell/tabs/tabs"
 import { openNotificationSession } from "@/shell/notifications/notification"
 import { playSoundById } from "@/shell/notifications/sound"
 import { showToast } from "@/shell/notifications/toast"
@@ -723,13 +723,7 @@ export function createPluginAttachment(apis: HostApis) {
   }
 
   // A side region effect is keyed by session, which may have no tab.
-  const regionOwnerOf = (session: string) => {
-    const index = session.indexOf("\n")
-
-    if (index === -1) return
-
-    return sessionRegionKey(ServerConnection.Key.make(session.slice(0, index)), session.slice(index + 1))
-  }
+  const regionOwnerOf = (session: string) => regionKeyFromSessionKey(session)
 
   const sideOpened = (session: SessionRef) => !!tabs.region(regionOwner(session), "side")
 

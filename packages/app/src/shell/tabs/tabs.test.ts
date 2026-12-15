@@ -12,6 +12,7 @@ import {
 } from "./closed"
 import {
   findSessionTab,
+  regionKeyFromSessionKey,
   sessionIDHasOpenTab,
   sessionRegionKey,
   tabHref,
@@ -356,5 +357,26 @@ describe("closed tab stack", () => {
 describe("sessionRegionKey", () => {
   test("is the key of the tab the session would open", () => {
     expect(sessionRegionKey(server, "ses_1")).toBe(tabKey(sessionTab("ses_1")))
+  })
+})
+
+describe("regionKeyFromSessionKey", () => {
+  test("maps a session key back to the key its tab would have", () => {
+    const sessionKey = `${server}\nses_1`
+
+    expect(regionKeyFromSessionKey(sessionKey)).toBe(sessionRegionKey(server, "ses_1"))
+  })
+
+  test("keeps a server key that itself contains a newline", () => {
+    const sessionKey = `${server}\nses_1`
+
+    expect(regionKeyFromSessionKey(sessionKey)).toBe(sessionRegionKey(server, "ses_1"))
+    expect(regionKeyFromSessionKey(sessionKey)).not.toBe(
+      sessionRegionKey(ServerConnection.Key.make("local"), "http://localhost:4096\nses_1"),
+    )
+  })
+
+  test("returns nothing for a key without a separator", () => {
+    expect(regionKeyFromSessionKey("ses_1")).toBeUndefined()
   })
 })
