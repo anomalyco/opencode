@@ -12,6 +12,7 @@ import {
   type Stream,
 } from "@agentclientprotocol/sdk"
 import { Context, Deferred, Effect } from "effect"
+import { truncateUpdate } from "./truncate"
 
 export const Responded = Context.Reference<Effect.Effect<void>>("@opencode/cli/acp/Connection/Responded", {
   defaultValue: () => Effect.void,
@@ -50,7 +51,8 @@ export function make(app: AgentApp, stream: Stream) {
   return {
     agent,
     connection: {
-      sessionUpdate: (params) => promise(() => agent.client.notify(methods.client.session.update, params)),
+      // Oversized updates crash ACP stdio clients (#17019): truncate large text fields before they go out.
+      sessionUpdate: (params) => promise(() => agent.client.notify(methods.client.session.update, truncateUpdate(params))),
       requestPermission: (params) =>
         promise((signal) =>
           agent.client.request(methods.client.session.requestPermission, params, { cancellationSignal: signal }),
