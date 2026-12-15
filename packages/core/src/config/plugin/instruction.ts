@@ -37,6 +37,11 @@ export const Plugin = define({
       const watcher = yield* Watcher.Service
       const changes = yield* PubSub.sliding<string>(1)
       const watches = yield* FiberMap.make<string>()
+      // A target stays watched while a link references it, so delete/recreate still publishes.
+      const targets = yield* FiberMap.make<string>()
+      // Link path -> resolved target. Entries outlive an undiscovered link so its recreated
+      // target stays watched; re-pointing a link releases the target nothing references.
+      const links = new Map<string, string>()
       const lock = Semaphore.makeUnsafe(1)
       const rules = environment.path
       const start = environment.local ? yield* fs.resolve(location.directory) : location.directory
@@ -99,6 +104,26 @@ export const Plugin = define({
           names,
           exclude: discovery.global ? undefined : new Set(globalFiles),
         })
+        // A symlinked file keeps the link path in `path`; watching its resolved target
+        // too is what publishes edits of the file the link points to.
+        const stale = new Set<string>()
+        for (const file of discovered.files) {
+          const target = yield* fs.resolve(file.path)
+          const previous = links.get(file.path)
+          if (previous !== undefined && previous !== target) stale.add(previous)
+          if (target === file.path) links.delete(file.path)
+          else links.set(file.path, target)
+          if (candidates.includes(target) || (yield* FiberMap.has(targets, target))) continue
+          const updates = yield* watcher.subscribe({ path: target, type: "file" })
+          yield* FiberMap.run(targets, target, updates.pipe(Stream.runForEach(publish)), {
+            onlyIfMissing: true,
+            startImmediately: true,
+          })
+        }
+        const referenced = new Set(links.values())
+        for (const target of stale) {
+          if (!referenced.has(target)) yield* FiberMap.remove(targets, target)
+        }
         return discovered.unavailable ? Instructions.unavailable : discovered.files
       })
 
