@@ -65,8 +65,8 @@ impl<'de> Deserialize<'de> for IdField {
     }
 }
 
-/// Top-level `"created"` validator (`packages/schema/src/event.ts`: finite JSON number or string).
-pub(super) struct CreatedField;
+/// Server time in milliseconds. Keep accepting legacy string envelope fields.
+pub(super) struct CreatedField(pub(super) Option<i64>);
 
 impl<'de> Deserialize<'de> for CreatedField {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -78,24 +78,24 @@ impl<'de> Deserialize<'de> for CreatedField {
                 f.write_str("a finite timestamp number or string")
             }
 
-            fn visit_u64<E: de::Error>(self, _v: u64) -> Result<Self::Value, E> {
-                Ok(CreatedField)
+            fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                Ok(CreatedField(i64::try_from(v).ok()))
             }
 
-            fn visit_i64<E: de::Error>(self, _v: i64) -> Result<Self::Value, E> {
-                Ok(CreatedField)
+            fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                Ok(CreatedField(Some(v)))
             }
 
             fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
                 if v.is_finite() {
-                    Ok(CreatedField)
+                    Ok(CreatedField(Some(v as i64)))
                 } else {
                     Err(de::Error::custom("non-finite created timestamp"))
                 }
             }
 
-            fn visit_str<E: de::Error>(self, _v: &str) -> Result<Self::Value, E> {
-                Ok(CreatedField)
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(CreatedField(v.parse().ok()))
             }
         }
         deserializer.deserialize_any(CreatedVisitor)
