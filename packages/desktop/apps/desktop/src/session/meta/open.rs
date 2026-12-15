@@ -462,6 +462,7 @@ impl App {
     ) {
         let target_route = Route::here(id.to_owned());
         let route_changed = *rune::Tracked::untracked(&self.route) != target_route;
+        if route_changed { self.discard_untouched_draft(); }
         // What the session's screen draws from plugins is there in its first frame
         // (dormant `goal` wakes after `*self.route` commits `id`, or on `RapidRepeat` settle).
         if route_changed || left_settings {

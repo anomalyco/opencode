@@ -172,6 +172,9 @@ impl App {
         self.sync_history();
         let dest = (self.settings_open() && self.project_navigation()).then(|| Place { route: self.restore_project_tab().map_or(Route::Home, |tab| tab.route()), settings: None });
         let Some(to) = self.nav.step(if forward { Event::Forward } else { Event::Back(dest) }) else { return false };
+        if to.route != *self.route {
+            self.discard_untouched_draft();
+        }
         let keep_home = tx.focused() == Some("home");
         tx.instant();
         self.cancel_open(tx);
