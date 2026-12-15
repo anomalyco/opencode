@@ -73,7 +73,7 @@ fn place_toolbar(host: &dyn QuoteHost, m: ToolbarMeasure) -> Option<ToolbarPlace
             backward: offer.backward,
         });
     }
-    let x = ((left + right - w) / 2.0).max(b_left + GAP).min(b_right - w - GAP);
+    let x = ((left + right - w) / 2.0).max(b_left + GAP).min((b_left + GAP).max(b_right - w - GAP));
     let (x, y) = if m.hover_none { ((b_left + b_right - w) / 2.0, b_bottom - h - GAP) } else { (x, y) };
     Some(ToolbarPlacement {
         x,
@@ -97,8 +97,21 @@ pub fn toolbar<H: QuoteHost + 'static>(s: &H, p: &Pal, cx: &mut Cx<H>) -> Option
     // Its own size, from the last layout. Unmeasured, it lays out unseen in the same pass the
     // selection's boxes first arrive in, so the next pass has both.
     let size = cx.layout_size("quote-toolbar").map(|[w, h]| (w, h));
-    let first_path = s.quotes().selection.as_ref().and_then(|h| h.ident.first().map(|(path, _)| anchor_key(path, &offer.session)));
-    let first_origin = first_path.as_deref().and_then(|path| cx.window_layout(path));
+    // Prefer the first logical row's key, falling back to any mounted endpoint/mark key when the
+    // start of a multi-viewport virtualized selection scrolled offscreen before release.
+    let (first_path, first_origin) = s
+        .quotes()
+        .selection
+        .as_ref()
+        .and_then(|h| {
+            h.ident
+                .iter()
+                .map(|(p, _)| p.as_str())
+                .chain(h.source.iter().map(rune::TextMark::path))
+                .filter_map(|p| anchor_key(p, &offer.session))
+                .find_map(|key| cx.window_layout(&key).map(|origin| (key, origin)))
+        })
+        .unzip();
     let placed = place_toolbar(
         s,
         ToolbarMeasure {
@@ -125,13 +138,13 @@ pub fn toolbar<H: QuoteHost + 'static>(s: &H, p: &Pal, cx: &mut Cx<H>) -> Option
 /// Its own last segment can't be: a table cell's or a code block's text is unkeyed (`…/c0/#0`),
 /// so nothing answered to it and the editor lost its place by the text, and a paragraph's
 /// `b0` names the first such block in any message.
-fn anchor_key(path: &str, session: &str) -> String {
+fn anchor_key(path: &str, session: &str) -> Option<String> {
     let scroll = format!("scroll-{session}");
     let mut segments = path.split('/').skip_while(|s| *s != scroll);
-    match (segments.next(), segments.next(), segments.next()) {
+    Some(match (segments.next(), segments.next(), segments.next()) {
         (Some(_), Some("timeline"), Some(row)) if !row.starts_with('#') => format!("{scroll}/timeline/{row}"),
         _ => path.rsplit('/').next().unwrap_or(path).to_owned(),
-    }
+    })
 }
 
 fn bar_button_shell(p: &Pal) -> El {
