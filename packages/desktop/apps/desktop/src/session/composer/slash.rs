@@ -253,7 +253,12 @@ impl App {
     }
 
     pub fn poll_commands(&mut self, tx: &mut Tx) -> bool {
-        opencode_feature_composer_input::slash::poll_commands(self, tx)
+        let changed = opencode_feature_composer_input::slash::poll_commands(self, tx);
+        if changed && self.slash_is_live() {
+            let offered = self.slash_command("/automation").is_some();
+            crate::automations::source::composer_commands(self, offered);
+        }
+        changed
     }
 
     pub fn slash_command(&self, text: &str) -> Option<(String, String)> {

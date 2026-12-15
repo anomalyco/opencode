@@ -313,6 +313,20 @@ fn apply_fixture_mutation(s: &mut App, server: &ServerKey, id: &str, op: Operati
     st.delete_modal = DeleteModal::Closed;
 }
 
+/// Use the composer's scoped command result, including refreshes after plugin registration.
+pub(crate) fn composer_commands(s: &mut App, offered: bool) {
+    let key = crate::servers::runtime::active(s).clone();
+    let dir = s.composer_directory();
+    let next = if offered { CmdOffer::Offered } else { CmdOffer::Absent };
+    let state = s.kernel.slots.untracked(&AUTOMATIONS);
+    if state.fixture_mode || state.servers.get(&key).is_none_or(|srv| srv.commands.get(&dir) == Some(&next)) {
+        return;
+    }
+    if let Some(srv) = s.kernel.slots.get_mut(&AUTOMATIONS).servers.get_mut(&key) {
+        srv.commands.insert(dir, next);
+    }
+}
+
 pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
 
@@ -523,6 +537,8 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     };
 
     let active_dir = match &*s.route {
+        // Composer prefetch owns this GET. Keep independent probes for other locations.
+        _ if crate::slash::SlashHost::slash_prefetch_ready(s) => None,
         Route::Session { id, .. } => s.session_untracked(id).map(|i| i.directory.clone()),
         Route::Draft(_) => Some(s.draft_dir().to_owned()),
         Route::Home | Route::Automations => None,
