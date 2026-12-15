@@ -209,11 +209,16 @@ export const BifrostPlugin = define({
         )
         if (!root) return { connection, value: undefined, poll: false }
         const apiKey = named ? undefined : credential?.type === "key" ? credential.key : request.apiKey
-        // What a chat request sends once the hook below has moved the key: a header that carries the identity's token
-        // replaces the bearer token.
-        const bearer = named && !Identity.referenced(request.headers).has(named) ? auth.success.token : undefined
+        // What a chat request sends once the hook below has moved the key.
         const headers = {
-          ...(bearer ? Identity.bearer(auth.success.headers, bearer) : auth.success.headers),
+          ...(named && auth.success.token !== undefined
+            ? Identity.requestHeaders({
+                identity: named,
+                token: auth.success.token,
+                headers: request.headers,
+                filled: auth.success.headers,
+              })
+            : auth.success.headers),
           ...(apiKey ? { [keyHeader]: apiKey } : {}),
         }
         // An identity's token changes on every renewal, but the user it names stays the same.

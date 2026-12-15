@@ -171,11 +171,17 @@ export const PortkeyPlugin = define({
         if (!named && !apiKey && !explicit && !hasAuthHeader(request.headers))
           return { connection, value: undefined, poll: false }
         const root = explicit ?? cloud
-        // A header that carries the identity's token replaces the bearer token, as in chat.
-        const bearerToken =
-          named && Identity.referenced(request.headers).has(named) ? undefined : (auth.success.token ?? apiKey)
         const headers = new Headers(
-          bearerToken ? Identity.bearer(auth.success.headers, bearerToken) : auth.success.headers,
+          named && auth.success.token !== undefined
+            ? Identity.requestHeaders({
+                identity: named,
+                token: auth.success.token,
+                headers: request.headers,
+                filled: auth.success.headers,
+              })
+            : apiKey
+              ? Identity.bearer(auth.success.headers, apiKey)
+              : auth.success.headers,
         )
         withPortkeyKey(headers)
         // An identity's token changes on every renewal, but the user it names stays the same.

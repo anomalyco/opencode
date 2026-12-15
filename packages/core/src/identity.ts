@@ -92,6 +92,18 @@ export const bearer = (
 })
 
 /**
+ * What a request to a provider that names `identity` sends: `filled`, its `headers` with each `{identity:<id>}`
+ * filled in, and the identity's `token` as the bearer token unless one of those headers already carries it. Chat and
+ * gateway discovery both send these, so a gateway lists models with the same credentials chat uses.
+ */
+export const requestHeaders = (input: {
+  readonly identity: string
+  readonly token: string
+  readonly headers: Readonly<Record<string, string>> | undefined
+  readonly filled: Record<string, string> | undefined
+}) => (referenced(input.headers).has(input.identity) ? input.filled : bearer(input.filled, input.token))
+
+/**
  * Whether a credential is a sign-in for this identity: made by its OAuth method for the same issuer and client. A
  * credential another definition of the same ID left behind is never sent, nor its refresh token used.
  */
