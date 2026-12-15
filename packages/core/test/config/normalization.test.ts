@@ -551,17 +551,6 @@ describe("ConfigNormalize", () => {
     expect(unknown.diagnostics.map((item) => [item.kind, item.path])).toEqual([["invalid", ["mcp", "timeout"]]])
   })
 
-  test("idle compaction accepts a switch or a positive token threshold", () => {
-    for (const idle of [true, false, { tokens: 250_000 }]) {
-      expect(decoded({ compaction: { idle } }).compaction?.idle).toEqual(idle)
-    }
-    for (const idle of [{ tokens: 0 }, { tokens: -1 }, { tokens: 1.5 }, {}]) {
-      const result = normalized({ compaction: { idle, background: true } })
-      expect(result.encoded.compaction).toEqual({ background: true })
-      expect(result.diagnostics.map((item) => item.path)).toEqual([["compaction", "idle"]])
-    }
-  })
-
   test("merges bounded compaction leaves and omits unsupported leaves", () => {
     const result = normalized({
       compaction: {

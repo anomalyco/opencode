@@ -62,8 +62,6 @@ export type Settings = {
   keep: number
   /** Summarize in the background as the context nears the threshold, so automatic compaction can swap it in. */
   background: boolean
-  /** Prepare a summary before cache expiry for prompts above this minimum (true uses 200k). */
-  idle?: boolean | { readonly tokens: number }
 }
 
 export type Editor = {
@@ -90,7 +88,7 @@ type Preparation = {
   readonly idle?: { readonly started: number; readonly ttl?: string }
 }
 
-type IdleWindow = { readonly id: SessionMessage.ID; readonly expires: number }
+type IdleWindow = { readonly id: SessionMessage.ID; readonly start: number; readonly expires: number }
 
 export interface Interface extends State.Transformable<Editor> {
   /** Take a ready idle summary before promoting the next prompt. */
@@ -339,12 +337,12 @@ export const layer = Layer.effect(
 
     const idleAnchor = Effect.fnUntraced(function* (context: SessionContext.Loaded) {
       const settings = state.get()
-      if (!settings.idle || !settings.auto || !settings.background || context.session.parentID) return
+      if (!settings.auto || !settings.background || context.session.parentID) return
       if (context.model.compaction?.type === "native") return
       const anchor = context.messages.findLast((message) => message.type === "assistant")
       if (!anchor?.tokens || !hasMeasuredPrompt(anchor, context.model.ref)) return
       if (anchor.model.id !== context.model.ref.id || anchor.model.variant !== context.model.ref.variant) return
-      if (promptTokens(anchor.tokens) < (settings.idle === true ? 200_000 : settings.idle.tokens)) return
+      if (promptTokens(anchor.tokens) < 200_000) return
       if (!(yield* flags.enabled("idle_compaction"))) return
       if ((yield* SessionBackground.outstanding(jobs, store, context.session.id)).length) return
       return anchor.id
@@ -356,7 +354,6 @@ export const layer = Layer.effect(
     ) {
       yield* FiberMap.remove(timers, sessionID)
       const settings = state.get()
-      if (!settings.idle || !settings.auto || !settings.background) return false
       // A cold resume is opportunistic. Never wait or pay for a fallback.
       const held = precomputed.get(sessionID)
       if (!held?.idle || (yield* Clock.currentTimeMillis) < held.idle.expires) return false
@@ -446,7 +443,10 @@ export const layer = Layer.effect(
       const cycleStart = first?.type === "assistant" && first.tokens ? promptTokens(first.tokens) : 0
       const ttl = cacheLifetime(options?.idle?.ttl ?? context.model.cache?.ttl)
       const id = options?.idle && ttl >= 3_600_000 ? yield* idleAnchor(context) : undefined
-      const window = id && options?.idle ? { id, expires: options.idle.started + ttl } : undefined
+      const window =
+        id && options?.idle
+          ? { id, start: options.idle.started + ttl * 0.9, expires: options.idle.started + ttl }
+          : undefined
       if (total(estimate) >= ceiling - Math.min(PRECOMPUTE_LEAD, (ceiling - cycleStart) / 2))
         return yield* startSummary(context, window)
       if (!window) return
@@ -455,7 +455,7 @@ export const layer = Layer.effect(
     })
 
     const prepareIdle = Effect.fnUntraced(function* (context: SessionContext.Loaded, window: IdleWindow) {
-      yield* Effect.sleep(Math.max(0, window.expires - 2 * 60_000 - (yield* Clock.currentTimeMillis)))
+      yield* Effect.sleep(Math.max(0, window.start - (yield* Clock.currentTimeMillis)))
       const session = yield* store.get(context.session.id)
       if (!session || session.time.archived) return
       if (

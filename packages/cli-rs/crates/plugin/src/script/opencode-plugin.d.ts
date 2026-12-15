@@ -1454,9 +1454,6 @@ declare module "opencode:plugin" {
     compaction?: {
       auto?: boolean
       background?: boolean
-      idle?: boolean | {
-        tokens: number
-      }
       keep?: {
         tokens?: number
       }

@@ -1372,10 +1372,9 @@ it.effect("summary measured recovery reuses usage only for the matching agent", 
 
 const idleTests = testEffect(layer.pipe(Layer.provide(Layer.succeed(Flag.Overrides, "idle_compaction"))))
 
-const idleFixture = Effect.fnUntraced(function* (input = 200_000, age = 57) {
+const idleFixture = Effect.fnUntraced(function* (input = 200_000, age = 53) {
   requests = []
   const compaction = yield* SessionCompaction.Service
-  yield* compaction.transform((editor) => editor.configure({ idle: true }))
   const session = yield* insertSession(Session.ID.create())
   // By default start the clock a minute before the idle timer is due.
   const messages = [
@@ -1395,17 +1394,17 @@ const idleFixture = Effect.fnUntraced(function* (input = 200_000, age = 57) {
   return { compaction, context, resume, prepare }
 })
 
-idleTests.effect("idle compaction writes at 58 minutes and uses the summary only on a cold resume", () =>
+idleTests.effect("idle compaction writes at 54 minutes and uses the summary only on a cold resume", () =>
   Effect.gen(function* () {
     const { prepare, context, resume } = yield* idleFixture()
     const store = yield* SessionStore.Service
     yield* prepare()
     yield* TestClock.adjust("59 seconds")
     expect(requests).toHaveLength(0)
-    yield* TestClock.adjust("61 seconds")
+    yield* TestClock.adjust("1 second")
     expect(requests).toHaveLength(1)
     expect((yield* store.context(context.session.id)).at(-1)?.type).toBe("assistant")
-    yield* TestClock.adjust("1 minute")
+    yield* TestClock.adjust("6 minutes")
     expect(yield* resume()).toBeTrue()
     expect(requests).toHaveLength(1)
     expect(yield* store.context(context.session.id)).toMatchObject([
@@ -1420,8 +1419,7 @@ idleTests.effect("idle compaction writes at 58 minutes and uses the summary only
 
 idleTests.effect("idle compaction cancels the pending request on activity", () =>
   Effect.gen(function* () {
-    const { compaction, prepare, resume } = yield* idleFixture(180_000)
-    yield* compaction.transform((editor) => editor.configure({ idle: { tokens: 150_000 } }))
+    const { prepare, resume } = yield* idleFixture()
     yield* prepare()
     yield* TestClock.adjust("30 seconds")
     expect(yield* resume()).toBeFalse()
@@ -1430,16 +1428,12 @@ idleTests.effect("idle compaction cancels the pending request on activity", () =
   }),
 )
 
-idleTests.effect("idle compaction respects the configured minimum", () =>
+idleTests.effect("idle compaction skips prompts below 200k input tokens", () =>
   Effect.gen(function* () {
-    const { compaction, prepare } = yield* idleFixture(180_000)
+    const { prepare } = yield* idleFixture(199_999)
     yield* prepare()
     yield* TestClock.adjust("2 minutes")
     expect(requests).toHaveLength(0)
-    yield* compaction.transform((editor) => editor.configure({ idle: { tokens: 150_000 } }))
-    yield* prepare()
-    yield* TestClock.adjust("1 minute")
-    expect(requests).toHaveLength(1)
   }),
 )
 
@@ -1480,7 +1474,7 @@ idleTests.effect("idle compaction leaves a ready summary unused while background
     yield* TestClock.adjust("2 minutes")
     expect(requests).toHaveLength(1)
     yield* runningShell(context.session.id, "sh_resume_busy")
-    yield* TestClock.adjust("1 minute")
+    yield* TestClock.adjust("5 minutes")
     expect(yield* resume()).toBeFalse()
   }),
 )
@@ -1494,11 +1488,11 @@ it.effect("idle compaction requires the experimental flag", () =>
   }),
 )
 
-idleTests.effect("idle compaction rechecks settings when the timer fires", () =>
+idleTests.effect("idle compaction rechecks background compaction when the timer fires", () =>
   Effect.gen(function* () {
     const { compaction, prepare } = yield* idleFixture()
     yield* prepare()
-    yield* compaction.transform((editor) => editor.configure({ idle: false }))
+    yield* compaction.transform((editor) => editor.configure({ background: false }))
     yield* TestClock.adjust("2 minutes")
     expect(requests).toHaveLength(0)
   }),
@@ -1513,7 +1507,7 @@ idleTests.effect("idle compaction reuses a near-limit summary and leaves a warm 
     yield* TestClock.adjust("1 minute")
     expect(yield* resume()).toBeFalse()
     expect(requests).toHaveLength(1)
-    yield* TestClock.adjust("1 minute")
+    yield* TestClock.adjust("5 minutes")
     expect(yield* resume()).toBeTrue()
     expect(requests).toHaveLength(1)
   }),

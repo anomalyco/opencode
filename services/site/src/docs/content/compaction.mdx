@@ -85,7 +85,6 @@ Add `compaction` to any [OpenCode configuration file](/config):
 | --- | ---: | --- |
 | `auto` | `true` | Compact automatically near the context limit, and recover once when a provider rejects a request as too long. Manual compaction always works. |
 | `background` | `true` | Write the summary ahead of time so automatic compaction doesn't wait for it. See [Background compaction](#background-compaction). |
-| `idle` | `false` | Prepare a summary before the prompt cache expires. Use `true` for a 200k minimum or set `{ "tokens": 250000 }`. See [Idle compaction](#idle-compaction). |
 | `keep.tokens` | `15000` | Approximate recent conversation kept beside the summary. Larger values preserve more detail but leave less room for new work. |
 | `buffer` | `"15%"`, at least 16k | Share of the model's context window kept free. Automatic compaction starts once the conversation reaches the rest. Larger values compact earlier. |
 
@@ -181,32 +180,23 @@ Turn it off to write the summary only when compaction is due:
 
 If you often return to long sessions after an hour or more, OpenCode can prepare a summary while the
 provider still has the conversation cached. Your next prompt then sends the shorter history.
+This experiment is off by default in every build. Enable it with one flag.
 
 ```jsonc title="opencode.jsonc"
 {
   "$schema": "https://opencode.ai/config.json",
   "experimental": { "idle_compaction": true },
-  "compaction": {
-    "auto": true,
-    "background": true,
-    "idle": { "tokens": 200000 },
-    "keep": { "tokens": 15000 },
-    "buffer": "15%",
-  },
-  "providers": {
-    "anthropic": { "settings": { "cache": { "ttl": "1h" } } },
-  },
 }
 ```
 
-With these settings, once the last prompt reaches 200k input tokens, OpenCode prepares a summary
-58 minutes after that request. If you return within the hour, you keep the full conversation.
+With a one-hour cache, once the last prompt reaches 200k input tokens, OpenCode prepares a summary
+54 minutes after that request. If you return within the hour, you keep the full conversation.
 After the hour, OpenCode uses the summary before adding your next message. It reuses an existing
 background summary when possible. If none is ready, normal compaction rules apply.
 
 OpenCode estimates expiry from the start of the last request and the lifetime reported in Anthropic's
 cache writes. If the response doesn't tell us the lifetime, OpenCode uses the configured
-[`cache.ttl`](/models#cache-lifetime). It prepares the summary two minutes before that deadline.
+[`cache.ttl`](/models#cache-lifetime). It starts the summary when 90% of the cache lifetime has elapsed.
 Reading the cache to summarize can extend its actual lifetime, but doesn't reset the idle timer.
 
 This experiment requires automatic and background compaction and a cache lifetime of at least an hour.

@@ -3790,8 +3790,6 @@ describe("SessionRunnerLLM", () => {
   })
 
   scenario("idle compaction keeps the returning prompt outside the checkpoint", function* (s) {
-    const compaction = yield* SessionCompaction.Service
-    yield* compaction.transform((editor) => editor.configure({ idle: true }))
     s.experimental = new ConfigExperimental.Info({ idle_compaction: true })
     s.currentModel = largeOutputModel
     yield* s.llm.push(
@@ -3814,12 +3812,12 @@ describe("SessionRunnerLLM", () => {
       TestLLM.text("Done", "reply"),
     )
     yield* s.runPrompt("Start work")
-    yield* TestClock.adjust("57 minutes")
+    yield* TestClock.adjust("53 minutes")
     expect(s.requests).toHaveLength(1)
     yield* TestClock.adjust("2 minutes")
     expect(s.requests).toHaveLength(2)
     expect((yield* s.messages).some((message) => message.type === "compaction")).toBeFalse()
-    yield* TestClock.adjust("2 minutes")
+    yield* TestClock.adjust("6 minutes")
     yield* s.runPrompt("Follow-up")
     expect(s.requests).toHaveLength(3)
     expect(userTexts(s.requests[2]).at(-1)).toBe("Follow-up")
