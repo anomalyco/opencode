@@ -1234,7 +1234,7 @@ declare module "opencode:plugin" {
 
   export type BlobAudio = {
     type: "audio"
-    id: BlobID1
+    id: BlobID
     sessionID?: SessionID | null
     mime: string
     bytes: number
@@ -1249,7 +1249,7 @@ declare module "opencode:plugin" {
 
   export type BlobFile = {
     type: "file"
-    id: BlobID1
+    id: BlobID
     sessionID?: SessionID | null
     mime: string
     bytes: number
@@ -1261,15 +1261,12 @@ declare module "opencode:plugin" {
     }
   }
 
-  /** The blob holding its bytes; read them from /api/experimental/blob/:blobID/content. */
-  export type BlobID = string
-
   /** A stored blob, such as a generated video or an uploaded image */
-  export type BlobID1 = string
+  export type BlobID = string
 
   export type BlobImage = {
     type: "image"
-    id: BlobID1
+    id: BlobID
     sessionID?: SessionID | null
     mime: string
     bytes: number
@@ -1305,7 +1302,7 @@ declare module "opencode:plugin" {
 
   export type BlobVideo = {
     type: "video"
-    id: BlobID1
+    id: BlobID
     sessionID?: SessionID | null
     mime: string
     bytes: number

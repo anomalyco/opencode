@@ -3475,6 +3475,7 @@ pub struct SessionAssetInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub key: String,
+    /// The blob holding its bytes; read them from /api/experimental/blob/:blobID/content.
     #[serde(rename = "blobID", default, skip_serializing_if = "Option::is_none")]
     pub blob_id: Option<BlobID>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -38,7 +38,7 @@ export const Info = Schema.Struct({
     description:
       "The same for every appearance of one file: file:<environmentID>:<path> for a file on disk, sha256:<hex> for bytes with no file behind them.",
   }),
-  blobID: BlobStore.ID.annotate({
+  blobID: BlobStore.ID.annotateKey({
     description: "The blob holding its bytes; read them from /api/experimental/blob/:blobID/content.",
   }).pipe(optional),
   path: Schema.String.annotate({

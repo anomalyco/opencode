@@ -13735,7 +13735,7 @@
             "name": "blobID",
             "in": "path",
             "schema": {
-              "$ref": "#/components/schemas/Blob.ID_1"
+              "$ref": "#/components/schemas/Blob.ID"
             },
             "required": true
           }
@@ -13801,7 +13801,7 @@
             "name": "blobID",
             "in": "path",
             "schema": {
-              "$ref": "#/components/schemas/Blob.ID_1"
+              "$ref": "#/components/schemas/Blob.ID"
             },
             "required": true
           }
@@ -13877,7 +13877,7 @@
             "name": "blobID",
             "in": "path",
             "schema": {
-              "$ref": "#/components/schemas/Blob.ID_1"
+              "$ref": "#/components/schemas/Blob.ID"
             },
             "required": true
           }
@@ -13941,7 +13941,7 @@
             "name": "blobID",
             "in": "path",
             "schema": {
-              "$ref": "#/components/schemas/Blob.ID_1"
+              "$ref": "#/components/schemas/Blob.ID"
             },
             "required": true
           }
@@ -20689,7 +20689,7 @@
             "enum": ["audio"]
           },
           "id": {
-            "$ref": "#/components/schemas/Blob.ID_1"
+            "$ref": "#/components/schemas/Blob.ID"
           },
           "sessionID": {
             "anyOf": [
@@ -20764,7 +20764,7 @@
             "enum": ["file"]
           },
           "id": {
-            "$ref": "#/components/schemas/Blob.ID_1"
+            "$ref": "#/components/schemas/Blob.ID"
           },
           "sessionID": {
             "anyOf": [
@@ -20823,11 +20823,6 @@
       "Blob.ID": {
         "type": "string",
         "pattern": "^blob_[0-9a-f]{12}[0-9A-Za-z]{14}$",
-        "description": "The blob holding its bytes; read them from /api/experimental/blob/:blobID/content."
-      },
-      "Blob.ID_1": {
-        "type": "string",
-        "pattern": "^blob_[0-9a-f]{12}[0-9A-Za-z]{14}$",
         "description": "A stored blob, such as a generated video or an uploaded image"
       },
       "Blob.Image": {
@@ -20838,7 +20833,7 @@
             "enum": ["image"]
           },
           "id": {
-            "$ref": "#/components/schemas/Blob.ID_1"
+            "$ref": "#/components/schemas/Blob.ID"
           },
           "sessionID": {
             "anyOf": [
@@ -21016,7 +21011,7 @@
             "enum": ["video"]
           },
           "id": {
-            "$ref": "#/components/schemas/Blob.ID_1"
+            "$ref": "#/components/schemas/Blob.ID"
           },
           "sessionID": {
             "anyOf": [
@@ -30552,7 +30547,14 @@
             "description": "The same for every appearance of one file: file:<environmentID>:<path> for a file on disk, sha256:<hex> for bytes with no file behind them."
           },
           "blobID": {
-            "$ref": "#/components/schemas/Blob.ID"
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Blob.ID"
+              },
+              {
+                "description": "The blob holding its bytes; read them from /api/experimental/blob/:blobID/content."
+              }
+            ]
           },
           "path": {
             "type": "string",
