@@ -280,9 +280,15 @@ const layer = Layer.effect(
         .pipe(Effect.mapError(() => fail("the command failed to start or did not finish within 60 seconds")))
       // Its output can hold secrets, so only the status is reported.
       if (result.exitCode !== 0) return yield* fail(`the command exited with status ${result.exitCode}`)
+      if (result.stdoutTruncated) return yield* fail("the command printed more than 1 MiB")
       const output = parseOutput(result.stdout.toString("utf8"))
       if (!output) return yield* fail("the command printed no token")
-      const expires = output.expires ?? now + Duration.toMillis(COMMAND_TTL)
+      if (Number.isNaN(output.expires))
+        return yield* fail("the command printed an expires_at that is neither ISO 8601 nor Unix seconds")
+      const ran = yield* Clock.currentTimeMillis
+      if (output.expires !== undefined && output.expires <= ran)
+        return yield* fail("the command printed a token that has already expired")
+      const expires = output.expires ?? ran + Duration.toMillis(COMMAND_TTL)
       cache.set(id, { command: key, token: output.token, expires })
       return output.token
     })
@@ -320,19 +326,21 @@ const layer = Layer.effect(
 
 const CommandOutput = Schema.Struct({
   token: Schema.String,
-  expires_at: Schema.optional(Schema.Union([Schema.Number, Schema.String])),
+  expires_at: Schema.optional(Schema.Unknown),
 })
 const decodeCommandOutput = Schema.decodeUnknownOption(Schema.fromJsonString(CommandOutput))
 
-// A command prints a bare token, or JSON with `token` and an optional `expires_at` in ISO 8601 or Unix seconds.
+// A command prints a bare token, or JSON with `token` and an optional `expires_at` in ISO 8601 or Unix seconds. An
+// `expires_at` that is neither comes back as NaN.
 function parseOutput(stdout: string) {
   const text = stdout.trim()
   if (!text.startsWith("{")) return text ? { token: text, expires: undefined } : undefined
   const output = Option.getOrUndefined(decodeCommandOutput(text))
   if (!output?.token) return undefined
   const at = output.expires_at
-  const expires = typeof at === "number" ? at * 1000 : at === undefined ? undefined : Date.parse(at)
-  return { token: output.token, expires: expires === undefined || Number.isNaN(expires) ? undefined : expires }
+  if (at === undefined) return { token: output.token, expires: undefined }
+  if (typeof at === "number") return { token: output.token, expires: Number.isFinite(at) ? at * 1000 : NaN }
+  return { token: output.token, expires: typeof at === "string" ? Date.parse(at) : NaN }
 }
 
 export const node = makeLocationNode({
