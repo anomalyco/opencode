@@ -413,6 +413,7 @@ impl Feature<App> for NewNavigationFeature {
                 }
             }
             changed |= groups::poll_rename(s, tx);
+            changed |= pin_drag::poll(s);
             changed | archive::poll(s, now, tx)
         });
     }

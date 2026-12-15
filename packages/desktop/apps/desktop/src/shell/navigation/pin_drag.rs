@@ -44,7 +44,8 @@ pub(crate) enum PinDrag {
     /// Row `uid` follows the pointer: it started at `from` of `uids` (top and height of each in
     /// `slots`), is over slot `to`, `dy` from where it started.
     Lifted { uid: String, uids: Vec<String>, slots: Vec<[f32; 2]>, from: usize, to: usize, dy: f32 },
-    /// Let go after a drag: the press the release sends to row `uid` doesn't open it.
+    /// Let go after a drag: the press the release sends to row `uid` doesn't open it. Cleared by
+    /// that press, or by `poll` on the next tick when no press arrives.
     Dropped { uid: String },
 }
 
@@ -57,6 +58,8 @@ pub(crate) enum Event<'a> {
     Up { cancelled: bool },
     /// Row `uid`'s press.
     Press { uid: &'a str },
+    /// `poll` clears an unconsumed drop on the next tick.
+    Flush,
 }
 
 #[derive(Debug, PartialEq)]
@@ -118,8 +121,12 @@ impl PinDrag {
                 Effect::Redraw
             }
             (Self::Lifted { uid, mut uids, from, to, .. }, Event::Up { cancelled }) => {
+                if cancelled {
+                    *self = Self::Idle;
+                    return Effect::Redraw;
+                }
                 *self = Self::Dropped { uid };
-                if cancelled || from == to {
+                if from == to {
                     return Effect::Redraw;
                 }
                 let moved = uids.remove(from);
@@ -130,6 +137,7 @@ impl PinDrag {
             (Self::Dropped { uid }, Event::Press { uid: pressed }) => {
                 if uid == pressed { Effect::Swallow } else { Effect::None }
             }
+            (Self::Dropped { .. }, Event::Flush) => Effect::None,
             (state, _) => {
                 *self = state;
                 Effect::None
@@ -193,6 +201,16 @@ pub(crate) fn take_press(s: &mut App, uid: &str) -> bool {
     s.kernel.slots.get_mut(&PIN_DRAG).step(Event::Press { uid }) == Effect::Swallow
 }
 
+/// Clears `Dropped` on the next tick when no trailing press consumed it (for example a drag
+/// released away from the row, or a cancelled gesture), so keyboard activation isn't swallowed.
+pub(crate) fn poll(s: &mut App) -> bool {
+    if !matches!(s.kernel.slots.untracked(&PIN_DRAG), PinDrag::Dropped { .. }) {
+        return false;
+    }
+    s.kernel.slots.get_mut(&PIN_DRAG).step(Event::Flush);
+    true
+}
+
 /// A pinned row's `on_drag`.
 pub(crate) fn on_drag(s: &mut App, uid: &str, d: &mut Drag, tx: &mut Tx) {
     if tx.button() != rune::PointerButton::Primary {
@@ -226,6 +244,11 @@ pub(crate) fn on_drag(s: &mut App, uid: &str, d: &mut Drag, tx: &mut Tx) {
             write_order(s, order);
         }
         Effect::None | Effect::Swallow => {}
+    }
+    if matches!(s.kernel.slots.untracked(&PIN_DRAG), PinDrag::Dropped { .. }) {
+        // Wake the next poll tick to flush `Dropped` after any same-frame trailing press had its
+        // chance to swallow it.
+        tx.wake_after(std::time::Duration::ZERO);
     }
 }
 
