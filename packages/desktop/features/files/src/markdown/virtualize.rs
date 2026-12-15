@@ -19,6 +19,7 @@ use opencode_ui::style::markdown_mark;
 use rune::{El, GrowthSpec, Tx, col, el, memo};
 use rustc_hash::FxHashSet;
 
+pub(super) use self::copy::format_plain_range;
 use self::copy::truncated_copy_fallback;
 use super::cache::{self, HeightTable, PreparedDoc, VirtualSlot};
 use super::index::fences::FenceSyntaxCache;
@@ -639,8 +640,11 @@ pub(super) fn wrap_scroller<H: FilesHost + 'static>(
     virtual_slot: Option<&VirtualSlot>,
     page: bool,
 ) -> El {
+    let scope_key = virtual_slot.map_or_else(|| super::flat_scope_key(sid, path), |slot| slot.doc.list_key());
+    let vdoc = virtual_slot.map(|slot| Rc::clone(&slot.doc));
     if page {
         let (key, pane, gutter, viewport, content) = prepare_page_scroller(sid, path, body);
+        let scroll_key = key.clone();
         // `scrollbar-gutter: stable` (`document-surface.css:23-26`): the bar's 8 pt gutter is there
         // whether or not the document overflows, inside the sheet's right edge.
         let build = |vp, ct| {
@@ -654,16 +658,19 @@ pub(super) fn wrap_scroller<H: FilesHost + 'static>(
             }
             None => build(viewport, content),
         };
+        let scroll = super::quote::attach::<H>(scroll, sid, path, &scroll_key, scope_key, vdoc);
         return finish_page_scroller(p, pane, gutter, scroll);
     }
     let (key, viewport, content) = prepare_panel_scroller(p, sid, path, body);
+    let scroll_key = key.clone();
     let build = |vp, ct| opencode_ui::scroller::scroller(key).build::<H>(p, vp, ct);
-    match virtual_slot {
+    let scroll = match virtual_slot {
         Some(slot) => {
             cache::attach_scroll_recall::<H>(sid, path, slot, page, viewport, content, build)
         }
         None => build(viewport, content),
-    }
+    };
+    super::quote::attach::<H>(scroll, sid, path, &scroll_key, scope_key, vdoc)
 }
 
 /// The rendered file's top edge: text scrolled up under the toolbar (or a page's sheet edge)
