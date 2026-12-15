@@ -1,8 +1,9 @@
 import type { FileSystem } from "@opencode/core/filesystem"
 import { describe, expect } from "bun:test"
-import { AIError, TransportError } from "@opencode/ai/effect"
+import { AIError } from "@opencode/ai/effect"
 import { Agent } from "@opencode/core/agent"
 import { Automation } from "@opencode/schema/automation"
+import { CodeModeAgents } from "@opencode/core/codemode/agents"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -10,6 +11,7 @@ import { Instance } from "@opencode/core/instance/service"
 import { Job } from "@opencode/core/job"
 import { JobTable } from "@opencode/core/job/sql"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
+import { makeLocationServiceMap } from "./fixture/location-service-map"
 import type { LocationServices } from "@opencode/core/location-services"
 import { Model } from "@opencode/core/model"
 import { Project } from "@opencode/core/project"
@@ -47,11 +49,10 @@ describe("SubagentReport settlement", () => {
       const child = sessionID("ses_direct_child")
       yield* seedSessions(database, [parent])
       yield* seedSessions(database, [child], { parent_id: parent, agent: "explore", title: "Direct audit" })
-      yield* seedAssistant(database, child, 100, "Investigation complete")
 
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
-      const context = yield* buildExecution(scope, () => Effect.void)
+      const context = yield* buildExecution(scope, replies(database, child, "Investigation complete"))
       const execution = Context.get(context, SessionExecution.Service)
 
       yield* execution.wake(child)
@@ -84,11 +85,10 @@ describe("SubagentReport settlement", () => {
       const child = Automation.runSessionID(Automation.ID.make("aut_quiet"), 1)
       yield* seedSessions(database, [parent])
       yield* seedSessions(database, [child], { parent_id: parent, agent: "explore", title: "Morning triage" })
-      yield* seedAssistant(database, child, 100, "Triage done")
 
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
-      const context = yield* buildExecution(scope, () => Effect.void)
+      const context = yield* buildExecution(scope, replies(database, child, "Triage done", "Follow-up done"))
       const execution = Context.get(context, SessionExecution.Service)
 
       yield* execution.wake(child)
@@ -98,7 +98,6 @@ describe("SubagentReport settlement", () => {
       expect(yield* SessionInbox.list(database.db, parent)).toEqual([])
 
       // A follow-up the parent sends with the subagent tool runs as a Job, and that reports as usual.
-      yield* seedAssistant(database, child, 200, "Follow-up done")
       const job = yield* jobs.start({
         id: child,
         type: "subagent",
@@ -116,6 +115,91 @@ describe("SubagentReport settlement", () => {
       const reports = yield* SessionInbox.list(database.db, parent)
       expect(reports).toHaveLength(1)
       expect(text(reports[0])).toContain("Follow-up done")
+    }),
+  )
+
+  it.effect("does not report a Code Mode agent() child unless a follow-up is sent through a Job", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const jobs = yield* Job.Service
+      const parent = sessionID("ses_codemode_parent")
+      const child = sessionID("ses_codemode_child")
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [child], {
+        parent_id: parent,
+        agent: "explore",
+        title: "Code Mode worker",
+        metadata: { [CodeModeAgents.METADATA_KEY]: { childID: child, structured: false } },
+      })
+
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const context = yield* buildExecution(scope, replies(database, child, "Worker done", "Follow-up done"))
+      const execution = Context.get(context, SessionExecution.Service)
+
+      yield* execution.wake(child)
+      yield* execution.awaitIdle(child)
+      yield* execution.awaitIdle(parent)
+      expect(yield* claims(database)).toEqual({ [parent]: false, [child]: false })
+      expect(yield* SessionInbox.list(database.db, parent)).toEqual([])
+
+      const job = yield* jobs.start({
+        id: child,
+        type: "subagent",
+        recovery: {
+          kind: "subagent",
+          parentSessionID: parent,
+          childSessionID: child,
+          agent: "explore",
+          description: "Code Mode worker",
+        },
+        background: true,
+        run: execution.resume(child).pipe(Effect.as("")),
+      })
+      yield* jobs.wait({ id: job.id })
+      yield* execution.awaitIdle(parent)
+      const reports = yield* SessionInbox.list(database.db, parent)
+      expect(reports).toHaveLength(1)
+      expect(text(reports[0])).toContain("Follow-up done")
+    }),
+  )
+
+  it.effect("keeps stopping children quiet", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const jobs = yield* Job.Service
+      const parent = sessionID("ses_cm_parent")
+      const stopping = sessionID("ses_cm_stopping")
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [stopping], { parent_id: parent, agent: "explore" })
+      yield* seedAssistant(database, stopping, 100, "Stopping reply")
+
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const context = yield* buildExecution(scope, () => Effect.void)
+      const execution = Context.get(context, SessionExecution.Service)
+
+      CodeModeAgents.markStopping(stopping)
+      yield* Effect.gen(function* () {
+        const job = yield* jobs.start({
+          id: stopping,
+          type: "subagent",
+          recovery: {
+            kind: "subagent",
+            parentSessionID: parent,
+            childSessionID: stopping,
+            agent: "explore",
+            description: "Stopping child",
+          },
+          background: true,
+          run: execution.resume(stopping).pipe(Effect.as("")),
+        })
+        yield* jobs.wait({ id: job.id })
+        yield* execution.awaitIdle(stopping)
+      }).pipe(Effect.ensuring(Effect.sync(() => CodeModeAgents.unmarkStopping(stopping))))
+
+      expect(yield* SessionInbox.list(database.db, parent)).toEqual([])
+      expect(yield* jobs.pendingBackground).toEqual([])
     }),
   )
 
@@ -168,14 +252,15 @@ describe("SubagentReport settlement", () => {
       const gate = Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(released)))
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
-      const context = yield* buildExecution(scope, ({ sessionID }) => {
-        if (sessionID === active || sessionID === cancelled) return gate
-        if (sessionID === stopping)
+      const reply = replies(database, child, "Started tests")
+      const context = yield* buildExecution(scope, (input) => {
+        if (input.sessionID === active || input.sessionID === cancelled) return gate
+        if (input.sessionID === stopping)
           return Deferred.succeed(stoppingStarted, undefined).pipe(
             Effect.andThen(Effect.never),
             Effect.onInterrupt(() => Deferred.await(cleanup)),
           )
-        return Effect.void
+        return reply(input)
       })
       const execution = Context.get(context, SessionExecution.Service)
       yield* execution.resume(active).pipe(Effect.forkIn(scope))
@@ -187,7 +272,6 @@ describe("SubagentReport settlement", () => {
       expect(yield* execution.interrupt(stopping)).toBe(true)
       expect(yield* execution.isActive(stopping)).toBe(true)
 
-      yield* seedAssistant(database, child, 200, "Started tests")
       yield* execution.wake(child)
       yield* execution.awaitIdle(child)
 
@@ -237,10 +321,12 @@ describe("SubagentReport settlement", () => {
       })
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
-      const context = yield* buildExecution(scope, () => Effect.void)
+      const context = yield* buildExecution(
+        scope,
+        replies(database, child, "Started tests", "Tests green", "Follow-up answer"),
+      )
       const execution = Context.get(context, SessionExecution.Service)
 
-      yield* seedAssistant(database, child, 100, "Started tests")
       yield* execution.wake(child)
       yield* execution.awaitIdle(child)
       const first = yield* SessionInbox.list(database.db, parent)
@@ -253,7 +339,6 @@ describe("SubagentReport settlement", () => {
       const marker = (yield* jobs.pendingBackground)[0]
       if (!marker) return yield* Effect.die("shell marker missing")
       yield* jobs.completeBackground(marker.notificationID)
-      yield* seedAssistant(database, child, 200, "Tests green")
       yield* execution.wake(child)
       yield* execution.awaitIdle(child)
 
@@ -265,7 +350,6 @@ describe("SubagentReport settlement", () => {
       expect(text(second[1])).not.toContain("Background work still running:")
 
       // A human or parent follow-up prompt is another period with its own answer.
-      yield* seedAssistant(database, child, 300, "Follow-up answer")
       const inbox = yield* SessionInbox.Service
       yield* inbox.admit({
         id: SessionMessage.ID.create(),
@@ -290,6 +374,7 @@ describe("SubagentReport settlement", () => {
       const jobChild = sessionID("ses_quiet_job_child")
       yield* seedSessions(database, [parent])
       yield* seedSessions(database, [child, jobChild], { parent_id: parent })
+      yield* seedAssistant(database, child, 100, "Answer from an earlier run")
 
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
@@ -365,7 +450,7 @@ describe("SubagentReport settlement", () => {
         if (sessionID === failed)
           return Effect.fail(
             new AIError({
-              reason: new TransportError({ message: "Disconnected", transport: "http", operation: "request" }),
+              reason: new AIError.Network({ message: "Disconnected", transport: "http", operation: "request" }),
             }),
           )
         if (sessionID === cancelled)
@@ -557,7 +642,13 @@ describe("SubagentReport outbox", () => {
           output: "Outbox report",
           recovery: {
             outstanding: [
-              { kind: "subagent", sessionID: child, childSessionID: grandchild, agent: "explore", description: "Check logs" },
+              {
+                kind: "subagent",
+                sessionID: child,
+                childSessionID: grandchild,
+                agent: "explore",
+                description: "Check logs",
+              },
             ],
           },
         },
@@ -726,7 +817,7 @@ function buildExecution(scope: Scope.Scope, drain: Drain) {
     )
     const locations = Layer.effect(
       LocationServiceMap.Service,
-      LocationServiceMap.make(
+      makeLocationServiceMap(
         () =>
           // The settlement test only needs the Session runner from the Location graph.
           // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion
@@ -750,7 +841,10 @@ function buildExecution(scope: Scope.Scope, drain: Drain) {
 }
 
 type SeedValues = Partial<
-  Pick<typeof SessionTable.$inferInsert, "time_suspended" | "resume_attempts" | "parent_id" | "title" | "revert">
+  Pick<
+    typeof SessionTable.$inferInsert,
+    "time_suspended" | "resume_attempts" | "parent_id" | "title" | "revert" | "metadata"
+  >
 > & { readonly agent?: string }
 
 function seedSessions(
@@ -786,6 +880,18 @@ function seedSessions(
 }
 
 const encodeMessage = Schema.encodeSync(SessionMessage.Info)
+
+// A reply belongs to the busy period that produced it, after its execution-started event.
+function replies(database: Database.Service["Service"], child: SessionID, ...texts: string[]): Drain {
+  return ({ sessionID }) =>
+    Effect.gen(function* () {
+      if (sessionID !== child) return
+      const text = texts.shift()
+      if (text === undefined) return
+      const seq = yield* Bus.latestSequence(database.db, child)
+      yield* seedAssistant(database, child, seq + 1, text)
+    })
+}
 
 function seedAssistant(database: Database.Service["Service"], sessionID: SessionID, seq: number, text: string) {
   const id = SessionMessage.ID.make(`msg_seed_${sessionID}_${seq}`)

@@ -1,6 +1,6 @@
 import { fromPathname, strip, type Locale } from "~/lib/language"
 import { docsSets, latestDocs, v1Docs, type DocsSet } from "./config"
-import { docsHref, docsLocaleHref, docsMarkdownHref } from "./lib/navigation"
+import { apiReferenceSlug, docsHref, docsLocaleHref, docsMarkdownHref } from "./lib/navigation"
 
 /**
  * What a request under a docs set's base gets, given each set's page slugs (`virtual:docs-pages`, the
@@ -44,7 +44,7 @@ export function docsRoute(url: URL, accept: string, slugs: Record<DocsSet["id"],
   const canonical = docsLocaleHref(slug, set, pageLocale)
   if (!file && path.endsWith("/") && !canonical.endsWith("/")) return redirect(canonical, 307)
   // The API reference has no Markdown twin.
-  const twin = slug !== "api"
+  const twin = slug !== apiReferenceSlug
   const markdown = file || (twin && (accept.includes("text/markdown") || accept.includes("text/x-markdown")))
   if (markdown && !twin) return { type: "missing" as const }
   return { type: "page" as const, set, slug, locale: pageLocale, markdown, twin }
@@ -71,15 +71,17 @@ export function docsHostRedirect(url: URL) {
   return `https://${url.hostname.slice("docs.".length)}${latestDocs.base.slice(0, -1)}${path}${url.search}`
 }
 
-// Pages that moved, by slug: V2's own move, V1's Go and Zen pages, which became Console pages, and
-// V1 pages whose V2 page has another address.
+// Pages that moved, by slug: V2's own moves, V1's Go and Zen pages, which became Console pages, and
+// V1 pages whose V2 page has another address. The API reference moved under Build, away from the
+// Console's inference API.
 const moved = new Map([
   ["console/inference", "console/api/inference"],
+  ["api", apiReferenceSlug],
   ["go", "console/go"],
   ["zen", "console/models"],
   ["rules", "instructions"],
   ["sdk", "build/sdk"],
-  ["server", "api"],
+  ["server", apiReferenceSlug],
   ["keybinds", "cli/keybinds"],
   ["tui", "cli/tui"],
   ["web", "cli/web"],

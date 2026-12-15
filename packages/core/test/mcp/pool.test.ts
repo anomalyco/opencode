@@ -6,7 +6,7 @@ import { ConfigMCP } from "@opencode/schema/config/mcp"
 import { Integration } from "@opencode/core/integration"
 import { McpPool } from "@opencode/core/mcp/pool"
 import { isRecord } from "@opencode/util/record"
-import { Effect, Layer, Schema } from "effect"
+import { Duration, Effect, Layer, Schema } from "effect"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 import { serve } from "./fixture/http"
@@ -246,5 +246,57 @@ describe("MCP pool", () => {
         yield* b.close
         yield* until("the process to stop", alive(restarted), (running) => !running)
       }),
+  )
+
+  const sharedEvents = Effect.fnUntraced(function* () {
+    const first = yield* serve({ era: "modern", events: true })
+    const places = yield* world
+    const a = yield* places.open({ directory: DIRECTORIES[0], servers: { fixture: remote(first.url, { pool: true }) }, reopen: Duration.millis(10) })
+    const b = yield* places.open({ directory: DIRECTORIES[1], servers: { fixture: remote(first.url, { pool: true }) }, reopen: Duration.millis(10) })
+    yield* a.settled("fixture")
+    yield* b.settled("fixture")
+    expect(first.seen.lists).toBe(1)
+    const sub = yield* a.mcp.subscribe("fixture", { name: "job.finished" })
+    yield* until("subscription active", a.mcp.subscriptions(), (list) =>
+      list.some((item) => item.id === sub.id && item.status.status === "active"),
+    )
+    expect(first.streams()).toHaveLength(1)
+    return { first, a, b, sub }
+  })
+
+  it.live("ends a Location's event subscription on disconnect while another Location holds the shared connection", () =>
+    Effect.gen(function* () {
+      const { first, a, b, sub } = yield* sharedEvents()
+      yield* a.mcp.disconnect("fixture")
+      yield* until("stream closes", Effect.sync(() => first.streams().length), (n) => n === 0)
+      yield* until("subscription ended", a.mcp.subscriptions(), (list) =>
+        list.some((item) => item.id === sub.id && item.status.status === "ended"),
+      )
+      expect(yield* b.mcp.callTool({ server: "fixture", name: "echo" })).toMatchObject({ isError: false })
+    }),
+  )
+
+  it.live("moves a Location's event subscription on URL replacement while another Location holds the shared connection", () =>
+    Effect.gen(function* () {
+      const { first, a, b } = yield* sharedEvents()
+      const second = yield* serve({ era: "modern", events: true })
+      yield* a.mcp.add("fixture", remote(second.url, { pool: true }))
+      yield* a.settled("fixture")
+      yield* until("first stream closes", Effect.sync(() => first.streams().length), (n) => n === 0)
+      yield* until("second stream opens", Effect.sync(() => second.streams().length), (n) => n === 1)
+      expect(yield* b.mcp.callTool({ server: "fixture", name: "echo" })).toMatchObject({ isError: false })
+    }),
+  )
+
+  it.live("ends a Location's event subscription on remove while another Location holds the shared connection", () =>
+    Effect.gen(function* () {
+      const { first, a, b, sub } = yield* sharedEvents()
+      yield* a.mcp.remove("fixture")
+      yield* until("stream closes", Effect.sync(() => first.streams().length), (n) => n === 0)
+      yield* until("subscription ended", a.mcp.subscriptions(), (list) =>
+        list.some((item) => item.id === sub.id && item.status.status === "ended"),
+      )
+      expect(yield* b.mcp.callTool({ server: "fixture", name: "echo" })).toMatchObject({ isError: false })
+    }),
   )
 })

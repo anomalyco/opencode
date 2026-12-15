@@ -1,6 +1,7 @@
 export * as ProviderRefresh from "./refresh.js"
 
-import { Duration, Effect, Equal, Fiber, FiberHandle, Scope, Semaphore, Stream } from "effect"
+import { Context, Duration, Effect, Equal, Fiber, FiberHandle, Layer, Scope, Semaphore, Stream } from "effect"
+import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Bus } from "../../bus.js"
 import { Credential } from "../../credential.js"
 import { IntegrationConnection } from "../../integration/connection.js"
@@ -10,6 +11,45 @@ type Connection = Parameters<typeof IntegrationConnection.key>[0]
 
 /** How a load asks `SharedCache.get` for its list. */
 export type Options = { readonly interval?: Duration.Input; readonly force?: boolean }
+
+/**
+ * A provider config reload another part of the app can ask a plugin for, such as usage limits seeing a Go
+ * subscription the cached Console config predates. A plugin registers it at activation; a caller never waits for one
+ * to load.
+ */
+export interface Interface {
+  /** Registers how to reload `integrationID`'s provider config, until the scope closes. */
+  readonly register: (integrationID: string, refresh: Effect.Effect<void>) => Effect.Effect<void, never, Scope.Scope>
+  /** Runs the registered reload in the background, or does nothing while no plugin has registered one. */
+  readonly request: (integrationID: string) => Effect.Effect<void>
+}
+
+export class Service extends Context.Service<Service, Interface>()("@opencode/ProviderRefresh") {}
+
+const layer = Layer.effect(
+  Service,
+  Effect.gen(function* () {
+    const scope = yield* Effect.scope
+    const refreshes = new Map<string, Effect.Effect<void>>()
+    return Service.of({
+      register: (integrationID, refresh) =>
+        Effect.acquireRelease(
+          Effect.sync(() => {
+            refreshes.set(integrationID, refresh)
+          }),
+          () =>
+            Effect.sync(() => {
+              if (refreshes.get(integrationID) === refresh) refreshes.delete(integrationID)
+            }),
+        ),
+      // Forked: the caller answers its own request instead of waiting on a Console fetch it did not ask to complete.
+      request: (integrationID) =>
+        Effect.suspend(() => refreshes.get(integrationID) ?? Effect.void).pipe(Effect.forkIn(scope), Effect.asVoid),
+    })
+  }),
+)
+
+export const node = makeLocationNode({ service: Service, layer, deps: [] })
 
 /** Runs `effect` each time the active credential of `integrationID` switches, until the scope closes. */
 export const onSwitch = <E, R>(integrationID: string, effect: Effect.Effect<unknown, E, R>) =>
@@ -54,7 +94,7 @@ export const start = Effect.fnUntraced(function* <A>(input: {
     options: Options,
   ) => Effect.Effect<{ readonly connection: Connection; readonly value: A; readonly poll?: boolean }>
   readonly reload: Effect.Effect<void>
-}): Effect.fn.Return<{ readonly current: A }, never, Bus.Service | Scope.Scope> {
+}): Effect.fn.Return<{ readonly current: A; readonly refresh: Effect.Effect<void> }, never, Bus.Service | Scope.Scope> {
   const interval = input.interval ?? SharedCache.interval
   const lock = Semaphore.makeUnsafe(1)
   const loading = yield* FiberHandle.make<void, never>()
@@ -75,6 +115,7 @@ export const start = Effect.fnUntraced(function* <A>(input: {
                 polling,
                 Effect.sleep(interval).pipe(
                   Effect.andThen(FiberHandle.run(loading, refresh, { onlyIfMissing: true })),
+                  Effect.flatMap(Fiber.await),
                   Effect.forever,
                 ),
                 { onlyIfMissing: true },
@@ -89,5 +130,10 @@ export const start = Effect.fnUntraced(function* <A>(input: {
   const refresh = load({}).pipe(Effect.flatMap(apply))
   yield* onSwitch(input.integrationID, FiberHandle.run(loading, switched(load, apply)))
   yield* FiberHandle.run(loading, refresh, { onlyIfMissing: true }).pipe(Effect.forkScoped)
-  return state
+  return {
+    get current() {
+      return state.current
+    },
+    refresh: FiberHandle.run(loading, refresh).pipe(Effect.asVoid),
+  }
 })

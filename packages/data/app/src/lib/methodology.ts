@@ -6,5 +6,6 @@ export const methodologyItems = [
   ["methodology.usersLabel", "methodology.users"],
   ["methodology.costLabel", "methodology.cost"],
   ["methodology.retentionLabel", "methodology.retention"],
+  ["methodology.benchmarksLabel", "methodology.benchmarks"],
   ["methodology.citeLabel", "methodology.cite"],
 ] as const satisfies readonly (readonly [Key, Key])[]

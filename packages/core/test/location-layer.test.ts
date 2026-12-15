@@ -49,6 +49,7 @@ import { Database } from "../src/database/database"
 import { Bus } from "../src/bus"
 import { Reference } from "../src/reference"
 import { Tool } from "../src/tool"
+import { makeLocationServiceMap } from "./fixture/location-service-map"
 
 const it = testEffect(
   AppNodeBuilder.build(LayerNode.group([Database.node, Bus.node, LocationServiceMap.node]), [
@@ -58,7 +59,7 @@ const it = testEffect(
 )
 const activityLocations = Layer.effect(
   LocationServiceMap.Service,
-  LocationServiceMap.make(
+  makeLocationServiceMap(
     (ref) =>
       // LocationActivity reads each location's config during its sweep.
       // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion

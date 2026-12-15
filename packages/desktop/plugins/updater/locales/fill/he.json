@@ -1,0 +1,10 @@
+{
+  "action.reload": "טעינה מחדש לעדכון",
+  "action.reloading": "טוען מחדש…",
+  "web.ready.message": "גרסה חדשה של OpenCode מוכנה. טען מחדש כדי להשתמש בה בכל חלון פתוח.",
+  "web.ready.title": "העדכון מוכן",
+  "web.reload": "טעינה מחדש",
+  "web.reset.action": "טעינה מחדש מהשרת",
+  "web.reset.description": "ניקוי העותק השמור של האפליקציה וטעינת הגרסה הנוכחית של השרת",
+  "web.reset.title": "טעינה מחדש מהשרת"
+}

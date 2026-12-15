@@ -22,6 +22,7 @@ import { Provider } from "@opencode/core/provider"
 import { Integration } from "@opencode/core/integration"
 import { Credential } from "@opencode/core/credential"
 import { advance, drain } from "../lib/clock"
+import { withEnv } from "../fixture/env"
 import type { SessionRequestKind } from "@opencode/plugin/effect/session"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
@@ -173,11 +174,49 @@ describe("GithubCopilotPlugin", () => {
       expect(requests).toEqual([
         "https://api.github.com/copilot_internal/user",
         "https://api.business.githubcopilot.com/models",
+        "https://api.business.githubcopilot.com/meta",
       ])
       expect(required(yield* models.get(Provider.ID.githubCopilot, Model.ID.make("gpt-5"))).settings).toMatchObject({
         baseURL: "https://api.business.githubcopilot.com",
       })
     }),
+  )
+
+  it.effect("loads the account's model list for a COPILOT_GITHUB_TOKEN connection", () =>
+    withEnv({ COPILOT_GITHUB_TOKEN: "env-token" }, () =>
+      Effect.gen(function* () {
+        const providers = yield* Provider.Service
+        const integrations = yield* Integration.Service
+        const models = yield* Model.Service
+        const requests: string[] = []
+        const tokens = new Set<string | undefined>()
+        yield* providers.transform((editor) => {
+          editor.update(Provider.ID.githubCopilot, () => {})
+          // The models.dev catalog lists a model this account's list doesn't offer.
+          editor.models.update(Provider.ID.githubCopilot, Model.ID.make("gpt-6-astra"), () => {})
+        })
+        yield* integrations.transform((editor) => {
+          editor.method.update({
+            integrationID: Integration.ID.make("github-copilot"),
+            method: { type: "env", names: ["GITHUB_TOKEN"] },
+          })
+        })
+        const api = copilotAPI(requests)
+        const client = HttpClient.make((request) =>
+          Effect.sync(() => tokens.add(request.headers.authorization)).pipe(Effect.andThen(api.execute(request))),
+        )
+        yield* addPlugin().pipe(Effect.provideService(HttpClient.HttpClient, client))
+        yield* advance(() => requests.some((url) => url.endsWith("/models")))
+        yield* drain
+
+        expect(requests).toContain("https://api.business.githubcopilot.com/models")
+        expect(Array.from(tokens)).toEqual(["Bearer env-token"])
+        expect(required(yield* models.get(Provider.ID.githubCopilot, Model.ID.make("gpt-5"))).settings).toMatchObject({
+          baseURL: "https://api.business.githubcopilot.com",
+        })
+        expect(yield* models.get(Provider.ID.githubCopilot, Model.ID.make("gpt-6-astra"))).toBeUndefined()
+      }),
+    ),
   )
 
   it.effect("keeps the stored endpoint when the account lookup fails", () =>
@@ -195,7 +234,7 @@ describe("GithubCopilotPlugin", () => {
       yield* addPlugin().pipe(Effect.provideService(HttpClient.HttpClient, failing))
       yield* advance(() => requests.some((url) => url.endsWith("/models")))
 
-      expect(requests.at(-1)).toBe("https://api.individual.githubcopilot.com/models")
+      expect(requests).toContain("https://api.individual.githubcopilot.com/models")
     }),
   )
 
@@ -603,6 +642,7 @@ describe("GithubCopilotPlugin", () => {
         for (const [id, pkg] of Object.entries(fallback))
           editor.models.update(Provider.ID.githubCopilot, Model.ID.make(id), (model) => {
             model.package = pkg
+            model.capabilities.input = ["text", "image", "pdf"]
           })
         editor.models.update(Provider.ID.githubCopilot, Model.ID.make("small"), (model) => {
           model.modelID = Model.ID.make("gpt-5-mini")
@@ -635,16 +675,23 @@ describe("GithubCopilotPlugin", () => {
       expect(yield* route("small")).toEqual(chat)
       expect(yield* route("gpt-4o")).toEqual(chat)
       expect(yield* route("gemini-3.8-flash")).toEqual(chat)
+      // Copilot's /chat/completions rejects PDF parts, so models.dev's PDF input only survives on the other APIs.
+      const input = Effect.fn(function* (id: string) {
+        return required(yield* models.get(Provider.ID.githubCopilot, Model.ID.make(id))).capabilities.input
+      })
+      expect(yield* input("gemini-3.8-flash")).toEqual(["text", "image"])
+      expect(yield* input("claude-sonnet-4.5")).toEqual(["text", "image", "pdf"])
+      expect(yield* input("gpt-5")).toEqual(["text", "image", "pdf"])
 
       const resolved = yield* ModelResolver.fromCatalogModel(
         required(yield* models.get(Provider.ID.githubCopilot, Model.ID.make("gemini-3.8-flash"))),
       )
-      expect(resolved.route.id).toBe("openai-compatible-chat")
+      expect(resolved.api.name).toBe("chat-completions")
 
       const luna = yield* ModelResolver.fromCatalogModel(
         required(yield* models.get(Provider.ID.githubCopilot, Model.ID.make("gpt-6-luna"))),
       )
-      expect(luna.route.id).toBe("openai-compatible-responses")
+      expect(luna.api.name).toBe("responses")
       expect(luna.capabilities?.reasoning?.updates).toBe(true)
     }),
   )
@@ -670,6 +717,7 @@ describe("GithubCopilotPlugin", () => {
         Effect.gen(function* () {
           if (request.url.endsWith("/copilot_internal/user"))
             return HttpClientResponse.fromWeb(request, new Response(null, { status: 404 }))
+          if (request.url.endsWith("/meta")) return HttpClientResponse.fromWeb(request, Response.json({}))
           if (request.url.endsWith("/models")) {
             state.listed = true
             return HttpClientResponse.fromWeb(
@@ -780,6 +828,152 @@ describe("GithubCopilotPlugin", () => {
 
       state.available = false
       expect(yield* resolve("primary", ids.child)).toBe("fallback")
+    }),
+  )
+
+  it.effect("offers account-enabled Auto tiers and routes again when the selected tier changes", () =>
+    Effect.gen(function* () {
+      const picks: unknown[] = []
+      const state = { listed: false, available: true, metadata: true }
+      const api = HttpClient.make((request) =>
+        Effect.sync(() => {
+          if (request.url.endsWith("/copilot_internal/user"))
+            return HttpClientResponse.fromWeb(request, new Response(null, { status: 404 }))
+          if (request.url.endsWith("/meta")) {
+            state.listed = true
+            if (!state.metadata) return HttpClientResponse.fromWeb(request, new Response(null, { status: 403 }))
+            return HttpClientResponse.fromWeb(
+              request,
+              Response.json({
+                auto: {
+                  tiers: [
+                    { id: "efficiency", type: "auto", status: { enabled: true } },
+                    { id: "balance", type: "auto", status: { enabled: false } },
+                    { id: "intelligence", type: "auto", status: { enabled: true } },
+                    { id: "manual", type: "manual", status: { enabled: true } },
+                  ],
+                },
+              }),
+            )
+          }
+          if (request.url.endsWith("/models"))
+            return HttpClientResponse.fromWeb(
+              request,
+              Response.json({
+                data: [
+                  {
+                    id: "routed",
+                    name: "Routed",
+                    version: "routed",
+                    model_picker_enabled: false,
+                    auto: true,
+                    billing: { restricted_to: ["free"] },
+                    capabilities: {
+                      family: "routed",
+                      limits: { max_prompt_tokens: 128_000, max_output_tokens: 64_000 },
+                      supports: { tool_calls: true, reasoning_effort: ["low", "high"] },
+                    },
+                  },
+                ],
+              }),
+            )
+          picks.push(
+            request.body._tag === "Uint8Array" ? JSON.parse(new TextDecoder().decode(request.body.body)) : null,
+          )
+          return HttpClientResponse.fromWeb(
+            request,
+            state.available
+              ? Response.json({
+                  selected_model: { id: "routed" },
+                  session_token: "tier-token",
+                  expires_at: 4_000_000_000,
+                })
+              : new Response(null, { status: 503 }),
+          )
+        }),
+      )
+      yield* connect({ apiEndpoint: "https://copilot.test" })
+      yield* addPlugin().pipe(Effect.provideService(HttpClient.HttpClient, api))
+      yield* advance(() => state.listed)
+      yield* drain
+      const models = yield* Model.Service
+      expect(
+        (yield* models.available()).filter((model) => model.providerID === Provider.ID.githubCopilot).map((m) => m.id),
+      ).toEqual([Model.ID.make("auto")])
+      expect(
+        required(yield* models.get(Provider.ID.githubCopilot, Model.ID.make("auto"))).variants.map((v) => v.id),
+      ).toEqual([Model.VariantID.make("efficiency"), Model.VariantID.make("intelligence")])
+      const hooks = yield* PluginHooks.Service
+      const ids = yield* sessions()
+      const resolve = (tier?: string, sessionID = ids.parent) =>
+        hooks.trigger("session", "experimental.model.resolve", {
+          sessionID,
+          agent: Agent.ID.make("build"),
+          kind: "primary",
+          model: Model.Ref.make({
+            providerID: Provider.ID.githubCopilot,
+            id: Model.ID.make("auto"),
+            ...(tier ? { variant: Model.VariantID.make(tier) } : {}),
+          }),
+        })
+      expect((yield* resolve("efficiency")).model).toEqual({
+        providerID: Provider.ID.githubCopilot,
+        id: Model.ID.make("routed"),
+      })
+      yield* resolve("efficiency")
+      expect(picks).toEqual([{ prompt: "", tier: "efficiency" }])
+      yield* resolve("intelligence")
+      expect(picks).toHaveLength(2)
+      expect(picks.at(-1)).toMatchObject({ tier: "intelligence" })
+      const untiered = yield* resolve()
+      expect(untiered.model.id).toBe(Model.ID.make("routed"))
+      const request = yield* hooks.trigger("session", "model.request", {
+        sessionID: ids.parent,
+        agent: Agent.ID.make("build"),
+        model: untiered.model,
+        kind: "primary",
+        headers: {},
+      })
+      expect(request.headers["Copilot-Session-Token"]).toBe("tier-token")
+      expect(picks.at(-1)).toEqual({ prompt: "" })
+      yield* resolve("default")
+      expect(picks).toHaveLength(3)
+      const rejected = yield* resolve("balance").pipe(Effect.exit)
+      expect(String(rejected)).toContain("not enabled for this account")
+      expect(picks).toHaveLength(3)
+      yield* resolve("intelligence")
+      expect(picks).toHaveLength(4)
+      // After compaction, a failed route keeps the last pick while its token is valid and the next request tries again.
+      yield* hooks.trigger("session", "compaction", {
+        sessionID: ids.parent,
+        agent: Agent.ID.make("compaction"),
+        model: Model.Ref.make({ providerID: Provider.ID.githubCopilot, id: Model.ID.make("routed") }),
+        system: [],
+        messages: [],
+        options: {},
+        tools: {},
+      })
+      state.available = false
+      expect((yield* resolve("intelligence")).model.id).toBe(Model.ID.make("routed"))
+      yield* resolve("intelligence")
+      expect(picks).toHaveLength(6)
+      const failed = yield* resolve("intelligence", ids.child).pipe(Effect.exit)
+      expect(String(failed)).toContain("could not select tier 'intelligence'")
+      const untieredFailure = yield* resolve(undefined, ids.child).pipe(Effect.exit)
+      expect(String(untieredFailure)).toContain("Copilot Auto could not select a model")
+      expect(picks).toHaveLength(8)
+      // Until the account's tiers are known, the standard ones are offered and left to the router.
+      state.available = true
+      state.metadata = false
+      state.listed = false
+      yield* connect({ apiEndpoint: "https://copilot-unavailable.test" })
+      yield* advance(() => state.listed)
+      yield* drain
+      expect(
+        required(yield* models.get(Provider.ID.githubCopilot, Model.ID.make("auto"))).variants.map((v) => v.id),
+      ).toEqual(["efficiency", "balance", "intelligence"].map((tier) => Model.VariantID.make(tier)))
+      expect((yield* resolve("balance", ids.child)).model.id).toBe(Model.ID.make("routed"))
+      expect(picks.at(-1)).toEqual({ prompt: "", tier: "balance" })
     }),
   )
 

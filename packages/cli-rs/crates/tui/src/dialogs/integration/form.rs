@@ -4,8 +4,8 @@ use opencode_api::generated::{
     FormAnswer, FormBooleanField, FormExternalField, FormField, FormMultiselectField, FormStringField, FormValue,
     FormWhenOp, FormWhenValue,
 };
-use opencode_ui::dialog::{DIALOG_INSET, DialogCx, FooterAction, FooterProps, footer, layout_view};
-use opencode_ui::prompt::{PromptProps, prompt};
+use opencode_tui_ui::dialog::{DIALOG_INSET, DialogCx, FooterAction, FooterProps, footer, layout_view};
+use opencode_tui_ui::prompt::{PromptProps, prompt};
 
 use crate::local::Local;
 use crate::prelude::*;

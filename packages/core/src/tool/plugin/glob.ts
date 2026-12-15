@@ -62,13 +62,12 @@ export const Plugin = {
           output: Output,
           execute: (input, context) =>
             Effect.gen(function* () {
-              const explicit = input.path === "undefined" || input.path === "null" ? undefined : input.path
               // ripgrep matches globs relative to the search root. `/src/**` stays anchored there when that folder exists under it; otherwise an absolute pattern searches from its literal directory.
               const segments = path.isAbsolute(input.pattern) ? input.pattern.split("/") : []
               const wildcard = segments.findIndex((segment) => /[*?[{]/.test(segment))
               const split = wildcard === -1 ? segments.length - 1 : wildcard
               const directory = split > 0 ? segments.slice(0, split).join("/") || "/" : undefined
-              const base = yield* access.resolve({ path: explicit ?? ".", kind: "directory" })
+              const base = yield* access.resolve({ path: input.path ?? ".", kind: "directory" })
               const anchored =
                 directory === undefined ||
                 (yield* Environment.typeFollowing(base.environment.files, path.join(base.absolute, directory)).pipe(
@@ -76,7 +75,7 @@ export const Plugin = {
                   Effect.orElseSucceed(() => false),
                 ))
               const pattern = anchored ? input.pattern : `/${segments.slice(split).join("/")}`
-              const searchPath = anchored ? explicit : directory
+              const searchPath = anchored ? (input.path ?? ".") : directory
               const target = anchored ? base : yield* access.resolve({ path: directory, kind: "directory" })
               yield* ToolSearch.available(target.environment)
               yield* access.authorizeExternal([target], context)
@@ -85,18 +84,16 @@ export const Plugin = {
                 resources: [input.pattern],
                 save: ["*"],
                 metadata: {
-                  root: searchPath ?? ".",
-                  path: searchPath,
+                  root: searchPath,
+                  path: input.path,
                   hidden: input.hidden,
                   limit: input.limit,
                 },
                 ...Permission.invocation(context),
               })
-              const type = yield* ToolSearch.pathType(target.environment.files, target.absolute, searchPath ?? ".")
+              const type = yield* ToolSearch.pathType(target.environment.files, target.absolute, searchPath)
               if (type !== "directory")
-                return yield* Effect.fail(
-                  new ToolFailure({ message: `Search path is not a directory: ${searchPath ?? "."}` }),
-                )
+                return yield* Effect.fail(new ToolFailure({ message: `Search path is not a directory: ${searchPath}` }))
               const root = target.absolute
               const result = yield* ToolSearch.bounded(input.limit ?? FileSystem.DEFAULT_SEARCH_LIMIT, (limit) =>
                 ripgrep.glob({

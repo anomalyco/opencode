@@ -23,11 +23,11 @@ import { formatPeriodDate } from "../lib/format"
 import { baseUrl, jsonUrl, localizedUrl, markdownUrl, type Locale } from "../lib/language"
 import { providerIconId } from "../lib/provider-icon"
 import { dismissChartTooltipOnExit } from "../lib/chart-tooltip"
-import { dataFlag } from "../lib/flag"
 import { methodologyItems } from "../lib/methodology"
 import { loadHomePage, type HomePageData } from "../lib/page-data"
 import { homeSummary } from "../lib/summaries"
 import { formatCatalogLabName, isKnownCatalogLab } from "./model-catalog"
+import { BenchmarksSection, ModelSpeedSection } from "./benchmarks-speed"
 import { NewModelsSection } from "./new-models"
 import { SectionHeading } from "./section-heading"
 import { installShareDesign } from "../share/design"
@@ -133,14 +133,12 @@ export default function StatsHome() {
             <LocaleLinks path="/data/" />
             <FormatLinks path="/data/" />
             {/* A pasted link to the page embeds its Top Models card (routes/oembed.ts). */}
-            <Show when={dataFlag("share")}>
-              <Link
-                rel="alternate"
-                type="application/json+oembed"
-                href={`${baseUrl}/data/oembed?format=json&url=${encodeURIComponent(`${baseUrl}/data/`)}`}
-                title="OpenCode Data"
-              />
-            </Show>
+            <Link
+              rel="alternate"
+              type="application/json+oembed"
+              href={`${baseUrl}/data/oembed?format=json&url=${encodeURIComponent(`${baseUrl}/data/`)}`}
+              title="OpenCode Data"
+            />
             <LastModified value={stats().updatedAt} />
             <Meta property="og:type" content="website" />
             <Meta property="og:site_name" content="OpenCode" />
@@ -174,9 +172,7 @@ export default function StatsHome() {
           <Show when={data()} fallback={<StatsLoading />}>
             {(stats) => (
               <>
-                <Show when={dataFlag("share")}>
-                  <ShareDialog updatedAt={stats().updatedAt} url="opencode.ai/data" />
-                </Show>
+                <ShareDialog updatedAt={stats().updatedAt} url="opencode.ai/data" />
                 <Hero updatedAt={stats().updatedAt} summary={homeSummary(language.locale(), stats())} />
                 <TopModelsSection
                   data={stats().usage}
@@ -198,6 +194,8 @@ export default function StatsHome() {
                 <CacheRatioSection data={stats().cacheRatio} names={modelNames(stats())} />
                 <MarketShareSection data={stats().market} labPaths={stats().labPaths} />
                 <GeoBreakdownSection data={stats().country} />
+                <BenchmarksSection series={stats().benchmarks} catalogLabs={stats().catalogLabs} />
+                <ModelSpeedSection data={stats().speed} />
                 <MethodologySection />
                 <ComparisonCardsSection
                   share={(locale) => comparisonCard(locale, stats(), stats().catalogLabs)}
@@ -1487,7 +1485,7 @@ function MethodologySection() {
   const i18n = useI18n()
   return (
     <section id="methodology" data-section="methodology">
-      <SectionBridge label={i18n.t("nav.geoBreakdown").toUpperCase()} href="#geo-breakdown" />
+      <SectionBridge label="MODEL SPEED" href="#model-speed" />
       <SectionTitle
         id="methodology"
         title={i18n.t("methodology.title")}

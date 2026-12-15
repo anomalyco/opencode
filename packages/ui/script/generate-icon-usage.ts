@@ -6,12 +6,12 @@ import { isIconName, resolveIconName } from "../src/icons/catalog"
 
 type ArtworkName = ReturnType<typeof resolveIconName>
 
-const roots = ["app", "desktop", "gui-plugins", "session-ui", "ui"].map((name) => `packages/${name}/src`)
+const roots = ["ui"].map((name) => `packages/${name}/src`)
 
 const sourceFiles = new Bun.Glob("**/*.{ts,tsx}")
 
 const excluded =
-  /(?:^|\/)(?:lab|fixtures|i18n|locales|stories|storybook)\/|(?:[.-](?:test|spec|fixture|fixtures|lab|stories|story|bench|generated))\.tsx?$/
+  /(?:^|\/)(?:lab|fixtures|i18n|locales)\/|(?:[.-](?:test|spec|fixture|fixtures|lab|bench|generated))\.tsx?$/
 
 const iconProperty =
   /^(?:icon|activeIcon|clearIcon|closeIcon|emptyIcon|errorIcon|leadingIcon|secondaryIcon|successIcon|targetIcon|titleIcon|trailingIcon|triggerIcon)$/
@@ -26,7 +26,6 @@ const iconBinding = /^(?:icon|iconName|\w*Icons?|[A-Z_]*ICONS?)$/
 
 // These suppliers compute a catalog name but aren't named after their output.
 const iconSuppliers = {
-  "packages/app/src/shell/notifications/toast.tsx": ["resolveIcon"],
   "packages/ui/src/components/card.tsx": ["pick"],
 } satisfies Record<string, string[]>
 
@@ -104,7 +103,7 @@ export function iconsInSource(file: string, source: string) {
       if (ts.isFunctionDeclaration(parent)) {
         const name = parent.name?.getText(tree) ?? ""
 
-        // TextField's copyKind variants are only enabled by its story.
+        // TextField's copyKind variants are only enabled by its page.
         if (name === "selectTextFieldCopyIcon") return false
 
         return iconBinding.test(name) || suppliers?.includes(name) === true

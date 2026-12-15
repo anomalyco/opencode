@@ -5,9 +5,11 @@ import type { Context } from "@opencode/plugin/effect/plugin"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { Hash } from "@opencode/util/hash"
-import { Clock, DateTime, Duration, Effect, Exit, Fiber, Option, Predicate, Schema, Scope, Stream } from "effect"
-import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
+import { withoutParentSpan } from "@opencode/util/observability/tracing"
+import { Cause, Clock, DateTime, Duration, Effect, Exit, Fiber, Option, Predicate, Schema, Scope, Stream } from "effect"
+import { type HttpClient, HttpClientResponse } from "effect/http"
 import { Socket } from "effect/socket"
+import { ConsoleAccess } from "../../console-access.js"
 import { WebSocketConstructor } from "../../effect/websocket-constructor.js"
 
 /** The `GET /api/v2/config` response header Console sends while the workspace has event watches. */
@@ -195,8 +197,9 @@ export const make = Effect.fnUntraced(function* (ctx: Context, http: HttpClient.
     Effect.forEach(
       Map.groupBy(events, (event) => event.sessionID),
       ([sessionID, batch]) =>
+        // Left unacknowledged, so Console delivers it again.
         wake(member, Session.ID.make(sessionID), batch).pipe(
-          Effect.catch((cause) =>
+          recover((cause) =>
             Effect.logWarning("failed to wake a session for watched events", { sessionID, cause }).pipe(Effect.as([])),
           ),
         ),
@@ -463,7 +466,7 @@ function join(member: Member) {
       const hub: Hub = { members: [member] }
       hubs.set(member.console.key, hub)
       // Detached so the connection outlives the Location that opened it while other Locations still use it.
-      hub.fiber = yield* Effect.forkDetach(run(hub), { startImmediately: true })
+      hub.fiber = yield* Effect.forkDetach(withoutParentSpan(run(hub)), { startImmediately: true })
     }),
     () =>
       Effect.gen(function* () {
@@ -482,14 +485,14 @@ function run(hub: Hub) {
   return Effect.gen(function* () {
     let failures = 0
     while (true) {
-      const outcome = yield* stream(hub)
+      const outcome = yield* stream(hub).pipe(recover(broken))
       if (outcome === "lease") {
         failures = 0
         continue
       }
       if (outcome === "closed") failures = 0
       if (outcome === "refused") {
-        const polled = yield* poll(hub)
+        const polled = yield* poll(hub).pipe(recover(broken))
         if (polled === "websocket") {
           failures = 0
           continue
@@ -501,6 +504,15 @@ function run(hub: Hub) {
     }
   })
 }
+
+const broken = (cause: Cause.Cause<unknown>) =>
+  Effect.logWarning("the event connection failed", { cause }).pipe(Effect.as("failed" as const))
+
+/** Handles any failure or defect with `f`, so the connection outlives a bad wake; interruption still ends it. */
+const recover =
+  <B>(f: (cause: Cause.Cause<unknown>) => Effect.Effect<B>) =>
+  <A, E, R>(self: Effect.Effect<A, E, R>) =>
+    self.pipe(Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.interrupt : f(cause))))
 
 const leader = (hub: Hub) => {
   const member = hub.members[0]
@@ -648,7 +660,7 @@ const settle = Effect.fnUntraced(function* (
           return send(held.events)
         }),
       )
-    }).pipe(Effect.catch((cause) => Effect.logWarning("failed to deliver settled watch events", { sessionID, cause })))
+    }).pipe(recover((cause) => Effect.logWarning("failed to deliver settled watch events", { sessionID, cause })))
   return Effect.fnUntraced(function* (events: ReadonlyArray<WatchEvent>) {
     const now = yield* Clock.currentTimeMillis
     const ready = yield* Effect.forEach(
@@ -683,15 +695,10 @@ function chunks(ids: ReadonlyArray<string>) {
   )
 }
 
-function call(member: Member, method: "GET" | "POST" | "DELETE", path: string, body?: unknown) {
+function call(member: Member, method: "GET" | "POST" | "DELETE", path: string, body?: object) {
   return Effect.gen(function* () {
-    const request = HttpClientRequest.make(method)(`${member.console.server}${path}`).pipe(
-      HttpClientRequest.acceptJson,
-      HttpClientRequest.setHeaders(yield* member.console.headers),
-    )
-    return yield* HttpClient.withScope(member.http).execute(
-      body === undefined ? request : HttpClientRequest.bodyJsonUnsafe(request, body),
-    )
+    const headers = yield* member.console.headers
+    return yield* ConsoleAccess.request(member.http, { url: `${member.console.server}${path}`, headers, method, body })
   })
 }
 
@@ -721,10 +728,8 @@ function cancelSession(member: Member, sessionID: string) {
 /** The response when Console accepted the request, otherwise a tool failure saying why. */
 function expectOk(response: HttpClientResponse.HttpClientResponse) {
   if (response.status >= 200 && response.status < 300) return Effect.succeed(response)
-  return HttpClientResponse.schemaBodyJson(Problem)(response).pipe(
-    Effect.option,
-    Effect.flatMap((problem) => {
-      const body = Option.getOrUndefined(problem)
+  return ConsoleAccess.problem(response, Problem).pipe(
+    Effect.flatMap((body) => {
       const message =
         body?.limit !== undefined
           ? `This member already keeps the most watches Console allows (${body.limit}). Stop one with unwatch first.`

@@ -1,0 +1,511 @@
+//! `ui.panelSidebar`: the frame Review and Files share (`SessionReviewV2`, `SessionFilePanelV2`):
+//! the file sidebar at the panel's start or end, resized by a handle on its inner edge (a double
+//! click resets it), the panel's content beside it, and the tree toggle pinned at the panel's
+//! top corner on the sidebar's side. Whether the sidebar shows, how wide it is and which edge it
+//! sits on are one preference every panel shares, as Desktop's `PanelSidebar`
+//! (`createPanelSidebar`, `review-panel-v2`), which ⌘\ toggles.
+//!
+//! Unlike Desktop, an open file's tree is not that preference: with no file picked (the Open file
+//! launcher) the tree shows, locked; with a file picked it starts shut so the file
+//! has the panel (`files_tree_shown`), and nothing of it is kept across launches. Review's tree keeps Desktop's
+//! persisted preference.
+
+use std::cell::Cell;
+
+use opencode_i18n::t;
+use rune::{Align, Cursor, Drag, El, KeyEvent, Phase, PointerPress, PopupAnchor, Tx, col, el, row};
+use rune_kit::headless::split_drag::{
+    self, DragDirection, SplitDragConfig, SplitDragEffect, SplitDragEffects, SplitDragEvent,
+    SplitDragState,
+};
+use rune_psychoscript::NodeArgs;
+
+use super::p;
+use crate::App;
+use crate::keymap::Bind;
+use crate::popup::{self, Item, Menu};
+use crate::review::chrome;
+
+/// `SESSION_REVIEW_V2_SIDEBAR_WIDTH_*`.
+pub const DEFAULT_W: f32 = 240.0;
+pub const MIN_W: f32 = 200.0;
+pub const MAX_W: f32 = 480.0;
+/// Below this panel width (`MIN_W` + a usable main column), `ui.panelSidebar` switches to a
+/// single-pane view instead of squeezing the file sidebar and main pane side by side.
+pub const SINGLE_PANE_W: f32 = 420.0;
+/// Live bucket step while dragging `ui.panelSidebar`'s inner divider; endpoint hits (`min`/`max`)
+/// and pointer release (`Phase::Up`) always commit the exact dragged width.
+const DRAG_STEP_PX: f32 = 4.0;
+const MOVE_EPSILON: f32 = 0.25;
+
+/// The edge of the panel the sidebar sits on (`sidebarSide`): the inline start (left in a
+/// left-to-right layout) or the inline end.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Side {
+    #[default]
+    Start,
+    End,
+}
+
+impl Side {
+    pub fn name(self) -> &'static str {
+        match self {
+            Side::Start => "start",
+            Side::End => "end",
+        }
+    }
+
+    pub fn parse(name: &str) -> Side {
+        if name == "end" { Side::End } else { Side::Start }
+    }
+}
+
+/// Which single pane shows while `ui.panelSidebar` is narrower than [`SINGLE_PANE_W`], keeping
+/// the user's wide-window [`PanelSidebar::opened`] preference intact across resizes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum NarrowPane {
+    #[default]
+    Main,
+    Sidebar,
+}
+
+/// Which panel's tree: whether it shows is kept apart for each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Tree {
+    Review,
+    Files,
+}
+
+impl Tree {
+    /// The tree `ui.panelSidebar({ id })` draws: Files' for `files`, Review's otherwise.
+    pub fn of_panel(id: &str) -> Tree {
+        if id == "files" { Tree::Files } else { Tree::Review }
+    }
+
+    /// The tree a plugin's `Layout.PanelSidebar` reads: Files' for the built-in `file` plugin.
+    pub fn of_plugin(plugin: &str) -> Tree {
+        if plugin == "file" { Tree::Files } else { Tree::Review }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PanelSidebar {
+    /// Whether Review's tree shows in a wide panel (Desktop's persisted `sidebarOpened`).
+    pub review_opened: bool,
+    /// Whether the tree beside an open file shows in a wide panel; never persisted. Shut again
+    /// whenever a file opens from anywhere but that tree (`App::file_tab_opening`).
+    pub files_tree_shown: bool,
+    /// The width the user dragged it to; the default until then.
+    pub width: Option<f32>,
+    pub side: Side,
+    /// Active single pane when the panel is narrower than [`SINGLE_PANE_W`].
+    pub narrow_pane: NarrowPane,
+    /// Untracked drag state machine stepped via `Tracked::untracked` on `Down` and intra-bucket
+    /// `Move` frames so sub-bucket pointer travel never bumps `Tracked<PanelSidebar>`.
+    drag: Cell<SplitDragState>,
+    /// Pre-drag `Option<f32>` width saved on press so cancel restores `None` or the prior width.
+    drag_was: Cell<Option<f32>>,
+}
+
+impl Default for PanelSidebar {
+    fn default() -> Self {
+        Self {
+            review_opened: true,
+            files_tree_shown: false,
+            width: None,
+            side: Side::Start,
+            narrow_pane: NarrowPane::Main,
+            drag: Cell::new(SplitDragState::Idle),
+            drag_was: Cell::new(None),
+        }
+    }
+}
+
+impl PanelSidebar {
+    /// The preference kept across launches (Desktop's `Persist.global("review-panel-v2")`:
+    /// `sidebarOpened`, `sidebarWidth` within its bounds, and `sidebarSide`).
+    pub fn load() -> Self {
+        let v = crate::storage::json("opencode.global.dat", "review-panel-v2").unwrap_or_default();
+        Self {
+            review_opened: v["sidebarOpened"].as_bool().unwrap_or(true),
+            files_tree_shown: false,
+            width: v["sidebarWidth"].as_f64().map(|w| (w as f32).clamp(MIN_W, MAX_W)),
+            side: Side::parse(v["sidebarSide"].as_str().unwrap_or_default()),
+            narrow_pane: NarrowPane::Main,
+            drag: Cell::new(SplitDragState::Idle),
+            drag_was: Cell::new(None),
+        }
+    }
+
+    fn save(&self) {
+        // As the app's other preferences: a person's run, or a harness run that may write
+        // (`--harness-writes` in a root of its own).
+        if crate::attended() {
+            crate::storage::set_json("opencode.global.dat", "review-panel-v2", &serde_json::json!({ "sidebarOpened": self.review_opened, "sidebarWidth": self.width.unwrap_or(DEFAULT_W), "sidebarSide": self.side.name() }));
+        }
+    }
+
+    /// Whether a panel of width `pane_w` is too narrow to show sidebar and main side by side.
+    pub fn is_single_pane(pane_w: f32) -> bool {
+        pane_w > 0.0 && pane_w < SINGLE_PANE_W
+    }
+
+    /// Whether `tree` shows in a wide panel.
+    pub fn opened(&self, tree: Tree) -> bool {
+        match tree {
+            Tree::Review => self.review_opened,
+            Tree::Files => self.files_tree_shown,
+        }
+    }
+
+    /// Whether `tree` shows for a panel of width `pane_w`.
+    pub fn is_opened(&self, tree: Tree, pane_w: f32) -> bool {
+        if Self::is_single_pane(pane_w) {
+            self.narrow_pane == NarrowPane::Sidebar
+        } else {
+            self.opened(tree)
+        }
+    }
+
+    pub fn toggle(&mut self, tree: Tree) {
+        match tree {
+            Tree::Review => {
+                self.review_opened = !self.review_opened;
+                self.save();
+            }
+            Tree::Files => self.files_tree_shown = !self.files_tree_shown,
+        }
+    }
+
+    /// Toggles `tree` for a panel of width `pane_w`: flips the transient narrow pane below
+    /// [`SINGLE_PANE_W`] without clobbering the persisted wide-window preference.
+    pub fn toggle_for(&mut self, tree: Tree, pane_w: f32) {
+        if Self::is_single_pane(pane_w) {
+            self.narrow_pane = match self.narrow_pane {
+                NarrowPane::Main => NarrowPane::Sidebar,
+                NarrowPane::Sidebar => NarrowPane::Main,
+            };
+            return;
+        }
+        self.toggle(tree);
+    }
+
+    /// Returns a narrow single-pane sidebar to its main view after picking a file.
+    pub fn close_narrow(&mut self) {
+        self.narrow_pane = NarrowPane::Main;
+    }
+
+    /// Puts the sidebar on `side`, for every side panel (`PanelSidebar.move`).
+    pub fn move_to(&mut self, side: Side) {
+        if self.side != side {
+            self.side = side;
+            self.save();
+        }
+    }
+
+    fn drag_config(at: Side) -> SplitDragConfig {
+        let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
+        SplitDragConfig::points()
+            .direction(DragDirection::from_reversed((at == Side::End) ^ rtl))
+            .bucket_step(Some(DRAG_STEP_PX))
+            .epsilon(MOVE_EPSILON)
+    }
+
+    fn step_drag(&self, event: SplitDragEvent, cfg: &SplitDragConfig) -> SplitDragEffects {
+        let mut st = self.drag.get();
+        let effects = split_drag::step(&mut st, event, cfg);
+        self.drag.set(st);
+        effects
+    }
+
+    /// Whether the inner sidebar resize handle is actively being dragged.
+    #[inline]
+    pub fn is_dragging(&self) -> bool {
+        self.drag.get().is_active()
+    }
+
+    /// Resets any active drag and clears the stored custom width back to the default.
+    pub fn reset_width(&mut self) {
+        let _ = self.step_drag(SplitDragEvent::Reset { value: DEFAULT_W }, &SplitDragConfig::points());
+        self.drag_was.set(None);
+        if self.width.take().is_some() {
+            self.save();
+        }
+    }
+}
+
+/// The logical width of the active `ui.panelSidebar` panel: the currently rendering panel's
+/// width during render, else the last rendered `panelSidebar` width, else the side region's width.
+pub(crate) fn current_panel_width(app: &App) -> f32 {
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    let active = plugins.panel_width.get();
+    if active > 0.0 {
+        return active;
+    }
+    let last = plugins.last_sidebar_panel_w.get();
+    if last > 0.0 {
+        return last;
+    }
+    let laid_w = app.kernel.slots.get(&crate::panels::SIDE).laid_w.get();
+    app.side_width(laid_w)
+}
+
+/// Expected logical width of Review's rendered diff pane inside a `ui.panelSidebar` panel of
+/// width `panel_w`, subtracting any open file tree sidebar (`plugins/review/panel.js`).
+/// Returns `0.0` when `panel_w` is unknown or the narrow single-pane sidebar covers the diff.
+pub(crate) fn review_diff_pane_width(app: &App, panel_w: f32) -> f32 {
+    if !panel_w.is_finite() || panel_w <= 0.0 {
+        return 0.0;
+    }
+    let st = rune::Tracked::untracked(&app.workspace_panes.panel_sidebar);
+    if PanelSidebar::is_single_pane(panel_w) {
+        return if st.is_opened(Tree::Review, panel_w) { 0.0 } else { panel_w };
+    }
+    if !st.opened(Tree::Review) {
+        return panel_w;
+    }
+    let max_w = (panel_w * 0.6).clamp(MIN_W, MAX_W);
+    let sidebar_w = st.width.unwrap_or(DEFAULT_W).clamp(MIN_W, max_w);
+    (panel_w - sidebar_w).max(0.0)
+}
+
+fn toggle(s: &mut App, tree: Tree, tx: &mut Tx) {
+    let pane_w = current_panel_width(s);
+    toggle_for_width(s, tree, pane_w, tx);
+}
+
+fn toggle_for_width(s: &mut App, tree: Tree, pane_w: f32, tx: &mut Tx) {
+    tx.instant();
+    s.workspace_panes.panel_sidebar.toggle_for(tree, pane_w);
+    crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
+}
+
+/// "Sidebar position" on a right-click of the sidebar or its toggle, or `Shift+F10` on the
+/// toggle (`SessionFilePanelV2SideMenu`, `packages/session-ui/src/v2/components/session-file-panel-v2.tsx:96-117`,
+/// `opencode#66372`): Left and Right, the physical edges, so right is the end edge left to right
+/// and the start edge right to left. A text field in the sidebar keeps its own menu.
+fn open_side_menu(s: &mut App, at: PointerPress, tx: &mut Tx) {
+    open_side_menu_at(s, at.into(), tx);
+}
+
+fn open_side_menu_at(s: &mut App, anchor: PopupAnchor, tx: &mut Tx) {
+    let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
+    let right = (s.workspace_panes.panel_sidebar.side == Side::End) != rtl;
+    let edges = Menu::new(t!("ui.sessionReviewV2.sidebarPosition"))
+        .item(Item::new("left", t!("ui.sessionReviewV2.sidebarPosition.left")).radio(!right))
+        .item(Item::new("right", t!("ui.sessionReviewV2.sidebarPosition.right")).radio(right));
+    let menu = Menu::new(t!("ui.sessionReviewV2.sidebarPosition"))
+        .align(Align::Start)
+        .submenu("position", t!("ui.sessionReviewV2.sidebarPosition"), edges);
+    tx.instant();
+    popup::open(s, menu, anchor, tx, move |s: &mut App, picked, tx| {
+        let right = match picked {
+            Some("left") => false,
+            Some("right") => true,
+            _ => return,
+        };
+        tx.instant();
+        s.workspace_panes.panel_sidebar.move_to(if right != rtl { Side::End } else { Side::Start });
+        crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
+    });
+}
+
+/// ⌘\ while a panel with the sidebar shows (Review, a file).
+pub fn key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    // Under a New tab page the tab is still the active one, but its tree isn't drawn.
+    if !Bind::TreeToggle.matches_tx(ev, tx) || !(app.is_review_active() || app.active_file_tab().is_some()) || app.new_tab_covers_active() {
+        return false;
+    }
+    let tree = match app.active_file_tab() {
+        Some((_, Some(_))) => Tree::Files,
+        // The Open file launcher's tree is locked open.
+        Some((_, None)) => return false,
+        None => Tree::Review,
+    };
+    toggle(app, tree, tx);
+    true
+}
+
+/// `ui.panelSidebar(props, { sidebar, main })`.
+pub fn view(a: &mut NodeArgs) -> Result<El, String> {
+    crate::plugin_host::cx::read(crate::plugin_host::cx::Dep::Sidebar);
+    crate::plugin_host::cx::with_app(|app| {
+        let pal = p(a);
+        let id = a.string("id").unwrap_or("panel").to_owned();
+        let min = a.number("minWidth").map_or(MIN_W, |n| n as f32);
+        let max = a.number("maxWidth").map_or(MAX_W, |n| n as f32).max(min);
+        let default = a.number("width").map_or(DEFAULT_W, |n| n as f32);
+        let mut children = std::mem::take(&mut a.children).into_iter();
+        let (side, main) = (children.next().unwrap_or_else(el), children.next().unwrap_or_else(el));
+        let st = &app.workspace_panes.panel_sidebar;
+        let pane_w = current_panel_width(app);
+        rune::Tracked::untracked(&app.plugins).last_sidebar_panel_w.set(pane_w);
+        let single_pane = PanelSidebar::is_single_pane(pane_w);
+        // Files' Open file launcher keeps the tree open, its toggle disabled.
+        let locked = a.flag("locked");
+        let tree = Tree::of_panel(&id);
+        let opened = st.is_opened(tree, pane_w) || locked;
+        let w = st.width.unwrap_or(default).clamp(min, max);
+        let at = st.side;
+        // Official `session-review-v2.css` sets `overflow: hidden` on body, sidebar, and preview
+        // so content never bleeds across panes when the panel narrows.
+        let mut body = row().key(format!("{id}-body")).w_full().grow(1.0).min_h(0.0).clip_soft(0.0);
+        let main = col().key(format!("{id}-main")).grow(1.0).min_w(0.0).h_full().clip_soft(0.0).child(main);
+        // `session-review-v2-sidebar`: its width holds its 1 pt `border-base` inner edge, which takes
+        // its room from the contents (`border-inline-end`, border-box; `border-inline-start` on the
+        // end edge), so the tree ends inside it.
+        let edge = match at {
+            Side::Start => [0.0, 1.0, 0.0, 0.0],
+            Side::End => [0.0, 0.0, 0.0, 1.0],
+        };
+        let sidebar = opened.then(|| {
+            // Only pointer right-clicks open the sidebar-position menu on the sidebar body;
+            // keyboard `Shift+F10` inside the sidebar (such as the filter field) keeps its own menu
+            // (`packages/session-ui/src/v2/components/session-file-panel-v2.tsx:35,96`, `opencode#66372`).
+            let base = col()
+                .key(format!("{id}-sidebar"))
+                .h_full()
+                .fill(pal.bg_base)
+                .clip_soft(0.0)
+                .on_secondary_press(|s: &mut App, at: PointerPress, tx: &mut Tx| {
+                    if !tx.by_keys() {
+                        open_side_menu(s, at, tx);
+                    }
+                });
+            // Below `SINGLE_PANE_W`, the sidebar takes the full panel width in place of `main`
+            // instead of splitting two unusable columns side by side.
+            if single_pane {
+                base.w_full().grow(1.0).min_w(0.0).child(side)
+            } else {
+                base.w(w).border_sides(edge, pal.border).border_layout().child(side)
+            }
+        });
+        if single_pane {
+            body = if let Some(sidebar) = sidebar { body.child(sidebar) } else { body.child(main) };
+        } else {
+            // On the end edge the body is `row-reverse`: tree, toggle, border and handle all swap sides.
+            body = match at {
+                Side::Start => body.children(sidebar).child(main),
+                Side::End => body.child(main).children(sidebar),
+            };
+            // The resize handle lies over the edge, above the content beside it.
+            if opened {
+                let resize_inputs = (w.to_bits(), min.to_bits(), max.to_bits(), at);
+                body = body.child(rune::memo(format!("{id}-sidebar-resize"), resize_inputs, || handle(w, min, max, at)));
+            }
+        }
+        let toggle_key = crate::plugin_host::icons::intern(&format!("{id}-tree-toggle"));
+        col()
+            .key(format!("{id}-panel"))
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .corners([0.0, 0.0, 10.0, 10.0])
+            .fill(pal.bg_base)
+            .child(body)
+            .child(
+                chrome::sidebar_toggle(&pal, toggle_key, opened, locked, at == Side::End, move |s: &mut App, tx: &mut Tx| {
+                    toggle_for_width(s, tree, pane_w, tx);
+                })
+                    // Keyboard `Shift+F10` / Menu key anchors directly to the toggle's start-bottom
+                    // corner (`opencode#66372`, `session-file-panel-v2.tsx:96-117`), while pointer
+                    // right-click opens at the pointer.
+                    .on_secondary_press(move |s: &mut App, at: PointerPress, tx: &mut Tx| {
+                        let anchor = if tx.by_keys() { PopupAnchor::Key(toggle_key.to_owned()) } else { at.into() };
+                        open_side_menu_at(s, anchor, tx);
+                    }),
+            )
+    })
+    .ok_or_else(|| "ui.panelSidebar draws only in a render".into())
+}
+
+/// Desktop's `ResizeHandle` over the sidebar's inner edge (`resize-handle.css`,
+/// `session-review-v2.css`, `opencode#67765`): 8 pt wide, centred on the edge, with no hover pill.
+fn handle(width: f32, min: f32, max: f32, at: Side) -> El {
+    let pinned = match at {
+        Side::Start => el().pin(Some(width - 4.0), Some(0.0), None, Some(0.0)),
+        Side::End => el().pin(None, Some(0.0), Some(width - 4.0), Some(0.0)),
+    };
+    pinned
+        .w(8.0)
+        .cursor(Cursor::ResizeColumn)
+        .on_double_press(|s: &mut App, tx: &mut Tx| {
+            let ps_u = rune::Tracked::untracked(&s.workspace_panes.panel_sidebar);
+            if ps_u.width.is_none() {
+                let _ = ps_u.step_drag(SplitDragEvent::Reset { value: DEFAULT_W }, &SplitDragConfig::points());
+                ps_u.drag_was.set(None);
+                return tx.live_only();
+            }
+            tx.instant();
+            s.workspace_panes.panel_sidebar.reset_width();
+        })
+        .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| {
+            // The pointer's travel towards the panel's middle widens it: left to right from the
+            // start edge, and the other way from the end edge or in a right-to-left layout.
+            let cfg = PanelSidebar::drag_config(at);
+            let ps_u = rune::Tracked::untracked(&s.workspace_panes.panel_sidebar);
+            match d.phase {
+                Phase::Down => {
+                    let was = ps_u.width;
+                    let _ = ps_u.step_drag(SplitDragEvent::press(0.0, width, min, max), &cfg);
+                    ps_u.drag_was.set(ps_u.drag.get().is_active().then_some(was).flatten());
+                    tx.live_only();
+                }
+                Phase::Move => {
+                    let effects = ps_u.step_drag(SplitDragEvent::Moved { position: d.dx }, &cfg);
+                    if effects.bucket_or_bound_crossed
+                        && let Some(next) = effects.live()
+                    {
+                        tx.instant();
+                        s.workspace_panes.panel_sidebar.width = Some(next);
+                    } else {
+                        tx.live_only();
+                    }
+                }
+                Phase::Up => {
+                    let was = ps_u.drag_was.take();
+                    let event = if d.cancelled() { SplitDragEvent::Cancel } else { SplitDragEvent::Release };
+                    let mut commit = false;
+                    let mut width_mutated = false;
+                    match ps_u.step_drag(event, &cfg).effect {
+                        Some(SplitDragEffect::Cancel { .. }) => {
+                            if ps_u.width.map(f32::to_bits) != was.map(f32::to_bits) {
+                                let ps = &mut *s.workspace_panes.panel_sidebar;
+                                ps.width = was;
+                                ps.save();
+                                commit = true;
+                                width_mutated = true;
+                            }
+                        }
+                        Some(SplitDragEffect::Commit { value, changed }) => {
+                            let target = if changed {
+                                split_drag::clamp_value(value, min, max).or(ps_u.width)
+                            } else {
+                                ps_u.width
+                            };
+                            let moved = ps_u.width.map(f32::to_bits) != target.map(f32::to_bits);
+                            if moved || target.map(f32::to_bits) != was.map(f32::to_bits) {
+                                let ps = &mut *s.workspace_panes.panel_sidebar;
+                                ps.width = target;
+                                ps.save();
+                                commit = true;
+                                width_mutated = moved;
+                            }
+                        }
+                        _ => {}
+                    }
+                    let review_changed = if width_mutated {
+                        s.clear_deferred_review_pane_widths();
+                        false
+                    } else {
+                        s.sync_settled_review_pane_widths()
+                    };
+                    if commit || review_changed {
+                        tx.instant();
+                    } else {
+                        tx.live_only();
+                    }
+                }
+            }
+        })
+}

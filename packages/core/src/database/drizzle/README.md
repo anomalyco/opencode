@@ -24,7 +24,7 @@ facade from `database/database.ts`.
 Material local adaptations include:
 
 - a runtime-independent driver over Effect's generic `SqlClient`
-- local cache, mapping, and runtime-inspection helpers
+- local mapping and runtime-inspection helpers
 - suppressed statement tracing beneath the database operation boundary
 - explicit SQLite transactions and savepoints
 - native transaction delegation for Durable Object SQLite

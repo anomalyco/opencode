@@ -1,4 +1,4 @@
-import { Context, Duration, Effect, Exit, Layer, LayerMap, Option, RcMap, Scope } from "effect"
+import { Context, Effect, Exit, Layer, Option, Scope } from "effect"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Node } from "@opencode/util/effect/app-node"
 import { AbsolutePath } from "@opencode/schema/schema"
@@ -52,48 +52,6 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/ex
 }
 
 export const node = LayerNode.unbound(Service, Node.tags.values.global)
-
-/** A map that builds every Location with `lookup`, without host globals or private instances. */
-export const make = <R>(
-  lookup: (ref: Location.Ref) => Layer.Layer<Instance.Services, Instance.Error, R>,
-  options: { readonly idleTimeToLive?: Duration.Input } = {},
-) =>
-  Effect.suspend(() => {
-    const listeners = new Set<(ref: Location.Ref) => void>()
-    return Effect.map(
-      LayerMap.make((ref: Location.Ref) => {
-        for (const listener of listeners) listener(ref)
-        return lookup(ref)
-      }, options),
-      (map): Interface => {
-        const keys = Effect.map(RcMap.keys(map.rcMap), Array.from<Location.Ref>)
-        return {
-          get: (ref) => map.get(canonical(ref)),
-          contextEffect: (ref) => map.contextEffect(canonical(ref)),
-          contextEffectOption: (ref) => map.contextEffectOption(canonical(ref)),
-          cachedContexts: (ref) =>
-            map.contextEffectOption(canonical(ref)).pipe(
-              Effect.catchCause(() => Effect.succeed(Option.none())),
-              Effect.map(Option.toArray),
-            ),
-          invalidate: (ref) => map.invalidate(canonical(ref)),
-          keys,
-          has: (ref) => RcMap.has(map.rcMap, canonical(ref)),
-          reload: Effect.gen(function* () {
-            const refs = yield* keys
-            yield* Effect.forEach(refs, map.invalidate, { discard: true, concurrency: "unbounded" })
-            yield* settle(refs.map((ref) => map.contextEffect(ref)))
-          }),
-          onBoot: (listener) => {
-            listeners.add(listener)
-            return () => {
-              listeners.delete(listener)
-            }
-          },
-        }
-      },
-    )
-  })
 
 /** Boots every replacement now and fails with the first failure only after all builds settle. */
 export const settle = Effect.fnUntraced(function* <E>(builds: readonly Effect.Effect<unknown, E, Scope.Scope>[]) {

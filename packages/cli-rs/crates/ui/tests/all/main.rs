@@ -1,5 +1,5 @@
 //! The UI kit's integration tests, one module per area, linked into one binary so a suite run links the static
-//! OpenTUI and tree-sitter set once. Select an area with `cargo test -p opencode-ui --test all <module>::`.
+//! OpenTUI and tree-sitter set once. Select an area with `cargo test -p opencode-tui-ui --test all <module>::`.
 
 mod content;
 mod dialogs;

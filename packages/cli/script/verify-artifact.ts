@@ -12,7 +12,9 @@ const forbidden = [
   "commit-mono-latin-400-normal",
   "noto-sans-symbols-symbols-400-normal",
   "noto-sans-math-math-400-normal",
-  "CommitMono-400-Regular.otf",
+  // CommitMono-400-Regular.otf is legitimately shipped by Rune Web (packages/desktop/apps/web)
+  // as an optional user-selectable font; @fontsource/commit-mono and commit-mono-latin-400-normal
+  // above still catch leaked simulation font bundles.
   "NotoSansSymbols.ttf",
   "src/frontend/png.ts",
   "skia.darwin-",

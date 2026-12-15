@@ -1,5 +1,6 @@
 export * as EmbeddedHost from "./host"
 
+import { Automation } from "@opencode/core/automation"
 import { Instance } from "@opencode/core/instance/service"
 import { SdkPlugins } from "@opencode/core/plugin/sdk"
 import type { Plugin } from "@opencode/plugin/effect/plugin"
@@ -34,11 +35,13 @@ export interface CreateOptions<R = never> extends AppOptions {
   readonly simulation?: ServerOptions["simulation"]
 }
 
+export type RequestHandler = (request: Request) => Promise<Response>
+
 /** Host hooks for embedding opencode on a non-default runtime profile. */
-export interface EmbedOptions {
+export interface EmbedOptions<H extends RequestHandler = RequestHandler> {
   readonly overrides?: LayerNode.Replacements
   /** Builds and serves a runtime profile's routes in place of the embedded routes and the host's application options. */
-  readonly profile?: Profile
+  readonly profile?: Profile<H>
 }
 
 type Routes = ReturnType<typeof createEmbeddedRoutes>
@@ -47,20 +50,18 @@ type Routes = ReturnType<typeof createEmbeddedRoutes>
  * A runtime profile's own server, such as `ServerWorkerd.routes` and `ServerWorkerd.serve`: the host still adds its
  * instances, plugins and workspace providers, and registers plugins between building and serving.
  */
-export interface Profile {
+export interface Profile<H extends RequestHandler = RequestHandler> {
   /** The route layer, with the host's replacements applied after the profile's own. */
   readonly routes: (overrides: LayerNode.Replacements) => Routes
   /** Serves the built context to requests from outside the host. */
-  readonly serve: (
-    context: Context.Context<Layer.Success<Routes>>,
-  ) => Effect.Effect<(request: Request) => Promise<Response>, never, Scope.Scope>
+  readonly serve: (context: Context.Context<Layer.Success<Routes>>) => Effect.Effect<H, never, Scope.Scope>
   /** The routes' Basic auth password, which the host's in-process client sends. */
   readonly password?: string
 }
 
-export const create = Effect.fn("EmbeddedHost.create")(function* <R = never>(
+export const create = Effect.fn("EmbeddedHost.create")(function* <R = never, H extends RequestHandler = RequestHandler>(
   options: CreateOptions<R> = {},
-  embed: EmbedOptions = {},
+  embed: EmbedOptions<H> = {},
 ) {
   const { log, plugins, workspaceProviders, instances, ...server } = options
   const selector = instances ? SdkInstances.provide(instances, yield* Effect.context<R>()) : undefined
@@ -91,11 +92,14 @@ export const create = Effect.fn("EmbeddedHost.create")(function* <R = never>(
     // On the runtime, like the build, so recovery belongs to the runtime's scope as `runtime.runFork` did and never
     // sees the caller's services.
     const serve = embed.profile ? embed.profile.serve(services) : ServerFetch.serve(services)
-    const handler = runtime.runSync(serve.pipe(Effect.provideService(Scope.Scope, runtime.scope)))
-    const transport = OwnedFetch.make(handler, runtime.dispose)
+    const served = runtime.runSync(serve.pipe(Effect.provideService(Scope.Scope, runtime.scope))) as H
+    // ManagedRuntime owns the scheduler fiber so startup is not delayed and it stops cleanly when the host disposes.
+    runtime.runFork(Context.get(services, Automation.Service).run)
+    const transport = OwnedFetch.make(served, runtime.dispose)
 
     return {
       runtime,
+      served,
       /** The in-process client's transport, which carries the host's own password like Code Mode's requests do. */
       fetch: withPassword(transport.fetch, embed.profile?.password),
       /** Requests from outside the host, checked like any listener's when a profile serves them. */
@@ -108,7 +112,7 @@ export const create = Effect.fn("EmbeddedHost.create")(function* <R = never>(
   }).pipe(Effect.onError(() => runtime.disposeEffect))
 })
 
-export type Interface = Effect.Success<ReturnType<typeof create>>
+export type Interface<H extends RequestHandler = RequestHandler> = Effect.Success<ReturnType<typeof create<never, H>>>
 
 function withPassword(fetch: typeof globalThis.fetch, password: string | undefined) {
   if (!password) return fetch

@@ -399,6 +399,16 @@ describe("WebSearchMcp.parseResponse", () => {
   const events = (...messages: object[]) =>
     messages.map((message) => `event: message\ndata: ${JSON.stringify(message)}\n\n`).join("")
 
+  it.effect("reads compact and multiline SSE data fields as complete MCP responses", () =>
+    Effect.gen(function* () {
+      const compact = 'data:{"id":1,"result":{"value":"compact"}}\n\n'
+      const multiline = 'event: message\r\ndata: {"id":1,\r\ndata:"result":{"value":"split"}}\r\n\r\n'
+      expect(yield* WebSearchMcp.parseResponse(compact, output)).toEqual({ value: "compact" })
+      expect(yield* WebSearchMcp.parseResponse(multiline, output)).toEqual({ value: "split" })
+      expect(yield* WebSearchMcp.parseResponse(compact.trimEnd(), output)).toEqual({ value: "compact" })
+    }),
+  )
+
   it.effect("skips notifications and requests sent ahead of the response (#61887)", () =>
     Effect.gen(function* () {
       const body = events(

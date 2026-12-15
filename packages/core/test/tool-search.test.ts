@@ -326,6 +326,22 @@ describe("search tools", () => {
     )
   }
 
+  it.live("glob treats null and undefined as literal directory names", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const dirs = ["null", "undefined"]
+      yield* Effect.promise(() => Promise.all(dirs.map((dir) => Bun.write(path.join(tmp.path, dir, "file.txt"), ""))))
+      yield* withTools(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          for (const dir of dirs) {
+            const result = yield* executeTool(registry, call("glob", { path: dir, pattern: "**/*.txt" }))
+            expect(result.output).toEqual([{ path: path.join(dir, "file.txt"), type: "file" }])
+          }
+        }),
+      )
+    }),
+  )
+
   it.live("reports a file used as the glob search path", () =>
     withTempDir((tmp) =>
       Effect.promise(() => fs.writeFile(path.join(tmp.path, "file.txt"), "content\n")).pipe(

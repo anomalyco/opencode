@@ -24,6 +24,7 @@ export default definePty({
       provider("claude-agent", "Claude Agent"),
       provider("anthropic", "Anthropic"),
       provider("openai", "OpenAI"),
+      provider("google-ai-plan", "Google AI Ultra plan"),
       provider("linear", "Linear", { metadata: { source: "mcp" } }),
       provider("github", "GitHub", { metadata: { source: "mcp" } }),
       provider("opencode", "OpenCode Console"),

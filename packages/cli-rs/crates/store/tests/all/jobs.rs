@@ -97,8 +97,8 @@ async fn a_subagent_job_is_owned_up_its_tree_and_by_the_child_it_runs() {
     let owned = |session: &str| {
         data.read(|state| {
             let jobs = state.jobs(&root());
-            let owned = state.owned_jobs(&jobs, &SessionID(session.into()));
-            owned.iter().map(|job| job.id().to_owned()).collect::<Vec<_>>()
+            let owned = state.owned_jobs(&jobs);
+            owned.get(session).into_iter().flatten().map(|job| job.id().to_owned()).collect::<Vec<_>>()
         })
     };
     assert_eq!(owned("ses_child"), ["job_subagent"]);
