@@ -128,6 +128,19 @@ translates. See [Base URLs](/console/harnesses#base-urls) for the full set.
 | Seedream 5.5                | seedream-5.5                | `https://opencode.ai/inference/openrouter/api/v1/images`                                    | `@openrouter/ai-sdk-provider` |
 | Grok Imagine Video 1.5      | grok-imagine-video-1.5      | `https://opencode.ai/inference/xai/v1/videos/generations`                                   | -                           |
 | Grok Imagine Video 1.5 Lite | grok-imagine-video-1.5-lite | `https://opencode.ai/inference/xai/v1/videos/generations`                                   | -                           |
+| GPT-Transcribe              | gpt-transcribe              | `https://opencode.ai/inference/openai/v1/audio/transcriptions`                              | `@ai-sdk/openai`            |
+| Grok Voice Transcribe 2.0   | grok-voice-transcribe-2.0   | `https://opencode.ai/inference/openai/v1/audio/transcriptions`                              | `@ai-sdk/openai`            |
+| Gemini Transcribe 1         | gemini-transcribe-1         | `https://opencode.ai/inference/openai/v1/audio/transcriptions`                              | `@ai-sdk/openai`            |
+| Voxtral Mini Transcribe 3   | voxtral-mini-transcribe-3   | `https://opencode.ai/inference/openai/v1/audio/transcriptions`                              | `@ai-sdk/openai`            |
+| Voxtral Small Transcribe 3  | voxtral-small-transcribe-3  | `https://opencode.ai/inference/openai/v1/audio/transcriptions`                              | `@ai-sdk/openai`            |
+| Whisper 3 Large             | whisper-large-v3            | `https://opencode.ai/inference/openai/v1/audio/transcriptions`                              | `@ai-sdk/openai`            |
+| Whisper Large v3 Turbo      | whisper-large-v3-turbo      | `https://opencode.ai/inference/openai/v1/audio/transcriptions`                              | `@ai-sdk/openai`            |
+| Grok Voice TTS 1.0          | grok-voice-tts-1.0          | `https://opencode.ai/inference/openai/v1/audio/speech`                                      | `@ai-sdk/openai`            |
+| Sonic 3                     | sonic-3                     | `https://opencode.ai/inference/openai/v1/audio/speech`                                      | `@ai-sdk/openai`            |
+| Kokoro 82M                  | kokoro-82m                  | `https://opencode.ai/inference/openai/v1/audio/speech`                                      | `@ai-sdk/openai`            |
+| Gemini 3.8 Flash TTS        | gemini-3.8-flash-tts        | `https://opencode.ai/inference/openai/v1/audio/speech`                                      | `@ai-sdk/openai`            |
+| Gemini 3.8 Flash Lite TTS   | gemini-3.8-flash-lite-tts   | `https://opencode.ai/inference/openai/v1/audio/speech`                                      | `@ai-sdk/openai`            |
+| Voxtral TTS 3               | voxtral-tts-3               | `https://opencode.ai/inference/openai/v1/audio/speech`                                      | `@ai-sdk/openai`            |
 | text-embedding-3-small      | text-embedding-3-small      | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | text-embedding-3-large      | text-embedding-3-large      | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | Gemini Embedding 2          | gemini-embedding-2          | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
@@ -316,10 +329,50 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 Vectors from different models aren't comparable, so embed your documents and your queries with the same model. A
 [connected provider](/console/api/providers#endpoints) serves its own embedding models at `/embeddings`.
 
+### Transcription models
+
+`gpt-transcribe`, `grok-voice-transcribe-2.0`, `gemini-transcribe-1`, `voxtral-mini-transcribe-3`,
+`voxtral-small-transcribe-3`, `whisper-large-v3`, and `whisper-large-v3-turbo` turn audio into text. They aren't
+chat models, so they never appear in `/models`, and the free tier and Go don't include them. The models endpoint lists
+them with a `type` of `transcription`.
+
+```bash
+curl -X POST "https://opencode.ai/inference/openai/v1/audio/transcriptions" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -F model=gpt-transcribe \
+  -F file=@meeting.m4a
+```
+
+Most transcription models bill per minute of audio from the seconds the provider reports. `gemini-transcribe-1` bills
+input tokens and transcript output tokens instead. See the [Inference API](/console/api/inference#speech-to-text) for
+fields, streaming, and example responses.
+
+### Speech models
+
+`grok-voice-tts-1.0`, `sonic-3`, `kokoro-82m`, `gemini-3.8-flash-tts`, `gemini-3.8-flash-lite-tts`, and
+`voxtral-tts-3` turn text into speech. They aren't chat models, so they never appear in `/models`, and the free tier
+and Go don't include them. The models endpoint lists them with a `type` of `speech`.
+
+```bash
+curl -X POST "https://opencode.ai/inference/openai/v1/audio/speech" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "grok-voice-tts-1.0",
+    "input": "Hello from Console",
+    "voice": "eve"
+  }' \
+  --output speech.mp3
+```
+
+Most speech models bill the characters of `input`. Gemini's bill input text tokens and audio output tokens instead. See
+the [Inference API](/console/api/inference#text-to-speech) for fields, voices, formats, and example responses.
+
 ## Pricing
 
-Console uses pay-as-you-go pricing. Below are the prices **per 1M tokens**, with image models priced per image and
-video models priced per second where noted.
+Console uses pay-as-you-go pricing. Below are the prices **per 1M tokens**, with image models priced per image, video
+models priced per second, transcription models priced per minute, and speech models priced per 1M characters or per
+token where noted.
 
 <div class="docs-table-scroll" role="region" aria-label="Console model pricing" tabIndex={0}>
 
@@ -483,6 +536,35 @@ asked for when you created the job, plus $0.01 for each input image. A job that 
 | --------------------------- | -------------- | -------------- | -------------- | ------------- |
 | Grok Imagine Video 1.5      | $0.08 / second | $0.14 / second | $0.25 / second | $0.01 / image |
 | Grok Imagine Video 1.5 Lite | $0.02 / second | $0.03 / second | $0.14 / second | $0.01 / image |
+
+### Transcription pricing
+
+Transcription models charge for the audio they transcribe, billed per minute from the seconds the provider reports.
+`gemini-transcribe-1` charges tokens instead.
+
+| Model                      | Price                       | Notes                                     |
+| -------------------------- | --------------------------- | ----------------------------------------- |
+| GPT-Transcribe             | $0.0045 / minute            | $0.27 per hour.                           |
+| Grok Voice Transcribe 2.0  | $0.0016667 / minute         | $0.10 per hour.                           |
+| Voxtral Mini Transcribe 3  | $0.0035 / minute            | $0.21 per hour.                           |
+| Voxtral Small Transcribe 3 | $0.004 / minute             | $0.24 per hour.                           |
+| Whisper 3 Large            | $0.00045 / minute           | $0.027 per hour.                          |
+| Whisper Large v3 Turbo     | $0.0002 / minute            | $0.012 per hour.                          |
+| Gemini Transcribe 1        | $1.25 / $7.50 per 1M tokens | Audio and text input / transcript output. |
+
+### Speech pricing
+
+Speech models charge for the characters of `input` (Unicode code points), shown **per 1M characters**, unless they are
+billed per token.
+
+| Model                     | Price                       | Notes                                                        |
+| ------------------------- | --------------------------- | ------------------------------------------------------------ |
+| Grok Voice TTS 1.0        | $15.00 / 1M characters      |                                                              |
+| Sonic 3                   | $65.00 / 1M characters      |                                                              |
+| Kokoro 82M                | $0.99 / 1M characters       |                                                              |
+| Voxtral TTS 3             | $13.00 / 1M characters      |                                                              |
+| Gemini 3.8 Flash TTS      | $0.50 / $9.00 per 1M tokens | Input text / audio output. Prices double on January 1, 2027. |
+| Gemini 3.8 Flash Lite TTS | $0.50 / $6.00 per 1M tokens | Input text / audio output. Prices double on January 1, 2027. |
 
 ### Embedding pricing
 
