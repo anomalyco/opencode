@@ -465,7 +465,7 @@ fn filtered(app: &App, p: &Pal, sid: &str, query: &str, _kinds: Rc<HashMap<Strin
     let keys = Rc::clone(&found);
     let sid_rows = sid.to_owned();
     let pal = *p;
-    let list = col().key("review-filter-rows").w_full().px(4.0).pb(8.0).growth(GrowthSpec::default()).role("listbox").virtual_rows_key_with(
+    let list = col().key("review-filter-rows").w_full().px(4.0).pb(8.0).growth(GrowthSpec::default()).role("listbox").label_static(opencode_i18n::t!("settings.timeline.row.turnDiffs.title")).virtual_rows_key_with(
         found.len(),
         LIST_ROW_H,
         move |_s: &App, i, emit| opencode_ui::virtual_key::emit_prefixed_key("rf:", &keys[i], emit),

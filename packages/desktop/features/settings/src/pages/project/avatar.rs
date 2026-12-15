@@ -53,7 +53,8 @@ fn tile(p: &Pal, letter: &str, v: usize, size: f32, font: f32) -> El {
         .fill(bg)
         .gradient(Color::WHITE.alpha(0x29 as f32 / 255.0), Color::WHITE.alpha(0.0))
         .box_shadow(Pal::ring_in(ring))
-        .center();
+        .center()
+        .a11y_hidden();
     if letter.is_empty() {
         return t;
     }

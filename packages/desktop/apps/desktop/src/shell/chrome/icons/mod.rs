@@ -61,7 +61,7 @@ pub fn session_avatar(s: &App, p: &Pal, project: Option<&Project>, name: &str, o
         let project = project.map(Into::into).unwrap_or_else(|| project_icon::Project::named(name));
         s.appearance_state.icons.unread_face(&palette(p), project)
     } else { badge(s, p, project, name) };
-    let mut avatar = el().key("badge").size(16.0, 16.0).child(face);
+    let mut avatar = el().key("badge").size(16.0, 16.0).a11y_hidden().child(face);
     if open {
         // `h-3 w-0.5 rounded-[2px] bg-v2-background-bg-layer-04`, 6 before the avatar, centred.
         avatar = avatar.child(el().key("open").absolute(-6.0, 2.0).size(2.0, 12.0).radius(2.0).fill(p.q.layer4));
