@@ -525,6 +525,14 @@ export const note = (current: Record, runCount: number, note: Note, now: number)
     ? { ...current, history: noted(current.history, note), updated: now }
     : undefined
 
+/** Replaces saved state, keeping the definition and schedule. */
+export const setState = (current: Record, state: Schema.Json, now: number): Record => ({
+  ...current,
+  state,
+  history: { ...current.history, failures: 0 },
+  updated: now,
+})
+
 /**
  * Applies an edit. Replacing the trigger starts the new one's schedule, and a finished automation runs again. Otherwise the schedule is kept, and a new or removed expiry restarts a finished watch, from
  * now, or a finished repeating timer, at its next slot.

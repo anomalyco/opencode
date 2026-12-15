@@ -112,7 +112,8 @@ export interface Interface {
   ) => Effect.Effect<Info, InvalidError | DisabledError | Session.NotFoundError | Permission.Error>
   /**
    * Changes an automation in place, keeping its id, owning session, run count and state, and authorizes the result
-   * as create does. A run already in progress finishes, and is recorded against the automation as edited.
+   * as create does. A state-only update does not reauthorize the unchanged definition. A run already in progress
+   * finishes, and is recorded against the automation as edited.
    */
   readonly update: (
     input: UpdateInput,
@@ -1487,6 +1488,21 @@ const layer = Layer.effect(
           return yield* new InvalidError({
             reason: `Update this automation from its owning session (${owner.id}) to approve the action or trigger`,
           })
+        const state = input.state
+        if (
+          state !== undefined &&
+          input.name === undefined &&
+          input.trigger === undefined &&
+          input.action === undefined &&
+          input.expires === undefined &&
+          input.timeout === undefined
+        ) {
+          // State is data for the approved action, not part of the definition, so writing it needs no reapproval.
+          const now = yield* Clock.currentTimeMillis
+          yield* apply(record.id, (current) => AutomationLifecycle.setState(current, state, now))
+          yield* doorbell.open
+          return info(yield* find(record.id))
+        }
         const prepared = yield* prepare(
           {
             sessionID: owner?.id,

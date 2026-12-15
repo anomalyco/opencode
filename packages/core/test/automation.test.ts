@@ -2653,6 +2653,53 @@ describe("Automation", () => {
       }),
     )
 
+    it.effect("skips reauthorization when an update changes only state", () =>
+      Effect.gen(function* () {
+        const automations = yield* setup()
+        agentRules = [
+          { action: "*", resource: "*", effect: "allow" },
+          { action: "read", resource: "*.env", effect: "ask" },
+          { action: "read", resource: "*.env.*", effect: "ask" },
+          { action: "read", resource: "*.env.example", effect: "allow" },
+        ]
+        const read = code(`const file = Bun.file("generated.png"); return { state: { size: file.size } }`)
+        const { asked, answerLoop } = yield* answerAsks
+        const automation = yield* automations.create(
+          { sessionID, name: "png", trigger: every("1 minute"), action: read, state: { step: 0 } },
+          invocation,
+        )
+        yield* Fiber.interrupt(answerLoop)
+        expect(asked.map((request) => request.action)).toEqual(["read"])
+        expect(asked[0]).toMatchObject({ resources: ["*", "*.env", "*.env.*"] })
+
+        // No person is present in the stateless HTTP case, but the state update still succeeds.
+        const updated = yield* automations
+          .update({ id: automation.id, state: { step: 1 } })
+          .pipe(Effect.provideService(Permission.Unattended, []))
+        expect(updated).toMatchObject({ state: { step: 1 }, runCount: 0 })
+        expect(updated.action).toEqual(automation.action)
+        expect(updated.trigger).toEqual(automation.trigger)
+
+        // A tool update changing only state does not ask again either.
+        const again = yield* answerAsks
+        const patched = yield* automations.update({ id: automation.id, state: { step: 2 } }, invocation)
+        yield* Fiber.interrupt(again.answerLoop)
+        expect(patched.state).toEqual({ step: 2 })
+        expect(again.asked).toEqual([])
+
+        // Changing the action still authorizes it, as create did.
+        const changed = yield* answerAsks
+        const next = code(`const file = Bun.file("generated.png"); return { state: { size: file.size, step: 3 } }`)
+        yield* automations.update({ id: automation.id, action: next }, invocation)
+        yield* Fiber.interrupt(changed.answerLoop)
+        expect(changed.asked.map((request) => request.action)).toEqual(["read"])
+        expect(yield* automations.get(automation.id)).toMatchObject({
+          action: { type: "code", code: next.code },
+          state: { step: 2 },
+        })
+      }),
+    )
+
     it.effect("extracts tools at creation, asks once without save, and runs unattended after", () =>
       Effect.gen(function* () {
         const automations = yield* setup()
@@ -2692,7 +2739,7 @@ describe("Automation", () => {
           _tag: "Automation.InvalidError",
           reason: `Update this automation from its owning session (${sessionID}) to approve the action or trigger`,
         })
-        // An update is authorized again, as create was.
+        // An action update is authorized again, as create was.
         const again = yield* answerAsks
         yield* automations.update({ id: automation.id, action: code(watchThread, { channel: "#dev" }) }, invocation)
         yield* Fiber.interrupt(again.answerLoop)
