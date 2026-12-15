@@ -505,7 +505,7 @@ pub(crate) fn sources_of<S: TimelineHost>(
     t: &Transcript,
     index: usize,
 ) -> Option<crate::sources_chip::Chip> {
-    (s.knobs().get(&crate::knobs::SOURCES_ENABLED) > 0.5)
+    s.sources_enabled()
         .then(|| crate::sources_chip::of(t, index))
         .flatten()
 }
