@@ -4184,6 +4184,45 @@ describe("SessionRunnerLLM", () => {
       "assistant",
     ])
   })
+
+  // Five short exchanges, estimated well under `keep`, that the provider counted at nearly 4,000 tokens, as when tool
+  // outputs are clipped in the text. Returns the `[User]` prompts kept beside the summary.
+  const keptPrompts = function* (s: Parameters<Parameters<typeof scenario>[1]>[0], keep: number) {
+    const compaction = yield* SessionCompaction.Service
+    yield* compaction.transform((editor) => editor.configure({ keep }))
+    const prompt = (index: number) => `Question ${index} ${"filler ".repeat(25)}`
+    for (let index = 1; index <= 4; index++) {
+      yield* s.llm.push(
+        index === 4 ? TestLLM.textWithUsage("Answer", `text-${index}`, 3_950) : TestLLM.text("Answer", `text-${index}`),
+      )
+      yield* s.runPrompt(prompt(index))
+    }
+
+    s.currentModel = compactModel
+    s.requests.length = 0
+    yield* s.llm.push(
+      TestLLM.text("## Objective\n- Preserve the task", "text-summary"),
+      TestLLM.textWithUsage("Continued", "text-final", 3_950),
+    )
+    yield* s.runPrompt(prompt(5))
+
+    expect(s.requests).toHaveLength(2)
+    const text = userTexts(s.requests[1])[0]
+    expect(text).toContain("<summary>\n## Objective\n- Preserve the task\n</summary>")
+    return [1, 2, 3, 4, 5].filter((index) => text.includes(`[User]: ${prompt(index)}`))
+  }
+
+  // Each exchange counts about 700 tokens, many times its text. A larger `keep` keeps at least as many exchanges, and
+  // at 500 even the newest one is over `keep` once scaled, yet it is still kept.
+  for (const [keep, expected] of [
+    [500, [5]],
+    [1_500, [4, 5]],
+    [3_000, [2, 3, 4, 5]],
+  ] satisfies ReadonlyArray<readonly [number, number[]]>)
+    scenario(`keeps the newest exchanges the provider's count fits in keep.tokens ${keep}`, function* (s) {
+      expect(yield* keptPrompts(s, keep)).toEqual(expected)
+    })
+
   scenario("automatically persists native windows, retains earlier users, and waits for fresh usage", function* (s) {
     s.currentModel = openai().model("native")
     modelLimits.set("native", { context: 11_000, output: 1_000 })
