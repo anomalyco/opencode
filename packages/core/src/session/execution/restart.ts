@@ -15,6 +15,7 @@ import { FileAccess } from "../../file-access.js"
 import { Flag } from "../../flag.js"
 import { Instance } from "../../instance/service.js"
 import { Job } from "../../job.js"
+import { JobTable } from "../../job/sql.js"
 import { Permission } from "../../permission.js"
 import { Plugin } from "../../plugin.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
@@ -138,6 +139,18 @@ export const layer = (options?: Options) =>
           instances.provide(session),
           Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.succeed(false)),
         )
+      })
+
+      // The sweep runs while the server already accepts requests, so a cancel can delete a pending
+      // background row after it was snapshotted. Re-read the row before acting on that snapshot.
+      const stillPending = Effect.fnUntraced(function* (background: Job.Background) {
+        const row = yield* db
+          .select({ status: JobTable.status })
+          .from(JobTable)
+          .where(eq(JobTable.notification_id, background.notificationID))
+          .get()
+          .pipe(Effect.orDie)
+        return row?.status === background.status
       })
 
       const prepareResume = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
@@ -980,6 +993,13 @@ export const layer = (options?: Options) =>
         )
       })
 
+      const recoverableSubagent = Effect.fnUntraced(function* (
+        background: Job.Background,
+        childSessionID: SessionSchema.ID,
+      ) {
+        return !CodeModeAgents.isStopping(childSessionID) && (yield* stillPending(background))
+      })
+
       const recoverSubagent = Effect.fnUntraced(function* (
         background: Job.Background,
         recovery: Extract<Job.Recovery, { kind: "subagent" }>,
@@ -987,9 +1007,10 @@ export const layer = (options?: Options) =>
       ): Effect.fn.Return<boolean> {
         const child = yield* store.get(recovery.childSessionID)
         if (!child || child.parentID !== recovery.parentSessionID || !(yield* store.get(recovery.parentSessionID))) {
-          yield* jobs.completeBackground(background.notificationID)
+          if (yield* stillPending(background)) yield* jobs.completeBackground(background.notificationID)
           return false
         }
+        if (!(yield* recoverableSubagent(background, recovery.childSessionID))) return false
 
         if (background.status !== "running") {
           // Replay the settled report using the work captured with it.
@@ -998,13 +1019,15 @@ export const layer = (options?: Options) =>
         }
 
         if (yield* execution.isActive(recovery.childSessionID)) return false
+        if (!(yield* recoverableSubagent(background, recovery.childSessionID))) return false
         // prepareResume publishes Execution.Failed directly on the bus outside the
         // coordinator, so the settle hook never reports an exhausted child.
         if (!(yield* prepareResume(recovery.childSessionID))) {
-          yield* deliverSubagentSafe(notices, background.notificationID, recovery, {
-            status: "error",
-            error: RESUME_EXHAUSTED.message,
-          })
+          if (yield* recoverableSubagent(background, recovery.childSessionID))
+            yield* deliverSubagentSafe(notices, background.notificationID, recovery, {
+              status: "error",
+              error: RESUME_EXHAUSTED.message,
+            })
           return false
         }
         // Defer the start until every suspended session has counted its attempt; a fast
@@ -1167,6 +1190,7 @@ export const layer = (options?: Options) =>
               Effect.fnUntraced(function* (background) {
                 const recovery = background.recovery
                 if (recovery.kind !== "codemode") return
+                if (!(yield* stillPending(background)) || CodeModeAgents.isStopping(recovery.sessionID)) return
                 if (!(yield* recoverable(background))) {
                   // This process already runs the job, so its watcher owns the notice, but the script still waits on
                   // the commands its call started. Its part is completed, so protect those shells by the call's ID.
@@ -1249,6 +1273,7 @@ export const layer = (options?: Options) =>
           // its script was interrupted: the notice would wake it for a turn nobody waits on, so only its part is
           // settled, which the next boot cannot report again.
           for (const background of deadPending) {
+            if (!(yield* stillPending(background))) continue
             const recovery = background.recovery
             if (recovery.kind === "codemode") {
               // The worker's script job names the run its saved call left behind, even when the call's part was
@@ -1289,6 +1314,7 @@ export const layer = (options?: Options) =>
             Effect.fnUntraced(function* (background) {
               const recovery = background.recovery
               if (recovery.kind === "subagent" || recovery.kind === "codemode") return
+              if (!(yield* stillPending(background)) || CodeModeAgents.isStopping(recovery.sessionID)) return
               if (!(yield* recoverable(background))) return
               if (recovery.kind === "shell") return yield* recoverShellJob(background, recovery, notices, reattached)
               if (recovery.kind === "video") return yield* recoverVideoJob(background, recovery, notices)
@@ -1338,8 +1364,10 @@ export const layer = (options?: Options) =>
           // so a kept child's call is settled before its parent's wait resumes that child.
           yield* Effect.forEach(
             [...resumableScripts].reverse(),
-            (script) =>
-              CodeModeJob.resume({
+            Effect.fnUntraced(function* (script) {
+              if (CodeModeAgents.isStopping(script.sessionID)) return
+              if (pendingIDs.has(script.background.id) && !(yield* stillPending(script.background))) return
+              yield* CodeModeJob.resume({
                 jobs,
                 notices,
                 output: script.output,
@@ -1351,7 +1379,8 @@ export const layer = (options?: Options) =>
                 execute: script.execute,
                 started: script.started,
                 repl,
-              }),
+              })
+            }),
             { discard: true },
           )
           const resumable: ResumableSubagent[] = []
@@ -1402,6 +1431,7 @@ export const layer = (options?: Options) =>
           yield* Effect.forEach(
             resumable,
             Effect.fnUntraced(function* ({ background, recovery }) {
+              if (!(yield* recoverableSubagent(background, recovery.childSessionID))) return
               yield* SubagentJob.start(jobs, execution, recovery, {
                 notificationID: background.notificationID,
                 continued: true,
