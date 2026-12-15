@@ -386,7 +386,9 @@ describe("Config", () => {
               ])
               expect(Config.latest(entries, "shell")).toBe("system")
               expect(Config.latest(entries, "username")).toBe("system-user")
-              expect(ManagedPolicy.decision(ManagedPolicy.statements(entries), "tool.use", "shell:ls")).toBe("deny")
+              const policy = ManagedPolicy.match(ManagedPolicy.statements(entries), "tool.use", "shell:ls")
+              expect(policy?.effect).toBe("deny")
+              expect(policy?.origin).toEqual({ source: "organization" })
             }).pipe(
               Effect.provide(
                 testLayer(project, global, project, undefined, undefined, emptyCredentialNode, emptyWellknownNode, {

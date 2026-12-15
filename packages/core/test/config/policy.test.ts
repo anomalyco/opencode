@@ -200,6 +200,21 @@ describe("ConfigPolicyPlugin.Plugin", () => {
     }),
   )
 
+  it.effect("a shared sign-in remains usable when only one of its providers is denied", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Provider.Service
+      yield* catalog.transform((editor) => {
+        for (const id of ["first", "second"])
+          editor.update(Provider.ID.make(id), (provider) => {
+            provider.integrationID = Integration.ID.make("shared")
+          })
+      })
+      yield* addPlugin([organizationPolicy([provider("deny", "first")])])
+      expect((yield* catalog.all()).map((item) => item.id)).toEqual([Provider.ID.make("second")])
+      expect((yield* catalog.disabledIntegrations()).has("shared")).toBe(false)
+    }),
+  )
+
   it.effect("prevents project policy from overriding user-global policy", () =>
     Effect.gen(function* () {
       const catalog = yield* Provider.Service
@@ -333,10 +348,12 @@ describe("ConfigPolicyPlugin.Plugin", () => {
       yield* test.integration?.(opencode, organizationPolicy([provider("deny", "openai")])) ?? Effect.void
       yield* bus.publish(Event.Updated, {})
       yield* waitUntil(catalog.get(Provider.ID.openai).pipe(Effect.map((provider) => provider === undefined)))
+      expect((yield* catalog.disabledIntegrations()).get("openai")).toEqual({ source: "organization" })
 
       yield* test.integration?.(opencode, undefined) ?? Effect.void
       yield* bus.publish(Event.Updated, {})
       yield* waitUntil(catalog.get(Provider.ID.openai).pipe(Effect.map((provider) => provider !== undefined)))
+      expect((yield* catalog.disabledIntegrations()).has("openai")).toBe(false)
     }).pipe(Effect.provide(Config.testLayer())),
   )
 })
@@ -396,11 +413,13 @@ describe("integration policy", () => {
       yield* credentials.create({ integrationID: Integration.ID.make("opencode"), value: consoleCredential(orgID) })
       yield* waitUntil(available().pipe(Effect.map((ids) => ids.length > 0)))
       expect(yield* available()).toEqual(["acme-gateway", "opencode"])
+      expect((yield* catalog.disabledIntegrations()).has("opencode")).toBe(false)
       expect(yield* searches()).toEqual(["opencode"])
 
       // Switching back to the personal account revokes it again.
       yield* credentials.activate(personal.id)
       yield* waitUntil(available().pipe(Effect.map((ids) => ids.length === 0)))
+      expect((yield* catalog.disabledIntegrations()).has("opencode")).toBe(true)
       expect(yield* searches()).toEqual([])
     }).pipe(Effect.provide(Config.testLayer([lockdown()]))),
   )

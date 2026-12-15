@@ -38,6 +38,7 @@ export type Result =
   | {
       readonly type: "normalized"
       readonly encoded: Readonly<Record<string, unknown>>
+      readonly policyKeys?: readonly string[]
       readonly diagnostics: readonly Diagnostic[]
     }
   | { readonly type: "rejected"; readonly diagnostics: readonly Diagnostic[] }
@@ -214,7 +215,7 @@ export function normalize(input: unknown): Result {
   normalizeSkills(input, encoded, diagnostics)
   normalizeMcp(input, encoded, diagnostics)
   normalizeCompaction(input, encoded, diagnostics)
-  normalizePolicies(input, encoded, diagnostics)
+  const policyKeys = normalizePolicies(input, encoded, diagnostics)
   normalizeExperimental(input, encoded, diagnostics)
   normalizeWatcher(input, encoded, diagnostics)
   normalizeSelection("formatter", input, encoded, diagnostics)
@@ -251,7 +252,7 @@ export function normalize(input: unknown): Result {
   const instructions = decodeList(input.instructions, Schema.String, ["instructions"], diagnostics, decodeEncoded)
   if (instructions.length || Array.isArray(input.instructions)) encoded.instructions = instructions
 
-  return { type: "normalized", encoded, diagnostics }
+  return { type: "normalized", encoded, diagnostics, ...(policyKeys.length ? { policyKeys } : {}) }
 }
 
 function normalizeSkills(input: Record<string, unknown>, encoded: Record<string, unknown>, diagnostics: Diagnostic[]) {
@@ -465,6 +466,7 @@ function normalizePolicies(
       })),
     )
   }
+  const keys = generated.map(() => "enabled_providers")
   const disabled = decodeProviderList(input, "disabled_providers", diagnostics)
   generated.push(
     ...disabled.values.map((resource) => ({
@@ -491,6 +493,13 @@ function normalizePolicies(
     (isRecord(input.experimental) && Array.isArray(input.experimental.policies))
   )
     encoded.policies = [...generated, ...experimental, ...native]
+  // Keep the original setting for each accepted statement, in the same order as the canonical policies.
+  return [
+    ...keys,
+    ...disabled.values.map(() => "disabled_providers"),
+    ...experimental.map(() => "experimental.policies"),
+    ...native.map(() => "policies"),
+  ]
 }
 
 function normalizeExperimental(

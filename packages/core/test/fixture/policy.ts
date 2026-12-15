@@ -8,8 +8,9 @@ import { Info } from "@opencode/schema/config"
 import { ConfigPolicy } from "@opencode/schema/config/policy"
 import { ID } from "@opencode/schema/event"
 import { Credential } from "@opencode/core/credential"
+import { Provider } from "@opencode/core/provider"
 import { WebSearch } from "@opencode/core/websearch"
-import { Effect, Schema, Stream } from "effect"
+import { Effect, Layer, Schema, Stream } from "effect"
 import { host } from "../plugin/host"
 
 /** A connected organization's policy as the OpenCode Console delivers it: an integration config document. */
@@ -44,12 +45,6 @@ export const registerIntegrationPolicy = Effect.fn(function* (input: {
             Stream.map(() => ({ id: ID.create(), created: Date.now(), type: "config.updated" as const, data: {} })),
           ),
       },
-      provider: {
-        list: () => Effect.die("unused provider.list"),
-        get: () => Effect.die("unused provider.get"),
-        transform: () => Effect.succeed({ dispose: Effect.void }),
-        reload: () => Effect.void,
-      },
       mcp: {
         list: () => Effect.die("unused mcp.list"),
         transform: (callback) => input.mcp?.transform(callback) ?? Effect.succeed({ dispose: Effect.void }),
@@ -69,6 +64,12 @@ export const registerIntegrationPolicy = Effect.fn(function* (input: {
       },
     }),
   ).pipe(
+    Effect.provide(
+      Layer.mock(Provider.Service, {
+        transform: () => Effect.succeed({ dispose: Effect.void }),
+        reload: () => Effect.void,
+      }),
+    ),
     Effect.provideService(
       Credential.Service,
       Credential.Service.of({

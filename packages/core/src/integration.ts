@@ -56,6 +56,7 @@ export type Method = Integration.Method
 
 export const Info = Integration.Info
 export type Info = Integration.Info
+export type ModelsDisabled = Integration.ModelsDisabled
 
 export type OAuthAuthorization = {
   readonly url: string

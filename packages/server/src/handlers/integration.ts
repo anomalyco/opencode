@@ -1,4 +1,5 @@
 import { Integration } from "@opencode/core/integration"
+import { Provider } from "@opencode/core/provider"
 import { Effect } from "effect"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
 import { Api } from "../api"
@@ -22,6 +23,11 @@ const statements = Effect.fnUntraced(function* () {
 // managed policy withholding the documents of denied integrations.
 const isMcp = (integration: { readonly metadata?: { readonly source?: unknown } } | undefined) =>
   integration?.metadata?.source === "mcp"
+
+function withPolicy(integration: Integration.Info, modelsDisabled?: Integration.ModelsDisabled) {
+  if (!modelsDisabled || isMcp(integration)) return integration
+  return { ...integration, experimental: { ...integration.experimental, modelsDisabled } }
+}
 
 // `integration.connect` decides which integrations are listed and can be connected. Credential creation shares it.
 export const requireConnectable = Effect.fnUntraced(function* (integrationID: Integration.ID) {
@@ -55,16 +61,20 @@ export const IntegrationHandler = HttpApiBuilder.group(Api, "server.integration"
         Effect.fnUntraced(function* () {
           const service = yield* Integration.Service
           const current = yield* statements()
+          const providers = yield* Provider.Service
+          const disabled = yield* providers.disabledIntegrations()
           return yield* response(
             service
               .list()
               .pipe(
                 Effect.map((integrations) =>
-                  integrations.filter(
-                    (integration) =>
-                      isMcp(integration) ||
-                      ManagedPolicy.decision(current, "integration.connect", integration.id) !== "deny",
-                  ),
+                  integrations
+                    .filter(
+                      (integration) =>
+                        isMcp(integration) ||
+                        ManagedPolicy.decision(current, "integration.connect", integration.id) !== "deny",
+                    )
+                    .map((integration) => withPolicy(integration, disabled.get(integration.id))),
                 ),
               ),
           )
@@ -80,7 +90,12 @@ export const IntegrationHandler = HttpApiBuilder.group(Api, "server.integration"
               integrationID: ctx.params.integrationID,
               message: `Integration not found: ${ctx.params.integrationID}`,
             })
-          return yield* response(Effect.succeed(integration))
+          const providers = yield* Provider.Service
+          const visible = ManagedPolicy.decision(yield* statements(), "integration.connect", integration.id) !== "deny"
+          const disabled = yield* providers.disabledIntegrations()
+          return yield* response(
+            Effect.succeed(visible ? withPolicy(integration, disabled.get(integration.id)) : integration),
+          )
         }),
       )
       .handle(
