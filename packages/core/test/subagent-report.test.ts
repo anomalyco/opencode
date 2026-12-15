@@ -1174,6 +1174,7 @@ describe("SubagentReport under subagent_join", () => {
         jobs,
         inbox,
         wake: () => Effect.void,
+        draining: Effect.succeed(new Set()),
         active: Effect.succeed(new Set()),
         isActive: () => Effect.succeed(false),
         subagentJoinEnabled: () => Effect.succeed(true),
@@ -1233,6 +1234,7 @@ describe("SubagentReport under subagent_join", () => {
         },
         inbox,
         wake: () => Effect.void,
+        draining: Effect.succeed(new Set()),
         active: Effect.succeed(new Set()),
         isActive: () => Effect.succeed(false),
         subagentJoinEnabled: () => Effect.succeed(true),
@@ -1367,7 +1369,7 @@ describe("SubagentReport outbox", () => {
         store,
         jobs,
         inbox,
-        active: Effect.succeed(new Set([grandchild])),
+        draining: Effect.succeed(new Set([grandchild])),
         isActive: () => Effect.succeed(false),
         wake: (sessionID) => Effect.sync(() => void wakes.push(sessionID)),
       })
@@ -1464,7 +1466,7 @@ describe("SubagentReport outbox", () => {
         store,
         jobs,
         inbox,
-        active: Effect.succeed(new Set()),
+        draining: Effect.succeed(new Set()),
         isActive: () => Effect.succeed(false),
         wake: () => Effect.void,
       })

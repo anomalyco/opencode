@@ -1,9 +1,10 @@
 export * as SessionExecution from "./execution.js"
 
-import { Cause, Clock, Context, Effect, Exit, Layer } from "effect"
+import { Cause, Clock, Context, Effect, Exit, Layer, Option } from "effect"
 import { Bus } from "../bus.js"
 import { CodeModeJob } from "../codemode/job.js"
 import { Database } from "../database/database.js"
+import { Flag } from "../flag.js"
 import { Job } from "../job.js"
 import { Instance } from "../instance/service.js"
 import { SessionBackground } from "./background.js"
@@ -117,6 +118,9 @@ export const layer = Layer.effect(
       jobs,
       inbox,
       wake,
+      draining: Effect.suspend<ReadonlySet<SessionSchema.ID>, never, never>(() =>
+        holder.coordinator ? holder.coordinator.draining : Effect.succeed(new Set<SessionSchema.ID>()),
+      ),
       active: Effect.suspend<ReadonlySet<SessionSchema.ID>, never, never>(() =>
         holder.coordinator ? holder.coordinator.activeNonStopping : Effect.succeed(new Set<SessionSchema.ID>()),
       ),
@@ -157,15 +161,22 @@ export const layer = Layer.effect(
     ): Effect.fn.Return<void, SessionRunner.RunError> {
       const session = yield* store.get(sessionID)
       if (!session) return yield* Effect.die(new Error(`Session not found: ${sessionID}`))
-      const result = yield* SessionRunner.Service.use((runner) =>
-        runner.drain({
-          sessionID,
-          at,
-          promotable,
-          interruption: () => interruption(sessionID),
-          stopReason: (reason) => stop(sessionID, reason),
-        }),
-      ).pipe(
+      const result = yield* Effect.gen(function* () {
+        const subagentJoin = Option.match(yield* Effect.serviceOption(Flag.Service), {
+          onNone: () => false,
+          onSome: (flags) => flags.current().subagent_join.enabled,
+        })
+        subagentReport.setJoin(sessionID, subagentJoin)
+        return yield* SessionRunner.Service.use((runner) =>
+          runner.drain({
+            sessionID,
+            at,
+            promotable,
+            interruption: () => interruption(sessionID),
+            stopReason: (reason) => stop(sessionID, reason),
+          }),
+        )
+      }).pipe(
         Effect.provideServiceEffect(CodeModeJob.Current, background),
         instances.provide(session),
         Effect.tapCause((cause) =>
