@@ -379,8 +379,10 @@ impl Tui {
         crate::tabs::sync(self, changes, statuses);
         crate::frame::sync(self);
         crate::frame::observe_markers(self, changes);
-        // The status records read the sessions' titles and families, their status and inbox, and what waits on the user.
-        if changes.any(Touched::INFO | Touched::STATUS | Touched::PENDING | Touched::PERMISSIONS | Touched::FORMS) {
+        // Reports depend on the session family, active work, input requests and unread results.
+        if changes.any(
+            Touched::INFO | Touched::STATUS | Touched::PENDING | Touched::PERMISSIONS | Touched::FORMS | Touched::JOBS,
+        ) {
             crate::features::attention::program_status::sync(self);
         }
     }

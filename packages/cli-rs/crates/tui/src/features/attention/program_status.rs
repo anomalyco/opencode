@@ -3,6 +3,7 @@
 use std::sync::LazyLock;
 
 use indexmap::IndexMap;
+use opencode_api::generated::SessionInfoOutcome;
 use opentui::native::{ProgramKind, ProgramState, ProgramStatus};
 use regex::Regex;
 
@@ -22,6 +23,8 @@ pub struct Pending {
 #[derive(Clone, Debug, PartialEq)]
 pub enum PendingState {
     Working,
+    Done,
+    Error,
     Blocked { kind: ProgramKind, message: String },
 }
 
@@ -89,6 +92,7 @@ fn pending(tui: &Tui) -> Vec<Pending> {
                     PendingState::Blocked { kind: ProgramKind::Question, message: "Input needs response".to_owned() }
                 }
                 None if status.busy => PendingState::Working,
+                None if status.unread.is_some() => unread_result(tui, &id)?,
                 None => return None,
             };
             Some(Pending { title: title(tui, &id), id, state })
@@ -101,6 +105,27 @@ fn title(tui: &Tui, id: &str) -> Option<String> {
     tui.data.read(|state| {
         let info = state.session(&SessionID(id.to_owned()))?;
         Some(info.title.clone().unwrap_or_else(|| crate::dialogs::session_list::title(info)))
+    })
+}
+
+/// A running job can wake its owner again. An interrupted session is idle, not a completed result.
+fn unread_result(tui: &Tui, id: &str) -> Option<PendingState> {
+    if !tui.settings.experiment("terminal-results")
+        || (!tui.tabs.blurred() && tui.tabs.current(tui).as_deref() == Some(id))
+    {
+        return None;
+    }
+    tui.data.read(|state| {
+        let id = SessionID(id.to_owned());
+        let outcome = state.session(&id)?.outcome.as_ref()?;
+        if !state.jobs(&id).is_empty() {
+            return None;
+        }
+        match outcome {
+            SessionInfoOutcome::Succeeded => Some(PendingState::Done),
+            SessionInfoOutcome::Failed => Some(PendingState::Error),
+            SessionInfoOutcome::Interrupted | SessionInfoOutcome::Unknown(_) => None,
+        }
     })
 }
 
@@ -143,7 +168,6 @@ pub fn reports(sessions: &[Pending]) -> IndexMap<String, Record> {
 fn root(sessions: &[Pending]) -> Record {
     let blocked: Vec<&Pending> =
         sessions.iter().filter(|session| matches!(session.state, PendingState::Blocked { .. })).collect();
-    let working = sessions.len() - blocked.len();
     let summary = |state, message: String| Record {
         state,
         id: ROOT.to_owned(),
@@ -151,30 +175,41 @@ fn root(sessions: &[Pending]) -> Record {
         title: None,
         message: Some(message),
     };
-    match (blocked.as_slice(), working) {
-        ([one], _) => record(one, ROOT),
-        ([first, ..], _) => {
+    match blocked.as_slice() {
+        [one] => return record(one, ROOT),
+        [first, ..] => {
             let kind = |session: &Pending| match session.state {
                 PendingState::Blocked { kind, .. } => Some(kind),
-                PendingState::Working => None,
+                _ => None,
             };
             let same = blocked.iter().all(|session| kind(session) == kind(first));
-            summary(
+            return summary(
                 ProgramState::Blocked(kind(first).filter(|_| same)),
                 format!("{} sessions need input", blocked.len()),
-            )
+            );
         }
-        ([], 1) => record(&sessions[0], ROOT),
-        ([], 0) => {
-            Record { state: ProgramState::Idle, id: ROOT.to_owned(), app: Some(APP), title: None, message: None }
-        }
-        ([], count) => summary(ProgramState::Working, format!("{count} sessions working")),
+        [] => {}
     }
+    for (state, label) in
+        [(PendingState::Working, "working"), (PendingState::Error, "failed"), (PendingState::Done, "done")]
+    {
+        let mut matching = sessions.iter().filter(|s| s.state == state);
+        let Some(first) = matching.next() else { continue };
+        let count = 1 + matching.count();
+        let report = record(first, ROOT);
+        if count == 1 {
+            return report;
+        }
+        return summary(report.state, format!("{count} sessions {label}"));
+    }
+    Record { state: ProgramState::Idle, id: ROOT.to_owned(), app: Some(APP), title: None, message: None }
 }
 
 fn record(session: &Pending, id: &str) -> Record {
     let (state, message) = match &session.state {
         PendingState::Working => (ProgramState::Working, None),
+        PendingState::Done => (ProgramState::Done, None),
+        PendingState::Error => (ProgramState::Error, None),
         PendingState::Blocked { kind, message } => (ProgramState::Blocked(Some(*kind)), clip(Some(message), 2048)),
     };
     Record { state, id: id.to_owned(), app: Some(APP), title: clip(session.title.as_deref(), 192), message }
@@ -262,6 +297,18 @@ mod tests {
         for (sessions, expected) in table {
             assert_eq!(summary(&sessions), expected, "{sessions:?}");
         }
+    }
+
+    #[test]
+    fn work_precedes_unread_results_and_errors_precede_successes() {
+        let done = Pending { state: PendingState::Done, ..working("ses_a", "Build") };
+        let failed = Pending { state: PendingState::Error, ..working("ses_b", "Lint") };
+        let all = reports(&[done.clone(), failed.clone(), working("ses_c", "Test")]);
+        assert_eq!(all[ROOT].state, ProgramState::Working);
+        assert_eq!(all[ROOT].title.as_deref(), Some("Test"));
+        assert_eq!(all["ses_a"].state, ProgramState::Done);
+        assert_eq!(all["ses_b"].state, ProgramState::Error);
+        assert_eq!(summary(&[done, failed]).0, ProgramState::Error);
     }
 
     #[test]

@@ -206,7 +206,13 @@ export const { use: useSessionTabs, provider: SessionTabsProvider } = createSimp
               },
             ]
           if (session.busy) return [{ id: sessionID, title: title(sessionID), state: "working" }]
-          return []
+          if (!config.experimental?.["terminal-results"] || !session.unread) return []
+          // Reading the visible session should not flash a badge while session.view is in flight.
+          if (sessionID === current() && focused() !== false) return []
+          const outcome = data.session.get(sessionID)?.outcome
+          if (outcome !== "succeeded" && outcome !== "failed") return []
+          if (data.job.list(sessionID).length) return []
+          return [{ id: sessionID, title: title(sessionID), state: outcome === "failed" ? "error" : "done" }]
         })
       },
     })
