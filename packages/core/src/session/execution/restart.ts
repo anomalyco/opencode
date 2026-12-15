@@ -1125,8 +1125,7 @@ export const layer = (options?: Options) =>
           for (const background of pending) {
             if (background.status !== "running" || background.recovery.kind !== "subagent") continue
             const childID = background.recovery.childSessionID
-            if (!suspendedClaims.has(childID)) continue
-            if (!(yield* subagentJoinFor(childID))) continue
+            if (!suspendedClaims.has(childID) && (yield* subagentJoinFor(childID))) continue
             children.add(childID)
           }
           yield* store.releaseOrphanedChildClaims()
