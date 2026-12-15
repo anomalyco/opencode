@@ -88,7 +88,7 @@ describe("cross-session tools", () => {
     }),
   )
 
-  it.effect("prompt delivers to the caller itself but refuses a subagent", () =>
+  it.effect("prompt delivers to the caller itself and to a subagent", () =>
     Effect.gen(function* () {
       const { root, child, run } = yield* setup
       const db = (yield* Database.Service).db
@@ -100,7 +100,7 @@ describe("cross-session tools", () => {
       expect(yield* SessionInbox.list(db, caller.id)).toMatchObject([
         { payload: { metadata: { [CrossSessionTools.originKey]: { sessionID: caller.id } } } },
       ])
-      expect(yield* prompt(subagent.id)).toContain(`Session ${subagent.id} is a subagent.`)
+      expect(JSON.parse(yield* prompt(subagent.id))).toEqual({ delivered: true })
     }),
   )
 

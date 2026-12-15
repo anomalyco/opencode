@@ -138,10 +138,6 @@ export const Plugin = {
             Effect.gen(function* () {
               const from = yield* caller(context.sessionID)
               const target = yield* sessions.get(input.sessionID)
-              if (target.parentID !== undefined)
-                return yield* new ToolFailure({
-                  message: `Session ${target.id} is a subagent. Send it follow-ups with the subagent tool instead.`,
-                })
               yield* sessions.prompt({
                 sessionID: target.id,
                 text: input.text,
