@@ -2,7 +2,7 @@
 
 use rune::{Cx, El, TextStyle, Transition, Tx, icon, row, text};
 use session_view::composer::composer_fill;
-use session_view::palette::Pal;
+use session_view::palette::{Elevate as _, Pal};
 
 use super::{OUTLINE_QUOTE, QuoteHost, add, comment};
 
@@ -161,9 +161,7 @@ fn bar_frame_shell(p: &Pal, truncated: bool, button: El) -> El {
         .radius(8.0)
         .fill(composer_fill(p))
         // --v2-elevation-raised.
-        .box_shadow(Pal::ring_out(p.ring))
-        .shadow(2.0, 4.0, p.shadow_far)
-        .shadow(1.0, 2.0, p.shadow)
+        .elevate(p.raised)
         // It comes, goes and moves at once.
         .transition(Transition::none())
         .motion(rune::Spring::NONE)
