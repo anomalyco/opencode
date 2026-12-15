@@ -268,9 +268,45 @@ pub(super) fn is_color_span_eligible(
     true
 }
 
+/// Builds a single color-span-eligible diff line without allocating a `String` on untabbed lines
+/// (~99% of source lines): borrows `raw` directly into `text` and skips span allocation when
+/// `highlights` is empty. Tabbed lines delegate to [`push_expanded_color_spans`] so tab expansion
+/// and byte-offset shifting stay in one place.
+pub(super) fn single_line_color_text(
+    raw: &str,
+    highlights: DiffLineHighlights<'_>,
+    theme: &SyntaxTheme,
+) -> El {
+    if !raw.contains('\t') {
+        let t = text(raw);
+        if highlights.is_empty() {
+            return t;
+        }
+        let spans: Rc<[ColorSpan]> = highlights
+            .iter()
+            .filter_map(|(start, end, paint)| {
+                (start < end).then(|| ColorSpan::new(start as u32, end as u32, theme.paint(paint)))
+            })
+            .collect();
+        return if spans.is_empty() {
+            t
+        } else {
+            t.color_spans_shared(spans)
+        };
+    }
+    let mut shown = String::with_capacity(raw.len() + super::INLINE_TABS);
+    let mut cspans = Vec::with_capacity(highlights.len());
+    push_expanded_color_spans(raw, highlights, theme, &mut shown, &mut cspans);
+    if cspans.is_empty() {
+        text(shown)
+    } else {
+        text(shown).color_spans_shared(Rc::from(cspans))
+    }
+}
+
 /// Appends tab-expanded `raw` into `out_text` and pushes shifted compact [`ColorSpan`]s for
 /// `highlights` directly into `out_spans` with zero intermediate per-line allocations.
-pub(super) fn push_expanded_color_spans(
+fn push_expanded_color_spans(
     raw: &str,
     highlights: DiffLineHighlights<'_>,
     theme: &SyntaxTheme,

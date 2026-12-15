@@ -319,7 +319,7 @@ fn file_card(p: &Pal, f: &FileComment, active: bool, wide: bool) -> El {
         .center_y()
         .min_w(0.0)
         .child(icon(rune_theme_opencode::file_icons::file(&f.path), 12.0))
-        .child(text(format!("{}{}", filename_truncated(&f.path, 14), f.lines_label())).font(CARD_SUBTITLE).color(p.muted).truncate());
+        .child(rune::el::text_fmt(format_args!("{}{}", filename_truncated(&f.path, 14), f.lines_label())).font(CARD_SUBTITLE).color(p.muted).truncate());
     comment_card_frame(p, active, wide, title, subtitle).help(f.comment.clone()).help_above()
 }
 
