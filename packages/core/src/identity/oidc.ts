@@ -189,7 +189,11 @@ export const refresh = (identity: ConfigIdentity.Oidc, current: Credential.OAuth
           ? new RefreshRejected({ message: error.message })
           : toError(error),
     })
-    return yield* toCredential({ methodID: current.methodID, identity, tokens, previous: current })
+    const renewed = yield* toCredential({ methodID: current.methodID, identity, tokens, previous: current })
+    // Without a valid ID token the credential can't be sent, and only a new sign-in brings one.
+    if (identity.token === "id" && !renewed.metadata?.idToken)
+      return yield* new RefreshRejected({ message: "The identity provider returned no ID token" })
+    return renewed
   })
 
 const fetchLike = Effect.gen(function* () {

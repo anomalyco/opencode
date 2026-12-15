@@ -1,6 +1,7 @@
 import { describe, expect } from "bun:test"
 import path from "node:path"
 import { Document, Info } from "@opencode/schema/config"
+import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
 import { ConfigIdentityPlugin } from "@opencode/core/config/plugin/identity"
 import { ConfigProviderPlugin } from "@opencode/core/config/plugin/provider"
@@ -539,13 +540,24 @@ describe("Identity", () => {
       yield* configure(oidc(idp.issuer, { token: "id" }))
       const identities = yield* Identity.Service
 
+      const bus = yield* Bus.Service
+      const updated = new Array<string>()
+
       idp.state.idExpiresIn = -10
       idp.state.idOnRefresh = false
       yield* signIn()
-      expect(yield* failure(identities.token("acme"))).toContain(
-        "The identity provider returned no ID token. Sign in to Acme SSO in /connect.",
-      )
+      yield* bus.listen((event) => Effect.sync(() => event.type === "credential.updated" && updated.push(event.type)))
+      expect(yield* failure(identities.token("acme"))).toContain("The sign-in expired. Sign in to Acme SSO in /connect.")
       expect(idp.state.tokens.at(-1)?.get("grant_type")).toBe("refresh_token")
+      // Clients that are already open learn of the new status.
+      expect(updated).toEqual(["credential.updated"])
+      // The connection shows as needing a new sign-in, which replaces it.
+      expect(yield* connections(acmeAI)).toMatchObject([
+        { status: { status: "needs_auth", message: "The sign-in expired" } },
+      ])
+      idp.state.idExpiresIn = 600
+      yield* signIn()
+      expect((yield* connections(acmeAI))[0]).not.toHaveProperty("status")
     }),
   )
 

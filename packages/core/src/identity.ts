@@ -8,6 +8,7 @@ import { ConfigIdentity } from "@opencode/schema/config/identity"
 import { Clock, Context, Duration, Effect, Layer, Option, Predicate, Schema } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { ChildProcess } from "effect/process"
+import { Bus } from "./bus.js"
 import { Config } from "./config.js"
 import { ConfigIntegration } from "./config/integration.js"
 import { Credential } from "./credential.js"
@@ -199,6 +200,7 @@ const layer = Layer.effect(
   Effect.gen(function* () {
     const config = yield* Config.Service
     const credentials = yield* Credential.Service
+    const bus = yield* Bus.Service
     const processes = yield* AppProcess.Service
     const fetch = yield* FetchHttpClient.Fetch
     const locks = KeyedMutex.makeUnsafe<string>()
@@ -240,6 +242,16 @@ const layer = Layer.effect(
                   ),
               })
               .pipe(
+                // A refresh's new value isn't published, but an invalidated sign-in changes the connection's status.
+                Effect.tap((current) =>
+                  current?.metadata?.rejected === true && saved.value.metadata?.rejected !== true
+                    ? bus.publish(
+                        Credential.Event.Updated,
+                        { integrationID: saved.integrationID, credentialID: saved.id },
+                        { global: true },
+                      )
+                    : Effect.void,
+                ),
                 Effect.mapError(
                   (error) =>
                     new TokenError({
@@ -338,5 +350,5 @@ function parseOutput(stdout: string) {
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Config.node, Credential.node, AppProcess.node, httpFetch],
+  deps: [Config.node, Credential.node, Bus.node, AppProcess.node, httpFetch],
 })
