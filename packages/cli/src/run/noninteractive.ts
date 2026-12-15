@@ -201,11 +201,9 @@ export async function runNonInteractivePrompt(input: Input) {
       [...state.jobSessions].map((sessionID) => input.client.session.inbox.list({ sessionID })),
     )
     if (inboxes.some((inbox) => inbox.length > 0)) return running
+    // Only tracked sessions wake this wait. An older child may itself be waiting for this run to exit.
     const active = await input.client.session.active()
-    for (const sessionID of Object.keys(active)) {
-      if (await ownsSession(sessionID)) return running
-    }
-    return undefined
+    return Object.keys(active).some((sessionID) => state.jobSessions.has(sessionID)) ? running : undefined
   }
 
   const lifecycle = async () => {

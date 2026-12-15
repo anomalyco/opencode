@@ -18,7 +18,7 @@ use opencode_search::file_rank::file_tab_path;
 
 use crate::fuzzysort::{self, Target, rank_session_title};
 use crate::wire::session_id_ok;
-use crate::{FILE_LIMIT, Item, Kind, MentionsHost, SESSIONS, shown_path, title_of};
+use crate::{FILE_LIMIT, Item, Kind, MentionsHost, Reference, SESSIONS, search, shown_path, title_of};
 
 /// Host-supplied cache invalidation stamp for loaded sessions, projects, and open tabs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -66,13 +66,13 @@ struct Sessions {
 
 #[derive(Clone, PartialEq, Eq)]
 enum FilesKey {
-    Live { query: String, len: usize },
+    Live { query: String, root: Option<search::FileRoot>, len: usize },
     Fixture { version: u64, len: usize },
 }
 
 impl FilesKey {
-    fn matches_live(&self, query: &str, len: usize) -> bool {
-        matches!(self, Self::Live { query: q, len: l } if q == query && *l == len)
+    fn matches_live(&self, query: &str, root: Option<&search::FileRoot>, len: usize) -> bool {
+        matches!(self, Self::Live { query: q, root: r, len: l } if q == query && r.as_ref() == root && *l == len)
     }
 
     fn matches_fixture(&self, version: u64, len: usize) -> bool {
@@ -81,7 +81,9 @@ impl FilesKey {
 
     fn estimated_bytes(&self) -> usize {
         match self {
-            Self::Live { query, .. } => query.capacity(),
+            Self::Live { query, root, .. } => query
+                .capacity()
+                .saturating_add(root.as_ref().map_or(0, search::FileRoot::estimated_bytes)),
             Self::Fixture { .. } => 0,
         }
     }
@@ -205,12 +207,43 @@ fn recent_files(host: &dyn MentionsHost) -> Vec<String> {
 /// for a query the live search skips (`search::next_files`).
 fn searched_files(host: &dyn MentionsHost, query: &str) -> Vec<String> {
     if host.is_live() {
-        return host.mentions().search.files().iter().map(|p| shown_path(p)).collect();
+        let search = &host.mentions().search;
+        if !matches!(search.files_root(), Some(search::FileRoot::Workspace)) {
+            return Vec::new();
+        }
+        return search.files().iter().map(|p| shown_path(p)).collect();
     }
     if query.trim().is_empty() || query.chars().any(char::is_whitespace) {
         return Vec::new();
     }
     host.mentions().local_paths(query, FILE_LIMIT)
+}
+
+fn reference_files(host: &dyn MentionsHost, reference: &Reference, query: &str) -> Vec<Item> {
+    if !host.is_live() {
+        return Vec::new();
+    }
+    let search = &host.mentions().search;
+    if search.files_query() != query
+        || !search.files_root().is_some_and(|root| root.matches_reference(&reference.name, &reference.path))
+    {
+        return Vec::new();
+    }
+    search
+        .files()
+        .iter()
+        .filter_map(|p| {
+            let (absolute, label) = crate::resolve_reference_path(reference, p)?;
+            Some(Item {
+                key: ["file:", absolute.as_str()].concat(),
+                kind: Kind::File,
+                content: ["@", label.as_str()].concat(),
+                label,
+                description: String::new(),
+                recent: false,
+            })
+        })
+        .collect()
 }
 
 /// A row of the list as it last showed: a pick lands after the list has closed.
@@ -230,19 +263,20 @@ pub fn mention_items_shared(host: &dyn MentionsHost) -> Rc<[Item]> {
     let counts = (host.sessions().len(), m.found_sessions(&server).len(), stamp.tabs_len);
     let sessions_stamp = (stamp.sessions, stamp.projects, stamp.tabs_version);
     let (live_files, fixture_files) = if host.is_live() {
-        (Some((m.search.files_query(), m.search.files().len())), None)
+        (Some((m.search.files_query(), m.search.files_root(), m.search.files().len())), None)
     } else {
         (None, Some((m.paths_version(), m.file_index.len())))
     };
-    let catalog = (m.references(&server).len(), m.skills(&server).len(), m.agents(&server).len());
+    let refs = if host.is_live() { m.references_for(&server, &directory) } else { m.references(&server) };
+    let catalog = (refs.len(), m.skills(&server).len(), m.agents(&server).len());
     let context_stamp = host.context_stamp();
     let stamped = context_stamp != (0, 0, 0);
 
     let (reused_recent, reused_attachments) = {
         let cache = m.cache.borrow();
         let files_match = |files: &FilesKey| {
-            if let Some((fq, len)) = live_files {
-                files.matches_live(fq, len)
+            if let Some((fq, root, len)) = live_files {
+                files.matches_live(fq, root, len)
             } else if let Some((ver, len)) = fixture_files {
                 files.matches_fixture(ver, len)
             } else {
@@ -290,8 +324,8 @@ pub fn mention_items_shared(host: &dyn MentionsHost) -> Rc<[Item]> {
         counts,
         stamp: sessions_stamp,
     };
-    let files = if let Some((fq, len)) = live_files {
-        FilesKey::Live { query: fq.to_owned(), len }
+    let files = if let Some((fq, root, len)) = live_files {
+        FilesKey::Live { query: fq.to_owned(), root: root.cloned(), len }
     } else {
         let (version, len) = fixture_files.unwrap_or((0, 0));
         FilesKey::Fixture { version, len }
@@ -354,7 +388,11 @@ pub fn mention_items(host: &dyn MentionsHost) -> Vec<Item> {
 fn context_items(host: &dyn MentionsHost, key: &ItemsKey, sessions: Vec<Item>) -> Vec<Item> {
     let m = host.mentions();
     let server = &key.sessions.server;
-    let references = m.references(server).iter().map(|r| Item {
+    let refs = if host.is_live() { m.references_for(server, &key.sessions.directory) } else { m.references(server) };
+    if let Some((reference, _)) = crate::nested_reference(&key.query, refs) {
+        return reference_files(host, reference, &key.query);
+    }
+    let references = refs.iter().map(|r| Item {
         key: format!("reference:{}", r.path),
         kind: Kind::Reference,
         label: format!("@{}", r.name),

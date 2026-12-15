@@ -193,6 +193,14 @@ The legacy boolean `tabs.enabled` setting remains supported: `true` is `on` and 
 Number indicators retain status colors and background animations. Ctrl+number shortcuts switch tabs in either indicator
 mode.
 
+### Terminal result badges
+
+To let a terminal that supports OSC 7501 show unread results, turn on **Terminal result badges** in Experiments
+or set `"experimental": { "terminal-results": true }` in `cli.json`.
+
+The full TUI reports `done` for a successful session and `error` for a failed one. Viewing the session in a focused
+terminal clears its result. Requests for input and ongoing work take priority. Interrupted sessions stay idle.
+
 ## Diffs
 
 Configure the initial diff scope and presentation:
@@ -260,8 +268,9 @@ Enable system notifications and attention sounds independently:
 
 An invalid or unreadable override falls back to the built-in sound for that event.
 
-After an update, the TUI shows the new release's highlights once on the home screen. Run `/highlights` to see them
-again, or turn the dialog off:
+Some stable releases embed release highlights, which the TUI shows once on the home screen after an update. Releases
+without them, preview builds, and default local builds omit `/highlights`. Set `"highlights": false` to turn off
+automatic opening; the command still works manually when available.
 
 ```json title="cli.json"
 {

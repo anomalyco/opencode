@@ -36,6 +36,8 @@ async function launch(args: TuiInput["args"]) {
       if (url.pathname === "/api/provider") return json({ location, data: [{ id: "demo", name: "Demo" }] })
       if (url.pathname === "/api/model")
         return json({ location, data: [{ id: "model", providerID: "demo", name: "Demo Model", variants: [] }] })
+      if (url.pathname === "/api/session" && request.method === "GET")
+        return json({ data: sessions.map(sessionInfo), cursor: {} })
       if (url.pathname === "/api/session" && request.method === "POST") {
         const record: SessionInput = await request.json()
         sessions.push(record)
@@ -93,4 +95,13 @@ test("a home startup prompt is submitted once and not refilled by a later home v
   setup.mockInput.pressEnter()
   await setup.waitForFrame(() => run.prompts.length === 2)
   expect(run.prompts.map((item) => item.text)).toEqual(["HOME_ONCE", "NEXT_PROMPT"])
+})
+
+test("explicit newSessionID takes precedence over --continue for a startup prompt", async () => {
+  const run = await launch({ continue: true, newSessionID: "ses_requested", prompt: "EXPLICIT_NEW" })
+  await using setup = run.setup
+
+  await setup.ready
+  await setup.waitForFrame(() => run.prompts.length === 1, { maxPasses: 120 })
+  expect(run.prompts).toEqual([{ sessionID: "ses_requested", text: "EXPLICIT_NEW" }])
 })

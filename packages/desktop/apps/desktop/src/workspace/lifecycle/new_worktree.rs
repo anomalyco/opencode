@@ -235,6 +235,18 @@ impl App {
         });
     }
 
+    pub(crate) fn ensure_project_worktrees(&mut self, pid: &str) {
+        if !opencode_kit::model::project_git(pid) || self.new_worktree().is_listed(pid) {
+            return;
+        }
+        let key = crate::servers::runtime::active(self).clone();
+        let target = format!("list:{pid}");
+        if !self.new_worktree().has_refreshed(key.as_str(), &target) {
+            self.new_worktree_mut().mark_refreshed(key.as_str(), &target);
+            self.list_worktrees(pid);
+        }
+    }
+
     /// Resolves an active `Route::Draft`'s owning project via `/api/location` when its directory is
     /// an unlisted external worktree, and lists that single project's worktrees without querying all
     /// `N` Git projects on the FIFO fetch thread.
@@ -248,26 +260,20 @@ impl App {
             return;
         }
         let srv_key = crate::servers::runtime::active(self);
+        // Write::OpenProject already resolves this directory and returns the project list.
+        if self.project_state.state_untracked().registering(srv_key, dir) {
+            return;
+        }
         if let Some(pid) = self
             .projects
             .iter()
             .find(|p| opencode_kit::path::same(opencode_kit::path::trim(&p.directory), dir) || self.has_worktree_at(p, dir))
             .map(|p| p.id.as_str())
         {
-            if pid == "global" || !opencode_kit::model::project_git(pid) {
+            if pid == "global" || self.new_worktree().is_listed(pid) || !opencode_kit::model::project_git(pid) {
                 return;
             }
-            let nw = self.kernel.slots.untracked(&NEW_WORKTREE);
-            if nw.is_listed(pid) {
-                return;
-            }
-            let list_key = format!("list:{pid}");
-            if nw.has_refreshed(srv_key.as_str(), &list_key) {
-                return;
-            }
-            let (srv_str, pid) = (srv_key.as_str().to_owned(), pid.to_owned());
-            self.new_worktree_mut().mark_refreshed(&srv_str, &list_key);
-            self.list_worktrees(&pid);
+            self.ensure_project_worktrees(&pid.to_owned());
             return;
         }
         if self.kernel.slots.untracked(&NEW_WORKTREE).has_refreshed(srv_key.as_str(), dir) {
@@ -291,8 +297,8 @@ impl App {
                     }
                     if s.project(&loc.project_id).is_none() {
                         s.send_request(Request::Projects);
-                    } else if opencode_kit::model::project_git(&loc.project_id) && !s.new_worktree().is_listed(&loc.project_id) {
-                        s.list_worktrees(&loc.project_id);
+                    } else {
+                        s.ensure_project_worktrees(&loc.project_id);
                     }
                     if matches!(*s.route, Route::Draft(_))
                         && opencode_kit::path::same(opencode_kit::path::trim(s.draft_dir()), opencode_kit::path::trim(&dir_owned))

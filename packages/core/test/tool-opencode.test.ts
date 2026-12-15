@@ -1,3 +1,4 @@
+import { $ } from "bun"
 import { expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
@@ -278,6 +279,14 @@ worktreeIt.live("creates, lists, and removes worktrees for the plugin's project"
       { action: "edit", resources: [resource], save: ["*"], sessionID: session.id },
     ])
     expect((yield* run("worktree_list", {})).worktrees).not.toContainEqual({ directory, strategy: "git" })
+
+    // External git worktree changes are reconciled on list in both directions.
+    const external = path.join(parent.path, "external")
+    yield* Effect.promise(() => $`git worktree add --detach ${external} HEAD`.cwd(location.directory).quiet())
+    expect((yield* run("worktree_list", {})).worktrees).toContainEqual({ directory: external, strategy: "git" })
+    yield* Effect.promise(() => $`git worktree remove ${external}`.cwd(location.directory).quiet())
+    yield* Effect.promise(() => $`git worktree prune`.cwd(location.directory).quiet())
+    expect((yield* run("worktree_list", {})).worktrees).toEqual([{ directory: location.directory }])
   }),
 )
 

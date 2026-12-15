@@ -112,7 +112,7 @@ pub fn project_rows(host: &dyn ProjectSwitcherHost, q: &str, others: bool) -> Ve
         })
         .collect();
     if !others {
-        push_project_footer_rows(&mut out, q, other_count);
+        push_project_footer_rows(host, &mut out, q, other_count);
     }
     out
 }
@@ -154,7 +154,7 @@ pub(super) fn build_worktree_rows(project: &Project, dirs: impl IntoIterator<Ite
     [main, create].into_iter().chain(worktrees).collect()
 }
 
-pub(super) fn push_project_footer_rows(out: &mut Vec<SwitcherRow>, q: &str, other_count: usize) {
+pub(super) fn push_project_footer_rows(host: &dyn ProjectSwitcherHost, out: &mut Vec<SwitcherRow>, q: &str, other_count: usize) {
     if q.is_empty() && other_count > 0 {
         out.push(SwitcherRow {
             key: "other".into(),
@@ -162,6 +162,16 @@ pub(super) fn push_project_footer_rows(out: &mut Vec<SwitcherRow>, q: &str, othe
             subtitle: other_count.to_string(),
             section: "Projects",
             kind: RowKind::Other { count: other_count },
+        });
+    }
+    let title = t!("navigation.section.noProject");
+    if host.offers_scratch() && matches_query(q, &[title]) {
+        out.push(SwitcherRow {
+            key: "no-project".into(),
+            title: title.into(),
+            subtitle: String::new(),
+            section: "Projects",
+            kind: RowKind::NoProject,
         });
     }
     out.push(SwitcherRow {

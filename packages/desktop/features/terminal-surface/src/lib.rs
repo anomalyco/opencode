@@ -373,6 +373,26 @@ impl TerminalPane {
         let mut st = self.screen_focus.get();
         let changed = st.step(ScreenFocusEvent::Changed { focused });
         self.screen_focus.set(st);
+        if changed && !focused {
+            for ws in self.workspaces.values() {
+                for tab in &ws.tabs {
+                    if let mount::TextDrag::Reporting { button, x_bits, y_bits } = tab.drag.get() {
+                        tab.drag.set(mount::TextDrag::Idle);
+                        tab.retained.last_mouse_cell.set(None);
+                        tab.session.send_mouse(terminal::MouseInput {
+                            kind: terminal::MouseKind::Release,
+                            button,
+                            x_px: f32::from_bits(x_bits),
+                            y_px: f32::from_bits(y_bits),
+                            shift: false,
+                            ctrl: false,
+                            alt: false,
+                            cmd: false,
+                        });
+                    }
+                }
+            }
+        }
         changed
     }
 

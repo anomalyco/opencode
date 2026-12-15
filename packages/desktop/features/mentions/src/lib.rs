@@ -195,6 +195,8 @@ struct ServerMentions {
     agents: Vec<(String, String)>,
     skills: Vec<Skill>,
     references: Vec<Reference>,
+    /// Directory that `references` were fetched for on this server.
+    references_directory: String,
     /// Whose `agents`, `skills`, and `references` these are.
     catalog: search::Catalog,
     /// Sessions the server found for a query's first word.
@@ -207,9 +209,10 @@ pub struct Mentions {
     /// across servers.
     by_server: HashMap<ServerKey, ServerMentions>,
     catalog_fetch: Latest<Catalog>,
-    /// The open list's file and session searches, scoped to `search_server`.
+    /// The open list's file and session searches, scoped to `search_server` and `search_directory`.
     pub search: search::Search,
     search_server: Option<ServerKey>,
+    search_directory: Option<String>,
     pub seq: Seq,
     files_fetch: Latest<(ServerKey, Attempt, Option<Vec<String>>)>,
     sessions_fetch: Latest<(ServerKey, Attempt, Option<Vec<SessionInfo>>)>,
@@ -248,6 +251,14 @@ impl Mentions {
         self.by_server.get(server).map_or(&[], |s| &s.references)
     }
 
+    /// Cached references for `server` scoped to `directory` so references never bleed across projects.
+    pub fn references_for(&self, server: &ServerKey, directory: &str) -> &[Reference] {
+        self.by_server
+            .get(server)
+            .filter(|s| s.references_directory == directory)
+            .map_or(&[], |s| &s.references)
+    }
+
     /// A session the `@` search found on `server`.
     pub fn found_session(&self, server: &ServerKey, id: &str) -> Option<&SessionInfo> {
         self.by_server.get(server)?.found.iter().find(|s| s.id == id)
@@ -268,6 +279,7 @@ impl Mentions {
         entry.agents = subagents(&fixture["agent_list"]);
         entry.skills = skills(&fixture["skills"]);
         entry.references = references(&fixture["references"]);
+        entry.references_directory.clear();
         self.file_index = found_paths(&fixture["files"]);
         self.fixture_paths.get_mut().changed(self.file_index.iter().map(|p| shown_path(p)).collect());
         *self.cache.get_mut() = Default::default();
@@ -318,6 +330,7 @@ impl Mentions {
         if self.search_server.as_ref() == Some(server) {
             self.close_search();
             self.search_server = None;
+            self.search_directory = None;
         }
         self.directory.forget(server);
         self.invalidate_cache();
@@ -456,6 +469,74 @@ pub fn shown_path(path: &str) -> String {
 /// `/api/fs/find`'s paths.
 pub fn found_paths(v: &Value) -> Vec<String> {
     data_list(v).filter_map(|f| f["path"].as_str().or(f.as_str()).map(str::to_owned)).collect()
+}
+
+/// Matches a nested `@alias/...` query against visible references, returning the longest matching
+/// reference and the sub-query after `/`. Bare `@alias` (without `/`) returns `None` so it stays
+/// a reference-folder mention.
+pub(crate) fn nested_reference<'a>(query: &'a str, references: &'a [Reference]) -> Option<(&'a Reference, &'a str)> {
+    if references.iter().any(|reference| reference.name == query) {
+        return None;
+    }
+    references
+        .iter()
+        .filter_map(|reference| {
+            let sub = query.strip_prefix(&reference.name)?.strip_prefix('/')?;
+            Some((reference, sub))
+        })
+        .max_by_key(|(reference, _)| reference.name.len())
+}
+
+/// Resolves a path returned by `/api/fs/list` inside `reference.path` to `(absolute, label)`,
+/// retaining `alias/` in the display label and rejecting paths that escape `reference.path`.
+pub(crate) fn resolve_reference_path(reference: &Reference, raw: &str) -> Option<(String, String)> {
+    let windows = opencode_kit::path::windows(&reference.path);
+    let trimmed = if windows {
+        raw.strip_prefix("./").or_else(|| raw.strip_prefix(".\\")).unwrap_or(raw)
+    } else {
+        raw.strip_prefix("./").unwrap_or(raw)
+    };
+    let is_abs = if windows {
+        opencode_kit::path::is_absolute(trimmed)
+    } else {
+        trimmed.starts_with('/')
+    };
+    // `wire.rs` encodes via `opencode_kit::path::encode_path`, which splits on `\`; omit POSIX
+    // roots and entries with literal backslashes rather than mis-targeting another path on send.
+    if trimmed.is_empty()
+        || trimmed == "."
+        || is_abs
+        || (!windows && (reference.path.contains('\\') || trimmed.contains('\\')))
+    {
+        return None;
+    }
+    let escaped = if windows {
+        trimmed.split(['/', '\\']).any(|seg| seg == "..")
+    } else {
+        trimmed.split('/').any(|seg| seg == "..")
+    };
+    if escaped {
+        return None;
+    }
+    let display_rel = if windows {
+        trimmed.replace('\\', "/")
+    } else {
+        trimmed.to_owned()
+    };
+    let clean = display_rel.trim_start_matches('/');
+    if clean.is_empty() {
+        return None;
+    }
+    let absolute = if windows {
+        let root = reference.path.trim_end_matches(['/', '\\']);
+        let rel = trimmed.replace('/', "\\");
+        format!("{root}\\{rel}")
+    } else {
+        let root = reference.path.trim_end_matches('/');
+        if root.is_empty() { format!("/{trimmed}") } else { format!("{root}/{trimmed}") }
+    };
+    let label = format!("{}/{clean}", reference.name);
+    Some((absolute, label))
 }
 
 /// `/api/reference`'s references that aren't hidden, described by their own words or their source.

@@ -222,6 +222,19 @@ impl Tui {
         self.navigate(route);
     }
 
+    /// Whether a route is mounted: none is while `--continue` or `--fork` resolves.
+    pub fn mounted(&self) -> bool {
+        self.view.borrow().is_some()
+    }
+
+    /// Mounts the route shown again, as a plugin change needs its claims to show. With none shown yet, `--continue`
+    /// or `--fork` mounts the one it resolves to later.
+    pub(crate) fn remount_route(&self) {
+        if self.mounted() {
+            self.navigate(Route::clone(&self.route()));
+        }
+    }
+
     pub fn navigate(&self, route: Route) {
         // Going home from home to another location is a navigation, not a remount.
         let remount =
@@ -379,8 +392,10 @@ impl Tui {
         crate::tabs::sync(self, changes, statuses);
         crate::frame::sync(self);
         crate::frame::observe_markers(self, changes);
-        // The status records read the sessions' titles and families, their status and inbox, and what waits on the user.
-        if changes.any(Touched::INFO | Touched::STATUS | Touched::PENDING | Touched::PERMISSIONS | Touched::FORMS) {
+        // Reports depend on the session family, active work, input requests and unread results.
+        if changes.any(
+            Touched::INFO | Touched::STATUS | Touched::PENDING | Touched::PERMISSIONS | Touched::FORMS | Touched::JOBS,
+        ) {
             crate::features::attention::program_status::sync(self);
         }
     }
@@ -668,8 +683,15 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
     crate::dialogs::integration::install(&tui);
     // Mount the route before registering built-ins to preserve palette order.
     let held = tui.keymap.hold(|| crate::plugins::host::install(&tui));
-    tui.startup.aim(&deps.route, deps.continue_);
-    tui.navigate(deps.route);
+    // An explicit `--session`, known or new, wins over `--continue`.
+    let continue_ = deps.continue_ && tui.startup.args.session.is_none() && tui.startup.args.new_session_id.is_none();
+    tui.startup.aim(&deps.route, continue_);
+    // `--continue`, and `--fork` of a `--session`, mount nothing until the session they open is known, and the tabs
+    // stay hidden meanwhile.
+    match tui.startup.resolve(continue_) {
+        true => crate::frame::refresh(&tui),
+        false => tui.navigate(deps.route),
+    }
     drop(held);
     // Start route reads before the event stream to avoid reading active sessions twice.
     let status = deps.events.then(|| connect(&tui));
@@ -679,7 +701,7 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
     crate::features::highlights::install(&tui, deps.continue_);
     crate::features::devtools::mount(&tui, &shell);
     crate::media::install(&tui);
-    crate::features::startup::run(&tui, deps.continue_);
+    crate::features::startup::run(&tui, continue_);
     tui
 }
 

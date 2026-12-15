@@ -30,7 +30,10 @@ pub fn job_result<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
         ..Default::default()
     };
     let line = trigger(s, p, cx, c, d, t, Press::Toggle(super::key(c.id)), None);
-    disclosure(s, line, d, || body(console(s, p, cx.session, c.id, None, &output(c)), false, GAP))
+    disclosure(s, line, d, || {
+        let stack = col().key("bash-body").w_full();
+        body(output_console(s, p, cx.session, c.id, &output(c), stack, ConsoleFold::Job(d)), false, GAP)
+    })
 }
 
 /// A shell call: "Shell" and its command on one line; open, the console. It opens while it
@@ -278,8 +281,15 @@ const VIRTUAL_CONSOLE_LINES: usize = 120;
 const VIRTUAL_CHUNK_BYTES: usize = 1024;
 const VIRTUAL_CHUNK_LINES: usize = 4;
 
+#[derive(Clone, Copy)]
+enum ConsoleFold {
+    Static,
+    Command(CommandFold),
+    Job(Display),
+}
+
 #[inline(never)]
-fn console_shell(p: &Pal, mut stack: El, fold: Option<CommandFold>) -> El {
+fn console_shell(p: &Pal, mut stack: El, fold: ConsoleFold) -> El {
     // A terminal reads left to right in any window; its Copy buttons stay at its right.
     // `border: 0.5px solid border-base` (`message-part.css:806`) takes its device pixel in layout, as
     // Chromium's does, so the sections' fills never round onto it at a fractional offset.
@@ -290,7 +300,7 @@ fn console_shell(p: &Pal, mut stack: El, fold: Option<CommandFold>) -> El {
     // click-focusable for keyboard scrolling (`tab_index(-1)`), not a Tab stop, and draws no ring.
     let mut viewport = col().key("scroll").w_full().max_h(MAX_H).shrink().min_h(0.0);
     let mut shell = col().key("console").dir(rune::Direction::Ltr).w_full();
-    if let Some(f) = fold {
+    if let ConsoleFold::Command(f) = fold {
         // Fold the viewport and its border to the padded first line while the
         // output is still mounted. Releasing it at rest must change neither height.
         if !f.display.open() {
@@ -299,12 +309,23 @@ fn console_shell(p: &Pal, mut stack: El, fold: Option<CommandFold>) -> El {
         viewport = f.shift(viewport.reflow_motion(f.motion), 0.0, f.dy);
         shell = shell.reflow_motion(f.motion);
         stack = f.shift(stack, 0.0, -f.dy);
-    }
-    if fold.is_some_and(|f| !f.display.mounted()) {
-        return shell.padding(ring).inert().child(viewport.child(stack));
+        if !f.display.mounted() {
+            return shell.padding(ring).inert().child(viewport.child(stack));
+        }
+    } else if let ConsoleFold::Job(d) = fold {
+        // Only standalone results end at calls_row's trigger inset. Keep both
+        // arcs on that edge, fading the ink inside the stationary surface.
+        let inset = crate::style::TRIGGER_INSET;
+        shell = shell.growth_card(inset, 0.0);
+        viewport = viewport.growth_card(inset + ring, 0.0).fill(p.layer1)
+            .clip_fade(0.0, 0.0, 0.0, PAD_Y).clip_fade_while_moving();
+        if d.shutting {
+            // Keep the scroller mounted for a reversal without accepting input.
+            shell = shell.inert();
+        }
     }
     let viewport = viewport.corners([inner; 4]).clip_corners([inner; 4]);
-    let viewport = if fold.is_some_and(|f| f.display.shutting) {
+    let viewport = if matches!(fold, ConsoleFold::Command(f) if f.display.shutting) {
         // Return the first line, even if the reader scrolled down into the output.
         viewport.inert().child(stack)
     } else {
@@ -576,12 +597,19 @@ pub fn console<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, command
         };
         stack = stack.child(section);
     }
+    let fold = fold.map_or(ConsoleFold::Static, ConsoleFold::Command);
+    output_console(s, p, session, id, out, stack, fold)
+}
+
+fn output_console<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, out: &str, mut stack: El, fold: ConsoleFold) -> El {
     if !out.is_empty() {
         // A line break that ends the output opens no empty line, as in a `pre`.
         let words = output_view::<S>(p, session, id, out, true);
         let (sess, cid) = (session.to_owned(), id.to_owned());
         let copy = move |s: &mut S| with_call(s, &sess, &cid, |c| super::plain::clean(&current_output(s, &c)).into_owned());
-        stack = stack.child(section(s, p, id, Part { name: "result", fill: p.layer1, label: opencode_i18n::t!("ui.message.copyOutput"), rule: command.is_some() }, words, copy));
+        let rule = matches!(fold, ConsoleFold::Command(_));
+        let result = section(s, p, id, Part { name: "result", fill: p.layer1, label: opencode_i18n::t!("ui.message.copyOutput"), rule }, words, copy);
+        stack = stack.child(if matches!(fold, ConsoleFold::Job(_)) { result.fill(Color::TRANSPARENT) } else { result });
     }
     console_shell(p, stack, fold)
 }
@@ -626,7 +654,7 @@ pub(crate) fn script_console<S: TimelineHost>(
         };
         stack = stack.child(section(s, p, notice_id, Part { name: "result", fill, label, rule: code.is_some() }, words, copy_result));
     }
-    console_shell(p, stack, None)
+    console_shell(p, stack, ConsoleFold::Static)
 }
 
 /// Resolve by identity on a user action; mounting the card never clones a whole raw output.

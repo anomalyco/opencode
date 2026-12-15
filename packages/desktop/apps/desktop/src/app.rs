@@ -746,13 +746,16 @@ impl App {
     /// `+`, ⌘T and New session: a new "New session" draft tab, as Desktop's `openDraft`, where
     /// Settings › New sessions start in says (`start_location`): the server's default directory,
     /// or the open session's or draft's project. On Home and in Settings that's Home's project,
-    /// else the last used or the first the server lists, and with neither it does nothing.
+    /// else a fresh scratch folder when enabled, or the last used or first listed project.
     pub fn new_session(&mut self, tx: &mut Tx) {
         let home = self.settings_open() || self.route == Route::Home;
         if self.project_navigation() && home {
             return view::home::browse::start(self, tx);
         }
-        let here = if home {
+        let scratch = start_location::scratch_default(self);
+        let here = if home && scratch {
+            self.home_selected().map(|p| p.directory.clone())
+        } else if home {
             self.home_selected().or_else(|| self.last_used_project()).or_else(|| self.projects.first()).map(|p| p.directory.clone())
         } else {
             match &*self.route {
@@ -761,6 +764,10 @@ impl App {
                 Route::Home | Route::Automations => None,
             }
         };
+        let here = here.filter(|d| !opencode_kit::path::is_scratch(d));
+        if here.is_none() && scratch {
+            return self.start_scratch(start_location::Scratch::New, tx);
+        }
         let dir = start_location::resolve(self, here);
         if home && dir.is_none() { return; }
         self.close_settings();

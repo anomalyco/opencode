@@ -12,6 +12,7 @@ pub mod attachments;
 mod chrome;
 mod delivery;
 mod dividers;
+pub mod fork_origin;
 pub(crate) mod group_hash;
 pub(crate) mod lru;
 mod notice_hash;
@@ -33,6 +34,7 @@ pub mod user_markdown;
 mod wrap;
 
 pub use dividers::divider_runs;
+pub use fork_origin::ForkSource;
 pub use parts::*;
 pub use pose::{NEAR_TOP_PT, pose_layer_id};
 pub use projection::{
@@ -603,7 +605,7 @@ fn timeline_inner<S: TimelineHost>(
 #[allow(dead_code)]
 pub(crate) fn project<S: TimelineHost>(s: &S, t: &Transcript) -> Vec<RowSpec> {
     let inputs = span::Inputs::read(s, t);
-    span::project(s, t, &inputs, 0..inputs.shown, true).flatten()
+    span::project(s, t, &inputs, 0..inputs.shown(), true).flatten()
 }
 
 /// A selection made in the timeline stops it following its end, as new rows would scroll the
@@ -632,11 +634,11 @@ pub fn row_message<S: TimelineHost>(s: &S, t: &Transcript, key: &str) -> Option<
 /// forcing a full-transcript `projection::rows(s, t)` during `session_pages.poll` / `land_place`.
 fn has_row_in_span<S: TimelineHost>(s: &S, t: &Transcript, mi: usize, key: &str) -> bool {
     let inp = span::Inputs::read(s, t);
-    if mi >= inp.shown {
+    if mi >= inp.shown() {
         return false;
     }
-    let bounds = chrome::span_bounds_for(t, inp.shown, mi);
-    let last = bounds.end == inp.shown;
+    let bounds = chrome::span_bounds_for(t, inp.shown(), mi);
+    let last = bounds.end == inp.shown();
     span::project(s, t, &inp, bounds, last)
         .chunks
         .iter()
