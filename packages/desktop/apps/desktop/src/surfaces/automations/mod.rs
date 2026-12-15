@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
-use opencode_kernel::{CommandEntry, Feature, KernelBuilder, OverlayRegistration, Slot};
+use opencode_kernel::{CommandEntry, EscapeLayer, Feature, KernelBuilder, OverlayRegistration, Slot};
 use opencode_kit::servers::ServerKey;
 use rune::{Icon, TextEdit, Tx};
 
@@ -221,7 +221,7 @@ impl Feature<App> for AutomationsFeature {
     }
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
-        builder.register_slot(&AUTOMATIONS);
+        builder.register_slot(&AUTOMATIONS).register_slot(&pill::PILL_OPEN);
         builder.add_command(
             CommandEntry::<App>::from_key(
                 "automations.open",
@@ -238,6 +238,42 @@ impl Feature<App> for AutomationsFeature {
                     delete_dialog::view(s, p, cx)
                 })
                 .with_dismiss(|s, tx| { cancel_delete(s, tx); }),
+        );
+        builder.register_overlay(
+            OverlayRegistration::<App>::new(pill::OVERLAY_ID)
+                .with_render(crate::overlays::layer::SURFACE_POPOVER, |s, cx| {
+                    let p = &crate::palette::pal(s.dark(cx));
+                    if let Route::Session { id, .. } = &*s.route
+                        && let Some(panel) = pill::panel(s, p, id)
+                    {
+                        let dismiss = rune::el()
+                            .key("automation-pill-dismiss")
+                            .absolute(0.0, 0.0)
+                            .w_full()
+                            .h_full()
+                            .transition(rune::Transition::none())
+                            .on_background_press(|s: &mut App, tx: &mut Tx| {
+                                tx.instant();
+                                pill::close(s);
+                            });
+                        vec![dismiss, panel]
+                    } else {
+                        Vec::new()
+                    }
+                })
+                .above("overlay.subagents"),
+        );
+        builder.register_escape_layer(
+            EscapeLayer::<App>::new(
+                "escape.automations_pill",
+                crate::overlays::escape_band::PAGE_POPOVER,
+                |s| *s.kernel.slots.get(&pill::PILL_OPEN),
+                |s, _, tx| {
+                    tx.instant();
+                    pill::close(s);
+                },
+            )
+            .after("escape.activity"),
         );
         builder.schedule(crate::tick::stage::REACT_SHELL, "automations.poll", |s, now, tx| {
             source::poll(s, now, tx)

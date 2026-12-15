@@ -1,7 +1,7 @@
 //! The storybook's Automations pill story (Composer › Automations pill): the open session asked
 //! to check on a merge in two minutes and to review dependencies every day, so the pill names the
-//! merge check with "+1" beside it. One shows the merge check alone, T adds a running subagent and
-//! a plan beside it, C finishes them all (the pill goes), R replays.
+//! merge check. One shows the merge check alone, T adds a running subagent and a plan beside it,
+//! C finishes them all (the pill goes), O opens the list, R replays.
 
 use opencode_kit::model::{AutomationAction, AutomationInfo, AutomationStatus, AutomationTarget, AutomationTime, AutomationTrigger};
 use rune::Play;
@@ -14,6 +14,7 @@ pub const KEYS: &[Trigger] = &[
     Trigger { key: '1', label: "Only the merge check", run: |s, _| seed(s, 1) },
     Trigger { key: 't', label: "Beside subagents and a plan", run: |s, _| beside(s) },
     Trigger { key: 'c', label: "Finish them all", run: |s, _| clear(s) },
+    Trigger { key: 'o', label: "Open or close the list", run: |s, tx| crate::surfaces::automations::pill::toggle(s, tx) },
 ];
 
 const DIR: &str = "/workspace/lumen/release";

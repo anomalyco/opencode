@@ -64,8 +64,11 @@ impl TodosHost for App {
         self.kernel.slots.get_mut(&TODO_TICKS)
     }
 
-    fn on_todo_toggled(&mut self, _open: bool) {
+    fn on_todo_toggled(&mut self, open: bool) {
         crate::subagents::shells::set_open(self, false);
+        if open {
+            crate::surfaces::automations::pill::close(self);
+        }
     }
 
     fn todo_chip(&self, p: &Pal, key: &str, label: String, open: bool) -> El {

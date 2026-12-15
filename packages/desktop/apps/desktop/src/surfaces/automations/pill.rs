@@ -1,23 +1,29 @@
-//! The pill over the composer naming what will wake the open session: its automations still to
-//! run, soonest first, with when the next one runs and "+2" when there are more. It sits beside
-//! the subagent capsule and the todo pill, and opens the Automations page on the next one.
+//! The pill over the composer counting what will still wake the open session, soonest first.
+//! Clicking it opens a list anchored over the composer; a row opens the Automations page on that
+//! automation. It sits between the subagent capsule and the todo pill.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+use opencode_kernel::Slot;
 use opencode_kit::model::{AutomationAction, AutomationInfo, AutomationStatus, AutomationTarget};
 use opencode_kit::servers::ServerKey;
-use rune::{El, TextStyle, Tx, icon, row, text};
+use rune::{El, Spring, Transition, Tx, col, icon, row, text};
+use session_view::focus::FocusExt;
 use session_view::palette::Pal;
-use session_view::style::UI;
+use session_view::style::{INSTANT, UI, UI_SMALL};
 
 use super::format::{compare_automations, relative_time};
 use super::{AUTOMATIONS, CLOCK, source};
 use crate::App;
 
-/// Where the next run's words fade out, as the todo pill's do.
-const NAME_MAX: f32 = 220.0;
-/// Desktop's compact `Badge` (the todo pill's "+2").
-const BADGE: TextStyle = TextStyle::new(11.0, 530.0).lh(11.0).tracking(0.05).features("\"tnum\"");
+pub const OVERLAY_ID: &str = "automations.pill";
+
+/// Whether the open session's automation list is showing.
+pub static PILL_OPEN: Slot<bool> = Slot::new();
+
+const PANEL_MIN_W: f32 = 240.0;
+const PANEL_MAX_W: f32 = 420.0;
+const PANEL_MAX_H: f32 = 270.0;
 
 /// Whether `row` will still run and wake `session`: it is active, and the session made it or
 /// its prompt goes there.
@@ -41,14 +47,37 @@ fn pending<'a>(s: &'a App, session: &str) -> Vec<(&'a ServerKey, &'a AutomationI
     out
 }
 
-/// What the pill shows for `session`, hashed for the pills region: the session's pending rows
-/// and, while there are any, the minute its "next run" words count from.
+fn is_open(s: &App) -> bool {
+    *s.kernel.slots.get(&PILL_OPEN)
+}
+
+/// Closes the automation list without touching its trigger.
+pub fn close(s: &mut App) {
+    if is_open(s) {
+        *s.kernel.slots.get_mut(&PILL_OPEN) = false;
+    }
+}
+
+/// Opens or closes the automation list, closing the sibling composer popovers when it opens.
+pub fn toggle(s: &mut App, tx: &mut Tx) {
+    let open = !is_open(s);
+    if open {
+        *s.kernel.slots.get_mut(&crate::todos::TODO_OPEN) = false;
+        crate::subagents::shells::set_open(s, false);
+    }
+    *s.kernel.slots.get_mut(&PILL_OPEN) = open;
+    session_view::popover::motion::toggled(&s.diag.knobs, tx, open);
+}
+
+/// What the pill shows for `session`, hashed for the pills region: the session's pending rows,
+/// whether its list is open, and, while there are rows, the minute their "next run" words count from.
 pub fn stamp(s: &App, session: &str) -> u64 {
     let rows = pending(s, session);
     let mut h = DefaultHasher::new();
     for (key, r) in &rows {
         (key.as_str(), &r.id, &r.name, r.next_due_at).hash(&mut h);
     }
+    is_open(s).hash(&mut h);
     if !rows.is_empty() {
         s.now_minute_ms().hash(&mut h);
     }
@@ -57,50 +86,91 @@ pub fn stamp(s: &App, session: &str) -> u64 {
 
 /// The pill, or nothing while no automation will wake `session`.
 pub fn pill(s: &App, p: &Pal, session: &str) -> Option<El> {
-    let rows = pending(s, session);
-    let (server, next) = *rows.first()?;
-    let key = source::entry_key(server, &next.id);
+    let count = pending(s, session).len();
+    if count == 0 {
+        return None;
+    }
+    let label = opencode_i18n::plural!("rune.automations.pill", count);
     let pill_key = format!("automation-pill-{session}");
-    let mut chip = crate::subagents::chip(s, p, &pill_key, opencode_i18n::t!("automations.title").to_owned(), false)
+    let chip = crate::subagents::chip(s, p, &pill_key, label.clone(), is_open(s))
         .pl(8.0)
         .gap(6.0)
         .shrink()
         .min_w(0.0)
         .child(icon(&CLOCK, 16.0).color(p.icon))
-        .child(
-            text(next.name.clone())
-                .key(format!("automation-pill-name-{session}"))
-                .dir(rune::Direction::Auto)
-                .font(UI)
-                .color(p.text)
-                .truncate_fade()
-                .max_w(NAME_MAX)
-                .shrink()
-                .min_w(0.0),
-        );
-    if let Some(at) = next.next_due_at {
-        // The row's words stay until the minute stamp rebuilds the pills; read the live clock so
-        // they are right on that first frame instead of rounding up from the start of the minute.
-        let when = opencode_i18n::t!("automations.nextRun", time = relative_time(at, *s.now_ms));
-        chip = chip.child(text(when).key(format!("automation-pill-when-{session}")).font(UI).color(p.muted));
+        .child(text(label).key(format!("automation-pill-count-{session}")).font(UI).color(p.text));
+    Some(chip.on_press(|s: &mut App, tx: &mut Tx| toggle(s, tx)))
+}
+
+/// The list of the open session's automations, above the pill. A row opens the Automations page
+/// with that automation selected.
+pub fn panel(s: &App, p: &Pal, session: &str) -> Option<El> {
+    if !is_open(s) {
+        return None;
     }
-    let more = rows.len() - 1;
-    if more > 0 {
-        let hairline = rune::Shadow { spread: 0.5, color: p.border, inset: true, ..rune::Shadow::default() };
-        chip = chip.child(
-            row()
-                .key(format!("automation-pill-more-{session}"))
-                .h(16.0)
-                .px(4.0)
-                .center()
-                .radius(2.0)
-                .fill(p.layer2)
-                .box_shadow(hairline)
-                .child(text(opencode_i18n::t!("session.todo.moreInProgress", count = more)).dir(rune::Direction::Ltr).font(BADGE).color(p.muted)),
-        );
+    let rows = pending(s, session);
+    if rows.is_empty() {
+        return None;
     }
-    Some(chip.on_press(move |s: &mut App, tx: &mut Tx| {
-        s.kernel.slots.get_mut(&AUTOMATIONS).selected = Some(key.clone());
-        super::open(s, tx);
-    }))
+    let look = session_view::popover::LIST;
+    let label = opencode_i18n::plural!("rune.automations.pill", rows.len());
+    let when = |row: &AutomationInfo| {
+        row.next_due_at
+            .map(|at| opencode_i18n::t!("automations.nextRun", time = relative_time(at, *s.now_ms)))
+    };
+    let width = rows
+        .iter()
+        .map(|(_, r)| {
+            let name = rune::text::measure(&r.name, &[], UI, None).0;
+            let when = when(r).map_or(0.0, |w| rune::text::measure(&w, &[], UI_SMALL, None).0 + 6.0);
+            name + when
+        })
+        .fold(0.0, f32::max)
+        .max(PANEL_MIN_W - 2.0 * (look.inset + 4.0) - 16.0 - 6.0 - 6.0)
+        .min(PANEL_MAX_W - 2.0 * (look.inset + 4.0) - 16.0 - 6.0 - 6.0);
+    let width = width + 2.0 * (look.inset + 4.0) + 16.0 + 6.0 + 6.0;
+    let mut list = col().key(format!("automation-pill-list-{session}")).w_full().padding(look.inset);
+    for (server, item) in rows {
+        let key = source::entry_key(server, &item.id);
+        let when = when(item);
+        let row_label = when.as_ref().map_or_else(|| item.name.clone(), |w| format!("{}, {w}", item.name));
+        let row = row()
+            .key(format!("automation-pill-row-{session}-{}", item.id))
+            .role("menuitem")
+            .label(row_label)
+            .w_full()
+            .h(look.row_h_for_pointer())
+            .px(4.0)
+            .gap(6.0)
+            .center_y()
+            .radius(look.row_radius)
+            .focus_default(p)
+            .hover(p.row_active)
+            .hover_motion(INSTANT, INSTANT)
+            .child(icon(&CLOCK, 16.0).color(p.icon_muted))
+            .child(text(item.name.clone()).font(UI).color(p.text).grow(1.0).shrink().min_w(0.0).truncate_fade())
+            .children(when.map(|w| text(w).font(UI_SMALL).color(p.faint)))
+            .on_press(move |s: &mut App, tx: &mut Tx| {
+                s.kernel.slots.get_mut(&AUTOMATIONS).selected = Some(key.clone());
+                close(s);
+                super::open(s, tx);
+            });
+        list = list.child(row);
+    }
+    let viewport = col()
+        .transition(Transition::none())
+        .w_full()
+        .max_h(PANEL_MAX_H)
+        .scroll_edge_fade(12.0)
+        .scroll_margin(look.inset)
+        .motion(Spring::NONE);
+    let rows = session_view::scroller::scroller(format!("automation-pill-scroll-{session}"))
+        .bar(session_view::scroller::Bar::MenuScroll)
+        .build::<App>(p, viewport, list);
+    Some(
+        session_view::popover::surface::<App>(p, look, format!("automation-pill-panel-{session}"), label)
+            .above(format!("automation-pill-{session}"), 8.0)
+            .w(width)
+            .child(rows),
+    )
 }
