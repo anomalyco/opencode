@@ -96,6 +96,8 @@ interface GateEntry {
 export class FakeHttpEdge {
   readonly gets = new Map<string, GateEntry>()
   readonly posts = new Map<string, GateEntry>()
+  /** Requests to `/body/<tag>`, which answer at once, so a script can hold, drop or read the response. */
+  readonly bodies = new Map<string, number>()
   private server: ReturnType<typeof Bun.serve>
 
   constructor() {
@@ -109,6 +111,10 @@ export class FakeHttpEdge {
         const tag = parts[1] ?? "unknown"
         if (route === "get" && req.method === "GET") return this.hold(this.gets, tag, req.signal, `get-${tag}-ok`)
         if (route === "post" && req.method === "POST") return this.hold(this.posts, tag, req.signal, `post-${tag}-ok`)
+        if (route === "body" && req.method === "GET") {
+          this.bodies.set(tag, (this.bodies.get(tag) ?? 0) + 1)
+          return new Response(`body-${tag}`, { status: 200 })
+        }
         return new Response("not found", { status: 404 })
       },
     })
@@ -622,6 +628,11 @@ export class RestartWorld {
     this.handingOff = true
     this.adoptedDaemon = true
     return { hadFullRuns, ticketIssued: ticket !== null }
+  }
+
+  /** Removes a run's saved snapshot, as a suspend that refused it would have left none. */
+  async removeSnapshot(runID: string) {
+    await fs.rm(path.join(this.cacheDir, CodeModeSnapshotFile.DIRECTORY, `${runID}.snapshot`), { force: true })
   }
 
   async failHandoffAndShutdown(fromActiveHandoff: boolean) {
