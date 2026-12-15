@@ -185,8 +185,11 @@ export const KongPlugin = define({
         if (Result.isFailure(resolved) || Result.isFailure(filled)) return { connection, value: current, poll: true }
         const token = resolved.success?.type === "key" ? resolved.success.key : undefined
         const apiKey = token ?? request.apiKey
+        // A header that carries the identity's token replaces the bearer token, as in chat.
         const headers = named
-          ? Identity.bearer(filled.success, token ?? "")
+          ? Identity.referenced(request.headers).has(named)
+            ? (filled.success ?? {})
+            : Identity.bearer(filled.success, token ?? "")
           : configured.package !== undefined && apiKey
             ? Identity.bearer(filled.success, apiKey)
             : { ...filled.success, ...(apiKey ? { [keyHeader]: apiKey } : {}) }

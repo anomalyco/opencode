@@ -303,12 +303,15 @@ export const LiteLLMPlugin = define({
           versionPath,
         )
         if (!root) return { connection, value: undefined, poll: false }
+        // A header that carries the identity's token replaces the bearer token, as in chat.
         const apiKey =
-          credential?.type === "key"
-            ? credential.key
-            : credential?.type === "oauth"
-              ? credential.access
-              : request.apiKey
+          named && Identity.referenced(request.headers).has(named)
+            ? undefined
+            : credential?.type === "key"
+              ? credential.key
+              : credential?.type === "oauth"
+                ? credential.access
+                : request.apiKey
         // A sign-in's or identity's token changes on every renewal, but the user it names stays the same.
         const secret = named ? `identity:${named}` : credential?.type === "oauth" ? "sign-in" : fingerprint(apiKey)
         const key = `litellm:${IntegrationConnection.key(connection) ?? "settings"}:${secret}:${fingerprint(JSON.stringify(request.headers))}:${root}`
