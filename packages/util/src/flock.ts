@@ -109,8 +109,10 @@ export namespace Flock {
     return performance.now()
   }
 
+  // Lock file mtimes come from the system clock, so staleness must be measured against it too. The monotonic
+  // performance clock can lag it by hours (it stops while the machine sleeps), which made stale locks look fresh.
   function wall() {
-    return performance.timeOrigin + mono()
+    return Date.now()
   }
 
   // Windows answers EPERM for a path whose deletion hasn't finished, where other systems say it exists or is gone.

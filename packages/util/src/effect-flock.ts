@@ -93,8 +93,10 @@ export namespace EffectFlock {
   // Layer
   // ---------------------------------------------------------------------------
 
+  // Lock file mtimes come from the system clock, so staleness must be measured against it too. The monotonic
+  // performance clock can lag it by hours (it stops while the machine sleeps), which made stale locks look fresh.
   function wall() {
-    return performance.timeOrigin + performance.now()
+    return Date.now()
   }
 
   const mtimeMs = (info: FileSystem.File.Info) => Option.getOrElse(info.mtime, () => new Date(0)).getTime()
