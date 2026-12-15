@@ -11,6 +11,7 @@ import { ClaudeSystemPrompt } from "@opencode/core/plugin/provider/claude-agent/
 import { ClaudeIntegration } from "@opencode/core/plugin/provider/claude-agent/integration"
 import { ClaudeProvider } from "@opencode/core/plugin/provider/claude-agent/provider"
 import { ClaudeContextCapsPlugin } from "@opencode/core/plugin/provider/claude-context-caps"
+import { Config } from "@opencode/core/config"
 import { Credential } from "@opencode/core/credential"
 import { Database } from "@opencode/core/database/database"
 import { Environment } from "@opencode/core/environment/index"
@@ -27,7 +28,7 @@ import { Provider } from "@opencode/core/provider"
 import { Session } from "@opencode/core/session"
 import { SessionInbox } from "@opencode/core/session/inbox"
 import { describe, expect } from "bun:test"
-import { Effect } from "effect"
+import { Effect, Option } from "effect"
 import os from "node:os"
 import path from "node:path"
 import { FakeClaude } from "./lib/fake-claude"
@@ -648,6 +649,24 @@ describe("ClaudeAgentPlugin session hooks", () => {
 
       const compaction = yield* hooks.trigger("session", "compaction", hookEvent(session.id))
       expect(compaction.options.maxTokens).toBeUndefined()
+    }),
+  )
+
+  it.live("keeps the configured output budget for chat and compaction even when it matches the fallback", () =>
+    Effect.gen(function* () {
+      const config = yield* Config.Test
+      const document = Config.parseInline(
+        '{"providers":{"claude-agent":{"models":{"haiku":{"limit":{"output":32000}}}}}}',
+      )
+      yield* config.setEntries([Option.getOrThrow(document)])
+      yield* addPlugin(FakeIO.make({ claude: FakeClaude.make([]) }))
+      yield* addAgents
+      const hooks = yield* PluginHooks.Service
+      const session = yield* newSession
+      for (const kind of ["context", "compaction"] as const) {
+        const event = yield* hooks.trigger("session", kind, hookEvent(session.id))
+        expect(event.options.maxTokens).toBe(32_000)
+      }
     }),
   )
 

@@ -101,7 +101,7 @@ Users can configure the `claude-agent` provider and its models in opencode confi
 - A model's config overrides the provider's.
 - Settings are applied in this order, with later ones winning: the user's shell, then opencode config, then the settings we turn off.
 - Changing any of these restarts the Claude process.
-- Without an explicit max output, we drop opencode's automatic limit and let Claude pick its own.
+- For chats and compaction, we keep opencode's output budget when the model has a positive `limit.output` in config. Otherwise Claude Code chooses the budget.
 - `configDir` expands a leading `~/`, because Claude Code does not. Each config folder has its own transcripts, so a session keeps one record per folder, and forks are made and deleted in the folder they belong to.
 - `configDir` can be a list. When a subscription limit refuses a request before any output, the request retries on the next folder. A session starts on the folder that last answered it, then the last folder that worked; a side call starts on its parent's folder and never moves it. API keys and auth tokens never rotate.
 - A model with its own `configDir` runs another account. Its chats do not change the provider's login status, prices or model list, which describe the provider's own folder. Every folder in the provider's list is its own, so those follow the folder a chat last started on.

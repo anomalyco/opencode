@@ -4,6 +4,7 @@ import { AssistantMessage, ToolMessage } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { SessionRequest, SessionRequestMessage } from "@opencode/plugin/effect/session"
 import { Effect, Schema } from "effect"
+import { Config } from "../../../config.js"
 import { RequestKind } from "./language-model/request-kind.js"
 import { ClaudeProvider } from "./provider.js"
 
@@ -35,13 +36,20 @@ export const register = Effect.fn("ClaudeSessionHooks.register")(function* (ctx:
       }),
     { providerID: ClaudeProvider.ID },
   )
-  // Reasoning can exhaust OpenCode's fallback before Claude writes a summary. Later hooks can still set a limit.
-  const omitOutputLimit = (event: SessionRequest) =>
-    Effect.sync(() => {
-      delete event.options.maxTokens
+
+  const config = yield* Config.Service
+  const omitFallback = (event: SessionRequest) =>
+    Effect.gen(function* () {
+      // The fallback and an explicit limit can both be 32k. Keep the fitted budget only for configured limits.
+      let output = 0
+      for (const entry of yield* config.entries()) {
+        if (entry.type !== "document") continue
+        output = entry.info.providers?.[event.model.providerID]?.models?.[event.model.id]?.limit?.output ?? output
+      }
+      if (output <= 0) delete event.options.maxTokens
     })
   for (const kind of ["context", "compaction"] as const)
-    yield* ctx.session.hook(kind, omitOutputLimit, { providerID: ClaudeProvider.ID })
+    yield* ctx.session.hook(kind, omitFallback, { providerID: ClaudeProvider.ID })
 
   yield* ctx.session.hook(
     "context",
