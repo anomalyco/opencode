@@ -172,6 +172,7 @@ fn resolve_project_in<'a>(
     proj_by_id: &FxHashMap<&'a str, &'a Project>,
     dir_cache: &mut FxHashMap<(&'a str, &'a str), Option<&'a Project>>,
 ) -> Option<&'a Project> {
+    if info.is_projectless() { return None; }
     let dir = path::trim(info.directory.trim());
     if !info.project.is_empty()
         && info.project != "global"
@@ -441,17 +442,22 @@ fn collect_server<'a>(
             });
             map.get(p.id.as_str()).and_then(|&idx| list.get(idx))
         });
+        let projectless = info.is_projectless();
         let project_id: Option<Rc<str>> = nav_proj
             .map(|np| Rc::clone(&np.id))
             .or_else(|| project.map(|p| Rc::from(p.id.as_str())))
-            .or_else(|| (!info.project.is_empty() && info.project != "global").then(|| Rc::from(info.project.as_str())));
+            .or_else(|| (!projectless && !info.project.is_empty() && info.project != "global").then(|| Rc::from(info.project.as_str())));
         if project_id.as_deref().is_some_and(is_closed) && current_root_id != Some(info.id.as_str()) {
             continue;
         }
         let project_name: Rc<str> = nav_proj
             .map(|np| Rc::clone(&np.name))
             .or_else(|| project.map(|p| Rc::from(p.name.as_str())))
-            .unwrap_or_else(|| Rc::from(path::basename(&info.directory)));
+            .unwrap_or_else(|| Rc::from(if projectless {
+                opencode_i18n::t!("navigation.section.noProject")
+            } else {
+                path::basename(&info.directory)
+            }));
         let worktree: Option<Rc<str>> = project
             .filter(|p| !path::same(path::trim(&p.directory), path::trim(&info.directory)))
             .map(|_| Rc::from(info.directory.as_str()));

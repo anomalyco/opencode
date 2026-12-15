@@ -196,6 +196,11 @@ impl BrowserGrant {
 }
 
 impl SessionInfo {
+    /// An optimistic session has only its draft directory until the server confirms the ID.
+    pub fn is_projectless(&self) -> bool {
+        self.project.starts_with("scratch-") || (self.project.is_empty() && crate::path::is_scratch(&self.directory))
+    }
+
     /// When it was last active: `time.updated`, else `time.created` (`updated ?? created`).
     pub fn active_ms(&self) -> i64 {
         if self.updated > 0 {
