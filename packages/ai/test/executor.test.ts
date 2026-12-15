@@ -214,6 +214,51 @@ describe("RequestExecutor", () => {
     ),
   )
 
+  it.effect("classifies an undici body timeout after streamed output", () =>
+    Effect.gen(function* () {
+      const executor = yield* RequestExecutor.Service
+      const error = yield* responseBody(executor, sseRequest).pipe(Stream.runDrain, Effect.flip)
+
+      expect(error.message).toBe("UND_ERR_BODY_TIMEOUT: Body Timeout Error")
+      expect(error.reason).toMatchObject({ _tag: "Timeout", operation: "read", http: { status: 200 } })
+      expect(error.isRetryable).toBeTrue()
+    }).pipe(
+      Effect.provide(
+        truncatedStream(
+          ['data: {"type":"ping"}\n\n'],
+          new TypeError("terminated", { cause: systemError("UND_ERR_BODY_TIMEOUT", "Body Timeout Error") }),
+        ),
+      ),
+    ),
+  )
+
+  it.effect("classifies an undici headers timeout before receiving a response", () =>
+    Effect.gen(function* () {
+      const executor = yield* RequestExecutor.Service
+      const error = yield* executor.execute(sseRequest).pipe(Effect.flip)
+
+      expect(error.message).toBe("UND_ERR_HEADERS_TIMEOUT: Headers Timeout Error")
+      expect(error.reason).toMatchObject({ _tag: "Timeout", operation: "request", url: sseRequest.url })
+      expect(error.reason.http).toBeUndefined()
+      expect(error.isRetryable).toBeTrue()
+    }).pipe(
+      Effect.provide(
+        dynamicResponse((input) =>
+          Effect.fail(
+            new HttpClientError.HttpClientError({
+              reason: new HttpClientError.TransportError({
+                request: input.request,
+                cause: new TypeError("fetch failed", {
+                  cause: systemError("UND_ERR_HEADERS_TIMEOUT", "Headers Timeout Error"),
+                }),
+              }),
+            }),
+          ),
+        ),
+      ),
+    ),
+  )
+
   it.effect("reports a connection lost mid-stream through middleware that re-wraps the body", () =>
     Effect.gen(function* () {
       const executor = yield* RequestExecutor.Service
