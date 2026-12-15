@@ -60,11 +60,19 @@ export const registry = {
     "In the desktop and web app sidebar, select several sessions or tabs with shift-click and cmd/ctrl-click and act on them together: archive, delete, pin, mute, mark read, regenerate titles and close tabs.",
   env_secrets:
     "Store write-only environment secrets, inject them into shell commands and scrub them from tool output. Off by default in every build, including local and dev; opt in with OPENCODE_FLAGS=env_secrets or experimental.env_secrets: true.",
+  copy_conversation: "In the desktop session Copy menu, copy the visible user and assistant conversation as Markdown.",
 } as const satisfies Record<string, string>
 export type Key = keyof typeof registry
 
 /** Flags the server reports to clients at `GET /api/experimental/flag`, so they can adapt their UI. */
-export const ui: readonly Key[] = ["full_codemode", "mcp_apps", "env_secrets", "sidebar_multi_select", "no_project"]
+export const ui: readonly Key[] = [
+  "full_codemode",
+  "mcp_apps",
+  "copy_conversation",
+  "env_secrets",
+  "sidebar_multi_select",
+  "no_project",
+]
 
 export const optInOnly: ReadonlySet<Key> = new Set([
   "todo",

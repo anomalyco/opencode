@@ -259,6 +259,11 @@ rune_register::register!(SCENE_LIST: Scene = [
             s.fixture_run.playback.push_back((e["t"].as_f64().unwrap_or(0.0), e["type"].as_str().unwrap_or("").into(), e["data"].clone()));
         }
     }),
+    // The open session with the Copy as Markdown UI flag on, for the session Copy submenu.
+    ("copy-conversation", |s| {
+        open_settled(s);
+        crate::session::meta::flags::set_fixture(s, None, "copy_conversation", true);
+    }),
     // User bubble with normal wrapping prose plus a long browser "Select element" note selector
     // and a long file line reference (#4041): both references truncate cleanly inside the bubble.
     ("quote-long-selector", |s| {

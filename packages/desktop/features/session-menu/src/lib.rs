@@ -23,6 +23,7 @@ pub mod delete;
 pub mod export;
 pub mod generate_title;
 pub mod host;
+mod markdown;
 pub mod preferences;
 pub mod rename;
 pub mod rename_dialog;
