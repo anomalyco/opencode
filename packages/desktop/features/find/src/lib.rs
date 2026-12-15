@@ -14,6 +14,7 @@
 mod anchor;
 pub mod machine;
 pub mod matches;
+pub mod preview;
 pub mod scan;
 pub mod transcript_index;
 pub mod view;
@@ -28,6 +29,7 @@ use session_view::disclosure::Disclosures;
 
 pub use machine::{Anchor, Effect, Event, OpenFind, State, transition};
 pub use matches::{ACTIVE_KEY, markdown_mark, seek_active, text_mark, unfold_if_hidden};
+pub use preview::{HoverZone, Preview, PreviewEffect, PreviewEvent, PreviewMode, Zone};
 use scan::{Answer, Copying};
 pub use scan::sync_index;
 pub use transcript_index::{Index, KEY_BUDGET, Kind, Results, RowHit, Source, TranscriptIndex, retire, row_hash};
@@ -235,6 +237,31 @@ impl Find {
         active.min(self.count().saturating_sub(1))
     }
 
+    pub fn preview_open(&self) -> bool {
+        self.open().is_some_and(|o| o.preview.is_open())
+    }
+
+    pub fn preview_pinned(&self) -> bool {
+        self.open().is_some_and(|o| o.preview.is_pinned())
+    }
+
+    pub(crate) fn preview_count(&self) -> usize {
+        self.complete_results().map_or(0, |r| r.total)
+    }
+
+    pub fn preview_index(&self) -> Option<usize> {
+        let total = self.preview_count();
+        if total == 0 {
+            return None;
+        }
+        Some(self.open()?.preview.index()?.min(total - 1))
+    }
+
+    pub(crate) fn preview_lit(&self) -> Option<(Box<str>, usize)> {
+        let (h, local) = self.complete_results()?.locate(self.preview_index()?)?;
+        Some((h.key.clone(), local))
+    }
+
     /// Approximate owned heap bytes retained by Find (query input, open source copy, transcript
     /// search index, and current match results, deduplicating shared `Arc<Source>`).
     pub fn estimated_bytes(&self) -> usize {
@@ -270,6 +297,13 @@ impl Find {
                     .saturating_add(query.capacity())
                     .saturating_add(std::mem::size_of::<Results>())
                     .saturating_add(results.estimated_bytes());
+                let shared = open.source.as_ref().is_some_and(|s| Arc::ptr_eq(s, &results.source))
+                    || open.index.as_ref().is_some_and(|i| Arc::ptr_eq(&i.source, &results.source));
+                if !shared {
+                    total = total
+                        .saturating_add(std::mem::size_of::<Source>())
+                        .saturating_add(results.source.estimated_bytes());
+                }
             }
         }
         if let scan::Matching::Running { query, .. } = &open.matching {
@@ -294,7 +328,11 @@ pub fn is_focused(s: &dyn FindHost) -> bool {
 
 /// Steps Find's machine and carries out what it asks.
 pub(crate) fn apply_event(s: &mut dyn FindHost, event: Event<'_>, tx: &mut Tx) {
+    let had_wake = s.find().open().is_some_and(|o| o.preview.closing_due().is_some());
     let effects = s.find_mut().state.step(event);
+    if had_wake && !s.find().open().is_some_and(|o| o.preview.closing_due().is_some()) {
+        tx.cancel_wake(preview::PREVIEW_CLOSE_WAKE);
+    }
     for effect in effects {
         match effect {
             Effect::FocusInput => {
@@ -418,13 +456,26 @@ pub fn poll(s: &mut dyn FindHost, tx: &mut Tx) -> bool {
     };
     scan::sync_index_with(s, Some(tx));
     let reveal_ran = flush_pending_reveal(s, tx);
+    let close_stale = ((!s.timeline_visible() || s.settings_open()) && s.find().preview_open())
+        || (s.find().preview_pinned() && !s.find().input.focused);
+    let preview_ran = if close_stale {
+        preview::dispatch(s, PreviewEvent::Close, Some(tx))
+    } else if s.find().open().and_then(|o| o.preview.closing_due()).is_some() {
+        preview::dispatch(s, PreviewEvent::CloseDue { now: tx.clock() }, Some(tx))
+    } else {
+        false
+    };
     let f = s.find();
     let Some(open) = f.open() else {
         return true;
     };
     // A copy under way goes on next frame.
     let copying = matches!(open.copying, Copying::Running { .. });
-    landed || reveal_ran || copying || (open.checked.as_ref().map(|c| c.1), f.count(), f.counting()) != was
+    landed
+        || reveal_ran
+        || preview_ran
+        || copying
+        || (open.checked.as_ref().map(|c| c.1), f.count(), f.counting()) != was
 }
 
 fn flush_pending_reveal(s: &mut dyn FindHost, tx: &mut Tx) -> bool {
@@ -484,7 +535,13 @@ pub fn dismiss_key(s: &mut dyn FindHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let take = ev.key == Key::Escape && s.find().is_open() && s.active_session_id().is_some() && s.timeline_visible();
     // Desktop leaves nothing focused once Escape closes the bar (`esc-find`).
     if take {
-        close(s, tx);
+        if s.find().preview_pinned() {
+            if preview::dispatch(s, PreviewEvent::Close, Some(tx)) {
+                tx.instant();
+            }
+        } else {
+            close(s, tx);
+        }
     }
     take
 }
@@ -495,7 +552,13 @@ pub fn input_key(s: &mut dyn FindHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     if ev.key == Key::Escape {
-        close(s, tx);
+        if s.find().preview_pinned() {
+            if preview::dispatch(s, PreviewEvent::Close, Some(tx)) {
+                tx.instant();
+            }
+        } else {
+            close(s, tx);
+        }
         return true;
     }
     let m = ev.mods;
