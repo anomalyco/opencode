@@ -1441,6 +1441,7 @@ dependencies = [
  "tree-sitter-xml",
  "tree-sitter-yaml",
  "tree-sitter-zig",
+ "unicode-segmentation",
  "unicode-width",
  "url",
 ]
@@ -1463,9 +1464,9 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "opentui"
-version = "0.9.15"
+version = "0.9.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "15258ff77c72ca4744321b7b1279147bbd96b0799fd69f108053c7a22ead3662"
+checksum = "54f64688b54eaca5ce49ca98e2ea291037565b422d79078d11de0c6b25d64e49"
 dependencies = [
  "libc",
  "opentui-sys",
@@ -1481,9 +1482,9 @@ dependencies = [
 
 [[package]]
 name = "opentui-sys"
-version = "0.9.15"
+version = "0.9.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "943a229b9c0f00bdc8848c8878edb443b62743128a29aaa6171be128509d5671"
+checksum = "1f2ee6eb9f6c783f5f2a26ca43adebbe99f750b44358dd513bd40fe70bbcd98d"
 
 [[package]]
 name = "oxc_allocator"

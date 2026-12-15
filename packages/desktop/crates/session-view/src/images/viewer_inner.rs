@@ -37,7 +37,8 @@ pub(super) fn reply_strip_in(
             | crate::timeline::RowContent::UserImages { .. }
             | crate::timeline::RowContent::Pending { .. }
             | crate::timeline::RowContent::Compaction { .. }
-            | crate::timeline::RowContent::CompactionQueued(_) => {
+            | crate::timeline::RowContent::CompactionQueued(_)
+            | crate::timeline::RowContent::ForkOrigin(_) => {
                 if let Some(at) = found {
                     return (reply_items.len() >= 2).then(|| GalleryStrip {
                         items: reply_items.into(),
@@ -153,12 +154,25 @@ pub(super) fn reply_strip_in(
                     || "tool-images".to_owned(),
                     |id| format!("tool-images-{id}"),
                 );
+                let named = if ctx.transcript_media
+                    && crate::media::Config::read(true, ctx.knobs).dedupe
+                        == crate::media::Dedupe::Reply
+                {
+                    crate::media::turn::turn_media(slice, "", &[])
+                } else {
+                    Vec::new()
+                };
                 let mut idx = 0usize;
                 for tool_id in tools {
                     if let Some(files) = find_tool_files(slice, tool_id) {
+                        let shown = if ctx.transcript_media {
+                            crate::media::turn::shown_tool_images(files, &named)
+                        } else {
+                            files.iter().collect()
+                        };
                         push_attachments(
                             &key,
-                            files,
+                            shown,
                             &mut idx,
                             target_id,
                             &mut found,
@@ -180,18 +194,32 @@ pub(super) fn reply_strip_in(
                 };
                 let (end, _) = proj.turn_bounds(*start, *end, false);
                 if let Some(first_loc) = group.first() {
-                    let slice_end = (*start + first_loc.entry as usize + 1)
-                        .min(end)
-                        .min(t.messages.len());
+                    let msg_idx = *start + first_loc.entry as usize;
+                    let slice_end = (msg_idx + 1).min(end).min(t.messages.len());
                     if let Some(slice) = t.messages.get(*start..slice_end)
                         && let Some(step) = first_loc.step(slice, ctx.script_diffs)
                         && let Some(tool) = step.tool_ref()
+                        && !crate::tools::media::own_media(tool.name, tool.status, tool.payload)
                     {
                         let key = format!("step-images-{}", tool.id);
+                        let named = if ctx.transcript_media
+                            && crate::media::Config::read(true, ctx.knobs).dedupe
+                                == crate::media::Dedupe::Reply
+                        {
+                            let range = crate::media::turn::turn_range(t, msg_idx);
+                            crate::media::turn::turn_media(&t.messages[range], "", &[])
+                        } else {
+                            Vec::new()
+                        };
+                        let shown = if ctx.transcript_media {
+                            crate::media::turn::shown_tool_images(tool.files, &named)
+                        } else {
+                            tool.files.iter().collect()
+                        };
                         let mut idx = 0usize;
                         push_attachments(
                             &key,
-                            &tool.files,
+                            shown,
                             &mut idx,
                             target_id,
                             &mut found,
@@ -215,7 +243,9 @@ pub(super) fn reply_strip_in(
 pub(super) fn viewing_in(store: &MediaStore, strip: GalleryStrip) -> Option<Viewing> {
     match strip.items.get(strip.at)?.clone() {
         GalleryItem::Attachment { id, file } => {
-            let fallback = store.image(&file).filter(|img| img.error().is_none())?;
+            let fallback = store
+                .image(&file)
+                .filter(|img| img.is_ready() && img.error().is_none())?;
             Some(Viewing::for_attachment(
                 store,
                 id,
@@ -233,7 +263,7 @@ pub(super) fn viewing_in(store: &MediaStore, strip: GalleryStrip) -> Option<View
             let md = &store.markdown;
             let fallback = md
                 .image(directory.as_deref(), &src)
-                .filter(|img| img.error().is_none())?;
+                .filter(|img| img.is_ready() && img.error().is_none())?;
             Some(Viewing::for_markdown(
                 md,
                 id,

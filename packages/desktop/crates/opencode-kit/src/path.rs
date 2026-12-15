@@ -20,6 +20,17 @@ pub fn basename(path: &str) -> &str {
     path[root..].rsplit(SEPARATORS).next().unwrap_or(path)
 }
 
+/// Draft tabs persist only their directory. Recognize the managed scratch layout on
+/// either server OS, including on restore before the session and project lists load.
+pub fn is_scratch(path: &str) -> bool {
+    let name = basename(path);
+    name.len() == 36 && name.bytes().enumerate().all(|(i, b)| match i {
+        8 | 13 | 18 | 23 => b == b'-',
+        14 => b == b'4',
+        _ => b.is_ascii_hexdigit(),
+    }) && basename(parent(path)) == "scratch" && basename(parent(parent(path))) == "opencode"
+}
+
 /// Movie types the desktop file viewer and chat recognize (util/src/artifact.ts).
 const VIDEO_EXTENSIONS: [&str; 6] = ["mp4", "m4v", "webm", "mov", "ogv", "mkv"];
 

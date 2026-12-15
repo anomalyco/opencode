@@ -192,6 +192,7 @@ struct SessionFields {
     outcome: SessionOutcome,
     custom_outcome: Option<Box<str>>,
     revert: Option<Box<str>>,
+    fork_source: OptParentId,
     browser: BrowserGrant,
 }
 
@@ -210,6 +211,7 @@ impl Default for SessionFields {
             outcome: SessionOutcome::None,
             custom_outcome: None,
             revert: None,
+            fork_source: OptParentId::NONE,
             browser: BrowserGrant::Free,
         }
     }
@@ -262,6 +264,9 @@ impl SessionFields {
             "revert" => {
                 self.revert = map.next_value::<WireRevert>()?.0;
             }
+            "fork" => {
+                self.fork_source = super::parse_fork_source(&map.next_value::<serde_json::Value>()?);
+            }
             "metadata" => {
                 map.next_value::<IgnoredAny>()?;
             }
@@ -291,7 +296,7 @@ impl SessionFields {
             agent: self.agent,
             created: self.time.created,
             outcome: self.outcome,
-            cold: SessionCold::pack(self.revert, self.custom_outcome, self.time.archived),
+            cold: SessionCold::pack(self.revert, self.custom_outcome, self.time.archived, self.fork_source),
             browser: self.browser,
         }
     }

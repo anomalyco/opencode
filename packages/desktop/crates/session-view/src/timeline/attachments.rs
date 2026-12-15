@@ -91,18 +91,18 @@ fn thumb<S: TimelineHost>(s: &S, p: &Pal, message: &str, files: &std::sync::Arc<
     let f = &files[i];
     let store = s.media_store();
     let key = format!("file-{i}");
-    let image = store.image_sized(f, 264.0).filter(|img| img.error().is_none());
     let (w, h) = THUMB;
-    let ring = el().key("ring").absolute(0.0, 0.0).size(w, h).radius(6.0).box_shadow(Pal::ring_in(p.border)).inert();
+    let ring = el().key("ring").absolute(0.0, 0.0).size(w, h).radius(6.0).box_shadow(Pal::ring_in(p.border)).inert().a11y_hidden();
     let tile = el().key(key.clone()).label(f.name.clone()).size(w, h).radius(6.0).fill(p.layer2);
-    let inner = match image {
-        Some(img) => {
+    let inner = match store.image_sized(f, 264.0) {
+        Some(img) if !img.is_ready() => tile.child(ring),
+        Some(img) if img.error().is_none() => {
             let thumb = tile.pixels_fit(img.pixels(), SurfaceFit::Fill).child(ring);
             let held = el().key(format!("{key}-held")).size(w, h);
             opens(s, thumb, held, Strip::new(format!("user-attachments:{message}"), files.clone(), i), img, Some(message))
         }
         None if store.fetched(f) == Some(Fetched::Loading) => tile.child(ring),
-        None => {
+        _ => {
             let retry = f.clone();
             tile.role("button")
                 .label(opencode_i18n::t!("ui.fileMedia.state.error", kind = opencode_i18n::t!("ui.fileMedia.kind.image")))

@@ -263,9 +263,7 @@ impl Inner {
         let scroll = self.transcript.scroll();
         scroll.scrollbars(scrollbar);
         self.paint();
-        let padding = u16::from(scrollbar);
-        scroll.content_view().padding_edge(Edge::Right, padding);
-        scroll.wrapper_view().padding_edge(Edge::Right, padding);
+        self.transcript.pad_for_scrollbar(u16::from(scrollbar));
         opencode_tui_ui::scroll::apply(scroll, crate::dialogs::scroll_config(info));
     }
 

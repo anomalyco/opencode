@@ -417,7 +417,7 @@ impl Label {
     }
 }
 
-/// "1 Notice" / "3 Notices", "Used 2 Thoughts", or "Updates" (`usedLabel`). Unlike official's
+/// Fallback when there is no activity or single notice heading. Unlike official's
 /// `usedLabel` (`packages/session-ui/src/timeline-next/tools/activity-label.ts:170-197`), folded
 /// notices take precedence over folded thoughts so silent wakes read as `N Notices`. Thoughts one
 /// after another count as one, as they show (`activity-label.ts:23-25`).

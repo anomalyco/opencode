@@ -59,6 +59,14 @@ describe("MCP tools", () => {
         status: "error",
         error: { message: "search index unavailable" },
       })
+      expect(yield* result({ isError: true, content: [], structuredContent: { code: "CONFLICT" } })).toMatchObject({
+        status: "error",
+        error: { message: '{"code":"CONFLICT"}' },
+      })
+      const failure = { isError: true, content: [text("Conflict")], structuredContent: { code: "CONFLICT" } }
+      expect(yield* result(failure)).toMatchObject({ status: "error", error: { message: "Conflict" } })
+      const code = `try { await tools.fixture.result({ result: ${JSON.stringify(failure)} }) } catch (e) { return e.message }`
+      expect((yield* run(code)).output?.output).toBe('{"code":"CONFLICT"}')
       expect(
         yield* result({
           content: [text("rendered chart"), { type: "image", data: "aGVsbG8=", mimeType: "image/png" }],

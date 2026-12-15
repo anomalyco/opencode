@@ -31,7 +31,8 @@ pub(in crate::shell::view) fn used_state() -> Option<bool> {
 pub(in crate::shell::view) fn location(s: &App, p: &Pal, show_folder: bool) -> El {
     let dir = s.draft_dir();
     let project = s.draft_project();
-    let name = project_or_dir(project, dir);
+    let projectless = path::is_scratch(dir);
+    let name = if projectless { t!("session.new.project.trigger.tooltip").to_owned() } else { project_or_dir(project, dir) };
     // Desktop's `TRIGGER`: 28 tall, 6 in and 8 from the end, 4 pt corners, muted words that
     // turn base under the pointer with the hover overlay. It opens the location dialog on its
     // projects (`view.tsx:127`).
@@ -44,7 +45,7 @@ pub(in crate::shell::view) fn location(s: &App, p: &Pal, show_folder: bool) -> E
             tx.instant();
             s.open_project_switcher();
         })
-        .child(crate::icons::badge(s, p, project, &name))
+        .child(if projectless { icon(&ic::FOLDER, 16.0).color(p.icon_muted) } else { crate::icons::badge(s, p, project, &name) })
         .child(text(name.clone()).font(UI).color(p.muted).group_color(p.text).truncate_fade())
         .child(icon(&ic::CHEVRON_DOWN, 16.0).color(p.icon_muted));
     let server = crate::servers::runtime::active(s);
@@ -84,6 +85,12 @@ pub(in crate::shell::view) fn location(s: &App, p: &Pal, show_folder: bool) -> E
         .min_w(0.0)
         .py(6.0)
         .center_y()
+        .children(projectless.then(|| {
+            let label = crate::servers::runtime::label(server);
+            row().key("projectless-server").h(28.0).px(6.0).gap(6.0).center_y().shrink().min_w(0.0)
+                .child(icon(if server.is_sidecar() { &ic::MONITOR } else { &ic::SERVER }, 16.0).color(p.icon_muted))
+                .child(text(label).font(UI).color(p.muted).truncate_fade())
+        }))
         .child(button)
         .children(branch);
     row()
@@ -95,7 +102,7 @@ pub(in crate::shell::view) fn location(s: &App, p: &Pal, show_folder: bool) -> E
         .gap(12.0)
         .center_y()
         .child(pickers)
-        .children(show_folder.then(|| folder(p, dir)))
+        .children((show_folder && !projectless).then(|| folder(p, dir)))
 }
 
 /// A picker in the row, before its look: Desktop's `TRIGGER` (`view.tsx:274-275`).

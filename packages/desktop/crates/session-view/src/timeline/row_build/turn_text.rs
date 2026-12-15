@@ -33,7 +33,7 @@ impl RowSpec {
                     return (detail.tail + crate::working::LANE_TEXT_TOP) * 0.5;
                 }
                 Some(RowContent::Pending { .. } | RowContent::PendingFooter | RowContent::TurnDiff { .. }
-                    | RowContent::CompactionQueued(_) | RowContent::Gap { .. }) => continue,
+                    | RowContent::CompactionQueued(_) | RowContent::ForkOrigin(_) | RowContent::Gap { .. }) => continue,
                 _ => break,
             }
         }

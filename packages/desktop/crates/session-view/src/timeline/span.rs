@@ -450,8 +450,10 @@ pub(super) struct Inputs<'a> {
     pub revert: Option<&'a str>,
     pub pending: Box<[&'a InboxItem]>,
     pub queued: Option<&'a str>,
-    /// The messages shown: those before the revert's boundary.
-    pub shown: usize,
+    /// The messages shown: those before the revert's boundary (packed u32 so `Inputs` stays `<= 80 B`).
+    shown_len: u32,
+    /// Message index in `0..=shown` where a forked session diverges from its source session.
+    fork_at: Option<MsgIx>,
     /// The message Working and the turn's footer belong to.
     pub actions: Option<MsgIx>,
     /// A tool-only turn needs a temporary footer until its hint disappears.
@@ -464,6 +466,7 @@ struct ReadRaw<'a> {
     run: crate::run_state::SessionRunState,
     executing: bool,
     revert: Option<&'a str>,
+    fork: Option<(i64, Option<usize>)>,
     inbox: Option<&'a Inbox>,
     queued: Option<&'a str>,
     detail: Detail,
@@ -540,11 +543,20 @@ fn build_inputs<'a>(t: &Transcript, raw: ReadRaw<'a>) -> Inputs<'a> {
         .and_then(|turn| t.hot_index_of(turn))
         .filter(|&i| i < shown)
         .and_then(MsgIx::new);
+    let fork_at = raw
+        .fork
+        .and_then(|(created, exact)| {
+            exact
+                .map(|k| k.min(shown))
+                .or_else(|| super::fork_origin::divergence(&t.messages[..shown], created, raw.more_above))
+        })
+        .and_then(MsgIx::new);
     Inputs {
         revert: raw.revert,
         pending,
         queued: raw.queued,
-        shown,
+        shown_len: u32::try_from(shown).unwrap_or(u32::MAX),
+        fork_at,
         actions,
         hint_footer,
         flags: InputFlags(bits),
@@ -553,6 +565,14 @@ fn build_inputs<'a>(t: &Transcript, raw: ReadRaw<'a>) -> Inputs<'a> {
 }
 
 impl<'a> Inputs<'a> {
+    #[inline]
+    pub(super) const fn shown(&self) -> usize {
+        self.shown_len as usize
+    }
+    #[inline]
+    pub(super) fn fork_at(&self) -> Option<usize> {
+        self.fork_at.map(MsgIx::get)
+    }
     #[inline]
     pub(super) const fn busy(&self) -> bool {
         self.flags.has(InputFlags::BUSY)
@@ -616,6 +636,7 @@ impl<'a> Inputs<'a> {
                 run,
                 executing: s.is_session_executing(&t.session),
                 revert,
+                fork: s.session_fork(&t.session),
                 inbox,
                 queued,
                 detail: s.timeline_detail(),
@@ -656,9 +677,9 @@ pub(super) fn boundary(messages: &[Message], c: usize) -> bool {
 }
 
 /// The run under way where message `c` starts (`execution`): its first prompt since the last run
-/// ended, and the files its steps changed since.
-pub(super) fn run_at(t: &Transcript, c: usize) -> Option<(String, BTreeSet<String>)> {
-    let first = run_start(t, c)?;
+/// ended (clamped at `fork_at` so post-fork runs never inherit pre-fork changed files).
+pub(super) fn run_at(t: &Transcript, c: usize, fork_at: Option<usize>) -> Option<(String, BTreeSet<String>)> {
+    let first = run_start(t, c, fork_at)?;
     let Message::User { id, .. } = t.messages.get(first)? else {
         return None;
     };
@@ -673,22 +694,23 @@ pub(super) fn run_at(t: &Transcript, c: usize) -> Option<(String, BTreeSet<Strin
     Some((id.clone(), files))
 }
 
-/// Where the run under way at message `c` started: its first prompt since the last run ended
-/// (`O(log T)` via `Transcript`'s idle and user indices).
-fn run_start(t: &Transcript, c: usize) -> Option<usize> {
-    let from = t.prev_idle_before(c).map_or(0, |i| i + 1);
+/// Where the run under way at message `c` started: its first prompt since the last run ended,
+/// clamped at `fork_at` when `c >= fork_at` (`O(log T)` via `Transcript`'s idle and user indices).
+fn run_start(t: &Transcript, c: usize, fork_at: Option<usize>) -> Option<usize> {
+    let floor = fork_at.filter(|&fk| fk <= c).unwrap_or(0);
+    let from = t.prev_idle_before(c).map_or(floor, |i| (i + 1).max(floor));
     t.first_user_in(from..c)
 }
 
 /// What keys the run's tail's fades (`RowContent::TurnTail`): the first prompt of the run turn
 /// `turn` belongs to, so a steer delivered mid-run (a new turn, the same run) keeps Working
 /// fading on its tracks, while a new run lands at once. A shell command's turn is its own.
-fn run_key(t: &Transcript, shown: usize, turn: &str) -> String {
+fn run_key(t: &Transcript, shown: usize, turn: &str, fork_at: Option<usize>) -> String {
     let at = t
         .hot_index_of(turn)
         .filter(|&i| i < shown && matches!(t.messages.get(i), Some(Message::User { .. })));
     match at
-        .and_then(|at| run_start(t, at + 1))
+        .and_then(|at| run_start(t, at + 1, fork_at))
         .and_then(|i| t.messages.get(i))
     {
         Some(Message::User { id, .. }) => id.clone(),
