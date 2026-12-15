@@ -35,6 +35,12 @@ struct Item<'a> {
 fn gather(s: &App, show_subagents: bool) -> (Vec<Row>, Vec<Item<'_>>) {
     let current = if s.settings_open() { None } else { s.current_tab() };
     let here = crate::servers::runtime::active(s).clone();
+    // A subagent whose ancestor is archived stays out of the list, tab or not, until the
+    // ancestor is unarchived (`opencode#70951`); the archived root may only be on the
+    // inbox's archived list once the session list leaves it out.
+    let archived_ancestor = |id: &str| {
+        s.ancestors(id).skip(1).any(|a| s.session_untracked(a).is_some_and(|p| p.is_archived()) || s.inbox_archived().iter().any(|p| p.id == a))
+    };
     let mut rows = vec![];
     let mut items = vec![];
     for (order, t) in s.tabs.iter().enumerate() {
@@ -42,8 +48,11 @@ fn gather(s: &App, show_subagents: bool) -> (Vec<Row>, Vec<Item<'_>>) {
             continue;
         }
         let uid = t.uid();
-        let face = crate::view::tab_strip::face(s, t);
         let session = (t.server == here && !t.is_draft()).then(|| s.session_untracked(&t.id)).flatten();
+        if t.server == here && !t.is_draft() && session.is_none_or(|i| i.parent.is_some()) && s.current_tab().as_deref() != Some(uid.as_str()) && *s.route != Route::here(t.id.clone()) && archived_ancestor(&t.id) {
+            continue;
+        }
+        let face = crate::view::tab_strip::face(s, t);
         let key = if t.is_draft() { uid.clone() } else { super::state::key(t.server.as_str(), &t.id) };
         rows.push(Row {
             key,
@@ -73,10 +82,7 @@ fn gather(s: &App, show_subagents: bool) -> (Vec<Row>, Vec<Item<'_>>) {
         }
         let project = s.project_for_session(info);
         let active = !s.settings_open() && *s.route == Route::here(info.id.to_string());
-        if info.parent.is_some()
-            && !active
-            && s.ancestors(&info.id).skip(1).any(|a| s.session_untracked(a).is_some_and(|p| p.is_archived()))
-        {
+        if info.parent.is_some() && !active && archived_ancestor(&info.id) {
             continue;
         }
         // A closed project's recent sessions stay out of the list until used again (`opencode#69108`).
