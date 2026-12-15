@@ -83,10 +83,16 @@ impl LanguageProtocol for OpenRouterChatProtocol {
                 .get("reasoning_details")
                 .and_then(Value::as_array)
                 .is_some_and(|a| !a.is_empty());
-            message.remove("reasoning_content");
+            let scalar = message.remove("reasoning_content");
             message.remove("reasoning_text");
             if !reasoning.is_empty() && has_details {
                 message.insert("reasoning".into(), Value::String(reasoning));
+            } else if request.model.compatibility().reasoning_field.as_deref()
+                == Some("reasoning_content")
+                && let Some(Value::String(text)) = scalar
+                && !text.is_empty()
+            {
+                message.insert("reasoning".into(), Value::String(text));
             } else {
                 message.remove("reasoning");
             }
@@ -262,5 +268,65 @@ impl OpenRouter {
     /// Build the OpenRouter provider reading `OPENROUTER_API_KEY` lazily on each request.
     pub fn from_env() -> Self {
         Self::from_provider(PROVIDER.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::provider::ModelDefinition;
+    use crate::schema::messages::{Message, ReasoningPart, ToolCallPart};
+    use crate::schema::options::{Compatibility, NativeMetadata};
+
+    #[test]
+    fn openrouter_chat_replays_reasoning_for_configured_scalar_field() {
+        let details = json!([{"type": "reasoning.text", "text": "Fixture reasoning"}]);
+        for (field, expected_text, structured) in [
+            (Some("reasoning_content"), true, false),
+            (Some("reasoning_details"), true, true),
+            (None, false, false),
+        ] {
+            let model = PROVIDER
+                .try_model_with(
+                    "fixture",
+                    ModelDefinition::api("chat-completions").compatibility(Compatibility {
+                        reasoning_field: field.map(str::to_owned),
+                        ..Compatibility::default()
+                    }),
+                )
+                .unwrap();
+            let mut reasoning = ReasoningPart::new("Fixture reasoning");
+            if field.is_some() {
+                let mut native = NativeMetadata::new();
+                native.insert(
+                    "openrouter".into(),
+                    Map::from_iter([("reasoningDetails".into(), details.clone())]),
+                );
+                reasoning = reasoning.native(native);
+            }
+            let request = Request::messages(
+                model,
+                [Message::assistant_parts([
+                    AssistantContentPart::Reasoning(reasoning),
+                    AssistantContentPart::ToolCall(ToolCallPart::new(
+                        "call_fixture",
+                        "read",
+                        json!({"path": "fixture.txt"}),
+                    )),
+                ])],
+            );
+            let encoded = OpenRouterChatProtocol.encode_request(&request).unwrap();
+            let assistant = &encoded["messages"][0];
+            assert_eq!(assistant["tool_calls"][0]["id"], "call_fixture");
+            assert_eq!(
+                assistant.get("reasoning").and_then(Value::as_str),
+                expected_text.then_some("Fixture reasoning"),
+            );
+            assert_eq!(
+                assistant.get("reasoning_details"),
+                structured.then_some(&details)
+            );
+            assert!(assistant.get("reasoning_content").is_none());
+        }
     }
 }

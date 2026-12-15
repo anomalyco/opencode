@@ -635,6 +635,43 @@ describe("OpenRouter", () => {
     }),
   )
 
+  it.effect("replays text for OpenRouter models configured with reasoning_content", () =>
+    Effect.gen(function* () {
+      const model = OpenRouter.openrouter({ apiKey: "test-key" }).model("deepseek/deepseek-v4-flash")
+      const prepared = yield* compileRequest(
+        ai.request({
+          model: { ...model, compatibility: { ...model.compatibility, reasoningField: "reasoning_content" } },
+          cache: "none",
+          messages: [
+            Message.assistant([
+              {
+                type: "reasoning",
+                text: "Fixture reasoning",
+                native: {
+                  openrouter: {
+                    reasoningField: "reasoning",
+                    reasoningDetails: [{ type: "reasoning.text", text: "Fixture reasoning" }],
+                  },
+                },
+              },
+              { type: "text", text: "Fixture answer" },
+            ]),
+          ],
+        }),
+      )
+      expect(prepared.body.messages).toEqual([
+        {
+          role: "assistant",
+          content: "Fixture answer",
+          reasoning: "Fixture reasoning",
+          reasoning_content: undefined,
+          reasoning_details: undefined,
+          reasoning_text: undefined,
+        },
+      ])
+    }),
+  )
+
   it.effect("omits scalar reasoning without continuation details", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
