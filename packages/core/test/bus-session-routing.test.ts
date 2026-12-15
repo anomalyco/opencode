@@ -6,6 +6,7 @@ import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Location } from "@opencode/core/location"
 import { ProjectTable } from "@opencode/core/project/sql"
+import { SessionInbox } from "@opencode/core/session/inbox"
 import { SessionProjector } from "@opencode/core/session/projector"
 import { SessionMessageTable, SessionTable } from "@opencode/core/session/sql"
 import { Event } from "@opencode/schema/event"
@@ -20,7 +21,7 @@ import { location } from "./fixture/location"
 import { testEffect } from "./lib/effect"
 
 const it = testEffect(
-  AppNodeBuilder.build(LayerNode.group([Database.node, Bus.node, SessionProjector.node]), [
+  AppNodeBuilder.build(LayerNode.group([Database.node, Bus.node, SessionInbox.node, SessionProjector.node]), [
     Bus.node.replace(Bus.configured({ persist: true })),
   ]),
 )
@@ -170,6 +171,49 @@ describe("Bus Session routing", () => {
       expect(
         history.filter((event): event is Event.Payload => !Bus.isSynced(event)).every((event) => !event.location),
       ).toBe(true)
+    }),
+  )
+
+  it.effect("routes inbox lifecycle events to the Session owner instead of the producer's ambient Location", () =>
+    Effect.gen(function* () {
+      yield* seed(a)
+      const bus = yield* Bus.Service
+      const inbox = yield* SessionInbox.Service
+      const owner = yield* watch(bus, a)
+      const producer = yield* watch(bus, b)
+      const eventFeed: Event.Payload[] = []
+      yield* bus.listen((event) => Effect.sync(() => eventFeed.push(event)))
+      const inboxID = SessionMessage.ID.make("msg_scheduled")
+
+      yield* inbox
+        .admit({
+          id: inboxID,
+          sessionID: id,
+          item: {
+            type: "synthetic",
+            delivery: "steer",
+            payload: { text: "Scheduled work", description: "Scheduled 21:34 · Daily summary" },
+          },
+        })
+        .pipe(Effect.provideService(Location.Service, location(b)))
+      yield* inbox.promote(id, "input").pipe(Effect.provideService(Location.Service, location(b)))
+      const done = yield* bus.publish(Done, {})
+
+      const ownerEvents = yield* Fiber.join(owner)
+      const producerEvents = yield* Fiber.join(producer)
+      expect(ownerEvents.map((event) => event.type)).toEqual([
+        SessionEvent.InboxEnqueued.type,
+        SessionEvent.InboxDelivered.type,
+        Done.type,
+      ])
+      expect(ownerEvents[0].location).toEqual(a)
+      expect(ownerEvents[1].location).toEqual(a)
+      expect(producerEvents).toEqual([done])
+      expect(eventFeed.map((event) => event.type)).toEqual([
+        SessionEvent.InboxEnqueued.type,
+        SessionEvent.InboxDelivered.type,
+        Done.type,
+      ])
     }),
   )
 

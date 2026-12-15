@@ -22,15 +22,31 @@ import {
 import { Database } from "../database/database.js"
 import { Bus } from "../bus.js"
 import { KeyedMutex } from "../effect/keyed-mutex.js"
+import { Location } from "@opencode/schema/location"
+import { AbsolutePath } from "@opencode/schema/schema"
 import { SessionEvent } from "./event.js"
 import { SessionBlob } from "./blob.js"
 import { SessionMessage } from "./message.js"
 import { SessionSchema } from "./schema.js"
 import { SessionStored } from "./stored.js"
-import { SessionInboxTable, SessionMessageTable } from "./sql.js"
+import { SessionInboxTable, SessionMessageTable, SessionTable } from "./sql.js"
 import { SessionHistory } from "./history.js"
 
 type DatabaseService = Database.Interface["db"]
+
+const sessionLocation = Effect.fn("SessionInbox.sessionLocation")(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+) {
+  const row = yield* db
+    .select({ directory: SessionTable.directory, workspaceID: SessionTable.workspace_id })
+    .from(SessionTable)
+    .where(eq(SessionTable.id, sessionID))
+    .get()
+    .pipe(Effect.orDie)
+  if (!row) return undefined
+  return Location.Ref.make({ directory: AbsolutePath.make(row.directory), workspaceID: row.workspaceID ?? undefined })
+})
 
 export const retireWakes = (db: DatabaseService, sessionID: SessionSchema.ID, throughSeq?: number) =>
   db
@@ -168,8 +184,15 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
   const serialized = <A, E, R>(sessionID: SessionSchema.ID, effect: Effect.Effect<A, E, R>) =>
     locks.withLock(sessionID)(effect)
 
-  const publishMutation = <A, E, R>(input: PendingRef, effect: Effect.Effect<A, E, R>) =>
-    serialized(input.sessionID, effect).pipe(
+  const publishMutation = <A, E, R>(input: PendingRef, effect: (location: Location.Ref) => Effect.Effect<A, E, R>) =>
+    serialized(
+      input.sessionID,
+      Effect.gen(function* () {
+        const location = yield* sessionLocation(db, input.sessionID)
+        if (!location) return yield* Effect.die(new LifecycleConflict({ id: input.id }))
+        yield* effect(location)
+      }),
+    ).pipe(
       Effect.asVoid,
       // Bus projectors abort their transaction through the defect channel.
       Effect.catchDefect((defect) => (defect instanceof LifecycleConflict ? Effect.fail(defect) : Effect.die(defect))),
@@ -197,12 +220,18 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
   }) {
     const existing = yield* reconcile({ ...request, type: request.item.type, delivery: request.item.delivery })
     if (existing !== undefined) return existing
+    const location = yield* sessionLocation(db, request.sessionID)
+    if (!location) return yield* Effect.die(new LifecycleConflict({ id: request.id }))
     const admitted = yield* bus
-      .publish(SessionEvent.InboxEnqueued, {
-        inboxID: request.id,
-        sessionID: request.sessionID,
-        item: request.item,
-      })
+      .publish(
+        SessionEvent.InboxEnqueued,
+        {
+          inboxID: request.id,
+          sessionID: request.sessionID,
+          item: request.item,
+        },
+        { location },
+      )
       .pipe(
         Effect.map((event) =>
           Info.make({
@@ -263,34 +292,43 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
   })
 
   const cancel = Effect.fn("SessionInbox.cancel")((input: PendingRef) =>
-    publishMutation(
-      input,
-      bus.publish(SessionEvent.InboxCancelled, {
-        sessionID: input.sessionID,
-        inboxID: input.id,
-      }),
+    publishMutation(input, (location) =>
+      bus.publish(
+        SessionEvent.InboxCancelled,
+        {
+          sessionID: input.sessionID,
+          inboxID: input.id,
+        },
+        { location },
+      ),
     ),
   )
 
   const steer = Effect.fn("SessionInbox.steer")((input: PendingRef) =>
-    publishMutation(
-      input,
-      bus.publish(SessionEvent.InboxDeliveryChanged, {
-        sessionID: input.sessionID,
-        inboxID: input.id,
-        delivery: "steer",
-      }),
+    publishMutation(input, (location) =>
+      bus.publish(
+        SessionEvent.InboxDeliveryChanged,
+        {
+          sessionID: input.sessionID,
+          inboxID: input.id,
+          delivery: "steer",
+        },
+        { location },
+      ),
     ),
   )
 
   const queue = Effect.fn("SessionInbox.queue")((input: PendingRef) =>
-    publishMutation(
-      input,
-      bus.publish(SessionEvent.InboxDeliveryChanged, {
-        sessionID: input.sessionID,
-        inboxID: input.id,
-        delivery: "queue",
-      }),
+    publishMutation(input, (location) =>
+      bus.publish(
+        SessionEvent.InboxDeliveryChanged,
+        {
+          sessionID: input.sessionID,
+          inboxID: input.id,
+          delivery: "queue",
+        },
+        { location },
+      ),
     ),
   )
 
@@ -591,14 +629,24 @@ const publish = Effect.fn("SessionInbox.publish")(function* (
   sessionID: SessionSchema.ID,
   items: ReadonlyArray<Prompt>,
 ) {
+  const location = yield* sessionLocation(db, sessionID)
+  if (!location) {
+    const first = items[0]
+    if (first) return yield* Effect.die(new LifecycleConflict({ id: first.id }))
+    return 0
+  }
   yield* Effect.forEach(
     items,
     (item) =>
       bus
-        .publish(SessionEvent.InboxDelivered, {
-          sessionID,
-          inboxID: item.id,
-        })
+        .publish(
+          SessionEvent.InboxDelivered,
+          {
+            sessionID,
+            inboxID: item.id,
+          },
+          { location },
+        )
         .pipe(
           Effect.catchDefect((defect) =>
             defect instanceof LifecycleConflict
