@@ -260,7 +260,7 @@ describe("ClaudeAgentPlugin models", () => {
           { ...large, id: "opus", name: "Opus" },
           { ...large, id: "sonnet[1m]", name: "Sonnet 4.6" },
           { ...large, id: "work", name: "Work", resolvedModel: "claude-fable-5-1" },
-          { ...large, id: "custom", name: "Opus" },
+          { id: "custom", name: "Opus", efforts: [] },
           { ...large, id: "preview", name: "Preview", resolvedModel: "claude-next-1" },
           { id: "haiku", name: "Custom", efforts: [], resolvedModel: "my-gateway-model" },
           { id: "us.anthropic.claude-3-5-haiku-20241022", name: "Legacy", efforts: [] },
@@ -278,6 +278,7 @@ describe("ClaudeAgentPlugin models", () => {
       expect(find(models, "preview").cost).toEqual([])
       expect(find(models, "preview").limit.context).toBe(432_000)
       expect(find(models, "work").limit.context).toBe(432_000)
+      expect(find(models, "haiku").limit.context).toBe(432_000)
       expect(find(models, "custom").limit.context).toBe(1_000_000)
     }),
   )
@@ -423,7 +424,7 @@ describe("ClaudeAgentPlugin models", () => {
       expect(yield* store.get("sessions/session-a")).toMatchObject({ claudeSessionID: expect.any(String) })
 
       yield* eventually(claudeModels, (models) =>
-        models.some((model) => model.id === "sonnet" && model.limit.context === 1_000_000),
+        models.some((model) => model.id === "claude-sonnet-4-6" && model.limit.context === 200_000),
       )
       yield* registry.close()
       claude.check()
