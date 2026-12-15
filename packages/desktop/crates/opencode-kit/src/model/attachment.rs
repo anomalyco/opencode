@@ -104,9 +104,10 @@ pub(super) fn parse_attachments(list: &Value) -> Vec<Attachment> {
 /// Parses a user message's `files[]`, deduplicating repeated entries emitted when the same inline
 /// media attachment is `@`-mentioned multiple times (`deduplicateAttached`,
 /// `packages/session-ui/src/components/message-file.ts`, `opencode#68157`).
-pub fn parse_user_attachments(list: &Value) -> Vec<Attachment> {
-    use std::collections::HashSet;
-    let mut seen: HashSet<(&str, &str, &str, &str, &str)> = HashSet::new();
+/// Keep each mention's UTF-16 start tied to its attachment even if names collide.
+pub(super) fn parse_user_attachments(list: &Value) -> (Vec<Attachment>, Vec<(usize, usize)>) {
+    let mut seen = HashMap::new();
+    let mut mentions = Vec::new();
     let mut out = Vec::new();
     for item in list.as_array().into_iter().flatten().filter(|c| c["type"].as_str().is_none_or(|t| t == "file")) {
         let Some(att) = parse_attachment(item) else { continue };
@@ -124,14 +125,18 @@ pub fn parse_user_attachments(list: &Value) -> Vec<Attachment> {
                 .or_else(|| item["source"]["uri"].as_str())
                 .or_else(|| item["data"].as_str())
                 .unwrap_or("");
-            if !seen.insert((mime, name, desc, mention_text, payload)) {
+            let index = *seen.entry((mime, name, desc, mention_text, payload)).or_insert(out.len());
+            if let Some(start) = item["mention"]["start"].as_u64() {
+                mentions.push((start as usize, index));
+            }
+            if index != out.len() {
                 continue;
             }
         }
         out.push(att);
     }
     out.shrink_to_fit();
-    out
+    (out, mentions)
 }
 
 /// Explicit two-sweep grace phase for active-sweep `USER_FILES` retention so entries written by
@@ -161,6 +166,7 @@ fn step_orphan(phase: &mut OrphanPhase, kept: bool) -> bool {
 
 struct UserFileEntry {
     files: Arc<[Attachment]>,
+    mentions: Vec<(usize, usize)>,
     phase: OrphanPhase,
 }
 
@@ -186,6 +192,7 @@ pub fn user_files_bytes(seen_bytes: &mut std::collections::HashSet<usize>) -> us
     for (id, entry) in store.iter() {
         total = total
             .saturating_add(id.capacity())
+            .saturating_add(entry.mentions.capacity() * size_of::<(usize, usize)>())
             .saturating_add(entry.files.len().saturating_mul(std::mem::size_of::<Attachment>()));
         for att in entry.files.iter() {
             let raw = if !att.bytes.is_empty()
@@ -284,6 +291,26 @@ pub fn user_files(id: &str) -> Arc<[Attachment]> {
 
 /// Records the files on user message `id`, as a local echo of a sent prompt has them.
 pub fn set_user_files(id: &str, files: Vec<Attachment>) {
+    store_user_files(id, files, Vec::new());
+}
+
+pub(super) fn record_user_files(id: &str, list: &Value) {
+    let (files, mentions) = parse_user_attachments(list);
+    if !files.is_empty() {
+        store_user_files(id, files, mentions);
+    }
+}
+
+/// Inline attachment keys by UTF-16 mention start.
+pub fn user_file_mentions(id: &str) -> HashMap<usize, String> {
+    let store = user_file_store().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(entry) = store.get(id) else { return HashMap::new() };
+    entry.mentions.iter().map(|&(start, index)| {
+        (start, crate::prompt::inline_attachment_key(&entry.files[index]))
+    }).collect()
+}
+
+pub(super) fn store_user_files(id: &str, files: Vec<Attachment>, mentions: Vec<(usize, usize)>) {
     let mut store = user_file_store().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     // A cached page and its refresh describe the same immutable prompt. Preserve the bytes'
     // identity so clients can keep already-decoded images while the refresh is parsed, and clear
@@ -292,12 +319,15 @@ pub fn set_user_files(id: &str, files: Vec<Attachment>) {
         && old.files.as_ref() == files.as_slice()
     {
         old.phase = OrphanPhase::Live;
+        if !mentions.is_empty() {
+            old.mentions = mentions;
+        }
         return;
     }
     if files.is_empty() {
         if store.remove(id).is_some() { extras_changed(); }
     } else {
-        store.insert(id.to_owned(), UserFileEntry { files: files.into(), phase: OrphanPhase::Live });
+        store.insert(id.to_owned(), UserFileEntry { files: files.into(), mentions, phase: OrphanPhase::Live });
         extras_changed();
     }
 }

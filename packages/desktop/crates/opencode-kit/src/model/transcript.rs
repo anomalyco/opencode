@@ -433,16 +433,11 @@ impl Transcript {
             "session.prompted" | "session.user.message" => {
                 let id = s(&d["messageID"]);
                 if id.is_empty() || self.contains_id(&id) { return None; }
-                if super::user_files(&id).is_empty() {
-                    let mut files = super::parse_user_attachments(&d["files"]);
-                    if files.is_empty()
-                        && let Some(payload) = super::inbox::inbox_payload(&id)
-                    {
-                        files = super::parse_user_attachments(&payload["files"]);
-                    }
-                    if !files.is_empty() {
-                        super::set_user_files(&id, files);
-                    }
+                super::attachment::record_user_files(&id, &d["files"]);
+                if super::user_files(&id).is_empty()
+                    && let Some(payload) = super::inbox::inbox_payload(&id)
+                {
+                    super::attachment::record_user_files(&id, &payload["files"]);
                 }
                 super::inbox::forget_inbox_payload(&id);
                 let at = self.messages.len();
