@@ -6,12 +6,21 @@ import type { TokenUsage } from "@opencode/schema/token-usage"
 import type { Model } from "@opencode/schema/model"
 import { isRecord } from "@opencode/util/record"
 
-/** Anthropic reports the lifetime of new cache writes, not an absolute expiry or the TTL of reads. */
+/** Providers report the lifetime of new cache writes, not an absolute expiry or the TTL of reads. */
 export function cacheTTL(usage: Usage | undefined, key: string) {
-  const creation = usage?.native?.[key]?.cache_creation
-  if (!isRecord(creation)) return
-  if (typeof creation.ephemeral_1h_input_tokens === "number" && creation.ephemeral_1h_input_tokens > 0) return "1h"
-  if (typeof creation.ephemeral_5m_input_tokens === "number" && creation.ephemeral_5m_input_tokens > 0) return "5m"
+  const raw = usage?.native?.[key]
+  const creation = raw?.cache_creation
+  if (isRecord(creation)) {
+    if (typeof creation.ephemeral_1h_input_tokens === "number" && creation.ephemeral_1h_input_tokens > 0) return "1h"
+    if (typeof creation.ephemeral_5m_input_tokens === "number" && creation.ephemeral_5m_input_tokens > 0) return "5m"
+  }
+  const details = raw?.input_tokens_details ?? raw?.prompt_tokens_details
+  if (!isRecord(details)) return
+  const writes = details.cache_write_tokens_details
+  if (!isRecord(writes)) return
+  // A long-lived prefix can be followed by shorter-lived conversation history.
+  if (typeof writes.ttl_30m_tokens === "number" && writes.ttl_30m_tokens > 0) return "30m"
+  if (typeof writes.ttl_12h_tokens === "number" && writes.ttl_12h_tokens > 0) return "12h"
 }
 
 const finite = (value: number) => (Number.isFinite(value) ? value : 0)

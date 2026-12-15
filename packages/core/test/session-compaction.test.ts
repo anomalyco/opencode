@@ -1417,6 +1417,17 @@ idleTests.effect("idle compaction writes at 54 minutes and uses the summary only
   }),
 )
 
+idleTests.effect("idle compaction times an unknown lifetime from inactivity, not the start of a long request", () =>
+  Effect.gen(function* () {
+    const { prepare, context } = yield* idleFixture()
+    yield* prepare({ ...context, model: { ...context.model, cache: undefined } })
+    yield* TestClock.adjust("53 minutes")
+    expect(requests).toHaveLength(0)
+    yield* TestClock.adjust("1 minute")
+    expect(requests).toHaveLength(1)
+  }),
+)
+
 idleTests.effect("idle compaction cancels the pending request on activity", () =>
   Effect.gen(function* () {
     const { prepare, resume } = yield* idleFixture()

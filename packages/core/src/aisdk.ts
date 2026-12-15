@@ -772,7 +772,7 @@ function usage(
   key: string,
 ): UsageInput | undefined {
   const output = {
-    ...(input.raw?.cache_creation && { native: { [key]: { cache_creation: input.raw.cache_creation } } }),
+    ...(input.raw && { native: { [key]: input.raw } }),
     inputTokens: input.inputTokens.total,
     nonCachedInputTokens: input.inputTokens.noCache,
     cacheReadInputTokens: input.inputTokens.cacheRead,

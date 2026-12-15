@@ -441,17 +441,26 @@ export const layer = Layer.effect(
       const estimate = options?.estimate ?? estimatePrompt(context)
       const first = context.messages.find((message) => hasMeasuredPrompt(message, context.model.ref))
       const cycleStart = first?.type === "assistant" && first.tokens ? promptTokens(first.tokens) : 0
-      const ttl = cacheLifetime(options?.idle?.ttl ?? context.model.cache?.ttl)
-      const id = options?.idle && ttl >= 3_600_000 ? yield* idleAnchor(context) : undefined
-      const window =
-        id && options?.idle
-          ? { id, start: options.idle.started + ttl * 0.9, expires: options.idle.started + ttl }
-          : undefined
+      const window = options?.idle ? yield* idleWindow(context, options.idle) : undefined
       if (total(estimate) >= ceiling - Math.min(PRECOMPUTE_LEAD, (ceiling - cycleStart) / 2))
         return yield* startSummary(context, window)
       if (!window) return
       // Reload history when the timer fires rather than holding hundreds of thousands of tokens in memory.
       yield* FiberMap.run(timers, context.session.id, prepareIdle({ ...context, messages: [] }, window))
+    })
+
+    const idleWindow = Effect.fnUntraced(function* (
+      context: SessionContext.Loaded,
+      request: NonNullable<Preparation["idle"]>,
+    ) {
+      const lifetime = request.ttl ?? context.model.cache?.ttl
+      // With no cache signal, time inactivity instead. Don't change the normal background cache-age guard.
+      const ttl = cacheLifetime(lifetime ?? "1h")
+      if (ttl < 30 * 60_000) return
+      const id = yield* idleAnchor(context)
+      if (!id) return
+      const start = lifetime ? request.started : yield* Clock.currentTimeMillis
+      return { id, start: start + ttl * 0.9, expires: start + ttl }
     })
 
     const prepareIdle = Effect.fnUntraced(function* (context: SessionContext.Loaded, window: IdleWindow) {
