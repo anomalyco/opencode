@@ -223,8 +223,16 @@ impl Tui {
     }
 
     /// Whether a route is mounted: none is while `--continue` or `--fork` resolves.
-    pub(crate) fn mounted(&self) -> bool {
+    pub fn mounted(&self) -> bool {
         self.view.borrow().is_some()
+    }
+
+    /// Mounts the route shown again, as a plugin change needs its claims to show. With none shown yet, `--continue`
+    /// or `--fork` mounts the one it resolves to later.
+    pub(crate) fn remount_route(&self) {
+        if self.mounted() {
+            self.navigate(Route::clone(&self.route()));
+        }
     }
 
     pub fn navigate(&self, route: Route) {
@@ -676,9 +684,11 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
     // An explicit `--session`, known or new, wins over `--continue`.
     let continue_ = deps.continue_ && tui.startup.args.session.is_none() && tui.startup.args.new_session_id.is_none();
     tui.startup.aim(&deps.route, continue_);
-    // `--continue`, and `--fork` of a `--session`, mount nothing until the session they open is known (`resolving`).
-    if !continue_ && !(tui.startup.args.fork && tui.startup.args.session.is_some()) {
-        tui.navigate(deps.route);
+    // `--continue`, and `--fork` of a `--session`, mount nothing until the session they open is known, and the tabs
+    // stay hidden meanwhile.
+    match tui.startup.resolve(continue_) {
+        true => crate::frame::refresh(&tui),
+        false => tui.navigate(deps.route),
     }
     drop(held);
     // Start route reads before the event stream to avoid reading active sessions twice.

@@ -63,6 +63,8 @@ pub struct Startup {
     pub args: Args,
     new_session_id: RefCell<Option<SessionID>>,
     prompt: RefCell<Option<Target>>,
+    /// `resolving`: `--continue` or `--fork` has not found the session to open yet.
+    resolving: Cell<bool>,
 }
 
 /// Destination for `--prompt`: home or the session selected at startup.
@@ -77,7 +79,24 @@ enum Target {
 
 impl Startup {
     pub fn new(args: Args) -> Self {
-        Self { new_session_id: RefCell::new(args.new_session_id.clone()), prompt: RefCell::new(None), args }
+        Self {
+            new_session_id: RefCell::new(args.new_session_id.clone()),
+            prompt: RefCell::new(None),
+            resolving: Cell::new(false),
+            args,
+        }
+    }
+
+    /// Whether `--continue`, or `--fork` of a `--session`, waits for the session it opens before any route mounts.
+    pub(crate) fn resolve(&self, continue_: bool) -> bool {
+        let resolving = continue_ || (self.args.fork && self.args.session.is_some());
+        self.resolving.set(resolving);
+        resolving
+    }
+
+    /// No route mounts, and no tab shows, until `--continue` or `--fork` has found its session.
+    pub fn resolving(&self) -> bool {
+        self.resolving.get()
     }
 
     /// Picks the prompt `--prompt` goes to, before the first route mounts.
@@ -218,9 +237,12 @@ fn finish(tui: &Tui, session: Option<SessionInfo>) {
         tui.data.remember(session);
         Route::Session { id }
     });
+    // Before the navigation, whose frame refresh shows the tabs as the route lays out.
+    tui.startup.resolving.set(false);
     if tui.startup.arrive(&route) || !tui.mounted() || *tui.route() != route {
-        tui.navigate(route);
+        return tui.navigate(route);
     }
+    crate::frame::refresh(tui);
 }
 
 /// `Model.parse`: the provider before the first `/`, the model after it; both must be present.

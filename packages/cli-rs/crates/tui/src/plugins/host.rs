@@ -271,7 +271,7 @@ impl Host for Tui {
     }
 
     fn remount(&self) {
-        self.navigate(Route::clone(&self.route()));
+        self.remount_route();
         tell_plugins(self);
     }
 
@@ -1769,7 +1769,7 @@ fn identity(dir: &std::path::Path) -> Option<u64> {
 pub fn add(tui: &Rc<Tui>, plugin: Definition) {
     tui.plugins.add(plugin);
     tui.plugins.activate(&host(tui));
-    tui.navigate(Route::clone(&tui.route()));
+    tui.remount_route();
     tell_plugins(tui);
 }
 
