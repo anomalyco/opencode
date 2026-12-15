@@ -1,10 +1,10 @@
 //! Row-identity 2-slot LRU cache for hovered terminal link spans and URL checks, shared between
 //! pointer move/leave handling (`pointer.rs`) and screen painting (`paint.rs`).
 //!
-//! Keyed by the hovered logical soft-wrapped line's `(first_row, row_count, combined_id,
-//! combined_hash, snap.cols, col, row)` rather than whole-screen `content_gen`, so 2 Hz cursor
-//! blinks and 120-240 Hz PTY output on non-hovered rows hit in O(1) with zero link scans and zero
-//! heap allocations.
+//! Keyed by the hovered logical soft-wrapped line's `(first_row, row_count, cols, col, row)` plus
+//! ordered per-row `(id, content_hash)` identity rather than whole-screen `content_gen`, so 2 Hz
+//! cursor blinks and 120-240 Hz PTY output on non-hovered rows hit in O(wrapped_rows) (1 row on
+//! unwrapped lines) with zero link scans and zero heap allocations.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -58,10 +58,18 @@ impl HoverSpans {
     }
 }
 
+const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_PRIME: u64 = 0x0100_0000_01b3;
+const HASH_STEP: u64 = 0x9e37_79b9_7f4a_7c15;
+const ID_STEP: u64 = 0x517c_c1b7_2722_0a95;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct LineKey {
-    combined_id: u128,
-    combined_hash: u64,
+    /// Exact ordered `(id, content_hash)` pairs for up to 4 rows in `first_row..first_row + row_count`.
+    rows_head: [(u128, u64); 4],
+    /// Non-zero seeded, order-sensitive fold over rows beyond the first 4 (0 when `row_count <= 4`).
+    tail_id: u128,
+    tail_hash: u64,
     row_count: u32,
     first_row: u16,
     cols: u16,
@@ -71,14 +79,7 @@ struct LineKey {
 
 #[inline]
 fn mix_u64(acc: u64, val: u64) -> u64 {
-    (acc ^ val).wrapping_mul(0x0100_0000_01b3)
-}
-
-#[inline]
-fn mix_u128(acc: u128, val: u128) -> u128 {
-    let lo = mix_u64(acc as u64, val as u64);
-    let hi = mix_u64((acc >> 64) as u64, (val >> 64) as u64 ^ lo.rotate_left(17));
-    u128::from(lo) | (u128::from(hi) << 64)
+    (acc ^ val).wrapping_mul(FNV_PRIME)
 }
 
 /// Computes the identity key of the logical soft-wrapped line containing `(col, row)`, walking
@@ -96,17 +97,41 @@ fn line_key(snap: &TerminalSnapshot, col: u16, row: u16) -> Option<LineKey> {
     while rows[last].wrapped && last + 1 < rows.len() {
         last += 1;
     }
-    let first_data = &rows[first];
-    let mut combined_id = first_data.id;
-    let mut combined_hash = first_data.content_hash;
-    for row_data in &rows[first + 1..=last] {
-        combined_id = mix_u128(combined_id, row_data.id);
-        combined_hash = mix_u64(combined_hash, row_data.content_hash);
+    let line_rows = &rows[first..=last];
+    let mut rows_head = [(0u128, 0u64); 4];
+    for (dst, row_data) in rows_head.iter_mut().zip(line_rows.iter()) {
+        *dst = (row_data.id, row_data.content_hash);
     }
+    let (tail_id, tail_hash) = if let Some(tail) = line_rows.get(4..)
+        && !tail.is_empty()
+    {
+        let mut id_lo = FNV_OFFSET ^ 0xa076_1d64_78bd_642f;
+        let mut id_hi = FNV_OFFSET ^ 0xe703_7ed1_a0b4_28db;
+        let mut hash_acc = FNV_OFFSET;
+        for (i, row_data) in tail.iter().enumerate() {
+            let idx = (i as u64).wrapping_add(4);
+            hash_acc = mix_u64(
+                hash_acc.rotate_left(13) ^ idx.wrapping_mul(HASH_STEP),
+                row_data.content_hash,
+            );
+            id_lo = mix_u64(
+                id_lo.rotate_left(11) ^ idx.wrapping_mul(ID_STEP),
+                row_data.id as u64,
+            );
+            id_hi = mix_u64(
+                id_hi.rotate_left(19) ^ id_lo,
+                (row_data.id >> 64) as u64,
+            );
+        }
+        (u128::from(id_lo) | (u128::from(id_hi) << 64), hash_acc)
+    } else {
+        (0, 0)
+    };
     Some(LineKey {
-        combined_id,
-        combined_hash,
-        row_count: (last - first + 1) as u32,
+        rows_head,
+        tail_id,
+        tail_hash,
+        row_count: line_rows.len() as u32,
         first_row: first as u16,
         cols: snap.cols,
         col,
@@ -261,10 +286,12 @@ pub(super) fn spans_match_for_hover(
         let now_idx = now_key.map(|k| cache.ensure_span(ws_key, tab_id, snap, k, was_idx));
         let was_slice = was_idx
             .and_then(|i| cache.slots[i].span.as_ref())
-            .map_or(&[], HoverSpans::as_slice);
+            .map(HoverSpans::as_slice)
+            .unwrap_or_default();
         let now_slice = now_idx
             .and_then(|i| cache.slots[i].span.as_ref())
-            .map_or(&[], HoverSpans::as_slice);
+            .map(HoverSpans::as_slice)
+            .unwrap_or_default();
         now_slice == was_slice && (now_slice.is_empty() || same_follow)
     })
 }
