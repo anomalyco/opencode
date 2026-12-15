@@ -93,7 +93,7 @@ impl Transcript {
         if unpacked { Some(0) } else { hit }
     }
 
-    fn apply_part_started_hot(
+    pub(super) fn apply_part_started_hot(
         &mut self,
         mid: &str,
         is_text: bool,
@@ -133,7 +133,7 @@ impl Transcript {
         Some(msg_at)
     }
 
-    fn apply_part_ended_hot(
+    pub(super) fn apply_part_ended_hot(
         &mut self,
         mid: &str,
         want_text: bool,

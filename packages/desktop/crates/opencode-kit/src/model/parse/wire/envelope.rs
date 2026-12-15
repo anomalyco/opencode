@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value, json, value::RawValue};
 
 use super::super::lenient::{Atom, KeyStr, WireCompactionNative, drain_seq, lenient_arms};
@@ -11,11 +11,11 @@ use super::fields::{
 use super::part::AssistantContent;
 use super::{MessageStub, MessageStubKind, atom_f64, atom_into_cow};
 use crate::mention::{WireFileMentionRef, WireMetaAttachmentRef, WireSpanRef};
-use crate::model::attachment::{WireFileFields, WireFileSeq, parse_user_attachments_from_wire};
+use crate::model::attachment::{WireFileFields, WireFileSeq, record_user_files_from_wire};
 use crate::model::{
     Assistant, AssistantCold, Compaction, CompactionStatus, Message, ModelRef, OptTimestamp,
     PackedTokens, Part, ProseText, Retry, SharedStr, StepError, Tokens, forget_inbox_payload,
-    intern_agent, intern_model, set_user_comments, set_user_files, set_user_secrets,
+    intern_agent, intern_model, set_user_comments, set_user_created, set_user_secrets,
 };
 
 pub(super) struct ParsedEnvelope {
@@ -61,10 +61,12 @@ impl<'de> Visitor<'de> for EnvVisitor {
         let mut user_files: Option<Vec<WireFileFields<'de>>> = None;
         let mut user_agents: Option<Vec<WireMentionSpan<'de>>> = None;
         let mut user_skills: Option<Vec<WireMentionSpan<'de>>> = None;
-        let mut user_meta: Option<WireUserMetadata<'de>> = None;
         let mut metadata_raw: Option<&'de RawValue> = None;
         let mut extra_raw: Vec<(Cow<'de, str>, &'de RawValue)> = Vec::new();
 
+        // Retain all fields across the whole map regardless of `"type"` position or duplicate
+        // `"type"` keys so the last `"type"` wins identically to `serde_json::Value` (`IndexMap`),
+        // without allocating `Value` DOMs for `assistant`, `user`, or `compaction` messages.
         while let Some(k) = map.next_key::<KeyStr<'de>>()? {
             match &*k {
                 "type" => ty = atom_into_cow(map.next_value::<Atom<'de>>()?),
@@ -77,88 +79,17 @@ impl<'de> Visitor<'de> for EnvVisitor {
                 "snapshot" => changed = map.next_value::<WireSnapshotFiles>()?.0,
                 "error" => error = map.next_value::<WireOptEnvError>()?.0,
                 "retry" => retry = map.next_value::<WireRetry>()?.0,
-                "content" => {
-                    if matches!(ty.as_deref(), Some("user" | "compaction")) {
-                        map.next_value::<IgnoredAny>()?;
-                    } else {
-                        asst_content = Some(map.next_value::<AssistantContent>()?);
-                    }
-                }
-                "native" => {
-                    if matches!(ty.as_deref(), Some("assistant" | "user")) {
-                        map.next_value::<IgnoredAny>()?;
-                    } else {
-                        comp_native = map.next_value::<WireCompactionNative>()?.0;
-                    }
-                }
-                "text" => {
-                    if matches!(ty.as_deref(), Some("assistant" | "compaction")) {
-                        map.next_value::<IgnoredAny>()?;
-                    } else {
-                        text = map.next_value::<Atom<'de>>()?.into_string();
-                    }
-                }
-                "status" => {
-                    if matches!(ty.as_deref(), Some("assistant" | "user")) {
-                        map.next_value::<IgnoredAny>()?;
-                    } else {
-                        status = atom_into_cow(map.next_value::<Atom<'de>>()?);
-                    }
-                }
-                "reason" => {
-                    if matches!(ty.as_deref(), Some("assistant" | "user")) {
-                        map.next_value::<IgnoredAny>()?;
-                    } else {
-                        reason = atom_into_cow(map.next_value::<Atom<'de>>()?);
-                    }
-                }
-                "summary" => {
-                    if matches!(ty.as_deref(), Some("assistant" | "user")) {
-                        map.next_value::<IgnoredAny>()?;
-                    } else {
-                        summary = map.next_value::<Atom<'de>>()?.into_string();
-                    }
-                }
-                "files" => {
-                    if matches!(ty.as_deref(), Some("assistant" | "compaction")) {
-                        map.next_value::<IgnoredAny>()?;
-                    } else {
-                        user_files = map.next_value::<WireFileSeq<'de>>()?.0;
-                    }
-                }
-                "agents" => {
-                    if matches!(ty.as_deref(), Some("assistant" | "compaction")) {
-                        map.next_value::<IgnoredAny>()?;
-                    } else {
-                        user_agents = map.next_value::<WireMentionHolderSeq<'de>>()?.0;
-                    }
-                }
-                "skills" => {
-                    if matches!(ty.as_deref(), Some("assistant" | "compaction")) {
-                        map.next_value::<IgnoredAny>()?;
-                    } else {
-                        user_skills = map.next_value::<WireMentionHolderSeq<'de>>()?.0;
-                    }
-                }
-                "metadata" => match ty.as_deref() {
-                    Some("assistant" | "compaction" | "shell") => {
-                        map.next_value::<IgnoredAny>()?;
-                    }
-                    Some("user") => {
-                        metadata_raw = None;
-                        user_meta = Some(map.next_value::<WireUserMetadata<'de>>()?);
-                    }
-                    _ => {
-                        metadata_raw = Some(map.next_value::<&'de RawValue>()?);
-                    }
-                },
-                _ => {
-                    if matches!(ty.as_deref(), Some("assistant" | "user" | "compaction")) {
-                        map.next_value::<IgnoredAny>()?;
-                    } else {
-                        extra_raw.push((k.0, map.next_value::<&'de RawValue>()?));
-                    }
-                }
+                "content" => asst_content = Some(map.next_value::<AssistantContent>()?),
+                "native" => comp_native = map.next_value::<WireCompactionNative>()?.0,
+                "text" => text = map.next_value::<Atom<'de>>()?.into_string(),
+                "status" => status = atom_into_cow(map.next_value::<Atom<'de>>()?),
+                "reason" => reason = atom_into_cow(map.next_value::<Atom<'de>>()?),
+                "summary" => summary = map.next_value::<Atom<'de>>()?.into_string(),
+                "files" => user_files = map.next_value::<WireFileSeq<'de>>()?.0,
+                "agents" => user_agents = map.next_value::<WireMentionHolderSeq<'de>>()?.0,
+                "skills" => user_skills = map.next_value::<WireMentionHolderSeq<'de>>()?.0,
+                "metadata" => metadata_raw = Some(map.next_value::<&'de RawValue>()?),
+                _ => extra_raw.push((k.0, map.next_value::<&'de RawValue>()?)),
             }
         }
 
@@ -224,16 +155,22 @@ impl<'de> Visitor<'de> for EnvVisitor {
                     cold: Assistant::box_cold(cold),
                 }))
             }
-            Some("user") => Some(hydrate_user_message(
-                id.unwrap_or_default(),
-                text.unwrap_or_default(),
-                time.created_opt(),
-                user_files,
-                user_agents,
-                user_skills,
-                user_meta,
-                metadata_raw,
-            )),
+            Some("user") => {
+                let meta = match metadata_raw {
+                    Some(raw) => serde_json::from_str::<WireUserMetadata<'de>>(raw.get())
+                        .map_err(de::Error::custom)?,
+                    None => WireUserMetadata::default(),
+                };
+                Some(hydrate_user_message(
+                    id.unwrap_or_default(),
+                    text.unwrap_or_default(),
+                    &time,
+                    user_files,
+                    user_agents,
+                    user_skills,
+                    meta,
+                ))
+            }
             Some("compaction") => Some(Message::Compaction(Compaction {
                 id: id.unwrap_or_default(),
                 status: match status.as_deref() {
@@ -251,13 +188,11 @@ impl<'de> Visitor<'de> for EnvVisitor {
             Some(ty_str) => {
                 let mut fields = Map::with_capacity(extra_raw.len() + 8);
                 for (k, raw) in extra_raw {
-                    if let Ok(v) = serde_json::from_str::<Value>(raw.get()) {
-                        fields.insert(k.into_owned(), v);
-                    }
+                    let v = serde_json::from_str::<Value>(raw.get()).map_err(de::Error::custom)?;
+                    fields.insert(k.into_owned(), v);
                 }
-                if let Some(raw) = metadata_raw
-                    && let Ok(v) = serde_json::from_str::<Value>(raw.get())
-                {
+                if let Some(raw) = metadata_raw {
+                    let v = serde_json::from_str::<Value>(raw.get()).map_err(de::Error::custom)?;
                     fields.insert("metadata".into(), v);
                 }
                 fields.insert("type".into(), Value::String(ty_str.to_owned()));
@@ -315,31 +250,19 @@ impl<'de> Visitor<'de> for EnvVisitor {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn hydrate_user_message<'de>(
     id: String,
     text: String,
-    created: Option<i64>,
+    time: &WireEnvTime,
     user_files: Option<Vec<WireFileFields<'de>>>,
     user_agents: Option<Vec<WireMentionSpan<'de>>>,
     user_skills: Option<Vec<WireMentionSpan<'de>>>,
-    user_meta: Option<WireUserMetadata<'de>>,
-    metadata_raw: Option<&'de RawValue>,
+    meta: WireUserMetadata<'de>,
 ) -> Message {
     forget_inbox_payload(&id);
     if let Some(files) = user_files.as_deref() {
-        let parsed = parse_user_attachments_from_wire(files);
-        if !parsed.is_empty() {
-            set_user_files(&id, parsed);
-        }
+        record_user_files_from_wire(&id, files);
     }
-    let meta = match user_meta {
-        Some(m) => m,
-        None => match metadata_raw {
-            Some(raw) => serde_json::from_str::<WireUserMetadata<'de>>(raw.get()).unwrap_or_default(),
-            None => WireUserMetadata::default(),
-        },
-    };
     if !meta.secrets.is_empty() {
         set_user_secrets(&id, meta.secrets);
     }
@@ -423,11 +346,14 @@ fn hydrate_user_message<'de>(
         );
         crate::mention::set_user_mentions(&id, mentions);
     }
-    if let Some(at) = created {
+    if let Some(at) = time.created_opt() {
         crate::mention::set_user_created(&id, at);
     }
     if let Some(items) = path_refs {
         crate::mention::set_user_path_attachments(&id, items);
+    }
+    if let Some(at) = time.created {
+        set_user_created(&id, at);
     }
 
     Message::User { text: ProseText::live(text), id }

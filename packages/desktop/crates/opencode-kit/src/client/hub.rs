@@ -627,6 +627,11 @@ fn stamp_heard(m: &mut Incoming, heard: u64) {
         Incoming::UsageUpdated(usage) => {
             usage.hub_at_us = Some(heard);
         }
+        Incoming::ToolEvent(ev) => {
+            if let Some(inner) = Arc::get_mut(ev) {
+                inner.hub_at_us = Some(heard);
+            }
+        }
         Incoming::Event { data, .. } => {
             if let Some(map) = data.as_object_mut() {
                 map.insert(HUB_AT.into(), heard.into());

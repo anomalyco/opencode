@@ -335,6 +335,7 @@ pub struct PreparedToolEvent {
     pub assistant_message_id: String,
     pub id: String,
     pub location: Option<EventLocation>,
+    pub hub_at_us: Option<u64>,
     /// Lossless original wire JSON `"data"` slice preserved for lazy materialization when a
     /// running/dormant plugin or fixture recorder subscribes; dropped immediately when unused.
     pub raw_data: Option<Arc<str>>,
@@ -382,15 +383,18 @@ impl PreparedToolEvent {
         Value::Object(map)
     }
 
-    /// Lazily materializes the exact lossless wire JSON `data` object (plus `eventLocation`)
-    /// from `raw_data` only when a subscribing plugin or fixture recorder listens.
+    /// Lazily materializes the exact lossless wire JSON `data` object (plus `eventLocation`
+    /// and `hubAt`) from `raw_data` only when a subscribing plugin or fixture recorder listens.
     pub fn materialize_full_data(&self) -> Option<Value> {
         let raw = self.raw_data.as_deref()?;
         let mut val = crate::json::from_str::<Value>(raw).ok()?;
-        if let Some(loc) = &self.location
-            && let Some(obj) = val.as_object_mut()
-        {
-            obj.insert("eventLocation".to_owned(), loc.to_value());
+        if let Some(obj) = val.as_object_mut() {
+            if let Some(loc) = &self.location {
+                obj.insert("eventLocation".to_owned(), loc.to_value());
+            }
+            if let Some(hub_at) = self.hub_at_us {
+                obj.insert(super::super::hub::HUB_AT.to_owned(), hub_at.into());
+            }
         }
         Some(val)
     }

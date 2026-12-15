@@ -437,6 +437,7 @@ fn prepare_tool_event(te: BorrowedToolEvent<'_>, tool_names: &mut ToolNameCache)
         assistant_message_id: te.assistant_message_id.into_owned(),
         id: te.id.into_owned(),
         location: te.location.map(owned_location),
+        hub_at_us: None,
         raw_data: Some(Arc::from(clean_raw.as_ref())),
         payload,
     }))
