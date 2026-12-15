@@ -1,4 +1,6 @@
 {
+  "rune.tips.mobile.description": "འཛམ་གླིང་ནང་ས་གནས་ག་ཏེ་ལས་འབད་རུང་ ཁྱོད་ཀྱི་ཁ་པར་ནང་ OpenCode ལག་ལེན་འཐབ།",
+  "rune.tips.mobile.title": "ཁྱོད་ཀྱི་ཁ་པར་ནང་འཕྲོ་མཐུད།",
   "command.tab.closeSession": "ལཱ་ཡུན་གྱི་ཤོག་བྱང་ཁ་བསྡམ།",
   "rune.a11y.diff.added": "Added, line {{line}}: {{code}}",
   "rune.a11y.diff.line": "Line {{line}}: {{code}}",

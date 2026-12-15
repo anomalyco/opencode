@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "Terminala {{count}} sətir yapışdırılsın?",
   "rune.terminal.paste.titleOne": "Terminala idarəetmə simvolları yapışdırılsın?",
   "rune.textRendering.default.mac": "Defolt (hamarlanmış kənarlar)",
+  "rune.tips.mobile.description": "Dünyanın istənilən yerindən telefonunuzda OpenCode-a daxil olun.",
+  "rune.tips.mobile.title": "Telefonunuzda davam edin",
   "rune.toast.renameFailed": "Sessiyanın adı dəyişdirilə bilmədi",
   "rune.toast.renameNoAnswer": "Server yeni başlığı vaxtında təsdiqləmədi, ona görə də son qəbul etdiyi başlıq geri qaytarıldı. Bir azdan yenidən cəhd edin.",
   "rune.tool.failed": "{{tool}} alınmadı",

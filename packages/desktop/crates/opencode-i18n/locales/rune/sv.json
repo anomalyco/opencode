@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "Klistra in {{count}} rader i terminalen?",
   "rune.terminal.paste.titleOne": "Klistra in styrtecken i terminalen?",
   "rune.textRendering.default.mac": "Standard (kantutjämnad)",
+  "rune.tips.mobile.description": "Använd OpenCode på telefonen var du än är i världen.",
+  "rune.tips.mobile.title": "Fortsätt på telefonen",
   "rune.toast.renameFailed": "Det gick inte att byta namn på sessionen",
   "rune.toast.renameNoAnswer": "Servern bekräftade inte den nya titeln i tid, så titeln den senast godkände är tillbaka. Försök igen om en stund.",
   "rune.tool.failed": "{{tool}} misslyckades",

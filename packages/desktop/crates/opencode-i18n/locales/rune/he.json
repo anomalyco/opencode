@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "להדביק {{count}} שורות במסוף?",
   "rune.terminal.paste.titleOne": "להדביק תווי בקרה במסוף?",
   "rune.textRendering.default.mac": "ברירת מחדל (החלקת קצוות)",
+  "rune.tips.mobile.description": "אפשר לגשת ל־OpenCode בטלפון מכל מקום בעולם.",
+  "rune.tips.mobile.title": "המשך בטלפון",
   "rune.toast.renameFailed": "לא ניתן היה לשנות את שם ההפעלה",
   "rune.toast.renameNoAnswer": "השרת לא אישר את הכותרת החדשה בזמן, ולכן חזרה הכותרת האחרונה שהוא קיבל. נסו שוב בעוד רגע.",
   "rune.tool.failed": "{{tool}} נכשל",

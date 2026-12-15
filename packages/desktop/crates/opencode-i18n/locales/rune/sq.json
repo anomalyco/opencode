@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "Të ngjiten {{count}} rreshta në terminal?",
   "rune.terminal.paste.titleOne": "Të ngjiten karaktere kontrolli në terminal?",
   "rune.textRendering.default.mac": "E parazgjedhur (skaje të lëmuara)",
+  "rune.tips.mobile.description": "Hyni në OpenCode nga telefoni juaj kudo në botë.",
+  "rune.tips.mobile.title": "Vazhdoni në telefon",
   "rune.toast.renameFailed": "Riemërtimi i sesionit dështoi",
   "rune.toast.renameNoAnswer": "Serveri nuk e konfirmoi titullin e ri në kohë, prandaj u rikthye titulli që pranoi së fundi. Provo sërish pas pak.",
   "rune.tool.failed": "{{tool}} dështoi",

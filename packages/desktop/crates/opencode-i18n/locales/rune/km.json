@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "បិទភ្ជាប់ {{count}} បន្ទាត់ទៅក្នុងទែមីណាល់ឬ?",
   "rune.terminal.paste.titleOne": "បិទភ្ជាប់តួអក្សរបញ្ជាទៅក្នុងទែមីណាល់ឬ?",
   "rune.textRendering.default.mac": "លំនាំដើម (antialiased)",
+  "rune.tips.mobile.description": "ប្រើ OpenCode លើទូរសព្ទរបស់អ្នកពីគ្រប់ទីកន្លែងក្នុងពិភពលោក។",
+  "rune.tips.mobile.title": "បន្តនៅលើទូរសព្ទរបស់អ្នក",
   "rune.toast.renameFailed": "មិនអាចប្តូរឈ្មោះសម័យបានទេ",
   "rune.toast.renameNoAnswer": "ម៉ាស៊ីនមេមិនបានបញ្ជាក់ចំណងជើងថ្មីទាន់ពេលទេ ដូច្នេះចំណងជើងដែលវាបានទទួលយកចុងក្រោយត្រូវបានស្ដារវិញ។ សូមព្យាយាមម្តងទៀតបន្តិចទៀត។",
   "rune.tool.failed": "{{tool}} បរាជ័យ",

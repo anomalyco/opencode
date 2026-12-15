@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "{{count}} Zeilen in das Terminal einfügen?",
   "rune.terminal.paste.titleOne": "Steuerzeichen in das Terminal einfügen?",
   "rune.textRendering.default.mac": "Standard (kantengeglättet)",
+  "rune.tips.mobile.description": "Greife von überall auf der Welt mit deinem Smartphone auf OpenCode zu.",
+  "rune.tips.mobile.title": "Auf dem Smartphone fortfahren",
   "rune.toast.renameFailed": "Sitzung konnte nicht umbenannt werden",
   "rune.toast.renameNoAnswer": "Der Server hat den neuen Titel nicht rechtzeitig bestätigt, daher ist der zuletzt akzeptierte Titel zurück. Versuchen Sie es gleich noch einmal.",
   "rune.tool.failed": "{{tool}} fehlgeschlagen",

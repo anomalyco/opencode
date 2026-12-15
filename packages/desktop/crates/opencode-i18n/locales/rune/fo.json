@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "Seta {{count}} linjur inn í terminalin?",
   "rune.terminal.paste.titleOne": "Seta stýritekn inn í terminalin?",
   "rune.textRendering.default.mac": "Sjálvvirði (slættaðar kantar)",
+  "rune.tips.mobile.description": "Brúka OpenCode á telefonini, hvar í heiminum tú so ert.",
+  "rune.tips.mobile.title": "Halt fram á telefonini",
   "rune.toast.renameFailed": "Ikki møguligt at umdoypa setuna",
   "rune.toast.renameNoAnswer": "Ambætarin váttaði ikki nýggja heitið í tíð, so heitið, hann seinast góðtók, er aftur. Royn aftur um eina løtu.",
   "rune.tool.failed": "{{tool}} miseydnaðist",

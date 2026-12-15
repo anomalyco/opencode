@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "Տեղադրե՞լ {{count}} տող տերմինալում։",
   "rune.terminal.paste.titleOne": "Տեղադրե՞լ կառավարման նիշեր տերմինալում։",
   "rune.textRendering.default.mac": "Լռելյայն (հարթեցված եզրեր)",
+  "rune.tips.mobile.description": "Օգտվեք OpenCode-ից ձեր հեռախոսով աշխարհի ցանկացած կետից։",
+  "rune.tips.mobile.title": "Շարունակեք հեռախոսով",
   "rune.toast.renameFailed": "Չհաջողվեց վերանվանել նիստը",
   "rune.toast.renameNoAnswer": "Սերվերը ժամանակին չհաստատեց նոր վերնագիրը, ուստի վերադարձվեց վերջին ընդունված վերնագիրը։ Փորձեք կրկին մի պահից։",
   "rune.tool.failed": "{{tool}}-ը ձախողվեց",
