@@ -350,16 +350,17 @@ export const make = (deps: Deps) => {
     const period = periods.get(sessionID)
     periods.delete(sessionID)
     const priorHeld = held.get(sessionID)
-    const join = yield* joinEnabled(sessionID)
     const initial = yield* deps.store.get(sessionID)
     const marker = initial ? CodeModeAgents.sessionMarker(sessionID, initial.metadata) : undefined
     const liveJob = (yield* deps.jobs.get(sessionID))?.status === "running"
-    const holdEligible =
-      join &&
-      shouldHoldOutcome(outcome) &&
+    const reportEligible =
       initial?.parentID !== undefined &&
       !Automation.isRunSession(sessionID) &&
       (marker === undefined || liveJob)
+    // joinEnabled acquires the Session's Location instance; root sessions and non-reporting
+    // children must not acquire it here or they can deadlock with a concurrent move probe.
+    const join = priorHeld !== undefined || reportEligible ? yield* joinEnabled(sessionID) : false
+    const holdEligible = join && shouldHoldOutcome(outcome) && reportEligible
     if (holdEligible) {
       const blocking = yield* blockingFor(sessionID)
       if (blocking.length > 0) {
