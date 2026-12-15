@@ -13,10 +13,15 @@ use crate::palette::Pal;
 use crate::user_parts::{session_link, session_of_link, session_of_raw_link};
 
 /// Appends `t` with Markdown's punctuation escaped into `out`, to sit inside a link's words.
+///
+/// Parentheses are intentionally left unescaped: CommonMark does not treat `(` or `)` as
+/// link-label syntax, and escaping them produces `\(…\)` which the inline LaTeX math parser
+/// turns into italic spaceless equations. `$` is escaped so titles with currency or `$…$`
+/// stay literal text.
 pub(crate) fn escape_into(out: &mut String, t: &str) {
     out.reserve(t.len());
     for c in t.chars() {
-        if matches!(c, '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '#' | '~' | '|' | '!' | '(' | ')') {
+        if matches!(c, '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '#' | '~' | '|' | '!' | '$') {
             out.push('\\');
         }
         out.push(if c == '\n' { ' ' } else { c });
