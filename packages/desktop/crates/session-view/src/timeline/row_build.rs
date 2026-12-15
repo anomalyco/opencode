@@ -111,9 +111,8 @@ impl RowSpec {
         {
             return None;
         }
-        let text_cow = text.as_cow();
-        let use_md = crate::user_markdown::active_on(&text_cow);
-        if ctx.fold_user && !use_md && text.may_have_session_id() {
+        let scan = crate::user_markdown::scan_prose(text);
+        if ctx.fold_user && !scan.is_active() && text.may_have_session_id() {
             // Badge expansion of `@session:ses_…` in plain bubbles defers viewport sizing into
             // `user_bubble`; fall back to unmemoized so window-height changes stay exact.
             return None;
@@ -126,9 +125,9 @@ impl RowSpec {
         let shutting = matches!(prompt_state, Some(crate::disclosure::Disclosure::Shutting { .. }));
         let fold_user = ctx.fold_user;
         let past = fold_user && open && crate::fold::is_past(&t.session, id);
-        let needs_vp = fold_user && crate::fold::needs_viewport(&text_cow);
+        let needs_vp = fold_user && crate::fold::needs_viewport_scan(scan, text.len());
         let viewport = if needs_vp {
-            crate::fold::viewport_for(s, &t.session, &text_cow)
+            crate::fold::viewport_for_prose(s, &t.session, text, scan)
         } else {
             crate::fold::default_viewport()
         };
@@ -141,8 +140,8 @@ impl RowSpec {
         let quotes = expanded.stamp_parts("quote-open:", id, ":");
         let fold_spring = (fold_user || prompt_present || quotes != 0)
             .then_some([ctx.fold[1], ctx.fold_bounce_bits]);
-        let md_aux = crate::user_markdown::memo_aux(s, &t.session, &self.key, &text_cow);
-        let has_math = md_aux != 0 && rune_kit::math::may_have_math(&text_cow);
+        let md_aux = crate::user_markdown::memo_aux_prose(s, &t.session, &self.key, text, scan);
+        let has_math = md_aux != 0 && scan.has_math();
         hold_math_if(s, has_math);
         let (turn, more) = if ctx.assistive {
             (super::turn_of(t, message), ctx.has_more_above)
@@ -186,6 +185,7 @@ impl RowSpec {
             );
         }
         Some(self.memo_row_hashed(p, shell, ver_hash, || {
+            let text_cow = text.as_cow();
             let run = super::Place { above, below, top, fold };
             self.wrap_turn(
                 s,

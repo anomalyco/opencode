@@ -114,7 +114,7 @@ pub(in super::super) fn user_mentions_hash<S: TimelineHost>(
                 let (_, title) = resolve(sid);
                 (2u8, r.start, r.end, sid, title).hash(&mut h);
             }
-            if has_md_ses && crate::user_markdown::active_on(body) {
+            if has_md_ses && crate::user_markdown::active_on_prose(text) {
                 s.now_minute_ms().hash(&mut h);
             }
         });
@@ -274,7 +274,7 @@ fn spec_sig_inner(
                 || !opencode_kit::model::user_comments(id).is_empty()
                 || (ctx.fold_user
                     && text.may_have_session_id()
-                    && !text.with_str(crate::user_markdown::active_on))
+                    && !crate::user_markdown::active_on_prose(text))
             {
                 return None;
             }
@@ -285,7 +285,8 @@ fn spec_sig_inner(
             let quotes = expanded.stamp_parts("quote-open:", id, ":");
             let may_fold = ctx.fold_user
                 && (text.may_have_session_id()
-                    || text.with_str(|body| body.len() > 80 || body.contains('\n')));
+                    || text.len() > 80
+                    || crate::user_markdown::scan_prose(text).has_newline());
             (
                 TAG_USER,
                 *message,

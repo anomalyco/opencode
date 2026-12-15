@@ -109,6 +109,7 @@ pub(crate) fn markdown_view_find_in<S: TimelineHost>(
         None,
         &[],
         None,
+        None,
     )
     .0
 }
@@ -127,6 +128,7 @@ pub(in super::super) fn markdown_view_top<S: TimelineHost>(
     scan: Option<row_height::TextScan>,
     media_skip: &[String],
     stream_key: Option<rune_kit::markdown::StreamSourceKey>,
+    resolved_chips: Option<Vec<crate::session_chips::ResolvedChip>>,
 ) -> (El, f32, f32) {
     markdown_view_inner(
         s,
@@ -142,6 +144,7 @@ pub(in super::super) fn markdown_view_top<S: TimelineHost>(
         scan,
         media_skip,
         stream_key,
+        resolved_chips,
     )
 }
 
@@ -301,6 +304,35 @@ fn markdown_view_outlined(
     ((hooks.wrap_message)(el), row_max_w, row_pl)
 }
 
+fn apply_chip_rewrite(
+    mut scan: row_height::TextScan,
+    added: crate::session_chips::RewriteAdded,
+) -> row_height::TextScan {
+    use row_height::{
+        FLAG_FENCE, FLAG_IMG, FLAG_LINK, FLAG_MATH, FLAG_PIPE, FLAG_SES_RAW, FLAG_TICK, FLAG_VIDEO,
+    };
+    scan.flags |= FLAG_LINK;
+    if added.has_raw {
+        scan.flags |= FLAG_SES_RAW;
+    }
+    if added.has_tick {
+        scan.flags |= FLAG_TICK;
+    }
+    if added.has_img {
+        scan.flags |= FLAG_IMG;
+    }
+    if added.has_pipe {
+        scan.flags |= FLAG_PIPE;
+    }
+    if added.has_inline_math || (added.has_math_word && scan.has(FLAG_FENCE)) {
+        scan.flags |= FLAG_MATH;
+    }
+    if added.has_video {
+        scan.flags |= FLAG_VIDEO;
+    }
+    scan
+}
+
 #[allow(clippy::too_many_arguments)]
 fn markdown_view_inner<S: TimelineHost>(
     s: &S,
@@ -316,23 +348,34 @@ fn markdown_view_inner<S: TimelineHost>(
     scan: Option<row_height::TextScan>,
     media_skip: &[String],
     stream_key: Option<rune_kit::markdown::StreamSourceKey>,
+    resolved_chips: Option<Vec<crate::session_chips::ResolvedChip>>,
 ) -> (El, f32, f32) {
     use row_height::{FLAG_SES, FLAG_TICK};
     // Session ids read as chips, except while Find marks the text as written.
     let hits = s.find_row_hits(row_key);
-    let chips = if hits.is_none() && scan.is_none_or(|sc| sc.has(FLAG_SES)) {
-        crate::session_chips::chips(s, src)
+    let chips = if hits.is_none() {
+        match resolved_chips {
+            Some(resolved) => crate::session_chips::rewrite_from_resolved(s, src, resolved),
+            None if scan.is_none_or(|sc| sc.has(FLAG_SES)) => {
+                crate::session_chips::rewrite_with_tips(s, src)
+            }
+            None => None,
+        }
     } else {
         None
     };
-    let tips = if chips.is_some() {
-        crate::session_chips::tips(s, src)
-    } else {
-        Vec::new()
+    let (src, tips, scan, stream_key) = match chips {
+        Some(rewritten) => {
+            let next_scan = if rewritten.added.consumed_backtick {
+                None
+            } else {
+                scan.map(|sc| apply_chip_rewrite(sc, rewritten.added))
+            };
+            (Cow::Owned(rewritten.text), rewritten.tips, next_scan, None)
+        }
+        None => (Cow::Borrowed(src), Vec::new(), scan, stream_key),
     };
-    let src = chips.as_deref().unwrap_or(src);
-    let scan = if chips.is_some() { None } else { scan };
-    let stream_key = if chips.is_some() { None } else { stream_key };
+    let src = src.as_ref();
     let links = if !streaming && scan.is_none_or(|sc| sc.has(FLAG_TICK)) {
         s.code_links(session, src, false)
     } else {
