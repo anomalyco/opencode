@@ -1,6 +1,6 @@
 # @opencode/client
 
-Private generation target for clients derived directly from OpenCode's authoritative Effect `HttpApi`.
+TypeScript clients generated from OpenCode's Effect `HttpApi`.
 
 ## Entrypoints
 
@@ -13,7 +13,8 @@ The Effect entrypoint uses canonical decoded values such as `Session.ID`, `Locat
 
 The Promise root remains structural and has no Core or Effect runtime dependency. `/effect` depends only on Effect, Schema, and Protocol and is browser-bundle safe. Bundle-boundary tests enforce both import graphs.
 
-To send a prompt with the Effect client, set the base URL to your running server and use a project directory on that server:
+For the Effect client, install `@opencode/client` and the version of `effect` listed in its `peerDependencies`.
+To send a prompt, set the base URL to your running server and use a project directory on that server.
 
 ```ts
 import { AbsolutePath, Location, OpenCode } from "@opencode/client/effect"
