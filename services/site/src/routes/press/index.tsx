@@ -23,6 +23,7 @@ import {
 } from "~/component/site/settings"
 import { useMarkdown, useMarkdownSource } from "~/component/site/use-markdown"
 import { Faq } from "~/component/faq"
+import { fragmentId } from "~/component/site/contents-spy"
 import { ContentsMenu, OnThisPage, SectionHeading, slug } from "~/component/site/on-this-page"
 import { AgentRulesButton } from "~/component/site/agent-rules-button"
 import { useI18n } from "~/context/i18n"
@@ -70,7 +71,7 @@ export default function Press() {
   onMount(() => {
     // A link to a closed row (#boilerplate-…, or anything inside one) opens it.
     const reveal = () => {
-      const target = location.hash ? document.getElementById(decodeURIComponent(location.hash.slice(1))) : null
+      const target = location.hash ? document.getElementById(fragmentId(location.hash)) : null
       const row = target?.closest<HTMLElement>('[data-slot="boilerplate-accordion"] > li')
       const name = row?.querySelector('[data-slot="faq-question-text"]')?.textContent
       if (!row || !name) return

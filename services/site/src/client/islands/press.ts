@@ -1,3 +1,4 @@
+import { fragmentId } from "~/component/site/contents-spy"
 import { copied, copyUrl } from "../copy"
 import { $, $$, on, target } from "../dom"
 import { setFaq } from "../faq"
@@ -50,7 +51,7 @@ function accordion(list: HTMLElement) {
     list.addEventListener(type, () => list.toggleAttribute("data-ready", true), true)
   // A link to a closed row (#boilerplate-…, or anything inside one) opens it.
   const reveal = () => {
-    const found = location.hash ? document.getElementById(decodeURIComponent(location.hash.slice(1))) : null
+    const found = location.hash ? document.getElementById(fragmentId(location.hash)) : null
     const row = found?.closest<HTMLElement>('[data-slot="boilerplate-accordion"] > li')
     const item = row && $('[data-slot="faq-item"]', row)
     if (!item) return

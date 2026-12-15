@@ -64,6 +64,7 @@ import {
 import { monoFontChoice, monoFontLatin } from "./mono-fonts"
 import { NavVersions } from "./nav-versions"
 import { closeAllMenus, closeMenusOnLinks, onCloseMenus, takeMenuNavigation } from "./menu-open"
+import { fragmentId } from "./contents-spy"
 import { keepOnPixels, sectionNavScroll, watchNavAway } from "./site-frame"
 import { watchSurfaces } from "./surface"
 import { designCopy, designMode } from "./design-copy"
@@ -808,10 +809,7 @@ export function Site(props: {
         if (samePage && !menuNavigation) return
         if (samePage && now[1] === previous[1] && now[2] === previous[2]) return
         requestAnimationFrame(() => {
-          const jump =
-            samePage && now[1] === previous[1] && now[2]
-              ? document.getElementById(decodeURIComponent(now[2].slice(1)))
-              : null
+          const jump = samePage && now[1] === previous[1] && now[2] ? document.getElementById(fragmentId(now[2])) : null
           const target = jump || (!markdown() && page.querySelector<HTMLElement>("h1")) || content
           if (!target || target.contains(document.activeElement)) return
           if (!target.hasAttribute("tabindex")) target.setAttribute("tabindex", "-1")
