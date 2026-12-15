@@ -23,7 +23,7 @@ When desktop PR build packaging is enabled in `anomalyco/opencode` for pull requ
 
 1. Download the `.dmg` from the PR comment, drag **`OpenCode (Rune) · <branch>.app`** to `/Applications`, and run `xattr -cr "/Applications/OpenCode (Rune) · <branch>.app"` once before first open (PR builds are ad-hoc signed).
 2. Look for the `#<N>` badge on its Dock icon and the branch name in its title. Each PR build has its own bundle ID (`anomaly.opencode-rune.pr.<N>`) and does not auto-update, so your `/Applications/OpenCode Dev.app` from `dev` stays untouched.
-3. Switch between **`OpenCode (Rune)`** and **`OpenCode (Rune) · <branch>`** with `⌘Tab` or the Dock. Both apps talk to the same local OpenCode server, so you can compare the same session in both builds.
+3. Switch between **`OpenCode Dev`** and **`OpenCode (Rune) · <branch>`** with `⌘Tab` or the Dock. Both apps talk to the same local OpenCode server, so you can compare the same session in both builds.
 4. Drag **`OpenCode (Rune) · <branch>.app`** to the Trash when you finish testing.
 
 ### Windows
