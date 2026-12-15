@@ -338,11 +338,18 @@ describe("ClaudeAgentPlugin models", () => {
         (step) => step.type === "exchange" && step.input.request?.subtype === "set_model",
       )
       if (!change) throw new Error("Missing model switch")
+      const summary = FakeClaude.replay("startup").find(
+        (step) => step.type === "exchange" && step.replies[0]?.response?.response?.model === "claude-sonnet-5-5",
+      )
+      if (!summary) throw new Error("Missing context summary")
+      const followup = FakeClaude.expectTurn({ index: 1 })
       const claude = FakeClaude.make([
         startup,
         FakeClaude.expectTurn(),
         change,
-        FakeClaude.expectTurn({ index: 1 }),
+        // The prompt must reach Claude before we release the context summary.
+        { ...summary, hold: followup.started.promise },
+        followup,
         FakeClaude.expectInterrupt(),
       ])
       const registry = yield* addPlugin(FakeIO.make({ claude, env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "400000" } }))

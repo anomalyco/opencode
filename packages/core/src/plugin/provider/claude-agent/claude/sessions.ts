@@ -147,6 +147,7 @@ export function registry() {
     readonly storage: SessionRecord.Storage
     readonly directory: string
   }) {
+    const scope = yield* Effect.scope
     const records = SessionRecord.make(input.storage)
     owners++
     yield* cancelHandover()
@@ -213,18 +214,23 @@ export function registry() {
       if (starting || switching) {
         const configDir = request.connection?.CLAUDE_CONFIG_DIR
         const loggedIn = ClaudeProbe.isLoggedIn(opened.probe.account)
-        const window =
-          request.sessionID && loggedIn && ClaudeProbe.supportsContext(opened.probe.version)
-            ? yield* attempt(process.session.contextWindow).pipe(
-                Effect.timeout("1 second"),
-                Effect.orElseSucceed(() => undefined),
-              )
-            : undefined
-        const context = window ? { id: request.model, window } : undefined
-        if (starting) {
-          yield* input.status.report({ type: "ready", probe: opened.probe, configDir, fromChat: true, context })
-        } else if (context) {
-          yield* input.status.report({ type: "context", configDir, context })
+        const report = (window?: number) => {
+          const context = window ? { id: request.model, window } : undefined
+          if (starting)
+            return input.status.report({ type: "ready", probe: opened.probe, configDir, fromChat: true, context })
+          if (context) return input.status.report({ type: "context", configDir, context })
+          return Effect.void
+        }
+        if (request.sessionID && loggedIn && ClaudeProbe.supportsContext(opened.probe.version)) {
+          // Start the control on the selected model, but don't hold the prompt for its reply.
+          yield* attempt(process.session.contextWindow).pipe(
+            Effect.timeout("1 second"),
+            Effect.orElseSucceed(() => undefined),
+            Effect.flatMap(report),
+            Effect.forkIn(scope, { startImmediately: true }),
+          )
+        } else {
+          yield* report()
         }
         // Fail before sending the prompt, because Claude Code's own error does not say which folder needs a login.
         if (!loggedIn) {
