@@ -325,6 +325,7 @@ pub fn view_image<S: TimelineHost>(
 pub(crate) fn reply_strip<S: TimelineHost>(s: &S, target_id: &str) -> Option<GalleryStrip> {
     let session = s.active_session_id()?;
     let ctx = inner::ReplyStripCtx {
+        index: s.reply_index(session),
         directory: s.session_directory(session),
         script_diffs: s.full_codemode(session),
         transcript_media: s.transcript_media(),

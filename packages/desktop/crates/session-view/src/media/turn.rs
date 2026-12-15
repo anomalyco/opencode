@@ -133,6 +133,17 @@ pub fn turn_gallery_media(
     cfg: &Config,
     detail: Detail,
 ) -> Option<TurnMediaFiles> {
+    gallery_for_turn(id, messages, last_text, cfg, detail, None)
+}
+
+pub(crate) fn gallery_for_turn(
+    id: &str,
+    messages: &[Message],
+    last_text: &str,
+    cfg: &Config,
+    detail: Detail,
+    index: Option<&super::index::ReplyIndex>,
+) -> Option<TurnMediaFiles> {
     if !cfg.enabled || !cfg.turn {
         return None;
     }
@@ -142,6 +153,23 @@ pub fn turn_gallery_media(
     } else {
         Vec::new()
     };
+    if let Some(index) = index {
+        let mut paths: Vec<String> = Vec::new();
+        for message in messages {
+            for row in index.message(message.id()) {
+                if !shown.is_empty() && row.occurs_in(shown)
+                    || skip.iter().any(|p| same_media_file(p, &row.path))
+                    || paths.iter().any(|p| p == row.path.as_ref())
+                {
+                    continue;
+                }
+                paths.push(row.path.to_string());
+            }
+        }
+        return (!paths.is_empty()).then(|| TurnMediaFiles {
+            id: id.to_owned(), paths, folders: HashMap::new(),
+        });
+    }
     let paths = turn_media(messages, shown, &skip);
     if paths.is_empty() {
         return None;
@@ -213,9 +241,9 @@ pub(crate) fn turn_media_stamp<S: crate::TimelineHost>(
     media_cfg: u64,
     detail: Detail,
 ) -> u64 {
-    let last_text = crate::timeline::parts::last_reply_text(&t.messages[idx]).filter(|p| p.may_have_tick()).map_or(std::borrow::Cow::Borrowed(""), opencode_kit::model::ProseText::as_cow);
+    let last_text = crate::timeline::parts::last_reply_text(&t.messages[idx]).filter(|p| p.may_have_tick() || s.reply_index(&t.session).is_some()).map_or(std::borrow::Cow::Borrowed(""), opencode_kit::model::ProseText::as_cow);
     let cfg = Config::read(true, s.knobs());
-    let paths = turn_gallery_media(turn_id(t, idx), &t.messages[turn_range(t, idx)], &last_text, &cfg, detail)
+    let paths = gallery_for_turn(turn_id(t, idx), &t.messages[turn_range(t, idx)], &last_text, &cfg, detail, s.reply_index(&t.session))
         .map(|g| g.paths);
     hash_media_stamp(s, &t.session, media_cfg, paths)
 }

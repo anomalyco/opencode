@@ -484,6 +484,8 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
         .after("panels.sync_composer");
 
     b.schedule(stage::DERIVE_TIMELINE, "turn_errors.poll", |s, _, tx| crate::turn_errors::poll(s, tx));
+    b.register_slot(&crate::session::media::INDEX);
+    b.schedule(stage::DERIVE_TIMELINE, "session_media.poll", |s, _, _| crate::session::media::poll(s));
     b.schedule(stage::INGEST_SESSION_PRE, "flags.poll", |s, _, tx| crate::session::meta::flags::poll(s, tx));
 
     b.schedule(stage::INGEST_PAGES, "session_pages.poll", |s, _, tx| s.poll_pages(tx))

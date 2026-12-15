@@ -6,6 +6,7 @@
 pub mod audio;
 pub mod bento;
 pub mod gallery;
+pub mod index;
 pub mod knobs;
 pub mod parse;
 pub mod tools;
