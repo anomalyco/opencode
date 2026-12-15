@@ -4,6 +4,7 @@ import { Mcp } from "@opencode/schema/mcp"
 import { McpEvent } from "@opencode/schema/mcp-event"
 import { ephemeral } from "@opencode/schema/event"
 import type { Session } from "@opencode/schema/session"
+import type { ConfigIdentity } from "@opencode/schema/config/identity"
 import type { Transport } from "@modelcontextprotocol/client"
 import { createHash } from "node:crypto"
 import { isDeepStrictEqual } from "node:util"
@@ -121,6 +122,8 @@ type ServerEntry = {
   integrationID?: Integration.ID
   // The identity whose token this server is sent instead of its own OAuth.
   readonly identity?: string
+  // That identity's definition when the server was registered, so a reload that changes it registers the server again.
+  identityConfig?: ConfigIdentity.Info
   // The credential that authenticated this connection (null for anonymous, undefined before first selection).
   credentialID?: string | null
   registration?: State.Registration
@@ -588,9 +591,10 @@ export const layer = (options?: Options) =>
       // Register every remote server as an OAuth integration so credentials live in the global store
       // rather than in committed config. Servers that connect anonymously simply never use the method.
       const register = Effect.fnUntraced(function* (name: ServerName, entry: ServerEntry) {
+        const identity = entry.identity ? yield* identities.get(entry.identity) : undefined
+        entry.identityConfig = identity
         const target = remoteTarget(entry)
         if (!target) return
-        const identity = entry.identity ? yield* identities.get(entry.identity) : undefined
         // A server that uses an identity signs in only through it: an `oidc` identity's shared sign-in, or none for a
         // command identity, which needs no sign-in.
         if (entry.identity && identity?.type !== "oidc") return
@@ -1270,7 +1274,12 @@ export const layer = (options?: Options) =>
 
         for (const [name, entry] of entries) {
           const updated = servers.get(name)
-          if (isDeepStrictEqual(entry.config, updated)) continue
+          // A server also follows a change to the identity it names: its sign-in is built from that identity.
+          if (
+            isDeepStrictEqual(entry.config, updated) &&
+            (!entry.identity || isDeepStrictEqual(entry.identityConfig, yield* identities.get(entry.identity)))
+          )
+            continue
           yield* (updated ? replaceServer(name, updated) : removeServer(name, entry)).pipe(locks.withLock(name))
         }
         for (const [name, updated] of servers) {

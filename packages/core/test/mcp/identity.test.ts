@@ -151,6 +151,36 @@ describe("MCP identities", () => {
     }),
   )
 
+  it.live("follows a change to its identity on reload", () =>
+    Effect.gen(function* () {
+      const server = yield* serve({ era: "modern" })
+      server.intercept(() => new Response(null, { status: 401 }))
+      const identity = (name: string) => ({ type: "oidc", name, issuer: server.url, client_id: "opencode" })
+      const servers = { jira: remote(server.url, { oauth: undefined, identity: "acme" }) }
+      const place = yield* (yield* world).open({ integration: "real", identities: { acme: identity("Old") }, servers })
+      yield* place.settled("jira")
+      const label = Effect.gen(function* () {
+        const jira = (yield* place.mcp.servers()).find((item) => item.name === "jira")?.integrationID
+        if (!jira) return undefined
+        return (yield* place.integrations.get(jira))?.methods.map((method) => method.label)
+      })
+      expect(yield* label).toEqual(["Sign in with Old"])
+
+      // Only the identity changes, not the server's own config.
+      yield* place.configure({ identities: { acme: identity("New") }, servers })
+      expect(yield* until("the new sign-in", label, (labels) => labels?.[0] === "Sign in with New")).toEqual([
+        "Sign in with New",
+      ])
+
+      // A command identity needs no sign-in, so the server offers none.
+      yield* place.configure({
+        identities: { acme: { type: "command", name: "Vault", command: token("t1") } },
+        servers,
+      })
+      expect(yield* until("no sign-in", label, (labels) => labels === undefined)).toBeUndefined()
+    }),
+  )
+
   it.live("signs in through the identity's shared sign-in, offered alike by the server and a provider", () =>
     Effect.gen(function* () {
       const idp = identityProvider()
