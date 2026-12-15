@@ -1840,6 +1840,7 @@ export type SessionStepStarted = {
     agent: AgentID
     model: ModelRef
     credentialID?: CredentialID
+    availabilityPreferredModel?: ModelRef
     snapshot?: SnapshotID
     started: number
   }

@@ -37010,6 +37010,9 @@
               "credentialID": {
                 "$ref": "#/components/schemas/Credential.ID"
               },
+              "availabilityPreferredModel": {
+                "$ref": "#/components/schemas/Model.Ref"
+              },
               "snapshot": {
                 "$ref": "#/components/schemas/Snapshot.ID"
               },

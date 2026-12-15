@@ -1,7 +1,7 @@
 import { castDraft, produce, type WritableDraft } from "immer"
 import { absurd, DateTime, Effect, Schema } from "effect"
 import { SessionEvent } from "./event.js"
-import { SessionMessage } from "./message.js"
+import { availabilityPreferredModelKey, SessionMessage } from "./message.js"
 
 export interface Adapter {
   readonly getAgent: () => Effect.Effect<SessionMessage.AgentSelected["agent"] | undefined>
@@ -225,6 +225,10 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent): Effe
             produce(existing, (draft) => {
               draft.agent = event.data.agent
               draft.model = castDraft(event.data.model)
+              // A retry can cross the availability boundary while reusing this assistant.
+              if (draft.metadata) delete draft.metadata[availabilityPreferredModelKey]
+              const preferred = event.data.availabilityPreferredModel
+              if (preferred !== undefined) (draft.metadata ??= {})[availabilityPreferredModelKey] = preferred
               draft.credentialID = event.data.credentialID
               draft.retry = undefined
               draft.error = undefined
@@ -260,7 +264,9 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent): Effe
             agent: event.data.agent,
             model: event.data.model,
             credentialID: event.data.credentialID,
-            metadata: event.metadata,
+            metadata: event.data.availabilityPreferredModel
+              ? { ...event.metadata, [availabilityPreferredModelKey]: event.data.availabilityPreferredModel }
+              : event.metadata,
             time: { created: DateTime.makeUnsafe(event.data.started) },
             content: [],
             snapshot: event.data.snapshot ? { start: event.data.snapshot } : undefined,

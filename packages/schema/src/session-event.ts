@@ -340,6 +340,8 @@ export namespace Step {
       agent: Agent.ID,
       model: Model.Ref,
       credentialID: SessionMessage.Assistant.fields.credentialID,
+      /** The preferred selection when an availability window substituted the serving model. */
+      availabilityPreferredModel: Model.Ref.pipe(optional),
       snapshot: Snapshot.ID.pipe(optional),
       /** Request dispatch time, before waiting for provider output. */
       started: NonNegativeInt,

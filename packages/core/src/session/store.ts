@@ -11,7 +11,7 @@ import { ProjectTable } from "../project/sql.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { SessionHistory } from "./history.js"
 import { MessageDecodeError } from "./error.js"
-import { SessionMessage } from "./message.js"
+import { availabilityPreferredModelKey, SessionMessage } from "./message.js"
 import { Session } from "@opencode/schema/session"
 import { SessionMessageTable, SessionTable } from "./sql.js"
 import { SessionInbox } from "./inbox.js"
@@ -61,7 +61,7 @@ export interface Interface {
   readonly list: (input?: ListInput) => Effect.Effect<Session.Info[]>
   readonly messages: (input: MessagesInput) => Effect.Effect<SessionMessage.Info[], MessageDecodeError>
   readonly context: (sessionID: Session.ID) => Effect.Effect<SessionMessage.Info[], MessageDecodeError>
-  /** The model the Session's latest assistant message ran on, read without loading the message. */
+  /** The latest assistant's remembered selection, read without loading the message. */
   readonly lastModel: (sessionID: Session.ID) => Effect.Effect<Model.Ref | undefined>
   /**
    * The newest completed, error-free assistant message above the sequence
@@ -225,14 +225,21 @@ const layer = Layer.effect(
       context: Effect.fn("SessionStore.context")((sessionID) => SessionHistory.load(db, sessionID, "latest")),
       lastModel: Effect.fn("SessionStore.lastModel")(function* (sessionID) {
         const row = yield* db
-          .select({ model: sql<string | null>`json_extract(${SessionMessageTable.data}, '$.model')` })
+          .select({
+            model: sql<string | null>`json_extract(${SessionMessageTable.data}, '$.model')`,
+            preferred: sql<
+              string | null
+            >`json_extract(${SessionMessageTable.data}, ${`$.metadata."${availabilityPreferredModelKey}"`})`,
+          })
           .from(SessionMessageTable)
           .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.type, "assistant")))
           .orderBy(desc(SessionMessageTable.seq))
           .limit(1)
           .get()
           .pipe(Effect.orDie)
-        return row?.model ? Option.getOrUndefined(decodeModelRef(row.model)) : undefined
+        return (
+          Option.getOrUndefined(decodeModelRef(row?.preferred)) ?? Option.getOrUndefined(decodeModelRef(row?.model))
+        )
       }),
       lastAssistantAfter: Effect.fn("SessionStore.lastAssistantAfter")(function* (input) {
         let cursorSeq: number | undefined

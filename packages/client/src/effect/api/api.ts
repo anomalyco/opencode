@@ -1033,6 +1033,7 @@ export type ExperimentalSessionLogOutput =
             readonly agent: Agent.ID
             readonly model: Model.Ref
             readonly credentialID?: Credential.ID | undefined
+            readonly availabilityPreferredModel?: Model.Ref | undefined
             readonly snapshot?: Snapshot.ID | undefined
             readonly started: number
           }

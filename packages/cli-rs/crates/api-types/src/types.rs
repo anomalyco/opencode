@@ -4281,6 +4281,8 @@ pub struct SessionStepStartedData {
     pub model: ModelRef,
     #[serde(rename = "credentialID", default, skip_serializing_if = "Option::is_none")]
     pub credential_id: Option<CredentialID>,
+    #[serde(rename = "availabilityPreferredModel", default, skip_serializing_if = "Option::is_none")]
+    pub availability_preferred_model: Option<ModelRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<SnapshotID>,
     pub started: i64,

@@ -101,6 +101,7 @@ export const make = Effect.gen(function* () {
       assistantMessageID: input.assistantMessageID,
       agent: input.agent,
       model: input.model.ref,
+      availabilityPreferredModel: input.model.availabilityPreferredModel,
       credentialID: input.model.credentialID,
       metadataKey,
       pendingSnapshot: Fiber.join(pendingStartSnapshot),

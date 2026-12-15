@@ -79,14 +79,18 @@ export class ModelBlockedByAvailabilityError extends Schema.TaggedError<ModelBlo
 ) {
   override get message() {
     return blockedMessage(this.providerID, this.modelID, this.reason, { fallback: this.fallback })
-  }}
+  }
+}
 export type Error =
   | ModelNotSelectedError
   | ModelUnavailableError
   | ModelBlockedByAvailabilityError
   | ModelAvailability.TimezoneError
   | ModelResolver.Error
-export type Resolved = ModelResolver.Resolved
+export type Resolved = ModelResolver.Resolved & {
+  /** The selection before a time window temporarily substituted another route. */
+  readonly availabilityPreferredModel?: Model.Ref
+}
 
 export interface Interface {
   readonly select: (
@@ -148,54 +152,60 @@ export const layer = Layer.effect(
     const providers = yield* Provider.Service
     const identities = yield* Identity.Service
     // Location plugins populate and filter the catalog asynchronously during layer startup.
-    type Selection = { readonly info: Model.Info; readonly variant: Model.VariantID | undefined }
+    type Selection = {
+      readonly info: Model.Info
+      readonly variant: Model.VariantID | undefined
+      readonly availabilityPreferredModel?: Model.Ref
+    }
     type SelectionError = ModelBlockedByAvailabilityError | ModelAvailability.TimezoneError
     // Resolves a model, substituting its configured fallback while an availability window blocks it.
     // Fallback chains are followed transitively (a fallback may itself be blocked) up to a fixed depth,
     // with cycles reported explicitly via a visited set of provider/model identities.
-    const pick =
-      (find: (ref: Model.Ref) => Effect.Effect<Model.Info | undefined>) => {
-        const blocked = (
-          info: Model.Info,
-          reason: BlockedReason,
-          fallback?: string,
-        ): ModelBlockedByAvailabilityError =>
-          new ModelBlockedByAvailabilityError({
-            providerID: info.providerID,
-            modelID: info.id,
-            reason,
-            ...(fallback === undefined ? {} : { fallback }),
+    const pick = (find: (ref: Model.Ref) => Effect.Effect<Model.Info | undefined>) => {
+      const blocked = (info: Model.Info, reason: BlockedReason, fallback?: string): ModelBlockedByAvailabilityError =>
+        new ModelBlockedByAvailabilityError({
+          providerID: info.providerID,
+          modelID: info.id,
+          reason,
+          ...(fallback === undefined ? {} : { fallback }),
+        })
+      return function choose(
+        info: Model.Info,
+        variant: Model.VariantID | undefined,
+        depth = 0,
+        visited = new Set<string>([`${info.providerID}/${info.id}`]),
+        availabilityPreferredModel?: Model.Ref,
+      ): Effect.Effect<Selection, SelectionError> {
+        return Effect.gen(function* () {
+          if (yield* ModelAvailability.check(info)) return { info, variant, availabilityPreferredModel }
+          const fallback = info.availability?.fallback
+          if (fallback === undefined) return yield* blocked(info, "no-fallback")
+          // Catalog-injected models bypass config decoding, so a malformed fallback ref is a
+          // config error, not a defect: surface a blocked-model error naming the bad ref.
+          const ref = yield* Effect.try({
+            try: () => Model.Ref.parse(fallback),
+            catch: () => blocked(info, "malformed-fallback", fallback),
           })
-        return function choose(
-          info: Model.Info,
-          variant: Model.VariantID | undefined,
-          depth = 0,
-          visited = new Set<string>([`${info.providerID}/${info.id}`]),
-        ): Effect.Effect<Selection, SelectionError> {
-          return Effect.gen(function* () {
-            if (yield* ModelAvailability.check(info)) return { info, variant }
-            const fallback = info.availability?.fallback
-            if (fallback === undefined) return yield* blocked(info, "no-fallback")
-            // Catalog-injected models bypass config decoding, so a malformed fallback ref is a
-            // config error, not a defect: surface a blocked-model error naming the bad ref.
-            const ref = yield* Effect.try({
-              try: () => Model.Ref.parse(fallback),
-              catch: () => blocked(info, "malformed-fallback", fallback),
-            })
-            const identity = `${ref.providerID}/${ref.id}`
-            if (visited.has(identity)) return yield* blocked(info, "cycle-detected", fallback)
-            const next = yield* find(ref)
-            if (next === undefined) return yield* blocked(info, "fallback-not-found", fallback)
-            if (depth >= FALLBACK_HOP_LIMIT) return yield* blocked(info, "depth-exceeded", fallback)
-            yield* Effect.logInfo("model blocked by availability window, using fallback", {
-              provider: info.providerID,
-              model: info.id,
-              fallback,
-            })
-            return yield* choose(next, ref.variant, depth + 1, new Set(visited).add(identity))
+          const identity = `${ref.providerID}/${ref.id}`
+          if (visited.has(identity)) return yield* blocked(info, "cycle-detected", fallback)
+          const next = yield* find(ref)
+          if (next === undefined) return yield* blocked(info, "fallback-not-found", fallback)
+          if (depth >= FALLBACK_HOP_LIMIT) return yield* blocked(info, "depth-exceeded", fallback)
+          yield* Effect.logInfo("model blocked by availability window, using fallback", {
+            provider: info.providerID,
+            model: info.id,
+            fallback,
           })
-        }
+          return yield* choose(
+            next,
+            ref.variant,
+            depth + 1,
+            new Set(visited).add(identity),
+            availabilityPreferredModel ?? Model.Ref.make({ providerID: info.providerID, id: info.id, variant }),
+          )
+        })
       }
+    }
     const select = Effect.fn("SessionRunnerModel.select")(function* (
       session: SessionSchema.Info,
       available: () => Effect.Effect<ReadonlyArray<Model.Info>>,
@@ -218,10 +228,10 @@ export const layer = Layer.effect(
       const preferred = agent && (yield* find(agent))
       if (preferred) return yield* choose(preferred, agent.variant)
       // The server default follows the latest Session used anywhere, so a Session without a model stays on the model
-      // its last step ran on instead of moving to a newer default mid-conversation.
-      const ran = yield* store.lastModel(session.id)
-      const previous = ran && (yield* find(ran))
-      if (previous) return yield* choose(previous, ran.variant)
+      // its last step selected instead of moving to a newer default mid-conversation.
+      const remembered = yield* store.lastModel(session.id)
+      const previous = remembered && (yield* find(remembered))
+      if (previous) return yield* choose(previous, remembered.variant)
       const info = yield* resolver.fallback()
       if (info) return yield* choose(info, undefined)
       return yield* new ModelNotSelectedError({ sessionID: session.id })
@@ -241,26 +251,28 @@ export const layer = Layer.effect(
           kind: request.kind,
           model: ref,
         })).model
+        // A hook can only replace the model within the selected provider, even if the foreign model is blocked.
+        if (model.providerID !== ref.providerID)
+          return yield* new ModelUnavailableError({ providerID: model.providerID, modelID: model.id })
+        const resolveSelected = () => resolver.resolveModel(selected.info, selected.variant)
+        const remember = (resolved: ModelResolver.Resolved): Resolved =>
+          selected.availabilityPreferredModel
+            ? { ...resolved, availabilityPreferredModel: selected.availabilityPreferredModel }
+            : resolved
+        if (model.id === ref.id && model.variant === ref.variant) return remember(yield* resolveSelected())
         // Availability applies to hook overrides too: a hook-chosen model that a window currently
         // blocks is ignored and the availability-approved selection (or its fallback) is used.
-        if (model.providerID !== ref.providerID || model.id !== ref.id || model.variant !== ref.variant) {
-          // Check availability against the full catalog, not just the picker list: a hidden model
-          // could otherwise be pulled in by the resolver while a window blocks it.
-          const override = yield* models.get(model.providerID, model.id)
-          const usable = override === undefined || (yield* ModelAvailability.check(override))
-          if (!usable) {
-            yield* Effect.logInfo("hook model blocked by availability window, keeping the availability selection", {
-              provider: model.providerID,
-              model: model.id,
-            })
-            return yield* resolver.resolveModel(selected.info, selected.variant)
-          }
+        // Check the full catalog: an override can be hidden from the picker.
+        const override = yield* models.get(model.providerID, model.id)
+        if (override !== undefined && !(yield* ModelAvailability.check(override))) {
+          yield* Effect.logInfo("hook model blocked by availability window, keeping the availability selection", {
+            provider: model.providerID,
+            model: model.id,
+          })
+          return remember(yield* resolveSelected())
         }
-        if (model.providerID === ref.providerID && model.id === ref.id && model.variant === ref.variant)
-          return yield* resolver.resolveModel(selected.info, selected.variant)
-        // Same provider only: the model may be hidden from the picker, and its credentials and hooks stay the selection's.
-        const resolved = model.providerID === ref.providerID ? yield* resolver.resolve(model) : undefined
-        if (resolved) return resolved
+        const resolved = yield* resolver.resolve(model)
+        if (resolved) return remember(resolved)
         return yield* new ModelUnavailableError({ providerID: model.providerID, modelID: model.id })
       }),
     })
