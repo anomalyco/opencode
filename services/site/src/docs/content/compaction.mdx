@@ -176,42 +176,6 @@ Turn it off to write the summary only when compaction is due:
 }
 ```
 
-## Idle compaction
-
-If you often return to long sessions after a break, OpenCode can prepare a summary while you're away.
-Your next prompt then sends the shorter history.
-This experiment is off by default in every build. Enable it with one flag.
-
-```jsonc title="opencode.jsonc"
-{
-  "$schema": "https://opencode.ai/config.json",
-  "experimental": { "idle_compaction": true },
-}
-```
-
-Once the last prompt reaches 200k input tokens, OpenCode looks for a cache lifetime in Anthropic or
-OpenAI cache writes, then in [`cache.ttl`](/models#cache-lifetime). It starts the summary 90% of the
-way through that lifetime, measured from the start of the request. Without either signal, OpenCode
-uses a one-hour timer starting when the session goes idle.
-
-| Cache lifetime | Prepare summary | Use on return after |
-| --- | --- | --- |
-| 30 minutes | 27 minutes | 30 minutes |
-| 1 hour or unknown (for example, DeepSeek) | 54 minutes | 1 hour |
-| 12 hours | 10 hours 48 minutes | 12 hours |
-
-Return sooner and you keep the full conversation. After the deadline, OpenCode applies a ready
-summary before adding your next message. It reuses an existing background summary when possible.
-If none is ready, normal compaction rules apply.
-
-These times are estimates. The provider may already have evicted the prompt, so the summary can
-cost the full input rate. Reading the cache to summarize doesn't reset the idle timer.
-
-This experiment requires automatic and background compaction. Known lifetimes under 30 minutes are skipped.
-OpenCode skips subagents, native compaction and sessions with background work still running.
-The summary costs tokens even if you never return. Closing the location or restarting the server loses
-the timer and any unused summary.
-
 ## Providers
 
 Some providers can compact the conversation on their side instead. Enable it per
