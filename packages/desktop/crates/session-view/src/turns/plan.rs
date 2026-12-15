@@ -9,23 +9,37 @@ use super::view::{item_key, plan, step_foot, step_head};
 use super::{Label, Step, file_tool, label};
 use crate::TimelineHost;
 use crate::activity::label as activity;
+use crate::activity::notice_glyph::NoticeHeading;
 use crate::timeline::GroupLocs;
 use crate::timeline::group_hash::plan::Dependencies;
 use crate::tools::script::ScriptOutputMeta;
 
 pub(super) enum Heading {
     Activity(activity::Activity),
+    Notice(NoticeHeading),
     Used(Label),
 }
 
 impl Heading {
     pub(super) fn new(steps: &[Step], named: Option<activity::Activity>) -> Self {
-        named.map_or_else(|| Self::Used(label(steps)), Self::Activity)
+        if let Some(activity) = named {
+            return Self::Activity(activity);
+        }
+        // A live thought leaves the group and rejoins when it settles. Neither thoughts nor
+        // commentary change which notice names the group. Calls and file changes do.
+        let mut work = steps.iter().filter(|s| !matches!(s, Step::Thought { .. } | Step::Text { .. }));
+        if let (Some(Step::Notice(n)), None) = (work.next(), work.next())
+            && let Some(heading) = NoticeHeading::new(&n.kind)
+        {
+            return Self::Notice(heading);
+        }
+        Self::Used(label(steps))
     }
 
     pub(super) fn text(&self) -> String {
         match self {
             Self::Activity(a) => a.text(),
+            Self::Notice(n) => n.text(),
             Self::Used(l) => l.text(),
         }
     }
@@ -35,6 +49,7 @@ impl Heading {
         let clauses = |v: &Vec<activity::Clause>| v.capacity() * size_of::<activity::Clause>()
             + v.iter().map(|c| c.id.capacity() + c.text.capacity()).sum::<usize>();
         match self {
+            Self::Notice(n) => n.title.len(),
             Self::Used(l) => l.title.len() + l.before.len() + l.between.len() + l.after.len() + l.text.len(),
             Self::Activity(a) => a.verb.capacity() + a.main.capacity() + strings(&a.chips)
                 + strings(&a.others) + strings(&a.other_chips) + a.other_chips_verb.as_ref().map_or(0, String::capacity)

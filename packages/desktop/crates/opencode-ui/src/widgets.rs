@@ -4,6 +4,7 @@
 
 use rune::{Color, El, Icon, TextStyle, Transition, col, el, icon, row, text};
 use rune_kit::{Badge, Button, ButtonVariant};
+use crate::focus::FocusExt;
 use crate::palette::{Elevate as _, Pal, kit};
 
 pub use crate::dialog::DialogSize;
@@ -34,6 +35,43 @@ pub fn button(label: impl Into<String>, variant: ButtonVariant) -> Button {
 /// one: it keeps the arrow (`button.css:232`). The control takes the pointer so the cursor shows.
 pub fn not_allowed(control: El, disabled: bool) -> El {
     if disabled { control.hit().cursor(rune::Cursor::NotAllowed) } else { control }
+}
+
+/// Stable layout key for a file card and its lightbox's return flight.
+pub fn file_diagram_key(id: u64) -> String {
+    format!("file-diagram-{id}")
+}
+
+/// Keep the drawing mounted while its lightbox is open. A wide diagram scrolls under
+/// the column's edges instead of shrinking its labels below the minimum scale.
+pub fn diagram_frame(card: El) -> El {
+    let scroll = el().key("diagram-scroll").w_full().scroll_x().scroll_edge_fade(16.0).child(card);
+    el().w_full().opacity_motion(crate::style::INSTANT).child(scroll)
+}
+
+/// Let the gesture arena reject drags and scrolls. Only keyboard and accessibility
+/// activation go through `on_press`; a pointer press must not also open the lightbox.
+pub fn zoomable<S: 'static>(p: &Pal, card: El, open: impl Fn(&mut S, &mut rune::Tx) + Clone + 'static) -> El {
+    let tap = open.clone();
+    card.role("button")
+        .focusable(true)
+        .focus_default(p)
+        .cursor(rune::Cursor::ZoomIn)
+        .on_gesture_arena(
+            |arena| {
+                arena.add(rune::TapRecognizer::new());
+            },
+            move |s: &mut S, out, tx| {
+                if matches!(out.output, rune::RecognizerOutput::Tap { .. }) {
+                    tap(s, tx);
+                }
+            },
+        )
+        .on_press(move |s: &mut S, tx: &mut rune::Tx| {
+            if tx.press_point().is_none() {
+                open(s, tx);
+            }
+        })
 }
 
 pub fn badge(p: &Pal, label: impl Into<String>) -> El {

@@ -34,6 +34,10 @@ export function dialogWidth(size: DialogSize) {
   return 60
 }
 
+export function dialogTopGap(height: number, centered = false) {
+  return centered ? 0 : height / 4
+}
+
 export function Dialog(
   props: ParentProps<{
     size?: DialogSize
@@ -54,9 +58,9 @@ export function Dialog(
   // A tightly spaced dialog has no padding rows, so nothing is left over.
   const trailing = () => (dialog.tight ? 0 : 1)
   const topGap = () => {
-    if (props.centered) return 0
-    if (!props.fit) return dimensions().height / 4
-    return Math.max(0, Math.min(dimensions().height / 4, dimensions().height - (contentHeight() - trailing())))
+    const base = dialogTopGap(dimensions().height, props.centered)
+    if (!props.fit) return base
+    return Math.max(0, Math.min(base, dimensions().height - (contentHeight() - trailing())))
   }
   const measure = () => {
     if (!content || content.isDestroyed) return setContentHeight(0)
