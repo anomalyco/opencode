@@ -2,10 +2,12 @@ import { defineCli } from "../../cli/run"
 import type { Logged } from "../../lib/fake-server"
 import { integrationRoutes, location, sink } from "./fixture"
 
-const reads = (requests: Logged[], directory: string) =>
-  requests.filter(
-    (entry) => entry.path === "/api/plugin" && entry.query["location[directory]"]?.[0]?.endsWith(directory),
-  ).length
+const reads = (requests: Logged[], directory: string | RegExp) =>
+  requests.filter((entry) => {
+    const value = entry.query["location[directory]"]?.[0]
+    if (entry.path !== "/api/plugin" || value === undefined) return false
+    return typeof directory === "string" ? value.endsWith(directory) : directory.test(value)
+  }).length
 
 // `auth logout` when the server refuses: the spinner fails, then the message. The message counts the plugin reads
 // before the removal: two, because the global config Location starts cold.
@@ -31,7 +33,7 @@ export default defineCli({
         status: 400,
         json: (_: Logged, requests: Logged[]) => ({
           _tag: "BadRequest",
-          message: `Credential is locked after ${reads(requests, "/opencode")} plugin reads`,
+          message: `Credential is locked after ${reads(requests, /[/\\]opencode$/)} plugin reads`,
         }),
       },
     ],
