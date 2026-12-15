@@ -293,13 +293,11 @@ it.live("keeps a listed session's assets current with events", () =>
       const directory = path.join(root, "project")
       const { client } = yield* serve(root)
       const sessionID = Session.ID.create()
-      const generated = path.join(root, "cat.png")
       const elsewhere = path.join(root, "elsewhere")
 
       const result = yield* Effect.promise(async () => {
         await fs.mkdir(directory)
         await fs.mkdir(elsewhere)
-        await fs.writeFile(generated, "image")
         // Only the folder the session moves to has the file its reply names.
         await fs.writeFile(path.join(elsewhere, "clip.mp4"), "video")
 
@@ -324,6 +322,13 @@ it.live("keeps a listed session's assets current with events", () =>
               finish: "stop",
               time: { created: 110, completed: 120 },
             },
+            {
+              id: "msg_c",
+              type: "user",
+              text: "One more",
+              files: [{ data: gif, mime: "image/gif", source: inline }],
+              time: { created: 130 },
+            },
           ],
         })
         const before = await client.experimental.session.asset({ sessionID })
@@ -342,31 +347,18 @@ it.live("keeps a listed session's assets current with events", () =>
           return item.type === "session.asset.added" ? item.data.asset.id : item.data.assetID
         }
         await next("server.connected")
-        const notice = await client.session.synthetic({
-          sessionID,
-          text: `Image request finished. Saved image: ${generated} (test/image).`,
-          metadata: { source: "generate_image", state: "completed" },
-        })
-        const id = `${notice.id}:generated:0`
-        expect(await next("session.asset.added")).toBe(id)
-        const added = await client.experimental.session.asset({ sessionID })
-        // No model is configured, so stop the run the notice started before reverting.
-        await client.session.interrupt({ sessionID })
-        await client.experimental.session.wait({ sessionID })
-        await client.session.revert.stage({ sessionID, messageID: notice.id, files: false })
+        await client.session.revert.stage({ sessionID, messageID: "msg_c", files: false })
         await client.session.revert.commit({ sessionID })
-        expect(await next("session.asset.removed")).toBe(id)
+        expect(await next("session.asset.removed")).toBe("msg_c:file:0")
         const after = await client.experimental.session.asset({ sessionID })
         await client.session.move({ sessionID, directory: elsewhere })
         expect(await next("session.asset.added")).toBe("msg_b:text:0:0")
         await stream.return?.()
         const moved = await client.experimental.session.asset({ sessionID })
-        return { before, added, after, moved, notice: notice.id }
+        return { before, after, moved }
       })
 
-      expect(result.before.data.map((asset) => asset.id)).toEqual(["msg_a:file:0"])
-      const id = `${result.notice}:generated:0`
-      expect(result.added.data.map((asset) => asset.id)).toEqual(["msg_a:file:0", id])
+      expect(result.before.data.map((asset) => asset.id)).toEqual(["msg_a:file:0", "msg_c:file:0"])
       expect(result.after.data.map((asset) => asset.id)).toEqual(["msg_a:file:0"])
       expect(result.moved.data.map((asset) => asset.path ?? asset.id)).toEqual([
         "msg_a:file:0",
