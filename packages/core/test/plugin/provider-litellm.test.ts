@@ -66,9 +66,11 @@ const proxy = Effect.acquireRelease(
       fetch: async (request) => {
         const url = new URL(request.url)
         const origin = url.origin
-        const authorized = ["Bearer sk-key", "Bearer corp-token", `Bearer ${state.live.access}`].includes(
-          request.headers.get("authorization") ?? "",
-        )
+        // A gateway route may read the identity's token from a header of its own instead of Authorization.
+        const authorized =
+          ["Bearer sk-key", "Bearer corp-token", `Bearer ${state.live.access}`].includes(
+            request.headers.get("authorization") ?? "",
+          ) || request.headers.get("x-corp-token") === "corp-token"
         state.requests.push({ path: url.pathname, headers: request.headers })
         if (url.pathname === "/.well-known/litellm-cli-auth")
           return Response.json({
@@ -345,7 +347,7 @@ describe("LiteLLMPlugin", () => {
                 litellm: {
                   identity: "corp",
                   settings: { baseURL: litellm.origin },
-                  headers: { "X-Tenant": "{identity:corp}" },
+                  headers: { "X-Tenant": "engineering" },
                 },
               },
             }),
@@ -357,7 +359,44 @@ describe("LiteLLMPlugin", () => {
 
         expect(yield* discoveredModel("claude-sonnet")).toBeDefined()
         expect(litellm.state.requests[0]?.headers.get("authorization")).toBe("Bearer corp-token")
-        expect(litellm.state.requests[0]?.headers.get("x-tenant")).toBe("corp-token")
+        expect(litellm.state.requests[0]?.headers.get("x-tenant")).toBe("engineering")
+      }),
+    ),
+  )
+
+  it.live("sends the identity's token only in the header that carries it, as chat does", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const litellm = yield* proxy
+        const config = yield* Config.Test
+        const credentials = yield* Credential.Service
+        yield* config.setEntries([
+          new Document({
+            type: "document",
+            info: decode({
+              identities: {
+                corp: {
+                  type: "command",
+                  name: "Corp SSO",
+                  command: [process.execPath, "-e", "process.stdout.write('corp-token')"],
+                },
+              },
+              providers: {
+                litellm: {
+                  identity: "corp",
+                  settings: { baseURL: litellm.origin },
+                  headers: { "X-Corp-Token": "{identity:corp}" },
+                },
+              },
+            }),
+          }),
+        ])
+        yield* credentials.create({ integrationID, value: Credential.Key.make({ type: "key", key: "sk-key" }) })
+        yield* install()
+
+        expect(yield* discoveredModel("claude-sonnet")).toBeDefined()
+        expect(litellm.state.requests[0]?.headers.has("authorization")).toBe(false)
+        expect(litellm.state.requests[0]?.headers.get("x-corp-token")).toBe("corp-token")
       }),
     ),
   )

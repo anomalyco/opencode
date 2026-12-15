@@ -535,7 +535,7 @@ describe("KongPlugin", () => {
             kong: {
               identity: "corp",
               settings: { baseURL: kong.route },
-              headers: { "X-Tenant": "{identity:corp}" },
+              headers: { "X-Tenant": "engineering" },
             },
           },
           {
@@ -554,7 +554,41 @@ describe("KongPlugin", () => {
 
         expect(yield* model("gpt-test")).toBeDefined()
         expect(kong.state.requests[0]?.headers.get("authorization")).toBe("Bearer corp-token")
-        expect(kong.state.requests[0]?.headers.get("x-tenant")).toBe("corp-token")
+        expect(kong.state.requests[0]?.headers.get("x-tenant")).toBe("engineering")
+        expect(kong.state.requests[0]?.headers.has("apikey")).toBe(false)
+      }),
+    ),
+  )
+
+  it.live("sends the identity's token only in the header that carries it, as chat does", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const kong = yield* gateway
+        kong.state.key = { header: "x-corp-token", value: "corp-token" }
+        yield* configure(
+          {
+            kong: {
+              identity: "corp",
+              settings: { baseURL: kong.route },
+              headers: { "X-Corp-Token": "{identity:corp}" },
+            },
+          },
+          {
+            identities: {
+              corp: {
+                type: "command",
+                name: "Corp SSO",
+                command: [process.execPath, "-e", "process.stdout.write('corp-token')"],
+              },
+            },
+          },
+        )
+        yield* connect("kong-key", { baseURL: kong.route })
+        yield* install()
+
+        expect(yield* model("gpt-test")).toBeDefined()
+        expect(kong.state.requests[0]?.headers.has("authorization")).toBe(false)
+        expect(kong.state.requests[0]?.headers.get("x-corp-token")).toBe("corp-token")
         expect(kong.state.requests[0]?.headers.has("apikey")).toBe(false)
       }),
     ),
