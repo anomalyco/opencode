@@ -109,6 +109,14 @@ priors=$(jq -c --arg cur "$OPENCODE_VERSION" --argjson k "$history_k" '
 
 [ "$(jq 'length' <<< "$priors")" -gt 0 ] || { echo "deltas: no eligible prior releases; skipping" >&2; exit 0; }
 
+if [ "$OPENCODE_CHANNEL" = latest ]; then
+  diff_level=19
+  diff_partitions=1
+else
+  diff_level=6
+  diff_partitions=2
+fi
+
 target_specs=(
   "macos-arm64-zst=$in_dir/sign-desktop-macos-arm64/opencode-desktop-mac-arm64.tar.zst"
   "macos-x64-zst=$in_dir/sign-desktop-macos-x64/opencode-desktop-mac-x64.tar.zst"
@@ -118,19 +126,66 @@ target_specs=(
   "linux-arm64-zst=$in_dir/build-desktop-linux-arm64/opencode-desktop-linux-arm64.tar.zst"
 )
 
-for spec in "${target_specs[@]}"; do
-  key=${spec%%=*} arc=${spec#*=}
-  [ -s "$arc" ] || { echo "deltas: missing $arc for $key; skipping" >&2; continue; }
+entries_dir="$work/entries"
+mkdir -p "$entries_dir"
+
+merge_entries() {
+  local -a files=()
+  local spec key f
+  for spec in "${target_specs[@]}"; do
+    key=${spec%%=*}
+    f="$entries_dir/$key.json"
+    if [ -s "$f" ] && jq -e 'type == "array"' "$f" > /dev/null 2>&1; then
+      files+=("$f")
+    fi
+  done
+  if [ "${#files[@]}" -gt 0 ]; then
+    jq -s 'add // []' "${files[@]}" > "$out_dir/patches.json.tmp"
+  else
+    printf '[]\n' > "$out_dir/patches.json.tmp"
+  fi
+  mv -f "$out_dir/patches.json.tmp" "$out_dir/patches.json"
+}
+
+worker_pids=()
+worker_keys=()
+on_signal() {
+  local sig_rc=$1 pid
+  for pid in ${worker_pids[@]+"${worker_pids[@]}"}; do
+    kill "$pid" 2>/dev/null || true
+  done
+  merge_entries || true
+  for pid in ${worker_pids[@]+"${worker_pids[@]}"}; do
+    wait "$pid" 2>/dev/null || true
+  done
+  rm -rf "$work" 2>/dev/null || true
+  exit "$sig_rc"
+}
+trap 'on_signal 129' HUP
+trap 'on_signal 130' INT
+trap 'on_signal 143' TERM
+
+process_target() {
+  local key=$1 arc=$2
+  [ -s "$arc" ] || { echo "deltas: missing $arc for $key; skipping" >&2; return 0; }
+  local twork="$work/target-$key"
+  local entry_file="$entries_dir/$key.json"
+  mkdir -p "$twork"
+  printf '[]\n' > "$entry_file.tmp"
+  mv -f "$entry_file.tmp" "$entry_file"
+
+  local to_sha to_size new_root seen_shas
   to_sha=$(sha256 "$arc" | cut -c1-64)
   to_size=$(size "$arc")
-  new_root=$(unpack_zst "$key" "$arc" "$work/new-$key") || { echo "deltas: could not unpack $arc; skipping" >&2; continue; }
+  new_root=$(unpack_zst "$key" "$arc" "$twork/new") || { echo "deltas: could not unpack $arc; skipping" >&2; rm -rf "$twork"; return 0; }
   seen_shas=" $to_sha "
 
+  local from_ver from_url from_size from_sha rem dl_cap old_arc old_root step_cap patch verify_dir psize psha fname
   while IFS=$'\t' read -r from_ver from_url from_size from_sha; do
     rem=$((deadline - $(date +%s)))
     if [ "$rem" -le 15 ]; then
-      echo "::warning::deltas: reached total time budget (${total_budget}s); keeping verified patches" >&2
-      break 2
+      echo "::warning::deltas: reached total time budget (${total_budget}s) on $key; keeping verified patches" >&2
+      break
     fi
     [ -n "$from_ver" ] || continue
     [[ "$from_sha" =~ ^[0-9a-f]{64}$ && "$from_size" =~ ^[1-9][0-9]*$ && "$from_url" =~ $url_re ]] || continue
@@ -138,41 +193,41 @@ for spec in "${target_specs[@]}"; do
     seen_shas+="$from_sha "
 
     dl_cap=$((rem < 90 ? rem : 90))
-    old_arc="$work/old.tar.zst"
+    old_arc="$twork/old.tar.zst"
     if ! curl -fsSL --retry 1 --connect-timeout 15 --max-time "$dl_cap" -o "$old_arc" "$from_url"; then
       echo "::warning::deltas: failed/timed out downloading $key base $from_ver ($from_url); skipping" >&2; rm -f "$old_arc"; continue
     fi
     if [ "$(size "$old_arc")" != "$from_size" ] || [ "$(sha256 "$old_arc" | cut -c1-64)" != "$from_sha" ]; then
       echo "::warning::deltas: checksum/size mismatch for $key base $from_ver; skipping" >&2; rm -f "$old_arc"; continue
     fi
-    old_root=$(unpack_zst "$key" "$old_arc" "$work/old-$key") || { rm -f "$old_arc"; continue; }
+    old_root=$(unpack_zst "$key" "$old_arc" "$twork/old") || { rm -f "$old_arc"; continue; }
     rm -f "$old_arc"
 
     rem=$((deadline - $(date +%s)))
     if [ "$rem" -le 15 ]; then
-      echo "::warning::deltas: reached total time budget (${total_budget}s) before diff; keeping verified patches" >&2
-      rm -rf "$work/old-$key"; break 2
+      echo "::warning::deltas: reached total time budget (${total_budget}s) before diff on $key; keeping verified patches" >&2
+      rm -rf "$twork/old"; break
     fi
     step_cap=$((rem < 180 ? rem : 180))
-    patch="$work/patch.ocpatch"
-    verify_dir="$work/verify-$key"
+    patch="$twork/patch.ocpatch"
+    verify_dir="$twork/verify"
     rm -rf "$patch" "$verify_dir"
     if ! RAYON_NUM_THREADS=2 run_bounded "$step_cap" "$delta_bin" diff "$old_root" "$new_root" "$patch" \
-        --format ocpatch-v1 --from-sha256 "$from_sha" --to-sha256 "$to_sha" --level 19 --zstd-threads 2 --partitions 1; then
-      echo "::warning::deltas: diff failed/timed out for $key ($from_ver -> $OPENCODE_VERSION); skipping" >&2; rm -rf "$patch" "$work/old-$key"; continue
+        --format ocpatch-v1 --from-sha256 "$from_sha" --to-sha256 "$to_sha" --level "$diff_level" --zstd-threads 2 --partitions "$diff_partitions"; then
+      echo "::warning::deltas: diff failed/timed out for $key ($from_ver -> $OPENCODE_VERSION); skipping" >&2; rm -rf "$patch" "$twork/old"; continue
     fi
     psize=$(size "$patch")
     psha=$(sha256 "$patch" | cut -c1-64)
     if [ "$psize" -le 0 ] || [ $((psize * 100)) -ge $((to_size * max_percent)) ] || [ "$psha" = "$to_sha" ] || [ "$psha" = "$from_sha" ]; then
-      echo "deltas: discarding $key ($from_ver -> $OPENCODE_VERSION): size=$psize/$to_size" >&2; rm -f "$patch"; continue
+      echo "deltas: discarding $key ($from_ver -> $OPENCODE_VERSION): size=$psize/$to_size" >&2; rm -rf "$patch" "$twork/old"; continue
     fi
     rem=$((deadline - $(date +%s)))
     step_cap=$((rem < 120 ? (rem > 10 ? rem : 10) : 120))
     if ! run_bounded "$step_cap" "$delta_bin" apply "$old_root" "$patch" "$verify_dir" --expect-from-sha256 "$from_sha" --expect-to-sha256 "$to_sha" \
         || ! verify_tree "$new_root" "$verify_dir"; then
-      echo "::warning::deltas: self-verify failed for $key ($from_ver -> $OPENCODE_VERSION); discarding" >&2; rm -rf "$patch" "$verify_dir"; continue
+      echo "::warning::deltas: self-verify failed for $key ($from_ver -> $OPENCODE_VERSION); discarding" >&2; rm -rf "$patch" "$verify_dir" "$twork/old"; continue
     fi
-    rm -rf "$verify_dir" "$work/old-$key"
+    rm -rf "$verify_dir" "$twork/old"
 
     fname="opencode-desktop-${key%-zst}-${from_sha:0:12}-to-${to_sha:0:12}.ocpatch"
     cp -f "$patch" "$out_dir/$fname.tmp"
@@ -181,10 +236,30 @@ for spec in "${target_specs[@]}"; do
     jq --arg target_key "$key" --arg file "$fname" --arg from_version "$from_ver" \
       --arg from_sha256 "$from_sha" --arg to_sha256 "$to_sha" --argjson size "$psize" --arg sha256 "$psha" \
       '. + [{target_key: $target_key, file: $file, from_version: $from_version, from_sha256: $from_sha256, to_sha256: $to_sha256, size: $size, sha256: $sha256}]' \
-      "$out_dir/patches.json" > "$out_dir/patches.json.tmp"
-    mv -f "$out_dir/patches.json.tmp" "$out_dir/patches.json"
+      "$entry_file" > "$entry_file.tmp"
+    mv -f "$entry_file.tmp" "$entry_file"
     echo "deltas: verified $fname ($psize B, $((psize * 100 / to_size))% of $to_size B)" >&2
   done < <(jq -r --arg k "$key" '.[] | select(.targets[$k] | type == "object") | [.version, (.targets[$k].url // ""), (.targets[$k].size // 0 | tostring), (.targets[$k].sha256 // "")] | @tsv' <<< "$priors" | tr -d '\r')
 
-  rm -rf "$work/new-$key"
+  rm -rf "$twork"
+}
+
+for spec in "${target_specs[@]}"; do
+  key=${spec%%=*} arc=${spec#*=}
+  ( trap - EXIT HUP INT TERM; process_target "$key" "$arc" ) &
+  worker_pids+=("$!")
+  worker_keys+=("$key")
 done
+
+failed=0
+for i in "${!worker_pids[@]}"; do
+  wrc=0
+  wait "${worker_pids[$i]}" || wrc=$?
+  if [ "$wrc" -ne 0 ]; then
+    echo "::warning::deltas: worker for ${worker_keys[$i]} exited with status $wrc" >&2
+    failed=1
+  fi
+done
+worker_pids=()
+merge_entries
+[ "$failed" -eq 0 ] || exit 1

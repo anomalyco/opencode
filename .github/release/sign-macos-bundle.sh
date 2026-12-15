@@ -3,22 +3,94 @@
 # staples, and packs a macOS .app or .framework zip with --norsrc. Reusable by sidecar engines and desktop.
 . "$(dirname "$0")/lib.sh"
 
+_keychain_lock_held=0
+_cleanup_paths=()
+_child_pids=()
+
+acquire_keychain_lock() {
+  [ -n "${OPENCODE_KEYCHAIN_LOCK:-}" ] || return 0
+  local spins=0
+  while ! mkdir "$OPENCODE_KEYCHAIN_LOCK" 2>/dev/null; do
+    spins=$((spins + 1))
+    [ "$spins" -lt 3000 ] || die "Timed out waiting for keychain lock"
+    sleep 0.1
+  done
+  _keychain_lock_held=1
+}
+
+release_keychain_lock() {
+  if [ "$_keychain_lock_held" = 1 ] && [ -n "${OPENCODE_KEYCHAIN_LOCK:-}" ]; then
+    rmdir "$OPENCODE_KEYCHAIN_LOCK" 2>/dev/null || true
+    _keychain_lock_held=0
+  fi
+}
+
+cleanup_sign_state() {
+  local p
+  for p in ${_child_pids[@]+"${_child_pids[@]}"}; do
+    kill "$p" 2>/dev/null || true
+  done
+  _child_pids=()
+  release_keychain_lock
+  for p in ${_cleanup_paths[@]+"${_cleanup_paths[@]}"}; do
+    rm -rf "$p" 2>/dev/null || true
+  done
+  _cleanup_paths=()
+}
+
+trap 'cleanup_sign_state' EXIT
+trap 'release_keychain_lock' ERR
+trap 'cleanup_sign_state; exit 130' INT
+trap 'cleanup_sign_state; exit 143' TERM
+
+run_codesign_locked() {
+  local rc=0
+  acquire_keychain_lock
+  codesign "$@" || rc=$?
+  release_keychain_lock
+  return "$rc"
+}
+
+if [ "${1:-}" = --sign-engines-all ]; then
+  in_root=${2:?} out_root=${3:?}
+  lock_parent=$(mktemp -d)
+  _cleanup_paths+=("$lock_parent")
+  export OPENCODE_KEYCHAIN_LOCK="$lock_parent/keychain.lock"
+  bash "$0" --sign-engines arm64 "$in_root/build-engines-macos-arm64" "$out_root/arm64" &
+  pid_arm=$!
+  bash "$0" --sign-engines x64 "$in_root/build-engines-macos-x64" "$out_root/x64" &
+  pid_x64=$!
+  _child_pids=("$pid_arm" "$pid_x64")
+  rc=0
+  wait "$pid_arm" || rc=$?
+  wait "$pid_x64" || rc=$?
+  _child_pids=()
+  [ "$rc" = 0 ] || exit "$rc"
+  exit 0
+fi
+
 if [ "${1:-}" = --sign-engines ]; then
   arch=${2:?} in=${3:?} out=${4:?}
   mkdir -p "$out"
+  if [ -z "${OPENCODE_KEYCHAIN_LOCK:-}" ] && [ "${BROWSER_ENGINE:-false}" = true ] && [ "${OFFICE_ENGINE:-false}" = true ]; then
+    lock_parent=$(mktemp -d)
+    _cleanup_paths+=("$lock_parent")
+    export OPENCODE_KEYCHAIN_LOCK="$lock_parent/keychain.lock"
+  fi
   cef_zip="$out/OpenCode-Browser-CEF-$CEF_VERSION-macos-$arch.zip"
   if [ "${BROWSER_CEF:-false}" = true ]; then
     bash "$0" --input "$in/unsigned-browser-cef-macos-$arch.zip" --bundle "Chromium Embedded Framework.framework" \
       --arch "$arch" --out "$cef_zip" --macho-allowlist "$(printf '%s\n' 'Chromium Embedded Framework' 'Libraries/libcef_sandbox.dylib')"
   fi
-  if [ "${BROWSER_ENGINE:-false}" = true ]; then
+  sign_browser_engine() {
+    local b_cef_zip=$cef_zip
     if [ "${BROWSER_CEF:-false}" != true ]; then
-      cef_zip="$RUNNER_TEMP/live-cef-$arch.zip"
-      bash "$release_dir/engine-feed.sh" --resolve-cef "macos-$arch-cef" --cef-version "$CEF_VERSION" --download "$cef_zip" > /dev/null
+      b_cef_zip="$RUNNER_TEMP/live-cef-$arch.zip"
+      bash "$release_dir/engine-feed.sh" --resolve-cef "macos-$arch-cef" --cef-version "$CEF_VERSION" --download "$b_cef_zip" > /dev/null
     fi
     bash "$0" --input "$in/unsigned-browser-wrapper-macos-$arch.zip" --bundle "OpenCode Browser Engine.app" \
       --arch "$arch" --bundle-id co.anomaly.opencode.browser-engine --version "$BROWSER_VERSION" \
-      --entitlements "$release_dir/entitlements/browser-engine.plist" --embed-framework "$cef_zip" \
+      --entitlements "$release_dir/entitlements/browser-engine.plist" --embed-framework "$b_cef_zip" \
       --out "$out/OpenCode-Browser-Engine-$BROWSER_VERSION-macos-$arch.zip" \
       --split-wrapper-out "$out/OpenCode-Browser-Engine-Wrapper-$BROWSER_VERSION-macos-$arch.zip" \
       --macho-allowlist "$(printf '%s\n' 'Contents/MacOS/opencode-browser-engine' \
@@ -27,12 +99,47 @@ if [ "${1:-}" = --sign-engines ]; then
         'Contents/Frameworks/opencode-browser-engine Helper (Renderer).app/Contents/MacOS/opencode-browser-engine Helper (Renderer)' \
         'Contents/Frameworks/opencode-browser-engine Helper (Plugin).app/Contents/MacOS/opencode-browser-engine Helper (Plugin)' \
         'Contents/Frameworks/opencode-browser-engine Helper (Alerts).app/Contents/MacOS/opencode-browser-engine Helper (Alerts)')"
-  fi
-  if [ "${OFFICE_ENGINE:-false}" = true ]; then
+  }
+  sign_office_engine() {
     bash "$0" --input "$in/unsigned-office-macos-$arch.zip" --bundle "OpenCode Office Engine.app" \
       --arch "$arch" --bundle-id co.anomaly.opencode.office-engine --version "$OFFICE_VERSION" \
       --out "$out/OpenCode-Office-Engine-$OFFICE_VERSION-macos-$arch.zip" --macho-allowlist "Contents/MacOS/opencode-office-engine"
+  }
+  if [ "${BROWSER_ENGINE:-false}" = true ] && [ "${OFFICE_ENGINE:-false}" = true ]; then
+    sign_browser_engine &
+    pid_browser=$!
+    sign_office_engine &
+    pid_office=$!
+    _child_pids=("$pid_browser" "$pid_office")
+    rc=0
+    wait "$pid_browser" || rc=$?
+    wait "$pid_office" || rc=$?
+    _child_pids=()
+    [ "$rc" = 0 ] || exit "$rc"
+  elif [ "${BROWSER_ENGINE:-false}" = true ]; then
+    sign_browser_engine
+  elif [ "${OFFICE_ENGINE:-false}" = true ]; then
+    sign_office_engine
   fi
+  exit 0
+fi
+
+if [ "${1:-}" = --sign-desktop-all ]; then
+  in_root=${2:?} out_root=${3:?}
+  command -v zstd > /dev/null || brew install zstd
+  lock_parent=$(mktemp -d)
+  _cleanup_paths+=("$lock_parent")
+  export OPENCODE_KEYCHAIN_LOCK="$lock_parent/keychain.lock"
+  bash "$0" --sign-desktop arm64 "$in_root/build-desktop-macos-arm64" "$out_root/arm64" &
+  pid_arm=$!
+  bash "$0" --sign-desktop x64 "$in_root/build-desktop-macos-x64" "$out_root/x64" &
+  pid_x64=$!
+  _child_pids=("$pid_arm" "$pid_x64")
+  rc=0
+  wait "$pid_arm" || rc=$?
+  wait "$pid_x64" || rc=$?
+  _child_pids=()
+  [ "$rc" = 0 ] || exit "$rc"
   exit 0
 fi
 
@@ -94,7 +201,7 @@ done
 [[ "$arch" = arm64 || "$arch" = x64 ]] || die "Unsupported --arch '$arch' (expected arm64 or x64)"
 expected_cpu=$([ "$arch" = arm64 ] && echo arm64 || echo x86_64)
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+_cleanup_paths+=("$work")
 
 check_zip_safety() {
   python3 - "$1" "$2" <<'PY' || die "Unsafe zip archive: $1"
@@ -247,14 +354,17 @@ fi
 do_sign() {
   local path=$1 ent=${2:-}
   if [ -n "$ent" ]; then
-    codesign --force "$timestamp" --options runtime ${keychain_args[@]+"${keychain_args[@]}"} --entitlements "$ent" --sign "$identity" "$path"
+    run_codesign_locked --force "$timestamp" --options runtime ${keychain_args[@]+"${keychain_args[@]}"} --entitlements "$ent" --sign "$identity" "$path"
   else
-    codesign --force "$timestamp" --options runtime ${keychain_args[@]+"${keychain_args[@]}"} --sign "$identity" "$path"
+    run_codesign_locked --force "$timestamp" --options runtime ${keychain_args[@]+"${keychain_args[@]}"} --sign "$identity" "$path"
   fi
 }
 
 submit_notary() {
-  local archive=$1 key="$work/notary.p8" out_json="$work/notary.json" id status
+  local archive=$1 tag key out_json id status
+  tag=$(basename "$archive")
+  key="$work/notary-$tag.p8"
+  out_json="$work/notary-$tag.json"
   [ -n "${APPLE_NOTARY_KEY:-}" ] && [ -n "${APPLE_NOTARY_KEY_ID:-}" ] && [ -n "${APPLE_NOTARY_ISSUER_ID:-}" ] ||
     die "APPLE_NOTARY_KEY, APPLE_NOTARY_KEY_ID, and APPLE_NOTARY_ISSUER_ID are required"
   (umask 077; printf '%s\n' "$APPLE_NOTARY_KEY" > "$key")
@@ -330,6 +440,20 @@ if ! dry_run; then
   spctl --assess --type execute --verbose=2 "$target"
 fi
 
+dmg_notary_pid=""
+if [ -n "$dmg_out" ]; then
+  mkdir -p "$(dirname "$dmg_out")" "$work/dmg"; rm -f "$dmg_out"
+  cp -cR "$target" "$work/dmg/$bundle" 2>/dev/null || /usr/bin/ditto "$target" "$work/dmg/$bundle"
+  ln -s /Applications "$work/dmg/Applications"
+  hdiutil create -quiet -fs APFS -format ULFO -volname "${bundle%.app}" -srcfolder "$work/dmg" -ov "$dmg_out"
+  if ! dry_run; then
+    run_codesign_locked --force --timestamp ${keychain_args[@]+"${keychain_args[@]}"} --sign "$identity" "$dmg_out"
+    ( submit_notary "$dmg_out" ) &
+    dmg_notary_pid=$!
+    _child_pids+=("$dmg_notary_pid")
+  fi
+fi
+
 mkdir -p "$(dirname "$out")"; rm -f "$out"
 /usr/bin/ditto -c -k --norsrc --keepParent "$target" "$out"
 
@@ -339,17 +463,11 @@ if [ -n "$tar_zst_out" ]; then
   COPYFILE_DISABLE=1 /usr/bin/tar --format paxr --no-xattrs --no-mac-metadata -C "$work/in" -cf - "$bundle" | zstd -T0 -"$zstd_level" -q -o "$tar_zst_out"
 fi
 
-if [ -n "$dmg_out" ]; then
-  mkdir -p "$(dirname "$dmg_out")" "$work/dmg"; rm -f "$dmg_out"
-  /usr/bin/ditto "$target" "$work/dmg/$bundle"
-  ln -s /Applications "$work/dmg/Applications"
-  hdiutil create -quiet -fs APFS -format ULFO -volname "${bundle%.app}" -srcfolder "$work/dmg" -ov "$dmg_out"
-  if ! dry_run; then
-    codesign --force --timestamp ${keychain_args[@]+"${keychain_args[@]}"} --sign "$identity" "$dmg_out"
-    submit_notary "$dmg_out"
-    xcrun stapler staple "$dmg_out"
-    xcrun stapler validate "$dmg_out"
-  fi
+if [ -n "$dmg_notary_pid" ]; then
+  wait "$dmg_notary_pid"
+  _child_pids=()
+  xcrun stapler staple "$dmg_out"
+  xcrun stapler validate "$dmg_out"
 fi
 
 if [ -n "$split_wrapper_out" ]; then

@@ -129,7 +129,7 @@ jobs:
     strategy:
       matrix:
         arch: [x64, arm64]
-    runs-on: ${{ inputs.os == 'linux' && (matrix.arch == 'x64' && 'blacksmith-16vcpu-ubuntu-2404' || 'blacksmith-8vcpu-ubuntu-2404-arm') || (inputs.os == 'macos' && 'blacksmith-6vcpu-macos-26' || 'blacksmith-8vcpu-windows-2025') }}
+    runs-on: ${{ inputs.os == 'linux' && (matrix.arch == 'x64' && 'blacksmith-16vcpu-ubuntu-2404' || 'blacksmith-16vcpu-ubuntu-2404-arm') || (inputs.os == 'macos' && 'blacksmith-6vcpu-macos-26' || 'blacksmith-16vcpu-windows-2025') }}
     timeout-minutes: 120
     outputs:
       digest_x64: ${{ steps.digest.outputs.digest_x64 }}
@@ -141,6 +141,10 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           ref: ${{ inputs.sha }}
+          filter: blob:none
+          sparse-checkout: |
+            .github/release
+            packages/desktop
           persist-credentials: false
 
       - name: Download CLI and same-run Linux engines
@@ -268,7 +272,7 @@ jobs:
         shell: pwsh
         env:
           ARCH: ${{ matrix.arch }}
-          WIN_PROFILE: ${{ inputs.channel == 'latest' && 'release' || 'release-thin' }}
+          WIN_PROFILE: ${{ inputs.channel == 'latest' && 'release' || 'release-quick' }}
         run: |
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $env:OPENCODE_RUNE_CLI_BIN = "$env:RUNNER_TEMP\in\build-cli-windows-$env:ARCH\opencode.exe"
@@ -321,6 +325,10 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           ref: ${{ inputs.sha }}
+          filter: blob:none
+          sparse-checkout: |
+            .github/release
+            packages/desktop
           persist-credentials: false
       - uses: ./.github/release/download
         with:
@@ -371,6 +379,10 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           ref: ${{ inputs.sha }}
+          filter: blob:none
+          sparse-checkout: |
+            .github/release
+            packages/desktop
           persist-credentials: false
       - uses: ./.github/release/download
         with:
@@ -452,7 +464,7 @@ jobs:
 
   deltas:
     if: inputs.phase == 'post-sign'
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: blacksmith-16vcpu-ubuntu-2404
     timeout-minutes: 25
     outputs:
       digest: ${{ steps.upload.outputs.digest }}
@@ -460,6 +472,7 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           ref: ${{ inputs.sha }}
+          filter: blob:none
           sparse-checkout: /.github/release/
           sparse-checkout-cone-mode: false
           persist-credentials: false

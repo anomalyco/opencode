@@ -724,8 +724,6 @@ jobs:
   sign-engines-macos:
     needs: [plan, plan-engines, build-engines]
     if: ${{ !cancelled() && !failure() && needs.build-engines.result == 'success' }}
-    strategy:
-      matrix: { arch: [arm64, x64] }
     runs-on: macos-26
     timeout-minutes: 90
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
@@ -743,14 +741,14 @@ jobs:
       OFFICE_VERSION: ${{ needs.plan-engines.outputs.office_version }}
       OFFICE_RELEASE_VERSION: ${{ needs.plan-engines.outputs.office_release_version }}
     outputs:
-      digest_arm64: ${{ steps.digest.outputs.digest_arm64 }}
-      digest_x64: ${{ steps.digest.outputs.digest_x64 }}
+      digest_arm64: ${{ steps.upload-arm64.outputs.digest }}
+      digest_x64: ${{ steps.upload-x64.outputs.digest }}
     steps:
       - *checkout-release
       - uses: ./.github/release/download
         with:
-          pattern: build-engines-macos-${{ matrix.arch }}
-          digests: build-engines-macos-${{ matrix.arch }}=${{ needs.build-engines.outputs[format('digest_macos_{0}', matrix.arch)] }}
+          pattern: build-engines-macos-*
+          digests: build-engines-macos-arm64=${{ needs.build-engines.outputs.digest_macos_arm64 }} build-engines-macos-x64=${{ needs.build-engines.outputs.digest_macos_x64 }}
           require-digests: "true"
       - *configure-release-role
       - *import-macos-cert
@@ -761,16 +759,13 @@ jobs:
           AWS_SESSION_TOKEN: ${{ steps.aws.outputs.aws-session-token }}
           APPLE_NOTARY_KEY_ID: ${{ vars.APPLE_NOTARY_KEY_ID }}
           APPLE_NOTARY_ISSUER_ID: ${{ vars.APPLE_NOTARY_ISSUER_ID }}
-          ARCH: ${{ matrix.arch }}
-        run: bash .github/release/with-secrets.sh APPLE_NOTARY_KEY=shared/APPLE_NOTARY_KEY -- bash .github/release/sign-macos-bundle.sh --sign-engines "$ARCH" "$RUNNER_TEMP/in/build-engines-macos-$ARCH" "$RUNNER_TEMP/out"
-      - id: upload
+        run: bash .github/release/with-secrets.sh APPLE_NOTARY_KEY=shared/APPLE_NOTARY_KEY -- bash .github/release/sign-macos-bundle.sh --sign-engines-all "$RUNNER_TEMP/in" "$RUNNER_TEMP/out"
+      - id: upload-arm64
         uses: ./.github/release/upload
-        with: { name: "sign-engines-macos-${{ matrix.arch }}", path: "${{ runner.temp }}/out", retention-days: "7" }
-      - id: digest
-        env:
-          ARCH: ${{ matrix.arch }}
-          DIGEST: ${{ steps.upload.outputs.digest }}
-        run: echo "digest_${ARCH}=${DIGEST}" >> "$GITHUB_OUTPUT"
+        with: { name: sign-engines-macos-arm64, path: "${{ runner.temp }}/out/arm64", retention-days: "7" }
+      - id: upload-x64
+        uses: ./.github/release/upload
+        with: { name: sign-engines-macos-x64, path: "${{ runner.temp }}/out/x64", retention-days: "7" }
       - *delete-macos-keychain
 
   sign-engines-windows:
@@ -830,19 +825,18 @@ jobs:
   sign-desktop-macos:
     needs: [plan, build-desktop-macos]
     if: ${{ !cancelled() && !failure() && needs.build-desktop-macos.result == 'success' }}
-    strategy: { matrix: { arch: [arm64, x64] } }
     runs-on: macos-26
     timeout-minutes: 90
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
     permissions: { contents: read, id-token: write }
     env: *env
-    outputs: { digest_arm64: "${{ steps.digest.outputs.digest_arm64 }}", digest_x64: "${{ steps.digest.outputs.digest_x64 }}" }
+    outputs: { digest_arm64: "${{ steps.upload-arm64.outputs.digest }}", digest_x64: "${{ steps.upload-x64.outputs.digest }}" }
     steps:
       - *checkout-release
       - uses: ./.github/release/download
         with:
-          pattern: build-desktop-macos-${{ matrix.arch }}
-          digests: build-desktop-macos-${{ matrix.arch }}=${{ matrix.arch == 'arm64' && needs.build-desktop-macos.outputs.digest_arm64 || needs.build-desktop-macos.outputs.digest_x64 }}
+          pattern: build-desktop-macos-*
+          digests: build-desktop-macos-arm64=${{ needs.build-desktop-macos.outputs.digest_arm64 }} build-desktop-macos-x64=${{ needs.build-desktop-macos.outputs.digest_x64 }}
           require-digests: "true"
       - *configure-release-role
       - *import-macos-cert
@@ -853,14 +847,13 @@ jobs:
           AWS_SESSION_TOKEN: ${{ steps.aws.outputs.aws-session-token }}
           APPLE_NOTARY_KEY_ID: ${{ vars.APPLE_NOTARY_KEY_ID }}
           APPLE_NOTARY_ISSUER_ID: ${{ vars.APPLE_NOTARY_ISSUER_ID }}
-          ARCH: ${{ matrix.arch }}
-        run: bash .github/release/with-secrets.sh APPLE_NOTARY_KEY=shared/APPLE_NOTARY_KEY -- bash .github/release/sign-macos-bundle.sh --sign-desktop "$ARCH" "$RUNNER_TEMP/in/build-desktop-macos-$ARCH" "$RUNNER_TEMP/out"
-      - id: upload
+        run: bash .github/release/with-secrets.sh APPLE_NOTARY_KEY=shared/APPLE_NOTARY_KEY -- bash .github/release/sign-macos-bundle.sh --sign-desktop-all "$RUNNER_TEMP/in" "$RUNNER_TEMP/out"
+      - id: upload-arm64
         uses: ./.github/release/upload
-        with: { name: "sign-desktop-macos-${{ matrix.arch }}", path: "${{ runner.temp }}/out", retention-days: "7" }
-      - id: digest
-        env: { ARCH: "${{ matrix.arch }}", DIGEST: "${{ steps.upload.outputs.digest }}" }
-        run: echo "digest_${ARCH}=${DIGEST}" >> "$GITHUB_OUTPUT"
+        with: { name: sign-desktop-macos-arm64, path: "${{ runner.temp }}/out/arm64", retention-days: "7" }
+      - id: upload-x64
+        uses: ./.github/release/upload
+        with: { name: sign-desktop-macos-x64, path: "${{ runner.temp }}/out/x64", retention-days: "7" }
       - *delete-macos-keychain
 
   sign-desktop-windows-app:

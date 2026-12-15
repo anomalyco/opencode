@@ -46,7 +46,7 @@
 # windows-<arch>-setup.
 param(
     [Parameter(Mandatory)] [string] $Out,
-    [ValidateSet('release', 'release-thin', 'dev')] [string] $Profile = 'release',
+    [ValidateSet('release', 'release-thin', 'release-quick', 'dev')] [string] $Profile = 'release',
     [ValidateSet('', 'x64', 'arm64')] [string] $Arch = '',
     [string] $Cargo = 'cargo',
     [string] $Payload = '',
@@ -71,9 +71,9 @@ if (-not $Arch) { $Arch = $hostArch }
 $cross = $Arch -ne $hostArch
 $triple = @{ x64 = 'x86_64-pc-windows-msvc'; arm64 = 'aarch64-pc-windows-msvc' }[$Arch]
 if ($cross) { $target = Join-Path $target $triple }
-$isRelease = $Profile -in @('release', 'release-thin')
-$profileDir = switch ($Profile) { 'release' { 'release' } 'release-thin' { 'release-thin' } default { 'debug' } }
-[string[]]$profileFlags = @(switch ($Profile) { 'release' { '--release' } 'release-thin' { '--profile', 'release-thin' } default { } })
+$isRelease = $Profile -in @('release', 'release-thin', 'release-quick')
+$profileDir = switch ($Profile) { 'release' { 'release' } 'release-thin' { 'release-thin' } 'release-quick' { 'release-quick' } default { 'debug' } }
+[string[]]$profileFlags = @(switch ($Profile) { 'release' { '--release' } 'release-thin' { '--profile', 'release-thin' } 'release-quick' { '--profile', 'release-quick' } default { } })
 $bin = Join-Path $target $profileDir
 [string[]]$flags = $profileFlags + @(if ($cross) { '--target', $triple })
 $stem = "OpenCode-Rune-$version-windows-$Arch"
@@ -99,7 +99,7 @@ if ($Payload) {
     $wantOneFile = $env:OPENCODE_RUNE_ONE_FILE -eq '1' -or $env:GITHUB_HEAD_REF -match 'one-file'
 
     if (-not $isRelease -and ($PgoTrain -or $NoPgo -or $PgoProfile -or $PgoStamp)) {
-        throw "PGO switches (-PgoTrain, -NoPgo, -PgoProfile, -PgoStamp) require -Profile release or release-thin (got -Profile $Profile)."
+        throw "PGO switches (-PgoTrain, -NoPgo, -PgoProfile, -PgoStamp) require -Profile release, release-thin, or release-quick (got -Profile $Profile)."
     }
     if ($isTrain -and $wantNoPgo) {
         throw 'Cannot combine PGO training (-PgoTrain / OPENCODE_RUNE_PGO_GENERATE=1) with PGO-off (-NoPgo / OPENCODE_NO_PGO=1 / OPENCODE_RUNE_PGO_USE=0).'

@@ -123,13 +123,13 @@ if [ "$archive_ready" != "1" ]; then
   stage=$(mktemp -d "$cache_root/.zig-download.XXXXXXXX")
   download_path="$stage/$archive"
   sources=(
-    "https://ziglang.org/download/${zig_ver}/${archive}"
+    "https://ziglang.freetls.fastly.net/${archive}"
     "https://pkg.hexops.org/zig/${archive}"
+    "https://ziglang.org/download/${zig_ver}/${archive}"
     "https://zigmirror.hryx.net/zig/${archive}"
     "https://zig.linus.dev/zig/${archive}"
     "https://zig.squirl.dev/${archive}"
     "https://zig.mirror.mschae23.de/zig/${archive}"
-    "https://ziglang.freetls.fastly.net/${archive}"
     "https://zig.tilok.dev/${archive}"
     "https://zig-mirror.tsimnet.eu/zig/${archive}"
     "https://zigmirror.com/${archive}"
@@ -138,7 +138,7 @@ if [ "$archive_ready" != "1" ]; then
   for url in "${sources[@]}"; do
     rm -f "$download_path"
     echo "setup-linux-zig-cc: downloading $url" >&2
-    if ! curl --fail --silent --show-error --location --connect-timeout 15 --max-time 180 -o "$download_path" "$url"; then
+    if ! curl --fail --silent --show-error --location --connect-timeout 10 --speed-limit 500000 --speed-time 10 --max-time 45 -o "$download_path" "$url"; then
       echo "setup-linux-zig-cc: download failed from $url; trying next source" >&2
       continue
     fi

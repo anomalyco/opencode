@@ -93,12 +93,17 @@ pub const ZIG_COMMUNITY_MIRRORS: &[&str] = &[
     "https://pkg.alexrp.com/zig",
 ];
 
-/// The official URL first, then every community mirror in a random order (so builds spread their load).
+/// Fast CDN mirrors first, then the official URL, then remaining community mirrors in a random order.
 pub fn zig_sources(dist: &ZigDist) -> Vec<String> {
     use std::hash::{BuildHasher, Hasher};
     let name = dist.url.rsplit('/').next().unwrap_or_default();
+    const PRIORITY_MIRRORS: &[&str] = &[
+        "https://ziglang.freetls.fastly.net",
+        "https://pkg.hexops.org/zig",
+    ];
     let mut mirrors: Vec<String> = ZIG_COMMUNITY_MIRRORS
         .iter()
+        .filter(|m| !PRIORITY_MIRRORS.contains(m))
         .map(|m| format!("{m}/{name}"))
         .collect();
     let mut state = std::collections::hash_map::RandomState::new().build_hasher().finish() | 1;
@@ -108,7 +113,11 @@ pub fn zig_sources(dist: &ZigDist) -> Vec<String> {
         state ^= state << 17;
         mirrors.swap(i, (state % (i as u64 + 1)) as usize);
     }
-    let mut sources = vec![dist.url.to_owned()];
+    let mut sources: Vec<String> = PRIORITY_MIRRORS
+        .iter()
+        .map(|m| format!("{m}/{name}"))
+        .collect();
+    sources.push(dist.url.to_owned());
     sources.extend(mirrors);
     sources
 }
