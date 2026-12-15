@@ -565,7 +565,7 @@ impl Icons {
         if pad_px == 0 {
             // `desktop_rgba` already 4x4-supersamples the rounded squircle into alpha; omit GPU
             // `.radius()` so corners are never double-antialiased.
-            return Some(el().size(size_pt, size_pt).pixels_fit(img.pixels(), SurfaceFit::Fill));
+            return Some(el().size(size_pt, size_pt).pixels_fit(img.pixels(), SurfaceFit::Fill).a11y_hidden());
         }
         // Light mode bakes the soft `lift` drop shadow into a symmetric `pad_px` apron centred in
         // the `size_pt × size_pt` box so layout stays exact without fractional-scale drift while
@@ -573,12 +573,14 @@ impl Icons {
         let canvas_pt = canvas as f32 / scale;
         let offset_pt = (size_pt - canvas_pt) * 0.5;
         Some(
-            el().size(size_pt, size_pt).child(
-                el().key("tile")
-                    .absolute(offset_pt, offset_pt)
-                    .size(canvas_pt, canvas_pt)
-                    .pixels_fit(img.pixels(), SurfaceFit::Fill),
-            ),
+            el().size(size_pt, size_pt)
+                .a11y_hidden()
+                .child(
+                    el().key("tile")
+                        .absolute(offset_pt, offset_pt)
+                        .size(canvas_pt, canvas_pt)
+                        .pixels_fit(img.pixels(), SurfaceFit::Fill),
+                ),
         )
     }
 
@@ -660,14 +662,14 @@ impl Icons {
 /// `content` centred on `tile`, or `held` (`1..=9`) swapped immediately into its place while Mod is held.
 fn swap(pal: &Palette, tile: El, content: Vec<El>, held: Option<&str>, label_bg: Option<Color>, size_pt: f32) -> El {
     let Some(num) = held else {
-        return content.into_iter().fold(tile.center(), |t, c| t.child(c));
+        return content.into_iter().fold(tile.center(), |t, c| t.child(c)).a11y_hidden();
     };
     let font = TextStyle::new(size_pt * 11.0 / 16.0, 600.0).lh(size_pt).features("\"tnum\"");
     let mut layer = el().key("avatar-label").absolute(0.0, 0.0).size(size_pt, size_pt).center().a11y_hidden();
     if let Some(bg) = label_bg {
         layer = layer.fill(bg).radius(size_pt * styles::RADIUS);
     }
-    tile.child(layer.child(text(num).font(font).color(pal.fg)))
+    tile.child(layer.child(text(num).font(font).color(pal.fg))).a11y_hidden()
 }
 fn initial_letter(first: Option<char>) -> String { first.map_or_else(|| "?".to_owned(), |c| c.to_uppercase().to_string()) }
 

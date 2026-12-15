@@ -65,6 +65,13 @@ pub trait PickerHost: ComposerHost {
         self.picker_subagent().is_some()
             || (self.picker_agent_enabled() && (!self.pickers().catalog.agents.is_empty() || self.pickers().open() == Some(Kind::Agent)))
     }
+    /// Whether `kind` opens as a bottom-sheet drawer instead of a desktop dialog or popover.
+    /// Narrow viewports use drawers for all composer pickers (except projects); touch composers
+    /// also open the agent picker in a drawer on wider viewports (`opencode#62332`).
+    fn picker_uses_drawer(&self, kind: Kind) -> bool {
+        kind != Kind::Project
+            && (crate::style::narrow() || (kind == Kind::Agent && self.composer_docked_actions()))
+    }
     /// A key the model search field doesn't use, for the host's own shortcuts.
     fn picker_search_key(&mut self, _ev: &KeyEvent, _tx: &mut Tx) -> bool { false }
 

@@ -894,10 +894,14 @@ function projectIdle(
     yield* run(db, event)
     if (event.type === SessionEvent.Execution.Interrupted.type && event.data.reason === "shutdown") return
     const terminal = yield* latestTerminal(db, event.data.sessionID)
-    yield* setSession(db, event.data.sessionID, {
-      ...terminalSummary(terminal, true),
-      time_updated: sql`${SessionTable.time_updated}`,
-    })
+    yield* setIdle(db, event.data.sessionID, terminal)
+  })
+}
+
+export function setIdle(db: DatabaseService, sessionID: SessionSchema.ID, terminal: Terminal | undefined) {
+  return setSession(db, sessionID, {
+    ...terminalSummary(terminal, true),
+    time_updated: sql`${SessionTable.time_updated}`,
   })
 }
 

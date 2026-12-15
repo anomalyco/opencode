@@ -171,7 +171,7 @@ fn push_section_stops(out: &mut Vec<FocusStop>, sec: &Section, shelf: bool) {
         let vkey = if shelf { elem_key.clone() } else { vkey() };
         out.push(FocusStop { scroll_key, vkey, elem_key, is_row });
     };
-    if sec.heading.is_some() {
+    if sec.heading.is_some() && sec.collapsible {
         push(&|| sec.vhdr_key.clone(), format!("nav-sec-hdr-{}", sec.id), false);
     }
     for r in &sec.rows {

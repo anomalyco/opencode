@@ -71,6 +71,11 @@ struct AutoStamp {
 pub struct GroupLayout {
     pub rects: RefCell<FxHashMap<String, [f32; 4]>>,
     pub tearing: Cell<bool>,
+    /// Untracked focus key (`uid` for a tab, `head:{group_key}` for a header) so viewport
+    /// banding keeps the focused item and its immediate logical neighbors mounted.
+    pub focused_key: RefCell<Option<String>>,
+    /// Whether `tab_groups::list` is currently viewport-banded.
+    pub banded: Cell<bool>,
     seen_tabs_ver: Cell<Option<u64>>,
     seen_current_ver: Cell<Option<(u64, u64, u64, u64)>>,
     seen_auto: RefCell<Option<(AutoStamp, opencode_kit::servers::ServerKey)>>,
@@ -78,6 +83,8 @@ pub struct GroupLayout {
 }
 
 pub static LAYOUT: Slot<GroupLayout> = Slot::new();
+/// Revision counter bumped on focus changes only while `tab_groups::list` is viewport-banded.
+pub static BAND_FOCUS: Slot<u64> = Slot::new();
 
 const ROW: &str = "tabs.groups";
 
@@ -91,12 +98,47 @@ impl Feature<App> for TabGroupsFeature {
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_slot(&TAB_GROUPS);
         builder.register_slot(&LAYOUT);
+        builder.register_slot(&BAND_FOCUS);
         builder.register_slot(&HISTORY);
         builder.schedule(crate::tick::stage::REACT_SHELL, "tab-groups.poll", |s, now, tx| poll(s, now, tx));
         builder.register_overlay(opencode_kernel::OverlayRegistration::<App>::new("sidebar.tab_groups").with_render(
             crate::overlays::layer::SURFACE_POPOVER,
             crate::view::sidebar::tab_groups::preview::overlay,
         ));
+    }
+}
+
+/// Tracks focus inside `tab_groups::list` so viewport banding keeps the focused item and its
+/// immediate logical neighbors mounted and scrolls keyboard focus into view.
+pub fn on_band_focus(s: &mut App, key: &str, anchor: &str, focused: bool, tx: &mut Tx) {
+    let layout = s.kernel.slots.untracked(&LAYOUT);
+    let changed = {
+        let mut slot = layout.focused_key.borrow_mut();
+        if focused {
+            if slot.as_deref() != Some(key) {
+                *slot = Some(key.to_owned());
+                true
+            } else {
+                false
+            }
+        } else if slot.as_deref() == Some(key) {
+            *slot = None;
+            true
+        } else {
+            false
+        }
+    };
+    let banded = layout.banded.get();
+    let scrolled = focused && banded && tx.focus_visible();
+    if scrolled {
+        tx.scroll_into_view_in("tab-groups-scroll", anchor.to_owned());
+    }
+    if changed && banded {
+        let rev = s.kernel.slots.get_mut(&BAND_FOCUS);
+        *rev = rev.wrapping_add(1);
+        tx.instant();
+    } else if !scrolled {
+        tx.live_only();
     }
 }
 

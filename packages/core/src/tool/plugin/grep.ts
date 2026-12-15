@@ -29,7 +29,8 @@ export const Input = Schema.Struct({
     description: 'Glob pattern to filter files (for example, "*.js" or "*.{ts,tsx}")',
   }),
   literal: FileSystem.GrepInput.fields.literal.annotate({
-    description: "Treat `pattern` as exact text instead of a regular expression (default: false).",
+    description:
+      "Treat `pattern` as exact text instead of a regular expression (default: false). When true, alternation (`|`) and other regex operators are matched literally; omit `literal` for regex searches.",
   }),
   caseSensitive: FileSystem.GrepInput.fields.caseSensitive.annotate({
     description: "Use case-sensitive matching (default: true).",

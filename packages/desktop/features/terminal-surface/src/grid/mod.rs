@@ -310,6 +310,8 @@ fn prepare_viewport(
         cols_cap: snap.cols.max(1),
         rows_cap: snap.rows.max(1),
         reports: snap.mouse_tracking,
+        motion: snap.mouse_motion,
+        sgr_pixels: snap.mouse_sgr_pixels,
         narrow,
         origin: (PAD_X, PAD_Y),
     };

@@ -16,7 +16,7 @@ use opencode_plugin::abi;
 use opencode_plugin::loader::approval::{self, Approvals, Artifact, Decision};
 use opencode_plugin::loader::{Configured, Loader, ServerPart};
 use opencode_plugin::node::{abi_mode, assign, refill, theme_color};
-use opencode_plugin::{Builtin, Definition, Host, Registry, RouteMount, SlotInput, SlotMount, Status};
+use opencode_plugin::{Builtin, Definition, FetchError, Host, Registry, RouteMount, SlotInput, SlotMount, Status};
 use opencode_store::State;
 use opencode_store::location::{Catalog, Location, LocationData};
 use opencode_tui_ui::dialog::DialogKeymap;
@@ -294,7 +294,13 @@ impl Host for Tui {
         self.navigate(route);
     }
 
-    fn fetch(&self, fetch: abi::Fetch, reply: Box<dyn FnOnce(Result<Value, String>)>) {
+    fn fetch(&self, fetch: abi::Fetch, reply: opencode_plugin::Reply) {
+        self.fetch_response(fetch, Box::new(move |result| reply(result.map_err(|error| error.message))));
+    }
+
+    fn fetch_response(&self, fetch: abi::Fetch, reply: opencode_plugin::Reply<FetchError>) {
+        use opencode_api::error::Error;
+
         let client = self.data.client().clone();
         let bytes = fetch.bytes;
         let call = super::fetch::call_of(fetch);
@@ -304,7 +310,15 @@ impl Host for Tui {
                 true => client.reply_bytes(call).await.map(|body| Value::String(abi::base64::encode(&body))),
                 false => client.reply(call).await,
             }
-            .map_err(|error| error.tui_message())
+            .map_err(|error| {
+                let message = error.tui_message();
+                let response = match error {
+                    Error::Declared(error) => Some((error.status, error.body)),
+                    Error::Status { status, .. } | Error::UnexpectedStatus { status } => Some((status, Value::Null)),
+                    _ => None,
+                };
+                FetchError { message, response }
+            })
         };
         self.app.spawn(sent, move |_, result| reply(result));
     }

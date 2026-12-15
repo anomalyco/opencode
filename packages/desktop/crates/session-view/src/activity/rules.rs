@@ -92,6 +92,17 @@ pub fn rule_summary(name: &str, summary: &ToolSummary) -> Rule {
     rule_bg(name, summary.input.input_background == Some(true))
 }
 
+/// `session.tool.called` sets `time.ran` before permission is granted. The shell reports
+/// its ID only after spawn; a final result can replace that progress metadata.
+pub(super) fn shell_started(status: &ToolStatus, summary: &ToolSummary) -> bool {
+    *status == ToolStatus::Completed
+        || summary.shell_id().is_some()
+        || summary.exit().is_some()
+        || summary.timeout
+        || summary.interrupted
+        || summary.has_clean_output()
+}
+
 pub fn stopped_msg(status: &ToolStatus, message: Option<&str>) -> bool {
     *status == ToolStatus::Error
         && message.is_some_and(|m| m == "Command cancelled" || crate::timeline::interrupted(m))

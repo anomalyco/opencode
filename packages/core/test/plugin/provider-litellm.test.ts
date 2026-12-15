@@ -17,6 +17,7 @@ import captured from "../fixture/litellm.json"
 import { withEnv } from "../fixture/env"
 import { eventually } from "../lib/eventually"
 import { testEffect } from "../lib/effect"
+import { chatHeaders, identityHeaders, pick } from "./chat-request"
 import { PluginTestLayer } from "./fixture"
 
 const it = testEffect(PluginTestLayer)
@@ -38,6 +39,7 @@ const proxy = Effect.acquireRelease(
     const state = {
       info: captured.model_info as unknown,
       infoStatus: 200,
+      keys: ["sk-key", "corp-token"],
       refusal: undefined as string | undefined,
       challenge: "",
       redirect: "",
@@ -66,9 +68,12 @@ const proxy = Effect.acquireRelease(
       fetch: async (request) => {
         const url = new URL(request.url)
         const origin = url.origin
-        const authorized = ["Bearer sk-key", "Bearer corp-token", `Bearer ${state.live.access}`].includes(
-          request.headers.get("authorization") ?? "",
-        )
+        const authorization = request.headers.get("authorization") ?? ""
+        const authorized =
+          [...state.keys, state.live.access].map((key) => `Bearer ${key}`).includes(authorization) ||
+          authorization === "Token corp-token" ||
+          // As a proxy set to read keys from another header does.
+          request.headers.get("x-corp-token") === "corp-token"
         state.requests.push({ path: url.pathname, headers: request.headers })
         if (url.pathname === "/.well-known/litellm-cli-auth")
           return Response.json({
@@ -289,6 +294,40 @@ describe("LiteLLMPlugin", () => {
     ),
   )
 
+  it.effect("asks for a new key when LiteLLM rejects one that worked", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const litellm = yield* proxy
+        const integrations = yield* Integration.Service
+        const credentials = yield* Credential.Service
+        const connect = (key: string) =>
+          credentials.create({
+            integrationID,
+            value: Credential.Key.make({ type: "key", key, metadata: { baseURL: litellm.origin } }),
+          })
+        yield* configure()
+        yield* connect("sk-key")
+        yield* install()
+        yield* discoveredModel("claude-sonnet")
+
+        litellm.state.keys = ["sk-new"]
+        yield* TestClock.adjust("10 minutes")
+        const connection = yield* eventually(
+          integrations.get(integrationID).pipe(Effect.map((integration) => integration?.connections[0])),
+          (value) => value?.status !== undefined,
+        )
+        expect(connection?.status).toEqual({
+          status: "needs_auth",
+          message: "LiteLLM rejected the credential (HTTP 401): No api key passed in.",
+        })
+        expect(yield* eventually(modelIDs, (ids) => ids.length === 0)).toEqual([])
+
+        yield* connect("sk-new")
+        yield* discoveredModel("claude-sonnet")
+      }),
+    ),
+  )
+
   it.effect("discovers with LiteLLM's environment variables from the first request", () =>
     withEnv({ ...unset, LITELLM_BASE_URL: "", LITELLM_PROXY_API_KEY: "sk-key" }, () =>
       Effect.gen(function* () {
@@ -345,7 +384,7 @@ describe("LiteLLMPlugin", () => {
                 litellm: {
                   identity: "corp",
                   settings: { baseURL: litellm.origin },
-                  headers: { "X-Tenant": "{identity:corp}" },
+                  headers: { "X-Tenant": "platform" },
                 },
               },
             }),
@@ -357,10 +396,87 @@ describe("LiteLLMPlugin", () => {
 
         expect(yield* discoveredModel("claude-sonnet")).toBeDefined()
         expect(litellm.state.requests[0]?.headers.get("authorization")).toBe("Bearer corp-token")
-        expect(litellm.state.requests[0]?.headers.get("x-tenant")).toBe("corp-token")
+        expect(litellm.state.requests[0]?.headers.get("x-tenant")).toBe("platform")
       }),
     ),
   )
+
+  it.live("offers no way to connect while a command identity supplies the token, keeping saved connections", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const config = yield* Config.Test
+        const credentials = yield* Credential.Service
+        const integrations = yield* Integration.Service
+        const plugin = yield* Plugin.Service
+        yield* config.setEntries([
+          new Document({
+            type: "document",
+            info: decode({
+              identities: {
+                corp: {
+                  type: "command",
+                  name: "Corp SSO",
+                  command: [process.execPath, "-e", "process.stdout.write('corp-token')"],
+                },
+              },
+              providers: { litellm: { identity: "corp" } },
+            }),
+          }),
+        ])
+        const stored = yield* credentials.create({
+          integrationID,
+          value: Credential.Key.make({ type: "key", key: "sk-key" }),
+        })
+        yield* ConfigIdentityPlugin.Plugin.effect(yield* PluginHost.make(plugin, "test"))
+        yield* install()
+        yield* installConfig()
+
+        // Requests send the command's token, so neither a sign-in nor a key entered in /connect would be used.
+        expect((yield* integrations.get(integrationID))?.methods).toEqual([])
+        expect((yield* integrations.list()).find((item) => item.id === integrationID)?.methods).toEqual([])
+        expect((yield* integrations.get(integrationID))?.connections).toMatchObject([
+          { type: "credential", id: stored.id, method: "key" },
+        ])
+        yield* integrations.connection.remove(stored.id)
+        expect((yield* integrations.get(integrationID))?.connections).toEqual([])
+      }),
+    ),
+  )
+
+  for (const headers of identityHeaders("corp-token"))
+    it.live(`sends chat's identity headers in discovery with ${Object.keys(headers.configured)[0]}`, () =>
+      withEnv(unset, () =>
+        Effect.gen(function* () {
+          const litellm = yield* proxy
+          const config = yield* Config.Test
+          yield* config.setEntries([
+            new Document({
+              type: "document",
+              info: decode({
+                identities: {
+                  corp: {
+                    type: "command",
+                    name: "Corp SSO",
+                    command: [process.execPath, "-e", "process.stdout.write('corp-token')"],
+                  },
+                },
+                providers: {
+                  litellm: { identity: "corp", settings: { baseURL: litellm.origin }, headers: headers.configured },
+                },
+              }),
+            }),
+          ])
+          yield* install()
+          yield* installConfig()
+          yield* discoveredModel("claude-sonnet")
+
+          const names = ["authorization", "x-corp-token"]
+          const chat = pick(yield* chatHeaders(providerID, "claude-sonnet"), names)
+          expect(chat).toEqual(headers.sent)
+          expect(pick(litellm.state.requests[0]?.headers, names)).toEqual(chat)
+        }),
+      ),
+    )
 
   it.live("drops the models when the provider's identity is signed out, until it signs in again", () =>
     withEnv(unset, () =>

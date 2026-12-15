@@ -26,6 +26,7 @@ impl Mentions {
             .by_server
             .capacity()
             .saturating_mul(size_of::<ServerKey>() + size_of::<ServerMentions>() + 1)
+            .saturating_add(self.search_directory.as_ref().map_or(0, String::capacity))
             .saturating_add(mention_search_bytes(&self.search))
             .saturating_add(mention_search_bytes(&self.directory.search))
             .saturating_add(self.file_index.capacity().saturating_mul(size_of::<String>()))
@@ -45,6 +46,7 @@ impl Mentions {
                 )
                 .saturating_add(entry.skills.capacity().saturating_mul(size_of::<Skill>()))
                 .saturating_add(entry.references.capacity().saturating_mul(size_of::<Reference>()))
+                .saturating_add(entry.references_directory.capacity())
                 .saturating_add(entry.found.capacity().saturating_mul(size_of::<SessionInfo>()))
                 .saturating_add(catalog_bytes(&entry.catalog));
             for (name, desc) in &entry.agents {
@@ -81,10 +83,10 @@ fn catalog_bytes(catalog: &search::Catalog) -> usize {
 }
 
 fn mention_search_bytes(search: &search::Search) -> usize {
-    let search::Search::Active { query, files, sessions } = search else {
+    let search::Search::Active { query, root, files, sessions } = search else {
         return 0;
     };
-    let mut total = query.capacity();
+    let mut total = query.capacity().saturating_add(root.estimated_bytes());
     let found = match files {
         search::Files::Idle => None,
         search::Files::Debouncing { last, .. } | search::Files::Loading { last, .. } => {
@@ -95,6 +97,7 @@ fn mention_search_bytes(search: &search::Search) -> usize {
     if let Some(found) = found {
         total = total
             .saturating_add(found.query.capacity())
+            .saturating_add(found.root.estimated_bytes())
             .saturating_add(found.paths.capacity().saturating_mul(size_of::<String>()));
         for path in &found.paths {
             total = total.saturating_add(path.capacity());

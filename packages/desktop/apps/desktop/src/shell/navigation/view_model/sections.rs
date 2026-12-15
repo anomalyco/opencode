@@ -7,8 +7,9 @@ use opencode_kit::model::SharedStr;
 use opencode_kit::servers::ServerKey;
 use rustc_hash::FxHashMap;
 
+use super::dates::DateWindow;
 use super::{
-    FamilyRequest, HiddenMark, NavSession, Row, Section, SectionKind, SessionEntry,
+    DateSection, FamilyRequest, HiddenMark, NavSession, Row, Section, SectionHeading, SectionKind, SessionEntry,
     Spec, SpecEntries, Status, SubagentView, ViewInput,
 };
 
@@ -66,11 +67,13 @@ pub(super) fn finish(
     item: Spec,
     input: &ViewInput,
     settings: &NavigationSettings,
+    date: Option<DateWindow>,
     requests: &FxHashMap<usize, FamilyRequest>,
     status_of: &dyn Fn(usize, &NavSession) -> Status,
     make_session_row: &dyn Fn(SessionEntry) -> Row,
 ) -> (Section, bool) {
-    let collapsible = item.heading.is_some();
+    // Today can't collapse: at midnight its sessions would slide into a collapsed Yesterday.
+    let collapsible = item.heading.is_some() && !matches!(item.heading, Some(SectionHeading::Date(DateSection::Today)));
     let collapsed = collapsible && input.collapsed.contains(&item.id);
     let selected_key = input.selected.as_deref();
     let vhdr_key = format!("nav-vhdr-{}", item.id);
@@ -99,14 +102,20 @@ pub(super) fn finish(
             let is_forced = |idx: usize, s: &NavSession| {
                 selected_key == Some(s.key.as_ref()) || requests.contains_key(&idx) || status_of(idx, s) == Status::Working
             };
+            let window_since = match date {
+                // An open date section lists all of it; a closed one only what must show.
+                Some(window) => (!window.open).then_some(i64::MAX),
+                None if matches!(item.kind, SectionKind::Group | SectionKind::Main) => {
+                    section_since(&item.id, &entries, input, settings, &is_forced)
+                }
+                None => None,
+            };
             let mut keep = vec![false; total];
             if collapsed {
                 for (pos, e) in entries.iter().enumerate() {
                     keep[pos] = selected_key == Some(input.sessions[e.idx].key.as_ref());
                 }
-            } else if matches!(item.kind, SectionKind::Group | SectionKind::Main)
-                && let Some(since) = section_since(&item.id, &entries, input, settings, &is_forced)
-            {
+            } else if let Some(since) = window_since {
                 for (pos, e) in entries.iter().enumerate() {
                     let s = &input.sessions[e.idx];
                     if s.activity >= since || is_forced(e.idx, s) {
@@ -151,9 +160,7 @@ pub(super) fn finish(
             }
             let in_window = if !collapsed {
                 kept_count > 0
-            } else if matches!(item.kind, SectionKind::Group | SectionKind::Main)
-                && let Some(since) = section_since(&item.id, &entries, input, settings, &is_forced)
-            {
+            } else if let Some(since) = window_since {
                 entries.iter().any(|e| {
                     let s = &input.sessions[e.idx];
                     s.activity >= since || is_forced(e.idx, s)
@@ -171,8 +178,9 @@ pub(super) fn finish(
                     rows.push(make_session_row(e));
                 }
             }
+            let more = if collapsed { 0 } else { date.map_or(total - kept_count, |window| window.more) };
             (
-                if collapsed { 0 } else { total - kept_count },
+                more,
                 rows,
                 hidden_mark,
                 Rc::from(unread),
@@ -182,5 +190,5 @@ pub(super) fn finish(
             )
         }
     };
-    (Section { id: item.id, vhdr_key, vmore_key, kind: item.kind, heading: item.heading, collapsed, more, rows, hidden_mark, unread, read, running }, in_window)
+    (Section { id: item.id, vhdr_key, vmore_key, kind: item.kind, heading: item.heading, collapsible, collapsed, more, rows, hidden_mark, unread, read, running }, in_window)
 }

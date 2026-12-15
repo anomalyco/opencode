@@ -1,0 +1,16 @@
+{
+  "console.clear": "Limpar",
+  "console.costs": "{{plugin}} · {{kb}} KB · {{us}} µs por renderização · {{hits}} acertos de memo",
+  "console.errors.one": "{{count}} erro",
+  "console.errors.other": "{{count}} erros",
+  "console.label": "CONSOLE",
+  "console.lines.one": "{{count}} linha",
+  "console.lines.other": "{{count}} linhas",
+  "console.placeholder": "JavaScript: uma expressão ou instrução, Enter para executar",
+  "console.stopped": "{{plugin}} · parado",
+  "console.summary": "{{lines}}, {{errors}}",
+  "console.target": "Executar em {{plugin}}",
+  "console.target.tip": "O plugin no qual a barra de comandos é executada. Clique para ir ao próximo.",
+  "console.tip": "Console de plugins: saída e erros de cada plugin e uma barra de comandos que executa JavaScript em um plugin",
+  "console.title": "Console de plugins"
+}

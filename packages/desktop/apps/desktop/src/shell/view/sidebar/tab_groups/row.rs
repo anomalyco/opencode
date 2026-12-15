@@ -33,7 +33,7 @@ pub(super) struct RowCtx<'a> {
     show_hints: bool,
     sidebar_w: f32,
     gutter: f32,
-    current_tab: Option<&'a str>,
+    pub(super) current_tab: Option<&'a str>,
     menu_on: Option<&'a Target>,
 }
 
@@ -255,6 +255,8 @@ fn build_tab_row(
     let drag_mid = g.manual_id().map(str::to_owned);
     let sel_press = d.sel_key.to_owned();
     let sel_ctx = d.sel_key.to_owned();
+    let focus_uid = d.uid.to_owned();
+    let focus_anchor = d.anchor_key.to_owned();
 
     let mut slot = row()
         .key(d.anchor_key.to_owned())
@@ -275,6 +277,9 @@ fn build_tab_row(
         .motion(GLIDE)
         .transition(tab_transition(ctx.reduced_motion))
         .matched(format!("{}-{}", crate::view::tab_strip::MATCHED, d.uid))
+        .on_focus_within_change(move |s: &mut App, focused, tx: &mut Tx| {
+            tg::on_band_focus(s, &focus_uid, &focus_anchor, focused, tx);
+        })
         .on_layout_tx(move |s: &mut App, r: [f32; 4], tx: &mut Tx| record_rect(s, &layout_key, r, tx))
         .on_press(move |s: &mut App, tx: &mut Tx| {
             if super::super::selection::handle_press(s, &sel_press, tx) {

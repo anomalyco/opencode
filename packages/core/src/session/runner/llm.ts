@@ -219,6 +219,15 @@ const layer = Layer.effect(
               const ready = yield* restore(
                 Effect.gen(function* () {
                   const selected = yield* prepareContext(sessionID)
+                  // Keep new input (especially attachments) out of the checkpoint's text-only recent history.
+                  if (
+                    pending._tag === "Promote" &&
+                    at._tag !== "Continue" &&
+                    (yield* compaction.resume(sessionID, context.load(selected)))
+                  ) {
+                    mediaLimits.clearSession(sessionID)
+                    return undefined
+                  }
                   // Before the prompt this step delivers, so taking back an interrupted prompt still finds it unanswered.
                   yield* recordStep(
                     sessionID,
@@ -337,7 +346,7 @@ const layer = Layer.effect(
             : checked
         compactedSinceStep = false
         const estimate = loaded === checked ? checkedEstimate : SessionCompaction.estimatePrompt(loaded)
-        yield* compaction.precompute(Effect.succeed(loaded), estimate)
+        yield* compaction.precompute(Effect.succeed(loaded), { estimate })
         const stepLimitReached = loaded.agent.info.steps !== undefined && step >= loaded.agent.info.steps
         const endsTurnTool =
           (yield* flags.enabled("codemode_agents")) &&
@@ -447,6 +456,7 @@ const layer = Layer.effect(
             if (!outcome.needsContinuation)
               yield* compaction.precompute(
                 store.context(sessionID).pipe(Effect.map((messages) => ({ ...loaded, messages }))),
+                { idle: outcome.cache },
               )
             return outcome.needsContinuation
           }),

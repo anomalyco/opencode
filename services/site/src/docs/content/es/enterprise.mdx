@@ -172,7 +172,8 @@ OpenCode guarda la credencial una vez y no vuelve a ejecutar el comando. Cuando 
 ### Comportamiento
 
 - La configuración solo se aplica mientras el desarrollador tenga la sesión iniciada. `opencode auth logout https://ai.company.example` la elimina
-  y vuelve a aplicarse tras la primera obtención correcta después de iniciar sesión de nuevo.
+  y vuelve a aplicarse tras la primera obtención correcta después de iniciar sesión de nuevo. Sin un terminal
+  interactivo, pasa también la etiqueta de la cuenta o el ID de credencial que muestra `opencode auth list`.
 - OpenCode obtiene la configuración remota después de cada inicio de sesión y vuelve a obtener el manifiesto y la configuración remota aproximadamente cada
   10 minutos.
 - Si una actualización falla, continúa aplicándose la última configuración que resolvió OpenCode.
@@ -282,6 +283,9 @@ remotos que indiquen la identidad envían su token con cada solicitud y tu gatew
 Distribúyela como cualquier otra configuración: en el archivo de configuración del sistema o con MDM (consulta [Desplegar](#deploy)), o en
 el `config` de tu manifiesto (consulta [Servir la configuración desde tu dominio](#serve-config-from-your-domain)).
 
+Azure y Vertex no necesitan una identidad; consulta [Azure](/providers#azure) y [Vertex](/providers#vertex). Aun así,
+puedes indicar una en ellos.
+
 ### Iniciar sesión
 
 - En `/connect`, cada proveedor que usa la identidad ofrece únicamente **Sign in with Acme SSO**. Un servidor MCP remoto que
@@ -336,6 +340,7 @@ si no se especifica.
 
 ```jsonc
 {
+  "experimental": { "portkey": true },
   "providers": {
     "portkey": { "identity": "acme", "headers": { "x-portkey-api-key": "{identity:acme}" } },
   },
@@ -644,12 +649,15 @@ La regla de Console que limita a los miembros a los servidores MCP aprobados sol
 
 ## Versiones
 
-| Acción                                                                         | Requiere         |
-| ------------------------------------------------------------------------------ | ---------------- |
-| `integration.connect`, `integration.use`, `mcp.use`, `skill.use`, `plugin.use` | 2.2.3            |
-| `websearch.use`                                                                | 2.2.6            |
-| `tool.use` para el navegador integrado                                         | 2.4.0            |
-| `experimental.tool.auto`, `experimental.permission.save`                       | 2.4.4            |
-| `experimental.server.pair`                                                     | Próxima versión  |
+| Función                                                                                                             | Requiere        |
+| ------------------------------------------------------------------------------------------------------------------- | --------------- |
+| `integration.connect`, `integration.use`, `mcp.use`, `skill.use`, `plugin.use`                                      | 2.2.3           |
+| `websearch.use`                                                                                                     | 2.2.6           |
+| `tool.use` para el navegador integrado                                                                              | 2.4.0           |
+| `experimental.tool.auto`, `experimental.permission.save`                                                            | 2.4.4           |
+| `experimental.server.pair`                                                                                          | 2.4.6           |
+| [Inicio de sesión corporativo](#company-sign-in) con `identities`                                                   | Próxima versión |
+| [LiteLLM](#litellm) y [Kong AI Gateway](#kong-ai-gateway)                                                           | Próxima versión |
+| [Portkey](/providers#portkey) y [Bifrost](/providers#bifrost), tras `experimental.portkey` y `experimental.bifrost` | Próxima versión |
 
-Los clientes anteriores ignoran estas declaraciones.
+Los clientes anteriores ignoran estas declaraciones y estos ajustes.

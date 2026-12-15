@@ -198,13 +198,13 @@ pub fn compact_rows_height(count: usize) -> f32 { count as f32 * (COMPACT_ROW_H 
 
 /// Compact search-list option row (`32 pt` tall, `8/6 pt` horizontal padding, `6 pt` corners).
 pub fn compact_option_row(p: &Pal, key: String, label: String, active: bool, gap: f32) -> El {
-    row().key(key).role("option").label(label).w_full().h(COMPACT_ROW_H).pl(8.0).pr(6.0).gap(gap).center_y().radius(6.0)
+    row().key(key).role("option").label(label).focus_selected(active).w_full().h(COMPACT_ROW_H).pl(8.0).pr(6.0).gap(gap).center_y().radius(6.0)
         .fill(if active { p.hover } else { Color::TRANSPARENT }).transition(Transition::none()).motion(Spring::NONE)
 }
 
 /// `Bar::MenuScroll` listbox scroller (`role="listbox"`, `scroll_h` tall).
-pub fn compact_listbox_scroll<S: 'static>(key: &'static str, p: &Pal, scroll_h: f32, list: El) -> El {
-    scroller(key).bar(Bar::MenuScroll).build::<S>(p, col().role("listbox").w_full().h(scroll_h), list)
+pub fn compact_listbox_scroll<S: 'static>(key: &'static str, label: &'static str, p: &Pal, scroll_h: f32, list: El) -> El {
+    scroller(key).bar(Bar::MenuScroll).build::<S>(p, col().role("listbox").label_static(label).w_full().h(scroll_h), list)
 }
 
 /// `.command-palette-compact` dialog card (`12 pt` rounded `p.bg_base` surface with `p.overlay`

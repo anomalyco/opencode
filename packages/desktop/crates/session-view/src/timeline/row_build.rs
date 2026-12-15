@@ -132,11 +132,6 @@ impl RowSpec {
             crate::fold::default_viewport()
         };
         let fold = crate::fold::Fold { viewport, past };
-        let clearance = if fold_user && (open || shutting) {
-            crate::jump::prompt_clearance(s, &t.session).to_bits()
-        } else {
-            0
-        };
         let quotes = expanded.stamp_parts("quote-open:", id, ":");
         let fold_spring = (fold_user || prompt_present || quotes != 0)
             .then_some([ctx.fold[1], ctx.fold_bounce_bits]);
@@ -158,7 +153,7 @@ impl RowSpec {
                 [past, fold_user, prompt_present, open, shutting, ctx.springing],
             ),
             (quotes, fold_spring),
-            [fold.viewport.to_bits(), top.to_bits(), clearance],
+            [fold.viewport.to_bits(), top.to_bits()],
             (s.user_status_version(id), md_aux),
             (turn, more),
         );
@@ -423,7 +418,7 @@ impl RowSpec {
                 attachments::tool_images(s, p, &t.messages[start..end], tools)
             }
             RowContent::TurnText { message, part, live, pt } => {
-                return self.build_turn_text_unmemoized(s, p, t, fade, (*message, *part, *live, *pt));
+                return self.build_turn_text_unmemoized(s, p, t, proj, fade, (*message, *part, *live, *pt));
             }
             RowContent::Turn { start, end, pt, detail: row } => {
                 let span = turn::TurnSpan { start: *start, end: *end, pt: *pt };

@@ -149,26 +149,58 @@ impl RowBindings {
 
 type SessionRevealMap = HashMap<String, Rc<RefCell<RowRevealEntry>>>;
 
+struct Dismissal {
+    session: String,
+    revision: u64,
+    remaining: Vec<String>,
+}
+
 /// Per-window, per-server persistent row reveal channels keyed by `(session, row_key)`.
 #[derive(Clone, Default)]
-pub struct RowReveals(Rc<RefCell<HashMap<String, SessionRevealMap>>>);
+pub struct RowReveals {
+    sessions: Rc<RefCell<HashMap<String, SessionRevealMap>>>,
+    dismissal: Rc<RefCell<Option<Dismissal>>>,
+}
 
 impl std::fmt::Debug for RowReveals {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let sessions = self.0.try_borrow().map_or(0, |m| m.len());
+        let sessions = self.sessions.try_borrow().map_or(0, |m| m.len());
         f.debug_struct("RowReveals").field("sessions", &sessions).finish()
     }
 }
 
 impl RowReveals {
+    // Paint can follow several layout/hover passes. Match without consuming
+    // the exit. A later inbox revision (even another empty tray) can't reuse
+    // it; the row IDs also catch optimistic changes before the next receipt.
+    pub(in crate::queue) fn dismiss(&self, session: &str, revision: u64, rows: Vec<QueueRow>) {
+        let remaining = rows.into_iter().map(|r| r.id).collect();
+        *self.dismissal.borrow_mut() = Some(Dismissal { session: session.to_owned(), revision, remaining });
+    }
+
+    pub(super) fn closing(&self, session: &str, revision: Option<u64>, rows: &[QueueRow]) -> bool {
+        let mut last = self.dismissal.borrow_mut();
+        let Some(d) = last.as_ref() else { return false };
+        if d.session == session && Some(d.revision) == revision && d.remaining.iter().eq(rows.iter().map(|r| &r.id)) {
+            return true;
+        }
+        *last = None;
+        false
+    }
+
     /// True when no session currently holds row reveal channels.
     pub fn is_empty(&self) -> bool {
-        self.0.borrow().is_empty()
+        self.sessions.borrow().is_empty() && self.dismissal.borrow().is_none()
     }
 
     /// Drops every row reveal channel stored for `session`.
     pub fn forget_session(&self, session: &str) {
-        let mut map = self.0.borrow_mut();
+        self.dismissal.borrow_mut().take_if(|d| d.session == session);
+        self.forget_rows(session);
+    }
+
+    fn forget_rows(&self, session: &str) {
+        let mut map = self.sessions.borrow_mut();
         if map.remove(session).is_some() {
             Self::trim_outer(&mut map);
         }
@@ -176,7 +208,8 @@ impl RowReveals {
 
     /// Retains only sessions satisfying `keep`.
     pub fn retain_sessions(&self, mut keep: impl FnMut(&str) -> bool) {
-        let mut map = self.0.borrow_mut();
+        self.dismissal.borrow_mut().take_if(|d| !keep(&d.session));
+        let mut map = self.sessions.borrow_mut();
         if map.is_empty() {
             return;
         }
@@ -196,10 +229,10 @@ impl RowReveals {
 
     pub(in crate::queue) fn retain_session_rows(&self, session: &str, rows: &[QueueRow], ops: Option<&Queue>) {
         if rows.is_empty() {
-            self.forget_session(session);
+            self.forget_rows(session);
             return;
         }
-        let mut map = self.0.borrow_mut();
+        let mut map = self.sessions.borrow_mut();
         let mut drop_session = false;
         if let Some(by_row) = map.get_mut(session) {
             let keep: Vec<String> = rows.iter().map(|r| row_key(ops, r)).collect();
@@ -242,7 +275,7 @@ impl RowReveals {
             )
         };
         let entry = {
-            let mut map = self.0.borrow_mut();
+            let mut map = self.sessions.borrow_mut();
             let by_row = map.entry(session.to_owned()).or_default();
             if let Some(existing) = by_row.get(row_key) {
                 Rc::clone(existing)

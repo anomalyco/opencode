@@ -10,6 +10,7 @@ pub mod layout_editor;
 pub mod list;
 pub mod migrate;
 pub mod model;
+pub(crate) mod pin_drag;
 mod row;
 mod row_actions;
 pub mod source;
@@ -234,6 +235,7 @@ fn section_rc_bytes(sec: &Rc<model::Section>, seen_bytes: &mut HashSet<usize>) -
             model::SectionHeading::Group(g) => g.id.capacity().saturating_add(g.name.capacity()),
             model::SectionHeading::Pinned
             | model::SectionHeading::Status(_)
+            | model::SectionHeading::Date(_)
             | model::SectionHeading::Running
             | model::SectionHeading::Archived => 0,
         });
@@ -375,6 +377,8 @@ impl Feature<App> for NewNavigationFeature {
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_slot(&NEW_NAV);
+        builder.register_slot(&pin_drag::PIN_DRAG);
+        builder.register_slot(&pin_drag::PIN_LIVE);
         builder.register_slot(&crate::view::sidebar::customized::CUSTOMIZE_VIEW_CACHE);
         builder.register_overlay(
             OverlayRegistration::<App>::new(layout_editor::OVERLAY_ID)
@@ -410,6 +414,7 @@ impl Feature<App> for NewNavigationFeature {
                 }
             }
             changed |= groups::poll_rename(s, tx);
+            changed |= pin_drag::poll(s);
             changed | archive::poll(s, now, tx)
         });
     }
