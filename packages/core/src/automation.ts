@@ -112,7 +112,8 @@ export interface Interface {
   ) => Effect.Effect<Info, InvalidError | DisabledError | Session.NotFoundError | Permission.Error>
   /**
    * Changes an automation in place, keeping its id, owning session, run count and state, and authorizes the result
-   * as create does. A run already in progress finishes, and is recorded against the automation as edited.
+   * as create does, unless only its state changes. A run already in progress finishes, and is recorded against the
+   * automation as edited.
    */
   readonly update: (
     input: UpdateInput,
@@ -1487,6 +1488,21 @@ const layer = Layer.effect(
           return yield* new InvalidError({
             reason: `Update this automation from its owning session (${owner.id}) to approve the action or trigger`,
           })
+        // State is input to the approved action, not part of its definition, so changing only state is saved as a run
+        // saves it, without authorizing the unchanged action or trigger again.
+        if (
+          input.name === undefined &&
+          input.trigger === undefined &&
+          input.action === undefined &&
+          input.expires === undefined &&
+          input.timeout === undefined
+        ) {
+          const now = yield* Clock.currentTimeMillis
+          yield* apply(record.id, (current) =>
+            input.state === undefined ? current : { ...current, state: input.state, updated: now },
+          )
+          return info(yield* find(record.id))
+        }
         const prepared = yield* prepare(
           {
             sessionID: owner?.id,

@@ -2122,6 +2122,26 @@ describe("Automation", () => {
       }),
     )
 
+    it.effect("saves a state-only update without asking again, and asks again when the action changes", () =>
+      Effect.gen(function* () {
+        const automations = yield* setup()
+        agentRules = [{ action: "*", resource: "*", effect: "ask" }]
+        const { asked, answerLoop } = yield* answerAsks
+        const automation = yield* automations.create(
+          { sessionID, name: "count", trigger: every("1 minute"), action: code("return { state: input.runs }") },
+          invocation,
+        )
+        expect(asked.map((request) => request.action)).toEqual(["execute"])
+        const updated = yield* automations.update({ id: automation.id, state: { reset: true } }, invocation)
+        expect(updated).toMatchObject({ state: { reset: true }, action: { code: "return { state: input.runs }" } })
+        expect(updated.nextDueAt).toEqual(automation.nextDueAt)
+        expect(asked).toHaveLength(1)
+        yield* automations.update({ id: automation.id, action: code("return { state: input.now }") }, invocation)
+        yield* Fiber.interrupt(answerLoop)
+        expect(asked.map((request) => request.action)).toEqual(["execute", "execute"])
+      }),
+    )
+
     // Creation and every run see the same program, so a block body is never approved or run as code.
     it.effect("reads input blocks, and rejects broken ones at creation", () =>
       Effect.gen(function* () {
