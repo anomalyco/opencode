@@ -130,7 +130,7 @@ export const Plugin = {
         editor.add({
           name: "prompt",
           description:
-            "Send a user-requested instruction to another independent session, immediately or queued. Use only when the user asks for cross-session communication or it is necessary within an explicitly requested cross-session workflow. Do not use for subagent reporting, progress updates, or parent/child coordination; subagents return results through their normal final response.",
+            "Send a user-requested instruction to another independent session, immediately or queued. Use only when the user asks for cross-session communication or it is necessary within an explicitly requested cross-session workflow. Subagents started with the subagent tool already return results through their final response, so don't use this for their reporting or progress updates.",
           input: PromptInput,
           output: Schema.Struct({ delivered: Schema.Boolean }),
           options: { namespace: "opencode.session", codemode: true },
@@ -142,14 +142,6 @@ export const Plugin = {
                 return yield* new ToolFailure({
                   message: `Session ${target.id} is a subagent. Send it follow-ups with the subagent tool instead.`,
                 })
-              // A subagent reports to the sessions above it through its final response, not by prompting them.
-              for (let id = from.parentID; id !== undefined; ) {
-                if (id === target.id)
-                  return yield* new ToolFailure({
-                    message: `Session ${target.id} started this subagent. Put the result in your final response instead.`,
-                  })
-                id = Option.getOrUndefined(yield* Effect.option(sessions.get(id)))?.parentID
-              }
               yield* sessions.prompt({
                 sessionID: target.id,
                 text: input.text,

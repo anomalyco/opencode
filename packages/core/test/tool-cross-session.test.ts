@@ -104,7 +104,7 @@ describe("cross-session tools", () => {
     }),
   )
 
-  it.effect("prompt refuses a subagent's parent but reaches another top-level session", () =>
+  it.effect("prompt from a subagent reaches its parent and another top-level session", () =>
     Effect.gen(function* () {
       const { root, child, run } = yield* setup
       const parent = yield* root()
@@ -112,9 +112,8 @@ describe("cross-session tools", () => {
       const subagent = yield* child(parent.id)
       const prompt = (to: Session.ID) =>
         run(subagent.id, `tools.opencode.session.prompt({ sessionID: "${to}", text: "hi" })`)
-      expect(yield* prompt(parent.id)).toContain(
-        `Session ${parent.id} started this subagent. Put the result in your final response instead.`,
-      )
+      // An automation's subagent run reports to no one, so prompting its parent is how it sends results back.
+      expect(JSON.parse(yield* prompt(parent.id))).toEqual({ delivered: true })
       expect(JSON.parse(yield* prompt(other.id))).toEqual({ delivered: true })
     }),
   )
