@@ -224,14 +224,17 @@ pub fn choose_side_new_tab(host: &mut dyn PanelsHost, pane: SessionPane, id: &st
 }
 
 /// A press on a pane's New tab, from its `on_drag`: as [`side_tab_gesture`] for a tab
-/// that doesn't drag. `shown`: it's the tab shown in the pane that has the keyboard.
-pub fn side_new_tab_gesture(host: &mut dyn PanelsHost, pane: SessionPane, id: &str, shown: bool, d: &Drag, tx: &mut Tx) {
+/// that doesn't drag.
+pub fn side_new_tab_gesture(host: &mut dyn PanelsHost, pane: SessionPane, id: &str, d: &Drag, tx: &mut Tx) {
     match d.phase {
         Phase::Down => {
             let selects = !opencode_ui::style::touch_controls();
             host.side_mut().pane_drag.suppress_click = selects;
-            if selects && !shown {
-                return choose_side_new_tab(host, pane, id, tx);
+            // Always choose on a mouse press: `shown` is derived from the window-global side focus,
+            // which can be stale after a session switch and would swallow the press (the tab then
+            // looks "already shown" while it isn't). Choosing is idempotent and refreshes that focus.
+            if selects {
+                choose_side_new_tab(host, pane, id, tx);
             }
         }
         Phase::Up if d.cancelled() || !((0.0..=d.w).contains(&d.x) && (0.0..=d.h).contains(&d.y)) => {
@@ -245,14 +248,16 @@ pub fn side_new_tab_gesture(host: &mut dyn PanelsHost, pane: SessionPane, id: &s
 /// A press on a side, split or bottom tab, from its `on_drag`. A mouse selects the tab as
 /// its button goes down (`Tabs.Trigger`'s Kobalte `onPointerDown`,
 /// `create-selectable-item.ts`), so the release's click is the press's and draws nothing; a
-/// finger selects on the tap. `shown`: the tab is already selected in the pane that has the
-/// keyboard, where a press changes nothing. A draggable tab's press also arms its drag.
+/// finger selects on the tap. Selecting is unconditional on a mouse press: whether the tab is
+/// "already shown" is derived from the window-global side focus, which can be stale after a
+/// session switch — trusting it swallowed presses in every other session (the tab believed
+/// itself shown while it wasn't). `select_side_tab` is idempotent and refreshes that focus,
+/// so a press is always correct and self-healing. A draggable tab's press also arms its drag.
 pub fn side_tab_gesture(
     host: &mut dyn PanelsHost,
     key: &str,
     title: &str,
     draggable: bool,
-    shown: bool,
     d: &Drag,
     tx: &mut Tx,
 ) {
@@ -268,10 +273,10 @@ pub fn side_tab_gesture(
                     PaneDragEvent::Down { session, key: key.to_owned(), title: title.to_owned(), at },
                     tx,
                 );
-            if selects && !shown {
+            if selects {
                 select_side_tab(host, key, tx);
             }
-            drawn || (selects && !shown)
+            drawn || selects
         }
         Phase::Move if !draggable => false,
         Phase::Move if host.side().pane_drag.state.session().is_some_and(|s| s != session) => {

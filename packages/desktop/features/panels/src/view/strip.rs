@@ -550,7 +550,7 @@ pub(super) fn compact_side_bar<H: PanelsHost + 'static>(
             on_open_tab_menu(s, &menu_key, ev, tx)
         })
         .on_drag(move |s: &mut H, d: &mut Drag, tx: &mut Tx| {
-            side_tab_gesture(s, &drag_key, &drag_title, draggable, focused, d, tx);
+            side_tab_gesture(s, &drag_key, &drag_title, draggable, d, tx);
         });
     let close = entry.tab.can_close().then(|| {
         compact_close_face(p, &entry.key)

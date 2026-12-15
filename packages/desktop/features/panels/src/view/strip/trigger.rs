@@ -110,13 +110,12 @@ pub(super) fn new_tab_trigger<H: PanelsHost + 'static>(
     let middle_nid = nid_rc;
     let close_sid = sid.clone();
     let middle_sid = sid.clone();
-    let shown = active && focused;
     tab_pill_shell(p, format!("side-new-{nid}"), width, 10.0, 4.0, active)
         .label_static(opencode_i18n::t!("session.tab.new"))
         // Selected as the mouse button goes down, as the pane's other tabs are (Kobalte's
         // `Tabs.Trigger`); a key or a tap selects it on the press.
         .on_drag(move |s: &mut H, d: &mut Drag, tx: &mut Tx| {
-            side_new_tab_gesture(s, pane, &drag_nid, shown, d, tx)
+            side_new_tab_gesture(s, pane, &drag_nid, d, tx)
         })
         .on_press(move |s: &mut H, tx: &mut Tx| on_new_tab_press(s, pane, &press_nid, tx))
         .child(
@@ -278,9 +277,9 @@ fn build_tab_trigger<H: PanelsHost + 'static>(
             on_mouse_close_tab(s, pane, &middle_key, close.into_mouse_close(&middle_sid), true, tx)
         });
     }
-    let (draggable, shown) = (!entry.tab.pinned && entry.tab.draggable, active && focused);
+    let draggable = !entry.tab.pinned && entry.tab.draggable;
     pill = pill.on_drag(move |s: &mut H, d: &mut Drag, tx: &mut Tx| {
-        side_tab_gesture(s, &drag_key, &drag_title, draggable, shown, d, tx);
+        side_tab_gesture(s, &drag_key, &drag_title, draggable, d, tx);
     });
 
     if let Some(label) = lead {
