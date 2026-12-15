@@ -285,11 +285,15 @@ pub(crate) fn dispatch(s: &mut dyn FindHost, event: PreviewEvent, tx: Option<&mu
     }
     if let Some(tx) = tx {
         for effect in effects {
-            match effect {
-                PreviewEffect::WakeAt(at) => tx.wake_at_key(PREVIEW_CLOSE_WAKE, at),
-                PreviewEffect::CancelWake => tx.cancel_wake(PREVIEW_CLOSE_WAKE),
-            }
+            run_effect(effect, tx);
         }
     }
     changed
+}
+
+pub(crate) fn run_effect(effect: PreviewEffect, tx: &mut Tx) {
+    match effect {
+        PreviewEffect::WakeAt(at) => tx.wake_at_key(PREVIEW_CLOSE_WAKE, at),
+        PreviewEffect::CancelWake => tx.cancel_wake(PREVIEW_CLOSE_WAKE),
+    }
 }
