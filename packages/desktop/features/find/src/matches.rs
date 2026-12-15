@@ -157,7 +157,7 @@ impl<'a> PreparedFold<'a> {
 
 /// Whether `end_byte` in `row_key` falls inside the clipped or 40 pt fading region of a currently
 /// folded long user prompt (`search-controller.ts`: `rect.bottom > fold.bottom - FOLD_FADE`).
-pub fn is_hidden_in_fold(s: &dyn FindHost, sid: &str, row_key: &str, end_byte: usize) -> bool {
+fn is_hidden_in_fold(s: &dyn FindHost, sid: &str, row_key: &str, end_byte: usize) -> bool {
     PreparedFold::for_row(s, sid, row_key).is_some_and(|fold| fold.hides(end_byte))
 }
 

@@ -85,38 +85,6 @@ impl FindHost for App {
         self.timeline_fx.ends.recall.marks(session).visible()
     }
 
-    fn surrounding_timeline_rows(&self, session: &str, accept: &dyn Fn(&str) -> bool) -> (Option<String>, Option<String>) {
-        let visible = self.timeline_fx.ends.recall.marks(session).visible();
-        let (Some(first), Some(last), Some(t)) = (visible.first(), visible.last(), self.transcripts.get(session)) else {
-            return (None, None);
-        };
-        let proj = session_view::timeline::rows(self, t);
-        let Some(lo) = (0..proj.len()).find(|&i| proj.get(i).is_some_and(|r| r.key == *first)) else {
-            return (None, None);
-        };
-        let hi = (lo..proj.len()).find(|&i| proj.get(i).is_some_and(|r| r.key == *last)).unwrap_or(lo);
-        let prev = (0..lo).rev().find_map(|i| proj.get(i).filter(|r| accept(&r.key)).map(|r| r.key.clone()));
-        let next = (hi + 1..proj.len()).find_map(|i| proj.get(i).filter(|r| accept(&r.key)).map(|r| r.key.clone()));
-        (prev, next)
-    }
-
-    fn timeline_header_inset(&self, session: &str) -> f32 {
-        self.timeline_fx.ends.recall.marks(session).header_inset()
-    }
-
-    fn timeline_view_drawn_rect(&self, session: &str) -> Option<[f32; 4]> {
-        self.timeline_fx.ends.recall.marks(session).view_drawn_rect()
-    }
-
-    fn timeline_row_drawn_rect(&self, session: &str, row_key: &str) -> Option<[f32; 4]> {
-        self.timeline_fx.ends.recall.marks(session).row_drawn_rect(row_key)
-    }
-
-    fn read_timeline_highlights(&mut self, session: &str, keys: Vec<String>, tx: &mut Tx, done: HighlightBatchCallback) -> bool {
-        tx.read_highlights_after_layout(format!("scroll-{session}"), keys, move |app: &mut App, batch, tx| done(app, batch, tx));
-        true
-    }
-
     fn timeline_view_rect(&self) -> Option<[f32; 4]> {
         self.kernel.slots.untracked(&crate::message_nav::MESSAGE_NAV).view.get()
     }
