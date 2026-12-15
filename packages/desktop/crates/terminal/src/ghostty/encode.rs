@@ -191,6 +191,9 @@ pub(crate) struct MouseEncoder {
     encoder: OwnedRaw,
     /// Last `(mode_mask, cols, rows, cell_width, cell_height)` synced into `encoder`.
     last_cfg: Option<(u8, u16, u16, u32, u32)>,
+    /// Last `(button, mods)` encoded by a `MouseKind::Move` event so button or modifier changes
+    /// on the same cell reset `libghostty-vt`'s cell-only `TRACK_LAST_CELL` cache.
+    last_move_state: Option<(Option<c_int>, GhosttyMods)>,
 }
 
 impl MouseEncoder {
@@ -222,6 +225,7 @@ impl MouseEncoder {
             event,
             encoder,
             last_cfg: None,
+            last_move_state: None,
         })
     }
 
@@ -229,6 +233,7 @@ impl MouseEncoder {
     /// terminal resize or full reset (`RIS`).
     pub(crate) fn reset(&mut self) {
         self.last_cfg = None;
+        self.last_move_state = None;
         // SAFETY: `self.encoder` is a live `GhosttyMouseEncoder` exclusively borrowed via `&mut self`.
         #[allow(unsafe_code)]
         unsafe {
@@ -265,6 +270,9 @@ impl MouseEncoder {
                 ),
         );
         let mods = params.mods & VALID_MODS;
+        let move_state = (button, mods);
+        let reset_last_cell = matches!(params.action, MouseKind::Move)
+            && self.last_move_state.is_some_and(|prev| prev != move_state);
         let position = GhosttyMousePosition {
             x: sanitize_px(params.x_px),
             y: sanitize_px(params.y_px),
@@ -276,7 +284,8 @@ impl MouseEncoder {
         let ev = self.event.as_ptr();
         // SAFETY: `enc`, `ev`, and `term` are live handles (`&mut self` serializes access); when
         // `cfg_changed` is true, `size` has `size` initialized and non-zero cell dimensions for
-        // `GHOSTTY_MOUSE_ENCODER_OPT_SIZE`; `any_button_pressed` is a 1-byte C99 `_Bool` (`0`/`1`);
+        // `GHOSTTY_MOUSE_ENCODER_OPT_SIZE`; `reset_last_cell` calls `ghostty_mouse_encoder_reset`
+        // on the live `enc` handle; `any_button_pressed` is a 1-byte C99 `_Bool` (`0`/`1`);
         // `action`, `button`, and `mods` come from closed Rust enums/masked bits; `position` holds
         // finite coordinates in `[0.0, MAX_MOUSE_PX]`; `buf` and `&mut written` are valid stack
         // storage.
@@ -301,6 +310,9 @@ impl MouseEncoder {
                     (&raw const size).cast(),
                 );
             }
+            if reset_last_cell {
+                ffi::ghostty_mouse_encoder_reset(enc);
+            }
             ffi::ghostty_mouse_encoder_setopt(
                 enc,
                 GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED,
@@ -324,7 +336,20 @@ impl MouseEncoder {
         if cfg_changed {
             self.last_cfg = Some(cfg);
         }
-        if rc == GHOSTTY_SUCCESS && written > 0 && written <= buf.len() {
+        let encoded = rc == GHOSTTY_SUCCESS && written > 0 && written <= buf.len();
+        match params.action {
+            MouseKind::Move => {
+                if encoded {
+                    self.last_move_state = Some(move_state);
+                } else if cfg_changed || reset_last_cell {
+                    self.last_move_state = None;
+                }
+            }
+            MouseKind::Press | MouseKind::Release => {
+                self.last_move_state = None;
+            }
+        }
+        if encoded {
             buf[..written].to_vec()
         } else {
             Vec::new()

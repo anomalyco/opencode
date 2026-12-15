@@ -168,6 +168,10 @@ fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mu
                 Phase::Move => MouseKind::Move,
                 Phase::Up => MouseKind::Release,
             };
+            match d.phase {
+                Phase::Down | Phase::Move => t.retained.active_report_drag.set(true),
+                Phase::Up => t.retained.active_report_drag.set(false),
+            }
             let button = if button == PointerButton::Middle { MouseBtn::Middle } else { MouseBtn::Left };
             let cmd = logo_held(mods);
             let key = (col, row, pack_mouse_state(button, mods.ctrl, mods.alt, cmd));
@@ -195,8 +199,10 @@ fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mu
             }
             local_outcome(needs_outer, blink_relit)
         } else if button != PointerButton::Primary {
+            t.retained.active_report_drag.set(false);
             local_outcome(needs_outer, blink_relit)
         } else {
+            t.retained.active_report_drag.set(false);
             let mut follow_link = false;
             let mut held = false;
             match d.phase {
@@ -427,7 +433,7 @@ fn handle_pointer_move(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput
             return;
         };
         if input.reports && !mods.shift {
-            if !input.motion {
+            if !input.motion || t.retained.active_report_drag.get() {
                 tx.live_only();
                 return;
             }

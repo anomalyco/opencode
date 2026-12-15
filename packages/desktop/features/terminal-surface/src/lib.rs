@@ -373,6 +373,13 @@ impl TerminalPane {
         let mut st = self.screen_focus.get();
         let changed = st.step(ScreenFocusEvent::Changed { focused });
         self.screen_focus.set(st);
+        if changed && !focused {
+            for ws in self.workspaces.values() {
+                for tab in &ws.tabs {
+                    tab.retained.active_report_drag.set(false);
+                }
+            }
+        }
         changed
     }
 

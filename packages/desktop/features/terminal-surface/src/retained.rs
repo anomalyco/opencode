@@ -240,6 +240,9 @@ pub(crate) struct TabRetained {
     /// Last `(col, row, packed_button_and_mods)` forwarded to the PTY for UI-side same-cell move
     /// deduplication (bypassed when SGR-pixel `?1016` reporting is active).
     pub(crate) last_mouse_cell: Cell<Option<(u16, u16, u8)>>,
+    /// True while a terminal-reported mouse button drag (`Phase::Down`..`Phase::Up`) is active,
+    /// suppressing overlapping button-less hover moves from `on_pointer_move_local`.
+    pub(crate) active_report_drag: Cell<bool>,
 }
 
 impl TabRetained {
@@ -274,6 +277,7 @@ impl TabRetained {
         self.ime_sync.set(ImeSyncState::Unsynced);
         self.a11y_active.set(false);
         self.last_mouse_cell.set(None);
+        self.active_report_drag.set(false);
     }
 
     /// Records the structural state committed by an outer full rebuild of `tab`.
@@ -298,6 +302,9 @@ impl TabRetained {
         let stamp = compute_outer_stamp(tab, snap, ime_pos, a11y_active);
         if prev_mouse != (stamp.flags & MOUSE_FLAGS_MASK) {
             self.last_mouse_cell.set(None);
+            if (stamp.flags & FLAG_MOUSE_TRACKING) == 0 {
+                self.active_report_drag.set(false);
+            }
         }
         self.last_outer.set(Some(stamp));
         self.last_scrollbar.set(snap.scrollbar);
