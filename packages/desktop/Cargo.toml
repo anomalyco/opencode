@@ -84,7 +84,8 @@ license = "MIT"
 # `svg`, `x11`, Linux `gles`, macOS `ogg-audio`/`wgpu-metal-fallback`, and Windows `windows-media`
 # are enabled in `apps/desktop/Cargo.toml`, while browser wasm32 features `jspi`, `web-browser`, and
 # `web-video` are enabled in `apps/web/Cargo.toml` so `opencode-web` uses browser-native SVG/Canvas 2D
-# icons without linking `rune-svg`).
+# rasterization (with `rune-text`'s `web-browser` feature driving Canvas 2D icons via `rune-svg/svg`
+# without enabling `rune-image`'s native CPU `svg` rasterizer).
 rune = { git = "https://github.com/anomalyco/rune", rev = "b96620364dcf91b9fa2b8835f2973c3e5469569a", default-features = false, features = ["cpu-boot", "devtools", "hunspell", "json", "media"] }
 rune-core = { git = "https://github.com/anomalyco/rune", rev = "b96620364dcf91b9fa2b8835f2973c3e5469569a", default-features = false }
 rune-text = { git = "https://github.com/anomalyco/rune", rev = "b96620364dcf91b9fa2b8835f2973c3e5469569a", default-features = false }
