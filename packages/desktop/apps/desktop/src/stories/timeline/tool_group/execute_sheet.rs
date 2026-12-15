@@ -137,7 +137,8 @@ pub(super) fn execute_sheet_variant(s: &mut App, variant: usize) {
                         json!({ "code": "const toml = await tools.read({ path: \"/workspace/kiln/Cargo.toml\" });\nconst r = await tools.shell({ command: \"cargo publish --dry-run -p kiln-cache\", workdir: \"/workspace/kiln\" });\nreturn r.output;" }),
                         json!({ "error": true, "output": "Error: shell: command exited with code 101\n    error: failed to verify package tarball\n    at async <anonymous> (codemode.js:2:11)", "toolCalls": calls }),
                     )
-                }                10 => {
+                }
+                10 => {
                     let files = (0..400)
                         .map(|n| json!({ "path": format!("crates/kiln/src/phase_{n:03}.rs"), "head": format!("//! Phase {n}: the kiln's stage {n} of the compile, run once the previous stage's rows are warm.\nuse crate::cache::CanonArm;\n\npub fn run(arm: &CanonArm) -> usize {{ arm.rows({n}) }}") }))
                         .collect::<Vec<_>>();
@@ -147,8 +148,20 @@ pub(super) fn execute_sheet_variant(s: &mut App, variant: usize) {
                         json!({ "code": "const ls = await tools.shell({ command: \"ls crates/kiln/src\", workdir: \"/workspace/kiln\" });\nreturn Promise.all(ls.output.trim().split(\"\\n\").map(async (f) => ({ path: `crates/kiln/src/${f}`, head: (await Bun.file(`/workspace/kiln/crates/kiln/src/${f}`).text()).split(\"\\n\").slice(0, 4).join(\"\\n\") })));" }),
                         json!({ "output": serde_json::to_string(&files).unwrap_or_default(), "toolCalls": calls }),
                     )
-                }                _ => (
-                    ToolStatus::Running,
+                }
+                11 => {
+                    let log = (0..300)
+                        .map(|n| format!("[{:02}:{:02}:{:02}.{:03}] kiln::phase_{n:03} warm rows={} cold={} — recompiled crates/kiln/src/phase_{n:03}.rs because the previous stage's CanonArm rows changed shape (peak {:.2} GiB)", 9 + n / 3600, (n / 60) % 60, n % 60, (n * 7) % 1000, 32 + n * 3, n % 5, 1.2 + (n % 17) as f64 / 10.0))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let calls = json!([{ "tool": "shell", "status": "completed", "input": { "command": "kiln build --all --verbose", "workdir": "/workspace/kiln" } }]);
+                    (
+                        ToolStatus::Completed,
+                        json!({ "code": "const r = await tools.shell({ command: \"kiln build --all --verbose\", workdir: \"/workspace/kiln\" });\nreturn r.output;" }),
+                        json!({ "output": log, "toolCalls": calls }),
+                    )
+                }
+                _ => (                    ToolStatus::Running,
                     json!({ "code": "const check = await tools.shell({ command: \"./scripts/release.sh --verify-signatures\" });\nreturn { exitCode: check.exitCode, seconds: check.wallTimeSeconds };" }),
                     json!({}),
                 ),

@@ -219,6 +219,7 @@ const EXEC_SHEET_VARIANTS: &[(&str, usize)] = &[
     ("Logs only", 8),
     ("Failed call, Calls open", 9),
     ("Large array (virtualized)", 10),
+    ("Long text (virtualized)", 11),
 ];
 
 const EXEC_SHEET_KEYS: &[Trigger] = &[replay(|s, _| execute_sheet_variant(s, *s.fixture_run.variant))];
