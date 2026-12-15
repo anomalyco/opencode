@@ -711,7 +711,7 @@ fn run(host: &dyn Host, effect: Effect, id: &str, guest: &Weak<dyn Answers>, gen
         Effect::Stored => host.storage_changed(),
         Effect::Navigate(route) => host.navigate(id, &route),
         Effect::Fetch(request, fetch, mount) => {
-            reply_to(guest, host, request, mount, |host, reply| host.fetch(fetch, reply));
+            reply_to(guest, host, request, mount, |host, reply| host.fetch_response(fetch, fetch_reply(reply)));
         }
         // The host shows it only while its activation is live. What a setup that failed or a destroyed instance asked
         // for has none, and shows nowhere.
@@ -757,6 +757,26 @@ fn run(host: &dyn Host, effect: Effect, id: &str, guest: &Weak<dyn Answers>, gen
         Effect::Scroll(scroll) => scroll(),
         Effect::Input(effect) => effect(host),
     }
+}
+
+/// Only the JS pipe sends fetch effects. Wrap successful bodies too, so no server payload can be
+/// mistaken for an error. The outer Err still carries host failures and refusals.
+fn fetch_reply(reply: crate::Reply) -> crate::Reply<crate::FetchError> {
+    Box::new(move |result| {
+        let mut response = serde_json::Map::new();
+        match result {
+            Ok(body) => {
+                response.insert("Ok".into(), body);
+            }
+            Err(crate::FetchError { message, response: Some((status, body)) }) => {
+                response.insert("Err".into(), message.into());
+                response.insert("status".into(), status.into());
+                response.insert("body".into(), body);
+            }
+            Err(error) => return reply(Err(error.message)),
+        }
+        reply(Ok(serde_json::Value::Object(response)));
+    })
 }
 
 /// The commands `manifest` scopes to its route `name`.
