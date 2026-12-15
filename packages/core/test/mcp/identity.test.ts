@@ -258,4 +258,32 @@ describe("MCP identities", () => {
       expect(server.seen.initializations).toBe(initializations)
     }),
   )
+
+  it.live("retries a server waiting for sign-in when its identity changes", () =>
+    Effect.gen(function* () {
+      const server = yield* serve({ era: "modern" })
+      server.intercept((request) =>
+        request.headers.get("authorization") === "Bearer t1" ? undefined : new Response(null, { status: 401 }),
+      )
+      const servers = { jira: remote(server.url, { oauth: undefined, identity: "vault" }) }
+      const oidc = { type: "oidc", issuer: "https://sso.acme.test", client_id: "opencode" }
+      const place = yield* (yield* world).open({ identities: { vault: { ...oidc, name: "Old" } }, servers })
+      expect(yield* place.settled("jira")).toMatchObject({ error: expect.stringContaining("Sign in to Old") })
+
+      yield* place.configure({ identities: { vault: { ...oidc, name: "New" } }, servers })
+      expect(
+        yield* until(
+          "the rename",
+          place.status("jira"),
+          (status) => status?.status === "needs_auth" && status.error.includes("New"),
+        ),
+      ).toMatchObject({ error: expect.stringContaining("Sign in to New") })
+
+      // A command identity needs no sign-in, so the server connects with its token.
+      yield* place.configure({ identities: { vault: { type: "command", name: "New", command: token("t1") } }, servers })
+      expect(yield* until("the token", place.status("jira"), (status) => status?.status === "connected")).toEqual({
+        status: "connected",
+      })
+    }),
+  )
 })

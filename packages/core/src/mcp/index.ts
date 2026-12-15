@@ -1107,14 +1107,16 @@ export const layer = (options?: Options) =>
         if (entry.registration) yield* entry.registration.dispose
       })
 
-      // An identity's definition isn't part of the server's config. When it changes, only the sign-in the server offers
-      // is registered again: the connection reads the identity's token as it goes, so it stays up.
+      // An identity's definition isn't part of the server's config. When it changes, the sign-in the server offers is
+      // registered again. A connection reads the identity's token as it goes, so it stays up; only a server waiting for
+      // sign-in tries again, as the changed identity may now give it a token.
       const reregister = Effect.fnUntraced(function* (name: ServerName, entry: ServerEntry) {
         const previous = entry.integrationID
         if (entry.registration) yield* entry.registration.dispose
         entry.registration = undefined
         entry.integrationID = undefined
         yield* register(name, entry)
+        if (McpLifecycle.needsAuth(entry.phase)) return yield* restart(entry)
         if (entry.integrationID !== previous) yield* bus.publish(McpEvent.StatusChanged, { server: name })
       })
 
