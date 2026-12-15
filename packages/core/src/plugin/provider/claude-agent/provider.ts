@@ -81,8 +81,12 @@ export const register = Effect.fn("ClaudeProvider.register")(function* (
         }
         const context = state.context
         if (context) {
+          // The chat and the picker can use different IDs for the same model.
+          const resolved = next.models.find((model) => model.id === context.id)?.resolvedModel
           next.models = next.models.map((model) =>
-            model.id === context.id ? { ...model, contextWindow: context.window } : model,
+            model.id === context.id || (resolved !== undefined && model.resolvedModel === resolved)
+              ? { ...model, contextWindow: context.window }
+              : model,
           )
         }
         const unknown = next.models.filter(

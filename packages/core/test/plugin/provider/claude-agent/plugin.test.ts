@@ -327,11 +327,13 @@ describe("ClaudeAgentPlugin models", () => {
   it.live("refreshes stale context windows on chat start and model switch without another process", () =>
     Effect.gen(function* () {
       const store = yield* storage
-      const models = ["haiku", "sonnet"].map((id) => ({ id, name: id, efforts: [], contextWindow: 200_000 }))
+      const fable = { name: "Fable", efforts: [], resolvedModel: "claude-fable-5-1", contextWindow: 200_000 }
+      const sonnet = { id: "sonnet", name: "Sonnet", efforts: [], contextWindow: 200_000 }
+      const models = [{ ...fable, id: fable.resolvedModel }, { ...fable, id: "fable", hidden: true }, sonnet]
       yield* store.set("models", { models })
       yield* connect
       const startup = FakeClaude.expectStartup()
-      startup.reply.models = startup.reply.models.filter((model) => models.some((item) => item.id === model.value))
+      startup.reply.models = startup.reply.models.filter((model) => model.value === "fable" || model.value === "sonnet")
       const change = FakeClaude.replay("controls").find(
         (step) => step.type === "exchange" && step.input.request?.subtype === "set_model",
       )
@@ -346,7 +348,7 @@ describe("ClaudeAgentPlugin models", () => {
       const registry = yield* addPlugin(FakeIO.make({ claude, env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "400000" } }))
       const aisdk = yield* AISDK.Service
       const sdk = yield* aisdk.runSDK({
-        model: find(yield* claudeModels, "haiku"),
+        model: find(yield* claudeModels, "fable"),
         package: ClaudeProvider.PACKAGE,
         options: {},
       })
@@ -356,22 +358,26 @@ describe("ClaudeAgentPlugin models", () => {
         const result = yield* Effect.promise(() => model.doStream({ prompt, headers }))
         yield* Effect.promise(() => TestSessions.collect(result.stream))
       })
-      yield* send("haiku", TestSessions.prompt("Remember the marker COPPER-OTTER. Reply only with that marker."))
-      yield* eventually(claudeModels, (all) => find(all, "haiku").limit.context === 1_000_000)
+      yield* send("fable", TestSessions.prompt("Remember the marker COPPER-OTTER. Reply only with that marker."))
+      const started = yield* eventually(claudeModels, (all) => find(all, "fable").limit.context === 1_000_000)
 
       // Another project refreshed the saved list while this process was running.
       yield* store.set("models", {
-        models: [{ ...models[0], name: "Haiku updated", contextWindow: 1_000_000 }, models[1]],
+        models: models.map((model) =>
+          model.id === "sonnet" ? { ...model, name: "Sonnet updated" } : { ...model, contextWindow: 1_000_000 },
+        ),
       })
       yield* send("sonnet", TestSessions.followup())
       yield* registry.close()
       claude.check()
-      yield* eventually(
-        claudeModels,
-        (all) => all.length === 2 && all.every((model) => model.limit.context === 1_000_000),
-      )
+      expect(find(started, fable.resolvedModel).limit.context).toBe(1_000_000)
+      yield* eventually(claudeModels, (all) => find(all, "sonnet").limit.context === 1_000_000)
       expect(yield* store.get("models")).toMatchObject({
-        models: [{ name: "Haiku updated", contextWindow: 1_000_000 }, { contextWindow: 1_000_000 }],
+        models: [
+          { contextWindow: 1_000_000 },
+          { contextWindow: 1_000_000 },
+          { name: "Sonnet updated", contextWindow: 1_000_000 },
+        ],
       })
       expect(claude.runs).toHaveLength(1)
       expect(claude.runs[0]!.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBeUndefined()
