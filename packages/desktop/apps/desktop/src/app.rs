@@ -266,6 +266,7 @@ impl App {
         self.clear_header_launch();
         let arrived = self.route != Route::Home;
         if arrived {
+            self.discard_untouched_draft();
             *self.gestures.home_return_tab = self.current_tab();
         }
         self.close_settings();

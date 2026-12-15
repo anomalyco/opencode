@@ -369,39 +369,57 @@ impl App {
         for id in stale { self.dispose_empty_draft_state(id); }
     }
 
+    fn untouched_draft(&self, id: &str) -> bool {
+        let add = self.kernel.slots.untracked(&crate::add_menu::ADD_MENU);
+        !self.draft_has_content(id) && self.composer.text.is_empty() && !self.draft_creates()
+            && self.composer.pills().next().is_none() && self.composer_ext.attach.uploads.is_empty()
+            && !crate::session::composer::secrets::has_open_draft(self) && crate::session::composer::secrets::capture(self).is_empty()
+            && add.mode != session_view::composer::mode::Mode::Shell && !add.parked().any(|(key, _)| key == id)
+            && self.kernel.slots.untracked(&crate::queue::QUEUE_OPS).edit_any(id).is_none()
+    }
+
+    /// Tab layouts drop a blank draft on departure. Session lists already prune on creation.
+    pub(crate) fn discard_untouched_draft(&mut self) {
+        let Route::Draft(id) = rune::Tracked::untracked(&self.route) else { return };
+        if self.uses_drafts_section() { return; }
+        let Some(i) = self.tabs.iter().position(|t| t.is_draft() && t.id == *id && t.server == *crate::servers::runtime::active(self)) else { return };
+        if !self.untouched_draft(id) { return; }
+        let id = self.tabs.remove(i).id.clone();
+        // A cancelled cold open must not restore a tab that just went away.
+        if let Some(o) = self.opening.as_mut() && o.from == Route::Draft(id.clone()) { o.from = Route::Home; }
+        self.drop_shown_draft();
+        self.dispose_empty_draft_state(id);
+        self.save_tabs();
+    }
+
     pub(crate) fn new_draft_tab(&mut self, tx: &mut Tx) {
         *self.opening = None;
         self.open_draft_tab();
         crate::view::sidebar::rows::start_at_top(self, tx);
     }
 
-    /// Adds a "New session" draft tab in the last folder picked and shows it (`newDraft`).
-    ///
-    /// In session-list layouts (`uses_drafts_section`), where inactive empty drafts are omitted
-    /// from the sidebar, reuses an already-active empty draft on the active server and prunes stale
-    /// empty drafts so repeated "New session" clicks never accumulate hidden empty tabs.
+    /// Reuse a blank tab in the same folder. Session lists can retarget it and prune hidden drafts.
     pub(crate) fn open_draft_tab(&mut self) {
         self.clear_header_launch();
         let dir = (*self.default_dir).clone();
         let here = crate::servers::runtime::active(self).clone();
-        let reused = self.uses_drafts_section() && {
-            let current_empty = match &*self.route {
-                Route::Draft(id) if !self.draft_has_content(id) => {
-                    self.tabs.iter().find(|t| t.is_draft() && t.id == *id && t.server == here).map(|t| t.id.clone())
-                }
-                _ => None,
-            };
-            self.prune_empty_drafts(current_empty.as_deref());
-            if let Some(id) = current_empty.as_deref()
-                && let Some(tab) = self.tabs.iter_mut().find(|t| t.is_draft() && t.id == id)
-                && tab.directory != dir
-            {
-                tab.directory.clone_from(&dir);
-                self.forget_new_worktree();
-            }
-            current_empty.is_some()
+        let drafts_section = self.uses_drafts_section();
+        let reusable = |id: &str| if drafts_section { !self.draft_has_content(id) } else { self.untouched_draft(id) };
+        let current_empty = match &*self.route {
+            Route::Draft(id) if reusable(id) => self.tabs.iter()
+                .find(|t| t.is_draft() && t.id == *id && t.server == here && (drafts_section || t.directory == dir))
+                .map(|t| t.id.clone()),
+            _ => None,
         };
-        if !reused {
+        if drafts_section { self.prune_empty_drafts(current_empty.as_deref()); }
+        if let Some(id) = current_empty.as_deref()
+            && let Some(tab) = self.tabs.iter_mut().find(|t| t.is_draft() && t.id == id)
+            && tab.directory != dir
+        {
+            tab.directory.clone_from(&dir);
+            self.forget_new_worktree();
+        }
+        if current_empty.is_none() {
             let id = tabs::draft_id();
             self.tabs.push(Tab::draft(id.clone(), dir.clone()));
             *self.route = Route::Draft(id);
@@ -435,6 +453,7 @@ impl App {
         let Some(tab) = self.tab(key).cloned() else { return self.open_mode(key, mode, tx) };
         crate::tabs::strip_motion::cancel_user_close(self, &tab.uid());
         let changing = self.current_tab().as_deref() != Some(tab.uid().as_str());
+        if changing && (tab.is_draft() || tab.server != *crate::servers::runtime::active(self)) { self.discard_untouched_draft(); }
         // The window works against the tab's server from here on (`servers::runtime`); switching
         // servers already parks the outgoing server's `MediaStore`, so `open_mode` / draft reclaim
         // below runs once on the incoming server instead of duplicating `on_tab_switched`.
