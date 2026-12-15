@@ -324,11 +324,12 @@ fn file_card(p: &Pal, f: &FileComment, active: bool, wide: bool) -> El {
 }
 
 /// The icon of the source a quote came from (`source.icon`, an icon name of Desktop's). Ours
-/// knows the terminal's by name; a quote from the conversation, or from a source whose icon
-/// ours doesn't have, has none.
+/// knows the terminal's and file's by name; a quote from the conversation, or from a source whose
+/// icon ours doesn't have, has none.
 pub fn source_glyph(q: &Quote) -> Option<&'static Icon> {
     match q.source_icon() {
         Some("terminal") => Some(&rune_theme_opencode::icons::TERMINAL),
+        Some("file") => Some(&rune_theme_opencode::icons::FILE_DOCUMENT),
         _ => None,
     }
 }

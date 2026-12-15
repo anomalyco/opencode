@@ -18,10 +18,21 @@ pub const SETTLE: f64 = 0.15;
 /// Which texts a selection covers and where, to tell one selection from another (`Range`).
 pub type Ident = Vec<(String, Range<usize>)>;
 
+/// Where a quotable text selection came from.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Origin {
+    /// The session's conversation timeline (`scroll-{session}`).
+    #[default]
+    Timeline,
+    /// A rendered Markdown file in the Files pane (`scroll_key`, workspace path `path`).
+    MarkdownFile { path: String, scroll_key: String },
+}
+
 /// What the toolbar offers to quote (`ActiveQuote`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Offer {
     pub session: String,
+    pub origin: Origin,
     pub text: String,
     pub truncated: bool,
     pub backward: bool,
@@ -50,16 +61,24 @@ pub enum Toolbar {
     #[default]
     Idle,
     /// Pointer drag in progress; read once released.
-    Pressing,
+    Pressing(Origin),
     /// Selection waiting until `settle.due`.
-    Settling { settle: Settle, prior: Prior },
+    Settling { origin: Origin, settle: Settle, prior: Prior },
     /// Toolbar showing for `Offer`.
     Shown(Box<Offer>),
     /// Escape closed the toolbar over `Ident`.
-    Dismissed(Ident),
+    Dismissed { origin: Origin, ident: Ident },
 }
 
 impl Toolbar {
+    pub fn owner(&self) -> Option<&Origin> {
+        match self {
+            Self::Idle => None,
+            Self::Pressing(o) | Self::Settling { origin: o, .. } | Self::Dismissed { origin: o, .. } => Some(o),
+            Self::Shown(o) => Some(&o.origin),
+        }
+    }
+
     pub fn offer(&self) -> Option<&Offer> {
         match self {
             Self::Shown(o) | Self::Settling { prior: Prior::Shown(o), .. } => Some(o),
@@ -82,24 +101,24 @@ impl Toolbar {
     }
 
     pub fn is_dismissed(&self) -> bool {
-        matches!(self, Self::Dismissed(_) | Self::Settling { prior: Prior::Dismissed(_), .. })
+        matches!(self, Self::Dismissed { .. } | Self::Settling { prior: Prior::Dismissed(_), .. })
     }
 }
 
 pub enum Event<'a> {
-    /// The selection cleared; `dragging` is true only while a pointer drag is still active.
-    Cleared { dragging: bool },
-    /// Pointer drag started or updated.
-    Dragging,
-    /// Selection settled or updated while not dragging.
-    Changed { now: f64 },
+    /// The watched selection cleared; carries `Some(origin)` only when a drag is still active.
+    Cleared { dragging: Option<Origin> },
+    /// Pointer drag started/updated in `Origin`.
+    Dragging(Origin),
+    /// Selection settled or updated in `Origin` while not dragging.
+    Changed { origin: Origin, now: f64 },
     /// The settle timer came due (`settle.ready`).
     Due { now: f64 },
     /// The settled selection as read now (`quote.measured`).
     Read { offer: Option<Offer>, ident: &'a Ident },
     /// Escape (`escape`).
     Escape { ident: Option<Ident> },
-    /// The route, the composer's availability or a click took it away (`reset`).
+    /// The route, panel visibility, or a click took it away (`reset`).
     Reset,
 }
 
@@ -112,23 +131,23 @@ pub enum Effect {
 
 pub fn step(seq: &mut Seq, t: &mut Toolbar, event: Event<'_>) -> Effects<Effect> {
     match event {
-        Event::Cleared { dragging: true } | Event::Dragging => {
-            *t = Toolbar::Pressing;
+        Event::Cleared { dragging: Some(origin) } | Event::Dragging(origin) => {
+            *t = Toolbar::Pressing(origin);
             Effects::none()
         }
-        Event::Cleared { dragging: false } | Event::Reset => {
+        Event::Cleared { dragging: None } | Event::Reset => {
             *t = Toolbar::Idle;
             Effects::none()
         }
-        Event::Changed { now } => {
+        Event::Changed { origin, now } => {
             let prior = match std::mem::take(t) {
-                Toolbar::Shown(o) => Prior::Shown(o),
-                Toolbar::Settling { prior, .. } => prior,
-                Toolbar::Dismissed(ident) => Prior::Dismissed(ident),
-                Toolbar::Idle | Toolbar::Pressing => Prior::None,
+                Toolbar::Shown(o) if o.origin == origin => Prior::Shown(o),
+                Toolbar::Settling { origin: prev, prior, .. } if prev == origin => prior,
+                Toolbar::Dismissed { origin: prev, ident } if prev == origin => Prior::Dismissed(ident),
+                _ => Prior::None,
             };
             let settle = Settle { attempt: seq.next(), due: now + SETTLE };
-            *t = Toolbar::Settling { settle, prior };
+            *t = Toolbar::Settling { origin, settle, prior };
             Effects::one(Effect::WakeAt(settle.due))
         }
         Event::Due { now } => match t {
@@ -137,21 +156,21 @@ pub fn step(seq: &mut Seq, t: &mut Toolbar, event: Event<'_>) -> Effects<Effect>
         },
         Event::Read { offer, ident } => {
             match std::mem::take(t) {
-                Toolbar::Settling { prior: Prior::Dismissed(d), .. } if &d == ident => {
-                    *t = Toolbar::Dismissed(d);
+                Toolbar::Settling { origin, prior: Prior::Dismissed(d), .. } if &d == ident => {
+                    *t = Toolbar::Dismissed { origin, ident: d };
                 }
-                Toolbar::Dismissed(d) if &d == ident => {
-                    *t = Toolbar::Dismissed(d);
+                Toolbar::Dismissed { origin, ident: d } if &d == ident => {
+                    *t = Toolbar::Dismissed { origin, ident: d };
                 }
                 _ => *t = offer.map_or(Toolbar::Idle, |o| Toolbar::Shown(Box::new(o))),
             }
             Effects::none()
         }
         Event::Escape { ident } => {
-            if t.offer().is_none() {
+            let Some(origin) = t.offer().map(|o| o.origin.clone()) else {
                 return Effects::none();
-            }
-            *t = ident.map_or(Toolbar::Idle, Toolbar::Dismissed);
+            };
+            *t = ident.map_or(Toolbar::Idle, |ident| Toolbar::Dismissed { origin, ident });
             Effects::none()
         }
     }

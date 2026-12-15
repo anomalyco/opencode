@@ -65,8 +65,12 @@ fn place_toolbar(host: &dyn QuoteHost, m: ToolbarMeasure) -> Option<ToolbarPlace
     // Where the quoted lines stand from their first text, for an editor that replaces the bar.
     if let (Some(path), Some(origin)) = (m.first_path, m.first_origin.map(shell)) {
         let rel_rects = rects.iter().map(|r| [r[0] - origin[0], r[1] - origin[1], r[2], r[3]]).collect();
+        let bounds = match &offer.origin {
+            super::Origin::Timeline => comment::Bounds::Timeline(offer.session.clone()),
+            super::Origin::MarkdownFile { scroll_key, .. } => comment::Bounds::Element(scroll_key.clone()),
+        };
         *q.placed.borrow_mut() = Some(comment::Anchor {
-            bounds: comment::Bounds::Timeline(offer.session.clone()),
+            bounds,
             path,
             rects: rel_rects,
             short,
@@ -93,7 +97,10 @@ pub fn toolbar<H: QuoteHost + 'static>(s: &H, p: &Pal, cx: &mut Cx<H>) -> Option
     // The selection's boxes first, so a pass before the timeline's layout still re-runs when
     // they arrive.
     let rects = cx.selection_rects();
-    let view = cx.window_layout(&format!("scroll-{}", offer.session))?;
+    let view = match &offer.origin {
+        super::Origin::Timeline => cx.window_layout(&format!("scroll-{}", offer.session))?,
+        super::Origin::MarkdownFile { scroll_key, .. } => cx.window_layout(scroll_key)?,
+    };
     // Its own size, from the last layout. Unmeasured, it lays out unseen in the same pass the
     // selection's boxes first arrive in, so the next pass has both.
     let size = cx.layout_size("quote-toolbar").map(|[w, h]| (w, h));
@@ -108,7 +115,7 @@ pub fn toolbar<H: QuoteHost + 'static>(s: &H, p: &Pal, cx: &mut Cx<H>) -> Option
                 .iter()
                 .map(|(p, _)| p.as_str())
                 .chain(h.source.iter().map(rune::TextMark::path))
-                .filter_map(|p| anchor_key(p, &offer.session))
+                .filter_map(|p| anchor_key(p, &offer.session, &offer.origin))
                 .find_map(|key| cx.window_layout(&key).map(|origin| (key, origin)))
         })
         .unzip();
@@ -134,11 +141,18 @@ pub fn toolbar<H: QuoteHost + 'static>(s: &H, p: &Pal, cx: &mut Cx<H>) -> Option
 }
 
 /// The element the quoted lines are measured from, which moves with them: the timeline row the
-/// selected text lies in (`scroll-{session}/timeline/{row}`, a key path naming it alone).
+/// selected text lies in (`scroll-{session}/timeline/{row}`, a key path naming it alone), or a
+/// rendered Markdown file's pane-scoped row (`mdr-`) / document (`mdf-`) key.
 /// Its own last segment can't be: a table cell's or a code block's text is unkeyed (`…/c0/#0`),
 /// so nothing answered to it and the editor lost its place by the text, and a paragraph's
 /// `b0` names the first such block in any message.
-fn anchor_key(path: &str, session: &str) -> Option<String> {
+fn anchor_key(path: &str, session: &str, origin: &super::Origin) -> Option<String> {
+    if matches!(origin, super::Origin::MarkdownFile { .. }) {
+        return path
+            .rsplit('/')
+            .find(|s| (s.starts_with("mdr-") && !s.ends_with("-inner")) || s.starts_with("mdf-"))
+            .map(str::to_owned);
+    }
     let scroll = format!("scroll-{session}");
     let mut segments = path.split('/').skip_while(|s| *s != scroll);
     Some(match (segments.next(), segments.next(), segments.next()) {

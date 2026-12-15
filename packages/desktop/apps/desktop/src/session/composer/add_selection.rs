@@ -15,29 +15,42 @@ pub use opencode_runtime::ContextFile;
 
 impl App {
     /// The side panel's open file, its tab's session, and the lines selected in it (`activeFile`,
-    /// `file.selectedLines`).
+    /// `file.selectedLines`). Rendered Markdown has no line selection.
     fn selected_lines(&self) -> Option<(String, Option<(u32, u32)>)> {
         let (session, path) = self.active_file_tab()?;
         let path = path?;
-        let lines = self.kernel.slots.get(&crate::files::FILES).sessions.get(&session).and_then(|w| w.docs.get(&path)).and_then(|d| d.selection()).map(|s| s.ordered());
+        let ws = self.kernel.slots.get(&crate::files::FILES).sessions.get(&session);
+        if ws.is_some_and(|w| crate::files::markdown::is_markdown(&path) && crate::files::markdown::shows_rendered(w, &path)) {
+            return None;
+        }
+        let lines = ws.and_then(|w| w.docs.get(&path)).and_then(|d| d.selection()).map(|s| s.ordered());
         Some((path, lines))
     }
 
-    /// Desktop's `canAddSelectionContext`: a file is open with lines selected.
+    /// Desktop's `canAddSelectionContext`: a file is open with lines selected, or an active
+    /// rendered Markdown selection can be quoted into the composer.
     pub fn can_add_selection(&self) -> bool {
         self.selected_lines().is_some_and(|(_, lines)| lines.is_some())
+            || crate::quote::can_quote_active_markdown(self)
     }
 
     pub fn add_selection(&mut self, tx: &mut Tx) {
-        let Some((path, lines)) = self.selected_lines() else { return };
-        let Some((start, end)) = lines else {
-            return crate::status_toast::say(self, opencode_i18n::t!("toast.context.noLineSelection.title"), opencode_i18n::t!("toast.context.noLineSelection.description"));
-        };
-        let file = ContextFile { path, start, end };
-        // One card per file and range (`contextItemKey`).
-        if !self.composer_ext.attach.context.contains(&file) {
-            tx.follow_edge();
-            self.composer_ext.attach.context.push(file);
+        let selected = self.selected_lines();
+        // Active source tab line selection takes precedence over a secondary rendered Markdown pane.
+        if let Some((path, Some((start, end)))) = selected {
+            let file = ContextFile { path, start, end };
+            // One card per file and range (`contextItemKey`).
+            if !self.composer_ext.attach.context.contains(&file) {
+                tx.follow_edge();
+                self.composer_ext.attach.context.push(file);
+            }
+            return;
+        }
+        if crate::quote::quote_active_markdown(self, tx) {
+            return;
+        }
+        if selected.is_some() {
+            crate::status_toast::say(self, opencode_i18n::t!("toast.context.noLineSelection.title"), opencode_i18n::t!("toast.context.noLineSelection.description"));
         }
     }
 }
