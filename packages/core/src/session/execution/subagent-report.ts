@@ -3,6 +3,8 @@ export * as SubagentReport from "./subagent-report.js"
 import { Automation } from "@opencode/schema/automation"
 import { CodeModeAgents } from "../../codemode/agents.js"
 import { Cause, Effect, Result } from "effect"
+import { Flag } from "../../flag.js"
+import type { Instance } from "../../instance/service.js"
 import type { Job } from "../../job.js"
 import { SessionBackground } from "../background.js"
 import { SessionInbox } from "../inbox.js"
@@ -29,12 +31,32 @@ export type Deps = {
   readonly jobs: Job.Interface
   readonly inbox: Inbox
   readonly wake: (sessionID: SessionSchema.ID) => Effect.Effect<void>
-  readonly draining: Effect.Effect<ReadonlySet<SessionSchema.ID>>
+  /** Non-stopping active executions, including their settlement window. */
+  readonly active: Effect.Effect<ReadonlySet<SessionSchema.ID>>
+  /** Whether this process still owns an execution (including settlement) for the Session. */
+  readonly isActive: (sessionID: SessionSchema.ID) => Effect.Effect<boolean>
+  /** Resolves once this process owns no active execution for the Session. */
+  readonly awaitIdle?: (sessionID: SessionSchema.ID) => Effect.Effect<void>
   /** Location-provided flag predicate; omitted in tests defaults to false. */
   readonly subagentJoinEnabled?: (sessionID: SessionSchema.ID) => Effect.Effect<boolean>
   /** Pending promotable inbox prompts in a Session's subtree; omitted in tests defaults to empty. */
   readonly pending?: (sessionID: SessionSchema.ID) => Effect.Effect<ReadonlyArray<SessionBackground.PendingInbox>>
 }
+
+/** Resolves the subagent_join flag through the Session's Location. */
+export const subagentJoinEnabledFor = (
+  store: Pick<SessionStore.Interface, "get">,
+  instances: Pick<Instance.Interface, "provide">,
+) =>
+  Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
+    const session = yield* store.get(sessionID)
+    if (!session) return false
+    return yield* Flag.Service.use((flags) => Effect.succeed(flags.current().subagent_join.enabled)).pipe(
+      instances.provide(session),
+      Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.succeed(false)),
+      Effect.catchDefect(() => Effect.succeed(false)),
+    )
+  })
 
 /**
  * The single isolated branch point for failed-turn holding: today only a succeeded turn holds
@@ -69,14 +91,19 @@ export const make = (deps: Deps) => {
   const periods = new Map<SessionSchema.ID, Period>()
   const held = new Map<SessionSchema.ID, Held>()
   const finishing = new Set<SessionSchema.ID>()
+  const pendingRechecks = new Set<SessionSchema.ID>()
+  let settledVersion = 0
   const joinEnabled = (sessionID: SessionSchema.ID) =>
     deps.subagentJoinEnabled ? deps.subagentJoinEnabled(sessionID) : Effect.succeed(false)
   const pendingFor = (sessionID: SessionSchema.ID) =>
     deps.pending ? deps.pending(sessionID) : Effect.succeed([] as ReadonlyArray<SessionBackground.PendingInbox>)
   const blockingFor = (sessionID: SessionSchema.ID) =>
-    Effect.flatMap(deps.draining, (active) =>
-      SessionBackground.blocking(deps.jobs, deps.store, sessionID, active, pendingFor),
-    )
+    SessionBackground.blocking(sessionID, {
+      jobs: deps.jobs,
+      store: deps.store,
+      pending: pendingFor,
+      active: deps.active,
+    })
 
   const started = (sessionID: SessionSchema.ID, period: Period) => {
     periods.set(sessionID, period)
@@ -131,7 +158,11 @@ export const make = (deps: Deps) => {
     return false
   })
 
-  const deliverReport = Effect.fnUntraced(function* (report: Job.SubagentOutboxReport) {
+  const deliverReport = Effect.fnUntraced(function* (
+    report: Job.SubagentOutboxReport,
+    join: boolean,
+    wake: (sessionID: SessionSchema.ID) => Effect.Effect<void> = deps.wake,
+  ) {
     const parentID = report.recovery.parentSessionID
     if (
       !(yield* deps.store.get(parentID)) ||
@@ -141,73 +172,84 @@ export const make = (deps: Deps) => {
       yield* deps.jobs.completeBackground(report.notificationID)
       return
     }
-    const join = yield* joinEnabled(report.recovery.childSessionID)
-    const delivered = yield* SubagentCompletion.deliver(
-      {
-        synthetic: (notice) =>
-          deps.inbox.admit({
-            id: notice.id ?? report.notificationID,
-            sessionID: notice.sessionID,
-            item: {
-              type: "synthetic",
-              payload: SessionInbox.SyntheticPayload.make({
-                text: notice.text,
-                description: notice.description,
-                metadata: notice.metadata,
-              }),
-              delivery: "steer",
-            },
-          }),
-      },
-      deps.jobs,
-      report,
-      { join },
-    ).pipe(
-      Effect.as(true),
-      // Retain the outbox row: the conflict proves the notification ID is already
-      // owned elsewhere, so deleting it would lose the report without admitting anything.
-      Effect.catchTag("SessionInbox.LifecycleConflict", (conflict) =>
-        Effect.logWarning("Subagent report notification ID conflicted in parent inbox", {
-          childSessionID: report.recovery.childSessionID,
-          parentSessionID: parentID,
-          notificationID: report.notificationID,
-          conflict,
-        }).pipe(Effect.as(false)),
-      ),
-      // The parent may be deleted in the microsecond after the read above, which surfaces as a
-      // foreign-key defect from admission. Treat a missing parent as acknowledged work.
-      Effect.catchDefect((defect) =>
-        deps.store
-          .get(parentID)
-          .pipe(
+    const unhold = Effect.gen(function* () {
+      const info = yield* deps.jobs.get(report.recovery.childSessionID)
+      if (info?.status === "running") yield* deps.jobs.unhold(report.recovery.childSessionID)
+    })
+    yield* Effect.gen(function* () {
+      const delivered = yield* SubagentCompletion.deliver(
+        {
+          synthetic: (notice) =>
+            deps.inbox.admit({
+              id: notice.id ?? report.notificationID,
+              sessionID: notice.sessionID,
+              item: {
+                type: "synthetic",
+                payload: SessionInbox.SyntheticPayload.make({
+                  text: notice.text,
+                  description: notice.description,
+                  metadata: notice.metadata,
+                }),
+                delivery: "steer",
+              },
+            }),
+        },
+        deps.jobs,
+        report,
+        { join },
+      ).pipe(
+        Effect.as(true),
+        // Retain the outbox row: the conflict proves the notification ID is already
+        // owned elsewhere, so deleting it would lose the report without admitting anything.
+        Effect.catchTag("SessionInbox.LifecycleConflict", (conflict) =>
+          Effect.logWarning("Subagent report notification ID conflicted in parent inbox", {
+            childSessionID: report.recovery.childSessionID,
+            parentSessionID: parentID,
+            notificationID: report.notificationID,
+            conflict,
+          }).pipe(Effect.as(false)),
+        ),
+        // The parent may be deleted in the microsecond after the read above, which surfaces as a
+        // foreign-key defect from admission. Treat a missing parent as acknowledged work.
+        Effect.catchDefect((defect) =>
+          deps.store.get(parentID).pipe(
             Effect.flatMap((parent) =>
               parent === undefined
                 ? deps.jobs.completeBackground(report.notificationID).pipe(Effect.as(false))
                 : Effect.die(defect),
             ),
           ),
-      ),
-    )
-    if (!delivered) {
-      // Retained outbox row: release held work so it does not hang in this process.
-      const info = yield* deps.jobs.get(report.recovery.childSessionID)
-      if (info?.status === "running") yield* deps.jobs.unhold(report.recovery.childSessionID)
-      return
-    }
-    const parent = yield* deps.store.get(parentID)
-    if (parent && !parent.revert && !(yield* hasInactiveWorkerAncestor(parentID))) yield* deps.wake(parentID)
+        ),
+      )
+      if (!delivered) return
+      const parent = yield* deps.store.get(parentID)
+      if (parent && !parent.revert && !(yield* hasInactiveWorkerAncestor(parentID))) yield* wake(parentID)
+    }).pipe(Effect.ensuring(unhold))
   })
 
-  const finishHeld = Effect.fnUntraced(function* (sessionID: SessionSchema.ID, record: Held) {
-    if (finishing.has(sessionID)) return
+  const settleHeldReport = Effect.fnUntraced(function* (
+    sessionID: SessionSchema.ID,
+    record: Held,
+    options: {
+      readonly outcome: "held" | "cancelled"
+      readonly stopTree?: Effect.Effect<void>
+      readonly wake?: (sessionID: SessionSchema.ID) => Effect.Effect<void>
+    },
+  ) {
+    if (finishing.has(sessionID)) {
+      if (options.stopTree) yield* options.stopTree
+      return
+    }
     finishing.add(sessionID)
     yield* Effect.gen(function* () {
       const jobState = yield* deps.jobs.prepareSubagentReport(sessionID, record.boundGeneration)
+      if (options.stopTree) yield* options.stopTree
       const child = yield* deps.store.get(sessionID)
       const parent = child?.parentID ? yield* deps.store.get(child.parentID) : undefined
       if (
         !child?.parentID ||
         !parent ||
+        (options.outcome === "cancelled" && jobState.mode === "none") ||
         CodeModeAgents.isStopping(sessionID) ||
         (yield* hasInactiveWorkerAncestor(parent.id))
       ) {
@@ -218,7 +260,10 @@ export const make = (deps: Deps) => {
         }
         return
       }
-      const resolved = yield* resolveBody(sessionID, record.outcome, record.startedSeq, jobState.mode, true)
+      const resolved =
+        options.outcome === "cancelled"
+          ? ({ status: "cancelled" as const, body: "Subagent cancelled" } as const)
+          : yield* resolveBody(sessionID, record.outcome, record.startedSeq, jobState.mode, true)
       if (!resolved) {
         held.delete(sessionID)
         if (jobState.mode === "background") yield* deps.jobs.completeBackground(jobState.notificationID)
@@ -243,26 +288,61 @@ export const make = (deps: Deps) => {
       }
       yield* deps.jobs.recordSubagentReport(report)
       held.delete(sessionID)
-      yield* deliverReport(report)
+      yield* deliverReport(report, true, options.wake)
     }).pipe(Effect.ensuring(Effect.sync(() => void finishing.delete(sessionID))))
   })
 
-  const recheck = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
+  const finishHeld = Effect.fnUntraced(function* (
+    sessionID: SessionSchema.ID,
+    record: Held,
+    wake?: (sessionID: SessionSchema.ID) => Effect.Effect<void>,
+  ) {
+    yield* settleHeldReport(sessionID, record, { outcome: "held", ...(wake ? { wake } : {}) })
+  })
+
+  const recheck: (
+    sessionID: SessionSchema.ID,
+    wakeOverride?: (sessionID: SessionSchema.ID) => Effect.Effect<void>,
+  ) => Effect.Effect<void> = Effect.fnUntraced(function* (
+    sessionID: SessionSchema.ID,
+    wakeOverride?: (sessionID: SessionSchema.ID) => Effect.Effect<void>,
+  ) {
     const record = held.get(sessionID)
     if (!record) return
-    const active = yield* deps.draining
-    if (active.has(sessionID)) return
+    if (yield* deps.isActive(sessionID)) {
+      if (!deps.awaitIdle || pendingRechecks.has(sessionID)) return
+      pendingRechecks.add(sessionID)
+      yield* deps.awaitIdle(sessionID).pipe(
+        Effect.andThen(
+          Effect.suspend(() => {
+            pendingRechecks.delete(sessionID)
+            return recheck(sessionID, wakeOverride)
+          }),
+        ),
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.failCause(cause)
+            : Effect.logWarning("Failed to recheck held subagent report after settlement", {
+                sessionID,
+                cause,
+              }).pipe(Effect.asVoid),
+        ),
+        Effect.forkDetach({ startImmediately: true }),
+      )
+      return
+    }
     const pending = yield* pendingFor(sessionID)
     if (pending.length > 0) {
-      yield* deps.wake(sessionID)
+      yield* (wakeOverride ?? deps.wake)(sessionID)
       return
     }
     const blocking = yield* blockingFor(sessionID)
     if (blocking.length > 0) return
-    yield* finishHeld(sessionID, record)
+    yield* finishHeld(sessionID, record, wakeOverride)
   })
 
   const recheckAll = Effect.fn("SubagentReport.recheckAll")(function* () {
+    settledVersion++
     for (const sessionID of [...held.keys()]) {
       yield* recheck(sessionID).pipe(
         Effect.catchCause((cause) =>
@@ -274,9 +354,9 @@ export const make = (deps: Deps) => {
     }
   })
 
-  const restoreHeld = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
+  const restoreHeld = Effect.fnUntraced(function* (sessionID: SessionSchema.ID, afterSeq?: number) {
     if (held.has(sessionID)) return
-    held.set(sessionID, { startedSeq: undefined, boundGeneration: undefined, outcome: { type: "succeeded" } })
+    held.set(sessionID, { startedSeq: afterSeq, boundGeneration: undefined, outcome: { type: "succeeded" } })
   })
 
   const cancelIdle = Effect.fnUntraced(function* (
@@ -299,51 +379,7 @@ export const make = (deps: Deps) => {
       yield* stopTree
       return
     }
-    if (finishing.has(sessionID)) {
-      yield* stopTree
-      return
-    }
-    finishing.add(sessionID)
-    yield* Effect.gen(function* () {
-      const jobState = yield* deps.jobs.prepareSubagentReport(sessionID, record.boundGeneration)
-      const child = yield* deps.store.get(sessionID)
-      const parent = child?.parentID ? yield* deps.store.get(child.parentID) : undefined
-      if (
-        jobState.mode === "none" ||
-        !child?.parentID ||
-        !parent ||
-        CodeModeAgents.isStopping(sessionID) ||
-        (yield* hasInactiveWorkerAncestor(parent.id))
-      ) {
-        if (jobState.mode === "background") {
-          yield* deps.jobs.deleteBackgroundRow(jobState.notificationID)
-          yield* deps.jobs.completeBackground(jobState.notificationID)
-        }
-        return
-      }
-      const recovery =
-        jobState.mode === "background"
-          ? jobState.recovery
-          : {
-              kind: "subagent" as const,
-              parentSessionID: child.parentID,
-              childSessionID: child.id,
-              agent: child.agent ?? "subagent",
-              description: child.title ?? "Subagent",
-            }
-      const report: Job.SubagentOutboxReport = {
-        notificationID: jobState.mode === "background" ? jobState.notificationID : SessionMessage.ID.create(),
-        recovery: { ...recovery, outstanding: [] },
-        status: "cancelled",
-        error: "Subagent cancelled",
-        ...(jobState.mode === "background" ? { startedAt: jobState.startedAt } : {}),
-      }
-      yield* deps.jobs.recordSubagentReport(report)
-      yield* deliverReport(report)
-    }).pipe(Effect.ensuring(Effect.sync(() => void finishing.delete(sessionID))))
-    // Stop the child's tree after delivering the cancelled report: stopTree wipes the child's rows
-    // (including its own job record), which would otherwise make the report unclaimable.
-    yield* stopTree
+    yield* settleHeldReport(sessionID, record, { outcome: "cancelled", stopTree })
   })
 
   const prepare = Effect.fnUntraced(function* (sessionID: SessionSchema.ID, outcome: SettleOutcome) {
@@ -357,17 +393,59 @@ export const make = (deps: Deps) => {
       initial?.parentID !== undefined &&
       !Automation.isRunSession(sessionID) &&
       (marker === undefined || liveJob)
-    // joinEnabled acquires the Session's Location instance; root sessions and non-reporting
-    // children must not acquire it here or they can deadlock with a concurrent move probe.
-    const join = priorHeld !== undefined || reportEligible ? yield* joinEnabled(sessionID) : false
+    // joinEnabled acquires the Session's Location instance; root sessions, non-reporting
+    // children, and failed turns that will not hold skip it so a stuck Location cannot deadlock settlement.
+    const join =
+      priorHeld !== undefined ||
+      (reportEligible && (shouldHoldOutcome(outcome) || outcome.type === "failed"))
+        ? yield* joinEnabled(sessionID)
+        : false
     const holdEligible = join && shouldHoldOutcome(outcome) && reportEligible
     if (holdEligible) {
-      const blocking = yield* blockingFor(sessionID)
-      if (blocking.length > 0) {
-        const startedSeq = priorHeld ? priorHeld.startedSeq : period?.startedSeq
-        const boundGeneration = period?.boundGeneration ?? priorHeld?.boundGeneration
+      const startedSeq = priorHeld ? priorHeld.startedSeq : period?.startedSeq
+      const boundGeneration = period?.boundGeneration ?? priorHeld?.boundGeneration
+      let provisioned = false
+      let heldNow = false
+      while (true) {
+        const version = settledVersion
+        const blocking = yield* blockingFor(sessionID)
+        if (blocking.length === 0) {
+          held.delete(sessionID)
+          break
+        }
+        if (version !== settledVersion) continue
+        if (initial?.parentID === undefined) break
         held.set(sessionID, { startedSeq, boundGeneration, outcome })
-        yield* deps.jobs.hold(sessionID)
+        if (!provisioned) {
+          if (liveJob) {
+            yield* deps.jobs.hold(sessionID, startedSeq)
+          } else {
+            const recovery = {
+              kind: "subagent" as const,
+              parentSessionID: initial.parentID,
+              childSessionID: sessionID,
+              agent: initial.agent ?? "subagent",
+              description: initial.title ?? "Subagent",
+              ...(startedSeq === undefined ? {} : { afterSeq: startedSeq }),
+            }
+            yield* deps.jobs.start({
+              id: sessionID,
+              type: "subagent",
+              title: recovery.description,
+              recovery,
+              background: true,
+              held: true,
+              run: deps.jobs.awaitHeld(sessionID).pipe(Effect.as("")),
+            })
+          }
+          provisioned = true
+        }
+        if (version === settledVersion) {
+          heldNow = true
+          break
+        }
+      }
+      if (heldNow) {
         return {
           mode: liveJob ? ("background" as const) : ("none" as const),
           commit: () => deps.store.release(sessionID, period?.startedSeq),
@@ -395,7 +473,7 @@ export const make = (deps: Deps) => {
     // Under subagent_join the report lists nothing: never build or store an outstanding list.
     const running =
       !join && initial?.parentID
-        ? yield* SessionBackground.outstanding(deps.jobs, deps.store, sessionID, yield* deps.draining)
+        ? yield* SessionBackground.outstanding(deps.jobs, deps.store, sessionID, yield* deps.active)
         : []
 
     const box: { postCommit: PostCommit } = { postCommit: { type: "none" } }
@@ -448,7 +526,7 @@ export const make = (deps: Deps) => {
         const current = box.postCommit
         if (current.type === "none") return Effect.void
         if (current.type === "cleanup") return deps.jobs.completeBackground(current.notificationID)
-        return deliverReport(current.report)
+        return deliverReport(current.report, join)
       }),
     )
 

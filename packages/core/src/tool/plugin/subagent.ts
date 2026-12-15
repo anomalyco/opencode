@@ -23,7 +23,7 @@ export const backgroundResult = (sessionID: SessionSchema.ID, wait: boolean, joi
   status: "running" as const,
   output: [
     join
-      ? `The subagent is working in the background (sessionID: ${sessionID}). You will receive a single <background-result kind="subagent"> message when the child and the work it owns finish.`
+      ? `The subagent is working in the background (sessionID: ${sessionID}). You will receive a <background-result kind="subagent"> message when the child and any non-persistent work it started finish, and again if later work wakes it.`
       : `The subagent is working in the background (sessionID: ${sessionID}). You will receive a <background-result kind="subagent"> message when it goes idle, and again after each later round of work.`,
     "DO NOT sleep, poll, proactively check on its progress, or duplicate this subagent's work.",
     wait
@@ -58,7 +58,7 @@ export const description = (wait: boolean, join = false) =>
   [
     "Spawns an agent in a child session to work on the specified task.",
     join
-      ? 'Subagents always run in the background: the call returns immediately with a sessionID, and you receive a single `<background-result kind="subagent">` message when the child and the work it owns finish.'
+      ? 'Subagents always run in the background: the call returns immediately with a sessionID, and you receive a `<background-result kind="subagent">` message when the child and any non-persistent work it started finish, and again if later work wakes it.'
       : 'Subagents always run in the background: the call returns immediately with a sessionID, and you receive a `<background-result kind="subagent">` message each time the child goes idle, including after later work.',
     wait
       ? "Keep working on non-overlapping tasks, or call `wait` when you have nothing else to do. Do not sleep, poll, or proactively check on the child's progress."

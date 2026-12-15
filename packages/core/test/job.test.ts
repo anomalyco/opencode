@@ -1153,7 +1153,7 @@ describe("Job quiescence helpers", () => {
       if (!job.notificationID) return yield* Effect.die("background marker missing")
       const acknowledged = yield* jobs.acknowledged(job.id)
       expect(acknowledged).toBeDefined()
-      expect(yield* jobs.unacknowledgedBackground).toEqual([recovery])
+      expect(yield* jobs.unacknowledgedBackground).toEqual([{ id: job.id, recovery }])
       yield* jobs.completeBackground(job.notificationID)
       expect(yield* Deferred.isDone(acknowledged!)).toBe(true)
       expect(yield* jobs.unacknowledgedBackground).toEqual([])

@@ -4,7 +4,6 @@ import { Cause, Clock, Context, Effect, Exit, Layer } from "effect"
 import { Bus } from "../bus.js"
 import { CodeModeJob } from "../codemode/job.js"
 import { Database } from "../database/database.js"
-import { Flag } from "../flag.js"
 import { Job } from "../job.js"
 import { Instance } from "../instance/service.js"
 import { SessionBackground } from "./background.js"
@@ -50,9 +49,12 @@ export interface Interface {
   /** Resolves once this process owns no active execution for the Session. Returns immediately when idle and never starts work. */
   readonly awaitIdle: (sessionID: SessionSchema.ID) => Effect.Effect<void>
   /** Rechecks a held subagent report after blocking work settles or is cancelled. */
-  readonly recheckSubagent?: (sessionID: SessionSchema.ID) => Effect.Effect<void>
+  readonly recheckSubagent?: (
+    sessionID: SessionSchema.ID,
+    wake?: (sessionID: SessionSchema.ID) => Effect.Effect<void>,
+  ) => Effect.Effect<void>
   /** Restores held-report bookkeeping for a rehydrated unclaimed subagent row after restart. */
-  readonly restoreHeldSubagent?: (sessionID: SessionSchema.ID) => Effect.Effect<void>
+  readonly restoreHeldSubagent?: (sessionID: SessionSchema.ID, afterSeq?: number) => Effect.Effect<void>
   /** Stops a cancelled idle held subagent's tree and optionally delivers its cancelled report. */
   readonly cancelIdleSubagent?: (
     sessionID: SessionSchema.ID,
@@ -115,22 +117,21 @@ export const layer = Layer.effect(
       jobs,
       inbox,
       wake,
-      draining: Effect.suspend<ReadonlySet<SessionSchema.ID>, never, never>(() =>
-        holder.coordinator ? holder.coordinator.draining : Effect.succeed(new Set<SessionSchema.ID>()),
+      active: Effect.suspend<ReadonlySet<SessionSchema.ID>, never, never>(() =>
+        holder.coordinator ? holder.coordinator.activeNonStopping : Effect.succeed(new Set<SessionSchema.ID>()),
       ),
+      isActive: (sessionID) =>
+        Effect.suspend<boolean, never, never>(() =>
+          holder.coordinator ? holder.coordinator.isActive(sessionID) : Effect.succeed(false),
+        ),
+      awaitIdle: (sessionID) =>
+        Effect.suspend<void, never, never>(() =>
+          holder.coordinator ? holder.coordinator.awaitIdle(sessionID) : Effect.void,
+        ),
       // SessionExecution is Global-scoped while Flag.Service is Location-scoped; resolve the predicate
       // through the Session's Location. Tests without a Flag location default to the flag off.
-      subagentJoinEnabled: (sessionID) =>
-        Effect.gen(function* () {
-          const session = yield* store.get(sessionID)
-          if (!session) return false
-          return yield* Flag.Service.use((flags) => Effect.succeed(flags.current().subagent_join.enabled)).pipe(
-            instances.provide(session),
-            Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.succeed(false)),
-            Effect.catchDefect(() => Effect.succeed(false)),
-          )
-        }),
-      pending: (sessionID) => SessionBackground.pendingInbox(db, sessionID),
+      subagentJoinEnabled: SubagentReport.subagentJoinEnabledFor(store, instances),
+      pending: (sessionID) => SessionBackground.pendingInbox(db, store, sessionID),
     })
     yield* Effect.acquireRelease(
       jobs.onSettled(() => subagentReport.recheckAll()),
@@ -269,15 +270,15 @@ export const layer = Layer.effect(
       resume: coordinator.run,
       wake: coordinator.wake,
       awaitIdle: coordinator.awaitIdle,
-      recheckSubagent: (sessionID) =>
-        subagentReport.recheck(sessionID).pipe(
+      recheckSubagent: (sessionID, wake) =>
+        subagentReport.recheck(sessionID, wake).pipe(
           Effect.catchCause((cause) =>
             Cause.hasInterruptsOnly(cause)
               ? Effect.failCause(cause)
               : Effect.logWarning("Failed to recheck held subagent", { sessionID, cause }).pipe(Effect.asVoid),
           ),
         ),
-      restoreHeldSubagent: subagentReport.restoreHeld,
+      restoreHeldSubagent: (sessionID, afterSeq) => subagentReport.restoreHeld(sessionID, afterSeq),
       cancelIdleSubagent: (sessionID, stop, options) =>
         subagentReport.cancelIdle(sessionID, stop, options.report).pipe(
           Effect.catchCause((cause) =>

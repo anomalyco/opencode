@@ -85,11 +85,14 @@ describe("subagent_join held subagent restart recovery", () => {
         SessionRunner.Service,
         SessionRunner.Service.of({
           drain: (input) =>
-            Effect.sync(() => void drains.push(input.sessionID)).pipe(
-              Effect.andThen(drain(input)),
-              Effect.provideService(SessionInbox.Service, inbox),
-              Effect.as(SessionRunner.DrainResult.Complete()),
-            ),
+            Effect.gen(function* () {
+              drains.push(input.sessionID)
+              // Promote pending inbox rows like the real runner boundary does, so restart wake
+              // tests consume notices instead of re-holding the child on its own inbox row.
+              yield* inbox.promote(input.sessionID, "input").pipe(Effect.asVoid)
+              yield* drain(input)
+              return SessionRunner.DrainResult.Complete()
+            }).pipe(Effect.provideService(SessionInbox.Service, inbox)),
         }),
       )
       const locations = Layer.effect(
@@ -150,14 +153,20 @@ describe("subagent_join held subagent restart recovery", () => {
       const context = yield* buildRestart(scope, () => Effect.void, drains)
       const restart = Context.get(context, SessionRestart.Service)
       const execution = Context.get(context, SessionExecution.Service)
+      const store = yield* SessionStore.Service
       yield* restart.resumeSuspendedSessions
       yield* execution.awaitIdle(parent)
 
       expect(drains).not.toContain(child)
-      const reports = yield* SessionInbox.list(database.db, parent)
-      expect(reports).toHaveLength(1)
-      expect(reports[0]?.id).toBe(notificationID)
-      const body = reportText(reports[0])
+      // The rehydrated report wakes the parent and its drain promotes the notice into a message.
+      expect(yield* SessionInbox.list(database.db, parent)).toEqual([])
+      const messages = (yield* store.messages({ sessionID: parent, order: "asc" })).filter(
+        (message) => message.type === "synthetic",
+      )
+      expect(messages).toHaveLength(1)
+      expect(messages[0]?.id).toBe(notificationID)
+      expect(messages[0]?.type).toBe("synthetic")
+      const body = messageText(messages[0])
       expect(body).toContain('state="completed"')
       expect(body).toContain("Held answer")
       expect(body).not.toContain("Background work still running:")
@@ -194,18 +203,80 @@ describe("subagent_join held subagent restart recovery", () => {
       const drains: SessionID[] = []
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
-      const context = yield* buildRestart(scope, () => Effect.void, drains)
+      const context = yield* buildRestart(
+        scope,
+        ({ sessionID: id }) =>
+          id === child
+            ? Effect.gen(function* () {
+                const seq = yield* Bus.latestSequence(database.db, child)
+                yield* seedAssistant(database, child, seq + 1, "Woken answer")
+              })
+            : Effect.void,
+        drains,
+      )
       const restart = Context.get(context, SessionRestart.Service)
       const execution = Context.get(context, SessionExecution.Service)
+      const store = yield* SessionStore.Service
       yield* restart.resumeSuspendedSessions
       yield* execution.awaitIdle(child)
+      yield* execution.awaitIdle(parent)
 
       expect(drains).toContain(child)
       expect(yield* SessionInbox.list(database.db, parent)).toEqual([])
-      const rows = yield* jobRows(database, child)
-      expect(rows).toHaveLength(1)
-      expect(rows[0]).toMatchObject({ notification_id: notificationID, status: "running" })
+      const messages = (yield* store.messages({ sessionID: parent, order: "asc" })).filter(
+        (message) => message.type === "synthetic",
+      )
+      expect(messages).toHaveLength(1)
+      const body = messageText(messages[0])
+      expect(body).toContain('state="completed"')
+      expect(body).toContain("Woken answer")
+      expect(body).not.toContain("Held answer")
+      expect(yield* jobRows(database, child)).toEqual([])
       expect(yield* claimValue(database, child)).toBeNull()
+    }),
+  )
+
+  it.effect("preserves a reused subagent's afterSeq cursor across restart so earlier rounds are not repeated", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const parent = sessionID("ses_restart_cursor_parent")
+      const child = sessionID("ses_restart_cursor_child")
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [child], { parent_id: parent, agent: "explore", title: "Reused held" })
+      yield* seedAssistant(database, child, 1, "First delegation answer")
+      yield* seedAssistant(database, child, 3, "Second delegation answer")
+      const notificationID = SessionMessage.ID.create()
+      yield* seedSubagentRow(database, {
+        parent,
+        child,
+        notificationID,
+        status: "running",
+        description: "Reused held",
+        timeCreated: 2,
+        afterSeq: 2,
+      })
+
+      const drains: SessionID[] = []
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const context = yield* buildRestart(scope, () => Effect.void, drains)
+      const restart = Context.get(context, SessionRestart.Service)
+      const execution = Context.get(context, SessionExecution.Service)
+      const store = yield* SessionStore.Service
+      yield* restart.resumeSuspendedSessions
+      yield* execution.awaitIdle(child)
+      yield* execution.awaitIdle(parent)
+
+      expect(drains).not.toContain(child)
+      const messages = (yield* store.messages({ sessionID: parent, order: "asc" })).filter(
+        (message) => message.type === "synthetic",
+      )
+      expect(messages).toHaveLength(1)
+      expect(messages[0]?.id).toBe(notificationID)
+      const body = messageText(messages[0])
+      expect(body).toContain("Second delegation answer")
+      expect(body).not.toContain("First delegation answer")
+      expect(yield* jobRows(database, child)).toEqual([])
     }),
   )
 
@@ -245,19 +316,25 @@ describe("subagent_join held subagent restart recovery", () => {
       const context = yield* buildRestart(scope, () => Effect.void, drains)
       const restart = Context.get(context, SessionRestart.Service)
       const execution = Context.get(context, SessionExecution.Service)
+      const store = yield* SessionStore.Service
       yield* restart.resumeSuspendedSessions
       yield* execution.awaitIdle(child)
+      yield* execution.awaitIdle(parent)
 
-      // The grandchild reported to the child; the child stays held with its original row, not duplicated.
-      const parentReports = yield* SessionInbox.list(database.db, parent)
-      expect(parentReports).toEqual([])
-      const childInbox = yield* SessionInbox.list(database.db, child)
-      expect(childInbox).toHaveLength(1)
-      expect(reportText(childInbox[0])).toContain("Grandchild answer")
+      // The grandchild reported to the child; the child consumed the notice, then unheld its
+      // original row and reported once to the parent without duplicating job rows.
+      expect(yield* SessionInbox.list(database.db, child)).toEqual([])
+      const childMessages = yield* store.messages({ sessionID: child, order: "asc" })
+      expect(childMessages.some((message) => messageText(message).includes("Grandchild answer"))).toBe(true)
+      expect(yield* SessionInbox.list(database.db, parent)).toEqual([])
+      const parentMessages = (yield* store.messages({ sessionID: parent, order: "asc" })).filter(
+        (message) => message.type === "synthetic",
+      )
+      expect(parentMessages).toHaveLength(1)
+      expect(parentMessages[0]?.id).toBe(childNotification)
+      expect(messageText(parentMessages[0])).toContain("Ancestor answer")
       expect(drains).toContain(child)
-      const rows = yield* jobRows(database, child)
-      expect(rows).toHaveLength(1)
-      expect(rows[0]).toMatchObject({ notification_id: childNotification, status: "running" })
+      expect(yield* jobRows(database, child)).toEqual([])
       expect(yield* jobRows(database, grandchild)).toEqual([])
     }),
   )
@@ -332,6 +409,7 @@ function seedSubagentRow(
     readonly status: "running" | "completed" | "error" | "cancelled"
     readonly description: string
     readonly timeCreated: number
+    readonly afterSeq?: number
   },
 ) {
   return database.db
@@ -352,6 +430,7 @@ function seedSubagentRow(
         childSessionID: input.child,
         agent: "explore",
         description: input.description,
+        ...(input.afterSeq === undefined ? {} : { afterSeq: input.afterSeq }),
       },
       time_created: input.timeCreated,
       time_updated: input.timeCreated,
@@ -376,7 +455,6 @@ function claimValue(database: Database.Service["Service"], sessionID: SessionID)
     )
 }
 
-function reportText(item: SessionInbox.Info | undefined) {
-  if (item?.type !== "synthetic") return ""
-  return item.payload.text
+function messageText(message: SessionMessage.Info | undefined) {
+  return message?.type === "synthetic" ? message.text : ""
 }
