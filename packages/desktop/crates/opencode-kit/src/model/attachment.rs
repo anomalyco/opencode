@@ -104,13 +104,8 @@ pub(super) fn parse_attachments(list: &Value) -> Vec<Attachment> {
 /// Parses a user message's `files[]`, deduplicating repeated entries emitted when the same inline
 /// media attachment is `@`-mentioned multiple times (`deduplicateAttached`,
 /// `packages/session-ui/src/components/message-file.ts`, `opencode#68157`).
-pub fn parse_user_attachments(list: &Value) -> Vec<Attachment> {
-    user_attachments(list).0
-}
-
-// Keep the UTF-16 start of each mention tied to its attachment, even when labels
-// are disambiguated or a project file has the same name.
-fn user_attachments(list: &Value) -> (Vec<Attachment>, Vec<(usize, usize)>) {
+/// Keep each mention's UTF-16 start tied to its attachment even if names collide.
+pub(super) fn parse_user_attachments(list: &Value) -> (Vec<Attachment>, Vec<(usize, usize)>) {
     let mut seen = HashMap::new();
     let mut mentions = Vec::new();
     let mut out = Vec::new();
@@ -300,7 +295,7 @@ pub fn set_user_files(id: &str, files: Vec<Attachment>) {
 }
 
 pub(super) fn record_user_files(id: &str, list: &Value) {
-    let (files, mentions) = user_attachments(list);
+    let (files, mentions) = parse_user_attachments(list);
     if !files.is_empty() {
         store_user_files(id, files, mentions);
     }
@@ -315,7 +310,7 @@ pub fn user_file_mentions(id: &str) -> HashMap<usize, String> {
     }).collect()
 }
 
-fn store_user_files(id: &str, files: Vec<Attachment>, mentions: Vec<(usize, usize)>) {
+pub(super) fn store_user_files(id: &str, files: Vec<Attachment>, mentions: Vec<(usize, usize)>) {
     let mut store = user_file_store().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     // A cached page and its refresh describe the same immutable prompt. Preserve the bytes'
     // identity so clients can keep already-decoded images while the refresh is parsed, and clear
