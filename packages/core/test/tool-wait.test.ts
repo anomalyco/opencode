@@ -21,6 +21,7 @@ import { WaitTool } from "@opencode/core/tool/plugin/wait"
 import { ToolOutput } from "@opencode/core/tool-output"
 import { SessionEvent } from "@opencode/schema/session-event"
 import { ID } from "@opencode/schema/shell"
+import { ShellPersistent } from "@opencode/schema/shell-persistent"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
 import { DateTime, Deferred, Effect, Fiber, Layer, Scope } from "effect"
@@ -723,7 +724,7 @@ describe("WaitTool", () => {
 
 describe("ShellTool.notify persistent shells", () => {
   const env = makeEnv("")
-  const reattachShell = (sessionID: Session.ID, persistent?: boolean) =>
+  const reattachShell = (sessionID: Session.ID, marked = false) =>
     Effect.gen(function* () {
       const jobs = yield* Job.Service
       const real = yield* Session.Service
@@ -742,7 +743,7 @@ describe("ShellTool.notify persistent shells", () => {
         shell: "sh",
         cwd: "/project",
         file: "/project/serve.log",
-        metadata: {},
+        metadata: marked ? ShellPersistent.marked : {},
         time: { started: 0, completed: 1 },
         exit: 0,
       }
@@ -757,18 +758,11 @@ describe("ShellTool.notify persistent shells", () => {
           }),
         ),
       )
-      yield* ShellTool.reattach({
-        shell,
-        jobs,
-        sessions,
-        sessionID,
-        info,
-        ...(persistent === undefined ? {} : { persistent }),
-      })
+      yield* ShellTool.reattach({ shell, jobs, sessions, sessionID, info })
       return recorded
     })
 
-  env.it.live("does not wake an already-reported subagent, but still wakes a main session or live subagent", () =>
+  env.it.live("a reattached persistent shell does not wake an already-reported subagent, but wakes a main session or live subagent", () =>
     Effect.gen(function* () {
       const sessions = yield* Session.Service
       const jobs = yield* Job.Service
@@ -780,7 +774,8 @@ describe("ShellTool.notify persistent shells", () => {
       const child = yield* sessions.create({ parentID: parent.id, title: "notify-child" })
 
       const reported = yield* reattachShell(child.id, true)
-      expect(reported).toMatchObject([{ sessionID: child.id, resume: false }])
+      expect(reported).toEqual([])
+      expect(yield* jobs.pendingBackground).toEqual([])
 
       const unchanged = yield* reattachShell(child.id)
       expect(unchanged).toMatchObject([{ sessionID: child.id }])

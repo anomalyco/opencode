@@ -74,6 +74,7 @@ import { tmpdir, tmpdirScoped, withTempDir } from "./fixture/tmpdir"
 import { tempGlobalLayer } from "./fixture/global"
 import { offlineModels } from "./fixture/models"
 import { testEffect } from "./lib/effect"
+import { waitUntil } from "./lib/eventually"
 import { permissionLayer } from "./lib/permission"
 import { Expected } from "./lib/session-message"
 import { toolIdentity, executeTool, noToolCalls, registerToolPlugin, toolDefinitions } from "./lib/tool"
@@ -227,6 +228,9 @@ const noCodeModeTimeoutIt = testEffect(shellLayer.pipe(Layer.provide(Layer.succe
 const subagentJoinIt = testEffect(shellLayer.pipe(Layer.provide(Layer.succeed(Flag.Overrides, "subagent_join"))))
 const subagentJoinCodeModeIt = testEffect(
   shellLayer.pipe(Layer.provide(Layer.succeed(Flag.Overrides, "full_codemode,subagent_join,codemode_shell_timeout"))),
+)
+const subagentJoinCodeModeNoTimeoutIt = testEffect(
+  shellLayer.pipe(Layer.provide(Layer.succeed(Flag.Overrides, "full_codemode,subagent_join"))),
 )
 // On the real process daemon (when its binary is compatible; otherwise this falls back to spawning).
 const daemonIt = testEffect(
@@ -393,7 +397,7 @@ const runQuietShells = (shell: Shell.Interface) =>
 const durableShell = (
   info: Info,
   context: Context,
-  counters: { starts: number; cancels: number; started: Deferred.Deferred<string>; data?: unknown },
+  counters: { starts: number; cancels: number; started: Deferred.Deferred<string> },
 ) => {
   const durable = durablePhases(info.execute)
   if (durable === undefined) throw new Error("shell is not registered as a durable tool")
@@ -406,7 +410,6 @@ const durableShell = (
         Effect.gen(function* () {
           counters.starts += 1
           const data = yield* durable.start(input, context)
-          counters.data = data
           yield* Deferred.succeed(counters.started, (data as { shellID: string }).shellID)
           return data
         }),
@@ -2597,6 +2600,29 @@ describe("ShellTool", () => {
       })
     })
 
+  subagentJoinIt.live("rejects a persistent shell started inside an automation without starting it", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const result = yield* runAutomationCode(
+            registry,
+            `try { await tools.shell({ command: ${JSON.stringify(idleCommand)}, persistent: true }); return "finished" }
+             catch (error) { return error.message }`,
+          )
+          expect(result).toMatchObject({ ok: true })
+          expect(String(result.ok ? result.value : result.error)).toContain(
+            "Persistent shells cannot be started inside automations.",
+          )
+          const shell = yield* Shell.Service
+          expect(yield* shell.list()).toEqual([])
+          const jobs = yield* Job.Service
+          expect(yield* jobs.backgroundJobs).toEqual([])
+        }),
+      )
+    }),
+  )
+
   it.live("stops an automation's command at its timeout and fails the call", () =>
     withTempDir((tmp) => {
       reset()
@@ -4057,6 +4083,272 @@ describe("ShellTool persistent shells", () => {
         )
       }),
     { timeout: 15_000 },
+  )
+
+  subagentJoinCodeModeIt.live("returns a persistent Code Mode handle when timeout is omitted under codemode_shell_timeout", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const info = (yield* registry.list()).find((tool) => tool.id === "shell")!
+          const context: Context = {
+            sessionID,
+            ...toolIdentity,
+            id: CallID.make("call-persistent-codemode-omitted"),
+            progress: () => Effect.void,
+            tool: noToolCalls,
+            codemode: true,
+          }
+          const phases = durablePhases(info.execute)!
+          const data = yield* phases.start({ command: idleCommand, persistent: true }, context)
+          expect(data).toMatchObject({ timeout: 0, background: true, persistent: true })
+          const shellID = String((data as { shellID: string }).shellID)
+          const settled = yield* phases.wait(data, context)
+          expect(settled.output).toMatchObject({
+            shellID,
+            pid: expect.any(Number),
+            fullOutputPath: expect.any(String),
+          })
+          const shell = yield* Shell.Service
+          const jobs = yield* Job.Service
+          expect((yield* shell.get(ID.make(shellID))).status).toBe("running")
+          yield* jobs.cancel(shellID, { quiet: true })
+          yield* shell.stop(ID.make(shellID), "killed").pipe(Effect.ignore)
+        }),
+      )
+    }),
+  )
+
+  subagentJoinCodeModeNoTimeoutIt.live(
+    "runs persistent and non-persistent Code Mode shells with codemode_shell_timeout off and subagent_join on",
+    () =>
+      withTempDir((tmp) => {
+        reset()
+        return withSession(tmp.path, (registry) =>
+          Effect.gen(function* () {
+            const snapshot = yield* registry.snapshot()
+            const pinned = CodeModeCatalog.build(snapshot.codeModeCatalog!).blocks.filter(
+              (block) => block._tag === "tool",
+            )
+            expect(pinned.map(CodeModeCatalog.key)).toEqual(["tool:shell"])
+            expect(pinned[0]!.text).toContain("persistent?:")
+            expect(pinned[0]!.text).not.toContain("timeout?:")
+            expect(pinned[0]!.text).not.toContain("background?:")
+
+            const persistent = yield* runScript(registry, "call-join-no-timeout-persistent", {
+              code: `return await tools.shell(${JSON.stringify({ command: idleCommand, persistent: true })})`,
+            })
+            expect(persistent.status).toBe("completed")
+            const parsed = JSON.parse(persistent.output.output)
+            expect(parsed.shellID).toMatch(/^sh_/)
+            expect(parsed).toMatchObject({ pid: expect.any(Number), fullOutputPath: expect.any(String), truncated: false })
+            const shellID = String(parsed.shellID)
+            const jobs = yield* Job.Service
+            const shell = yield* Shell.Service
+            expect((yield* shell.get(ID.make(shellID))).status).toBe("running")
+            yield* jobs.cancel(shellID, { quiet: true })
+            yield* shell.stop(ID.make(shellID), "killed").pipe(Effect.ignore)
+
+            for (const [id, input] of [
+              ["call-join-no-timeout-plain", { command: helloCommand }],
+              ["call-join-no-timeout-false", { command: helloCommand, persistent: false }],
+            ] as const) {
+              const result = yield* runScript(registry, id, {
+                code: `return await tools.shell(${JSON.stringify(input)})`,
+              })
+              expect(result.status).toBe("completed")
+              const output = JSON.parse(result.output.output)
+              expect(output).toMatchObject({ exitCode: 0, output: "hello" })
+              expect(output).not.toHaveProperty("shellID")
+              expect(output).not.toHaveProperty("pid")
+            }
+          }),
+        )
+      }),
+    { timeout: 15_000 },
+  )
+
+  subagentJoinCodeModeIt.live(
+    "blocks non-persistent Code Mode shells to completion and still times them out under subagent_join",
+    () =>
+      withTempDir((tmp) => {
+        reset()
+        return withSession(tmp.path, (registry) =>
+          Effect.gen(function* () {
+            for (const [id, input] of [
+              ["call-join-plain", { command: helloCommand }],
+              ["call-join-false", { command: helloCommand, persistent: false }],
+            ] as const) {
+              const result = yield* runScript(registry, id, {
+                code: `return await tools.shell(${JSON.stringify(input)})`,
+              })
+              expect(result.status).toBe("completed")
+              const output = JSON.parse(result.output.output)
+              expect(output).toMatchObject({ exitCode: 0, output: "hello" })
+              expect(output).not.toHaveProperty("shellID")
+              expect(output).not.toHaveProperty("pid")
+            }
+            const timed = yield* runScript(registry, "call-join-timeout", {
+              code: `return await tools.shell({ command: ${JSON.stringify(idleCommand)}, timeout: 200 })`,
+            })
+            expect(timed.output).toMatchObject({ error: true })
+            expect(timed.output.output).toContain("was stopped at its 0.2-second timeout")
+          }),
+        )
+      }),
+    { timeout: 15_000 },
+  )
+
+  const executePersistentShell = (
+    registry: Interface,
+    sessionID: Session.ID,
+    callID: string,
+    command = helloCommand,
+  ) =>
+    executeTool(registry, {
+      ...call({ command, persistent: true }, callID),
+      sessionID,
+    })
+
+  subagentJoinIt.live("drops a persistent shell's completion for a reported or settling subagent", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const sessions = yield* Session.Service
+          const jobs = yield* Job.Service
+          const parent = yield* sessions.get(sessionID)
+          const idleChild = yield* sessions.create({ parentID: parent.id, title: "reported-child" })
+          const settlingChild = yield* sessions.create({ parentID: parent.id, title: "settling-child" })
+
+          const gate = yield* Deferred.make<void>()
+          const subagent = yield* jobs.start({
+            id: settlingChild.id,
+            type: "subagent",
+            background: true,
+            recovery: {
+              kind: "subagent",
+              parentSessionID: parent.id,
+              childSessionID: settlingChild.id,
+              agent: "explore",
+              description: "settling child",
+            },
+            run: Deferred.await(gate).pipe(Effect.as("")),
+          })
+          expect(yield* jobs.prepareSubagentReport(settlingChild.id)).toMatchObject({ mode: "background" })
+
+          const idle = yield* executePersistentShell(registry, idleChild.id, "call-reported-child")
+          const settling = yield* executePersistentShell(registry, settlingChild.id, "call-settling-child")
+          const idleShellID = String(idle.metadata?.shellID)
+          const settlingShellID = String(settling.metadata?.shellID)
+          yield* waitUntil(
+            Effect.all([jobs.get(idleShellID), jobs.get(settlingShellID)]).pipe(
+              Effect.map(([idleJob, settlingJob]) => idleJob === undefined && settlingJob === undefined),
+            ),
+          )
+
+          expect(yield* sessions.inbox(idleChild.id)).toEqual([])
+          expect(yield* sessions.inbox(settlingChild.id)).toEqual([])
+          const shellNotices = (id: Session.ID) =>
+            sessions.context(id).pipe(
+              Effect.map((messages) =>
+                messages.filter(
+                  (message) => message.type === "synthetic" && message.metadata?.source === "shell",
+                ),
+              ),
+            )
+          expect(yield* shellNotices(idleChild.id)).toEqual([])
+          expect(yield* shellNotices(settlingChild.id)).toEqual([])
+          expect(
+            (yield* jobs.pendingBackground).filter(
+              (item) => item.id === idleShellID || item.id === settlingShellID,
+            ),
+          ).toEqual([])
+
+          if (subagent.notificationID) yield* jobs.completeBackground(subagent.notificationID)
+          yield* Deferred.succeed(gate, undefined)
+          yield* jobs.wait({ id: settlingChild.id })
+        }),
+      )
+    }),
+  )
+
+  subagentJoinIt.live("wakes open Code Mode agent() children and automation run children for a persistent shell", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const sessions = yield* Session.Service
+          const jobs = yield* Job.Service
+          const parent = yield* sessions.get(sessionID)
+          const agentID = Session.ID.make("ses_agent_persistent_child")
+          const agentChild = yield* sessions.create({
+            id: agentID,
+            parentID: parent.id,
+            title: "agent-child",
+            metadata: {
+              [CodeModeAgents.METADATA_KEY]: { childID: agentID, structured: false, kind: "agent" },
+            },
+          })
+          const automationID = Session.ID.make("ses_aut_persistent_child")
+          const automationChild = yield* sessions.create({
+            id: automationID,
+            parentID: parent.id,
+            title: "automation-child",
+          })
+
+          const agentRun = yield* executePersistentShell(registry, agentChild.id, "call-agent-child")
+          const automationRun = yield* executePersistentShell(registry, automationChild.id, "call-automation-child")
+          const agentShellID = String(agentRun.metadata?.shellID)
+          const automationShellID = String(automationRun.metadata?.shellID)
+          const hasNotice = (inbox: ReadonlyArray<{ type: string; payload: unknown }>, shellID: string) =>
+            inbox.some(
+              (item) =>
+                item.type === "synthetic" &&
+                (item.payload as { metadata?: { shellID?: string } }).metadata?.shellID === shellID,
+            )
+          yield* waitUntil(
+            Effect.all([sessions.inbox(agentChild.id), sessions.inbox(automationChild.id)]).pipe(
+              Effect.map(
+                ([agentInbox, automationInbox]) =>
+                  hasNotice(agentInbox, agentShellID) && hasNotice(automationInbox, automationShellID),
+              ),
+            ),
+          )
+          const noticeOf = (inbox: ReadonlyArray<{ type: string; payload: unknown }>, shellID: string) =>
+            inbox.find(
+              (item) =>
+                item.type === "synthetic" &&
+                (item.payload as { metadata?: { shellID?: string } }).metadata?.shellID === shellID,
+            )
+          expect(noticeOf(yield* sessions.inbox(agentChild.id), agentShellID)).toMatchObject({
+            payload: {
+              metadata: {
+                source: "shell",
+                shellID: agentShellID,
+                state: "completed",
+                persistent: true,
+              },
+            },
+          })
+          expect(noticeOf(yield* sessions.inbox(automationChild.id), automationShellID)).toMatchObject({
+            payload: {
+              metadata: {
+                source: "shell",
+                shellID: automationShellID,
+                state: "completed",
+                persistent: true,
+              },
+            },
+          })
+          yield* waitUntil(
+            Effect.all([jobs.get(agentShellID), jobs.get(automationShellID)]).pipe(
+              Effect.map(([agentJob, automationJob]) => agentJob === undefined && automationJob === undefined),
+            ),
+          )
+        }),
+      )
+    }),
   )
 })
 

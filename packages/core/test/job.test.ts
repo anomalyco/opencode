@@ -186,13 +186,11 @@ describe("Job", () => {
       yield* jobs.start({ id, type: "original", run: Effect.never })
 
       // Register first so the replacement can block before the original waiter's cleanup.
-      const replacement = yield* jobs
-        .wait({ id })
-        .pipe(
-          Effect.andThen(jobs.start({ id, type: "replacement", run: Effect.never })),
-          Effect.andThen(jobs.block({ id, sessionID })),
-          Effect.forkChild({ startImmediately: true }),
-        )
+      const replacement = yield* jobs.wait({ id }).pipe(
+        Effect.andThen(jobs.start({ id, type: "replacement", run: Effect.never })),
+        Effect.andThen(jobs.block({ id, sessionID })),
+        Effect.forkChild({ startImmediately: true }),
+      )
       const original = yield* jobs.block({ id, sessionID }).pipe(Effect.forkChild({ startImmediately: true }))
       yield* jobs.cancel(id)
       expect(yield* Fiber.join(original)).toMatchObject({ type: "finished", info: { status: "cancelled" } })
@@ -855,13 +853,7 @@ describe("Job", () => {
       yield* jobs.progress(job.id, step1)
       // Identical snapshot must not emit a duplicate update.
       yield* jobs.progress(job.id, { ...step1, previews: ["https://cdn.example/p0.mp4"] })
-      yield* jobs.progress(job.id, {
-        progress: 2,
-        total: 4,
-        message: "Refining 2 of 4",
-        phase: "refining",
-        etaSeconds: 15,
-      })
+      yield* jobs.progress(job.id, { progress: 2, total: 4, message: "Refining 2 of 4", phase: "refining", etaSeconds: 15 })
 
       const listed = yield* jobs.backgroundJobs
       expect(listed).toMatchObject([

@@ -25794,8 +25794,7 @@
             "type": "string"
           },
           "persistent": {
-            "type": "boolean",
-            "description": "Set persistent: true only when someone will use the process after you finish your task; a process started only to help you complete the task is not persistent."
+            "type": "boolean"
           }
         },
         "required": ["kind", "id", "sessionID", "status", "time", "shellID", "command"],

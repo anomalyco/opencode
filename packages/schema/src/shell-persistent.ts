@@ -15,12 +15,17 @@ export const wording = {
   cleanup: "Before your final message, stop any background process you started that nobody needs after you finish.",
 } as const
 
-export const schema = Schema.optionalKey(Schema.Boolean).annotate({
+const inputSchema = Schema.optionalKey(Schema.Boolean).annotate({
   description: wording.marker,
 })
 
-/** The marker as input/record fields: `{ persistent?: boolean }`. */
-export const fields: { readonly [K in typeof field]: typeof schema } = { [field]: schema }
+/** The marker as model-facing tool input fields, annotated with the model wording. */
+export const inputFields: { readonly [K in typeof field]: typeof inputSchema } = { [field]: inputSchema }
+
+const recordSchema = Schema.optionalKey(Schema.Boolean)
+
+/** The marker as persisted/API record fields: unannotated, so model instructions never leak into public schemas. */
+export const fields: { readonly [K in typeof field]: typeof recordSchema } = { [field]: recordSchema }
 
 /** The marker set to true, spread into durable data, recovery rows and job metadata. */
 export const marked = { [field]: true } as const
@@ -29,7 +34,7 @@ export const marked = { [field]: true } as const
 export const isMarked = (value: unknown): boolean =>
   typeof value === "object" && value !== null && (value as Record<string, unknown>)[field] === true
 
-type Marker = { readonly [K in typeof field]?: boolean }
+export type Marker = { readonly [K in typeof field]?: boolean }
 
 /** The marker's field and value when present on a record, ready to spread into a schema-shaped object. */
 export const present = (value: Marker | undefined): Marker => {

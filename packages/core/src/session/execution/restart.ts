@@ -195,6 +195,7 @@ export const layer = (options?: Options) =>
               command: recovery.command,
               state,
               text,
+              persistent: ShellPersistent.isMarked(recovery),
             }),
           }
         }
@@ -792,7 +793,7 @@ export const layer = (options?: Options) =>
         if (!shell) return
         const running = (yield* shell.list()).flatMap((info) =>
           Schema.is(Schema.String)(info.metadata.callID) && info.metadata.sessionID === input.sessionID
-            ? [{ id: info.id, callID: info.metadata.callID }]
+            ? [{ id: info.id, callID: info.metadata.callID, persistent: ShellPersistent.isMarked(info.metadata) }]
             : [],
         )
         if (running.length === 0) return
@@ -822,6 +823,8 @@ export const layer = (options?: Options) =>
           running,
           (item) => {
             const status = calls.get(item.callID)
+            // A persistent shell outlives its starting call; only a dead worker's cleanup stops it.
+            if (input.dead !== true && item.persistent) return Effect.void
             // A script job that may resume still waits on the command, so its call's shells stay retained.
             if (input.dead !== true && input.protected?.has(item.callID) === true) return Effect.void
             // A plain shell call records its own ID here, and no execute part has that ID, so a direct call is
@@ -860,7 +863,6 @@ export const layer = (options?: Options) =>
           sessionID: recovery.sessionID,
           info: info.value,
           notificationID: background.notificationID,
-          persistent: ShellPersistent.isMarked(recovery),
         })
       })
 
@@ -912,7 +914,6 @@ export const layer = (options?: Options) =>
               sessions: notices,
               sessionID,
               info,
-              persistent: ShellPersistent.isMarked(info.metadata),
             })
           }),
           { discard: true },
