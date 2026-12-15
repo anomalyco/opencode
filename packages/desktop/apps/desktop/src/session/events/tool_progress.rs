@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
 #[cfg(feature = "perf-monitor")]
-use opencode_kit::client::Incoming;
+use opencode_kit::client::{Incoming, StreamPartLifecycle, StreamUsageUpdated};
 use opencode_kit::client::{EventLocation, PreparedToolEvent, StreamDelta, StreamStep};
 use opencode_kit::model::PreparedToolProgress;
 use serde_json::{Map, Value};
@@ -21,7 +21,7 @@ use super::{Done, Heard, StreamEvent};
 use crate::pickers;
 use crate::{App, Source};
 
-const LARGE_RAW_META_DROP_BYTES: usize = 64 * 1024;
+pub(super) const LARGE_RAW_META_DROP_BYTES: usize = 64 * 1024;
 
 static NULL_EVENT_DATA: OnceLock<Arc<Value>> = OnceLock::new();
 
@@ -168,6 +168,8 @@ pub(crate) struct EventDataWants {
     pub tool_event_data: bool,
     pub delta_data: bool,
     pub step_data: bool,
+    pub part_lifecycle_data: bool,
+    pub usage_data: bool,
 }
 
 impl EventDataWants {
@@ -176,6 +178,8 @@ impl EventDataWants {
         tool_event_data: true,
         delta_data: true,
         step_data: true,
+        part_lifecycle_data: true,
+        usage_data: true,
     };
 }
 
@@ -242,6 +246,7 @@ fn compute_event_data_wants(app: &App) -> EventDataWants {
     let tool_progress_meta =
         crate::plugin_host::wants_event_for_active_server(app, "session.tool.progress");
     let tool_event_data = [
+        "session.tool.input.started",
         "session.tool.called",
         "session.tool.success",
         "session.tool.failed",
@@ -253,11 +258,23 @@ fn compute_event_data_wants(app: &App) -> EventDataWants {
         .any(|ty| crate::plugin_host::wants_event_for_active_server(app, ty));
     let step_data =
         crate::plugin_host::wants_event_for_active_server(app, "session.step.streamed");
+    let part_lifecycle_data = [
+        "session.text.started",
+        "session.text.ended",
+        "session.reasoning.started",
+        "session.reasoning.ended",
+    ]
+    .into_iter()
+    .any(|ty| crate::plugin_host::wants_event_for_active_server(app, ty));
+    let usage_data =
+        crate::plugin_host::wants_event_for_active_server(app, "session.usage.updated");
     EventDataWants {
         tool_progress_meta,
         tool_event_data,
         delta_data,
         step_data,
+        part_lifecycle_data,
+        usage_data,
     }
 }
 
@@ -330,6 +347,17 @@ impl App {
         self.event_data_wants_ref().step_data
     }
 
+    /// Whether this window needs materialized wire JSON for
+    /// `session.{text,reasoning}.{started,ended}` events.
+    pub(crate) fn wants_part_lifecycle_data(&self) -> bool {
+        self.event_data_wants_ref().part_lifecycle_data
+    }
+
+    /// Whether this window needs materialized wire JSON for `session.usage.updated` events.
+    pub(crate) fn wants_usage_data(&self) -> bool {
+        self.event_data_wants_ref().usage_data
+    }
+
     /// Applies a zero-DOM `Incoming::Delta` frame directly against `Transcript` without
     /// constructing a `serde_json::Value` tree. Retains `delta` in `raw_delta` ONLY when
     /// `keep_delta_data` is true for at least one peer window.
@@ -395,6 +423,8 @@ impl App {
             prepared_tool: None,
             raw_delta,
             raw_step: None,
+            raw_part_lifecycle: None,
+            raw_usage: None,
             done: Done {
                 transcript,
                 child_summary,
@@ -449,6 +479,8 @@ impl App {
             prepared_tool: None,
             raw_delta: None,
             raw_step,
+            raw_part_lifecycle: None,
+            raw_usage: None,
             done: Done {
                 transcript,
                 child_summary,
@@ -527,6 +559,8 @@ impl App {
             prepared_tool: None,
             raw_delta: None,
             raw_step: None,
+            raw_part_lifecycle: None,
+            raw_usage: None,
             done,
             notice: Cell::default(),
             sound: Cell::default(),
@@ -594,6 +628,8 @@ impl App {
             prepared_tool,
             raw_delta: None,
             raw_step: None,
+            raw_part_lifecycle: None,
+            raw_usage: None,
             done,
             notice: Cell::default(),
             sound: Cell::default(),
@@ -650,6 +686,13 @@ impl Heard {
                     }))
                     .saturating_add(e.raw_step.as_deref().map_or(0, |s| {
                         std::mem::size_of::<StreamStep>().saturating_add(s.heap_bytes())
+                    }))
+                    .saturating_add(e.raw_part_lifecycle.as_deref().map_or(0, |lc| {
+                        std::mem::size_of::<StreamPartLifecycle>()
+                            .saturating_add(lc.heap_bytes_dedup(seen))
+                    }))
+                    .saturating_add(e.raw_usage.as_deref().map_or(0, |u| {
+                        std::mem::size_of::<StreamUsageUpdated>().saturating_add(u.heap_bytes())
                     }))
                     .saturating_add(
                         e.done

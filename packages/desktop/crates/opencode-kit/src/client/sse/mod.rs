@@ -11,8 +11,13 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use super::{EventLocation, Incoming, PreparedToolEvent, StreamDelta, StreamStep};
-use crate::model::{PreparedToolCalled, PreparedToolFinish, PreparedToolPayload, PreparedToolProgress};
+use super::{
+    EventLocation, Incoming, PreparedToolEvent, StreamDelta, StreamPartLifecycle, StreamStep,
+    StreamUsageUpdated,
+};
+use crate::model::{
+    PreparedToolCalled, PreparedToolFinish, PreparedToolPayload, PreparedToolProgress, TextPhase,
+};
 use crate::wire_error::{WireError, WireKind};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -22,8 +27,9 @@ mod framing;
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) use dial::{ConnectedSse, dial_sse};
 use framing::{
-    BorrowedDelta, BorrowedEvent, BorrowedLocation, BorrowedStepStreamed, BorrowedToolEvent,
-    BorrowedToolProgress, DeltaKind, ToolEventKind, try_parse_borrowed,
+    BorrowedDelta, BorrowedEvent, BorrowedLocation, BorrowedPartLifecycle, BorrowedStepStreamed,
+    BorrowedToolEvent, BorrowedToolProgress, BorrowedUsageUpdated, DeltaKind, ToolEventKind,
+    try_parse_borrowed,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) use framing::{ChunkState, ChunkStep, SseLineBuffer, down};
@@ -328,9 +334,77 @@ fn prepare_tool_progress(tp: BorrowedToolProgress<'_>, tool_names: &ToolNameCach
     }
 }
 
+#[derive(Default)]
+struct WireNativePhase(Option<TextPhase>);
+
+crate::json::lenient::map_visitor!('de, WireNativePhase, WireNativePhase(None), |map| {
+    let mut phase = None;
+    while let Some(k) = map.next_key::<crate::json::lenient::KeyStr<'de>>()? {
+        if &*k == "phase" {
+            phase = map
+                .next_value::<crate::json::lenient::Atom<'de>>()?
+                .as_str()
+                .and_then(TextPhase::from_str);
+        } else {
+            map.next_value::<serde::de::IgnoredAny>()?;
+        }
+    }
+    Ok(WireNativePhase(phase))
+});
+
+fn prepare_part_lifecycle(lc: BorrowedPartLifecycle<'_>) -> Incoming {
+    let (text_phase, raw_native) = match lc.raw_native {
+        Some(raw) => {
+            let clean = crate::json::sanitize_str(raw);
+            let phase = lc
+                .kind
+                .is_text()
+                .then(|| serde_json::from_str::<WireNativePhase>(&clean).ok().and_then(|p| p.0))
+                .flatten();
+            (phase, Some(Arc::from(clean.as_ref())))
+        }
+        None => (None, None),
+    };
+    Incoming::PartLifecycle(StreamPartLifecycle {
+        kind: lc.kind,
+        session_id: lc.session_id.into_owned(),
+        assistant_message_id: lc.assistant_message_id.into_owned(),
+        ordinal: lc.ordinal,
+        part_id: lc.part_id.map(Cow::into_owned),
+        text: lc.text.map(Cow::into_owned),
+        text_phase,
+        raw_native,
+        location: lc.location.map(owned_location),
+        hub_at_us: None,
+    })
+}
+
+fn prepare_usage_updated(u: BorrowedUsageUpdated<'_>) -> Incoming {
+    Incoming::UsageUpdated(StreamUsageUpdated {
+        session_id: u.session_id.into_owned(),
+        cost: u.cost,
+        tokens: u.tokens,
+        location: u.location.map(owned_location),
+        hub_at_us: None,
+    })
+}
+
 fn prepare_tool_event(te: BorrowedToolEvent<'_>, tool_names: &mut ToolNameCache) -> Incoming {
     let wire_name = te.name.as_deref().map(Box::<str>::from);
     let payload = match te.kind {
+        ToolEventKind::InputStarted => {
+            let known = if let Some(n) = te.name.as_deref().filter(|s| !s.is_empty()) {
+                tool_names.insert(&te.session_id, &te.assistant_message_id, &te.id, n);
+                Some(n)
+            } else {
+                tool_names.get(&te.session_id, &te.assistant_message_id, &te.id)
+            };
+            PreparedToolPayload::InputStarted(PreparedToolCalled::build(
+                wire_name,
+                known,
+                te.raw_input,
+            ))
+        }
         ToolEventKind::Called => {
             let known = if let Some(n) = te.name.as_deref().filter(|s| !s.is_empty()) {
                 tool_names.insert(&te.session_id, &te.assistant_message_id, &te.id, n);
@@ -363,6 +437,7 @@ fn prepare_tool_event(te: BorrowedToolEvent<'_>, tool_names: &mut ToolNameCache)
         assistant_message_id: te.assistant_message_id.into_owned(),
         id: te.id.into_owned(),
         location: te.location.map(owned_location),
+        hub_at_us: None,
         raw_data: Some(Arc::from(clean_raw.as_ref())),
         payload,
     }))
@@ -383,6 +458,12 @@ fn parse_payload_borrowed<'a>(
             BorrowedEvent::Ignore => None,
             BorrowedEvent::Delta(delta) => Some(ParsedFrame::Delta(delta)),
             BorrowedEvent::StepStreamed(step) => Some(ParsedFrame::StepStreamed(step)),
+            BorrowedEvent::PartLifecycle(lc) => {
+                Some(ParsedFrame::Other(prepare_part_lifecycle(lc)))
+            }
+            BorrowedEvent::UsageUpdated(usage) => {
+                Some(ParsedFrame::Other(prepare_usage_updated(usage)))
+            }
             BorrowedEvent::ToolProgress(tp) => {
                 Some(ParsedFrame::Other(prepare_tool_progress(tp, tool_names)))
             }

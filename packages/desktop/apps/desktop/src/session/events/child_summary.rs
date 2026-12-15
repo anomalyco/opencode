@@ -113,6 +113,28 @@ impl EventPreCheck {
         Self { len_before, cold_before, detail }
     }
 
+    /// Zero-DOM pre-check for typed `session.{text,reasoning}.{started,ended}`.
+    pub(super) fn before_part_lifecycle(
+        t: &Transcript,
+        mid: &str,
+        is_text: bool,
+        is_ended: bool,
+    ) -> Self {
+        let len_before = t.messages.len();
+        let cold_before = t.cold_chunks().len();
+        let detail = if !is_text {
+            PreDetail::AlwaysInvariant
+        } else if !is_ended {
+            match find_tail_assistant_by_id(t, mid) {
+                Some((msg_at, a)) => PreDetail::TextStarted { msg_at, parts_len: a.parts.len() },
+                None => PreDetail::Fallback,
+            }
+        } else {
+            PreDetail::Fallback
+        };
+        Self { len_before, cold_before, detail }
+    }
+
     pub(super) fn after(self, _ty: &str, data: &Value, dirty: Option<usize>, t: &Transcript) -> SummaryImpact {
         self.after_with_delta(dirty, t, || data["delta"].as_str().unwrap_or(""))
     }

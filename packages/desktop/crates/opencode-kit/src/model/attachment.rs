@@ -1,7 +1,265 @@
 //! Files on user messages and tool results, and the user files the app keeps per message.
 
 use super::*;
+use std::borrow::Cow;
+use std::fmt;
 
+use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+
+use crate::json::lenient::{Atom, KeyStr, drain_seq, lenient_arms, map_visitor, seq_visitor};
+
+/// Borrowed/owned fields extracted directly from a JSON file or tool-content object without
+/// building an intermediate `serde_json::Value` DOM.
+#[derive(Default)]
+pub(crate) struct WireFileFields<'de> {
+    pub(crate) ty: Option<Cow<'de, str>>,
+    pub(crate) text: Option<String>,
+    pub(crate) mime: Option<Cow<'de, str>>,
+    pub(crate) name: Option<Cow<'de, str>>,
+    pub(crate) description: Option<Cow<'de, str>>,
+    pub(crate) uri: Option<Cow<'de, str>>,
+    pub(crate) data: Option<Cow<'de, str>>,
+    pub(crate) source_uri: Option<Cow<'de, str>>,
+    pub(crate) has_mention: bool,
+    pub(crate) mention_start: Option<u64>,
+    pub(crate) mention_end: Option<u64>,
+    pub(crate) mention_text: Option<Cow<'de, str>>,
+}
+
+#[derive(Default)]
+struct WireSourceUri<'de>(Option<Cow<'de, str>>);
+
+map_visitor!('de, WireSourceUri<'de>, WireSourceUri(None), |map| {
+    let mut uri = None;
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        if &*k == "uri" {
+            uri = map.next_value::<Atom<'de>>()?.into_cow();
+        } else {
+            map.next_value::<IgnoredAny>()?;
+        }
+    }
+    Ok(WireSourceUri(uri))
+});
+
+#[derive(Default)]
+struct WireMentionField<'de> {
+    present: bool,
+    start: Option<u64>,
+    end: Option<u64>,
+    text: Option<Cow<'de, str>>,
+}
+
+impl<'de> de::Deserialize<'de> for WireMentionField<'de> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = WireMentionField<'de>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("any JSON mention value")
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(WireMentionField::default())
+            }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(WireMentionField::default())
+            }
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(WireMentionField { present: true, ..Default::default() })
+            }
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(WireMentionField { present: true, ..Default::default() })
+            }
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(WireMentionField { present: true, ..Default::default() })
+            }
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(WireMentionField { present: true, ..Default::default() })
+            }
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(WireMentionField { present: true, ..Default::default() })
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                drain_seq(seq)?;
+                Ok(WireMentionField { present: true, ..Default::default() })
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut out = WireMentionField { present: true, ..Default::default() };
+                while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+                    match &*k {
+                        "start" => out.start = map.next_value::<Atom<'de>>()?.as_u64(),
+                        "end" => out.end = map.next_value::<Atom<'de>>()?.as_u64(),
+                        "text" => out.text = map.next_value::<Atom<'de>>()?.into_cow(),
+                        _ => {
+                            map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(out)
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+pub(crate) struct WireOptFileFields<'de>(pub(crate) Option<WireFileFields<'de>>);
+
+impl<'de> de::Deserialize<'de> for WireOptFileFields<'de> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            lenient_arms!(WireOptFileFields<'de>, WireOptFileFields(None));
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                drain_seq(seq)?;
+                Ok(WireOptFileFields(None))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut out = WireFileFields::default();
+                while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+                    match &*k {
+                        "type" => out.ty = map.next_value::<Atom<'de>>()?.into_cow(),
+                        "text" => out.text = map.next_value::<Atom<'de>>()?.into_string(),
+                        "mime" => out.mime = map.next_value::<Atom<'de>>()?.into_cow(),
+                        "name" => out.name = map.next_value::<Atom<'de>>()?.into_cow(),
+                        "description" => out.description = map.next_value::<Atom<'de>>()?.into_cow(),
+                        "uri" => out.uri = map.next_value::<Atom<'de>>()?.into_cow(),
+                        "data" => out.data = map.next_value::<Atom<'de>>()?.into_cow(),
+                        "source" => out.source_uri = map.next_value::<WireSourceUri<'de>>()?.0,
+                        "mention" => {
+                            let m = map.next_value::<WireMentionField<'de>>()?;
+                            out.has_mention = m.present;
+                            out.mention_start = m.start;
+                            out.mention_end = m.end;
+                            out.mention_text = m.text;
+                        }
+                        _ => {
+                            map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(WireOptFileFields(Some(out)))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+pub(crate) struct WireFileSeq<'de>(pub(crate) Option<Vec<WireFileFields<'de>>>);
+
+seq_visitor!('de, WireFileSeq<'de>, WireFileSeq(None), |seq| {
+    let mut out = Vec::new();
+    while let Some(WireOptFileFields(item)) = seq.next_element()? {
+        if let Some(f) = item {
+            out.push(f);
+        }
+    }
+    Ok(WireFileSeq(Some(out)))
+});
+
+impl<'a> WireFileFields<'a> {
+    fn from_value(f: &'a Value) -> Self {
+        Self {
+            ty: f["type"].as_str().map(Cow::Borrowed),
+            text: None,
+            mime: f["mime"].as_str().map(Cow::Borrowed),
+            name: f["name"].as_str().map(Cow::Borrowed),
+            description: f["description"].as_str().map(Cow::Borrowed),
+            uri: f["uri"].as_str().map(Cow::Borrowed),
+            data: f["data"].as_str().map(Cow::Borrowed),
+            source_uri: f["source"]["uri"].as_str().map(Cow::Borrowed),
+            has_mention: !f["mention"].is_null(),
+            mention_start: f["mention"]["start"].as_u64(),
+            mention_end: f["mention"]["end"].as_u64(),
+            mention_text: f["mention"]["text"].as_str().map(Cow::Borrowed),
+        }
+    }
+}
+
+/// Builds an [`Attachment`] directly from streamed or borrowed [`WireFileFields`] without
+/// allocating a `serde_json::Value`.
+pub(crate) fn parse_attachment_fields(f: &WireFileFields<'_>) -> Option<Attachment> {
+    if f.source_uri.as_deref().is_some_and(|u| u.starts_with("file:")) {
+        return None;
+    }
+    if f.has_mention && !f.mime.as_deref().is_some_and(Attachment::is_inline_media) {
+        return None;
+    }
+    if let Some(hash) = f.uri.as_deref().and_then(media_hash) {
+        return Some(Attachment {
+            mime: f.mime.as_deref().unwrap_or("").to_owned(),
+            name: f.name.as_deref().unwrap_or("").to_owned(),
+            media: Some(hash.to_owned()),
+            ..Default::default()
+        });
+    }
+    let (mime, bytes) = match (f.data.as_deref(), f.uri.as_deref()) {
+        (Some(data), _) => (f.mime.as_deref().unwrap_or("").to_owned(), base64_decode(data)?),
+        (None, Some(uri)) => {
+            let (head, data) = uri.strip_prefix("data:")?.split_once(',')?;
+            let head_mime = head.split(';').next().unwrap_or("");
+            if !head.ends_with(";base64") {
+                return None;
+            }
+            let mime = f.mime.as_deref().unwrap_or(head_mime).to_owned();
+            (mime, base64_decode(data)?)
+        }
+        _ => return None,
+    };
+    Some(Attachment {
+        mime,
+        name: f.name.as_deref().unwrap_or("").to_owned(),
+        bytes: bytes.into(),
+        media: None,
+    })
+}
+
+/// Zero-DOM counterpart to [`parse_user_attachments`], deduplicating repeated inline media
+/// entries directly from streamed [`WireFileFields`] while preserving each mention's UTF-16 start
+/// index (`opencode#71123`).
+pub(crate) fn parse_user_attachments_from_wire(
+    items: &[WireFileFields<'_>],
+) -> (Vec<Attachment>, Vec<(usize, usize)>) {
+    let mut seen = HashMap::new();
+    let mut mentions = Vec::new();
+    let mut out = Vec::new();
+    for item in items.iter().filter(|c| c.ty.as_deref().is_none_or(|t| t == "file")) {
+        let Some(att) = parse_attachment_fields(item) else { continue };
+        if let Some(mention_text) = item.mention_text.as_deref().filter(|t| !t.is_empty()) {
+            let mime = item.mime.as_deref().unwrap_or_else(|| {
+                item.uri
+                    .as_deref()
+                    .and_then(|u| u.strip_prefix("data:")?.split_once(',')?.0.split(';').next())
+                    .unwrap_or("")
+            });
+            let name = item.name.as_deref().unwrap_or("");
+            let desc = item.description.as_deref().unwrap_or("");
+            let payload = item
+                .uri
+                .as_deref()
+                .or(item.source_uri.as_deref())
+                .or(item.data.as_deref())
+                .unwrap_or("");
+            let index = *seen
+                .entry((mime, name, desc, mention_text, payload))
+                .or_insert(out.len());
+            if let Some(start) = item.mention_start {
+                mentions.push((start as usize, index));
+            }
+            if index != out.len() {
+                continue;
+            }
+        }
+        out.push(att);
+    }
+    out.shrink_to_fit();
+    (out, mentions)
+}
+
+pub(crate) fn record_user_files_from_wire(id: &str, items: &[WireFileFields<'_>]) {
+    let (files, mentions) = parse_user_attachments_from_wire(items);
+    if !files.is_empty() {
+        store_user_files(id, files, mentions);
+    }
+}
 /// A file on a user message or a tool result. The server inlines its bytes, or, for a client
 /// that opts in (see [`crate::client::MEDIA_CAPABILITY`]) on a session with
 /// `experimental.media_blob` on, sends a `media:<hash>` ref: then `media` is the hash, `bytes`
@@ -68,31 +326,7 @@ pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
 /// One file: `{data, mime, name}` (base64), `{uri: "data:…;base64,…", mime, name}` or a
 /// `{uri: "media:<hash>", mime, name, bytes}` ref. Other URIs (`file://`) are skipped.
 pub fn parse_attachment(f: &Value) -> Option<Attachment> {
-    // A part the server read from a path (a file comment's lines, a file sent as context) isn't
-    // an attachment the user added (`attached`, `session-ui/src/components/message-file.ts`).
-    if f["source"]["uri"].as_str().is_some_and(|u| u.starts_with("file:")) {
-        return None;
-    }
-    if !f["mention"].is_null() && !f["mime"].as_str().is_some_and(Attachment::is_inline_media) {
-        return None;
-    }
-    if let Some(hash) = f["uri"].as_str().and_then(media_hash) {
-        return Some(Attachment { mime: s(&f["mime"]), name: s(&f["name"]), media: Some(hash.to_owned()), ..Default::default() });
-    }
-    let (mime, bytes) = match (f["data"].as_str(), f["uri"].as_str()) {
-        (Some(data), _) => (s(&f["mime"]), base64_decode(data)?),
-        (None, Some(uri)) => {
-            let (head, data) = uri.strip_prefix("data:")?.split_once(',')?;
-            let head_mime = head.split(';').next().unwrap_or("");
-            if !head.ends_with(";base64") {
-                return None;
-            }
-            let mime = f["mime"].as_str().unwrap_or(head_mime).to_owned();
-            (mime, base64_decode(data)?)
-        }
-        _ => return None,
-    };
-    Some(Attachment { mime, name: s(&f["name"]), bytes: bytes.into(), media: None })
+    parse_attachment_fields(&WireFileFields::from_value(f))
 }
 
 pub(super) fn parse_attachments(list: &Value) -> Vec<Attachment> {
@@ -106,37 +340,13 @@ pub(super) fn parse_attachments(list: &Value) -> Vec<Attachment> {
 /// `packages/session-ui/src/components/message-file.ts`, `opencode#68157`).
 /// Keep each mention's UTF-16 start tied to its attachment even if names collide.
 pub(super) fn parse_user_attachments(list: &Value) -> (Vec<Attachment>, Vec<(usize, usize)>) {
-    let mut seen = HashMap::new();
-    let mut mentions = Vec::new();
-    let mut out = Vec::new();
-    for item in list.as_array().into_iter().flatten().filter(|c| c["type"].as_str().is_none_or(|t| t == "file")) {
-        let Some(att) = parse_attachment(item) else { continue };
-        if let Some(mention_text) = item["mention"]["text"].as_str().filter(|t| !t.is_empty()) {
-            let mime = item["mime"].as_str().unwrap_or_else(|| {
-                item["uri"]
-                    .as_str()
-                    .and_then(|u| u.strip_prefix("data:")?.split_once(',')?.0.split(';').next())
-                    .unwrap_or("")
-            });
-            let name = item["name"].as_str().unwrap_or("");
-            let desc = item["description"].as_str().unwrap_or("");
-            let payload = item["uri"]
-                .as_str()
-                .or_else(|| item["source"]["uri"].as_str())
-                .or_else(|| item["data"].as_str())
-                .unwrap_or("");
-            let index = *seen.entry((mime, name, desc, mention_text, payload)).or_insert(out.len());
-            if let Some(start) = item["mention"]["start"].as_u64() {
-                mentions.push((start as usize, index));
-            }
-            if index != out.len() {
-                continue;
-            }
-        }
-        out.push(att);
-    }
-    out.shrink_to_fit();
-    (out, mentions)
+    let items: Vec<WireFileFields<'_>> = list
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(WireFileFields::from_value)
+        .collect();
+    parse_user_attachments_from_wire(&items)
 }
 
 /// Explicit two-sweep grace phase for active-sweep `USER_FILES` retention so entries written by

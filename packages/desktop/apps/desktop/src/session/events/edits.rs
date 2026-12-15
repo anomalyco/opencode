@@ -209,6 +209,30 @@ impl TranscriptEdits {
         )
     }
 
+    /// Zero-DOM counterpart to [`Self::edit_event`] for typed `Incoming::PartLifecycle` frames
+    /// (`session.{text,reasoning}.{started,ended}`), preserving O(1) child-card summary invariance
+    /// without building a `serde_json::Value`.
+    pub(super) fn edit_part_lifecycle<R>(
+        &mut self,
+        map: &mut rune::Tracked<HashMap<String, Transcript>>,
+        lc: &opencode_kit::client::StreamPartLifecycle,
+        is_running: bool,
+        f: impl FnOnce(&mut Transcript) -> (Option<usize>, R),
+    ) -> Option<(R, bool)> {
+        let ty = lc.event_type();
+        let is_text = lc.kind.is_text();
+        let is_ended = lc.kind.is_ended();
+        self.edit_event_with_pre_check(
+            map,
+            &lc.session_id,
+            ty,
+            is_running,
+            |t| EventPreCheck::before_part_lifecycle(t, &lc.assistant_message_id, is_text, is_ended),
+            |pre, dirty, t| pre.after_delta("", dirty, t),
+            |t, _| f(t),
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn edit_event_with_pre_check<R>(
         &mut self,
