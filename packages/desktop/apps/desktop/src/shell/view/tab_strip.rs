@@ -161,6 +161,7 @@ pub(super) struct StripCtx<'a> {
     pub menu_on: Option<&'a Target>,
     pub dragging_idx: Option<usize>,
     pub drag_active: bool,
+    pub drag_pressed: bool,
     pub switching: bool,
     pub spring: Option<Spring>,
     pub routed_session: Option<(&'a opencode_kit::servers::ServerKey, &'a str)>,
@@ -472,8 +473,9 @@ fn strip(
         viewport_bits, width_lock_bits, nav_ids_ver,
         order_ver, active_index, menu_on: menus.on.as_ref(), dragging_idx: tab_drag.dragging(),
         // Treat `drag_active` as true only once dragging actually moves (`Dragging`/`Dropping` or
-        // incoming cross-window drag), not during initial `Pressed` on an ordinary mouse click.
-        drag_active: drag_moving, switching, spring, routed_session, routed_on_shelf, show_hints,
+        // incoming cross-window drag), while passing `drag_pressed` separately so `slot_ver`
+        // invalidates when Rune's `tab_strip` switches motion springs between `REFLOW` and `SNAP`.
+        drag_active: drag_moving, drag_pressed, switching, spring, routed_session, routed_on_shelf, show_hints,
         sel_on, sel_mod, sel_active, can_tear, touch_controls, hover_none,
     };
     let (metas, strip_ver) = if let Some(ver) = cached_strip_ver {

@@ -378,7 +378,7 @@ pub(super) fn item<'a>(
         let mut h = DefaultHasher::new();
         (
             (uid.as_str(), t.server.as_str(), is_active, is_adjacent_to_active, prev_is_active, mark, display_mark, muted, unread),
-            (face.title.as_ref(), drag_active, marked, active, flight.as_deref()),
+            (face.title.as_ref(), drag_active, ctx.drag_pressed, marked, active, flight.as_deref()),
             (strip_key, ctx.vertical, index, tab_index, ctx.count, ctx.viewport_bits, ctx.width_lock_bits, ctx.nav_ids_ver, ctx.order_ver, prev_id, slot_breaks),
             (ctx.pal_key, ctx.icons_ver, ctx.scale_bits, ctx.locale_id),
             (draft, hide_avatar, shortcut, show_hints, project_key, fallback_name),
