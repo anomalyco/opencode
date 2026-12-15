@@ -248,6 +248,7 @@ const makeRunnerState = (compaction?: SessionRunnerModel.Resolved["compaction"])
     }).pipe(Effect.andThen(Deferred.succeed(barrier.release, undefined)), Effect.asVoid)
   return {
     currentModel: model,
+    cache: undefined as SessionRunnerModel.Resolved["cache"],
     credentialID: undefined as Credential.ID | undefined,
     compaction,
     experimental: undefined as ConfigExperimental.Info | undefined,
@@ -380,14 +381,17 @@ const layer = Layer.unwrap(
         state.modelResolveHook.pipe(
           Effect.map(() => {
             const selected = session.model?.id === "replacement" ? replacementModel : state.currentModel
-            return SessionRunnerModel.resolved(selected, {
-              capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
-              cost: [],
-              limit: modelLimits.get(String(selected.id)) ?? defaultModelLimit,
-              variant: session.model?.variant,
-              credentialID: state.credentialID,
-              compaction: state.compaction,
-            })
+            return {
+              ...SessionRunnerModel.resolved(selected, {
+                capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
+                cost: [],
+                limit: modelLimits.get(String(selected.id)) ?? defaultModelLimit,
+                variant: session.model?.variant,
+                credentialID: state.credentialID,
+                compaction: state.compaction,
+              }),
+              cache: state.cache,
+            }
           }),
         ),
     })
@@ -3787,6 +3791,33 @@ describe("SessionRunnerLLM", () => {
     expect(s.requests[0]?.messages.every((message) => message.role === "user")).toBeTrue()
     expect(userTexts(s.requests[1])[0].length).toBeLessThan(userTexts(s.requests[0])[0].length)
     expect((yield* s.messages).find((message) => message.id === compaction.id)).toMatchObject({ status: "completed" })
+  })
+
+  scenario("idle compaction keeps the returning prompt outside the checkpoint", function* (s) {
+    const compaction = yield* SessionCompaction.Service
+    yield* compaction.transform((editor) => editor.configure({ idle: true }))
+    s.experimental = new ConfigExperimental.Info({ idle_compaction: true })
+    s.currentModel = largeOutputModel
+    s.cache = { ttl: "1h" }
+    yield* s.llm.push(
+      TestLLM.complete(
+        { reason: "stop", usage: { inputTokens: 210_000, nonCachedInputTokens: 210_000, outputTokens: 10 } },
+        StreamEvent.textStart({ id: "answer" }),
+        StreamEvent.textDelta({ id: "answer", text: "First answer" }),
+        StreamEvent.textEnd({ id: "answer" }),
+      ),
+      TestLLM.text("## Objective\n- Resume work", "summary"),
+      TestLLM.text("Done", "reply"),
+    )
+    yield* s.runPrompt("Start work")
+    yield* TestClock.adjust("55 minutes")
+    expect(s.requests).toHaveLength(2)
+    expect((yield* s.messages).some((message) => message.type === "compaction")).toBeFalse()
+    yield* TestClock.adjust("6 minutes")
+    yield* s.runPrompt("Follow-up")
+    expect(s.requests).toHaveLength(3)
+    expect(userTexts(s.requests[2]).at(-1)).toBe("Follow-up")
+    expect((yield* s.context).map((message) => message.type)).toEqual(["compaction", "user", "assistant"])
   })
 
   scenario("does not resend a rejected conversation unchanged when compacting", function* (s) {

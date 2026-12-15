@@ -14015,6 +14015,38 @@ pub struct ConfigEntryDocumentInfoMcp {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ConfigEntryDocumentInfoCompactionIdleObject {
+    pub tokens: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum ConfigEntryDocumentInfoCompactionIdle {
+    Bool(bool),
+    Object(ConfigEntryDocumentInfoCompactionIdleObject),
+    /// A shape this client does not know, kept as it arrived.
+    Unknown(serde_json::Value),
+}
+
+impl<'de> Deserialize<'de> for ConfigEntryDocumentInfoCompactionIdle {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::de::union(deserializer, Self::from_raw)
+    }
+}
+
+impl ConfigEntryDocumentInfoCompactionIdle {
+    fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
+        if let Ok(member) = raw.decode() {
+            return Ok(Self::Bool(member));
+        }
+        if let Ok(member) = raw.decode() {
+            return Ok(Self::Object(member));
+        }
+        raw.unknown().map(Self::Unknown)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ConfigEntryDocumentInfoCompactionKeep {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokens: Option<i64>,
@@ -14055,6 +14087,8 @@ pub struct ConfigEntryDocumentInfoCompaction {
     pub auto: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle: Option<ConfigEntryDocumentInfoCompactionIdle>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep: Option<ConfigEntryDocumentInfoCompactionKeep>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -14711,6 +14745,8 @@ pub struct ConfigEntryDocumentInfoExperimental {
     pub project_overlay: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opencode_api: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_compaction: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compaction_jobs: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

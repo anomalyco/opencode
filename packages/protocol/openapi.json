@@ -21503,6 +21503,25 @@
               "background": {
                 "type": "boolean"
               },
+              "idle": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "tokens": {
+                        "type": "integer",
+                        "maximum": 9007199254740991,
+                        "exclusiveMinimum": 0
+                      }
+                    },
+                    "required": ["tokens"],
+                    "additionalProperties": false
+                  }
+                ]
+              },
               "keep": {
                 "type": "object",
                 "properties": {
@@ -21674,6 +21693,9 @@
                 "type": "boolean"
               },
               "opencode_api": {
+                "type": "boolean"
+              },
+              "idle_compaction": {
                 "type": "boolean"
               },
               "compaction_jobs": {

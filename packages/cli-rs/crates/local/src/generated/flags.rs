@@ -17,6 +17,7 @@ pub const FLAGS: &[&str] = &[
     "home_memory",
     "project_overlay",
     "opencode_api",
+    "idle_compaction",
     "compaction_jobs",
     "session_tools",
     "sqlite_fts",

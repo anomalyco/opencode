@@ -1454,6 +1454,9 @@ declare module "opencode:plugin" {
     compaction?: {
       auto?: boolean
       background?: boolean
+      idle?: boolean | {
+        tokens: number
+      }
       keep?: {
         tokens?: number
       }
@@ -1488,6 +1491,7 @@ declare module "opencode:plugin" {
       home_memory?: boolean
       project_overlay?: boolean
       opencode_api?: boolean
+      idle_compaction?: boolean
       compaction_jobs?: boolean
       session_tools?: boolean
       sqlite_fts?: boolean

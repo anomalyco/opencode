@@ -1,7 +1,7 @@
 export * as ConfigCompaction from "./compaction.js"
 
 import { Schema } from "effect"
-import { NonNegativeInt, optional } from "../schema.js"
+import { NonNegativeInt, optional, PositiveInt } from "../schema.js"
 
 export class Keep extends Schema.Class<Keep>("Config.Compaction.Keep")({
   tokens: NonNegativeInt.pipe(optional),
@@ -19,6 +19,12 @@ export class Info extends Schema.Class<Info>("Config.Compaction")({
     description:
       "Write the summary in the background as the session nears automatic compaction, so it does not wait for one (default: true). A summary that is never used still costs tokens.",
   }),
+  idle: Schema.Union([Schema.Boolean, Schema.Struct({ tokens: PositiveInt })])
+    .pipe(optional)
+    .annotate({
+      description:
+        "Prepare a summary before a long prompt cache expires and use it on a cold resume. Set true for 200,000 prompt tokens or specify a minimum in tokens. Requires automatic and background compaction and experimental.idle_compaction (default: off).",
+    }),
   keep: Keep.pipe(optional),
   buffer: Schema.Union([Percent, NonNegativeInt]).pipe(optional).annotate({
     description:
