@@ -193,72 +193,6 @@ pub fn visible_uids(groups: &[Group], tabs: &[Tab]) -> Vec<String> {
 }
 
 
-type CellVer = (u64, u64);
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct GroupMarksStamp {
-    running: CellVer,
-    inboxes: CellVer,
-    pending: CellVer,
-    requests: CellVer,
-    sessions: CellVer,
-    extra: Option<(CellVer, CellVer, CellVer)>,
-}
-
-struct CachedGroupMarks {
-    stamp: GroupMarksStamp,
-    server: ServerKey,
-    attention: rustc_hash::FxHashSet<String>,
-    busy: rustc_hash::FxHashSet<String>,
-}
-
-thread_local! {
-    static GROUP_MARKS_CACHE: std::cell::RefCell<Option<CachedGroupMarks>> = const { std::cell::RefCell::new(None) };
-    static GROUP_MARKS_REST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-fn ensure_group_marks_rest_hook() {
-    GROUP_MARKS_REST.with(|done| {
-        if !done.get() {
-            done.set(true);
-            rune::register_thread_rest_hook(|| {
-                let _ = GROUP_MARKS_CACHE.try_with(|cell| {
-                    if let Ok(mut guard) = cell.try_borrow_mut() {
-                        *guard = None;
-                    }
-                });
-            });
-        }
-    });
-}
-
-#[inline]
-fn cell_ver<T>(t: &Tracked<T>) -> CellVer {
-    (Tracked::id(t), Tracked::version(t))
-}
-
-fn group_marks_stamp(s: &App) -> GroupMarksStamp {
-    // Touch tracked cells so cache hits retain identical reactive subscriptions.
-    let _ = (&*s.running, &*s.inboxes, &*s.pending);
-    let requests = &*s.requests;
-    let extra = (!requests.is_empty()).then(|| {
-        let _ = (s.kernel.slots.get(&crate::permission::PERMISSION_SENT), &*s.settings, &*s.projects);
-        (
-            (s.kernel.slots.cell_id(&crate::permission::PERMISSION_SENT), s.kernel.slots.version(&crate::permission::PERMISSION_SENT)),
-            cell_ver(&s.settings),
-            cell_ver(&s.projects),
-        )
-    });
-    GroupMarksStamp {
-        running: cell_ver(&s.running),
-        inboxes: cell_ver(&s.inboxes),
-        pending: cell_ver(&s.pending),
-        requests: cell_ver(&s.requests),
-        sessions: cell_ver(&s.sessions),
-        extra,
-    }
-}
-
 fn tab_status_to_mark(st: TabStatus) -> Mark {
     match st {
         TabStatus::Busy => Mark::Busy,
@@ -267,40 +201,31 @@ fn tab_status_to_mark(st: TabStatus) -> Mark {
     }
 }
 
-/// Shared single-pass mark evaluation across collapsed groups, backed by a per-frame cache (cleared
-/// on thread rest) so multiple collapsed headers share one `MarksSnapshot` pass (`O(groups + M)`).
+/// What a collapsed group's header shows of its tabs (`status`, `auto-tab-sections.tsx:121-129`):
+/// one working, else one waiting on a person, else one unread. A permission or a question that
+/// waits in the open tab counts too, as official reads every tab's own state there.
 pub fn mark(s: &App, g: &Group) -> Option<Mark> {
     if !g.collapsed {
         return None;
     }
+    let snap = s.marks_snapshot();
+    mark_with(s, g, &snap)
+}
+
+/// Evaluates a collapsed group's header mark against a caller-owned `MarksSnapshot` so a strip
+/// with multiple collapsed groups shares one `O(M)` pass (`O(groups + M)`) with zero extra cache.
+pub(crate) fn mark_with(s: &App, g: &Group, snap: &crate::session::meta::status::MarksSnapshot<'_>) -> Option<Mark> {
+    if !g.collapsed {
+        return None;
+    }
     let here = crate::servers::runtime::active(s);
-    let mut checked_cache = false;
     let mut best: Option<Mark> = None;
     for t in g.all.iter().filter_map(|&i| s.tabs.get(i)).filter(|t| !t.is_draft()) {
         let m = if t.server == *here {
-            if !checked_cache {
-                checked_cache = true;
-                ensure_group_marks_rest_hook();
-                let stamp = group_marks_stamp(s);
-                let hit = GROUP_MARKS_CACHE.with_borrow(|c| c.as_ref().is_some_and(|e| e.stamp == stamp && e.server == *here));
-                if !hit {
-                    let (attention, busy) = s.marks_snapshot().attention_and_busy_roots();
-                    GROUP_MARKS_CACHE.with_borrow_mut(|c| {
-                        *c = Some(CachedGroupMarks { stamp, server: here.clone(), attention, busy });
-                    });
-                }
-            }
-            let (attention, family_busy) = GROUP_MARKS_CACHE.with_borrow(|c| {
-                c.as_ref().map_or((false, false), |e| (e.attention.contains(&t.id), e.busy.contains(&t.id)))
-            });
-            if attention {
+            if snap.marks_for_root(&t.id).attention {
                 Some(Mark::Attention)
             } else {
-                let busy = family_busy;
-                let unread = s.session_untracked(&t.id).is_some_and(opencode_kit::model::SessionInfo::unread)
-                    || crate::session_menu::unread::manual(s, here, &t.id);
-                let marks = crate::session::meta::status::Marks { attention: false, busy, unread };
-                s.status_from_marks(&t.id, marks).map(tab_status_to_mark)
+                s.tab_status_of_with(t, snap).map(tab_status_to_mark)
             }
         } else {
             s.tab_status_of(t).map(tab_status_to_mark)

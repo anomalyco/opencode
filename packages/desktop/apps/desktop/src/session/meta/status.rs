@@ -74,13 +74,6 @@ impl<'a> MarksSnapshot<'a> {
         }
     }
 
-    /// Clones only the active `attention` and `busy` root-id sets for short-lived per-frame caches
-    /// (such as collapsed auto-group headers).
-    pub(crate) fn attention_and_busy_roots(&self) -> (FxHashSet<String>, FxHashSet<String>) {
-        let attention = self.requests_by_root.keys().map(|&r| r.to_owned()).collect();
-        let busy = self.busy_roots.iter().map(|&r| r.to_owned()).collect();
-        (attention, busy)
-    }
 }
 
 fn apply_effects(s: &mut App, effects: Vec<ReadEffect>, mut tx: Option<&mut Tx>) {
