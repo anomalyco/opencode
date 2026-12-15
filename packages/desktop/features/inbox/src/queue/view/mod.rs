@@ -178,7 +178,8 @@ pub fn panel<H: QueueHost + 'static>(host: &H, p: &Pal, session: &str, busy: boo
     let rows = shown_rows(host, session);
     let ops = host.queue_ops().get(session);
     let reveals = host.queue_reveals();
-    let dismissed = reveals.closing(session, &rows);
+    let revision = host.inboxes().get(session).map(|i| i.revision());
+    let dismissed = reveals.closing(session, revision, &rows);
     reveals.retain_session_rows(session, &rows, ops);
     // Override the departing child only on the commit that removes it. The
     // shell owns the final tray; on earlier removals the list owns its slots.
