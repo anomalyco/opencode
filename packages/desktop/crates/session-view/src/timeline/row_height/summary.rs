@@ -455,9 +455,6 @@ pub(super) fn cached_user_estimate(
     {
         return None;
     }
-    if user_md && crate::user_markdown::scan_prose(text).has_markdown() {
-        return None;
-    }
     let key = UserEstKey {
         len,
         content_sig: user_content_sig(text),
@@ -473,7 +470,32 @@ pub(super) fn cached_user_estimate(
     if let Some(hit) = USER_EST_CACHE.with_borrow(|c| c.lookup(idx, id, key)) {
         return hit;
     }
-    let est = text.with_str(|t_str| estimate_user(id, t_str, col_w, fold_user));
+    let cached_scan = user_md
+        .then(|| crate::user_markdown::scan_prose_cached(text))
+        .flatten();
+    let est = if cached_scan.is_some_and(crate::user_markdown::UserMarkdownScan::has_markdown) {
+        None
+    } else {
+        // Decode `ColdStr` at most once on cold misses, sharing `&str` across scan + estimate.
+        let text_cow = text.as_cow();
+        let is_md = user_md
+            && cached_scan.map_or_else(
+                || {
+                    let hash = if text.is_settled() {
+                        key.content_sig
+                    } else {
+                        crate::user_markdown::content_hash(&text_cow)
+                    };
+                    crate::user_markdown::scan_str_with_hash(&text_cow, hash).has_markdown()
+                },
+                crate::user_markdown::UserMarkdownScan::has_markdown,
+            );
+        if is_md {
+            None
+        } else {
+            estimate_user(id, &text_cow, col_w, fold_user)
+        }
+    };
     let need_hook = USER_EST_CACHE.with_borrow_mut(|c| c.insert(idx, id, key, est.unwrap_or(0.0)));
     if need_hook {
         ensure_rest_hook();

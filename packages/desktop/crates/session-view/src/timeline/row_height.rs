@@ -338,10 +338,11 @@ pub(super) fn settling_row<S: TimelineHost>(s: &S, session: &str) -> Option<Box<
 }
 
 pub(super) fn rest_trim(has_active: bool, full_rest: bool) {
-    text_scan::rest_trim(has_active, full_rest); summary::rest_trim(has_active, full_rest); super::user_markdown::rest_trim(has_active, full_rest);
+    text_scan::rest_trim(has_active, full_rest); summary::rest_trim(has_active, full_rest);
+    super::user_markdown::rest_trim(has_active, full_rest); crate::fold::rest_trim(has_active, full_rest);
 }
 pub(super) fn cache_bytes() -> usize {
-    text_scan::cache_bytes().saturating_add(summary::cache_bytes()).saturating_add(super::user_markdown::cache_bytes())
+    text_scan::cache_bytes().saturating_add(summary::cache_bytes()).saturating_add(super::user_markdown::cache_bytes()).saturating_add(crate::fold::cache_bytes())
 }
 
 fn has_unwrap_override<S: TimelineHost>(s: &S, row_key: &str) -> bool {

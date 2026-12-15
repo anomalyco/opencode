@@ -127,6 +127,7 @@ fn compute_scan(src: &str) -> UserMarkdownScan {
     let mut inline_math = false;
     let mut math_word = false;
     let mut mermaid_word = false;
+    let mut has_fence_escape = false;
 
     let mut line_start_idx = 0usize;
     let mut md_line_start = true;
@@ -259,11 +260,13 @@ fn compute_scan(src: &str) -> UserMarkdownScan {
             }
             b'&' => {
                 autolink_check = true;
+                has_fence_escape = true;
             }
             b'$' => {
                 inline_math = true;
             }
             b'\\' => {
+                has_fence_escape = true;
                 if !inline_math && i + 1 < len && matches!(bytes[i + 1], b'(' | b'[') {
                     inline_math = true;
                 }
@@ -301,8 +304,8 @@ fn compute_scan(src: &str) -> UserMarkdownScan {
         flags |= HAS_MATH;
     }
     if (flags & HAS_FENCE != 0)
-        && mermaid_word
-        && crate::timeline::group_hash::has_mermaid_fence(src)
+        && (mermaid_word || has_fence_escape)
+        && crate::style::may_have_mermaid_diagram(src)
     {
         flags |= HAS_MERMAID;
     }
@@ -329,6 +332,21 @@ fn compute_scan(src: &str) -> UserMarkdownScan {
     UserMarkdownScan { flags }
 }
 
+/// Registers the timeline TLS rest hook on this UI thread for sibling caches (e.g. `fold`).
+pub(crate) fn register_rest_hook() {
+    ensure_rest_hook();
+}
+
+/// O(1) cache-only lookup for `text`; returns `None` on misses without decompressing `ColdStr`.
+pub(crate) fn scan_prose_cached(text: &ProseText) -> Option<UserMarkdownScan> {
+    let len = text.len();
+    if len == 0 {
+        return Some(UserMarkdownScan::EMPTY);
+    }
+    let key = (text.content_hash(), len);
+    USER_MD_SCANS.with_borrow_mut(|m| m.get_mut(&key).copied())
+}
+
 /// Returns cached user-prompt flags for `text`, avoiding `ColdStr` decompression on hits.
 pub(crate) fn scan_prose(text: &ProseText) -> UserMarkdownScan {
     let len = text.len();
@@ -347,12 +365,12 @@ pub(crate) fn scan_prose(text: &ProseText) -> UserMarkdownScan {
     scan
 }
 
-/// Returns cached user-prompt flags for `src`, sharing LRU slots with [`scan_prose`].
-pub(crate) fn scan_str(src: &str) -> UserMarkdownScan {
+/// Returns cached user-prompt flags for `src` using a precomputed [`content_hash`].
+pub(crate) fn scan_str_with_hash(src: &str, hash: u64) -> UserMarkdownScan {
     if src.is_empty() {
         return UserMarkdownScan::EMPTY;
     }
-    let key = (content_hash(src), src.len());
+    let key = (hash, src.len());
     if let Some(hit) = USER_MD_SCANS.with_borrow_mut(|m| m.get_mut(&key).copied()) {
         return hit;
     }
@@ -362,6 +380,14 @@ pub(crate) fn scan_str(src: &str) -> UserMarkdownScan {
     });
     ensure_rest_hook();
     scan
+}
+
+/// Returns cached user-prompt flags for `src`, sharing LRU slots with [`scan_prose`].
+pub(crate) fn scan_str(src: &str) -> UserMarkdownScan {
+    if src.is_empty() {
+        return UserMarkdownScan::EMPTY;
+    }
+    scan_str_with_hash(src, content_hash(src))
 }
 
 pub(in crate::timeline) fn rest_trim(has_active: bool, full_rest: bool) {

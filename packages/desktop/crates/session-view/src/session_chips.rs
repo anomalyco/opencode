@@ -51,6 +51,7 @@ pub(crate) struct RewriteAdded {
     pub(crate) has_inline_math: bool,
     pub(crate) has_math_word: bool,
     pub(crate) has_video: bool,
+    pub(crate) consumed_backtick: bool,
 }
 
 pub(crate) struct ChipRewrite {
@@ -88,10 +89,7 @@ fn note_label_flags(label: &str, added: &mut RewriteAdded) {
             // `escape_into` turns `(` -> `\(` and `[` -> `\[`, both of which trigger `FLAG_MATH`.
             b'$' | b'(' | b'[' => added.has_inline_math = true,
             b's' => {
-                if !added.has_raw
-                    && i + 12 <= len
-                    && &bytes[i + 1..i + 12] == b"ession-raw:"
-                {
+                if !added.has_raw && i + 12 <= len && &bytes[i + 1..i + 12] == b"ession-raw:" {
                     added.has_raw = true;
                 }
             }
@@ -141,6 +139,11 @@ fn write_chips<'a, S: TimelineHost>(
         if r.start > 0 && bytes[r.start - 1] == b'!' {
             added.has_img = true;
         }
+        // Inline-code chip spans start with `` ` ``; replacing a backtick run can remove a fence
+        // marker (e.g. blockquoted triple-backtick ID), so callers must not keep stale fence flags.
+        if bytes[r.start] == b'`' {
+            added.consumed_backtick = true;
+        }
         let before = out.len();
         match info {
             Some(info) => {
@@ -171,7 +174,11 @@ fn write_chips<'a, S: TimelineHost>(
         at = end;
     }
     out.push_str(&src[at..]);
-    ChipRewrite { text: out, tips, added }
+    ChipRewrite {
+        text: out,
+        tips,
+        added,
+    }
 }
 
 pub(crate) fn rewrite_tracked(
@@ -224,7 +231,11 @@ pub(crate) fn resolve_with_version<S: TimelineHost>(s: &S, src: &str) -> (u64, V
         (id, &info).hash(&mut h);
         let rel = src[replace.clone()].find("ses_").unwrap_or(0);
         let id_range = (replace.start + rel)..(replace.start + rel + id.len());
-        resolved.push(ResolvedChip { replace, id: id_range, info });
+        resolved.push(ResolvedChip {
+            replace,
+            id: id_range,
+            info,
+        });
     }
     if any {
         (s.now_minute_ms() / 60_000).hash(&mut h);
@@ -244,7 +255,9 @@ pub(crate) fn rewrite_from_resolved<S: TimelineHost>(
     Some(write_chips(
         s,
         src,
-        resolved.into_iter().map(|c| (c.replace, &src[c.id], c.info)),
+        resolved
+            .into_iter()
+            .map(|c| (c.replace, &src[c.id], c.info)),
         None,
     ))
 }

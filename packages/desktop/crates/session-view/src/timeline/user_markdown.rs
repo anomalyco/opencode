@@ -21,7 +21,10 @@ use rune_kit::{Highlight, Markdown};
 pub use height::{visual_height, visual_height_capped};
 use protected::protected_spans;
 pub(in crate::timeline) use scan::{cache_bytes, rest_trim};
-pub(crate) use scan::{UserMarkdownScan, content_hash, scan_prose, scan_str};
+pub(crate) use scan::{
+    UserMarkdownScan, content_hash, register_rest_hook, scan_prose, scan_prose_cached, scan_str,
+    scan_str_with_hash,
+};
 
 use crate::TimelineHost;
 use crate::palette::Pal;

@@ -55,7 +55,10 @@ pub fn default_viewport() -> f32 {
 /// Whether a user prompt with pre-scanned flags `scan` and byte length `len` can change fold
 /// state with viewport width.
 #[inline]
-pub(crate) fn needs_viewport_scan(scan: crate::user_markdown::UserMarkdownScan, len: usize) -> bool {
+pub(crate) fn needs_viewport_scan(
+    scan: crate::user_markdown::UserMarkdownScan,
+    len: usize,
+) -> bool {
     if scan.is_active() {
         return len > 80;
     }
@@ -147,7 +150,14 @@ fn fold_bracket_cached(
         crate::style::sides().to_bits(),
         crate::style::bubble_max().to_bits(),
     ];
-    let key = (hash, len, geom, opencode_ui::readability::stamp(), rune::text::font_epoch(), wrap_code);
+    let key = (
+        hash,
+        len,
+        geom,
+        opencode_ui::readability::stamp(),
+        rune::text::font_epoch(),
+        wrap_code,
+    );
     if let Some(hit) = FOLD_THRESHOLDS.with_borrow_mut(|cache| cache.get_mut(&key).copied()) {
         return hit;
     }
@@ -155,7 +165,26 @@ fn fold_bracket_cached(
     FOLD_THRESHOLDS.with_borrow_mut(|cache| {
         cache.insert_or_evict(key, bracket);
     });
+    crate::user_markdown::register_rest_hook();
     bracket
+}
+
+pub(crate) fn rest_trim(has_active: bool, full_rest: bool) {
+    FOLD_THRESHOLDS.with(|c| {
+        if let Ok(mut m) = c.try_borrow_mut() {
+            m.trim_to(if !has_active {
+                0
+            } else if full_rest {
+                32
+            } else {
+                64
+            });
+        }
+    });
+}
+
+pub(crate) fn cache_bytes() -> usize {
+    FOLD_THRESHOLDS.with(|c| c.try_borrow().map_or(0, |m| m.table_bytes()))
 }
 
 fn viewport_for_bracket<S: TimelineHost>(

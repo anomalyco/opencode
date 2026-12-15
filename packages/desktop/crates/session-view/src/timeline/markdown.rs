@@ -365,12 +365,14 @@ fn markdown_view_inner<S: TimelineHost>(
         None
     };
     let (src, tips, scan, stream_key) = match chips {
-        Some(rewritten) => (
-            Cow::Owned(rewritten.text),
-            rewritten.tips,
-            scan.map(|sc| apply_chip_rewrite(sc, rewritten.added)),
-            None,
-        ),
+        Some(rewritten) => {
+            let next_scan = if rewritten.added.consumed_backtick {
+                None
+            } else {
+                scan.map(|sc| apply_chip_rewrite(sc, rewritten.added))
+            };
+            (Cow::Owned(rewritten.text), rewritten.tips, next_scan, None)
+        }
         None => (Cow::Borrowed(src), Vec::new(), scan, stream_key),
     };
     let src = src.as_ref();
