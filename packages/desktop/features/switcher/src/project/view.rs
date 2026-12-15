@@ -1,6 +1,8 @@
 //! The project/worktree/branch switcher dialog view (`new-session/location/dialog.tsx`):
 //! `<Dialog size="large" fit>` on `bg-base` with `--v2-elevation-overlay` and 12 pt corners.
 
+use std::rc::Rc;
+
 use opencode_i18n::t;
 use opencode_kit::servers::ServerKey;
 use opencode_ui::dialog as dlg;
@@ -12,10 +14,11 @@ use opencode_ui::popover::ViewportWindow;
 use opencode_ui::scroller::{Bar, scroller};
 use opencode_ui::style::UI;
 use opencode_ui::widgets::DialogSize;
-use rune::{Cx, Direction, El, PointerEvent, Transition, Tx, col, el, icon, row, text};
+use rune::{Color, ColorSpan, Cx, Direction, El, PointerEvent, Transition, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
 use super::{ProjectSwitcherHost, RowKind, StepMode, SwitcherRow, active, branches, rows_slice, same_directory, servers};
+use crate::search_fold;
 
 /// Row-count threshold above which [`view`] windows offscreen rows behind exact-height spacers.
 const WINDOW_THRESHOLD: usize = 24;
@@ -280,10 +283,26 @@ fn draw_row(host: &dyn ProjectSwitcherHost, ops: &dyn ProjectSwitcherOps, p: &Pa
     }
 }
 
+/// `s` truncated with where `q` matches it in `accent`: the locale's fold as written, else as
+/// the search matched it, run together across separators or word by word.
+fn highlight(s: &str, q: &str, color: Color, accent: Color) -> El {
+    let t = text(s).font(UI).color(color).truncate();
+    let trimmed = q.trim();
+    if trimmed.is_empty() || s.is_empty() {
+        return t;
+    }
+    let found = search_fold().find(s, trimmed).first().map(|r| vec![r.clone()]).unwrap_or_else(|| opencode_search::spans(s, q, false));
+    let spans: Vec<ColorSpan> = found
+        .into_iter()
+        .filter_map(|r| Some(ColorSpan::new(u32::try_from(r.start).ok()?, u32::try_from(r.end).ok()?, accent)))
+        .collect();
+    if spans.is_empty() { t } else { t.color_spans_shared(Rc::from(spans)) }
+}
+
 fn row_main(s: &dyn ProjectSwitcherHost, p: &Pal, r: &SwitcherRow, q: &str, w: f32) -> El {
     let title_ink = if r.kind == RowKind::Add { p.muted } else { p.text };
-    let title = dlg::highlight_folded(&r.title, q, UI, title_ink, p.accent);
-    let description = |t: &str| dlg::highlight_folded(t, q, UI, p.faint, p.accent).grow(1.0).shrink().min_w(0.0);
+    let title = highlight(&r.title, q, title_ink, p.accent);
+    let description = |t: &str| highlight(t, q, p.faint, p.accent).grow(1.0).shrink().min_w(0.0);
     // The name keeps up to 55% of its text (a worktree's title 60%) while the folder gives way:
     // the row less its insets, glyph and chevron.
     let text_w = w - 12.0 - 12.0 - 24.0 - if matches!(r.kind, RowKind::Project { drillable: true, .. }) { 24.0 } else { 0.0 };

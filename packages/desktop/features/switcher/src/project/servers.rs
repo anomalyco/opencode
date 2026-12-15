@@ -13,7 +13,7 @@ use rune::{El, Icon, TextStyle, icon, row, text};
 use rune_theme_opencode::icons as ic;
 use opencode_ui::palette::Pal;
 
-use super::{ProjectSwitcherHost, QueryMatcher, RowKind, StepMode, SwitcherRow, same_directory};
+use super::{ProjectSwitcherHost, QueryMatcher, RowKind, StepMode, SwitcherRow, filter_ranked, same_directory};
 use crate::folder_name;
 
 /// How a server's row and tag mark it (`PromptServer.kind`).
@@ -153,16 +153,19 @@ pub fn project_rows(host: &dyn ProjectSwitcherHost, q: &str) -> Vec<SwitcherRow>
     all.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.active.cmp(&a.1.active)));
     let mut out = Vec::with_capacity(all.len() + 2);
     push_project_action_rows(host, &mut out, &mut matcher);
-    out.extend(
-        all.into_iter()
-            .filter(|(l, p, _)| l.key != active || !opencode_kit::project::with_project_scope(l.key.as_str(), || shown_as_home(home.as_deref(), p)))
-            .filter(|(l, p, _)| matcher.matches_any(&[&p.name, &p.directory, if l.kind == Kind::Current { "" } else { &l.name }]))
-            .map(|(l, p, used)| {
-                let drillable = opencode_kit::project::with_project_scope(l.key.as_str(), || project_git(&p.id))
-                    || l.worktrees.get(&p.id).is_some_and(|w| !w.is_empty());
-                build_project_row(p, format!("project:{}:{}", l.key, p.directory), used, drillable, Some(l.key.clone()))
-            }),
-    );
+    all.retain(|(l, p, _)| l.key != active || !opencode_kit::project::with_project_scope(l.key.as_str(), || shown_as_home(home.as_deref(), p)));
+    // Best match first within each group, used before the others.
+    let (used, rest): (Vec<_>, Vec<_>) = all.into_iter().partition(|(_, _, used)| *used);
+    let score = |matcher: &mut QueryMatcher, (l, p, _): &(&Listed, &Project, bool)| {
+        matcher.score(&[&p.name, &p.directory, if l.kind == Kind::Current { "" } else { &l.name }])
+    };
+    let used = filter_ranked(q, used, |item| score(&mut matcher, item));
+    let rest = filter_ranked(q, rest, |item| score(&mut matcher, item));
+    out.extend(used.into_iter().chain(rest).map(|(l, p, used)| {
+        let drillable = opencode_kit::project::with_project_scope(l.key.as_str(), || project_git(&p.id))
+            || l.worktrees.get(&p.id).is_some_and(|w| !w.is_empty());
+        build_project_row(p, format!("project:{}:{}", l.key, p.directory), used, drillable, Some(l.key.clone()))
+    }));
     out
 }
 

@@ -3,11 +3,10 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use opencode_kit::model::SessionInfo;
-use opencode_ui::dialog as dlg;
 use opencode_ui::palette::Pal;
 use opencode_ui::style::touch_controls;
 use opencode_ui::virtual_key::with_prefixed_key;
-use rune::{Color, El};
+use rune::El;
 
 use super::entry_row::{entry_row, file_parts};
 use super::parts::{project_of, relative_time};
@@ -54,7 +53,7 @@ fn memo_hash(
     // Not the query itself: what the row draws from it, its highlights and its line of context, so
     // a row a new query leaves as it was is kept.
     (e, w.to_bits(), lit, place, stacked(s, e), touch_controls()).hash(&mut v);
-    let mark = |t: &str| dlg::first_match_span(t, q, Color::TRANSPARENT).map(|m| (m.start, m.end));
+    let mark = |t: &str| opencode_search::spans(t, q, false);
     match &e.action {
         Action::File(path) => {
             let (dir, name) = file_parts(path);

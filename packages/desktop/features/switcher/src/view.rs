@@ -2,13 +2,15 @@
 //! dialog (`dialog.css:141-234`) over `SearchList` (`ui/forms/search-list/search-list.css`), its
 //! rows `PaletteRow` with `palette-menu.css`'s title and `keybind.css`'s chips.
 
+use std::rc::Rc;
+
 use opencode_i18n::t;
 use opencode_ui::dialog as dlg;
 use opencode_ui::palette::{Elevate as _, Pal};
 use opencode_ui::style::{UI, UI_SMALL, touch_controls};
 use opencode_ui::virtual_key::{format_u64, with_prefixed_key, with_stack_key_parts};
 use opencode_ui::widgets::DialogSize;
-use rune::{Cx, Direction, El, RetainedRegion, Span, Spring, TextStyle, Transition, Tx, col, el, row, text};
+use rune::{Color, ColorSpan, Cx, Direction, El, RetainedRegion, Span, Spring, TextStyle, Transition, Tx, col, el, row, text};
 use rune_theme_opencode::icons as ic;
 
 mod entry_row;
@@ -21,13 +23,29 @@ mod tabs;
 use memo::memo_row;
 use snippet::{SNIPPET_H, SnippetQuery, snippet};
 
-pub use opencode_ui::dialog::highlight_match as highlighted;
 pub use parts::relative_time;
 pub use snippet::{snippet_line, snippet_line_parts};
 
 use crate::entries::{Action, Entry, active, empty, entries_cached};
 use crate::shown::Empty;
 use crate::{FullTextRow, SwitcherHost, SwitcherMode, SwitcherPalette};
+
+/// Where `q` matches `s`, accent-coloured: as written, run together across separators
+/// (`bloodmo` in `blood-motion`) or word by word; never scattered letters, which another
+/// field's match would light in every row.
+pub fn match_spans(s: &str, q: &str, accent: Color) -> Vec<Span> {
+    opencode_search::spans(s, q, false).into_iter().map(|r| Span::new(r.start, r.end).color(accent)).collect()
+}
+
+/// `s` with fade truncation and its [`match_spans`] in `accent` (`SearchHighlight`).
+pub fn highlighted(s: &str, q: &str, style: TextStyle, color: Color, accent: Color) -> El {
+    let t = text(s).font(style).color(color).truncate_fade();
+    let spans: Vec<ColorSpan> = opencode_search::spans(s, q, false)
+        .into_iter()
+        .filter_map(|r| Some(ColorSpan::new(u32::try_from(r.start).ok()?, u32::try_from(r.end).ok()?, accent)))
+        .collect();
+    if spans.is_empty() { t } else { t.color_spans_shared(Rc::from(spans)) }
+}
 
 /// Non-last section bottom padding (`dialog.css:185-187`: `padding-bottom: 4px`).
 const SECTION_PB: f32 = 4.0;

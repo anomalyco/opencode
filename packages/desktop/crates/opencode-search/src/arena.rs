@@ -4,11 +4,9 @@ use std::sync::{Arc, OnceLock};
 
 use memchr::memmem::Finder;
 
+use crate::loose::{Needle, separator};
 use crate::packed_paths::PackedPaths;
 use crate::{SearchFold, checked_packed_end};
-
-/// The least score of a row that holds the query as a substring: a subsequence scores less.
-pub const SUBSTRING: i32 = 5_000;
 
 const ASCII_LOWER: &str = "abcdefghijklmnopqrstuvwxyz";
 
@@ -83,10 +81,6 @@ fn mask(s: &str) -> u64 {
 
 fn mask_ascii_ci(s: &str) -> u64 {
     s.bytes().fold(0, |m, b| m | byte_bit(b.to_ascii_lowercase()))
-}
-
-fn boundary(c: u8) -> bool {
-    matches!(c, b' ' | b'/' | b'\\' | b'-' | b'_' | b'.' | 0)
 }
 
 /// Returns `true` if `bytes` contains any ASCII uppercase byte (`b'A'..=b'Z'`), scanning 8-byte
@@ -462,10 +456,12 @@ impl SearchArena {
         let q_bytes = q.as_bytes();
         let q_is_ascii = q.is_ascii();
         let finder = Finder::new(q_bytes);
+        let needle = Needle::new(&q);
         let check_originals = mode != SearchFold::default() && !self.originals.is_empty();
         let mut bits = [0usize; 64];
         let mut count = 0;
-        let mut m = mask(&loose);
+        // Separators don't narrow the rows: `blood mo` still finds `blood-motion`.
+        let mut m = loose.bytes().filter(|&b| !separator(b)).fold(0, |m, b| m | byte_bit(b));
         while m != 0 {
             bits[count] = m.trailing_zeros() as usize;
             count += 1;
@@ -473,6 +469,8 @@ impl SearchArena {
         }
         let mut best = Vec::with_capacity(limit.saturating_mul(2));
         let mut scratch = String::new();
+        // The least score of the `limit` best rows kept so far.
+        let mut floor = i32::MIN;
         for (block, masks) in self.masks.iter().enumerate() {
             let mut candidates = u64::MAX;
             for &bit in &bits[..count] {
@@ -490,6 +488,7 @@ impl SearchArena {
                 let Some((boost, updated)) = context(id) else {
                     continue;
                 };
+                let row_floor = floor.saturating_sub(boost);
                 // Slice `\0` fields before folding: `SearchFold` and ASCII lowercasing preserve
                 // `U+0000` verbatim, and UAX #29 always breaks around control characters.
                 let score = match &self.text {
@@ -507,7 +506,7 @@ impl SearchArena {
                             let start = id.checked_sub(1).map_or(0, |prev| ends[prev] as usize);
                             prefix_fields(&data[start..ends[id] as usize], fields)
                         };
-                        score_folded(hay, &q, q_is_ascii, &finder, allow_fuzzy)
+                        needle.score(hay, &q, finder.find(hay.as_bytes()), allow_fuzzy, row_floor)
                     }
                     ArenaText::SharedAscii { paths, non_ascii_folded } => {
                         let raw_hay = paths.at(id);
@@ -527,7 +526,7 @@ impl SearchArena {
                             } else {
                                 prefix_fields(&entry.folded, fields)
                             };
-                            score_folded(hay, &q, q_is_ascii, &finder, allow_fuzzy)
+                            needle.score(hay, &q, finder.find(hay.as_bytes()), allow_fuzzy, row_floor)
                         } else if id32.is_none() && !raw_hay.is_ascii() {
                             #[cfg(target_arch = "wasm32")]
                             let raw_marked = SearchFold::for_query_with(raw_hay, use_unicode)
@@ -544,10 +543,10 @@ impl SearchArena {
                             fold_mode.fold_into_with(raw_field, &mut scratch, use_unicode);
                             #[cfg(not(target_arch = "wasm32"))]
                             fold_mode.fold_into(raw_field, &mut scratch);
-                            score_folded(scratch.as_str(), &q, q_is_ascii, &finder, allow_fuzzy)
+                            needle.score(scratch.as_str(), &q, finder.find(scratch.as_bytes()), allow_fuzzy, row_floor)
                         } else if q_is_ascii {
                             // `from_packed` puts every non-ASCII row with `id <= u32::MAX` in `non_ascii_folded`.
-                            score_ascii_ci(prefix_fields(raw_hay, fields).as_bytes(), q_bytes, allow_fuzzy)
+                            needle.score_ascii_ci(prefix_fields(raw_hay, fields).as_bytes(), q_bytes, allow_fuzzy, row_floor)
                         } else {
                             let raw_field = prefix_fields(raw_hay, fields);
                             let hay = if has_ascii_uppercase(raw_field.as_bytes()) {
@@ -558,17 +557,22 @@ impl SearchArena {
                             } else {
                                 raw_field
                             };
-                            score_folded(hay, &q, false, &finder, allow_fuzzy)
+                            needle.score(hay, &q, finder.find(hay.as_bytes()), allow_fuzzy, row_floor)
                         }
                     }
                 };
                 let Some(score) = score else {
                     continue;
                 };
-                best.push((Reverse(score.saturating_add(boost)), Reverse(updated), id));
+                let score = score.saturating_add(boost);
+                if score < floor {
+                    continue;
+                }
+                best.push((Reverse(score), Reverse(updated), id));
                 if best.len() == limit * 2 {
                     best.select_nth_unstable(limit);
                     best.truncate(limit);
+                    floor = best.iter().map(|e| e.0.0).min().unwrap_or(i32::MIN);
                 }
             }
         }
@@ -579,35 +583,7 @@ impl SearchArena {
 
     /// Only visible rows pay for byte maps, never the full list on a key.
     pub fn highlights(source: &str, query: &str) -> Vec<Range<usize>> {
-        let mode = SearchFold::for_query(query.trim());
-        let hay = mode.fold_with_map(source);
-        let needle = mode.fold(query.trim());
-        if needle.is_empty() {
-            return Vec::new();
-        }
-        if let Some(pos) = hay.text().find(&needle) {
-            return hay
-                .source_range(pos..pos + needle.len())
-                .into_iter()
-                .collect();
-        }
-        let mut spans: Vec<Range<usize>> = Vec::new();
-        if subsequence(hay.text(), &needle, |r| {
-            if let Some(r) = hay.source_range(r) {
-                if let Some(last) = spans.last_mut()
-                    && last.end >= r.start
-                {
-                    last.end = last.end.max(r.end);
-                } else {
-                    spans.push(r);
-                }
-            }
-        })
-        .is_none()
-        {
-            spans.clear();
-        }
-        spans
+        crate::loose::spans(source, query, true)
     }
 }
 
@@ -644,131 +620,4 @@ fn prefix_fields(s: &str, fields: usize) -> &str {
         memchr::memchr_iter(0, s.as_bytes()).nth(fields - 1)
     };
     cut.map_or(s, |i| &s[..i])
-}
-
-#[inline]
-fn find_byte_ascii_ci(hay: &[u8], lower: u8, upper: u8) -> Option<usize> {
-    if upper == lower { memchr::memchr(lower, hay) } else { memchr::memchr2(lower, upper, hay) }
-}
-
-/// First byte offset where ASCII `hay` contains `needle`, ignoring ASCII case.
-/// Caller ensures `needle` is ASCII with no uppercase bytes (as produced by `SearchFold`).
-#[inline]
-fn find_ascii_ci(hay: &[u8], needle: &[u8]) -> Option<usize> {
-    let Some((&first, tail)) = needle.split_first() else {
-        return Some(0);
-    };
-    if needle.len() > hay.len() {
-        return None;
-    }
-    let upper = first.to_ascii_uppercase();
-    let end = hay.len() - tail.len();
-    let mut from = 0;
-    while from < end {
-        let pos = from + find_byte_ascii_ci(&hay[from..end], first, upper)?;
-        if tail.is_empty() || hay[pos + 1..pos + needle.len()].eq_ignore_ascii_case(tail) {
-            return Some(pos);
-        }
-        from = pos + 1;
-    }
-    None
-}
-
-#[inline]
-fn score_substring(hay: &[u8], q_len: usize, pos: usize) -> i32 {
-    if hay.len() == q_len {
-        return 30_000;
-    }
-    let base = if pos == 0 { 20_000 } else if boundary(hay[pos - 1]) { 15_000 } else { 10_000 };
-    base - pos.saturating_mul(2).saturating_add(hay.len()).min(4_999) as i32
-}
-
-#[inline]
-fn score_folded(hay: &str, q: &str, q_is_ascii: bool, finder: &Finder<'_>, allow_fuzzy: bool) -> Option<i32> {
-    let bytes = hay.as_bytes();
-    if let Some(pos) = finder.find(bytes) {
-        return Some(score_substring(bytes, q.len(), pos));
-    }
-    if allow_fuzzy { fuzzy(hay, q, q_is_ascii) } else { None }
-}
-
-#[inline]
-fn score_ascii_ci(hay: &[u8], q: &[u8], allow_fuzzy: bool) -> Option<i32> {
-    if let Some(pos) = find_ascii_ci(hay, q) {
-        return Some(score_substring(hay, q.len(), pos));
-    }
-    if allow_fuzzy { fuzzy_ascii_ci(hay, q) } else { None }
-}
-
-/// What a row may match loosely: one `\0` field at a time, so a query's letters never gather
-/// across fields (`title\0project`).
-fn fuzzy(hay: &str, q: &str, q_is_ascii: bool) -> Option<i32> {
-    if q_is_ascii {
-        return hay
-            .as_bytes()
-            .split(|&b| b == 0)
-            .filter_map(|field| subsequence_ascii(field, q.as_bytes(), |_| ()))
-            .max();
-    }
-    hay.split('\0').filter_map(|field| subsequence(field, q, |_| ())).max()
-}
-
-fn fuzzy_ascii_ci(hay: &[u8], q: &[u8]) -> Option<i32> {
-    hay.split(|&b| b == 0).filter_map(|field| subsequence_ascii_ci(field, q)).max()
-}
-
-#[inline]
-fn step_subsequence(score: i32, hay: &[u8], at: usize, gap: usize) -> i32 {
-    let bonus = 12
-        + if gap == 0 { 16 } else { 0 }
-        + if at == 0 || boundary(hay[at - 1]) { 14 } else { 0 };
-    score.saturating_add(bonus).saturating_sub(gap.min(1000) as i32)
-}
-
-fn subsequence_ascii(hay: &[u8], q: &[u8], mut found: impl FnMut(Range<usize>)) -> Option<i32> {
-    if q.len() > hay.len() {
-        return None;
-    }
-    let mut at = 0;
-    let mut score = 1000i32;
-    for &b in q {
-        let gap = memchr::memchr(b, &hay[at..])?;
-        at += gap;
-        score = step_subsequence(score, hay, at, gap);
-        found(at..at + 1);
-        at += 1;
-    }
-    Some(score.min(4999))
-}
-
-fn subsequence_ascii_ci(hay: &[u8], q: &[u8]) -> Option<i32> {
-    if q.len() > hay.len() {
-        return None;
-    }
-    let mut at = 0;
-    let mut score = 1000i32;
-    for &b in q {
-        let gap = find_byte_ascii_ci(&hay[at..], b, b.to_ascii_uppercase())?;
-        at += gap;
-        score = step_subsequence(score, hay, at, gap);
-        at += 1;
-    }
-    Some(score.min(4999))
-}
-
-fn subsequence(hay: &str, q: &str, mut found: impl FnMut(Range<usize>)) -> Option<i32> {
-    let bytes = hay.as_bytes();
-    if q.is_ascii() {
-        return subsequence_ascii(bytes, q.as_bytes(), found);
-    }
-    let mut at = 0;
-    let mut score = 1000i32;
-    for c in q.chars() {
-        let gap = hay[at..].find(c)?;
-        at += gap;
-        score = step_subsequence(score, bytes, at, gap);
-        found(at..at + c.len_utf8());
-        at += c.len_utf8();
-    }
-    Some(score.min(4999))
 }
