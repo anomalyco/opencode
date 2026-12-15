@@ -361,7 +361,7 @@ pub enum MouseKind {
     Move,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MouseBtn {
     None,
     Left,

@@ -52,7 +52,7 @@ fn primary_link_mod(mods: rune::Mods) -> bool {
 }
 
 #[inline]
-fn pack_mouse_state(button: MouseBtn, ctrl: bool, alt: bool, cmd: bool) -> u8 {
+fn pack_mouse_state(button: MouseBtn, shift: bool, ctrl: bool, alt: bool, cmd: bool) -> u8 {
     let btn = match button {
         MouseBtn::None => 0u8,
         MouseBtn::Left => 1,
@@ -63,7 +63,10 @@ fn pack_mouse_state(button: MouseBtn, ctrl: bool, alt: bool, cmd: bool) -> u8 {
         MouseBtn::WheelLeft => 6,
         MouseBtn::WheelRight => 7,
     };
-    btn | (u8::from(ctrl) << 4) | (u8::from(alt) << 5) | (u8::from(cmd) << 6)
+    btn | (u8::from(shift) << 3)
+        | (u8::from(ctrl) << 4)
+        | (u8::from(alt) << 5)
+        | (u8::from(cmd) << 6)
 }
 
 fn handle_key(host: &mut dyn TerminalSurfaceHost, ws_key: &str, tab_id: &str, narrow: bool, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -162,15 +165,35 @@ fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mu
                 DragOutcome::LiveOnly
             }
         };
-        if input.reports && !mods.shift {
+        let active_report_btn = t.drag.get().reporting_button();
+        let report_drag = match d.phase {
+            Phase::Down => input.reports && !mods.shift,
+            Phase::Move | Phase::Up => active_report_btn.is_some(),
+        };
+        if report_drag {
             let kind = match d.phase {
                 Phase::Down => MouseKind::Press,
                 Phase::Move => MouseKind::Move,
                 Phase::Up => MouseKind::Release,
             };
-            let button = if button == PointerButton::Middle { MouseBtn::Middle } else { MouseBtn::Left };
+            let button = match (d.phase, active_report_btn) {
+                (Phase::Move | Phase::Up, Some(btn)) => btn,
+                _ => match button {
+                    PointerButton::Middle => MouseBtn::Middle,
+                    PointerButton::Secondary => MouseBtn::Right,
+                    _ => MouseBtn::Left,
+                },
+            };
+            match d.phase {
+                Phase::Down | Phase::Move => t.drag.set(TextDrag::Reporting {
+                    button,
+                    x_bits: lx.to_bits(),
+                    y_bits: ly.to_bits(),
+                }),
+                Phase::Up => t.drag.set(TextDrag::Idle),
+            }
             let cmd = logo_held(mods);
-            let key = (col, row, pack_mouse_state(button, mods.ctrl, mods.alt, cmd));
+            let key = (col, row, pack_mouse_state(button, mods.shift, mods.ctrl, mods.alt, cmd));
             let skip = matches!(d.phase, Phase::Move)
                 && !input.sgr_pixels
                 && t.retained.last_mouse_cell.get() == Some(key);
@@ -178,7 +201,7 @@ fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mu
                 if !input.sgr_pixels {
                     let next_cell = match d.phase {
                         Phase::Down | Phase::Move => Some(key),
-                        Phase::Up => Some((col, row, pack_mouse_state(MouseBtn::None, mods.ctrl, mods.alt, false))),
+                        Phase::Up => Some((col, row, pack_mouse_state(MouseBtn::None, false, mods.ctrl, mods.alt, false))),
                     };
                     t.retained.last_mouse_cell.set(next_cell);
                 }
@@ -187,7 +210,7 @@ fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mu
                     button,
                     x_px: lx,
                     y_px: ly,
-                    shift: false,
+                    shift: mods.shift,
                     ctrl: mods.ctrl,
                     alt: mods.alt,
                     cmd,
@@ -195,6 +218,9 @@ fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mu
             }
             local_outcome(needs_outer, blink_relit)
         } else if button != PointerButton::Primary {
+            if t.drag.get().reporting_button().is_some() {
+                t.drag.set(TextDrag::Idle);
+            }
             local_outcome(needs_outer, blink_relit)
         } else {
             let mut follow_link = false;
@@ -243,14 +269,15 @@ fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mu
                     }
                 }
                 Phase::Up => {
-                    let extending = t.drag.get() == TextDrag::Extending;
+                    let prev_drag = t.drag.get();
+                    let extending = prev_drag == TextDrag::Extending;
                     t.drag.set(TextDrag::Idle);
                     t.edge_scroll.set(None);
                     // Ctrl+click (⌘-click on macOS) or Shift+click follows a link: the cell's OSC 8
                     // target, else an address (or a file reference with Ctrl/⌘) under the pointer.
                     // Shift routes web links to the system browser (`terminal-key-event.ts:44,51`).
                     let follow = !mods.alt && (primary_link_mod(mods) || mods.shift);
-                    if !extending && d.clicks == 1 && d.dx.hypot(d.dy) <= 3.0 && follow {
+                    if prev_drag.is_selecting() && !extending && d.clicks == 1 && d.dx.hypot(d.dy) <= 3.0 && follow {
                         follow_link = true;
                     } else if t.retained.has_rendered_quote_corner()
                         || super::selection_corner(&t.session.peek()).is_some()
@@ -310,7 +337,7 @@ pub(crate) fn poll_edge_scroll(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) 
         for t in &ws.tabs {
             let Some(mut e) = t.edge_scroll.get() else { continue };
             let drag = t.drag.get();
-            if drag == TextDrag::Idle {
+            if !drag.is_selecting() {
                 t.edge_scroll.set(None);
                 continue;
             }
@@ -388,30 +415,15 @@ fn handle_wheel(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, ev: W
 }
 
 fn handle_secondary_press(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, p: PointerEvent, tx: &mut Tx) {
-    let (lx, ly, _, _) = input.cell(p.x, p.y);
-    let forwarded = {
+    // Right-button press, drag, and release are forwarded through `handle_drag` (opted in via
+    // `.pointer_buttons([PointerButton::Middle, PointerButton::Secondary])`) while mouse reporting
+    // is active without Shift; suppress the context menu here so a short right-click neither
+    // duplicates mouse reports nor opens the menu.
+    let suppress_menu = {
         let Some(t) = ops::terminal_tab_untracked(host, &input.ws_key, &input.tab_id) else { return };
-        // A program reading the mouse gets the right button (press and release together: the
-        // release isn't heard apart); otherwise the terminal's menu.
-        if t.session.peek().mouse_tracking && !tx.mods().shift {
-            for kind in [MouseKind::Press, MouseKind::Release] {
-                t.session.send_mouse(MouseInput {
-                    kind,
-                    button: MouseBtn::Right,
-                    x_px: lx,
-                    y_px: ly,
-                    shift: false,
-                    ctrl: false,
-                    alt: false,
-                    cmd: false,
-                });
-            }
-            true
-        } else {
-            false
-        }
+        (input.reports || t.session.peek().mouse_tracking) && !tx.mods().shift
     };
-    if forwarded {
+    if suppress_menu {
         tx.live_only();
     } else {
         menu::open(host, &input.ws_key, &input.tab_id, p.window(), tx);
@@ -426,12 +438,16 @@ fn handle_pointer_move(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput
         let Some(t) = ops::terminal_tab_untracked(host, &input.ws_key, &input.tab_id) else {
             return;
         };
+        if t.drag.get().reporting_button().is_some() {
+            tx.live_only();
+            return;
+        }
         if input.reports && !mods.shift {
             if !input.motion {
                 tx.live_only();
                 return;
             }
-            let key = (col, row, pack_mouse_state(MouseBtn::None, mods.ctrl, mods.alt, false));
+            let key = (col, row, pack_mouse_state(MouseBtn::None, false, mods.ctrl, mods.alt, false));
             if !input.sgr_pixels {
                 if t.retained.last_mouse_cell.get() == Some(key) {
                     tx.live_only();
