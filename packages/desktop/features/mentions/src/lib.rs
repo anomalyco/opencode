@@ -437,7 +437,8 @@ pub fn title_of(s: &SessionInfo) -> String {
     }
 }
 
-/// `/api/agent`'s subagents: Desktop offers agents that aren't hidden or primary.
+/// Fixture `/api/agent` subagents (live server reads stream via [`wire::parse_subagents_bytes`]):
+/// Desktop offers agents that aren't hidden or primary.
 fn subagents(v: &Value) -> Vec<(String, String)> {
     data_list(v)
         .filter(|a| a["hidden"].as_bool() != Some(true) && a["mode"].as_str() != Some("primary"))
