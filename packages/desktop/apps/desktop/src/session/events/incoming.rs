@@ -538,39 +538,16 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             if crate::motion_log::wanted() { s.diag.motion_events.note(&ty); }
             return s.live_event(ty, data, tx);
         }
-        Incoming::Delta(delta) => {
-            if crate::motion_log::wanted() { s.diag.motion_events.note(delta.event_type()); }
-            let crate::events::Heard::Event(e) = s.apply_shared(Incoming::Delta(delta)) else {
+        m @ (Incoming::Delta(_)
+        | Incoming::StepStreamed(_)
+        | Incoming::PartLifecycle(_)
+        | Incoming::UsageUpdated(_)
+        | Incoming::ToolProgress { .. }
+        | Incoming::ToolEvent(_)) => {
+            let crate::events::Heard::Event(e) = s.apply_shared(m) else {
                 return false;
             };
-            return s.react_live(&e, tx);
-        }
-        Incoming::StepStreamed(step) => {
-            if crate::motion_log::wanted() { s.diag.motion_events.note(step.event_type()); }
-            let crate::events::Heard::Event(e) = s.apply_shared(Incoming::StepStreamed(step)) else {
-                return false;
-            };
-            return s.react_live(&e, tx);
-        }
-        Incoming::ToolProgress { session_id, assistant_message_id, id, location, raw_metadata, prepared } => {
-            if crate::motion_log::wanted() { s.diag.motion_events.note("session.tool.progress"); }
-            let crate::events::Heard::Event(e) = s.apply_shared(Incoming::ToolProgress {
-                session_id,
-                assistant_message_id,
-                id,
-                location,
-                raw_metadata,
-                prepared,
-            }) else {
-                return false;
-            };
-            return s.react_live(&e, tx);
-        }
-        Incoming::ToolEvent(ev) => {
-            if crate::motion_log::wanted() { s.diag.motion_events.note(ev.event_type()); }
-            let crate::events::Heard::Event(e) = s.apply_shared(Incoming::ToolEvent(ev)) else {
-                return false;
-            };
+            if crate::motion_log::wanted() { s.diag.motion_events.note(&e.ty); }
             return s.react_live(&e, tx);
         }
         Incoming::Status(e) => status_toast::from_server(s, e),

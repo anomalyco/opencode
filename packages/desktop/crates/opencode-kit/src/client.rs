@@ -75,7 +75,7 @@ pub use voice::{
     VoiceModelInfo, VoiceModels, VoiceSessionRequest, VoiceTransport, VoiceTransportInput,
     VoiceTransportType, parse_voice_models, parse_voice_transport, voice_video_frame_event,
 };
-pub use wire::{DeltaKind, EventLocation, FlagsOutcome, Incoming, PreparedToolEvent, Request, StreamDelta, StreamStep, Ticket, TicketKind, Write};
+pub use wire::{DeltaKind, EventLocation, FlagsOutcome, Incoming, PartLifecycleKind, PreparedToolEvent, Request, StreamDelta, StreamPartLifecycle, StreamStep, StreamUsageUpdated, Ticket, TicketKind, Write};
 pub use worker::{SESSION_INDEX_LIMIT, SESSION_INDEX_PATH, connect, connect_with_idle};
 
 pub const DEFAULT_SERVER: &str = "http://127.0.0.1:4096";

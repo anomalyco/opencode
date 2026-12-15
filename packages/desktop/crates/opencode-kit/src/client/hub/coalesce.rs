@@ -213,6 +213,16 @@ fn find_coalesce_target(
                         return None;
                     }
                 }
+                Incoming::PartLifecycle(lc) => {
+                    if lc.session_id == sid {
+                        return None;
+                    }
+                }
+                Incoming::UsageUpdated(usage) => {
+                    if usage.session_id == sid {
+                        return None;
+                    }
+                }
                 Incoming::Event {
                     ty: pty,
                     data: pdata,
@@ -277,6 +287,16 @@ fn find_coalesce_target(
             }
             Incoming::StepStreamed(step) => {
                 if step.session_id == sid {
+                    return None;
+                }
+            }
+            Incoming::PartLifecycle(lc) => {
+                if lc.session_id == sid {
+                    return None;
+                }
+            }
+            Incoming::UsageUpdated(usage) => {
+                if usage.session_id == sid {
                     return None;
                 }
             }

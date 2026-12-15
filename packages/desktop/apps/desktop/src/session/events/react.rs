@@ -256,11 +256,37 @@ impl App {
                 crate::plugin_host::server_event(self, ty, &full_arc);
                 crate::plugin_host::drop_arc_value_off_ui(full_arc);
             }
+        } else if let Some(raw) = e.raw_part_lifecycle.as_deref() {
+            let is_fixture = matches!(rune::Tracked::untracked(&self.source), Source::Fixture);
+            if is_fixture
+                || (self.wants_part_lifecycle_data()
+                    && crate::plugin_host::wants_event_for_active_server(self, ty))
+            {
+                let full_arc = Arc::new(raw.to_value());
+                if is_fixture {
+                    self.fixture_run.served.record(ty, &full_arc);
+                }
+                crate::plugin_host::server_event(self, ty, &full_arc);
+                crate::plugin_host::drop_arc_value_off_ui(full_arc);
+            }
+        } else if let Some(raw) = e.raw_usage.as_deref() {
+            let is_fixture = matches!(rune::Tracked::untracked(&self.source), Source::Fixture);
+            if is_fixture || self.wants_usage_data() {
+                let full_arc = Arc::new(raw.to_value());
+                if is_fixture {
+                    self.fixture_run.served.record(ty, &full_arc);
+                }
+                crate::plugin_host::server_event(self, ty, &full_arc);
+                crate::plugin_host::drop_arc_value_off_ui(full_arc);
+            }
         } else if !super::tool_progress::is_null_event_data(&e.data) {
             if matches!(*self.source, Source::Fixture) {
                 self.fixture_run.served.record(ty, data);
             }
             crate::plugin_host::server_event(self, ty, &e.data);
+        }
+        if ty == "session.usage.updated" {
+            return done.usage_only && self.shows_session_usage(sid);
         }
         if matches!(
             ty,
