@@ -1,9 +1,8 @@
 # Gateway model discovery
 
-Status: **Draft proposal, for review. Not ready to build.** Nothing is implemented. It adds a new config field,
-`providers.<id>.discovery`, which needs maintainer approval before any code lands. The first review asked for an
-explicit shape instead of `discovery: true` and raised questions that need answers first, collected in
-[Open questions](#open-questions).
+Status: **Draft.** The shape `discovery: { format, path? }` was approved for a first implementation, behind the
+experimental `gateway_discovery` flag, with the `openai`, `openrouter` and `litellm` formats. Everything listed
+under [Open questions](#open-questions) is still undecided, and the field may change while the flag is on.
 
 Companion to [Identities](./identities.md). Related: #40524, #55354, #57161, #68132, #48938, #58122.
 
@@ -157,8 +156,6 @@ Plain OpenAI format: IDs only, no limits or capabilities.
         "format": "openai",
         // Optional. Path on the baseURL's host. Defaults to the format's usual path.
         "path": "/v1/models",
-        // Optional. "models.dev" (default) fills what the gateway doesn't say; false turns that off.
-        "match": "models.dev",
       },
     },
   },
@@ -172,8 +169,9 @@ Plain OpenAI format: IDs only, no limits or capabilities.
   by construction, so it never sends the provider's credential anywhere chat doesn't.
 - Without `path`, `openai` and `openrouter` use the baseURL's path plus `/models` (where OpenAI clients look), and
   `litellm` uses `/v1/model/info`.
-- Nothing else in the first version: auth and headers are chat's, the refresh interval is fixed, and filtering is
-  per-model `disabled: true`. The alternatives below say why.
+- Nothing else in the first version: auth and headers are chat's, models.dev always fills what the gateway doesn't
+  report, the refresh interval is fixed, and filtering is per-model `disabled: true`. The alternatives below and open
+  question 15 say why.
 - `format` is the discriminator of a schema union, so a later format can add its own fields without touching the
   others.
 - No `discovery` means no discovery, unless a gateway plugin discovers by default (open question 8).
@@ -256,7 +254,7 @@ Precedence for each field: configured model > gateway-reported > models.dev matc
 - **Gateway-reported**: as in the [Formats](#formats) table. `input_modalities` `file` maps to `pdf`. Prices only from
   `litellm` and `openrouter`, which both define USD per token (converted per million). Bifrost bills budgets by them, so
   they win over models.dev's.
-- **models.dev match**: exact ID, then the part after a `provider/` or `@slug/` prefix, looked up in the listed catalogs,
+- **models.dev match**: exact ID, then the part after a `provider/` or `@slug/` prefix, looked up in the catalogs,
   a named prefix's catalog first, then model makers (`openai`, `anthropic`, `google`, ...). A match supplies name,
   family, limits, capabilities, reasoning variants and release time. Its price is not copied: a gateway may mark up or
   discount (open question 6). Capabilities are narrowed to what the provider's package carries: for
@@ -302,7 +300,6 @@ ProviderDiscovery.start(ctx, {
   providerID,
   integrationID,
   discovery: { format: "openrouter", path: "/v1/models" },
-  match: { catalogs },
   // Optional: per-model adjustments after the shared mapping.
   model: (item, model) => {},
 })
@@ -313,7 +310,7 @@ ProviderDiscovery.start(ctx, {
 | LiteLLM | `{ "format": "litellm" }`                                                                            | Browser sign-in (OAuth with PKCE), team names, Claude `cacheFormat`                                                                                     | No, for the sign-in. An in-house LiteLLM behind an identity needs only config.        |
 | Kong    | None by default. `{ "format": "openai", "path": "/<route>/models" }` when the operator routes a list | `/connect` entry and URL form, the `apikey` header, refusal messages and the body-size hint                                                             | Nearly: with a `{key}` header placeholder (primitive 4) and generic refusal messages. |
 | Portkey | `{ "format": "openai", "path": "/v1/models" }`, later `"portkey"`                                    | Cloud default URL, `x-portkey-api-key`, offset paging and slug matching until a `portkey` format exists, the non-chat name filter, Claude `cacheFormat` | No: its matching rules are Portkey's.                                                 |
-| Bifrost | `{ "format": "openrouter", "path": "/v1/models" }`                                                   | `x-bf-vk` header, provider-name aliases (`gemini` is `google`, `bedrock` is `amazon-bedrock`), the non-chat name filter, Claude `cacheFormat`           | Partly: aliases could move to `match` (open question 12).                             |
+| Bifrost | `{ "format": "openrouter", "path": "/v1/models" }`                                                   | `x-bf-vk` header, provider-name aliases (`gemini` is `google`, `bedrock` is `amazon-bedrock`), the non-chat name filter, Claude `cacheFormat`           | Partly: aliases could move to the shared lookup (open question 12).                   |
 
 - A `discovery` object in config overrides the plugin's default field by field; `false` turns it off (open question 8).
 - What every plugin loses is the same block: folding config into chat's auth, identity handling, cache keys, refresh
@@ -321,11 +318,13 @@ ProviderDiscovery.start(ctx, {
 
 ## Rollout
 
-0. Settle open questions 1 to 5 and 8; they change the config shape.
-1. Shared provider request auth, used by `ModelResolver.prepare` and the four gateway plugins. No behavior change.
-2. `ProviderDiscovery` with the `openai` and `openrouter` formats, the `discovery` object, safe defaults and models.dev
-   matching, behind a `gateway_models` flag (#68132's name).
-3. The `litellm` format; migrate Bifrost and Kong, then Portkey, then LiteLLM's discovery.
+1. Done: the generic plugin (`packages/core/src/plugin/provider/discovery.ts`) with the `openai`, `openrouter` and
+   `litellm` formats, the `discovery` object, safe defaults and models.dev matching, behind the `gateway_discovery`
+   flag. Chat's auth for discovery is the shared `chatAuth` in `gateway.ts`, next to the shared models.dev lookup.
+   Not yet: renewing an identity's token after a 401 (Identity has no forced renewal), the `/connect` status line, and
+   running provider `http.request` hooks on discovery requests.
+2. Move `ModelResolver.prepare` and the four gateway plugins onto `chatAuth`. No behavior change.
+3. Migrate Bifrost and Kong's discovery onto the generic plugin, then Portkey, then LiteLLM's.
 4. Ship: delete the flag. Document in `providers.mdx` ("Gateway model discovery") and `enterprise.mdx` next to identities,
    and drop "Model discovery" from the Identities spec's non-goals.
 
@@ -384,7 +383,13 @@ ProviderDiscovery.start(ctx, {
     or the last error) with a "Refresh models" action; a list of discovered models to hide from there.
     Recommendation: the status line and refresh action. Hiding models stays in the model picker.
 12. **Matching aliases.** Bifrost's `gemini/...` is models.dev's `google`. Options: a shared alias table in Core; a
-    `match: { aliases }` field; aliases stay in plugins. Recommendation: a shared table, seeded from Bifrost's.
+    config field for aliases; aliases stay in plugins. Recommendation: a shared table, seeded from Bifrost's (the first
+    implementation has it).
 13. **Hooks outside a session.** Running provider-scoped `http.request` hooks on discovery requests, or a separate
     `discovery.request` hook.
 14. **Naming.** `discovery`, `catalog`, or `models: { from: ... }`. Recommendation: `discovery`, next to `identity`.
+15. **Choosing the metadata source (`match`).** Left out of the first version. A later `match` field could turn
+    models.dev off (`false`) for gateways whose aliases collide with unrelated models.dev IDs, or name which catalogs
+    to look in, in order. Options: no field, models.dev always fills gaps (current); `match: false`; `match` as a list of
+    catalogs; aliases in the same field (question 12). Recommendation: add it only when a gateway's IDs mislead the
+    lookup in practice.
