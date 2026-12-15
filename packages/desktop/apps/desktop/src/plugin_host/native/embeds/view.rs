@@ -184,6 +184,9 @@ fn aux_embed_surface(app: &App, embed_id: &str, tab_id: u64, parent: rune::AppHa
             tx.live_only();
             true
         })
+        // Both key-down and key-up precheck `claims_app_shortcut` here because only this detached
+        // key handler's `tx` carries the real `key_base`/`physical_key` for layout-aware shortcut
+        // matching before forwarding; the parent `update_if` `Tx` lacks the original event context.
         .on_key(move |_: &mut App, ev: &rune::KeyEvent, tx| {
             if crate::surfaces::browser::claims_app_shortcut(ev, tx) {
                 return false;
