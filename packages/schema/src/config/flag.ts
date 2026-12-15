@@ -36,7 +36,7 @@ export const registry = {
   opencode_api:
     'Let Code Mode scripts call the OpenCode HTTP API with fetch("opencode:///api/..."), in-process and already signed in, with calls checked as the equivalent opencode api shell command. On by default in local and dev builds and unavailable in releases.',
   idle_compaction:
-    "Prepare a summary for idle sessions with at least 200k input tokens before the prompt cache expires and use it on a cold resume.",
+    "Prepare a summary for idle sessions with at least 200k input tokens before the prompt cache expires and use it on a cold resume. Off by default in every build.",
   compaction_jobs:
     "List a session's subagents, with their session IDs, and its running background jobs in its compaction checkpoints, so the agent can still continue or account for them after compacting.",
   session_tools:
@@ -65,7 +65,13 @@ export type Key = keyof typeof registry
 /** Flags the server reports to clients at `GET /api/experimental/flag`, so they can adapt their UI. */
 export const ui: readonly Key[] = ["full_codemode", "mcp_apps", "env_secrets", "sidebar_multi_select"]
 
-export const optInOnly: ReadonlySet<Key> = new Set(["todo", "codemode_wait", "env_secrets", "model_speeds"])
+export const optInOnly: ReadonlySet<Key> = new Set([
+  "todo",
+  "codemode_wait",
+  "env_secrets",
+  "model_speeds",
+  "idle_compaction",
+])
 
 /** Flags that stay off outside local and dev builds, whatever `OPENCODE_FLAGS` or config say. */
 export const localOnly: ReadonlySet<Key> = new Set(["opencode_api"])
