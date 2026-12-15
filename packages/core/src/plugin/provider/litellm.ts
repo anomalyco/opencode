@@ -19,18 +19,22 @@ import { OauthRedirect } from "../../oauth/redirect.js"
 import { Provider } from "../../provider.js"
 import { SharedCache } from "../../shared-cache.js"
 import { Variant } from "../../variant.js"
+import { WebSearch } from "../../websearch.js"
 import type { PluginInternal } from "../internal.js"
+import { WebSearchMcp } from "../websearch/mcp.js"
 import { configuredAPIKey, foldProvider } from "./configured.js"
 import { fingerprint, gatewayURL } from "./gateway.js"
 import { ProviderRefresh } from "./refresh.js"
 
 const providerID = Provider.ID.make("litellm")
+const webSearchID = WebSearch.ID.make("litellm")
 const integrationID = Integration.ID.make("litellm")
 const methodID = Integration.MethodID.make("browser")
 const modelPackage = "@opencode/ai/providers/openai-compatible"
 // LiteLLM's dashboard documents LITELLM_API_KEY; its own CLI and SDK read the LITELLM_PROXY_* names.
 const keyEnv = ["LITELLM_API_KEY", "LITELLM_PROXY_API_KEY"]
 const baseURLEnv = ["LITELLM_BASE_URL", "LITELLM_PROXY_URL"]
+const searchToolEnv = ["LITELLM_SEARCH_TOOL"]
 // LiteLLM omits `mode` for deployments it has no metadata for, which are usually custom chat models, and serves
 // chat completions for "responses" models through its Responses API bridge.
 const chatModes = new Set(["chat", "responses"])
@@ -73,6 +77,17 @@ const decodeListed = Schema.decodeUnknownOption(
   }),
 )
 const List = Schema.Struct({ data: Schema.Array(Schema.Unknown) })
+
+const SearchResultItem = Schema.Struct({
+  url: Schema.String,
+  title: Schema.NullOr(Schema.String).pipe(Schema.optionalKey),
+  snippet: Schema.NullOr(Schema.String).pipe(Schema.optionalKey),
+  date: Schema.NullOr(Schema.String).pipe(Schema.optionalKey),
+  last_updated: Schema.NullOr(Schema.String).pipe(Schema.optionalKey),
+})
+const SearchResponse = Schema.Struct({
+  results: Schema.Array(SearchResultItem),
+})
 
 // LiteLLM's browser sign-in (`lite login --pkce`), published at `/.well-known/litellm-cli-auth` since v1.99.0.
 const Contract = Schema.Struct({
@@ -191,6 +206,13 @@ export const LiteLLMPlugin = define({
       }
     })
     const configured = yield* readConfigured()
+    const resolveRoot = (metadataBaseURL?: unknown) =>
+      gatewayURL(
+        configured.settings?.baseURL ??
+          metadataBaseURL ??
+          baseURLEnv.map((name) => process.env[name]).find(Boolean),
+        versionPath,
+      )
     // Chat requests send the catalog provider's headers and fall back to its `settings.apiKey` without a connection.
     // Config's own plugin puts them there only after this one starts, so until then they come from config directly.
     const requestAuth = Effect.fnUntraced(function* () {
@@ -203,6 +225,50 @@ export const LiteLLMPlugin = define({
           configuredAPIKey(provider?.settings) ??
           configuredAPIKey(configured.settings),
       }
+    })
+    const readWebSearchRoot = Effect.fnUntraced(function* () {
+      const direct = resolveRoot()
+      if (direct) return direct
+      const request = yield* requestAuth()
+      if (request.identity) return undefined
+      const connection = yield* ctx.integration.connection.active(integrationID)
+      if (!connection) return undefined
+      const resolved = yield* ctx.integration.connection.resolve(connection).pipe(Effect.result)
+      if (Result.isFailure(resolved)) return undefined
+      return resolveRoot(resolved.success?.metadata?.baseURL)
+    })
+    const resolveSearchAuth = Effect.fnUntraced(function* () {
+      const connection = yield* ctx.integration.connection.active(integrationID)
+      const request = yield* requestAuth()
+      const credential = request.identity
+        ? Credential.Key.make({ type: "key", key: yield* identities.token(request.identity) })
+        : connection
+          ? yield* ctx.integration.connection.resolve(connection)
+          : undefined
+      const headers = (yield* identities.headers(request.headers)) ?? {}
+      return {
+        root: resolveRoot(credential?.metadata?.baseURL),
+        apiKey: credentialAPIKey(credential, request.apiKey),
+        headers,
+      }
+    })
+    const search = Effect.fn("LiteLLMPlugin.websearch")(function* (query: string, searchTool: string) {
+      const { root, apiKey, headers } = yield* resolveSearchAuth()
+      if (!root) return yield* Effect.fail(new Error("LiteLLM proxy URL is not configured"))
+      const request = yield* HttpClientRequest.post(`${root}/v1/search/${encodeURIComponent(searchTool)}`).pipe(
+        HttpClientRequest.acceptJson,
+        HttpClientRequest.setHeader("User-Agent", App.useragent(ctx.app)),
+        HttpClientRequest.setHeaders(headers),
+        (req) => (apiKey ? HttpClientRequest.bearerToken(req, apiKey) : req),
+        HttpClientRequest.bodyJson({ query, max_results: 8 }),
+      )
+      const response = yield* HttpClient.withScope(http)
+        .execute(request)
+        .pipe(
+          Effect.flatMap(HttpClientResponse.schemaBodyJson(SearchResponse)),
+          WebSearchMcp.withTimeout("LiteLLM web search"),
+        )
+      return response.results.map(mapSearchResult)
     })
 
     // Registered before the first discovery, so it already sees a key from LiteLLM's env variables.
@@ -296,19 +362,9 @@ export const LiteLLMPlugin = define({
         if (Result.isFailure(resolved) || Result.isFailure(headers)) return { connection, value: current, poll: true }
         const credential = resolved.success
         // Config overlays the provider's settings after this plugin, so it also wins for discovery.
-        const root = gatewayURL(
-          configured.settings?.baseURL ??
-            credential?.metadata?.baseURL ??
-            baseURLEnv.map((name) => process.env[name]).find(Boolean),
-          versionPath,
-        )
+        const root = resolveRoot(credential?.metadata?.baseURL)
         if (!root) return { connection, value: undefined, poll: false }
-        const apiKey =
-          credential?.type === "key"
-            ? credential.key
-            : credential?.type === "oauth"
-              ? credential.access
-              : request.apiKey
+        const apiKey = credentialAPIKey(credential, request.apiKey)
         // A sign-in's or identity's token changes on every renewal, but the user it names stays the same.
         const secret = named ? `identity:${named}` : credential?.type === "oauth" ? "sign-in" : fingerprint(apiKey)
         const key = `litellm:${IntegrationConnection.key(connection) ?? "settings"}:${secret}:${fingerprint(JSON.stringify(request.headers))}:${root}`
@@ -332,6 +388,29 @@ export const LiteLLMPlugin = define({
         fingerprint(JSON.stringify(request.headers)),
       ].join(":")
     })
+    const initialSearchTool = resolveSearchTool(configured.settings)
+    const webSearch = {
+      root: initialSearchTool ? yield* readWebSearchRoot() : undefined,
+      searchTool: initialSearchTool,
+    }
+    const refreshWebSearch = Effect.fnUntraced(function* () {
+      const nextTool = resolveSearchTool(configured.settings)
+      const nextRoot = nextTool ? yield* readWebSearchRoot() : undefined
+      if (nextRoot === webSearch.root && nextTool === webSearch.searchTool) return
+      webSearch.root = nextRoot
+      webSearch.searchTool = nextTool
+      yield* ctx.websearch.reload()
+    })
+    yield* ctx.websearch.transform((editor) => {
+      if (!webSearch.root || !webSearch.searchTool) return
+      const searchTool = webSearch.searchTool
+      editor.add({
+        id: webSearchID,
+        name: "LiteLLM",
+        execute: (input) => search(input.query, searchTool),
+      })
+    })
+
     const watched = { inputs: yield* inputs(), models: JSON.stringify([...configured.models]) }
     // Config's own plugin applies the provider's headers, key and env variables after this one starts, and again after
     // each config change, so discovery follows the catalog as well as the config.
@@ -344,6 +423,7 @@ export const LiteLLMPlugin = define({
             watched.models = models
             yield* ctx.provider.reload()
           }
+          yield* refreshWebSearch()
           const next = yield* inputs()
           if (next === watched.inputs) return
           watched.inputs = next
@@ -363,7 +443,12 @@ export const LiteLLMPlugin = define({
           ),
         ),
       ),
-      Stream.runForEach(() => discovered.refresh),
+      Stream.runForEach(() =>
+        Effect.gen(function* () {
+          yield* refreshWebSearch()
+          yield* discovered.refresh
+        }),
+      ),
       Effect.forkScoped({ startImmediately: true }),
     )
 
@@ -765,6 +850,37 @@ function post(
 function least(values: readonly (number | null | undefined)[]) {
   const known = values.filter((value): value is number => typeof value === "number" && value > 0)
   return known.length === 0 ? undefined : Math.floor(Math.min(...known))
+}
+
+function resolveSearchTool(settings: Readonly<Record<string, unknown>> | undefined) {
+  const fromSettings = typeof settings?.searchTool === "string" ? settings.searchTool.trim() : ""
+  if (fromSettings) return fromSettings
+  return searchToolEnv.map((name) => process.env[name]?.trim()).find(Boolean)
+}
+
+function credentialAPIKey(credential: Credential.Value | undefined, fallback: string | undefined) {
+  if (credential?.type === "key") return credential.key
+  if (credential?.type === "oauth") return credential.access
+  return fallback
+}
+
+function parsePublished(date: string | null | undefined, lastUpdated: string | null | undefined) {
+  for (const candidate of [date, lastUpdated]) {
+    if (!candidate) continue
+    const parsed = Date.parse(candidate)
+    if (Number.isFinite(parsed)) return parsed
+  }
+  return undefined
+}
+
+function mapSearchResult(item: typeof SearchResultItem.Type): WebSearch.Result {
+  const published = parsePublished(item.date, item.last_updated)
+  return {
+    url: item.url,
+    ...(item.title ? { title: item.title } : {}),
+    ...(item.snippet ? { content: item.snippet } : {}),
+    time: published !== undefined ? { published } : {},
+  }
 }
 
 // LiteLLM prices per token; OpenCode per million. Rounding drops the float noise of the conversion.
