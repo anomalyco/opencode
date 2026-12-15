@@ -465,9 +465,11 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
             continue;
         }
         // A date section outside Show's window lists only what must show, and drops out when that's nothing.
+        // Check `in_window` rather than rendered rows: a collapsed section keeps only the selected row, so
+        // a hidden forced row leaves `rows` empty while its header and hidden mark must stay visible.
         let date = dates.get(&item.id).copied();
         let (section, in_window) = finish(item, input, settings, date, &requests, &status_of, &make_session_row);
-        if date.is_some_and(|d| !d.open) && section.rows.is_empty() {
+        if date.is_some_and(|d| !d.open) && !in_window {
             continue;
         }
         let content = if empty { Content::Empty } else if in_window { Content::InWindow } else { Content::Older };
