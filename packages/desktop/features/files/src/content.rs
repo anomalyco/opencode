@@ -11,6 +11,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 use opencode_code_view::prepared::{Prepared, Prior};
 use opencode_kit::client::Server;
+use opencode_kit::wire_error::{WireError, WireKind};
 use rune::Waker;
 use rune::time::Instant;
 use rustc_hash::FxHashMap;
@@ -312,31 +313,68 @@ impl Reads {
         let (sender, waker) = (self.sender.clone(), self.waker.clone());
         let spawned = rune::task::spawn("file-read", move || {
             let started = Instant::now();
+            let guard = ReadGuard { sender, waker, sid, path, attempt, started, done: false };
             let payload = {
                 #[cfg(not(target_arch = "wasm32"))]
                 if let Some(local_path) = local_pdf {
                     super::pdf::read_verified_local(&local_path)
                 } else {
-                    fetch_live_file_payload(&server, &directory, &path)
+                    fetch_live_file_payload(&server, &directory, &guard.path)
                 }
                 #[cfg(target_arch = "wasm32")]
                 {
                     let _ = local_pdf;
-                    fetch_live_file_payload(&server, &directory, &path)
+                    fetch_live_file_payload(&server, &directory, &guard.path)
                 }
             };
             let fetched = Instant::now();
-            let body = Body::prepare(&sid, &path, payload, find, prior, image_cache);
-            let times = [started, fetched, Instant::now()];
-            if sender.send(Landed { sid, path, attempt, body, times }).is_ok()
-                && let Some(w) = waker
-            {
-                w();
-            }
+            let body = Body::prepare(&guard.sid, &guard.path, payload, find, prior, image_cache);
+            guard.finish(body, [started, fetched, Instant::now()]);
         });
         if let Err(e) = spawned {
             eprintln!("file read didn't start: {e}");
             self.states.remove(&key);
         }
+    }
+}
+
+/// Delivers the completed (or failed fallback) [`Landed`] result on drop so a worker unwind never
+/// leaves [`Reads`] wedged in [`Read::Reading`].
+struct ReadGuard {
+    sender: Sender<Landed>,
+    waker: Option<Waker>,
+    sid: String,
+    path: String,
+    attempt: u64,
+    started: Instant,
+    done: bool,
+}
+
+impl ReadGuard {
+    fn deliver(&mut self, body: Body, times: [Instant; 3]) {
+        self.done = true;
+        let sid = std::mem::take(&mut self.sid);
+        let path = std::mem::take(&mut self.path);
+        let landed = Landed { sid, path, attempt: self.attempt, body, times };
+        if self.sender.send(landed).is_ok()
+            && let Some(w) = self.waker.take()
+        {
+            w();
+        }
+    }
+
+    fn finish(mut self, body: Body, times: [Instant; 3]) {
+        self.deliver(body, times);
+    }
+}
+
+impl Drop for ReadGuard {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        let now = Instant::now();
+        let err = WireError::new("GET", &self.path, WireKind::Other("File read interrupted".into()));
+        self.deliver(Body::Failed(err), [self.started, now, now]);
     }
 }
