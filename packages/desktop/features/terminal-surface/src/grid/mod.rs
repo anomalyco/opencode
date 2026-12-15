@@ -3,6 +3,7 @@
 
 mod cell;
 mod edge;
+mod hover_cache;
 mod metrics;
 mod paint;
 mod pointer;
@@ -201,7 +202,7 @@ fn populate_screen_layer(
     };
     let grid_el = wrap_grid(grid_el);
 
-    let (hovered, follows) = hovered_link_state(snap, tab.hover.get());
+    let (hovered, follows) = hovered_link_state(&cfg.ws_key, &tab.id, snap, tab.hover.get());
 
     // Find's matches in view, under the text: the session's Find marks (`hit_bg`'s accent at 0.28), the
     // selected one in the accent at half strength so the terminal's text stays readable.
@@ -254,7 +255,7 @@ fn populate_screen_layer(
     }
 
     container = container.children(render_hovered_links(
-        p, snap, &hovered, cfg.cell_w, cfg.cell_h,
+        p, snap, hovered.as_slice(), cfg.cell_w, cfg.cell_h,
     ));
 
     // The quote last taken: where its comment editor measures from, while its rows still hold;

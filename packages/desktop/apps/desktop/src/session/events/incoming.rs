@@ -520,7 +520,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             Err(e) => { s.settle_inbox_read(&session, since, None, tx); failed(s, e, tx); }
         },
         Incoming::Worktrees { project, directories, managed } => s.worktrees_listed(project, directories, managed),
-        Incoming::Branches { directory, search, result } => return s.branches_listed(&directory, &search, result.ok()),
+        Incoming::Branches { directory, search, generation, result } => return s.branches_listed(&directory, &search, generation, result.ok()),
         Incoming::InterruptAcknowledged { session, attempt, interrupted } => {
             stop::acknowledged(s, &session, attempt, interrupted);
         }

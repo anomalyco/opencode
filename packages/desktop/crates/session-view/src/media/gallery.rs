@@ -295,7 +295,7 @@ fn more_badge_face(p: &Pal, last: &Frame, hidden_count: usize) -> El {
         .focusable(true)
         .focus_default(p)
         .child(
-            text(format!("+{hidden_count}"))
+            rune::el::text_fmt(format_args!("+{hidden_count}"))
                 .font(MORE_FONT.features("'tnum' 1"))
                 .color(Color::WHITE),
         )

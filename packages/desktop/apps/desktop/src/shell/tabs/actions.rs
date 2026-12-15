@@ -214,12 +214,28 @@ impl App {
         self.status_here(&t.id)
     }
 
+    /// Tab `t`'s mark using a precomputed `MarksSnapshot` for active-server tabs.
+    pub(crate) fn tab_status_of_with(&self, t: &Tab, snap: &crate::session::meta::status::MarksSnapshot<'_>) -> Option<TabStatus> {
+        if t.server != *crate::servers::runtime::active(self) {
+            return self.checkout.snap(&t.server, &t.id);
+        }
+        self.status_from_marks(&t.id, snap.marks_for_root(&t.id))
+    }
+
+    /// Session `id`'s tab mark using a precomputed `MarksSnapshot` for active-server sessions.
+    pub(crate) fn tab_status_with(&self, id: &str, snap: &crate::session::meta::status::MarksSnapshot<'_>) -> Option<TabStatus> {
+        match self.tab(id) {
+            Some(t) if !t.is_draft() => self.tab_status_of_with(t, snap),
+            _ => self.status_from_marks(id, snap.marks_for_root(id)),
+        }
+    }
+
     /// Session `id`'s mark on the server the window works against.
     pub(super) fn status_here(&self, id: &str) -> Option<TabStatus> {
         self.status_from_marks(id, self.marks(id))
     }
 
-    fn status_from_marks(&self, id: &str, marks: crate::session::meta::status::Marks) -> Option<TabStatus> {
+    pub(crate) fn status_from_marks(&self, id: &str, marks: crate::session::meta::status::Marks) -> Option<TabStatus> {
         if marks.busy {
             return Some(TabStatus::Busy);
         }

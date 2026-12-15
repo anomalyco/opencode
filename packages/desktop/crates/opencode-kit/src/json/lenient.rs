@@ -7,10 +7,17 @@
 //! surrogate escapes (`\uD800`) and out-of-range numbers (`1e999`) identically to
 //! `serde_json::Value`.
 
+mod strict_containers;
+
 use std::borrow::Cow;
 use std::fmt;
 
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+
+pub use strict_containers::{
+    DataList, OptDataList, SeqElement, SeqItem, StrictOptSeq, StrictSeq, StrictStringItem,
+    strict_map,
+};
 
 /// Consumes all remaining elements of a JSON array without allocating a `Value`.
 pub fn drain_seq<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<(), A::Error> {

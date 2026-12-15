@@ -3,12 +3,10 @@
 //! folder as submenus (Copy branch name, Open in terminal; Copy path, Reveal, Open in), the
 //! session's changes, the server when it isn't this computer's only one, and Edit project.
 
-use std::time::Duration;
-
 use opencode_kit::json::lenient::{
-    KeyStr, StrictIgnored, StrictLenientStr, StrictLenientString, StrictLenientU64, lenient_arms,
-    strict_drain_map, strict_drain_seq,
+    KeyStr, StrictIgnored, StrictLenientU64, lenient_arms, strict_drain_map, strict_drain_seq,
 };
+use opencode_kit::project::{VCS_TIMEOUT, parse_vcs_bytes};
 use opencode_kit::servers::ServerKey;
 use rune::Tx;
 use rune_theme_opencode::icons as ic;
@@ -23,8 +21,6 @@ use opencode_i18n::t;
 
 /// Hard LRU cap on cached location-card folder branches across servers.
 const MAX_LOCATION_BRANCHES: usize = 128;
-/// Matches `Server::get`'s default 15-second read timeout (`opencode-kit/src/client.rs`).
-pub(crate) const VCS_TIMEOUT: Duration = Duration::from_secs(15);
 
 fn branch_key(server: &ServerKey, dir: &str) -> (ServerKey, String) {
     (server.clone(), opencode_servers::home::same_directory_key(dir))
@@ -286,101 +282,6 @@ impl<'de> Deserialize<'de> for WireDiffSummaryEnvelope {
                     else { map.next_value::<StrictIgnored>()?; }
                 }
                 Ok(WireDiffSummaryEnvelope(data))
-            }
-        }
-        d.deserialize_any(V)
-    }
-}
-
-/// Streams `(branch_current, is_git_detached)` from `/api/vcs` response bytes without building a
-/// `serde_json::Value` DOM while preserving `v.get("data").unwrap_or(&v)`, last-duplicate-wins,
-/// and strict RFC 8259 / lone-surrogate parity.
-pub(crate) fn parse_vcs_bytes(bytes: &[u8]) -> Result<(Option<String>, bool), String> {
-    opencode_kit::json::from_slice::<VcsEnvelope>(bytes)
-        .map(|v| (v.0, v.1))
-        .map_err(|e| e.to_string())
-}
-
-struct VcsBranchObj(Option<String>);
-
-impl<'de> Deserialize<'de> for VcsBranchObj {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct V;
-        impl<'de> Visitor<'de> for V {
-            lenient_arms!(VcsBranchObj, VcsBranchObj(None));
-            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<VcsBranchObj, A::Error> {
-                strict_drain_seq(seq)?;
-                Ok(VcsBranchObj(None))
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<VcsBranchObj, A::Error> {
-                let mut current = None;
-                while let Some(k) = map.next_key::<KeyStr<'de>>()? {
-                    if &*k == "current" { current = map.next_value::<StrictLenientString>()?.0; }
-                    else { map.next_value::<StrictIgnored>()?; }
-                }
-                Ok(VcsBranchObj(current))
-            }
-        }
-        d.deserialize_any(V)
-    }
-}
-
-#[derive(Default)]
-struct VcsBody {
-    branch: Option<String>,
-    is_git: bool,
-}
-
-impl<'de> Deserialize<'de> for VcsBody {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct V;
-        impl<'de> Visitor<'de> for V {
-            lenient_arms!(VcsBody, VcsBody::default());
-            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<VcsBody, A::Error> {
-                strict_drain_seq(seq)?;
-                Ok(VcsBody::default())
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<VcsBody, A::Error> {
-                let (mut branch, mut is_git) = (None, false);
-                while let Some(k) = map.next_key::<KeyStr<'de>>()? {
-                    match &*k {
-                        "branch" => branch = map.next_value::<VcsBranchObj>()?.0,
-                        "provider" => is_git = map.next_value::<StrictLenientStr<'de>>()?.0.as_deref() == Some("git"),
-                        _ => { map.next_value::<StrictIgnored>()?; }
-                    }
-                }
-                Ok(VcsBody { branch, is_git })
-            }
-        }
-        d.deserialize_any(V)
-    }
-}
-
-struct VcsEnvelope(Option<String>, bool);
-
-impl<'de> Deserialize<'de> for VcsEnvelope {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct V;
-        impl<'de> Visitor<'de> for V {
-            lenient_arms!(VcsEnvelope, VcsEnvelope(None, false));
-            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<VcsEnvelope, A::Error> {
-                strict_drain_seq(seq)?;
-                Ok(VcsEnvelope(None, false))
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<VcsEnvelope, A::Error> {
-                let (mut data, mut top_branch, mut top_is_git) = (None, None, false);
-                while let Some(k) = map.next_key::<KeyStr<'de>>()? {
-                    match &*k {
-                        "data" => data = Some(map.next_value::<VcsBody>()?),
-                        "branch" => top_branch = map.next_value::<VcsBranchObj>()?.0,
-                        "provider" => top_is_git = map.next_value::<StrictLenientStr<'de>>()?.0.as_deref() == Some("git"),
-                        _ => { map.next_value::<StrictIgnored>()?; }
-                    }
-                }
-                let body = data.unwrap_or(VcsBody { branch: top_branch, is_git: top_is_git });
-                let branch = body.branch.filter(|b| !b.is_empty());
-                let detached = branch.is_none() && body.is_git;
-                Ok(VcsEnvelope(branch, detached))
             }
         }
         d.deserialize_any(V)

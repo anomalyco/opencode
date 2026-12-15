@@ -123,6 +123,7 @@ fn pane_owns_tab(pane: &TerminalPane, tab_id: &str) -> bool {
 /// Drops cached `GRID_ROWS` for every tab where `is_visible(tab_id)` returns `false`,
 /// keeping active visible tabs 100% warm. Returns the number of evicted tab caches.
 pub fn trim_hidden_rows(is_visible: impl Fn(&str) -> bool) -> usize {
+    super::hover_cache::retain_tabs(&is_visible);
     GRID_ROWS.with_borrow_mut(|cache| {
         let before = cache.len();
         cache.retain(|tab_id, _| is_visible(tab_id));
@@ -142,6 +143,7 @@ pub fn clear_idle_rows(keep_tab: Option<&str>) -> usize {
 
 /// Immediately drops cached `GRID_ROWS` for a closed, exited, or LRU-evicted tab.
 pub(crate) fn evict_tab_rows(tab_id: &str) {
+    super::hover_cache::evict_tab(tab_id);
     GRID_ROWS.with_borrow_mut(|cache| {
         if cache.remove(tab_id).is_some() {
             shrink_outer(cache);
@@ -186,12 +188,16 @@ pub(crate) fn is_tab_active_in_grid(tab_id: &str) -> bool {
 /// Drops cached `GRID_ROWS` for `tab_id` unless another window or narrow view currently shows it.
 pub(crate) fn evict_tab_rows_if_hidden(tab_id: &str) {
     let now = Instant::now();
-    GRID_ROWS.with_borrow_mut(|cache| {
-        if cache.get(tab_id).is_some_and(|e| !vis_is_active(e.vis, now)) {
-            cache.remove(tab_id);
+    let evict = GRID_ROWS.with_borrow_mut(|cache| {
+        let active = cache.get(tab_id).is_some_and(|e| vis_is_active(e.vis, now));
+        if !active && cache.remove(tab_id).is_some() {
             shrink_outer(cache);
         }
+        !active
     });
+    if evict {
+        super::hover_cache::evict_tab(tab_id);
+    }
 }
 
 /// Whether `GRID_ROWS` currently retains any cached tab rows.
@@ -245,11 +251,15 @@ pub(crate) fn evict_expired_rows(pane: &TerminalPane, now: Instant, delay: Durat
             if !pane_owns_tab(pane, tab_id) {
                 return true;
             }
-            match entry.vis {
+            let keep = match entry.vis {
                 TabVis::Shown { narrow: false, .. } => true,
                 TabVis::Shown { at, narrow: true } => now < at + delay,
                 TabVis::Hidden { since } => now < since + delay,
+            };
+            if !keep {
+                super::hover_cache::evict_tab(tab_id);
             }
+            keep
         });
         let dropped = before.saturating_sub(cache.len());
         if dropped > 0 {
@@ -259,9 +269,9 @@ pub(crate) fn evict_expired_rows(pane: &TerminalPane, now: Instant, delay: Durat
     })
 }
 
-/// Approximate heap bytes retained by thread-local `GRID_ROWS` caches on the UI thread.
+/// Approximate heap bytes retained by thread-local `GRID_ROWS` and hover caches on the UI thread.
 pub(crate) fn estimated_bytes() -> usize {
-    GRID_ROWS.with_borrow(|cache| {
+    let rows_bytes = GRID_ROWS.with_borrow(|cache| {
         let mut total = cache
             .capacity()
             .saturating_mul(std::mem::size_of::<(String, TabGridCache)>() + 8);
@@ -289,7 +299,8 @@ pub(crate) fn estimated_bytes() -> usize {
             }
         }
         total
-    })
+    });
+    rows_bytes.saturating_add(super::hover_cache::estimated_bytes())
 }
 
 #[inline]

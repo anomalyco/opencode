@@ -96,25 +96,59 @@ pub(crate) fn draft_ids(s: &App) -> Vec<String> {
 }
 
 /// `InboxDraftCard`: the draft's first line (else "New session") with its project's avatar, and
-/// the project under it; opens the draft, and its right-click menu discards it.
+/// the project under it; opens the draft, and its right-click menu discards it. Memoized per draft
+/// card (`ib-{id}`) so unrelated Inbox hover or scroll ticks reuse the built subtree.
 pub(super) fn draft_card(s: &App, p: &Pal, tab: &crate::tabs::Tab) -> El {
     let selected = matches!(&*s.route, Route::Draft(id) if *id == tab.id);
     let project = (tab.server == crate::servers::runtime::current()).then(|| s.project_at(&tab.directory)).flatten();
     let name = project_or_dir(project, &tab.directory);
     let title = crate::tabs::draft_title(draft_text_borrowed(s, s.kernel.slots.untracked(&crate::restore::RESTORE), &tab.id));
-    let (open, menu) = (tab.uid(), tab.uid());
-    let sub = row().key("sub").w_full().h(16.0).pl(24.0).center_y().child(sub_label(p, name.clone()));
-    inbox_card_base(s, p, format!("ib-{}", tab.id), title, project, &name, selected, selected, None, sub)
-        .preserve_focus_on_press(true)
-        .on_press(move |s: &mut App, tx: &mut Tx| s.select_tab(&open, tx))
-        .on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| {
-            let uid = menu.clone();
-            tx.instant();
-            popup::open(s, Menu::new(t!("sidebar.inbox.section.drafts")).item(Item::new("discard", t!("sidebar.inbox.discardDraft"))), press, tx, move |s: &mut App, picked, tx| {
-                if picked == Some("discard") {
-                    tx.instant();
-                    s.close_tab(&uid, tx);
-                }
-            });
-        })
+    let _ = &*s.appearance_state.icons;
+    let project_key = project.map(|pr| {
+        (pr.id.as_str(), pr.name.as_str(), pr.directory.as_str(), pr.icon.source(&pr.id), pr.icon.color.as_str())
+    });
+    let row_ver = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        (
+            (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
+            opencode_i18n::locale().id(),
+            session_view::scroller::device_scale().to_bits(),
+            (rune::Tracked::id(&s.appearance_state.icons), rune::Tracked::version(&s.appearance_state.icons)),
+            (tab.id.as_str(), tab.server.as_str(), tab.directory.as_str(), project_key, name.as_str(), title.as_str()),
+            selected,
+        )
+            .hash(&mut h);
+        h.finish()
+    };
+    let mut key_buf = [0u8; 96];
+    let total = 3 + tab.id.len();
+    let card_key_cow: std::borrow::Cow<'_, str> = if total <= key_buf.len() {
+        key_buf[..3].copy_from_slice(b"ib-");
+        key_buf[3..total].copy_from_slice(tab.id.as_bytes());
+        match std::str::from_utf8(&key_buf[..total]) {
+            Ok(k) => std::borrow::Cow::Borrowed(k),
+            Err(_) => std::borrow::Cow::Owned(format!("ib-{}", tab.id)),
+        }
+    } else {
+        std::borrow::Cow::Owned(format!("ib-{}", tab.id))
+    };
+    let card_key: &str = &card_key_cow;
+    rune::memo(card_key, row_ver, || {
+        let (open, menu) = (tab.uid(), tab.uid());
+        let sub = row().key("sub").w_full().h(16.0).pl(24.0).center_y().child(sub_label(p, name.clone()));
+        inbox_card_base(s, p, card_key.to_owned(), title, project, &name, selected, selected, None, sub)
+            .preserve_focus_on_press(true)
+            .on_press(move |s: &mut App, tx: &mut Tx| s.select_tab(&open, tx))
+            .on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| {
+                let uid = menu.clone();
+                tx.instant();
+                popup::open(s, Menu::new(t!("sidebar.inbox.section.drafts")).item(Item::new("discard", t!("sidebar.inbox.discardDraft"))), press, tx, move |s: &mut App, picked, tx| {
+                    if picked == Some("discard") {
+                        tx.instant();
+                        s.close_tab(&uid, tx);
+                    }
+                });
+            })
+    })
 }

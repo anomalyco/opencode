@@ -147,7 +147,9 @@ impl Terminals {
 /// Reads the selection and registers the commands. `app::mount_with` calls it once.
 pub fn install(tui: &Rc<Tui>) {
     if let Some(storage) = tui.storage() {
-        let value = storage.load(SELECTION, &json!({ "sessions": {} })).unwrap_or_else(|_| json!({ "sessions": {} }));
+        let value = storage
+            .load(&storage.per_server(SELECTION), &json!({ "sessions": {} }))
+            .unwrap_or_else(|_| json!({ "sessions": {} }));
         if value["sessions"].is_object() {
             *tui.terminals.selection.borrow_mut() = value;
         }
@@ -273,7 +275,7 @@ pub fn select(tui: &Tui, session: &str, pty: Option<&str>, focus: bool) {
         // Serialize selection writes so a slower save cannot replace a newer one.
         static WRITER: OnceLock<Serial> = OnceLock::new();
         WRITER.get_or_init(|| Serial::new("terminal-selection")).run(move || {
-            let result = storage.update(SELECTION, &json!({ "sessions": {} }), |value| {
+            let result = storage.update(&storage.per_server(SELECTION), &json!({ "sessions": {} }), |value| {
                 if !value["sessions"].is_object() {
                     value["sessions"] = json!({});
                 }

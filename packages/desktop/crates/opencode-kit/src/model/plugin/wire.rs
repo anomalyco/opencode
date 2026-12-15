@@ -5,96 +5,10 @@
 //! `serde_json::Value` DOM while preserving strict RFC 8259 syntax, duplicate-key last-wins
 //! semantics, and lone-surrogate sanitization identically to [`crate::json::from_slice`].
 
-use std::marker::PhantomData;
-
-use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
-
 use super::{PluginFeatures, PluginInfo, PluginSource, PluginState, SkillInfo};
 use crate::json::lenient::{
-    KeyStr, StrictIgnored, StrictLenientBool, StrictLenientString, lenient_arms, strict_drain_map,
-    strict_drain_seq,
+    DataList, KeyStr, SeqItem, StrictIgnored, StrictLenientBool, StrictLenientString, strict_map,
 };
-
-macro_rules! strict_map {
-    ($lt:lifetime, $ty:ty, $default:expr, |$map:ident| $body:block) => {
-        impl<$lt> Deserialize<$lt> for $ty {
-            fn deserialize<D: Deserializer<$lt>>(d: D) -> Result<Self, D::Error> {
-                struct V;
-                impl<$lt> Visitor<$lt> for V {
-                    lenient_arms!($ty, $default);
-                    fn visit_seq<A: SeqAccess<$lt>>(self, seq: A) -> Result<$ty, A::Error> {
-                        strict_drain_seq(seq)?;
-                        Ok($default)
-                    }
-                    fn visit_map<A: MapAccess<$lt>>(self, mut $map: A) -> Result<$ty, A::Error> $body
-                }
-                d.deserialize_any(V)
-            }
-        }
-    };
-}
-
-trait SeqItem: Sized {
-    type Out;
-    fn into_out(self) -> Option<Self::Out>;
-}
-
-struct StrictSeq<I: SeqItem>(Vec<I::Out>, PhantomData<fn() -> I>);
-
-impl<'de, I: SeqItem + Deserialize<'de>> Deserialize<'de> for StrictSeq<I> {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct V<I>(PhantomData<fn() -> I>);
-        impl<'de, I: SeqItem + Deserialize<'de>> Visitor<'de> for V<I> {
-            lenient_arms!(StrictSeq<I>, StrictSeq(Vec::new(), PhantomData));
-            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<StrictSeq<I>, A::Error> {
-                strict_drain_map(map)?;
-                Ok(StrictSeq(Vec::new(), PhantomData))
-            }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<StrictSeq<I>, A::Error> {
-                let mut out = Vec::new();
-                while let Some(item) = seq.next_element::<I>()? {
-                    if let Some(v) = item.into_out() {
-                        out.push(v);
-                    }
-                }
-                Ok(StrictSeq(out, PhantomData))
-            }
-        }
-        d.deserialize_any(V::<I>(PhantomData))
-    }
-}
-
-struct DataList<I: SeqItem>(Vec<I::Out>, PhantomData<fn() -> I>);
-
-impl<'de, I: SeqItem + Deserialize<'de>> Deserialize<'de> for DataList<I> {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct V<I>(PhantomData<fn() -> I>);
-        impl<'de, I: SeqItem + Deserialize<'de>> Visitor<'de> for V<I> {
-            lenient_arms!(DataList<I>, DataList(Vec::new(), PhantomData));
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<DataList<I>, A::Error> {
-                let mut out = Vec::new();
-                while let Some(item) = seq.next_element::<I>()? {
-                    if let Some(v) = item.into_out() {
-                        out.push(v);
-                    }
-                }
-                Ok(DataList(out, PhantomData))
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<DataList<I>, A::Error> {
-                let mut out = Vec::new();
-                while let Some(k) = map.next_key::<KeyStr<'de>>()? {
-                    if &*k == "data" {
-                        out = map.next_value::<StrictSeq<I>>()?.0;
-                    } else {
-                        map.next_value::<StrictIgnored>()?;
-                    }
-                }
-                Ok(DataList(out, PhantomData))
-            }
-        }
-        d.deserialize_any(V::<I>(PhantomData))
-    }
-}
 
 // ---------------------------------------------------------------------------------------------
 // `/api/plugin`
