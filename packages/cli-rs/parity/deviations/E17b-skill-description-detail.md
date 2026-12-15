@@ -2,9 +2,9 @@
 
 ## TypeScript
 
-`DialogSkill` (`packages/tui/src/component/dialog-skill.tsx`) sets `option.detail` to the normalized description when a
-skill's description overflows its row width, clamped to the remaining vertical rows below the list, and omits it on tiny
-terminals or when the description fits on the row.
+`DialogSkill` (`packages/tui/src/component/dialog-skill.tsx`) passes `clippedDescriptionDetail` to `DialogSelect`
+(`packages/tui/src/ui/dialog-select.tsx`), which shows a selected row's description in the detail area when it overflows
+the row width, clamped to the remaining dialog height, and omits it on tiny terminals or when every row fits.
 
 ## Rust
 
@@ -14,4 +14,5 @@ terminals or when the description fits on the row.
 ## Reason
 
 Added in the TypeScript TUI for #55352 without changing the `E.17b/skills` parity fixtures (whose short descriptions fit
-at 100x30). Port the matching `option.detail` logic to `dialogs/skill.rs` in a follow-up native client change.
+at 100x30). Port the matching clipped-description detail behavior to `dialogs/skill.rs` in a follow-up native client
+change.
