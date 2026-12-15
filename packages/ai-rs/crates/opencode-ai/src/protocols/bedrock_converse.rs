@@ -3,7 +3,7 @@
 //! Port of `packages/ai/src/protocols/bedrock-converse.ts`, `bedrock-cache.ts`, `bedrock-media.ts`,
 //! `claude-model.ts`, and `mistral-tool-id.ts`.
 
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use base64::Engine as _;
@@ -20,8 +20,8 @@ use crate::protocols::anthropic_messages::{
 };
 use crate::protocols::prepare::{fit_thinking_budget, wrap_system_update};
 use crate::protocols::shared::{
-    flatten_tools, json_number_f64, sanitize_tool_name, sum_tokens, tool_call_from_json_text,
-    total_tokens,
+    flatten_tools, hash_mistral_tool_id, json_number_f64, sanitize_tool_name, sum_tokens,
+    tool_call_from_json_text, total_tokens,
 };
 use crate::schema::events::{
     EventStream, FinishEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent,
@@ -38,7 +38,9 @@ use crate::schema::options::{
     CacheHint, CacheTarget, ExplicitCacheCapability, NativeMetadata, NativeOptions, ReasoningEffort,
 };
 use crate::schema::request::Request;
-use crate::schema::tools::{ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultValue};
+use crate::schema::tools::{
+    ToolChoice, ToolDefinition, ToolEntry, ToolResultContentPart, ToolResultValue,
+};
 use crate::transport::ExecutedResponse;
 use crate::transport::aws_eventstream::{
     TypedAwsEventStream, TypedEventKind, TypedEventStreamFrame,
@@ -323,7 +325,7 @@ impl LanguageProtocol for BedrockConverseProtocol {
             status: response.status,
             headers: response.headers.clone(),
         };
-        let state = ParserState::new(request.model.metadata_key().to_owned(), http.clone());
+        let state = ParserState::new(request, http.clone());
         let event_stream = TypedAwsEventStream::new(response.body, ADAPTER, Some(http));
 
         let stream = futures_util::stream::unfold(
@@ -743,7 +745,7 @@ fn decode_bedrock_options(native: &Map<String, Value>) -> Result<BedrockConverse
 
 fn encode_converse_request(request: &Request) -> Result<Map<String, Value>> {
     let definitions = flatten_tools(&request.tools);
-    let declared_tools: HashSet<String> = definitions.iter().map(|t| t.name.clone()).collect();
+    let names = ToolNames::new(&definitions);
 
     // Parse only the typed Bedrock keys from request.native without cloning unknown passthrough keys.
     let options = decode_bedrock_options(&request.native)?;
@@ -849,26 +851,25 @@ fn encode_converse_request(request: &Request) -> Result<Map<String, Value>> {
     } else {
         let mut tools = Vec::new();
         for tool in &definitions {
-            tools.push(lower_tool_spec(tool));
+            tools.push(lower_tool_spec(tool, names.wire(&tool.name)));
             if let Some(cp) = breakpoints.block(tool.cache.as_ref()) {
                 tools.push(cp);
             }
         }
         let mut cfg = Map::new();
         cfg.insert("tools".into(), Value::Array(tools));
-        if let Some(choice) = request.tool_choice.as_ref().and_then(lower_tool_choice) {
+        if let Some(choice) = request
+            .tool_choice
+            .as_ref()
+            .and_then(|choice| lower_tool_choice(choice, &names))
+        {
             cfg.insert("toolChoice".into(), choice);
         }
         Some(Value::Object(cfg))
     };
 
     let system = lower_system(&mut breakpoints, &request.system);
-    let messages = lower_messages(
-        request,
-        &request.messages,
-        &declared_tools,
-        &mut breakpoints,
-    )?;
+    let messages = lower_messages(request, &request.messages, &names, &mut breakpoints)?;
 
     let inference_config = build_inference_config(request, max_tokens);
 
@@ -970,9 +971,60 @@ fn build_inference_config(
     (!cfg.is_empty()).then_some(cfg)
 }
 
-fn lower_tool_spec(tool: &ToolDefinition) -> Value {
+struct ToolNames {
+    declared: HashSet<String>,
+    aliases: HashMap<String, String>,
+}
+
+impl ToolNames {
+    fn new(definitions: &[ToolDefinition]) -> Self {
+        let declared: HashSet<_> = definitions.iter().map(|t| t.name.clone()).collect();
+        // Reserve short names first, including any that already look like an alias. Sorting
+        // keeps collision resolution independent of declaration order.
+        let mut long: Vec<_> = declared.iter().filter(|n| n.chars().count() > 64).collect();
+        long.sort_unstable();
+        let mut used = HashSet::new();
+        let mut aliases = HashMap::new();
+        for name in long {
+            let prefix: String = name.chars().take(54).collect();
+            let mut attempt = 0;
+            let mut alias = format!("{prefix}_{}", hash_mistral_tool_id(name));
+            while declared.contains(&alias) || !used.insert(alias.clone()) {
+                attempt += 1;
+                alias = format!(
+                    "{prefix}_{}",
+                    hash_mistral_tool_id(&format!("{name}:{attempt}"))
+                );
+            }
+            aliases.insert(name.clone(), alias);
+        }
+        Self { declared, aliases }
+    }
+
+    fn wire<'a>(&'a self, name: &'a str) -> &'a str {
+        self.aliases.get(name).map_or(name, String::as_str)
+    }
+
+    fn originals(request: &Request) -> HashMap<String, String> {
+        // Avoid cloning tool schemas again for the common case of short, flat names.
+        if request
+            .tools
+            .iter()
+            .all(|t| matches!(t, ToolEntry::Tool(def) if def.name.len() <= 64))
+        {
+            return HashMap::new();
+        }
+        Self::new(&flatten_tools(&request.tools))
+            .aliases
+            .into_iter()
+            .map(|(name, alias)| (alias, name))
+            .collect()
+    }
+}
+
+fn lower_tool_spec(tool: &ToolDefinition, name: &str) -> Value {
     let mut spec = Map::new();
-    spec.insert("name".into(), Value::String(tool.name.clone()));
+    spec.insert("name".into(), Value::String(name.to_owned()));
     if !tool.description.trim().is_empty() {
         spec.insert(
             "description".into(),
@@ -986,12 +1038,19 @@ fn lower_tool_spec(tool: &ToolDefinition) -> Value {
     json!({ "toolSpec": Value::Object(spec) })
 }
 
-fn lower_tool_choice(choice: &ToolChoice) -> Option<Value> {
+fn lower_tool_choice(choice: &ToolChoice, names: &ToolNames) -> Option<Value> {
     match choice {
         ToolChoice::Auto { .. } => Some(json!({ "auto": {} })),
         ToolChoice::None => None,
         ToolChoice::Required { .. } => Some(json!({ "any": {} })),
-        ToolChoice::Tool { name, .. } => Some(json!({ "tool": { "name": name } })),
+        ToolChoice::Tool { name, .. } => {
+            let flat = if names.declared.contains(name) {
+                name.clone()
+            } else {
+                name.replace('.', "_")
+            };
+            Some(json!({ "tool": { "name": names.wire(&flat) } }))
+        }
     }
 }
 
@@ -1038,19 +1097,19 @@ fn remove_empty_tool_input_keys(input: &Value) -> Value {
 
 fn lower_tool_call(
     call: &ToolCallPart,
-    declared: &HashSet<String>,
+    names: &ToolNames,
     mistral: &mut Option<MistralIdNormalizer>,
 ) -> Value {
     let tool_use_id = match mistral {
         Some(norm) => norm.normalize(&call.id),
         None => call.id.clone(),
     };
-    let clean_name = sanitize_tool_name(&call.name, call.namespace.as_deref(), declared);
-    let truncated_name: String = clean_name.chars().take(64).collect();
+    let clean_name = sanitize_tool_name(&call.name, call.namespace.as_deref(), &names.declared);
+    let wire_name: String = names.wire(&clean_name).chars().take(64).collect();
     json!({
         "toolUse": {
             "toolUseId": tool_use_id,
-            "name": truncated_name,
+            "name": wire_name,
             "input": remove_empty_tool_input_keys(&call.input),
         }
     })
@@ -1146,7 +1205,7 @@ fn push_user_blocks(messages: &mut Vec<Value>, blocks: Vec<Value>) {
 fn lower_messages(
     request: &Request,
     normalized: &[Message],
-    declared_tools: &HashSet<String>,
+    names: &ToolNames,
     breakpoints: &mut BedrockBreakpoints,
 ) -> Result<Vec<Value>> {
     let mut messages: Vec<Value> = Vec::new();
@@ -1246,7 +1305,7 @@ fn lower_messages(
                             }
                         }
                         AssistantContentPart::ToolCall(tc) => {
-                            content.push(lower_tool_call(tc, declared_tools, &mut mistral));
+                            content.push(lower_tool_call(tc, names, &mut mistral));
                             if let Some(cp) = breakpoints.block(tc.cache.as_ref()) {
                                 content.push(cp);
                             }
@@ -1418,6 +1477,7 @@ enum ParserPhase {
 
 struct ParserState {
     metadata_key: String,
+    originals: HashMap<String, String>,
     http: HttpContext,
     blocks: BTreeMap<usize, OpenBlock>,
     finish: Option<FinishDetails>,
@@ -1427,9 +1487,10 @@ struct ParserState {
 }
 
 impl ParserState {
-    fn new(metadata_key: String, http: HttpContext) -> Self {
+    fn new(request: &Request, http: HttpContext) -> Self {
         Self {
-            metadata_key,
+            metadata_key: request.model.metadata_key().to_owned(),
+            originals: ToolNames::originals(request),
             http,
             blocks: BTreeMap::new(),
             finish: None,
@@ -1496,17 +1557,22 @@ impl ParserState {
                 "contentBlockStart" => {
                     let start: WireContentBlockStart = self.decode_payload(frame)?;
                     if let Some(tool_use) = start.start.and_then(|s| s.tool_use) {
+                        let name = self
+                            .originals
+                            .get(&tool_use.name)
+                            .cloned()
+                            .unwrap_or(tool_use.name);
                         self.blocks.insert(
                             start.content_block_index,
                             OpenBlock::Tool(OpenTool {
                                 id: tool_use.tool_use_id.clone(),
-                                name: tool_use.name.clone(),
+                                name: name.clone(),
                                 input: String::new(),
                             }),
                         );
                         return Ok(vec![StreamEvent::ToolInputStart(ToolInputStartEvent {
                             id: tool_use.tool_use_id,
-                            name: tool_use.name,
+                            name,
                             namespace: None,
                             provider_executed: None,
                             native: None,
