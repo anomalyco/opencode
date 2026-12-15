@@ -1,7 +1,7 @@
 //! The storybook's Thinking toggle story (Timeline › Thinking toggle): a running turn ending on a
 //! live `Thinking <heading>` status lane below a folded tool group, plus the silent-observation
-//! sequence (`Thought` -> `Started` subagent -> `1 Notice` -> settled `Thought` while the
-//! background subagent runs). O toggles the trailing thought disclosure open and shut; R replays
+//! sequence (`Thought` -> `Started` subagent -> job registration notice -> settled `Thought`
+//! while the subagent runs). O toggles the trailing thought disclosure open and shut; R replays
 //! opening and closing at the timeline's pinned end. Recorded headless with
 //! `--playground 'Timeline/Thinking toggle' --stage-only --video out.mp4`.
 
