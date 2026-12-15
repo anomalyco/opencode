@@ -376,7 +376,19 @@ impl TerminalPane {
         if changed && !focused {
             for ws in self.workspaces.values() {
                 for tab in &ws.tabs {
-                    tab.retained.reporting_drag_btn.set(None);
+                    if let Some((button, x_px, y_px)) = tab.retained.reporting_drag.take() {
+                        tab.retained.last_mouse_cell.set(None);
+                        tab.session.send_mouse(terminal::MouseInput {
+                            kind: terminal::MouseKind::Release,
+                            button,
+                            x_px,
+                            y_px,
+                            shift: false,
+                            ctrl: false,
+                            alt: false,
+                            cmd: false,
+                        });
+                    }
                 }
             }
         }

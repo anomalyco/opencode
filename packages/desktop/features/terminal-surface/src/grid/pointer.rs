@@ -165,7 +165,7 @@ fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mu
                 DragOutcome::LiveOnly
             }
         };
-        let active_report_btn = t.retained.reporting_drag_btn.get();
+        let active_report_btn = t.retained.reporting_drag.get().map(|(btn, _, _)| btn);
         let report_drag = match d.phase {
             Phase::Down => input.reports && !mods.shift,
             Phase::Move | Phase::Up => active_report_btn.is_some(),
@@ -185,9 +185,8 @@ fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mu
                 },
             };
             match d.phase {
-                Phase::Down => t.retained.reporting_drag_btn.set(Some(button)),
-                Phase::Move => {}
-                Phase::Up => t.retained.reporting_drag_btn.set(None),
+                Phase::Down | Phase::Move => t.retained.reporting_drag.set(Some((button, lx, ly))),
+                Phase::Up => t.retained.reporting_drag.set(None),
             }
             let cmd = logo_held(mods);
             let key = (col, row, pack_mouse_state(button, mods.shift, mods.ctrl, mods.alt, cmd));
@@ -215,10 +214,10 @@ fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mu
             }
             local_outcome(needs_outer, blink_relit)
         } else if button != PointerButton::Primary {
-            t.retained.reporting_drag_btn.set(None);
+            t.retained.reporting_drag.set(None);
             local_outcome(needs_outer, blink_relit)
         } else {
-            t.retained.reporting_drag_btn.set(None);
+            t.retained.reporting_drag.set(None);
             let mut follow_link = false;
             let mut held = false;
             match d.phase {
@@ -265,14 +264,15 @@ fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mu
                     }
                 }
                 Phase::Up => {
-                    let extending = t.drag.get() == TextDrag::Extending;
+                    let prev_drag = t.drag.get();
+                    let extending = prev_drag == TextDrag::Extending;
                     t.drag.set(TextDrag::Idle);
                     t.edge_scroll.set(None);
                     // Ctrl+click (⌘-click on macOS) or Shift+click follows a link: the cell's OSC 8
                     // target, else an address (or a file reference with Ctrl/⌘) under the pointer.
                     // Shift routes web links to the system browser (`terminal-key-event.ts:44,51`).
                     let follow = !mods.alt && (primary_link_mod(mods) || mods.shift);
-                    if !extending && d.clicks == 1 && d.dx.hypot(d.dy) <= 3.0 && follow {
+                    if prev_drag != TextDrag::Idle && !extending && d.clicks == 1 && d.dx.hypot(d.dy) <= 3.0 && follow {
                         follow_link = true;
                     } else if t.retained.has_rendered_quote_corner()
                         || super::selection_corner(&t.session.peek()).is_some()
@@ -433,7 +433,7 @@ fn handle_pointer_move(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput
         let Some(t) = ops::terminal_tab_untracked(host, &input.ws_key, &input.tab_id) else {
             return;
         };
-        if t.retained.reporting_drag_btn.get().is_some() {
+        if t.retained.reporting_drag.get().is_some() {
             tx.live_only();
             return;
         }

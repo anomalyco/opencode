@@ -240,10 +240,10 @@ pub(crate) struct TabRetained {
     /// Last `(col, row, packed_button_and_mods)` forwarded to the PTY for UI-side same-cell move
     /// deduplication (bypassed when SGR-pixel `?1016` reporting is active).
     pub(crate) last_mouse_cell: Cell<Option<(u16, u16, u8)>>,
-    /// Active terminal-reported mouse button (`Phase::Down`..`Phase::Up`), suppressing overlapping
-    /// button-less hover moves and ensuring a matching `MouseKind::Release` is emitted even if
-    /// `Shift` is pressed mid-drag.
-    pub(crate) reporting_drag_btn: Cell<Option<MouseBtn>>,
+    /// Active terminal-reported mouse drag `(button, x_px, y_px)` (`Phase::Down`..`Phase::Up`),
+    /// suppressing overlapping button-less hover moves and ensuring a matching `MouseKind::Release`
+    /// is emitted even if `Shift` is pressed mid-drag or focus is lost before `Phase::Up`.
+    pub(crate) reporting_drag: Cell<Option<(MouseBtn, f32, f32)>>,
 }
 
 impl TabRetained {
@@ -278,7 +278,7 @@ impl TabRetained {
         self.ime_sync.set(ImeSyncState::Unsynced);
         self.a11y_active.set(false);
         self.last_mouse_cell.set(None);
-        self.reporting_drag_btn.set(None);
+        self.reporting_drag.set(None);
     }
 
     /// Records the structural state committed by an outer full rebuild of `tab`.
@@ -304,7 +304,7 @@ impl TabRetained {
         if prev_mouse != (stamp.flags & MOUSE_FLAGS_MASK) {
             self.last_mouse_cell.set(None);
             if (stamp.flags & FLAG_MOUSE_TRACKING) == 0 {
-                self.reporting_drag_btn.set(None);
+                self.reporting_drag.set(None);
             }
         }
         self.last_outer.set(Some(stamp));
