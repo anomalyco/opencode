@@ -124,6 +124,7 @@ export const serve = (spec: Spec & { readonly era: Era }) =>
           for (const stream of streams) stream.send("notifications/events/event", event)
           return eventId
         },
+        resourcesChanged: () => modern?.notify.resourcesChanged(),
         intercept: (interceptor: Interceptor) => {
           interceptors.push(interceptor)
           return () => void interceptors.splice(interceptors.indexOf(interceptor), 1)

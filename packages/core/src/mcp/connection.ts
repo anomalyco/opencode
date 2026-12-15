@@ -2,7 +2,7 @@ export * as McpConnection from "./connection.js"
 
 import type { AuthProvider } from "@modelcontextprotocol/client"
 import type { Mcp } from "@opencode/schema/mcp"
-import { absurd, Cause, Effect, Exit, Scope } from "effect"
+import { absurd, Cause, Deferred, Effect, Exit, Result, Scope } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { Environment } from "../environment/index.js"
 import { KeyedMutex } from "../effect/keyed-mutex.js"
@@ -98,15 +98,23 @@ export interface Catalog {
   readonly templates: ReadonlyArray<McpClient.ResourceTemplate>
 }
 
-export const readCatalog = (client: McpClient.Connection): Effect.Effect<Catalog, Error> =>
+const loadCatalog = (client: McpClient.Connection) =>
   Effect.all(
     {
       resources: client.resources(),
       // Some servers declare resources without implementing template listing.
-      templates: client.resourceTemplates().pipe(Effect.orElseSucceed(() => [])),
+      templates: Effect.result(client.resourceTemplates()),
     },
     { concurrency: "unbounded" },
   )
+
+const catalogValue = (loaded: Effect.Success<ReturnType<typeof loadCatalog>>): Catalog => ({
+  resources: loaded.resources,
+  templates: Result.getOrElse(loaded.templates, () => []),
+})
+
+export const readCatalog = (client: McpClient.Connection): Effect.Effect<Catalog, Error> =>
+  loadCatalog(client).pipe(Effect.map(catalogValue))
 
 /** One server connection, reconnected in place, with the catalogs it listed. */
 export interface Connection {
@@ -136,6 +144,7 @@ interface Connected {
   readonly client: McpClient.Connection
   readonly tools: ReadonlyArray<McpClient.Tool>
   readonly prompts: ReadonlyArray<McpClient.Prompt>
+  readonly resources: { load?: Deferred.Deferred<Catalog, Error> }
   readonly skills: ReadonlyArray<McpClient.Skill> | undefined
 }
 
@@ -253,6 +262,30 @@ export function make(input: Input): Connection {
     )
   }
 
+  const catalog = (client: McpClient.Connection): Effect.Effect<Catalog, Error> =>
+    Effect.suspend(() => {
+      const live = current()
+      if (live?.client !== client) return readCatalog(client)
+      const resources = live.resources
+      if (resources.load) return Deferred.await(resources.load)
+      const load = Deferred.makeUnsafe<Catalog, Error>()
+      resources.load = load
+      // A reader may stop waiting while other readers still need the shared load.
+      input.fork(
+        loadCatalog(client).pipe(
+          Effect.onExit((exit) =>
+            Effect.sync(() => {
+              if (resources.load === load && (Exit.isFailure(exit) || Result.isFailure(exit.value.templates)))
+                resources.load = undefined
+              Deferred.doneUnsafe(load, Exit.map(exit, catalogValue))
+            }),
+          ),
+          Effect.ignore,
+        ),
+      )
+      return Deferred.await(load)
+    })
+
   const watch = (client: McpClient.Connection) => {
     const live = whenLive(client)
     client.onClose((reason) => live(input.events.closed({ status: "failed", error: reason })))
@@ -262,7 +295,14 @@ export function make(input: Input): Connection {
     client.onToolsChanged(() => live(refreshTools(client).pipe(Effect.andThen(input.events.changed("tools")))))
     client.onPromptsChanged(() => live(refreshPrompts(client)))
     // MCP Skills announces a changed skill list as a resource list change.
-    client.onResourcesChanged(() => live(input.events.changed("resources").pipe(Effect.andThen(refreshSkills(client)))))
+    client.onResourcesChanged(() =>
+      live(
+        Effect.sync(() => {
+          const connected = current()
+          if (connected?.client === client) connected.resources.load = undefined
+        }).pipe(Effect.andThen(input.events.changed("resources")), Effect.andThen(refreshSkills(client))),
+      ),
+    )
   }
 
   const start: Effect.Effect<void> = Effect.suspend(() =>
@@ -312,6 +352,7 @@ export function make(input: Input): Connection {
                   client: opened.client,
                   tools: opened.tools,
                   prompts: [],
+                  resources: {},
                   // Not listed yet when the server offers MCP Skills.
                   skills: opened.client.skills ? undefined : [],
                 }
@@ -379,6 +420,6 @@ export function make(input: Input): Connection {
     start,
     stop,
     recovering,
-    catalog: (client) => recovering(client, readCatalog),
+    catalog: (client) => recovering(client, catalog),
   }
 }
