@@ -487,6 +487,43 @@ describe("WaitTool", () => {
     }),
   )
 
+  env.it.live("an incoming or pending automation steer interrupts wait without being collected", () =>
+    Effect.gen(function* () {
+      const waitTool = yield* registerWait
+      const jobs = yield* Job.Service
+      const sessions = yield* Session.Service
+      const inbox = yield* SessionInbox.Service
+      const session = yield* sessions.create({
+        title: "wait-automation",
+        location: { directory: AbsolutePath.make("/project") },
+      })
+      yield* jobs.start({
+        id: "cm_pending",
+        type: "codemode",
+        background: true,
+        recovery: { kind: "codemode", sessionID: session.id, jobID: "cm_pending" },
+        run: Effect.never,
+      })
+      const id = SessionMessage.ID.create()
+      const wait = waitTool!.execute({}, ctxFor(session.id)).pipe(Effect.provideService(WaitTool.MaxWaitMs, 1000))
+      const admitted = inbox.admit({
+        id,
+        sessionID: session.id,
+        item: {
+          type: "synthetic",
+          delivery: "steer",
+          payload: { text: "Review the build", metadata: { source: "automation" } },
+        },
+      })
+      const interrupted = yield* wait.pipe(Effect.provideService(WaitTool.OnHolding, Effect.asVoid(admitted)))
+      expect(String(interrupted.output)).toContain("automation")
+      expect(String(interrupted.output)).toContain("cm_pending")
+      expect(String((yield* wait).output)).toContain("automation")
+      expect(yield* sessions.inbox(session.id)).toMatchObject([{ id, delivery: "steer" }])
+      yield* jobs.cancel("cm_pending", { quiet: true })
+    }),
+  )
+
   env.it.live("ends early for a user message and returns still running at the cap", () =>
     Effect.gen(function* () {
       const waitTool = yield* registerWait
