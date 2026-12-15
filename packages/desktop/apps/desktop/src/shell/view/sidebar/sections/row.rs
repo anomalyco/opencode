@@ -37,7 +37,7 @@ pub(super) struct RowCtx<'a> {
     reduced_motion: bool,
     show_hints: bool,
     sidebar_w: f32,
-    current_tab: Option<&'a str>,
+    pub(super) current_tab: Option<&'a str>,
     menu_on: Option<&'a Target>,
 }
 
@@ -349,6 +349,8 @@ fn build_tab_row(
             .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| sec::tab_drag(s, &drag_uid, index, d, tx))
             .on_secondary_press(move |s: &mut App, press: PointerPress, tx: &mut Tx| super::menu::tab(s, &menu_uid, press, tx));
     }
+    let focus_uid = m.uid.to_owned();
+    let focus_anchor = format!("sec-tab-{}", m.uid);
     let mut slot = el()
         .key(slot_key.to_owned())
         .w_full()
@@ -357,6 +359,9 @@ fn build_tab_row(
         .motion(super::GLIDE)
         .transition(super::tab_transition(ctx.reduced_motion))
         .matched(format!("{}-{}", crate::view::tab_strip::MATCHED, m.uid))
+        .on_focus_within_change(move |s: &mut App, focused, tx: &mut Tx| {
+            sec::on_band_focus(s, &focus_uid, &focus_anchor, focused, tx);
+        })
         .child(r);
     if m.muted {
         slot = super::super::pins::marked_slot(slot, super::super::pins::muted_mark(p), m.raw_mark);
