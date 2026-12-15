@@ -342,7 +342,9 @@ fn timeline_inner<S: TimelineHost>(
             lane,
         },
     );
-    let fade_floor = parts::fade_floor(s, id, &specs, lane);
+    // At the end Jump to latest is hidden. The usual fade and activity
+    // lane clear the last line however the expanded prompt's controls fit.
+    let fade_floor = crate::jump::fade(s, crate::jump::lane(true).max(lane));
     let (session_id, scroll_key) = marks.session_and_scroll_keys(id);
     let select_key = std::rc::Rc::clone(&scroll_key);
     let mut stack = marks.stack(

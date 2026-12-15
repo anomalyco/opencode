@@ -335,24 +335,6 @@ pub fn user_bubble<S: TimelineHost>(
     ui::wrap_bubble_row(face, status, over, moving_fold)
 }
 
-/// Keep the fade clear even without a Working lane. An expanded final prompt needs
-/// enough room to scroll its last line clear of Show less; a pending caption
-/// already supplies some of that space.
-pub(super) fn fade_floor<S: TimelineHost>(
-    s: &S,
-    session: &str,
-    specs: &super::Projection,
-    lane: f32,
-) -> f32 {
-    let floor = crate::jump::fade(s, crate::jump::lane(true).max(lane));
-    if let Some(extra) = ui::fade_floor_clearance_extra(s.expanded(), specs, s.fold_user_messages())
-    {
-        floor.max(crate::jump::prompt_clearance(s, session) - extra)
-    } else {
-        floor
-    }
-}
-
 const PENDING_H: f32 = 24.0;
 
 /// Use the projected tail, which excludes delivered echoes and includes file-only steers.

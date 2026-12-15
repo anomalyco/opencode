@@ -26,6 +26,8 @@
   "rune.automations.outcome.skipped": "Skipped",
   "rune.automations.output.prompted": "Prompted {{session}}",
   "rune.automations.output.subagent": "Started subagent {{session}}",
+  "rune.automations.pill.one": "{{count}} automation",
+  "rune.automations.pill.other": "{{count}} automations",
   "rune.automations.trigger.monthly": "Day {{day}} of every month at {{time}}",
   "rune.branch.choose": "Choose branch",
   "rune.branch.loadFailed": "Couldn't load branches",

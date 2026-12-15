@@ -1,6 +1,7 @@
 //! Bind Office bitmaps and draw their textures into Rune effect slots.
 
 use rune::compose::DeviceKey;
+use rune::wgpu;
 use rustc_hash::FxHashMap;
 
 use super::OfficeCompositor;

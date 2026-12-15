@@ -282,6 +282,9 @@ remotos que indiquen la identidad envían su token con cada solicitud y tu gatew
 Distribúyela como cualquier otra configuración: en el archivo de configuración del sistema o con MDM (consulta [Desplegar](#deploy)), o en
 el `config` de tu manifiesto (consulta [Servir la configuración desde tu dominio](#serve-config-from-your-domain)).
 
+Azure y Vertex no necesitan una identidad; consulta [Azure](/providers#azure) y [Vertex](/providers#vertex). Aun así,
+puedes indicar una en ellos.
+
 ### Iniciar sesión
 
 - En `/connect`, cada proveedor que usa la identidad ofrece únicamente **Sign in with Acme SSO**. Un servidor MCP remoto que

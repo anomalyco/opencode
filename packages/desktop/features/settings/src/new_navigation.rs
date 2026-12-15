@@ -36,13 +36,14 @@ named_enum! {
         Status => "status", "navigation.setting.groupBy.status",
         Project => "project", "navigation.setting.groupBy.project",
         Server => "server", "navigation.setting.groupBy.server",
+        Date => "date", "navigation.setting.groupBy.date",
     } default None
 }
 
 impl GroupBy {
     /// Group by choices to offer: Server only once there are two servers (`groupBysFor`, `opencode#69103`).
     pub fn for_servers(servers: usize) -> Vec<Self> {
-        if servers > 1 { Self::ALL.to_vec() } else { vec![Self::None, Self::Status, Self::Project] }
+        if servers > 1 { Self::ALL.to_vec() } else { vec![Self::None, Self::Status, Self::Project, Self::Date] }
     }
 
     /// Grouping the list uses: Server with one server reads as None, while the saved choice returns

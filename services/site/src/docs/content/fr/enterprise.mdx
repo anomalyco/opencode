@@ -256,6 +256,8 @@ Permettez aux utilisateurs de se connecter une seule fois avec le fournisseur d�
 
 Distribuez-la comme toute autre configuration : dans le fichier de configuration système ou via MDM (consultez [Déploiement](#deploy)), ou dans le champ `config` de votre manifeste (consultez [Servir la configuration depuis votre domaine](#serve-config-from-your-domain)).
 
+Azure et Vertex n’ont pas besoin d’identité ; consultez [Azure](/providers#azure) et [Vertex](/providers#vertex). Vous pouvez tout de même en indiquer une sur ces fournisseurs.
+
 ### Connexion
 
 - Dans `/connect`, chaque fournisseur qui utilise l’identité propose uniquement **Sign in with Acme SSO**. Un serveur MCP distant qui l’utilise propose la même connexion dans `/mcps`.
