@@ -373,6 +373,31 @@ impl Results {
         self.get(key).filter(|h| local < h.ranges.len()).map(|h| h.first + local)
     }
 
+    /// Like [`Self::place`], also verifying that occurrence `local` still spans `ranges` so a
+    /// pending reveal does not adopt a shifted occurrence after an earlier hit disappears.
+    pub fn place_matching(&self, key: &str, local: usize, ranges: &[Range<usize>]) -> Option<usize> {
+        self.get(key)
+            .filter(|h| h.ranges.get(local).is_some_and(|r| r.as_slice() == ranges))
+            .map(|h| h.first + local)
+    }
+
+    /// Match in row `key` starting at (or covering) `start_byte`, used to pre-seed a refined
+    /// query on the surviving visible occurrence while post-layout geometry confirms visibility.
+    pub fn at_byte(&self, key: &str, start_byte: usize) -> Option<usize> {
+        let hit = self.get(key)?;
+        hit.ranges
+            .iter()
+            .position(|rs| rs.first().is_some_and(|r| r.start == start_byte))
+            .or_else(|| {
+                hit.ranges.iter().position(|rs| {
+                    rs.first().is_some_and(|first| {
+                        rs.last().is_some_and(|last| first.start <= start_byte && start_byte < last.end)
+                    })
+                })
+            })
+            .map(|local| hit.first + local)
+    }
+
     /// Approximate owned heap bytes retained by these match results.
     pub fn estimated_bytes(&self) -> usize {
         let hits = self.hits.iter().fold(
