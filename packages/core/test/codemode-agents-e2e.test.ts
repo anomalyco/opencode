@@ -508,6 +508,36 @@ describe("agent()", () => {
     }),
   )
 
+  for (const join of [false, true]) {
+    e2e.live(`joins output-limit continuation segments without including earlier narration (subagent_join=${join})`, () =>
+      Effect.gen(function* () {
+        const h = yield* harness({ join })
+        const result = yield* h.run(`return await agent("Write the report", { agent: "reviewer" })`, {
+          reviewer: [
+            TestLLM.complete(
+              { reason: "tool-calls" },
+              StreamEvent.textStart({ id: "narration" }),
+              StreamEvent.textDelta({ id: "narration", text: "Checking the file" }),
+              StreamEvent.textEnd({ id: "narration" }),
+              StreamEvent.toolCall({ id: "call-read", name: "read", input: { path: "opencode.json" } }),
+            ),
+            TestLLM.complete(
+              { reason: "length" },
+              StreamEvent.textStart({ id: "part-1" }),
+              StreamEvent.textDelta({ id: "part-1", text: "Section 1 mid-" }),
+              StreamEvent.textEnd({ id: "part-1" }),
+            ),
+            TestLLM.text("line continuation", "part-2"),
+          ],
+        })
+        expect(result).toBe("Section 1 mid-line continuation")
+        const child = (yield* h.llm.requests()).filter((request) => request.model.id === "reviewer")
+        expect(child).toHaveLength(3)
+        expect(text(child[2]!)).toContain("stop reason: length")
+      }),
+    )
+  }
+
   e2e.live("retries the task after the schema reminder still misses when retries remain", () =>
     Effect.gen(function* () {
       const h = yield* harness()
@@ -815,6 +845,45 @@ describe("agent.start() worker handles", () => {
       })
     }),
   )
+
+  for (const join of [false, true]) {
+    e2e.live(`returns every segment of an output-limit continuation from worker.ask() (subagent_join=${join})`, () =>
+      Effect.gen(function* () {
+        const h = yield* harness({ join })
+        const result = yield* h.run(
+          [
+            `const w = await agent.start({ agent: "reviewer" })`,
+            `const first = await w.ask("Write the report")`,
+            `const second = await w.ask("Short follow-up")`,
+            `await w.close()`,
+            `return { first, second }`,
+          ].join("\n"),
+          {
+            reviewer: [
+              TestLLM.complete(
+                { reason: "length" },
+                StreamEvent.textStart({ id: "w-part-1" }),
+                StreamEvent.textDelta({ id: "w-part-1", text: "First half " }),
+                StreamEvent.textEnd({ id: "w-part-1" }),
+              ),
+              TestLLM.complete(
+                { reason: "length" },
+                StreamEvent.textStart({ id: "w-part-2" }),
+                StreamEvent.textDelta({ id: "w-part-2", text: "second quarter " }),
+                StreamEvent.textEnd({ id: "w-part-2" }),
+              ),
+              TestLLM.text("final half", "w-part-3"),
+              TestLLM.text("Follow-up", "w-follow-up"),
+            ],
+          },
+        )
+        expect(JSON.parse(result)).toEqual({
+          first: "First half second quarter final half",
+          second: "Follow-up",
+        })
+      }),
+    )
+  }
 
   e2e.live("w.stop() cancels an active turn and queued asks while keeping the handle open", () =>
     Effect.gen(function* () {

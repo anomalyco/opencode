@@ -24,6 +24,7 @@ import { SessionHistory } from "../history.js"
 import { SessionModelRequest } from "../model-request.js"
 import { SessionModelTransport } from "../model-transport.js"
 import { SessionMessage } from "../message.js"
+import { SessionOutputLimit } from "../output-limit.js"
 import { SessionSchema } from "../schema.js"
 import { SessionStore } from "../store.js"
 import { SessionMessageTable } from "../sql.js"
@@ -47,9 +48,6 @@ const MAX_MEDIA_RECOVERIES = 4
 
 const MAX_STEPS_PROMPT =
   "This is your last step: tools won't run. Reply with what you did, what's left, and what to do next."
-
-const CONTINUE_AFTER_OUTPUT_LIMIT =
-  "Your last response hit the output token limit (stop reason: length). Do not apologize, recap, or repeat yourself. Break the remaining work into smaller pieces."
 
 type DrainInput = Parameters<Interface["drain"]>[0]
 
@@ -505,7 +503,7 @@ const layer = Layer.effect(
                 },
               })
             if (outcome.needsContinuation) return true
-            yield* bus.publish(SessionEvent.Synthetic, { sessionID, text: CONTINUE_AFTER_OUTPUT_LIMIT })
+            yield* bus.publish(SessionEvent.Synthetic, { sessionID, text: SessionOutputLimit.CONTINUE_AFTER_OUTPUT_LIMIT })
             assistantMessageID = SessionMessage.ID.create()
           }),
           Compacted: Effect.fnUntraced(function* () {

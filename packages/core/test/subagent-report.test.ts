@@ -26,6 +26,7 @@ import { SessionBackground } from "@opencode/core/session/background"
 import { SessionInbox } from "@opencode/core/session/inbox"
 import { SessionSchema } from "@opencode/core/session/schema"
 import { SessionMessage } from "@opencode/core/session/message"
+import { SessionOutputLimit } from "@opencode/core/session/output-limit"
 import { SessionRunner } from "@opencode/core/session/runner/index"
 import { SessionProjector } from "@opencode/core/session/projector"
 import { SessionMessageTable, SessionTable } from "@opencode/core/session/sql"
@@ -83,6 +84,41 @@ describe("SubagentReport settlement", () => {
       ])
     }),
   )
+
+  for (const join of [false, true]) {
+    it.effect(`reports all output-limit continuation segments (subagent_join=${join})`, () =>
+      Effect.gen(function* () {
+        const database = yield* Database.Service
+        const parent = sessionID(`ses_continuation_parent_${join}`)
+        const child = sessionID(`ses_continuation_child_${join}`)
+        yield* seedSessions(database, [parent])
+        yield* seedSessions(database, [child], { parent_id: parent, agent: "explore", title: "Continued audit" })
+
+        const scope = yield* Scope.make()
+        yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+        const context = yield* buildExecution(
+          scope,
+          ({ sessionID }) =>
+            Effect.gen(function* () {
+              if (sessionID !== child) return
+              const seq = yield* Bus.latestSequence(database.db, child)
+              yield* seedAssistant(database, child, seq + 1, "Section 1 mid-")
+              yield* seedSynthetic(database, child, seq + 2, SessionOutputLimit.CONTINUE_AFTER_OUTPUT_LIMIT)
+              yield* seedAssistant(database, child, seq + 3, "line continuation")
+            }),
+          { join },
+        )
+        const execution = Context.get(context, SessionExecution.Service)
+        yield* execution.wake(child)
+        yield* execution.awaitIdle(child)
+        yield* execution.awaitIdle(parent)
+
+        const reports = yield* SessionInbox.list(database.db, parent)
+        expect(reports).toHaveLength(1)
+        expect(text(reports[0])).toContain("Section 1 mid-line continuation")
+      }),
+    )
+  }
 
   it.effect("keeps an automation run's child quiet unless the parent followed up through a Job", () =>
     Effect.gen(function* () {
@@ -1655,6 +1691,27 @@ function replies(database: Database.Service["Service"], child: SessionID, ...tex
       const seq = yield* Bus.latestSequence(database.db, child)
       yield* seedAssistant(database, child, seq + 1, text)
     })
+}
+
+function seedSynthetic(database: Database.Service["Service"], sessionID: SessionID, seq: number, text: string) {
+  const id = SessionMessage.ID.make(`msg_seed_synthetic_${sessionID}_${seq}`)
+  const {
+    id: _,
+    type,
+    ...data
+  } = encodeMessage(
+    SessionMessage.Synthetic.make({
+      id,
+      type: "synthetic",
+      text,
+      time: { created: DateTime.makeUnsafe(0) },
+    }),
+  )
+  return database.db
+    .insert(SessionMessageTable)
+    .values({ id, session_id: sessionID, type, seq, time_created: 0, data })
+    .run()
+    .pipe(Effect.orDie)
 }
 
 function seedAssistant(database: Database.Service["Service"], sessionID: SessionID, seq: number, text: string) {

@@ -22,6 +22,14 @@ export interface SyntheticSession<E = never> {
   }) => Effect.Effect<unknown, E>
 }
 
+const textParts = (message: SessionMessage.Info) =>
+  message.type === "assistant"
+    ? message.content
+        .filter((part) => part.type === "text")
+        .map((part) => part.text)
+        .filter((text) => text.length > 0)
+    : []
+
 export function text(message: SessionMessage.Info | undefined) {
   if (message?.type !== "assistant") return NO_TEXT
   return texts([message])
@@ -29,16 +37,23 @@ export function text(message: SessionMessage.Info | undefined) {
 
 /** Joins the text of one or more assistant messages in order with a blank line, or NO_TEXT when none has text. */
 export function texts(messages: ReadonlyArray<SessionMessage.Info>) {
+  return messages.flatMap(textParts).join("\n\n") || NO_TEXT
+}
+
+/**
+ * Renders turns of answer segments: continuation segments in one turn join directly so text truncated
+ * mid-line stays intact, and separate turns join with a blank line.
+ */
+export function answers(turns: ReadonlyArray<ReadonlyArray<SessionMessage.Info>>) {
   return (
-    messages
-      .flatMap((message) =>
-        message.type === "assistant"
-          ? message.content
-              .filter((part) => part.type === "text")
-              .map((part) => part.text)
-              .filter((text) => text.length > 0)
-          : [],
+    turns
+      .map((segments) =>
+        segments
+          .map((message) => textParts(message).join("\n\n"))
+          .filter((text) => text.length > 0)
+          .join(""),
       )
+      .filter((text) => text.length > 0)
       .join("\n\n") || NO_TEXT
   )
 }
