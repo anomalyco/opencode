@@ -5,6 +5,7 @@ use crate::support::{self, Harness, WAIT, deref_harness};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use std::time::Duration;
 
 use opencode_api::generated::{EventKind, SessionID, V2Event};
 use opencode_api::memory::{Memory, Route as MemoryRoute};
@@ -941,4 +942,39 @@ fn continue_shows_no_tab_and_mounts_no_route_until_it_resolves() {
     held.release();
     h.wait_for("Write the docs");
     h.wait_for("Fix the parser");
+}
+
+/// `StartupLoading`: `--continue` resolving in under 500 ms shows no loading indicator at all; past that, "Loading
+/// session…" shows until the session opens, then "Finishing startup…" until it has shown for 3 s, in the current theme.
+#[test]
+fn continue_shows_loading_only_once_it_resolves_slowly() {
+    for slow in [false, true] {
+        let mut routes = routes();
+        let latest = json!({ "data": [support::test_session("ses_b", "Write the docs")], "cursor": {} });
+        routes.insert(0, MemoryRoute::json("GET", "/api/session", 200, &latest));
+        let held = Arc::new(Held { memory: Memory::new(routes), gate: Arc::new(tokio::sync::Semaphore::new(0)) });
+        let deps = Deps { route: Route::Home, continue_: true, events: true, ..support::deps(held.clone()) };
+        let h = support::mount(100, 30, deps);
+        h.app.advance(Duration::from_millis(if slow { 500 } else { 499 }));
+        assert_eq!(h.app.render().text().contains("Loading session…"), slow, "{}", h.app.text());
+        if slow {
+            // A theme switch repaints it in place.
+            assert!(h.tui.theme.borrow_mut().set("tokyonight"));
+            h.tui.theme_changed();
+            let (x, y) = h.find("Loading session…");
+            let bg = h.app.render().cell(u32::from(x), u32::from(y)).unwrap().bg;
+            assert_eq!(bg, h.tui.page().background.raised.base);
+        }
+        held.release();
+        h.wait_for("Write the docs");
+        let screen = h.app.render().text();
+        assert!(!screen.contains("Loading session…"), "{screen}");
+        assert_eq!(screen.contains("Finishing startup…"), slow, "{screen}");
+        h.app.advance(Duration::from_millis(2999));
+        assert_eq!(h.app.render().text().contains("Finishing startup…"), slow, "{}", h.app.text());
+        h.app.advance(Duration::from_millis(1));
+        assert!(!h.app.render().text().contains("Finishing startup…"), "{}", h.app.text());
+        h.app.advance(Duration::from_secs(5));
+        assert!(!h.app.render().text().contains("startup…"), "{}", h.app.text());
+    }
 }

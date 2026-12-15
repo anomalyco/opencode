@@ -465,6 +465,7 @@ impl Tui {
         self.app.set_theme(app_theme(&theme));
         self.dialogs.set_theme(theme.clone());
         self.toasts.set_theme(theme);
+        crate::features::startup::restyle_loading(self);
         // Remounting the diff viewer resets focus; defer it until the pending key sequence ends.
         if matches!(&*self.route(), Route::Plugin { .. }) && self.keymap.keymap().has_pending_sequence() {
             self.restyle.set(true);
@@ -499,6 +500,7 @@ impl Drop for Tui {
     /// An open dialog holds the dialog stack, which holds the keymap and with it every plugin's commands, so the TUI
     /// frees them as it ends.
     fn drop(&mut self) {
+        crate::features::startup::end_loading(self);
         self.dialogs.release();
     }
 }
