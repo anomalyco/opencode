@@ -25,6 +25,39 @@ pub(crate) fn draft_mark(p: &Pal) -> El {
 
 pub(crate) fn draft_mark_right(p: &Pal) -> El { draft_mark(p).help_side(rune::Side::Right) }
 
+/// Narrow untracked draft-indicator stamp for titlebar and tab-strip cache gates: reads
+/// `s.composer` only while Settings covers a session so active typing never invalidates.
+pub(crate) fn draft_stamp(s: &App) -> (u64, bool) {
+    let r = s.kernel.slots.untracked(&crate::restore::RESTORE);
+    let shown_under_settings = s.settings_open()
+        && r.shown.as_deref().is_some_and(|sh| !sh.starts_with("draft_"))
+        && !rune::Tracked::untracked(&s.composer).text.trim().is_empty();
+    (r.parked_drafts_version(), shown_under_settings)
+}
+
+/// Whether any inactive existing session tab in `indices` has unsent composer draft text.
+pub(crate) fn any_hidden_tab_draft(s: &App, indices: &[usize]) -> bool {
+    let current = if s.settings_open() { None } else { s.current_tab_str() };
+    indices.iter().any(|&i| {
+        s.tabs.get(i).is_some_and(|t| {
+            !t.is_draft() && current != Some(t.uid_str()) && session_has_draft(s, &t.server, &t.id, false)
+        })
+    })
+}
+
+/// Compact corner pencil badge for icon-only, compressed horizontal, and horizontal pinned tabs.
+/// Inert and a11y-hidden so it never steals clicks, drags, or close targets.
+pub(crate) fn corner_draft_badge(p: &Pal) -> El {
+    el().key("draft-corner")
+        .size(12.0, 12.0)
+        .radius(6.0)
+        .fill(p.bg_deep)
+        .center()
+        .inert()
+        .a11y_hidden()
+        .child(icon(&crate::view::tab_strip::DRAFT_PENCIL, 9.0).color(p.icon_muted))
+}
+
 pub(crate) fn muted_mark(p: &Pal) -> El {
     // `MutedIcon`, tab-nav.tsx.
     static BELL: Icon = Icon {

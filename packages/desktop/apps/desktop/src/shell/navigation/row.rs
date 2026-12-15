@@ -377,6 +377,9 @@ fn render_session_row(
                     }
                     if !cells.is_empty() { stack = stack.child(row().w_full().gap(6.0).center_y().children(cells)); }
                 }
+                if lines.is_empty() && has_draft {
+                    stack = stack.child(row().w_full().gap(6.0).center_y().child(el().grow(1.0).shrink().min_w(0.0)).child(el().key("nav-row-draft").size(16.0, 16.0).center().child(crate::view::sidebar::pins::draft_mark(p))));
+                }
                 if sr.hidden_until_reply {
                     stack = stack.child(text(t!("navigation.archived.hidden")).font(SUB_META).color(p.faint).truncate());
                 }

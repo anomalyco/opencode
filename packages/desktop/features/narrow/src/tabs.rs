@@ -11,6 +11,13 @@ static SESSIONS_STACK: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M3.5 3.5H12.5M1.5 5.5V12.5H14.5V5.5H12.5H3.5H1.5Z" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>"#,
 };
+
+/// Matches `apps/desktop/src/shell/view/tab_strip.rs::DRAFT_PENCIL` (`DraftTabItem`).
+static DRAFT_PENCIL: Icon = Icon {
+    name: "draft-pencil",
+    view: 16.0,
+    body: r#"<path d="M9.00002 13.5H14M2.60419 10.9167V13.3958H5.08335L13.3959 5.08333L10.9167 2.60416L2.60419 10.9167Z" stroke="currentColor"/>"#,
+};
 use rune_theme_opencode::icons as ic;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Pal, kit};
@@ -205,6 +212,10 @@ fn tab_row<H: NarrowHost + 'static>(s: &H, p: &Pal, t: &NarrowTab, current: Opti
     // Mixed servers' tabs, in strip order, with no server badge (`TitlebarTabStrip`).
     let title = t.title.clone();
     let status = t.status.filter(|_| !active);
+    // Trust host's Settings-aware `has_draft` so an open session covered by Settings still shows its pencil.
+    let show_draft = t.has_draft;
+    let title_mr = 32.0 + if status.is_some() { 20.0 } else { 0.0 } + if show_draft { 22.0 } else { 0.0 };
+    let draft_end = if status.is_some() { 64.0 } else { 44.0 };
     let (select, close, middle, menu_uid) = (uid.clone(), uid.clone(), uid.clone(), uid.clone());
     let mut r = row()
         .key(format!("narrow-tab-{uid}"))
@@ -232,8 +243,16 @@ fn tab_row<H: NarrowHost + 'static>(s: &H, p: &Pal, t: &NarrowTab, current: Opti
                 .grow(1.0)
                 .shrink()
                 .min_w(0.0)
-                .mr(if status.is_some() { 58.0 - 6.0 } else { 38.0 - 6.0 }),
+                .mr(title_mr),
         )
+        .children(show_draft.then(|| {
+            row()
+                .key("draft")
+                .size(16.0, 16.0)
+                .center()
+                .pin(None, Some(14.0), Some(draft_end), None)
+                .child(icon(&DRAFT_PENCIL, 12.0).key("unsent-draft").color(p.icon_faint).help(t!("rune.sidebar.unsentDraft")))
+        }))
         .children(status.map(|st| status_mark(p, st).pin(None, Some(12.0), Some(44.0), None)))
         .child(
             row()
@@ -248,6 +267,9 @@ fn tab_row<H: NarrowHost + 'static>(s: &H, p: &Pal, t: &NarrowTab, current: Opti
                 .on_press(move |s: &mut H, tx: &mut Tx| close_tab(s, &close, tx))
                 .child(icon(&ic::XMARK_SMALL, 16.0).color(p.icon_faint)),
         );
+    if show_draft {
+        r = r.description_static(t!("rune.sidebar.unsentDraft"));
+    }
     if active {
         r = r.fill(p.bg_deep);
     }

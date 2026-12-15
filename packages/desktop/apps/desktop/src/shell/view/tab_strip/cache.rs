@@ -57,8 +57,7 @@ pub(super) struct StripGateKey {
     unread_gen: u64,
     sel_ver: Option<CellVer>,
     route_ver: CellVer,
-    parked_drafts_ver: u64,
-    shown_draft_under_settings: bool,
+    draft_stamp: (u64, bool),
     routed_on_shelf: bool,
     settings_open: bool,
     vertical: bool,
@@ -170,10 +169,7 @@ pub(super) fn gate_key(
         unread_gen: crate::session_menu::unread::current_generation(),
         sel_ver: sel_on.then(|| slot_ver(s, &sidebar::selection::SIDEBAR_SELECTION)),
         route_ver: cell_ver(&s.route),
-        parked_drafts_ver: if vertical { s.kernel.slots.untracked(&crate::restore::RESTORE).parked_drafts_version() } else { 0 },
-        shown_draft_under_settings: vertical && settings_open
-            && s.kernel.slots.untracked(&crate::restore::RESTORE).shown.as_deref().is_some_and(|sh| !sh.starts_with("draft_"))
-            && !Tracked::untracked(&s.composer).text.trim().is_empty(),
+        draft_stamp: sidebar::pins::draft_stamp(s),
         routed_on_shelf,
         settings_open,
         vertical,

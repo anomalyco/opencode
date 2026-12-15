@@ -361,9 +361,11 @@ pub(crate) fn recent_consolidated(s: &App, p: &Pal) -> El {
             let collapsed = view.is_collapsed(&g.key);
             let count = (view.metadata && collapsible).then_some(g.rows.len());
             let mark = hidden_group_mark(s, &view, g);
+            let hidden_draft = collapsed
+                && g.rows.iter().any(|r| !is_selected_session(s, &r.item.id) && super::pins::session_has_draft(s, &here, &r.item.id, false));
             lines.push(RecentLine::Header {
                 key: g.key.clone(),
-                data: GroupHeader { label: g.label.clone(), count, collapsible, collapsed, mark },
+                data: GroupHeader { label: g.label.clone(), count, collapsible, collapsed, mark, hidden_draft },
             });
             let size = rows.len();
             for (i, info) in rows.iter().enumerate() {

@@ -247,7 +247,7 @@ fn compute_tab_meta<'a>(
     let muted = !draft
         && crate::session_menu::preferences::muted(&t.server, &t.id)
         && mark != Some(TabItemStatus::Busy);
-    let has_draft = ctx.vertical && !draft && super::sidebar::pins::session_has_draft(s, &t.server, &t.id, is_active);
+    let has_draft = !draft && super::sidebar::pins::session_has_draft(s, &t.server, &t.id, is_active);
     let routed =
         !draft && ctx.routed_session.is_some_and(|(server, root)| *server == t.server && root == t.id);
     let on_shelf = routed && ctx.routed_on_shelf;

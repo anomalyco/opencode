@@ -248,6 +248,8 @@ fn attach_tab_label(
 fn decorate_slot(
     slot: El,
     density: TabDensity,
+    vertical: bool,
+    hover_none: bool,
     pal: Pal,
     mark: Option<TabItemStatus>,
     display_mark: Option<TabItemStatus>,
@@ -266,8 +268,40 @@ fn decorate_slot(
     target: Target,
 ) -> El {
     let slot = if muted || has_draft {
-        if density == TabDensity::IconOnly {
-            slot.description(sidebar::pins::row_description(mark, muted, has_draft))
+        if !vertical {
+            let s = if muted && density != TabDensity::IconOnly {
+                sidebar::pins::marked_slot(slot, sidebar::pins::muted_mark(&pal), mark)
+                    .description(sidebar::pins::row_description(mark, true, has_draft))
+            } else {
+                slot.description(sidebar::pins::row_description(mark, muted, has_draft))
+            };
+            if has_draft {
+                // Horizontal tabs never steal pill width for drafts: IconOnly pins to bottom-end
+                // (clear of top-end status dots; inactive IconOnly tabs have no close button).
+                // On `hover_none`, `close` stays permanently visible inside `pill`, so muted tabs
+                // place the badge inside the trailing `pr(22)` muted column (`end 1..13`, outside
+                // `pill`) and unmuted Compact pins to `start 2..14` clear of `close`. On hover-capable
+                // pointers, Compact (`9..21`) and muted Full (`10..22`) fade out on hover.
+                let badge = match density {
+                    TabDensity::IconOnly => Some(sidebar::pins::corner_draft_badge(&pal).pin(None, None, Some(2.0), Some(1.0))),
+                    TabDensity::Compact | TabDensity::Full if hover_none && muted => {
+                        Some(sidebar::pins::corner_draft_badge(&pal).pin(None, None, Some(1.0), Some(1.0)))
+                    }
+                    // On `hover_none` Compact tabs (45..64 pt), a permanent 20 pt status + 20 pt
+                    // close slot already consumes 40 pt; omit the badge overlay there (keeping the
+                    // accessible description and tooltip) rather than occluding the spinner/status.
+                    TabDensity::Compact if hover_none && display_mark.is_some() => None,
+                    TabDensity::Compact if hover_none => {
+                        Some(sidebar::pins::corner_draft_badge(&pal).pin(Some(2.0), None, None, Some(1.0)))
+                    }
+                    TabDensity::Compact => Some(sidebar::pins::corner_draft_badge(&pal).pin(Some(9.0), None, None, Some(1.0)).group_opacity(1.0, 0.0)),
+                    TabDensity::Full if muted => Some(sidebar::pins::corner_draft_badge(&pal).pin(Some(10.0), None, None, Some(1.0)).group_opacity(1.0, 0.0)),
+                    TabDensity::Full => Some(sidebar::pins::corner_draft_badge(&pal).pin(Some(10.0), None, None, Some(1.0))),
+                };
+                s.children(badge)
+            } else {
+                s
+            }
         } else {
             sidebar::pins::decorate_slot_marks(slot, &pal, muted, has_draft, mark)
         }
@@ -395,6 +429,9 @@ pub(super) fn item<'a>(
     });
     let av_key_opt = (!draft || (show_hints && shortcut.is_some())).then(|| format!("tab-av-{strip_key}-{uid}"));
     let mut item = TabItem::new(uid, face.title.clone()).status(display_mark).marked(marked);
+    if !ctx.vertical && has_draft {
+        item = item.help_detail(opencode_i18n::t!("rune.sidebar.unsentDraft"));
+    }
     item = if let Some(av_key) = av_key_opt {
         let av_ver = (
             ctx.pal_key,
@@ -425,7 +462,7 @@ pub(super) fn item<'a>(
     if let Some(field) = editing_field {
         item = item.editor(field);
     }
-    let count = ctx.count;
+    let (count, vertical, hover_none) = (ctx.count, ctx.vertical, ctx.hover_none);
     item.decorate(move |slot, density| {
         if let Some(ver) = slot_ver {
             let slot_key = format!("t-{}", nav_ids[index]);
@@ -436,6 +473,8 @@ pub(super) fn item<'a>(
                 decorate_slot(
                     slot,
                     density,
+                    vertical,
+                    hover_none,
                     slot_pal,
                     mark,
                     display_mark,
@@ -462,6 +501,8 @@ pub(super) fn item<'a>(
             decorate_slot(
                 slot,
                 density,
+                vertical,
+                hover_none,
                 slot_pal,
                 mark,
                 display_mark,

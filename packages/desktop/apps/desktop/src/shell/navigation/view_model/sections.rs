@@ -78,12 +78,12 @@ pub(super) fn finish(
     let selected_key = input.selected.as_deref();
     let vhdr_key = format!("nav-vhdr-{}", item.id);
     let vmore_key = format!("nav-vmore-{}", item.id);
-    let (more, rows, hidden_mark, unread, read, running, in_window) = match item.entries {
+    let (more, rows, hidden_mark, hidden_sessions, unread, read, running, in_window) = match item.entries {
         SpecEntries::Drafts(drafts) => {
             let in_window = !drafts.is_empty();
             let rows = drafts.into_iter().filter(|d| !collapsed || d.selected).map(Row::Draft).collect();
             let empty_keys: Rc<[(ServerKey, SharedStr)]> = Rc::from([]);
-            (0, rows, None, Rc::clone(&empty_keys), empty_keys, 0, in_window)
+            (0, rows, None, Rc::clone(&empty_keys), Rc::clone(&empty_keys), empty_keys, 0, in_window)
         }
         SpecEntries::Sessions(entries) => {
             let total = entries.len();
@@ -144,11 +144,14 @@ pub(super) fn finish(
 
             let mut kept_count = 0usize;
             let mut hidden_mark = None;
+            let mut hidden_sessions: Vec<(ServerKey, SharedStr)> = Vec::new();
             for (pos, e) in entries.iter().enumerate() {
                 if keep[pos] {
                     kept_count += 1;
                 } else if collapsed {
-                    let st = status_of(e.idx, &input.sessions[e.idx]);
+                    let ses = &input.sessions[e.idx];
+                    hidden_sessions.push((ses.server.clone(), ses.id.clone()));
+                    let st = status_of(e.idx, ses);
                     if requests.contains_key(&e.idx) {
                         hidden_mark = Some(HiddenMark::Attention);
                     } else if matches!(st, Status::Unread | Status::Failed) && hidden_mark != Some(HiddenMark::Attention) {
@@ -183,6 +186,7 @@ pub(super) fn finish(
                 more,
                 rows,
                 hidden_mark,
+                Rc::from(hidden_sessions),
                 Rc::from(unread),
                 Rc::from(read),
                 running,
@@ -190,5 +194,5 @@ pub(super) fn finish(
             )
         }
     };
-    (Section { id: item.id, vhdr_key, vmore_key, kind: item.kind, heading: item.heading, collapsible, collapsed, more, rows, hidden_mark, unread, read, running }, in_window)
+    (Section { id: item.id, vhdr_key, vmore_key, kind: item.kind, heading: item.heading, collapsible, collapsed, more, rows, hidden_mark, hidden_sessions, unread, read, running }, in_window)
 }

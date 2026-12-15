@@ -32,6 +32,7 @@ pub struct NarrowTab {
     pub uid: String,
     pub title: String,
     pub is_draft: bool,
+    pub has_draft: bool,
     pub status: Option<NarrowTabStatus>,
 }
 
