@@ -64,8 +64,10 @@ pub trait NewWorktreeHost {
     fn last_used_destination(&self, _project_id: &str) -> Option<&str> { None }
     fn set_last_used_destination(&mut self, _project_id: String, _place: &str) {}
 
-    /// Dispatches a server read request (`Worktrees`, `Projects`, `Branches`) when live.
+    /// Dispatches a server read request (`Worktrees`, `Branches`) when live.
     fn send_request(&self, req: Request);
+    /// Requests the server's project list with a fresh generation when live.
+    fn request_projects(&mut self) {}
 }
 
 #[derive(Default)]
@@ -460,9 +462,9 @@ pub fn worktrees_listed(host: &mut dyn NewWorktreeHost, project: String, directo
     host.invalidate_session_search();
 }
 
-pub fn worktree_updated(host: &dyn NewWorktreeHost, project: &str) {
+pub fn worktree_updated(host: &mut dyn NewWorktreeHost, project: &str) {
     list_worktrees(host, project);
-    host.send_request(Request::Projects);
+    host.request_projects();
 }
 
 pub fn branches_listed(

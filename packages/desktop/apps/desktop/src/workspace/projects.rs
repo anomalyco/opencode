@@ -3,7 +3,7 @@
 pub use opencode_feature_projects::*;
 
 use opencode_kernel::{CommandEntry, EscapeLayer, Feature, KernelBuilder, OverlayRegistration, Slot};
-use opencode_kit::client::{Request, Server};
+use opencode_kit::client::Server;
 use opencode_kit::model::{LocationInfo, Project, SessionInfo};
 use opencode_kit::servers::{Route as KitRoute, ServerKey};
 use opencode_servers::ServerConn;
@@ -187,10 +187,8 @@ impl ProjectsHost for App {
         crate::servers::runtime::with_server(self, server, |s| f(s)).is_some()
     }
 
-    fn request_projects(&self) {
-        if let Source::Live { requests: Some(r), .. } = &*self.source {
-            r.send(Request::Projects).ok();
-        }
+    fn request_projects(&mut self) {
+        crate::reconnect::request_projects(self);
     }
 
     fn retry_servers(&mut self, tx: &mut Tx) {

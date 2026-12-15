@@ -106,8 +106,9 @@ pub enum Incoming {
     Active { ids: Vec<String>, epoch: u64 },
     /// `Request::Active` failed; the app keeps its unsettled-turn fallback and retries with backoff.
     ActiveFailed(WireError),
-    /// The server's project list (`/api/project`).
-    Projects(Vec<model::Project>),
+    /// The server's project list (`/api/project`), stamped with the request's `epoch` so a
+    /// delayed list that started before a project was opened cannot overwrite the newer list.
+    Projects { projects: Vec<model::Project>, epoch: u64 },
     /// The folder the server was started in, its default location (the reply to
     /// `Request::DefaultDirectory`).
     DefaultDirectory(String),
@@ -225,8 +226,8 @@ pub enum TicketKind {
 pub enum Request {
     Session(String),
     Sessions { epoch: u64 },
-    /// The server's project list (`/api/project`).
-    Projects,
+    /// The server's project list (`/api/project`), replied as `Incoming::Projects`.
+    Projects { epoch: u64 },
     /// The server's default location (`GET /api/location` with no directory), replied as
     /// `Incoming::DefaultDirectory`; a failed read stays quiet.
     DefaultDirectory,

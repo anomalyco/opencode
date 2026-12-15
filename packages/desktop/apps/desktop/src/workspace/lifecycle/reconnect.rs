@@ -127,6 +127,9 @@ pub struct ActiveSync {
     /// Monotonic dispatch generation stamped onto `Request::Sessions` and `Request::Active`
     /// so post-gap resyncs ignore pre-gap in-flight replies even when a pre-gap read fails.
     epoch: u64,
+    /// Monotonic generation for `Request::Projects`, separate from `epoch` so opening a project
+    /// does not disturb session/active resync parity. Older project-list replies are ignored.
+    projects_epoch: u64,
 }
 
 impl ActiveSync {
@@ -141,6 +144,15 @@ impl ActiveSync {
     pub(crate) fn next_epoch(&mut self) -> u64 {
         self.epoch = self.epoch.wrapping_add(1);
         self.epoch
+    }
+
+    pub(crate) fn projects_epoch(&self) -> u64 {
+        self.projects_epoch
+    }
+
+    pub(crate) fn next_projects_epoch(&mut self) -> u64 {
+        self.projects_epoch = self.projects_epoch.wrapping_add(1);
+        self.projects_epoch
     }
 
     pub fn mark_boot_synced(&mut self) {
@@ -196,6 +208,17 @@ pub fn request_active(s: &mut App, reset_synced: bool) {
     }
 }
 
+/// Requests the server's project list with a fresh generation, so stale replies can be ignored.
+pub(crate) fn request_projects(s: &mut App) {
+    if !matches!(&*s.source, Source::Live { requests: Some(_), .. }) {
+        return;
+    }
+    let epoch = s.stops.active_sync.next_projects_epoch();
+    if let Source::Live { requests: Some(r), .. } = &*s.source {
+        r.send(Request::Projects { epoch }).ok();
+    }
+}
+
 /// Requests `/api/session` and `/api/project` on reconnect, collapsing duplicate in-flight reads.
 pub fn request_shared(s: &mut App) {
     if !matches!(&*s.source, Source::Live { requests: Some(_), .. }) {
@@ -205,12 +228,13 @@ pub fn request_shared(s: &mut App) {
     let ask_sessions = s.stops.active_sync.sessions.start(true, true, owner, now);
     let ask_projects = s.stops.active_sync.projects.start(true, true, owner, now);
     let sessions_epoch = ask_sessions.then(|| s.stops.active_sync.next_epoch());
+    let projects_epoch = ask_projects.then(|| s.stops.active_sync.next_projects_epoch());
     if let Source::Live { requests: Some(r), .. } = &*s.source {
         if let Some(epoch) = sessions_epoch {
             r.send(Request::Sessions { epoch }).ok();
         }
-        if ask_projects {
-            r.send(Request::Projects).ok();
+        if let Some(epoch) = projects_epoch {
+            r.send(Request::Projects { epoch }).ok();
         }
     }
 }
@@ -555,10 +579,11 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         let ask_projects = sync.projects.is_due(now_inst) && sync.projects.start(false, true, owner, now_inst);
         let active_epoch = ask_active.then(|| sync.next_epoch());
         let sessions_epoch = ask_sessions.then(|| sync.next_epoch());
+        let projects_epoch = ask_projects.then(|| sync.next_projects_epoch());
         if let Source::Live { requests: Some(r), .. } = &*s.source {
             if let Some(epoch) = active_epoch { r.send(Request::Active { epoch }).ok(); }
             if let Some(epoch) = sessions_epoch { r.send(Request::Sessions { epoch }).ok(); }
-            if ask_projects { r.send(Request::Projects).ok(); }
+            if let Some(epoch) = projects_epoch { r.send(Request::Projects { epoch }).ok(); }
         }
         if ask_active || ask_sessions || ask_projects {
             crate::windows::peer::touch(s);

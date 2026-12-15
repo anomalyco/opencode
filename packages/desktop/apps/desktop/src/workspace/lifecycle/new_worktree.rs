@@ -117,6 +117,10 @@ impl NewWorktreeHost for App {
             r.send(req).ok();
         }
     }
+
+    fn request_projects(&mut self) {
+        crate::reconnect::request_projects(self);
+    }
 }
 
 impl App {
@@ -185,7 +189,7 @@ impl App {
         opencode_feature_workspace_tools::new_worktree::managed_worktrees(self, project)
     }
 
-    pub(crate) fn worktree_updated(&self, project: &str) {
+    pub(crate) fn worktree_updated(&mut self, project: &str) {
         opencode_feature_workspace_tools::new_worktree::worktree_updated(self, project);
     }
 
@@ -290,7 +294,7 @@ impl App {
                         opencode_kit::model::add_project_sandbox(&loc.project_id, dir_owned.clone());
                     }
                     if s.project(&loc.project_id).is_none() {
-                        s.send_request(Request::Projects);
+                        crate::reconnect::request_projects(s);
                     } else if opencode_kit::model::project_git(&loc.project_id) && !s.new_worktree().is_listed(&loc.project_id) {
                         s.list_worktrees(&loc.project_id);
                     }
