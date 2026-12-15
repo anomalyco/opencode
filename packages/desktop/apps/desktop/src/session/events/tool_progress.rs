@@ -444,7 +444,7 @@ impl App {
         keep_step_data: bool,
     ) -> Heard {
         let ty = step.event_type();
-        let now = *self.now_ms;
+        let streamed = step.event_created.unwrap_or(*self.now_ms);
         let is_running = rune::Tracked::untracked(&self.running).contains(&step.session_id);
         let (transcript, child_summary) = self
             .transcript_edits
@@ -458,7 +458,7 @@ impl App {
                     let dirty = t.apply_step_streamed_direct(
                         &step.session_id,
                         &step.assistant_message_id,
-                        now,
+                        streamed,
                     );
                     (dirty, dirty.is_some())
                 },
