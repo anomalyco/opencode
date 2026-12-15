@@ -204,20 +204,33 @@ export function registry() {
         }),
       )
       const process = opened.process
-      // A new process reports its version, login and models, which keeps the model list current without a separate check.
-      if (starting) {
+      // Apply controls before sending input or releasing parked tool results.
+      const switching = process.model !== request.model
+      if (switching) {
+        yield* attempt(() => process.session.setModel(request.model))
+        process.model = request.model
+      }
+      if (starting || switching) {
         const configDir = request.connection?.CLAUDE_CONFIG_DIR
-        yield* input.status.report({ type: "ready", probe: opened.probe, configDir, fromChat: true })
+        const loggedIn = ClaudeProbe.isLoggedIn(opened.probe.account)
+        const window =
+          request.sessionID && loggedIn && ClaudeProbe.supportsContext(opened.probe.version)
+            ? yield* attempt(process.session.contextWindow).pipe(
+                Effect.timeout("1 second"),
+                Effect.orElseSucceed(() => undefined),
+              )
+            : undefined
+        const context = window ? { id: request.model, window } : undefined
+        if (starting) {
+          yield* input.status.report({ type: "ready", probe: opened.probe, configDir, fromChat: true, context })
+        } else if (context) {
+          yield* input.status.report({ type: "context", configDir, context })
+        }
         // Fail before sending the prompt, because Claude Code's own error does not say which folder needs a login.
-        if (!ClaudeProbe.isLoggedIn(opened.probe.account)) {
+        if (!loggedIn) {
           yield* stop(entry)
           return yield* Effect.fail(new Error(ClaudeProbe.loginMessage(configDir)))
         }
-      }
-      // Apply controls before sending input or releasing parked tool results.
-      if (process.model !== request.model) {
-        yield* attempt(() => process.session.setModel(request.model))
-        process.model = request.model
       }
       if (process.effort !== request.effort) {
         yield* attempt(() => process.session.setEffort(request.effort))

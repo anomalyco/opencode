@@ -324,6 +324,60 @@ describe("ClaudeAgentPlugin models", () => {
     }),
   )
 
+  it.live("refreshes stale context windows on chat start and model switch without another process", () =>
+    Effect.gen(function* () {
+      const store = yield* storage
+      const models = ["haiku", "sonnet"].map((id) => ({ id, name: id, efforts: [], contextWindow: 200_000 }))
+      yield* store.set("models", { models })
+      yield* connect
+      const startup = FakeClaude.expectStartup()
+      startup.reply.models = startup.reply.models.filter((model) => models.some((item) => item.id === model.value))
+      const change = FakeClaude.replay("controls").find(
+        (step) => step.type === "exchange" && step.input.request?.subtype === "set_model",
+      )
+      if (!change) throw new Error("Missing model switch")
+      const claude = FakeClaude.make([
+        startup,
+        FakeClaude.expectTurn(),
+        change,
+        FakeClaude.expectTurn({ index: 1 }),
+        FakeClaude.expectInterrupt(),
+      ])
+      const registry = yield* addPlugin(FakeIO.make({ claude, env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "400000" } }))
+      const aisdk = yield* AISDK.Service
+      const sdk = yield* aisdk.runSDK({
+        model: find(yield* claudeModels, "haiku"),
+        package: ClaudeProvider.PACKAGE,
+        options: {},
+      })
+      const headers = { [RequestKind.SESSION_HEADER]: "session-a", [RequestKind.HEADER]: "primary" }
+      const send = Effect.fn(function* (id: string, prompt: LanguageModelV3Prompt) {
+        const model: LanguageModelV3 = sdk.sdk.languageModel(id)
+        const result = yield* Effect.promise(() => model.doStream({ prompt, headers }))
+        yield* Effect.promise(() => TestSessions.collect(result.stream))
+      })
+      yield* send("haiku", TestSessions.prompt("Remember the marker COPPER-OTTER. Reply only with that marker."))
+      yield* eventually(claudeModels, (all) => find(all, "haiku").limit.context === 1_000_000)
+
+      // Another project refreshed the saved list while this process was running.
+      yield* store.set("models", {
+        models: [{ ...models[0], name: "Haiku updated", contextWindow: 1_000_000 }, models[1]],
+      })
+      yield* send("sonnet", TestSessions.followup())
+      yield* registry.close()
+      claude.check()
+      yield* eventually(
+        claudeModels,
+        (all) => all.length === 2 && all.every((model) => model.limit.context === 1_000_000),
+      )
+      expect(yield* store.get("models")).toMatchObject({
+        models: [{ name: "Haiku updated", contextWindow: 1_000_000 }, { contextWindow: 1_000_000 }],
+      })
+      expect(claude.runs).toHaveLength(1)
+      expect(claude.runs[0]!.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBeUndefined()
+    }),
+  )
+
   it.live("binds chats to plugin storage, and checks context sizes for models a chat reports without one", () =>
     Effect.gen(function* () {
       const store = yield* storage

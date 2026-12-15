@@ -66,7 +66,7 @@ export const run = Effect.fn("ClaudeProbe.run")(function* (options: Options) {
         // The version is checked when a chat starts, and that chat's error tells the user to update.
         const version = init.claude_code_version
         const models: Model[] = init.models.map((model) => ({ ...model }))
-        if (version && atLeast(version, CONTEXT_DISCOVERY_VERSION)) yield* discoverContext(session, models)
+        if (supportsContext(version)) yield* discoverContext(session, models)
         return { version, account: init.account, models } satisfies Result
       }),
     (session) =>
@@ -77,6 +77,18 @@ export const run = Effect.fn("ClaudeProbe.run")(function* (options: Options) {
   )
 })
 
+export function supportsContext(version: string | undefined) {
+  return !!version && atLeast(version, CONTEXT_DISCOVERY_VERSION)
+}
+
+export async function contextWindow(session: Query) {
+  const usage = await session.getContextUsage({ detail: "summary" })
+  if (!Number.isSafeInteger(usage.rawMaxTokens) || usage.rawMaxTokens <= 0) {
+    throw new Error("Claude Code did not report a valid context window")
+  }
+  return usage.rawMaxTokens
+}
+
 // Sets each model's context window in place, so models discovered before a timeout keep theirs.
 const discoverContext = Effect.fn("ClaudeProbe.discoverContext")(
   function* (session: Query, models: readonly Model[]) {
@@ -84,12 +96,7 @@ const discoverContext = Effect.fn("ClaudeProbe.discoverContext")(
       if (model.value === "default") continue
       yield* Effect.tryPromise(async () => {
         await session.setModel(model.value)
-        const usage = await session.getContextUsage({ detail: "summary" })
-        // rawMaxTokens is capacity; maxTokens can reflect Claude's own compaction window.
-        if (!Number.isSafeInteger(usage.rawMaxTokens) || usage.rawMaxTokens <= 0) {
-          throw new Error("Claude Code did not report a valid context window")
-        }
-        model.contextWindow = usage.rawMaxTokens
+        model.contextWindow = await contextWindow(session)
       }).pipe(
         Effect.catch((error) =>
           Effect.logWarning("Claude Code context discovery failed", {
