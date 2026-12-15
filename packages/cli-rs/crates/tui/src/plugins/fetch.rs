@@ -61,7 +61,11 @@ mod tests {
             Client::experimental_session_stats_call(&input).unwrap()
         };
         let generate = || {
-            let input = SessionGenerateInput { session_id: SessionID("ses_1".into()), prompt: "why?".into() };
+            let input = SessionGenerateInput {
+                session_id: SessionID("ses_1".into()),
+                prompt: "why?".into(),
+                ..SessionGenerateInput::default()
+            };
             Client::session_generate_call(&input).unwrap()
         };
         for call in [stats as fn() -> Call, generate] {
