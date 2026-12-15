@@ -635,10 +635,9 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
                         Write::RevertCommit(session) => server.revert_commit(&session),
                         Write::TakeBack { session, message } => server.take_back(&session, &message),
                         Write::SendFromRevert { session, prompt } if prompt.command.is_some() && ticket.is_none() => {
-                            let body = prompt.command_body().to_string().into_bytes();
                             let applied = server.prepare_from_revert(&session, &prompt);
                             let srv = server.clone();
-                            let Some(res) = applied.map_or_else(|e| Some(Err(e)), |()| handoff_exec(move || srv.write_bytes(&format!("/api/session/{session}/command"), body, super::Expect::Command).map(|_| ()), prompt_id.clone(), &inbox_tx, &wake)) else { return ControlFlow::Continue(()); };
+                            let Some(res) = applied.map_or_else(|e| Some(Err(e)), |request| handoff_exec(move || srv.post_prepared(&session, &prompt, request).map(|_| ()), prompt_id.clone(), &inbox_tx, &wake)) else { return ControlFlow::Continue(()); };
                             res
                         }
                         Write::SendFromRevert { session, prompt } => server.send_from_revert(&session, &prompt).map(|_| ()),
