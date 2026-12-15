@@ -6,6 +6,7 @@ import type { PermissionEvaluation } from "@opencode/plugin/effect/permission"
 import type { Permission } from "@opencode/schema/permission"
 import { Tool } from "@opencode/schema/tool"
 import { Effect, Fiber, Schedule, Stream } from "effect"
+import { TestClock } from "effect/testing"
 import { BrowserConnection } from "../src/connection.js"
 import { Browser } from "../src/rpc.js"
 import { BrowserTools } from "../src/tools.js"
@@ -27,7 +28,7 @@ const tab = { id: tabID, url: "https://example.com/", title: "Example", loading:
 
 /**
  * The plugin context the browser plugin uses, with an in-memory session store, storage and stand-in desktop: it
- * answers every command it is sent with `answer` and counts them. Permission asserts are recorded and decided by
+ * answers every command it is sent with `answer` or `failure` and counts them. Permission asserts are recorded and decided by
  * `deny`.
  */
 function plugin(input: {
@@ -37,6 +38,7 @@ function plugin(input: {
   storage?: Record<string, unknown>
   deny?: (call: AssertCall) => string | undefined
   answer?: unknown
+  failure?: string
 }) {
   const sessions = new Map((input.sessions ?? []).map((row) => [row.id, { ...row }]))
   const storage = new Map(Object.entries(input.storage ?? {}))
@@ -97,7 +99,14 @@ function plugin(input: {
                   if (control.type === "command")
                     void Effect.runPromise(
                       handlers.result(
-                        { sessionID: [...sessions.keys()][0], connectionID: control.connectionID, requestID: control.requestID, outcome: { type: "success", result: { value: input.answer ?? { tabs: [], focusedTabID: null }, files: [] } } },
+                        {
+                          sessionID: [...sessions.keys()][0],
+                          connectionID: control.connectionID,
+                          requestID: control.requestID,
+                          outcome: input.failure
+                            ? { type: "failure", code: input.failure, message: input.failure }
+                            : { type: "success", result: { value: input.answer ?? { tabs: [], focusedTabID: null }, files: [] } },
+                        },
                         call,
                       ),
                     ).catch(() => undefined)
@@ -157,6 +166,48 @@ const session = (id: string, directory: string, extra: Partial<SessionRow> = {})
 
 const until = (check: () => boolean) =>
   Effect.suspend(() => (check() ? Effect.void : Effect.fail("not yet"))).pipe(Effect.retry(Schedule.spaced("5 millis")), Effect.timeout("5 seconds"))
+
+test("element waits distinguish a hidden match from a missing one", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const value = { count: 1, visible: 0 }
+      const fake = plugin({ directory: "/work", sessions: [session("ses_a", "/work")], answer: { tab, value } })
+      const connection = yield* BrowserConnection.make(fake.context)
+      yield* BrowserTools.register(fake.context, connection)
+      yield* fake.attach("ses_a")
+      // Check one probe without racing its reply against the 1 ms minimum timeout.
+      const wait = (args: object) =>
+        fake.run("wait", { tabID, timeoutMs: 0, ...args }, "ses_a").pipe(Effect.provide(TestClock.layer()))
+
+      for (const target of [{ selector: "#section" }, { ref: "e1" }]) {
+        expect(yield* wait({ ...target, state: "attached" })).toMatchObject({ output: { met: true, waited: "element" } })
+        expect(yield* wait({ ...target, state: "detached" })).toMatchObject({ output: { met: false, waited: "elementGone" } })
+        expect(yield* wait({ ...target, state: "visible" })).toMatchObject({ output: { met: false } })
+        expect(yield* wait({ ...target, state: "hidden" })).toMatchObject({ output: { met: true } })
+        expect(yield* wait(target)).toMatchObject({ output: { met: false } })
+        expect(yield* wait({ ...target, condition: "elementGone" })).toMatchObject({ output: { met: true } })
+      }
+
+      value.count = 0
+      expect(yield* wait({ selector: "#section", state: "detached" })).toMatchObject({ output: { met: true } })
+      expect(yield* wait({ ref: "e1", state: "attached" })).toMatchObject({ output: { met: false } })
+    }).pipe(Effect.scoped),
+  ))
+
+test("a stale ref satisfies hidden and detached waits only", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const fake = plugin({ directory: "/work", sessions: [session("ses_a", "/work")], failure: Browser.FailureCode.staleRef })
+      const connection = yield* BrowserConnection.make(fake.context)
+      yield* BrowserTools.register(fake.context, connection)
+      yield* fake.attach("ses_a")
+      const wait = (state: string) => fake.run("wait", { tabID, ref: "e1", state }, "ses_a")
+      for (const state of ["hidden", "detached"])
+        expect(yield* wait(state)).toMatchObject({ output: { met: true } })
+      for (const state of ["visible", "attached"])
+        expect((yield* wait(state).pipe(Effect.flip)).metadata?.code).toBe(Browser.FailureCode.staleRef)
+    }).pipe(Effect.scoped),
+  ))
 
 test("changing the experiment only changes new attachments, including legacy RPC traffic", () =>
   Effect.runPromise(Effect.gen(function* () {
