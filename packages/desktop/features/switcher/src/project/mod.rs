@@ -616,9 +616,18 @@ pub fn key(host: &mut dyn ProjectSwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bo
         add_project(host, tx);
         return true;
     }
-    if !only && Bind::NoProject.matches_tx(ev, tx) && host.project_switcher().mode() == Some(&StepMode::Projects) && host.offers_scratch() {
-        host.choose_scratch(tx);
-        return true;
+    if !only && matches!(host.project_switcher().mode(), Some(StepMode::Projects | StepMode::Others)) && host.offers_scratch() {
+        if Bind::NoProject.matches_tx(ev, tx) && host.project_switcher().mode() == Some(&StepMode::Projects) {
+            host.choose_scratch(tx);
+            return true;
+        }
+        // Keep unused numbers in the picker rather than switching tabs behind it.
+        if let Some(index) = Bind::tab_at(ev, tx) {
+            if let Some(row) = rows(host).get(index) && matches!(row.kind, RowKind::Project { .. }) {
+                choose(host, &row.key, tx);
+            }
+            return true;
+        }
     }
     let (text_len, at_end, at_start) = {
         let search = &host.project_switcher().search;

@@ -75,6 +75,7 @@ pub fn view<H: ProjectSwitcherHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El
         list = list.child(dlg::compact_empty_box(p, "project-switcher-empty", (!waiting).then(|| t!("palette.empty"))));
         content_h += dlg::COMPACT_EMPTY_H;
     }
+    let numbered = host.offers_scratch();
     let mut shown_other_heading = false;
     for (idx, r) in list_rows.iter().enumerate() {
         if !q.is_empty() && open.mode == StepMode::Projects && r.section == "Other projects" && !shown_other_heading {
@@ -91,7 +92,9 @@ pub fn view<H: ProjectSwitcherHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El
             content_h += 7.0;
         }
         let checked = current.is_some_and(|dir| matches!(&r.kind, RowKind::Worktree { directory, .. } if same_dir(directory, dir)));
-        list = list.child(draw_row(s, p, r, lit.as_deref() == Some(r.key.as_str()), q, w).children(checked.then(|| icon(&ic::CHECK, 16.0).color(p.icon_muted))));
+        let shortcut = Bind::TABS.get(idx).copied().filter(|_| numbered && matches!(r.kind, RowKind::Project { .. }));
+        let line = draw_row(s, p, r, lit.as_deref() == Some(r.key.as_str()), q, w, shortcut);
+        list = list.child(line.children(checked.then(|| icon(&ic::CHECK, 16.0).color(p.icon_muted))));
         content_h += 34.0;
     }
     content_h -= 2.0;
@@ -135,27 +138,27 @@ fn same_dir(a: &str, b: &str) -> bool {
 /// A row (`palette-menu-row` at `data-size="compact"`, `dialog.css:97-121`): 28 tall, 6 in, 6 pt
 /// corners, the hover overlay while lit; its glyph, then its title (13 at 530) and its folder
 /// or description in faint, both cut with an ellipsis, and a chevron where it steps in.
-fn draw_row<H: ProjectSwitcherHost + 'static>(s: &H, p: &Pal, r: &SwitcherRow, active: bool, q: &str, w: f32) -> El {
+fn draw_row<H: ProjectSwitcherHost + 'static>(s: &H, p: &Pal, r: &SwitcherRow, active: bool, q: &str, w: f32, shortcut: Option<Bind>) -> El {
     let host: &dyn ProjectSwitcherHost = s;
     let key = r.key.clone();
     let hover = r.key.clone();
     let multi = !host.project_switcher().servers().is_empty();
     let main = row_main(host, p, r, q, w);
+    let tone = if active { KeycapTone::Selected } else { KeycapTone::Row };
     let line = dlg::compact_option_row(p, format!("psw-{}", r.key), r.title.clone(), active, 8.0)
         .child(main)
+        .children(shortcut.map(|bind| keycap::chord(p, bind.keycaps(), KeycapSize::Md, tone)))
         // Only a moving pointer takes the row (`dialog.tsx:395-399`), so rows the keys scroll
         // under a still one leave the highlight alone.
         .on_pointer_move_local(move |s: &mut H, ev: PointerEvent, tx: &mut Tx| super::row_pointer_move(s, &hover, ev, tx))
         .on_press(move |s: &mut H, tx: &mut Tx| super::choose(s, &key, tx));
     match &r.kind {
         RowKind::NoProject => {
-            let tone = if active { KeycapTone::Selected } else { KeycapTone::Row };
             let checked = host.draft_dir().is_some_and(opencode_kit::path::is_scratch);
             line.children(checked.then(|| icon(&ic::CHECK, 16.0).color(p.icon_muted)))
                 .child(keycap::chord(p, Bind::NoProject.keycaps(), KeycapSize::Md, tone))
         }
         RowKind::Add => {
-            let tone = if active { KeycapTone::Selected } else { KeycapTone::Row };
             line.child(keycap::chord(p, Bind::OpenProject.keycaps(), KeycapSize::Md, tone))
                 .children(multi.then(|| drill(p, "psw-drill-servers", t!("session.new.location.servers"), |s: &mut H, tx: &mut Tx| super::choose(s, "+add", tx))))
         }
