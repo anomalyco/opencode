@@ -407,6 +407,9 @@ impl ComposerHost for App {
         }
         toolbar::trailing(self, p, scope)
     }
+    fn composer_before_editor(&self, p: &Pal) -> Option<El> {
+        crate::dictation::preview(self, p)
+    }
     fn composer_below_toolbar(&self, p: &Pal) -> Option<El> {
         crate::dictation::status(self, p)
     }

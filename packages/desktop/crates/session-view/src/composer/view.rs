@@ -341,6 +341,7 @@ fn finish_composer_box(
     box_el: El,
     secret: Option<El>,
     chips: Option<El>,
+    preview: Option<El>,
     editor: El,
     toolbar: Option<El>,
     below: Option<El>,
@@ -357,7 +358,8 @@ fn finish_composer_box(
                 .key("attachment-slot")
                 .w_full()
                 .clip_fade(0.0, 0.0, 0.0, 4.0)
-                .children(chips),
+                .children(chips)
+                .children(preview),
         )
         .child(editor)
         .children(toolbar)
@@ -528,7 +530,7 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
             let secret = (!shell).then(|| s.composer_secret_editor(p)).flatten();
             let chips = (!shell).then(|| attachments::chips(s, p)).flatten();
             let below = s.composer_below_toolbar(p);
-            finish_composer_box(box_el, secret, chips, editor, toolbar, below).on_press(
+            finish_composer_box(box_el, secret, chips, s.composer_before_editor(p), editor, toolbar, below).on_press(
                 |s: &mut S, tx: &mut rune::Tx| {
                     if !s.composer_edit().focused {
                         let end = s.composer_edit().text.len();
