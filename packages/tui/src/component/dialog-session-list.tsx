@@ -64,7 +64,14 @@ export function DialogSessionList() {
         const exactID = parseSessionID(query)
         const [listed, exact] = await Promise.all([
           client.api.session.list({
-            ...(allProjects ? {} : scopeFilter(current)),
+            ...(allProjects
+              ? {}
+              : current.project.id === Project.ID.global
+                ? { directory: current.directory }
+                : {
+                    project: current.project.id,
+                    subpath: path.relative(current.project.directory, current.directory).replaceAll("\\", "/"),
+                  }),
             ...(query ? { search: query } : {}),
             limit: 50,
             order: "desc",
@@ -149,29 +156,31 @@ export function DialogSessionList() {
     return projectName(project) ?? ""
   })
 
-  const options = createMemo(() => {
-    const today = new Date().toDateString()
-    const exactID = parseSessionID(filter().trim())
-    const visible = (session: SessionInfo) => !session.parentID || session.id === exactID
-    const sessionMap = new Map(
+  const sessionMap = createMemo(() => {
+    const query = filter().trim()
+    const exactID = parseSessionID(query)
+    const result = new Map(
       sessions()
-        .filter(visible)
+        .filter((session) => !session.parentID || session.id === exactID)
         .map((session) => [session.id, session]),
     )
-    // Pins outside the 50-session page come from the data store, so apply the server's scope and search here.
-    const query = filter().trim().toLowerCase()
-    const current = data.location.info(pickerLocation())
-    const scope = allProjects() || !current ? undefined : scopeFilter(current)
-    const pinned = sessionTabs.enabled()
-      ? []
-      : local.session.pinned().flatMap((sessionID) => {
-          const listed = sessionMap.get(sessionID)
-          if (listed) return [listed]
-          const session = data.session.get(sessionID)
-          if (!session || session.parentID || session.time.archived !== undefined) return []
-          if (scope && !inScope(session, scope)) return []
-          return !query || matches(session, query) ? [session] : []
-        })
+    if (sessionTabs.enabled()) return result
+
+    // Pins are global, even when the current directory or page excludes them.
+    const search = query.toLowerCase()
+    for (const id of local.session.pinned()) {
+      if (result.has(id)) continue
+      const session = data.session.get(id)
+      if (!session || session.parentID || session.time.archived !== undefined) continue
+      if (search && !matches(session, search)) continue
+      result.set(id, session)
+    }
+    return result
+  })
+
+  const options = createMemo(() => {
+    const today = new Date().toDateString()
+    const pinned = sessionTabs.enabled() ? [] : local.session.pinned().flatMap((id) => sessionMap().get(id) ?? [])
     const pinnedSet = new Set(pinned.map((session) => session.id))
     const slotByID = new Map(local.session.slots().map((sessionID, index) => [sessionID, index + 1]))
 
@@ -207,8 +216,8 @@ export function DialogSessionList() {
       }
     }
 
-    const remaining = sessions()
-      .filter((session) => visible(session) && !pinnedSet.has(session.id))
+    const remaining = Array.from(sessionMap().values())
+      .filter((session) => !pinnedSet.has(session.id))
       .map((session) => {
         const date = new Date(session.time.updated).toDateString()
         return option(session, date === today ? "Today" : date)
@@ -273,7 +282,7 @@ export function DialogSessionList() {
       }
       onMove={() => setToDelete(undefined)}
       onSelect={(option) => {
-        const selected = sessions().find((session) => session.id === option.value)
+        const selected = sessionMap().get(option.value)
         if (selected) activeLocation.set(selected.location)
         route.navigate({ type: "session", sessionID: option.value })
         dialog.clear()
@@ -317,7 +326,7 @@ export function DialogSessionList() {
           title: "rename",
           onTrigger: (option: { value: string }) => {
             // The row title may be the delete confirmation prompt, so prefill from the session itself.
-            const session = sessions().find((session) => session.id === option.value)
+            const session = sessionMap().get(option.value)
             DialogSessionRename.show(dialog, option.value, session && withTimestampedFallback(session))
           },
         },
@@ -328,21 +337,6 @@ export function DialogSessionList() {
       ]}
     />
   )
-}
-
-type Scope = { directory: string } | { project: string; subpath: string }
-
-function scopeFilter(current: { directory: string; project: { id: string; directory: string } }): Scope {
-  if (current.project.id === Project.ID.global) return { directory: current.directory }
-  return {
-    project: current.project.id,
-    subpath: path.relative(current.project.directory, current.directory).replaceAll("\\", "/"),
-  }
-}
-
-function inScope(session: SessionInfo, scope: Scope) {
-  if ("directory" in scope) return session.location.directory === scope.directory
-  return session.projectID === scope.project && (session.subpath ?? "") === scope.subpath
 }
 
 function matches(session: SessionInfo, query: string) {

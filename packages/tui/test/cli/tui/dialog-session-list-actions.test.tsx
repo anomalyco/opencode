@@ -40,13 +40,7 @@ function session(id: string, title: string, updated: number) {
 async function renderSessionList(
   sessions: ReturnType<typeof session>[],
   handler?: FetchHandler,
-  options: {
-    current?: string
-    running?: string[]
-    newDesigns?: boolean
-    pinned?: string[]
-    scope?: "cwd" | "global"
-  } = {},
+  options: { current?: string; running?: string[]; newDesigns?: boolean; pinned?: string[] } = {},
 ) {
   const events = createEventStream()
   const calls = createFetch(async (url, request) => {
@@ -85,7 +79,7 @@ async function renderSessionList(
             <ArgsProvider>
               <ConfigProvider
                 config={createTuiResolvedConfig({
-                  tabs: { mode: "off", ...(options.scope ? { scope: options.scope } : {}) },
+                  tabs: { mode: "off" },
                   animations: false,
                   experimental: { "new-designs": options.newDesigns ?? false },
                 })}
@@ -173,46 +167,29 @@ test("pin toggle keeps the cursor on the toggled session", async () => {
   }
 })
 
-test("all projects lists pins outside the loaded page with their quick-switch slot", async () => {
+test("restores a pin outside the current directory with its shortcut and rename title", async () => {
   const now = Date.now()
-  const old = { ...session("ses_old", "pinned-elsewhere", now - 1e9), location: { directory: "/elsewhere" } }
+  const old = { ...session("ses_old", "Old pin", now), location: { directory: "/elsewhere" } }
+  const archived = session("ses_archived", "Archived pin", now)
+  const pins = [{ ...archived, time: { ...archived.time, archived: now } }, old]
   await using setup = await renderSessionList(
-    [session("ses_new", "session-new", now)],
-    async (url, request) =>
-      url.pathname === "/api/session/ses_old" && request.method === "GET" ? json({ data: old }) : undefined,
-    { pinned: ["ses_old"], scope: "global" },
-  )
-  const frame = await setup.app.waitForFrame((frame) => frame.includes("pinned-elsewhere"))
-  expect(frame.indexOf("Pinned")).toBeLessThan(frame.indexOf("pinned-elsewhere"))
-  expect(frame.indexOf("pinned-elsewhere")).toBeLessThan(frame.indexOf("session-new"))
-  expect(setup.local.session.slots()).toEqual(["ses_old"])
-})
-
-test("current directory lists only its own pins, including ones outside the loaded page", async () => {
-  const now = Date.now()
-  const pin = (id: string, title: string, subpath: string) => ({
-    ...session(id, title, now - 1e9),
-    subpath,
-    location: { directory: `/repo/${subpath}` },
-  })
-  const pins = [pin("ses_here", "pinned-here", "packages/tui"), pin("ses_there", "pinned-there", "packages/app")]
-  await using setup = await renderSessionList(
-    [session("ses_new", "session-new", now)],
+    [],
     async (url, request) => {
-      const found = pins.find((item) => url.pathname === `/api/session/${item.id}`)
-      return found && request.method === "GET" ? json({ data: found }) : undefined
+      const pin = pins.find((item) => url.pathname === `/api/session/${item.id}`)
+      return pin && request.method === "GET" ? json({ data: pin }) : undefined
     },
-    { pinned: ["ses_there", "ses_here"], scope: "cwd" },
+    { pinned: ["ses_archived", "ses_old"] },
   )
-  await setup.app.waitForFrame((frame) => frame.includes("pinned-here"))
-  setup.app.mockInput.pressKey("a", { ctrl: true })
-  await setup.app.waitForFrame((frame) => frame.includes("pinned-there") && frame.includes("pinned-here"))
-  setup.app.mockInput.pressKey("a", { ctrl: true })
-  const frame = await setup.app.waitForFrame(
-    (frame) => frame.includes("pinned-here") && !frame.includes("pinned-there"),
+  const frame = await setup.app.waitForFrame((frame) => frame.includes("Old pin"))
+  expect(frame).toMatch(/Pinned\s+1\s+Old pin/)
+  expect(frame).not.toContain("Archived pin")
+
+  setup.app.mockInput.pressKey("r", { ctrl: true })
+  const rename = await setup.app.waitForFrame(
+    (frame) =>
+      frame.includes("Rename session") && setup.app.renderer.currentFocusedRenderable instanceof TextareaRenderable,
   )
-  expect(frame.indexOf("Pinned")).toBeLessThan(frame.indexOf("pinned-here"))
-  expect(setup.local.session.slots()).toEqual(["ses_there", "ses_here"])
+  expect(rename).toContain("Old pin")
 })
 
 test("rename after arming delete prefills the session title", async () => {

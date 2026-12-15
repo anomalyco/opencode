@@ -1,7 +1,7 @@
 import { createStore } from "solid-js/store"
 import { dedupeWith } from "effect/Array"
 import { createSimpleContext } from "./helper"
-import { batch, createMemo, onCleanup } from "solid-js"
+import { batch, createEffect, createMemo, onCleanup } from "solid-js"
 import { useEvent } from "./event"
 import path from "path"
 import { useTuiPaths } from "./runtime"
@@ -19,9 +19,10 @@ import {
   type ModelPreferenceModel,
 } from "../model-preference"
 import { useTheme } from "./theme"
-import { useNewDesigns } from "../config"
+import { useConfig, useNewDesigns } from "../config"
 import { useToast } from "../ui/toast"
 import { useRoute } from "./route"
+import { useClient } from "./client"
 import { useData } from "./data"
 import { usePermission } from "./permission"
 import { useLocation } from "./location"
@@ -30,6 +31,8 @@ import { parse } from "../util/model"
 export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
   name: "Local",
   init: () => {
+    const client = useClient()
+    const config = useConfig().data
     const data = useData()
     const toast = useToast()
     const theme = useTheme()
@@ -543,13 +546,6 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         })
       }
 
-      // The data store only holds sessions seen in this run, so load pins for their slots and Pinned rows.
-      function load(sessionIDs: readonly string[]) {
-        for (const sessionID of sessionIDs) {
-          if (!data.session.get(sessionID)) void data.session.sync(sessionID).catch(() => {})
-        }
-      }
-
       readJson<unknown>(filePath)
         .then((x) => {
           if (!x || typeof x !== "object") return
@@ -564,18 +560,24 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         .finally(() => {
           setSessionStore("ready", true)
           if (state.pending) save()
-          load(sessionStore.pinned)
         })
 
-      const slots = createMemo(() => {
-        const existing = new Set(
-          data.session
-            .list()
-            .filter((x) => x.parentID === undefined)
-            .map((x) => x.id),
-        )
-        return sessionStore.pinned.filter((id) => existing.has(id)).slice(0, 9)
+      createEffect(() => {
+        if (config.tabs.enabled || client.connection.status() !== "connected") return
+        for (const id of sessionStore.pinned) {
+          if (data.session.get(id) || data.session.missing(id)) continue
+          void data.session.sync(id).catch(() => undefined)
+        }
       })
+
+      const slots = createMemo(() =>
+        sessionStore.pinned
+          .filter((id) => {
+            const session = data.session.get(id)
+            return session && !session.parentID && session.time.archived === undefined
+          })
+          .slice(0, 9),
+      )
 
       function prune(sessionID: string) {
         batch(() => {
@@ -613,7 +615,6 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
             setSessionStore("pinned", next)
             save()
           })
-          load([sessionID])
         },
         quickSwitch(slot: number) {
           const target = slots()[slot - 1]
