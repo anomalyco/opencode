@@ -159,6 +159,8 @@ export const signIn = (input: {
         if (credential.type !== "oauth" || !owns(identity, credential))
           return { status: "needs_auth", message: "The saved sign-in is for a different identity provider" }
         if (credential.metadata?.rejected === true) return { status: "needs_auth", message: "The sign-in expired" }
+        if (identity.token === "id" && typeof credential.metadata?.idToken !== "string")
+          return { status: "needs_auth", message: "The identity provider returned no ID token" }
         return undefined
       },
     },
@@ -217,7 +219,16 @@ const layer = Layer.effect(
       const saved = (yield* credentials.list(integrationID(id))).at(-1)
       if (!saved || saved.value.type !== "oauth") return yield* signIn()
       if (!owns(identity, saved.value)) return yield* signIn("The saved sign-in is for a different identity provider")
-      const due = (current: Credential.OAuth, now: number) => Credential.expiring(current, now, REFRESH_AHEAD)
+      // An ID token can expire before the credential does, as one saved while the identity sent the access token does.
+      const due = (current: Credential.OAuth, now: number) => {
+        const idToken = current.metadata?.idToken
+        return (
+          Credential.expiring(current, now, REFRESH_AHEAD) ||
+          (identity.token === "id" &&
+            typeof idToken === "string" &&
+            (expiry(idToken) ?? 0) <= now + Duration.toMillis(REFRESH_AHEAD))
+        )
+      }
       const value = due(saved.value, yield* Clock.currentTimeMillis)
         ? yield* Effect.gen(function* () {
             const { IdentityOidc } = yield* Effect.promise(() => import("./identity/oidc.js"))
