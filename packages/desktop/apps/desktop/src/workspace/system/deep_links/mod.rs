@@ -36,7 +36,7 @@ use session::{open_session, poll_session_lookups};
 #[cfg(windows)]
 pub(crate) use task::{open_args, take_startup};
 #[cfg(not(target_arch = "wasm32"))]
-use parse::{Jump, console_return, jump, project, session_link};
+use parse::{Jump, console_return, jump, project};
 
 use crate::reconnect::ServerId;
 use crate::{App, Source};
@@ -242,6 +242,19 @@ fn advance_confirm(attempt: u64, mut queued: Vec<Queued>) -> DeepLinkConfirm {
     }
 }
 
+/// A message may have been written by a different build. Only session addresses
+/// are portable; never dispatch other app actions from Markdown.
+pub(crate) fn message_session(url: &str) -> Option<&str> {
+    session::link_id(url, &["opencode-rune", "opencode", "rune"])
+}
+
+pub(crate) fn open_message_session(s: &mut App, id: &str, tx: &mut Tx) {
+    #[cfg(not(target_arch = "wasm32"))]
+    open_session(s, id.to_owned(), tx);
+    #[cfg(target_arch = "wasm32")]
+    s.open_mentioned(id, tx);
+}
+
 /// `App::on_open_url`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn open(s: &mut App, url: &str, tx: &mut Tx) {
@@ -262,7 +275,7 @@ pub fn open(s: &mut App, url: &str, tx: &mut Tx) {
     }
     let product = crate::launch::product();
     let scheme = product.scheme();
-    if let Some(session_id) = session_link(url, scheme) {
+    if let Some(session_id) = session::link_id(url, &[scheme]).map(str::to_owned) {
         let ready = ready_servers(s);
         let effects = s
             .services
